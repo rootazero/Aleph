@@ -362,58 +362,17 @@ pub async fn handle_create_dir(request: JsonRpcRequest, config: SharedConfig) ->
         }
     };
 
-    let trimmed = params.name.trim();
-    if trimmed.is_empty() {
-        return JsonRpcResponse::error(request.id, INVALID_PARAMS, "name cannot be empty");
-    }
-    // The name is JOINED onto the parent below, so it has to be a plain
-    // single component — "separator-free" is not enough. On Windows
-    // `Path::join` DROPS the parent when the name carries a drive prefix:
-    // `parent = C:\work\project` + `name = "D:outside"` resolves to
-    // `D:outside` (that drive's CWD), i.e. the new directory lands outside
-    // the allowed parent even though the name contains no separator.
-    if !is_plain_child_name(trimmed) {
-        return JsonRpcResponse::error(
-            request.id,
-            INVALID_PARAMS,
-            "name must be a single plain path component (no separators, no drive prefix, not '.'/'..')",
-        );
-    }
-
-    let roots = resolve_roots(&*config.read().await);
-    if roots.is_empty() {
-        return JsonRpcResponse::error(
-            request.id,
-            OUT_OF_SCOPE,
-            "no allowed_roots configured — directory creation is disabled",
-        );
-    }
-
-    let parent_buf = PathBuf::from(&params.parent);
-    let parent_canon = match validate_in_scope(&parent_buf, &roots) {
-        Ok(p) => p,
-        Err(msg) => return JsonRpcResponse::error(request.id, OUT_OF_SCOPE, &msg),
+    let target = match scoped_create_target(
+        request.id.clone(),
+        &config,
+        Path::new(&params.parent),
+        &params.name,
+    )
+    .await
+    {
+        Ok(target) => target,
+        Err(response) => return response,
     };
-
-    let target = parent_canon.join(trimmed);
-    // The parent check above cannot see this: with `allowed_roots = ["~"]` the
-    // parent `~` is legitimately in scope while `~/.ssh` is a denied leaf. The
-    // target does not exist yet, so it cannot be canonicalised — but it is
-    // built by joining onto an already-canonical parent, and `name` is a plain
-    // component (checked above), so it is canonical by construction.
-    // Belt and braces: prove the joined path still hangs off the canonical
-    // parent before anything is created — `join` is only expected to append,
-    // but the joined path is the one that reaches the filesystem.
-    if target.parent() != Some(parent_canon.as_path()) {
-        return JsonRpcResponse::error(
-            request.id,
-            OUT_OF_SCOPE,
-            "name does not resolve to a child of the requested parent",
-        );
-    }
-    if let Err(msg) = refuse_if_denied(&target) {
-        return JsonRpcResponse::error(request.id, OUT_OF_SCOPE, &msg);
-    }
     if target.exists() {
         return JsonRpcResponse::error(
             request.id,
@@ -428,6 +387,67 @@ pub async fn handle_create_dir(request: JsonRpcRequest, config: SharedConfig) ->
     // (the new dir definitely exists now, so canonicalize won't fail).
     let canon = std::fs::canonicalize(&target).unwrap_or(target);
     JsonRpcResponse::success(request.id, json!({ "path": display_string(&canon) }))
+}
+
+/// Resolve a new directory target using the same scope as the directory picker.
+pub(super) async fn scoped_create_target(
+    id: Option<serde_json::Value>,
+    config: &RwLock<Config>,
+    parent: &Path,
+    name: &str,
+) -> Result<PathBuf, JsonRpcResponse> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err(JsonRpcResponse::error(
+            id,
+            INVALID_PARAMS,
+            "name cannot be empty",
+        ));
+    }
+    // The name is JOINED onto the parent below, so it has to be a plain
+    // single component — "separator-free" is not enough. On Windows
+    // `Path::join` DROPS the parent when the name carries a drive prefix:
+    // `parent = C:\work\project` + `name = "D:outside"` resolves to
+    // `D:outside` (that drive's CWD), i.e. the new directory lands outside
+    // the allowed parent even though the name contains no separator.
+    if !is_plain_child_name(trimmed) {
+        return Err(JsonRpcResponse::error(
+            id,
+            INVALID_PARAMS,
+            "name must be a single plain path component (no separators, no drive prefix, not '.'/'..')",
+        ));
+    }
+
+    let roots = resolve_roots(&*config.read().await);
+    if roots.is_empty() {
+        return Err(JsonRpcResponse::error(
+            id,
+            OUT_OF_SCOPE,
+            "no allowed_roots configured — directory creation is disabled",
+        ));
+    }
+
+    let parent_canon = validate_in_scope(parent, &roots)
+        .map_err(|msg| JsonRpcResponse::error(id.clone(), OUT_OF_SCOPE, msg))?;
+
+    let target = parent_canon.join(trimmed);
+    // The parent check above cannot see this: with `allowed_roots = ["~"]` the
+    // parent `~` is legitimately in scope while `~/.ssh` is a denied leaf. The
+    // target does not exist yet, so it cannot be canonicalised — but it is
+    // built by joining onto an already-canonical parent, and `name` is a plain
+    // component (checked above), so it is canonical by construction.
+    // Belt and braces: prove the joined path still hangs off the canonical
+    // parent before anything is created — `join` is only expected to append,
+    // but the joined path is the one that reaches the filesystem.
+    if target.parent() != Some(parent_canon.as_path()) {
+        return Err(JsonRpcResponse::error(
+            id,
+            OUT_OF_SCOPE,
+            "name does not resolve to a child of the requested parent",
+        ));
+    }
+    refuse_if_denied(&target).map_err(|msg| JsonRpcResponse::error(id, OUT_OF_SCOPE, msg))?;
+    Ok(target)
 }
 
 /// Is `name` exactly one plain path component — no separator, no `.`/`..`,

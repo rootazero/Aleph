@@ -1,6 +1,7 @@
 import { batch, cleanup, effect, horizontalSizeClass, List, Scroll, signal, Text, untracked, View } from "nsh";
 import { Button } from "nsh/base";
-import { PaneFrame, NavigationRow } from "../shell/PanelChrome";
+import { PaneFrame, NavigationRow, PANEL_NAVIGATION } from "../shell/PanelChrome";
+import type { SetWorkbenchSidebarContent } from "../shell/Shell";
 import { PANEL_PAGE_BODY, PanelTabs } from "../shell/panelLook";
 import { type AgentRoute, type AgentTab, type PanelSdk, RpcError } from "../shell/sdk";
 import { AgentFiles } from "./AgentFiles";
@@ -24,6 +25,7 @@ export function Agents(props: {
   sdk: PanelSdk;
   chinese: () => boolean;
   route?: () => AgentRoute | null;
+  setSidebarContent?: SetWorkbenchSidebarContent;
   navigate?: (route: AgentRoute) => void;
 }) {
   const label = (zh: string, en: string) => props.chinese() ? zh : en;
@@ -337,10 +339,8 @@ export function Agents(props: {
 
   void refresh();
 
-  return <View class={PANEL_PAGE_BODY}>
-    <If when={managementError()}><Text class="text-destructive">{managementError()}</Text></If>
-    <View class="flex-1 min-h-0 flex-row">
-    <If when={wide() || !compactDetail()}><PaneFrame role="navigation" label={label("智能体目录", "Agent directory")} class={`flex flex-col gap-2 p-3 ${wide() ? "w-72" : "w-full flex-1"}`}>
+  const directory = (workbench: boolean) => <View role="navigation" accessibilityLabel={label("智能体目录", "Agent directory")}
+    class={`min-h-0 flex-col gap-2 p-3 ${workbench ? "flex-1" : `${PANEL_NAVIGATION} ${wide() ? "w-72" : "w-full flex-1"}`}`}>
     <Text class="text-lg font-semibold">{label("智能体", "Agents")}</Text>
     <Button onPress={() => void refresh()} disabled={loading() || mutationPending() || settingsPending()} accessibilityLabel={label("刷新智能体", "Refresh agents")}><Text>{label("刷新", "Refresh")}</Text></Button>
     <AgentManage action="create" pending={() => mutationPending() || settingsPending()} mutate={mutate} />
@@ -368,7 +368,18 @@ export function Agents(props: {
       </Button>
       <If when={defaultMenu()}><Scroll class="h-40">{roster().map((item) => <Button disabled={loading() || mutationPending() || settingsPending() || defaultAgent() === item.id} accessibilityLabel={`Set ${item.name || item.id} as default`} onPress={() => { defaultMenu.set(false); void mutate({ action: "default", id: item.id }); }}><Text>{item.name || item.id}</Text></Button>)}</Scroll></If>
     </View>}</If>
-  </PaneFrame></If>
+  </View>;
+  effect(() => {
+    const publish = props.setSidebarContent;
+    if (!publish || !wide()) return;
+    publish(() => directory(true));
+    return () => publish(null);
+  });
+
+  return <View class={PANEL_PAGE_BODY}>
+    <If when={managementError()}><Text class="text-destructive">{managementError()}</Text></If>
+    <View class="flex-1 min-h-0 flex-row">
+    <If when={wide() ? !props.setSidebarContent : !compactDetail()}>{() => directory(false)}</If>
     <Each of={selected() ? [selected()!] : []} key={(agent) => agent.id}>{(agent) => <If when={wide() || compactDetail()}><PaneFrame role="detail" label={label("智能体详情", "Agent details")} testID="agent-detail-pane" class="flex-1 gap-3 p-4">
       <View class="flex-row items-center gap-3">
         <If when={!wide()}><Button onPress={() => select(null)}><Text>{label("返回目录", "All agents")}</Text></Button></If>

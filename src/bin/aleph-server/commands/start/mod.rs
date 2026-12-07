@@ -2620,6 +2620,7 @@ async fn start_server_body(
         &mut server,
         &project_store,
         &auth_bundle.security_store,
+        &app_config,
         &event_bus,
         &session_store,
         &event_visibility,

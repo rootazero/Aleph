@@ -50,6 +50,9 @@ const OVERVIEW = "aleph:overview";
 const CHAT = "aleph:chat";
 const NATIVE_DESKTOP = platform.os === "macos" || platform.os === "windows" || platform.os === "linux";
 
+export type SetWorkbenchSidebarContent = (render: (() => JSX.Element) | null) => void;
+type WorkbenchSidebarContent = { mountKey: string; render: () => JSX.Element };
+
 type PhoneOverlay = "more" | "alerts";
 type WebRoute = PanelRoute | { overlay: PhoneOverlay } | { settings: SettingsSection };
 
@@ -879,9 +882,11 @@ export function Shell() {
   const chatSelected = () => !settingsOpen() && view()?.layout.active === CHAT;
   const showWorkbenchSidebar = () => desktopWorkbench() && !readerMode() && (!chatSelected() || chatSidebarOpen());
   const chatSidebarContent = signal<ChatSidebarContent | null>(null);
-  const memorySidebarContent = signal<{ render: () => JSX.Element } | null>(null);
-  const setMemorySidebar = (render: (() => JSX.Element) | null) => memorySidebarContent.set(render ? { render } : null);
-  const activeMemorySidebar = () => view()?.layout.active === "aleph:memory-nebula" ? memorySidebarContent() : null;
+  const workbenchSidebarContent = signal<WorkbenchSidebarContent | null>(null);
+  const activeModuleSidebar = () => {
+    const content = workbenchSidebarContent();
+    return content?.mountKey === mounted()[0]?.key ? content : null;
+  };
   const desktopChatControls = {
     chinese,
     showSidebar: chatSidebarOpen,
@@ -920,7 +925,7 @@ export function Shell() {
               openAlerts={() => showPhoneOverlay("alerts")} pendingApprovals={phoneApprovalCount} alertCount={() => alerts().length}
               onWidth={(width) => sidebarWidth.set(width)}>
               <If when={settingsOpen()} else={
-                <If when={activeMemorySidebar()} else={<SidebarModules view={view} settingsOpen={settingsOpen} compact={() => false}
+                <If when={activeModuleSidebar()} else={<SidebarModules view={view} settingsOpen={settingsOpen} compact={() => false}
                   density={() => current().density} chinese={chinese} onOpen={openModule} registerFilterFocus={navigationFilter} />}>
                   {(content) => content().render()}
                 </If>
@@ -962,7 +967,16 @@ export function Shell() {
                     <Each of={mounted()} key={(item) => item.key}>
                       {(item) => {
                         const sdk = createSdk(item().slot.key, item().generation, access);
-                        cleanup(() => sdk.dispose());
+                        const mountKey = item().key;
+                        let publishedSidebar: WorkbenchSidebarContent | null = null;
+                        const setSidebarContent: SetWorkbenchSidebarContent = (render) => {
+                          // A retired row can only clear the content it published.
+                          const previous = publishedSidebar;
+                          publishedSidebar = render ? { mountKey, render } : null;
+                          if (publishedSidebar) workbenchSidebarContent.set(publishedSidebar);
+                          else workbenchSidebarContent.update((current) => current === previous ? null : current);
+                        };
+                        cleanup(() => { setSidebarContent(null); sdk.dispose(); });
                         return <ModuleSlot slot={item().slot} tab={tabOf(item().slot.key)} tabs={view()?.tabs ?? []} sdk={sdk}
                           revision={view()?.revision ?? 0} projectGeneration={view()?.projectGeneration ?? 0}
                           chinese={chinese} density={() => current().density} traceAlertCount={() => traceWarnings().length}
@@ -980,7 +994,7 @@ export function Shell() {
                           }}
                           createRoomSdk={(room) => createSdk("aleph:chat", item().generation, access, room)}
                           memoryBatchScopes={identity ? memoryBatchScopes : createMemoryBatchScopes()}
-                          setMemorySidebar={desktopWorkbench() ? setMemorySidebar : undefined}
+                          setSidebarContent={NATIVE_DESKTOP ? setSidebarContent : undefined}
                           openMemorySettings={() => selectSettingsSection("memory")}
                           localRestart={localRestart} reconnect={reconnect}
                           conversationKey={() => rememberedChatKey()} clearConversationKey={() => access.rememberChat(null)}
@@ -1099,7 +1113,7 @@ function ModuleSlot(props: {
   canvasIntent: () => string | null;
   localRestart: LocalRestart;
   reconnect: () => void;
-  setMemorySidebar?: Parameters<typeof MemoryNebula>[0]["setSidebarContent"];
+  setSidebarContent?: SetWorkbenchSidebarContent;
   memoryBatchScopes: ReturnType<typeof createMemoryBatchScopes>;
   openMemorySettings: () => void;
   registerFilterFocus: FilterFocusRegistration;
@@ -1125,7 +1139,7 @@ function ModuleSlot(props: {
     case OVERVIEW:
       return workspace(<Overview sdk={sdk} chinese={props.chinese} density={props.density} traceAlertCount={props.traceAlertCount}
         clearTraceAlerts={props.clearTraceAlerts} restart={props.localRestart} reconnect={props.reconnect}
-        route={platform.os === "web" && host.available() ? props.route : undefined} />);
+        setSidebarContent={props.setSidebarContent} route={platform.os === "web" && host.available() ? props.route : undefined} />);
     case "aleph:sessions":
       return workspace(<Sessions sdk={sdk} chinese={props.chinese} registerFilterFocus={props.registerFilterFocus} />);
     case "aleph:chat":
@@ -1138,14 +1152,15 @@ function ModuleSlot(props: {
       }} showPixelCompanion={() => props.appearance()?.pixelCompanion !== "off"} />;
     case "aleph:agents":
       return workspace(<Agents sdk={sdk} chinese={props.chinese} navigate={props.navigateAgent}
-        route={props.navigateAgent ? () => {
+        setSidebarContent={props.setSidebarContent} route={props.navigateAgent ? () => {
           const route = props.route();
           return route && "module" in route && route.module === "aleph:agents" ? route : null;
         } : undefined} />);
     case "aleph:teams":
-      return workspace(<Teams sdk={sdk} chinese={props.chinese} />);
+      return workspace(<Teams sdk={sdk} chinese={props.chinese} setSidebarContent={props.setSidebarContent} />);
     case "aleph:projects":
       return workspace(<Projects sdk={sdk} chinese={props.chinese} chatAvailable={props.chatAvailable}
+        setSidebarContent={props.setSidebarContent}
         renderRoom={(room, draft, back, unavailable) => {
           const roomSdk = props.createRoomSdk(room);
           cleanup(() => roomSdk.dispose());
@@ -1169,7 +1184,7 @@ function ModuleSlot(props: {
       return workspace(<Capabilities tabs={props.tabs} chinese={props.chinese} />);
     case "aleph:memory-nebula":
       return <MemoryNebula sdk={sdk} route={props.route} chinese={props.chinese}
-        registerFilterFocus={props.registerFilterFocus} setSidebarContent={props.setMemorySidebar}
+        registerFilterFocus={props.registerFilterFocus} setSidebarContent={props.setSidebarContent}
         openMemorySettings={props.openMemorySettings} batchScope={props.memoryBatchScopes}
         canMutate={() => props.tab?.permissions.includes("graph.mutate_note") === true}
         canDeleteRaw={() => props.tab?.permissions.includes("memory.delete") === true} />;

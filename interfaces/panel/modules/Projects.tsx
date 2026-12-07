@@ -1,4 +1,5 @@
-import { batch, cleanup, effect, Scroll, signal, Text, untracked, View, type JSX, type Signal } from "nsh";
+import { batch, cleanup, effect, horizontalSizeClass, Scroll, signal, Text, untracked, View, type JSX, type Signal } from "nsh";
+import type { SetWorkbenchSidebarContent } from "../shell/Shell";
 import { NavigationRow, PANEL_CARD, PANEL_PAGE_BODY, PanelAction, PanelInput } from "../shell/panelLook";
 import { type PanelSdk, type ProjectRoom, RpcError } from "../shell/sdk";
 import { ProjectChannels } from "./ProjectChannels";
@@ -22,6 +23,7 @@ export function Projects(props: {
   sdk: PanelSdk;
   chinese: () => boolean;
   chatAvailable: () => boolean;
+  setSidebarContent?: SetWorkbenchSidebarContent;
   renderRoom: (room: ProjectRoom, draft: Signal<string>, back: () => void, unavailable: () => void) => JSX.Element;
 }) {
   const label = (zh: string, en: string) => props.chinese() ? zh : en;
@@ -43,8 +45,25 @@ export function Projects(props: {
   const loading = signal(false);
   const error = signal<string | null>(null);
   const refreshPending = signal(false);
+  const directoryError = signal(false);
   let generation = 0;
-  cleanup(() => { generation += 1; });
+  let directoryGeneration = 0;
+  cleanup(() => { generation += 1; directoryGeneration += 1; });
+
+  async function loadDirectory() {
+    const request = ++directoryGeneration;
+    const current = () => request === directoryGeneration && sdk.active();
+    directoryError.set(false);
+    try {
+      const result = await sdk.invoke("projects.list") as { projects: Project[] };
+      if (current()) projects.set(result.projects);
+    } catch {
+      if (current()) {
+        projects.set(null);
+        directoryError.set(true);
+      }
+    }
+  }
 
   async function show(id: string | null, confirmed?: string, preserveView = false) {
     const request = ++generation;
@@ -60,7 +79,7 @@ export function Projects(props: {
       archiveConfirm.set(false);
       notice.set(confirmed ?? null);
       writing.set(false);
-      if (!id) projects.set(null);
+      if (!id && !props.setSidebarContent) projects.set(null);
     }
     error.set(null);
     loading.set(true);
@@ -70,9 +89,11 @@ export function Projects(props: {
         if (!current()) return;
         if (result.project.id !== id) throw new Error("Project changed during read");
         overview.set(result.project);
+        if (props.setSidebarContent) {
+          projects.update((rows) => rows?.map((row) => row.id === id ? result.project : row) ?? null);
+        }
       } else {
-        const result = await sdk.invoke("projects.list") as { projects: Project[] };
-        if (current()) projects.set(result.projects);
+        await loadDirectory();
       }
     } catch (failure) {
       if (!current()) return;
@@ -100,6 +121,7 @@ export function Projects(props: {
       if (!current()) return;
       if (!project.id || project.name !== name) throw new Error("Unexpected project create result");
       await show(project.id, label("项目已创建。", "Project created."));
+      if (props.setSidebarContent && projectId() === project.id && sdk.active()) void loadDirectory();
     } catch {
       if (!current()) return;
       createDraft.set(null);
@@ -183,6 +205,7 @@ export function Projects(props: {
           throw new Error("Unexpected project rename result");
         }
         overview.set(result.project);
+        projects.update((rows) => rows?.map((row) => row.id === project.id ? result.project : row) ?? null);
         notice.set(label("项目名称已保存。", "Project name saved."));
       }
     } catch (failure) {
@@ -212,11 +235,14 @@ export function Projects(props: {
   }
 
   const requestedProject = sdk.intent()?.project_id;
-  void show(typeof requestedProject === "string" && requestedProject ? requestedProject : null);
+  const requestedId = typeof requestedProject === "string" && requestedProject ? requestedProject : null;
+  if (requestedId && props.setSidebarContent) void loadDirectory();
+  void show(requestedId);
   cleanup(sdk.on("projects.changed", ({ topic, data }) => {
     const changed = (data as { project_id?: unknown } | null)?.project_id;
-    if (topic === "projects.changed" && typeof changed === "string" && (!projectId() || projectId() === changed)) {
-      refreshPending.set(true);
+    if (topic === "projects.changed" && typeof changed === "string") {
+      if (!projectId() || projectId() === changed) refreshPending.set(true);
+      if (projectId() && props.setSidebarContent) void loadDirectory();
     }
   }));
   effect(() => {
@@ -228,42 +254,66 @@ export function Projects(props: {
     }
   });
 
+  const directory = () => <View class="gap-2">
+    <If when={createDraft() === null} else={
+      <View class={`${PANEL_CARD} gap-2 p-3`}>
+        <PanelInput accessibilityLabel={label("新项目名称", "New project name")} value={createDraft() ?? ""} readonly={writing()}
+          onChange={({ value }) => createDraft.set(value)} />
+        <View class="flex-row flex-wrap gap-2">
+          <PanelAction tone="primary" disabled={writing() || !createDraft()?.trim()} onPress={() => void create()}>
+            <Text>{label("创建项目", "Create project")}</Text>
+          </PanelAction>
+          <PanelAction disabled={writing()} onPress={() => createDraft.set(null)}><Text>{label("取消创建", "Cancel creation")}</Text></PanelAction>
+        </View>
+      </View>
+    }>
+      <PanelAction class="self-start" disabled={loading() || writing() || projects() === null} onPress={() => {
+        if (projectId()) void show(null);
+        error.set(null);
+        notice.set(null);
+        createDraft.set("");
+      }}><Text>{label("新建项目", "New project")}</Text></PanelAction>
+    </If>
+    <If when={directoryError()}><Text class="text-destructive">{label("无法加载项目。", "Projects could not be loaded.")}</Text></If>
+    <If when={loading() && projects() === null && !projectId()}><Text class="text-muted-foreground">{label("正在加载项目…", "Loading projects…")}</Text></If>
+    <If when={projects()?.length === 0}><Text class="text-muted-foreground">{label("没有可见项目。", "No visible projects.")}</Text></If>
+    <Each of={projects() ?? []} key={(project) => project.id}>
+      {(project) => <NavigationRow label={label(`打开项目 ${project().name}`, `Open project ${project().name}`)}
+        selected={projectId() === project().id} disabled={writing() || createDraft() !== null} onPress={() => void show(project().id)}>
+        <Text class="truncate text-sm text-foreground">{project().name}</Text>
+      </NavigationRow>}
+    </Each>
+  </View>;
+  const refresh = () => <PanelAction tone="quiet" onPress={() => {
+    if (projectId() && props.setSidebarContent) void loadDirectory();
+    void show(projectId(), undefined, true);
+  }} disabled={loading() || writing() || openingRoom()}><Text>{label("刷新项目", "Refresh projects")}</Text></PanelAction>;
+
+  const sidebar = () => horizontalSizeClass() !== "compact" && props.setSidebarContent;
+  effect(() => {
+    const publish = sidebar();
+    if (!publish) return;
+    publish(() => <View role="navigation" testID="project-directory-sidebar" accessibilityLabel={label("项目目录", "Project directory")}
+      class="min-h-0 flex-1 gap-2 px-2 pb-2">
+      <View class="items-start">{refresh()}</View>
+      <Scroll class="min-h-0 flex-1" scrollbar>{directory()}</Scroll>
+    </View>);
+    return () => publish(null);
+  });
+
   return (
     <View class={PANEL_PAGE_BODY}>
       <View class="flex-row flex-wrap gap-2">
         <If when={projectId()}><PanelAction tone="quiet" disabled={writing()} onPress={() => void show(null)}><Text>{label("所有项目", "All projects")}</Text></PanelAction></If>
-        <PanelAction tone="quiet" onPress={() => void show(projectId(), undefined, true)} disabled={loading() || writing() || openingRoom()}><Text>{label("刷新项目", "Refresh projects")}</Text></PanelAction>
+        <If when={!sidebar()}>{refresh()}</If>
       </View>
-      <If when={loading()}><Text class="text-muted-foreground">{label("正在加载项目…", "Loading projects…")}</Text></If>
+      <If when={loading() && projectId()}><Text class="text-muted-foreground">{label("正在加载项目…", "Loading projects…")}</Text></If>
       <If when={notice()}>{(message) => <Text class="text-muted-foreground">{message()}</Text>}</If>
       <If when={error()}>{(message) => <Text class="text-destructive">{message()}</Text>}</If>
       <If when={section() ? overview() : null} else={
         <Scroll class="flex-1" scrollbar>
           <View class="gap-2">
-            <If when={!projectId()}>
-              <If when={createDraft() === null} else={
-                <View class={`${PANEL_CARD} gap-2 p-3`}>
-                  <PanelInput accessibilityLabel={label("新项目名称", "New project name")} value={createDraft() ?? ""} readonly={writing()}
-                    onChange={({ value }) => createDraft.set(value)} />
-                  <View class="flex-row flex-wrap gap-2">
-                    <PanelAction tone="primary" disabled={writing() || !createDraft()?.trim()} onPress={() => void create()}>
-                      <Text>{label("创建项目", "Create project")}</Text>
-                    </PanelAction>
-                    <PanelAction disabled={writing()} onPress={() => createDraft.set(null)}><Text>{label("取消创建", "Cancel creation")}</Text></PanelAction>
-                  </View>
-                </View>
-              }>
-                <PanelAction class="self-start" disabled={loading() || projects() === null}
-                  onPress={() => { error.set(null); notice.set(null); createDraft.set(""); }}><Text>{label("新建项目", "New project")}</Text></PanelAction>
-              </If>
-              <If when={projects()?.length === 0}><Text class="text-muted-foreground">{label("没有可见项目。", "No visible projects.")}</Text></If>
-              <Each of={projects() ?? []} key={(project) => project.id}>
-                {(project) => <NavigationRow label={label(`打开项目 ${project().name}`, `Open project ${project().name}`)}
-                  disabled={writing() || createDraft() !== null} onPress={() => void show(project().id)}>
-                  <Text class="text-sm text-foreground">{project().name}</Text>
-                </NavigationRow>}
-              </Each>
-            </If>
+            <If when={!sidebar() && !projectId()}>{directory()}</If>
             <If when={overview()}>
               {(project) => <View class={`${PANEL_CARD} gap-2 p-3`}>
                 <Text class="font-semibold text-foreground">{project().name}</Text>

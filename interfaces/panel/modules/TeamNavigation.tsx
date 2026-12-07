@@ -25,6 +25,7 @@ export function TeamNavigation(props: {
   page: TeamPage;
   chinese: () => boolean;
   wide: boolean;
+  embedded?: boolean;
   scoped: boolean;
   onPage: (page: TeamPage) => void;
   onTeam: (team: TeamSummary) => void;
@@ -38,7 +39,7 @@ export function TeamNavigation(props: {
   };
 
   return <PaneFrame role="navigation" testID="team-navigation" label={t("Team pages", "团队页面")}
-    class={props.wide ? "w-48 gap-2 p-2" : "flex-1 gap-2 p-3"}>
+    class={props.embedded ? "min-w-0 flex-1 gap-2 border-r-0 px-2 pb-2" : props.wide ? "w-48 gap-2 p-2" : "flex-1 gap-2 p-3"}>
     <View class="shrink-0 gap-0.5">
       <Each of={pages()} key={([page]) => page}>{(entry) => <NavigationRow
         label={teamPageTitle(entry()[0], props.chinese())} selected={props.page === entry()[0]}

@@ -105,6 +105,7 @@ pub(in crate::commands::start) fn register_projects_handlers(
     server: &mut GatewayServer,
     project_store: &Arc<alephcore::projects::ProjectStore>,
     users_store: &Arc<alephcore::gateway::security::SecurityStore>,
+    config: &Arc<tokio::sync::RwLock<alephcore::Config>>,
     // `projects.changed` push topic (Task 6): sidebar project list + an open
     // room's page both re-fetch on it. The same bus every other
     // `notify_*_changed` family (`teams.*`, `workspace.*`) publishes through.
@@ -141,14 +142,30 @@ pub(in crate::commands::start) fn register_projects_handlers(
         users_store,
         event_bus
     );
-    register_handler!(
-        server,
-        "projects.create_blank",
-        projects_handlers::handle_create_blank,
-        project_store,
-        users_store,
-        event_bus
-    );
+    {
+        let project_store = project_store.clone();
+        let users_store = users_store.clone();
+        let event_bus = event_bus.clone();
+        let config = config.clone();
+        server
+            .handlers_mut()
+            .register("projects.create_blank", move |req| {
+                let project_store = project_store.clone();
+                let users_store = users_store.clone();
+                let event_bus = event_bus.clone();
+                let config = config.clone();
+                async move {
+                    projects_handlers::handle_create_blank(
+                        req,
+                        project_store,
+                        users_store,
+                        event_bus,
+                        Some(config),
+                    )
+                    .await
+                }
+            });
+    }
     register_handler!(
         server,
         "projects.remove",

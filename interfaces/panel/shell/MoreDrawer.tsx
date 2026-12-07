@@ -17,8 +17,8 @@ export type MoreModulesProps = {
   alertCount: () => number;
 };
 
-export function MoreModules(props: MoreModulesProps) {
-  const slots = () => props.view()?.slots.filter((slot) => slot.state === "live") ?? [];
+export function MoreModules(props: MoreModulesProps & { showUnavailable?: boolean }) {
+  const slots = () => props.view()?.slots.filter((slot) => props.showUnavailable || slot.state === "live") ?? [];
   const label = (key: string) => tabLabel(props.view(), key, props.chinese());
   const moreLabel = (text: string) => `${props.chinese() ? "更多：" : "More: "}${text}`;
   const settings = () => props.chinese() ? "设置" : "Settings";
@@ -39,11 +39,15 @@ export function MoreModules(props: MoreModulesProps) {
       </NavigationRow>
       <Each of={slots()} key={(slot) => slot.key}>
         {(slot) => (
-          <NavigationRow label={moreLabel(label(slot().key))} density={props.density()}
-            selected={!props.settingsOpen() && props.view()?.layout.active === slot().key}
-            onPress={() => props.navigate(slot().key)}>
-            <Text class="text-sm text-sidebar-foreground">{label(slot().key)}</Text>
-          </NavigationRow>
+          <If when={slot().state === "live"} else={
+            <Text class="px-2 py-1 text-sm text-muted-foreground">{slot().key} · {props.chinese() ? "不可用" : "unavailable"}</Text>
+          }>
+            <NavigationRow label={moreLabel(label(slot().key))} density={props.density()}
+              selected={!props.settingsOpen() && props.view()?.layout.active === slot().key}
+              onPress={() => props.navigate(slot().key)}>
+              <Text class="text-sm text-sidebar-foreground">{label(slot().key)}</Text>
+            </NavigationRow>
+          </If>
         )}
       </Each>
     </View>

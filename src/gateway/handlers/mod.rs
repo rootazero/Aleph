@@ -766,7 +766,7 @@ impl HandlerRegistry {
                 let s = s.clone();
                 let u = u.clone();
                 let b = b.clone();
-                async move { projects::handle_create_blank(req, s, u, b).await }
+                async move { projects::handle_create_blank(req, s, u, b, None).await }
             });
             let s = default_store.clone();
             let u = default_security_store.clone();

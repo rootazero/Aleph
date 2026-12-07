@@ -460,6 +460,9 @@ pub async fn handle_add(
 pub struct CreateBlankParams {
     pub parent: String,
     pub name: String,
+    /// Apply the directory browser's configured roots and protected-path checks.
+    #[serde(default)]
+    pub require_allowed_root: bool,
 }
 
 /// Create a folder and register it. Same gate as [`handle_add`], and a
@@ -469,6 +472,7 @@ pub async fn handle_create_blank(
     store: Arc<ProjectStore>,
     users: Arc<SecurityStore>,
     event_bus: Arc<GatewayEventBus>,
+    config: Option<Arc<tokio::sync::RwLock<crate::config::Config>>>,
 ) -> JsonRpcResponse {
     let params: CreateBlankParams = match parse_params(&request) {
         Ok(p) => p,
@@ -477,8 +481,31 @@ pub async fn handle_create_blank(
     if let Err(denial) = require_directory_choice(request.id.clone()) {
         return denial;
     }
-    let parent = PathBuf::from(&params.parent);
-    match store.create_blank(&parent, &params.name) {
+    let parent = Path::new(&params.parent);
+    let result = if params.require_allowed_root {
+        let Some(config) = config else {
+            return JsonRpcResponse::error(
+                request.id,
+                INTERNAL_ERROR,
+                "directory scope unavailable",
+            );
+        };
+        let target = match super::fs::scoped_create_target(
+            request.id.clone(),
+            &config,
+            parent,
+            &params.name,
+        )
+        .await
+        {
+            Ok(target) => target,
+            Err(denial) => return denial,
+        };
+        store.create_scoped_blank(&target, params.name.trim())
+    } else {
+        store.create_blank(parent, &params.name)
+    };
+    match result {
         Ok(project) => {
             let members = store.members(&project.id).unwrap_or_default();
             projects::events::publish_changed(&event_bus, &project.id, ChangeKind::Created, None);
@@ -2062,11 +2089,12 @@ mod tests {
             handle_create_blank(
                 rpc(
                     "projects.create_blank",
-                    json!({ "parent": parent.path().display().to_string(), "name": "escalation" }),
+                    json!({ "parent": parent.path(), "name": "escalation", "require_allowed_root": true }),
                 ),
                 store.clone(),
                 users,
                 test_event_bus(),
+                None,
             ),
         )
         .await;
@@ -2079,6 +2107,54 @@ mod tests {
             !parent.path().join("escalation").exists(),
             "the gate must run BEFORE mkdir, not after"
         );
+    }
+
+    #[tokio::test]
+    async fn scoped_blank_creation_checks_the_browse_root_before_mkdir() {
+        let (store, users, _, _guard) = room();
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let mut config = crate::config::Config::default();
+        config.projects.allowed_roots = vec![root.path().display().to_string()];
+        let config = Arc::new(tokio::sync::RwLock::new(config));
+        let create = |params| {
+            as_caller(
+                "u-alice",
+                Some("member"),
+                true,
+                handle_create_blank(
+                    rpc("projects.create_blank", params),
+                    store.clone(),
+                    users.clone(),
+                    test_event_bus(),
+                    Some(config.clone()),
+                ),
+            )
+        };
+
+        let denied = create(json!({
+            "parent": outside.path(), "name": "new", "require_allowed_root": true,
+        }))
+        .await;
+        assert_eq!(err_of(&denied).0, -32600);
+        assert!(!outside.path().join("new").exists());
+
+        let created = create(json!({
+            "parent": root.path(), "name": "new", "require_allowed_root": true,
+        }))
+        .await;
+        let project = &created.result.unwrap()["project"];
+        assert_eq!(project["name"], "new");
+        let id = project["id"].as_str().unwrap();
+        let registered = store.get(id).unwrap().unwrap();
+        let target = root.path().join("new").canonicalize().unwrap();
+        assert!(target.is_dir());
+        assert_eq!(registered.workspace_path.as_deref(), Some(target.as_path()));
+        assert_eq!(registered.owner_user_id.as_deref(), Some("u-alice"));
+
+        let legacy = create(json!({ "parent": outside.path(), "name": "legacy" })).await;
+        assert!(legacy.result.is_some(), "{:?}", legacy.error);
+        assert!(outside.path().join("legacy").is_dir());
     }
 
     /// The desktop App's own Panel is chat-tier by pairing and local by
