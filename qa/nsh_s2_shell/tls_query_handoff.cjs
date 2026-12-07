@@ -961,6 +961,7 @@ async function verifyGenerationSettings(page, endpoint) {
   await field('Generation provider type').fill('openai');
   await field('Generation API base URL').fill(endpoint);
   await field('Generation models').fill('fixture-image');
+  await page.getByRole('checkbox', { name: 'Automatic generation timeout', exact: true }).click();
   await field('Generation timeout').fill('15');
   await key.fill('fixture-generation-key');
   await button('Save generation provider').click();
