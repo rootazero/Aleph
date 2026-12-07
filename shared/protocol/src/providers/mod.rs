@@ -43,6 +43,6 @@ pub use wire::{
     DeleteParams, DiscoveryFailureKind, GetParams, ModelCompatJson, ModelCostJson, ModelDefJson,
     ModelInputJson, ModelsRefreshParams, ModelsRefreshResult, ModelsRefreshRow, OAuthStatus,
     ProviderConfigJson, ProviderGetResult, ProviderHealthResult, ProviderHealthRow, ProviderInfo,
-    ProviderListResult, RefreshOutcome, SetDefaultParams, TestParams, TestResult,
-    ThinkingLevelMapJson, UpdateParams,
+    ProviderListResult, RefreshOutcome, SamplingParameter, SetDefaultParams, TestParams,
+    TestResult, ThinkingLevelMapJson, UpdateParams,
 };

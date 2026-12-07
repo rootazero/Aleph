@@ -1,5 +1,7 @@
 # Two-column shell and preferences receipt / 两栏外壳与个人偏好回执
 
+Run `settings_routes.py --models --samples 10` with packaged Web assets and the macOS NSH shell to measure route opens and persisted saves. The Providers workload edits the base URL in both revisions. Use `--model-effects` for model provider mutations and `--effects` for the full Web replay, including policy and role checks. / 使用打包 Web 产物和 macOS NSH Shell 运行 `settings_routes.py --models --samples 10`，测量设置页打开与持久化保存。前后两版均编辑 Providers 的 Base URL。使用 `--model-effects` 回放模型提供商写入，使用 `--effects` 回放完整 Web 流程，包括策略和角色检查。 [Providers 验收 / Providers verification](../../docs/superpowers/runs/2026-12-07-nsh-settings-provider-verification.md)
+
 For the four restored Settings pages, run `windows-settings.py` against Windows Remote or the packaged Chrome Panel. The runbook includes paired navigation samples, feature checks, and commands. / 四个恢复后的设置页用 `windows-settings.py` 在 Windows Remote 或打包 Chrome Panel 复测。验收记录包含成对导航样本、功能检查和命令。[运行记录 / Runbook](../../docs/superpowers/runs/2026-12-05-nsh-panel-settings-restoration-verification.md)
 
 Use `windows-settings.py --policy-security` for the paired Policies and Security replay. Use a fresh `--out` directory per revision and surface. The Web replay uses `zxing-cpp` to decode the local pairing QR in memory. / 策略与安全使用 `windows-settings.py --policy-security` 单独配对回放。每个版本和界面使用新的 `--out` 目录。Web 回放使用 `zxing-cpp` 在内存中解码配对二维码。[策略与安全运行记录 / Policies and Security runbook](../../docs/superpowers/runs/2026-12-06-nsh-policy-security-verification.md)
