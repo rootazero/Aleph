@@ -312,7 +312,9 @@ All three answer with `aleph_protocol::SubscriptionList`: `subscribed` (one patt
 | `models.*` | `list`, `config` |
 | `generation.*` | `image`, `video` |
 | `cron.*` | `list`, `add`, `remove`, `run` |
-| `projects.*` | rooms: `list`, `get`, `create`, `rename`, `archive`, `member_*`, `bind_workspace`, `room_session`, `workspace.list/read` — plus `channel.bind` / `channel.unbind` / `channel.list`, below |
+| `projects.*` | rooms: `list`, `get`, `create`, `add`, `create_blank`, `rename`, `archive`, `member_*`, `bind_workspace`, `room_session`, `workspace.list/read` plus `channel.bind` / `channel.unbind` / `channel.list` |
+
+`projects.create_blank` 支持 `require_allowed_root: true`。Core 先核对调用者的目录选择权限，再用 `fs.list_dir` 的根目录模型检查父目录及新目标，最后创建并登记项目。已有客户端省略此字段时沿用原调用约定。 / `projects.create_blank` accepts `require_allowed_root: true`. Core checks the caller's directory-selection permission, applies the `fs.list_dir` root model to the parent and new target, then creates and registers the project. Existing clients can omit the field to retain the original method behavior. [Core project handler](../../src/gateway/handlers/projects.rs)
 
 ### Clarification identity and recovery（2026-10-15）
 
@@ -817,32 +819,9 @@ Invariants worth preserving:
   emitter already sent a `RunError`; only the never-ran outcomes are the
   caller's to report.
 
-**The wire representation of waiting.** Before this was wired, a queued run
-emitted nothing at all between `chat.send` returning its id and `RunAccepted`
-— every client painted "thinking" over a run the engine had never heard of,
-for as long as `busy_queue_max_wait_secs`. Waiting now has two halves, split
-the same way `agent_trace` (lossy live mirror) and `RunSummary` (authority)
-already are: the live half is the best-effort `StreamEvent::RunQueued{run_id,
-session_key, ahead}`; the authoritative half is `chat.history`'s `pending[]`
-array (`aleph_protocol::queue::PendingRun`), which carries the lane
-truthfully — but **no client renders it today**. `active_run` and `pending[]`
-are disjoint by construction: `try_claim` calls `busy_queue::mark_admitted`
-in the same step that populates `active_run`, which withdraws the ticket
-from the lane, so a run that is `active_run` has already left `pending[]`,
-and a run still in `pending[]` is never `active_run`. A returning client has
-no way to identify which queued entry (if any) is its own from `pending[]`
-alone, either — the entries carry neither an author nor the message payload
-(deliberate non-goals, see the design doc's §7). The live
-`StreamEvent::RunQueued` frame is currently the only representation of a
-user's own wait that any client renders; wiring an attach-time renderer for
-`pending[]` is a decision recorded separately, not yet made. `ahead` comes
-from `TicketGuard::ahead()`, which counts the same way `snapshot()`'s
-`total_waiting` contract does — a cancelled ticket ahead of you is not a wait
-— and fails **open** to `0` once the ticket has left the lane (withdrawn by
-`mark_admitted`, dropped, or garbage-collected). `0` renders as "about to
-start", and whichever terminal frame arrives next (`RunAccepted` or
-`RunError`) overwrites it, so a stale open answer costs one frame, never a
-stuck UI.
+**待发队列 / Pending Chat follow-ups.** Panel 同时读取 `stream.run_queued` 与 `chat.history.pending`，重连后从历史重建显示。Core 在同一步骤接纳运行并移出待发条目。`queue_controls` 由真实执行引擎和已配对账号或同用户 Desktop IPC 决定。待发内容与 `owned` 标记按当前调用者投影。`queue_mode: "queue"` 等候当前运行结束。`queue_mode: "force_insert"` 在同会话验证 `interrupt_run_id`，将调用者的待发草稿与当前草稿按顺序合并，并保留其他发送者的条目。 / Panel combines `stream.run_queued` with `chat.history.pending` and restores the waiting display after reconnect. Core admits a run and removes its pending entry in the same step. `queue_controls` reflects live execution and an authorized paired account or same-user Desktop IPC. Core projects draft bodies and `owned` for the requesting account. Explicit `queue` waits for the active run to finish. `force_insert` validates the exact `interrupt_run_id` in the same session, combines the caller's pending drafts in order with its new draft and preserves other senders' entries. [队列实现 / Queue implementation](../../src/gateway/busy_queue/spawn.rs) · [会话闸门 / Session gate](../../src/gateway/execution_engine/gate.rs)
+
+`ahead` 来自 `TicketGuard::ahead()`，计数排除已取消的条目。条目退出队列后，读出的 `0` 仍可能出现在迟到的事件里。Panel 在收到运行接纳或运行错误事件后移出对应的待发条目。 / `TicketGuard::ahead()` counts waiting entries ahead of the ticket and excludes cancelled entries. A late event may carry `0` after its ticket leaves the lane. Panel removes the matching pending item on run acceptance or a run error.
 
 **A send folded into a running run (2026-11-26).** Under the default
 `BusyInputMode::Steer`, a `chat.send` that arrives while the session already
