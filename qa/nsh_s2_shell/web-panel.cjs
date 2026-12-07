@@ -939,10 +939,9 @@ async function verifyTeamDetails(page, frames, step, shot) {
 async function verifyTeamDisband(page, frames, step, teamName) {
   await page.setViewportSize({ width: 390, height: 844 });
   const detailPane = page.getByTestId('team-workspace-content');
+  await detailPane.getByRole('button', { name: `Open team ${teamName}`, exact: true }).click();
+  await detailPane.getByRole('button', { name: 'Team details', exact: true }).click();
   const disbandButton = detailPane.getByRole('button', { name: 'Disband team', exact: true });
-  if (!(await disbandButton.isVisible())) {
-    await detailPane.getByRole('button', { name: `Details for ${teamName}`, exact: true }).click();
-  }
   const disband = page.getByRole('alertdialog', { name: 'Disband team' });
   await disbandButton.click();
   await disband.getByRole('button', { name: 'Cancel', exact: true }).click();
