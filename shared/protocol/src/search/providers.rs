@@ -31,6 +31,8 @@ pub struct SearchProviderPreset {
     pub needs_base_url: bool,
     /// The factory skips this backend without an `engine_id` (Google CSE).
     pub needs_engine_id: bool,
+    /// The backend accepts a comma-separated upstream engine list.
+    pub supports_engines: bool,
     /// What to prefill `base_url` with. `None` where the endpoint is fixed in
     /// the provider and the field is ignored.
     pub default_base_url: Option<&'static str>,
@@ -49,6 +51,7 @@ pub const CONFIGURABLE_SEARCH_PROVIDERS: &[SearchProviderPreset] = &[
     SearchProviderPreset {
         name: "tavily",
         display_name: "Tavily",
+        supports_engines: false,
         needs_api_key: true,
         needs_base_url: false,
         needs_engine_id: false,
@@ -58,6 +61,7 @@ pub const CONFIGURABLE_SEARCH_PROVIDERS: &[SearchProviderPreset] = &[
     SearchProviderPreset {
         name: "brave",
         display_name: "Brave",
+        supports_engines: false,
         needs_api_key: true,
         needs_base_url: false,
         needs_engine_id: false,
@@ -67,6 +71,7 @@ pub const CONFIGURABLE_SEARCH_PROVIDERS: &[SearchProviderPreset] = &[
     SearchProviderPreset {
         name: "google",
         display_name: "Google",
+        supports_engines: false,
         needs_api_key: true,
         needs_base_url: false,
         needs_engine_id: true,
@@ -76,6 +81,7 @@ pub const CONFIGURABLE_SEARCH_PROVIDERS: &[SearchProviderPreset] = &[
     SearchProviderPreset {
         name: "bing",
         display_name: "Bing",
+        supports_engines: false,
         needs_api_key: true,
         needs_base_url: false,
         needs_engine_id: false,
@@ -85,6 +91,7 @@ pub const CONFIGURABLE_SEARCH_PROVIDERS: &[SearchProviderPreset] = &[
     SearchProviderPreset {
         name: "searxng",
         display_name: "SearXNG",
+        supports_engines: true,
         needs_api_key: false,
         needs_base_url: true,
         needs_engine_id: false,
@@ -94,6 +101,7 @@ pub const CONFIGURABLE_SEARCH_PROVIDERS: &[SearchProviderPreset] = &[
     SearchProviderPreset {
         name: "exa",
         display_name: "Exa",
+        supports_engines: false,
         needs_api_key: true,
         needs_base_url: false,
         needs_engine_id: false,
@@ -103,6 +111,7 @@ pub const CONFIGURABLE_SEARCH_PROVIDERS: &[SearchProviderPreset] = &[
     SearchProviderPreset {
         name: "firecrawl",
         display_name: "Firecrawl",
+        supports_engines: false,
         needs_api_key: true,
         needs_base_url: false,
         needs_engine_id: false,
@@ -112,6 +121,7 @@ pub const CONFIGURABLE_SEARCH_PROVIDERS: &[SearchProviderPreset] = &[
     SearchProviderPreset {
         name: "duckduckgo",
         display_name: "DuckDuckGo",
+        supports_engines: false,
         needs_api_key: false,
         needs_base_url: false,
         needs_engine_id: false,
@@ -121,6 +131,7 @@ pub const CONFIGURABLE_SEARCH_PROVIDERS: &[SearchProviderPreset] = &[
     SearchProviderPreset {
         name: "jina",
         display_name: "Jina",
+        supports_engines: false,
         needs_api_key: true,
         needs_base_url: false,
         needs_engine_id: false,

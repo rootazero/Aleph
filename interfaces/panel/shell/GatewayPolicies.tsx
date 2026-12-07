@@ -1,6 +1,7 @@
 import { cleanup, signal, Text, View } from "nsh";
 import { newIdempotencyKey } from "../modules/chatIdempotency";
 import { SettingsButton, SettingsGroup, SettingsRow } from "./SettingsControls";
+import { TerminalSettings } from "./TerminalSettings";
 import { HOST_UNAVAILABLE, RpcError, type PanelSdk } from "./sdk";
 
 const permissionChoices = ["allow", "ask", "deny"] as const;
@@ -222,6 +223,7 @@ export function GatewayPolicies({ sdk, chinese }: { sdk: PanelSdk; chinese?: () 
   return (
     <View class="gap-4">
       <Text role="header">{t("Policies", "策略")}</Text>
+      <If when={canEdit()}><TerminalSettings sdk={sdk} chinese={chinese} /></If>
       <SettingsGroup title="Standing execution grants">
         <SettingsRow><SettingsButton label="Refresh standing grants" disabled={grantsPending()}
           onPress={() => void refreshGrants()} /></SettingsRow>

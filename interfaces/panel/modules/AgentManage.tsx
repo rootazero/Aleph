@@ -1,97 +1,66 @@
 import { cleanup, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
-import { type PanelSdk, RpcError } from "../shell/sdk";
 
 const archetypes = ["assistant", "expert", "companion", "maker"] as const;
 type Archetype = (typeof archetypes)[number];
-type Agent = { id: string; name?: string | null; is_default: boolean };
-type Action = "create" | "rename" | "default" | "delete";
+type Agent = { id: string; name: string | null; description: string | null; model: string | null; is_default: boolean };
+type Action = "create" | "delete";
+export type AgentMutation = { action: Action | "default"; id: string; name?: string; archetype?: Archetype };
+type ManageAction = "create" | "delete";
 
-export function AgentManage(props: { sdk: PanelSdk; agent?: Agent; onChanged: () => void }) {
-  const { sdk, agent, onChanged } = props;
+export function AgentManage(props: { agent?: Agent; action?: ManageAction; pending: () => boolean; mutate: (request: AgentMutation) => Promise<boolean> }) {
   const action = signal<Action | null>(null);
   const id = signal("");
-  const name = signal(agent?.name ?? "");
+  const name = signal(props.agent?.name ?? "");
   const archetype = signal<Archetype>("assistant");
   const busy = signal(false);
-  const error = signal<string | null>(null);
   let mounted = true;
   cleanup(() => { mounted = false; });
 
   function open(next: Action) {
-    if (busy()) return;
+    if (busy() || props.pending()) return;
     id.set("");
-    name.set(agent?.name ?? "");
+    name.set(props.agent?.name ?? "");
     archetype.set("assistant");
-    error.set(null);
     action.set(next);
   }
 
   async function submit() {
     const current = action();
-    if (busy() || current === null) return;
-    const agentId = agent?.id ?? id().trim();
-    if (!agentId || (current === "rename" && !name().trim())) return;
-    const request = {
-      create: { method: "agents.create", params: { id: agentId, name: name().trim() || null, archetype: archetype() } },
-      rename: { method: "agents.update", params: { id: agentId, patch: { name: name().trim() } } },
-      default: { method: "agents.set_default", params: { id: agentId } },
-      delete: { method: "agents.delete", params: { id: agentId } },
-    }[current];
+    if (busy() || props.pending() || current === null) return;
+    const agentId = props.agent?.id ?? id().trim();
+    if (!agentId) return;
     busy.set(true);
-    error.set(null);
     try {
-      const result = (await sdk.invoke(request.method, request.params)) as { success?: boolean; id?: string };
-      if (result.success !== true || (current === "create" && result.id !== agentId)) throw new Error("Agent change unconfirmed");
-      if (!sdk.active()) return;
-      if (mounted) action.set(null);
-      onChanged();
-    } catch (cause) {
-      if (mounted && sdk.active()) {
-        error.set(cause instanceof RpcError && cause.code === -32000
-          ? "Agent management requires administrator permission."
-          : "Could not confirm the Agent change. Refresh the directory before retrying.");
-      }
+      const confirmed = await props.mutate({ action: current, id: agentId, name: name().trim(), archetype: archetype() });
+      if (mounted && confirmed) action.set(null);
     } finally {
-      if (mounted && sdk.active()) busy.set(false);
+      if (mounted) busy.set(false);
     }
   }
 
+  const createTrigger = props.action === "create";
+  const deleteTrigger = props.action === "delete";
   return <View class="gap-2">
-    <If when={action() === null} else={<View class="gap-2 rounded-(--radius) border border-border p-3">
+    <If when={createTrigger}><Button disabled={props.pending()} onPress={() => open("create")}><Text>New Agent</Text></Button></If>
+    <If when={deleteTrigger}><Button disabled={props.pending()} onPress={() => open("delete")}><Text>Delete Agent</Text></Button></If>
+    <If when={action() !== null}><View class="gap-2 rounded-(--radius) border border-border p-3">
       <If when={action() === "create"}>
-        <Input value={id()} onChange={({ value }) => id.set(value)} readonly={busy()}
-          accessibilityLabel="New Agent ID" placeholder="Agent ID" />
-        <View class="flex-row flex-wrap gap-2">
-          {archetypes.map((kind) => <Button disabled={busy() || archetype() === kind} onPress={() => archetype.set(kind)}>
-            <Text>{kind}</Text>
-          </Button>)}
+        <Input value={id()} onChange={({ value }) => id.set(value)} readonly={props.pending() || busy()} accessibilityLabel="New Agent ID" placeholder="Agent ID" />
+        <View class="flex-row flex-wrap gap-2">{archetypes.map((kind) => <Button disabled={props.pending() || busy() || archetype() === kind} onPress={() => archetype.set(kind)}><Text>{kind}</Text></Button>)}</View>
+        <Input value={name()} onChange={({ value }) => name.set(value)} readonly={props.pending() || busy()} accessibilityLabel="Agent name" placeholder="Agent name" />
+        <View class="flex-row gap-2">
+          <Button disabled={props.pending() || busy()} onPress={() => action.set(null)}><Text>Cancel</Text></Button>
+          <Button disabled={props.pending() || busy() || !id().trim()} onPress={() => void submit()}><Text>{busy() ? "Creating…" : "Create Agent"}</Text></Button>
         </View>
       </If>
-      <If when={action() === "create" || action() === "rename"}>
-        <Input value={name()} onChange={({ value }) => name.set(value)} readonly={busy()}
-          accessibilityLabel="Agent name" placeholder="Agent name" />
-      </If>
-      <If when={action() === "default"}><Text>Set {agent?.name || agent?.id} as the default Agent?</Text></If>
-      <If when={action() === "delete"}><Text>Delete {agent?.name || agent?.id} and move its workspace to trash?</Text></If>
-      <If when={error()}><Text class="text-destructive">{error()}</Text></If>
-      <View class="flex-row flex-wrap gap-2">
-        <Button disabled={busy()} onPress={() => action.set(null)}><Text>Cancel</Text></Button>
-        <Button disabled={busy() || (action() === "create" && !id().trim()) || (action() === "rename" && !name().trim())}
-          onPress={() => void submit()}>
-          <Text>{busy() ? "Saving…" : action() === "delete" ? "Confirm deletion" : action() === "create" ? "Create Agent" : "Save Agent"}</Text>
-        </Button>
-      </View>
-    </View>}>
-      <If when={agent !== undefined} else={<Button onPress={() => open("create")}><Text>New Agent</Text></Button>}>
-        <View class="flex-row flex-wrap gap-2">
-          <Button onPress={() => open("rename")}><Text>Rename Agent</Text></Button>
-          <If when={!agent?.is_default}>
-            <Button onPress={() => open("default")}><Text>Set default</Text></Button>
-            <Button onPress={() => open("delete")}><Text>Delete Agent</Text></Button>
-          </If>
+      <If when={action() === "delete"}>
+        <Text>Delete {props.agent?.name || props.agent?.id} and move its workspace to trash?</Text>
+        <View class="flex-row gap-2">
+          <Button disabled={props.pending() || busy()} onPress={() => action.set(null)}><Text>Cancel</Text></Button>
+          <Button disabled={props.pending() || busy()} onPress={() => void submit()}><Text>{busy() ? "Deleting…" : "Confirm deletion"}</Text></Button>
         </View>
       </If>
-    </If>
+    </View></If>
   </View>;
 }

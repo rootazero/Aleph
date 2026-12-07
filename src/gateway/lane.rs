@@ -160,20 +160,19 @@ impl Lane {
             // teams.usage is a read-only token aggregation over task_traces.
             // The `.usage` suffix isn't in the Query heuristic; keep it out of
             // Mutate so it isn't idempotency-guarded for nothing.
-            "teams.usage" => Some(Self::Query),
+            "teams.usage" | "teams.task.trace" => Some(Self::Query),
             // projects.workspace.read is a pure read of one file under a room
             // bound directory. Its `.read` suffix matches no Query token, so
             // without this line it lands in Mutate and gets idempotency-guarded
             // for nothing. Its `.list` sibling passes on the suffix heuristic.
             "projects.workspace.read" => Some(Self::Query),
-            // The rest of the group-chat reading surface. `teams.chat.history`
-            // already passes on its `.history` suffix, but its siblings do not:
-            // `.thread`, `.list_tasks` and `.list_templates` match no Query
-            // token (the heuristic wants an exact `list`, not `list_tasks`), so
-            // on a deployment with `require_idempotency_key = true` opening a
-            // group chat left the task strip permanently empty and the durable
-            // thread unloadable while the message history rendered fine.
-            "teams.chat.thread" | "teams.list_tasks" | "teams.list_templates" => Some(Self::Query),
+            // These team reads use historical method names outside the suffix heuristic.
+            "teams.chat.thread"
+            | "teams.list_tasks"
+            | "teams.list_templates"
+            | "teams.list_task_comments"
+            | "teams.list_task_events"
+            | "teams.list_task_runs" => Some(Self::Query),
             // Both feed the artifacts pane's reading surface and neither writes
             // anything: `fs.read_file` backs the workspace-file preview,
             // `artifacts.read_text` backs the attachment preview beside it. The
@@ -555,6 +554,14 @@ mod tests {
         // teams.usage is a read-only aggregator → explicit Query override
         // (its `.usage` suffix isn't covered by the heuristic).
         assert_eq!(Lane::for_method("teams.usage"), Lane::Query);
+        for method in [
+            "teams.list_task_runs",
+            "teams.list_task_comments",
+            "teams.list_task_events",
+            "teams.task.trace",
+        ] {
+            assert_eq!(Lane::for_method(method), Lane::Query, "{method}");
+        }
 
         // Mutate lane
         assert_eq!(Lane::for_method("config.patch"), Lane::Mutate);

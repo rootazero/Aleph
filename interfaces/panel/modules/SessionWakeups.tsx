@@ -30,7 +30,7 @@ function loadMessage(error: unknown, fallback: string): string {
   return fallback;
 }
 
-export function SessionWakeups(props: { sdk: PanelSdk; onClose: () => void }) {
+export function SessionWakeups(props: { sdk: PanelSdk }) {
   const { sdk } = props;
   const rows = signal<WakeupRow[] | null>(null);
   const sessions = signal<WakeupSession[] | null>(null);
@@ -193,7 +193,7 @@ export function SessionWakeups(props: { sdk: PanelSdk; onClose: () => void }) {
   return (
     <If when={editor()} else={<View class="flex-1 gap-3 p-4">
       <View class="flex-row flex-wrap gap-2">
-        <If when={openSession()} else={<Button onPress={props.onClose}><Text>Back to Overview</Text></Button>}>
+        <If when={openSession()}>
           <Button onPress={() => openSession.set(null)} disabled={saving()}><Text>All session wakeups</Text></Button>
         </If>
         <Button onPress={() => void load()} disabled={loading() || saving()}><Text>Refresh session wakeups</Text></Button>

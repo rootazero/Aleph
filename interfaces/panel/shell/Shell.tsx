@@ -2,12 +2,14 @@
 // module or Settings on the right), connection, the capability snapshot, the
 // user's layout and personal preferences. Layout, projection and preference
 // rules live in the Rust `aleph/panel` module.
-import { batch, cleanup, colorScheme, computed, effect, horizontalSizeClass, host, locale, platform, signal, Storage, Text, View, type JSX, type ViewRef } from "nsh";
+import { batch, cleanup, colorScheme, computed, effect, horizontalSizeClass, host, locale, platform, signal, Storage, Text, View, type JSX, type Signal, type ViewRef } from "nsh";
 import { Button } from "nsh/base";
 import { AlertModel, PanelModel } from "aleph/panel";
 import { Agents } from "../modules/Agents";
 import { Capabilities } from "../modules/Capabilities";
+import type { DraftFile } from "../modules/chat/draftAttachments";
 import { Chat } from "../modules/Chat";
+import type { TeamConversation } from "../modules/chat/TeamConversation";
 import { createExecutionApprovals } from "../modules/chat/ExecutionApprovals";
 import { MemoryNebula } from "../modules/MemoryNebula";
 import { createMemoryBatchScopes } from "../modules/MemoryVault";
@@ -26,7 +28,7 @@ import { PairingForm } from "./PairingForm";
 import { applyPrefs, type Binding, loadStored, persistPrefs, type Prefs, readPrefs } from "./prefs";
 import { connectionChanged, createPanelRpc, readConnection } from "./panelRpc";
 import { createReembedJob } from "./reembedJob";
-import { AGENT_TABS, type AgentRoute, type AgentTab, type CommandSpec, type ConnectionState, createSdk, type DashboardSection, type Intent, type ObservationPosition, type PanelEvent, type PanelRoute, type PanelSdk, type ProjectRoom, type ShellAccess } from "./sdk";
+import { AGENT_TABS, type AgentRoute, type AgentTab, type ChatComposerState, type CommandSpec, type ConnectionState, createSdk, type Intent, type ObservationPosition, type PanelEvent, type PanelRoute, type PanelSdk, type ProjectRoom, readDashboardSection, type ShellAccess } from "./sdk";
 import { createWorkspaceEditor } from "./GatewayWorkspaces";
 import { Settings } from "./Settings";
 import { createGatewayGeneral } from "./GatewayGeneral";
@@ -34,6 +36,8 @@ import { SettingsSidebar } from "./SettingsSidebar";
 import type { FilterFocusRegistration } from "./ListFilter";
 import { isSettingsSection, type SettingsSection } from "./settingsSections";
 import { ChatSidebar, type ChatSidebarContent } from "./ChatSidebar";
+import { PanelRightWorkspace } from "./PanelRightWorkspace";
+import { createLocalRestart, type LocalRestart, LocalRestartNotice } from "./localRestart";
 import { PanelWorkspace, windowTopColors } from "./panelLook";
 import { Sidebar, SidebarModules } from "./Sidebar";
 import { MoreDrawer } from "./MoreDrawer";
@@ -45,7 +49,6 @@ const INITIAL: ConnectionState = { state: "connecting", endpoint: "", subject: n
 const OVERVIEW = "aleph:overview";
 const CHAT = "aleph:chat";
 const NATIVE_DESKTOP = platform.os === "macos" || platform.os === "windows" || platform.os === "linux";
-const DASHBOARD_SECTIONS = new Set<DashboardSection>(["overview", "runtimes", "jobs", "usage", "logs", "subagents", "heartbeat", "trace", "tasks", "extensions"]);
 
 type PhoneOverlay = "more" | "alerts";
 type WebRoute = PanelRoute | { overlay: PhoneOverlay } | { settings: SettingsSection };
@@ -55,10 +58,8 @@ function readWebRoute(route: unknown): WebRoute | null {
   if (isSettingsSection(settings)) return { settings };
   const overlay = (route as { overlay?: unknown } | null)?.overlay;
   if (overlay === "more" || overlay === "alerts") return { overlay };
-  const section = (route as { section?: unknown } | null)?.section;
-  if (typeof section === "string" && DASHBOARD_SECTIONS.has(section as DashboardSection)) {
-    return { section: section as DashboardSection };
-  }
+  const section = readDashboardSection((route as { section?: unknown } | null)?.section);
+  if (section) return { section };
   const community = (route as { community?: unknown } | null)?.community;
   if (typeof community === "string" && PanelModel.communityKey(community)) return { community };
   const canvas = (route as { canvas?: unknown } | null)?.canvas;
@@ -101,9 +102,11 @@ export function Shell() {
   const settingsFilter = registerFilter("settings");
   const navigationFilter = registerFilter("navigation");
   const connection = signal<ConnectionState>(INITIAL);
+  const localRestart = createLocalRestart();
   const generation = signal(0);
   let alertModel = new AlertModel();
   const alerts = signal<SystemAlert[]>([]);
+  const traceWarnings = signal<string[]>([]);
   const publishAlerts = () => alerts.set(alertModel.visible() as SystemAlert[]);
   const view = signal<PanelView | null>(null);
   const notice = signal<string | null>(null);
@@ -133,17 +136,29 @@ export function Shell() {
   const eventListeners = new Set<(event: PanelEvent) => void>();
   // Keep only the last confirmed identity, never a cache of previous identities.
   const intents = new Map<string, Intent>();
+  const rememberedChatKey = signal<string | null>(null);
+  const rememberedTeam = signal<TeamConversation | null>(null);
   let identity: { endpoint: string; subject: string } | null = null;
   let workspaceEditor = createWorkspaceEditor();
   let memoryBatchScopes = createMemoryBatchScopes();
   const observationPositions = new Map<string, ObservationPosition>();
+  // The composer of a Chat mount that went away, kept for the next mount of the
+  // same live connection (generation) and session only.
+  const chatComposers = new Map<string, ChatComposerState>();
+  const composerSettlements = new Map<string, Signal<number>>();
+  const chatSendFiles = new Map<string, DraftFile[]>();
   const sendUnknown = signal(false);
   const reembed = createReembedJob();
   let pendingSend: ((unknown: boolean) => void) | null = null;
   const clearContinuity = () => {
     reembed.clear();
     intents.clear();
+    rememberedChatKey.set(null);
+    rememberedTeam.set(null);
     observationPositions.clear();
+    chatComposers.clear();
+    composerSettlements.clear();
+    chatSendFiles.clear();
     sendUnknown.set(false);
     workspaceEditor = createWorkspaceEditor();
     memoryBatchScopes = createMemoryBatchScopes();
@@ -187,9 +202,10 @@ export function Shell() {
     }
   }
   const webRoute = signal<PanelRoute | null>(null);
-  let initialRoute = platform.os === "web" && host.available()
+  const readInitialWebRoute = () => platform.os === "web" && host.available()
     ? host.call("aleph.initialRoute", null).then(readWebRoute, () => null)
     : null;
+  let initialRoute = readInitialWebRoute();
 
   function applyWebRoute(value: unknown): boolean {
     if (platform.os !== "web") return false;
@@ -297,14 +313,17 @@ export function Shell() {
         const sameTarget = identity !== null
           && (!next.endpoint || next.endpoint === identity.endpoint)
           && (next.state === "connected" ? next.subject === identity.subject && next.endpoint === identity.endpoint : !next.subject || next.subject === identity.subject);
+        if (sameTarget) { chatComposers.clear(); composerSettlements.clear(); chatSendFiles.clear(); }
         if (!sameTarget) clearContinuity();
         if (next.state === "connected") {
           identity = next.subject && next.endpoint ? { endpoint: next.endpoint, subject: next.subject } : null;
+          if (sameTarget) initialRoute ??= readInitialWebRoute();
         }
         generation.update((value) => value + 1);
         layoutSave.set("idle");
         alertModel = new AlertModel();
         alerts.set([]);
+        traceWarnings.set([]);
         phoneOverlay.set(null);
         snapshot = null;
         storageKey = null;
@@ -364,17 +383,30 @@ export function Shell() {
       const openedFromHistory = route && "module" in route && route.module === "aleph:sessions"
         && current.layout.active === "aleph:sessions" && key === "aleph:chat"
         && (typeof intent?.session_key === "string" || typeof intent?.team_id === "string");
-      if (intent) intents.set(key, intent);
+      if (intent) {
+        // A wide agent link keeps the chat target and adds an ephemeral session filter.
+        if (key === CHAT && typeof intent.filter_agent_id === "string") {
+          intents.set(CHAT, { ...intents.get(CHAT), ...intent });
+        } else if (key === OVERVIEW && current.layout.active === OVERVIEW) {
+          // A section intent is consumable only when Overview is actually visible.
+          if (settingsOpen() || !mounted().some((item) => item.slot.key === OVERVIEW)) intents.set(key, intent);
+        } else intents.set(key, intent);
+        if (key === CHAT) {
+          const sessionKey = intents.get(CHAT)?.session_key;
+          rememberedChatKey.set(typeof sessionKey === "string" ? sessionKey : null);
+        }
+      }
       view.set(next);
       if (next.stored !== current.stored) saveLayout(storageKey, next.stored);
       if (openedFromHistory) navigateWeb({ module: "aleph:chat" });
       return true;
     },
-    navigateSection(section) {
+    navigateSection(section, from) {
       if (platform.os !== "web" || !host.available()) {
-        if (settingsOpen() || view()?.layout.active !== OVERVIEW) {
-          access.navigate(OVERVIEW, { section: section ?? "overview" });
-        }
+        // Queue and deliver the section before closing Settings unmounts the Overview.
+        if (section === null || from === OVERVIEW) access.navigate(OVERVIEW);
+        else access.navigate(OVERVIEW, { section });
+        settingsSection.set(null);
         return;
       }
       navigateWeb({ section });
@@ -384,16 +416,43 @@ export function Shell() {
       const intent = intents.get(key) ?? null;
       // Landing intents are consumed once. Chat retains its session target.
       if (key === OVERVIEW || key === "aleph:sessions" || key === "aleph:projects") intents.delete(key);
+      else if (key === CHAT && intent && "filter_agent_id" in intent) {
+        // The agent filter is ephemeral; the conversation target stays for the next read.
+        const retained = { ...intent };
+        delete retained.filter_agent_id;
+        if (Object.keys(retained).length === 0) intents.delete(CHAT);
+        else intents.set(CHAT, retained);
+      }
       return intent;
     },
     rememberChat(sessionKey) {
       if (connection().state !== "connected") return false;
+      rememberedChatKey.set(sessionKey);
       if (sessionKey === null) intents.delete("aleph:chat");
       else if (intents.get("aleph:chat")?.session_key !== sessionKey) {
         intents.set("aleph:chat", { session_key: sessionKey });
       }
       if (observationPositions.get("aleph:chat")?.target !== sessionKey) observationPositions.delete("aleph:chat");
       return true;
+    },
+    chatComposer(sessionKey) {
+      if (connection().state !== "connected") return null;
+      const key = `${generation()}#${sessionKey ?? ""}`;
+      let settlement = composerSettlements.get(key);
+      if (!settlement) { settlement = signal(0); composerSettlements.set(key, settlement); }
+      settlement();
+      return chatComposers.get(key) ?? null;
+    },
+    rememberChatComposer(sessionKey, state) {
+      if (connection().state !== "connected") return;
+      const key = `${generation()}#${sessionKey ?? ""}`;
+      if (state) {
+        const previous = chatComposers.get(key);
+        const submitting = chatSendFiles.get(key);
+        const files = submitting ? state.files.filter((file) => !submitting.some((entry) => entry.id === (file as { id: number }).id)) : state.files;
+        const revision = (previous?.revision ?? 0) + (previous?.text === state.text ? 0 : 1);
+        chatComposers.set(key, { ...state, files, revision });
+      } else chatComposers.delete(key);
     },
     observationPosition(module) {
       return identity ? observationPositions.get(module) ?? null : null;
@@ -402,6 +461,75 @@ export function Shell() {
       if (!identity || connection().state !== "connected") return;
       if (position) observationPositions.set(module, position);
       else observationPositions.delete(module);
+    },
+    chatAttachmentReservations(sessionKey) {
+      const key = `${generation()}#${sessionKey ?? ""}`;
+      composerSettlements.get(key)?.();
+      return chatSendFiles.get(key) ?? [];
+    },
+    acquireChatSend(sessionKey, submitted) {
+      const finishSend = this.beginChatSend();
+      if (!finishSend) return null;
+      const sendGeneration = generation();
+      const key = `${sendGeneration}#${sessionKey ?? ""}`;
+      const isLive = () => generation() === sendGeneration && connection().state === "connected";
+      const composer = chatComposers.get(key) ?? { text: submitted.text, files: [...submitted.files], revision: 0 };
+      const ids = new Set(submitted.files.map((file) => file.id));
+      chatSendFiles.set(key, submitted.files);
+      const revision = composer.revision ?? 0;
+      chatComposers.set(key, { ...composer, files: composer.files.filter((file) => !ids.has((file as { id: number }).id)) });
+      let clearRevision: number | null = null;
+      let done = false;
+      return {
+        clearSubmittedText() {
+          if (done || !isLive()) return;
+          const current = chatComposers.get(key);
+          if (current && (current.revision ?? 0) === revision && current.text === submitted.text) {
+            clearRevision = revision + 1;
+            chatComposers.set(key, { ...current, text: "", revision: clearRevision });
+          }
+        },
+        finish(outcome, acknowledgedKey) {
+          if (done) return;
+          done = true;
+          if (!isLive()) return;
+          chatSendFiles.delete(key);
+          const current = chatComposers.get(key);
+          if (current && outcome === "accepted" && sessionKey === null && acknowledgedKey) {
+            const target = `${sendGeneration}#${acknowledgedKey}`;
+            const previous = chatComposers.get(target);
+            const sourceText = current.text;
+            const targetText = previous?.text ?? "";
+            const text = !sourceText.trim() ? targetText : !targetText.trim() || sourceText === targetText
+              ? sourceText : `${sourceText}\n${targetText}`;
+            const files = [...current.files, ...(previous?.files ?? []).filter((file) =>
+              !current.files.some((item) => (item as { id: number }).id === (file as { id: number }).id))];
+            const transferFiles = (picked: unknown[]) => {
+              if (!isLive()) return;
+              const latest = chatComposers.get(target);
+              if (!latest) return;
+              const added = picked.filter((file) => !latest.files.some((item) =>
+                (item as { id: number }).id === (file as { id: number }).id));
+              if (!added.length) return;
+              chatComposers.set(target, { ...latest, files: [...latest.files, ...added] });
+              composerSettlements.get(target)?.update((value) => value + 1);
+            };
+            batch(() => {
+              chatComposers.set(target, { text, files, revision: (previous?.revision ?? 0) + 1 });
+              chatComposers.set(key, { text: "", files: [], transferred: true, transferFiles });
+              composerSettlements.get(key)?.update((value) => value + 1);
+              composerSettlements.get(target)?.update((value) => value + 1);
+            });
+          }
+          if (current && outcome === "refused") {
+            const files = [...current.files, ...submitted.files.filter((file) => !current.files.some((item) => (item as { id: number }).id === file.id))];
+            const restoreText = clearRevision !== null && current.revision === clearRevision;
+            chatComposers.set(key, { ...current, files, ...(restoreText ? { text: submitted.text, revision: (clearRevision ?? 0) + 1 } : {}) });
+          }
+          composerSettlements.get(key)?.update((value) => value + 1);
+          finishSend(outcome === "unknown");
+        },
+      };
     },
     beginChatSend() {
       if (connection().state !== "connected" || pendingSend) return null;
@@ -436,6 +564,14 @@ export function Shell() {
     if (identity && connection().state === "connected") {
       if (event?.topic === "connection.stale" || event?.topic === "connection.warning") reembed.interrupt();
       else if (event?.topic?.startsWith("memory.reembed.")) reembed.receive(event);
+      else if (event?.topic === "stream.agent_trace") {
+        const trace = event.data as { run_id?: unknown; event?: { kind?: unknown; outcome?: unknown } } | null;
+        const run = trace?.run_id;
+        if (typeof run === "string" && run && trace?.event?.kind === "session_completed" &&
+            (trace.event.outcome === "failed" || trace.event.outcome === "hit_limit")) {
+          traceWarnings.update((runs) => runs.includes(run) ? runs : [...runs.slice(-29), run]);
+        }
+      }
     }
     if (event?.topic?.startsWith("alerts.") && connection().state === "connected" &&
         alertModel.receive(event.topic, event.data ?? null)) publishAlerts();
@@ -489,6 +625,12 @@ export function Shell() {
     if (!current || current.workspaceWidth === width) return;
     keepPrefs(PanelModel.setWorkspaceWidth(current.stored, width));
   };
+  const changeRightWorkspaceSlot = (slot: string) => {
+    const current = prefs();
+    if (!current || current.rightWorkspaceSlot === slot) return;
+    const stored = PanelModel.setRightWorkspaceSlot(current.stored, slot);
+    if (stored) keepPrefs(stored);
+  };
   const changeTypingSpeed = (speed: number) => {
     const current = prefs();
     if (current && current.typingSpeed !== speed) {
@@ -513,14 +655,15 @@ export function Shell() {
       // Clear a consumed deep link before remounting a module. The URL update
       // is asynchronous and must not briefly reopen the previous module.
       if (key === OVERVIEW) {
-        webRoute.set({ section: "overview" });
-        access.navigate(OVERVIEW, { section: "overview" });
+        webRoute.set({ section: "dashboard" });
+        access.navigate(OVERVIEW, { section: "dashboard" });
+        navigateWeb({ section: "dashboard" }, replaceRoute);
       } else {
         webRoute.set(null);
         access.navigate(key);
+        navigateWeb({ section: null }, replaceRoute);
       }
-      navigateWeb({ section: null }, replaceRoute);
-    } else access.navigate(key);
+    } else access.navigate(key, key === OVERVIEW ? { section: "dashboard" } : undefined);
     phoneOverlay.set(null);
   };
 
@@ -805,6 +948,7 @@ export function Shell() {
             />
           </If>
           <PaneFrame role="main" testID="panel-main-pane">
+            <LocalRestartNotice restart={localRestart} chinese={chinese} reconnect={reconnect} />
             <If when={!readerMode() && notice()}>
               <Text class="px-3 py-2 text-destructive">{notice()}</Text>
             </If>
@@ -819,8 +963,11 @@ export function Shell() {
                         cleanup(() => sdk.dispose());
                         return <ModuleSlot slot={item().slot} tab={tabOf(item().slot.key)} tabs={view()?.tabs ?? []} sdk={sdk}
                           revision={view()?.revision ?? 0} projectGeneration={view()?.projectGeneration ?? 0}
-                          chinese={chinese} appearance={() => prefs()?.appearance} diffViewMode={() => prefs()?.diffViewMode ?? "auto"}
+                          chinese={chinese} density={() => current().density} traceAlertCount={() => traceWarnings().length}
+                          clearTraceAlerts={() => traceWarnings.set([])}
+                          appearance={() => prefs()?.appearance} diffViewMode={() => prefs()?.diffViewMode ?? "auto"}
                           workspaceWidth={() => prefs()?.workspaceWidth ?? null} changeWorkspaceWidth={changeWorkspaceWidth}
+                          rightWorkspaceSlot={() => prefs()?.rightWorkspaceSlot ?? null} changeRightWorkspaceSlot={changeRightWorkspaceSlot}
                           typingSpeed={typingSpeed} registerFilterFocus={moduleFilter}
                           fontFactor={() => prefs()?.fontFactor ?? 1} route={webRoute} setReaderMode={(active) => readerMode.set(active)}
                           navigateAgent={platform.os === "web" && host.available() ? navigateWeb : undefined}
@@ -832,7 +979,14 @@ export function Shell() {
                           createRoomSdk={(room) => createSdk("aleph:chat", item().generation, access, room)}
                           memoryBatchScopes={identity ? memoryBatchScopes : createMemoryBatchScopes()}
                           setMemorySidebar={desktopWorkbench() ? setMemorySidebar : undefined}
-                          openMemorySettings={() => selectSettingsSection("memory")} />;
+                          openMemorySettings={() => selectSettingsSection("memory")}
+                          localRestart={localRestart} reconnect={reconnect}
+                          conversationKey={() => rememberedChatKey()} clearConversationKey={() => access.rememberChat(null)}
+                          team={() => rememberedTeam()} rememberTeam={rememberedTeam.set}
+                          canvasIntent={() => {
+                            const intent = intents.get(CHAT);
+                            return typeof intent?.canvas_id === "string" ? intent.canvas_id : null;
+                          }} />;
                       }}
                     </Each>
                   </View>
@@ -919,9 +1073,14 @@ function ModuleSlot(props: {
   slot: Slot; tab: PanelTab | undefined; tabs: PanelTab[]; sdk: PanelSdk;
   revision: number; projectGeneration: number;
   chinese: () => boolean;
+  density: () => Prefs["density"];
+  traceAlertCount: () => number;
+  clearTraceAlerts: () => void;
   appearance: () => Prefs["appearance"] | undefined;
   diffViewMode: () => Prefs["diffViewMode"];
   workspaceWidth: () => number | null;
+  rightWorkspaceSlot: () => string | null;
+  changeRightWorkspaceSlot: (slot: string) => void;
   changeWorkspaceWidth: (width: number | null) => void;
   typingSpeed: () => number;
   fontFactor: () => number;
@@ -931,6 +1090,13 @@ function ModuleSlot(props: {
   desktopChat?: Parameters<typeof Chat>[0]["desktop"];
   chatAvailable: () => boolean;
   createRoomSdk: (room: ProjectRoom) => PanelSdk;
+  conversationKey: () => string | null;
+  clearConversationKey: () => void;
+  team: () => TeamConversation | null;
+  rememberTeam: (team: TeamConversation | null) => void;
+  canvasIntent: () => string | null;
+  localRestart: LocalRestart;
+  reconnect: () => void;
   setMemorySidebar?: Parameters<typeof MemoryNebula>[0]["setSidebarContent"];
   memoryBatchScopes: ReturnType<typeof createMemoryBatchScopes>;
   openMemorySettings: () => void;
@@ -954,16 +1120,18 @@ function ModuleSlot(props: {
     : content;
   switch (slot.key) {
     case OVERVIEW:
-      return workspace(<Overview sdk={sdk} route={platform.os === "web" && host.available() ? props.route : undefined} chinese={props.chinese} />);
+      return workspace(<Overview sdk={sdk} chinese={props.chinese} density={props.density} traceAlertCount={props.traceAlertCount}
+        clearTraceAlerts={props.clearTraceAlerts} restart={props.localRestart} reconnect={props.reconnect}
+        route={platform.os === "web" && host.available() ? props.route : undefined} />);
     case "aleph:sessions":
       return workspace(<Sessions sdk={sdk} chinese={props.chinese} registerFilterFocus={props.registerFilterFocus} />);
     case "aleph:chat":
       return <Chat sdk={sdk} chinese={props.chinese} desktop={props.desktopChat} setReaderMode={props.setReaderMode}
         diffViewMode={props.diffViewMode} typingSpeed={props.typingSpeed} registerFilterFocus={props.registerFilterFocus}
         workspaceWidth={props.workspaceWidth} changeWorkspaceWidth={props.changeWorkspaceWidth}
-        fontFactor={props.fontFactor} canvasRoute={() => {
+        fontFactor={props.fontFactor} rememberTeam={props.rememberTeam} canvasRoute={() => {
         const route = props.route();
-        return route && "canvas" in route ? route.canvas : null;
+        return route && "canvas" in route ? route.canvas : props.canvasIntent();
       }} showPixelCompanion={() => props.appearance()?.pixelCompanion !== "off"} />;
     case "aleph:agents":
       return workspace(<Agents sdk={sdk} chinese={props.chinese} navigate={props.navigateAgent}
@@ -984,7 +1152,14 @@ function ModuleSlot(props: {
             fontFactor={props.fontFactor} showPixelCompanion={() => props.appearance()?.pixelCompanion !== "off"} />;
         }} />);
     case "aleph:terminal":
-      return workspace(<Terminal sdk={sdk} chinese={props.chinese} />);
+      return <PanelRightWorkspace sdk={sdk} chinese={props.chinese}
+        conversationKey={props.conversationKey} team={props.team} clearConversationKey={props.clearConversationKey}
+        clearTeam={() => props.rememberTeam(null)}
+        width={props.workspaceWidth} changeWidth={props.changeWorkspaceWidth}
+        preferredSlot={props.rightWorkspaceSlot} changeSlot={props.changeRightWorkspaceSlot}
+        tabs={() => props.tabs}>
+        {workspace(<Terminal sdk={sdk} chinese={props.chinese} />)}
+      </PanelRightWorkspace>;
     case "aleph:voice":
       return <Voice sdk={sdk} />;
     case "aleph:capabilities":

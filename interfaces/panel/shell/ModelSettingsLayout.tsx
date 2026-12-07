@@ -22,6 +22,7 @@ const headings = {
   generation: [["Generation Providers", "生成提供商"], ["Configure generation model providers", "配置生成模型提供商"]],
   reranking: [["Reranking Providers", "重排序提供商"], ["Configure reranking providers", "配置重排序提供商"]],
   embedding: [["Embedding Providers", "嵌入提供商"], ["Configure embedding model providers", "配置嵌入模型提供商"]],
+  search: [["Search", "搜索"], ["Configure web search and URL fetch providers", "配置网页搜索和 URL 抓取服务"]],
   acp: [["ACP Harnesses", "ACP 适配器"], ["Configure external agent CLIs", "配置外部 Agent CLI"]],
 } as const satisfies Record<string, readonly [Localized, Localized]>;
 
@@ -36,6 +37,7 @@ export function ModelSettingsLayout(props: ModelSettingsPresentation & {
 }) {
   const localized = (label: Localized) => label[props.chinese() ? 1 : 0];
   const backLabel = () => props.backLabel?.() ?? localized(["Back to list", "返回列表"]);
+  let listOffset = 0;
   const [title, description] = headings[props.page];
   const paneStyle = (weight: number) => ({ flexBasis: props.wide() ? 0 : undefined, flexGrow: props.wide() ? weight : 1 });
   return <View class={props.wide() ? "min-h-0 flex-1 flex-row" : "min-h-0 flex-1"}>
@@ -45,7 +47,8 @@ export function ModelSettingsLayout(props: ModelSettingsPresentation & {
           <Text class={PANEL_HEADING}>{localized(title)}</Text>
           <Text class="text-sm text-muted-foreground">{localized(description)}</Text>
         </View>
-        <Scroll class="min-h-0 flex-1" scrollbar>
+        <Scroll class="min-h-0 flex-1" scrollbar contentOffset={props.page === "search" ? { y: listOffset } : undefined}
+          onScroll={props.page === "search" ? ({ offset }) => { listOffset = offset.y; } : undefined}>
           <View class="gap-4 p-6">{props.list()}</View>
         </Scroll>
       </View>}

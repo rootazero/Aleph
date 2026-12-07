@@ -10,6 +10,8 @@ export const PANEL_FIELD = "rounded-(--radius) border border-input bg-background
 export const PANEL_CONTROL = "rounded-(--radius) border border-border px-2 py-1 text-foreground hover:bg-accent focus-visible:border-ring disabled:opacity-40";
 export const PANEL_PAGE_BODY = "min-h-0 min-w-0 flex-1 gap-3 p-4";
 export const PANEL_CARD = "rounded-(--radius) border border-border bg-card";
+export const PANEL_DIALOG_FRAME = "h-full w-full items-center justify-center p-4";
+export const PANEL_DIALOG_BODY = `${PANEL_CARD} max-h-full w-full max-w-lg gap-3 bg-background p-4`;
 export const PANEL_POPOVER = "rounded-(--radius) border border-border bg-popover shadow-lg";
 
 const controlSize = () => touchLayout() ? "min-h-11" : "min-h-8";
@@ -71,15 +73,17 @@ export function PanelTabs<Key extends string>(props: {
   select: (key: Key) => void;
 }) {
   return (
-    <Tabs orientation="horizontal" accessibilityLabel={props.label}
-      class="flex-row flex-wrap gap-1" indicatorClass="bottom-0 h-0.5 bg-primary">
+    <Tabs orientation="horizontal" accessibilityLabel={props.label} class="flex-row flex-wrap gap-1">
       <Each of={props.items} key={(item) => item.key}>
         {(item) => <Tab selected={props.selected === item().key} accessibilityLabel={item().accessibilityLabel}
           onPress={() => props.select(item().key)}
-          class={`${controlSize()} rounded-(--radius) border border-transparent px-3 py-2 hover:bg-muted focus-visible:border-ring selected:bg-accent`}>
+          class={`${controlSize()} relative rounded-(--radius) border border-transparent px-3 py-2 hover:bg-muted focus-visible:border-ring selected:bg-accent`}>
           <Text class={props.selected === item().key ? "text-sm font-semibold text-foreground" : "text-sm text-muted-foreground"}>
             {item().label}
           </Text>
+          <If when={props.selected === item().key}>
+            <View class="pointer-events-none absolute bottom-0 left-0 right-0 h-0.5 bg-primary" />
+          </If>
         </Tab>}
       </Each>
     </Tabs>

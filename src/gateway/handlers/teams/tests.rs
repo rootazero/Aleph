@@ -65,6 +65,106 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn update_task_does_not_claim_dispatcher_managed_work() {
+        let tasks = coord_store().await;
+        let teams = team_store_with(&["T"]).await;
+        let created = handle_create_task(
+            create_req(json!({"team_id": "T", "subject": "Scheduled work", "owner": "agent"})),
+            teams.clone(),
+            tasks.clone(),
+        )
+        .await;
+        let task_id = created.result.as_ref().unwrap()["task"]["id"]
+            .as_str()
+            .unwrap();
+        let req = JsonRpcRequest {
+            method: "teams.update_task".to_owned(),
+            ..create_req(json!({"task_id": task_id, "status": "in_progress"}))
+        };
+        let rejected = handle_update_task(req, teams, tasks.clone()).await;
+        assert_eq!(rejected.error.unwrap().code, INVALID_PARAMS);
+        assert_eq!(
+            tasks.get_task(task_id).await.unwrap().unwrap().status,
+            CoordTaskStatus::Pending
+        );
+    }
+
+    #[tokio::test]
+    async fn update_task_keeps_manual_start_separate_from_dispatcher_ownership() {
+        let tasks = coord_store().await;
+        let teams = team_store_with(&["T"]).await;
+        let created = handle_create_task(
+            create_req(json!({"team_id": "T", "subject": "Manual work"})),
+            teams.clone(),
+            tasks.clone(),
+        )
+        .await;
+        let task_id = created.result.as_ref().unwrap()["task"]["id"]
+            .as_str()
+            .unwrap();
+        let request = |params| JsonRpcRequest {
+            method: "teams.update_task".into(),
+            ..create_req(params)
+        };
+        for params in [
+            json!({"task_id": task_id, "metadata": {"managed_by": "dispatcher"}}),
+            json!({"task_id": task_id, "status": "in_progress", "metadata": {"managed_by": "dispatcher"}}),
+        ] {
+            let response = handle_update_task(request(params), teams.clone(), tasks.clone()).await;
+            assert_eq!(response.error.unwrap().code, INVALID_PARAMS);
+            let task = tasks.get_task(task_id).await.unwrap().unwrap();
+            assert_eq!(task.status, CoordTaskStatus::Pending);
+            assert!(!crate::teams::dispatcher::is_dispatcher_managed(&task));
+        }
+        let response = handle_update_task(
+            request(json!({"task_id": task_id, "status": "in_progress"})),
+            teams,
+            tasks,
+        )
+        .await;
+        assert_eq!(response.result.unwrap()["task"]["status"], "in_progress");
+    }
+
+    #[tokio::test]
+    async fn approve_step_rejects_blank_grounding_without_changing_status() {
+        let tasks = coord_store().await;
+        let teams = team_store_with(&["T"]).await;
+        let created = handle_create_task(
+            create_req(json!({"team_id": "T", "subject": "Review", "metadata": {"require_grounding": true}})),
+            teams.clone(),
+            tasks.clone(),
+        )
+        .await;
+        let task_id = created.result.as_ref().unwrap()["task"]["id"]
+            .as_str()
+            .unwrap();
+        tasks
+            .update_task(
+                task_id,
+                CoordTaskUpdate {
+                    status: Some(CoordTaskStatus::WaitingReview),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let request = JsonRpcRequest {
+            method: "teams.workflow.approve_step".into(),
+            ..create_req(
+                json!({"task_id": task_id, "grounding": {"kind": "exit_code", "source": "  ", "value": ""}}),
+            )
+        };
+        let response = handle_workflow_approve_step(request, teams, tasks.clone()).await;
+        let error = response.error.unwrap();
+        assert_eq!(error.code, INVALID_PARAMS);
+        assert!(error.message.contains("must be non-empty"));
+        assert_eq!(
+            tasks.get_task(task_id).await.unwrap().unwrap().status,
+            CoordTaskStatus::WaitingReview
+        );
+    }
+
+    #[tokio::test]
     async fn create_task_trims_subject_and_returns_task() {
         let store = coord_store().await;
         let teams = team_store_with(&["T"]).await;
