@@ -219,7 +219,48 @@ test("composer_scope_binds_existing_session_and_project_and_adopts_new_session_f
   f.turn.dispose();
 });
 
-test("composer_scope_invalidation_cancels_pending_transcription_without_late_send", async () => {
+test("dictation_sends_one_owned_turn_and_releases_the_microphone_after_playback", async () => {
+  const f = fixture();
+  f.turn.start("dictation");
+  const capture = f.captureRequests[0];
+  capture.open();
+  f.turn.finish();
+  capture.result.resolve(WAV);
+  await flush();
+  f.matching("voice.turn.transcribe")[0].reply.resolve({ text: PRIVATE_WORDS });
+  await flush();
+  f.matching("chat.send")[0].reply.resolve(RUN);
+  await flush();
+  f.complete(RUN.run_id, FINAL);
+  await flush();
+  f.matching("voice.turn.synthesize")[0].reply.resolve(SOUND);
+  await flush();
+  f.playbacks[0].result.resolve();
+  await flush();
+  expect(f.turn.status().phase).toBe("idle");
+  expect(f.captureRequests.length).toBe(1);
+  expect(f.microphones.size).toBe(0);
+  f.turn.dispose();
+});
+
+for (const submit of [true, false]) test(`held dictation ${submit ? "waits for release" : "discards a cancelled recording"}`, async () => {
+  const f = fixture();
+  let ended!: (submit: boolean) => void;
+  const released = new Promise<boolean>((resolve) => { ended = resolve; });
+  f.turn.start("dictation", released);
+  const capture = f.captureRequests[0];
+  capture.open();
+  capture.result.resolve(WAV);
+  await flush();
+  expect(f.matching("voice.turn.transcribe")).toEqual([]);
+  ended(submit);
+  await flush();
+  expect(f.matching("voice.turn.transcribe").length).toBe(submit ? 1 : 0);
+  if (!submit) expect(f.cancelled.has(capture.id)).toBe(true);
+  f.turn.dispose();
+});
+
+test("composer_scope_invalidation_discards_completed_transcription_without_late_send", async () => {
   let current = true;
   const f = fixture({ composerScope: () => ({
     sessionKey: "session-original", projectId: null,
@@ -236,7 +277,7 @@ test("composer_scope_invalidation_cancels_pending_transcription_without_late_sen
   f.matching("voice.turn.transcribe")[0].reply.resolve({ text: PRIVATE_WORDS });
   await flush();
   expect(f.matching("chat.send").length).toBe(0);
-  expect(f.cancelled.has(capture.id)).toBe(true);
+  expect(f.turn.status().phase).toBe("idle");
   f.turn.dispose();
 });
 

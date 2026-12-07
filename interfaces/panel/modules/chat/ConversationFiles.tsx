@@ -28,6 +28,14 @@ function isMarkdown(mime: string | undefined) {
   return mediaType === "text/markdown" || mediaType === "text/x-markdown";
 }
 
+export async function exportConversationArtifact(sdk: PanelSdk, sessionKey: string, format: "html" | "markdown") {
+  const result = await sdk.invoke("session.export_html", {
+    session_key: sessionKey, format, idempotency_key: newIdempotencyKey(),
+  }) as { filename?: unknown } | null;
+  if (typeof result?.filename !== "string" || !result.filename) throw new Error("Invalid export receipt");
+  return result.filename;
+}
+
 export function ConversationFiles(props: {
   sessionKey: string;
   projectId?: string | null;
@@ -145,12 +153,8 @@ export function ConversationFiles(props: {
     exporting.set(true);
     exportStatus.set(null);
     try {
-      const result = await props.sdk.invoke("session.export_html", {
-        session_key: props.sessionKey, format, idempotency_key: newIdempotencyKey(),
-      }) as { filename?: string } | null;
-      if (!active()) return;
-      if (typeof result?.filename !== "string" || !result.filename) throw new Error();
-      exportStatus.set(`Exported ${result.filename}`);
+      const filename = await exportConversationArtifact(props.sdk, props.sessionKey, format);
+      if (active()) exportStatus.set(`Exported ${filename}`);
     } catch (error) {
       if (active()) exportStatus.set(error instanceof RpcError
         ? error.message : "The export could not be confirmed. Check the file list before trying again.");

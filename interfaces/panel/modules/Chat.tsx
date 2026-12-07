@@ -8,6 +8,7 @@ import { PANEL_CARD, PANEL_CONTROL, PANEL_FIELD, PanelAction, PanelTabs } from "
 import { WorkbenchIcon } from "../shell/WorkbenchIcon";
 import { WorkspacePane } from "../shell/WorkspacePane";
 import { HOST_UNAVAILABLE, RESOURCE_NOT_FOUND, SESSION_BUSY, type PanelEvent, type PanelSdk, RpcError } from "../shell/sdk";
+import type { ComposerVoiceScope } from "./voiceTurn";
 import { TranscriptList } from "./chat/TranscriptList";
 import { ChatAgentPicker } from "./chat/ChatAgentPicker";
 import { ChatCommands, loadChatCommands, type CommandGroup } from "./chat/ChatCommands";
@@ -27,15 +28,15 @@ import { CanvasLibrary } from "./chat/CanvasLibrary";
 import { BrowserWorkspace } from "./chat/BrowserWorkspace";
 import { DesignPreview, type DesignCapture } from "./chat/DesignPreview";
 import type { CanvasAttachment, CanvasSendResult } from "./chat/CanvasEditor";
-import { ConversationFiles } from "./chat/ConversationFiles";
+import { ConversationFiles, exportConversationArtifact } from "./chat/ConversationFiles";
 import { ModelPicker, type ChatModelChoice } from "./chat/ModelPicker";
 import { ReasoningPicker } from "./chat/ReasoningPicker";
 import { ChatSessionOptions } from "./chat/ChatSessionOptions";
 import { modeLabel, readModeCatalog } from "./chat/modeCommands";
 import { parseModeCommand, resolveModeValue, type ModeCatalog, type ModeCommand } from "./chat/sessionModes";
-import { ComposerPopover, composerActionClass, composerIconClass } from "./chat/ComposerPopover";
+import { ComposerChoice, ComposerPopover, composerActionClass, composerIconClass } from "./chat/ComposerPopover";
 import { ComposerProjects } from "./chat/ComposerProjects";
-import { Voice } from "./Voice";
+import { Voice, type ComposerVoiceHold } from "./Voice";
 import { createExecutionApprovals, ExecutionApprovalList } from "./chat/ExecutionApprovals";
 import { ATTACHMENT_LIMIT_ERROR, attachmentsWithinLimit, encodedAttachmentsWithinLimit, createDraftAttachments, type DraftFile, draftAttachmentImage, draftAttachmentName, draftAttachmentPayload } from "./chat/draftAttachments";
 import { pinTrayArtifact, pinTrayDraft, WorkspaceTray } from "./chat/WorkspaceTray";
@@ -121,12 +122,12 @@ export function Chat(props: {
   projectRoom?: { draft: Signal<string>; back: () => void; unavailable: () => void };
   rememberTeam?: (team: TeamConversation | null) => void;
   showPixelCompanion: () => boolean;
+  voiceAvailable: () => boolean;
   desktop?: {
     chinese: () => boolean;
     showSidebar: () => boolean;
     toggleSidebar: () => void;
     openAlerts: () => void;
-    voiceAvailable: () => boolean;
     setSidebarContent: (content: ChatSidebarContent | null) => void;
   };
   diffViewMode: () => DiffViewMode;
@@ -137,6 +138,18 @@ export function Chat(props: {
 }) {
   const { sdk } = props;
   const fullscreen = signal<string | null>(null);
+  const voiceOpen = signal(false);
+  const voiceHold = signal<(ComposerVoiceHold & { end: (submit: boolean) => void }) | null>(null);
+  const closeVoice = () => batch(() => {
+    voiceHold()?.end(false);
+    voiceHold.set(null);
+    voiceOpen.set(false);
+  });
+  cleanup(closeVoice);
+  const conversationActionsOpen = signal(false);
+  const confirmingClear = signal(false);
+  const clearing = signal<string | null>(null);
+  const exporting = signal<string | null>(null);
   const thoughtTarget = signal<{ session: string; run: string } | null>(null);
   const showContext = signal(false);
   let contextTrigger: ViewRef | undefined;
@@ -720,6 +733,9 @@ export function Chat(props: {
     if ((!force && !canChangeConversation()) || (key !== null && key === sessionKey()) || !sdk.rememberChat(key)) return false;
     ++conversationEpoch;
     ++childNavigation;
+    closeVoice();
+    conversationActionsOpen.set(false);
+    confirmingClear.set(false);
     firstMode = null;
     deferredModeRefresh = null;
     const previous = sessionKey();
@@ -967,7 +983,8 @@ export function Chat(props: {
   };
 
   const canSend = () => sdk.active() && !composing && !sending() && !savingSessionOption() && !attachments.picking() &&
-    !activeRun() && !waitingForAdmission() && !recovering() && !clarification.pending() && !sdk.chatSendUnknown();
+    !activeRun() && !waitingForAdmission() && !recovering() && !clarification.pending() && !sdk.chatSendUnknown() &&
+    (clearing() === null || clearing() !== sessionKey());
 
   let draftRevision = 0;
   effect(() => { draft(); ++draftRevision; });
@@ -984,6 +1001,19 @@ export function Chat(props: {
       text === draft() && files === attachments.files() && attachments.addDesignCapture(capture);
   }
 
+  const conversationTurnOptions = (): Record<string, unknown> => {
+    const options: Record<string, unknown> = {};
+    const selected = selectedModel();
+    if (selected) options.model_override = { kind: "qualified", provider: selected.provider, model: selected.model };
+    if (!hasSessionRecord) {
+      if (reasoning() !== null) options.thinking = reasoning();
+      if (sessionMode() !== null) options.mode = sessionMode();
+      if (sessionTier() !== null) options.exec_tier = sessionTier();
+      if (sessionMemory() !== null) options.memory = sessionMemory();
+    }
+    return options;
+  };
+
   const sendMessage = async (text: string, canvasAttachments?: CanvasAttachment[]): Promise<CanvasSendResult> => {
     if (!text || !canSend()) return "refused";
     const key = sessionKey();
@@ -997,25 +1027,18 @@ export function Chat(props: {
     const submittedEpoch = conversationEpoch;
     const lease = sdk.acquireChatSend(key, { text: canvasAttachments ? "" : submittedText, files: canvasAttachments ? [] : submittedFiles });
     if (!lease) return "refused";
+    closeVoice();
     // Normally the composer prevents switching during a send. An external
     // delete is the exception, so its late result must not reopen the old key.
     const sendIsStale = () => key !== null && key !== sessionKey();
     const message = canvasAttachments ? text : attachments.withDesignFeedback(text);
     const params: Record<string, unknown> = {
-      message, channel: "gui:chat", stream: true, idempotency_key: newIdempotencyKey(),
+      ...conversationTurnOptions(), message, channel: "gui:chat", stream: true, idempotency_key: newIdempotencyKey(),
     };
     if (key) params.session_key = key;
     else if (newChatAgent()) params.agent_id = newChatAgent();
     const room = roomProjectId();
     if (room) params.project_id = room;
-    const selected = selectedModel();
-    if (selected) params.model_override = { kind: "qualified", provider: selected.provider, model: selected.model };
-    if (!hasSessionRecord) {
-      if (reasoning() !== null) params.thinking = reasoning();
-      if (sessionMode() !== null) params.mode = sessionMode();
-      if (sessionTier() !== null) params.exec_tier = sessionTier();
-      if (sessionMemory() !== null) params.memory = sessionMemory();
-    }
     ++childNavigation;
     sending.set(true);
     haltLabel.set(null);
@@ -1201,13 +1224,149 @@ export function Chat(props: {
       focusComposer();
     }
   };
-  const voiceOpen = signal(false);
   effect(() => {
-    if (!desktop() || fullscreen() || workspace() || thoughtTarget() || team()) {
-      voiceOpen.set(false);
+    if (voiceHold() && !props.voiceAvailable()) closeVoice();
+    if (fullscreen() || workspace() || thoughtTarget() || team()) {
+      closeVoice();
+      conversationActionsOpen.set(false);
+      confirmingClear.set(false);
     }
   });
-  const composersBlocked = () => sending() || !!activeRun() || waitingForAdmission() || recovering() || !!clarification.pending();
+  const composersBlocked = () => sending() || !!activeRun() || waitingForAdmission() || recovering() || !!clarification.pending() ||
+    (clearing() !== null && clearing() === sessionKey());
+  const composerVoiceScope = (): ComposerVoiceScope => {
+    const epoch = conversationEpoch;
+    let key = sessionKey();
+    const projectId = roomProjectId();
+    const active = () => sdk.active() && voiceOpen() && props.voiceAvailable() &&
+      epoch === conversationEpoch && key === sessionKey() && projectId === roomProjectId();
+    return {
+      sessionKey: key,
+      projectId,
+      agentId: newChatAgent(),
+      turnOptions: conversationTurnOptions(),
+      active,
+      onReceipt: (receipt) => {
+        if (!active() || (key !== null && receipt.session_key !== key) || !sdk.rememberChat(receipt.session_key)) return;
+        if (key === null) {
+          sdk.rememberChatComposer(null, null);
+          key = receipt.session_key;
+          model.reset(key);
+          sessionKey.set(key);
+          sessionTitle.set(null);
+          void refreshTitle();
+        }
+        void load(receipt.run_id);
+      },
+    };
+  };
+  const voiceLabel = () => chinese() ? "语音对话" : "Voice conversation";
+  const voiceButtonClass = () => desktop() ? composerIconClass : `${composerIconClass} size-10`;
+  const startVoiceHold = () => {
+    if (voiceOpen() || composersBlocked() || !props.voiceAvailable()) return;
+    const phase = signal<"held" | "released">("held");
+    let finish!: (submit: boolean) => void;
+    const released = new Promise<boolean>((resolve) => { finish = resolve; });
+    batch(() => {
+      voiceHold.set({ phase, released, end: (submit) => {
+        if (submit) phase.set("released");
+        finish(submit);
+      } });
+      voiceOpen.set(true);
+    });
+  };
+  const cancelVoiceHold = () => {
+    if (voiceHold()?.phase() === "held") closeVoice();
+  };
+  const voice = () => <ComposerPopover open={voiceOpen()} change={(open) => {
+    if (!open) closeVoice();
+    else if (!composersBlocked()) voiceOpen.set(true);
+  }} trigger={platform.os === "macos" ?
+    <View role="button" focusable class={voiceButtonClass()} disabled={composersBlocked()}
+      accessibilityLabel={voiceLabel()} delayLongPress={450} onLongPress={startVoiceHold}
+      onTouchEnd={() => voiceHold()?.end(true)} onTouchCancel={cancelVoiceHold} onMouseLeave={cancelVoiceHold}>
+      <WorkbenchIcon name="voice" color="muted-foreground" />
+    </View> :
+    <Button class={voiceButtonClass()} disabled={composersBlocked()} accessibilityLabel={voiceLabel()} tooltip={voiceLabel()}>
+      <WorkbenchIcon name="voice" color="muted-foreground" />
+    </Button>
+  }>
+    <If when={voiceOpen()}>
+      <If when={props.voiceAvailable()} else={<Text class="text-xs text-muted-foreground">{
+        chinese() ? "语音服务不可用" : "Voice service is unavailable"
+      }</Text>}>
+        <Voice sdk={sdk} compact composerScope={composerVoiceScope} chinese={chinese()} hold={voiceHold} />
+      </If>
+    </If>
+  </ComposerPopover>;
+  const exportMarkdown = async () => {
+    const key = sessionKey();
+    if (!key || exporting()) return;
+    const epoch = conversationEpoch;
+    const current = () => sdk.active() && key === sessionKey() && epoch === conversationEpoch;
+    exporting.set(key);
+    notice.set(null);
+    try {
+      const filename = await exportConversationArtifact(sdk, key, "markdown");
+      if (current()) notice.set(chinese() ? `已导出 ${filename}` : `Exported ${filename}`);
+    } catch (error) {
+      if (current()) notice.set(error instanceof RpcError ? error.message
+        : chinese() ? "无法确认导出结果，请检查对话文件。" : "Could not confirm the export. Check conversation files.");
+    } finally {
+      exporting.set(null);
+    }
+  };
+  const clearConversation = async () => {
+    const key = sessionKey();
+    if (!key || !confirmingClear() || !canSend() || clearing()) return;
+    const epoch = conversationEpoch;
+    const current = () => sdk.active() && key === sessionKey() && epoch === conversationEpoch;
+    confirmingClear.set(false);
+    conversationActionsOpen.set(false);
+    clearing.set(key);
+    notice.set(null);
+    try {
+      const result = await sdk.invoke("chat.clear", { session_key: key }) as { session_key?: string; cleared?: boolean } | null;
+      if (!current()) return;
+      if (result?.session_key !== key || typeof result.cleared !== "boolean") throw new Error("Invalid clear receipt");
+      await load();
+    } catch (error) {
+      if (current()) notice.set(error instanceof RpcError ? error.message
+        : chinese() ? "无法确认清空结果，请重新加载会话。" : "Could not confirm the clear. Reload the conversation.");
+    } finally {
+      clearing.set(null);
+    }
+  };
+  const conversationActions = () => <If when={sessionKey() && historyReady()}>
+    <ComposerPopover open={conversationActionsOpen()} change={(open) => {
+      conversationActionsOpen.set(open);
+      confirmingClear.set(false);
+    }} trigger={
+      <Button class={desktop() ? composerIconClass : `${composerIconClass} size-10`}
+        accessibilityLabel={chinese() ? "会话操作" : "Conversation actions"}>
+        <WorkbenchIcon name="more" color="muted-foreground" />
+      </Button>
+    }>
+      <View class="gap-1">
+        <If when={confirmingClear()} else={<>
+          <ComposerChoice title={chinese() ? "导出 Markdown" : "Export Markdown"} disabled={exporting() !== null}
+            onPress={() => { conversationActionsOpen.set(false); void exportMarkdown(); }} />
+          <ComposerChoice title={chinese() ? "清空对话记录" : "Clear conversation history"} disabled={!canSend() || clearing() !== null}
+            onPress={() => confirmingClear.set(true)} />
+        </>}>
+          <Text class="px-2 py-1 text-xs text-muted-foreground">{chinese()
+            ? "清空本会话的消息记录。此操作无法撤销。"
+            : "This permanently clears the messages in this conversation."}</Text>
+          <View class="flex-row justify-end gap-2">
+            <PanelAction tone="quiet" onPress={() => confirmingClear.set(false)}><Text>{chinese() ? "取消" : "Cancel"}</Text></PanelAction>
+            <PanelAction tone="danger" disabled={!canSend()} onPress={() => void clearConversation()}>
+              <Text class="text-destructive">{chinese() ? "确认清空" : "Confirm clear"}</Text>
+            </PanelAction>
+          </View>
+        </If>
+      </View>
+    </ComposerPopover>
+  </If>;
   const pickModel = () => <ModelPicker sdk={sdk} selected={selectedModel()} select={(choice) => selectedModel.set(choice)}
     disabled={composersBlocked()} compact={desktop()} chinese={desktop() && chinese()} />;
   const pickReasoning = () => <ReasoningPicker sdk={sdk} level={reasoning()} compact={desktop()} chinese={desktop() && chinese()}
@@ -1221,7 +1380,8 @@ export function Chat(props: {
     <WorkbenchIcon name="attach" color="muted-foreground" />
   </Button>;
   const sendButton = () => <If when={activeRun()} else={
-    <Button disabled={sending() || savingSessionOption() || attachments.picking() || waitingForAdmission() || recovering() || !!clarification.pending() || !draft().trim()}
+    <Button disabled={sending() || savingSessionOption() || attachments.picking() || waitingForAdmission() || recovering() || !!clarification.pending() ||
+      (clearing() !== null && clearing() === sessionKey()) || !draft().trim()}
       onPress={() => void send()} accessibilityLabel={chinese() ? "发送" : "Send"}
       class={desktop() ? "size-7 items-center justify-center rounded-full bg-primary disabled:opacity-40" : "rounded-(--radius) bg-primary px-4 py-2 disabled:opacity-40"}>
       <Text class="text-primary-foreground">{desktop() ? "↑" : "Send"}</Text>
@@ -1596,6 +1756,7 @@ export function Chat(props: {
           ? `${PANEL_CARD} gap-1.5 px-3 py-2` : "flex-row items-end gap-2"}>
           <If when={!desktop()}>{companion}</If>
           <If when={!desktop() && attachments.available()}>{attach}</If>
+          <If when={!desktop() && props.voiceAvailable()}>{voice}</If>
           <If when={showCommands()}>
             <ChatCommands sdk={sdk} draft={draft} load={commands}
               chinese={chinese} modeIds={() => modeCatalog()?.ids ?? []}
@@ -1630,24 +1791,11 @@ export function Chat(props: {
             autoFocus
             class={desktop() ? "min-h-9 px-1 py-1.5 text-sm text-foreground" : `flex-1 ${PANEL_FIELD}`}
           />
-          <If when={desktop()} else={sendButton}>
+          <If when={desktop()} else={<View class="flex-row items-center gap-1">{conversationActions()}{sendButton()}</View>}>
             <View class="flex-row items-end gap-2">
               <View class="min-w-0 flex-1 flex-row flex-wrap items-center gap-1.5">
                 {attach()}
-                <ComposerPopover open={voiceOpen()} change={voiceOpen.set} trigger={
-                  <Button class={composerIconClass} accessibilityLabel={chinese() ? "语音对话" : "Voice conversation"}
-                    tooltip={chinese() ? "语音对话" : "Voice conversation"}>
-                    <WorkbenchIcon name="voice" color="muted-foreground" />
-                  </Button>
-                }>
-                  <If when={voiceOpen()}>
-                    <If when={props.desktop?.voiceAvailable()} else={<Text class="text-muted-foreground">{
-                      chinese() ? "语音服务不可用" : "Voice service is unavailable"
-                    }</Text>}>
-                      <Voice sdk={sdk} compact />
-                    </If>
-                  </If>
-                </ComposerPopover>
+                {voice()}
                 {companion()}
                 <ComposerProjects sdk={sdk} chinese={chinese()} />
                 {pickModel()}
@@ -1658,6 +1806,7 @@ export function Chat(props: {
                 <ChatSessionOptions sdk={sdk} kind="memory" value={sessionMemory()} chinese={chinese()}
                   select={(value) => selectSessionOption("memory_mode", value)} disabled={composersBlocked() || savingSessionOption()} />
               </View>
+              {conversationActions()}
               {sendButton()}
             </View>
           </If>
