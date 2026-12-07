@@ -1192,7 +1192,16 @@ impl NebulaModel {
         for _ in 0..8 {
             layout.step(&mut positions);
         }
-        let points: Vec<_> = positions.iter().map(|point| [point.x, point.y, point.z]).collect();
+        let points: Vec<_> = positions
+            .iter()
+            .map(|point| {
+                let coordinates = [point.x, point.y, point.z];
+                coordinates
+                    .iter()
+                    .all(|coordinate| coordinate.is_finite())
+                    .then_some(coordinates)
+            })
+            .collect();
         fn pair<'a>(a: &'a str, b: &'a str) -> (&'a str, &'a str) {
             if a <= b {
                 (a, b)
@@ -1213,6 +1222,9 @@ impl NebulaModel {
                 let insight = !surprising.is_empty()
                     && surprising.contains(&pair(&ids[edge.from as usize], &ids[edge.to as usize]));
                 let mut value = json!({ "from": edge.from, "to": edge.to, "kind": edge.row.kind });
+                if let Some(confidence) = edge.row.confidence {
+                    value["confidence"] = json!(confidence);
+                }
                 if insight {
                     value["surprising"] = json!(true);
                 }
@@ -1272,7 +1284,7 @@ mod tests {
             "surprising_edges": [["b", "a"], ["missing", "a"]],
             "edges": [
                 {"from": "a", "to": "b", "kind": "refers"},
-                {"from": "b", "to": "a", "kind": "related_similarity"},
+                {"from": "b", "to": "a", "kind": "related_similarity", "confidence": 0.75},
                 {"from": "missing", "to": "a", "kind": "refers"}
             ]
         }));
@@ -1290,7 +1302,7 @@ mod tests {
             scene["edges"],
             json!([
                 {"from": 0, "to": 1, "kind": "refers", "surprising": true},
-                {"from": 1, "to": 0, "kind": "related_similarity", "surprising": true}
+                {"from": 1, "to": 0, "kind": "related_similarity", "confidence": 0.75, "surprising": true}
             ])
         );
     }
