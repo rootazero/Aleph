@@ -49,7 +49,7 @@ export function HeartbeatEditor(props: {
   function save() {
     if (props.pending() || !canSave()) return;
     const payload: Record<string, unknown> = { name: name().trim() };
-    if (!initial) payload.agent_id = agent().trim();
+    if (!initial || agent().trim() !== initial.agent_id) payload.agent_id = agent().trim();
     if (interval() !== originalInterval || !initial) payload.interval = interval().trim();
     const condition: Trigger = { type: trigger() };
     if (condition.type === "Contains") condition.value = triggerValue().trim();
@@ -71,10 +71,8 @@ export function HeartbeatEditor(props: {
       <Text class="font-semibold">{initial ? "Edit Heartbeat task" : "New Heartbeat task"}</Text>
       <Input accessibilityLabel="Heartbeat task name" placeholder="Task name" value={name()}
         onChange={({ value }) => name.set(value)} />
-      <If when={!initial}>
-        <Input accessibilityLabel="Heartbeat agent ID" placeholder="Agent ID" value={agent()}
-          onChange={({ value }) => agent.set(value)} />
-      </If>
+      <Input accessibilityLabel="Heartbeat agent ID" placeholder="Agent ID" value={agent()}
+        onChange={({ value }) => agent.set(value)} />
       <Input accessibilityLabel="Heartbeat interval" placeholder="Interval (for example, 5m)" value={interval()}
         onChange={({ value }) => interval.set(value)} />
       <Input accessibilityLabel="Heartbeat probe tool" placeholder="Probe tool name" value={tool()}
