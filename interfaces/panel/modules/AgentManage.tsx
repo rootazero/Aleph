@@ -1,14 +1,21 @@
 import { cleanup, signal, Text, View } from "nsh";
-import { Button, Input } from "nsh/base";
+import { PanelAction, PanelInput } from "../shell/panelLook";
+import { SettingsGroup } from "../shell/SettingsControls";
+import { SettingsSelect } from "../shell/SettingsSelect";
 
-const archetypes = ["assistant", "expert", "companion", "maker"] as const;
+const archetypes = ["assistant", "expert", "maker", "companion"] as const;
 type Archetype = (typeof archetypes)[number];
 type Agent = { id: string; name: string | null; description: string | null; model: string | null; is_default: boolean };
 type Action = "create" | "delete";
 export type AgentMutation = { action: Action | "default"; id: string; name?: string; archetype?: Archetype };
-type ManageAction = "create" | "delete";
-
-export function AgentManage(props: { agent?: Agent; action?: ManageAction; pending: () => boolean; mutate: (request: AgentMutation) => Promise<boolean> }) {
+export function AgentManage(props: {
+  agent?: Agent;
+  action: Action;
+  chinese: () => boolean;
+  pending: () => boolean;
+  mutate: (request: AgentMutation) => Promise<boolean>;
+}) {
+  const label = (zh: string, en: string) => props.chinese() ? zh : en;
   const action = signal<Action | null>(null);
   const id = signal("");
   const name = signal(props.agent?.name ?? "");
@@ -39,28 +46,42 @@ export function AgentManage(props: { agent?: Agent; action?: ManageAction; pendi
     }
   }
 
-  const createTrigger = props.action === "create";
-  const deleteTrigger = props.action === "delete";
+  const disabled = () => props.pending() || busy();
+  const displayName = () => props.agent?.name || props.agent?.id;
   return <View class="gap-2">
-    <If when={createTrigger}><Button disabled={props.pending()} onPress={() => open("create")}><Text>New Agent</Text></Button></If>
-    <If when={deleteTrigger}><Button disabled={props.pending()} onPress={() => open("delete")}><Text>Delete Agent</Text></Button></If>
-    <If when={action() !== null}><View class="gap-2 rounded-(--radius) border border-border p-3">
+    <If when={props.action === "create"} else={
+      <PanelAction tone="danger" class="self-start" disabled={disabled()} onPress={() => open("delete")}>
+        <Text class="text-destructive">{label("删除智能体", "Delete Agent")}</Text>
+      </PanelAction>
+    }>
+      <PanelAction tone="primary" class="justify-center" disabled={disabled()} onPress={() => open("create")}
+        accessibilityLabel={label("新建智能体", "New Agent")} accessibilityState={{ expanded: action() === "create" }}>
+        <Text class="text-primary-foreground">{label("＋ 新建智能体", "＋ New Agent")}</Text>
+      </PanelAction>
+    </If>
+    <If when={action() !== null}><SettingsGroup>
       <If when={action() === "create"}>
-        <Input value={id()} onChange={({ value }) => id.set(value)} readonly={props.pending() || busy()} accessibilityLabel="New Agent ID" placeholder="Agent ID" />
-        <View class="flex-row flex-wrap gap-2">{archetypes.map((kind) => <Button disabled={props.pending() || busy() || archetype() === kind} onPress={() => archetype.set(kind)}><Text>{kind}</Text></Button>)}</View>
-        <Input value={name()} onChange={({ value }) => name.set(value)} readonly={props.pending() || busy()} accessibilityLabel="Agent name" placeholder="Agent name" />
-        <View class="flex-row gap-2">
-          <Button disabled={props.pending() || busy()} onPress={() => action.set(null)}><Text>Cancel</Text></Button>
-          <Button disabled={props.pending() || busy() || !id().trim()} onPress={() => void submit()}><Text>{busy() ? "Creating…" : "Create Agent"}</Text></Button>
-        </View>
+        <PanelInput value={id()} onChange={({ value }) => id.set(value)} readonly={disabled()}
+          accessibilityLabel={label("新智能体 ID", "New Agent ID")} placeholder={label("智能体 ID", "Agent ID")} />
+        <PanelInput value={name()} onChange={({ value }) => name.set(value)} readonly={disabled()}
+          accessibilityLabel={label("智能体名称", "Agent name")} placeholder={label("智能体名称", "Agent name")} />
+        <SettingsSelect label={label("智能体模板", "Agent template")} value={archetype()} disabled={disabled()}
+          items={archetypes.map((kind) => ({ value: kind, title: label({ assistant: "助手", expert: "专家", maker: "创作者", companion: "伙伴" }[kind], kind) }))}
+          onChange={(value) => { const next = archetypes.find((kind) => kind === value); if (next) archetype.set(next); }} />
       </If>
       <If when={action() === "delete"}>
-        <Text>Delete {props.agent?.name || props.agent?.id} and move its workspace to trash?</Text>
-        <View class="flex-row gap-2">
-          <Button disabled={props.pending() || busy()} onPress={() => action.set(null)}><Text>Cancel</Text></Button>
-          <Button disabled={props.pending() || busy()} onPress={() => void submit()}><Text>{busy() ? "Deleting…" : "Confirm deletion"}</Text></Button>
-        </View>
+        <Text>{label(`删除 ${displayName()} 并将其工作区移至废纸篓？`, `Delete ${displayName()} and move its workspace to trash?`)}</Text>
       </If>
-    </View></If>
+      <View class="flex-row flex-wrap justify-end gap-2">
+        <PanelAction disabled={disabled()} onPress={() => action.set(null)}><Text>{label("取消", "Cancel")}</Text></PanelAction>
+        <PanelAction tone={action() === "create" ? "primary" : "danger"}
+          disabled={disabled() || (action() === "create" && !id().trim())} onPress={() => void submit()}>
+          <Text class={action() === "create" ? "text-primary-foreground" : "text-destructive"}>
+            {action() === "create" ? busy() ? label("正在创建…", "Creating…") : label("创建智能体", "Create Agent")
+              : busy() ? label("正在删除…", "Deleting…") : label("确认删除", "Confirm deletion")}
+          </Text>
+        </PanelAction>
+      </View>
+    </SettingsGroup></If>
   </View>;
 }

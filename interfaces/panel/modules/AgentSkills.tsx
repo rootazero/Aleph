@@ -1,20 +1,23 @@
 import { cleanup, List, signal, Text, View } from "nsh";
-import { Button } from "nsh/base";
-import { PanelInput } from "../shell/panelLook";
+import { Checkbox } from "nsh/base";
+import { ListFilter } from "../shell/ListFilter";
+import { modelSettingsCheck, modelSettingsIndicator } from "../shell/ModelSettingsLayout";
+import { PanelAction } from "../shell/panelLook";
+import { SettingsBadge } from "../shell/SettingsRows";
 import { type PanelSdk, RpcError } from "../shell/sdk";
 import { newIdempotencyKey } from "./chatIdempotency";
 
 type Skill = { id: string; name: string; description: string };
 type Catalogue = { skills: Skill[]; catalog?: "ready" | "dormant" | "disabled" | "unavailable" };
 
-const catalogueStatus = {
-  dormant: "The Skills provider is dormant. Refresh to start it.",
-  disabled: "The Skills provider is disabled.",
-  unavailable: "The Skills provider is unavailable.",
-};
-
-export function AgentSkills(props: { sdk: PanelSdk; agentId: string }) {
+export function AgentSkills(props: { sdk: PanelSdk; agentId: string; chinese: () => boolean }) {
   const { sdk, agentId } = props;
+  const label = (zh: string, en: string) => props.chinese() ? zh : en;
+  const catalogueStatus = {
+    dormant: () => label("技能服务处于休眠。刷新可启动服务。", "The Skills provider is dormant. Refresh to start it."),
+    disabled: () => label("技能服务已禁用。", "The Skills provider is disabled."),
+    unavailable: () => label("技能服务不可用。", "The Skills provider is unavailable."),
+  };
   const skills = signal<Skill[] | null>(null);
   const baseline = signal<string[]>([]);
   const disabled = signal<string[]>([]);
@@ -37,7 +40,7 @@ export function AgentSkills(props: { sdk: PanelSdk; agentId: string }) {
 
   function showError(cause: unknown, fallback: string) {
     error.set(cause instanceof RpcError && cause.code === -32000
-      ? "Agent skill configuration requires administrator permission."
+      ? label("需要管理员权限才能配置智能体技能。", "Agent skill configuration requires administrator permission.")
       : fallback);
   }
 
@@ -52,7 +55,7 @@ export function AgentSkills(props: { sdk: PanelSdk; agentId: string }) {
       const [catalog, blacklist] = await Promise.all([query as Promise<Catalogue>, readBlacklist()]);
       if (current !== operation || !sdk.active()) return;
       if (catalog.catalog && catalog.catalog !== "ready") {
-        error.set(catalogueStatus[catalog.catalog]);
+        error.set(catalogueStatus[catalog.catalog]());
         return;
       }
       if (!Array.isArray(catalog.skills)) throw new Error("Invalid skills catalogue");
@@ -60,7 +63,7 @@ export function AgentSkills(props: { sdk: PanelSdk; agentId: string }) {
       disabled.set(blacklist);
       skills.set(catalog.skills);
     } catch (cause) {
-      if (current === operation && sdk.active()) showError(cause, "Could not load Agent skills.");
+      if (current === operation && sdk.active()) showError(cause, label("无法加载智能体技能。", "Could not load Agent skills."));
     } finally {
       if (current === operation && sdk.active()) busy.set(false);
     }
@@ -92,9 +95,9 @@ export function AgentSkills(props: { sdk: PanelSdk; agentId: string }) {
       baseline.set(stored);
       disabled.set(stored);
       saved.set(stored.length === draft.length && draft.every((id) => stored.includes(id)));
-      if (!saved()) error.set("Reloaded the current Agent configuration.");
+      if (!saved()) error.set(label("已重新加载当前智能体配置。", "Reloaded the current Agent configuration."));
     } catch (cause) {
-      if (current === operation && sdk.active()) showError(cause, "Could not confirm the saved skill configuration.");
+      if (current === operation && sdk.active()) showError(cause, label("未能确认技能配置已保存。", "Could not confirm the saved skill configuration."));
     } finally {
       if (current === operation && sdk.active()) busy.set(false);
     }
@@ -106,28 +109,37 @@ export function AgentSkills(props: { sdk: PanelSdk; agentId: string }) {
   }
 
   void load();
-  return <View class="flex-1 gap-2">
+  return <View class="flex-1 min-h-0 gap-2">
     <If when={error()}><Text class="text-destructive">{error()}</Text></If>
     <If when={skills() !== null} else={<If when={busy()} else={
-      <Button onPress={() => void load(true)}><Text>Refresh skills</Text></Button>
-    }><Text class="text-muted-foreground">Loading Agent skills…</Text></If>}>
-      <PanelInput value={filter()} onChange={({ value }) => filter.set(value)} placeholder="Find skills" accessibilityLabel="Find Agent skills" />
-      <List each={visibleSkills()} class="flex-1" keyExtractor={(skill) => skill.id}
-        empty={<Text class="text-muted-foreground">No matching skills</Text>}>
-        {(skill) => <View class="flex-row items-center gap-2 border-b border-border px-2 py-3">
-          <View class="flex-1 gap-1">
-            <Text class="text-foreground">{skill().name || skill().id}</Text>
-            <Text class="text-muted-foreground">{skill().description}</Text>
-          </View>
-          <Button disabled={busy()} onPress={() => toggle(skill().id)}
-            accessibilityLabel={`${disabled().includes(skill().id) ? "Allow" : "Disable"} ${skill().name || skill().id}`}>
-            <Text>{disabled().includes(skill().id) ? "Disabled" : "Allowed"}</Text>
-          </Button>
-        </View>}
-      </List>
+      <PanelAction class="self-start" onPress={() => void load(true)}><Text>{label("刷新技能", "Refresh skills")}</Text></PanelAction>
+    }><Text class="text-muted-foreground">{label("正在加载智能体技能…", "Loading Agent skills…")}</Text></If>}>
       <View class="flex-row items-center gap-2">
-        <Button disabled={busy() || !changed()} onPress={() => void save()}><Text>{busy() ? "Saving…" : "Save skills"}</Text></Button>
-        <If when={saved()}><Text class="text-muted-foreground">Agent skill configuration saved.</Text></If>
+        <ListFilter class="flex-1" label={label("搜索智能体技能", "Find Agent skills")} value={filter} onChange={filter.set} />
+        <PanelAction disabled={busy() || changed()} onPress={() => void load(true)}><Text>{label("刷新技能", "Refresh skills")}</Text></PanelAction>
+      </View>
+      <List each={visibleSkills()} class="flex-1" keyExtractor={(skill) => skill.id}
+        empty={<Text class="text-muted-foreground">{filter().trim()
+          ? label("没有匹配的技能", "No matching skills") : label("没有可配置的技能", "No skills to configure")}</Text>}>
+        {(skill) => {
+          const name = () => skill().name || skill().id;
+          const denied = () => disabled().includes(skill().id);
+          return <Checkbox class={`${modelSettingsCheck} mb-1`} indicatorClass={modelSettingsIndicator}
+            checked={!denied()} disabled={busy()} onChange={() => toggle(skill().id)}
+            accessibilityLabel={denied() ? label(`允许 ${name()}`, `Allow ${name()}`) : label(`禁用 ${name()}`, `Disable ${name()}`)}>
+            <View class="min-w-0 flex-1 gap-1">
+              <Text class="font-semibold text-foreground">{name()}</Text>
+              <If when={skill().description}><Text class="text-sm text-muted-foreground">{skill().description}</Text></If>
+            </View>
+            <SettingsBadge label={denied() ? label("已禁用", "Disabled") : label("允许", "Allowed")} tone={denied() ? undefined : "positive"} />
+          </Checkbox>;
+        }}
+      </List>
+      <If when={saved()}><Text class="text-primary">{label("已保存智能体技能配置。", "Agent skill configuration saved.")}</Text></If>
+      <View class="flex-row justify-end gap-2 border-t border-border pt-3">
+        <PanelAction tone="primary" busy={busy()} disabled={busy() || !changed()} onPress={() => void save()}>
+          <Text class="text-primary-foreground">{busy() ? label("正在保存…", "Saving…") : label("保存技能", "Save skills")}</Text>
+        </PanelAction>
       </View>
     </If>
   </View>;

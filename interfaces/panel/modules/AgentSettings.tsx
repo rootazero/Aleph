@@ -1,7 +1,9 @@
-import { Scroll, signal, Text, View } from "nsh";
-import { Button, Checkbox, Input, Radio, RadioGroup } from "nsh/base";
-import { PANEL_CONTROL, PANEL_FIELD } from "../shell/panelLook";
-import { modelSettingsCheck, modelSettingsIndicator, modelSettingsSave } from "../shell/ModelSettingsLayout";
+import { horizontalSizeClass, Scroll, signal, Text, View } from "nsh";
+import { Checkbox } from "nsh/base";
+import { PanelAction, PanelInput } from "../shell/panelLook";
+import { modelSettingsCheck, modelSettingsIndicator } from "../shell/ModelSettingsLayout";
+import { SettingsGroup } from "../shell/SettingsControls";
+import { SettingsSelect } from "../shell/SettingsSelect";
 import { type PanelSdk, RpcError } from "../shell/sdk";
 
 type ModelRef = { provider: string; model: string };
@@ -53,6 +55,7 @@ export function createAgentSettingsState(props: {
   sdk: Pick<PanelSdk, "active" | "invoke">;
   definition: AgentDefinition;
   options: ReturnType<typeof createAgentOptions>;
+  chinese: () => boolean;
   beginWrite: () => boolean;
   endWrite: () => void;
   onConfirmed: (definition: AgentDefinition) => void;
@@ -69,13 +72,10 @@ export function createAgentSettingsState(props: {
   let optionsPromise: Promise<void> | null = null;
   const loading = signal(true);
   const saving = signal(false);
-  const status = signal<string | null>(null);
+  const status = signal<{ message: string; error?: boolean } | null>(null);
   const acknowledged = signal<{ patch: Patch; allowedUsersAppliedLive?: boolean } | null>(null);
   const active = () => props.active() && sdk.active();
-  const modelChecked = (model: ModelRef | null) => {
-    const current = selectedModel();
-    return matchesModel(current === undefined ? baseline().model : current ?? undefined, model);
-  };
+  const label = (zh: string, en: string) => props.chinese() ? zh : en;
 
   async function loadOptions() {
     if (modelOptions() !== null && principals() !== null) { loading.set(false); return; }
@@ -142,12 +142,16 @@ export function createAgentSettingsState(props: {
       props.onConfirmed(confirmed);
       acceptDefinition(confirmed);
       acknowledged.set(null);
-      const messages = ["Agent settings saved."];
-      if (changes.identity || changes.model !== undefined) messages.push("Restart the Gateway to apply identity and model changes.");
-      if (changes.allowed_users) messages.push(receipt.allowedUsersAppliedLive ? "Agent access updated for new runs." : "Restart the Gateway to apply Agent access changes.");
-      status.set(messages.join(" "));
+      const messages = [label("智能体设置已保存。", "Agent settings saved.")];
+      if (changes.name !== undefined || changes.identity || changes.model !== undefined) {
+        messages.push(label("重启 Gateway 以应用身份和模型变更。", "Restart the Gateway to apply identity and model changes."));
+      }
+      if (changes.allowed_users) messages.push(receipt.allowedUsersAppliedLive
+        ? label("智能体访问权限已应用于新的运行。", "Agent access updated for new runs.")
+        : label("重启 Gateway 以应用智能体访问权限变更。", "Restart the Gateway to apply Agent access changes."));
+      status.set({ message: messages.join(props.chinese() ? "" : " ") });
     } catch {
-      if (active()) status.set("Agent settings saved. Could not confirm the current values.");
+      if (active()) status.set({ error: true, message: label("智能体设置已保存，但无法确认当前值。", "Agent settings saved. Could not confirm the current values.") });
     } finally {
       if (active()) saving.set(false);
       if (!admitted) props.endWrite();
@@ -171,65 +175,131 @@ export function createAgentSettingsState(props: {
       if (result.success !== true) throw new Error("Update unconfirmed");
       acknowledged.set({ patch: changes, allowedUsersAppliedLive: result.allowed_users_applied_live });
     } catch (error) {
-      if (active()) status.set(error instanceof RpcError && error.code === -32000 ? "Agent settings require administrator permission." : "Could not save Agent settings.");
+      if (active()) status.set({ error: true, message: error instanceof RpcError && error.code === -32000
+        ? label("需要管理员权限才能修改智能体设置。", "Agent settings require administrator permission.")
+        : label("无法保存智能体设置。", "Could not save Agent settings.") });
     } finally { if (active()) saving.set(false); }
     if (active() && acknowledged()) await confirmReadBack(true);
   }
 
   const locked = () => saving() || acknowledged() !== null;
   void loadOptions();
-  return { loadOptions, acceptDefinition, name, description, emoji, baseline, users, selectedModel, modelOptions, principals, loading, saving, status, acknowledged, modelChecked, patch, save, confirmReadBack, locked };
+  return { loadOptions, acceptDefinition, name, description, emoji, baseline, users, selectedModel, modelOptions, principals, loading, saving, status, acknowledged, patch, save, confirmReadBack, locked };
 }
 
-export function AgentSettings(props: { state: ReturnType<typeof createAgentSettingsState>; pending: () => boolean }) {
-  const { name, description, emoji, baseline, users, selectedModel, modelOptions, principals, loading, status, acknowledged, modelChecked, patch, save, confirmReadBack, locked } = props.state;
+export function AgentSettings(props: {
+  state: ReturnType<typeof createAgentSettingsState>;
+  pending: () => boolean;
+  chinese: () => boolean;
+}) {
+  const { name, description, emoji, baseline, users, selectedModel, modelOptions, principals, loading, status, acknowledged, patch, save, confirmReadBack, locked } = props.state;
+  const label = (zh: string, en: string) => props.chinese() ? zh : en;
+  const modelKey = (reference: ModelRef) => JSON.stringify([reference.provider, reference.model]);
+  const defaultModel = label("继承系统默认模型", "Inherit system default");
+  const currentModel = () => selectedModel() === undefined ? baseline().model : selectedModel();
+  const modelValue = () => {
+    const model = currentModel();
+    return typeof model === "string" ? "legacy" : model ? modelKey(model) : "default";
+  };
+  const unavailableModel = () => {
+    const model = currentModel();
+    if (typeof model === "string") return model;
+    if (model && modelOptions() && !modelOptions()?.some((option) => matchesModel(model, option.reference))) {
+      return `${model.provider} / ${model.model}`;
+    }
+    return null;
+  };
+  const roster = () => {
+    const known = principals() ?? [];
+    const ids = new Set(known.map((user) => user.user_id));
+    return [...known.map((user) => ({ ...user, unknown: false })),
+      ...(baseline().allowed_users ?? []).filter((id) => !ids.has(id)).map((id) => ({
+        user_id: id, display_name: id, status: "unknown", unknown: true,
+      }))];
+  };
+
   void props.state.loadOptions();
-  return <Scroll class="flex-1" scrollbar>
-    <View class="gap-3">
-      <Text class="font-semibold text-foreground">Agent settings</Text>
-      <Text class="text-foreground">Agent name</Text>
-      <Input class={PANEL_FIELD} accessibilityLabel="Agent name" value={name()} onChange={({ value }) => name.set(value)} disabled={locked()} />
-      <Text class="text-foreground">Emoji</Text>
-      <Input class={PANEL_FIELD} accessibilityLabel="Agent emoji" value={emoji()} onChange={({ value }) => emoji.set(value)} disabled={locked()} />
-      <Text class="text-foreground">Description</Text>
-      <Input class={PANEL_FIELD} accessibilityLabel="Agent description" value={description()} onChange={({ value }) => description.set(value)} disabled={locked()} />
-      <Text class="font-semibold text-foreground">Primary model</Text>
-      <If when={baseline().model && !modelOptions()?.some((option) => matchesModel(baseline().model, option.reference))}>
-        <Text class="text-muted-foreground">Unavailable model: {typeof baseline().model === "string" ? baseline().model as string : `${(baseline().model as ModelRef)?.provider} / ${(baseline().model as ModelRef)?.model}`}</Text>
-      </If>
-      <If when={modelOptions()} else={<Text class="text-muted-foreground">{loading() ? "Loading configured models…" : "Configured models are unavailable."}</Text>}>
-        {(options) => <RadioGroup accessibilityLabel="Primary model" class="gap-2">
-          <Radio class={`${PANEL_CONTROL} flex-row items-center gap-2 checked:border-primary checked:bg-accent`} checked={modelChecked(null)} accessibilityLabel="System default model" onChange={({ checked }) => { if (checked) selectedModel.set(null); }} disabled={locked()}>
-            <Text>System default</Text>
-          </Radio>
-          <Each of={options()} key={(option) => JSON.stringify(option.reference)}>
-            {(option) => <Radio class={`${PANEL_CONTROL} flex-row items-center gap-2 checked:border-primary checked:bg-accent`} checked={modelChecked(option().reference)} accessibilityLabel={option().label} onChange={({ checked }) => {
-              if (checked) selectedModel.set(option().reference);
-            }} disabled={locked()}><Text>{option().label}</Text></Radio>}
-          </Each>
-        </RadioGroup>}
-      </If>
-      <Text class="font-semibold text-foreground">Who can start runs as this Agent</Text>
-      <If when={principals()} else={<Text class="text-muted-foreground">{loading() ? "Loading users…" : "User roster is unavailable."}</Text>}>
-        {(roster) => <View class="gap-2">
-          <If when={users().length === 0}><Text class="text-muted-foreground">All authenticated users</Text></If>
-          <Each of={[...roster(), ...[...new Set([...(baseline().allowed_users ?? []), ...users()])]
-            .filter((id) => !roster().some((user) => user.user_id === id))
-            .map((id) => ({ user_id: id, display_name: id, status: "unknown" }))]} key={(user) => user.user_id}>
-            {(user) => <Checkbox class={modelSettingsCheck} indicatorClass={modelSettingsIndicator} checked={users().includes(user().user_id)} disabled={locked() ||
-              (user().status !== "active" && !users().includes(user().user_id))}
+  return <View class="flex-1 min-h-0 gap-2">
+    <Scroll class="flex-1 min-h-0" scrollbar>
+      <View class="gap-3">
+      <SettingsGroup title={label("身份信息", "Identity")}>
+        <Text class="text-sm text-muted-foreground">{label("智能体 ID", "Agent ID")}</Text>
+        <PanelInput accessibilityLabel={label("智能体 ID", "Agent ID")} value={baseline().id} readonly selectTextOnFocus class="font-mono" />
+        <View class={horizontalSizeClass() === "compact" ? "gap-2" : "flex-row gap-3"}>
+          <View class="min-w-0 flex-1 gap-1">
+            <Text>{label("名称", "Agent name")}</Text>
+            <PanelInput accessibilityLabel={label("智能体名称", "Agent name")} placeholder={label("智能体名称", "Agent name")}
+              value={name()} onChange={({ value }) => name.set(value)} readonly={locked()} />
+          </View>
+          <View class="min-w-0 flex-1 gap-1">
+            <Text>{label("表情", "Emoji")}</Text>
+            <PanelInput accessibilityLabel={label("智能体表情", "Agent emoji")} placeholder="🤖"
+              value={emoji()} onChange={({ value }) => emoji.set(value)} readonly={locked()} />
+          </View>
+        </View>
+        <Text>{label("描述", "Description")}</Text>
+        <PanelInput accessibilityLabel={label("智能体描述", "Agent description")}
+          placeholder={label("用一句话说明此智能体的职责", "Describe this Agent in a few words")}
+          value={description()} onChange={({ value }) => description.set(value)} readonly={locked()}
+          class="min-h-16" multiline submitBehavior="newline" autoCorrect={false} autoCapitalize="none" />
+      </SettingsGroup>
+        <SettingsGroup title={label("模型配置", "Model Configuration")}>
+          <Text>{label("主模型", "Primary model")}</Text>
+          <SettingsSelect label={label("主模型", "Primary model")} value={modelValue()}
+            placeholder={unavailableModel() && modelValue() !== "legacy" ? unavailableModel()! : defaultModel}
+            items={[{ value: "default", title: defaultModel },
+              ...(modelOptions() ?? []).map((option) => ({ value: modelKey(option.reference), title: option.label }))]}
+            disabled={locked()} onChange={(value) => {
+              if (value === "default") selectedModel.set(null);
+              else {
+                const choice = modelOptions()?.find((option) => modelKey(option.reference) === value);
+                if (choice) selectedModel.set(choice.reference);
+              }
+            }} />
+          <If when={unavailableModel()}>{(model) => <Text class="text-sm text-muted-foreground">
+            {label(`不可用的模型：${model()}`, `Unavailable model: ${model()}`)}
+          </Text>}</If>
+          <If when={modelOptions() === null}>
+            <Text class="text-sm text-muted-foreground">{loading() ? label("正在加载已配置模型…", "Loading configured models…")
+              : label("无法获取已配置模型。", "Configured models are unavailable.")}</Text>
+          </If>
+        </SettingsGroup>
+        <SettingsGroup title={label("谁可以用此智能体发起运行", "Who can start runs as this Agent")}>
+          <Text class="text-sm text-muted-foreground">{users().length === 0
+            ? label("所有已认证用户", "All authenticated users")
+            : label("仅名单内的已认证用户可以发起运行。", "Only authenticated users on this list can start runs.")}</Text>
+          <If when={principals() === null}>
+            <Text class="text-sm text-muted-foreground">{loading() ? label("正在加载用户…", "Loading users…")
+              : label("无法获取用户目录。", "User roster is unavailable.")}</Text>
+          </If>
+          <If when={principals()?.length === 0}><Text class="text-sm text-muted-foreground">
+            {label("用户目录为空。使用 al users create <name> 创建用户。", "The user roster is empty. Use al users create <name> to create a user.")}
+          </Text></If>
+          <Each of={roster()} key={(user) => user.user_id}>
+            {(user) => <Checkbox class={modelSettingsCheck} indicatorClass={modelSettingsIndicator}
+              checked={users().includes(user().user_id)}
+              disabled={locked() || (!user().unknown && user().status !== "active" && !users().includes(user().user_id))}
               accessibilityLabel={user().display_name} onChange={({ checked }) => {
                 const id = user().user_id;
                 users.update((current) => checked ? [...current.filter((value) => value !== id), id] : current.filter((value) => value !== id));
-              }}><Text>{user().display_name}{user().status === "active" ? "" : ` (${user().status})`}</Text></Checkbox>}
+              }}><Text class={user().unknown ? "text-muted-foreground" : "text-foreground"}>{user().unknown
+                ? label(`${user().user_id} · 用户目录中无此主体`, `${user().user_id} · Unknown principal`)
+                : `${user().display_name} (${user().user_id})${user().status === "active" ? "" : ` · ${user().status}`}`}</Text></Checkbox>}
           </Each>
-        </View>}
-      </If>
-      <If when={status()}><Text class="text-foreground">{status()}</Text></If>
-      <View class="flex-row gap-2">
-        <Button class={modelSettingsSave} onPress={() => void save()} disabled={props.pending() || locked() || !Object.keys(patch()).length}><Text class="text-primary-foreground">Save Agent settings</Text></Button>
-        <If when={acknowledged()}><Button class={PANEL_CONTROL} accessibilityLabel="Retry Agent settings confirmation" disabled={props.pending() || props.state.saving()} onPress={() => void confirmReadBack()}><Text>Retry Agent settings confirmation</Text></Button></If>
+        </SettingsGroup>
       </View>
+    </Scroll>
+    <If when={status()}>{(feedback) => <Text class={feedback().error ? "text-destructive" : "text-primary"}>{feedback().message}</Text>}</If>
+    <View class="flex-row flex-wrap justify-end gap-2 border-t border-border pt-3">
+      <PanelAction tone="primary" busy={props.state.saving()} onPress={() => void save()}
+        disabled={props.pending() || locked() || !Object.keys(patch()).length}>
+        <Text class="text-primary-foreground">{label("保存智能体设置", "Save Agent settings")}</Text>
+      </PanelAction>
+      <If when={acknowledged()}>
+        <PanelAction disabled={props.pending() || props.state.saving()} onPress={() => void confirmReadBack()}>
+          <Text>{label("重试确认智能体设置", "Retry Agent settings confirmation")}</Text>
+        </PanelAction>
+      </If>
     </View>
-  </Scroll>;
+  </View>;
 }

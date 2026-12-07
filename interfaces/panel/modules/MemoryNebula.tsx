@@ -63,7 +63,7 @@ export function MemoryNebula(props: {
   route?: () => PanelRoute | null;
   chinese: () => boolean;
   registerFilterFocus: FilterFocusRegistration;
-  setSidebarContent?: (content: (() => JSX.Element) | null) => void;
+  publishSidebar?: (render: () => JSX.Element) => () => void;
   openMemorySettings: () => void;
 }) {
   const view = signal<MemoryView>("galaxy");
@@ -429,10 +429,8 @@ export function MemoryNebula(props: {
     <NavigationRow label={label("记忆设置", "Memory settings")} onPress={props.openMemorySettings} />
   </View>;
   effect(() => {
-    const publish = props.setSidebarContent;
-    if (!publish || compact()) return;
-    publish(sidebar);
-    return () => publish(null);
+    const publish = props.publishSidebar;
+    if (publish && !compact()) return publish(sidebar);
   });
   effect(() => {
     const route = props.route?.();
@@ -659,7 +657,7 @@ export function MemoryNebula(props: {
   );
 
   return <View class={compact() ? "flex-1 min-h-0" : "flex-1 min-h-0 flex-row"}>
-    <If when={!props.setSidebarContent || compact()}>
+    <If when={!props.publishSidebar || compact()}>
       <If when={!compact()} else={<If when={!detailOnly()}>
         <Button accessibilityLabel={label("记忆菜单", "Memory menu")} accessibilityState={{ expanded: menuOpen() }}
           onPress={() => menuOpen.update((open) => !open)} class="items-start px-4 py-2">
