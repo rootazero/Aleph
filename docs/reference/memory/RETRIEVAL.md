@@ -304,6 +304,8 @@ Until 2026-08-05 the set was spelled out in five places and stopped at {768, 102
 
 **Embed freshness.** `notes_vec_map` carries `embedded_hash` + `embedded_at`: the note's `content_hash` at the moment its vector was computed. Embed-on-write logs and swallows its failures by design (the note is already on disk), so without this nothing could tell a current vector from one left behind by a network blip, and `reembed_all` had to redo the whole corpus to be sure. `NoteStore::stale_vector_paths` is the read side; `reembed_all` skips fresh notes and `full_rebuild` reports `IndexStats.stale_vectors`. An empty hash means provenance unknown and reads as stale, so a caller that cannot vouch for what it embedded errs toward re-embedding. The skip is suppressed whenever the embedding **signature** (provider + model + dimension) changed: an equal content hash then says the text is unchanged, which is not the question once the vector space itself has moved.
 
+**Re-embedding after a provider change / 切换服务商后的重嵌入**。保存当前服务商或连接配置后，重启 Gateway 以加载新设置，然后启动重嵌入。迁移开始改写向量前，Core 把旧签名标记为未完成。只有完整成功的迁移才保存启动时的服务商签名。模型切换中取消、进程中断或部分失败后，重试会重建全部向量，切回原模型也适用。 / After saving an active provider or its connection settings, restart the Gateway to load the settings and then run re-embedding. Before rewriting vectors for a different provider signature, Core marks the previous signature incomplete. A fully successful migration records the provider signature resolved at start. A retry after cancellation, interruption, or partial failure during a provider switch rebuilds all vectors, including when switching back to the original model. [Gateway API / 网关接口](../GATEWAY.md#memory-methods)
+
 ## 9. Context Assembly
 
 ### 9.1 Context budget trimming
