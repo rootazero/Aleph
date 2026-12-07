@@ -1017,6 +1017,39 @@ test("Dashboard usage coalesces run updates without reloading teams", async () =
   expect(rpcCalls(app, "teams.usage")).toBe(usageReads);
 });
 
+test("Dashboard manual usage refresh waits for its queued slot read", async () => {
+  let slotReads = 0;
+  let laneReads = 0;
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const app = await openPanel({ host: { handlers: gateway({
+    "gateway.metrics.run_concurrency": async () => {
+      const slots = ++slotReads;
+      if (slots === 2) await held;
+      return { run_concurrency: { global_in_use: slots, global_total: 4, per_agent_cap: 2, waiting: 0 } };
+    },
+    "gateway.metrics.lanes": () => ({
+      lanes: [{ lane: "query", shared_total: 4, shared_available: 4 - ++laneReads }],
+    }),
+  }) } });
+  await app.press("label:Open usage");
+  await app.waitFor("1 / 4 slots in use");
+  await app.waitFor("Shared · 1 / 4");
+  const notification = app.host.send("aleph.event", { topic: "stream.run_accepted", data: { run_id: "fixture-run" } });
+  try {
+    await app.waitUntil(() => slotReads === 2);
+    await app.press("Refresh usage");
+    await app.waitFor("Shared · 2 / 4");
+    await app.waitFor("Checking usage…");
+    expect(slotReads).toBe(2);
+  } finally {
+    release();
+    await notification;
+  }
+  await app.waitFor("3 / 4 slots in use");
+  expect(slotReads).toBe(3);
+});
+
 const queuedSessions = (perSession: { session_key: string; depth: number }[], sessions = [
   { key: "s-1", label: "Release notes", message_count: 3 },
   { key: "s-2", label: "Build notes", message_count: 5 },
