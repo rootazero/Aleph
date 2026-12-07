@@ -168,7 +168,7 @@ async function run(fixturePath) {
     console.log('STOP_GATEWAY');
     const answer = await lines.next();
     assert.equal(answer.value, 'stopped');
-    await page.getByText('Disconnected from Aleph').waitFor({ timeout: 60000 });
+    await page.getByText('Gateway disconnected', { exact: true }).first().waitFor({ timeout: 60000 });
     await settingsPage(page, 'Appearance').click();
     await page.getByLabel('Mode light', { exact: true }).click();
     await page.waitForTimeout(300);

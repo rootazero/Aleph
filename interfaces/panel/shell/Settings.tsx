@@ -95,14 +95,15 @@ export function Settings(props: {
   const modelWidth = signal(0);
   const modelWide = () => modelWidth() >= 690 * Math.max(1, props.prefs().fontFactor ?? 1);
   const section = props.section();
-  if (sdk && (section === "acp" || section === "providers" || section === "generation-providers" || section === "reranking-providers" || section === "embedding-providers")) {
+  if (sdk && (section === "search" || section === "acp" || section === "providers" || section === "generation-providers" || section === "reranking-providers" || section === "embedding-providers")) {
     const presentation = { sdk, chinese: props.chinese, wide: modelWide };
     return <View class="min-h-0 flex-1" onLayout={({ bounds }) => modelWidth.set(bounds.size.width)}>
       <If when={!props.sidebarVisible()}>
         <SettingsButton class="ml-6 mt-3 self-start" label={props.chinese() ? "返回设置" : "Back to Settings"}
           onPress={() => props.openSection("all")} />
       </If>
-      {section === "acp" ? <GatewayAcp {...presentation} capabilitySettings={capabilities} />
+      {section === "search" ? <GatewaySearch {...presentation} />
+        : section === "acp" ? <GatewayAcp {...presentation} capabilitySettings={capabilities} />
         : section === "providers" ? <GatewayProviders {...presentation} />
         : section === "generation-providers" ? <GatewayGeneration {...presentation} />
         : section === "reranking-providers" ? <GatewayReranking {...presentation} />
@@ -167,9 +168,6 @@ export function Settings(props: {
         </If>
         <If when={sdk && shows("mcp")}>
           {() => sdk && <GatewayMcp sdk={sdk} capabilities={capabilities} chinese={props.chinese} />}
-        </If>
-        <If when={sdk && shows("search")}>
-          {() => sdk && <GatewaySearch sdk={sdk} />}
         </If>
         <If when={sdk && shows("policies")}>
           {() => sdk && <GatewayPolicies sdk={sdk} chinese={props.chinese} />}

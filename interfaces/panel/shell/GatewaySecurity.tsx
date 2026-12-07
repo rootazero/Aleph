@@ -149,7 +149,7 @@ export function GatewaySecurity(props: { sdk: PanelSdk; chinese?: () => boolean 
         <SecurityField label="Blocked hosts" value={current().blocked} disabled={editingDisabled()} multiline={true}
           change={blocked => change({ blocked })} />
       </SettingsGroup>
-      <GatewaySecurityEditors draft={current()} disabled={editingDisabled()} errors={errors()} nextKey={nextKey} change={change} />
+      <GatewaySecurityEditors t={t} draft={current()} disabled={editingDisabled()} errors={errors()} nextKey={nextKey} change={change} />
       <SettingsRow>
         <SettingsButton label={t("Reset security draft", "重置安全设置草稿")} disabled={editingDisabled() || !dirty()}
           onPress={resetDraft} />

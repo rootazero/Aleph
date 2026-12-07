@@ -4,7 +4,7 @@ import { batch, cleanup, effect, horizontalSizeClass, Image, platform, Scroll, s
 import { Button, Input } from "nsh/base";
 import { ChatModel } from "aleph/panel";
 import type { DiffViewMode } from "../shell/prefs";
-import { PANEL_CARD, PANEL_CONTROL, PanelTabs } from "../shell/panelLook";
+import { PANEL_CARD, PANEL_CONTROL, PANEL_FIELD, PanelTabs } from "../shell/panelLook";
 import { WorkspacePane } from "../shell/WorkspacePane";
 import { HOST_UNAVAILABLE, RESOURCE_NOT_FOUND, SESSION_BUSY, type PanelEvent, type PanelSdk, RpcError } from "../shell/sdk";
 import { TranscriptList } from "./chat/TranscriptList";
@@ -36,7 +36,7 @@ import { ComposerPopover, composerActionClass } from "./chat/ComposerPopover";
 import { ComposerProjects } from "./chat/ComposerProjects";
 import { Voice } from "./Voice";
 import { createExecutionApprovals, ExecutionApprovalList } from "./chat/ExecutionApprovals";
-import { createDraftAttachments, draftAttachmentImage, draftAttachmentName, draftAttachmentPayload } from "./chat/draftAttachments";
+import { ATTACHMENT_LIMIT_ERROR, attachmentsWithinLimit, encodedAttachmentsWithinLimit, createDraftAttachments, type DraftFile, draftAttachmentImage, draftAttachmentName, draftAttachmentPayload } from "./chat/draftAttachments";
 import { pinTrayArtifact, pinTrayDraft, WorkspaceTray } from "./chat/WorkspaceTray";
 import { Questionnaire } from "./chat/Questionnaire";
 import { useClarification } from "./chat/clarification";
@@ -187,6 +187,9 @@ export function Chat(props: {
   effect(() => props.rememberTeam?.(team()));
   const sessionKey = signal<string | null>((intent?.session_key as string | undefined) ?? null);
   const sessionTitle = signal<string | null>(typeof intent?.session_title === "string" ? intent.session_title : null);
+  // An agent link keeps the conversation and the composer; only the session list gains a filter.
+  const filterAgentId = signal(typeof intent?.filter_agent_id === "string" ? intent.filter_agent_id : null);
+  if (props.desktop && filterAgentId() !== null && !props.desktop.showSidebar()) props.desktop.toggleSidebar();
   let titleRequest = 0;
   let composer: InputRef | undefined;
   const focusComposer = () => requestAnimationFrame(() => {
@@ -269,9 +272,33 @@ export function Chat(props: {
   const notice = signal<string | null>(null);
   const draft = signal("");
   const dismissedCommandDraft = signal<string | null>(null);
-  const attachments = createDraftAttachments(sdk.active);
+  const attachments = createDraftAttachments(sdk.active, undefined, () => sdk.chatAttachmentReservations?.(sessionKey()) ?? []);
+  let observedSession = sessionKey();
+  let observedComposer = sdk.chatComposer(observedSession);
+  if (observedComposer) {
+    draft.set(observedComposer.text);
+    attachments.replace(observedComposer.files as DraftFile[]);
+  }
+  effect(() => {
+    const key = sessionKey();
+    const retained = sdk.chatComposer(key);
+    // Session changes restore explicitly; a refusal only merges the live draft.
+    if (key === observedSession && retained && retained !== observedComposer) {
+      batch(() => {
+        draft.set(retained.text);
+        if (retained.transferred && retained.transferFiles) attachments.transfer(retained.transferFiles);
+        else attachments.restoreSubmitted(retained.files as DraftFile[]);
+      });
+    }
+    observedSession = key;
+    observedComposer = retained;
+  });
+  effect(() => {
+    sdk.rememberChatComposer(sessionKey(), { text: draft(), files: attachments.files() });
+  });
+  const designPreviewOpen = signal(false);
   const desktopDrafts = new Map<string | null, {
-    text: string; files: ReturnType<typeof attachments.files>; mode: string | null; tier: string | null; memory: string | null;
+    mode: string | null; tier: string | null; memory: string | null;
   }>();
   const focusSessions = signal<{ search: boolean } | null>(null);
   const newChatAgent = signal<string | null>(null);
@@ -688,18 +715,22 @@ export function Chat(props: {
     firstMode = null;
     deferredModeRefresh = null;
     const previous = sessionKey();
+    if (previous !== key) {
+      sdk.rememberChatComposer(previous, { text: draft(), files: attachments.files() });
+    }
     if (props.desktop && previous !== key) {
       if (!force && (draft() || attachments.files().length || (!previous && (sessionMode() || sessionTier() || sessionMemory())))) {
         desktopDrafts.set(previous, {
-          text: draft(), files: attachments.files(), mode: sessionMode(), tier: sessionTier(), memory: sessionMemory(),
+          mode: sessionMode(), tier: sessionTier(), memory: sessionMemory(),
         });
       } else {
         desktopDrafts.delete(previous);
       }
     }
     const restored = desktopDrafts.get(key);
+    const retained = sdk.chatComposer(key);
     desktopDrafts.delete(key);
-    attachments.replace(restored?.files ?? []);
+    designPreviewOpen.set(false);
     companionComplete.set(false);
     composing = false;
     workspace.set(null);
@@ -712,6 +743,7 @@ export function Chat(props: {
       resetWindowRequests();
       scrolling.set(NO_SCROLLBACK);
       sessionKey.set(key);
+      attachments.replace((retained?.files as DraftFile[] | undefined) ?? []);
       sessionTitle.set(name);
       settling.set(null);
       immediateRow.set(null);
@@ -731,7 +763,7 @@ export function Chat(props: {
       limited.set(false);
       notice.set(null);
       modeHelp.set(null);
-      draft.set(restored?.text ?? "");
+      draft.set(retained?.text ?? "");
       selectedModel.set(null);
       reasoning.set(null);
       sessionMode.set(restored?.mode ?? null);
@@ -947,6 +979,16 @@ export function Chat(props: {
   const sendMessage = async (text: string, canvasAttachments?: CanvasAttachment[]): Promise<CanvasSendResult> => {
     if (!text || !canSend()) return "refused";
     const key = sessionKey();
+    const submittedFiles = [...attachments.files()];
+    if (canvasAttachments ? !encodedAttachmentsWithinLimit(canvasAttachments) : !attachmentsWithinLimit(submittedFiles)) {
+      notice.set(ATTACHMENT_LIMIT_ERROR);
+      return "refused";
+    }
+    const submittedText = draft();
+    const submittedRevision = draftRevision;
+    const submittedEpoch = conversationEpoch;
+    const lease = sdk.acquireChatSend(key, { text: canvasAttachments ? "" : submittedText, files: canvasAttachments ? [] : submittedFiles });
+    if (!lease) return "refused";
     // Normally the composer prevents switching during a send. An external
     // delete is the exception, so its late result must not reopen the old key.
     const sendIsStale = () => key !== null && key !== sessionKey();
@@ -972,30 +1014,51 @@ export function Chat(props: {
     notice.set(null);
     if (canvasAttachments) {
       if (canvasAttachments.length) params.attachments = canvasAttachments;
-    } else if (attachments.files().length) {
+    } else if (submittedFiles.length) {
       try {
-        params.attachments = await attachments.payload();
-        if (!attachments.active()) return "refused";
+        const payload = await attachments.payload();
+        if (!encodedAttachmentsWithinLimit(payload)) {
+          notice.set(ATTACHMENT_LIMIT_ERROR);
+          sending.set(false);
+          lease.finish("refused");
+          return "refused";
+        }
+        params.attachments = payload;
+        if (!attachments.active() || submittedEpoch !== conversationEpoch || submittedRevision !== draftRevision) {
+          lease.finish("refused");
+          if (sdk.active()) sending.set(false);
+          return "refused";
+        }
       } catch {
         if (attachments.active()) {
           notice.set("Could not read the selected attachments.");
           sending.set(false);
         }
+        lease.finish("refused");
         return "refused";
       }
     }
     ++historyRequest;
     loading.set(false);
+    if (submittedFiles.length && !canvasAttachments) {
+      attachments.replace(attachments.files().filter((file) => !submittedFiles.some((submitted) => submitted.id === file.id)));
+    }
+    lease.clearSubmittedText();
     apply(model.beginSend(message, Date.now()) as Patch);
     if (!canvasAttachments) draft.set("");
     try {
-      const result = await sdk.sendChat(params);
+      const result = await sdk.sendChat(params, lease);
       if (sendIsStale()) return "refused";
       if (!sdk.rememberChat(result.session_key)) return "unknown";
-      if (!canvasAttachments) attachments.clear();
       ++historyRequest;
       if (result.session_key !== sessionKey()) ++conversationEpoch;
-      sessionKey.set(result.session_key);
+      batch(() => {
+        if (key === null) {
+          const retained = sdk.chatComposer(result.session_key);
+          if (retained) { draft.set(retained.text); attachments.replace(retained.files as DraftFile[]); }
+        }
+        sessionKey.set(result.session_key);
+      });
       if (typeof params.mode === "string") firstMode = { key: result.session_key, run: result.run_id, value: params.mode, finished: false };
       if (key !== result.session_key) {
         sessionTitle.set(null);
@@ -1016,12 +1079,10 @@ export function Chat(props: {
           denyHistory(key);
           historyFailed.set(true);
         }
-        if (!canvasAttachments) draft.set(text);
         notice.set(failure.message);
         return "refused";
       }
       if (sdk.chatSendUnknown()) {
-        if (!canvasAttachments) attachments.clear();
         void load();
       } else {
         report(failure);
@@ -1107,6 +1168,7 @@ export function Chat(props: {
   const chinese = props.chinese;
   const sessionWorkspace = () => <Sessions sdk={sdk} desktop={desktop()} chinese={chinese}
     registerFilterFocus={props.registerFilterFocus}
+    filterAgentId={() => filterAgentId()}
     teamAgent={() => newChatAgent() ?? defaultChatAgent()} selectedTeam={() => team()?.id ?? null}
     focusRequest={focusSessions} onFocusHandled={() => focusSessions.set(null)} workspace={{
     selected: sessionKey,
@@ -1338,10 +1400,12 @@ export function Chat(props: {
                   class="rounded-md px-2 py-1 hover:bg-muted focus-visible:bg-muted">
                   <Text class="text-sm text-muted-foreground" accessibilityElementsHidden>▤</Text>
                 </Button>
-                <Button onPress={() => props.desktop?.openAlerts()} accessibilityLabel={chinese() ? "通知" : "Alerts"}
-                  class="rounded-md px-2 py-1 hover:bg-muted focus-visible:bg-muted">
-                  <Text class="text-xs text-muted-foreground">{chinese() ? "通知" : "Alerts"}</Text>
-                </Button>
+                <If when={!props.desktop?.showSidebar()}>
+                  <Button onPress={() => props.desktop?.openAlerts()} accessibilityLabel={chinese() ? "通知" : "Alerts"}
+                    class="rounded-md px-2 py-1 hover:bg-muted focus-visible:bg-muted">
+                    <Text class="text-xs text-muted-foreground">{chinese() ? "通知" : "Alerts"}</Text>
+                  </Button>
+                </If>
               </If>
             </View>
             <View class="flex-row flex-wrap items-center gap-2">
@@ -1522,7 +1586,7 @@ export function Chat(props: {
           <Activity plan={plan} nodes={children} canOpen={canChangeConversation} fontFactor={props.fontFactor} openChild={openChild} />
         </If>
         <View class={fullscreen() ? "hidden" : desktop()
-          ? `${PANEL_CARD} gap-2 p-2 shadow-sm` : "flex-row items-end gap-2"}>
+          ? `${PANEL_CARD} gap-2 p-2` : "flex-row items-end gap-2"}>
           <If when={!desktop()}>{companion}</If>
           <If when={showCommands()}>
             <ChatCommands sdk={sdk} draft={draft} load={commands}
@@ -1556,7 +1620,7 @@ export function Chat(props: {
             placeholder={chinese() ? "发送消息…" : "Message Aleph"}
             accessibilityLabel={chinese() ? "消息" : "Message"}
             autoFocus
-            class={desktop() ? "min-h-7 px-1 py-1 text-foreground" : "flex-1 rounded-(--radius) border border-input px-3 py-2 text-foreground"}
+            class={desktop() ? "min-h-7 px-1 py-1 text-foreground" : `flex-1 ${PANEL_FIELD}`}
           />
           <If when={desktop()} else={sendButton}>
             <View class="flex-row items-end gap-2">
@@ -1597,7 +1661,7 @@ export function Chat(props: {
           </View>
         </If>
         <Each of={[filesSession()].filter((key): key is string => key !== null)}>
-          {(key) => <ConversationFiles sessionKey={key()} projectId={activeProjectId()} sdk={sdk} chinese={chinese()}
+          {(key) => <ConversationFiles sessionKey={key()} projectId={activeProjectId()} sdk={sdk} chinese={chinese}
             pin={trayAvailable() ? (id) => pinFile(key(), id) : undefined} />}
         </Each>
         <If when={visibleWorkspace() === "tray"}>

@@ -19,7 +19,7 @@ const statusLabels: Record<Runtime["status"], string> = {
   stale: "Needs verification",
 };
 
-export function Runtimes(props: { sdk: PanelSdk; onClose: () => void }) {
+export function Runtimes(props: { sdk: PanelSdk }) {
   const { sdk } = props;
   const rows = signal<Runtime[] | null>(null);
   const pending = signal(false);
@@ -91,7 +91,6 @@ export function Runtimes(props: { sdk: PanelSdk; onClose: () => void }) {
   return (
     <View class="flex-1 gap-3 p-4">
       <View class="flex-row flex-wrap gap-2">
-        <Button onPress={props.onClose}><Text>Back to Overview</Text></Button>
         <Button onPress={() => void load("runtimes.refresh")} disabled={pending()}><Text>Rescan runtimes</Text></Button>
       </View>
       <Text class="font-semibold text-foreground">Runtimes</Text>

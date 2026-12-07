@@ -33,8 +33,9 @@ export function ConversationFiles(props: {
   projectId?: string | null;
   sdk: PanelSdk;
   pin?: (id: string) => Promise<void>;
-  chinese?: boolean;
+  chinese: () => boolean;
 }) {
+  const label = (zh: string, en: string) => props.chinese() ? zh : en;
   const workspace = signal(false);
   const showWorkspace = () => workspace() ? props.projectId : null;
   const openingBrowser = signal(false);
@@ -220,7 +221,7 @@ export function ConversationFiles(props: {
       <View class="flex-row flex-wrap items-center gap-2">
         <If when={props.projectId}>
           <Button onPress={() => workspace.set(!workspace())}>
-            <Text>{showWorkspace() ? "Published files" : "Project workspace"}</Text>
+            <Text>{showWorkspace() ? label("已发布文件", "Published files") : label("项目工作区", "Project workspace")}</Text>
           </Button>
         </If>
         <If when={!showWorkspace()}>
@@ -251,8 +252,8 @@ export function ConversationFiles(props: {
                       onPress={() => void openInBrowser(row())}><Text>Open in browser</Text></Button>
                   </If>
                   <If when={!!props.pin}>
-                    <Button accessibilityLabel={`${props.chinese ? "固定" : "Pin"} ${row().filename}`}
-                      disabled={pinning()} onPress={() => void pin(row().id)}><Text>{props.chinese ? "固定" : "Pin"}</Text></Button>
+                    <Button accessibilityLabel={`${label("固定", "Pin")} ${row().filename}`}
+                      disabled={pinning()} onPress={() => void pin(row().id)}><Text>{label("固定", "Pin")}</Text></Button>
                   </If>
                   <If when={nativeSave || (platform.os === "web" && host.available())}>
                     <Button accessibilityLabel={`${nativeSave ? "Save" : "Download"} ${row().filename}`} disabled={downloading()}
@@ -291,7 +292,7 @@ export function ConversationFiles(props: {
       </If>
       <If when={showWorkspace()}>
         {(id) => <Each of={[id()]} key={(projectId) => projectId}>
-          {(projectId) => <ProjectWorkspace sdk={props.sdk} projectId={projectId()} />}
+          {(projectId) => <ProjectWorkspace sdk={props.sdk} projectId={projectId()} chinese={props.chinese} />}
         </Each>}
       </If>
     </View>

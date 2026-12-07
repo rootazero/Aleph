@@ -543,7 +543,7 @@ test("Web routes recognize exact Dashboard paths and report browser history", as
   assert.equal(env.location.hash, "#/dashboard/runtimes");
   assert.deepEqual(await host.call("aleph.initialRoute", null), { section: "runtimes" });
   assert.deepEqual(events.at(-1), { name: "aleph.route.changed", data: { section: "runtimes" } });
-  for (const [hash, section] of [["#/dashboard/cron", "jobs"], ["#/dashboard/tasks", "tasks"]]) {
+  for (const [hash, section] of [["#/dashboard", "dashboard"], ["#/dashboard/overview", "overview"], ["#/dashboard/cron", "jobs"], ["#/dashboard/tasks", "tasks"]]) {
     env.location.hash = hash;
     listeners.get("popstate")();
     assert.deepEqual(await host.call("aleph.initialRoute", null), { section });
@@ -566,6 +566,8 @@ test("Web routes recognize exact Dashboard paths and report browser history", as
   listeners.get("popstate")();
   assert.deepEqual(await host.call("aleph.initialRoute", null), { section: "extensions" });
   assert.deepEqual(events.at(-1), { name: "aleph.route.changed", data: { section: "extensions" } });
+  assert.deepEqual(await host.call("aleph.navigate", { section: "dashboard" }), { result: null });
+  assert.equal(env.location.hash, "#/dashboard");
   assert.deepEqual(await host.call("aleph.navigate", { section: "overview", replace: true }), { result: null });
   assert.equal(env.location.hash, "#/dashboard/overview");
   assert.deepEqual(await host.call("aleph.navigate", { section: null, replace: true }), { result: null });
@@ -595,6 +597,21 @@ test("Web routes recognize exact Dashboard paths and report browser history", as
   assert.deepEqual(events.at(-1), { name: "aleph.route.changed", data: {
     module: "aleph:projects",
   } });
+  const agent = { module: "aleph:agents", agent: "研究/notes", tab: "files" };
+  assert.deepEqual(await host.call("aleph.navigate", agent), { result: null });
+  assert.equal(env.location.hash, "#/agents/%E7%A0%94%E7%A9%B6%2Fnotes/files");
+  assert.deepEqual(await host.call("aleph.initialRoute", null), agent);
+  assert.deepEqual(events.at(-1), { name: "aleph.route.changed", data: agent });
+  env.location.hash = "#/agents/review/retired-tab";
+  listeners.get("popstate")();
+  assert.deepEqual(events.at(-1), { name: "aleph.route.changed", data: {
+    module: "aleph:agents", agent: "review", tab: "overview",
+  } });
+  const invalidTab = await host.call("aleph.navigate", { ...agent, tab: "unknown" });
+  assert.equal(invalidTab.error.code, -32602);
+  assert.equal(env.location.hash, "#/agents/review/retired-tab");
+  env.location.hash = "#/agents/%E0%A4/files";
+  assert.deepEqual(await host.call("aleph.initialRoute", null), { section: "overview" });
   for (const module of ["agents", "teams"]) {
     env.location.hash = `#/${module}`;
     listeners.get("popstate")();

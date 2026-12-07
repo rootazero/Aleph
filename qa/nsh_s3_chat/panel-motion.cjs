@@ -124,7 +124,7 @@ async function main() {
   let page;
   try {
     page = cdp ? browser.contexts().flatMap((context) => context.pages()).find((page) => page.url().startsWith(url.origin + '/'))
-      : await browser.newPage({ viewport: { width: 1100, height: 650 } });
+      : await browser.newPage({ locale: 'en-US', viewport: { width: 1100, height: 650 } });
     assert(page, 'Aleph Panel page exists');
     page.on('pageerror', (error) => consoleErrors.push(error.message));
     page.on('console', (message) => {

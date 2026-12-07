@@ -64,6 +64,8 @@ export function Sessions(props: {
   desktop?: boolean;
   chinese?: () => boolean;
   teamAgent?: () => string | null;
+  // An explicit agent filter wins over the caller's own agent choice.
+  filterAgentId?: () => string | null;
   selectedTeam?: () => string | null;
   focusRequest?: () => { search: boolean } | null;
   onFocusHandled?: () => void;
@@ -76,12 +78,17 @@ export function Sessions(props: {
   const showTeams = signal(false);
   const desktop = props.desktop === true;
   const label = (zh: string, en: string) => props.chinese?.() ? zh : en;
+  // Chat's embedded list follows Chat's own conversation, so only the standalone
+  // list reads a landing intent. The shell hands it over once per navigation.
+  const landing = props.workspace ? null : props.sdk.intent();
+  const landedFilter = typeof landing?.filter_agent_id === "string" ? landing.filter_agent_id : null;
+  const filterAgentId = props.filterAgentId ?? (() => landedFilter);
   const teamError = signal<string | null>(null);
   const query = signal("");
   const needle = computed(() => query().trim().toLowerCase());
   const scopedSessions = computed(() => {
     const rows = sessions();
-    const agent = props.workspace ? props.teamAgent?.() : null;
+    const agent = filterAgentId() ?? (props.workspace ? props.teamAgent?.() : null);
     return agent ? rows?.filter((row) => !row.agent_id || row.agent_id === agent) : rows;
   });
   const displayedSessions = computed(() => {
@@ -129,9 +136,8 @@ export function Sessions(props: {
   const updating = signal(false);
   const error = signal<string | null>(null);
   const navigationFailed = signal(false);
-  // Chat's embedded list follows Chat's own conversation, so only the standalone
-  // list reads a handed-over session. The shell hands it over once per navigation.
-  const handedOver = props.workspace ? undefined : props.sdk.intent()?.session_key;
+  // A handed-over session is still highlighted, and the filter never replaces it.
+  const handedOver = landing?.session_key;
   const target = signal(typeof handedOver === "string" ? handedOver : null);
   const isSelected = (key: string) => props.workspace ? props.workspace.selected() === key : target() === key;
   const targetMissing = () => {
@@ -187,7 +193,9 @@ export function Sessions(props: {
         const result = await props.sdk.invoke("teams.list") as { teams?: TeamConversation[] } | null;
         if (active()) teams.set(result?.teams ?? []);
       } else {
-        const result = await props.sdk.invoke("sessions.list") as { sessions?: SessionRow[] } | null;
+        // The Core scope stays authoritative: the filter is only an extra RPC argument.
+        const scoped = filterAgentId();
+        const result = await props.sdk.invoke("sessions.list", scoped ? { agent_id: scoped } : undefined) as { sessions?: SessionRow[] } | null;
         if (active()) {
           const rows = result?.sessions ?? [];
           sessions.set(rows);

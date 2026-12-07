@@ -252,7 +252,7 @@ for (const operation of ["start", "stop", "config"] as const) {
     await app.waitFor(`State · ${before.state}`);
     const writing = app.press(`label:${button} MCP Provider`);
     await app.waitUntil(() => calls.some(call => call.method === method));
-    const closing = app.press("Back to Overview");
+    const closing = app.press("label:Open overview home");
     await app.waitFor("Open Extensions");
     const reopening = app.press("Open Extensions");
     await remountRead.promise;
@@ -363,7 +363,7 @@ test("Extensions reuses an unknown Start idempotency key after same-connection r
   await app.waitFor("State · stopped");
   await app.press("label:Start MCP Provider");
   await app.waitFor("The provider action outcome is unknown. Refresh provider status before retrying.");
-  await app.press("Back to Overview");
+  await app.press("label:Open overview home");
   await app.waitFor("Open Extensions");
   await app.press("Open Extensions");
   await app.waitFor("State · stopped");

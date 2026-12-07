@@ -23,7 +23,7 @@ function TraceEntry(props: { entry(): TraceRow }) {
   );
 }
 
-export function AgentTrace(props: { sdk: PanelSdk; onClose(): void }) {
+export function AgentTrace(props: { sdk: PanelSdk; contextAgentId?: string }) {
   const { sdk } = props;
   const mode = signal<"live" | "replay">("live");
   const live = signal<LiveRow[]>([]);
@@ -116,8 +116,14 @@ export function AgentTrace(props: { sdk: PanelSdk; onClose(): void }) {
 
   return (
     <View class="flex-1 gap-3 p-4">
-      <Button onPress={props.onClose}><Text>Back to Overview</Text></Button>
       <Text class="font-semibold text-foreground">Agent Trace</Text>
+      <If when={props.contextAgentId}>
+        {(agent) => <View class="gap-1">
+          <Text class="text-foreground">Agent · {agent()}</Text>
+          <Text class="text-muted-foreground">Live trace shows every agent event visible to this connection.</Text>
+          <Text class="text-muted-foreground">Enter a task ID to replay recorded steps for {agent()}.</Text>
+        </View>}
+      </If>
       <View class="flex-row flex-wrap items-center gap-2">
         <Button onPress={showLive}><Text>Live trace</Text></Button>
         <Input value={task()} onChange={({ value }) => task.set(value)} accessibilityLabel="Trace task ID" placeholder="Task ID" />

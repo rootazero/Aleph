@@ -114,6 +114,9 @@ def edit_from_ui(desktop, ax, shots):
                    'Desktop did not persist Glass while keeping Settings usable')
         for control in ('Mode dark', 'Accent ocean', 'Corners round', 'Text size large'):
             press(ax, pid, control)
+        press(ax, pid, 'Alerts', '通知')
+        shots.append(capture(desktop, pid, 'settings-alerts'))
+        press(ax, pid, 'Close alerts')
 
     return action
 
@@ -172,7 +175,7 @@ def desktop_phase(desktop, ax, gateway, report):
     expected = {'mode': 'dark', 'accent': 'ocean', 'roundness': 'round', 'fontScale': 'large'}
     got = {axis: edited['appearance'].get(axis) for axis in expected}
     s2.require(got == expected, f'Desktop Settings clicks stored {got}, expected {expected}')
-    print('PASS desktop: Settings clicks stored mode, accent, corners, text size',
+    print('PASS desktop: Settings clicks stored mode, accent, corners and text size, and opened Alerts',
           flush=True)
 
     # Density and shortcut overrides go in while the shell is down: the next

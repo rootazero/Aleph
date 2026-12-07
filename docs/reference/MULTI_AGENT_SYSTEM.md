@@ -13,6 +13,8 @@ through Orchestrator → AgentHarness (`src/harness/agent.rs` and
 
 The main LLM composes generic subagents. Fixed MoA fan-out and semantic model routing were removed; explicit provider/model/session/`BrainRef` binding remains, with failure-only provider fallback. Historical typed MoA traces decode for compatibility. Old `[moa]`, `[route]`/`[routing]`, `model_hint`, and `provider_hint` inputs are tolerated with diagnostics and ignored by the live agent system.
 
+桌面及 Web 的 NSH 智能体页通过 Core Capability 管理智能体定义、默认项和工作区文件。智能体概览可以打开该智能体的会话、新建 Cron 调度和 Trace。主模型可恢复为系统默认。允许发起运行的用户名单为空时，所有已认证用户均符合该智能体的访问条件。 / The shared NSH Agents tab manages definitions, the default agent, and workspace files through Core Capabilities. Agents Overview links to the agent’s sessions, the new Cron job editor, and Trace. The primary model can use the system default. With an empty allowed-user list, every authenticated user satisfies that agent’s run admission rule. [功能定位 / Feature locator](FEATURE_LOCATOR.md#nsh-页签框架与工作流--nsh-tab-chrome-and-workflows) · [桌面与 Web / Desktop and Web](DESKTOP_SHELL.md)
+
 ## Architecture Overview
 
 ```
@@ -364,7 +366,9 @@ A named agent sends a message to another named agent. Two semantics:
 
 ## Mode 3: Team (Structured Coordination)
 
-**Entry**: `/team` or `/task` slash commands
+**Entry / 入口** `/team`, `/task`, or the shared Panel's Teams tab. / 使用 `/team`、`/task`，或打开共享 Panel 的团队页签。
+
+概览提供模板创建和团队管理，看板提供任务状态与详情，计划展示依赖，回放显示轨迹和退出日志。ACP 执行器页读取 Core 管理的会话。团队会话内部使用同一组团队详情、任务、计划及回放组件。 / Overview provides template creation and team management. Kanban shows task state and details, Plan shows dependencies, and Replay reads traces and exit journals. ACP Workers reads Core-managed sessions. Team conversations reuse the scoped details, board, plan and replay views. [Shared Teams workspace](../../interfaces/panel/modules/Teams.tsx) · [Feature locator](FEATURE_LOCATOR.md#66-团队工作台-teams-workspace)
 
 A user explicitly creates a team with a Leader, members with defined roles, and a task DAG with dependencies. The Leader coordinates work via prompt-driven intelligence (R8/R10).
 

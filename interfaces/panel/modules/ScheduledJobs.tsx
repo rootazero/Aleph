@@ -22,6 +22,7 @@ export type Job = {
   next_run_at?: number | null;
   last_run_at?: number | null;
   running_at_ms?: number | null;
+  consecutive_errors?: number | null;
   last_delivery_status?: string | null;
   failure_alert?: FailureAlert | null;
 };
@@ -39,7 +40,7 @@ export type FailureAlert = {
 
 type JobChange = { kind: "toggle"; enabled: boolean } | { kind: "run" } | { kind: "delete" };
 
-type Run = {
+export type ScheduledRun = {
   id: string;
   status: string;
   started_at: number;
@@ -50,6 +51,26 @@ type Run = {
 
 function dateLabel(value: number): string {
   return new Date(value).toLocaleString();
+}
+
+function runMarker(status: string): { symbol: string; color: string } {
+  switch (status.toLowerCase()) {
+    case "success": case "ok": case "completed": return { symbol: "✓", color: "text-primary" };
+    case "failed": case "error": return { symbol: "×", color: "text-destructive" };
+    case "running": return { symbol: "◐", color: "text-foreground" };
+    case "skipped": case "missed": return { symbol: "–", color: "text-muted-foreground" };
+    default: return { symbol: "?", color: "text-muted-foreground" };
+  }
+}
+
+function RunTimeline(props: { runs: ScheduledRun[] }) {
+  return <View class="flex-row flex-wrap gap-1" accessibilityLabel="Recent run timeline">
+    <Each of={props.runs.slice(0, 12).reverse()} key={(run) => run.id}>{(run) => <View class="rounded border border-border px-2 py-1">
+      <Text class={runMarker(run().status).color} accessibilityLabel={`${dateLabel(run().started_at)} · ${run().status}`}>
+        {runMarker(run().status).symbol}
+      </Text>
+    </View>}</Each>
+  </View>;
 }
 
 function scheduleLabel(value: Schedule | null): string {
@@ -73,20 +94,38 @@ function deliveryLabel(status: string): string {
   }
 }
 
-function loadMessage(error: unknown, fallback: string): string {
+export async function readScheduledJobs(sdk: PanelSdk): Promise<Job[]> {
+  const result = await sdk.invoke("cron.list") as { jobs?: Job[] } | null;
+  if (!Array.isArray(result?.jobs)) throw new Error("Missing scheduled job inventory");
+  return result.jobs;
+}
+
+export async function readScheduledRuns(sdk: PanelSdk, jobId: string): Promise<ScheduledRun[]> {
+  const result = await sdk.invoke("cron.runs", { job_id: jobId, limit: 20 }) as { runs?: ScheduledRun[] } | null;
+  if (!Array.isArray(result?.runs)) throw new Error("Missing scheduled job history");
+  return result.runs;
+}
+
+export function scheduledJobError(error: unknown, fallback: string): string {
   if (error instanceof RpcError && error.code === -32000) return "Scheduled jobs require administrator permission.";
   if (error instanceof RpcError && error.code === -32601) return "Scheduled jobs are unavailable on this Gateway.";
   return fallback;
 }
 
-export function ScheduledJobs(props: { sdk: PanelSdk; onClose: () => void }) {
+export function ScheduledJobs(props: { sdk: PanelSdk; initialAgentId?: () => string | null }) {
   const { sdk } = props;
   const jobs = signal<Job[] | null>(null);
   const selected = signal<Job | null>(null);
-  const runs = signal<Run[] | null>(null);
+  const runs = signal<ScheduledRun[] | null>(null);
   const loading = signal(false);
   const saving = signal(false);
-  const editor = signal<{ job: Job | null } | null>(null);
+  const editor = signal<{ job: Job | null; initialAgentId?: string } | null>(null);
+  // An agent link lands in the new editor itself; later editors start clean.
+  const landingAgent = props.initialAgentId?.() ?? null;
+  if (landingAgent !== null) editor.set({ job: null, initialAgentId: landingAgent });
+  const openNewEditor = () => {
+    editor.set({ job: null });
+  };
   const confirmingDelete = signal(false);
   const notice = signal<string | null>(null);
   const error = signal<string | null>(null);
@@ -111,12 +150,6 @@ export function ScheduledJobs(props: { sdk: PanelSdk; onClose: () => void }) {
     stopChanges();
   });
 
-  async function readJobs() {
-    const result = await sdk.invoke("cron.list") as { jobs?: Job[] } | null;
-    if (!Array.isArray(result?.jobs)) throw new Error("Missing scheduled job inventory");
-    return result.jobs;
-  }
-
   async function load(job: Job | null, refreshInventory = false) {
     if (saving()) return;
     const request = ++version;
@@ -131,7 +164,7 @@ export function ScheduledJobs(props: { sdk: PanelSdk; onClose: () => void }) {
     error.set(null);
     try {
       if (refreshInventory || !job) {
-        const inventory = await readJobs();
+        const inventory = await readScheduledJobs(sdk);
         if (!current()) return;
         jobs.set(inventory);
         const jobId = job?.id;
@@ -143,10 +176,9 @@ export function ScheduledJobs(props: { sdk: PanelSdk; onClose: () => void }) {
         }
       }
       if (job) {
-        const result = await sdk.invoke("cron.runs", { job_id: job.id, limit: 20 }) as { runs?: Run[] } | null;
+        const history = await readScheduledRuns(sdk, job.id);
         if (!current()) return;
-        if (!Array.isArray(result?.runs)) throw new Error("Missing scheduled job history");
-        runs.set(result.runs);
+        runs.set(history);
       }
     } catch (failure) {
       if (!current()) return;
@@ -155,7 +187,7 @@ export function ScheduledJobs(props: { sdk: PanelSdk; onClose: () => void }) {
         selected.set(null);
         runs.set(null);
       }
-      error.set(loadMessage(failure, job && !refreshInventory ? "Could not load run history." : "Could not load scheduled jobs."));
+      error.set(scheduledJobError(failure, job && !refreshInventory ? "Could not load run history." : "Could not load scheduled jobs."));
     } finally {
       if (current()) loading.set(false);
       else if (refreshInventory && mounted && sdk.active()) pendingRefresh = true;
@@ -182,7 +214,7 @@ export function ScheduledJobs(props: { sdk: PanelSdk; onClose: () => void }) {
         deleted?: string;
       } | null;
       if (!current()) return;
-      const inventory = await readJobs();
+      const inventory = await readScheduledJobs(sdk);
       if (!current()) return;
       const updated = inventory.find((row) => row.id === job.id) ?? null;
       jobs.set(inventory);
@@ -214,7 +246,7 @@ export function ScheduledJobs(props: { sdk: PanelSdk; onClose: () => void }) {
       jobs.set(null);
       selected.set(null);
       runs.set(null);
-      error.set(loadMessage(failure, "The operation could not be confirmed. Refresh the list before trying again."));
+      error.set(scheduledJobError(failure, "The operation could not be confirmed. Refresh the list before trying again."));
     } finally {
       if (current()) saving.set(false);
       refreshChangedJobs();
@@ -225,7 +257,7 @@ export function ScheduledJobs(props: { sdk: PanelSdk; onClose: () => void }) {
   return (
     <If when={editor()} else={<View class="flex-1 gap-3 p-4">
       <View class="flex-row flex-wrap gap-2">
-        <If when={selected()} else={<Button onPress={props.onClose}><Text>Back to Overview</Text></Button>}>
+        <If when={selected()}>
           <Button onPress={() => void load(null)} disabled={saving()}><Text>All scheduled jobs</Text></Button>
         </If>
         <Button onPress={() => void load(selected())} disabled={loading() || saving()}><Text>Refresh scheduled jobs</Text></Button>
@@ -237,7 +269,7 @@ export function ScheduledJobs(props: { sdk: PanelSdk; onClose: () => void }) {
         <If when={selected()} else={<View class="gap-2">
           <Text class="font-semibold text-foreground">Scheduled jobs</Text>
           <If when={jobs() != null}>
-            <Button onPress={() => editor.set({ job: null })} disabled={loading()}><Text>New scheduled job</Text></Button>
+            <Button onPress={openNewEditor} disabled={loading()}><Text>New scheduled job</Text></Button>
           </If>
           <If when={jobs()?.length === 0}><Text class="text-muted-foreground">No scheduled jobs.</Text></If>
           <Each of={jobs() ?? []} key={(job) => job.id}>
@@ -276,6 +308,9 @@ export function ScheduledJobs(props: { sdk: PanelSdk; onClose: () => void }) {
             <If when={job().next_run_at}>{(value) => <Text class="text-foreground">Next run · {dateLabel(value())}</Text>}</If>
             <If when={job().last_run_at}>{(value) => <Text class="text-foreground">Last run · {dateLabel(value())}</Text>}</If>
             <If when={job().running_at_ms}><Text class="text-foreground">Running</Text></If>
+            <If when={(job().consecutive_errors ?? 0) > 0}>
+              <Text class="text-destructive">Consecutive failures · {job().consecutive_errors}</Text>
+            </If>
             <If when={job().last_delivery_status}>{(status) =>
               <Text class="text-foreground">Last delivery · {deliveryLabel(status())}</Text>}
             </If>
@@ -286,6 +321,7 @@ export function ScheduledJobs(props: { sdk: PanelSdk; onClose: () => void }) {
             </View>}</If>
             <Text class="text-muted-foreground">{job().prompt}</Text>
             <Text class="font-semibold text-foreground">Recent runs</Text>
+            <If when={(runs()?.length ?? 0) > 0}><RunTimeline runs={runs() ?? []} /></If>
             <If when={runs()?.length === 0}><Text class="text-muted-foreground">No recorded runs.</Text></If>
             <Each of={runs() ?? []} key={(run) => run.id}>
               {(run) => <View class="gap-1 rounded-md border border-border p-3">
@@ -301,7 +337,7 @@ export function ScheduledJobs(props: { sdk: PanelSdk; onClose: () => void }) {
         </If>
       </Scroll>
     </View>}>
-      {(view) => <ScheduledJobEditor sdk={sdk} job={view().job} readJobs={readJobs}
+      {(view) => <ScheduledJobEditor sdk={sdk} job={view().job} initialAgentId={view().initialAgentId} readJobs={() => readScheduledJobs(sdk)}
         onCancel={(reload) => {
           editor.set(null);
           if (reload) {

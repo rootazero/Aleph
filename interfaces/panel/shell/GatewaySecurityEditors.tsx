@@ -138,7 +138,10 @@ export function configOf(draft: SecurityDraft, saved: SecurityDraft, original: S
   return { config, builtinPii, errors };
 }
 
+type Translate = (english: string, chinese: string) => string;
+
 type EditorProps = {
+  t: Translate;
   draft: SecurityDraft;
   disabled: boolean;
   errors: Record<string, string>;
@@ -159,7 +162,7 @@ export function SecurityField(props: {
 }
 
 function RuleList<T extends object>(props: {
-  title: string; addLabel: string; rows: RuleRow<T>[]; empty: T; disabled: boolean; nextKey: () => number;
+  t: Translate; title: string; addLabel: string; rows: RuleRow<T>[]; empty: T; disabled: boolean; nextKey: () => number;
   change: (rows: RuleRow<T>[]) => void;
   fields: (row: () => RuleRow<T>, label: () => string, change: (patch: Partial<T>) => void) => JSX.Element;
 }) {
@@ -172,27 +175,27 @@ function RuleList<T extends object>(props: {
       return <View class="gap-2 border-b border-border pb-2">
         {props.fields(row, label, update)}
         <SettingsRow>
-          <SettingsButton label={`Remove ${actionName()} ${index() + 1}`} tone="danger" disabled={props.disabled}
+          <SettingsButton label={props.t(`Remove ${actionName()} ${index() + 1}`, `移除${props.addLabel} ${index() + 1}`)} tone="danger" disabled={props.disabled}
             onPress={() => props.change(props.rows.filter(item => item.key !== row().key))} />
         </SettingsRow>
       </View>;
     }}</Each>
     <SettingsRow>
-      <SettingsButton label={`Add ${actionName()}`} disabled={props.disabled}
+      <SettingsButton label={props.t(`Add ${actionName()}`, `添加${props.addLabel}`)} disabled={props.disabled}
         onPress={() => props.change([...props.rows, { ...props.empty, key: props.nextKey() }])} />
     </SettingsRow>
   </SettingsGroup>;
 }
 
 function RiskRules(props: {
-  rows: RuleRow<RiskRule>[]; title: string; name: string; disabled: boolean; nextKey: () => number;
+  t: Translate; rows: RuleRow<RiskRule>[]; title: string; name: string; disabled: boolean; nextKey: () => number;
   change: (rows: RuleRow<RiskRule>[]) => void;
 }) {
-  return <RuleList<RiskRule> title={props.title} addLabel={props.name} rows={props.rows} empty={{ pattern: "" }}
+  return <RuleList<RiskRule> t={props.t} title={props.title} addLabel={props.name} rows={props.rows} empty={{ pattern: "" }}
     nextKey={props.nextKey} disabled={props.disabled} change={props.change} fields={(row, label, update) => <SettingsRow>
-      <SecurityField label={`${label()} pattern`} title="Pattern" value={row().pattern} disabled={props.disabled}
+      <SecurityField label={props.t(`${label()} pattern`, `${label()} 模式`)} title={props.t("Pattern", "模式")} value={row().pattern} disabled={props.disabled}
         change={pattern => update({ pattern })} />
-      <SecurityField label={`${label()} reason`} title="Reason (optional)" value={row().reason ?? ""} disabled={props.disabled}
+      <SecurityField label={props.t(`${label()} reason`, `${label()} 原因（可选）`)} title={props.t("Reason (optional)", "原因（可选）")} value={row().reason ?? ""} disabled={props.disabled}
         change={reason => update({ reason: reason || undefined })} />
     </SettingsRow>} />;
 }
@@ -200,49 +203,54 @@ function RiskRules(props: {
 const severities = (["Low", "Medium", "High", "Critical"] as const).map(title => ({ value: title.toLowerCase(), title }));
 const actions = (["Block", "Warn", "Off"] as const).map(title => ({ value: title.toLowerCase(), title }));
 
+const rateBucketNames: Record<RateBucket, string> = { read: "读取", write: "写入", dangerous: "危险", admin: "管理" };
+const rateFieldNames: Record<RateField, string> = { max_requests: "请求上限", window_secs: "窗口秒数", burst_allow: "突发额度" };
+
 export function GatewaySecurityEditors(props: EditorProps) {
+  const { t } = props;
   const builtin = () => props.draft.builtinPii;
   const toggleDetector = (field: keyof DetectorSwitches) => {
     const current = builtin();
     if (current) props.change({ builtinPii: { ...current, [field]: !current[field] } });
   };
   return <>
-    <SettingsGroup title="Shell rules">
-      <SettingsRow><SettingsButton label={`${props.draft.shellEnabled ? "Disable" : "Enable"} custom shell rules`}
+    <SettingsGroup title={t("Shell rules", "Shell 规则")}>
+      <SettingsRow><SettingsButton label={props.draft.shellEnabled ? t("Disable custom shell rules", "停用自定义 Shell 规则") : t("Enable custom shell rules", "启用自定义 Shell 规则")}
         disabled={props.disabled} onPress={() => props.change({ shellEnabled: !props.draft.shellEnabled })} /></SettingsRow>
-      <RiskRules title="Blocked patterns" name="Blocked rule" rows={props.draft.blockedRules} disabled={props.disabled}
+      <RiskRules t={t} title={t("Blocked patterns", "阻止规则")} name={t("Blocked rule", "阻止规则")} rows={props.draft.blockedRules} disabled={props.disabled}
         nextKey={props.nextKey} change={blockedRules => props.change({ blockedRules })} />
-      <RiskRules title="Dangerous patterns (require confirmation)" name="Dangerous rule" rows={props.draft.dangerousRules}
+      <RiskRules t={t} title={t("Dangerous patterns (require confirmation)", "危险规则（需要确认）")} name={t("Dangerous rule", "危险规则")} rows={props.draft.dangerousRules}
         disabled={props.disabled} nextKey={props.nextKey} change={dangerousRules => props.change({ dangerousRules })} />
     </SettingsGroup>
-    <SettingsGroup title="Secrets protection">
-      <RuleList<VirtualKey> title="Virtual keys" addLabel="Virtual key" rows={props.draft.virtualKeys}
+    <SettingsGroup title={t("Secrets protection", "密钥保护")}>
+      <RuleList<VirtualKey> t={t} title={t("Virtual keys", "虚拟密钥")} addLabel={t("Virtual key", "虚拟密钥")} rows={props.draft.virtualKeys}
         empty={{ alias: "", secret_name: "" }} nextKey={props.nextKey} disabled={props.disabled}
         change={virtualKeys => props.change({ virtualKeys })} fields={(row, label, update) => <SettingsRow>
-          <SecurityField label={`${label()} alias`} title="Alias" value={row().alias} disabled={props.disabled}
+          <SecurityField label={t(`${label()} alias`, `${label()} 别名`)} title={t("Alias", "别名")} value={row().alias} disabled={props.disabled}
             change={alias => update({ alias })} />
-          <SecurityField label={`${label()} secret name`} title="Secret name" value={row().secret_name} disabled={props.disabled}
+          <SecurityField label={t(`${label()} secret name`, `${label()} 密钥名称`)} title={t("Secret name", "密钥名称")} value={row().secret_name} disabled={props.disabled}
             change={secret_name => update({ secret_name })} />
         </SettingsRow>} />
-      <RuleList<LeakPattern> title="Leak patterns" addLabel="Leak pattern" rows={props.draft.leakPatterns}
+      <RuleList<LeakPattern> t={t} title={t("Leak patterns", "泄露规则")} addLabel={t("Leak pattern", "泄露规则")} rows={props.draft.leakPatterns}
         empty={{ name: "", pattern: "" }} nextKey={props.nextKey} disabled={props.disabled}
         change={leakPatterns => props.change({ leakPatterns })} fields={(row, label, update) => <SettingsRow>
-          <SecurityField label={`${label()} name`} title="Name" value={row().name} disabled={props.disabled}
+          <SecurityField label={t(`${label()} name`, `${label()} 名称`)} title={t("Name", "名称")} value={row().name} disabled={props.disabled}
             change={name => update({ name })} />
-          <SecurityField label={`${label()} pattern`} title="Pattern" value={row().pattern} disabled={props.disabled}
+          <SecurityField label={t(`${label()} pattern`, `${label()} 模式`)} title={t("Pattern", "模式")} value={row().pattern} disabled={props.disabled}
             change={pattern => update({ pattern })} />
         </SettingsRow>} />
     </SettingsGroup>
-    <SettingsGroup title="Sandbox rate limits">
-      <SettingsRow><SettingsButton label={`${props.draft.rate.enabled ? "Disable" : "Enable"} sandbox rate limits`}
+    <SettingsGroup title={t("Sandbox rate limits", "沙箱速率限制")}>
+      <SettingsRow><SettingsButton label={props.draft.rate.enabled ? t("Disable sandbox rate limits", "停用沙箱速率限制") : t("Enable sandbox rate limits", "启用沙箱速率限制")}
         disabled={props.disabled} onPress={() => props.change({ rate: { ...props.draft.rate, enabled: !props.draft.rate.enabled } })} /></SettingsRow>
       <Each of={[...rateBuckets]}>{entry => {
         const [bucket, title] = entry();
-        return <SettingsGroup title={title}>
+        return <SettingsGroup title={t(title, rateBucketNames[bucket])}>
           <SettingsRow><Each of={[...rateFields]}>{field => {
             const [key, name] = field();
             const label = `${title} ${name}`;
-            return <SecurityField label={label} title={name} value={props.draft.rate[bucket][key]}
+            return <SecurityField label={t(label, `${rateBucketNames[bucket]} ${rateFieldNames[key]}`)}
+              title={t(name, rateFieldNames[key])} value={props.draft.rate[bucket][key]}
               disabled={props.disabled} error={props.errors[label]} change={value => props.change({
                 rate: { ...props.draft.rate, [bucket]: { ...props.draft.rate[bucket], [key]: value } },
               })} />;
@@ -250,31 +258,31 @@ export function GatewaySecurityEditors(props: EditorProps) {
         </SettingsGroup>;
       }}</Each>
     </SettingsGroup>
-    <RuleList<PiiRule> title="Custom PII rules" addLabel="Custom PII rule" rows={props.draft.piiRules}
+    <RuleList<PiiRule> t={t} title={t("Custom PII rules", "自定义个人信息规则")} addLabel={t("Custom PII rule", "自定义个人信息规则")} rows={props.draft.piiRules}
       empty={{ name: "", pattern: "", placeholder: "[CUSTOM_PII]", severity: "low", action: "block" }}
       nextKey={props.nextKey} disabled={props.disabled} change={piiRules => props.change({ piiRules })}
       fields={(row, label, update) => <>
         <SettingsRow>
-          <SecurityField label={`${label()} name`} title="Name" value={row().name} disabled={props.disabled}
+          <SecurityField label={t(`${label()} name`, `${label()} 名称`)} title={t("Name", "名称")} value={row().name} disabled={props.disabled}
             change={name => update({ name })} />
-          <SecurityField label={`${label()} pattern`} title="Pattern" value={row().pattern} disabled={props.disabled}
+          <SecurityField label={t(`${label()} pattern`, `${label()} 模式`)} title={t("Pattern", "模式")} value={row().pattern} disabled={props.disabled}
             change={pattern => update({ pattern })} />
         </SettingsRow>
         <SettingsRow>
-          <SecurityField label={`${label()} placeholder`} title="Placeholder" value={row().placeholder} disabled={props.disabled}
+          <SecurityField label={t(`${label()} placeholder`, `${label()} 替换文本`)} title={t("Placeholder", "替换文本")} value={row().placeholder} disabled={props.disabled}
             change={placeholder => update({ placeholder })} />
-          <View class="min-w-0 flex-1 gap-1"><Text>Severity</Text>
-            <SettingsSelect label={`${label()} severity`} value={row().severity} items={severities} disabled={props.disabled}
+          <View class="min-w-0 flex-1 gap-1"><Text>{t("Severity", "严重程度")}</Text>
+            <SettingsSelect label={t(`${label()} severity`, `${label()} 严重程度`)} value={row().severity} items={severities} disabled={props.disabled}
               onChange={value => { if (value) update({ severity: value as PiiSeverity }); }} />
           </View>
-          <View class="min-w-0 flex-1 gap-1"><Text>Action</Text>
-            <SettingsSelect label={`${label()} action`} value={row().action} items={actions} disabled={props.disabled}
+          <View class="min-w-0 flex-1 gap-1"><Text>{t("Action", "处理方式")}</Text>
+            <SettingsSelect label={t(`${label()} action`, `${label()} 处理方式`)} value={row().action} items={actions} disabled={props.disabled}
               onChange={value => { if (value) update({ action: value as PiiAction }); }} />
           </View>
         </SettingsRow>
       </>} />
-    <If when={!!builtin()}>{() => <SettingsGroup title="Built-in PII detection">
-      <SettingsRow><SettingsButton label={`${builtin()?.enabled ? "Disable" : "Enable"} built-in PII detection`}
+    <If when={!!builtin()}>{() => <SettingsGroup title={t("Built-in PII detection", "内置个人信息检测")}>
+      <SettingsRow><SettingsButton label={builtin()?.enabled ? t("Disable built-in PII detection", "停用内置个人信息检测") : t("Enable built-in PII detection", "启用内置个人信息检测")}
         disabled={props.disabled} onPress={() => toggleDetector("enabled")} /></SettingsRow>
       <Each of={[...detectors]}>{detector => {
         const [field, label] = detector();

@@ -7,6 +7,7 @@ type Roster = { id: string; member_ids: string[] };
 type Change = { action: "add" | "remove"; user: Principal };
 
 type Props = {
+  chinese: () => boolean;
   sdk: PanelSdk;
   projectId: string;
   ownerId: string | null;
@@ -15,6 +16,7 @@ type Props = {
 };
 
 export function ProjectMembers(props: Props) {
+  const copy = (zh: string, en: string) => props.chinese() ? zh : en;
   const sdk = props.sdk;
   const id = props.projectId;
   const members = signal<string[] | null>(null);
@@ -38,7 +40,7 @@ export function ProjectMembers(props: Props) {
       props.onUnavailable();
     } else if (failure instanceof RpcError && failure.code === -32008) {
       manageable.set(false);
-      error.set("Project management access is required.");
+      error.set(copy("需要项目管理权限。", "Project management access is required."));
     } else {
       error.set(message);
     }
@@ -66,7 +68,7 @@ export function ProjectMembers(props: Props) {
         directoryUnavailable.set(true);
       }
     } catch (failure) {
-      failed(failure, "The project roster could not be loaded.");
+      failed(failure, copy("无法加载项目成员名单。", "The project roster could not be loaded."));
     } finally {
       if (current()) busy.set(false);
     }
@@ -85,12 +87,12 @@ export function ProjectMembers(props: Props) {
       if (!current()) return;
       applyRoster(result);
       if (result.member_ids.includes(userId) !== (pending.action === "add")) {
-        error.set("The Gateway did not confirm the roster change.");
+        error.set(copy("网关未确认成员名单变更。", "The Gateway did not confirm the roster change."));
       }
     } catch (failure) {
       if (!current()) return;
       members.set(null);
-      failed(failure, "The roster change could not be confirmed. Refresh before retrying.");
+      failed(failure, copy("无法确认成员名单变更。请刷新后重试。", "The roster change could not be confirmed. Refresh before retrying."));
     } finally {
       if (current()) {
         change.set(null);
@@ -109,41 +111,43 @@ export function ProjectMembers(props: Props) {
   return (
     <View class="flex-1 gap-2">
       <Button class="self-start" disabled={busy() || change() !== null} onPress={() => void refresh()}>
-        <Text>Refresh members</Text>
+        <Text>{copy("刷新成员", "Refresh members")}</Text>
       </Button>
       <If when={error()}>{(message) => <Text class="text-destructive">{message()}</Text>}</If>
-      <If when={directoryUnavailable()}><Text class="text-muted-foreground">User names could not be loaded.</Text></If>
-      <If when={busy() && members() === null}><Text class="text-muted-foreground">Loading members…</Text></If>
+      <If when={directoryUnavailable()}><Text class="text-muted-foreground">{copy("无法加载用户名。", "User names could not be loaded.")}</Text></If>
+      <If when={busy() && members() === null}><Text class="text-muted-foreground">{copy("正在加载成员…", "Loading members…")}</Text></If>
       <Scroll class="flex-1" style={{ minHeight: 0 }}>
         <View class="gap-3">
           <If when={members()}>{(roster) => <View class="gap-2">
-            <Text class="font-semibold text-foreground">Project members</Text>
+            <Text class="font-semibold text-foreground">{copy("项目成员", "Project members")}</Text>
             <Each of={roster()} key={(member) => member}>
               {(member) => <View class="flex-row flex-wrap items-center gap-2">
                 <Text class="text-foreground">{principal(member()).display_name}</Text>
-                <If when={member() === props.ownerId}><Text class="text-muted-foreground">Owner</Text></If>
+                <If when={member() === props.ownerId}><Text class="text-muted-foreground">{copy("所有者", "Owner")}</Text></If>
                 <If when={canEdit() && member() !== props.ownerId}>
                   <Button onPress={() => change.set({ action: "remove", user: principal(member()) })}>
-                    <Text>Remove {principal(member()).display_name}</Text>
+                    <Text>{copy(`移除 ${principal(member()).display_name}`, `Remove ${principal(member()).display_name}`)}</Text>
                   </Button>
                 </If>
               </View>}
             </Each>
             <If when={canEdit() && !directoryUnavailable()}>
-              <Text class="font-semibold text-foreground">Add a member</Text>
-              <If when={candidates().length === 0}><Text class="text-muted-foreground">No active users to add.</Text></If>
+              <Text class="font-semibold text-foreground">{copy("添加成员", "Add a member")}</Text>
+              <If when={candidates().length === 0}><Text class="text-muted-foreground">{copy("没有可添加的活跃用户。", "No active users to add.")}</Text></If>
               <Each of={candidates()} key={(user) => user.user_id}>
                 {(user) => <Button class="self-start" onPress={() => change.set({ action: "add", user: user() })}>
-                  <Text>Add {user().display_name}</Text>
+                  <Text>{copy(`添加 ${user().display_name}`, `Add ${user().display_name}`)}</Text>
                 </Button>}
               </Each>
             </If>
           </View>}</If>
           <If when={change()}>{(pending) => <View class="gap-2">
-            <Text class="text-foreground">{pending().action === "add" ? "Add" : "Remove"} {pending().user.display_name}?</Text>
+            <Text class="text-foreground">{pending().action === "add"
+              ? copy(`添加 ${pending().user.display_name}？`, `Add ${pending().user.display_name}?`)
+              : copy(`移除 ${pending().user.display_name}？`, `Remove ${pending().user.display_name}?`)}</Text>
             <View class="flex-row flex-wrap gap-2">
-              <Button disabled={busy()} onPress={() => void save()}><Text>Confirm membership change</Text></Button>
-              <Button disabled={busy()} onPress={() => change.set(null)}><Text>Cancel membership change</Text></Button>
+              <Button disabled={busy()} onPress={() => void save()}><Text>{copy("确认成员变更", "Confirm membership change")}</Text></Button>
+              <Button disabled={busy()} onPress={() => change.set(null)}><Text>{copy("取消成员变更", "Cancel membership change")}</Text></Button>
             </View>
           </View>}</If>
         </View>

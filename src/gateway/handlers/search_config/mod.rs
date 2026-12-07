@@ -52,12 +52,12 @@ mod tests {
         let base = Config {
             search: Some(crate::config::types::SearchConfigInternal {
                 enabled: true,
-                default_provider: "brave".to_string(),
+                default_provider: "company-search".to_string(),
                 fallback_providers: None,
                 max_results: 5,
                 timeout_seconds: 10,
                 backends: std::collections::HashMap::from([(
-                    "brave".to_string(),
+                    "company-search".to_string(),
                     crate::config::types::SearchBackendConfig {
                         provider_type: "brave".to_string(),
                         api_key: None,
@@ -85,7 +85,7 @@ mod tests {
         ));
         let _ = vault.generate_token();
         vault
-            .store_secret(&vault_key("brave"), "super-secret-key")
+            .store_secret(&vault_key("company-search"), "super-secret-key")
             .unwrap();
 
         let request = JsonRpcRequest::with_id("search_config.get", None, serde_json::json!(1));
@@ -93,8 +93,10 @@ mod tests {
         assert!(response.is_success());
 
         let result = response.result.unwrap();
+        assert_eq!(result["supports_patch_v1"], true);
         let backend = &result["backends"][0];
-        assert_eq!(backend["name"].as_str(), Some("brave"));
+        assert_eq!(backend["name"].as_str(), Some("company-search"));
+        assert_eq!(backend["provider_type"].as_str(), Some("brave"));
         assert_eq!(backend["has_api_key"].as_bool(), Some(true));
         assert!(
             backend.get("api_key").is_none(),
@@ -103,12 +105,207 @@ mod tests {
         assert!(!result.to_string().contains("super-secret-key"));
     }
 
+    #[tokio::test]
+    async fn draft_does_not_verify_and_saved_probe_rechecks_the_tested_connection() {
+        use super::test::{test_connection, SearchTestResult};
+        use crate::config::types::SearchBackendConfig;
+
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
+        let directory = tempfile::tempdir().unwrap();
+        let vault = Arc::new(SharedTokenManager::new(
+            Arc::new(SecurityStore::in_memory().unwrap()),
+            directory.path().join("search.vault"),
+        ));
+        vault.generate_token().unwrap();
+        let base = Config {
+            search: Some(
+                serde_json::from_value(serde_json::json!({
+                    "backends": { "office": {
+                        "provider_type": "searxng", "base_url": "https://office.example.org"
+                    }}
+                }))
+                .unwrap(),
+            ),
+            ..Default::default()
+        };
+        let config = Arc::new(RwLock::new(base));
+        let probe = |mode, edit_while_testing| {
+            let config_for_probe = config.clone();
+            test_connection(
+                JsonRpcRequest::with_id(
+                    "search_config.test",
+                    Some(serde_json::json!({"name": "office", "mode": mode})),
+                    serde_json::json!(1),
+                ),
+                config.clone(),
+                vault.clone(),
+                async move |backend: &SearchBackendConfig, _, _| {
+                    assert_eq!(
+                        backend.base_url.as_deref(),
+                        Some("https://office.example.org")
+                    );
+                    if edit_while_testing {
+                        config_for_probe
+                            .write()
+                            .await
+                            .search
+                            .as_mut()
+                            .unwrap()
+                            .backends
+                            .get_mut("office")
+                            .unwrap()
+                            .engines = Some("bing".into());
+                    }
+                    SearchTestResult {
+                        success: true,
+                        message: String::new(),
+                        verified: false,
+                    }
+                },
+            )
+        };
+        let read_verified = |response: crate::gateway::protocol::JsonRpcResponse| {
+            let body = response.result.expect("test result");
+            assert_eq!(body["success"], true, "{body}");
+            body["verified"].as_bool().unwrap()
+        };
+        assert!(!read_verified(probe("draft", false).await));
+        assert!(!read_verified(probe("saved", true).await));
+        assert!(read_verified(probe("saved", false).await));
+        assert!(config.read().await.search.as_ref().unwrap().backends["office"].verified);
+    }
+
+    #[tokio::test]
+    async fn patch_preserves_unrelated_search_and_privacy() {
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Arc::new(SharedTokenManager::new(
+            Arc::new(SecurityStore::in_memory().unwrap()),
+            dir.path().join("search.vault"),
+        ));
+        vault.generate_token().unwrap();
+        vault
+            .store_secret(&vault_key("office"), "stored-key")
+            .unwrap();
+        let config = Arc::new(RwLock::new(Config::default()));
+        let events = Arc::new(GatewayEventBus::new());
+        let update = |body| {
+            handle_update(
+                JsonRpcRequest::with_id("search_config.update", Some(body), serde_json::json!(1)),
+                config.clone(),
+                events.clone(),
+                vault.clone(),
+            )
+        };
+        let initial = update(serde_json::json!({"patch": {
+            "pii_scrub_phone": true, "max_results": 100,
+            "backends": [{"name": "office", "provider_type": "searxng", "base_url": "https://search.example.org", "engines": "bing", "allow_private_upstream": true},
+                {"name": "brave"}]
+        }})).await;
+        assert!(initial.is_success(), "{initial:?}");
+        let invalid = update(serde_json::json!({"patch": {"max_results": 1, "backends": [
+            {"name": "office", "engines": "google"}, {"name": "invalid", "provider_type": "unknown"}
+        ]}}))
+        .await;
+        assert!(!invalid.is_success());
+        {
+            let cfg = config.read().await;
+            assert_eq!(
+                cfg.search.as_ref().unwrap().backends["office"]
+                    .engines
+                    .as_deref(),
+                Some("bing")
+            );
+        }
+        assert!(update(
+            serde_json::json!({"patch": {"backends": [{"name": "office", "engines": null}]}})
+        )
+        .await
+        .is_success());
+        let response = handle_get(
+            JsonRpcRequest::with_id("search_config.get", None, serde_json::json!(1)),
+            config,
+            vault,
+        )
+        .await;
+        let result = response.result.unwrap();
+        let backends = result["backends"].as_array().unwrap();
+        let office = backends.iter().find(|b| b["name"] == "office").unwrap();
+        assert_eq!(office["provider_type"], "searxng");
+        assert_eq!(office["base_url"], "https://search.example.org");
+        assert_eq!(office["allow_private_upstream"], true);
+        assert!(office.get("engines").is_none());
+        assert_eq!(office["has_api_key"], true);
+        assert_eq!(backends.len(), 2);
+        assert_eq!(result["max_results"], 100);
+        assert_eq!(result["pii_scrub_phone"], true);
+        assert_eq!(result["supports_patch_v1"], true);
+        assert!(!result.to_string().contains("stored-key"));
+    }
+
+    #[tokio::test]
+    async fn patch_preserves_verification_on_noop_or_default_change() {
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Arc::new(SharedTokenManager::new(
+            Arc::new(SecurityStore::in_memory().unwrap()),
+            dir.path().join("search.vault"),
+        ));
+        let mut base = Config::default();
+        base.search
+            .get_or_insert_with(Default::default)
+            .backends
+            .insert(
+                "brave".into(),
+                crate::config::types::SearchBackendConfig {
+                    provider_type: "brave".into(),
+                    api_key: None,
+                    base_url: None,
+                    engine_id: None,
+                    engines: None,
+                    min_request_interval_ms: None,
+                    verified: true,
+                    allow_private_upstream: false,
+                },
+            );
+        let config = Arc::new(RwLock::new(base));
+        let bus = Arc::new(GatewayEventBus::new());
+        let update = |patch| {
+            handle_update(
+                JsonRpcRequest::with_id(
+                    "search_config.update",
+                    Some(serde_json::json!({"patch": patch})),
+                    serde_json::json!(1),
+                ),
+                config.clone(),
+                bus.clone(),
+                vault.clone(),
+            )
+        };
+        let rejected = update(serde_json::json!({"enabled": true})).await;
+        assert_eq!(
+            rejected.error.unwrap().code,
+            aleph_protocol::jsonrpc::INVALID_PARAMS
+        );
+        assert!(!config.read().await.search.as_ref().unwrap().enabled);
+        let response = update(serde_json::json!({
+            "default_provider": "brave", "enabled": true, "backends": [{"name": "brave", "base_url": null}]
+        })).await;
+        assert!(response.is_success(), "{response:?}");
+        let cfg = config.read().await;
+        let search = cfg.search.as_ref().unwrap();
+        assert!(search.enabled);
+        assert_eq!(search.default_provider, "brave");
+        assert!(search.backends["brave"].verified);
+    }
+
     // The SearXNG `engines` pin must survive the RPC boundary in both
     // directions (panel update -> gateway, gateway get -> panel).
     #[test]
     fn search_backend_dto_round_trips_engines() {
         let dto = SearchBackendDto {
             name: "searxng".to_string(),
+            provider_type: None,
             api_key: None,
             base_url: Some("http://searxng:8080".to_string()),
             engine_id: None,

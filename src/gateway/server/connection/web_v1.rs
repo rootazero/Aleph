@@ -256,8 +256,8 @@ pub(in crate::gateway::server) fn routes(
         for (path, destination) in [
             ("/chat", "/v1/panel/#/chat"),
             ("/chat/", "/v1/panel/#/chat"),
-            ("/dashboard", "/v1/panel/#/dashboard/overview"),
-            ("/dashboard/", "/v1/panel/#/dashboard/overview"),
+            ("/dashboard", "/v1/panel/#/dashboard"),
+            ("/dashboard/", "/v1/panel/#/dashboard"),
             ("/dashboard/overview", "/v1/panel/#/dashboard/overview"),
             ("/dashboard/subagents", "/v1/panel/#/dashboard/subagents"),
             ("/dashboard/cron", "/v1/panel/#/dashboard/cron"),
@@ -343,6 +343,10 @@ pub(in crate::gateway::server) fn routes(
         }
         router.merge(
             bookmarks
+                .route("/agents/{agent}", get(redirect_agent_entry))
+                .route("/agents/{agent}/", get(redirect_agent_entry))
+                .route("/agents/{agent}/{tab}", get(redirect_agent_entry))
+                .route("/agents/{agent}/{tab}/", get(redirect_agent_entry))
                 .route("/panel/{plugin}/{tab}", get(redirect_community_entry))
                 .route("/settings/channels/{platform}", get(redirect_channel_entry))
                 .route(
@@ -358,6 +362,27 @@ pub(in crate::gateway::server) fn routes(
         (gateway, native_tls, plaintext_loopback),
         require_web_transport,
     ))
+}
+
+async fn redirect_agent_entry(
+    axum::extract::Path(params): axum::extract::Path<HashMap<String, String>>,
+    query: Option<Extension<crate::gateway::middleware::redact_query::RedactedQuery>>,
+) -> Response {
+    let Some(agent) = params.get("agent").filter(|agent| {
+        !agent.is_empty()
+            && agent.encode_utf16().count() <= 256
+            && !agent.chars().any(|ch| ch.is_ascii_control())
+    }) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let tab = match params.get("tab").map(String::as_str) {
+        Some(tab @ ("files" | "skills" | "channels" | "teams")) => tab,
+        _ => "overview",
+    };
+    let agent = url::form_urlencoded::byte_serialize(agent.as_bytes())
+        .collect::<String>()
+        .replace('+', "%20");
+    redirect_panel_entry(query, &format!("/v1/panel/#/agents/{agent}/{tab}")).await
 }
 
 async fn redirect_channel_entry(
@@ -1134,11 +1159,12 @@ async fn serve(
     let ctx = ConnectionContext::from_shared(gateway, ChannelClass::Bot, ip, false);
     // Subscribed before the hello reply is written, so no frame published
     // after the client learns it may expect events is missed.
+    let device_id = expected.device_id.clone();
     let mut events = granted.contains(&Feature::LiveEvents).then(|| {
         V1EventFeed::subscribe(
             &ctx,
             conn_id.clone(),
-            expected.device_id.clone(),
+            device_id.clone(),
             MAX_MESSAGE as usize,
             &granted,
         )
@@ -1161,6 +1187,7 @@ async fn serve(
     };
     let traffic = async {
         send_response(socket, &hello).await?;
+        cleanup::join_v1_presence(&ctx, &conn_id, device_id, "web");
         let (mut sink, mut incoming) = (&mut *socket).split();
         // Leave room for the media reply behind unwritten control replies.
         let (writes, mut replies) = Writes::<Message>::queue(MAX_PENDING_VOICE_CONTROLS + 1);

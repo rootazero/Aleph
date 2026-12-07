@@ -1,6 +1,19 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { beginDrag, clipEdge, drawEdge, drawSegment, drawSlots, endDrag, fitViewport, inverseProject, moveDrag, pickOnRelease, pickedNode, project, zoomAt } from "./nebulaViewport.ts";
+import { beginDrag, clipEdge, drawSegment, drawSlots, endDrag, fitCamera, moveDrag, panBy, pickOnRelease, pickedNode, projectScene, suppressPick, zoomAt } from "./nebulaViewport.ts";
+
+test("picking returns the foreground node after orbit", () => {
+  const camera = { yaw: Math.PI / 2, pitch: 0, scale: 1, x: 100, y: 80 };
+  const projected = projectScene([[30, 0, 0], [-30, 0, 0]], camera);
+  assert.equal(pickedNode(projected, 100, 80, 200, 160), 1);
+  assert.equal(pickedNode(projectScene([[-30, 0, 0], [30, 0, 0]], camera), 100, 80, 200, 160), 0);
+});
+
+test("pinch release cannot pick", () => {
+  const drag = suppressPick(beginDrag(10, 10));
+  const point = { x: 10, y: 10, depth: 0 };
+  assert.equal(pickOnRelease(drag, [point], 10, 10), -1);
+});
 
 const edge = (from, to, kind = null) => ({ from, to, kind });
 
@@ -18,11 +31,11 @@ test("similarity is drawn without an arrow and with a distinct color", () => {
     stroke: () => {},
   };
   const positions = [[10, 10], [100, 10]];
-  drawEdge(pen, positions, edge(0, 1, "related_similarity"), 0);
+  drawSegment(pen, positions[0], positions[1], "related_similarity", true);
   assert.deepEqual(drawn, [[100, 10]]);
   const similarityColor = pen.strokeStyle;
   drawn.length = 0;
-  drawEdge(pen, positions, edge(0, 1, "refers"), 0);
+  drawSegment(pen, positions[0], positions[1], "refers", true);
   assert.equal(drawn.length, 3);
   assert.notEqual(pen.strokeStyle, similarityColor);
 });
@@ -30,7 +43,7 @@ test("similarity is drawn without an arrow and with a distinct color", () => {
 test("inverse projection preserves the pointer anchor through zoom", () => {
   const before = { scale: 2, x: -40, y: 30 };
   const anchor = [121, 88];
-  const world = inverseProject(anchor, before);
+  const world = [(anchor[0] - before.x) / before.scale, (anchor[1] - before.y) / before.scale];
   const after = zoomAt(before, anchor, 1.75);
   const projected = [after.x + world[0] * after.scale, after.y + world[1] * after.scale];
   assert.ok(Math.abs(projected[0] - anchor[0]) < 1e-9);
@@ -38,9 +51,10 @@ test("inverse projection preserves the pointer anchor through zoom", () => {
 });
 
 test("clipped edges retain crossings through the viewport", () => {
-  const clipped = clipEdge([[-30, 50], [130, 50]], edge(0, 1), 100, 100);
+  const positions = (points) => points.map(([x, y]) => ({ x, y, depth: 0 }));
+  const clipped = clipEdge(positions([[-30, 50], [130, 50]]), edge(0, 1), 100, 100);
   assert.deepEqual(clipped, [[12, 50], [88, 50]]);
-  assert.equal(clipEdge([[-30, -30], [-10, -10]], edge(0, 1), 100, 100), null);
+  assert.equal(clipEdge(positions([[-30, -30], [-10, -10]]), edge(0, 1), 100, 100), null);
 });
 
 test("drag release never picks even when it ends over a node", () => {
@@ -49,8 +63,9 @@ test("drag release never picks even when it ends over a node", () => {
   drag = moved.drag;
   const release = endDrag(drag, 50, 10);
   assert.equal(release.dragged, true);
-  assert.equal(pickedNode([[50, 10]], ...release.point), 0);
-  assert.equal(pickOnRelease(drag, [[50, 10]], ...release.point), -1);
+  const nodes = [{ x: 50, y: 10, depth: 0 }];
+  assert.equal(pickedNode(nodes, ...release.point), 0);
+  assert.equal(pickOnRelease(drag, nodes, ...release.point), -1);
   assert.equal(endDrag(beginDrag(10, 10), 12, 11).dragged, false);
 });
 
@@ -62,12 +77,24 @@ test("drawSegment renders clipped endpoints instead of stale graph indices", () 
 });
 
 test("picking uses the projected positions at every supported zoom", () => {
-  const points = [[-60, 20], [10, -25], [50, 30]];
+  const points = [[-60, 20, 10], [10, -25, 40], [50, 30, -12]];
+  const fitted = fitCamera(points, 360, 190, 0.5, -0.25);
   for (const zoom of [0.5, 1, 1.25, 4]) {
-    const drawn = project(points, 360, 190, zoom);
-    for (const [index, [x, y]] of drawn.entries()) {
-      if (x >= -18 && x <= 378 && y >= -18 && y <= 208) assert.equal(pickedNode(drawn, x, y), index);
+    const drawn = projectScene(points, zoomAt(fitted, [180, 95], zoom));
+    for (const [index, { x, y }] of drawn.entries()) {
+      if (x >= -12 && x <= 372 && y >= -12 && y <= 202) assert.equal(pickedNode(drawn, x, y), index);
     }
   }
   assert.equal(pickedNode([], 180, 95), -1);
+});
+
+test("empty and zero-size fits stay finite and resize preserves the camera angles", () => {
+  assert.deepEqual(fitCamera([], 0, 0), { scale: 1, x: 0, y: 0, yaw: 0, pitch: 0 });
+  const points = [[1, 2, 3]];
+  const fitted = fitCamera(points, 200, 100, 1, 0.5);
+  const next = panBy(fitted, 20, 30);
+  const [{ x, y }] = projectScene(points, next);
+  assert.ok(Math.abs(x - 120) < 1e-9 && Math.abs(y - 80) < 1e-9);
+  assert.equal(next.yaw, fitted.yaw);
+  assert.equal(next.pitch, fitted.pitch);
 });

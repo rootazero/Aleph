@@ -265,6 +265,57 @@ pub(crate) fn normalize_optional_string(value: Option<String>) -> Option<String>
     })
 }
 
+struct CredentialChange {
+    key: String,
+    previous: Option<String>,
+    replacement: String,
+}
+
+impl CredentialChange {
+    fn apply_all(vault: &SharedTokenManager, changes: &[Self]) -> Result<(), ()> {
+        for (index, change) in changes.iter().enumerate() {
+            if vault
+                .store_secret(&change.key, &change.replacement)
+                .is_err()
+            {
+                Self::restore_all(vault, &changes[..index]);
+                return Err(());
+            }
+        }
+        Ok(())
+    }
+
+    fn restore_all(vault: &SharedTokenManager, changes: &[Self]) {
+        for change in changes.iter().rev() {
+            let result = match &change.previous {
+                Some(previous) => vault.store_secret(&change.key, previous),
+                None => vault.delete_secret(&change.key).map(|_| ()),
+            };
+            if result.is_err() {
+                tracing::error!(key = %change.key, "Could not restore credential after failed save");
+            }
+        }
+    }
+}
+
+/// Decode an optional patch field while keeping explicit null distinct from omission.
+fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
+#[derive(serde::Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+enum ConnectionTestMode {
+    #[default]
+    Legacy,
+    Draft,
+    Saved,
+}
+
 /// Remove every occurrence of `name` from a fallback/failover chain,
 /// returning `true` when the chain actually changed.
 ///
@@ -1430,6 +1481,7 @@ impl HandlerRegistry {
                 panel_capabilities::project_memory_nebula(
                     result,
                     self.has_method(aleph_protocol::memory_graph::GRAPH_MUTATE_NOTE_METHOD),
+                    self.has_method("memory.delete"),
                 );
             }
             if crate::gateway::caller_identity::current_caller_role().as_deref() == Some("operator")

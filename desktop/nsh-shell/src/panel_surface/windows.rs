@@ -110,6 +110,7 @@ impl PanelSurface {
             || {},
         ) {
             Ok(host) => {
+                super::bind_local_restart(&host);
                 let context = self.autostart.clone();
                 host.bind_autostart(move |id| context.emit(super::AUTOSTART, id));
                 let host = Rc::new(host);

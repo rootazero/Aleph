@@ -1,6 +1,6 @@
 import { cleanup, Scroll, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
-import { PANEL_CARD } from "../../shell/panelLook";
+import { PANEL_CONTROL, PanelOverlaySurface } from "../../shell/panelLook";
 import { RpcError, type PanelSdk } from "../../shell/sdk";
 
 type Counts = {
@@ -56,12 +56,12 @@ export function ContextSheet(props: {
   };
 
   return (
-    <View class={`${PANEL_CARD} gap-2 p-3`}>
+    <PanelOverlaySurface inset class="gap-2 p-3">
       <View class="flex-row flex-wrap items-center justify-between gap-2">
         <Text class="font-semibold">Context</Text>
         <View class="flex-row gap-2">
-          <Button onPress={() => void load()} disabled={state().kind === "loading"}><Text>Refresh Context</Text></Button>
-          <Button onPress={props.close}><Text>Close Context</Text></Button>
+          <Button class={PANEL_CONTROL} onPress={() => void load()} disabled={state().kind === "loading"}><Text>Refresh Context</Text></Button>
+          <Button class={PANEL_CONTROL} onPress={props.close}><Text>Close Context</Text></Button>
         </View>
       </View>
       <If when={state().kind === "loading"}><Text>Loading Context…</Text></If>
@@ -92,6 +92,6 @@ export function ContextSheet(props: {
           </Scroll>
         )}
       </If>
-    </View>
+    </PanelOverlaySurface>
   );
 }

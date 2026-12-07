@@ -1,26 +1,20 @@
-//! Fetch configuration RPC handlers
-//!
-//! Provides RPC methods for managing fetch backend settings (URL→markdown providers),
-//! parallel to `search_config`. Token storage uses the vault (`fetch:<name>`);
-//! the Firecrawl fetch backend shares the `[search]` Firecrawl config and vault key.
+//! Fetch provider settings. Firecrawl shares the Search connection and vault key.
 
-use crate::config::types::FetchBackendConfig;
-use crate::config::types::FetchConfigInternal;
-use crate::config::Config;
+use super::{
+    normalize_optional_string, parse_params, present, resolve_vault_secret, ConnectionTestMode,
+    CredentialChange,
+};
+use crate::config::types::{FetchBackendConfig, FetchConfigInternal, SearchConfigInternal};
+use crate::config::{Config, ReloadImpact};
+use crate::fetch::providers::{Crawl4aiFetchProvider, FirecrawlFetchProvider};
+use crate::fetch::FetchProvider;
 use crate::gateway::event_bus::{ConfigChangedEvent, GatewayEvent, GatewayEventBus};
 use crate::gateway::protocol::{JsonRpcRequest, JsonRpcResponse, INTERNAL_ERROR, INVALID_PARAMS};
 use crate::gateway::security::SharedTokenManager;
 use crate::sync_primitives::Arc;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use std::collections::HashSet;
 use tokio::sync::RwLock;
-use tracing::error;
-
-use super::normalize_optional_string;
-
-// =============================================================================
-// DTOs
-// =============================================================================
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FetchBackendDto {
@@ -30,304 +24,343 @@ pub struct FetchBackendDto {
     pub base_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_seconds: Option<u64>,
-    /// Inbound only (never echoed). Stored to vault on update.
     #[serde(default, skip_serializing)]
     pub api_key: Option<String>,
     #[serde(default)]
     pub has_api_key: bool,
     #[serde(default)]
     pub verified: bool,
-    /// True for providers that reuse the \[search\] config (firecrawl).
     #[serde(default)]
     pub shares_search: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FetchConfigDto {
-    /// The configured fetch backends. There is deliberately no `enabled` /
-    /// `default_provider` field: `web_fetch` never routes through a fetch
-    /// provider (BT-D-R4-22), so a routing knob here would only ever be an
-    /// operator-visible lie.
+    #[serde(default)]
+    pub supports_patch_v1: bool,
+    // web_fetch does not route through these optional connection settings.
     #[serde(default)]
     pub backends: Vec<FetchBackendDto>,
 }
 
-// =============================================================================
-// Vault helpers
-// =============================================================================
-
-/// Primary vault key for a fetch backend (non-firecrawl).
-fn vault_key(backend_name: &str) -> String {
-    format!("fetch:{backend_name}")
+fn vault_key(name: &str) -> String {
+    format!("fetch:{name}")
 }
 
-/// Back-compat legacy vault key (crawl4ai was previously stored under web_fetch:).
-fn legacy_vault_key(backend_name: &str) -> String {
-    format!("web_fetch:{backend_name}")
-}
-
-/// Vault key for the firecrawl search/fetch shared credentials.
-fn firecrawl_vault_key() -> &'static str {
-    "search:firecrawl"
-}
-
-/// Resolve API key for a fetch backend. Checks `fetch:<name>` first, then
-/// falls back to `web_fetch:<name>` (legacy crawl4ai key).
 fn resolve_fetch_api_key(name: &str, vault: &SharedTokenManager) -> Option<String> {
-    super::resolve_vault_secret(&vault_key(name), vault)
-        .or_else(|| super::resolve_vault_secret(&legacy_vault_key(name), vault))
+    resolve_vault_secret(&vault_key(name), vault)
+        .or_else(|| resolve_vault_secret(&format!("web_fetch:{name}"), vault))
 }
 
-/// Resolve API key for the firecrawl backend (shared with search).
-fn resolve_firecrawl_api_key(vault: &SharedTokenManager) -> Option<String> {
-    super::resolve_vault_secret(firecrawl_vault_key(), vault)
+fn resolve_firecrawl_api_key(
+    search: Option<&SearchConfigInternal>,
+    vault: &SharedTokenManager,
+) -> Option<String> {
+    resolve_vault_secret("search:firecrawl", vault).or_else(|| {
+        let row = search?.backends.get("firecrawl")?;
+        (row.provider_type == "firecrawl")
+            .then(|| row.api_key.clone())
+            .flatten()
+    })
 }
 
-/// Synthesize a firecrawl fetch backend DTO from the shared `[search]` config
-/// (Decision A — firecrawl needs no `[fetch]` backend entry). Returns `None`
-/// when search firecrawl is unconfigured (absent or empty base URL). `has_api_key`
-/// reflects the shared `search:firecrawl` vault presence; the secret is never echoed.
-///
-/// `verified` is read from `cfg.fetch.verified_shared["firecrawl"]` so a
-/// successful `fetch_config.test` against the shared firecrawl backend can
-/// surface as `verified: true` to the Panel.
+fn firecrawl_base_url_from_search(search: Option<&SearchConfigInternal>) -> Option<String> {
+    let row = search?.backends.get("firecrawl")?;
+    if row.provider_type != "firecrawl" {
+        return None;
+    }
+    normalize_optional_string(row.base_url.clone()).or_else(|| {
+        aleph_protocol::search::preset("firecrawl")?
+            .default_base_url
+            .map(str::to_owned)
+    })
+}
+
 fn synth_firecrawl_dto(
-    search: Option<&crate::config::types::SearchConfigInternal>,
+    search: Option<&SearchConfigInternal>,
     has_api_key: bool,
-    fetch: Option<&crate::config::types::FetchConfigInternal>,
+    fetch: Option<&FetchConfigInternal>,
 ) -> Option<FetchBackendDto> {
-    let base_url = search?
-        .backends
-        .get("firecrawl")?
-        .base_url
-        .clone()
-        .filter(|s| !s.is_empty())?;
-    let verified = fetch
-        .and_then(|f| f.verified_shared.get("firecrawl").copied())
-        .unwrap_or(false);
+    let legacy = fetch.and_then(|config| config.backends.get("firecrawl"));
+    let base_url = firecrawl_base_url_from_search(search)
+        .or_else(|| normalize_optional_string(legacy?.base_url.clone()))?;
     Some(FetchBackendDto {
-        name: "firecrawl".to_string(),
-        provider_type: "firecrawl".to_string(),
+        name: "firecrawl".into(),
+        provider_type: "firecrawl".into(),
         base_url: Some(base_url),
-        timeout_seconds: None,
+        timeout_seconds: legacy.and_then(|row| row.timeout_seconds),
         api_key: None,
         has_api_key,
-        verified,
+        verified: fetch.and_then(|value| value.verified_shared.get("firecrawl")) == Some(&true),
         shares_search: true,
     })
 }
 
-/// Resolve the firecrawl base URL from the shared `[search]` config (Decision A).
-fn firecrawl_base_url_from_search(
-    search: Option<&crate::config::types::SearchConfigInternal>,
-) -> Option<String> {
-    search?
-        .backends
-        .get("firecrawl")?
-        .base_url
-        .clone()
-        .filter(|s| !s.is_empty())
+/// A change to the Search endpoint or key also invalidates the separate Fetch probe.
+pub(super) fn invalidate_shared_firecrawl(cfg: &mut Config) -> bool {
+    let Some(fetch) = &mut cfg.fetch else {
+        return false;
+    };
+    let removed = fetch.verified_shared.remove("firecrawl").is_some();
+    let legacy = fetch.backends.get_mut("firecrawl");
+    legacy.is_some_and(|row| std::mem::take(&mut row.verified)) || removed
 }
 
-// =============================================================================
-// handle_get
-// =============================================================================
-
-/// Get fetch configuration
 pub async fn handle_get(
     request: JsonRpcRequest,
     config: Arc<RwLock<Config>>,
     vault: Arc<SharedTokenManager>,
 ) -> JsonRpcResponse {
     let cfg = config.read().await;
-
-    let mut dto = if let Some(fetch) = &cfg.fetch {
-        let backends: Vec<FetchBackendDto> = fetch
-            .backends
-            .iter()
-            .map(|(name, backend)| {
-                let (has_api_key, shares_search) = if name == "firecrawl" {
-                    (resolve_firecrawl_api_key(&vault).is_some(), true)
-                } else {
-                    (resolve_fetch_api_key(name, &vault).is_some(), false)
-                };
-                tracing::debug!(
-                    backend = %name,
-                    has_key = has_api_key,
-                    "fetch_config.get: resolved API key presence"
-                );
-                // Security: report presence only, never echo the secret.
-                FetchBackendDto {
-                    name: name.clone(),
-                    provider_type: backend.provider_type.clone(),
-                    base_url: backend.base_url.clone(),
-                    timeout_seconds: backend.timeout_seconds,
-                    api_key: None,
-                    has_api_key,
-                    verified: backend.verified,
-                    shares_search,
-                }
-            })
-            .collect();
-        FetchConfigDto { backends }
-    } else {
-        // No fetch config present — return a sensible empty default.
-        FetchConfigDto {
-            backends: Vec::new(),
-        }
-    };
-
-    // Surface firecrawl availability from the shared [search] config so the Panel
-    // can offer it as a default (Strategy V: no [fetch] backend entry is created).
-    if !dto.backends.iter().any(|b| b.name == "firecrawl") {
-        if let Some(fc) = synth_firecrawl_dto(
-            cfg.search.as_ref(),
-            resolve_firecrawl_api_key(&vault).is_some(),
-            cfg.fetch.as_ref(),
-        ) {
-            dto.backends.push(fc);
-        }
+    let mut backends: Vec<_> = cfg
+        .fetch
+        .iter()
+        .flat_map(|fetch| &fetch.backends)
+        .filter(|(name, _)| name.as_str() != "firecrawl")
+        .map(|(name, backend)| FetchBackendDto {
+            name: name.clone(),
+            provider_type: backend.provider_type.clone(),
+            base_url: backend.base_url.clone(),
+            timeout_seconds: backend.timeout_seconds,
+            api_key: None,
+            has_api_key: resolve_fetch_api_key(name, &vault).is_some() || backend.api_key.is_some(),
+            verified: backend.verified,
+            shares_search: false,
+        })
+        .collect();
+    if let Some(row) = synth_firecrawl_dto(
+        cfg.search.as_ref(),
+        resolve_firecrawl_api_key(cfg.search.as_ref(), &vault).is_some(),
+        cfg.fetch.as_ref(),
+    ) {
+        backends.push(row);
     }
+    backends.sort_by(|left, right| left.name.cmp(&right.name));
+    JsonRpcResponse::success(
+        request.id,
+        serde_json::json!(FetchConfigDto {
+            supports_patch_v1: true,
+            backends
+        }),
+    )
+}
 
-    match serde_json::to_value(dto) {
-        Ok(v) => JsonRpcResponse::success(request.id, v),
-        Err(e) => JsonRpcResponse::error(
-            request.id,
-            INTERNAL_ERROR,
-            format!("Failed to serialize config: {e}"),
-        ),
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FetchPatch {
+    backends: Vec<BackendPatch>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BackendPatch {
+    name: String,
+    provider_type: Option<String>,
+    api_key: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    base_url: Option<Option<String>>,
+    #[serde(default, deserialize_with = "present")]
+    timeout_seconds: Option<Option<u64>>,
+}
+
+impl From<FetchBackendDto> for BackendPatch {
+    fn from(dto: FetchBackendDto) -> Self {
+        Self {
+            name: dto.name,
+            provider_type: Some(dto.provider_type),
+            api_key: dto.api_key,
+            base_url: Some(dto.base_url),
+            timeout_seconds: Some(dto.timeout_seconds),
+        }
     }
 }
 
-// =============================================================================
-// handle_update
-// =============================================================================
-
-/// Update fetch configuration
 pub async fn handle_update(
     request: JsonRpcRequest,
     config: Arc<RwLock<Config>>,
     event_bus: Arc<GatewayEventBus>,
     vault: Arc<SharedTokenManager>,
 ) -> JsonRpcResponse {
-    let params = match request.params {
-        Some(p) => p,
-        None => {
-            return JsonRpcResponse::error(request.id, INVALID_PARAMS, "Missing params".to_string())
-        }
+    let Some(mut params) = request.params else {
+        return JsonRpcResponse::error(request.id, INVALID_PARAMS, "Missing params");
     };
-
-    let dto: FetchConfigDto = match serde_json::from_value(params) {
-        Ok(d) => d,
-        Err(e) => {
-            return JsonRpcResponse::error(
-                request.id,
-                INVALID_PARAMS,
-                format!("Invalid params: {e}"),
-            )
-        }
+    let patch = params.get_mut("patch");
+    let is_patch = patch.is_some();
+    let backends = if let Some(fields) = patch {
+        serde_json::from_value::<FetchPatch>(fields.take()).map(|patch| patch.backends)
+    } else {
+        serde_json::from_value::<FetchConfigDto>(params)
+            .map(|dto| dto.backends.into_iter().map(Into::into).collect())
     };
-
+    let Ok(backends) = backends else {
+        return JsonRpcResponse::error(
+            request.id,
+            INVALID_PARAMS,
+            "Invalid Fetch configuration parameters",
+        );
+    };
+    let mut touched = Vec::new();
     {
         let mut cfg = config.write().await;
-
-        // Create fetch config if it doesn't exist
-        if cfg.fetch.is_none() {
-            cfg.fetch = Some(FetchConfigInternal {
-                backends: std::collections::HashMap::new(),
-                verified_shared: std::collections::HashMap::new(),
+        let mut next = cfg.clone();
+        let fetch = next.fetch.get_or_insert_with(Default::default);
+        let mut key_changes = Vec::new();
+        let mut unique = HashSet::new();
+        for change in backends {
+            if change.name == "firecrawl" {
+                continue;
+            }
+            let old = fetch.backends.get(&change.name);
+            let provider_type = change
+                .provider_type
+                .as_deref()
+                .or_else(|| old.map(|row| row.provider_type.as_str()))
+                .unwrap_or(&change.name);
+            if is_patch
+                && (change.name.trim().is_empty()
+                    || change.name != change.name.trim()
+                    || !unique.insert(change.name.clone())
+                    || provider_type != "crawl4ai"
+                    || old.is_some_and(|row| row.provider_type != provider_type))
+            {
+                return JsonRpcResponse::error(
+                    request.id,
+                    INVALID_PARAMS,
+                    "Fetch patches require a unique Crawl4AI backend name and type",
+                );
+            }
+            if is_patch
+                && change
+                    .timeout_seconds
+                    .flatten()
+                    .is_some_and(|value| !(5..=300).contains(&value))
+            {
+                return JsonRpcResponse::error(
+                    request.id,
+                    INVALID_PARAMS,
+                    "timeout_seconds must be between 5 and 300 for Crawl4AI",
+                );
+            }
+            let mut row = old.cloned().unwrap_or_else(|| FetchBackendConfig {
+                provider_type: provider_type.into(),
+                api_key: None,
+                base_url: None,
+                timeout_seconds: None,
+                verified: false,
+                enabled: true,
             });
-        }
-
-        if let Some(fetch) = &mut cfg.fetch {
-            for backend_dto in &dto.backends {
-                // Strategy V: firecrawl shares the [search] config and the
-                // `search:firecrawl` vault key. It is never persisted as a
-                // [fetch] backend entry, nor given a `fetch:` vault key. The
-                // Panel already filters firecrawl out of the outbound payload;
-                // this guard is server-side defense-in-depth for any future
-                // client that does not.
-                if backend_dto.name == "firecrawl" {
-                    continue;
+            row.provider_type = provider_type.into();
+            if let Some(value) = change.base_url {
+                row.base_url = normalize_optional_string(value);
+                if is_patch && row.base_url.as_deref().is_none_or(|url| !http_url(url)) {
+                    return JsonRpcResponse::error(
+                        request.id,
+                        INVALID_PARAMS,
+                        "Crawl4AI requires an HTTP or HTTPS Base URL",
+                    );
                 }
-
-                // Store API key in vault if provided
-                if let Some(ref api_key) = normalize_optional_string(backend_dto.api_key.clone()) {
-                    if let Err(e) = vault.store_secret(&vault_key(&backend_dto.name), api_key) {
-                        error!(error = %e, "Failed to store fetch API key in vault");
-                        return JsonRpcResponse::error(
-                            request.id,
-                            INTERNAL_ERROR,
-                            format!("Failed to store API key: {e}"),
-                        );
-                    }
-                }
-
-                let entry = fetch
-                    .backends
-                    .entry(backend_dto.name.clone())
-                    .or_insert_with(|| FetchBackendConfig {
-                        provider_type: backend_dto.provider_type.clone(),
-                        api_key: None,
-                        base_url: None,
-                        timeout_seconds: None,
-                        verified: false,
-                        enabled: true,
-                    });
-
-                entry.provider_type = backend_dto.provider_type.clone();
-                // api_key stays None in config — vault is the source
-                entry.api_key = None;
-                entry.base_url = normalize_optional_string(backend_dto.base_url.clone());
-                entry.timeout_seconds = backend_dto.timeout_seconds;
-                entry.verified = false; // Config change resets verified
+            } else if is_patch && old.is_none() {
+                return JsonRpcResponse::error(
+                    request.id,
+                    INVALID_PARAMS,
+                    "Crawl4AI requires a Base URL",
+                );
             }
+            row.timeout_seconds = change.timeout_seconds.unwrap_or(row.timeout_seconds);
+            let key = vault_key(&change.name);
+            let previous = resolve_vault_secret(&key, &vault);
+            let effective_key = previous
+                .clone()
+                .or_else(|| resolve_vault_secret(&format!("web_fetch:{}", change.name), &vault))
+                .or_else(|| row.api_key.clone());
+            let replacement = normalize_optional_string(change.api_key)
+                .filter(|new_key| Some(new_key) != effective_key.as_ref());
+            row.verified = row.verified
+                && replacement.is_none()
+                && old.is_some_and(|old| {
+                    old.provider_type == row.provider_type
+                        && old.base_url == row.base_url
+                        && old.timeout_seconds == row.timeout_seconds
+                });
+            if let Some(replacement) = replacement {
+                row.api_key = None;
+                key_changes.push(CredentialChange {
+                    key,
+                    previous,
+                    replacement,
+                });
+            }
+            touched.push(change.name.clone());
+            fetch.backends.insert(change.name, row);
         }
-
-        if let Err(e) = cfg.save_incremental(&["fetch"]).map_err(|e| e.to_string()) {
-            return JsonRpcResponse::error(
-                request.id,
-                INTERNAL_ERROR,
-                format!("Failed to save config: {e}"),
-            );
+        if !touched.is_empty() {
+            if CredentialChange::apply_all(&vault, &key_changes).is_err() {
+                return JsonRpcResponse::error(
+                    request.id,
+                    INTERNAL_ERROR,
+                    "Failed to store Fetch API key",
+                );
+            }
+            if let Err(error) = next.save_incremental(&["fetch"]) {
+                CredentialChange::restore_all(&vault, &key_changes);
+                return JsonRpcResponse::error(
+                    request.id,
+                    INTERNAL_ERROR,
+                    format!("Failed to save config: {error}"),
+                );
+            }
+            *cfg = next;
         }
     }
-
-    // Broadcast config change event — strip api_key fields before serializing
-    // so that inbound secrets are never echoed into the event bus payload.
-    let mut event_value = serde_json::to_value(&dto).unwrap_or(Value::Null);
-    if let Some(backends) = event_value
-        .as_object_mut()
-        .and_then(|o| o.get_mut("backends"))
-        .and_then(|b| b.as_array_mut())
-    {
-        for backend in backends.iter_mut() {
-            if let Some(obj) = backend.as_object_mut() {
-                obj.remove("api_key");
-            }
-        }
+    if !touched.is_empty() {
+        let _ = event_bus.publish_gateway_event(&GatewayEvent::ConfigChanged(ConfigChangedEvent {
+            section: Some("fetch".into()),
+            value: serde_json::json!({"backends": touched}),
+            timestamp: chrono::Utc::now().timestamp_millis(),
+        }));
     }
-    let event = GatewayEvent::ConfigChanged(ConfigChangedEvent {
-        section: Some("fetch".to_string()),
-        value: event_value,
-        timestamp: chrono::Utc::now().timestamp_millis(),
-    });
-    let _ = event_bus.publish_gateway_event(&event);
-
-    JsonRpcResponse::success(request.id, serde_json::json!({ "success": true }))
+    let impact = ReloadImpact::classify("fetch");
+    JsonRpcResponse::success(
+        request.id,
+        serde_json::json!({"success": true, "reload_impact": impact.wire(impact.user_hint_zh())}),
+    )
 }
-
-// =============================================================================
-// handle_test
-// =============================================================================
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FetchTestResult {
     pub success: bool,
     pub message: String,
+    #[serde(default)]
+    pub verified: bool,
 }
 
-/// Test a fetch backend connection
+#[derive(Clone, PartialEq, Eq)]
+struct Connection {
+    provider_type: String,
+    api_key: Option<String>,
+    base_url: Option<String>,
+    timeout_seconds: Option<u64>,
+}
+
+fn saved_connection(cfg: &Config, name: &str, vault: &SharedTokenManager) -> Option<Connection> {
+    if name == "firecrawl" {
+        let row = synth_firecrawl_dto(cfg.search.as_ref(), false, cfg.fetch.as_ref())?;
+        return Some(Connection {
+            provider_type: row.provider_type,
+            api_key: resolve_firecrawl_api_key(cfg.search.as_ref(), vault),
+            base_url: row.base_url,
+            timeout_seconds: row.timeout_seconds,
+        });
+    }
+    let row = cfg.fetch.as_ref()?.backends.get(name)?;
+    Some(Connection {
+        provider_type: row.provider_type.clone(),
+        api_key: resolve_fetch_api_key(name, vault).or_else(|| row.api_key.clone()),
+        base_url: row.base_url.clone(),
+        timeout_seconds: row.timeout_seconds,
+    })
+}
+
 pub async fn handle_test(
     request: JsonRpcRequest,
     config: Arc<RwLock<Config>>,
@@ -335,190 +368,165 @@ pub async fn handle_test(
 ) -> JsonRpcResponse {
     #[derive(Deserialize)]
     struct Params {
-        /// Backend name (used to persist verified=true on success)
         name: String,
         #[serde(default)]
+        mode: ConnectionTestMode,
         provider_type: Option<String>,
-        #[serde(default)]
         api_key: Option<String>,
-        #[serde(default)]
-        base_url: Option<String>,
-        #[serde(default)]
-        timeout_seconds: Option<u64>,
+        #[serde(default, deserialize_with = "present")]
+        base_url: Option<Option<String>>,
+        #[serde(default, deserialize_with = "present")]
+        timeout_seconds: Option<Option<u64>>,
     }
-
-    let mut params: Params = match super::parse_params(&request) {
-        Ok(p) => p,
-        Err(e) => return e,
+    let params: Params = match parse_params(&request) {
+        Ok(params) => params,
+        Err(error) => return error,
     };
-
-    // Determine provider type from config or fallback to name
-    let provider_type = {
+    let saved = {
         let cfg = config.read().await;
-        let from_config = cfg
-            .fetch
-            .as_ref()
-            .and_then(|f| f.backends.get(&params.name))
-            .map(|b| b.provider_type.clone());
-
-        // Also pick up base_url from config if not in params
-        if params.base_url.is_none() {
-            params.base_url = cfg
-                .fetch
-                .as_ref()
-                .and_then(|f| f.backends.get(&params.name))
-                .and_then(|b| b.base_url.clone());
-        }
-
-        let resolved = from_config
-            .or_else(|| params.provider_type.clone())
-            .unwrap_or_else(|| params.name.clone());
-        // Firecrawl shares the [search] base URL (Decision A); fall back to it
-        // when the caller did not supply one.
-        if resolved == "firecrawl" && params.base_url.is_none() {
-            params.base_url = firecrawl_base_url_from_search(cfg.search.as_ref());
-        }
-        resolved
+        saved_connection(&cfg, &params.name, &vault)
     };
-
-    use crate::fetch::providers::{Crawl4aiFetchProvider, FirecrawlFetchProvider};
-    use crate::fetch::FetchProvider;
-
-    let test_result: FetchTestResult = match provider_type.as_str() {
-        "crawl4ai" => {
-            // Resolve token: inline param > fetch:<name> > web_fetch:<name> (back-compat)
-            let resolved_key = params
-                .api_key
-                .clone()
-                .or_else(|| resolve_fetch_api_key(&params.name, &vault));
-
-            // Validate base_url upfront: the provider factory collapses both
-            // "missing" and "bad scheme" into `None`, which used to surface
-            // as a misleading "No base URL configured" for scheme typos.
-            let base_url = normalize_optional_string(params.base_url.clone());
-            match &base_url {
-                None => FetchTestResult {
-                    success: false,
-                    message: "No base URL configured for crawl4ai".to_string(),
-                },
-                Some(url)
-                    if !url.to_lowercase().starts_with("http://")
-                        && !url.to_lowercase().starts_with("https://") =>
-                {
-                    FetchTestResult {
-                        success: false,
-                        message: format!(
-                            "Base URL must start with http:// or https:// (got \"{url}\")"
-                        ),
-                    }
-                }
-                Some(_) => {
-                    let backend_cfg = FetchBackendConfig {
-                        provider_type: "crawl4ai".to_string(),
-                        api_key: resolved_key,
-                        base_url,
-                        timeout_seconds: params.timeout_seconds,
-                        verified: false,
-                        enabled: true,
-                    };
-
-                    match Crawl4aiFetchProvider::from_backend(&backend_cfg) {
-                        Some(provider) => match provider.fetch("https://example.com").await {
-                            Ok(_) => FetchTestResult {
-                                success: true,
-                                message: "Connection successful".to_string(),
-                            },
-                            Err(e) => FetchTestResult {
-                                success: false,
-                                message: format!("Fetch failed: {e}"),
-                            },
-                        },
-                        None => FetchTestResult {
-                            success: false,
-                            message: "No base URL configured for crawl4ai".to_string(),
-                        },
-                    }
-                }
-            }
-        }
-        "firecrawl" => {
-            // Firecrawl shares search credentials
-            let Some(api_key) = resolve_firecrawl_api_key(&vault) else {
-                return JsonRpcResponse::success(
-                    request.id,
-                    serde_json::json!({"success": false, "message": "API key is required for Firecrawl (configure in Search settings)"}),
-                );
-            };
-
-            let Some(base_url) = params.base_url.clone() else {
-                return JsonRpcResponse::success(
-                    request.id,
-                    serde_json::json!({"success": false, "message": "Base URL is required for Firecrawl"}),
-                );
-            };
-
-            match FirecrawlFetchProvider::new_with_timeout(
-                base_url,
-                api_key,
-                params.timeout_seconds,
-            ) {
-                Ok(provider) => match provider.fetch("https://example.com").await {
-                    Ok(_) => FetchTestResult {
-                        success: true,
-                        message: "Connection successful".to_string(),
-                    },
-                    Err(e) => FetchTestResult {
-                        success: false,
-                        message: format!("Fetch failed: {e}"),
-                    },
-                },
-                Err(e) => FetchTestResult {
-                    success: false,
-                    message: format!("Failed to create provider: {e}"),
-                },
-            }
-        }
-        _ => FetchTestResult {
-            success: false,
-            message: format!("Unknown provider type: {provider_type}"),
-        },
-    };
-
-    // Persist verified=true on success. Two cases:
-    //  - backends[name] exists → mutate FetchBackendConfig::verified.
-    //  - backends[name] does NOT exist (firecrawl per Strategy V) → write
-    //    into the side-channel `verified_shared` map so synth_firecrawl_dto
-    //    can surface `verified: true` on the next read.
-    if test_result.success {
-        let mut cfg = config.write().await;
-        if let Some(fetch) = &mut cfg.fetch {
-            let in_backends = fetch.backends.contains_key(&params.name);
-            if in_backends {
-                if let Some(backend) = fetch.backends.get_mut(&params.name) {
-                    backend.verified = true;
-                }
-            } else {
-                fetch.verified_shared.insert(params.name.clone(), true);
-            }
-            if let Err(e) = cfg.save_incremental(&["fetch"]) {
-                tracing::error!(error = %e, "Failed to save config after fetch test");
-            }
-        }
-    }
-
-    match serde_json::to_value(test_result) {
-        Ok(v) => JsonRpcResponse::success(request.id, v),
-        Err(e) => JsonRpcResponse::error(
+    let has_overrides = params.provider_type.is_some()
+        || params.api_key.is_some()
+        || params.base_url.is_some()
+        || params.timeout_seconds.is_some();
+    if params.mode == ConnectionTestMode::Saved && (has_overrides || saved.is_none()) {
+        return JsonRpcResponse::error(
             request.id,
-            INTERNAL_ERROR,
-            format!("Failed to serialize result: {e}"),
-        ),
+            INVALID_PARAMS,
+            "Saved Fetch test requires an existing backend and no connection overrides",
+        );
     }
+    let mut connection = saved.clone().unwrap_or_else(|| Connection {
+        provider_type: params.provider_type.unwrap_or_else(|| params.name.clone()),
+        api_key: resolve_fetch_api_key(&params.name, &vault),
+        base_url: None,
+        timeout_seconds: None,
+    });
+    if connection.provider_type == "firecrawl" {
+        if params.mode == ConnectionTestMode::Draft {
+            return JsonRpcResponse::error(
+                request.id,
+                INVALID_PARAMS,
+                "Firecrawl Fetch tests use its saved Search connection",
+            );
+        }
+        if saved.is_none() {
+            connection.api_key = resolve_firecrawl_api_key(None, &vault);
+        }
+    } else if let Some(key) = normalize_optional_string(params.api_key) {
+        connection.api_key = Some(key);
+    }
+    if let Some(value) = params.base_url {
+        connection.base_url = normalize_optional_string(value);
+    }
+    if let Some(value) = params.timeout_seconds {
+        connection.timeout_seconds = value;
+    }
+    let probe = probe(&connection).await;
+    let mut result = FetchTestResult {
+        success: probe.is_ok(),
+        message: "Connection successful".into(),
+        verified: false,
+    };
+    if let Err(mut message) = probe {
+        if let Some(key) = &connection.api_key {
+            if !key.is_empty() {
+                message = message.replace(key, "[REDACTED]");
+            }
+        }
+        result.message = message;
+    }
+    if result.success
+        && params.mode != ConnectionTestMode::Draft
+        && saved.as_ref() == Some(&connection)
+    {
+        let mut cfg = config.write().await;
+        if saved_connection(&cfg, &params.name, &vault).as_ref() == Some(&connection) {
+            let mut next = cfg.clone();
+            let fetch = next.fetch.get_or_insert_with(Default::default);
+            let was_verified = if params.name == "firecrawl" {
+                fetch.verified_shared.insert(params.name, true) == Some(true)
+            } else {
+                let row = fetch
+                    .backends
+                    .get_mut(&params.name)
+                    .expect("current backend");
+                std::mem::replace(&mut row.verified, true)
+            };
+            if !was_verified {
+                if let Err(error) = next.save_incremental(&["fetch"]) {
+                    return JsonRpcResponse::error(
+                        request.id,
+                        INTERNAL_ERROR,
+                        format!("Failed to save Fetch verification: {error}"),
+                    );
+                }
+                *cfg = next;
+            }
+            result.verified = true;
+        }
+    }
+    JsonRpcResponse::success(request.id, serde_json::json!(result))
 }
 
-// =============================================================================
-// Tests
-// =============================================================================
+fn http_url(value: &str) -> bool {
+    url::Url::parse(value)
+        .is_ok_and(|url| matches!(url.scheme(), "http" | "https") && url.has_host())
+}
+
+async fn probe(connection: &Connection) -> Result<(), String> {
+    const PROBE_URL: &str = "https://example.com";
+    match connection.provider_type.as_str() {
+        "crawl4ai" => {
+            let base_url = connection
+                .base_url
+                .as_ref()
+                .ok_or("No base URL configured for crawl4ai")?;
+            if !http_url(base_url) {
+                return Err(
+                    "Base URL must start with http:// or https:// and include a host".into(),
+                );
+            }
+            let row = FetchBackendConfig {
+                provider_type: connection.provider_type.clone(),
+                api_key: connection.api_key.clone(),
+                base_url: Some(base_url.clone()),
+                timeout_seconds: connection.timeout_seconds,
+                verified: false,
+                enabled: true,
+            };
+            let provider =
+                Crawl4aiFetchProvider::from_backend(&row).ok_or("Invalid Crawl4AI Base URL")?;
+            provider
+                .fetch(PROBE_URL)
+                .await
+                .map_err(|error| format!("Fetch failed: {error}"))?;
+        }
+        "firecrawl" => {
+            let api_key = connection
+                .api_key
+                .clone()
+                .ok_or("API key is required for Firecrawl (configure in Search settings)")?;
+            let base_url = connection
+                .base_url
+                .clone()
+                .ok_or("Base URL is required for Firecrawl")?;
+            let provider = FirecrawlFetchProvider::new_with_timeout(
+                base_url,
+                api_key,
+                connection.timeout_seconds,
+            )
+            .map_err(|error| format!("Failed to create provider: {error}"))?;
+            provider
+                .fetch(PROBE_URL)
+                .await
+                .map_err(|error| format!("Fetch failed: {error}"))?;
+        }
+        other => return Err(format!("Unknown provider type: {other}")),
+    }
+    Ok(())
+}
 
 #[cfg(test)]
 mod tests {
@@ -527,15 +535,135 @@ mod tests {
     #[test]
     fn firecrawl_connection_test_passes_configured_timeout() {
         let source = crate::utils::source_scan::production_prefix(include_str!("fetch_config.rs"));
-        let handler = source.split("pub async fn handle_test(").nth(1).unwrap();
+        let handler = source.split("async fn probe(").nth(1).unwrap();
         let compact = handler
             .chars()
             .filter(|c| !c.is_whitespace())
             .collect::<String>();
         assert!(compact.contains(
-            "FirecrawlFetchProvider::new_with_timeout(base_url,api_key,params.timeout_seconds"
+            "FirecrawlFetchProvider::new_with_timeout(base_url,api_key,connection.timeout_seconds"
         ));
         assert!(!compact.contains("FirecrawlFetchProvider::new(base_url,api_key)"));
+    }
+
+    #[tokio::test]
+    async fn patch_keeps_crawl4ai_credentials_and_drafts_do_not_verify_saved_connections() {
+        use wiremock::{matchers::path, Mock, MockServer, ResponseTemplate};
+
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
+        let dir = tempfile::tempdir().unwrap();
+        let vault = test_vault(&dir);
+        vault
+            .store_secret("web_fetch:crawl4ai", "fixture-key")
+            .unwrap();
+        let upstream = MockServer::start().await;
+        Mock::given(path("/crawl"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "success": true, "results": [{"markdown": "# Fixture"}]
+            })))
+            .expect(2)
+            .mount(&upstream)
+            .await;
+        let config = Arc::new(RwLock::new(Config::default()));
+        let events = Arc::new(GatewayEventBus::new());
+        let update = |fields| {
+            handle_update(
+                JsonRpcRequest::with_id(
+                    "fetch_config.update",
+                    Some(serde_json::json!({"patch": {"backends": [fields]}})),
+                    serde_json::json!(1),
+                ),
+                config.clone(),
+                events.clone(),
+                vault.clone(),
+            )
+        };
+        let response = update(serde_json::json!({"name": "crawl4ai", "base_url": upstream.uri(), "timeout_seconds": 30})).await;
+        assert_eq!(response.result.unwrap()["reload_impact"]["kind"], "restart");
+        let test = |mode| {
+            handle_test(
+                JsonRpcRequest::with_id(
+                    "fetch_config.test",
+                    Some(serde_json::json!({"name": "crawl4ai", "mode": mode})),
+                    serde_json::json!(2),
+                ),
+                config.clone(),
+                vault.clone(),
+            )
+        };
+        let draft = test("draft").await.result.unwrap();
+        assert_eq!(draft["success"], true, "{draft}");
+        assert_eq!(draft["verified"], false);
+        let saved = test("saved").await.result.unwrap();
+        assert_eq!(saved["success"], true, "{saved}");
+        assert_eq!(saved["verified"], true);
+        assert!(
+            update(serde_json::json!({"name": "crawl4ai", "api_key": ""}))
+                .await
+                .is_success()
+        );
+        let get = handle_get(
+            JsonRpcRequest::with_id("fetch_config.get", None, serde_json::json!(3)),
+            config,
+            vault,
+        )
+        .await
+        .result
+        .unwrap();
+        assert_eq!(get["supports_patch_v1"], true);
+        assert_eq!(get["backends"][0]["has_api_key"], true);
+        assert_eq!(get["backends"][0]["verified"], true);
+        assert_eq!(get["backends"][0]["timeout_seconds"], 30);
+        assert_eq!(get["backends"][0]["base_url"], upstream.uri());
+        assert!(get["backends"][0].get("api_key").is_none());
+    }
+
+    #[tokio::test]
+    async fn search_key_rotation_invalidates_only_the_shared_fetch_verification() {
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
+        let dir = tempfile::tempdir().unwrap();
+        let vault = test_vault(&dir);
+        vault
+            .store_secret("search:firecrawl", "fixture-old-key")
+            .unwrap();
+        let config = Arc::new(RwLock::new(Config {
+            search: Some(search_with_firecrawl("https://api.firecrawl.dev")),
+            fetch: Some(
+                serde_json::from_value(serde_json::json!({
+                    "verified_shared": {"firecrawl": true},
+                    "backends": {"crawl4ai": {"provider_type": "crawl4ai", "verified": true}}
+                }))
+                .unwrap(),
+            ),
+            ..Default::default()
+        }));
+        let response = crate::gateway::handlers::search_config::handle_update(
+            JsonRpcRequest::with_id(
+                "search_config.update",
+                Some(serde_json::json!({
+                    "patch": {"backends": [{"name": "firecrawl", "api_key": "fixture-new-key"}]}
+                })),
+                serde_json::json!(1),
+            ),
+            config.clone(),
+            Arc::new(GatewayEventBus::new()),
+            vault.clone(),
+        )
+        .await;
+        assert!(response.is_success(), "{response:?}");
+        let get = handle_get(
+            JsonRpcRequest::with_id("fetch_config.get", None, serde_json::json!(2)),
+            config,
+            vault,
+        )
+        .await
+        .result
+        .unwrap();
+        assert_eq!(get["backends"][0]["name"], "crawl4ai");
+        assert_eq!(get["backends"][0]["verified"], true);
+        assert_eq!(get["backends"][1]["name"], "firecrawl");
+        assert_eq!(get["backends"][1]["verified"], false);
+        assert_eq!(get["backends"][1]["has_api_key"], true);
     }
 
     #[test]
@@ -586,9 +714,12 @@ mod tests {
             serde_json::from_value(serde_json::json!({ "backends": {} })).unwrap();
         assert!(synth_firecrawl_dto(Some(&empty), true, None).is_none());
         let blank = search_with_firecrawl("");
-        assert!(
-            synth_firecrawl_dto(Some(&blank), true, None).is_none(),
-            "empty base_url → unavailable"
+        assert_eq!(
+            synth_firecrawl_dto(Some(&blank), true, None)
+                .unwrap()
+                .base_url
+                .as_deref(),
+            Some("https://api.firecrawl.dev")
         );
     }
 

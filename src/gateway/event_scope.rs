@@ -135,6 +135,7 @@ impl EventScopeGuard {
                 // and never the interrupt that exists to fetch them to it.
                 ("config.changed".to_string(), vec!["admin".to_string()]),
                 ("node.".to_string(), vec!["admin".to_string()]),
+                ("presence.".to_string(), vec!["admin".to_string()]),
                 ("pty.".to_string(), vec!["admin".to_string()]),
             ],
         }
