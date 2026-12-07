@@ -1,4 +1,5 @@
 import { cleanup, effect, signal, Text, untracked, View } from "nsh";
+import { newIdempotencyKey } from "../chatIdempotency";
 import { Button, Input } from "nsh/base";
 import type { PanelSdk } from "../../shell/sdk";
 
@@ -15,11 +16,17 @@ type Approval = {
   session_key: string;
   command: string;
   reason?: string | null;
+  agent_id?: string | null;
+  expires_at_ms?: number | null;
   allowed_decisions?: string[];
 };
+type Entry = Approval & { deadline_ms: number | null };
 
 export function createExecutionApprovals(sdk: PanelSdk, sessionKey?: () => string | null) {
-  const entries = signal<Approval[]>([]);
+  const entries = signal<Entry[]>([]);
+  const retryKeys = new Map<string, { payload: string; key: string }>();
+  const now = signal(Date.now());
+  const clock = setInterval(() => now.set(Date.now()), 1000);
   const loaded = signal(false);
   const failed = signal(false);
   const writing = signal<string | null>(null);
@@ -35,11 +42,18 @@ export function createExecutionApprovals(sdk: PanelSdk, sessionKey?: () => strin
     const ticket = ++request;
     if (session === null) return;
     try {
-      const result = await sdk.invoke("exec.approvals.pending") as { pending?: { record: Approval }[] } | null;
+      const result = await sdk.invoke("exec.approvals.pending") as {
+        pending?: { record: Approval; remaining_ms: number }[];
+      } | null;
       if (!current(session) || ticket !== request) return;
       if (!Array.isArray(result?.pending)) throw new Error("Missing pending approvals");
-      entries.set(result.pending.flatMap(({ record }) =>
-        record?.id && typeof record.session_key === "string" && (session === undefined || record.session_key === session) ? [record] : []));
+      entries.set(result.pending.flatMap(({ record, remaining_ms }) => {
+        if (!record?.id || typeof record.session_key !== "string"
+          || (session !== undefined && record.session_key !== session)) return [];
+        const deadline_ms = record.expires_at_ms === 0
+          ? null : record.expires_at_ms ?? Date.now() + Math.max(0, remaining_ms);
+        return [{ ...record, deadline_ms }];
+      }));
       loaded.set(true);
       failed.set(false);
     } catch {
@@ -55,21 +69,35 @@ export function createExecutionApprovals(sdk: PanelSdk, sessionKey?: () => strin
     return (Object.keys(DECISIONS) as Decision[]).filter((decision) => allowed.includes(decision));
   }
 
-  async function resolve(approval: Approval, decision: Decision, reason?: string) {
+  const remainingSeconds = (approval: Entry) => approval.deadline_ms === null
+    ? null : Math.max(0, Math.ceil((approval.deadline_ms - now()) / 1000));
+  const expired = (approval: Entry, at = now()) => approval.deadline_ms !== null && approval.deadline_ms <= at;
+
+  async function resolve(approval: Entry, decision: Decision, reason?: string) {
     const session = sessionKey?.();
     const selection = generation;
     const stillSelected = () => selection === generation && current(session);
-    if (session === null || writing() || !stillSelected() || !entries().includes(approval) || !options(approval).includes(decision)) return;
+    if (session === null || writing() || expired(approval, Date.now())
+      || !stillSelected() || !entries().includes(approval) || !options(approval).includes(decision)) return;
     writing.set(approval.id);
     confirming.set(null);
     denial.set(null);
+    const normalizedReason = reason?.trim();
+    const payload = JSON.stringify({ id: approval.id, decision, reason: normalizedReason ?? null });
+    if (retryKeys.get(approval.id)?.payload !== payload) {
+      retryKeys.set(approval.id, { payload, key: newIdempotencyKey() });
+    }
     try {
       const result = await sdk.invoke("exec.approval.resolve", {
-        id: approval.id, decision, ...(reason?.trim() ? { reason: reason.trim() } : {}),
+        id: approval.id,
+        decision,
+        ...(normalizedReason ? { reason: normalizedReason } : {}),
+        idempotency_key: retryKeys.get(approval.id)!.key,
       }) as { ok?: boolean } | null;
       if (!stillSelected()) return;
       if (result?.ok !== true) throw new Error("Resolution rejected");
       entries.set(entries().filter(({ id }) => id !== approval.id));
+      retryKeys.delete(approval.id);
       await refresh();
     } catch {
       if (stillSelected()) {
@@ -101,12 +129,18 @@ export function createExecutionApprovals(sdk: PanelSdk, sessionKey?: () => strin
   const stopConnection = sdk.on("connection.", ({ topic }) => {
     if (topic === "connection.warning" || topic === "connection.stale") void refresh();
   });
-  cleanup(() => { disposed = true; stopApprovals(); stopConnection(); });
-  return { entries, loaded, failed, writing, confirming, denial, refresh, options, resolve, showEmpty: !sessionKey };
+  cleanup(() => {
+    disposed = true;
+    clearInterval(clock);
+    retryKeys.clear();
+    stopApprovals();
+    stopConnection();
+  });
+  return { entries, loaded, failed, writing, confirming, denial, refresh, options, resolve, remainingSeconds, expired, showEmpty: !sessionKey };
 }
 
 export function ExecutionApprovalList(props: { state: ReturnType<typeof createExecutionApprovals>; showEmpty?: boolean }) {
-  const { entries, loaded, failed, writing, confirming, denial, refresh, options, resolve, showEmpty } = props.state;
+  const { entries, loaded, failed, writing, confirming, denial, refresh, options, resolve, remainingSeconds, expired, showEmpty } = props.state;
   cleanup(() => { confirming.set(null); denial.set(null); });
   return (
     <View class="gap-1">
@@ -124,12 +158,17 @@ export function ExecutionApprovalList(props: { state: ReturnType<typeof createEx
           <View class="gap-2 rounded-md border border-border p-2">
             <Text class="font-medium">Execution approval</Text>
             <Text class="whitespace-normal">{entry().command}</Text>
+            <If when={entry().agent_id}><Text>Agent: {entry().agent_id}</Text></If>
+            <Text>{remainingSeconds(entry()) === null ? "No deadline."
+              : remainingSeconds(entry())! > 0
+                ? `Expires in ${remainingSeconds(entry())} seconds.`
+                : "This approval has expired. Refresh before deciding."}</Text>
             <If when={entry().reason}><Text class="whitespace-normal">{entry().reason}</Text></If>
             <If when={confirming() === entry().id}>
               <Text class="whitespace-normal">This grants persistent approval for the requested action.</Text>
               <View class="flex-row flex-wrap gap-2">
                 <Button onPress={() => confirming.set(null)}><Text>Cancel</Text></Button>
-                <Button onPress={() => void resolve(entry(), "allow-always")}><Text>Confirm always allow</Text></Button>
+                <Button disabled={expired(entry())} onPress={() => void resolve(entry(), "allow-always")}><Text>Confirm always allow</Text></Button>
               </View>
             </If>
             <If when={denial()?.id === entry().id}>
@@ -137,14 +176,14 @@ export function ExecutionApprovalList(props: { state: ReturnType<typeof createEx
                 value={denial()?.reason ?? ""} onChange={({ value }) => denial.set({ id: entry().id, reason: value })} />
               <View class="flex-row flex-wrap gap-2">
                 <Button onPress={() => denial.set(null)}><Text>Cancel</Text></Button>
-                <Button onPress={() => void resolve(entry(), "deny", denial()?.reason)}><Text>Confirm denial</Text></Button>
+                <Button disabled={expired(entry())} onPress={() => void resolve(entry(), "deny", denial()?.reason)}><Text>Confirm denial</Text></Button>
               </View>
             </If>
             <If when={confirming() !== entry().id && denial()?.id !== entry().id}>
               <View class="flex-row flex-wrap gap-2">
                 <Each of={options(entry())}>
                   {(decision) => (
-                    <Button disabled={writing() !== null} onPress={() => {
+                    <Button disabled={writing() !== null || expired(entry())} onPress={() => {
                       if (decision() === "allow-always") confirming.set(entry().id);
                       else if (decision() === "deny") denial.set({ id: entry().id, reason: "" });
                       else void resolve(entry(), decision());

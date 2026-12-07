@@ -1,7 +1,7 @@
-import { List, signal, Text, View } from "nsh";
+import { effect, List, signal, Text, untracked, View } from "nsh";
 import { Button } from "nsh/base";
 import { PANEL_PAGE_BODY, PanelTabs } from "../shell/panelLook";
-import type { PanelSdk } from "../shell/sdk";
+import type { AgentRoute, AgentTab, PanelSdk } from "../shell/sdk";
 import { AgentFiles } from "./AgentFiles";
 import { AgentLinks, readAgentBindings } from "./AgentLinks";
 import { AgentManage } from "./AgentManage";
@@ -28,7 +28,12 @@ function modelLabel(model: AgentDetail["definition"]["model"]) {
   return model ? `${model.provider} / ${model.model}` : "System default";
 }
 
-export function Agents(props: { sdk: PanelSdk; chinese: () => boolean }) {
+export function Agents(props: {
+  sdk: PanelSdk;
+  chinese: () => boolean;
+  route?: () => AgentRoute | null;
+  navigate?: (route: AgentRoute) => void;
+}) {
   const label = (zh: string, en: string) => props.chinese() ? zh : en;
   const { sdk } = props;
   const agents = signal<AgentSummary[] | null>(null);
@@ -45,13 +50,22 @@ export function Agents(props: { sdk: PanelSdk; chinese: () => boolean }) {
   const selected = signal<AgentSummary | null>(null);
   const detail = signal<AgentDetail | null>(null);
   const detailFailed = signal(false);
-  const page = signal<"overview" | "settings" | "files" | "skills" | "channels" | "teams">("overview");
+  const page = signal<AgentTab | "settings">("overview");
+  const activeTab = () => {
+    const tab = page();
+    return tab === "settings" ? "overview" : tab;
+  };
+  const missingAgent = () => {
+    const id = props.route?.()?.agent;
+    const roster = agents();
+    return id !== undefined && roster !== null && !roster.some((agent) => agent.id === id);
+  };
   let detailRead = 0;
   let rosterRead = 0;
 
-  async function open(agent: AgentSummary | null) {
+  async function open(agent: AgentSummary | null, tab: AgentTab = "overview") {
     const read = ++detailRead;
-    page.set("overview");
+    page.set(tab);
     selected.set(agent);
     detail.set(null);
     detailFailed.set(false);
@@ -93,6 +107,26 @@ export function Agents(props: { sdk: PanelSdk; chinese: () => boolean }) {
     }
   }
 
+  function select(agent: AgentSummary | null, tab: AgentTab = "overview") {
+    if (!props.navigate) {
+      if (agent && selected()?.id === agent.id) page.set(tab);
+      else void open(agent, tab);
+      return;
+    }
+    props.navigate(agent ? { module: "aleph:agents", agent: agent.id, tab } : { module: "aleph:agents" });
+  }
+
+  if (props.route) effect(() => {
+    const route = props.route?.();
+    const roster = agents();
+    if (route?.agent && roster === null) return;
+    const agent = roster?.find((candidate) => candidate.id === route?.agent) ?? null;
+    untracked(() => {
+      if (agent && selected()?.id === agent.id) page.set(route?.tab ?? "overview");
+      else if (agent || selected()) void open(agent, route?.tab);
+    });
+  });
+
   void refresh();
 
   const directory = (
@@ -113,6 +147,9 @@ export function Agents(props: { sdk: PanelSdk; chinese: () => boolean }) {
       <If when={failed()}>
         <Text class="text-destructive">Agent directory is unavailable.</Text>
       </If>
+      <If when={missingAgent()}>
+        <Text class="text-muted-foreground">{label("找不到链接中的智能体。", "The linked agent is unavailable.")}</Text>
+      </If>
       <If when={loading() && agents() === null}>
         <Text class="text-muted-foreground">Loading agents…</Text>
       </If>
@@ -126,7 +163,7 @@ export function Agents(props: { sdk: PanelSdk; chinese: () => boolean }) {
           >
             {(agent) => (
               <View class="gap-1 border-b border-border px-2 py-3">
-                <Button onPress={() => void open(agent())} accessibilityLabel={`Open agent ${agent().name || agent().id}`}>
+                <Button onPress={() => select(agent())} accessibilityLabel={`Open agent ${agent().name || agent().id}`}>
                   <Text class="font-semibold text-foreground">{[agent().emoji, agent().name || agent().id].filter(Boolean).join(" ")}</Text>
                 </Button>
                 <If when={bindings()?.get(agent().id)?.length}>
@@ -152,12 +189,13 @@ export function Agents(props: { sdk: PanelSdk; chinese: () => boolean }) {
   return <If when={selected()} else={directory}>
     {(agent) => <View class={PANEL_PAGE_BODY}>
       <View class="flex-row items-center gap-3">
-        <Button onPress={() => void open(null)}><Text>{label("全部智能体", "All agents")}</Text></Button>
+        <Button onPress={() => select(null)}><Text>{label("全部智能体", "All agents")}</Text></Button>
         <Text class="flex-1 text-lg font-semibold text-foreground">
           {detail()?.definition.name || agent().name || agent().id}
         </Text>
       </View>
-      <PanelTabs label={label("智能体详情", "Agent details")} select={page.set} selected={page() === "settings" ? "overview" : page()} items={[
+      <PanelTabs<AgentTab> label={label("智能体详情", "Agent details")} select={(tab) => select(agent(), tab)}
+        selected={activeTab()} items={[
         { key: "overview", label: label("概览", "Overview"), accessibilityLabel: label("智能体概览", "Agent overview") },
         { key: "files", label: label("文件", "Files"), accessibilityLabel: label("智能体工作区文件", "Agent workspace files") },
         { key: "skills", label: label("技能", "Skills"), accessibilityLabel: label("智能体技能", "Agent skills") },
@@ -166,7 +204,7 @@ export function Agents(props: { sdk: PanelSdk; chinese: () => boolean }) {
       ]} />
       <If when={page() === "overview"}>
         <View class="gap-2">
-          <AgentManage sdk={sdk} agent={agent()} onChanged={() => { void open(null); void refresh(); }} />
+          <AgentManage sdk={sdk} agent={agent()} onChanged={() => { select(null); void refresh(); }} />
           <If when={detailFailed()}>
             <Text class="text-destructive">Agent details are unavailable.</Text>
             <Button onPress={() => void open(agent())}><Text>Retry details</Text></Button>

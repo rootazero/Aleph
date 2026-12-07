@@ -1,6 +1,6 @@
 import { cleanup, Scroll, signal, Text, View } from "nsh";
 import { Button, Dialog, Input } from "nsh/base";
-import { PANEL_CARD, PANEL_FIELD } from "../shell/panelLook";
+import { PANEL_CARD, PANEL_DIALOG_BODY, PANEL_DIALOG_FRAME, PANEL_FIELD } from "../shell/panelLook";
 import { SettingsSelect } from "../shell/SettingsSelect";
 import type { PanelSdk } from "../shell/sdk";
 import { TeamDetails } from "./TeamDetails";
@@ -8,11 +8,7 @@ import type { TeamSummary } from "./TeamNavigation";
 import { BOARD_COLUMNS, taskColumn, type TeamTask } from "./teamTasks";
 import { newIdempotencyKey } from "./chatIdempotency";
 
-const dialogFrame = "h-full w-full items-center justify-center p-4";
-const dialogBody = `${PANEL_CARD} max-h-full w-full max-w-lg gap-3 bg-background p-4`;
-
 type Template = { name: string; description: string; default_goal?: string; leader_id: string; member_count: number; task_count: number };
-type Lifecycle = { action: "disband" | "delete"; team: TeamSummary; key: string };
 
 function TeamTemplateForm(props: { sdk: PanelSdk; chinese: () => boolean; onClose: () => void; onCreated: (id: string) => void }) {
   const t = (en: string, zh: string) => props.chinese() ? zh : en;
@@ -72,10 +68,10 @@ function TeamTemplateForm(props: { sdk: PanelSdk; chinese: () => boolean; onClos
   }
 
   void load();
-  return <Dialog open role="dialog" class={dialogFrame} animation="none" backdropClass="bg-black/40"
+  return <Dialog open role="dialog" class={PANEL_DIALOG_FRAME} animation="none" backdropClass="bg-black/40"
     accessibilityLabel={t("Create team from template", "从模板创建团队")} closeOnBackdropPress={false}
     onCancel={close} onOpenChange={({ open }) => { if (!open) close(); }}>
-    <View class={dialogBody}>
+    <View class={PANEL_DIALOG_BODY}>
       <Text class="text-lg font-semibold text-foreground">{t("Create team from template", "从模板创建团队")}</Text>
       <If when={loading()}><Text class="text-muted-foreground">{t("Loading templates…", "正在加载模板…")}</Text></If>
       <If when={loadFailed()}>
@@ -158,56 +154,17 @@ export function TeamDirectory(props: {
   onRefresh: (createdId?: string) => void;
   readTasks: (teamId: string) => Promise<TeamTask[]>;
 }) {
-  const modal = signal<"create" | Lifecycle | null>(null);
-  const sending = signal(false);
-  const failed = signal(false);
-  const lifecycle = () => {
-    const choice = modal();
-    return typeof choice === "object" ? choice : null;
-  };
+  const creating = signal(false);
   const t = (en: string, zh: string) => props.chinese() ? zh : en;
   const activeCount = () => props.teams?.filter((team) => team.status !== "disbanded").length ?? 0;
   const disbandedCount = () => (props.teams?.length ?? 0) - activeCount();
-  let disposed = false;
-  cleanup(() => { disposed = true; });
-  const current = (request: Lifecycle) => !disposed && props.sdk.active() && modal() === request;
-  const title = (action: Lifecycle["action"]) => action === "delete" ? t("Delete team", "删除团队") : t("Disband team", "解散团队");
-
-  function confirm(action: Lifecycle["action"], team: TeamSummary) {
-    failed.set(false);
-    modal.set({ action, team, key: newIdempotencyKey() });
-  }
-
-  async function change(request: Lifecycle) {
-    if (!current(request) || sending()) return;
-    sending.set(true);
-    failed.set(false);
-    try {
-      const reply = await props.sdk.invoke(`teams.${request.action}`, {
-        team_id: request.team.id, idempotency_key: request.key,
-      }) as { success?: boolean };
-      if (!current(request)) return;
-      if (reply?.success !== true) throw new Error("Invalid team lifecycle response.");
-      sending.set(false);
-      modal.set(null);
-    } catch {
-      if (current(request)) failed.set(true);
-    } finally {
-      if (!disposed && props.sdk.active()) {
-        if (current(request)) sending.set(false);
-        props.onRefresh();
-      }
-    }
-  }
-
-  const close = () => { if (!sending()) modal.set(null); };
   return <>
     <View class="shrink-0 flex-row flex-wrap items-center gap-2">
       <If when={props.teams}><Text class="grow shrink-0 text-sm text-muted-foreground">
         {t(`${activeCount()} active · ${disbandedCount()} disbanded`, `${activeCount()} 个活跃 · ${disbandedCount()} 个已解散`)}
       </Text></If>
       <Button onPress={() => props.onRefresh()}><Text>{t("Refresh teams", "刷新团队")}</Text></Button>
-      <Button onPress={() => modal.set("create")}><Text>{t("Create from template", "从模板创建")}</Text></Button>
+      <Button onPress={() => creating.set(true)}><Text>{t("Create from template", "从模板创建")}</Text></Button>
     </View>
     <Scroll class="min-h-0 flex-1" scrollbar>
       <View class="gap-2">
@@ -226,40 +183,17 @@ export function TeamDirectory(props: {
             </Button>
           </View>
           <If when={props.expandedId === row().id}>
-            <TeamDetails sdk={props.sdk} teamId={row().id} chinese={props.chinese} inline onUnavailable={() => props.onUnavailable(row().id)}
-              onName={(name) => props.onName(row().id, name)} />
+            <TeamDetails sdk={props.sdk} teamId={row().id} chinese={props.chinese} inline allowDelete
+              onUnavailable={() => props.onUnavailable(row().id)} onName={(name) => props.onName(row().id, name)}
+              onChanged={() => props.onRefresh()} />
             <TeamTaskSummary sdk={props.sdk} chinese={props.chinese} teamId={row().id} readTasks={() => props.readTasks(row().id)} />
-            <View class="flex-row flex-wrap gap-2 border-t border-border pt-2">
-              <If when={row().status === "disbanded"} else={
-                <Button onPress={() => confirm("disband", row())}><Text>{title("disband")}</Text></Button>
-              }>
-                <Button onPress={() => confirm("delete", row())}><Text class="text-destructive">{title("delete")}</Text></Button>
-              </If>
-            </View>
           </If>
         </View>}</Each>
       </View>
     </Scroll>
-    <If when={modal() === "create"}>
-      <TeamTemplateForm sdk={props.sdk} chinese={props.chinese} onClose={close}
-        onCreated={(id) => { close(); modal.set(null); props.onRefresh(id); }} />
+    <If when={creating()}>
+      <TeamTemplateForm sdk={props.sdk} chinese={props.chinese} onClose={() => creating.set(false)}
+        onCreated={(id) => { creating.set(false); props.onRefresh(id); }} />
     </If>
-    <If when={lifecycle()}>{(request) => <Dialog open role="alertdialog" class={dialogFrame} animation="none" backdropClass="bg-black/40"
-      closeOnBackdropPress={false} accessibilityLabel={title(request().action)} onCancel={close}
-      onOpenChange={({ open }) => { if (!open) close(); }}>
-      <View class={dialogBody}>
-        <Text class="text-lg font-semibold text-foreground">{title(request().action)}</Text>
-        <Text class="text-foreground">{request().action === "delete"
-          ? t(`Permanently delete ${request().team.name} and its task history?`, `永久删除 ${request().team.name} 及其任务历史？`)
-          : t(`Disband ${request().team.name}?`, `解散 ${request().team.name}？`)}</Text>
-        <If when={failed()}><Text class="text-destructive">{t("The team change could not be confirmed.", "无法确认团队状态已变更。")}</Text></If>
-        <View class="flex-row flex-wrap justify-end gap-2">
-          <Button disabled={sending()} onPress={close}><Text>{t("Cancel", "取消")}</Text></Button>
-          <Button disabled={sending()} onPress={() => void change(request())}>
-            <Text class="text-destructive">{failed() ? t("Retry team change", "重试团队变更") : title(request().action)}</Text>
-          </Button>
-        </View>
-      </View>
-    </Dialog>}</If>
   </>;
 }

@@ -43,7 +43,7 @@ const openPanel = (options: OpenOptions) => open("./App.tsx", {
 type Answers = Record<string, (params: unknown) => unknown>;
 
 class FixtureRefusal {
-  constructor(readonly message: string) {}
+  constructor(readonly message: string, readonly code = -32000) {}
 }
 
 function gateway(answers: Answers = {}) {
@@ -69,7 +69,7 @@ function gateway(answers: Answers = {}) {
       const answer = methods[call.method];
       if (!answer) return { error: { code: -32601, message: "method unavailable on Web v1" } };
       const result = await answer(call.params);
-      if (result instanceof FixtureRefusal) return { error: { code: -32000, message: result.message } };
+      if (result instanceof FixtureRefusal) return { error: { code: result.code, message: result.message } };
       return { result };
     },
   };
@@ -356,6 +356,50 @@ test("Heartbeat shows the selected task's recorded runs and clears the detail wh
   expect(rpcCalls(app, "heartbeat.runs")).toBe(1);
 });
 
+test("Overview plots only actual scheduled runs from oldest to newest", async () => {
+  const app = await openPanel({ host: { handlers: gateway({
+    "cron.list": () => ({ jobs: [{ id: "review", name: "Review" }, { id: "empty", name: "Empty" }] }),
+    "cron.runs": (params) => ({ runs: (params as { job_id: string }).job_id === "review" ? [
+      { id: "newer", status: "ok", started_at: 2 },
+      { id: "older", status: "failed", started_at: 1 },
+    ] : [] }),
+  }) } });
+  await app.waitFor("label:Review, oldest to newest: failed, ok");
+  await app.waitFor("No recent runs");
+  expect(rpcParams(app, "cron.runs")).toEqual([
+    { job_id: "review", limit: 20 }, { job_id: "empty", limit: 20 },
+  ]);
+});
+
+test("Overview localizes system metrics and scheduled activity", async () => {
+  const app = await openPanel({ locale: "zh-CN", host: { handlers: gateway({
+    "general_config.get": () => ({ language: "zh-CN" }),
+    "cron.list": () => ({ jobs: [{ id: "review", name: "Review" }] }),
+    "cron.runs": () => ({ runs: [{ id: "recent", status: "ok", started_at: 2 }] }),
+  }) } });
+  await app.waitFor("网关系统");
+  await app.waitFor("定时任务活动");
+  await app.waitFor("label:Review，从旧到新：成功");
+  await app.press("label:计划任务");
+  await app.waitFor("label:Session wakeups tab");
+});
+
+test("Overview shows recent Gateway activity only for the current visit", async () => {
+  const app = await openPanel({ host: { handlers: gateway() } });
+  await app.waitFor("No recent activity");
+  await app.host.send("aleph.event", { topic: "stream.response_chunk", data: { text: "Fixture stream data" } });
+  expect(app.shows("No recent activity")).toBe(true);
+  await app.host.send("aleph.event", { topic: "projects.changed", data: { project_id: "fixture-private-id" } });
+  await app.waitFor("Project updated");
+  expect(app.shows("fixture-private-id")).toBe(false);
+  await app.press("label:Open scheduled jobs");
+  await app.waitFor("Session wakeups tab");
+  await app.host.send("aleph.event", { topic: "projects.changed", data: {} });
+  await app.press("label:Open overview home");
+  await app.waitFor("No recent activity");
+  expect(app.shows("Project updated")).toBe(false);
+});
+
 test("Scheduled jobs shows scoped history and confirms status changes through Core", async () => {
   const job = { id: "job-qa", name: "Release notes", enabled: false, parked: false,
     schedule_kind: { kind: "every", every_ms: 60000 }, agent_id: "main",
@@ -389,6 +433,7 @@ test("Scheduled jobs shows scoped history and confirms status changes through Co
   await app.waitFor("Gateway: healthy");
   await app.press("label:Open scheduled jobs");
   await app.waitFor("Release notes · Disabled");
+  const previousRunReads = rpcCalls(app, "cron.runs");
   await app.press("label:Open scheduled job Release notes");
   await app.waitFor("Schedule · Every 60 seconds");
   await app.waitFor("Last delivery · Not delivered");
@@ -399,7 +444,7 @@ test("Scheduled jobs shows scoped history and confirms status changes through Co
   await app.waitFor("Delivery · Not requested");
   await app.waitFor("text:✓");
   await app.waitFor("23 ms");
-  expect(rpcCalls(app, "cron.runs")).toBe(1);
+  expect(rpcCalls(app, "cron.runs")).toBe(previousRunReads + 1);
   await app.press("Enable scheduled job");
   await app.waitFor("Job status · Enabled");
   await app.press("Disable scheduled job");
@@ -1275,6 +1320,104 @@ test("General ignores a delayed startup language from a replaced connection", as
   await app.waitFor("简体中文 ✓");
 });
 
+const startingPolicies = {
+  exec_tier: "auto", tiers: ["ask", "auto", "full"].map(id => ({ id })),
+  mode: "chat", modes: ["chat", "work", "code", "design"].map(id => ({ id })),
+  default: "ask", overrides: { read_file: "ask", hidden_tool: "deny" },
+};
+
+function policyGateway(answers: Answers = {}) {
+  return gateway({
+    "config.get_tool_permissions": () => startingPolicies,
+    "agents.tools_schema": () => ({ groups: [{ name: "Files", tools: [
+      { name: "read_file", description: "Read a file" },
+      { name: "write_file", description: "Write a file" },
+    ] }] }),
+    "exec.grants.list": () => ({ grants: [] }),
+    ...answers,
+  });
+}
+
+async function openPolicies(handlers: ReturnType<typeof gateway>) {
+  const app = await openPanel({ host: { handlers } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Policies");
+  return app;
+}
+
+const policyUpdate = "config.update_tool_permissions";
+
+test("Policies group editing keeps off-catalog explicit overrides", async () => {
+  let refuse = true;
+  const app = await openPolicies(policyGateway({
+    [policyUpdate]: params => refuse ? new FixtureRefusal("Policy save refused") : { ...startingPolicies, ...(params as object) },
+  }));
+  await app.waitFor("read_file: Ask (override)");
+  await app.press("label:Files: Allow all");
+  await app.waitFor("write_file: Allow (override)");
+  await app.press("label:Files: Inherit all");
+  await app.waitFor("read_file: Ask (inherited)");
+  await app.press("label:Files: Deny all");
+  await app.waitFor("write_file: Deny (override)");
+  await app.press("label:Save tool permissions");
+  await app.waitFor("Policy save refused");
+  expect(app.shows("write_file: Deny (override)")).toBe(true);
+  refuse = false;
+  await app.press("label:read_file ask");
+  await app.press("label:Save tool permissions");
+  await app.waitFor("Policies saved.");
+  const changes = rpcParams(app, policyUpdate).map(({ idempotency_key, ...patch }) => {
+    expect(idempotency_key).toMatch(/^[0-9a-f-]{36}$/);
+    return patch;
+  });
+  expect(changes).toEqual([
+    { default: "ask", overrides: { read_file: "deny", write_file: "deny", hidden_tool: "deny" } },
+    { default: "ask", overrides: { read_file: "ask", write_file: "deny", hidden_tool: "deny" } },
+  ]);
+});
+
+test("Policies reset restores last loaded defaults and overrides", async () => {
+  const app = await openPolicies(policyGateway());
+  await app.waitFor("read_file: Ask (override)");
+  await app.press("label:Default deny");
+  await app.waitFor("write_file: Deny (inherited)");
+  await app.press("label:Files: Allow all");
+  await app.press("label:Reset tool permissions");
+  await app.waitFor("write_file: Ask (inherited)");
+  expect(app.shows("read_file: Ask (override)")).toBe(true);
+  expect(rpcCalls(app, policyUpdate)).toBe(0);
+});
+
+test("Policies Full tier requires confirmation and members cannot change presets", async () => {
+  const admin = await openPolicies(policyGateway({
+    [policyUpdate]: params => ({ ...startingPolicies, ...(params as object) }),
+  }));
+  await admin.press("label:Tier Full access");
+  await admin.waitFor("Apply the Full execution tier?");
+  expect(rpcCalls(admin, policyUpdate)).toBe(0);
+  await admin.press("label:Cancel tier change");
+  await admin.press("label:Tier Full access");
+  await admin.press("label:Confirm Full tier");
+  await admin.waitFor("Policies saved.");
+  await admin.press("label:Mode Work");
+  await admin.waitFor("Policies saved.");
+  const changes = rpcParams(admin, policyUpdate).map(({ idempotency_key, ...patch }) => {
+    expect(idempotency_key).toMatch(/^[0-9a-f-]{36}$/);
+    return patch;
+  });
+  expect(changes).toEqual([{ exec_tier: "full" }, { mode: "work" }]);
+
+  const member = await openPolicies(policyGateway({
+    "config.get_tool_permissions": () => ({ ...startingPolicies, default: undefined, overrides: undefined }),
+  }));
+  await member.waitFor("Only administrators can change policies.");
+  await member.waitFor("Chat · Current");
+  expect(member.shows("label:Save tool permissions")).toBe(false);
+  expect(member.shows("label:Tier Full access")).toBe(false);
+  expect(rpcCalls(member, "agents.tools_schema")).toBe(0);
+  expect(rpcCalls(member, policyUpdate)).toBe(0);
+});
+
 test("settings policies refreshes standing grants after confirmed revocation", async () => {
   let refused = true;
   let grants = [{
@@ -1321,6 +1464,206 @@ test("settings policies refreshes standing grants after confirmed revocation", a
   expect(rpcCalls(app, "exec.grants.list")).toBe(2);
 });
 
+const securityGet = "security_config.get";
+const securityUpdate = "security_config.update";
+const rateBucket = { max_requests: 20, window_secs: 60, burst_allow: 5 };
+const initialSecurity = {
+  revision: "rev-1",
+  network_access: "localhost",
+  ssrf_enabled: true,
+  ssrf_allow_private_network: false,
+  ssrf_max_redirects: 5,
+  ssrf_allowed_hosts: ["internal.example"],
+  ssrf_blocked_hosts: ["blocked.example"],
+  shell_security: { enable_custom_patterns: true, custom_blocked: [
+    { pattern: "^legacy-a" }, { pattern: "^legacy-b", reason: "Keep this row" },
+  ] },
+  custom_pii_rules: [],
+  secrets_protection: {},
+  sandbox_rate_limit: { enabled: true, read: rateBucket, write: rateBucket, dangerous: rateBucket, admin: rateBucket },
+  builtin_pii: { enabled: true, email: true, phone: false, id_card: true, bank_card: false },
+};
+
+async function openSecurity(answers: Answers, options: Partial<OpenOptions> = {}) {
+  const app = await openPanel({ ...options, host: { handlers: gateway({ [securityGet]: () => initialSecurity, ...answers }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Security");
+  await app.waitFor("label:Save security settings");
+  return app;
+}
+
+test("Security form edits rule rows, limits, and built-in PII in one save", async () => {
+  const app = await openSecurity({ [securityUpdate]: () => ({ needs_restart: true }) });
+  await app.press("label:Remove blocked rule 1");
+  expect(app.value("label:Blocked rule 1 pattern")).toBe("^legacy-b");
+  await app.press("label:Add blocked rule");
+  await app.type("label:Blocked rule 2 pattern", "^sample-one");
+  await app.press("label:Add dangerous rule");
+  await app.type("label:Dangerous rule 1 pattern", "^sample-two");
+  await app.type("label:Dangerous rule 1 reason", "Sample confirmation");
+  await app.press("label:Add virtual key");
+  await app.type("label:Virtual key 1 alias", "sample-alias");
+  await app.type("label:Virtual key 1 secret name", "SAMPLE_KEY");
+  await app.press("label:Add leak pattern");
+  await app.type("label:Leak pattern 1 name", "Fixture");
+  await app.type("label:Leak pattern 1 pattern", "sample_[a-z]+");
+  for (const [bucket, label, value] of [
+    ["Read", "max requests", "21"], ["Write", "window seconds", "61"],
+    ["Dangerous", "burst allowance", "6"], ["Admin", "max requests", "11"],
+  ]) {
+    await app.clear(`label:${bucket} ${label}`);
+    await app.type(`label:${bucket} ${label}`, value);
+  }
+  await app.press("label:Add custom PII rule");
+  await app.type("label:Custom PII rule 1 name", "Fixture ID");
+  await app.type("label:Custom PII rule 1 pattern", "SAMPLE-[0-9]+");
+  await app.clear("label:Custom PII rule 1 placeholder");
+  await app.type("label:Custom PII rule 1 placeholder", "[FIXTURE]");
+  await app.press("label:Custom PII rule 1 severity");
+  await app.press("label:High");
+  await app.press("label:Custom PII rule 1 action");
+  await app.press("label:Warn");
+  await app.press("label:Enable phone detection");
+  await app.press("label:Save security settings");
+  await app.waitFor("Security settings saved. Restart the Gateway to apply all changes.");
+  const [{ idempotency_key, ...request }] = rpcParams(app, securityUpdate);
+  expect(idempotency_key).toMatch(/^[0-9a-f-]{36}$/);
+  expect(rpcCalls(app, securityUpdate)).toBe(1);
+  const { revision, ...legacy } = initialSecurity;
+  expect(request).toEqual({ ...legacy, expected_revision: revision, builtin_pii: { phone: true },
+    shell_security: { enable_custom_patterns: true,
+      custom_blocked: [{ pattern: "^legacy-b", reason: "Keep this row" }, { pattern: "^sample-one" }],
+      custom_danger: [{ pattern: "^sample-two", reason: "Sample confirmation" }] },
+    secrets_protection: { virtual_keys: [{ alias: "sample-alias", secret_name: "SAMPLE_KEY" }],
+      custom_leak_patterns: [{ name: "Fixture", pattern: "sample_[a-z]+" }] },
+    custom_pii_rules: [{ name: "Fixture ID", pattern: "SAMPLE-[0-9]+", placeholder: "[FIXTURE]", severity: "high", action: "warn" }],
+    sandbox_rate_limit: { enabled: true, read: { ...rateBucket, max_requests: 21 },
+      write: { ...rateBucket, window_secs: 61 }, dangerous: { ...rateBucket, burst_allow: 6 }, admin: { ...rateBucket, max_requests: 11 } },
+  });
+});
+
+test("Security invalid, conflicting, and readback failures preserve appropriate state", async () => {
+  let outcome = "regex";
+  const app = await openSecurity({
+    [securityGet]: () => outcome === "committed" ? new FixtureRefusal("Offline during readback")
+      : outcome === "reloaded" ? { ...initialSecurity, revision: "rev-2", ssrf_max_redirects: 8 } : initialSecurity,
+    [securityUpdate]: () => {
+      if (outcome === "regex") return new FixtureRefusal("Invalid regex pattern(s): shell blocked rule 1", -32602);
+      if (outcome === "conflict") return new FixtureRefusal("Security settings changed since they were loaded", -32031);
+      outcome = "committed";
+      return { needs_restart: false };
+    },
+  });
+  expect(app.enabled("label:Save security settings")).toBe(false);
+  expect(rpcCalls(app, securityUpdate)).toBe(0);
+  await app.clear("label:Maximum redirects");
+  await app.type("label:Maximum redirects", "256");
+  await app.press("label:Save security settings");
+  await app.waitFor("Maximum redirects must be a whole number from 0 to 255.");
+  expect(rpcCalls(app, securityUpdate)).toBe(0);
+  await app.clear("label:Maximum redirects");
+  await app.type("label:Maximum redirects", "7");
+  await app.clear("label:Read window seconds");
+  await app.type("label:Read window seconds", "9007199254740992");
+  await app.press("label:Save security settings");
+  await app.waitFor("Read window seconds must be a whole number from 0 to 9007199254740991.");
+  expect(rpcCalls(app, securityUpdate)).toBe(0);
+  await app.clear("label:Read window seconds");
+  await app.type("label:Read window seconds", "60");
+  await app.clear("label:Blocked rule 1 pattern");
+  await app.type("label:Blocked rule 1 pattern", "[");
+  await app.press("label:Save security settings");
+  await app.waitFor("Invalid regex pattern(s): shell blocked rule 1");
+  expect(app.value("label:Blocked rule 1 pattern")).toBe("[");
+  expect(app.value("label:Maximum redirects")).toBe("7");
+  await app.press("label:Save security settings");
+  await app.waitFor("Invalid regex pattern(s): shell blocked rule 1");
+  const [first, retry] = rpcParams(app, securityUpdate);
+  expect(typeof first?.idempotency_key).toBe("string");
+  expect(retry?.idempotency_key).toBe(first?.idempotency_key);
+  await app.clear("label:Blocked rule 1 pattern");
+  await app.type("label:Blocked rule 1 pattern", "safe-pattern");
+  outcome = "conflict";
+  await app.press("label:Save security settings");
+  await app.waitFor("Security settings changed since they were loaded");
+  expect(rpcParams(app, securityUpdate).at(-1)?.idempotency_key).not.toBe(first?.idempotency_key);
+  expect(app.value("label:Blocked rule 1 pattern")).toBe("safe-pattern");
+  outcome = "reloaded";
+  await app.press("label:Reload security settings and discard draft");
+  await app.waitUntil(() => app.value("label:Maximum redirects") === "8");
+  await app.press("label:Use all networks");
+  await app.press("label:Save security settings");
+  await app.press("label:Cancel access changes");
+  expect(rpcCalls(app, securityUpdate)).toBe(3);
+  await app.press("label:Save security settings");
+  await app.press("label:Confirm access changes");
+  await app.waitFor("Security settings saved. Reload to read the current settings.");
+  expect(rpcCalls(app, securityUpdate)).toBe(4);
+  expect(rpcParams(app, securityUpdate).at(-1)?.expected_revision).toBe("rev-2");
+});
+
+const ticketCreate = "gateway.ticket.create";
+const qrLabel = "label:Pairing QR code";
+const ticketTime = 2_000_000_000_000;
+const pairingUrl = "https://first.example/v1/panel/?ticket=fixture%2Bcode&source=test";
+
+async function createPairingTicket(app: Awaited<ReturnType<typeof openSecurity>>) {
+  await app.press("label:Create pairing ticket");
+  await app.waitFor("label:Copy pairing code");
+}
+
+test("Security pairing QR uses the selected copyable URL", async () => {
+  const longUrl = `https://second.example/v1/panel/?ticket=${"x".repeat(4000)}`;
+  const app = await openSecurity({
+    "gateway.devices.list": () => ({ devices: [] }),
+    [ticketCreate]: () => ({ ticket: "fixture-code", urls: [pairingUrl, longUrl], expires_at: ticketTime + 60_000 }),
+  }, { clock: { time: ticketTime } });
+  await app.type("label:Pairing user ID", "fixture-user");
+  await createPairingTicket(app);
+  await app.waitFor(qrLabel);
+  await app.press("label:Copy pairing link");
+  expect(app.clipboard()).toBe(pairingUrl);
+  await app.press("label:Pairing link");
+  await app.press("label:second.example");
+  await app.waitFor("QR code unavailable for this link.");
+  expect(app.shows(qrLabel)).toBe(false);
+  await app.press("label:Copy pairing link");
+  expect(app.clipboard()).toBe(longUrl);
+  expect(rpcCalls(app, ticketCreate)).toBe(1);
+});
+
+test("Security hides expired and replaced pairing QR material", async () => {
+  let count = 0;
+  const app = await openSecurity({
+    "gateway.devices.list": () => ({ devices: [] }),
+    "gateway.token.rotate": () => ({ rotated: true }),
+    [ticketCreate]: () => {
+      count++;
+      return { ticket: `fixture-code-${count}`, urls: [pairingUrl], expires_at: ticketTime + (count === 1 ? 3000 : 60_000) };
+    },
+  }, { clock: { time: ticketTime } });
+  await app.type("label:Pairing user ID", "fixture-user");
+  await createPairingTicket(app);
+  await app.waitFor(qrLabel);
+  await app.clock!.runFor(3500);
+  expect(app.shows(qrLabel)).toBe(false);
+  expect(app.shows("fixture-code-1")).toBe(false);
+  await createPairingTicket(app);
+  await app.waitFor(qrLabel);
+  await app.press("label:Hide pairing ticket");
+  expect(app.shows(qrLabel)).toBe(false);
+  await createPairingTicket(app);
+  await app.press("label:Rotate Gateway token");
+  await app.press("label:Confirm credential change");
+  await app.waitFor("Gateway token rotated.");
+  expect(app.shows(qrLabel)).toBe(false);
+  await createPairingTicket(app);
+  await app.waitFor(qrLabel);
+  await app.host.send("aleph.connection", { ...CONNECTED, subject: "another-fixture-user" });
+  await app.waitUntil(() => !app.shows(qrLabel));
+  expect(app.shows("fixture-code-4")).toBe(false);
+});
+
 test("desktop Settings routes within its own sidebar", async () => {
   const app = await openPanel({ host: { handlers: gateway() } });
   await app.press("label:Open Chat");
@@ -1342,6 +1685,42 @@ test("desktop Settings routes within its own sidebar", async () => {
   await app.press("label:More: Chat");
   await app.waitFor("Open Canvas library");
   expect(app.shows("label:Search settings")).toBe(false);
+});
+
+test("Security edits typed rules and rate limits through the Core save and readback", async () => {
+  const lane = { max_requests: 0, window_secs: 60, burst_allow: 0 };
+  const initial = {
+    network_access: "localhost", ssrf_enabled: true, ssrf_allow_private_network: false,
+    ssrf_max_redirects: 5, ssrf_allowed_hosts: [], ssrf_blocked_hosts: [],
+    shell_security: { enable_custom_patterns: false }, custom_pii_rules: [],
+    secrets_protection: { virtual_keys: [{ alias: "release", secret_name: "release-key" }] },
+    sandbox_rate_limit: { enabled: true, read: lane, write: lane, dangerous: lane, admin: lane },
+  };
+  let current = initial;
+  const app = await openPanel({ host: { handlers: gateway({
+    "security_config.get": () => current,
+    "security_config.update": (params) => {
+      const { idempotency_key, ...config } = params as typeof initial & { idempotency_key: string };
+      expect(idempotency_key).toBeTruthy();
+      current = config;
+      return { needs_restart: false };
+    },
+  }) } });
+  await app.press("label:Open Chat");
+  await app.press("label:Chat tools and pages");
+  await app.press("label:More: Settings");
+  await app.press("label:Settings page: Security");
+  await app.waitFor("label:Enable custom shell rules");
+  await app.press("label:Enable custom shell rules");
+  await app.press("label:Add blocked rule");
+  await app.type("label:Blocked rule 1 pattern", "fixture-command");
+  await app.type("label:Read max requests", "5");
+  await app.press("label:Save security settings");
+  await app.waitFor("Security settings saved.");
+  expect(rpcCalls(app, "security_config.get")).toBe(2);
+  expect(current.shell_security).toEqual({ enable_custom_patterns: true, custom_blocked: [{ pattern: "fixture-command" }], custom_danger: [] });
+  expect(current.sandbox_rate_limit.read).toEqual({ ...lane, max_requests: 5 });
+  expect(current.secrets_protection).toEqual({ ...initial.secrets_protection, custom_leak_patterns: [] });
 });
 
 test("settings general renders native autostart receipts independently of Gateway", async () => {
@@ -3436,6 +3815,21 @@ test("a hidden module releases its subscriptions", async () => {
 
 const PREFS_KEY = "aleph.panel.prefs.v1";
 
+test("open appearance settings keep working after the gateway disconnects", async () => {
+  const app = await openPanel({ host: { handlers: gateway() } });
+  await app.waitFor("Gateway: healthy");
+  await app.press("label:Settings");
+  await app.waitFor("label:Settings page: Appearance");
+  await app.host.send("aleph.connection", {
+    state: "disconnected", endpoint: ENDPOINT, subject: SUBJECT, pairing: false,
+  });
+  await app.waitFor("Gateway disconnected");
+  await app.press("label:Settings page: Appearance");
+  await app.press("label:Mode light");
+  await app.waitFor("Light ✓");
+  expect(JSON.parse((await app.storage())[PREFS_KEY]).appearance.mode).toBe("light");
+});
+
 test("settings open while disconnected", async () => {
   const handlers = {
     ...gateway(),
@@ -4293,9 +4687,9 @@ test("Capability groups show an empty state in the Gateway language", async () =
 
 test("Phone Alerts reuses approved execution actions across visible conversations", async () => {
   let pending = [
-    { record: { id: "approval-one", session_key: "s-1", command: "First fixture action", allowed_decisions: ["allow-once"] } },
-    { record: { id: "approval-two", session_key: "s-2", command: "Second fixture action", allowed_decisions: ["deny"] } },
-    { record: { id: "approval-fleet", session_key: "", command: "Authorized fleet action", allowed_decisions: ["deny"] } },
+    { record: { id: "approval-one", session_key: "s-1", command: "First fixture action", allowed_decisions: ["allow-once"] }, remaining_ms: 60_000 },
+    { record: { id: "approval-two", session_key: "s-2", command: "Second fixture action", allowed_decisions: ["deny"] }, remaining_ms: 60_000 },
+    { record: { id: "approval-fleet", session_key: "", command: "Authorized fleet action", allowed_decisions: ["deny"] }, remaining_ms: 60_000 },
   ];
   const app = await openPanel({ platform: "web", width: 390, height: 844, host: { handlers: {
     ...gateway({
@@ -4314,7 +4708,9 @@ test("Phone Alerts reuses approved execution actions across visible conversation
   expect(app.host.calls().filter((call) => call.name === "aleph.navigate").at(-1)?.data)
     .toEqual({ overlay: "alerts" });
   await app.press("Allow once");
-  expect(rpcParams(app, "exec.approval.resolve")).toEqual([{ id: "approval-one", decision: "allow-once" }]);
+  const decisions = rpcParams(app, "exec.approval.resolve");
+  expect(decisions).toEqual([{ id: "approval-one", decision: "allow-once", idempotency_key: decisions[0]?.idempotency_key }]);
+  expect(typeof decisions[0]?.idempotency_key).toBe("string");
   expect(app.shows("First fixture action")).toBe(false);
   expect(app.shows("Second fixture action")).toBe(true);
   await app.host.send("aleph.route.changed", { overlay: "more" });
@@ -4537,9 +4933,11 @@ test("Projects follows Core management access and confirms a rename", async () =
   await app.press("label:Open project Release project");
   await app.waitFor("Open workspace");
   expect(app.shows("Rename project")).toBe(false);
+  const reads = rpcCalls(app, "projects.get");
   project = { ...project, manageable: true };
-  await app.press("Refresh projects");
+  await app.host.send("aleph.event", { topic: "projects.changed", data: { project_id: project.id } });
   await app.waitFor("Rename project");
+  expect(rpcCalls(app, "projects.get")).toBe(reads + 1);
   await app.press("Rename project");
   await app.type("label:Project name", " updated  ");
   await app.press("Save project name");
@@ -4667,6 +5065,44 @@ test("Project channels show Core bindings and clear the overview when access is 
   expect(rpcCalls(app, "projects.channel.list")).toBe(2);
 });
 
+test("Projects and its workspace controls follow the Gateway language", async () => {
+  const project = { id: "p-locale", name: "Release project", status: "active", workspace_path: "/fixture",
+    member_ids: ["u-owner"], owner_user_id: "u-owner", manageable: true };
+  const tab = { ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor,
+    key: { plugin_id: "aleph", tab_id: "projects" }, label: "Projects", entry: "shell/projects" } };
+  const app = await openPanel({ locale: "zh-CN", width: 390, host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([tab]),
+    "general_config.get": () => ({ language: "zh-CN" }),
+    "projects.list": () => ({ projects: [project] }),
+    "projects.get": () => ({ project }),
+    "projects.workspace.list": () => ({ root_bound: true, entries: [{ name: "README.md", is_dir: false, size: 12 }] }),
+    "projects.workspace.read": () => ({ content: "Fixture text", truncated: false }),
+  }) } });
+  await app.press("label:打开项目");
+  await app.press("label:打开项目 Release project");
+  await app.waitFor("打开项目对话");
+  await app.press("打开工作区");
+  await app.press("label:打开文件 README.md");
+  await app.waitFor("Fixture text");
+  await app.press("返回文件夹");
+  await app.waitFor("label:打开文件 README.md");
+});
+
+test("Terminal controls follow the Gateway language", async () => {
+  const tab = { ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor,
+    key: { plugin_id: "aleph", tab_id: "terminal" }, label: "Terminal", entry: "shell/terminal" } };
+  const app = await openPanel({ locale: "zh-CN", width: 390, host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([tab]),
+    "general_config.get": () => ({ language: "zh-CN" }),
+    "pty.list": () => ({ sessions: [] }),
+  }) } });
+  await app.press("label:打开终端");
+  await app.waitFor("新建终端");
+  await app.waitFor("没有终端会话");
+  expect(rpcCalls(app, "pty.list")).toBe(1);
+  expect(rpcCalls(app, "pty.spawn")).toBe(0);
+});
+
 test("Opening an empty project conversation reads and sends with the claimed room", async () => {
   const project = { id: "p-room", name: "Release project", status: "active", workspace_path: null,
     member_ids: ["u-owner"], owner_user_id: "u-owner", manageable: true };
@@ -4743,6 +5179,38 @@ test("Creating a project waits for Core and refreshes the returned project", asy
   await app.waitFor("Release project");
   expect(rpcCalls(app, "projects.create")).toBe(1);
   expect(rpcCalls(app, "projects.get")).toBe(1);
+});
+
+test("Web agent bookmarks use the authorized roster and follow browser history", async () => {
+  const id = "release/reviewer";
+  const route = { module: "aleph:agents", agent: id, tab: "files" };
+  const app = await openPanel({ platform: "web", host: { handlers: {
+    ...gateway({
+      "panel.capabilities.snapshot": () => nebulaSnapshot([{
+        ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor,
+          key: { plugin_id: "aleph", tab_id: "agents" }, label: "Agents", entry: "shell/agents" },
+      }]),
+      "agents.list": () => ({ agents: [{ id, name: "Release reviewer" }] }),
+      "agents.get": () => ({ definition: { id, name: "Release reviewer" }, file_count: 0 }),
+    }),
+    "aleph.initialRoute": () => route,
+  } } });
+  await app.waitFor("All agents");
+  await app.waitUntil(() => rpcCalls(app, "agents.get") === 1);
+  expect(rpcParams(app, "agents.get")).toEqual([{ id }]);
+  await app.host.send("aleph.route.changed", { ...route, tab: "overview" });
+  await app.waitFor("Workspace files · 0");
+  expect(rpcCalls(app, "agents.get")).toBe(1);
+  await app.host.send("aleph.route.changed", { ...route, agent: "missing" });
+  await app.waitFor("The linked agent is unavailable.");
+  expect(rpcCalls(app, "agents.get")).toBe(1);
+
+  const disabled = await openPanel({ platform: "web", host: { handlers: {
+    ...gateway(), "aleph.initialRoute": () => route,
+  } } });
+  await disabled.waitFor("Gateway: healthy");
+  expect(rpcCalls(disabled, "agents.list")).toBe(0);
+  expect(rpcCalls(disabled, "agents.get")).toBe(0);
 });
 
 test("Agent directory filters authorized channel bindings and keeps the roster on denial", async () => {
@@ -5248,6 +5716,61 @@ test("Teams renames the selected team and reads back the canonical name", async 
   await app.waitFor("label:Open team Release readiness");
 });
 
+test("Teams filters an observed board and confirms a task transition from Core", async () => {
+  let status = "pending";
+  const app = await openPanel({ width: 390, host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([TEAMS_TAB]),
+    "teams.list": () => ({ teams: [{ id: "team-1", name: "Release" }] }),
+    "teams.list_tasks": () => ({ observation: {
+      status: "snapshot", cursor: status, truncated: false, tasks: [
+        { id: "task-1", subject: "Ship notes", owner: "Reviewer", status },
+        { id: "task-2", subject: "Publish website", owner: "Editor", status: "completed" },
+      ],
+    } }),
+    "teams.update_task": (params) => {
+      const change = params as { task_id: string; status: string };
+      expect(change.task_id).toBe("task-1");
+      status = change.status;
+      return { task: { id: "task-1", status } };
+    },
+  }) } });
+  await app.press("label:Open Teams");
+  await app.press("label:Open team Release");
+  await app.type("label:Search tasks", "REVIEWER");
+  await app.waitFor("label:Open task Ship notes");
+  expect(app.shows("label:Open task Publish website")).toBe(false);
+  await app.press("label:Open task Ship notes");
+  await app.press("Start task");
+  await app.waitFor("Complete task");
+  expect(app.shows("Pause task")).toBe(true);
+  await app.press("Complete task");
+  await app.press("id:confirm-task-action");
+  await app.waitUntil(() => !app.shows("Complete task"));
+  expect(rpcParams(app, "teams.update_task").map(({ status }) => status)).toEqual(["in_progress", "completed"]);
+});
+
+test("Teams groups the scoped task board by status on wide screens", async () => {
+  const app = await openPanel({ width: 1200, host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([TEAMS_TAB]),
+    "teams.list": () => ({ teams: [{ id: "team-1", name: "Release" }] }),
+    "teams.list_tasks": () => ({ observation: {
+      status: "snapshot", cursor: "board", truncated: false, tasks: [
+        { id: "task-1", subject: "Waiting for fonts", status: "blocked" },
+        { id: "task-2", subject: "Review dependencies", status: "unsatisfiable" },
+        { id: "task-3", subject: "Publish website", status: "completed" },
+      ],
+    } }),
+  }) } });
+  await app.press("label:Open Teams");
+  await app.press("label:Open team Release");
+  await app.waitFor("Blocked · 2");
+  await app.type("label:Search tasks", "fonts");
+  await app.waitFor("Blocked · 1");
+  await app.waitFor("Paused · 0");
+  await app.press("label:Open task Waiting for fonts");
+  await app.waitFor("Pause task");
+});
+
 test("Teams pauses and resumes through the scoped task lifecycle", async () => {
   let status = "pending";
   const app = await openPanel({ width: 390, host: { handlers: gateway({
@@ -5507,6 +6030,109 @@ function nebulaSnapshot(declarations: unknown[]) {
   return { revision: 4, declarations, project_context: { project_id: null, generation: 0 } };
 }
 
+test("Memory sidebar submits search once and fences an old Agent result", async () => {
+  let settleSearch!: (result: { results: unknown[] }) => void;
+  const oldSearch = new Promise<{ results: unknown[] }>((resolve) => { settleSearch = resolve; });
+  const app = await openPanel({ platform: "web", host: { handlers: {
+    ...gateway({
+      "panel.capabilities.snapshot": () => nebulaSnapshot([NEBULA_TAB]),
+      "agents.list": () => ({ agents: [
+        { id: "main", name: "Primary Agent", is_default: true },
+        { id: "other", name: "Other Agent", is_default: false },
+      ] }),
+      "graph.query": () => ({ nodes: [], edges: [] }),
+      "graph.search": () => oldSearch,
+    }),
+    "aleph.initialRoute": () => ({ module: "aleph:memory-nebula" }),
+  } } });
+  await app.waitFor("Primary Agent");
+  const filter = "label:Search notes";
+  await app.type(filter, "  release  ");
+  expect(rpcCalls(app, "graph.search")).toBe(0);
+  const submit = app.submit(filter);
+  try {
+    await app.waitUntil(() => rpcCalls(app, "graph.search") === 1);
+    expect(rpcParams(app, "graph.search")).toEqual([{ query: "release", agent_id: "main" }]);
+    await app.press("Primary Agent");
+    await app.press("label:Other Agent");
+    await app.waitUntil(() => rpcCalls(app, "graph.query") === 2);
+  } finally {
+    settleSearch({ results: [{ id: "old", agent_id: "main", name: "Old Agent result", category: "reference" }] });
+    await submit;
+  }
+  await app.waitFor("Other Agent");
+  expect(app.shows("Old Agent result")).toBe(false);
+  expect(rpcParams(app, "graph.query")).toEqual([{ limit: 100, agent_id: "main" }, { limit: 100, agent_id: "other" }]);
+});
+
+test("Vault filters the loaded notes and opens exact shared paths", async () => {
+  const rows = [
+    { id: "reference/shared", agent_id: "org", content: "Shared manual", category: "custom" },
+    { id: "feedback/one", agent_id: "other__u-owner", content: "Feedback entry", category: "feedback" },
+    { id: "goal-lessons/one", agent_id: "other__u-owner", content: "Lesson entry", category: "goal-lessons" },
+  ];
+  const hits = [
+    { id: "reference/shared", agent_id: "org", name: "Shared org", category: "reference" },
+    { id: "reference/shared", agent_id: "other__u-owner", name: "Shared private", category: "reference" },
+    { id: "legacy/shared", name: "Shared legacy", category: "reference" },
+  ];
+  const app = await openPanel({ platform: "web", width: 390, host: { handlers: {
+    ...gateway({
+      "panel.capabilities.snapshot": () => nebulaSnapshot([NEBULA_TAB]),
+      "agents.list": () => ({ agents: [{ id: "other", name: "Other Agent", is_default: true }] }),
+      "memory.stats": () => ({ totalFacts: 3, totalMemories: 7 }),
+      "memory.listFacts": () => ({ facts: rows, total: rows.length }),
+      "graph.query": () => ({ nodes: [], edges: [] }),
+      "graph.search": () => ({ results: [...hits, ...Array.from({ length: 29 }, (_, i) => ({
+        id: `reference/match-${i}`, agent_id: "org", name: `Shared match ${i}`, category: "reference",
+      }))] }),
+      "graph.node_detail": (params) => (params as { agent_id: string }).agent_id === "org"
+        ? { node: hits[0], content: "Org shared body", backlinks: [] }
+        : { node: hits[1], content: "Private shared body", backlinks: [] },
+    }),
+    "aleph.initialRoute": () => ({ module: "aleph:memory-nebula", view: "table" }),
+    "aleph.saveMemoryExport": () => ({ ok: true }),
+  } } });
+  await app.waitFor("3 notes · 7 raw records");
+  expect(rpcParams(app, "memory.stats")).toEqual([{ agent_id: "other" }]);
+  await app.press("label:Facts");
+  await app.waitFor("Shared manual");
+  expect(app.shows("Feedback entry")).toBe(false);
+  await app.press("label:Feedback");
+  await app.waitFor("Feedback entry");
+  expect(app.shows("Shared manual")).toBe(false);
+  await app.press("label:Lessons");
+  await app.waitFor("Lesson entry");
+  await app.press("Export memory facts");
+  await app.waitFor("Exported 3 memory facts.");
+  expect(rpcParams(app, "memory.listFacts").at(-1)).toEqual({ agent_id: "other", limit: 1000, offset: 0 });
+  await app.type("label:Search notes", "shared");
+  await app.submit("label:Search notes");
+  await app.waitFor("Shared org");
+  await app.waitFor("Shared legacy");
+  expect(rpcCalls(app, "graph.node_detail")).toBe(0);
+  await app.press("Next matches");
+  await app.waitFor("31–32 of 32 matches");
+  expect(rpcCalls(app, "graph.search")).toBe(1);
+  await app.press("Previous matches");
+  await app.press("Shared org");
+  await app.waitFor("Org shared body");
+  await app.press("Back to notes");
+  await app.press("Shared private");
+  await app.waitFor("Private shared body");
+  expect(rpcParams(app, "graph.node_detail")).toEqual([
+    { agent_id: "org", node_id: "reference/shared" },
+    { agent_id: "other__u-owner", node_id: "reference/shared" },
+  ]);
+  await app.waitFor("Recently viewed");
+  await app.press("Shared org");
+  await app.waitFor("Org shared body");
+  expect(rpcParams(app, "graph.node_detail").at(-1)).toEqual({ agent_id: "org", node_id: "reference/shared" });
+  await app.press("Back to notes");
+  await app.waitFor("Shared legacy");
+  expect(rpcCalls(app, "graph.search")).toBe(1);
+});
+
 test("Vault pages by Agent and opens the exact partition returned by Core", async () => {
   const rows = Array.from({ length: 30 }, (_, index) => ({
     id: `reference/note-${index}`, agent_id: "main__u-owner", content: `Vault note ${index}`, category: "reference",
@@ -5538,6 +6164,10 @@ test("Vault pages by Agent and opens the exact partition returned by Core", asyn
   await app.press("label:Open Memory Nebula");
   await app.press("Browse notes");
   await app.waitFor("1–30 of 31");
+  await app.press("label:Memory menu");
+  expect(app.shows("label:Search notes")).toBe(false);
+  await app.press("label:Memory menu");
+  await app.waitFor("label:Search notes");
   await app.press("Next notes");
   await app.waitFor("31–31 of 31");
   await app.press("Last vault note");
@@ -5563,6 +6193,99 @@ test("Vault pages by Agent and opens the exact partition returned by Core", asyn
     { agent_id: "main", offset: 30, limit: 30 },
     { agent_id: "other", offset: 0, limit: 30 },
   ]);
+});
+
+test("Vault batch delete retains only retryable failures", async () => {
+  const tab = { ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor, permissions: ["memory.delete"] } };
+  let records = ["First record", "Second record"].map((content, index) => ({
+    id: `record-${index}`, agent_id: "main__u-owner", content,
+  }));
+  const attempts: string[] = [];
+  const handlers = gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([tab]),
+    "graph.query": () => ({ nodes: [], edges: [] }),
+    "agents.list": () => ({ agents: [{ id: "main", name: "Primary Agent" }] }),
+    "memory.listFacts": () => ({ facts: [], total: 0 }),
+    "memory.search": () => ({ memories: records, total: records.length }),
+  });
+  const read = handlers["aleph.rpc"];
+  const app = await open("./App.tsx", { host: { handlers: { ...handlers,
+    "aleph.saveMemoryExport": () => ({ ok: true }),
+    "aleph.rpc": (call: { method: string; params: { id: string } }) => {
+      if (call.method !== "memory.delete") return read(call);
+      const { id } = call.params;
+      attempts.push(id);
+      if (attempts.length === 2) return { error: { code: -32603, message: "Storage unavailable" } };
+      records = records.filter((record) => record.id !== id);
+      return { result: { ok: true } };
+    },
+  } } });
+  await app.press("label:Open Memory Nebula");
+  await app.press("Browse notes");
+  await app.press("Raw records");
+  await app.press("Select items");
+  await app.press("label:Select First record");
+  await app.press("label:Select Second record");
+  await app.press("Delete selected");
+  expect(attempts).toEqual([]);
+  await app.press("Confirm batch delete");
+  await app.waitFor("1 deleted · 1 failed");
+  await app.waitFor("Second record · Storage unavailable");
+  await app.press("Export selected");
+  await app.waitFor("1 exported · 0 unavailable");
+  await app.waitFor("First record · Deleted");
+  await app.waitFor("Second record · Storage unavailable");
+  await app.press("Retry failed deletes");
+  await app.press("Confirm batch delete");
+  await app.waitFor("0 records");
+  expect(attempts).toEqual(["record-0", "record-1", "record-1"]);
+});
+
+test("Vault batch delete keeps the settlement when returning from Galaxy", async () => {
+  const tab = { ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor, permissions: ["memory.delete"] } };
+  let settle!: () => void;
+  const pending = new Promise<void>((resolve) => { settle = resolve; });
+  let records = ["First record", "Second record"].map((content, index) => ({
+    id: `record-${index}`, agent_id: "main__u-owner", content,
+  }));
+  const handlers = gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([tab]),
+    "graph.query": () => ({ nodes: [], edges: [] }),
+    "memory.listFacts": () => ({ facts: [], total: 0 }),
+    "memory.search": () => ({ memories: records, total: records.length }),
+    "memory.delete": async (params) => {
+      await pending;
+      records = records.filter((record) => record.id !== (params as { id: string }).id);
+      return { ok: true };
+    },
+  });
+  const app = await openPanel({ platform: "web", host: { handlers } });
+  await app.press("label:Open Memory Nebula");
+  await app.press("Browse notes");
+  await app.press("Raw records");
+  await app.press("Select items");
+  await app.press("label:Select First record");
+  await app.press("label:Select Second record");
+  await app.press("Delete selected");
+  const confirm = app.press("Confirm batch delete");
+  try {
+    await app.waitUntil(() => rpcCalls(app, "memory.delete") === 1);
+    await app.press("Galaxy");
+  } finally {
+    settle();
+    await confirm;
+  }
+  await app.press("Browse notes");
+  await app.press("Raw records");
+  await app.waitFor("1 deleted · 1 failed");
+  await app.waitFor("First record · Deleted");
+  await app.waitFor("Second record · Deletion paused. Request was not sent.");
+  expect(rpcCalls(app, "memory.delete")).toBe(1);
+  await app.press("Retry failed deletes");
+  await app.press("Confirm batch delete");
+  await app.waitFor("0 records");
+  expect(rpcParams(app, "memory.delete").map((params) => (params as { id: string }).id))
+    .toEqual(["record-0", "record-1"]);
 });
 
 test("Vault searches raw records on submit and resets the page to the filtered count", async () => {
@@ -5613,6 +6336,102 @@ test("Vault searches raw records on submit and resets the page to the filtered c
   await app.waitFor("0 notes");
   expect(app.shows("Final record")).toBe(false);
   expect(app.shows("reference/reuses-final-record")).toBe(false);
+});
+
+test("Vault exports only the selected Vault scope across pages", async () => {
+  const facts = Array.from({ length: 51 }, (_, index) => ({
+    id: `notes/note-${index + 1}`, agent_id: "main", content: `Note ${index + 1}`, category: "reference",
+  }));
+  const app = await open("./App.tsx", { host: { handlers: {
+    ...gateway({
+      "panel.capabilities.snapshot": () => nebulaSnapshot([NEBULA_TAB]),
+      "graph.query": () => ({ nodes: [], edges: [] }),
+      "agents.list": () => ({ agents: [
+        { id: "main", name: "Primary Agent", is_default: true }, { id: "other", name: "Other Agent" },
+      ] }),
+      "memory.listFacts": (params) => {
+        const { offset, agent_id } = params as { offset: number; agent_id: string };
+        return agent_id === "main" ? { facts: facts.slice(offset, offset + 30), total: facts.length } : { facts: [], total: 0 };
+      },
+      "memory.search": () => ({ memories: [{ id: "raw", agent_id: "main__u-owner", content: "Raw only" }], total: 1 }),
+      "graph.node_detail": (params) => {
+        const { agent_id, node_id } = params as { agent_id: string; node_id: string };
+        return { node: { id: node_id, agent_id, name: `Title ${node_id}` }, content: `Body ${node_id}` };
+      },
+    }),
+    "aleph.saveMemoryExport": () => ({ ok: true }),
+  } } });
+  await app.press("label:Open Memory Nebula");
+  await app.press("Browse notes");
+  await app.press("Select items");
+  await app.press("Select visible entries");
+  await app.press("Next notes");
+  await app.press("Select visible entries");
+  await app.waitFor("51 selected");
+  await app.waitFor("Select 50 entries or fewer to export.");
+  expect(app.host.calls().filter(({ name }) => name === "aleph.saveMemoryExport")).toHaveLength(0);
+  expect(rpcCalls(app, "graph.node_detail")).toBe(0);
+  await app.press("label:Select Note 51");
+  await app.waitFor("50 selected");
+  await app.press("Primary Agent");
+  await app.press("Other Agent");
+  await app.waitFor("Select items");
+  expect(app.shows("50 selected")).toBe(false);
+  await app.press("Other Agent");
+  await app.press("Primary Agent");
+  await app.waitFor("50 selected");
+  await app.press("Raw records");
+  await app.waitFor("Raw only");
+  await app.waitFor("Select items");
+  expect(app.shows("50 selected")).toBe(false);
+  await app.press("Knowledge notes");
+  await app.waitFor("50 selected");
+  await app.press("Export Markdown");
+  await app.waitFor("Exported 50 entries.");
+  const save = app.host.calls().find(({ name }) => name === "aleph.saveMemoryExport")?.data as { content: string; format: string };
+  expect(save.format).toBe("markdown");
+  expect(save.content).toContain("# Title notes/note-1\n\n`notes/note-1`\n\nBody notes/note-1");
+  expect(save.content).toContain("Body notes/note-50\n");
+  expect(save.content).not.toContain("notes/note-51");
+  expect(save.content).not.toContain("Raw only");
+});
+
+test("Vault keeps denied raw records visible and reads back the list", async () => {
+  let records = [
+    { id: "first", agent_id: "main__u-owner", content: "Remove this raw record" },
+    { id: "second", agent_id: "main__u-owner", content: "Retain this raw record" },
+  ];
+  const app = await open("./App.tsx", { host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([{ ...NEBULA_TAB,
+      descriptor: { ...NEBULA_TAB.descriptor, permissions: ["memory.delete"] },
+    }]),
+    "graph.query": () => ({ nodes: [], edges: [] }),
+    "agents.list": () => ({ agents: [{ id: "main", name: "Primary Agent", is_default: true }] }),
+    "memory.listFacts": () => ({ facts: [], total: 0 }),
+    "memory.search": () => ({ memories: records, total: records.length }),
+    "memory.delete": (params) => {
+      if ((params as { id: string }).id === "second") return new FixtureRefusal("Denied");
+      records = records.filter((record) => record.id !== "first");
+      return { ok: true };
+    },
+  }) } });
+  await app.press("label:Open Memory Nebula");
+  await app.press("Browse notes");
+  await app.press("Raw records");
+  await app.press("Select items");
+  await app.press("Select visible entries");
+  await app.press("Delete selected");
+  await app.press("Cancel");
+  expect(rpcCalls(app, "memory.delete")).toBe(0);
+  await app.press("Delete selected");
+  await app.press("Confirm batch delete");
+  await app.waitFor("1 deleted · 1 failed");
+  await app.waitFor("0 selected");
+  await app.waitFor("Retain this raw record · Denied");
+  expect(app.shows("Remove this raw record")).toBe(false);
+  expect(app.shows("Retain this raw record")).toBe(true);
+  expect(rpcParams(app, "memory.delete").map(({ id }) => id)).toEqual(["first", "second"]);
+  expect(rpcCalls(app, "memory.search")).toBe(2);
 });
 
 test("Dashboard exports the authorized memory snapshot and reports a truncated result", async () => {
@@ -5935,13 +6754,13 @@ test("Nebula follows addressed relationships and focuses an off-window note", as
   await app.waitFor("Neighbor body");
   await app.press("Show neighborhood");
   await app.waitFor("2 notes in this neighborhood");
-  expect(rpcParams(app, "graph.query")).toEqual([{ limit: 100 }, { limit: 500, focus: target }]);
+  expect(rpcParams(app, "graph.query")).toEqual([{ limit: 100, agent_id: "main" }, { limit: 500, focus: target }]);
   expect(rpcParams(app, "graph.node_detail").at(-1)).toEqual(target);
   await app.press("← concept/root");
   await app.waitFor("Root body");
   await app.press("Back to overview");
   await app.waitFor("1 of 1 graph notes");
-  expect(rpcParams(app, "graph.query").at(-1)).toEqual({ limit: 100 });
+  expect(rpcParams(app, "graph.query").at(-1)).toEqual({ limit: 100, agent_id: "main" });
 });
 
 test("Nebula keeps its graph after refresh fails and discards a late detail", async () => {
@@ -7750,8 +8569,8 @@ test("chunks delivered before the send reply adopt only its run", async () => {
 
 test("Chat resolves only a current approval using Core’s offered decisions", async () => {
   const pending = [{ record: { id: "approval-1", session_key: "s-1", command: "Fixture action",
-    reason: "Fixture reason", allowed_decisions: ["deny"] } },
-  { record: { id: "foreign", session_key: "s-2", command: "Foreign action", allowed_decisions: ["allow-once"] } }];
+    reason: "Fixture reason", allowed_decisions: ["deny"] }, remaining_ms: 60_000 },
+  { record: { id: "foreign", session_key: "s-2", command: "Foreign action", allowed_decisions: ["allow-once"] }, remaining_ms: 60_000 }];
   const { handlers } = chatGateway({
     "exec.approvals.pending": () => ({ pending: [...pending] }),
     "exec.approval.resolve": () => { pending.shift(); return { ok: true }; },
@@ -7765,11 +8584,52 @@ test("Chat resolves only a current approval using Core’s offered decisions", a
   await app.press("Deny");
   await app.type("label:Reason for denial", "Fixture objection");
   await app.press("Confirm denial");
-  expect(rpcParams(app, "exec.approval.resolve")).toEqual([
-    { id: "approval-1", decision: "deny", reason: "Fixture objection" },
-  ]);
+  const [decision] = rpcParams(app, "exec.approval.resolve");
+  expect(decision).toEqual({ id: "approval-1", decision: "deny", reason: "Fixture objection",
+    idempotency_key: decision?.idempotency_key });
+  expect(typeof decision?.idempotency_key).toBe("string");
   expect(app.texts()).not.toContain("Fixture action");
   expect(rpcCalls(app, "exec.approvals.pending")).toBe(2);
+});
+
+test("Chat does not submit an expired execution approval", async () => {
+  const { handlers } = chatGateway({
+    "exec.approvals.pending": () => ({ pending: [{ record: {
+      id: "expired", session_key: "s-1", command: "Expired fixture action", allowed_decisions: ["deny"],
+    }, remaining_ms: 0 }] }),
+  });
+  const app = await openChat(handlers);
+  await app.waitFor("This approval has expired. Refresh before deciding.");
+  expect(app.enabled("Deny")).toBe(false);
+  expect(rpcCalls(app, "exec.approval.resolve")).toBe(0);
+});
+
+test("Chat honors permanent approvals and reuses the retry key", async () => {
+  const pending = [{ record: {
+    id: "permanent", session_key: "s-1", command: "Permanent fixture action",
+    expires_at_ms: 0, allowed_decisions: ["allow-once"],
+  }, remaining_ms: 0 }];
+  let attempts = 0;
+  const { handlers } = chatGateway({
+    "exec.approvals.pending": () => ({ pending: [...pending] }),
+    "exec.approval.resolve": () => {
+      attempts += 1;
+      if (attempts === 1) throw new Error("temporary approval failure");
+      pending.shift();
+      return { ok: true };
+    },
+  });
+  const app = await openChat(handlers);
+  await app.waitFor("No deadline.");
+  expect(app.enabled("Allow once")).toBe(true);
+  await app.press("Allow once");
+  await app.waitFor("Could not confirm execution approvals.");
+  await app.waitUntil(() => app.enabled("Allow once"));
+  await app.press("Allow once");
+  await app.waitUntil(() => rpcCalls(app, "exec.approval.resolve") === 2);
+  const decisions = rpcParams(app, "exec.approval.resolve");
+  expect(decisions[0]?.idempotency_key).toBe(decisions[1]?.idempotency_key);
+  expect(typeof decisions[0]?.idempotency_key).toBe("string");
 });
 
 test("Chat saves and clears reasoning from the authorized conversation snapshot", async () => {

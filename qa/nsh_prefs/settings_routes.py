@@ -15,6 +15,15 @@ import tomllib
 
 from run import HERE, KEY_COMMA, capture, press, s2, stored_prefs, system_events
 
+PAGE_HEADINGS = {
+    'providers': ('AI Providers', 'AI 提供商'),
+    'embedding-providers': ('Embedding Providers', '嵌入提供商'),
+    'reranking-providers': ('Reranking Providers', '重排序提供商'),
+    'generation-providers': ('Generation Providers', '生成提供商'),
+    'acp': ('ACP Harnesses', 'ACP 适配器'),
+    'channels': ('Channels', '频道管理'),
+}
+
 
 def read_pages():
     source = HERE.parent.parent / 'interfaces/panel/shell/settingsSections.ts'
@@ -68,7 +77,7 @@ def native(args, desktop, gateway, pages, report):
         for _ in range(20):
             settings = sample(pid, lambda: toggle_settings(pid), opening)
             general_time = sample(pid, lambda: press(ax, pid, *sidebar('General', '常规')), general)
-            appearance = sample(pid, lambda: press(ax, pid, *sidebar('Appearance', '外观')), 'Mode dark')
+            appearance = sample(pid, lambda: press(ax, pid, *sidebar('Appearance', '外观')), ('Mode dark', '模式 深色'))
             back = (lambda: press(ax, pid, *sidebar('General', '常规'))) if args.baseline else (lambda: press(ax, pid, *overview))
             return_settings = sample(pid, back, opening)
             return_chat = sample(pid, lambda: toggle_settings(pid), opening, visible=False)
@@ -78,7 +87,8 @@ def native(args, desktop, gateway, pages, report):
         wait_label(ax, pid, opening)
         capture(desktop, pid, 'settings')
         for slug, title, chinese in pages:
-            duration = sample(pid, lambda: press(ax, pid, *sidebar(title, chinese)), (title, chinese))
+            heading = (title, chinese) if args.baseline else PAGE_HEADINGS.get(slug, (title, chinese))
+            duration = sample(pid, lambda: press(ax, pid, *sidebar(title, chinese)), heading)
             report['routes'].append(dict(section=slug, milliseconds=duration))
             if slug in ('general', 'policies'):
                 capture(desktop, pid, slug)
@@ -344,6 +354,7 @@ def run(args):
                     if not args.desktop_only and not args.desktop_effects:
                         fixture = {
                             'baseline': args.baseline, 'pages': pages, 'origin': f'https://127.0.0.1:{port}',
+                            'pageHeadings': {} if args.baseline else PAGE_HEADINGS,
                             'certificate': (aleph / 'data/tls/cert.pem').read_text(encoding='utf-8'),
                             'ticket': s2.pairing_ticket(args.server, root, env), 'out': str(out),
                             'models': args.models, 'modelBaseline': args.model_baseline,

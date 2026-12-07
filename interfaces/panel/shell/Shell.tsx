@@ -2,7 +2,7 @@
 // module or Settings on the right), connection, the capability snapshot, the
 // user's layout and personal preferences. Layout, projection and preference
 // rules live in the Rust `aleph/panel` module.
-import { batch, cleanup, colorScheme, computed, effect, horizontalSizeClass, host, locale, platform, signal, Storage, Text, View, type ViewRef } from "nsh";
+import { batch, cleanup, colorScheme, computed, effect, horizontalSizeClass, host, locale, platform, signal, Storage, Text, View, type JSX, type ViewRef } from "nsh";
 import { Button } from "nsh/base";
 import { AlertModel, PanelModel } from "aleph/panel";
 import { Agents } from "../modules/Agents";
@@ -10,6 +10,7 @@ import { Capabilities } from "../modules/Capabilities";
 import { Chat } from "../modules/Chat";
 import { createExecutionApprovals } from "../modules/chat/ExecutionApprovals";
 import { MemoryNebula } from "../modules/MemoryNebula";
+import { createMemoryBatchScopes } from "../modules/MemoryVault";
 import { Overview } from "../modules/Overview";
 import { Projects } from "../modules/Projects";
 import { CommunityModule } from "../modules/CommunityModule";
@@ -25,7 +26,7 @@ import { PairingForm } from "./PairingForm";
 import { applyPrefs, type Binding, loadStored, persistPrefs, type Prefs, readPrefs } from "./prefs";
 import { connectionChanged, createPanelRpc, readConnection } from "./panelRpc";
 import { createReembedJob } from "./reembedJob";
-import { type CommandSpec, type ConnectionState, createSdk, type Intent, type ObservationPosition, type PanelEvent, type PanelRoute, type PanelSdk, readDashboardSection, type ShellAccess } from "./sdk";
+import { AGENT_TABS, type AgentRoute, type AgentTab, type CommandSpec, type ConnectionState, createSdk, type Intent, type ObservationPosition, type PanelEvent, type PanelRoute, type PanelSdk, readDashboardSection, type ShellAccess } from "./sdk";
 import { createWorkspaceEditor } from "./GatewayWorkspaces";
 import { Settings } from "./Settings";
 import { createGatewayGeneral } from "./GatewayGeneral";
@@ -60,8 +61,17 @@ function readWebRoute(route: unknown): WebRoute | null {
   if (typeof community === "string" && PanelModel.communityKey(community)) return { community };
   const canvas = (route as { canvas?: unknown } | null)?.canvas;
   if (typeof canvas === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(canvas)) return { canvas };
-  const value = route as { module?: unknown; view?: unknown } | null;
-  if ((value?.module === "aleph:agents" || value?.module === "aleph:chat"
+  const value = route as { module?: unknown; view?: unknown; agent?: unknown; tab?: unknown } | null;
+  if (value?.module === "aleph:agents" && value.view === undefined) {
+    const { agent, tab } = value;
+    if (agent === undefined && tab === undefined) return { module: value.module };
+    if (typeof agent === "string" && agent.length > 0 && agent.length <= 256
+      && !/[\u0000-\u001f\u007f]/.test(agent) && AGENT_TABS.includes(tab as AgentTab)) {
+      return { module: value.module, agent, tab: tab as AgentTab };
+    }
+    return null;
+  }
+  if ((value?.module === "aleph:chat"
     || value?.module === "aleph:projects" || value?.module === "aleph:sessions"
     || value?.module === "aleph:teams" || value?.module === "aleph:terminal") && value.view === undefined) {
     return { module: value.module };
@@ -125,6 +135,7 @@ export function Shell() {
   const intents = new Map<string, Intent>();
   let identity: { endpoint: string; subject: string } | null = null;
   let workspaceEditor = createWorkspaceEditor();
+  let memoryBatchScopes = createMemoryBatchScopes();
   const observationPositions = new Map<string, ObservationPosition>();
   const sendUnknown = signal(false);
   const reembed = createReembedJob();
@@ -135,6 +146,7 @@ export function Shell() {
     observationPositions.clear();
     sendUnknown.set(false);
     workspaceEditor = createWorkspaceEditor();
+    memoryBatchScopes = createMemoryBatchScopes();
     identity = null;
   };
   // The snapshot and storage key the current view was made from.
@@ -184,16 +196,17 @@ export function Shell() {
     if (platform.os !== "web") return false;
     const cleared = value == null || (value as { section?: unknown }).section === null;
     const route = cleared ? null : readWebRoute(value) ?? { section: "overview" };
-    if (!view()) {
-      initialRoute = Promise.resolve(route);
-      return false;
-    }
     if (route && "settings" in route) {
+      initialRoute = null;
       phoneOverlay.set(null);
       settingsSection.set(route.settings);
       return false;
     }
     settingsSection.set(null);
+    if (!view()) {
+      initialRoute = Promise.resolve(route);
+      return false;
+    }
     if (route && "overlay" in route) {
       phoneOverlay.set(route.overlay);
       return false;
@@ -302,7 +315,9 @@ export function Shell() {
         view.set(null);
         notice.set(null);
         const section = settingsSection();
-        if (!sameTarget || (section !== "network" && section !== "workspaces")) settingsSection.set(null);
+        const availableOffline = section === "all" || section === "appearance" || section === "shortcuts"
+          || section === "network" || section === "workspaces";
+        if (!sameTarget || !availableOffline) settingsSection.set(null);
       }
       connection.set(next);
       if (changed) general.connect(settingsSdk());
@@ -527,7 +542,7 @@ export function Shell() {
     phoneOverlay.set(null);
     const section = "all";
     settingsSection.set(open ? section : null);
-    if (platform.os === "web" && host.available() && view()) {
+    if (platform.os === "web" && host.available()) {
       navigateWeb(open ? { settings: section } : { section: null }, replace);
     }
   }
@@ -730,6 +745,9 @@ export function Shell() {
   const chatSelected = () => !settingsOpen() && view()?.layout.active === CHAT;
   const showWorkbenchSidebar = () => desktopWorkbench() && !readerMode() && (!chatSelected() || chatSidebarOpen());
   const chatSidebarContent = signal<ChatSidebarContent | null>(null);
+  const memorySidebarContent = signal<{ render: () => JSX.Element } | null>(null);
+  const setMemorySidebar = (render: (() => JSX.Element) | null) => memorySidebarContent.set(render ? { render } : null);
+  const activeMemorySidebar = () => view()?.layout.active === "aleph:memory-nebula" ? memorySidebarContent() : null;
   const desktopChatControls = {
     chinese,
     showSidebar: chatSidebarOpen,
@@ -769,8 +787,10 @@ export function Shell() {
               openAlerts={() => showPhoneOverlay("alerts")} pendingApprovals={phoneApprovalCount} alertCount={() => alerts().length}
               onWidth={(width) => sidebarWidth.set(width)}>
               <If when={settingsOpen()} else={
-                <SidebarModules view={view} settingsOpen={settingsOpen} compact={() => false}
-                  density={() => current().density} chinese={chinese} onOpen={openModule} registerFilterFocus={navigationFilter} />
+                <If when={activeMemorySidebar()} else={<SidebarModules view={view} settingsOpen={settingsOpen} compact={() => false}
+                  density={() => current().density} chinese={chinese} onOpen={openModule} registerFilterFocus={navigationFilter} />}>
+                  {(content) => content().render()}
+                </If>
               }>
                 <SettingsSidebar section={() => settingsSection() ?? "all"} chinese={chinese} select={selectSettingsSection}
                   density={() => current().density} registerFilterFocus={settingsFilter} />
@@ -818,7 +838,12 @@ export function Shell() {
                           workspaceWidth={() => prefs()?.workspaceWidth ?? null} changeWorkspaceWidth={changeWorkspaceWidth}
                           typingSpeed={typingSpeed} registerFilterFocus={moduleFilter}
                           fontFactor={() => prefs()?.fontFactor ?? 1} route={webRoute} setReaderMode={(active) => readerMode.set(active)}
-                          desktopChat={NATIVE_DESKTOP ? desktopChatControls : undefined} localRestart={localRestart} reconnect={reconnect} />;
+                          navigateAgent={platform.os === "web" && host.available() ? navigateWeb : undefined}
+                          desktopChat={NATIVE_DESKTOP ? desktopChatControls : undefined}
+                          memoryBatchScopes={identity ? memoryBatchScopes : createMemoryBatchScopes()}
+                          setMemorySidebar={desktopWorkbench() ? setMemorySidebar : undefined}
+                          openMemorySettings={() => selectSettingsSection("memory")}
+                          localRestart={localRestart} reconnect={reconnect} />;
                       }}
                     </Each>
                   </View>
@@ -915,10 +940,14 @@ function ModuleSlot(props: {
   typingSpeed: () => number;
   fontFactor: () => number;
   route: () => PanelRoute | null;
+  navigateAgent?: (route: AgentRoute) => void;
   setReaderMode: (active: boolean) => void;
   desktopChat?: Parameters<typeof Chat>[0]["desktop"];
   localRestart: LocalRestart;
   reconnect: () => void;
+  setMemorySidebar?: Parameters<typeof MemoryNebula>[0]["setSidebarContent"];
+  memoryBatchScopes: ReturnType<typeof createMemoryBatchScopes>;
+  openMemorySettings: () => void;
   registerFilterFocus: FilterFocusRegistration;
 }) {
   const { slot, tab, sdk } = props;
@@ -953,19 +982,27 @@ function ModuleSlot(props: {
         return route && "canvas" in route ? route.canvas : null;
       }} showPixelCompanion={() => props.appearance()?.pixelCompanion !== "off"} />;
     case "aleph:agents":
-      return workspace(<Agents sdk={sdk} chinese={props.chinese} />);
+      return workspace(<Agents sdk={sdk} chinese={props.chinese} navigate={props.navigateAgent}
+        route={props.navigateAgent ? () => {
+          const route = props.route();
+          return route && "module" in route && route.module === "aleph:agents" ? route : null;
+        } : undefined} />);
     case "aleph:teams":
       return workspace(<Teams sdk={sdk} chinese={props.chinese} />);
     case "aleph:projects":
-      return workspace(<Projects sdk={sdk} />);
+      return workspace(<Projects sdk={sdk} chinese={props.chinese} />);
     case "aleph:terminal":
-      return workspace(<Terminal sdk={sdk} />);
+      return workspace(<Terminal sdk={sdk} chinese={props.chinese} />);
     case "aleph:voice":
       return <Voice sdk={sdk} />;
     case "aleph:capabilities":
       return workspace(<Capabilities tabs={props.tabs} chinese={props.chinese} />);
     case "aleph:memory-nebula":
-      return workspace(<MemoryNebula sdk={sdk} route={props.route} canMutate={() => props.tab?.permissions.includes("graph.mutate_note") === true} />);
+      return <MemoryNebula sdk={sdk} route={props.route} chinese={props.chinese}
+        registerFilterFocus={props.registerFilterFocus} setSidebarContent={props.setMemorySidebar}
+        openMemorySettings={props.openMemorySettings} batchScope={props.memoryBatchScopes}
+        canMutate={() => props.tab?.permissions.includes("graph.mutate_note") === true}
+        canDeleteRaw={() => props.tab?.permissions.includes("memory.delete") === true} />;
     default:
       return <Unavailable title={slot.key} detail="This renderer has no module for this tab." />;
   }
