@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { beginDrag, clipEdge, drawSegment, drawSlots, endDrag, fitCamera, moveDrag, panBy, pickOnRelease, pickedNode, projectScene, suppressPick, zoomAt } from "./nebulaViewport.ts";
+import { beginDrag, clipEdge, drawSegment, drawSlots, endDrag, fitCamera, moveDrag, panBy, pickOnRelease, pickedNode, projectScene, relationBudget, suppressPick, zoomAt } from "./nebulaViewport.ts";
 
 test("picking returns the foreground node after orbit", () => {
   const camera = { yaw: Math.PI / 2, pitch: 0, scale: 1, x: 100, y: 80 };
@@ -12,7 +12,31 @@ test("picking returns the foreground node after orbit", () => {
 test("pinch release cannot pick", () => {
   const drag = suppressPick(beginDrag(10, 10));
   const point = { x: 10, y: 10, depth: 0 };
-  assert.equal(pickOnRelease(drag, [point], 10, 10), -1);
+  assert.equal(pickOnRelease(drag, [point], 10, 10), null);
+  assert.equal(pickOnRelease(beginDrag(30, 10), [point], 30, 10), -1);
+});
+
+test("absent projected coordinates are never picked, connected or included in a fit", () => {
+  const scene = [null, [15, 20, 0]];
+  const camera = fitCamera(scene, 160, 120);
+  const projected = projectScene(scene, camera);
+  assert.equal(pickedNode(projected, 80, 60, 160, 120), 1);
+  assert.equal(clipEdge(projected, { from: 0, to: 1 }, 160, 120), null);
+  assert.deepEqual(fitCamera([null], 160, 120), { scale: 1, x: 80, y: 60, yaw: 0, pitch: 0 });
+});
+
+test("link density controls a bounded and monotone edge budget", () => {
+  assert.equal(relationBudget(5, 4096), 320);
+  assert.equal(relationBudget(10, 4096), 640);
+  assert.equal(relationBudget(4, 0), 0);
+  for (const count of [1, 17, 111, 4096]) {
+    let previous = 0;
+    for (let level = 0; level <= 10; level++) {
+      const budget = relationBudget(level, count);
+      assert.ok(budget >= previous && budget <= Math.min(count, 640));
+      previous = budget;
+    }
+  }
 });
 
 const edge = (from, to, kind = null) => ({ from, to, kind });
@@ -65,7 +89,7 @@ test("drag release never picks even when it ends over a node", () => {
   assert.equal(release.dragged, true);
   const nodes = [{ x: 50, y: 10, depth: 0 }];
   assert.equal(pickedNode(nodes, ...release.point), 0);
-  assert.equal(pickOnRelease(drag, nodes, ...release.point), -1);
+  assert.equal(pickOnRelease(drag, nodes, ...release.point), null);
   assert.equal(endDrag(beginDrag(10, 10), 12, 11).dragged, false);
 });
 
