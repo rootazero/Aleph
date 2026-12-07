@@ -359,11 +359,6 @@ fn classify_value(value: Value) -> Inbound {
                 id: id.clone(),
             };
         }
-        // Running-set invalidation has no typed consumer here. Session updates
-        // continue to the typed decoder for Sessions, Subagents and Chat.
-        if method == "stream.running_set_changed" {
-            return Inbound::Unrecognized;
-        }
         let Some(params) = value.get("params") else {
             return Inbound::UnhandledNotification {
                 method: method.to_string(),
@@ -371,6 +366,14 @@ fn classify_value(value: Value) -> Inbound {
                 reason: "notification carried no params".to_string(),
             };
         };
+        // This connection-scoped snapshot belongs on the Panel topic plane,
+        // where it cannot affect run transcript continuity or replay.
+        if method == RUNNING_SET_TOPIC {
+            return Inbound::Topic(TopicEvent {
+                topic: method.to_owned(),
+                data: params.clone(),
+            });
+        }
         if method == TOPIC_EVENT_METHOD {
             if let (Some(topic), Some(data)) = (
                 params.get("topic").and_then(Value::as_str),
@@ -434,6 +437,7 @@ const TOPIC_EVENT_METHOD: &str = "event";
 /// Buffer for the claimed topic receiver. Topic frames are a lossy live layer
 /// over snapshot RPCs (the same stance the server takes with its trace
 /// mirror), so a slow or absent consumer costs frames, never the socket.
+const RUNNING_SET_TOPIC: &str = "stream.running_set_changed";
 const TOPIC_EVENT_BUFFER: usize = 256;
 
 /// Observable transport continuity. Counters live outside the bounded event
@@ -952,8 +956,12 @@ impl AlephClient {
                 }
             }
             Inbound::Topic(event) => {
-                delivery.with_current(socket, |_| {
-                    let _ = delivery.topic.try_send(event);
+                delivery.with_current(socket, |continuity| {
+                    let is_running_set = event.topic == RUNNING_SET_TOPIC;
+                    if let Err(mpsc::error::TrySendError::Full(_)) = delivery.topic.try_send(event)
+                    {
+                        continuity.dropped_events += u64::from(is_running_set);
+                    }
                 });
             }
             Inbound::UnhandledNotification {
@@ -1570,11 +1578,10 @@ mod tests {
         .unwrap();
     }
 
-    /// A full stream queue must report a continuity gap without parking the
-    /// only reader that can deliver an RPC response. No files or credentials
-    /// are touched: both peers use an ephemeral plaintext loopback socket.
+    /// Full queues report loss of transcript and running snapshots without
+    /// parking the reader that delivers RPC responses.
     #[tokio::test]
-    async fn full_stream_queue_reports_loss_and_still_delivers_rpc_reply() {
+    async fn full_event_queues_report_loss_and_still_deliver_rpc_reply() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
@@ -1593,6 +1600,19 @@ mod tests {
                     .await
                     .unwrap();
             }
+            let topic = serde_json::json!({"method": "event", "params": {"topic": "team.changed", "data": null}});
+            for _ in 0..TOPIC_EVENT_BUFFER {
+                ws.send(Message::Text(topic.to_string().into()))
+                    .await
+                    .unwrap();
+            }
+            let snapshot = serde_json::json!({
+                "method": RUNNING_SET_TOPIC,
+                "params": { "type": "running_set_changed", "seq": 2, "running": [] }
+            });
+            ws.send(Message::Text(snapshot.to_string().into()))
+                .await
+                .unwrap();
             ws.send(Message::Text(
                 serde_json::json!({
                     "jsonrpc": "2.0", "id": request["id"], "result": { "alive": true }
@@ -1622,7 +1642,11 @@ mod tests {
         assert_eq!(response["alive"], true);
         let after = client.stream_continuity();
         assert_eq!(after.generation, before.generation);
-        assert_eq!(after.dropped_events, before.dropped_events + 1);
+        assert_eq!(after.dropped_events, before.dropped_events + 2);
+        assert_eq!(
+            client.take_topic_events().unwrap().len(),
+            TOPIC_EVENT_BUFFER
+        );
         assert_eq!(events.len(), 100);
         assert_eq!(events.recv().await.unwrap().run_id(), "busy");
         client.close().await.unwrap();
@@ -2244,10 +2268,17 @@ mod wire_contract {
         }
         let running = json!({
             "method": "stream.running_set_changed",
-            "params": {"type": "running_set_changed", "sessions": []},
+            "params": {"type": "running_set_changed", "seq": 21, "running": ["s"]},
         })
         .to_string();
-        assert!(matches!(classify_frame(&running), Inbound::Unrecognized));
+        match classify_frame(&running) {
+            Inbound::Topic(event) => {
+                assert_eq!(event.topic, "stream.running_set_changed");
+                assert_eq!(event.data["seq"], 21);
+                assert_eq!(event.data["running"], json!(["s"]));
+            }
+            other => panic!("expected a Panel running-set snapshot: {other:?}"),
+        }
         let malformed = json!({"method": "stream.run_complete", "params": {}}).to_string();
         assert!(matches!(
             classify_frame(&malformed),

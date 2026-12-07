@@ -11,8 +11,29 @@ export type TeamTask = {
   dependencies?: string[];
   dispatcher_managed?: boolean;
   require_grounding?: boolean;
+  completed_at?: number;
+  started_at?: number;
+  created_at?: number;
   metadata?: { managed_by?: string; require_grounding?: boolean };
 };
+
+function taskAttention(status: string) {
+  switch (status) {
+    case "waiting_review": return 0;
+    case "in_progress": return 1;
+    case "completed": case "failed": case "cancelled": case "skipped": case "unsatisfiable": return 3;
+    default: return 2;
+  }
+}
+
+export function mostSalientTask(tasks: TeamTask[]) {
+  const time = (task: TeamTask) => task.completed_at ?? task.started_at ?? task.created_at ?? 0;
+  return tasks.reduce<TeamTask | null>((best, task) => {
+    if (!best) return task;
+    const order = taskAttention(task.status) - taskAttention(best.status) || time(best) - time(task) || task.id.localeCompare(best.id);
+    return order < 0 ? task : best;
+  }, null);
+}
 
 export const BOARD_COLUMNS = [
   ["pending", "Pending", "待处理", "bg-muted-foreground"],

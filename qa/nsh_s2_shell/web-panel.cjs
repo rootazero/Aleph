@@ -2038,7 +2038,9 @@ async function verifyChatAttachments(page, chat, artifactFrames, step, shot, fix
     await page.getByRole('button', { name: 'Open conversation files', exact: true }).click();
     await page.getByRole('button', { name: `Preview ${fixture.name}`, exact: true }).click();
     await page.getByText(fixture.text.trim(), { exact: true }).first().waitFor();
-    const list = artifactFrames.find(({ request }) => request.method === 'artifacts.summary');
+    const list = artifactFrames.findLast(({ request, response }) =>
+      request.method === 'artifacts.summary' && request.params.session_key === sessionKey &&
+      response?.result?.items?.some((item) => item.filename === fixture.name));
     assert.deepEqual(list?.request.params, { session_key: sessionKey });
     const rows = list?.response?.result?.items;
     assert.deepEqual(rows.map(({ filename }) => filename).sort(), attachments.map(({ name }) => name).sort());
@@ -2173,6 +2175,50 @@ async function verifyChatAttachments(page, chat, artifactFrames, step, shot, fix
     await jpeg.waitFor({ state: 'hidden' });
     await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Open conversation files');
     await openWorkspace.waitFor();
+    if (process.env.ALEPH_WORKSPACE_TOGGLE === '1') {
+      const toggle = page.getByRole('button', { name: 'Open workspace', exact: true });
+      const collapse = page.getByRole('button', { name: 'Collapse workspace', exact: true });
+      await toggle.click();
+      await pane.waitFor();
+      await closeWorkspace.click();
+      await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Open workspace');
+      await page.setViewportSize({ width: 1320, height: 844 });
+      await toggle.click();
+      await pane.waitFor();
+      await collapse.click();
+      await pane.waitFor({ state: 'hidden' });
+      step('chat_workspace_toggle', { compactBackRestoredFocus: true, wideCollapse: true });
+
+      const canvasTitle = 'S5 workspace acceptance canvas';
+      const canvasTab = page.getByRole('tab', { name: 'Canvas', exact: true });
+      const backToCanvases = page.getByRole('button', { name: 'Back to canvases', exact: true });
+      const addRectangle = page.getByRole('button', { name: 'Add rectangle', exact: true });
+      await toggle.click();
+      await canvasTab.click();
+      await page.getByRole('button', { name: 'New canvas', exact: true }).click();
+      await page.getByRole('textbox', { name: 'Canvas title', exact: true }).fill(canvasTitle);
+      await page.getByRole('button', { name: 'Save canvas title', exact: true }).click();
+      await page.getByRole('button', { name: `Open canvas ${canvasTitle}`, exact: true }).click();
+      await addRectangle.click();
+      const created = artifactFrames.find(({ request }) => request.method === 'canvas.create')?.response?.result?.canvas;
+      assert.equal(created?.title, canvasTitle);
+      for (let attempt = 0; attempt < 100 && !artifactFrames.some(({ request }) => request.method === 'canvas.apply'); attempt++) {
+        await page.waitForTimeout(50);
+      }
+      const applied = artifactFrames.find(({ request }) => request.method === 'canvas.apply');
+      assert.equal(applied?.request.params.canvas_id, created.id);
+      assert.ok(applied?.response?.result?.revision > created.revision);
+      await collapse.click();
+      await backToCanvases.waitFor({ state: 'hidden' });
+      await toggle.click();
+      await backToCanvases.waitFor();
+      await backToCanvases.click();
+      await page.getByText('1 shapes', { exact: true }).waitFor();
+      await page.screenshot({ path: shot('chat-workspace-canvas') });
+      step('chat_workspace_canvas', { canvasId: created.id, savedRevision: applied.response.result.revision });
+      await collapse.click();
+      await page.setViewportSize({ width: 390, height: 844 });
+    }
     step('chat_conversation_files', { narrowWidth: 390, wideWidth: 1320, sessionKey, rows: rows.length,
       workspaceWidth: { beforeResize, afterResize, afterDrag },
       markdownPreview: fixture.markdown.name, imagePreviews: [fixture.image, fixture.jpeg.name] });
@@ -2810,9 +2856,12 @@ async function verifyEmbeddingSettings(page, frames, step, shot, legacyWidth) {
   const route = await openSettingsBookmark(page, 'embedding-providers', 'Refresh embedding providers', {
     reload: legacyWidth !== undefined, legacyWidth, open: false,
   });
-  await page.getByRole('button', { name: 'Primary fixture embedder · Active', exact: true }).waitFor();
-  await page.getByRole('button', { name: 'Secondary fixture embedder', exact: true }).click();
-  await page.getByText('s5-secondary-embedding · 8 dimensions', { exact: true }).last().waitFor();
+  await page.getByRole('button', { name: 'Primary fixture embedder · Active · Verified', exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Secondary fixture embedder · Verified', exact: true }).click();
+  const models = page.getByRole('textbox', { name: 'Embedding provider models', exact: true });
+  await models.waitFor();
+  assert.equal(await models.inputValue(), 's5-secondary-embedding');
+  assert.equal(await page.getByRole('textbox', { name: 'Embedding dimensions', exact: true }).inputValue(), '8');
   await page.getByRole('button', { name: 'Set Secondary fixture embedder as active embedding provider' }).click();
   await page.getByText('Active embedding provider saved.', { exact: true }).waitFor();
   const writes = frames.filter(({ request }) => request.method === 'embedding_providers.setActive');
@@ -3324,7 +3373,7 @@ async function run(fixturePath) {
     const approvalChatFrames = fixture.chat_approval_file ? recordRpcFrames(page, 'chat.') : null;
     const approvalFrames = fixture.chat_approval_file ? recordRpcFrames(page, 'exec.approval') : [];
     const attachmentFrames = fixture.chat_attachment ? recordRpcFrames(page, 'chat.') : null;
-    const artifactFrames = fixture.conversation_files ? recordRpcFrames(page, 'artifacts.') : null;
+    const artifactFrames = fixture.conversation_files ? recordRpcFrames(page, ['artifacts.', 'canvas.']) : null;
     const reasoningChatFrames = fixture.chat_reasoning_reply ? recordRpcFrames(page, 'chat.') : null;
     const reasoningPresetFrames = fixture.chat_reasoning_reply ? recordRpcFrames(page, 'config.') : [];
     const reasoningSessionFrames = fixture.chat_reasoning_reply ? recordRpcFrames(page, 'sessions.') : [];
@@ -3548,10 +3597,12 @@ async function run(fixturePath) {
     if (fixture.subagents) await verifySubagents(page, subagentFrames, step, shot, fixture.viewport_width);
     if (fixture.projects) await verifyProjects(page, projectFrames, step, shot, fixture);
     await page.getByLabel('Open Sessions').click();
-    for (let attempt = 0; attempt < 150 && !sessionListFrames.length; attempt++) {
+    let listedSessions;
+    for (let attempt = 0; attempt < 150; attempt++) {
+      listedSessions = sessionListFrames.findLast((frame) => frame.response)?.response.result?.sessions;
+      if (Array.isArray(listedSessions)) break;
       await page.waitForTimeout(100);
     }
-    const listedSessions = sessionListFrames.at(-1)?.response?.result?.sessions;
     assert.ok(Array.isArray(listedSessions), 'expected the authorized session list');
     if (fixture.session_history) {
       await page.getByText('agent:main:main:s120', { exact: true }).waitFor({ timeout: 15000 });

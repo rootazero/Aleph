@@ -9,6 +9,32 @@ const WORKSPACE_DEFAULT = 400;
 const HANDLE_SPACE = 12;
 const RESIZE_STEP = 24;
 
+export function WorkspaceToggle(props: {
+  open: boolean;
+  chinese: boolean;
+  onPress: () => void;
+  buttonRef?: (node: ViewRef) => void;
+  openLabel?: string;
+  closeLabel?: string;
+  text?: string;
+  unread?: number;
+}) {
+  const label = () => props.open
+    ? props.closeLabel ?? (props.chinese ? "收起工作区" : "Collapse workspace")
+    : props.openLabel ?? (props.chinese ? "展开工作区" : "Open workspace");
+  const unread = () => props.open ? 0 : props.unread ?? 0;
+  const count = () => unread() > 9 ? "9+" : String(unread());
+  const description = () => unread() ? (props.chinese ? `${count()} 个新文件` : `${count()} new files`) : undefined;
+  return <PanelAction tone="quiet" ref={props.buttonRef} expanded={props.open} testID="panel-workspace-toggle"
+    accessibilityLabel={label()} accessibilityDescription={description()} tooltip={label()}
+    class="shrink-0 flex-row gap-1.5" onPress={props.onPress}>
+    <Text class="text-foreground">{props.text ?? label()}</Text>
+    <If when={unread() > 0}>
+      <Text accessibilityElementsHidden class="rounded-full bg-accent px-1.5 text-xs text-foreground">{count()}</Text>
+    </If>
+  </PanelAction>;
+}
+
 export function WorkspacePane(props: {
   open: boolean;
   hidden?: boolean;
@@ -75,7 +101,7 @@ export function WorkspacePane(props: {
                 </If>
                 <PanelAction ref={(node) => { closeButton = node; }}
                   accessibilityLabel={props.closeLabel} onPress={props.close}>
-                  <Text class="text-foreground">{props.closeText ?? (compact() ? (props.chinese ? "返回" : "Back") : (props.chinese ? "关闭" : "Close"))}</Text>
+                  <Text class="text-foreground">{compact() ? (props.chinese ? "返回" : "Back") : props.closeText ?? (props.chinese ? "关闭" : "Close")}</Text>
                 </PanelAction>
               </View>
             </If>

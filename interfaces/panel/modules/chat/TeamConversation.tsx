@@ -3,7 +3,9 @@ import { Button, Input } from "nsh/base";
 import { HOST_UNAVAILABLE, RpcError, type PanelSdk } from "../../shell/sdk";
 import { newIdempotencyKey } from "../chatIdempotency";
 import { Teams } from "../Teams";
-import { WorkspacePane } from "../../shell/WorkspacePane";
+import { mostSalientTask, taskStatusLabel, type TeamTask } from "../teamTasks";
+import { PanelAction } from "../../shell/panelLook";
+import { WorkspacePane, WorkspaceToggle } from "../../shell/WorkspacePane";
 
 export type TeamConversation = { id: string; name: string; description?: string };
 type Message = {
@@ -123,10 +125,17 @@ export function TeamConversationView(props: {
   const { sdk } = props;
   const messages = signal<Message[] | null>(null);
   const showTasks = signal(false);
+  const tasks = signal<TeamTask[] | null>(null);
+  const salientTask = computed(() => mostSalientTask(tasks() ?? []));
+  const taskRequest = signal<{ id: string } | null>(null);
   let tasksButton: ViewRef | undefined;
+  let summaryButton: ViewRef | undefined;
   function closeTasks() {
+    const fromSummary = taskRequest() !== null;
     showTasks.set(false);
-    requestAnimationFrame(() => { if (active) tasksButton?.focus(); });
+    requestAnimationFrame(() => {
+      if (active && !showTasks()) (fromSummary && salientTask() ? summaryButton ?? tasksButton : tasksButton)?.focus();
+    });
   }
   const draft = signal("");
   const selection = signal({ start: 0, end: 0 });
@@ -277,9 +286,14 @@ export function TeamConversationView(props: {
     <View class="flex-1 min-w-0 gap-2 p-4">
       <View class="flex-row items-center justify-between gap-2">
         <Text class="text-foreground font-medium">{props.team().name}</Text>
-        <Button ref={(node) => { tasksButton = node; }} expanded={showTasks()} onPress={() => showTasks.set(true)}>
-          <Text>{props.chinese() ? "团队任务" : "Team tasks"}</Text>
-        </Button>
+        <WorkspaceToggle buttonRef={(node) => { tasksButton = node; }} open={showTasks()} chinese={props.chinese()}
+          text={props.chinese() ? "团队任务" : "Team tasks"}
+          openLabel={props.chinese() ? "团队任务" : "Team tasks"}
+          closeLabel={props.chinese() ? "收起团队任务" : "Collapse team tasks"}
+          onPress={() => {
+            if (showTasks()) closeTasks();
+            else { taskRequest.set(null); showTasks.set(true); }
+          }} />
         <Button disabled={pending()} onPress={props.close}><Text>Back to conversation</Text></Button>
       </View>
       <If when={notice()}>{(text) => <Text accessibilityLiveRegion="polite">{text()}</Text>}</If>
@@ -306,6 +320,18 @@ export function TeamConversationView(props: {
         <TeamMentions sdk={sdk} team={props.team} query={() => mention()?.query ?? ""} focused={focused}
           dismiss={() => dismissedMention.set(draft())} select={selectMention} />
       </If>
+      <If when={salientTask()}>{(task) =>
+        <PanelAction tone="quiet" class="self-start flex-row gap-2 max-w-full"
+          ref={(node) => { summaryButton = node; }} expanded={showTasks()}
+          accessibilityLabel={props.chinese() ? `查看任务状态 ${task().subject}` : `Show task status for ${task().subject}`}
+          onPress={() => { taskRequest.set({ id: task().id }); showTasks.set(true); }}>
+          <Text class="min-w-0 truncate text-foreground">{task().subject}</Text>
+          <Text class="shrink-0 text-muted-foreground">{taskStatusLabel(task().status, props.chinese())}</Text>
+          <If when={(tasks()?.length ?? 0) > 1}>
+            <Text class="shrink-0 text-muted-foreground">+{(tasks()?.length ?? 1) - 1}</Text>
+          </If>
+        </PanelAction>}
+      </If>
       <View class="flex-row gap-2">
         <Input ref={(node) => { composer = node; }} class="flex-1" value={draft()}
           onChange={({ value }) => changeDraft(value)} onSelectionChange={selection.set}
@@ -316,8 +342,9 @@ export function TeamConversationView(props: {
           onPress={() => void send()}><Text>Send to team</Text></Button>
       </View>
     </View>}>
-      <Each of={showTasks() ? [props.team()] : []} key={(team) => team.id}>
-        {(team) => <Teams sdk={sdk} chinese={props.chinese} scopedTeam={team()} />}
+      <Each of={[props.team()]} key={(team) => team.id}>
+        {(team) => <Teams sdk={sdk} chinese={props.chinese} scopedTeam={team()}
+          visible={showTasks()} onTasks={tasks.set} taskRequest={taskRequest()} />}
       </Each>
     </WorkspacePane>
   );

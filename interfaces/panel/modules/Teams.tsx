@@ -1,4 +1,4 @@
-import { batch, cleanup, horizontalSizeClass, signal, Text, View } from "nsh";
+import { batch, cleanup, effect, horizontalSizeClass, signal, Text, View } from "nsh";
 import { Dialog } from "nsh/base";
 import { PaneFrame } from "../shell/PanelChrome";
 import { PanelAction, PanelInput, PANEL_DIALOG_BODY, PANEL_DIALOG_FRAME, PANEL_PAGE_BODY } from "../shell/panelLook";
@@ -24,7 +24,14 @@ type Observation =
 
 type TaskWrite = { task: TeamTask; action: TaskAction; key: string; comment: string; grounding?: ReviewGrounding; phase: "confirm" | "pending" | "failed" };
 
-export function Teams(props: { sdk: PanelSdk; chinese: () => boolean; scopedTeam?: TeamSummary }) {
+export function Teams(props: {
+  sdk: PanelSdk;
+  chinese: () => boolean;
+  scopedTeam?: TeamSummary;
+  visible?: boolean;
+  onTasks?: (tasks: TeamTask[] | null) => void;
+  taskRequest?: { id: string } | null;
+}) {
   const sdk = props.sdk;
   const t = (en: string, zh: string) => props.chinese() ? zh : en;
   const teams = signal<TeamSummary[] | null>(null);
@@ -174,7 +181,7 @@ export function Teams(props: { sdk: PanelSdk; chinese: () => boolean; scopedTeam
 
   async function loadBoard() {
     const team = selected();
-    if (!team || !active() || page() !== "kanban") return;
+    if (!team || !active() || (page() !== "kanban" && !props.onTasks)) return;
     clearTimeout(checking);
     if (reading) {
       pendingRead = true;
@@ -230,7 +237,7 @@ export function Teams(props: { sdk: PanelSdk; chinese: () => boolean; scopedTeam
       if (pendingRead) {
         pendingRead = false;
         void loadBoard();
-      } else if (current() && page() === "kanban") {
+      } else if (current() && page() === "kanban" && props.visible !== false) {
         checking = setTimeout(() => void loadBoard(), BOARD_CHECK_MS);
       }
     }
@@ -322,13 +329,32 @@ export function Teams(props: { sdk: PanelSdk; chinese: () => boolean; scopedTeam
   });
   if (props.scopedTeam) open(props.scopedTeam);
   else void loadTeams();
+  if (props.scopedTeam) {
+    effect(() => { props.onTasks?.(compactTasks()); });
+    let handledTask: { id: string } | null = null;
+    effect(() => {
+      const request = props.taskRequest;
+      if (request && request !== handledTask && compactTasks()?.some((task) => task.id === request.id)) {
+        handledTask = request;
+        showPage("kanban");
+        activeTaskId.set(request.id);
+      }
+    });
+    let wasVisible = props.visible !== false;
+    effect(() => {
+      const visible = props.visible !== false;
+      if (visible && !wasVisible) void loadBoard();
+      if (!visible) clearTimeout(checking);
+      wasVisible = visible;
+    });
+  }
 
   const taskConfirmation = () => taskWrite()?.phase === "confirm" ? taskWrite() : null;
   const taskFailure = () => taskWrite()?.phase === "failed" ? taskWrite() : null;
   const actionLabel = (action: TaskAction) => TASK_ACTIONS[action][props.chinese() ? "zh" : "en"];
   const showDetails = (teamId: string) => { expandedId.set(teamId); showPage("overview"); };
 
-  return <View class={wide() ? "min-h-0 flex-1 flex-row" : "min-h-0 flex-1"}
+  return <If when={props.visible !== false}><View class={wide() ? "min-h-0 flex-1 flex-row" : "min-h-0 flex-1"}
     testID="teams-workspace" onLayout={({ bounds }) => width.set(bounds.size.width)}>
     <If when={wide() || navigationOpen()}>
       <TeamNavigation teams={teams()} team={selected()} page={page()} chinese={props.chinese} wide={wide()}
@@ -458,5 +484,5 @@ export function Teams(props: { sdk: PanelSdk; chinese: () => boolean; scopedTeam
         </View>
       </View>
     </Dialog>}</If>
-  </View>;
+  </View></If>;
 }

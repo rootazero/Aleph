@@ -104,6 +104,30 @@ export function Shell() {
   const connection = signal<ConnectionState>(INITIAL);
   const localRestart = createLocalRestart();
   const generation = signal(0);
+  const runningSessions = signal<number | null>(null);
+  const runningNeedsRead = signal(true);
+  let runningSequence: number | null = null;
+  let runningRequest = 0;
+
+  function applyRunningSessions(keys: unknown, sequence: unknown) {
+    if (!Array.isArray(keys) || keys.some((key) => typeof key !== "string" || !key)) return;
+    if (typeof sequence === "number" && Number.isSafeInteger(sequence) && sequence >= 0) {
+      if (runningSequence !== null && sequence <= runningSequence) return;
+      runningSequence = sequence;
+    } else if (sequence !== undefined || runningSequence !== null) return;
+    runningSessions.set(new Set(keys).size);
+  }
+
+  async function readRunningSessions() {
+    const request = ++runningRequest;
+    const owner = generation();
+    try {
+      const result = await rpc("gateway.metrics.run_concurrency", {}) as { running_sessions?: unknown; running_seq?: unknown };
+      if (owner === generation() && request === runningRequest) applyRunningSessions(result?.running_sessions, result?.running_seq);
+    } catch {
+      // A live versioned snapshot can still populate the count.
+    }
+  }
   let alertModel = new AlertModel();
   const alerts = signal<SystemAlert[]>([]);
   const traceWarnings = signal<string[]>([]);
@@ -320,6 +344,9 @@ export function Shell() {
           if (sameTarget) initialRoute ??= readInitialWebRoute();
         }
         generation.update((value) => value + 1);
+        runningSequence = null;
+        runningSessions.set(null);
+        runningNeedsRead.set(true);
         layoutSave.set("idle");
         alertModel = new AlertModel();
         alerts.set([]);
@@ -562,8 +589,13 @@ export function Shell() {
 
   const applyEvent = (event: PanelEvent) => {
     if (identity && connection().state === "connected") {
-      if (event?.topic === "connection.stale" || event?.topic === "connection.warning") reembed.interrupt();
-      else if (event?.topic?.startsWith("memory.reembed.")) reembed.receive(event);
+      if (event?.topic === "connection.stale" || event?.topic === "connection.warning") {
+        reembed.interrupt();
+        runningNeedsRead.set(true);
+      } else if (event?.topic === "stream.running_set_changed") {
+        const snapshot = event.data as { running?: unknown; seq?: unknown } | null;
+        if (typeof snapshot?.seq === "number") applyRunningSessions(snapshot.running, snapshot.seq);
+      } else if (event?.topic?.startsWith("memory.reembed.")) reembed.receive(event);
       else if (event?.topic === "stream.agent_trace") {
         const trace = event.data as { run_id?: unknown; event?: { kind?: unknown; outcome?: unknown } } | null;
         const run = trace?.run_id;
@@ -900,6 +932,12 @@ export function Shell() {
   const desktopWorkbench = () => NATIVE_DESKTOP && horizontalSizeClass() !== "compact" && connection().state === "connected";
   const chatSelected = () => !settingsOpen() && view()?.layout.active === CHAT;
   const showWorkbenchSidebar = () => desktopWorkbench() && !readerMode() && (!chatSelected() || chatSidebarOpen());
+  effect(() => {
+    if (showWorkbenchSidebar() && chatSelected() && runningNeedsRead()) {
+      runningNeedsRead.set(false);
+      void readRunningSessions();
+    }
+  });
   const chatSidebarContent = signal<ChatSidebarContent | null>(null);
   const memorySidebarContent = signal<{ render: () => JSX.Element } | null>(null);
   const setMemorySidebar = (render: (() => JSX.Element) | null) => memorySidebarContent.set(render ? { render } : null);
@@ -941,6 +979,7 @@ export function Shell() {
               openHub={() => access.navigateSection("extensions")} openSettings={() => setSettingsOpen(true)}
               toggleSettings={toggleSettings} settingsOpen={settingsOpen} theme={themePicker}
               openAlerts={() => showPhoneOverlay("alerts")} pendingApprovals={phoneApprovalCount} alertCount={() => alerts().length}
+              runningSessions={runningSessions()} connected={connection().state === "connected"}
               onWidth={(width) => sidebarWidth.set(width)}>
               <If when={settingsOpen()} else={
                 <If when={activeMemorySidebar()} else={<SidebarModules view={view} settingsOpen={settingsOpen} compact={() => false}
