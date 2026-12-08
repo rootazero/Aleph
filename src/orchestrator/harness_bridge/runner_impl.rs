@@ -717,18 +717,26 @@ impl HarnessRunner for AgentHarnessRunner {
         // re-trigger a crashed run in the same user-picked folder. The
         // field is omitted from the wire form when None (skip_serializing_if)
         // so legacy event logs stay byte-identical.
-        let owned_checkout = crate::sandbox::context::current_exec_workspace_binding()
+        let bound_workspace =
+            crate::sandbox::context::current_exec_workspace_for(workspace_override.as_deref());
+        let owned_checkout = bound_workspace
             .as_ref()
             .is_some_and(crate::sandbox::context::ExecWorkspace::is_owned_worktree);
+        let workspace_evidence = bound_workspace.as_ref().map_or_else(
+            || crate::session::events::WorkspaceEvidence::capture(workspace_override.as_deref()),
+            crate::sandbox::context::ExecWorkspace::workspace_evidence,
+        );
         let project_root_str = workspace_override
             .as_ref()
             .filter(|_| !owned_checkout)
-            .map(|p| p.display().to_string());
+            .and_then(|p| p.to_str())
+            .map(str::to_owned);
         if let Err(e) = self
             .session_service
             .emit_event(
                 &session_id,
                 SessionEvent::RunStarted {
+                    workspace_evidence: Some(workspace_evidence),
                     // rust-doctor-disable-next-line excessive-clone
                     run_id: run_marker_id.clone(),
                     at: crate::session::events::now_ms(),

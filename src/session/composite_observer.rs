@@ -55,6 +55,7 @@ mod tests {
         let record = SessionEventRecord {
             seq: 1,
             event: crate::session::events::SessionEvent::RunStarted {
+                workspace_evidence: None,
                 run_id: "test-run".to_string(),
                 at: 0,
                 project_root: None,

@@ -92,6 +92,7 @@ impl FastPathJournal {
             turn,
             user,
             SessionEvent::RunStarted {
+                workspace_evidence: None,
                 run_id: self.run_id.clone(),
                 at,
                 project_root: None,

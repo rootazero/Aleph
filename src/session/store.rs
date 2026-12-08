@@ -3468,6 +3468,7 @@ mod tests {
 
     fn run_started(run_id: &str, at: i64) -> SessionEvent {
         SessionEvent::RunStarted {
+            workspace_evidence: None,
             run_id: run_id.to_string(),
             at,
             project_root: None,

@@ -441,8 +441,8 @@ impl SessionsSendTool {
                 "An owned worktree cannot delegate to a resumable session; use a foreground subagent".into(),
             );
         }
-        let inherited_workspace =
-            crate::projects::current_project_root().map(ExecWorkspace::Directory);
+        let inherited_workspace = crate::projects::current_project_root()
+            .map(crate::sandbox::context::directory_with_current_provenance);
         // Same capture-before-spawn rule, same reason, and the sibling that was
         // missing: a delegated run inherits WHOSE it is, not just where it runs.
         let inherited_scope = crate::scope::current_scope();
@@ -1049,6 +1049,7 @@ mod tests {
         seen: tokio::sync::mpsc::UnboundedSender<(
             String,
             Option<crate::gateway::telecom::TelecomPublicContext>,
+            Option<crate::sandbox::context::ExecWorkspace>,
         )>,
     }
 
@@ -1084,9 +1085,11 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            let _ = self
-                .seen
-                .send((request.run_id.clone(), request.telecom_public.clone()));
+            let _ = self.seen.send((
+                request.run_id.clone(),
+                request.telecom_public.clone(),
+                request.workspace_override.clone(),
+            ));
             Ok(())
         }
         async fn cancel(
@@ -1109,6 +1112,7 @@ mod tests {
     type Seen = tokio::sync::mpsc::UnboundedReceiver<(
         String,
         Option<crate::gateway::telecom::TelecomPublicContext>,
+        Option<crate::sandbox::context::ExecWorkspace>,
     )>;
 
     async fn provenance_tool() -> (SessionsSendTool, Seen, tempfile::TempDir) {
@@ -1166,6 +1170,7 @@ mod tests {
     ) -> Vec<(
         String,
         Option<crate::gateway::telecom::TelecomPublicContext>,
+        Option<crate::sandbox::context::ExecWorkspace>,
     )> {
         let mut out = Vec::new();
         for _ in 0..n {
@@ -1236,14 +1241,44 @@ mod tests {
                 SessionsSendStatus::Ok | SessionsSendStatus::Accepted
             ));
             let want = if timeout == 30 { 2 } else { 1 };
-            for (id, origin) in drain(&mut rx, want).await {
+            for (id, origin, _) in drain(&mut rx, want).await {
                 assert_eq!(origin, None, "ordinary parent, run {id}");
             }
             // Unseeded (no run scope at all) is also ordinary.
             let (tool, mut rx, _tmp) = provenance_tool().await;
             AlephTool::call(&tool, send_args(timeout)).await.unwrap();
-            for (id, origin) in drain(&mut rx, want).await {
+            for (id, origin, _) in drain(&mut rx, want).await {
                 assert_eq!(origin, None, "unseeded parent, run {id}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn workspace_evidence_sessions_send_keeps_provenance_across_spawn_and_continuation() {
+        use crate::sandbox::context::{with_exec_workspace_binding, ExecWorkspace};
+        for timeout in [0u32, 30] {
+            let (tool, mut rx, _tmp) = provenance_tool().await;
+            let path = std::path::PathBuf::from("legacy-\u{fffd}");
+            let binding = ExecWorkspace::UnverifiedDirectory(path.clone());
+            let out = with_exec_workspace_binding(
+                Some(binding.clone()),
+                crate::projects::with_project_root(
+                    Some(path),
+                    AlephTool::call(&tool, send_args(timeout)),
+                ),
+            )
+            .await
+            .unwrap();
+            assert!(
+                matches!(
+                    out.status,
+                    SessionsSendStatus::Ok | SessionsSendStatus::Accepted
+                ),
+                "{:?}",
+                out.error
+            );
+            for (_, _, workspace) in drain(&mut rx, if timeout == 0 { 1 } else { 2 }).await {
+                assert_eq!(workspace, Some(binding.clone()));
             }
         }
     }
@@ -1356,7 +1391,7 @@ mod tests {
                 .await
                 .expect("dispatch ok");
             handle.completion.await.unwrap().expect("harness ok");
-            for (id, origin) in drain(&mut rx, 2).await {
+            for (id, origin, _) in drain(&mut rx, 2).await {
                 assert_eq!(origin, parent, "child run {id}");
             }
         }

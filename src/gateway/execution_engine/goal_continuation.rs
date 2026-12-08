@@ -20,8 +20,8 @@
 //! re-enters [`post_run`], so the pursuit chain re-establishes itself. A second
 //! boot driver would double-drive the same session.
 
+use crate::sandbox::context::ExecWorkspace;
 use std::collections::HashMap;
-use std::path::Path;
 
 use tracing::{info, warn};
 
@@ -159,7 +159,7 @@ pub(super) async fn post_run(
     session_key: &SessionKey,
     agent: &Arc<AgentInstance>,
     policy_meta: &HashMap<String, String>,
-    workspace: Option<&Path>,
+    workspace: Option<&ExecWorkspace>,
 ) {
     let Some(store) = crate::goal::global() else {
         return;
@@ -181,10 +181,6 @@ pub(super) async fn post_run(
     let gate_configured = deps.gate.is_some() || peek.gate_command.is_some();
     let tokens = live_tokens(session_manager, session_key, &peek).await;
     let now = now_ms();
-    // The claiming run's project root, recorded by the claim so hook-less
-    // wakes (task-settle / boot re-arm) can rebuild the continuation in the
-    // same project instead of falling back to the agent workspace.
-    let workspace_str = workspace.map(|p| p.to_string_lossy().into_owned());
 
     // The claim is BOUND to the goal peeked above: `peek` fed the policy and
     // the gate decision, and the live token read was awaited since, so the user
@@ -194,30 +190,25 @@ pub(super) async fn post_run(
     // ordinary one) in the same critical section as the claim, and hands that
     // origin back. A replaced goal is dropped without a run (its own post-run
     // hook continues it); an untrustworthy origin fails closed.
-    let (decision, origin) = match store.try_claim_continuation_bound(
-        &peek,
-        tokens,
-        now,
-        gate_configured,
-        workspace_str.as_deref(),
-    ) {
-        Ok(crate::goal::BoundClaim::Claimed { decision, origin }) => (decision, origin),
-        Ok(crate::goal::BoundClaim::Replaced) => {
-            info!(session = %session,
+    let (decision, origin) =
+        match store.try_claim_continuation_bound(&peek, tokens, now, gate_configured, workspace) {
+            Ok(crate::goal::BoundClaim::Claimed { decision, origin }) => (decision, origin),
+            Ok(crate::goal::BoundClaim::Replaced) => {
+                info!(session = %session,
                 "goal pursuit: goal was replaced or cleared before the claim; dropping this round");
-            return;
-        }
-        Ok(crate::goal::BoundClaim::Refused(reason)) => {
-            warn!(session = %session, %reason,
-                "goal pursuit: refusing to continue a goal with an untrustworthy telecom origin");
-            return;
-        }
-        Err(e) => {
-            warn!(error = %e, session = %session,
+                return;
+            }
+            Ok(crate::goal::BoundClaim::Refused(reason)) => {
+                warn!(session = %session, %reason,
+                "goal pursuit: refusing to continue a goal");
+                return;
+            }
+            Err(e) => {
+                warn!(error = %e, session = %session,
                 "goal pursuit: continuation claim failed; skipping this round");
-            return;
-        }
-    };
+                return;
+            }
+        };
     let telecom_public = origin.as_ref();
 
     match decision {
@@ -270,7 +261,7 @@ pub(super) async fn post_run(
                 session.clone(),
                 prompt,
                 policy_meta.clone(),
-                workspace.map(Path::to_path_buf),
+                workspace.cloned(),
                 deps.event_bus.clone(),
                 session_manager.clone(),
                 Some(delay_ms),
@@ -396,7 +387,7 @@ async fn arbitrate_gate(
     tokens_now: u64,
     claim_now_ms: u64,
     policy_meta: &HashMap<String, String>,
-    workspace: Option<&Path>,
+    workspace: Option<&ExecWorkspace>,
     telecom_public: Option<&crate::gateway::telecom::TelecomPublicContext>,
 ) {
     let Some(store) = crate::goal::global() else {
@@ -494,7 +485,7 @@ async fn arbitrate_gate(
                 session.to_string(),
                 prompt,
                 policy_meta.clone(),
-                workspace.map(Path::to_path_buf),
+                workspace.cloned(),
                 deps.event_bus.clone(),
                 session_manager.clone(),
                 Some(0),

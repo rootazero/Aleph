@@ -7,6 +7,53 @@ use crate::session::tool_execution::{
 };
 use crate::tools::descriptor::ToolCallIdentity;
 
+/// Lossless workspace identity captured at a durable boundary.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum WorkspaceEvidence {
+    NoWorkspace,
+    Verified {
+        path: String,
+    },
+    Unverified,
+    #[serde(other)]
+    Unsupported,
+}
+
+impl WorkspaceEvidence {
+    pub fn capture(path: Option<&std::path::Path>) -> Self {
+        match path {
+            None => Self::NoWorkspace,
+            Some(path) => match path.to_str() {
+                Some(path) => Self::Verified {
+                    path: path.to_owned(),
+                },
+                None => Self::Unverified,
+            },
+        }
+    }
+
+    /// Old text may have been produced by a lossy native conversion.
+    pub fn legacy(path: Option<&str>) -> Self {
+        match path {
+            Some(path) if path.contains('\u{fffd}') => Self::Unverified,
+            Some(path) => Self::Verified {
+                path: path.to_owned(),
+            },
+            None => Self::NoWorkspace,
+        }
+    }
+
+    pub fn verified_path(&self) -> Result<Option<&str>, &'static str> {
+        match self {
+            Self::NoWorkspace => Ok(None),
+            Self::Verified { path } => Ok(Some(path)),
+            Self::Unverified => Err("workspace identity is unverified; confirm and rebind the directory before submitting again"),
+            Self::Unsupported => Err("workspace evidence version is unsupported; automatic recovery stopped"),
+        }
+    }
+}
+
 /// Wire-safe owner identity for durable capability claims.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", content = "id", rename_all = "snake_case")]
@@ -433,6 +480,8 @@ pub enum SessionEvent {
         /// stays platform-portable.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         project_root: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        workspace_evidence: Option<WorkspaceEvidence>,
         /// The knob envelope this run started under (see
         /// [`RunEnvelopeSnapshot`]). `None` on every marker written before
         /// the snapshot existed and on markers whose writer did not capture
@@ -994,6 +1043,7 @@ pub(crate) mod fixtures {
             (
                 "RunStarted",
                 SessionEvent::RunStarted {
+                    workspace_evidence: None,
                     run_id: "r".into(),
                     at: 0,
                     project_root: None,
@@ -1650,6 +1700,7 @@ mod tests {
     #[test]
     fn run_started_serde_round_trips() {
         let ev = SessionEvent::RunStarted {
+            workspace_evidence: None,
             run_id: "run-abc".into(),
             at: 1_700_000_000_000,
             project_root: None,
@@ -1673,6 +1724,7 @@ mod tests {
     #[test]
     fn run_started_with_project_root_round_trips() {
         let ev = SessionEvent::RunStarted {
+            workspace_evidence: None,
             run_id: "run-pr".into(),
             at: 1_700_000_000_000,
             project_root: Some("/Users/alice/proj".into()),
@@ -1724,6 +1776,7 @@ mod tests {
     #[test]
     fn run_started_with_an_envelope_round_trips() {
         let ev = SessionEvent::RunStarted {
+            workspace_evidence: None,
             run_id: "run-env".into(),
             at: 1_700_000_000_000,
             project_root: Some("/p".into()),
@@ -1805,6 +1858,7 @@ mod tests {
     #[test]
     fn an_empty_envelope_is_still_some() {
         let ev = SessionEvent::RunStarted {
+            workspace_evidence: None,
             run_id: "run-empty".into(),
             at: 1,
             project_root: None,
@@ -2237,6 +2291,64 @@ mod tests {
                 .into_iter()
             ),
             Durability::Barrier
+        );
+    }
+}
+
+#[cfg(test)]
+mod workspace_evidence_tests {
+    use super::*;
+
+    #[test]
+    fn workspace_evidence_survives_marker_decoding() {
+        let event: SessionEvent = serde_json::from_value(serde_json::json!({
+            "type": "run_started", "run_id": "workspace", "at": 1,
+            "workspace_evidence": {"kind": "verified", "path": "literal-\u{fffd}"}
+        }))
+        .unwrap();
+        let wire = serde_json::to_value(event).unwrap();
+        assert_eq!(wire["workspace_evidence"]["path"], "literal-\u{fffd}");
+    }
+}
+
+#[cfg(test)]
+mod workspace_capture_tests {
+    use super::WorkspaceEvidence;
+    #[test]
+    fn workspace_evidence_distinguishes_verified_legacy_and_unknown() {
+        let literal = std::path::Path::new("literal-\u{fffd}");
+        assert_eq!(
+            WorkspaceEvidence::capture(None),
+            WorkspaceEvidence::NoWorkspace
+        );
+        assert_eq!(
+            WorkspaceEvidence::capture(Some(literal)).verified_path(),
+            Ok(literal.to_str())
+        );
+        assert!(WorkspaceEvidence::legacy(literal.to_str())
+            .verified_path()
+            .is_err());
+        assert_eq!(
+            WorkspaceEvidence::legacy(Some("ordinary")).verified_path(),
+            Ok(Some("ordinary"))
+        );
+        assert_eq!(
+            serde_json::from_str::<WorkspaceEvidence>(r#"{"kind":"future"}"#).unwrap(),
+            WorkspaceEvidence::Unsupported
+        );
+        #[cfg(windows)]
+        let invalid = {
+            use std::os::windows::ffi::OsStringExt;
+            std::path::PathBuf::from(std::ffi::OsString::from_wide(&[0xd800]))
+        };
+        #[cfg(unix)]
+        let invalid = {
+            use std::os::unix::ffi::OsStringExt;
+            std::path::PathBuf::from(std::ffi::OsString::from_vec(vec![0xff]))
+        };
+        assert_eq!(
+            WorkspaceEvidence::capture(Some(&invalid)),
+            WorkspaceEvidence::Unverified
         );
     }
 }

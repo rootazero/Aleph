@@ -1860,13 +1860,24 @@ impl ScopedToolService {
                 let Some(fingerprint) = entry.descriptor.replay_contract_fingerprint() else {
                     return journal;
                 };
+                use crate::sandbox::context::ExecWorkspace;
+                use crate::session::events::WorkspaceEvidence;
+
+                let project_root = crate::projects::current_project_root();
+                let workspace_evidence = match crate::sandbox::context::current_exec_workspace_for(
+                    project_root.as_deref(),
+                ) {
+                    Some(
+                        ExecWorkspace::UnverifiedDirectory(_) | ExecWorkspace::OwnedWorktree(_),
+                    ) => WorkspaceEvidence::Unverified,
+                    _ => WorkspaceEvidence::capture(project_root.as_deref()),
+                };
                 journal.with_replay_attestation(
-                    crate::session::tool_execution::ReplayAttestation::V1 {
+                    crate::session::tool_execution::ReplayAttestation::V2 {
                         fingerprint,
                         owner_user_id: scope.owner_user_id,
                         scope_id: scope.scope.render(),
-                        project_root: crate::projects::current_project_root()
-                            .map(|root| root.to_string_lossy().into_owned()),
+                        workspace_evidence,
                     },
                 )
             });

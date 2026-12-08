@@ -24,6 +24,7 @@ pub(super) async fn mount_addressed_reads(
             key,
             1,
             &SessionEvent::RunStarted {
+                workspace_evidence: None,
                 run_id: "browser-run".into(),
                 at: 1,
                 project_root: None,

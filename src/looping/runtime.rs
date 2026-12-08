@@ -547,7 +547,7 @@ impl WakeupRuntime {
                 &session,
                 state.prompt.clone(),
                 continuation_policy(state, &grant),
-                state.project_root.clone(),
+                state.execution_workspace(),
                 state.telecom_origin.clone(),
             );
             let id = item.id.to_string();
@@ -722,7 +722,7 @@ impl WakeupRuntime {
             &key,
             prompt,
             policy,
-            state.project_root,
+            state.execution_workspace(),
             state.telecom_origin,
         );
         request.run_id.clone_from(&wake.origin.run_id);
@@ -780,6 +780,7 @@ mod tests {
     #[test]
     fn usage_counts_only_matching_brackets_and_marks_incomplete_attempts() {
         let started = |run_id: &str| SessionEvent::RunStarted {
+            workspace_evidence: None,
             run_id: run_id.into(),
             project_root: None,
             envelope: None,

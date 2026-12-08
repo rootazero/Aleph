@@ -227,6 +227,8 @@ pub struct LoopState {
     pub(crate) channel_tool_permissions: Option<String>,
     #[serde(default)]
     pub(crate) project_root: Option<std::path::PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) workspace_evidence: Option<crate::session::events::WorkspaceEvidence>,
     #[serde(default)]
     pub bound_session_created_at: Option<i64>,
     #[serde(default)]
@@ -262,6 +264,15 @@ mod telecom_marker {
 }
 
 impl LoopState {
+    pub(crate) fn execution_workspace(&self) -> Option<crate::sandbox::context::ExecWorkspace> {
+        self.project_root.clone().map(|root| {
+            crate::sandbox::context::ExecWorkspace::restore_directory(
+                root,
+                self.workspace_evidence.as_ref(),
+            )
+        })
+    }
+
     pub(crate) fn cleanup_pending(&self) -> bool {
         self.wakeup
             .as_ref()
@@ -309,6 +320,7 @@ impl LoopState {
             creator_role: None,
             channel_tool_permissions: None,
             project_root: None,
+            workspace_evidence: None,
             bound_session_created_at: None,
             bound_source_channel: None,
             telecom_origin: None,
@@ -552,6 +564,33 @@ mod tests {
             },
             1_000,
         )
+    }
+
+    #[test]
+    fn workspace_evidence_survives_loop_state_round_trip() {
+        use crate::sandbox::context::ExecWorkspace;
+        use crate::session::events::WorkspaceEvidence;
+
+        let mut state = sample();
+        let root = std::path::PathBuf::from("literal-\u{fffd}");
+        state.project_root = Some(root.clone());
+        let restored = |state: &LoopState| -> LoopState {
+            serde_json::from_value(serde_json::to_value(state).unwrap()).unwrap()
+        };
+        assert_eq!(
+            restored(&state).execution_workspace(),
+            Some(ExecWorkspace::UnverifiedDirectory(root.clone())),
+        );
+        state.workspace_evidence = Some(WorkspaceEvidence::Unverified);
+        assert_eq!(
+            restored(&state).execution_workspace(),
+            Some(ExecWorkspace::UnverifiedDirectory(root.clone())),
+        );
+        state.workspace_evidence = Some(WorkspaceEvidence::capture(Some(&root)));
+        assert_eq!(
+            restored(&state).execution_workspace(),
+            Some(ExecWorkspace::Directory(root)),
+        );
     }
 
     #[test]

@@ -47,6 +47,12 @@ pub enum ReplayAttestation {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         project_root: Option<String>,
     },
+    V2 {
+        fingerprint: ReplayContractFingerprint,
+        owner_user_id: String,
+        scope_id: String,
+        workspace_evidence: crate::session::events::WorkspaceEvidence,
+    },
     #[serde(other)]
     Unsupported,
 }
@@ -285,14 +291,29 @@ impl<'a> ToolExecutionEvidence<'a> {
         let ToolExecutionInputEvidence::PublicJson(input) = &attempt.input else {
             return None;
         };
-        let attestation @ ReplayAttestation::V1 {
-            fingerprint,
-            owner_user_id,
-            scope_id,
-            ..
-        } = attempt.replay.as_ref()?
-        else {
-            return None;
+        let attestation = attempt.replay.as_ref()?;
+        let (fingerprint, owner_user_id, scope_id) = match attestation {
+            ReplayAttestation::V1 {
+                fingerprint,
+                owner_user_id,
+                scope_id,
+                project_root,
+            } => {
+                crate::session::events::WorkspaceEvidence::legacy(project_root.as_deref())
+                    .verified_path()
+                    .ok()?;
+                (fingerprint, owner_user_id, scope_id)
+            }
+            ReplayAttestation::V2 {
+                fingerprint,
+                owner_user_id,
+                scope_id,
+                workspace_evidence,
+            } => {
+                workspace_evidence.verified_path().ok()?;
+                (fingerprint, owner_user_id, scope_id)
+            }
+            ReplayAttestation::Unsupported => return None,
         };
         if identity.replay_policy != ReplayPolicy::Safe
             || identity.replay_contract_fingerprint != Some(*fingerprint)
@@ -913,5 +934,115 @@ mod tests {
         let reduced = crate::session::reduce_run(&rows).unwrap();
         assert_eq!(reduced.dangling.len(), 1);
         assert_eq!(reduced.dangling[0].turn_id, second.turn_id);
+    }
+}
+
+#[cfg(test)]
+mod workspace_attestation_tests {
+    use super::*;
+    use crate::session::events::WorkspaceEvidence;
+    use crate::session::replay::fixtures::{append_candidate, replay_store};
+    use crate::tools::descriptor::{ToolCallIdentity, SCHEMA_VERSION};
+
+    #[tokio::test]
+    async fn workspace_evidence_attestation_matrix_controls_replay_candidates() {
+        let sid = SessionId::main("workspace-attestation");
+        let store = replay_store(&sid).await;
+        let fingerprint =
+            ReplayContractFingerprint::parse(&format!("v1:{}", "b".repeat(64))).unwrap();
+        append_candidate(
+            &store,
+            &sid,
+            ToolExecutionKey {
+                turn_id: TurnId::new_v4(),
+                call_id: "workspace".into(),
+            },
+            "memory_runtime_status",
+            serde_json::json!({}),
+            ToolCallIdentity {
+                schema_version: SCHEMA_VERSION,
+                revision: 1,
+                replay_policy: ReplayPolicy::Safe,
+                replay_contract_fingerprint: Some(fingerprint),
+            },
+        )
+        .await;
+        for (attestation, expected) in [
+            (
+                ReplayAttestation::V1 {
+                    fingerprint,
+                    owner_user_id: "alice".into(),
+                    scope_id: "personal:alice".into(),
+                    project_root: None,
+                },
+                1,
+            ),
+            (
+                ReplayAttestation::V1 {
+                    fingerprint,
+                    owner_user_id: "alice".into(),
+                    scope_id: "personal:alice".into(),
+                    project_root: Some("ordinary".into()),
+                },
+                1,
+            ),
+            (
+                ReplayAttestation::V1 {
+                    fingerprint,
+                    owner_user_id: "alice".into(),
+                    scope_id: "personal:alice".into(),
+                    project_root: Some("legacy-\u{fffd}".into()),
+                },
+                0,
+            ),
+            (
+                ReplayAttestation::V2 {
+                    fingerprint,
+                    owner_user_id: "alice".into(),
+                    scope_id: "personal:alice".into(),
+                    workspace_evidence: WorkspaceEvidence::NoWorkspace,
+                },
+                1,
+            ),
+            (
+                ReplayAttestation::V2 {
+                    fingerprint,
+                    owner_user_id: "alice".into(),
+                    scope_id: "personal:alice".into(),
+                    workspace_evidence: WorkspaceEvidence::Verified {
+                        path: "literal-\u{fffd}".into(),
+                    },
+                },
+                1,
+            ),
+            (
+                ReplayAttestation::V2 {
+                    fingerprint,
+                    owner_user_id: "alice".into(),
+                    scope_id: "personal:alice".into(),
+                    workspace_evidence: WorkspaceEvidence::Unverified,
+                },
+                0,
+            ),
+            (
+                serde_json::from_value(serde_json::json!({"version":"future"})).unwrap(),
+                0,
+            ),
+        ] {
+            let mut snapshot = store.load_recovery_events(&sid).await.unwrap();
+            for record in &mut snapshot.events {
+                if let SessionEvent::ToolExecutionAdmitted { attempt, .. } = &mut record.event {
+                    attempt.replay = Some(attestation.clone());
+                }
+            }
+            assert_eq!(
+                crate::session::reduction::reduce_recovery_run(&snapshot)
+                    .unwrap()
+                    .replay_candidates
+                    .len(),
+                expected,
+                "{attestation:?}"
+            );
+        }
     }
 }

@@ -116,6 +116,7 @@ mod tests {
     }
     fn rs(id: &str) -> SessionEvent {
         SessionEvent::RunStarted {
+            workspace_evidence: None,
             run_id: id.into(),
             at: 0,
             project_root: None,
