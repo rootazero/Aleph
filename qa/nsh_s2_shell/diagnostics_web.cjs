@@ -158,7 +158,7 @@ async function measure(context, variant, role, width, round) {
         await page.getByRole('button', { name: sel.traceRow, exact: true }).waitFor();
       }
     }
-    if (sel.history && round === 0) {
+    if (sel.history && round === 0 && !fixture.skip_directory) {
       await page.getByRole('button', { name: sel.history, exact: true }).click();
       if (role === 'member') {
         await page.getByText(sel.directoryDenied, { exact: true }).waitFor();
@@ -283,7 +283,7 @@ function distributions() {
       contexts[role] = context;
       const page = await authenticate(context, fixture.tickets[role]);
       if (!fixture.trace_only) seeded[role] = await seedTree(page, role);
-      for (const method of ['trace.list', 'trace.get']) {
+      for (const method of (fixture.skip_directory ? ['trace.get'] : ['trace.list', 'trace.get'])) {
         const reply = await rpc(page, method, method === 'trace.list' ? { limit: 20 } : { task_id: fixture.data.task_id });
         if (role === 'member') {
           if (method === 'trace.list' && reply.error?.code === -32601) {
@@ -351,6 +351,7 @@ function distributions() {
       await page.close();
     }
     fs.writeFileSync(path.join(out, 'summary.json'), JSON.stringify({ protocol: 'same Core process; alternating AB/BA; fresh page in authenticated per-role context; no warm-up discarded',
+      directory_checks_skipped: !!fixture.skip_directory,
       browser: browser.version(), packages: fixture.packages, data: fixture.data, distributions: distributions() }, null, 2));
     console.log(`PASS ${samples.length} diagnostics measurements`);
   } finally {
