@@ -71,10 +71,11 @@ function branchHeatColor(hotness: number) {
   return `rgb(${Math.floor(40 + heat * 200)}, ${Math.floor(90 + Math.max(0, 1 - Math.abs(heat - 0.5) * 2) * 90)}, ${Math.floor(200 - heat * 170)})`;
 }
 function activity(node: Node, t: Translate) {
-  if (node.last_tool && (!node.last_activity || ["tool_called", "tool_returned"].includes(node.last_activity)))
+  const current = node.lifecycle === "running" ? node.last_activity : null;
+  if (node.last_tool && (!current || ["tool_called", "tool_returned"].includes(current)))
     return t(`Latest tool · ${node.last_tool}`, `最近使用的工具 · ${node.last_tool}`);
-  if (node.last_activity === "llm_thinking") return t("Thinking…", "思考中…");
-  return node.last_activity ?? "";
+  if (current === "llm_thinking") return t("Thinking…", "思考中…");
+  return current ?? "";
 }
 
 const lifecycleLabels: Record<string, string> = {

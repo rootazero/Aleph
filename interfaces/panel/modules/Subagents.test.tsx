@@ -75,7 +75,7 @@ test("Subagents separates branch expansion from selection and invalidates a hidd
 });
 
 test("Subagents keeps selected progress and rename updates without rereading a transcript", async () => {
-  let current = { ...node };
+  let current = { ...node, last_activity: "llm_thinking" };
   const { app, reads } = await openSubagents({
     "subagent.tree": () => ({ nodes: [current] }),
     "chat.history": () => ({ session_key: "child-a", messages: [{ role: "assistant", content: "Child evidence" }] }),
@@ -86,9 +86,12 @@ test("Subagents keeps selected progress and rename updates without rereading a t
   await app.press("Open transcript");
   await app.waitFor("Child evidence");
   expect(reads()[0].params).toEqual({ session_key: "child-a", limit: 50 });
-  current = { ...current, tool_count: 8, result_preview: "New result" };
+  expect(app.shows("Thinking…")).toBe(true);
+  current = { ...current, lifecycle: "completed", tool_count: 8, result_preview: "New result" };
   await app.host.send("aleph.event", { topic: "run.subagent_tree", data: {} });
   await app.waitFor("New result");
+  expect(app.shows("Thinking…")).toBe(false);
+  expect(app.shows("Latest tool · read")).toBe(true);
   await app.host.send("aleph.event", { topic: "stream.session_updated", data: { session_key: "session-a" } });
   await app.waitFor("Child evidence");
   await app.press("Duration");

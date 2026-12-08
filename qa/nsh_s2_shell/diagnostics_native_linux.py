@@ -163,7 +163,9 @@ async def exercise_native(shell, env, endpoint, out, variant, data):
                     await press(selectors["transcript"])
                 await asyncio.to_thread(panel.find, lambda node: node.name == "assistant", "loaded transcript role")
                 await asyncio.to_thread(panel.find, lambda node: node.name == data["transcript_text"], "child transcript")
-                await asyncio.to_thread(dump, panel, f"native-{width}-subagents")
+                tree_names = await asyncio.to_thread(dump, panel, f"native-{width}-subagents")
+                if variant == "final":
+                    assert all(row["name"] != "Thinking…" for row in tree_names), "completed nodes have no current activity"
                 receipts.append({"width": width, "principal": "local operator", "trace": True, "transcript": True,
                                  "trace_detail_field": detail_field})
         finally:
