@@ -44,7 +44,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ap = argparse.ArgumentParser()
 ap.add_argument("port", type=int)
-ap.add_argument("scenario", choices=["replay", "ingress", "overflow", "gate", "firstparty", "history"])
+ap.add_argument("scenario", choices=["replay", "ingress", "overflow", "gate", "firstparty", "history", "usage"])
 ap.add_argument("request_log")
 ap.add_argument("--require-field", default="reasoning_content")
 ARGS = ap.parse_args()
@@ -249,10 +249,21 @@ class Handler(BaseHTTPRequestHandler):
         def ev(obj):
             self._chunk(f"event: {obj['type']}\ndata: {json.dumps(obj)}\n\n".encode())
 
+        initial_usage = {"input_tokens": 50, "output_tokens": 1}
+        final_usage = {"output_tokens": 12}
+        if ARGS.scenario == "usage" and body.get("tools"):
+            usage_case = re.findall(r"QA usage (read|creation|unreported):", json.dumps(msgs))[-1]
+            if usage_case == "read":
+                initial_usage["cache_read_input_tokens"] = 150
+            elif usage_case == "creation":
+                initial_usage["cache_creation_input_tokens"] = 150
+            else:
+                initial_usage = final_usage = None
+
         ev({"type": "message_start", "message": {
             "id": f"msg_{n}", "type": "message", "role": "assistant",
             "model": body.get("model", "qa"), "content": [], "stop_reason": None,
-            "stop_sequence": None, "usage": {"input_tokens": 50, "output_tokens": 1}}})
+            "stop_sequence": None, **({"usage": initial_usage} if initial_usage else {})}})
         idx = 0
         if thinking:
             ev({"type": "content_block_start", "index": idx,
@@ -281,7 +292,7 @@ class Handler(BaseHTTPRequestHandler):
             ev({"type": "content_block_stop", "index": idx})
         ev({"type": "message_delta", "delta": {
             "stop_reason": "tool_use" if tool else "end_turn", "stop_sequence": None},
-            "usage": {"output_tokens": 12}})
+            **({"usage": final_usage} if final_usage else {})})
         ev({"type": "message_stop"})
         self._end()
         log(f"#{n} anthropic {tool[0] if tool else 'answer'}")

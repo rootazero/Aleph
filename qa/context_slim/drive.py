@@ -515,6 +515,44 @@ async def history():
     print("QA_HISTORY_SAMPLE", json.dumps(sample, sort_keys=True))
 
 
+async def usage():
+    """Verify provider cache fields from SSE through durable traces and doctor."""
+    cases = ["read"] * 6 + ["creation"] * 5 + ["unreported"]
+    async with websockets.connect(URL, max_size=None) as ws:
+        await connect(ws, "qa-context-usage")
+        key = None
+        for turn, case in enumerate(cases, 1):
+            key, _ = await send(ws, turn + 1, f"QA usage {case}: case {turn}.", key)
+            if not check(key, f"usage case {turn} accepted"):
+                return
+            ok, _ = await wait_runs(turn)
+            if not check(ok, f"usage case {turn} settled"):
+                return
+        reply, _ = await call(ws, 20, "diagnostics.run", {
+            "only": ["core/cache-hit-rate", "core/fold-economics"],
+        })
+    findings = {item["check_id"]: item for item in reply.get("result", {}).get("findings", [])}
+    trace_db = Path(DB).with_name("state.db")
+    with sqlite3.connect(f"file:{trace_db}?mode=ro", uri=True) as conn:
+        observed = [json.loads(row[0]) for row in conn.execute(
+            "select event_json from task_traces where event_kind = 'provider_usage' order by id"
+        )]
+    totals = [(r["input_tokens"], r["output_tokens"], r["cache_read_tokens"],
+               r["cache_creation_tokens"]) for r in observed]
+    check(totals == [(50, 12, 150, None)] * 6 + [(50, 12, None, 150)] * 5,
+          "durable usage preserves cache writes, observed reads, and absent usage", str(totals))
+    cache = findings.get("core/cache-hit-rate", {})
+    check(cache.get("title") == "Not enough cache-active calls"
+          and cache.get("detail", "").startswith("6 cache-reporting call(s)"),
+          "cache diagnostics count only observed reads in the measured rate", str(cache))
+    folds = findings.get("core/fold-economics", {})
+    check(folds.get("title") == "No folds to judge in the last 24h",
+          "fold diagnostics find no measured folds in this fixture", str(folds))
+    Path(LOG).with_name("usage-evidence.json").write_text(json.dumps({
+        "traces": observed, "diagnostics": reply,
+    }, indent=2) + "\n")
+
+
 def main():
     if PHASE == "replay":
         asyncio.run(replay())
@@ -536,6 +574,8 @@ def main():
         asyncio.run(firstparty())
     elif PHASE == "history":
         asyncio.run(history())
+    elif PHASE == "usage":
+        asyncio.run(usage())
     print(f"\n{PHASE}{'/' + ARM if ARM else ''}: {'PASS' if rc == 0 else 'FAIL'}")
     sys.exit(rc)
 
