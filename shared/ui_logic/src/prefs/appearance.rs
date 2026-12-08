@@ -6,7 +6,7 @@
 //! dark altitudes into one NSH theme carrying both colour schemes.
 
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::transcript::SemanticColor;
 
@@ -499,6 +499,10 @@ impl Rgb {
         self.mix(top, f32::from(alpha) / 255.0)
     }
 
+    fn channels(self) -> [f64; 3] {
+        self.0.map(f64::from)
+    }
+
     fn hex(self) -> String {
         let [red, green, blue] = self.0;
         format!("#{red:02X}{green:02X}{blue:02X}")
@@ -507,6 +511,57 @@ impl Rgb {
     fn with_alpha(self, alpha: u8) -> String {
         format!("{}{alpha:02X}", self.hex())
     }
+}
+
+/// WCAG relative luminance of sRGB channels 0..=255.
+fn luminance(channels: [f64; 3]) -> f64 {
+    let linear = |value: f64| {
+        let value = value / 255.0;
+        if value <= 0.040_45 {
+            value / 12.92
+        } else {
+            ((value + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * linear(channels[0]) + 0.7152 * linear(channels[1]) + 0.0722 * linear(channels[2])
+}
+
+/// WCAG contrast ratio between two opaque colours.
+fn contrast(first: [f64; 3], second: [f64; 3]) -> f64 {
+    let (first, second) = (luminance(first), luminance(second));
+    (first.max(second) + 0.05) / (first.min(second) + 0.05)
+}
+
+/// Text needs 4.5 : 1, secondary text too: captions are 11 px, not large
+/// text. The accent marks controls and icons, which need 3 : 1.
+const TEXT_CONTRAST: f64 = 4.5;
+const ACCENT_CONTRAST: f64 = 3.0;
+/// Headroom above the lowest legible veil, for rounding in the renderer.
+const VEIL_MARGIN: u8 = 0x0C;
+
+/// The alpha of the veil over the ground: the lightest wash of the pane colour
+/// that keeps every text role legible over every altitude stop, so vivid
+/// altitudes get more veil and deep ones show their gradient nearly bare.
+/// Never more opaque than the pane, so the floating main pane stays in front.
+fn veil_alpha(colors: &AltitudeColors, pane_alpha: u8) -> u8 {
+    let pane = Rgb::parse(colors.pane);
+    let roles = [
+        (Rgb::parse(colors.foreground), TEXT_CONTRAST),
+        (Rgb::parse(colors.muted_foreground), TEXT_CONTRAST),
+        (Rgb::parse(colors.primary), ACCENT_CONTRAST),
+    ];
+    let legible = |alpha: u8| {
+        colors.stops.iter().all(|stop| {
+            let shown = Rgb::parse(stop).under(pane, alpha).channels();
+            roles
+                .iter()
+                .all(|(text, minimum)| contrast(text.channels(), shown) >= *minimum)
+        })
+    };
+    let lowest = (0..=pane_alpha)
+        .find(|&alpha| legible(alpha))
+        .unwrap_or(pane_alpha);
+    lowest.saturating_add(VEIL_MARGIN).min(pane_alpha)
 }
 
 /// NSH default corner radius, in rem. Roundness multiplies it.
@@ -557,8 +612,14 @@ fn scheme_tokens(
     let mut set = |name: &str, value: String| {
         tokens.insert(name.to_owned(), Value::from(value));
     };
+    // The ground as shown: each altitude stop under the veil, so text laid
+    // straight on it (the sidebar) is legible by construction.
+    let veil = veil_alpha(colors, pane_alpha);
     for (index, stop) in stops.iter().enumerate() {
-        set(&format!("ground-{}", index + 1), stop.hex());
+        set(
+            &format!("ground-{}", index + 1),
+            stop.under(pane, veil).hex(),
+        );
     }
     set("pane", pane.with_alpha(pane_alpha));
     set("pane-raised", raised.with_alpha(raised_alpha));
@@ -690,34 +751,15 @@ mod tests {
         std::array::from_fn(|index| channels[index] * alpha + bottom[index] * (1.0 - alpha))
     }
 
-    /// WCAG relative luminance.
-    fn luminance(channels: [f64; 3]) -> f64 {
-        let linear = |value: f64| {
-            let value = value / 255.0;
-            if value <= 0.040_45 {
-                value / 12.92
-            } else {
-                ((value + 0.055) / 1.055).powf(2.4)
-            }
-        };
-        0.2126 * linear(channels[0]) + 0.7152 * linear(channels[1]) + 0.0722 * linear(channels[2])
-    }
-
-    fn contrast(first: [f64; 3], second: [f64; 3]) -> f64 {
-        let (first, second) = (luminance(first), luminance(second));
-        (first.max(second) + 0.05) / (first.min(second) + 0.05)
-    }
-
     /// Report the contrast of each text role over every surface and stop.
-    fn worst_ratios(
-        colors: &AltitudeColors,
-        tokens: &Value,
-        mut report: impl FnMut(&str, &str, &str, f64),
-    ) {
-        for surface in ["pane", "pane-raised", "float"] {
-            let fill = tokens[surface].as_str().unwrap();
-            for stop in colors.stops {
-                let shown = over(fill, parse(stop).0);
+    fn worst_ratios(tokens: &Value, mut report: impl FnMut(&str, &str, &str, f64)) {
+        for surface in ["ground", "pane", "pane-raised", "float"] {
+            for index in 1..=4 {
+                let stop = tokens[format!("ground-{index}")].as_str().unwrap();
+                let shown = match surface {
+                    "ground" => parse(stop).0,
+                    _ => over(tokens[surface].as_str().unwrap(), parse(stop).0),
+                };
                 for role in ["foreground", "muted-foreground", "primary"] {
                     let ratio = contrast(parse(tokens[role].as_str().unwrap()).0, shown);
                     report(surface, stop, role, ratio);
@@ -744,10 +786,10 @@ mod tests {
         for translucency in TRANSLUCENCIES {
             for backdrop in BACKDROPS {
                 for (_, colors, tokens) in every_altitude(translucency, backdrop) {
-                    worst_ratios(colors, &tokens, |surface, stop, role, ratio| {
+                    worst_ratios(&tokens, |surface, stop, role, ratio| {
                         let minimum = match role {
-                            "foreground" => 4.5,
-                            "muted-foreground" | "primary" => 3.0,
+                            "foreground" | "muted-foreground" => TEXT_CONTRAST,
+                            "primary" => ACCENT_CONTRAST,
                             _ => unreachable!(),
                         };
                         if ratio < minimum {
@@ -761,7 +803,7 @@ mod tests {
                         parse(tokens["primary-foreground"].as_str().unwrap()).0,
                         parse(tokens["primary"].as_str().unwrap()).0,
                     );
-                    if on_primary < 4.5 {
+                    if on_primary < TEXT_CONTRAST {
                         failures.push(format!(
                             "{} primary-foreground {on_primary:.2}:1",
                             colors.name
@@ -773,12 +815,33 @@ mod tests {
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
+    #[test]
+    fn the_veil_stays_under_the_pane_and_thins_on_deep_altitudes() {
+        let altitudes = LightAltitude::ALL
+            .iter()
+            .map(|altitude| altitude.colors())
+            .chain(DarkAltitude::ALL.iter().map(|altitude| altitude.colors()));
+        for colors in altitudes {
+            for translucency in TRANSLUCENCIES {
+                for backdrop in BACKDROPS {
+                    let pane = translucency.pane_alpha(backdrop);
+                    assert!(veil_alpha(colors, pane) <= pane, "{}", colors.name);
+                }
+            }
+        }
+        let frosted = Translucency::Frosted.pane_alpha(Backdrop::Blurred);
+        assert!(
+            veil_alpha(DarkAltitude::Andromeda.colors(), frosted)
+                < veil_alpha(DarkAltitude::Stratosphere.colors(), frosted)
+        );
+    }
+
     /// `cargo test -p shared-ui-logic contrast_report -- --ignored --nocapture`
     #[test]
     #[ignore = "prints the per-altitude minimum ratios for the run document"]
     fn contrast_report() {
-        println!("| Altitude | Foreground | Secondary | Accent |");
-        println!("|---|---:|---:|---:|");
+        println!("| Altitude | Foreground | Secondary | Accent | Veil (Frosted) |");
+        println!("|---|---:|---:|---:|---:|");
         for (_, colors, _) in every_altitude(Translucency::Solid, Backdrop::Blurred) {
             let mut lowest = [f64::MAX; 3];
             for translucency in TRANSLUCENCIES {
@@ -788,7 +851,7 @@ mod tests {
                         .find(|(_, other, _)| other.name == colors.name)
                         .unwrap()
                         .2;
-                    worst_ratios(colors, &tokens, |_, _, role, ratio| {
+                    worst_ratios(&tokens, |_, _, role, ratio| {
                         let slot = match role {
                             "foreground" => 0,
                             "muted-foreground" => 1,
@@ -798,9 +861,15 @@ mod tests {
                     });
                 }
             }
+            let frosted = Translucency::Frosted.pane_alpha(Backdrop::Blurred);
+            let veil = f64::from(veil_alpha(colors, frosted)) / 255.0;
             println!(
-                "| {} | {:.2} | {:.2} | {:.2} |",
-                colors.name, lowest[0], lowest[1], lowest[2]
+                "| {} | {:.2} | {:.2} | {:.2} | {:.0} % |",
+                colors.name,
+                lowest[0],
+                lowest[1],
+                lowest[2],
+                veil * 100.0
             );
         }
     }
@@ -813,8 +882,19 @@ mod tests {
             ..Appearance::default()
         };
         let vars = &theme_tokens(&appearance, Backdrop::Blurred)["cssVars"];
-        assert_eq!(vars["light"]["ground-1"], "#FEE2CE");
-        assert_eq!(vars["dark"]["ground-4"], "#000B29");
+        // The ground is the altitude's own stop under its veil.
+        let shown = |colors: &AltitudeColors, stop: &str| {
+            let pane = Translucency::Frosted.pane_alpha(Backdrop::Blurred);
+            Rgb::parse(stop)
+                .under(Rgb::parse(colors.pane), veil_alpha(colors, pane))
+                .hex()
+        };
+        let (sunrise, edge) = (
+            LightAltitude::Sunrise.colors(),
+            DarkAltitude::EdgeOfLight.colors(),
+        );
+        assert_eq!(vars["light"]["ground-1"], shown(sunrise, "#FEE2CE"));
+        assert_eq!(vars["dark"]["ground-4"], shown(edge, "#000B29"));
         assert_eq!(vars["light"]["primary"], "#AF5570");
         assert_eq!(vars["dark"]["primary"], "#5E7FC9");
     }

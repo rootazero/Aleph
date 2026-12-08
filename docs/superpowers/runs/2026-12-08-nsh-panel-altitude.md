@@ -115,3 +115,45 @@ Screenshots: real macOS window via `nsh run --target macos` plus `nsh test --att
 | ![Cloud Line frosted](2026-12-08-nsh-panel-altitude/task3-cloudline-frosted.jpg) | ![Andromeda frosted](2026-12-08-nsh-panel-altitude/task3-andromeda-frosted.jpg) |
 
 Verification / 验证：`nsh check` clean; targeted `nsh test` for the 9 rewritten and 3 new appearance tests pass (the full run before the rewrite: 602 / 611, all 9 failures the retired `mode`/`accent`/`material` axes); `cargo test --lib prefs` (shared_ui_logic) 27 passed; `panel_surface` 2 passed; `node --test web/host.test.mjs` 53 passed; `cargo check --features tsx-panel` (desktop/nsh-shell) clean.
+
+## Task 3b: flush sidebar, floating main pane / 第 3b 步：侧栏贴底，主区浮起
+
+The 8 px gaps around and between the panes took 3.8 % of a 1280 × 800 window. The user chose a flush sidebar standing on the ground and a single floating main pane. Bare altitude stops fail text contrast on seven altitudes (worst: Stratosphere, body text 2.63 : 1 on `#6F96F0`), so `theme_tokens` now emits each `ground-N` as the altitude stop under a veil of the pane colour. `veil_alpha` (`shared/ui_logic/src/prefs/appearance.rs`) picks the lowest alpha that keeps body and secondary text at 4.5 : 1 and the accent at 3 : 1 over all four stops, plus 0x0C headroom, never above the pane's alpha. The contrast guard now checks the ground itself as a surface and requires 4.5 : 1 for secondary text everywhere, which the earlier table already showed.
+
+窗口四周与栏间 8 px 间隙在 1280 × 800 窗口中占 3.8 % 面积。用户选择左栏贴底、主区单独浮起。裸海拔色点上有七个主题的文字对比度不达标（最差 Stratosphere，正文在 `#6F96F0` 上 2.63 : 1），因此 `theme_tokens` 把每个 `ground-N` 输出为海拔色点叠一层面板色垫层的结果。`veil_alpha` 取让正文与次要文字 ≥ 4.5 : 1、强调色 ≥ 3 : 1 的最低不透明度，加 0x0C 余量，且不超过面板本身。对比度守卫把 Ground 本身也作为表面检查，次要文字门槛统一收紧为 4.5 : 1。
+
+The sidebar draws no fill and no backdrop blur (only the smooth gradient is behind it), so a desktop frame now blurs one layer instead of two. The title bar keeps reading `ground-1`, which already includes the veil, so it matches the sidebar's top.
+
+左栏不画底色也不做背景模糊（背后只有平滑渐变），桌面每帧的模糊层从两层减为一层。标题栏仍读 `ground-1`，其中已含垫层，与左栏顶部颜色一致。
+
+`cargo test -p shared-ui-logic contrast_report -- --ignored --nocapture` (lowest ratio over every translucency, backdrop, surface and stop) / 各透明度、模糊、表面与色点中的最低值：
+
+| Altitude / 海拔 | Body / 正文 | Secondary / 次要 | Accent / 强调 | Veil (Frosted) / 垫层 |
+|---|---:|---:|---:|---:|
+| Sunrise | 13.01 | 4.63 | 3.53 | 64 % |
+| Cloud Line | 14.88 | 4.60 | 4.03 | 62 % |
+| Cruising | 11.34 | 4.61 | 3.32 | 65 % |
+| Stratosphere | 7.13 | 4.62 | 4.03 | 66 % |
+| Kármán Line | 11.57 | 4.72 | 4.09 | 56 % |
+| Low Orbit | 12.94 | 4.68 | 4.10 | 55 % |
+| Pleiades | 13.22 | 4.66 | 4.08 | 52 % |
+| Orion Nebula | 13.18 | 4.68 | 4.08 | 54 % |
+| Andromeda | 14.38 | 4.62 | 4.00 | 46 % |
+| Edge of Light | 15.60 | 4.53 | 4.35 | 17 % |
+
+Holding secondary text to 3 : 1 instead would allow veils of 5–59 % (Cloud Line 10 %), a brighter gradient but 11 px captions as low as 3.0 : 1; rejected for readability. / 若次要文字只要求 3 : 1，垫层可降到 5–59 %（Cloud Line 10 %），渐变更鲜艳，但 11 px 说明文字最低只有 3.0 : 1，因可读性不足未采用。
+
+| Layout at 1024 × 768 / 布局 | Task 3 | Task 3b |
+|---|---:|---:|
+| Sidebar inset (left, top, bottom) / 左栏外边距 | 8 px | 0 |
+| Main pane inset (top, right, bottom) / 主区外边距 | 8 px | 6 px |
+| Gap between sidebar and main / 栏间距 | 8 px | 0 |
+| Blurred layers per frame / 每帧模糊层 | 2 | 1 |
+
+Test: `App.test.tsx` "the sidebar lies flush on the ground and the main pane floats 6 px off it" measures these frames.
+
+| Cloud Line | Andromeda |
+|---|---|
+| ![Cloud Line flush](2026-12-08-nsh-panel-altitude/task3b-cloudline.jpg) | ![Andromeda flush](2026-12-08-nsh-panel-altitude/task3b-andromeda.jpg) |
+
+Verification / 验证：full `nsh test .` 612 / 613, the one failure `tests::set_appearance_rejects_unknown_axis` asserted the raw Orion Nebula stop and now compares the whole theme with `theme_tokens`, passing on rerun; `cargo test --lib` shared_ui_logic 397 passed, interfaces/panel 22 passed; `cargo clippy --lib --tests` clean for `appearance.rs`; `just panel-tsx-bundle` built.

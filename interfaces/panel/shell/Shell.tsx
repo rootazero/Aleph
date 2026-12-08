@@ -971,6 +971,10 @@ export function Shell() {
     && horizontalSizeClass() !== "compact" && connection().state === "connected";
   const chatSelected = () => !settingsOpen() && view()?.layout.active === CHAT;
   const showWorkbenchSidebar = () => wideWorkbench() && !readerMode() && (!chatSelected() || chatSidebarOpen());
+  const sidebarShown = () => showWorkbenchSidebar() || (!readerMode() && !wideWorkbench());
+  // The main pane floats 6 px off the ground; its left edge meets the flush
+  // sidebar when one shows. Phones keep the full width.
+  const mainInset = () => touchLayout() ? "" : sidebarShown() ? "my-1.5 mr-1.5" : "m-1.5";
   effect(() => {
     if (showWorkbenchSidebar() && chatSelected() && runningNeedsRead()) {
       runningNeedsRead.set(false);
@@ -1011,7 +1015,7 @@ export function Shell() {
           ref={(node) => (root = node)}
           focusable
           onLayout={({ bounds }) => takeFocus(bounds)}
-          class={`flex-1 flex-row ${touchLayout() ? "" : "gap-2 p-2"}`}
+          class="flex-1 flex-row"
           style={{ backgroundImage: groundGradient() }}
         >
           <If when={showWorkbenchSidebar()}>
@@ -1056,7 +1060,7 @@ export function Shell() {
               pendingApprovals={phoneApprovalCount}
             />
           </If>
-          <PaneFrame role="main" column testID="panel-main-pane">
+          <PaneFrame role="main" column testID="panel-main-pane" class={mainInset()}>
             <LocalRestartNotice restart={localRestart} chinese={chinese} reconnect={reconnect} />
             <If when={!readerMode() && notice()}>
               <Text class="px-3 py-2 text-destructive">{notice()}</Text>
