@@ -1,12 +1,19 @@
 import { horizontalSizeClass, platform, Text, token, View, type JSX, type ViewProps, type ViewRef } from "nsh";
 import { Button } from "nsh/base";
-import { DENSITY_CLASSES, paneBackdrop, type Density } from "./prefs";
+import { DENSITY_CLASSES, paneBackdrop, type Density } from "../shell/prefs";
+import { springTransition } from "./motion";
 
 // Columns nested inside a pane are flat: only structural columns carry the
 // translucent pane surface, so the backdrop is blurred once, not per layer.
 export const PANEL_NAVIGATION = "shrink-0 border-r border-border";
 export const PANEL_CONTENT = "min-w-0 flex-1";
 export const PANEL_DIVIDER = "border-border";
+
+// Surfaces on the pane. A card is one step raised (a translucent lift, a
+// hairline border so it holds its shape on light altitudes); a popover
+// floats above everything with the edge highlight and a deeper shadow.
+export const PANEL_CARD = "rounded-(--radius) border border-border bg-(--pane-raised)";
+export const PANEL_POPOVER = "rounded-(--radius) border border-(--edge) bg-(--float) shadow-lg";
 
 // The main column floats over the altitude ground: translucent fill, a 1 px
 // highlight along its top edge, the user's corner radius and a soft shadow.
@@ -84,7 +91,11 @@ export function NavigationRow(props: {
     selected={props.selected} disabled={props.disabled}
     onPress={props.onPress} ref={props.buttonRef}
     accessibilityState={{ selected: props.selected, expanded: props.expanded }}
-    class={`w-full flex-row items-center justify-start gap-2 rounded-(--radius) border border-transparent ${touchLayout() ? "min-h-11" : ""} ${DENSITY_CLASSES[props.density ?? "cozy"].row} hover:bg-muted active:bg-accent focus-visible:border-ring focus-visible:bg-muted selected:border-sidebar-border selected:bg-sidebar-accent disabled:opacity-40 ${props.class ?? ""}`}>
+    class={`relative w-full flex-row items-center justify-start gap-2 rounded-(--radius) border border-transparent ${touchLayout() ? "min-h-11" : ""} ${DENSITY_CLASSES[props.density ?? "cozy"].row} transition ${springTransition("snap")} hover:bg-muted active:bg-accent focus-visible:border-ring focus-visible:bg-muted selected:border-(--edge) selected:bg-(--pane-raised) disabled:opacity-40 ${props.class ?? ""}`}>
     {props.children ?? <Text class="text-sm text-sidebar-foreground">{props.label}</Text>}
+    <If when={props.selected}>
+      {/* The leading bar: where the eye lands first in a left-to-right list. */}
+      <View accessibilityElementsHidden class="pointer-events-none absolute bottom-1.5 left-0 top-1.5 w-0.5 rounded-full bg-primary" />
+    </If>
   </Button>;
 }

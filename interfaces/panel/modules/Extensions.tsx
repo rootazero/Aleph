@@ -1,6 +1,6 @@
 import { cleanup, effect, horizontalSizeClass, List, Scroll, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
-import { NavigationRow } from "../shell/PanelChrome";
+import { NavigationRow } from "../ui";
 import type { SetWorkbenchSidebarContent } from "../shell/Shell";
 import { RpcError, HOST_UNAVAILABLE, type PanelSdk } from "../shell/sdk";
 import { newIdempotencyKey } from "./chatIdempotency";

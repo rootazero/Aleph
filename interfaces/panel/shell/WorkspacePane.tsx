@@ -1,6 +1,6 @@
 import { effect, signal, Text, View, type JSX, type ViewRef } from "nsh";
 import { ResizablePanel, ResizablePanelGroup } from "nsh/base";
-import { PaneFrame } from "./PanelChrome";
+import { PaneFrame } from "../ui";
 import { PanelAction } from "./panelLook";
 
 const MAIN_MIN = 320;

@@ -1,0 +1,216 @@
+import { cleanup, createAnimatedValue, effect, signal, Text, View, type JSX, type ViewRef } from "nsh";
+import { Dialog, Tab, Tabs } from "nsh/base";
+import { createAsyncAction } from "./asyncAction";
+import { controlSize, PanelAction, type PanelActionTone } from "./Button";
+import { springTo } from "./motion";
+import { PaneFrame, PANEL_CARD, PANEL_POPOVER } from "./Surface";
+
+// The structures every page is made of: a header, sections of rows,
+// list/detail, tabs, floating surfaces and the one confirm dialog.
+
+export const PANEL_HEADING = "text-2xl font-semibold tracking-tight text-foreground";
+export const PANEL_PAGE_BODY = "min-h-0 min-w-0 flex-1 gap-3 p-4";
+export const PANEL_DIALOG_FRAME = "h-full w-full items-center justify-center p-4";
+export const PANEL_DIALOG_BODY = `${PANEL_POPOVER} max-h-full w-full max-w-lg gap-3 p-4`;
+
+export function PanelHeader(props: { title: string; children?: JSX.Element }) {
+  return <View role="header" accessible={!props.children} accessibilityLevel={1} accessibilityLabel={props.title}
+    class="shrink-0 flex-row flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2">
+    <Text class="min-w-0 flex-1 truncate text-sm font-semibold text-foreground">{props.title}</Text>
+    {props.children}
+  </View>;
+}
+
+export function PanelStatus(props: { message: string; error?: boolean }) {
+  return <Text accessibilityLiveRegion="polite" class={props.error ? "text-sm text-destructive" : "text-sm text-muted-foreground"}>
+    {props.message}
+  </Text>;
+}
+
+/** A card of related settings or facts, with an optional title. */
+export function PanelSection(props: { children: JSX.Element; title?: string; gap?: string }) {
+  return (
+    <View class={`${PANEL_CARD} p-3 ${props.gap ?? "gap-2"}`}>
+      <If when={props.title}>
+        <Text class="text-sm font-medium text-card-foreground">{props.title}</Text>
+      </If>
+      {props.children}
+    </View>
+  );
+}
+
+/** Controls side by side, wrapping when the column is narrow. */
+export function PanelRow(props: { children: JSX.Element; gap?: string }) {
+  return <View class={`flex-row flex-wrap items-center ${props.gap ?? "gap-2"}`}>{props.children}</View>;
+}
+
+const LIST_DETAIL_MIN_WIDTH = 624;
+
+export function PanelListDetail(props: {
+  id: string;
+  compact?: boolean;
+  selected: () => boolean;
+  detailLabel: string;
+  backLabel: string;
+  back: () => void;
+  returnFocus?: () => void;
+  list: () => JSX.Element;
+  detail: () => JSX.Element;
+}) {
+  const width = signal(0);
+  const compact = () => props.compact || width() < LIST_DETAIL_MIN_WIDTH;
+  const detailOnly = () => compact() && props.selected();
+  let backButton: ViewRef | undefined;
+  let focusFrame: ReturnType<typeof requestAnimationFrame> | undefined;
+
+  function returnToList() {
+    props.back();
+    focusFrame = requestAnimationFrame(() => {
+      if (!props.selected()) props.returnFocus?.();
+    });
+  }
+
+  effect(() => {
+    if (!detailOnly()) return;
+    const frame = requestAnimationFrame(() => backButton?.focus());
+    return () => cancelAnimationFrame(frame);
+  });
+  cleanup(() => {
+    if (focusFrame !== undefined) cancelAnimationFrame(focusFrame);
+  });
+
+  return <View class="min-h-0 min-w-0 flex-1 flex-row" testID={`${props.id}-layout`}
+    onLayout={({ bounds }) => width.set(bounds.size.width)}>
+    <View class={detailOnly() ? "hidden" : "min-h-0 min-w-0 flex-1"} testID={`${props.id}-list`}>
+      {props.list()}
+    </View>
+    <If when={props.selected()}>
+      <PaneFrame role="detail" label={props.detailLabel} detailEdge={compact() ? "none" : "left"}
+        class={compact() ? "flex-1" : "w-[40%]"} testID={`${props.id}-detail`}>
+        <If when={detailOnly()}>
+          <PanelAction class="mx-4 mt-2 self-start" label={props.backLabel} onPress={returnToList}
+            ref={(ref) => { backButton = ref; }} />
+        </If>
+        {props.detail()}
+      </PaneFrame>
+    </If>
+  </View>;
+}
+
+export function PanelWorkspace(props: { title: () => string; children: JSX.Element }) {
+  return (
+    <PaneFrame role="page">
+      <PanelHeader title={props.title()} />
+      {props.children}
+    </PaneFrame>
+  );
+}
+
+// The indicator is drawn 100 px wide and scaled to the selected tab, since a
+// transform animates on the spring while a width would change at once.
+const INDICATOR_BASE_WIDTH = 100;
+
+export function PanelTabs<Key extends string>(props: {
+  label: string;
+  items: readonly { key: Key; label: string; accessibilityLabel?: string }[];
+  selected: Key;
+  select: (key: Key) => void;
+}) {
+  const frames = signal<Partial<Record<Key, { x: number; y: number; width: number; height: number }>>>({});
+  const x = createAnimatedValue(0);
+  const y = createAnimatedValue(0);
+  const scale = createAnimatedValue(0);
+  let placed = false;
+  effect(() => {
+    const frame = frames()[props.selected];
+    if (!frame) return;
+    const bottom = frame.y + frame.height - 2;
+    const width = frame.width / INDICATOR_BASE_WIDTH;
+    // The first placement lands at once; later ones travel (object constancy).
+    springTo(x, frame.x, "snap", !placed);
+    springTo(y, bottom, "snap", !placed);
+    springTo(scale, width, "snap", !placed);
+    placed = true;
+  });
+  cleanup(() => { void x.stop(); void y.stop(); void scale.stop(); });
+  return (
+    <Tabs orientation="horizontal" accessibilityLabel={props.label} class="relative flex-row flex-wrap gap-1">
+      <Each of={props.items} key={(item) => item.key}>
+        {(item) => <Tab selected={props.selected === item().key} accessibilityLabel={item().accessibilityLabel}
+          onPress={() => props.select(item().key)}
+          onLayout={({ bounds }) => frames.set({ ...frames(), [item().key]: {
+            x: bounds.origin.x, y: bounds.origin.y, width: bounds.size.width, height: bounds.size.height,
+          } })}
+          class={`${controlSize()} items-center justify-center rounded-(--radius) border border-transparent px-3 py-1 hover:bg-muted focus-visible:border-ring`}>
+          <Text class={props.selected === item().key ? "text-sm font-semibold text-foreground" : "text-sm text-muted-foreground"}>
+            {item().label}
+          </Text>
+        </Tab>}
+      </Each>
+      <View accessibilityElementsHidden class="pointer-events-none absolute left-0 top-0 h-0.5 rounded-full bg-primary"
+        style={{ width: INDICATOR_BASE_WIDTH, transformOrigin: "left", transform: [{ translateX: x }, { translateY: y }, { scaleX: scale }] }} />
+    </Tabs>
+  );
+}
+
+/**
+ * A surface floating over the pane (a popover body, the context detail, the
+ * thought card): it grows in from 96 % on the glide spring. `inset` lays it
+ * in the flow as a card instead.
+ */
+export function PanelFloat(props: { class: string; inset?: boolean; children: JSX.Element }) {
+  const scale = createAnimatedValue(0.96);
+  const opacity = createAnimatedValue(0);
+  springTo(scale, 1, "glide");
+  springTo(opacity, 1, "glide");
+  cleanup(() => { void scale.stop(); void opacity.stop(); });
+  return (
+    <View class={`${props.inset ? PANEL_CARD : PANEL_POPOVER} ${props.class}`} style={{ opacity, transform: [{ scale }] }}>
+      {props.children}
+    </View>
+  );
+}
+
+type DialogAction = { label: string; tone?: PanelActionTone; disabled?: boolean; testID?: string; run(): void | Promise<unknown> };
+
+/**
+ * The confirm dialog: title, body, Cancel on the left of the confirm action.
+ * Enter confirms, Escape cancels. A confirm that returns a promise runs once
+ * however often it is pressed, and both buttons wait while it runs.
+ */
+export function PanelDialog(props: {
+  title: string;
+  role?: "dialog" | "alertdialog";
+  confirm: DialogAction;
+  cancel: { label: string; run(): void };
+  testID?: string;
+  children?: JSX.Element;
+}) {
+  // The confirm action holds the focus as the dialog opens, so Enter presses
+  // it the platform's way (the default button); Tab reaches Cancel, and a
+  // focused comment input keeps its Enter as a newline.
+  let confirmButton: ViewRef | undefined;
+  const confirming = createAsyncAction(async () => { await props.confirm.run(); });
+  const pending = () => confirming.state().phase === "pending";
+  const confirm = () => {
+    if (!props.confirm.disabled && !pending()) void confirming.start();
+  };
+  const cancel = () => {
+    if (!pending()) props.cancel.run();
+  };
+  return <Dialog open role={props.role ?? "alertdialog"} class={PANEL_DIALOG_FRAME} animation="fade"
+    backdropClass="bg-black/40" closeOnBackdropPress={false} accessibilityLabel={props.title} testID={props.testID}
+    onCancel={cancel} onOpenChange={({ open }) => { if (!open) cancel(); }}
+    onOpen={() => confirmButton?.focus()}>
+    <View class={PANEL_DIALOG_BODY}>
+      <Text role="header" class="text-lg font-semibold text-foreground">{props.title}</Text>
+      {props.children}
+      <View class="flex-row flex-wrap justify-end gap-2">
+        <PanelAction tone="quiet" label={props.cancel.label} disabled={pending()} onPress={cancel} />
+        <PanelAction tone={props.confirm.tone ?? "primary"} label={props.confirm.label} busy={pending()} testID={props.confirm.testID}
+          ref={(node: ViewRef) => { confirmButton = node; }}
+          disabled={props.confirm.disabled || pending()} onPress={confirm} />
+      </View>
+    </View>
+  </Dialog>;
+}

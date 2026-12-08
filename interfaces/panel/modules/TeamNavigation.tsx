@@ -1,5 +1,5 @@
 import { Scroll, signal, Text, View } from "nsh";
-import { NavigationRow, PaneFrame } from "../shell/PanelChrome";
+import { NavigationRow, PaneFrame } from "../ui";
 import { PanelInput } from "../shell/panelLook";
 
 export type TeamSummary = {

@@ -1,6 +1,6 @@
 import { effect, horizontalSizeClass, platform, Scroll, signal, Text, View, type JSX } from "nsh";
 import { Button } from "nsh/base";
-import { NavigationRow, PANEL_NAVIGATION, PaneFrame } from "../shell/PanelChrome";
+import { NavigationRow, PANEL_NAVIGATION, PaneFrame } from "../ui";
 import { ConnectionBadge } from "../shell/Sidebar";
 import { WorkbenchIcon } from "../shell/WorkbenchIcon";
 import type { SetWorkbenchSidebarContent } from "../shell/Shell";

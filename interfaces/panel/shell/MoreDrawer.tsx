@@ -1,6 +1,6 @@
 import { Overlay, Scroll, Text, View } from "nsh";
 import { Button } from "nsh/base";
-import { NavigationRow } from "./PanelChrome";
+import { NavigationRow } from "../ui";
 import { PanelOverlaySurface } from "./panelLook";
 import type { Density } from "./prefs";
 import { tabLabel, type PanelView } from "./view";

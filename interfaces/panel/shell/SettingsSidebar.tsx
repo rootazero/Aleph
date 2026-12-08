@@ -1,6 +1,6 @@
 import { Scroll, signal, Text, View } from "nsh";
 import { ListFilter, type FilterFocusRegistration } from "./ListFilter";
-import { NavigationRow } from "./PanelChrome";
+import { NavigationRow } from "../ui";
 import type { Density } from "./prefs";
 import { SETTINGS_GROUPS, settingsPage, type SettingsSection } from "./settingsSections";
 

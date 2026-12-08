@@ -3,7 +3,7 @@
 // Settings is not a tab: it stays reachable with no Gateway and no layout.
 import { computed, Scroll, signal, Text, View, type ViewRef } from "nsh";
 import { ListFilter, type FilterFocusRegistration } from "./ListFilter";
-import { NavigationRow, PaneFrame } from "./PanelChrome";
+import { NavigationRow, PaneFrame } from "../ui";
 import { DENSITY_CLASSES, type Density } from "./prefs";
 import type { ConnectionState } from "./sdk";
 import { CHINESE_TABS, tabLabel, type PanelView } from "./view";

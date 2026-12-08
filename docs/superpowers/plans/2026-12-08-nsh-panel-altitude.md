@@ -161,15 +161,15 @@
 - `motion.ts`: `SPRINGS = { snap: { stiffness: 520, damping: 40 }, glide: { stiffness: 380, damping: 34 }, settle: { stiffness: 180, damping: 24 } } as const`; `springTo(value: AnimatedValue, target: number, name: keyof typeof SPRINGS): void` (reduced motion → `value.set(target)`); `staggerDelay(index: number): number` (`min(index, 3) * 24`).
 - `asyncAction.ts`: `type AsyncState = { phase: "idle" } | { phase: "pending" } | { phase: "saved" } | { phase: "failed"; reason: string }`; `createAsyncAction<T>(run: () => Promise<T>): { state: () => AsyncState; start(): Promise<T | undefined> }`.
 
-- [ ] **Step 1: Write failing kit tests** (`nsh/test`):
+- [x] **Step 1: Write failing kit tests** (`nsh/test`):
   - `asyncAction.test.ts`: "start while pending returns the same promise and runs once"; "a failure exposes its reason and a retry runs again"; "saved returns to idle after 1500 ms"; "an older run resolving after a newer start does not change state" (supersede via a request counter).
   - `motion.test.ts`: `staggerDelay(0) == 0`, `staggerDelay(2) == 48`, `staggerDelay(9) == 72`; under reduced motion `springTo` leaves the value at the target synchronously.
   - `App.test.tsx`: "dialog footer: Enter confirms, Esc cancels, focus returns to trigger".
-- [ ] **Step 2: Write the failing guard** `interfaces/panel/tests/style_guard.rs` (`cargo test -p aleph-panel-ui --test style_guard`): walk `interfaces/panel/{shell,modules}` and `App.tsx` (skip `*.test.*`, `ui/`); rules `arbitrary-text` (`text-\[`, `text-\(length:`, `fontSize:`), `bordered-box` (one class literal containing `rounded` and `\bborder\b`), `spring-literal` (`stiffness|damping`), `legacy-constant` (the Task 1 list plus `SettingsButton|SettingsChoices|SettingsGroup|SettingsSelect`), `raw-button-style` (`<Button class=` from `nsh/base` with `border`/`bg-`). Per `(rule, path)` the actual count must **equal** the allowlist line; a missing line means 0. Mismatch output: `"<rule> <path>: allowlist <n>, found <m> — migrate to interfaces/panel/ui or lower the allowlist"`.
-- [ ] **Step 3: Generate** `style_allowlist.txt` from the current counts (a `#[ignore]` `print_allowlist` test in the same file), run the guard — PASS.
-- [ ] **Step 4: Implement the kit** by moving the bodies from `panelLook.tsx`, `SettingsControls.tsx`, `SettingsSelect.tsx`, `SettingsRows.tsx`; `PanelOverlaySurface`'s literal spring becomes `springTo(position, 0, "glide")`.
-- [ ] **Step 5: Run** `just panel-tsx-test && cargo test -p aleph-panel-ui` — PASS.
-- [ ] **Step 6: Commit** `feat(panel): control kit and style guard`.
+- [x] **Step 2: Write the failing guard** `interfaces/panel/tests/style_guard.rs` (`cargo test -p aleph-panel-ui --test style_guard`): walk `interfaces/panel/{shell,modules}` and `App.tsx` (skip `*.test.*`, `ui/`); rules `arbitrary-text` (`text-\[`, `text-\(length:`, `fontSize:`), `bordered-box` (one class literal containing `rounded` and `\bborder\b`), `spring-literal` (`stiffness|damping`), `legacy-constant` (the Task 1 list plus `SettingsButton|SettingsChoices|SettingsGroup|SettingsSelect`), `raw-button-style` (`<Button class=` from `nsh/base` with `border`/`bg-`). Per `(rule, path)` the actual count must **equal** the allowlist line; a missing line means 0. Mismatch output: `"<rule> <path>: allowlist <n>, found <m> — migrate to interfaces/panel/ui or lower the allowlist"`.
+- [x] **Step 3: Generate** `style_allowlist.txt` from the current counts (a `#[ignore]` `print_allowlist` test in the same file), run the guard — PASS.
+- [x] **Step 4: Implement the kit** by moving the bodies from `panelLook.tsx`, `SettingsControls.tsx`, `SettingsSelect.tsx`, `SettingsRows.tsx`; `PanelOverlaySurface`'s literal spring becomes `springTo(position, 0, "glide")`.
+- [x] **Step 5: Run** `just panel-tsx-test && cargo test -p aleph-panel-ui` — PASS.
+- [x] **Step 6: Commit** `feat(panel): control kit and style guard`.
 
 ### Task 6: Shell、左右栏与设置迁移 / Shell, side columns and Settings
 
