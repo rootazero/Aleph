@@ -4,8 +4,8 @@
 
 | 入口 / Entry | 执行位置 / Execution context | 恢复规则 / Recovery |
 | --- | --- | --- |
-| `/loop`、`loop` 工具、Scheduled Jobs → Session wakeups | 唤醒原会话，继承已验证的创建者权限和对话上下文。 / Wake the originating conversation with the verified creator's permissions and conversation context. | Gateway 停止期间无唤醒。重启后固定间隔和日历任务取下一时点，漏过的模型节奏进入暂停。 / No wakes while Gateway is offline. Fixed and calendar schedules advance to the next slot. Adaptive schedules pause after a missed deadline. |
-| `/cron manage`、CLI `cron`、Scheduled Jobs → Cron | Gateway 创建独立作业，按作业设置使用稳定作业会话或单次运行会话。 / Gateway starts an independent job with either a stable job session or a separate session for each run. | Gateway 依现有作业策略处理补跑，运行记录在 Cron 历史。 / Gateway applies the job’s catch-up settings and records run history. |
+| `/loop`、`loop` 工具、Dashboard → Scheduled Tasks → Session wakeups | 唤醒原会话，继承已验证的创建者权限和对话上下文。 / Wake the originating conversation with the verified creator's permissions and conversation context. | Gateway 停止期间无唤醒。重启后固定间隔和日历任务取下一时点，漏过的模型节奏进入暂停。 / No wakes while Gateway is offline. Fixed and calendar schedules advance to the next slot. Adaptive schedules pause after a missed deadline. |
+| `/cron manage`、CLI `cron`、Dashboard → Scheduled Tasks → Cron | Gateway 创建独立作业，按作业设置使用稳定作业会话或单次运行会话。 / Gateway starts an independent job with either a stable job session or a separate session for each run. | Gateway 依现有作业策略处理补跑，运行记录在 Cron 历史。 / Gateway applies the job’s catch-up settings and records run history. |
 | 操作系统 cron / OS cron | 由操作系统启动命令行。 / The operating system launches the command. | 由操作系统和调用的命令决定。 / Recovery follows the OS scheduler and the invoked command. |
 
 `/cron manage list`、`/cron manage run <id>` 和 `/cron manage create --name "Review" --prompt "Summarize changes" --schedule '{"type":"every","every_ms":3600000}'` 使用同一 Cron 服务。 / These forms use the canonical Cron service. [Cron 服务 / Cron service](../../src/tasks/cron/service/mod.rs)
