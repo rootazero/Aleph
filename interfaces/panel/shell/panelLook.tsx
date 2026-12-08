@@ -1,4 +1,4 @@
-import { cleanup, createAnimatedValue, effect, reduceMotion, signal, Text, View, type JSX, type Theme, type ViewRef } from "nsh";
+import { cleanup, createAnimatedValue, effect, reduceMotion, signal, Text, View, type JSX, type ViewRef } from "nsh";
 import { Button, Input, Tab, Tabs, type ButtonProps, type InputProps } from "nsh/base";
 import { NavigationRow, PaneFrame, touchLayout } from "./PanelChrome";
 export { NavigationRow, PANEL_CONTENT, PANEL_DIVIDER, PANEL_NAVIGATION } from "./PanelChrome";
@@ -12,7 +12,7 @@ export const PANEL_PAGE_BODY = "min-h-0 min-w-0 flex-1 gap-3 p-4";
 export const PANEL_CARD = "rounded-(--radius) border border-border bg-card";
 export const PANEL_DIALOG_FRAME = "h-full w-full items-center justify-center p-4";
 export const PANEL_DIALOG_BODY = `${PANEL_CARD} max-h-full w-full max-w-lg gap-3 bg-background p-4`;
-export const PANEL_POPOVER = "rounded-(--radius) border border-border bg-popover shadow-lg";
+export const PANEL_POPOVER = "rounded-(--radius) border border-(--edge) bg-(--float) shadow-lg";
 
 const controlSize = () => touchLayout() ? "min-h-11" : "min-h-8";
 const CONTROL_BORDER = "rounded-(--radius) border px-2 py-1 focus-visible:border-ring disabled:opacity-40";
@@ -173,17 +173,4 @@ export const SidebarAction = NavigationRow;
 
 export function SidebarLabel(props: { children: string }) {
   return <Text class="text-sm text-sidebar-foreground">{props.children}</Text>;
-}
-
-function rgb(value: string | number | undefined) {
-  return typeof value === "string" && /^#[\da-f]{6}$/i.test(value) ? Number.parseInt(value.slice(1), 16) : undefined;
-}
-
-export function windowTopColors(theme: Theme | undefined, dark: boolean) {
-  const tokens = theme?.cssVars[dark ? "dark" : "light"];
-  const background = rgb(tokens?.background);
-  const sidebar = rgb(tokens?.sidebar);
-  const divider = rgb(tokens?.["sidebar-border"]);
-  if (background === undefined || sidebar === undefined || divider === undefined) return undefined;
-  return { background, sidebar, divider };
 }

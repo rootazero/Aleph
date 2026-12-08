@@ -101,3 +101,17 @@ Real time per open-and-close cycle: runs of 35 and 5 cycles took 22.0 / 22.2 s a
 | Edge of Light | 15.89 | 4.61 | 4.43 |
 
 Secondary text clears 4.5 : 1 on every altitude even though the guard only requires 3 : 1, so captions stay readable at the new 11 px size. / 次要文字在所有海拔上都超过 4.5 : 1（守卫只要求 3 : 1），新 11 px 说明文字仍清晰可读。
+
+## Task 3: grounds and optical panes / 第 3 步：海拔底与光学面板
+
+The Shell root paints the altitude gradient; the left column and the main column are `PaneFrame column` panes (translucent `--pane`, 24 px backdrop blur unless Solid or Linux, 1 px `--edge` top highlight) with 8 px gaps that show the ground. `interfaces/panel/theme.json` declares the Panel's own tokens so classes and `token()` type-check and the first frame already shows Cloud Line / Andromeda; `tests::theme_file_matches_the_default_appearance` (`interfaces/panel/src/lib.rs`) fails when the file drifts from `theme_tokens`. The host title bar now takes one colour, the top of the ground (`aleph.windowTop { ground }`).
+
+Shell 根视图铺海拔渐变；左栏和主栏是 `PaneFrame column` 光学面板（半透明 `--pane`，除 Solid 与 Linux 外 24 px 背景模糊，顶部 1 px `--edge` 高光），8 px 间隙露出海拔底。`interfaces/panel/theme.json` 声明 Panel 自有令牌，使类名与 `token()` 通过类型检查，首帧即为 Cloud Line / Andromeda；文件与 `theme_tokens` 不一致时 `tests::theme_file_matches_the_default_appearance` 失败。宿主标题栏只接收海拔底的顶部颜色。
+
+Screenshots: real macOS window via `nsh run --target macos` plus `nsh test --attach` switching only the app's colour scheme (no Gateway, so the main pane shows the disconnected state). / 截图：`nsh run --target macos` 的真实窗口，`nsh test --attach` 仅切换该应用的深浅（无 Gateway，主栏显示未连接状态）。
+
+| Cloud Line · Frosted | Andromeda · Frosted |
+|---|---|
+| ![Cloud Line frosted](2026-12-08-nsh-panel-altitude/task3-cloudline-frosted.jpg) | ![Andromeda frosted](2026-12-08-nsh-panel-altitude/task3-andromeda-frosted.jpg) |
+
+Verification / 验证：`nsh check` clean; targeted `nsh test` for the 9 rewritten and 3 new appearance tests pass (the full run before the rewrite: 602 / 611, all 9 failures the retired `mode`/`accent`/`material` axes); `cargo test --lib prefs` (shared_ui_logic) 27 passed; `panel_surface` 2 passed; `node --test web/host.test.mjs` 53 passed; `cargo check --features tsx-panel` (desktop/nsh-shell) clean.

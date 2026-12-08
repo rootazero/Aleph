@@ -1277,6 +1277,38 @@ impl NebulaModel {
 mod tests {
     use super::*;
 
+    /// `theme.json` declares the Panel's own tokens so classes and `token()`
+    /// type-check and show before prefs load; its values must be what the
+    /// default appearance produces, or the first frame flashes another theme.
+    #[test]
+    fn theme_file_matches_the_default_appearance() {
+        const APP_TOKENS: [&str; 10] = [
+            "ground-1",
+            "ground-2",
+            "ground-3",
+            "ground-4",
+            "pane",
+            "pane-raised",
+            "float",
+            "edge",
+            "shade",
+            "background",
+        ];
+        let file: serde_json::Value = serde_json::from_str(include_str!("../theme.json")).unwrap();
+        let tokens = theme_tokens(&Appearance::default(), Backdrop::Blurred);
+        let mut expected = json!({ "light": {}, "dark": {} });
+        for scheme in ["light", "dark"] {
+            for name in APP_TOKENS {
+                expected[scheme][name] = tokens["cssVars"][scheme][name].clone();
+            }
+        }
+        assert_eq!(
+            file["cssVars"]["light"], expected["light"],
+            "interfaces/panel/theme.json light tokens; expected:\n{expected:#}"
+        );
+        assert_eq!(file["cssVars"]["dark"], expected["dark"]);
+    }
+
     #[test]
     fn browser_capture_vad_returns_only_the_rust_sample_range() {
         let mut vad = BrowserCaptureVad::new();

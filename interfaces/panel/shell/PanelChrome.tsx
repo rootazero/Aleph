@@ -1,10 +1,27 @@
-import { horizontalSizeClass, platform, Text, View, type JSX, type ViewProps, type ViewRef } from "nsh";
+import { horizontalSizeClass, platform, Text, token, View, type JSX, type ViewProps, type ViewRef } from "nsh";
 import { Button } from "nsh/base";
-import { DENSITY_CLASSES, type Density } from "./prefs";
+import { DENSITY_CLASSES, paneBackdrop, type Density } from "./prefs";
 
-export const PANEL_NAVIGATION = "shrink-0 border-r border-sidebar-border bg-sidebar";
-export const PANEL_CONTENT = "min-w-0 flex-1 bg-background";
+// Columns nested inside a pane are flat: only structural columns carry the
+// translucent pane surface, so the backdrop is blurred once, not per layer.
+export const PANEL_NAVIGATION = "shrink-0 border-r border-border";
+export const PANEL_CONTENT = "min-w-0 flex-1";
 export const PANEL_DIVIDER = "border-border";
+
+// A structural column standing on the altitude ground: translucent fill,
+// a 1 px highlight along its top edge, the user's corner radius.
+const PANE_SURFACE = "overflow-hidden rounded-(--radius) border-t border-(--edge) bg-(--pane)";
+
+/** The altitude ground, top to bottom, painted on the Shell root. */
+export const groundGradient = () =>
+  `linear-gradient(180deg, ${token("ground-1")}, ${token("ground-2")}, ${token("ground-3")}, ${token("ground-4")})`;
+
+/** The top colour of the ground as 0xRRGGBB, or `undefined` before a theme is set. */
+export function groundTop(): number | undefined {
+  // `token()` gives colours as `#rrggbbaa`; the host takes the opaque part.
+  const color = /^#([\da-f]{6})/i.exec(token("ground-1"));
+  return color ? Number.parseInt(color[1], 16) : undefined;
+}
 
 export const touchLayout = () => !platform.desktop || (platform.os === "web" && horizontalSizeClass() === "compact");
 
@@ -12,13 +29,15 @@ const FRAME_CLASSES = {
   navigation: `${PANEL_NAVIGATION} min-h-0`,
   main: `${PANEL_CONTENT} min-h-0`,
   page: `${PANEL_CONTENT} min-h-0`,
-  detail: `min-w-0 min-h-0 ${PANEL_DIVIDER} bg-background`,
+  detail: `min-w-0 min-h-0 ${PANEL_DIVIDER}`,
 };
 
 export function PaneFrame(props: Pick<ViewProps, "class" | "style" | "onLayout" | "testID" | "captureKeys" | "onKeyDown"> & {
   role: keyof typeof FRAME_CLASSES;
   label?: string;
   detailEdge?: "top" | "left" | "none";
+  /** A structural column of the Shell (sidebar, main): painted as a pane. */
+  column?: boolean;
   children: JSX.Element;
 }) {
   const main = props.role === "main";
@@ -26,8 +45,15 @@ export function PaneFrame(props: Pick<ViewProps, "class" | "style" | "onLayout" 
   const role = props.role === "navigation" ? "navigation" : main || (detail && props.label) ? "region" : "group";
   const webMain = main && platform.os === "web";
   const edge = () => !detail || props.detailEdge === "none" ? "" : props.detailEdge === "top" ? "border-t" : "border-l";
+  // A navigation column standing alone needs no divider: the gap is its edge.
+  const frame = () => props.column && props.role === "navigation" ? "shrink-0 min-h-0" : FRAME_CLASSES[props.role];
+  const surface = () => !props.column ? "" : touchLayout() ? "bg-(--pane)" : PANE_SURFACE;
+  const style = () => {
+    const backdrop = props.column ? paneBackdrop() : null;
+    return backdrop ? { backdropFilter: backdrop, ...props.style } : props.style;
+  };
   return <View role={webMain ? undefined : role} web={webMain ? { element: "main" } : undefined}
-    accessibilityLabel={props.label} class={`${FRAME_CLASSES[props.role]} ${edge()} ${props.class ?? ""}`} style={props.style}
+    accessibilityLabel={props.label} class={`${frame()} ${edge()} ${surface()} ${props.class ?? ""}`} style={style()}
     onLayout={props.onLayout} testID={props.testID} captureKeys={props.captureKeys} onKeyDown={props.onKeyDown}>
     {props.children}
   </View>;
