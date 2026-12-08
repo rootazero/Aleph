@@ -10,6 +10,7 @@
 #   ./qa/context_slim/run.sh gate        # a result between DEFAULT_RESULT_BUDGET_TOKENS and MAX_RESULT_BUDGET_TOKENS is offloaded
 #   ./qa/context_slim/run.sh firstparty  # Anthropic 1P vs a custom host: reasoning copy + context_management on the wire
 #   ./qa/context_slim/run.sh history     # replay deterministic turns and measure arrival at the mock
+#   ./qa/context_slim/run.sh usage       # stream cache usage, then read durable traces and diagnostics
 #
 #   KEEP=1 ./qa/context_slim/run.sh replay   # keep the scratch dir for post-mortem
 #   SKIP_BUILD=1 …                           # use the already-built aleph-server
@@ -47,8 +48,8 @@ GATEWAY_PORT="${GATEWAY_PORT:-18841}"
 MOCK_PORT="${MOCK_PORT:-18842}"
 
 case "$PHASE" in
-  replay|carve|ingress|overflow|breakdown|optout|gate|firstparty|history) ;;
-  *) echo "unknown phase: $PHASE (replay|carve|ingress|overflow|breakdown|optout|gate|firstparty|history)" >&2; exit 64 ;;
+  replay|carve|ingress|overflow|breakdown|optout|gate|firstparty|history|usage) ;;
+  *) echo "unknown phase: $PHASE (replay|carve|ingress|overflow|breakdown|optout|gate|firstparty|history|usage)" >&2; exit 64 ;;
 esac
 
 . "$HERE/../lib/scratch_home.sh"
@@ -226,6 +227,10 @@ case "$PHASE" in
     ;;
   gate)
     arm "$PHASE" gate anthropic "http://127.0.0.1:$MOCK_PORT" claude-sonnet-4-6 0 || RC=1
+    ;;
+  usage)
+    arm "$PHASE" usage anthropic "http://127.0.0.1:$MOCK_PORT" claude-sonnet-4-6 0 \
+      --memory-compactor-off || RC=1
     ;;
   history)
     memory_flags=()
