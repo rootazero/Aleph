@@ -103,7 +103,7 @@ async function seedTree(page, role) {
   assert(nodes.some(node => node.task === fixture.data.second_child_task));
   assert(nodes.every(node => !node.parent_id), 'fixture uses authorized sibling delegation');
   receipts.push({ role, session, nodes });
-  return { session, nodes };
+  return { session, run_id: sent.result.run_id, nodes };
 }
 
 async function snapshot(page, stem) {
@@ -246,11 +246,12 @@ function distributions() {
     args: [`--ignore-certificate-errors-spki-list=${fixture.spki}`] });
   const contexts = {};
   try {
+    const seeded = {};
     for (const role of ['operator', 'member']) {
       const context = await browser.newContext({ viewport: { width: 1100, height: 820 } });
       contexts[role] = context;
       const page = await authenticate(context, fixture.tickets[role]);
-      if (!fixture.trace_only) await seedTree(page, role);
+      if (!fixture.trace_only) seeded[role] = await seedTree(page, role);
       for (const method of ['trace.list', 'trace.get']) {
         const reply = await rpc(page, method, method === 'trace.list' ? { limit: 20 } : { task_id: fixture.data.task_id });
         if (role === 'member') {
@@ -289,6 +290,33 @@ function distributions() {
           receipts.push({ variant, role, width, round, rpc_counts: counts });
         }
       }
+    }
+    if (fixture.audit_scoped_reads) {
+      const member = seeded.member;
+      assert(member?.run_id, 'audit smoke requires the real member run');
+      const page = await contexts.operator.newPage();
+      await page.goto(`${fixture.origin}/v1/panel/`);
+      await expect.poll(async () => {
+        const replay = await rpc(page, 'trace.get', { task_id: member.run_id });
+        assert(!replay.error && replay.result.traces.length > 0);
+        assert.equal(replay.result.task.session_id, member.session);
+        return replay.result.task.status.toLowerCase();
+      }, { timeout: 30000, intervals: [250, 500] }).toBe('completed');
+      let cursor;
+      let found = false;
+      for (let count = 0; count < 200 && !found; count++) {
+        const reply = await rpc(page, 'trace.list', { limit: 1, ...(cursor ? { before: cursor } : {}) });
+        assert(!reply.error, 'operator must read the real member directory');
+        found = reply.result.traces.some(row => row.task_id === member.run_id && row.session_id === member.session);
+        cursor = reply.result.next_cursor;
+        if (!cursor) break;
+      }
+      assert(found, 'directory must enumerate the actual completed member run');
+      fs.writeFileSync(path.join(out, 'audit-reads.json'), JSON.stringify({
+        actor: 'u-owner', run_id: member.run_id, session_id: member.session,
+        methods: ['trace.list', 'trace.get'],
+      }, null, 2));
+      await page.close();
     }
     fs.writeFileSync(path.join(out, 'summary.json'), JSON.stringify({ protocol: 'same Core process; alternating AB/BA; fresh page in authenticated per-role context; no warm-up discarded',
       browser: browser.version(), packages: fixture.packages, data: fixture.data, distributions: distributions() }, null, 2));
