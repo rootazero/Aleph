@@ -147,16 +147,19 @@ async function measure(context, variant, role, width, round) {
       }
       const detail = performance.now() - start;
       assert.equal(calls.filter(call => call.method === 'trace.get').length, 1);
-      samples.push({ variant, role, width, round, surface: 'trace', ready_ms: traceReady,
-        first_content_ms: first, usable_detail_ms: detail,
-        first_content_actions: 3, detail_actions: sel.traceRow ? 1 : 0,
-        detail_endpoint: detailEndpoint,
-        rows: await page.getByText(/Reviewed release section|Release notes are ready for review\./).count() });
       if (round === 0) await snapshot(page, `${scope}-trace-detail`);
       if (sel.back && width === 390) {
         await page.getByRole('button', { name: sel.back, exact: true }).click();
         await page.getByRole('button', { name: sel.traceRow, exact: true }).waitFor();
       }
+      const replayRows = sel.traceRow
+        ? page.getByRole('button', { name: /^Replay step \d+:/ })
+        : page.getByText(/Reviewed release section|Release notes are ready for review\./);
+      await expect(replayRows).toHaveCount(fixture.data.steps_per_task);
+      samples.push({ variant, role, width, round, surface: 'trace', ready_ms: traceReady,
+        first_content_ms: first, usable_detail_ms: detail,
+        first_content_actions: 3, detail_actions: sel.traceRow ? 1 : 0,
+        detail_endpoint: detailEndpoint, rows: await replayRows.count() });
     }
     if (sel.history && round === 0 && !fixture.skip_directory) {
       await page.getByRole('button', { name: sel.history, exact: true }).click();
@@ -205,6 +208,7 @@ async function measure(context, variant, role, width, round) {
       assert.equal(histories.length, 1);
       assert.equal(histories[0].params.limit, 50);
       assert(histories[0].response?.result?.messages.length > 0);
+      if (variant === 'final') assert.equal(await page.getByText('Thinking…', { exact: true }).count(), 0);
       samples.push({ variant, role, width, round, surface: 'subagents', first_content_ms: first,
         usable_detail_ms: detail, first_content_actions: 1, detail_actions: sel.transcript ? 2 : 1,
         detail_endpoint: 'assistant transcript message rendered after history reply',
