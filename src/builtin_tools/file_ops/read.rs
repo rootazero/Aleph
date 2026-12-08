@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use tracing::info;
 
 use super::ops::read_file_bytes;
-use super::path_utils::{get_denied_paths, DeniedPath};
+use super::path_utils::{check_and_resolve_path, get_denied_paths, DeniedPath};
 use super::read_cache::{ReadCache, ReadCacheDecision};
 use super::text::{clamp_line, is_binary, read_window_tokens, DEFAULT_READ_LINE_LIMIT};
 use crate::context::budget::pressure::{chars_for_result_token_budget, estimate_tokens_smart};
@@ -114,6 +114,14 @@ impl FileReadTool {
             tool_context_handle: None,
             read_cache: ReadCache::default(),
         }
+    }
+
+    /// Check whether a saved text result can use the regular file reader.
+    pub(crate) fn can_read_saved_text(path: &Path, text: &str) -> bool {
+        text.len() as u64 <= DEFAULT_MAX_READ_SIZE
+            && !is_binary(text.as_bytes())
+            && check_and_resolve_path(path, &get_denied_paths(), None)
+                .is_ok_and(|resolved| path.canonicalize().is_ok_and(|saved| saved == resolved))
     }
 
     /// Configure the tool to use a `ToolContext` handle for workspace-scoped output paths.
