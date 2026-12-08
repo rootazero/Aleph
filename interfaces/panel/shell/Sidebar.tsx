@@ -53,8 +53,8 @@ export function ConnectionBadge(props: {
   const label = () => (props.chinese() ? CHINESE_CONNECTION_LABELS : CONNECTION_LABELS)[props.connection().state];
   return <View class={`flex-row items-center gap-2 ${props.class ?? ""}`}
     accessibilityLabel={`${props.chinese() ? "连接：" : "Connection: "}${label()}`}>
-    <View class={`size-2 rounded-full ${CONNECTION_DOTS[props.connection().state]}`} />
-    <If when={!props.compact?.()}><Text class="text-muted-foreground">{label()}</Text></If>
+    <View class={`size-1.5 rounded-full ${CONNECTION_DOTS[props.connection().state]}`} />
+    <If when={!props.compact?.()}><Text class="text-xs text-muted-foreground">{label()}</Text></If>
   </View>;
 }
 

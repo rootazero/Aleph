@@ -118,9 +118,9 @@ export function PanelCardChoice<V extends string>(props: {
             <PanelAction tone="quiet" selected={chosen()} accessibilityState={{ selected: chosen() }}
               accessibilityLabel={props.chinese ? `${props.chineseLabel} ${text()}` : `${props.label} ${choice().value}`}
               onPress={() => props.change(choice().value)}
-              class="w-28 flex-col items-stretch justify-start gap-1.5 border-border p-1.5 selected:border-primary selected:bg-(--pane-raised)">
+              class="w-24 flex-col items-stretch justify-start gap-1.5 border-border p-1.5 selected:border-primary selected:bg-(--pane-raised)">
               <View testID={`swatch-${choice().value}`} accessibilityElementsHidden
-                class="h-12 overflow-hidden rounded-sm border border-(--edge)"
+                class="h-10 overflow-hidden rounded-sm border border-(--edge)"
                 style={{ backgroundImage: `linear-gradient(180deg, ${(choice().swatch ?? []).join(", ")})` }} />
               <View class="gap-0.5 px-0.5">
                 <Text class={`truncate text-xs ${chosen() ? "font-medium text-foreground" : "text-muted-foreground"}`}>

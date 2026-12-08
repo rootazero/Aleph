@@ -255,3 +255,9 @@ Migrated / 已迁移：`ChatSidebar`、`Sidebar`、`ThemePicker`、`Settings`（
 New test: "appearance offers three light and seven dark altitude cards, and a chosen card repaints the ground" (asserts the `aleph.windowTop` host call changes when Orion Nebula is chosen and `appearance.dark` is stored). The theme quick-toggle test now presses the scheme ids (`Panel theme system|light|dark`).
 
 Verification / 验证：`just panel-tsx-test` — `nsh test` 625 passed, 0 failed, 1 skipped (`print_allowlist`); `cargo test -p aleph-panel-ui --test style_guard` passes with the lowered allowlist.
+
+### Screenshot review / 截图复查
+
+Real macOS window (`nsh run --target macos`, driven by a temporary `nsh test --attach` script, no Gateway), Appearance in Sunrise and Edge of Light, and the Settings overview. The review found three faults, fixed in the follow-up commit: the seventh dark card wrapped onto a row of its own (cards 112 → 96 px wide, swatch 48 → 40 px tall, so all seven fit one row at the default width); the preview window left an empty band under its actions (176 → 144 px); the sidebar's connection state was a size larger than the row beneath it (now 12 px text and a 6 px dot, as in the chat sidebar).
+
+用真实 macOS 窗口截图复查外观页（日出与光之边缘）和设置概览，发现并修复三处问题：第七张深色卡片单独折行（卡片宽度 112 → 96 px，色带高 48 → 40 px，默认宽度下七张一行）；预览窗按钮下方留白（176 → 144 px）；侧栏连接状态比下方行大一号（改为 12 px 文字、6 px 圆点，与聊天侧栏一致）。
