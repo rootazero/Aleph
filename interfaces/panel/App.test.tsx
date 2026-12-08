@@ -13296,7 +13296,7 @@ test("Chat reserves pending attachment capacity across same origin remount and r
     if (++sends === 1) { await held; return new FixtureRefusal("Definite send refusal"); }
     return { session_key: "s-1", run_id: "retry-run", streaming: true };
   } });
-  const app = await openChat(handlers);
+  const app = await openChat(handlers, { clock: {}, reducedMotion: true });
   app.onPick(() => [{ name: "submitted.bin", type: "application/octet-stream", data: new Uint8Array(450 * 1024) }]);
   await app.type("label:Message", "with attachment");
   await app.press("label:Attach files");
@@ -13336,7 +13336,7 @@ test("Chat refuses an oversized first acknowledgement migration visibly and reta
     await held;
     return { session_key: "s-1", run_id: "r-1", streaming: true };
   } });
-  const app = await openPanel({ host: { handlers } });
+  const app = await openPanel({ host: { handlers }, clock: {}, reducedMotion: true });
   await openModuleTab(app, "Chat");
   await app.type("label:Message", "submitted");
   const submitted = app.press("Send");
