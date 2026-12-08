@@ -12,6 +12,8 @@ type BooleanControl = {
   checked: boolean;
   disabled?: boolean;
   class?: string;
+  /** Why the control is locked or what it does, read by screen readers. */
+  hint?: string;
   change(next: boolean): void;
 };
 
@@ -27,12 +29,15 @@ export function PanelCheck(props: BooleanControl) {
 }
 
 /** A switch: on or off, taking effect at once (no Save). */
-export function PanelSwitch(props: BooleanControl) {
-  return <Switch accessibilityLabel={props.label} checked={props.checked} disabled={props.disabled}
-    onChange={({ checked }) => props.change(checked)} class={`${row()} ${props.class ?? ""}`}
+export function PanelSwitch(props: BooleanControl & {
+  /** The row shows the title itself; the switch keeps it only as its label. */
+  bare?: boolean;
+}) {
+  return <Switch accessibilityLabel={props.label} accessibilityHint={props.hint} checked={props.checked} disabled={props.disabled}
+    hitSlop={6} onChange={({ checked }) => props.change(checked)} class={`${row()} ${props.class ?? ""}`}
     trackClass={`h-4 w-7 justify-center rounded-full bg-muted transition ${springTransition("snap")} checked:bg-primary`}
     thumbClass={`size-3 translate-x-0.5 rounded-full bg-background shadow-sm transition ${springTransition("snap")} checked:translate-x-3.5`}>
-    <Text class="text-sm text-foreground">{props.label}</Text>
+    <If when={!props.bare}><Text class="text-sm text-foreground">{props.label}</Text></If>
   </Switch>;
 }
 
@@ -85,6 +90,54 @@ export function PanelSegmented<V extends string>(props: {
   );
 }
 
+export type CardChoice<V extends string = string> = SegmentChoice<V> & {
+  /** A short fact under the name, in tabular figures (an altitude's height). */
+  meta?: string;
+};
+
+/**
+ * One of several visual choices, each a card: its swatch large enough to
+ * judge, the name, an optional fact. The chosen card is ringed and ticked.
+ */
+export function PanelCardChoice<V extends string>(props: {
+  label: string;
+  chineseLabel: string;
+  choices: readonly CardChoice<V>[];
+  selected: V;
+  chinese: boolean;
+  change(value: V): void;
+}) {
+  return (
+    <View role="radiogroup" accessibilityLabel={props.chinese ? props.chineseLabel : props.label}
+      class="flex-row flex-wrap gap-2">
+      <Each of={props.choices} key={(choice) => choice.value}>
+        {(choice) => {
+          const chosen = () => props.selected === choice().value;
+          const text = () => props.chinese ? choice().chinese : choice().label;
+          return (
+            <PanelAction tone="quiet" selected={chosen()} accessibilityState={{ selected: chosen() }}
+              accessibilityLabel={props.chinese ? `${props.chineseLabel} ${text()}` : `${props.label} ${choice().value}`}
+              onPress={() => props.change(choice().value)}
+              class="w-28 flex-col items-stretch justify-start gap-1.5 border-border p-1.5 selected:border-primary selected:bg-(--pane-raised)">
+              <View testID={`swatch-${choice().value}`} accessibilityElementsHidden
+                class="h-12 overflow-hidden rounded-sm border border-(--edge)"
+                style={{ backgroundImage: `linear-gradient(180deg, ${(choice().swatch ?? []).join(", ")})` }} />
+              <View class="gap-0.5 px-0.5">
+                <Text class={`truncate text-xs ${chosen() ? "font-medium text-foreground" : "text-muted-foreground"}`}>
+                  {chosen() ? `${text()} ✓` : text()}
+                </Text>
+                <If when={choice().meta}>
+                  <Text class="text-2xs tabular-nums text-muted-foreground">{choice().meta}</Text>
+                </If>
+              </View>
+            </PanelAction>
+          );
+        }}
+      </Each>
+    </View>
+  );
+}
+
 /** A number on a range, its value shown beside it in tabular figures. */
 export function PanelSlider(props: {
   label: string;
@@ -95,7 +148,10 @@ export function PanelSlider(props: {
   disabled?: boolean;
   /** The value as shown (units, rounding); the number itself by default. */
   format?: (value: number) => string;
+  /** Every step while dragging: a live preview. */
   change(value: number): void;
+  /** The value where the drag ended: the one to store. */
+  commit?(value: number): void;
 }) {
   const clamped = () => Math.min(props.max, Math.max(props.min, props.value));
   return <View class="flex-row items-center gap-3">
@@ -103,8 +159,9 @@ export function PanelSlider(props: {
       min={props.min} max={props.max} step={props.step} class="min-w-0 flex-1"
       trackClass="h-5 justify-center" indicatorClass="h-1 rounded-full bg-muted" rangeClass="rounded-full bg-primary"
       thumbClass={`size-3.5 rounded-full border border-border bg-background shadow-sm transition ${springTransition("snap")} motion-safe:active:scale-110`}
-      onChange={({ value }) => { if (typeof value === "number") props.change(value); }} />
-    <Text class="w-10 text-right text-xs tabular-nums text-muted-foreground">
+      onChange={({ value }) => { if (typeof value === "number") props.change(value); }}
+      onChangeEnd={({ value }) => { if (typeof value === "number") props.commit?.(value); }} />
+    <Text class="min-w-10 shrink-0 text-right text-xs tabular-nums text-muted-foreground">
       {props.format ? props.format(clamped()) : String(clamped())}
     </Text>
   </View>;

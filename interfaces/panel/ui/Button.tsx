@@ -15,7 +15,7 @@ export const controlSize = () => touchLayout() ? "min-h-11" : "min-h-7";
 
 const FOCUS = "focus-visible:border-ring";
 const PRESS = `transition ${springTransition("snap")} motion-safe:active:scale-[0.97] disabled:opacity-40`;
-const SHAPE = `rounded-(--radius) border px-2.5 py-1 ${FOCUS} ${PRESS}`;
+const SHAPE = `rounded-(--radius) border ${FOCUS} ${PRESS}`;
 
 const TONE_CLASSES = {
   primary: `${SHAPE} border-primary bg-primary hover:opacity-90`,
@@ -39,11 +39,16 @@ export type ActionProps = Pick<ButtonProps, "accessibilityDescription" | "access
   tone?: PanelActionTone;
   /** The button's text, drawn in its tone's colour; or pass children. */
   label?: string;
+  /** A square button holding one glyph (pass it as children, and a label). */
+  icon?: boolean;
 };
+
+/** Square for a glyph, padded for text; the square keeps the control height. */
+const padding = (icon: boolean | undefined) => icon ? (touchLayout() ? "size-11" : "size-7") : "px-2.5 py-1";
 
 export function PanelAction(props: ActionProps) {
   const tone = () => props.tone ?? "neutral";
-  return <Button class={`${controlSize()} items-center justify-center ${TONE_CLASSES[tone()]} ${props.class ?? ""}`}
+  return <Button class={`${controlSize()} ${padding(props.icon)} items-center justify-center ${TONE_CLASSES[tone()]} ${props.class ?? ""}`}
     accessibilityDescription={props.accessibilityDescription} accessibilityHint={props.accessibilityHint}
     accessibilityLabel={props.accessibilityLabel ?? props.label} accessibilityState={props.accessibilityState}
     busy={props.busy} disabled={props.disabled} expanded={props.expanded} onPress={props.onPress}

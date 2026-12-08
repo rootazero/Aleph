@@ -159,7 +159,7 @@ export function Sidebar(props: SidebarModulesProps & {
       <NavigationRow onPress={props.onSettings} label={settingsText()} density={props.density()} selected={props.settingsOpen()}
         class={props.compact() ? "justify-center" : undefined}>
         <WorkbenchIcon name="settings" />
-        <If when={!props.compact()}><Text class="text-sidebar-foreground">{settingsText()}</Text></If>
+        <If when={!props.compact()}><Text class="text-sm text-sidebar-foreground">{settingsText()}</Text></If>
       </NavigationRow>
     </PaneFrame>
   );

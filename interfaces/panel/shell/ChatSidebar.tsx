@@ -1,8 +1,6 @@
 import { Scroll, signal, Text, View, type JSX, type ViewRef } from "nsh";
-import { Button, Popover } from "nsh/base";
 import { MoreModules, type MoreModulesProps } from "./MoreDrawer";
-import { NavigationRow, PaneFrame } from "../ui";
-import { PANEL_POPOVER } from "./panelLook";
+import { NavigationRow, PaneFrame, PanelAction, PanelPopover } from "../ui";
 import { ThemePicker, type ThemePickerProps } from "./ThemePicker";
 import { WorkbenchIcon } from "./WorkbenchIcon";
 
@@ -37,20 +35,22 @@ export function ChatSidebar(props: MoreModulesProps & {
           <Text class="text-sm text-primary-foreground" accessibilityElementsHidden>א</Text>
         </View>
         <Text class="flex-1 text-base font-semibold text-sidebar-foreground">Aleph</Text>
-        <Button accessibilityLabel={label("通知", "Alerts")} onPress={props.openAlerts}
+        <PanelAction tone="quiet" icon accessibilityLabel={label("通知", "Alerts")} onPress={props.openAlerts}
           accessibilityDescription={label(`${props.pendingApprovals()} 项待批准，${props.alertCount()} 条提醒`,
-            `${props.pendingApprovals()} pending approvals, ${props.alertCount()} alerts`)}
-          class="flex-row items-center gap-1 rounded-(--radius) px-1 py-1 hover:bg-muted focus-visible:bg-muted">
+            `${props.pendingApprovals()} pending approvals, ${props.alertCount()} alerts`)} class="relative">
           <WorkbenchIcon name="alerts" />
           <If when={props.pendingApprovals() + props.alertCount() > 0}>
-            <Text accessibilityElementsHidden class="text-xs font-semibold text-primary">{props.pendingApprovals() + props.alertCount()}</Text>
+            {/* A count badge on the bell's corner, so the bell keeps its square. */}
+            <Text accessibilityElementsHidden
+              class="absolute -right-0.5 -top-0.5 min-w-3.5 rounded-full bg-primary px-1 text-center text-2xs font-semibold tabular-nums text-primary-foreground">
+              {props.pendingApprovals() + props.alertCount()}
+            </Text>
           </If>
-        </Button>
+        </PanelAction>
         <ThemePicker {...props.theme} />
-        <Button accessibilityLabel={label("外观与设置", "Settings")} onPress={props.toggleSettings}
-          class="rounded-(--radius) p-1 hover:bg-muted focus-visible:bg-muted">
+        <PanelAction tone="quiet" icon accessibilityLabel={label("外观与设置", "Settings")} onPress={props.toggleSettings}>
           <WorkbenchIcon name="settings" />
-        </Button>
+        </PanelAction>
       </View>
       <If when={props.chat()} else={props.children}>
         {(chat) => <View class="flex-1 gap-1.5">
@@ -71,10 +71,10 @@ export function ChatSidebar(props: MoreModulesProps & {
           </View>
           <View class="flex-row items-start gap-1.5">
             {chat().agent()}
-            <Button accessibilityLabel={label("开始新对话", "Start new conversation")} disabled={chat().disabled()}
-              onPress={() => chat().newConversation()} class="size-8 items-center justify-center rounded-(--radius) bg-primary disabled:opacity-40">
+            <PanelAction tone="primary" icon accessibilityLabel={label("开始新对话", "Start new conversation")} disabled={chat().disabled()}
+              onPress={() => chat().newConversation()}>
               <WorkbenchIcon name="plus" color="primary-foreground" />
-            </Button>
+            </PanelAction>
           </View>
           {chat().sessions()}
         </View>}
@@ -89,13 +89,8 @@ export function ChatSidebar(props: MoreModulesProps & {
         </If>
       </View>
       <View onLayout={({ bounds }) => menuWidth.set(bounds.size.width)}>
-        <Popover open={menuOpen()} onOpenChange={({ open, reason }) => {
-          menuOpen.set(open);
-          if (!open && reason === "cancel") requestAnimationFrame(() => menuTrigger?.focus());
-        }}
-          placement="top" align="start" offset={4} margin={4}
-          popupClass={`${PANEL_POPOVER} p-1`}
-          popupStyle={{ width: menuWidth() }}
+        <PanelPopover open={menuOpen()} setOpen={(open) => menuOpen.set(open)} placement="top"
+          returnFocus={() => menuTrigger} popupStyle={{ width: menuWidth() }}
           trigger={
             <NavigationRow label={label("聊天工具与页面", "Chat tools and pages")} selected={false}
               expanded={menuOpen()} density={props.density()} buttonRef={(ref) => { menuTrigger = ref; }}>
@@ -109,7 +104,7 @@ export function ChatSidebar(props: MoreModulesProps & {
               openAlerts={() => { closeMenu(); props.openAlerts(); }}
               navigate={(key) => { closeMenu(); props.navigate(key); }} />
           </Scroll>
-        </Popover>
+        </PanelPopover>
       </View>
     </PaneFrame>
   );

@@ -26,6 +26,16 @@ export function PanelMeta(props: { children: string; numeric?: boolean }) {
   </Text>;
 }
 
+/**
+ * A key or chord as a keycap: monospaced, tabular, the bottom edge a hair
+ * heavier so the cap reads as raised (an optical cue, not a shadow).
+ */
+export function PanelKey(props: { children: string }) {
+  return <Text class="rounded-sm border border-b-2 border-border bg-muted px-1.5 font-mono text-2xs tabular-nums text-foreground">
+    {props.children}
+  </Text>;
+}
+
 /** What a list shows while it has nothing: one sentence, and the action that fills it. */
 export function PanelEmpty(props: { text: string; action?: JSX.Element }) {
   return <View class="items-center justify-center gap-2 px-4 py-8">

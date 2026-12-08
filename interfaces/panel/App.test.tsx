@@ -2838,15 +2838,15 @@ test("theme quick toggle cycles system, light and dark", async () => {
   const app = await openPanel({ host: { handlers: gateway() } });
   await openModuleTab(app, "Chat");
   await app.press("label:Panel theme");
-  expect(app.shows("label:Panel theme Glass")).toBe(false);
-  await app.press("label:Panel theme Dark");
+  expect(app.shows("label:Panel theme glass")).toBe(false);
+  await app.press("label:Panel theme dark");
   await app.press("label:Settings");
   await app.press("label:Settings page: Appearance");
   await app.waitFor("text:Dark ✓");
   for (const [id, title] of [["system", "System"], ["light", "Light"], ["dark", "Dark"]]) {
     await app.press(`label:Scheme ${id}`);
     await app.press("label:Panel theme");
-    await app.waitFor(`label:Panel theme ${title}`);
+    await app.waitFor(`label:Panel theme ${id}`);
     expect(app.shows(`text:${title} ✓`)).toBe(true);
     await app.keyboard.press("Escape");
   }
@@ -5513,6 +5513,29 @@ test("appearance survives a restart", async () => {
   await app.waitFor("Dark ✓");
   await app.waitFor("Clear ✓");
   expect(app.shows("Andromeda ✓")).toBe(false);
+});
+
+test("appearance offers three light and seven dark altitude cards, and a chosen card repaints the ground", async () => {
+  const stored = JSON.stringify({ version: 1, appearance: { scheme: "dark" } });
+  const handlers = { ...gateway(), "aleph.windowTop": () => null };
+  const app = await openPanel({ host: { handlers }, storage: { [LAYOUT_KEY]: OVERVIEW_LAYOUT, [PREFS_KEY]: stored } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Appearance");
+  await app.waitFor("Andromeda ✓");
+  for (const id of ["sunrise", "cloudLine", "cruising"]) expect(app.shows(`label:Light theme ${id}`)).toBe(true);
+  for (const id of ["stratosphere", "karmanLine", "lowOrbit", "pleiades", "orionNebula", "andromeda", "edgeOfLight"]) {
+    expect(app.shows(`label:Dark theme ${id}`)).toBe(true);
+  }
+  expect(app.shows("label:Light theme stratosphere")).toBe(false);
+  expect(app.shows("1,344 ly")).toBe(true);
+  const ground = () => app.host.calls().filter((call) => call.name === "aleph.windowTop")
+    .map((call) => (call.data as { ground: number }).ground).at(-1);
+  await app.waitUntil(() => ground() !== undefined);
+  const andromeda = ground();
+  await app.press("label:Dark theme orionNebula");
+  await app.waitFor("Orion Nebula ✓");
+  await app.waitUntil(() => ground() !== andromeda);
+  expect(JSON.parse((await app.storage())[PREFS_KEY]).appearance.dark).toBe("orionNebula");
 });
 
 test("appearance exposes a live preview and resets every appearance axis together", async () => {
