@@ -448,8 +448,15 @@ async def exercise(server, stage, root, mock_port, model_port, fixture, observat
                 owner = gateway.Rpc(ws)
                 await owner.result("connect", {"client_type": "cli"})
                 try:
-                    discovered = "feishu" in await gateway.discover(owner)
-                    assert discovered == (stage != "baseline"), (stage, discovered)
+                    if stage == "baseline":
+                        discovery = await owner.result("capabilities.describe", {"namespace": "aleph/gateway/channels"})
+                        discovered = any(row["descriptor"]["id"].endswith("/feishu")
+                                         for row in discovery["capabilities"])
+                        assert not discovered, discovery
+                    else:
+                        await gateway.discover(owner)
+                        discovered = "feishu" in await gateway.channel_ids(owner)
+                        assert discovered, (stage, discovered)
                     if enabled and stage == "refused":
                         reply = await owner.call("channel.start", {"channel_id": "feishu"})
                         assert "error" in reply, reply
@@ -663,7 +670,8 @@ async def exercise(server, stage, root, mock_port, model_port, fixture, observat
                             assert not feishu_children(process.pid)
                             print(json.dumps({"scenario": "hot-disable", "port_closed": True, "children": []}))
                         await owner.result("channel.delete", {"id": "feishu"})
-                        assert "feishu" not in await gateway.discover(owner)
+                        assert "feishu" not in await gateway.channel_ids(owner)
+                        await gateway.discover(owner)
                         assert_port_closed(hook)
 
                 finally:

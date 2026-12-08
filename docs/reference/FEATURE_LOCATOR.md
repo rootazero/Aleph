@@ -44,17 +44,23 @@ On-demand Tool activation in this slice covers ExtensionManager-managed, tool-on
 
 当前 Tool 按需激活切片覆盖由 `ExtensionManager` 管理的 tool-only WASM。`ExtensionManager` / `RuntimeOwner` 负责 discovery、effects 执行与 durable enabled-state transition；`ToolHandlerRegistry` 仍是 callable authority。`ProviderHandle` 发布已提交的 provider state 与 generation，`BackendLease` 和 call admission 则拒绝 stale provider 或 owner generation。discovery 以及 read-side 的 `describe`、`resolve`、`project`、catalog、observer、doctor 路径不会启动或认证 provider；精确通过 permission/scope 的 canonical Tool 首次调用可以触发 retained single-flight 的 Cold→Starting→Ready activation，Ready publication 与 identity/generation 校验完成后才执行 guest。显式 load/enable/reload 仍是 activation boundary；transport compatibility 仍只支持 mounted owner。详见 [`PLUGIN_SYSTEM.md`](PLUGIN_SYSTEM.md)、[`TOOL_SYSTEM.md`](TOOL_SYSTEM.md)、[`src/capability/provider.rs`](../../src/capability/provider.rs) 与 [`src/capability/backend.rs`](../../src/capability/backend.rs)。
 
+### Channel Capability / 频道 Capability
+
+Gateway mounts one versioned `Resource` with namespace `aleph/gateway` and name `channels`. Operator `capabilities.describe` advertises existing Channel RPC methods, settings and pairing. Use `channels.list` and `channels.status` for per-instance availability, including disabled declarations and failed platforms. `ChannelRegistry` owns the instances, routes and runtime state. Discovery remains available with zero instances and does not load credentials, open a transport or start a companion. [Contract and migration](GATEWAY.md#channel-capability--频道-capability) · [Core declaration](../../src/gateway/channel_registry/capability.rs)
+
+Gateway 挂载一个带版本的 `Resource`，命名空间为 `aleph/gateway`，名称为 `channels`。操作员通过 `capabilities.describe` 发现现有通道 RPC、设置和配对方法，通过 `channels.list` 和 `channels.status` 查询各实例的运行态，包括已停用的声明和启动失败的平台。实例、路由和运行态由 `ChannelRegistry` 持有。零实例时仍可发现，查询无需读取凭据、连接平台或启动子进程。
+
 ### Generic Webhook production slice / Generic Webhook 当前生产切片
 
-Configured Generic Webhook instances register as Bound Channels. `ChannelRegistry` owns their source, routes and runtime state. `ProjectionHost` derives the Channel view from that source and the shared `OwnershipTree`. Operator `capabilities.describe` publishes a separate `channel_cursor`. Cold and disabled discovery requires no HTTP client or provider process. Core enforces inbound HMAC, sender policy and effect admission. Each running instance has one trusted `aleph-webhook-provider` child for payload parsing and callback HTTP. Operator `config.reload` preflights the selected revision before retiring a serving generation. [Gateway](GATEWAY.md#channel-webhook-ingestion--通道-webhook-入站) · [Architecture](ARCHITECTURE.md#generic-webhook-production-capability--generic-webhook-生产-capability) · [Release](RELEASE.md#构建与发布--build-and-publish) · [Verification / 验证记录](../superpowers/runs/2026-11-30-generic-webhook-provider-verification.md)
+Generic Webhook instances register as Bound Channels. Core enforces inbound HMAC, sender policy and effect admission. Each running instance has one trusted `aleph-webhook-provider` child for payload parsing and callback HTTP. Operator `config.reload` preflights the selected revision before retiring a serving generation. [Gateway](GATEWAY.md#channel-webhook-ingestion--通道-webhook-入站) · [Architecture](ARCHITECTURE.md#generic-webhook-production-capability--generic-webhook-生产-capability) · [Release](RELEASE.md#构建与发布--build-and-publish) · [Verification / 验证记录](../superpowers/runs/2026-11-30-generic-webhook-provider-verification.md)
 
-配置的 Generic Webhook 实例通过 Bound Channel 注册。`ChannelRegistry` 持有源、路由和运行态。`ProjectionHost` 基于该源和共享的 `OwnershipTree` 提供 Channel 投影，操作员的 `capabilities.describe` 返回独立的 `channel_cursor`。冷态或停用实例的发现无需创建 HTTP 客户端或进程。Core 执行入站 HMAC、发送者策略和副作用准入。每个运行实例由一个受信的 `aleph-webhook-provider` 子进程解析载荷并发出 HTTP 回调。操作员调用 `config.reload` 时，先预检选定版本，再退役正在服务的 generation。
+Generic Webhook 实例通过 Bound Channel 注册。Core 执行入站 HMAC、发送者策略和副作用准入。每个运行实例由一个受信的 `aleph-webhook-provider` 子进程解析载荷并发出 HTTP 回调。操作员调用 `config.reload` 时，先预检选定版本，再退役正在服务的 generation。
 
 ### Provider lifecycle boundary / Provider lifecycle 边界
 
-`ProviderHandle` owns the in-process state/generation admission contract but does not start threads, open transports, load dynamic libraries, or perform IPC. Runtime owners drive effects around that contract. This is a provider lifecycle fence, not a universal capability runtime. Feishu now runs as a supervised Channel Capability under Gateway `ChannelRegistry`. Disabled instances remain discoverable. See [Feishu provider](GATEWAY.md#feishu-provider--飞书-provider) for runtime ownership and the operator paths.
+`ProviderHandle` owns the in-process state/generation admission contract but does not start threads, open transports, load dynamic libraries, or perform IPC. Runtime owners drive effects around that contract. This is a provider lifecycle fence, not a universal capability runtime. Feishu runs as a supervised Channel instance under Gateway `ChannelRegistry`. Its availability is reported by `channels.status`. See [Feishu provider](GATEWAY.md#feishu-provider--飞书-provider) for runtime ownership and the operator paths.
 
-`ProviderHandle` 负责进程内 state/generation admission contract，但不启动线程、不打开 transport、不加载动态库、不执行 IPC；runtime owner 在该契约周围驱动实际 effects。这是 provider lifecycle fence，不是 universal capability runtime。Feishu 现在由 Gateway `ChannelRegistry` 作为受监督的 Channel Capability 运行，停用时仍可发现。运行时所有权与管理入口见 [飞书 Provider](GATEWAY.md#feishu-provider--飞书-provider)。
+`ProviderHandle` 负责进程内 state/generation admission contract，但不启动线程、不打开 transport、不加载动态库、不执行 IPC；runtime owner 在该契约周围驱动实际 effects。这是 provider lifecycle fence，不是 universal capability runtime。Feishu 由 Gateway `ChannelRegistry` 作为受监督的 Channel 实例运行，`channels.status` 报告其可用状态。运行时所有权与管理入口见 [飞书 Provider](GATEWAY.md#feishu-provider--飞书-provider)。
 
 ### MemoryRuntime boundary / MemoryRuntime 边界
 
@@ -3746,17 +3752,16 @@ On the isolated branch, all 30 Act tests passed. The scoped dispatch suite passe
 
 **冷声明 / Cold declaration.** `src/config/structs.rs::ChannelInstanceConfig`
 统一判断显式 `enabled=false`；`src/bin/aleph-server/commands/start/builder/subsystems.rs::initialize_channels`
-在 vault 读取和构造前略过该声明。`src/gateway/handlers/channel.rs` 让 `channel.create`
+在 vault 读取前跳过停用声明。显式停用的飞书和 Webhook 仍有实例状态，连接与凭据解析在激活时执行。`src/gateway/handlers/channel.rs` 让 `channel.create`
 持久化但不实例化，`channels.list` / `channels.status` 从 Config 显示冷实例；同 ID 有运行
-记录时以 `ChannelRegistry` 为准并去重。仅配置 ID 的 `channel.start` 校验最新策略，
+记录时以 `ChannelRegistry` 为准并去重。显式停用的声明需先启用。仅配置 ID 的 `channel.start` 校验最新策略，
 `src/gateway/channel_registry.rs::register_and_start_vacant` 拒绝覆盖既有实例，并在启动前
 发布到 `src/gateway/channel_policy.rs::ChannelPolicyProjection`。入站与系统续跑共读该投影。
 
-An explicit `enabled=false` is discoverable without constructing a runtime. An
-existing runtime wins when reading status; an authorized config-only start uses
-current policy before opening ingress and does not rewrite the enable flag.
-This is separate from the source-local Gateway Capability experiments and does
-not assert post-stop resource reclamation. See [GATEWAY.md](GATEWAY.md#cold-declarations--冷声明).
+An explicit `enabled=false` remains discoverable in instance queries. Boot skips
+vault hydration and leaves transports inactive. An existing runtime record wins
+when reading status. Enable a disabled declaration before starting it. A
+config-only start uses current policy before opening ingress. See [GATEWAY.md](GATEWAY.md#cold-declarations--冷声明).
 
 - **口语关键词**：发到 #某频道、私信某人、conversation_id 从哪来、按名字找频道、频道花名册、机器人没进那个频道、`channel_directory`；以及「工具说发成功了但对面没收到」、通道能力声明与实现不符
 - **代码锚点**：契约 `src/gateway/channel.rs`（`ConversationRef`/`ConversationKind`/**`ConversationPage{conversations, warnings}`** + `Channel::list_conversations` 默认体 + **`unsupported_feature()` 诚实默认**）、透传 `src/gateway/channel_registry.rs::list_conversations`（复刻 `edit`/`react` 形状）、Slack 实现 `src/gateway/interfaces/slack/directory.rs::ConversationDirectory`（`conversations.list` + `users.list`，游标分页 + 15min TTL 缓存（`Arc<Vec<_>>` 免整表克隆）+ `MAX_PAGES` 上限 + `rank()` 排序）与 `src/gateway/interfaces/slack/mod.rs`（`OnceCell` 惰性构造，因 `for_test` 在 `new` 之后才设 `api_base`）、工具 `src/builtin_tools/channel_directory.rs`；三处注册 `src/builtin_tools/mod.rs` + `src/executor/builtin_registry/builder/optional_tools.rs` + `src/executor/builtin_registry/registry/tool_registry_impl.rs`，再加 `src/executor/builtin_registry/groups.rs`(delegate 类目) 与 `src/tools/adapters/registry_adapter.rs::READ_ONLY_TOOLS`；回路提示 `src/builtin_tools/channel_message.rs::with_hint`。

@@ -252,11 +252,13 @@ Terminal’s companion can exit on stop. Memory retires the derived bundle in Co
 
 Terminal 的 companion 可在停止时退出。Memory 在 Core 中回收派生运行时，原始聊天记录、会话检索和 Markdown 归档沿用各自路径。组 revision 协调管理写入，成员代际约束原生调用。 [设计与事实源](../superpowers/specs/2026-12-02-capability-group-design.md)
 
+### Channel Resource and ownership / Channel Resource 与所有权
+
+`ProjectionHost::mount_channels` registers one versioned Channel `Resource` under `aleph/gateway`. The mount retains the `ChannelRegistry` already used by Gateway dispatch and Capability settings. The shared `OwnershipTree` and Provider registry resolve the service and retire its Core leases on host close. Instance lifecycle, authorization and generation admission stay inside `ChannelRegistry`. [Gateway contract](GATEWAY.md#channel-capability--频道-capability)
+
+`ProjectionHost::mount_channels` 在 `aleph/gateway` 下注册一个带版本的 Channel `Resource`。挂载持有 Gateway 派发和 Capability 设置已使用的同一个 `ChannelRegistry`。共享的 `OwnershipTree` 和 Provider 注册表负责解析服务，宿主关闭时收回 Core 租约。实例生命周期、授权和代次准入由 `ChannelRegistry` 管理。
+
 ### Generic Webhook production Capability / Generic Webhook 生产 Capability
-
-`ChannelRegistry` publishes the Channel descriptor, exact generation and lifecycle state. `ProjectionHost::mount_channels` follows the registry and shared `OwnershipTree`. An authorized Gateway read takes a fresh cut from the same registry and returns `channel_cursor` alongside the existing discovery cursor. Cold or disabled declarations remain visible within their authorized scope.
-
-`ChannelRegistry` 发布 Channel descriptor、精确 generation 和生命周期状态。`ProjectionHost::mount_channels` 跟随 registry 和共享的 `OwnershipTree`。通过授权的 Gateway 读取直接从同一 registry 取得快照，并在原有发现游标旁返回 `channel_cursor`。冷态或停用声明在授权范围内可见。
 
 The Core owns the public HTTP listener, route and sender authorization. A trusted `aleph-webhook-provider` process per running instance owns payload decoding and signed callback HTTP behind private, bounded, versioned stdio. Replacement preflights the new executable, fences the incumbent, confirms retirement and admits the candidate under a fresh generation. A failed activation can restore the retained trusted revision under a fresh generation and the same effective authorized config. [Gateway](GATEWAY.md#channel-webhook-ingestion--通道-webhook-入站)
 
@@ -264,9 +266,9 @@ Core 持有公网 HTTP listener、路由和发送者授权。每个运行实例�
 
 ### Feishu Channel Capability / 飞书 Channel Capability
 
-生产入口由 Gateway `ChannelRegistry` 持有。它用已有 Channel Capability 发布入口公开停用状态与可用操作，启用后通过校验过的制品启动独立 Provider。Core 持有配置、授权、路由、代次与准入事实。Provider 启动后持有 WebSocket、Webhook 监听、平台 API 和 CardKit 状态，双方经私有管道使用共享 IPC 契约。Zahir 的 Tool/Memory ProjectionHost 范围仍由其自身挂载定义。 [运行和管理入口](GATEWAY.md#feishu-provider--飞书-provider)
+飞书是由 Gateway `ChannelRegistry` 管理的实例。`channels.status` 提供实例状态，启用后通过校验过的制品启动独立 Provider。Core 持有配置、授权、路由、代次与准入事实。Provider 持有 WebSocket、Webhook 监听、平台 API 和 CardKit 状态，双方经私有管道使用共享 IPC 契约。 [运行和管理入口](GATEWAY.md#feishu-provider--飞书-provider)
 
-The production entry is Gateway `ChannelRegistry`. The existing Channel Capability surface exposes stopped state and available operations. Enablement launches the verified companion. Core owns configuration, authorization, routing, generations, and admission. The companion owns the WebSocket, Webhook listener, platform API, and CardKit state. Private pipes carry the shared IPC contract. The Zahir ProjectionHost mount retains its Tool/Memory scope. [Runtime and operator paths](GATEWAY.md#feishu-provider--飞书-provider)
+Gateway `ChannelRegistry` owns Feishu as an instance. `channels.status` reports its availability; activation launches the verified companion. Core owns configuration, authorization, routing, generations and admission. The companion owns the WebSocket, Webhook listener, platform API and CardKit state. Private pipes carry the shared IPC contract. [Runtime and operator paths](GATEWAY.md#feishu-provider--飞书-provider)
 
 ### B8.2 historical Feishu lifecycle re-gate / B8.2 历史 Feishu 生命周期复闸（2026-10-25）
 
