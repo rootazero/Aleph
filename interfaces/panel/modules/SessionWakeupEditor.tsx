@@ -37,7 +37,7 @@ export function SessionWakeupEditor(props: {
   sessions: WakeupSession[];
   readRows: () => Promise<WakeupRow[]>;
   onCancel: (reload: boolean) => void;
-  onRefused: () => void;
+  onRefused: (acknowledged: boolean) => void;
   onSave: (rows: WakeupRow[]) => void;
 }) {
   const { row: existing, sdk } = props;
@@ -120,11 +120,11 @@ export function SessionWakeupEditor(props: {
     try {
       const result = await sdk.invoke("loop.wakeup.manage", { ...request, idempotency_key: newIdempotencyKey() }) as ManageReply | null;
       if (!current()) return;
-      accepted = true;
       if (result?.success !== true) {
         error.set(result?.message || "The Gateway refused the request.");
         return;
       }
+      accepted = true;
       const inventory = await props.readRows();
       if (!current()) return;
       const saved = inventory.find((candidate) => sessionIdOf(candidate) === session().trim() &&
@@ -140,12 +140,13 @@ export function SessionWakeupEditor(props: {
     } catch (failure) {
       if (!current()) return;
       if (failure instanceof RpcError && failure.code === -32000) {
-        props.onRefused();
+        props.onRefused(accepted);
       } else if (!accepted && failure instanceof RpcError && failure.code === -32602) {
         error.set(failure.message);
       } else {
         uncertain.set(true);
-        error.set("The save could not be confirmed. Return to the list and refresh before retrying.");
+        error.set(accepted ? "The Gateway accepted the save. Return to the list to refresh the wakeup."
+          : "The save could not be confirmed. Return to the list and refresh before retrying.");
       }
     } finally {
       if (current()) saving.set(false);

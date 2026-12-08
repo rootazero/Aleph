@@ -24,11 +24,13 @@ just panel-tsx-web
 python3 qa/nsh_s2_shell/run.py --server target/debug/aleph-server \
   --web 'interfaces/panel/out-web/Aleph Panel' --node-modules /path/to/node_modules \
   --web-only --dashboard --scheduled-jobs --scheduled-job-toggle \
-  --scheduled-job-action run --scheduled-job-editor --usage --subagents \
+  --scheduled-job-action run --scheduled-job-editor --scheduled-heartbeat --usage --subagents \
   --viewport-width 1100 --out target/qa-overview-wide
 ```
 
 Repeat with `--viewport-width 390 --out target/qa-overview-compact`. The combined fixture raises the authentication and default RPC limits in its temporary Gateway configuration. Run the log filter and severity check separately with `--gateway-logs --preview-bookmarks`. `ALEPH_BROWSER_LIVE_CHROME_PATH` can select an installed Chromium executable. / 将宽度改为 `390`，输出改为 `target/qa-overview-compact` 复跑。组合测试会在临时 Gateway 配置中提高认证和普通 RPC 上限。日志筛选和标色用 `--gateway-logs --preview-bookmarks` 单独验证。可用 `ALEPH_BROWSER_LIVE_CHROME_PATH` 指定本机 Chromium。
+
+The Scheduled Tasks scenarios check wide and compact list and detail navigation, a Cron preset draft without a write, persisted editor changes, and Heartbeat updates from a second Protocol v1 connection. They also check that a paired member can read Heartbeat while Core denies Cron reads and Heartbeat writes. Pass `--scheduled-heartbeat` to exercise Heartbeat independently. Its missing probe is deliberate so the timer produces a deterministic local failure and the Panel must show the resulting run. / 计划任务夹具检查宽窄屏列表与详情、预设草稿不写入、编辑持久化，以及第二条 Protocol v1 连接触发的 Heartbeat 更新。夹具也检查普通成员可读取 Heartbeat，且 Core 拒绝其读取 Cron 和写入 Heartbeat。可单传 `--scheduled-heartbeat` 独立运行。夹具用一个不存在的探针触发确定性的本地失败，并检查运行记录出现在 Panel。
 
 For paired performance measurements, build the prior and restored Web packages and pass both to the same fixture. Each width uses one disposable Gateway, eight disabled jobs with 20 scripted history rows each, and one paired Chromium context. The fixture alternates build order across 15 pairs and marks the first three as warmups in `overview-benchmark.json`. / 配对性能测量需要构建基线和恢复版 Web 包。每个宽度共用同一个临时 Gateway、同一个已配对的 Chromium 会话，以及八个各有 20 条运行记录的停用任务。夹具交替运行 15 对样本，并在 `overview-benchmark.json` 中标记前三对热身样本。
 
@@ -141,6 +143,8 @@ PYTHONPATH="$native_site" uv run --no-project --with websockets --python "$nativ
   python qa/nsh_s2_shell/verify_loop_wakeups_native_linux.py \
   --server "$server" --shell target/debug/aleph-nsh-shell --out /tmp/session-wakeup-native-qa
 ```
+
+Add `--scheduled-tasks` and choose a fresh output directory to exercise Cron and Heartbeat alongside Session Wakeups in the same native window. / 用新输出目录并加 `--scheduled-tasks`，在同一原生窗口中验证 Cron、Heartbeat 和会话唤醒。
 
 [macOS native QA prompt](../../docs/superpowers/prompts/2026-12-03-session-wakeups-macos.md) · [Windows native QA prompt](../../docs/superpowers/prompts/2026-12-03-session-wakeups-windows.md)
 
