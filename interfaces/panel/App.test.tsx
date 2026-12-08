@@ -9659,7 +9659,7 @@ test("inline filter keeps Chat scoped and preserves the selected conversation", 
       session_key: (params as { session_key: string }).session_key, messages: [], active_run: null,
     }),
   });
-  const app = await openPanel({ storage: {}, host: { handlers } });
+  const app = await openPanel({ storage: {}, host: { handlers }, clock: {}, reducedMotion: true });
   const filter = "label:Search conversations";
   await app.waitFor("label:Agent for new conversations: Main Agent");
   await app.waitFor(`label:Open chat ${fallback}`);
@@ -9974,7 +9974,8 @@ test("Chat Design captures stay in the originating draft and send through image 
       }
     },
   });
-  const app = await openChat({ ...handlers, "aleph.connection": () => ({ ...CONNECTED, native_browser_workspace: true }) });
+  const app = await openChat({ ...handlers, "aleph.connection": () => ({ ...CONNECTED, native_browser_workspace: true }) },
+    { clock: {}, reducedMotion: true });
   await app.setViewport(1320, 844);
   const openPreview = async () => {
     await app.press("Prototype preview");
@@ -10567,7 +10568,7 @@ test("Chat Canvas first acknowledgement keeps pending text edits and unsent atta
     "canvas.apply": () => ({ revision: ++revision }),
     "chat.send": async () => { await held; return { session_key: "s-1", run_id: "r-1", streaming: true }; },
   });
-  const app = await openPanel({ host: { handlers } });
+  const app = await openPanel({ host: { handlers }, clock: {}, reducedMotion: true });
   await openModuleTab(app, "Chat");
   await app.type("label:Message", "ordinary draft");
   app.onPick(() => [{ name: "ordinary.txt", type: "text/plain", data: new Uint8Array([65]) }]);
@@ -12322,7 +12323,7 @@ for (const platform of ["macos", "web"] as const) test(`${platform === "macos" ?
       think_levels: [{ id: "high" }], memory_modes: [{ id: "off" }],
     }),
   });
-  const app = await openChat(handlers, { platform });
+  const app = await openChat(handlers, { platform, clock: {}, reducedMotion: true });
   await app.press("label:Start new conversation");
   await app.type("label:Message", "Choose settings and send this attachment");
   app.onPick(() => [{ name: "fixture.txt", type: "text/plain", data: new Uint8Array([65, 66]) }]);
@@ -13130,7 +13131,7 @@ for (const remountBeforeAck of [false, true]) test(`Chat transfers the Canvas-fi
     "canvas.apply": () => ({ revision: ++revision }),
     "chat.send": async () => { await held; return { session_key: "s-1", run_id: "r-1", streaming: true }; },
   });
-  const app = await openPanel({ host: { handlers } });
+  const app = await openPanel({ host: { handlers }, clock: {}, reducedMotion: true });
   await openModuleTab(app, "Chat");
   await app.type("label:Message", "ordinary draft");
   app.onPick(() => [{ name: "ordinary.txt", type: "text/plain", data: new Uint8Array([65]) }]);
@@ -13177,7 +13178,7 @@ for (const targetText of ["", "independent target draft"]) test(`Chat acknowledg
     await held;
     return { session_key: "s-1", run_id: "r-1", streaming: true };
   } });
-  const app = await openPanel({ host: { handlers } });
+  const app = await openPanel({ host: { handlers }, clock: {}, reducedMotion: true });
   await openModuleTab(app, "Chat");
   await app.type("label:Message", "submitted");
   const submitted = app.press("Send");
