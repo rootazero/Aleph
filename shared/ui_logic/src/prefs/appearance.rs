@@ -1,150 +1,217 @@
 //! Panel appearance values and NSH theme tokens.
 //!
-//! Storage names retain compatibility with the retired Leptos Panel.
+//! The Panel paints one of ten "altitude" gradients behind translucent panes.
+//! Each altitude is a constant table (four gradient stops plus the surface
+//! colours derived from them), and `theme_tokens` turns the chosen light and
+//! dark altitudes into one NSH theme carrying both colour schemes.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
 use crate::transcript::SemanticColor;
 
-/// Light/dark surface family.
+/// Which colour scheme the Panel shows. `System` follows the OS natively.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum ThemeMode {
+pub enum Scheme {
     #[default]
     System,
     Light,
     Dark,
-    #[serde(alias = "translucent")]
-    Glass,
 }
 
-impl ThemeMode {
-    pub const ALL: [Self; 4] = [Self::System, Self::Light, Self::Dark, Self::Glass];
-
-    /// `localStorage` value, or `None` for `System` (which clears the key).
-    #[must_use]
-    pub const fn storage_value(self) -> Option<&'static str> {
-        match self {
-            Self::System => None,
-            Self::Light => Some("light"),
-            Self::Dark => Some("dark"),
-            Self::Glass => Some("glass"),
-        }
-    }
-
-    #[must_use]
-    pub fn from_storage(raw: Option<&str>) -> Self {
-        match raw {
-            Some("light") => Self::Light,
-            Some("dark") => Self::Dark,
-            Some("glass" | "translucent") => Self::Glass,
-            _ => Self::System,
-        }
-    }
+/// Altitudes bright enough to carry dark text: the light scheme's grounds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LightAltitude {
+    Sunrise,
+    #[default]
+    CloudLine,
+    Cruising,
 }
 
-/// Accent colour. `Mauve` is the base palette.
+/// Altitudes deep enough to carry light text: the dark scheme's grounds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DarkAltitude {
+    Stratosphere,
+    KarmanLine,
+    LowOrbit,
+    Pleiades,
+    OrionNebula,
+    #[default]
+    Andromeda,
+    EdgeOfLight,
+}
+
+/// How much of the ground shows through the panes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum Accent {
+pub enum Translucency {
+    Solid,
     #[default]
-    Mauve,
-    Ocean,
-    Forest,
-    Sunset,
-    Rose,
+    Frosted,
+    Clear,
 }
 
-/// The colours a palette contributes per colour scheme.
+/// Whether the renderer blurs what lies behind a pane. Without blur the
+/// ground's detail competes with text, so panes become more opaque.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AccentPalette {
-    /// Primary action colour (`--color-primary` in the Leptos stylesheet).
+pub enum Backdrop {
+    Blurred,
+    Unblurred,
+}
+
+/// One altitude's constant colours, all `#RRGGBB`.
+///
+/// `stops` are the reference gradient, top to bottom (180°). The surface
+/// colours were derived from them offline and are held by the contrast test:
+/// light panes are white; dark panes are the bottom stop mixed 62 % toward
+/// `#05070F`; `primary` and `muted_foreground` keep the hue of the most
+/// chromatic stop (OKLCH) at the lightness that clears contrast over every
+/// translucency.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AltitudeColors {
+    pub name: &'static str,
+    pub height: &'static str,
+    pub stops: [&'static str; 4],
+    pub pane: &'static str,
+    pub foreground: &'static str,
+    pub muted_foreground: &'static str,
     pub primary: &'static str,
-    /// Selected-row tint (`--color-sidebar-active` in the Leptos stylesheet).
-    pub selected: &'static str,
-    /// Text drawn on the primary colour, chosen per palette so the pair
-    /// reaches the 4.5:1 contrast normal text needs.
     pub on_primary: &'static str,
 }
 
-/// Near-white text for a dark primary colour.
-const LIGHT_TEXT: &str = "oklch(0.985 0 0)";
-/// Near-black text for a light primary colour.
-const DARK_TEXT: &str = "oklch(0.205 0 0)";
+const LIGHT_PANE: &str = "#FFFFFF";
+const LIGHT_INK: &str = "#16181D";
+const DARK_INK: &str = "#F2F5FA";
+/// Text on the light primaries of the dark altitudes.
+const NIGHT_INK: &str = "#0B1020";
 
-impl Accent {
-    pub const ALL: [Self; 5] = [
-        Self::Mauve,
-        Self::Ocean,
-        Self::Forest,
-        Self::Sunset,
-        Self::Rose,
+impl LightAltitude {
+    pub const ALL: [Self; 3] = [Self::Sunrise, Self::CloudLine, Self::Cruising];
+
+    #[must_use]
+    pub const fn colors(self) -> &'static AltitudeColors {
+        match self {
+            Self::Sunrise => &AltitudeColors {
+                name: "Sunrise",
+                height: "0 m",
+                stops: ["#FEE2CE", "#FDD2C7", "#FCA3A4", "#E78DA5"],
+                pane: LIGHT_PANE,
+                foreground: LIGHT_INK,
+                muted_foreground: "#6E5B5F",
+                primary: "#AF5570",
+                on_primary: "#FFFFFF",
+            },
+            Self::CloudLine => &AltitudeColors {
+                name: "Cloud Line",
+                height: "2 km",
+                stops: ["#B7E3FB", "#ABE0FD", "#B7CAFA", "#E4C3EA"],
+                pane: LIGHT_PANE,
+                foreground: LIGHT_INK,
+                muted_foreground: "#636978",
+                primary: "#556FBA",
+                on_primary: "#FFFFFF",
+            },
+            Self::Cruising => &AltitudeColors {
+                name: "Cruising",
+                height: "11 km",
+                stops: ["#64C5FC", "#59BEFD", "#4B9EF4", "#3A86EB"],
+                pane: LIGHT_PANE,
+                foreground: LIGHT_INK,
+                muted_foreground: "#4E5865",
+                primary: "#2B6CC3",
+                on_primary: "#FFFFFF",
+            },
+        }
+    }
+}
+
+impl DarkAltitude {
+    pub const ALL: [Self; 7] = [
+        Self::Stratosphere,
+        Self::KarmanLine,
+        Self::LowOrbit,
+        Self::Pleiades,
+        Self::OrionNebula,
+        Self::Andromeda,
+        Self::EdgeOfLight,
     ];
 
-    /// Stable id used for both the `data-accent` attribute and persistence.
     #[must_use]
-    pub const fn id(self) -> &'static str {
+    pub const fn colors(self) -> &'static AltitudeColors {
         match self {
-            Self::Mauve => "mauve",
-            Self::Ocean => "ocean",
-            Self::Forest => "forest",
-            Self::Sunset => "sunset",
-            Self::Rose => "rose",
-        }
-    }
-
-    /// Representative swatch colour (oklch) for UI previews.
-    #[must_use]
-    pub const fn swatch(self) -> &'static str {
-        match self {
-            Self::Mauve => "oklch(0.60 0.13 310)",
-            Self::Ocean => "oklch(0.58 0.13 250)",
-            Self::Forest => "oklch(0.55 0.12 150)",
-            Self::Sunset => "oklch(0.66 0.135 60)",
-            Self::Rose => "oklch(0.62 0.15 15)",
-        }
-    }
-
-    /// `localStorage` value, or `None` for `Mauve` (which clears the key).
-    #[must_use]
-    pub const fn storage_value(self) -> Option<&'static str> {
-        match self {
-            Self::Mauve => None,
-            other => Some(other.id()),
-        }
-    }
-
-    #[must_use]
-    pub fn from_storage(raw: Option<&str>) -> Self {
-        match raw {
-            Some("ocean") => Self::Ocean,
-            Some("forest") => Self::Forest,
-            Some("sunset") => Self::Sunset,
-            Some("rose") => Self::Rose,
-            _ => Self::Mauve,
-        }
-    }
-
-    /// Palette colours for the light (`dark == false`) or dark scheme.
-    #[must_use]
-    pub const fn palette(self, dark: bool) -> AccentPalette {
-        let (primary, selected, on_primary) = match (self, dark) {
-            (Self::Mauve, false) => ("oklch(0.55 0.120 310)", "oklch(0.95 0.015 310)", LIGHT_TEXT),
-            (Self::Mauve, true) => ("oklch(0.65 0.120 310)", "oklch(0.22 0.035 310)", DARK_TEXT),
-            (Self::Ocean, false) => ("oklch(0.55 0.130 250)", "oklch(0.95 0.022 250)", LIGHT_TEXT),
-            (Self::Ocean, true) => ("oklch(0.68 0.130 250)", "oklch(0.24 0.040 250)", DARK_TEXT),
-            (Self::Forest, false) => ("oklch(0.53 0.115 150)", "oklch(0.95 0.022 150)", LIGHT_TEXT),
-            (Self::Forest, true) => ("oklch(0.66 0.120 150)", "oklch(0.24 0.038 150)", DARK_TEXT),
-            (Self::Sunset, false) => ("oklch(0.62 0.135 60)", "oklch(0.95 0.025 60)", DARK_TEXT),
-            (Self::Sunset, true) => ("oklch(0.74 0.135 65)", "oklch(0.26 0.040 65)", DARK_TEXT),
-            (Self::Rose, false) => ("oklch(0.57 0.150 15)", "oklch(0.95 0.025 15)", LIGHT_TEXT),
-            (Self::Rose, true) => ("oklch(0.70 0.150 15)", "oklch(0.25 0.045 15)", DARK_TEXT),
-        };
-        AccentPalette {
-            primary,
-            selected,
-            on_primary,
+            Self::Stratosphere => &AltitudeColors {
+                name: "Stratosphere",
+                height: "50 km",
+                stops: ["#6F96F0", "#628DEC", "#626ACE", "#4854B7"],
+                pane: "#1E244F",
+                foreground: DARK_INK,
+                muted_foreground: "#C2C7D8",
+                primary: "#A3B8FF",
+                on_primary: NIGHT_INK,
+            },
+            Self::KarmanLine => &AltitudeColors {
+                name: "Kármán Line",
+                height: "100 km",
+                stops: ["#21569E", "#174A8D", "#123E82", "#0D306F"],
+                pane: "#081733",
+                foreground: DARK_INK,
+                muted_foreground: "#949FAE",
+                primary: "#5D94E1",
+                on_primary: NIGHT_INK,
+            },
+            Self::LowOrbit => &AltitudeColors {
+                name: "Low Orbit",
+                height: "400 km",
+                stops: ["#1C458E", "#113B7D", "#102C6A", "#0E235E"],
+                pane: "#08122D",
+                foreground: DARK_INK,
+                muted_foreground: "#8C95A5",
+                primary: "#5C8AD9",
+                on_primary: NIGHT_INK,
+            },
+            Self::Pleiades => &AltitudeColors {
+                name: "Pleiades",
+                height: "444 ly",
+                stops: ["#443784", "#322B71", "#252266", "#1C1B5A"],
+                pane: "#0E0F2C",
+                foreground: DARK_INK,
+                muted_foreground: "#9191A2",
+                primary: "#867ED2",
+                on_primary: NIGHT_INK,
+            },
+            Self::OrionNebula => &AltitudeColors {
+                name: "Orion Nebula",
+                height: "1,344 ly",
+                stops: ["#5C3976", "#4E2F6A", "#2A1E56", "#1D164D"],
+                pane: "#0E0D27",
+                foreground: DARK_INK,
+                muted_foreground: "#98909F",
+                primary: "#A177C3",
+                on_primary: NIGHT_INK,
+            },
+            Self::Andromeda => &AltitudeColors {
+                name: "Andromeda",
+                height: "2.5 Mly",
+                stops: ["#283167", "#19234F", "#0A1845", "#061242"],
+                pane: "#050B22",
+                foreground: DARK_INK,
+                muted_foreground: "#868B9B",
+                primary: "#6B7CC9",
+                on_primary: NIGHT_INK,
+            },
+            Self::EdgeOfLight => &AltitudeColors {
+                name: "Edge of Light",
+                height: "13.8 Bly",
+                stops: ["#0D1D46", "#051333", "#02102F", "#000B29"],
+                pane: "#030919",
+                foreground: DARK_INK,
+                muted_foreground: "#7C8493",
+                primary: "#5E7FC9",
+                on_primary: NIGHT_INK,
+            },
         }
     }
 }
@@ -194,15 +261,7 @@ impl FontScale {
         }
     }
 
-    /// `localStorage` value, or `None` for the default (clears the key).
-    #[must_use]
-    pub const fn storage_value(self) -> Option<&'static str> {
-        match self {
-            Self::Default => None,
-            other => Some(other.css_value()),
-        }
-    }
-
+    /// Read the browser Panel's stored multiplier; anything else is the default.
     #[must_use]
     pub fn from_storage(raw: Option<&str>) -> Self {
         match raw {
@@ -260,15 +319,7 @@ impl Roundness {
         }
     }
 
-    /// `localStorage` value, or `None` for the default (clears the key).
-    #[must_use]
-    pub const fn storage_value(self) -> Option<&'static str> {
-        match self {
-            Self::Default => None,
-            other => Some(other.css_value()),
-        }
-    }
-
+    /// Read the browser Panel's stored multiplier; anything else is the default.
     #[must_use]
     pub fn from_storage(raw: Option<&str>) -> Self {
         match raw {
@@ -304,15 +355,7 @@ impl Density {
         }
     }
 
-    /// `localStorage` value, or `None` for the default (clears the key).
-    #[must_use]
-    pub const fn storage_value(self) -> Option<&'static str> {
-        match self {
-            Self::Compact => None,
-            other => Some(other.css_value()),
-        }
-    }
-
+    /// Read the browser Panel's stored multiplier; anything else is the default.
     #[must_use]
     pub fn from_storage(raw: Option<&str>) -> Self {
         match raw {
@@ -331,155 +374,237 @@ pub enum PixelCompanion {
     Off,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Material {
-    Luxe,
-    Liquid,
-    Aurora,
-}
-
 /// Appearance preferences stored by the Panel.
+///
+/// Reading goes through [`StoredAppearance`], which also accepts round two's
+/// `mode` / `material` / `accent` fields under the same storage version.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
+#[serde(rename_all = "camelCase", from = "StoredAppearance")]
 pub struct Appearance {
-    #[serde(default, deserialize_with = "stored_theme_mode")]
-    pub mode: ThemeMode,
-    #[serde(
-        default,
-        deserialize_with = "stored_material",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub material: Option<Material>,
-    pub accent: Accent,
+    pub scheme: Scheme,
+    pub light: LightAltitude,
+    pub dark: DarkAltitude,
+    pub translucency: Translucency,
     pub font_scale: FontScale,
     pub roundness: Roundness,
     pub density: Density,
     pub pixel_companion: PixelCompanion,
 }
 
-fn stored_theme_mode<'de, D: serde::Deserializer<'de>>(input: D) -> Result<ThemeMode, D::Error> {
-    let value = Value::deserialize(input)?;
-    Ok(ThemeMode::from_storage(value.as_str()))
+/// Every field an `appearance` object has ever carried. New fields win over
+/// legacy ones; an unknown value of a current field fails the read (the
+/// caller reports corrupt preferences), while legacy fields are lenient.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct StoredAppearance {
+    scheme: Option<Scheme>,
+    light: Option<LightAltitude>,
+    dark: Option<DarkAltitude>,
+    translucency: Option<Translucency>,
+    font_scale: FontScale,
+    roundness: Roundness,
+    density: Density,
+    pixel_companion: PixelCompanion,
+    /// Round two's `system | light | dark | glass` (`translucent` before it).
+    mode: Option<Value>,
+    /// Round two's surface finish: `luxe | liquid | aurora`.
+    material: Option<Value>,
+    // Round two's `accent` is dropped: the accent now belongs to the altitude.
 }
 
-fn stored_material<'de, D: serde::Deserializer<'de>>(
-    input: D,
-) -> Result<Option<Material>, D::Error> {
-    Ok(serde_json::from_value(Value::deserialize(input)?).ok())
+impl From<StoredAppearance> for Appearance {
+    fn from(stored: StoredAppearance) -> Self {
+        let mode = stored.mode.as_ref().and_then(Value::as_str);
+        let glass = matches!(mode, Some("glass" | "translucent"));
+        let legacy_scheme = match mode {
+            Some("light") => Scheme::Light,
+            Some("dark" | "glass" | "translucent") => Scheme::Dark,
+            _ => Scheme::System,
+        };
+        let legacy_translucency = match stored.material.as_ref().and_then(Value::as_str) {
+            Some("luxe") => Some(Translucency::Frosted),
+            Some("liquid" | "aurora") => Some(Translucency::Clear),
+            _ => glass.then_some(Translucency::Clear),
+        };
+        let legacy_dark = if glass {
+            DarkAltitude::Pleiades
+        } else {
+            DarkAltitude::default()
+        };
+        Self {
+            scheme: stored.scheme.unwrap_or(legacy_scheme),
+            light: stored.light.unwrap_or_default(),
+            dark: stored.dark.unwrap_or(legacy_dark),
+            translucency: stored
+                .translucency
+                .or(legacy_translucency)
+                .unwrap_or_default(),
+            font_scale: stored.font_scale,
+            roundness: stored.roundness,
+            density: stored.density,
+            pixel_companion: stored.pixel_companion,
+        }
+    }
+}
+
+/// Pane opacity when the renderer cannot blur the ground behind it.
+const UNBLURRED_PANE_FLOOR: u8 = 0xE6;
+/// Floating surfaces (menus, dialogs) stay nearly opaque over any content.
+const FLOAT_ALPHA: u8 = 0xF2;
+/// How much more opaque a raised card is than the pane it sits on.
+const RAISED_ALPHA_STEP: u8 = 0x14;
+/// How far a raised surface's colour moves toward white.
+const RAISED_LIFT: f32 = 0.06;
+
+impl Translucency {
+    /// The pane's alpha byte for this translucency on this renderer.
+    #[must_use]
+    pub const fn pane_alpha(self, backdrop: Backdrop) -> u8 {
+        match (self, backdrop) {
+            (Self::Solid, _) => 0xFF,
+            (_, Backdrop::Unblurred) => UNBLURRED_PANE_FLOOR,
+            (Self::Frosted, Backdrop::Blurred) => 0xC7,
+            (Self::Clear, Backdrop::Blurred) => 0x9E,
+        }
+    }
+}
+
+/// An opaque sRGB colour, for deriving tokens from the altitude table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Rgb([u8; 3]);
+
+impl Rgb {
+    const WHITE: Self = Self([0xFF; 3]);
+
+    /// Parse a `#RRGGBB` constant from the altitude table.
+    fn parse(hex: &str) -> Self {
+        let channel = |at: usize| {
+            u8::from_str_radix(&hex[at..at + 2], 16).expect("altitude colours are #RRGGBB")
+        };
+        Self([channel(1), channel(3), channel(5)])
+    }
+
+    /// This colour moved `share` (0 to 1) of the way toward `toward`.
+    fn mix(self, toward: Self, share: f32) -> Self {
+        Self(std::array::from_fn(|index| {
+            let from = f32::from(self.0[index]);
+            let to = f32::from(toward.0[index]);
+            // The result stays between two bytes, so the cast cannot truncate.
+            (from + (to - from) * share).round() as u8
+        }))
+    }
+
+    /// `top` at `alpha` composited over this colour.
+    fn under(self, top: Self, alpha: u8) -> Self {
+        self.mix(top, f32::from(alpha) / 255.0)
+    }
+
+    fn hex(self) -> String {
+        let [red, green, blue] = self.0;
+        format!("#{red:02X}{green:02X}{blue:02X}")
+    }
+
+    fn with_alpha(self, alpha: u8) -> String {
+        format!("{}{alpha:02X}", self.hex())
+    }
 }
 
 /// NSH default corner radius, in rem. Roundness multiplies it.
 const BASE_RADIUS_REM: f32 = 0.625;
 
-/// The NSH `setTheme` payload for `appearance`: a partial theme over the
-/// shadcn tokens, carrying both colour schemes so switching light/dark needs
-/// no second call. Mode itself is applied through `setColorScheme`.
+/// The NSH `setTheme` payload for `appearance`: a partial theme carrying the
+/// light altitude in `light` and the dark altitude in `dark`, so following
+/// the system scheme needs no second call. The scheme itself is applied
+/// through `setColorScheme`.
 #[must_use]
-pub fn theme_tokens(appearance: &Appearance) -> Value {
+pub fn theme_tokens(appearance: &Appearance, backdrop: Backdrop) -> Value {
     let radius = BASE_RADIUS_REM * appearance.roundness.factor();
-    let mut light = scheme_tokens(appearance.accent.palette(false), false);
-    let mut dark = scheme_tokens(appearance.accent.palette(true), true);
-    if appearance.mode == ThemeMode::Glass {
-        dark.as_object_mut()
-            .expect("scheme tokens are an object")
-            .extend([
-                ("background".into(), json!("#15152b")),
-                ("foreground".into(), json!("#eeeefa")),
-                ("sidebar".into(), json!("#20213b")),
-                ("sidebar-foreground".into(), json!("#eeeefa")),
-                ("popover".into(), json!("#292a47")),
-                ("popover-foreground".into(), json!("#eeeefa")),
-                ("card".into(), json!("#21223d")),
-                ("card-foreground".into(), json!("#eeeefa")),
-                ("muted".into(), json!("#31324f")),
-                ("muted-foreground".into(), json!("#b7b8d5")),
-                ("border".into(), json!("#414264")),
-                ("sidebar-border".into(), json!("#414264")),
-            ]);
-    }
-    if let Some(material) = appearance.material {
-        apply_material(&mut light, material, false);
-        apply_material(&mut dark, material, true);
-    }
-    // Keep interactive surfaces in the same palette as their surrounding chrome.
-    for tokens in [&mut light, &mut dark] {
-        tokens["accent"] = tokens["muted"].clone();
-        tokens["input"] = tokens["border"].clone();
-    }
+    let translucency = appearance.translucency;
     json!({
         "cssVars": {
             "theme": { "radius": format!("{radius}rem") },
-            "light": light,
-            "dark": dark,
+            "light": scheme_tokens(appearance.light.colors(), false, translucency, backdrop),
+            "dark": scheme_tokens(appearance.dark.colors(), true, translucency, backdrop),
         }
     })
 }
 
-fn apply_material(tokens: &mut Value, material: Material, dark: bool) {
-    // Use solid sRGB surfaces for NSH renderers without backdrop compositing.
-    let [background, sidebar, card, popover, muted, border] = match (material, dark) {
-        (Material::Luxe, false) => [
-            "#f7f5f9", "#f0ecf4", "#fcfbfd", "#fefcff", "#ebe7f0", "#dcd6e4",
-        ],
-        (Material::Liquid, false) => [
-            "#f3f1f9", "#e9e7f7", "#f8f7ff", "#fcfbff", "#e6e3f3", "#d3cbe8",
-        ],
-        (Material::Aurora, false) => [
-            "#faf2f8", "#f3e6f1", "#fdf8fc", "#fffafe", "#f0e1ed", "#e3cfe0",
-        ],
-        (Material::Luxe, true) => [
-            "#191724", "#242133", "#2d293d", "#353044", "#363245", "#454052",
-        ],
-        (Material::Liquid, true) => [
-            "#171429", "#201c36", "#282442", "#332e4c", "#352e50", "#4c4268",
-        ],
-        (Material::Aurora, true) => [
-            "#211526", "#2f1d35", "#3a2540", "#452d4c", "#462e49", "#5c4360",
-        ],
+fn scheme_tokens(
+    colors: &AltitudeColors,
+    dark: bool,
+    translucency: Translucency,
+    backdrop: Backdrop,
+) -> Value {
+    let stops = colors.stops.map(Rgb::parse);
+    let pane = Rgb::parse(colors.pane);
+    let foreground = Rgb::parse(colors.foreground);
+    let primary = Rgb::parse(colors.primary);
+    let pane_alpha = translucency.pane_alpha(backdrop);
+    let raised = pane.mix(Rgb::WHITE, RAISED_LIFT);
+    let raised_alpha = pane_alpha.saturating_add(RAISED_ALPHA_STEP);
+    let float_alpha = if translucency == Translucency::Solid {
+        0xFF
+    } else {
+        FLOAT_ALPHA
     };
-    tokens
-        .as_object_mut()
-        .expect("scheme tokens are an object")
-        .extend(
-            [
-                ("background", background),
-                ("sidebar", sidebar),
-                ("card", card),
-                ("popover", popover),
-                ("muted", muted),
-                ("border", border),
-                ("sidebar-border", border),
-            ]
-            .map(|(name, color)| (name.into(), json!(color))),
-        );
-}
+    // Opaque stand-ins for the title bar and older opaque surfaces: the pane
+    // as it shows over the top of the ground (sidebar) and its middle.
+    let sidebar = stops[0].under(pane, pane_alpha);
+    let background = stops[1].under(pane, pane_alpha);
+    let border_alpha = 0x1F;
 
-fn scheme_tokens(palette: AccentPalette, dark: bool) -> Value {
     let mut tokens = Map::new();
-    for name in ["primary", "sidebar-primary", "ring", "chart-1"] {
-        tokens.insert(name.to_owned(), Value::from(palette.primary));
+    let mut set = |name: &str, value: String| {
+        tokens.insert(name.to_owned(), Value::from(value));
+    };
+    for (index, stop) in stops.iter().enumerate() {
+        set(&format!("ground-{}", index + 1), stop.hex());
     }
-    tokens.insert("sidebar-accent".to_owned(), Value::from(palette.selected));
-    // Neutral workbench surfaces keep the saved accent distinct from the canvas.
-    for (name, light, dark_color) in [
-        ("background", "#faf9f6", "#11151d"),
-        ("sidebar", "#f1f0ec", "#0d1118"),
-        ("card", "#ffffff", "#181e29"),
-        ("popover", "#ffffff", "#1d2430"),
-        ("muted", "#ebeae5", "#202733"),
-        ("border", "#d9d8d1", "#303947"),
-        ("sidebar-border", "#d9d8d1", "#303947"),
-        ("muted-foreground", "#5e615f", "#a1adbe"),
+    set("pane", pane.with_alpha(pane_alpha));
+    set("pane-raised", raised.with_alpha(raised_alpha));
+    set("float", raised.with_alpha(float_alpha));
+    set(
+        "edge",
+        Rgb::WHITE.with_alpha(if dark { 0x24 } else { 0x99 }),
+    );
+    set(
+        "shade",
+        (if dark { "#00000040" } else { "#1B1F3B1F" }).to_owned(),
+    );
+
+    set("background", background.hex());
+    set("sidebar", sidebar.hex());
+    set(
+        "sidebar-border",
+        sidebar.under(foreground, border_alpha).hex(),
+    );
+    set("card", raised.with_alpha(raised_alpha));
+    set("popover", raised.with_alpha(float_alpha));
+    for name in ["muted", "accent"] {
+        set(name, foreground.with_alpha(0x14));
+    }
+    for name in ["border", "input"] {
+        set(name, foreground.with_alpha(border_alpha));
+    }
+    for name in [
+        "foreground",
+        "sidebar-foreground",
+        "card-foreground",
+        "popover-foreground",
+        "accent-foreground",
+        "sidebar-accent-foreground",
     ] {
-        tokens.insert(name.to_owned(), Value::from(if dark { dark_color } else { light }));
+        set(name, colors.foreground.to_owned());
     }
-    for name in ["foreground", "sidebar-foreground", "card-foreground", "popover-foreground", "accent-foreground"] {
-        tokens.insert(name.to_owned(), Value::from(if dark { "#f2f6f7" } else { "#18141b" }));
+    set("muted-foreground", colors.muted_foreground.to_owned());
+    for name in ["primary", "sidebar-primary", "ring", "chart-1"] {
+        set(name, colors.primary.to_owned());
     }
     for name in ["primary-foreground", "sidebar-primary-foreground"] {
-        tokens.insert(name.to_owned(), Value::from(palette.on_primary));
+        set(name, colors.on_primary.to_owned());
     }
+    set("sidebar-accent", primary.with_alpha(0x2E));
+
     for (role, light, dark_color) in [
         (SemanticColor::Dim, "#526070", "#a7b0bd"),
         (SemanticColor::ToolPending, "#526070", "#a7b0bd"),
@@ -490,22 +615,22 @@ fn scheme_tokens(palette: AccentPalette, dark: bool) -> Value {
         (SemanticColor::DiffCtx, "#324154", "#d0d9e5"),
         (SemanticColor::DiffGutter, "#526070", "#a7b0bd"),
     ] {
-        tokens.insert(
-            role.css_var()[2..].to_owned(),
-            Value::from(if dark { dark_color } else { light }),
+        set(
+            &role.css_var()[2..],
+            (if dark { dark_color } else { light }).to_owned(),
         );
     }
-    tokens.insert(
-        SemanticColor::ToolRunning.css_var()[2..].to_owned(),
-        Value::from(palette.primary),
+    set(
+        &SemanticColor::ToolRunning.css_var()[2..],
+        colors.primary.to_owned(),
     );
     for (role, light, dark_color) in [
         (SemanticColor::DiffAdd, "#e8f5ed", "#163429"),
         (SemanticColor::DiffDel, "#faeaec", "#3b222a"),
     ] {
-        tokens.insert(
-            format!("{}-bg", &role.css_var()[2..]),
-            Value::from(if dark { dark_color } else { light }),
+        set(
+            &format!("{}-bg", &role.css_var()[2..]),
+            (if dark { dark_color } else { light }).to_owned(),
         );
     }
     Value::Object(tokens)
@@ -515,55 +640,248 @@ fn scheme_tokens(palette: AccentPalette, dark: bool) -> Value {
 mod tests {
     use super::*;
 
+    const TRANSLUCENCIES: [Translucency; 3] = [
+        Translucency::Solid,
+        Translucency::Frosted,
+        Translucency::Clear,
+    ];
+    const BACKDROPS: [Backdrop; 2] = [Backdrop::Blurred, Backdrop::Unblurred];
+
+    /// Every altitude with the scheme it fills and the tokens it produces.
+    fn every_altitude(
+        translucency: Translucency,
+        backdrop: Backdrop,
+    ) -> Vec<(&'static str, &'static AltitudeColors, Value)> {
+        let mut out = Vec::new();
+        for light in LightAltitude::ALL {
+            let appearance = Appearance {
+                light,
+                translucency,
+                ..Appearance::default()
+            };
+            let tokens = theme_tokens(&appearance, backdrop)["cssVars"]["light"].clone();
+            out.push(("light", light.colors(), tokens));
+        }
+        for dark in DarkAltitude::ALL {
+            let appearance = Appearance {
+                dark,
+                translucency,
+                ..Appearance::default()
+            };
+            let tokens = theme_tokens(&appearance, backdrop)["cssVars"]["dark"].clone();
+            out.push(("dark", dark.colors(), tokens));
+        }
+        out
+    }
+
+    /// `#RRGGBB` or `#RRGGBBAA` as channels 0..=255 and alpha 0..=1.
+    fn parse(color: &str) -> ([f64; 3], f64) {
+        let byte = |at: usize| f64::from(u8::from_str_radix(&color[at..at + 2], 16).unwrap());
+        let alpha = if color.len() == 9 {
+            byte(7) / 255.0
+        } else {
+            1.0
+        };
+        ([byte(1), byte(3), byte(5)], alpha)
+    }
+
+    fn over(top: &str, bottom: [f64; 3]) -> [f64; 3] {
+        let (channels, alpha) = parse(top);
+        std::array::from_fn(|index| channels[index] * alpha + bottom[index] * (1.0 - alpha))
+    }
+
+    /// WCAG relative luminance.
+    fn luminance(channels: [f64; 3]) -> f64 {
+        let linear = |value: f64| {
+            let value = value / 255.0;
+            if value <= 0.040_45 {
+                value / 12.92
+            } else {
+                ((value + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * linear(channels[0]) + 0.7152 * linear(channels[1]) + 0.0722 * linear(channels[2])
+    }
+
+    fn contrast(first: [f64; 3], second: [f64; 3]) -> f64 {
+        let (first, second) = (luminance(first), luminance(second));
+        (first.max(second) + 0.05) / (first.min(second) + 0.05)
+    }
+
+    /// Report the contrast of each text role over every surface and stop.
+    fn worst_ratios(
+        colors: &AltitudeColors,
+        tokens: &Value,
+        mut report: impl FnMut(&str, &str, &str, f64),
+    ) {
+        for surface in ["pane", "pane-raised", "float"] {
+            let fill = tokens[surface].as_str().unwrap();
+            for stop in colors.stops {
+                let shown = over(fill, parse(stop).0);
+                for role in ["foreground", "muted-foreground", "primary"] {
+                    let ratio = contrast(parse(tokens[role].as_str().unwrap()).0, shown);
+                    report(surface, stop, role, ratio);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn altitude_stops_match_the_reference_table() {
+        assert_eq!(
+            LightAltitude::CloudLine.colors().stops,
+            ["#B7E3FB", "#ABE0FD", "#B7CAFA", "#E4C3EA"]
+        );
+        assert_eq!(DarkAltitude::EdgeOfLight.colors().stops[3], "#000B29");
+        assert_eq!(DarkAltitude::Stratosphere.colors().stops[0], "#6F96F0");
+        assert_eq!(LightAltitude::ALL.len(), 3);
+        assert_eq!(DarkAltitude::ALL.len(), 7);
+    }
+
+    #[test]
+    fn surfaces_reach_contrast_for_every_altitude_translucency_and_backdrop() {
+        let mut failures = Vec::new();
+        for translucency in TRANSLUCENCIES {
+            for backdrop in BACKDROPS {
+                for (_, colors, tokens) in every_altitude(translucency, backdrop) {
+                    worst_ratios(colors, &tokens, |surface, stop, role, ratio| {
+                        let minimum = match role {
+                            "foreground" => 4.5,
+                            "muted-foreground" | "primary" => 3.0,
+                            _ => unreachable!(),
+                        };
+                        if ratio < minimum {
+                            failures.push(format!(
+                                "{} {translucency:?} {backdrop:?} {surface} over {stop}: {role} {ratio:.2}:1",
+                                colors.name
+                            ));
+                        }
+                    });
+                    let on_primary = contrast(
+                        parse(tokens["primary-foreground"].as_str().unwrap()).0,
+                        parse(tokens["primary"].as_str().unwrap()).0,
+                    );
+                    if on_primary < 4.5 {
+                        failures.push(format!(
+                            "{} primary-foreground {on_primary:.2}:1",
+                            colors.name
+                        ));
+                    }
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    /// `cargo test -p shared-ui-logic contrast_report -- --ignored --nocapture`
+    #[test]
+    #[ignore = "prints the per-altitude minimum ratios for the run document"]
+    fn contrast_report() {
+        println!("| Altitude | Foreground | Secondary | Accent |");
+        println!("|---|---:|---:|---:|");
+        for (_, colors, _) in every_altitude(Translucency::Solid, Backdrop::Blurred) {
+            let mut lowest = [f64::MAX; 3];
+            for translucency in TRANSLUCENCIES {
+                for backdrop in BACKDROPS {
+                    let tokens = every_altitude(translucency, backdrop)
+                        .into_iter()
+                        .find(|(_, other, _)| other.name == colors.name)
+                        .unwrap()
+                        .2;
+                    worst_ratios(colors, &tokens, |_, _, role, ratio| {
+                        let slot = match role {
+                            "foreground" => 0,
+                            "muted-foreground" => 1,
+                            _ => 2,
+                        };
+                        lowest[slot] = lowest[slot].min(ratio);
+                    });
+                }
+            }
+            println!(
+                "| {} | {:.2} | {:.2} | {:.2} |",
+                colors.name, lowest[0], lowest[1], lowest[2]
+            );
+        }
+    }
+
+    #[test]
+    fn light_altitude_fills_light_and_dark_altitude_fills_dark() {
+        let appearance = Appearance {
+            light: LightAltitude::Sunrise,
+            dark: DarkAltitude::EdgeOfLight,
+            ..Appearance::default()
+        };
+        let vars = &theme_tokens(&appearance, Backdrop::Blurred)["cssVars"];
+        assert_eq!(vars["light"]["ground-1"], "#FEE2CE");
+        assert_eq!(vars["dark"]["ground-4"], "#000B29");
+        assert_eq!(vars["light"]["primary"], "#AF5570");
+        assert_eq!(vars["dark"]["primary"], "#5E7FC9");
+    }
+
+    #[test]
+    fn standard_tokens_stay_opaque_hex() {
+        let opaque = |value: &Value| {
+            let text = value.as_str().unwrap_or_default();
+            text.len() == 7
+                && text.starts_with('#')
+                && text[1..].chars().all(|c| c.is_ascii_hexdigit())
+        };
+        for translucency in TRANSLUCENCIES {
+            for backdrop in BACKDROPS {
+                for (scheme, colors, tokens) in every_altitude(translucency, backdrop) {
+                    for name in ["background", "sidebar", "sidebar-border"] {
+                        assert!(
+                            opaque(&tokens[name]),
+                            "{} {scheme} {name}: {}",
+                            colors.name,
+                            tokens[name]
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn unblurred_backdrop_raises_the_pane_floor() {
+        let clear = Translucency::Clear;
+        assert!(clear.pane_alpha(Backdrop::Unblurred) >= 0xE6);
+        assert!(clear.pane_alpha(Backdrop::Unblurred) > clear.pane_alpha(Backdrop::Blurred));
+        assert!(
+            Translucency::Frosted.pane_alpha(Backdrop::Blurred)
+                > clear.pane_alpha(Backdrop::Blurred)
+        );
+    }
+
+    #[test]
+    fn solid_panes_are_opaque() {
+        for backdrop in BACKDROPS {
+            for (_, colors, tokens) in every_altitude(Translucency::Solid, backdrop) {
+                for surface in ["pane", "pane-raised", "float"] {
+                    assert!(
+                        tokens[surface].as_str().unwrap().ends_with("FF"),
+                        "{} {surface}",
+                        colors.name
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn storage_values_roundtrip_for_all() {
-        for value in ThemeMode::ALL {
-            assert_eq!(ThemeMode::from_storage(value.storage_value()), value);
-        }
-        for value in Accent::ALL {
-            assert_eq!(Accent::from_storage(value.storage_value()), value);
-            assert_eq!(Accent::from_storage(Some(value.id())), value);
-        }
         for value in FontScale::ALL {
-            assert_eq!(FontScale::from_storage(value.storage_value()), value);
             assert_eq!(FontScale::from_storage(Some(value.css_value())), value);
         }
         for value in Roundness::ALL {
-            assert_eq!(Roundness::from_storage(value.storage_value()), value);
             assert_eq!(Roundness::from_storage(Some(value.css_value())), value);
         }
         for value in Density::ALL {
-            assert_eq!(Density::from_storage(value.storage_value()), value);
             assert_eq!(Density::from_storage(Some(value.css_value())), value);
         }
-    }
-
-    #[test]
-    fn defaults_clear_the_key_and_unknown_values_fall_back() {
-        assert_eq!(ThemeMode::System.storage_value(), None);
-        assert_eq!(Accent::Mauve.storage_value(), None);
-        assert_eq!(FontScale::Default.storage_value(), None);
-        assert_eq!(Roundness::Default.storage_value(), None);
-        assert_eq!(Density::Compact.storage_value(), None);
-        assert_eq!(ThemeMode::from_storage(Some("garbage")), ThemeMode::System);
-        assert_eq!(Accent::from_storage(Some("nope")), Accent::Mauve);
         assert_eq!(Density::from_storage(Some("garbage")), Density::Compact);
-        assert!(FontScale::Largest.storage_value().is_some());
-        assert!(Roundness::Sharp.storage_value().is_some());
-        assert!(Density::Spacious.storage_value().is_some());
-    }
-
-    #[test]
-    fn legacy_mode_values_load_glass() {
-        assert_eq!(
-            ThemeMode::from_storage(Some("glass")).storage_value(),
-            Some("glass")
-        );
-        assert_eq!(
-            ThemeMode::from_storage(Some("translucent")).storage_value(),
-            Some("glass")
-        );
-        assert_eq!(ThemeMode::ALL.len(), 4);
+        assert_eq!(FontScale::from_storage(None), FontScale::Default);
     }
 
     #[test]
@@ -577,33 +895,21 @@ mod tests {
     }
 
     #[test]
-    fn theme_tokens_emit_both_schemes() {
-        let ocean = Appearance {
-            accent: Accent::Ocean,
-            ..Appearance::default()
-        };
-        let tokens = theme_tokens(&ocean);
-        let vars = &tokens["cssVars"];
-        assert_eq!(vars["light"]["primary"], "oklch(0.55 0.130 250)");
-        assert_eq!(vars["dark"]["primary"], "oklch(0.68 0.130 250)");
-        assert_eq!(vars["light"]["sidebar-accent"], "oklch(0.95 0.022 250)");
-        assert_eq!(vars["light"]["primary-foreground"], LIGHT_TEXT);
-        assert_eq!(vars["dark"]["primary-foreground"], DARK_TEXT);
-        assert_eq!(vars["theme"]["radius"], "0.625rem");
-
-        let sharp = Appearance {
-            roundness: Roundness::Sharp,
-            ..Appearance::default()
-        };
-        assert_eq!(theme_tokens(&sharp)["cssVars"]["theme"]["radius"], "0rem");
-        let extra = Appearance {
-            roundness: Roundness::Extra,
-            ..Appearance::default()
-        };
-        assert_eq!(
-            theme_tokens(&extra)["cssVars"]["theme"]["radius"],
-            "1.25rem"
-        );
+    fn roundness_scales_the_radius() {
+        for (roundness, radius) in [
+            (Roundness::Sharp, "0rem"),
+            (Roundness::Default, "0.625rem"),
+            (Roundness::Extra, "1.25rem"),
+        ] {
+            let appearance = Appearance {
+                roundness,
+                ..Appearance::default()
+            };
+            assert_eq!(
+                theme_tokens(&appearance, Backdrop::Blurred)["cssVars"]["theme"]["radius"],
+                radius
+            );
+        }
     }
 
     #[test]
@@ -611,39 +917,9 @@ mod tests {
         let value = serde_json::to_value(Appearance::default()).unwrap();
         assert_eq!(
             value,
-            json!({"mode":"system","accent":"mauve","fontScale":"default","roundness":"default","density":"compact","pixelCompanion":"on"})
+            json!({"scheme":"system","light":"cloudLine","dark":"andromeda","translucency":"frosted","fontScale":"default","roundness":"default","density":"compact","pixelCompanion":"on"})
         );
-    }
-
-    /// WCAG relative luminance of an `oklch(L C h)` colour, clamped to sRGB.
-    fn luminance(oklch: &str) -> f64 {
-        let inner = oklch.trim_start_matches("oklch(").trim_end_matches(')');
-        let parts: Vec<f64> = inner
-            .split_whitespace()
-            .map(|part| part.parse().unwrap())
-            .collect();
-        let (lightness, chroma, hue) = (parts[0], parts[1], parts[2].to_radians());
-        let (a, b) = (chroma * hue.cos(), chroma * hue.sin());
-        let l = (lightness + 0.396_337_777_4 * a + 0.215_803_757_3 * b).powi(3);
-        let m = (lightness - 0.105_561_345_8 * a - 0.063_854_172_8 * b).powi(3);
-        let s = (lightness - 0.089_484_177_5 * a - 1.291_485_548_0 * b).powi(3);
-        let red = 4.076_741_662_1 * l - 3.307_711_591_3 * m + 0.230_969_929_2 * s;
-        let green = -1.268_438_004_6 * l + 2.609_757_401_1 * m - 0.341_319_396_5 * s;
-        let blue = -0.004_196_086_3 * l - 0.703_418_614_7 * m + 1.707_614_701_0 * s;
-        0.2126 * red.clamp(0.0, 1.0)
-            + 0.7152 * green.clamp(0.0, 1.0)
-            + 0.0722 * blue.clamp(0.0, 1.0)
-    }
-
-    #[test]
-    fn text_on_every_primary_reaches_normal_text_contrast() {
-        for accent in Accent::ALL {
-            for dark in [false, true] {
-                let palette = accent.palette(dark);
-                let (first, second) = (luminance(palette.primary), luminance(palette.on_primary));
-                let ratio = (first.max(second) + 0.05) / (first.min(second) + 0.05);
-                assert!(ratio >= 4.5, "{accent:?} dark={dark}: {ratio:.2}:1");
-            }
-        }
+        let back: Appearance = serde_json::from_value(value).unwrap();
+        assert_eq!(back, Appearance::default());
     }
 }

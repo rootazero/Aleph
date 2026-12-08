@@ -80,3 +80,24 @@ The runner uses a manual clock: a step advances through due timers and animation
 Real time per open-and-close cycle: runs of 35 and 5 cycles took 22.0 / 22.2 s and 3.4 / 3.4 s, so one cycle costs (22.1 − 3.4) / 30 ≈ 0.62 s, matching the virtual time. Round two's 64 ms was measured on a native host with a Gateway and is not comparable.
 
 每轮「打开 + 关闭」的真实耗时约 0.62 s，与虚拟时间一致。第二轮的 64 ms 在原生宿主和 Gateway 上测得，口径不同，不可比较。
+
+## Altitude contrast / 海拔对比度
+
+`cargo test -p shared-ui-logic contrast_report -- --ignored --nocapture` prints, per altitude, the lowest WCAG ratio of each text role over the pane, raised pane and float surfaces, composited over every one of the four gradient stops, for all three translucencies with and without backdrop blur (36 composites per role). The test `surfaces_reach_contrast_for_every_altitude_translucency_and_backdrop` fails the build below 4.5 : 1 for body text, 3 : 1 for secondary text and the accent, and 4.5 : 1 for text on the accent.
+
+`cargo test -p shared-ui-logic contrast_report -- --ignored --nocapture` 按海拔输出各文字角色的最低 WCAG 对比度：覆盖面板、抬升面板与浮层三种表面，分别合成在四个渐变色点上，三档透明度、有无背景模糊全部计入（每个角色 36 种合成）。守卫测试在正文低于 4.5 : 1、次要文字与强调色低于 3 : 1、强调色上文字低于 4.5 : 1 时失败。
+
+| Altitude / 海拔 | Body / 正文 | Secondary / 次要 | Accent / 强调 |
+|---|---:|---:|---:|
+| Sunrise | 12.97 | 4.61 | 3.52 |
+| Cloud Line | 14.86 | 4.60 | 4.02 |
+| Cruising | 11.34 | 4.61 | 3.32 |
+| Stratosphere | 7.10 | 4.60 | 4.01 |
+| Kármán Line | 11.40 | 4.65 | 4.03 |
+| Low Orbit | 12.69 | 4.59 | 4.02 |
+| Pleiades | 13.09 | 4.62 | 4.04 |
+| Orion Nebula | 13.01 | 4.62 | 4.02 |
+| Andromeda | 14.40 | 4.63 | 4.01 |
+| Edge of Light | 15.89 | 4.61 | 4.43 |
+
+Secondary text clears 4.5 : 1 on every altitude even though the guard only requires 3 : 1, so captions stay readable at the new 11 px size. / 次要文字在所有海拔上都超过 4.5 : 1（守卫只要求 3 : 1），新 11 px 说明文字仍清晰可读。
