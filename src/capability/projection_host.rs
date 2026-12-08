@@ -37,13 +37,13 @@ use crate::capability::diagnostic_control::{
     DiagnosticError, DiagnosticLifecycle, DiagnosticStatus,
 };
 use crate::capability::facade::{CapabilityChange, Cursor, Scope};
-use crate::capability::ownership::{OwnerGeneration, OwnershipChange, OwnershipTree};
+use crate::capability::ownership::{
+    OwnerGeneration, OwnershipChange, OwnershipTree, RegistrationToken,
+};
 use crate::capability::provider_registry::SkillPublication;
 use crate::capability::special::{CapabilityHandlerRegistry, SpecialPublication};
 use crate::capability::zahir_facade::{FacadeEntriesSnapshot, ZahirFacade};
 use crate::capability::{CapabilitySlot, MissingSemantics, SlotStatus};
-use crate::gateway::channel_registry::binding::ChannelBindingError;
-use crate::gateway::channel_registry::capability::{BoundCapabilityCut, ProjectedChannel};
 use crate::gateway::channel_registry::ChannelRegistry;
 use crate::sync_primitives::{Arc, AtomicBool, AtomicU64, Mutex, Ordering, PoisonError, Weak};
 use crate::tools::registry::{
@@ -557,13 +557,13 @@ impl ApplierTestGate {
     }
 }
 
-/// Shared host state, owned by [`ProjectionHost`] and the explicit lifecycle boundary.
 struct MountedChannels {
-    registry: Arc<ChannelRegistry>,
-    latest: tokio::sync::watch::Receiver<BoundCapabilityCut>,
-    task: JoinHandle<()>,
+    binding: RegistrationToken,
+    // Keep the same Channel service used by Gateway dispatch alive for this mount.
+    _registry: Arc<ChannelRegistry>,
 }
 
+/// Shared host state, owned by [`ProjectionHost`] and the explicit lifecycle boundary.
 struct HostInner {
     facade: Arc<ZahirFacade>,
     registry: ToolHandlerRegistry,
@@ -951,86 +951,27 @@ impl ProjectionHost {
         self.inner.facade.event_stream()
     }
 
-    /// Attach the Gateway's Channel source after its declarations are loaded.
-    pub async fn mount_channels(
-        &self,
-        registry: Arc<ChannelRegistry>,
-    ) -> Result<(), crate::AlephError> {
-        self.attach_channel_source(registry)
-            .await
-            .map_err(|error| crate::AlephError::other(error.to_string()))
-    }
-
-    async fn attach_channel_source(
-        &self,
-        registry: Arc<ChannelRegistry>,
-    ) -> Result<(), ChannelBindingError> {
-        let mut changes = registry.subscribe_bound_changes();
-        let mut ownership = self.inner.tree.subscribe_changes();
-        let (latest_sender, latest) =
-            tokio::sync::watch::channel(registry.bound_capability_cut().await);
+    /// Mount the one Channel service already wired to Gateway dispatch and settings.
+    pub fn mount_channels(&self, registry: Arc<ChannelRegistry>) -> Result<(), String> {
+        let _publish = self
+            .inner
+            .publish
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let mut mounted = self
             .inner
             .channels
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         if self.inner.closed.load(Ordering::Acquire) || mounted.is_some() {
-            return Err(ChannelBindingError::Busy);
+            return Err("Channel service already mounted or host closed".into());
         }
-        let cancel = self.inner.cancel.clone();
-        let source = registry.clone();
-        let task = tokio::spawn(async move {
-            loop {
-                tokio::select! {
-                    biased;
-                    _ = cancel.cancelled() => break,
-                    result = changes.changed() => if result.is_err() { break; },
-                    result = ownership.recv() => if matches!(result, Err(broadcast::error::RecvError::Closed)) { break; },
-                }
-                let cut = tokio::select! {
-                    biased;
-                    _ = cancel.cancelled() => break,
-                    cut = source.bound_capability_cut() => cut,
-                };
-                latest_sender.send_replace(cut);
-            }
-        });
+        let binding = self.inner.facade.register_channel_service()?;
         *mounted = Some(MountedChannels {
-            registry,
-            latest,
-            task,
+            binding,
+            _registry: registry,
         });
         Ok(())
-    }
-
-    /// Read a fresh Channel cut for RPC discovery without waiting on notifications.
-    pub(crate) async fn describe_channels(
-        &self,
-        scope: &Scope,
-    ) -> Option<(Cursor, Vec<ProjectedChannel>)> {
-        let registry = self
-            .inner
-            .channels
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()?
-            .registry
-            .clone();
-        let cut = registry.bound_capability_cut().await;
-        (!self.inner.closed.load(Ordering::Acquire))
-            .then(|| (cut.cursor, cut.in_scope(scope).cloned().collect()))
-    }
-
-    /// Read the most recent applied Channel projection under one scope.
-    pub fn projected_channels(&self, scope: &Scope) -> Option<(Cursor, Vec<ProjectedChannel>)> {
-        let mounted = self
-            .inner
-            .channels
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let cut = mounted.as_ref()?.latest.borrow();
-        (!self.inner.closed.load(Ordering::Acquire))
-            .then(|| (cut.cursor, cut.in_scope(scope).cloned().collect()))
     }
 
     /// The single special-capability registry mounted with this host.
@@ -1611,6 +1552,14 @@ async fn wait_diagnostic_hold(
 fn request_local_close(inner: &Arc<HostInner>) {
     let _publish = inner.publish.lock().unwrap_or_else(PoisonError::into_inner);
     if !inner.closed.swap(true, Ordering::SeqCst) {
+        let mounted = inner
+            .channels
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(channels) = mounted {
+            inner.facade.withdraw_channel_service(channels.binding);
+        }
         let consumers = inner
             .consumers
             .lock()
@@ -1654,19 +1603,10 @@ fn start_shutdown(inner: &Arc<HostInner>) {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .take();
-            let channel_source = owned
-                .channels
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take();
-            let channel_failed = match channel_source {
-                Some(source) => source.task.await.is_err(),
-                None => false,
-            };
             let source_failed = match source_task {
                 Some(task) => task.await.is_err(),
                 None => false,
-            } || channel_failed;
+            };
             owned.default_consumer.mark_closed();
             let applier_task = owned
                 .applier_task
@@ -2788,78 +2728,100 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn mounted_channel_projection_resamples_after_coalesced_changes() {
-        use crate::capability::ownership::VisibilityScope;
-        use crate::capability::provider::ProviderState;
-        use crate::gateway::channel::ChannelId;
+    async fn mounted_channel_service_resolves_until_host_close() {
+        use crate::capability::descriptor::{CapabilityId, CapabilityKind};
+        use crate::capability::facade::{Reference, Zahir};
 
         let tree = Arc::new(OwnershipTree::new());
         let host = ProjectionHost::mount(ToolHandlerRegistry::new(), tree.clone());
-        let channels = Arc::new(ChannelRegistry::new().with_webhook_ownership(tree));
-        let cold_id = ChannelId::new("cold");
-        let running_id = ChannelId::new("running");
-        channels
-            .register_webhook(&cold_id, serde_json::json!({}), false)
-            .await
-            .unwrap();
-        host.mount_channels(channels.clone()).await.unwrap();
-        let scope = Scope::default();
-        let (initial_cursor, initial) = host.projected_channels(&scope).unwrap();
+        let facade = host.facade();
+        let channels = Arc::new(ChannelRegistry::new().with_webhook_ownership(tree.clone()));
+        let id = CapabilityId {
+            namespace: "aleph/gateway".into(),
+            name: "channels".into(),
+        };
+        let reference = Reference {
+            id: id.clone(),
+            visibility: Default::default(),
+        };
+        let scope = Scope {
+            kind: Some(CapabilityKind::Resource),
+            namespace: Some(id.namespace.clone()),
+            ..Scope::default()
+        };
+        let discover = |scope: Scope| {
+            facade
+                .describe(scope)
+                .capabilities
+                .into_iter()
+                .filter(|row| row.id == id)
+                .collect::<Vec<_>>()
+        };
+        assert!(facade.resolve(reference.clone()).is_err());
+        host.mount_channels(channels.clone()).unwrap();
+        let initial = discover(scope.clone());
         assert_eq!(initial.len(), 1);
-        assert_eq!(initial[0].state, ProviderState::Disabled);
-        assert!(host
-            .projected_channels(&Scope {
-                visibility: VisibilityScope {
-                    principal: Some("other".into()),
-                    ..Default::default()
-                },
-                ..Scope::default()
-            })
-            .unwrap()
-            .1
-            .is_empty());
+        assert!(host.mount_channels(channels.clone()).is_err());
+        assert!(matches!(
+            facade.activate(reference.clone()),
+            Err(crate::capability::provider_registry::ActivationError::Rejected)
+        ));
+        let lease = facade.resolve(reference.clone()).unwrap();
+        facade.validate_lease(&lease).unwrap();
+        assert!(discover(Scope {
+            namespace: Some("aleph/gateway/channels".into()),
+            ..scope.clone()
+        })
+        .is_empty());
+        assert!(discover(Scope {
+            kind: Some(CapabilityKind::Tool),
+            ..scope.clone()
+        })
+        .is_empty());
 
-        let mut observed = host
-            .inner
-            .channels
-            .lock()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .latest
-            .clone();
-        channels
-            .register_webhook(
-                &running_id,
-                serde_json::json!({
-                    "secret": "test-secret",
-                    "callback_url": "http://127.0.0.1:1/callback"
-                }),
-                true,
-            )
-            .await
-            .unwrap();
-        channels.start_channel(&running_id).await.unwrap();
-        channels.stop_channel(&running_id).await.unwrap();
-        channels.remove_managed_channel(&cold_id).await.unwrap();
-        let (final_cursor, fresh) = host.describe_channels(&scope).await.unwrap();
-        assert!(final_cursor.0 > initial_cursor.0);
-        assert_eq!(fresh.len(), 1);
-        assert_eq!(fresh[0].descriptor.id.name, "running");
-        assert_eq!(fresh[0].state, ProviderState::Stopped);
-        tokio::time::timeout(
-            Duration::from_secs(5),
-            observed.wait_for(|cut| cut.cursor == final_cursor),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        let (cursor, latest) = host.projected_channels(&scope).unwrap();
-        assert_eq!(cursor, final_cursor);
-        assert_eq!(latest[0].descriptor, fresh[0].descriptor);
-        assert_eq!(latest[0].state, ProviderState::Stopped);
-        assert!(host.clone().close_and_await().await.source_joined);
-        assert!(host.projected_channels(&scope).is_none());
+        let scoped_visibility = crate::capability::ownership::VisibilityScope {
+            principal: Some("other".into()),
+            ..Default::default()
+        };
+        assert!(discover(Scope {
+            visibility: scoped_visibility.clone(),
+            ..scope.clone()
+        })
+        .is_empty());
+        assert!(facade
+            .resolve(Reference {
+                id: id.clone(),
+                visibility: scoped_visibility,
+            })
+            .is_err());
+
+        let cold_id = crate::gateway::channel::ChannelId::new("cold");
+        let (registered, ()) = tokio::join!(
+            channels.register_webhook(&cold_id, serde_json::json!({}), false),
+            async {
+                for _ in 0..3 {
+                    assert_eq!(initial, discover(scope.clone()));
+                    tokio::task::yield_now().await;
+                }
+            }
+        );
+        registered.unwrap();
+        assert_eq!(initial, discover(scope.clone()));
+        facade.validate_lease(&lease).unwrap();
+        host.clone().close_and_await().await;
+        assert!(host.mount_channels(channels.clone()).is_err());
+        assert!(discover(scope.clone()).is_empty());
+        assert!(facade.resolve(reference.clone()).is_err());
+        assert!(facade.validate_lease(&lease).is_err());
+
+        let reopened = ProjectionHost::mount(ToolHandlerRegistry::new(), tree);
+        reopened.mount_channels(channels).unwrap();
+        let replacement_facade = reopened.facade();
+        let replacement = replacement_facade.resolve(reference).unwrap();
+        replacement_facade.validate_lease(&replacement).unwrap();
+        assert!(replacement_facade.validate_lease(&lease).is_err());
+        assert!(discover(scope).is_empty());
+        reopened.close_and_await().await;
     }
 
     #[tokio::test]
