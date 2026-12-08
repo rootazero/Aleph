@@ -1020,11 +1020,7 @@ impl OsSandboxDriverTrait for SeatbeltDriver {
         profile: &OsSandboxProfile,
         lifecycle: Option<&crate::sandbox::shell_lifecycle::ShellLifecycle>,
     ) -> Result<crate::sandbox::managed::ManagedChild, SandboxError> {
-        if !self.is_supported() {
-            return Err(SandboxError::ExecutionFailed(
-                "sandbox-exec not available".into(),
-            ));
-        }
+        self.managed_spawn_preflight()?;
         let profile_file = tempfile::NamedTempFile::new().map_err(|e| {
             SandboxError::Io(format!("failed to create temp file for profile: {e}"))
         })?;
@@ -1080,11 +1076,7 @@ impl OsSandboxDriverTrait for SeatbeltDriver {
         max_output_bytes: usize,
         lifecycle: Option<&crate::sandbox::shell_lifecycle::ShellLifecycle>,
     ) -> Result<SandboxOutput, SandboxError> {
-        if !self.is_supported() {
-            return Err(SandboxError::ExecutionFailed(
-                "sandbox-exec not available".into(),
-            ));
-        }
+        self.managed_spawn_preflight()?;
 
         // Write profile to a temporary file
         let profile_file = tempfile::NamedTempFile::new().map_err(|e| {
