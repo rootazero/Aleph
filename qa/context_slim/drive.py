@@ -15,8 +15,11 @@ so the phase first proves the reasoning is there.
 Usage:  drive.py WS_URL DB PHASE REQUEST_LOG [ARM] [SERVER_LOG_DIR]
 """
 import asyncio
+import hashlib
 import json
 import os
+from pathlib import Path
+import sqlite3
 import sys
 import time
 
@@ -211,7 +214,7 @@ async def carve():
           f"{carved.count('stream.reasoning')} reasoning frame(s)")
 
 
-async def ingress(breakdown):
+async def ingress(breakdown, overflow=False):
     async with websockets.connect(URL, max_size=None) as ws:
         await connect(ws, "qa-context-slim")
         key, _ = await send(ws, 2, "QA ingress: run the big command")
@@ -229,13 +232,39 @@ async def ingress(breakdown):
         if not check(bash is not None, "a bash tool_result reached the model"):
             return
         first, text = bash
+        if overflow:
+            check("[Full output persisted: " in text,
+                  "the trace reader still has the saved output marker")
+            check("no tool recovery route" in text, "the model sees why recovery is unavailable")
+            check("file_read" not in text and "ctx_search" not in text,
+                  "the result advertises no unavailable tools")
+            root = Path(os.environ["ALEPH_HOME"]) / "data" / "tool_results"
+            blobs = list(root.rglob("*_bash.txt"))
+            if not check(len(blobs) == 1, "one original is in the result store"):
+                return
+            offset = blobs[0].read_bytes().find(NEEDLE.encode())
+            if not check(offset >= 0, "the saved original contains the needle"):
+                return
+            reply, _ = await call(ws, 9, "trace.tool_output", {
+                "session_key": key,
+                "tool_call_id": blobs[0].name.removesuffix("_bash.txt"),
+                "offset": offset,
+                "limit": 512,
+            })
+            page = reply.get("result") or {}
+            check(page.get("source") == "persisted" and NEEDLE in page.get("text", ""),
+                  "the authenticated trace reader retrieved the saved tail",
+                  json.dumps(reply.get("error")))
+            return
         check("[Full output persisted: " in text, "the model-facing result is the persist marker",
               text[:160].replace("\n", " | "))
         check(NEEDLE not in text and "59999" not in text,
               "the body stayed on disk (no needle, no tail of the seq output)")
         named = [t for t in ("ctx_search", "file_read") if t in text]
         callable_ = tool_names(first["body"])
-        check(bool(named), "the footer names a retrieval tool", f"{named}")
+        expected_tool = "ctx_search"
+        check(expected_tool in named,
+              "the footer names retrieval supported for this source", str(named))
         check(all(t in callable_ for t in named),
               "every tool the footer names is in this request's tool list",
               f"named {named}; tools include ctx_search={('ctx_search' in callable_)}, "
@@ -247,12 +276,12 @@ async def ingress(breakdown):
               "no later request carries the offloaded body", f"{len(later)} later request(s)")
         hit = next(
             (t for r in reqs for (name, t) in anthropic_tool_results(r["body"])
-             if name == "ctx_search"),
+             if name == expected_tool),
             None,
         )
-        check(hit is not None, "ctx_search ran")
+        check(hit is not None, f"{expected_tool} ran")
         check(hit is not None and NEEDLE in hit,
-              "ctx_search returned a section BODY from the persisted original",
+              f"{expected_tool} returned the needle from the persisted original",
               (hit or "")[:200].replace("\n", " | "))
 
         if breakdown:
@@ -376,6 +405,84 @@ async def firstparty():
               said.strip()[:200])
 
 
+def seed_footprint():
+    with sqlite3.connect(f"file:{DB}?mode=ro", uri=True) as conn:
+        return conn.execute(
+            "select count(*), coalesce(sum(length(cast(payload_json as blob))), 0) "
+            "from session_events"
+        ).fetchone()
+
+
+def gateway_peak_rss_kib():
+    pid = os.environ.get("QA_SERVER_PID")
+    if pid:
+        status = Path(f"/proc/{pid}/status")
+        if status.exists():
+            for line in status.read_text().splitlines():
+                if line.startswith("VmHWM:"):
+                    return int(line.split()[1])
+    return None
+
+
+async def history():
+    """Measure receipt of a real model request after a deterministic replay."""
+    payload = ("上下文重放. Rust `const ITEMS: [usize; 3] = [1, 2, 3];`\n" * 60).rstrip()
+    turns = int(os.environ.get("QA_HISTORY_TURNS", "12"))
+    assert turns > 0
+    started = []
+    async with websockets.connect(URL, max_size=None) as ws:
+        await connect(ws, "qa-context-history")
+        key = None
+        for turn in range(turns + 1):
+            marker = f"QA history turn {turn:03d}:"
+            if turn == turns:
+                seed_rows, seed_payload_bytes = seed_footprint()
+            started.append(time.monotonic_ns())
+            key, _ = await send(ws, 2 + turn, f"{marker}\n{payload}", key)
+            if not check(key, f"history turn {turn} accepted"):
+                return
+            ok, runs = await wait_runs(turn + 1)
+            if not check(ok, f"history turn {turn} completed", str(len(runs))):
+                return
+    all_requests = requests()
+    payloads = [r for r in all_requests if r["body"].get("tools")]
+    matching = [r for r in payloads if marker in json.dumps(r["body"]["messages"], ensure_ascii=False)]
+    if not check(len(payloads) == turns + 1 and len(matching) == 1,
+                 "exactly one model request per user turn", str(len(payloads))):
+        return
+    req = matching[0]
+    messages = json.dumps(req["body"]["messages"], ensure_ascii=False, sort_keys=True)
+    if not check(all(f"QA history turn {i:03d}:" in messages for i in range(turns + 1)),
+                 "provider received all history markers"):
+        return
+    summarizer_system = "You are a precise summarizer."
+    summaries = [r["body"]["messages"] for r in all_requests
+                 if summarizer_system in json.dumps(r["body"].get("system"))]
+    if os.environ.get("QA_HISTORY_MEMORY") == "off":
+        check(not summaries, "no background summarizer calls in the isolated arm", str(len(summaries)))
+    serialized = json.dumps(req["body"], ensure_ascii=False, sort_keys=True)
+    escaped_home = json.dumps(os.environ["ALEPH_HOME"], ensure_ascii=False)[1:-1]
+    normalized = serialized.replace(escaped_home, "<QA_ALEPH_HOME>")
+    sample = {
+        "history_turns": turns,
+        "request_ms": (req["received_ns"] - started[-1]) / 1e6,
+        "cold_request_ms": (payloads[0]["received_ns"] - started[0]) / 1e6,
+        "request_windows_ns": list(zip(started, [item["received_ns"] for item in payloads])),
+        "request_bytes": req["body_bytes"],
+        "message_bytes": len(messages.encode()),
+        "message_sha256": hashlib.sha256(messages.encode()).hexdigest(),
+        "raw_request_sha256": hashlib.sha256(serialized.encode()).hexdigest(),
+        "request_sha256": hashlib.sha256(normalized.encode()).hexdigest(),
+        "auxiliary_requests": len(all_requests) - len(payloads),
+        "summarizer_requests": len(summaries),
+        "unique_summarizer_prompts": len({json.dumps(msgs, sort_keys=True) for msgs in summaries}),
+        "seed_rows": seed_rows,
+        "seed_payload_bytes": seed_payload_bytes,
+        "gateway_peak_rss_kib": gateway_peak_rss_kib(),
+    }
+    print("QA_HISTORY_SAMPLE", json.dumps(sample, sort_keys=True))
+
+
 def main():
     if PHASE == "replay":
         asyncio.run(replay())
@@ -383,6 +490,8 @@ def main():
         asyncio.run(carve())
     elif PHASE == "ingress":
         asyncio.run(ingress(None))
+    elif PHASE == "overflow":
+        asyncio.run(ingress(None, overflow=True))
     elif PHASE == "breakdown":
         asyncio.run(ingress("present"))
     elif PHASE == "optout":
@@ -391,6 +500,8 @@ def main():
         asyncio.run(gate())
     elif PHASE == "firstparty":
         asyncio.run(firstparty())
+    elif PHASE == "history":
+        asyncio.run(history())
     print(f"\n{PHASE}{'/' + ARM if ARM else ''}: {'PASS' if rc == 0 else 'FAIL'}")
     sys.exit(rc)
 
