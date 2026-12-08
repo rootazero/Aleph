@@ -4380,6 +4380,8 @@ CUT：`StateDatabase::list_trace_tasks`（零调用者）· Panel `TraceApi::lis
 
 [第一轮设计 / First-pass design](../superpowers/specs/2026-12-06-nsh-overview-restoration-design.md) · [第一轮实测 / First-pass measurements](../superpowers/runs/2026-12-06-nsh-overview-restoration-verification.md) · [第二轮设计 / Second-pass design](../superpowers/specs/2026-12-07-nsh-overview-restoration-pass2-design.md) · [第二轮实测 / Second-pass measurements](../superpowers/runs/2026-12-07-nsh-overview-restoration-pass2-verification.md)
 
+[Agent Trace 与 Subagents 实测 / Agent Trace and Subagents verification](../superpowers/runs/2026-12-08-nsh-dashboard-diagnostics-verification.md)
+
 ### NSH 共享设置 / Shared NSH Settings
 
 | 设置 / Page | 入口与状态归属 / Entry point and ownership |
