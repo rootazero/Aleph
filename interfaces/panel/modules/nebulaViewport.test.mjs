@@ -55,6 +55,20 @@ test("curved drawSegment keeps clipped endpoints and existing relationship styli
   drawSegment(pen, [12, 50], [88, 50], "related_similarity", true, false, [50, 35]);
   assert.deepEqual(drawn, [["move", 12, 50], ["curve", 50, 35, 88, 50]]);
   assert.equal(pen.strokeStyle, "#d8b4fe");
+
+  drawn.length = 0;
+  drawSegment(pen, [12, 50], [88, 50], "refers", true, false, [50, 35]);
+  const curve = drawn.find((call) => call[0] === "curve");
+  const arrowTip = drawn.filter((call) => call[0] === "line")[0];
+  assert.ok(curve && arrowTip);
+  assert.deepEqual(curve.slice(3), arrowTip.slice(1));
+  assert.equal(pen.strokeStyle, "#7dd3fc");
+
+  drawn.length = 0;
+  drawSegment(pen, [12, 50], [88, 50], "refers", true);
+  const straightShaftTip = drawn.filter((call) => call[0] === "line")[0];
+  const straightArrowTip = drawn.filter((call) => call[0] === "line")[1];
+  assert.deepEqual(straightShaftTip.slice(1), straightArrowTip.slice(1));
 });
 
  test("picking returns the foreground node after orbit", () => {
