@@ -20,7 +20,7 @@ use crate::session::events::{SessionEvent, SessionEventRecord};
 use crate::session::service::SessionId;
 
 use super::*;
-use super::{callback, error, llm, session_seed};
+use super::{callback, error, session_seed};
 
 #[async_trait]
 impl HarnessRunner for AgentHarnessRunner {
@@ -154,55 +154,18 @@ impl HarnessRunner for AgentHarnessRunner {
             return Err(FlowError::UnknownAgent(spec.agent.clone()));
         }
 
-        // Bind from the same eligibility snapshot used to decide whether to
-        // ignore a stored pin. Only the initial, actual binding labels the run.
         let parsed_session_key = SessionKey::from_key_string(&session_key);
         let session_pref_key = parsed_session_key
             .as_ref()
-            .map_or_else(|| session_key.clone(), |s| s.to_key_string());
-        let stored_pin = if turn_model.is_none() {
-            crate::providers::session_model_handle::get_session_model(&session_pref_key)
-        } else {
-            None
-        };
-        let (explicit, ignored_pin) = bind_model_directive(
-            &self.named_providers,
-            self.default_provider.as_ref(),
-            turn_model,
-            stored_pin,
-        )?;
-        let (llm, explicit_model_directive) = match explicit {
-            Some(binding) => (binding.transport, Some((binding.provider, binding.model))),
-            None => (
-                llm::pick_llm(&spec.brain, &self.default_provider, &self.named_providers)?,
-                None,
-            ),
-        };
-        let (provider, model) = match &explicit_model_directive {
-            Some((Some(provider), model)) => (provider.clone(), Some(model.clone())),
-            directive => {
-                let (provider, hint) = llm.as_failover_provider().map_or_else(
-                    || {
-                        (
-                            llm.serving_provider_hint()
-                                .map_or_else(|| llm.name().to_string(), |s| s.into_owned()),
-                            llm.serving_model_hint().map(|s| s.into_owned()),
-                        )
-                    },
-                    crate::providers::failover::FailoverProvider::initial_route,
-                );
-                (
-                    provider,
-                    directive.as_ref().map(|(_, model)| model.clone()).or(hint),
-                )
-            }
-        };
+            .map_or_else(|| session_key.clone(), SessionKey::to_key_string);
+        let binding = self.bind_flow_model(&spec.brain, &session_pref_key, turn_model)?;
+        let (initial_provider, initial_model) = binding.initial_route();
         let _ = events.send(FlowStreamEvent::ModelResolved(
             crate::providers::health::ModelInfo {
-                model: model.clone().unwrap_or_default(),
-                provider,
-                is_fallback: ignored_pin.is_some(),
-                original_model: ignored_pin,
+                model: initial_model.clone().unwrap_or_default(),
+                provider: initial_provider,
+                is_fallback: binding.ignored_pin.is_some(),
+                original_model: binding.ignored_pin.clone(),
             },
         ));
         let input = match input {
@@ -210,7 +173,7 @@ impl HarnessRunner for AgentHarnessRunner {
                 let mut blocks = tokio::select! {
                     biased;
                     () = cancel.cancelled() => return Err(FlowError::Cancelled),
-                    blocks = media.blocks(model.as_deref(), &run_id) => blocks.to_vec(),
+                    blocks = media.blocks(initial_model.as_deref(), &run_id) => blocks.to_vec(),
                 };
                 blocks.append(&mut message.blocks);
                 message.blocks = blocks;
@@ -218,18 +181,6 @@ impl HarnessRunner for AgentHarnessRunner {
             }
             input => input,
         };
-        // Stage J-pre: wrap the root provider with MeteringProvider so every
-        // LLM call emits a LoopTraceEvent::ProviderUsage event labelled with
-        // the agent that actually spent the tokens.
-        let llm: Arc<dyn crate::providers::AiProvider> = Arc::new(
-            // rust-doctor-disable-next-line excessive-clone
-            crate::providers::MeteringProvider::new(llm, trace_sink.clone(), spec.agent.clone()),
-        );
-        // Non-turn calls use the same metered provider as the user's turn.
-        let side_channel_llm = llm.clone();
-        // Preserve the final provider-chain name for dynamic gauge fallback,
-        // cost attribution, and transient error classification below.
-        let provider_name = llm.name().to_string();
         // Step 4: convert String → SessionId. Serialized SessionKeys parse
         // directly; otherwise treat the incoming string as an ephemeral id
         // under `spec.agent` so orchestrator ↔ harness session identity stays
@@ -282,93 +233,35 @@ impl HarnessRunner for AgentHarnessRunner {
             self.default_max_iterations,
         );
 
-        // Frozen model identity for crash-recovery and context/cost accounting.
-        // `model_directive` folds the explicit turn and session picks; the
-        // dynamic pick_llm(brain) path uses BrainRef::Strict's pinned model when
-        // present, else "(dynamic)".
-        // rust-doctor-disable-next-line excessive-clone
-        let directive_model: Option<(Option<String>, String)> = explicit_model_directive.clone();
-        let (identity_model_id, identity_provider_id): (String, Option<String>) =
-            match explicit_model_directive {
-                Some((provider_opt, model)) => (model, provider_opt),
-                None => match &spec.brain {
-                    crate::orchestrator::flow_spec::BrainRef::Strict {
-                        model: Some(m),
-                        provider: p,
-                        // rust-doctor-disable-next-line excessive-clone
-                    } => (m.clone(), Some(p.clone())),
-                    _ => ("(dynamic)".to_string(), None),
-                },
-            };
-
-        // Model id that keys per-model lookups (context-gauge window + cost
-        // estimate). `identity_model_id` already folds the session
-        // `select_model` pick and the brain's strict pin; the genuinely dynamic
-        // path asks the live provider chain which model it would serve
-        // (`serving_model_hint`, delegated through Metering → Failover → primary),
-        // falling back to the provider name only when even that is unknown.
-        // Resolved ONCE here — pre-loop — so the same window rides on both
-        // per-turn gauge events and the final `FlowOutcome`.
-        //
-        // The hint is kept as an `Option` instead of being collapsed straight
-        // into `gauge_model`, because the two consumers need different halves
-        // of it: the gauge wants a string it can always print, and takes
-        // `provider_name` when nothing better exists; the ④ snapshot below
-        // wants the model this run SERVED ON, and `provider_name` is the
-        // literal `"failover"` for every production `llm` (see the
-        // `cost_provider` note below). Writing that into the marker would
-        // record a model id no catalog has ever heard of — a resume would then
-        // "recover" a model that never existed, which is worse than recording
-        // nothing (判据 #17: a wrong label costs more than a missing one).
-        let dynamic_identity = identity_model_id == "(dynamic)";
-        let serving_hint: Option<String> = dynamic_identity
-            .then(|| llm.serving_model_hint().map(std::borrow::Cow::into_owned))
-            .flatten();
-        let gauge_model: String = if dynamic_identity {
-            serving_hint
-                .as_deref()
-                .unwrap_or(&provider_name)
-                .to_string()
-        } else {
-            identity_model_id
+        // Read the live route after attachment preparation and session seeding.
+        // The default chain can change during those awaits.
+        let (cost_provider, context_model) = binding.context_route(&spec.brain);
+        let gauge_model = context_model
+            .as_deref()
+            .unwrap_or_else(|| binding.transport.name())
+            .to_owned();
+        let recovery_hint = match &spec.brain {
+            crate::orchestrator::flow_spec::BrainRef::Strict { model: Some(_), .. } => None,
+            _ => context_model.as_deref(),
         };
-        // Provider id that keys the cost estimate. Prefer the explicit routing
-        // directive, then the provider's serving hint, and finally its wrapper name.
-        let cost_provider: String = acting_provider_id(
-            identity_provider_id.as_deref(),
-            llm.serving_provider_hint().as_deref(),
-            &provider_name,
-        );
-        // Complete the turn envelope with the model that is actually going to
-        // answer. The gateway builds the rest of the envelope but cannot fill
-        // this in — it is only resolvable here, after the provider chain is
-        // constructed. Reusing `gauge_model` (rather than re-deriving) is the
-        // point: the context gauge, the cost estimate and the `model=` line
-        // the model reads then agree by construction instead of by
-        // coincidence. Before this, `RuntimeContext` fell back to
-        // `provider.name()` and told every turn it was running on `failover`.
-        // rust-doctor-disable-next-line excessive-clone
-        envelope.serving_model = Some(gauge_model.clone());
+        let snapshot_model = snapshot_model_pair(binding.directive, recovery_hint);
 
-        // ④ The model half of the snapshot: a FACT ("this run served on X"),
-        // never a RECIPE ("this run carried no pin, so walk the default
-        // chain"). The two agree only while the chain resolves the same way it
-        // did at crash time — and the session's model pin is exactly the thing
-        // an operator changes while a crashed run sits unresumed. Recording
-        // the recipe made that resume silently answer on a different model,
-        // with no counter able to say so: `unsnapshotted` is false (the
-        // envelope IS here) and nothing was degraded.
-        //
-        // A directive-less run falls back to what the provider chain says it
-        // is about to serve, recorded UNQUALIFIED (`None` provider): the
-        // provider half is only honest when the directive named it. Guessing
-        // it from `cost_provider` would re-introduce the `"failover"` lie for
-        // any run whose chain could not name a provider either, and
-        // `validate_snapshot_model` would then Drop the pin for a reason
-        // ("provider `failover` is no longer configured") that describes this
-        // code rather than the operator's server.
-        let snapshot_model: Option<(Option<String>, String)> =
-            snapshot_model_pair(directive_model, serving_hint.as_deref());
+        // Stage J-pre: wrap the root provider with MeteringProvider so every
+        // LLM call emits a LoopTraceEvent::ProviderUsage event labelled with
+        // the agent that actually spent the tokens.
+        let llm: Arc<dyn crate::providers::AiProvider> = Arc::new(
+            // rust-doctor-disable-next-line excessive-clone
+            crate::providers::MeteringProvider::new(
+                binding.transport,
+                trace_sink.clone(),
+                spec.agent.clone(),
+            ),
+        );
+        // Non-turn calls use the same metered provider as the user's turn.
+        let side_channel_llm = llm.clone();
+        // Keep the chain identity for transient error classification.
+        let provider_name = llm.name().to_string();
+        envelope.serving_model = Some(gauge_model.clone());
 
         // The knob envelope this run is executing under, frozen for the
         // `RunStarted` marker below. Built from the SAME values the turn is
@@ -380,31 +273,8 @@ impl HarnessRunner for AgentHarnessRunner {
         let run_envelope_snapshot =
             run_envelope_snapshot(&envelope, think_level, snapshot_model.as_ref());
 
-        // Gauge denominator: authoritative per-model context window (R7 — the
-        // lookup is core's, not the panel's), honoring the configured
-        // per-provider override first.
-        use crate::providers::model_catalog::{
-            resolve_context_window, resolve_context_window_with_override,
-        };
-        let context_window = match &self.context_budget_refiner {
-            Some(refiner) => refiner
-                .serving_context_window(&gauge_model, &cost_provider, self.primary_context_window)
-                .unwrap_or_else(|| resolve_context_window(&gauge_model)),
-            None => resolve_context_window_with_override(self.primary_context_window, &gauge_model),
-        };
-        let refined_context_budget = self.context_budget_config.as_ref().map(|base| {
-            self.context_budget_refiner.as_ref().map_or_else(
-                || base.clone(),
-                |refiner| {
-                    refiner.refine_for_serving_model(
-                        base,
-                        &gauge_model,
-                        &cost_provider,
-                        self.primary_context_window,
-                    )
-                },
-            )
-        });
+        let context_window = self.bound_context_window(&gauge_model, &cost_provider);
+        let refined_context_budget = self.bound_context_budget(&gauge_model, &cost_provider);
         let prompt_token_budget = refined_context_budget.as_ref().map(|cfg| cfg.token_budget);
         // Seed the prompt-side token gate from the same calibration carry-over
         // the history budget seeds from below, so both sides estimate with the
@@ -1212,149 +1082,67 @@ impl HarnessRunner for AgentHarnessRunner {
 
     async fn estimate_context(
         &self,
-        session_key: &str,
-    ) -> Option<crate::orchestrator::harness_bridge::context_estimate::ContextEstimate> {
-        use crate::orchestrator::harness_bridge::context_estimate as est;
+        session: &SessionKey,
+        spec: &FlowSpec,
+    ) -> Option<super::context_estimate::ContextEstimate> {
+        use super::context_estimate as est;
 
-        // 1. Resolve agent_id + session id straight from the key (no store hit).
-        //    Re-render the canonical key form once: it is both the model-pin
-        //    lookup key and the overhead-cache key, and a caller's spelling of
-        //    the same session must not open a second cache entry.
-        let session_id = crate::routing::session_key::SessionKey::from_key_string(session_key)?;
-        let agent_id = session_id.agent_id().to_string();
-        let canonical_key = session_id.to_key_string();
-
-        // 2. Resolve the model the next turn would use: one atomic session
-        //    model snapshot, then the default provider chain's serving-model
-        //    hint. Reading the snapshot at this request boundary means a live
-        //    hot-switch cannot be observed halfway through model resolution.
-        //    `run`'s dynamic-brain fallback (`gauge_model`), so the estimate's
-        //    denominator matches the one a real turn will report instead of
-        //    dropping to the conservative 128k window.
-        //    (Known gap, accepted: a `BrainRef::Strict` pin on a non-default
-        //    flow is invisible here — the estimate has no `FlowSpec`. All
-        //    chat presets use `brain = default`, and the `≈` label plus the
-        //    first real turn self-correct the narrow mismatch.)
-        let model: String =
-            crate::providers::session_model_handle::get_session_model_snapshot(&canonical_key)
-                .pref
-                .map(|p| p.model)
-                .unwrap_or_else(|| {
-                    self.default_provider
-                        .current()
-                        .serving_model_hint()
-                        .map(std::borrow::Cow::into_owned)
-                        .unwrap_or_default()
-                });
-
-        // 3. Window = exactly what `run` resolves (runner_impl.rs:611): the
-        //    configured per-provider override first, else the model catalog.
-        let window = crate::providers::model_catalog::resolve_context_window_with_override(
-            self.primary_context_window,
-            &model,
-        );
-
+        let canonical_key = session.to_key_string();
+        let binding = self
+            .bind_flow_model(&spec.brain, &canonical_key, None)
+            .ok()?;
+        let (provider_id, serving_model) = binding.context_route(&spec.brain);
+        let provider = binding.transport.as_ref();
+        let model = serving_model.as_deref().unwrap_or_else(|| provider.name());
+        let window = self.bound_context_window(model, &provider_id);
         let ratio = est::ESTIMATE_RATIO;
-
-        // 4. Prompt overhead (system prompt + tool schemas), cached per
-        //    (session, model). Session-keyed because the assembly below reads
-        //    this session's plan / goal / loop / strategy / topology — see
-        //    `OverheadCache`'s docs for why an agent key cross-contaminated.
-        let overhead = if let Some(o) = self.estimate_overhead_cache.get(&canonical_key, &model) {
-            o
+        let cache = &self.estimate_overhead_cache;
+        let overhead = if let Some(tokens) = cache.get(&canonical_key, &provider_id, model) {
+            tokens
         } else {
-            // user_query="" skips the expensive memory recall (prompt_build.rs:181)
-            // while still assembling skills / identity / tool-description layers.
-            let provider = self.default_provider.current();
-            let sandbox: std::sync::Arc<dyn crate::sandbox::Sandbox> =
-                std::sync::Arc::new(crate::sandbox::NoopSandbox);
-            // Same per-model refinement `run` applies above, so the overhead
-            // estimate is produced under the prompt budget the real turn will
-            // use — a `None` here used to mean the fixed
-            // `TokenBudget::default()` (80k chars, no token gate), which could
-            // disagree with the serving model's refined budget.
-            let serving_provider = provider
-                .serving_provider_hint()
-                .map_or_else(|| provider.name().to_string(), std::borrow::Cow::into_owned);
-            let prompt_token_budget = self.context_budget_config.as_ref().map(|base| {
-                self.context_budget_refiner.as_ref().map_or_else(
-                    || base.clone(),
-                    |refiner| {
-                        refiner.refine_for_serving_model(
-                            base,
-                            &model,
-                            &serving_provider,
-                            self.primary_context_window,
-                        )
-                    },
-                )
-            });
-            let prompt_token_budget = prompt_token_budget.as_ref().map(|cfg| cfg.token_budget);
-            let prompt_estimate_factor = calibration_seed_for_model(&CALIBRATION_CARRYOVER, &model);
+            let prompt_token_budget = self
+                .bound_context_budget(model, &provider_id)
+                .map(|cfg| cfg.token_budget);
+            let prompt_estimate_factor = calibration_seed_for_model(&CALIBRATION_CARRYOVER, model);
+            let max_iterations = resolve_max_iterations(
+                None,
+                spec.overrides.max_iterations,
+                self.default_max_iterations,
+            );
             let system_prompt = self
                 .build_system_prompt(
-                    &agent_id,
-                    &session_id,
+                    &spec.agent,
+                    session,
                     "",
-                    provider.as_ref(),
-                    self.default_max_iterations,
+                    provider,
+                    max_iterations,
                     None,
-                    sandbox.as_ref(),
+                    &crate::sandbox::NoopSandbox,
                     None,
-                    // Static overhead estimate: no real history, so no session
-                    // summaries — keeps the cached estimate stable.
                     false,
                     prompt_token_budget,
                     prompt_estimate_factor,
-                    // Empty envelope on the estimate path: an approval / usage-mode
-                    // line or a run-specific cwd here would pollute the cached
-                    // per-(agent, model) overhead with another run's facts.
                     &crate::thinker::TurnEnvelope::none(),
                 )
                 .await
-                // `_layout` is dropped, not recorded: this prompt is built with
-                // an empty envelope and no history to price a cacheable
-                // per-(agent, model) overhead. It is NOT the session's prompt,
-                // and reporting it as one would hand `context.breakdown` a
-                // weakened copy of the real layout.
-                .map(|(s, _parts, _recall, _layout)| s)
+                .map(|(system, _, _, _)| system)
                 .unwrap_or_default();
-            let sp_tokens =
+            let prompt_tokens =
                 crate::context::budget::pressure::estimate_tokens_aware(&system_prompt, ratio);
-            let tools = self.tool_service.metadata_schema();
-            let tool_tokens = est::tool_schema_tokens(&tools, ratio);
-            let o = sp_tokens + tool_tokens;
-            self.estimate_overhead_cache
-                .insert(&canonical_key, &model, o);
-            o
+            let tool_tokens = est::tool_schema_tokens(&self.tool_service.metadata_schema(), ratio);
+            let overhead = prompt_tokens + tool_tokens;
+            cache.insert(&canonical_key, &provider_id, model, overhead);
+            overhead
         };
 
-        // 5. History messages this session already carries → the same
-        //    UnifiedMessage projection the harness uses (think.rs:463).
         let events = self
             .session_service
-            .get_events(&session_id, None, None)
+            .get_events(session, None, None)
             .await
             .unwrap_or_default();
-        //    Reasoning is counted as the provider the next turn would use
-        //    sends it: `run` resolves a pinned provider through
-        //    `routable_session_model` → `named_providers`, else the default
-        //    chain — the same resolution here, so a DeepSeek-pinned session
-        //    under an Anthropic default counts DeepSeek's reasoning_content.
-        let pinned_provider = self
-            .routable_session_model(&canonical_key)
-            .and_then(|pref| pref.provider)
-            .and_then(|p| self.named_providers.get(&p).cloned());
-        let serving = pinned_provider.unwrap_or_else(|| self.default_provider.current());
-        let history = serving
-            .reasoning_replay((!model.is_empty()).then_some(model.as_str()))
+        let history = provider
+            .reasoning_replay(serving_model.as_deref())
             .project(&crate::harness::agent::prompt::build_prompt(&events, 0));
-
-        // 6. used = overhead + history tokens; against the resolved window.
-        //    When mid-run compaction is enabled, cap at the warning band it
-        //    enforces — the raw sum walks the uncompacted event log, so a
-        //    previously-compacted long session would otherwise show ≈100%
-        //    while its next real turn compacts back under the threshold.
         let raw = est::compose_estimate(overhead, &history, window, ratio);
         Some(match &self.context_budget_config {
             Some(cfg) => est::cap_by_compaction(raw, cfg.warning_threshold),
@@ -1364,103 +1152,37 @@ impl HarnessRunner for AgentHarnessRunner {
 }
 
 impl AgentHarnessRunner {
-    fn routable_session_model(
+    fn bound_context_window(&self, model: &str, provider: &str) -> u32 {
+        use crate::providers::model_catalog::{
+            resolve_context_window, resolve_context_window_with_override,
+        };
+        match &self.context_budget_refiner {
+            Some(refiner) => refiner
+                .serving_context_window(model, provider, self.primary_context_window)
+                .unwrap_or_else(|| resolve_context_window(model)),
+            None => resolve_context_window_with_override(self.primary_context_window, model),
+        }
+    }
+
+    fn bound_context_budget(
         &self,
-        key: &str,
-    ) -> Option<crate::providers::session_model_handle::SessionModelPref> {
-        use crate::providers::session_model_handle::{get_session_model, validate_persisted_model};
-        let pref = validate_persisted_model(&get_session_model(key)?).ok()?;
-        exact_named_transport(&self.named_providers, pref.provider.as_deref()?)?;
-        Some(pref)
-    }
-}
-
-struct BoundModel {
-    provider: Option<String>,
-    model: String,
-    transport: Arc<dyn crate::providers::AiProvider>,
-}
-
-fn bind_model_directive(
-    named: &std::collections::HashMap<String, Arc<dyn crate::providers::AiProvider>>,
-    default: &dyn crate::providers::DefaultProviderHandle,
-    turn: Option<crate::orchestrator::dispatch::RunModelDirective>,
-    stored_pin: Option<crate::providers::session_model_handle::SessionModelPref>,
-) -> Result<(Option<BoundModel>, Option<String>), FlowError> {
-    use crate::orchestrator::dispatch::RunModelDirective;
-    use crate::providers::model_catalog::discovery_authority::mutation_fence;
-    use crate::providers::session_model_handle::{selectable_models, validate_persisted_model};
-
-    let exact = |provider: String, model: String| -> Result<BoundModel, FlowError> {
-        let transport = qualified_model_provider(named, provider.clone(), model.clone())?;
-        Ok(BoundModel {
-            provider: Some(provider),
-            model,
-            transport,
-        })
-    };
-    match turn {
-        Some(RunModelDirective::Selected { provider, model }) => {
-            let _fence = mutation_fence();
-            if !selectable_models()
-                .is_some_and(|snapshot| snapshot.resolve(Some(&provider), &model).is_ok())
-            {
-                return Err(FlowError::ProviderUnavailable(provider));
-            }
-            Ok((Some(exact(provider, model)?), None))
-        }
-        Some(RunModelDirective::Internal(pref)) => {
-            let binding = match pref.provider {
-                Some(provider) => exact(provider, pref.model)?,
-                None => BoundModel {
-                    provider: None,
-                    transport: Arc::new(crate::providers::ModelOverrideProvider::new(
-                        default.current(),
-                        pref.model.clone(),
-                    )),
-                    model: pref.model,
+        model: &str,
+        provider: &str,
+    ) -> Option<crate::context::budget::ContextBudgetConfig> {
+        self.context_budget_config.as_ref().map(|base| {
+            self.context_budget_refiner.as_ref().map_or_else(
+                || base.clone(),
+                |refiner| {
+                    refiner.refine_for_serving_model(
+                        base,
+                        model,
+                        provider,
+                        self.primary_context_window,
+                    )
                 },
-            };
-            Ok((Some(binding), None))
-        }
-        None => {
-            let Some(pin) = stored_pin else {
-                return Ok((None, None));
-            };
-            let _fence = mutation_fence();
-            if let Ok(pref) = validate_persisted_model(&pin) {
-                if let Some(provider) = pref.provider {
-                    if let Ok(binding) = exact(provider, pref.model) {
-                        return Ok((Some(binding), None));
-                    }
-                }
-            }
-            Ok((None, Some(pin.model)))
-        }
+            )
+        })
     }
-}
-
-pub(crate) fn qualified_model_provider(
-    named: &std::collections::HashMap<String, Arc<dyn crate::providers::AiProvider>>,
-    provider: String,
-    model: String,
-) -> Result<Arc<dyn crate::providers::AiProvider>, FlowError> {
-    let transport =
-        exact_named_transport(named, &provider).ok_or(FlowError::ProviderUnavailable(provider))?;
-    Ok(Arc::new(crate::providers::ModelOverrideProvider::new(
-        transport, model,
-    )))
-}
-
-fn exact_named_transport(
-    named: &std::collections::HashMap<String, Arc<dyn crate::providers::AiProvider>>,
-    name: &str,
-) -> Option<Arc<dyn crate::providers::AiProvider>> {
-    let route = named.get(name)?;
-    if let Some(chain) = route.as_failover_provider() {
-        return chain.exact_transport(name);
-    }
-    (route.serving_provider_hint().as_deref() == Some(name)).then(|| Arc::clone(route))
 }
 
 /// The slice of `records` that THIS run produced.
@@ -1576,20 +1298,6 @@ const CALIBRATION_DRIFT_HIGH: f64 = 1.35;
 /// accuracy the EWMA converged to under the same tokenizer.
 pub(crate) fn seeded_calibration_for_model(model: &str) -> Option<f64> {
     calibration_seed_for_model(&CALIBRATION_CARRYOVER, model)
-}
-
-/// The provider key the run's cost estimate and `FlowOutcome.serving_provider`
-/// are keyed on, in the same precedence as `gauge_model`.
-///
-fn acting_provider_id(
-    directive_provider: Option<&str>,
-    serving_hint: Option<&str>,
-    provider_name: &str,
-) -> String {
-    directive_provider
-        .or(serving_hint)
-        .unwrap_or(provider_name)
-        .to_string()
 }
 
 /// The ④ snapshot's model half: the pair a resume replays, or `None` when this
@@ -1837,29 +1545,11 @@ mod run_envelope_snapshot_tests {
 }
 
 #[cfg(test)]
-mod acting_provider_tests {
-    use super::acting_provider_id;
-
-    #[test]
-    fn the_directive_still_wins_then_the_serving_hint() {
-        assert_eq!(
-            acting_provider_id(Some("openai"), Some("kimi"), "failover"),
-            "openai"
-        );
-        assert_eq!(acting_provider_id(None, Some("kimi"), "failover"), "kimi");
-    }
-
-    #[test]
-    fn the_wrapper_name_is_the_last_resort_only() {
-        assert_eq!(acting_provider_id(None, None, "failover"), "failover");
-    }
-}
-
-#[cfg(test)]
 mod model_directive_tests {
     #[tokio::test]
     async fn qualified_model_reaches_only_the_named_transport_even_on_failure() {
-        use super::{qualified_model_provider, Arc, FlowError};
+        use super::{Arc, FlowError};
+        use crate::orchestrator::harness_bridge::llm::qualified_model_provider;
         use crate::providers::adapter::{ProviderResponse, RequestPayload};
         use crate::providers::failover::{
             FailoverConfig, FailoverHealth, FailoverNode, FailoverProvider,

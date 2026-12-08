@@ -90,7 +90,6 @@ pub mod responses;
 pub mod retry;
 pub mod route_witness;
 pub mod session_model_handle;
-pub mod session_model_provider;
 pub mod think_level_provider;
 
 // Re-exports
@@ -115,7 +114,13 @@ pub use model_override_provider::ModelOverrideProvider;
 pub use ollama::OllamaProvider;
 pub use presets::{get_preset, resolve_provider_from_model, ProviderPreset, PRESETS};
 pub use protocols::OpenAiProtocol;
-pub use session_model_provider::{ResolvedModelTarget, SessionModelProvider};
+/// Provider and model identity observed by a successful model request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedModelTarget {
+    pub provider: String,
+    pub model: String,
+    pub generation: u64,
+}
 pub use think_level_provider::ThinkLevelProvider;
 
 use crate::config::ProviderConfig;
@@ -316,7 +321,7 @@ pub trait AiProvider: Send + Sync {
     /// under (see `session_model_handle::SessionModelSnapshot`), so callers can
     /// tell a *stale* observation from the current selection. Plain providers
     /// and most decorators cannot prove a target and return `None`; the
-    /// session-resolution adapter (`SessionModelProvider`) records it at the
+    /// provider that supplies this provenance records it at the
     /// request boundary. Wrappers that do not record their own target forward
     /// to what they wrap.
     fn last_request_target(&self) -> Option<ResolvedModelTarget> {

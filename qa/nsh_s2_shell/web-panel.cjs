@@ -68,8 +68,8 @@ function recordTopicFrames(page, topic) {
   return frames;
 }
 
-async function graphPixel(canvas, [r, g, b], margin = 0) {
-  return canvas.evaluate((element, [red, green, blue, padding]) => {
+async function graphPixel(canvas, [r, g, b], margin = 0, pointerTarget = false) {
+  return canvas.evaluate((element, [red, green, blue, padding, needsPointer]) => {
     const { width, height } = element;
     const context = element.getContext('2d');
     if (!context || !width || !height) return null;
@@ -80,14 +80,16 @@ async function graphPixel(canvas, [r, g, b], margin = 0) {
       const x = (i / 4) % width;
       const y = Math.floor(i / 4 / width);
       if (x < width * padding || x >= width * (1 - padding) || y < height * padding || y >= height * (1 - padding)) continue;
-      return { x: bounds.left + (x + 0.5) / width * bounds.width,
+      const point = { x: bounds.left + (x + 0.5) / width * bounds.width,
         y: bounds.top + (y + 0.5) / height * bounds.height };
+      if (needsPointer && document.elementFromPoint(point.x, point.y) !== element) continue;
+      return point;
     }
     return null;
-  }, [r, g, b, margin]);
+  }, [r, g, b, margin, pointerTarget]);
 }
 
-async function sampleZoomFrames(page) {
+async function sampleCanvasFrames(page, exercise) {
   await page.evaluate(() => {
     const canvas = document.querySelector('[aria-label="Memory graph"] canvas, canvas[aria-label="Memory graph"]');
     const context = canvas.getContext('2d');
@@ -134,11 +136,7 @@ async function sampleZoomFrames(page) {
   });
   let measured;
   try {
-    for (let index = 0; index < 12; index += 1) {
-      await page.getByLabel('Zoom in').click();
-      await page.getByLabel('Zoom out').click();
-    }
-    await page.getByText('Fit graph', { exact: true }).click();
+    await exercise();
     await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   } finally {
     measured = await page.evaluate(() => {
@@ -149,8 +147,8 @@ async function sampleZoomFrames(page) {
     });
   }
   const { deltas, draws, peakJsHeapBytes, pixelRatio } = measured;
-  assert.ok(deltas.length >= 12, 'expected frame samples throughout the zoom sequence');
-  assert.ok(draws.length > 0, 'expected actual Canvas replay during the zoom sequence');
+  assert.ok(deltas.length >= 12, 'expected frame samples throughout the replay');
+  assert.ok(draws.length > 0, 'expected actual Canvas draws throughout the replay');
   const summary = (samples) => {
     const ordered = [...samples].sort((left, right) => left - right);
     const percentile = (p) => Number(ordered[Math.ceil(ordered.length * p) - 1].toFixed(3));
@@ -161,7 +159,58 @@ async function sampleZoomFrames(page) {
     textDraws: summary(draws.map(({ fillText }) => fillText)), peakJsHeapBytes, pixelRatio };
 }
 
+async function sampleZoomFrames(page) {
+  return sampleCanvasFrames(page, async () => {
+    for (let index = 0; index < 12; index += 1) {
+      await page.getByLabel('Zoom in').click();
+      await page.getByLabel('Zoom out').click();
+    }
+    await page.getByText('Fit graph', { exact: true }).click();
+  });
+}
+
+async function sampleHoverFrames(page, canvas) {
+  const star = await graphPixel(canvas, [147, 197, 253], 0.24, true);
+  assert.ok(star, 'expected a visible star near the center of the viewport');
+  const bounds = await canvas.boundingBox();
+  const nextFrame = () => page.evaluate(() => new Promise(requestAnimationFrame));
+  await page.mouse.move(bounds.x - 4, star.y);
+  return sampleCanvasFrames(page, async () => {
+    for (let index = 0; index < 12; index += 1) {
+      await page.mouse.move(star.x, star.y);
+      await nextFrame();
+      await page.mouse.move(bounds.x - 4, star.y);
+      await nextFrame();
+    }
+  });
+}
+
+async function sampleIdleDraws(canvas, ms) {
+  return canvas.evaluate(async (element, duration) => {
+    const context = element.getContext('2d');
+    const clearRect = context.clearRect;
+    let draws = 0;
+    const started = performance.now();
+    context.clearRect = function (...args) {
+      draws += 1;
+      return clearRect.apply(this, args);
+    };
+    try {
+      await new Promise((resolve) => setTimeout(resolve, duration));
+      return { elapsedMs: performance.now() - started, draws,
+        focused: document.hasFocus(), visibility: document.visibilityState,
+        reducedMotion: matchMedia('(prefers-reduced-motion: reduce)').matches };
+    } finally {
+      delete context.clearRect;
+    }
+  }, ms);
+}
+
 async function verifyNebula(page, fixture, frames, graphRequests, vaultFrames, step, shot) {
+  const pairedSample = process.env.ALEPH_NEBULA_PAIRED_SAMPLE === '1';
+  const motionSample = process.env.ALEPH_NEBULA_MOTION_SAMPLE === '1';
+  // Pixel comparisons in the interaction replay use a stable camera and scene.
+  await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.goto(`${new URL(page.url()).origin}${PANEL_PATH}#/dashboard/memory`);
   await page.getByText(/^(Galaxy|Show graph)$/).waitFor();
   const directGalaxy = await page.getByText('Galaxy', { exact: true }).isVisible();
@@ -212,11 +261,79 @@ async function verifyNebula(page, fixture, frames, graphRequests, vaultFrames, s
   assert.ok(edgeCount >= (fixture.nebula === 'dense' ? 1200 : 90), `only ${edgeCount} edges arrived`);
   const canvas = page.locator('[aria-label="Memory graph"] canvas, canvas[aria-label="Memory graph"]');
   await canvas.waitFor();
-  if (process.env.ALEPH_NEBULA_PAIRED_SAMPLE === '1') {
-    const record = async (sample, record) => step(sample, {
-      nodes: record.response.result.nodes.length, edges: record.response.result.edges.length,
-      graphBytes: record.bytes, viewport: page.viewportSize(), canvas: await canvas.boundingBox(), ...await sampleZoomFrames(page),
+  if (motionSample) {
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    const active = await sampleIdleDraws(canvas, 1200);
+    assert.equal(active.visibility, 'visible');
+    assert.ok(active.focused && !active.reducedMotion);
+    assert.ok(active.draws >= 2, 'expected recurring ambient draws on the active graph');
+    const bounds = await canvas.boundingBox();
+    assert.ok(bounds);
+    const x = bounds.x + bounds.width * 0.4;
+    const y = bounds.y + bounds.height * 0.4;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    let dragging;
+    try {
+      await page.mouse.move(x + 20, y + 10);
+      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      dragging = await sampleIdleDraws(canvas, 800);
+      assert.equal(dragging.draws, 0, 'ambient draws must settle while the primary pointer owns the camera');
+    } finally {
+      await page.mouse.up();
+    }
+    await page.getByText('Reset view', { exact: true }).click();
+    // Chromium headless keeps both pages visible. Drive the same NSH lifecycle listener explicitly.
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+      document.dispatchEvent(new Event('visibilitychange'));
     });
+    let background;
+    try {
+      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      background = await sampleIdleDraws(canvas, 1200);
+      assert.equal(background.visibility, 'hidden');
+      assert.equal(background.draws, 0, 'ambient draws must settle when the graph goes to the background');
+    } finally {
+      await page.evaluate(() => {
+        delete document.visibilityState;
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+    }
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const reduced = await sampleIdleDraws(canvas, 1200);
+    assert.ok(reduced.reducedMotion);
+    assert.equal(reduced.draws, 0, 'ambient draws must settle with reduced motion enabled');
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    const resumed = await sampleIdleDraws(canvas, 800);
+    assert.ok(resumed.draws >= 2, 'ambient draws must resume after motion is enabled');
+    const oldCanvas = await canvas.elementHandle();
+    await page.getByText('Browse notes', { exact: true }).click();
+    await canvas.waitFor({ state: 'detached' });
+    let unmounted;
+    try {
+      unmounted = await sampleIdleDraws(oldCanvas, 800);
+      assert.equal(unmounted.draws, 0, 'a detached Galaxy canvas must stop drawing');
+    } finally {
+      await oldCanvas.dispose();
+    }
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.getByText('Galaxy', { exact: true }).click();
+    await canvas.waitFor();
+    step('nebula_paired_motion', { active, dragging, simulatedBackground: background, reduced, resumed, unmounted });
+  }
+  if (pairedSample) {
+    const record = async (sample, frame) => {
+      const { nodes, edges } = frame.response.result;
+      const measured = await sampleZoomFrames(page);
+      assert.ok(measured.fills.max <= nodes.length + 26, 'static graph redraws must bound extra halo fills');
+      step(sample, { nodes: nodes.length, edges: edges.length, graphBytes: frame.bytes,
+        viewport: page.viewportSize(), canvas: await canvas.boundingBox(), ...measured });
+      if (process.env.ALEPH_NEBULA_HOVER_SAMPLE === '1') {
+        step(`${sample}_hover`, { nodes: nodes.length, edges: edges.length, ...await sampleHoverFrames(page, canvas) });
+      }
+    };
     await expectGraphPixel();
     await record('nebula_paired_overview', graph);
     if (fixture.nebula === 'dense') {
@@ -289,6 +406,27 @@ async function verifyNebula(page, fixture, frames, graphRequests, vaultFrames, s
     step('nebula_middle_button_pan');
 
     const fitted = await snapshot();
+    if (motionSample) {
+      const fitButton = page.getByRole('button', { name: 'Fit graph', exact: true });
+      await fitButton.focus();
+      await page.keyboard.press('Shift+Equal');
+      await waitForGraphPaint();
+      assert.notEqual(await snapshot(), fitted, 'the graph should zoom from a focused viewport control');
+      const search = page.getByPlaceholder('Search notes');
+      await search.focus();
+      const editing = await snapshot();
+      await page.keyboard.press('0');
+      await page.keyboard.press('Shift+Equal');
+      await waitForGraphPaint();
+      assert.equal(await search.inputValue(), '0+');
+      assert.equal(await snapshot(), editing, 'editing search must leave the graph camera alone');
+      await search.fill('');
+      await fitButton.focus();
+      await page.keyboard.press('0');
+      await waitForGraphPaint();
+      assert.equal(await snapshot(), fitted, '0 should reset the graph camera outside an editor');
+      step('nebula_scoped_shortcuts');
+    }
     await page.mouse.move(beforePan.x, beforePan.y);
     await page.keyboard.down('Shift');
     await page.mouse.down();
@@ -335,6 +473,13 @@ async function verifyNebula(page, fixture, frames, graphRequests, vaultFrames, s
       await waitForGraphPaint();
       assert.ok(await snapshot() !== fitted, 'a two-finger pinch must repaint the graph');
       assert.equal(reads(), readsBeforeDrag, 'releasing a pinch must not open a note');
+      if (motionSample) {
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: fingers(24) });
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchCancel', touchPoints: [] });
+        await waitForGraphPaint();
+        assert.equal(reads(), readsBeforeDrag, 'a cancelled touch must not open a note');
+        step('nebula_touch_cancel');
+      }
     } finally {
       await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: false });
       await cdp.detach();
@@ -632,9 +777,10 @@ async function verifyNebula(page, fixture, frames, graphRequests, vaultFrames, s
     await page.getByText('Next notes', { exact: true }).click();
     await page.getByText(`31–60 of ${total}`, { exact: true }).waitFor();
     const pages = vaultFrames.filter(({ request }) => request.method === 'memory.listFacts');
-    assert.deepEqual(pages.map(({ request }) => request.params), [0, 0, 30].map(offset => ({ agent_id: 'main', offset, limit: 30 })));
+    const offsets = process.env.ALEPH_NEBULA_MOTION_SAMPLE === '1' ? [0, 0, 0, 30] : [0, 0, 30];
+    assert.deepEqual(pages.map(({ request }) => request.params), offsets.map(offset => ({ agent_id: 'main', offset, limit: 30 })));
     const notes = pages.flatMap(({ response }) => response.result.facts);
-    assert.equal(notes.length, 90);
+    assert.equal(notes.length, offsets.length * 30);
     assert.equal(new Set(notes.map(note => `${note.agent_id}/${note.id}`)).size, 60);
     assert.ok(notes.every(note => ['main', 'main__u-owner'].includes(note.agent_id)));
     const detailCount = frames.filter(({ request }) => request.method === 'graph.node_detail').length;
@@ -1481,6 +1627,7 @@ async function verifyDashboard(page, frames, fixture, browser, step, shot) {
     assert.equal(await page.getByText('Active tasks', { exact: true }).count(), 0);
     await page.screenshot({ path: shot('dashboard-menu') });
   } else {
+    assert.equal(await page.getByText('Connected', { exact: true }).count(), 1);
     const main = await page.getByRole('main').boundingBox();
     const rail = await nav.boundingBox();
     assert.ok(rail.x + rail.width <= main.x);
@@ -1713,9 +1860,18 @@ async function verifyScheduledJobs(page, jobId, frames, step, shot, toggle, acti
     await page.screenshot({ path: shot('scheduled-job-deleted-narrow') });
     step('scheduled_job_deleted', { width, jobId });
   } else {
-    await page.getByText('All scheduled jobs', { exact: true }).click();
-    const status = toggle ? 'Enabled' : 'Disabled';
-    await page.getByText(`S5 release reminder · ${status}`, { exact: true }).waitFor();
+    const row = page.getByText(`S5 release reminder · ${toggle ? 'Enabled' : 'Disabled'}`, { exact: true });
+    const back = page.getByText('Back to task list', { exact: true });
+    if (width === 390) {
+      await back.waitFor();
+      assert.equal(await row.isVisible(), false);
+      await back.click();
+      await row.waitFor();
+    } else {
+      await row.waitFor();
+      assert.equal(await back.isVisible(), false);
+      await page.getByText('Recent runs', { exact: true }).waitFor();
+    }
   }
   const beforeOverview = frames.length;
   await openDashboardHome(page);
@@ -1736,6 +1892,12 @@ async function verifyScheduledJobs(page, jobId, frames, step, shot, toggle, acti
 async function verifyScheduledJobEditor(page, frames, step, shot, width = 390) {
   await page.setViewportSize({ width, height: width === 390 ? 844 : 720 });
   await openDashboardSection(page, 'Open scheduled jobs');
+  const beforePreset = frames.length;
+  await page.getByText('Quick create', { exact: true }).click();
+  await page.getByText('Daily 9 AM digest', { exact: true }).click();
+  assert.equal(await page.getByRole('textbox', { name: 'Schedule value', exact: true }).inputValue(), '0 0 9 * * *');
+  await page.getByText('Return to scheduled jobs', { exact: true }).click();
+  assert.equal(frames.slice(beforePreset).some(({ request }) => request.method === 'cron.create'), false);
   await page.getByText('New scheduled job', { exact: true }).click();
   await page.getByRole('textbox', { name: 'Job name', exact: true }).fill('S5 created reminder');
   await page.getByRole('textbox', { name: 'Scheduled job prompt', exact: true }).fill('Synthetic schedule editor prompt');
@@ -1766,6 +1928,7 @@ async function verifyScheduledJobEditor(page, frames, step, shot, width = 390) {
     const before = frames.length;
     await page.getByText('Save job changes', { exact: true }).click();
     try {
+      await page.getByText('Save job changes', { exact: true }).waitFor({ state: 'hidden' });
       await page.getByText('Scheduled job updated.', { exact: true }).waitFor();
     } catch (cause) {
       const replies = frames.slice(before).map(({ request, response }) => ({ method: request.method, error: response.error }));
@@ -1774,7 +1937,7 @@ async function verifyScheduledJobEditor(page, frames, step, shot, width = 390) {
   }
   await page.getByRole('textbox', { name: 'Job name', exact: true }).fill('S5 created reminder revised');
   await saveChanges();
-  await page.getByText('S5 created reminder revised · Disabled', { exact: true }).waitFor();
+  await page.getByText('S5 created reminder revised', { exact: true }).waitFor();
   const updateFrame = frames.find(({ request }) => request.method === 'cron.update');
   assert.deepEqual(updateFrame.request.params, { job_id: id, name: 'S5 created reminder revised' });
   assert.deepEqual(updateFrame.response.result.job.schedule_kind, createFrame.request.params.schedule_kind);
@@ -1786,7 +1949,6 @@ async function verifyScheduledJobEditor(page, frames, step, shot, width = 390) {
       saved: { kind: 'Webhook', url: 'https://cron-alert.invalid/s5', method: null, headers: null } },
   ]) {
     const firstFrame = frames.length;
-    await page.getByRole('button', { name: 'Open scheduled job S5 created reminder revised', exact: true }).click();
     await page.getByText('Edit scheduled job', { exact: true }).click();
     await page.getByRole('radio', { name: `Alert via ${target.kind}`, exact: true }).click();
     if (target.url) await page.getByRole('textbox', { name: 'Failure alert webhook URL', exact: true }).fill(target.url);
@@ -1795,31 +1957,107 @@ async function verifyScheduledJobEditor(page, frames, step, shot, width = 390) {
     const requestedTarget = target.url ? { kind: target.kind, url: target.url } : { kind: target.kind };
     assert.deepEqual(update.request.params, { job_id: id, failure_alert: { ...alert, target: requestedTarget } });
     assert.deepEqual(update.response.result.job.failure_alert, { ...alert, target: target.saved });
-    const readback = frames.slice(firstFrame).filter(({ request }) => request.method === 'cron.list').at(-1);
+    await page.getByText(`Alert target · ${target.kind}`, { exact: true }).waitFor();
+    const readback = frames.slice(firstFrame).find(({ request, response }) =>
+      request.method === 'cron.list' && response.result?.jobs.some((job) =>
+        job.id === id && job.failure_alert?.target.kind === target.kind));
+    assert.ok(readback, `missing confirmed ${target.kind} alert inventory`);
     const found = readback.response.result.jobs.find((job) => job.id === id);
     assert.equal(found.enabled, false);
     assert.deepEqual(found.failure_alert, update.response.result.job.failure_alert);
-    await page.getByRole('button', { name: 'Open scheduled job S5 created reminder revised', exact: true }).click();
-    await page.getByText(`Alert target · ${target.kind}`, { exact: true }).waitFor();
-    await page.getByText('All scheduled jobs', { exact: true }).click();
   }
   const beforeClear = frames.length;
-  await page.getByRole('button', { name: 'Open scheduled job S5 created reminder revised', exact: true }).click();
   await page.getByText('Edit scheduled job', { exact: true }).click();
   await page.getByRole('checkbox', { name: 'Enable failure alert', exact: true }).click();
   await saveChanges();
+  await page.getByText('Failure alert · After 3 consecutive failures', { exact: true }).waitFor({ state: 'hidden' });
   const clearFrame = frames.slice(beforeClear).find(({ request }) => request.method === 'cron.update');
   assert.deepEqual(clearFrame.request.params, { job_id: id, failure_alert: null });
   assert.equal(clearFrame.response.result.job.failure_alert ?? null, null);
-  await page.getByRole('button', { name: 'Open scheduled job S5 created reminder revised', exact: true }).click();
   await page.getByText('No recorded runs.', { exact: true }).waitFor();
   assert.equal(await page.getByText('Failure alert · After 3 consecutive failures', { exact: true }).count(), 0);
   assert.equal(await page.evaluate(() => window.innerWidth), width);
-  await page.getByText('All scheduled jobs', { exact: true }).click();
+  if (width === 390) await page.getByText('Back to task list', { exact: true }).click();
   await openDashboardHome(page);
   await page.setViewportSize({ width: 1100, height: 720 });
-  step('scheduled_job_edited', { width, jobId: id,
+  step('scheduled_job_edited', { width, jobId: id, presetDraft: true,
     failureAlert: { targets: ['Gateway', 'Memory', 'Webhook'], added: true, preserved: true, cleared: true } });
+}
+
+async function verifyScheduledHeartbeat(page, frames, events, step, shot, width = 390) {
+  await page.setViewportSize({ width, height: width === 390 ? 844 : 720 });
+  const origin = new URL(page.url()).origin;
+  await page.goto(`${origin}${PANEL_PATH}#/dashboard/heartbeat`);
+  await page.getByText('No Heartbeat tasks.', { exact: true }).waitFor();
+  await page.getByText('New task', { exact: true }).click();
+  await page.getByRole('textbox', { name: 'Heartbeat task name', exact: true }).fill('QA Heartbeat');
+  assert.equal(await page.getByRole('textbox', { name: 'Heartbeat agent ID', exact: true }).inputValue(), 'main');
+  await page.getByRole('textbox', { name: 'Heartbeat interval', exact: true }).fill('5m');
+  await page.getByRole('textbox', { name: 'Heartbeat probe tool', exact: true }).fill('qa.unavailable_probe');
+  await page.getByText('Save task', { exact: true }).click();
+  await page.getByText('Agent main · Enabled', { exact: true }).waitFor();
+  const task = frames.find(({ request }) => request.method === 'heartbeat.create')?.response.result.task;
+  assert.equal(task.interval_ms, 300000);
+  assert.equal(task.probe.tool_name, 'qa.unavailable_probe');
+
+  const changed = await projectRoomRpc(page, 'heartbeat.update', { task_id: task.id, name: 'QA Heartbeat renamed' });
+  assert.equal(changed.result.task.id, task.id);
+  await page.getByText('QA Heartbeat renamed', { exact: true }).waitFor();
+  assert.ok(events.some((event) => event.task_id === task.id && event.change === 'updated'));
+
+  await page.getByText('Disable task', { exact: true }).click();
+  await page.getByText('Agent main · Disabled', { exact: true }).waitFor();
+  await page.getByText('Enable task', { exact: true }).click();
+  await page.getByText('Agent main · Enabled', { exact: true }).waitFor();
+  await page.getByText('Run now', { exact: true }).click();
+  await page.getByText('Run requested.', { exact: true }).waitFor();
+  assert.equal(frames.find(({ request }) => request.method === 'heartbeat.wake')?.response.result.status, 'queued');
+  await page.getByText(/^L1 probe · /).waitFor({ timeout: 30000 });
+  const history = frames.filter(({ request }) => request.method === 'heartbeat.runs').at(-1);
+  assert.equal(history.request.params.task_id, task.id);
+  assert.ok(history.response.result.runs.length > 0);
+  await page.screenshot({ path: shot('scheduled-heartbeat-history') });
+  await page.getByText('Delete task', { exact: true }).click();
+  await page.getByText('Confirm delete', { exact: true }).click();
+  await page.getByText('No Heartbeat tasks.', { exact: true }).waitFor();
+  assert.equal(frames.find(({ request }) => request.method === 'heartbeat.delete')?.response.result.deleted, task.id);
+  step('scheduled_heartbeat_lifecycle', { width, liveUpdate: true, runCount: history.response.result.runs.length });
+}
+
+async function verifyScheduledMember(owner, browser, fixture, step, width) {
+  const context = await browser.newContext({ locale: 'en-US', viewport: { width, height: 844 } });
+  try {
+    const member = await context.newPage();
+    const cron = recordRpcFrames(member, 'cron.list');
+    const heartbeatEvents = recordTopicFrames(member, 'heartbeat.task.changed');
+    await member.goto(`${fixture.origin}${PANEL_PATH}#/dashboard/tasks`);
+    await member.getByPlaceholder('Pairing ticket or device token').fill(fixture.scheduled_member_ticket);
+    await member.getByText('Pair with ticket').click();
+    await member.getByText('Scheduled jobs require administrator permission.', { exact: true }).waitFor();
+    assert.equal(cron.at(-1)?.response.error?.code, -32000);
+    await member.goto(`${fixture.origin}${PANEL_PATH}#/dashboard/heartbeat`);
+    await member.getByText('No Heartbeat tasks.', { exact: true }).waitFor();
+    const write = await projectRoomRpc(member, 'heartbeat.create', { name: 'Denied Heartbeat' });
+    assert.equal(write.error?.code, -32000);
+    const read = await projectRoomRpc(member, 'heartbeat.list', {});
+    assert.deepEqual(read.result.tasks, []);
+
+    const created = await projectRoomRpc(owner, 'heartbeat.create', {
+      name: 'Member-visible Heartbeat', interval_ms: 300000, probe: { tool_name: 'qa.unavailable_probe' },
+    });
+    const taskId = created.result.task.id;
+    try {
+      await member.getByRole('button', { name: 'Open Heartbeat task Member-visible Heartbeat', exact: true }).waitFor();
+      assert.ok(heartbeatEvents.some((event) => event.task_id === taskId && event.change === 'created'));
+    } finally {
+      const deleted = await projectRoomRpc(owner, 'heartbeat.delete', { task_id: taskId });
+      assert.equal(deleted.result.deleted, taskId);
+    }
+    await member.getByText('No Heartbeat tasks.', { exact: true }).waitFor();
+    step('scheduled_member_permissions', { cronList: -32000, heartbeatList: true, heartbeatCreate: -32000, heartbeatEvents: true });
+  } finally {
+    await context.close();
+  }
 }
 
 async function verifyRuntimeBookmark(page, frames, step) {
@@ -3436,10 +3674,12 @@ async function verifyGatewayLogs(page, frames, requests, step, shot) {
   const infoColor = await page.getByText(info, { exact: true }).evaluate((row) => getComputedStyle(row).color);
   const warningColor = await warningRow.evaluate((row) => getComputedStyle(row).color);
   assert.notEqual(infoColor, warningColor, 'Core log severity must change the rendered color');
-  await page.getByRole('radio', { name: 'Warn level', exact: true }).click();
+  await page.getByRole('combobox', { name: 'Log level', exact: true }).click();
+  await page.getByRole('option', { name: 'Warn', exact: true }).click();
   await page.getByText(info, { exact: true }).waitFor({ state: 'hidden' });
   await page.getByText(warning, { exact: true }).waitFor();
-  await page.getByRole('radio', { name: '50 log lines', exact: true }).click();
+  await page.getByRole('combobox', { name: 'Log lines', exact: true }).click();
+  await page.getByRole('option', { name: '50', exact: true }).click();
   for (let attempt = 0; attempt < 100 && frames.length < 3; attempt++) await page.waitForTimeout(100);
   await page.getByText(warning, { exact: true }).waitFor();
   assert.deepEqual(frames.map(({ request }) => request.params), [
@@ -3689,6 +3929,8 @@ async function run(fixturePath) {
       left: recordTopicFrames(page, 'presence.left'),
     } : null;
     const cronFrames = fixture.scheduled_job ? recordRpcFrames(page, 'cron.') : [];
+    const heartbeatFrames = fixture.scheduled_heartbeat ? recordRpcFrames(page, 'heartbeat.') : [];
+    const heartbeatEvents = fixture.scheduled_heartbeat ? recordTopicFrames(page, 'heartbeat.task.changed') : [];
     const usageFrames = fixture.usage ? recordRpcFrames(page, 'gateway.metrics.') : [];
     if (fixture.gateway_logs) logFrames = recordRpcFrames(page, 'daemon.logs', logRequests);
     const legacyCoexistenceHello = fixture.legacy_credentials ? recordRpcFrames(page, 'system.hello') : [];
@@ -3951,6 +4193,11 @@ async function run(fixturePath) {
     }
     if (fixture.scheduled_job_editor) {
       await verifyScheduledJobEditor(page, cronFrames, step, shot, fixture.viewport_width ?? undefined);
+    }
+    if (fixture.scheduled_heartbeat) {
+      const width = fixture.viewport_width ?? 390;
+      await verifyScheduledHeartbeat(page, heartbeatFrames, heartbeatEvents, step, shot, width);
+      await verifyScheduledMember(page, browser, fixture, step, width);
     }
     if (fixture.usage) await verifyUsage(page, usageFrames, step, shot, fixture.viewport_width);
     if (fixture.subagents) await verifySubagents(page, subagentFrames, step, shot, fixture.viewport_width);
@@ -4458,6 +4705,7 @@ async function run(fixturePath) {
 
     // 5. Without the cookie (as after expiry) the shell falls back to pairing.
     const previousLogSubject = logHelloFrames.at(-1)?.response.result?.subject;
+    const requestsBeforePairing = logRequests.length;
     await context.clearCookies();
     if (fixture.gateway_logs) {
       // End the existing authenticated socket before revisiting the bookmark.
@@ -4471,12 +4719,11 @@ async function run(fixturePath) {
     await page.screenshot({ path: shot('cookie-cleared') });
     step('cookie_cleared_shows_pairing');
     if (fixture.gateway_logs) {
-      const requestsBefore = logRequests.length;
-      assert.equal(requestsBefore, 4, JSON.stringify(logRequests));
+      assert.equal(logRequests.length, requestsBeforePairing);
       await page.getByPlaceholder('Pairing ticket or device token').fill(fixture.log_member_ticket);
       await page.getByText('Pair with ticket').click();
       await page.getByText('Gateway logs require administrator permission.', { exact: true }).waitFor();
-      assert.equal(logRequests.length, requestsBefore + 1);
+      assert.equal(logRequests.length, requestsBeforePairing + 1);
       assert.deepEqual(logFrames.at(-1).request.params, { lines: 100 });
       assert.equal(logFrames.at(-1).response.error.code, -32000);
       assert.equal(logFrames.at(-1).response.result, undefined);

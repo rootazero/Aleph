@@ -239,6 +239,7 @@ pub(super) const V1_METHODS: &[&str] = &[
     "heartbeat.toggle",
     "heartbeat.wake",
     "heartbeat.delete",
+    "trace.list",
     "trace.get",
     "extensions.catalog",
     "extensions.installed",
@@ -496,6 +497,30 @@ fn activity_stats_is_a_v1_operator_query() {
         crate::gateway::lane::Lane::for_method("activity.stats"),
         crate::gateway::lane::Lane::Query
     );
+}
+
+#[cfg(test)]
+#[test]
+fn v1_mounts_both_operator_trace_replay_methods() {
+    use crate::gateway::{
+        lane::Lane, method_admin::method_requires_admin, protocol::JsonRpcRequest,
+    };
+
+    for method in ["trace.list", "trace.get"] {
+        assert!(
+            v1_mounted(method),
+            "{method} must be mounted on Protocol v1"
+        );
+        assert!(
+            v1_request_mounted(&JsonRpcRequest::notification(method, None)),
+            "{method} request must pass the v1 route"
+        );
+        assert!(
+            method_requires_admin(method),
+            "{method} stays operator-only"
+        );
+        assert_eq!(Lane::for_method(method), Lane::Query, "{method}");
+    }
 }
 
 #[cfg(test)]
@@ -780,6 +805,7 @@ pub(super) const V1_EVENT_TOPICS: &[&str] = &[
     "presence.joined",
     "presence.left",
     "cron.job.changed",
+    "heartbeat.task.changed",
     "projects.changed",
     "loop.wakeup.changed",
     aleph_protocol::subagent_tree::TOPIC,

@@ -4,6 +4,7 @@
 import { expect, open, type OpenOptions, test } from "nsh/test";
 import { createAgentSettingsState } from "./modules/AgentSettings";
 import { DEVICE_TOKEN_KEY, GATEWAY_TOKEN_KEY } from "./shell/auth";
+import { formatMemoryValue, matchesMemoryValues, memoryPatch, memorySections, readMemoryValues } from "./shell/memorySettings";
 
 const ENDPOINT = "https://aleph.test";
 const SUBJECT = "0123456789abcdef0123456789abcdef";
@@ -109,7 +110,7 @@ test("Web Dashboard routes follow bookmarks, section actions and browser history
   const navigation = app.layout("label:Dashboard navigation")!;
   const main = app.layout("id:panel-main-pane")!;
   expect(navigation.x + navigation.width).toBeLessThanOrEqual(main.x);
-  expect(app.count("label:Open overview home")).toBe(0);
+  expect(app.count("label:Open overview home")).toBe(1);
   expect(app.count("label:Open Chat")).toBe(0);
   await openModuleTab(app, "Dashboard");
   await app.waitFor("Gateway: healthy");
@@ -134,7 +135,7 @@ test("compact Dashboard index opens the menu and its overview bookmark opens hom
   } } });
   await app.waitFor("Scheduled Tasks");
   expect(rpcCalls(app, "health")).toBe(0);
-  expect(app.count("label:Open overview home")).toBe(0);
+  expect(app.count("label:Open overview home")).toBe(1);
   expect(app.count("label:Open Chat")).toBe(0);
   await app.press("label:More");
   await app.press("label:More: Dashboard");
@@ -155,6 +156,49 @@ test("compact Dashboard index opens the menu and its overview bookmark opens hom
   await app.waitFor("Scheduled Tasks");
 });
 
+test("Scheduled Tasks bookmarks highlight their shared Dashboard navigation", async () => {
+  const app = await openPanel({ platform: "web", width: 1100, host: { handlers: {
+    ...gateway({ "cron.list": () => ({ jobs: [] }), "heartbeat.list": () => ({ tasks: [] }) }),
+    "aleph.initialRoute": () => ({ section: "tasks" }),
+  } } });
+  await app.waitFor("No scheduled jobs.");
+  expect(app.accessibility("label:Open scheduled jobs")?.selected).toBe(true);
+  await app.host.send("aleph.route.changed", { section: "heartbeat" });
+  await app.waitFor("No Heartbeat tasks.");
+  expect(app.accessibility("label:Open scheduled jobs")?.selected).toBe(true);
+  expect(app.accessibility("label:Heartbeat tab")?.selected).toBe(true);
+  await app.host.send("aleph.route.changed", { section: "jobs" });
+  await app.waitFor("No scheduled jobs.");
+  expect(app.accessibility("label:Open scheduled jobs")?.selected).toBe(true);
+});
+
+test("Scheduled Tasks keeps the list and selection across compact Back and resize", async () => {
+  const app = await openPanel({ platform: "web", width: 390, host: { handlers: {
+    ...gateway({
+      "cron.list": () => ({ jobs: [{ id: "release", name: "Release notes", enabled: true,
+        schedule_kind: { kind: "every", every_ms: 60000 }, agent_id: "main", session_target: "isolated" }] }),
+      "cron.runs": () => ({ runs: [] }),
+    }),
+    "aleph.initialRoute": () => ({ section: "tasks" }),
+  } } });
+  const job = "label:Open scheduled job Release notes";
+  await app.waitFor(job);
+  await app.press(job);
+  await app.waitFor("Back to task list");
+  await app.waitFor("Schedule · Every 60 seconds");
+  await app.press("Back to task list");
+  await app.waitFor(job);
+  expect(app.accessibility(job)?.selected).toBe(true);
+  await app.press(job);
+  await app.waitFor("Schedule · Every 60 seconds");
+  await app.setViewport(1100, 844);
+  await app.waitFor(job);
+  const list = app.layout("id:scheduled-task-list")!;
+  const detail = app.layout("id:scheduled-task-detail")!;
+  expect(list.x + list.width).toBeLessThanOrEqual(detail.x);
+  expect(app.shows("Schedule · Every 60 seconds")).toBe(true);
+});
+
 test("Dashboard shows a real zero and only records admitted activity topics", async () => {
   const app = await openPanel({ host: { handlers: gateway({ "activity.stats": () => ({ active_total: 0 }) }) } });
   await app.waitFor("Active tasks");
@@ -169,7 +213,7 @@ test("Dashboard shows a real zero and only records admitted activity topics", as
   await app.waitFor("No recent activity");
   expect(rpcCalls(app, "chat.clear")).toBe(0);
   await app.press("View all logs");
-  await app.waitFor("Gateway logs");
+  await app.waitFor("View recent log output from Aleph Core.");
   expect(rpcCalls(app, "activity.stats")).toBe(1);
 });
 
@@ -376,7 +420,7 @@ test("Runtimes consumes install progress and reloads the resolved inventory", as
 
 test("Heartbeat shows the selected task's recorded runs and clears the detail when removed", async () => {
   const task = { id: "heartbeat-qa", name: "Probe availability", agent_id: "main", enabled: true,
-    interval_ms: 60000, probe: { tool_name: "fixture_probe" }, state: { consecutive_errors: 0 } };
+    interval_ms: 60000, probe: { tool_name: "fixture_probe" }, state: { consecutive_errors: 0, next_due_ms: 1700000060000 } };
   let tasks = [task];
   const app = await openPanel({ host: { handlers: gateway({
     "heartbeat.list": () => ({ tasks }),
@@ -387,7 +431,8 @@ test("Heartbeat shows the selected task's recorded runs and clears the detail wh
     "heartbeat.runs": (params) => {
       expect(params).toEqual({ task_id: task.id, limit: 20 });
       return { runs: [{ id: "current-run", created_at: 1700000000000,
-        trigger_source: "Interval", l1_status: "Error", error: "Probe unavailable" }] };
+        trigger_source: "Interval", l1_status: "Ok", l1_duration_ms: 17, l2_status: "Error", l2_duration_ms: 83,
+        delivery_status: "not_delivered", error: "Probe unavailable" }] };
     },
   }) } });
   await app.waitFor("Gateway: healthy");
@@ -396,8 +441,11 @@ test("Heartbeat shows the selected task's recorded runs and clears the detail wh
   await app.press("label:Open Heartbeat task Probe availability");
   await app.waitFor("Probe unavailable");
   expect(app.shows("Probe fixture_probe · Every 60 seconds")).toBe(true);
+  expect(app.shows("L1 probe · Ok · 17 ms")).toBe(true);
+  expect(app.shows("L2 Agent · Error · 83 ms")).toBe(true);
+  expect(app.shows("Delivery · Not delivered")).toBe(true);
   tasks = [];
-  await app.press("Refresh");
+  await app.host.send("aleph.event", { topic: "heartbeat.task.changed", data: { task_id: task.id } });
   await app.waitFor("No Heartbeat tasks.");
   expect(app.shows("Probe unavailable")).toBe(false);
   expect(rpcCalls(app, "heartbeat.runs")).toBe(1);
@@ -525,11 +573,8 @@ test("Scheduled jobs shows scoped history and confirms status changes through Co
   await app.waitFor("The requested job status could not be confirmed.");
   expect(app.shows("Job status · Enabled")).toBe(true);
   expect(changes).toEqual([{ job_id: job.id, enabled: true }, { job_id: job.id, enabled: false }]);
-  await app.press("All scheduled jobs");
   await app.waitFor("Release notes · Enabled");
-  expect(app.shows("23 ms")).toBe(false);
-  await app.press("label:Open scheduled job Release notes");
-  await app.waitFor("23 ms");
+  expect(app.shows("23 ms")).toBe(true);
   await app.press("Run scheduled job now");
   await app.waitFor("Run queued. Check Recent runs for its result.");
   expect(rpcCalls(app, "cron.run")).toBe(1);
@@ -558,6 +603,11 @@ test("Scheduled job notifications refresh the current job and defer reads while 
   await app.waitFor("Original reminder · Disabled");
   await app.press("label:Open scheduled job Original reminder");
   await app.waitFor("1200 ms");
+  const beforeManual = rpcCalls(app, "cron.list");
+  durationMs = 1600;
+  await app.press("Refresh scheduled jobs");
+  await app.waitFor("1600 ms");
+  expect(rpcCalls(app, "cron.list")).toBe(beforeManual + 1);
   durationMs = 1900;
   await notify();
   await app.waitFor("1900 ms");
@@ -572,6 +622,66 @@ test("Scheduled job notifications refresh the current job and defer reads while 
   await app.press("Return to scheduled jobs");
   await app.waitFor("Renamed elsewhere");
   expect(rpcCalls(app, "cron.list")).toBe(before + 1);
+  job.name = "Renamed during event gap";
+  await app.host.send("aleph.event", { topic: "connection.warning", data: {} });
+  await app.waitFor("Renamed during event gap · Disabled");
+});
+
+test("Scheduled job selection ignores a slow history for the previous job", async () => {
+  const jobs = [{ id: "first", name: "First job", enabled: true }, { id: "second", name: "Second job", enabled: true }];
+  let release!: () => void;
+  const slow = new Promise<void>((resolve) => { release = resolve; });
+  const app = await openPanel({ host: { handlers: gateway({
+    "cron.list": () => ({ jobs }),
+    "cron.runs": async (params) => {
+      const { job_id, limit } = params as { job_id: string; limit: number };
+      if (limit !== 20) return { runs: [] };
+      if (job_id === "first") await slow;
+      return { runs: [{ id: job_id, status: "error", started_at: 1700000000000, error: `${job_id} history` }] };
+    },
+  }) } });
+  await app.waitFor("Gateway: healthy");
+  await app.press("label:Open scheduled jobs");
+  await app.waitFor("First job · Enabled");
+  const before = rpcCalls(app, "cron.runs");
+  const first = app.press("label:Open scheduled job First job");
+  try {
+    await app.waitUntil(() => rpcCalls(app, "cron.runs") === before + 1);
+    const second = app.press("label:Open scheduled job Second job");
+    await app.waitUntil(() => rpcCalls(app, "cron.runs") === before + 2);
+    release();
+    await second;
+  } finally {
+    release();
+    await first;
+  }
+  await app.waitFor("second history");
+  expect(app.shows("first history")).toBe(false);
+});
+
+test("Scheduled job keeps a queue acknowledgement when readback fails", async () => {
+  const job = { id: "acknowledged-job", name: "Acknowledged job", enabled: true };
+  let readable = true;
+  const app = await openPanel({ host: { handlers: gateway({
+    "cron.list": () => readable ? { jobs: [job] } : new FixtureRefusal("Permission denied"),
+    "cron.runs": () => ({ runs: [] }),
+    "cron.run": () => {
+      readable = false;
+      return { triggered: job.id, status: "queued" };
+    },
+  }) } });
+  await app.waitFor("Gateway: healthy");
+  await app.press("label:Open scheduled jobs");
+  await app.press("label:Open scheduled job Acknowledged job");
+  await app.waitFor("No recorded runs.");
+  await app.press("Run scheduled job now");
+  await app.waitFor("Scheduled jobs require administrator permission.");
+  expect(app.shows("Run queued. Check Recent runs for its result.")).toBe(true);
+  expect(app.shows("Acknowledged job · Enabled")).toBe(false);
+  readable = true;
+  await app.press("Refresh scheduled jobs");
+  await app.waitFor("Acknowledged job · Enabled");
+  expect(rpcCalls(app, "cron.run")).toBe(1);
 });
 
 test("Scheduled job editor preserves a single-time schedule when only the name changes", async () => {
@@ -580,7 +690,7 @@ test("Scheduled job editor preserves a single-time schedule when only the name c
     "cron.list": () => ({ jobs: "name" in created ? [created] : [] }),
     "cron.create": (params) => {
       const fields = params as Record<string, unknown>;
-      expect(fields.schedule_kind).toEqual({ kind: "at", at: Date.parse("2030-01-12T09:30:00Z"), delete_after_run: true });
+      expect(fields.schedule_kind).toEqual({ kind: "at", at: Date.parse("2030-01-13T09:30:00Z"), delete_after_run: true });
       expect(fields.enabled).toBe(false);
       Object.assign(created, fields);
       return { job: created };
@@ -607,6 +717,11 @@ test("Scheduled job editor preserves a single-time schedule when only the name c
   await app.type("label:Job name", "One time QA");
   await app.press("label:One time");
   await app.type("label:Schedule value", "2030-01-12T10:30:00+01:00");
+  await app.waitFor("2030-01-12 09:30:00 UTC");
+  await app.press("label:Choose one-time date and time (UTC)");
+  await app.press("label:2030-01-13");
+  await app.waitFor("2030-01-13 09:30:00 UTC");
+  if (app.shows("label:2030-01-13")) await app.press("label:2030-01-13");
   await app.press("Create scheduled job");
   await app.waitFor("Scheduled job created.");
   await app.press("label:Open scheduled job One time QA");
@@ -802,10 +917,15 @@ test("Dashboard subagents summarize authorized nodes independently of the filter
     "subagent.tree": () => ({ nodes }),
   }) } });
   await app.press("label:Open subagents");
+  await app.waitFor("All visible sessions");
+  const globalSummary = "3 agents · 2 active · 12 tool calls · max depth 2";
+  await app.waitFor(globalSummary);
+  await app.waitFor("label:Agent depth distribution");
   await app.waitFor("2 agents · 1 active · 4 tool calls · max depth 2");
   await app.waitFor("1 agent · 1 active · 8 tool calls · max depth 1");
   await app.press("Failed");
   await app.waitFor("2 agents · 1 active · 4 tool calls · max depth 2");
+  expect(app.shows(globalSummary)).toBe(true);
   expect(app.shows("Review build")).toBe(false);
   await app.press("label:Show subagent details · Investigate latency");
   await app.waitFor("Branch activity · 2.00 tool calls/s");
@@ -814,7 +934,7 @@ test("Dashboard subagents summarize authorized nodes independently of the filter
   await app.waitFor("No subagents match this filter.");
 });
 
-test("Dashboard subagent transcripts load only on selection and show the Core's authorization result", async () => {
+test("Dashboard subagents read transcripts only on explicit activation and show the Core's authorization result", async () => {
   const root = { node_id: "root", task: "Inspect primary session", root_session: "agent:main:qa",
     child_session: "agent:main:subagent:qa", lifecycle: "completed", tool_count: 0,
     started_at_ms: 1, elapsed_ms: 60, depth: 1, total_tokens: 80 };
@@ -832,14 +952,38 @@ test("Dashboard subagent transcripts load only on selection and show the Core's 
   await app.waitFor(root.task);
   expect(reads).toBe(0);
   await app.press("label:Show subagent details · Inspect primary session");
+  await app.waitFor("Open transcript");
+  expect(reads).toBe(0);
+  await app.press("Open transcript");
   await app.waitFor("Scoped child reply");
   await app.waitFor("80 tokens");
-  await app.press("label:Hide subagent details · Inspect primary session");
-  expect(app.shows("Scoped child reply")).toBe(false);
-  await app.press("label:Show subagent details · Inspect primary session");
+  await app.press("Refresh transcript");
   await app.waitFor("This account cannot read the child transcript.");
   expect(app.shows("Scoped child reply")).toBe(false);
   expect(reads).toBe(2);
+});
+
+test("Dashboard subagents share localized compact detail with the right workspace", async () => {
+  const node = { node_id: "embedded", task: "Embedded inspection", root_session: "s-1", child_session: "child-1",
+    lifecycle: "running", tool_count: 1, started_at_ms: 1, elapsed_ms: 1000, depth: 1 };
+  const app = await openPanel({ width: 1320, storage: { [LAYOUT_KEY]: JSON.stringify({
+    version: 1, order: [], hidden: [], active: { plugin_id: "aleph", tab_id: "terminal" },
+  }) }, host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => ({ revision: 5, declarations: [terminalDeclaration] }),
+    "general_config.get": () => ({ language: "zh-CN" }),
+    "pty.list": () => ({ sessions: [] }),
+    "subagent.tree": () => ({ nodes: [node] }),
+  }) } });
+  await app.waitFor("没有终端会话");
+  await app.waitFor("label:关闭工作区");
+  await app.waitFor(node.task);
+  await app.press(`label:查看子 Agent 详情 · ${node.task}`);
+  await app.waitFor("返回子 Agent 列表");
+  await app.waitFor("打开会话记录");
+  expect(app.shows("id:subagents-list")).toBe(false);
+  expect(rpcCalls(app, "chat.history")).toBe(0);
+  await app.press("返回子 Agent 列表");
+  await app.waitFor(`label:查看子 Agent 详情 · ${node.task}`);
 });
 
 test("Dashboard subagents open Sessions with the subagents' conversation selected", async () => {
@@ -1040,6 +1184,8 @@ test("Dashboard usage coalesces run updates without reloading teams", async () =
   }
   await app.waitFor("3 / 4 slots in use");
   expect(reads).toBe(3);
+  expect(app.shows("No runs in flight.")).toBe(false);
+  expect(app.shows("Per-agent run slots")).toBe(false);
   expect(rpcCalls(app, "teams.list")).toBe(teamReads);
   expect(rpcCalls(app, "teams.usage")).toBe(usageReads);
 });
@@ -1140,6 +1286,7 @@ test("Dashboard team usage follows the selected team and clears withdrawn rows",
   await app.press("label:Open usage");
   await app.waitFor("agent-one");
   await app.waitFor("Input · 382 (65%)");
+  await app.press("label:Team");
   await app.press("Review");
   await app.waitFor("agent-two");
   expect(app.shows("agent-one")).toBe(false);
@@ -1148,6 +1295,110 @@ test("Dashboard team usage follows the selected team and clears withdrawn rows",
   await app.waitFor("No visible teams.");
   expect(app.shows("agent-two")).toBe(false);
   expect(rpcParams(app, "teams.usage").map((params) => params.team_id)).toEqual(["one", "two"]);
+});
+
+test("Dashboard usage restores lane, slot and team details in historical order", async () => {
+  const totals = { call_count: 12, input_tokens: 400, output_tokens: 200, cache_read_tokens: 100,
+    cache_creation_tokens: 50, reasoning_tokens: 250, cache_hit_ratio: 0.2 };
+  const app = await openPanel({ host: { handlers: gateway({
+    "gateway.metrics.lanes": () => ({ lanes: [
+      { lane: "query", shared_total: 10, shared_available: 4 },
+      { lane: "control", shared_total: 10, shared_available: 3 },
+      { lane: "execute", shared_total: 10, shared_available: 1, desktop_total: 2, desktop_available: 1 },
+      { lane: "empty", shared_total: 0, shared_available: 0 },
+    ] }),
+    "gateway.metrics.run_concurrency": () => ({
+      run_concurrency: { global_total: 8, global_in_use: 3, waiting: 2, per_agent_cap: 4,
+        per_agent: [{ agent_id: "active-agent", in_use: 3 }] },
+    }),
+    "teams.list": () => ({ teams: [{ id: "ops", name: "Operations" }] }),
+    "teams.usage": () => ({ team_id: "ops", total: totals, member_count: 2,
+      per_agent: [{ ...totals, agent_id: "usage-agent" }] }),
+  }) } });
+  await app.press("label:Open usage");
+  await app.waitFor("usage-agent");
+  const texts = app.texts();
+  const headings = ["Gateway Lane Saturation", "Run-Slot Concurrency", "Per-Team Token Usage"];
+  expect(texts.filter((text) => headings.includes(text))).toEqual(headings);
+  expect(app.accessibility("label:Open usage")?.selected).toBe(true);
+  for (const text of ["Usage & Saturation", "Desktop reserve · 1 / 2", "Shared · 0 / 0", "3 / 8 slots in use",
+    "2 waiting for a slot", "3 / 4 slots in use", "Calls", "Input Tokens", "Output Tokens", "Members", "Cache Hit Rate",
+    "20%", "Token Breakdown", "Cache Creation · 50 (5%)", "Reasoning · 250 (25%)", "Per-Agent Breakdown"]) {
+    expect(app.shows(text)).toBe(true);
+  }
+  expect(app.accessibility("label:execute shared occupancy")?.role).toBe("progressbar");
+  expect(app.accessibility("label:Reasoning share of reported token categories")?.role).toBe("progressbar");
+});
+
+test("Dashboard usage keeps compact rows readable when lane metrics are denied", async () => {
+  const agent = "wide-agent-identifier-without-natural-line-breaks-0123456789";
+  const zero = { call_count: 0, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0,
+    cache_creation_tokens: 0, reasoning_tokens: 0 };
+  const app = await openPanel({ platform: "web", width: 390, host: { handlers: {
+    ...gateway({
+      "gateway.metrics.lanes": () => new FixtureRefusal("Admin only"),
+      "gateway.metrics.run_concurrency": () => ({
+        run_concurrency: { global_total: 0, global_in_use: 0, waiting: 2, per_agent_cap: 4, per_agent: [] },
+      }),
+      "teams.list": () => ({ teams: [{ id: "ops", name: "Operations" }] }),
+      "teams.usage": () => ({ team_id: "ops", total: zero, member_count: 1, per_agent: [{ ...zero, agent_id: agent }] }),
+    }),
+    "aleph.initialRoute": () => ({ section: "dashboard" }),
+  } } });
+  await app.press("label:Open usage");
+  await app.waitFor(agent);
+  expect(app.shows("Lane metrics require administrator permission.")).toBe(true);
+  expect(app.shows("This Gateway does not report run-slot limits.")).toBe(true);
+  expect(app.shows("2 waiting for a slot")).toBe(true);
+  expect(app.shows("No runs in flight.")).toBe(true);
+  expect(app.shows("Reasoning · 0 (0%)")).toBe(true);
+  expect(app.layout(`text:${agent}`)!.width).toBeLessThanOrEqual(390);
+  await app.press("Back to Dashboard menu");
+  expect(app.shows("label:Open usage")).toBe(true);
+  expect(app.shows(agent)).toBe(false);
+});
+
+test("Dashboard usage ignores a team's delayed response after switching or leaving", async () => {
+  const zero = { call_count: 0, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0,
+    cache_creation_tokens: 0, reasoning_tokens: 0 };
+  const held = new Map<number, () => void>();
+  let oldRead = 0;
+  const app = await openPanel({ host: { handlers: gateway({
+    "teams.list": () => ({ teams: [{ id: "old", name: "Editing" }, { id: "new", name: "Review" }] }),
+    "teams.usage": async (params) => {
+      const { team_id } = params as { team_id: string };
+      const read = team_id === "old" ? ++oldRead : 0;
+      if (read === 1 || read === 2) await new Promise<void>((resolve) => held.set(read, resolve));
+      return { team_id, total: zero, member_count: 1,
+        per_agent: [{ ...zero, agent_id: read ? `old-read-${read}` : "new-team-agent" }] };
+    },
+  }) } });
+  const actions = [app.press("label:Open usage")];
+  try {
+    await app.waitUntil(() => held.has(1));
+    actions.push(app.press("label:Team"));
+    await app.waitFor("Review");
+    actions.push(app.press("Review"));
+    await app.waitFor("new-team-agent");
+    held.get(1)!();
+    await Promise.all(actions);
+    expect(app.shows("old-read-1")).toBe(false);
+
+    await app.press("label:Open overview home");
+    actions.push(app.press("label:Open usage"));
+    await app.waitUntil(() => held.has(2));
+    actions.push(app.press("label:Open overview home"));
+    await app.waitFor("Gateway: healthy");
+    actions.push(app.press("label:Open usage"));
+    await app.waitFor("old-read-3");
+    held.get(2)!();
+    await Promise.all(actions);
+    expect(app.shows("old-read-2")).toBe(false);
+    expect(app.shows("old-read-3")).toBe(true);
+  } finally {
+    for (const release of held.values()) release();
+    await Promise.allSettled(actions);
+  }
 });
 
 test("the compact Overview home bookmark survives a Web reconnect", async () => {
@@ -1426,12 +1677,11 @@ test("desktop Overview and Agents keep one scoped navigation above the tab menu"
     expect(app.layout(menu)).toEqual(footer);
   };
   expectSidebarNavigation(overview);
-  for (const label of ["Open Agent Trace", "Open subagents", "Open scheduled jobs", "Open Gateway logs", "Open runtimes", "Open usage"]) {
+  for (const label of ["Open overview home", "Open Agent Trace", "Open subagents", "Open scheduled jobs", "Open Gateway logs", "Open runtimes", "Open usage"]) {
     expect(app.count(`label:${label}`)).toBe(1);
   }
-  expect(app.count("label:Open overview home")).toBe(0);
   expect(app.shows(`${overview} >> text:${CONNECTED.endpoint}`)).toBe(true);
-  expect(app.count("Connected")).toBe(1);
+  expect(app.count("text:Connected")).toBe(1);
   await app.press("label:Open runtimes");
   await app.waitFor("Rescan runtimes");
   expect(app.accessibility("label:Open runtimes")?.selected).toBe(true);
@@ -4830,6 +5080,36 @@ function memorySettingsFixture() {
     embedding: { providers: [{ name: "preserve-me" }] },
   };
 }
+
+test("Gateway memory fields parse and read back all supported settings", () => {
+  const memory = memorySettingsFixture();
+  const fields = memorySections.flatMap((section) => section.fields);
+  expect(fields).toHaveLength(29);
+  expect(fields.some(({ path }) => path === "memory_decay.access_boost" || path === "memory.vector_db")).toBe(false);
+  const values = readMemoryValues(memory);
+  expect(values).not.toBeNull();
+  const draft: Record<string, boolean | string> = {};
+  for (const field of fields) {
+    const value = values![field.path];
+    draft[field.path] = typeof value === "boolean" ? !value : field.kind === "clock" ? "06:15" :
+      field.kind === "list" ? "project, preference" :
+        field.kind === "fraction" ? "0.42" : String(Number(value) + 1);
+    expect(formatMemoryValue(field, value)).toBe(typeof value === "boolean" ? value :
+      Array.isArray(value) ? value.join(", ") : String(value));
+  }
+  const { changed, params } = memoryPatch(values!, draft, false);
+  expect(Object.keys(changed)).toHaveLength(fields.length);
+  const updated: Record<string, unknown> = { ...memory };
+  for (const [key, patch] of Object.entries(params)) {
+    updated[key] = typeof patch === "object" && !Array.isArray(patch)
+      ? { ...(updated[key] as object), ...patch } : patch;
+  }
+  const readback = readMemoryValues(updated);
+  expect(readback).not.toBeNull();
+  expect(matchesMemoryValues(readback!, changed)).toBe(true);
+  expect(memoryPatch(readback!, draft, false).params).toEqual({});
+  expect(updated.embedding).toEqual(memory.embedding);
+});
 
 test("Gateway memory uses one activation contract and shows capability group blocking", async () => {
   const memory = { ...memorySettingsFixture(), enabled: false };
@@ -8711,6 +8991,35 @@ test("Task activity reuses a comment submission key and discards prior details o
 function nebulaSnapshot(declarations: unknown[]) {
   return { revision: 4, declarations, project_context: { project_id: null, generation: 0 } };
 }
+
+test("Nebula shows scoped search and first-visit details", async () => {
+  const node = { id: "concept/lab", path: "concept/lab", tags: [], agent_id: "main", name: "Lab note", category: "concept", link_count: 0 };
+  const app = await openPanel({ platform: "web", host: { handlers: {
+    ...gateway({
+      "panel.capabilities.snapshot": () => nebulaSnapshot([NEBULA_TAB]),
+      "agents.list": () => ({ agents: [
+        { id: "main", name: "Research Agent", emoji: "🧪", is_default: true },
+        { id: "other", name: "Other Agent", is_default: false },
+      ] }),
+      "graph.query": (params) => ({ nodes: (params as { agent_id: string }).agent_id === "main" ? [node] : [], edges: [] }),
+      "graph.node_detail": () => ({ node, content: "Research partition body", backlinks: [] }),
+    }),
+    "aleph.initialRoute": () => ({ module: "aleph:memory-nebula" }),
+  } } });
+  await app.waitFor("🧪 Research Agent");
+  await app.waitFor("Select a note in the graph to see its details.");
+  await app.type("label:Search notes", "lab");
+  await app.waitFor("Search scoped to Research Agent.");
+  await app.press("label:Graph notes");
+  await app.press("Lab note");
+  await app.waitFor("Research partition body");
+  await app.press("🧪 Research Agent");
+  await app.press("label:Other Agent");
+  await app.waitFor("No graph notes");
+  expect(app.shows("Research partition body")).toBe(false);
+  expect(app.shows("Lab note")).toBe(false);
+  expect(rpcParams(app, "graph.query")).toEqual([{ limit: 100, agent_id: "main" }, { limit: 100, agent_id: "other" }]);
+});
 
 test("Memory sidebar submits search once and fences an old Agent result", async () => {
   let settleSearch!: (result: { results: unknown[] }) => void;

@@ -16,8 +16,8 @@ The runtime topology for Gateway chat is:
 Gateway (chat ingress, protocol adapters)
    │ FlowRequest { agent_id, input, tool_service, trace_sink, event_tx, envelope, ... }
    ▼
-Orchestrator (resolves AgentDef + FlowSpec, builds HarnessDeps, dispatches)
-   │ HarnessRunner::run
+Orchestrator (resolves FlowSpec and dispatches through the Harness bridge)
+   │ HarnessRunner::run (binds model and builds HarnessDeps)
    ▼
 AgentHarness (Think → Act loop, stop-hooks, context budget, compaction)
    │ uses
@@ -30,6 +30,10 @@ AgentHarness (Think → Act loop, stop-hooks, context budget, compaction)
 FlowOutcome → Gateway renders response
 ```
 
+`chat.context_estimate` passes the visibility check before the Orchestrator resolves the session’s flow. The bridge binds the model for both the estimate and an ordinary next run. Core resolves the context window for that target, and the bound provider supplies the reasoning replay policy. Providers own transport retries and configured failover.
+
+`chat.context_estimate` 先经过会话可见性校验，再由 Orchestrator 解析会话的 Flow。Harness bridge 为估算和正常下一轮使用同一套模型绑定规则。Core 按绑定目标解析上下文窗口。Provider 提供历史推理投影策略，负责传输重试和配置的故障转移。
+
 `event_tx` is the run's flow-event channel (`orchestrator::flow_event_channel`):
 the gateway creates it so its `agent_trace` mirror publishes
 `FlowStreamEvent::Trace` on the same channel the harness callback uses, and
@@ -37,8 +41,7 @@ the gateway creates it so its `agent_trace` mirror publishes
 the field's doc; why one channel → [TRANSCRIPT_RENDERING §7](TRANSCRIPT_RENDERING.md).
 
 > **Note**: SubagentTool (in-tool agent spawning) was migrated to Harness in
-> Phase 7 (2026-04-21). The legacy `AgentLoop` has been deleted. All agent
-> execution now routes through Orchestrator → Harness.
+> Gateway chat enters `AgentHarness` through the Orchestrator. Generic subagents construct `AgentHarness` directly. / 网关主对话经 Orchestrator 进入 `AgentHarness`，普通子代理直接构建 `AgentHarness`。
 
 The inner loop inside `AgentHarness`:
 
@@ -582,24 +585,24 @@ impl LoopCallback for CliCallback {
 **Location**: `src/agents/sub_agents/` (tool layer) + `src/agents/runtime.rs` (runtime)
 
 The main agent can spawn sub-agents for specialized tasks via the `SubagentTool`.
-Sub-agent spawning was migrated to Harness in Phase 7 (2026-04-21). The legacy
-`AgentLoop` module has been deleted. All agent execution now routes
-through Orchestrator → AgentHarness.
+Gateway chat dispatches through the Orchestrator. Generic subagents run `AgentHarness` directly from `src/agents/subagent_spawner/`.
+
+网关主对话由 Orchestrator 分派。普通子代理由 `src/agents/subagent_spawner/` 直接驱动 `AgentHarness`。
 
 ```
 Main Agent (claude-opus-4)  — runs via AgentHarness (Gateway chat)
     │
     ├─── Translator Sub-Agent (claude-haiku)
     │       Session: subagent:agent:main:translator
-    │       Runtime: AgentHarness (via Orchestrator dispatch)
+    │       Runtime: AgentHarness (via SubagentSpawner)
     │
     ├─── Code Reviewer Sub-Agent (claude-sonnet)
     │       Session: subagent:agent:main:code-reviewer
-    │       Runtime: AgentHarness (via Orchestrator dispatch)
+    │       Runtime: AgentHarness (via SubagentSpawner)
     │
     └─── Research Sub-Agent (gpt-4o)
             Session: subagent:agent:main:researcher
-            Runtime: AgentHarness (via Orchestrator dispatch)
+            Runtime: AgentHarness (via SubagentSpawner)
 ```
 
 ### Session Key Nesting

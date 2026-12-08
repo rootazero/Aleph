@@ -2,15 +2,12 @@
 //!
 //! An explicit per-session model binding: the `select_model` tool lets the
 //! main-loop LLM choose the provider/model for this conversation. This is
-//! explicit model binding. The selection does not inspect prompts, scores, or task
-//! semantics. The live binding is read at each provider request boundary, so a
-//! selection affects the next request while an in-flight request keeps its
-//! immutable target. Provider fallback remains failure-only and follows the
-//! configured failover policy.
+//! explicit model binding. The bridge reads the selection when binding a new
+//! run. Provider fallback during that run follows the configured failure policy.
 //!
 //! The process-global, lock-guarded state is keyed by the canonical
-//! `SessionKey` string. The tool writes it from `TURN_CONTEXT`; the request
-//! provider reads it at the boundary so both sides agree on the session.
+//! `SessionKey` string. The tool writes it from `TURN_CONTEXT`; the Harness
+//! bridge reads the same key for execution and context estimation.
 //!
 //! # The map is a cache; the session row is the record
 //!

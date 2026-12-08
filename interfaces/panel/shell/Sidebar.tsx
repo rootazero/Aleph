@@ -44,6 +44,20 @@ const CONNECTION_DOTS: Record<ConnectionState["state"], string> = {
   unavailable: "bg-destructive",
 };
 
+export function ConnectionBadge(props: {
+  connection: () => ConnectionState;
+  chinese: () => boolean;
+  compact?: () => boolean;
+  class?: string;
+}) {
+  const label = () => (props.chinese() ? CHINESE_CONNECTION_LABELS : CONNECTION_LABELS)[props.connection().state];
+  return <View class={`flex-row items-center gap-2 ${props.class ?? ""}`}
+    accessibilityLabel={`${props.chinese() ? "连接：" : "Connection: "}${label()}`}>
+    <View class={`size-2 rounded-full ${CONNECTION_DOTS[props.connection().state]}`} />
+    <If when={!props.compact?.()}><Text class="text-muted-foreground">{label()}</Text></If>
+  </View>;
+}
+
 type SidebarModulesProps = {
   view: () => PanelView | null;
   settingsOpen: () => boolean;
@@ -116,7 +130,6 @@ export function Sidebar(props: SidebarModulesProps & {
 }) {
   const moreText = () => props.chinese() ? "更多" : "More";
   const settingsText = () => props.chinese() ? "设置" : "Settings";
-  const connectionLabel = () => (props.chinese() ? CHINESE_CONNECTION_LABELS : CONNECTION_LABELS)[props.connection().state];
   const row = () => `rounded-(--radius) ${DENSITY_CLASSES[props.density()].row}`;
   const moreLabel = () => {
     const count = props.pendingApprovals();
@@ -144,15 +157,7 @@ export function Sidebar(props: SidebarModulesProps & {
           </If>
         </NavigationRow>
       </If>
-      <View
-        class={`flex-row items-center gap-2 ${row()}`}
-        accessibilityLabel={`${props.chinese() ? "连接：" : "Connection: "}${connectionLabel()}`}
-      >
-        <View class={`size-2 rounded-full ${CONNECTION_DOTS[props.connection().state]}`} />
-        <If when={!props.compact()}>
-          <Text class="text-muted-foreground">{connectionLabel()}</Text>
-        </If>
-      </View>
+      <ConnectionBadge connection={props.connection} chinese={props.chinese} compact={props.compact} class={row()} />
       <ThemePicker {...props.theme} placement="top" />
       <NavigationRow onPress={props.onSettings} label={settingsText()} density={props.density()} selected={props.settingsOpen()}
         class={props.compact() ? "justify-center" : undefined}>

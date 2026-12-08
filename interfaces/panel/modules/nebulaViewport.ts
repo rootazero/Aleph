@@ -6,12 +6,13 @@ export type ProjectedPoint = { x: number; y: number; depth: number };
 export type Edge = { from: number; to: number; kind: string | null; surprising?: boolean; confidence?: number };
 export type Scene = { points: (Point3 | null)[]; edges: Edge[]; communities?: (number | null)[]; bridges?: boolean[] };
 export type Viewport = { scale: number; x: number; y: number };
-export type Camera = Viewport & { yaw: number; pitch: number };
+export type Camera = Viewport & { yaw: number; pitch: number; distance?: number };
 export type DragState = { x: number; y: number; startX: number; startY: number; moved: boolean };
 
 const MIN_SCALE = 0.2;
 const MAX_SCALE = 8;
 const DRAG_THRESHOLD = 5;
+const ARROW_TIP_GAP = Math.sqrt(40);
 
 export function relationBudget(density: number, edgeCount: number): number {
   const level = Math.max(0, Math.min(10, Math.round(density)));
@@ -21,7 +22,7 @@ export function relationBudget(density: number, edgeCount: number): number {
   return Math.round(maximum * level / 10);
 }
 
-export function fitViewport(points: ProjectedPoint[], width: number, height: number): Viewport {
+export function fitViewport(points: ProjectedPoint[], width: number, height: number, anchor?: ProjectedPoint): Viewport {
   if (points.length === 0 || width <= 0 || height <= 0) return { scale: 1, x: width / 2, y: height / 2 };
   let left = Infinity;
   let right = -Infinity;
@@ -35,14 +36,34 @@ export function fitViewport(points: ProjectedPoint[], width: number, height: num
     bottom = Math.max(bottom, y);
   }
   if (left === Infinity) return { scale: 1, x: width / 2, y: height / 2 };
+  const centerX = anchor?.x ?? (left + right) / 2;
+  const centerY = anchor?.y ?? (top + bottom) / 2;
+  const spanX = 2 * Math.max(centerX - left, right - centerX);
+  const spanY = 2 * Math.max(centerY - top, bottom - centerY);
   const scale = Math.min(MAX_SCALE,
-    Math.max(1, width - 48) / Math.max(1, right - left),
-    Math.max(1, height - 48) / Math.max(1, bottom - top),
+    Math.max(1, width - 48) / Math.max(1, spanX),
+    Math.max(1, height - 48) / Math.max(1, spanY),
   );
-  return { scale, x: width / 2 - ((left + right) / 2) * scale, y: height / 2 - ((top + bottom) / 2) * scale };
+  return { scale, x: width / 2 - centerX * scale, y: height / 2 - centerY * scale };
+}
+
+export function sceneCameraDistance(points: Scene["points"]): number {
+  let bound = 0;
+  for (const point of points) {
+    if (!point) continue;
+    const radius = Math.hypot(...point);
+    if (Number.isFinite(radius)) bound = Math.max(bound, radius);
+  }
+  return Math.max(1, bound * 3);
+}
+
+function cameraDistance(points: Scene["points"], camera: Camera): number {
+  const distance = camera.distance ?? 0;
+  return Number.isFinite(distance) && distance > 0 ? distance : sceneCameraDistance(points);
 }
 
 export function projectScene(points: Scene["points"], camera: Camera): ProjectedPoint[] {
+  const distance = cameraDistance(points, camera);
   const cy = Math.cos(camera.yaw);
   const sy = Math.sin(camera.yaw);
   const cp = Math.cos(camera.pitch);
@@ -52,17 +73,39 @@ export function projectScene(points: Scene["points"], camera: Camera): Projected
     const [x, y, z] = point;
     const orbitX = x * cy + z * sy;
     const orbitZ = z * cy - x * sy;
-    return {
-      x: camera.x + orbitX * camera.scale,
-      y: camera.y + (y * cp - orbitZ * sp) * camera.scale,
-      depth: y * sp + orbitZ * cp,
-    };
+    const depth = y * sp + orbitZ * cp;
+    const gap = distance - depth;
+    if (!(gap > 0)) return { x: NaN, y: NaN, depth: -Infinity };
+    const scale = camera.scale * (distance / gap);
+    return { x: camera.x + orbitX * scale, y: camera.y + (y * cp - orbitZ * sp) * scale, depth };
   });
 }
 
 export function fitCamera(points: Scene["points"], width: number, height: number, yaw = 0, pitch = 0): Camera {
-  const rotated = projectScene(points, { x: 0, y: 0, scale: 1, yaw, pitch });
-  return { ...fitViewport(rotated, width, height), yaw, pitch };
+  const distance = sceneCameraDistance(points);
+  const rotated = projectScene(points, { x: 0, y: 0, scale: 1, yaw, pitch, distance });
+  return { ...fitViewport(rotated, width, height), yaw, pitch, distance };
+}
+
+function isFinitePoint(point: Point3 | null | undefined): point is Point3 {
+  return point !== null && point !== undefined && point.every(Number.isFinite);
+}
+
+export function focusCamera(scene: Scene, index: number, width: number, height: number, camera: Camera): Camera | null {
+  if (!Number.isInteger(index) || index < 0 || index >= scene.points.length ||
+      !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0 ||
+      !isFinitePoint(scene.points[index])) return null;
+  const indices = new Set([index]);
+  for (const edge of scene.edges) {
+    if (edge.from === index && isFinitePoint(scene.points[edge.to])) indices.add(edge.to);
+    if (edge.to === index && isFinitePoint(scene.points[edge.from])) indices.add(edge.from);
+  }
+  const focusedPoints = [...indices].map((pointIndex) => scene.points[pointIndex]);
+  const distance = cameraDistance(scene.points, camera);
+  const projected = projectScene(focusedPoints, { ...camera, x: 0, y: 0, scale: 1, distance });
+  const anchor = projected[0];
+  if (!Number.isFinite(anchor.x) || !Number.isFinite(anchor.y)) return null;
+  return { ...camera, ...fitViewport(projected, width, height, anchor), distance };
 }
 
 export function zoomAt<T extends Viewport>(viewport: T, anchor: Point, factor: number): T {
@@ -142,7 +185,8 @@ export function drawSlots(edges: Edge[], selected: number, budget: number): Edge
   return background.concat(emphasized);
 }
 
-type EdgePen = Pick<CanvasRenderingContext2D, "strokeStyle" | "beginPath" | "moveTo" | "lineTo" | "stroke">;
+type EdgePen = Pick<CanvasRenderingContext2D, "strokeStyle" | "beginPath" | "moveTo" | "lineTo" | "stroke"> &
+  Partial<Pick<CanvasRenderingContext2D, "quadraticCurveTo">>;
 
 export function clipEdge(points: ProjectedPoint[], edge: Edge, width: number, height: number, margin = 12): [Point, Point] | null {
   const start = points[edge.from];
@@ -150,6 +194,7 @@ export function clipEdge(points: ProjectedPoint[], edge: Edge, width: number, he
   if (!start || !end || start.depth === -Infinity || end.depth === -Infinity || width <= 0 || height <= 0) return null;
   const right = width - margin;
   const bottom = height - margin;
+  if (right < margin || bottom < margin) return null;
   if (start.x >= margin && start.x <= right && start.y >= margin && start.y <= bottom &&
       end.x >= margin && end.x <= right && end.y >= margin && end.y <= bottom) {
     return [[start.x, start.y], [end.x, end.y]];
@@ -158,39 +203,94 @@ export function clipEdge(points: ProjectedPoint[], edge: Edge, width: number, he
   const dy = end.y - start.y;
   let low = 0;
   let high = 1;
-  const tests: [number, number][] = [[-dx, start.x - margin], [dx, right - start.x], [-dy, start.y - margin], [dy, bottom - start.y]];
-  for (const [p, q] of tests) {
-    if (p === 0) { if (q < 0) return null; continue; }
-    const t = q / p;
-    if (p < 0) low = Math.max(low, t); else high = Math.min(high, t);
+  if (dx === 0) {
+    if (start.x < margin || start.x > right) return null;
+  } else {
+    const leftCrossing = (margin - start.x) / dx;
+    const rightCrossing = (right - start.x) / dx;
+    low = Math.max(low, Math.min(leftCrossing, rightCrossing));
+    high = Math.min(high, Math.max(leftCrossing, rightCrossing));
+    if (low > high) return null;
+  }
+  if (dy === 0) {
+    if (start.y < margin || start.y > bottom) return null;
+  } else {
+    const topCrossing = (margin - start.y) / dy;
+    const bottomCrossing = (bottom - start.y) / dy;
+    low = Math.max(low, Math.min(topCrossing, bottomCrossing));
+    high = Math.min(high, Math.max(topCrossing, bottomCrossing));
     if (low > high) return null;
   }
   return [[start.x + low * dx, start.y + low * dy], [start.x + high * dx, start.y + high * dy]];
 }
 
-export function drawSegment(pen: EdgePen, start: Point, end: Point, kind: string | null, emphasized: boolean, surprising = false): void {
+export function drawSegment(pen: EdgePen, start: Point, end: Point, kind: string | null, emphasized: boolean, surprising = false, control?: Point): void {
   const [x, y] = start;
   const [endX, endY] = end;
-  if (kind === "related_similarity") {
-    pen.strokeStyle = surprising ? "#f9a8d4" : emphasized ? "#d8b4fe" : "#745c90";
-    pen.beginPath();
-    pen.moveTo(x, y);
-    pen.lineTo(endX, endY);
-    pen.stroke();
-    return;
+  const dx = endX - x;
+  const dy = endY - y;
+  const lengthSquared = dx * dx + dy * dy;
+  const similarity = kind === "related_similarity";
+  const curve = pen.quadraticCurveTo ? control : undefined;
+  let startX = x;
+  let startY = y;
+  let tipX = endX;
+  let tipY = endY;
+  let controlX = curve?.[0] ?? 0;
+  let controlY = curve?.[1] ?? 0;
+  let ux = 0;
+  let uy = 0;
+
+  if (!similarity && curve) {
+    const controlDx = controlX - x;
+    const controlDy = controlY - y;
+    if (lengthSquared < 100) {
+      const visible = lengthSquared === 0
+        ? controlDx * controlDx + controlDy * controlDy > 0.25
+        : (dx * controlDy - dy * controlDx) ** 2 > 0.25 * lengthSquared;
+      if (!visible) return;
+    } else {
+      const tangentX = endX - controlX;
+      const tangentY = endY - controlY;
+      const tangentLength = Math.hypot(tangentX, tangentY);
+      if (tangentLength > 0) {
+        const t = 1 - Math.min(0.3, ARROW_TIP_GAP / (2 * tangentLength));
+        const inverse = 1 - t;
+        const arrowX = inverse * controlDx + t * tangentX;
+        const arrowY = inverse * controlDy + t * tangentY;
+        const arrowLength = Math.hypot(arrowX, arrowY);
+        if (arrowLength > 0) {
+          ux = arrowX / arrowLength;
+          uy = arrowY / arrowLength;
+          tipX = inverse * inverse * x + 2 * inverse * t * controlX + t * t * endX;
+          tipY = inverse * inverse * y + 2 * inverse * t * controlY + t * t * endY;
+          controlX = x + t * controlDx;
+          controlY = y + t * controlDy;
+        }
+      }
+    }
+  } else if (!similarity) {
+    if (lengthSquared < 100) return;
+    const length = Math.sqrt(lengthSquared);
+    ux = dx / length;
+    uy = dy / length;
+    startX -= uy * 2;
+    startY += ux * 2;
+    tipX -= ux * 6 + uy * 2;
+    tipY -= uy * 6 - ux * 2;
   }
-  const length = Math.hypot(endX - x, endY - y);
-  if (length < 10) return;
-  const ux = (endX - x) / length;
-  const uy = (endY - y) / length;
-  const tipX = endX - ux * 6 - uy * 2;
-  const tipY = endY - uy * 6 + ux * 2;
-  pen.strokeStyle = surprising && !emphasized ? "#f9a8d4" : emphasized ? "#7dd3fc" : "#3e506d";
+
+  pen.strokeStyle = similarity
+    ? surprising ? "#f9a8d4" : emphasized ? "#d8b4fe" : "#745c90"
+    : surprising && !emphasized ? "#f9a8d4" : emphasized ? "#7dd3fc" : "#3e506d";
   pen.beginPath();
-  pen.moveTo(x - uy * 2, y + ux * 2);
-  pen.lineTo(tipX, tipY);
-  pen.moveTo(tipX - ux * 5 - uy * 2, tipY - uy * 5 + ux * 2);
-  pen.lineTo(tipX, tipY);
-  pen.lineTo(tipX - ux * 5 + uy * 2, tipY - uy * 5 - ux * 2);
+  pen.moveTo(startX, startY);
+  if (curve) pen.quadraticCurveTo?.(controlX, controlY, tipX, tipY);
+  else pen.lineTo(tipX, tipY);
+  if (ux !== 0 || uy !== 0) {
+    pen.moveTo(tipX - ux * 5 - uy * 2, tipY - uy * 5 + ux * 2);
+    pen.lineTo(tipX, tipY);
+    pen.lineTo(tipX - ux * 5 + uy * 2, tipY - uy * 5 - ux * 2);
+  }
   pen.stroke();
 }

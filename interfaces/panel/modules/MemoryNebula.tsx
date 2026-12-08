@@ -59,7 +59,7 @@ function errorMessage(error: unknown): string {
 }
 
 type MemoryView = "galaxy" | "vault";
-type Agent = { id: string; name: string | null; is_default?: boolean };
+type Agent = { id: string; name: string | null; emoji?: string | null; is_default?: boolean };
 
 export function MemoryNebula(props: {
   sdk: PanelSdk;
@@ -483,25 +483,30 @@ export function MemoryNebula(props: {
   const roomForOverlay = () => !compact() && (galaxyWidth() ?? Infinity) >= 400;
   const detailOnly = () => selected() !== null && (compact() || (!vault() && !roomForOverlay()));
   const galaxyOverlay = () => !vault() && roomForOverlay();
-  const showRecent = () => !vault() && connected() && !selected() && recentNotes().length > 0 &&
-    (galaxyOverlay() || !graphNotesOpen());
   const hasStars = () => graph()?.scene.points.some((point) => point !== null) ?? false;
+  const showRecent = () => !vault() && connected() && !selected() && (recentNotes().length > 0 || hasStars()) &&
+    (galaxyOverlay() || !graphNotesOpen());
   const graphStatus = () => !connected() ? label("记忆连接不可用", "Memory connection unavailable")
     : graphError() ?? (graphLoading() || (!partition() && !agentError()) ? label("正在加载星图…", "Loading graph…")
       : agentError() ? label("无法载入 Agent", "Could not load Agents") : label("图中没有笔记", "No graph notes"));
   const agentName = () => agents().find((agent) => agent.id === partition())?.name || partition();
+  const agentLabel = (agent: Agent) => `${agent.emoji ? `${agent.emoji} ` : ""}${agent.name || agent.id}`;
+  const activeAgentLabel = () => {
+    const agent = agents().find((entry) => entry.id === partition());
+    return agent ? agentLabel(agent) : partition();
+  };
   const sidebar = () => <View class="gap-2 p-2">
     <If when={!compact()}><Text class="text-lg font-semibold text-sidebar-foreground">{label("记忆", "Memory Nebula")}</Text></If>
-    <NavigationRow label={agentName() ? `${label("选择 Agent", "Choose Agent")}: ${agentName()}` : label("选择 Agent", "Choose Agent")}
+    <NavigationRow label={activeAgentLabel() ? `${label("选择 Agent", "Choose Agent")}: ${activeAgentLabel()}` : label("选择 Agent", "Choose Agent")}
       expanded={choosingAgent()} disabled={!!draft() || !agents().length} onPress={() => choosingAgent.update((open) => !open)}>
       <WorkbenchIcon name="agents" />
-      <Text class="flex-1 text-sm text-sidebar-foreground">{agentName() ?? label("选择 Agent", "Choose Agent")}</Text>
+      <Text class="flex-1 text-sm text-sidebar-foreground">{activeAgentLabel() ?? label("选择 Agent", "Choose Agent")}</Text>
       <WorkbenchIcon name={choosingAgent() ? "expand" : "collapse"} />
     </NavigationRow>
     <If when={choosingAgent()}><View class="gap-1 rounded-(--radius) border border-sidebar-border p-1">
       <Each of={agents()} key={(agent) => agent.id}>{(agent) => <NavigationRow
-        label={agent().name || agent().id} selected={agent().id === partition()} disabled={!!draft()} onPress={() => changePartition(agent().id)}>
-        <Text class="flex-1 text-sm text-sidebar-foreground">{agent().name || agent().id}</Text>
+        label={agentLabel(agent())} selected={agent().id === partition()} disabled={!!draft()} onPress={() => changePartition(agent().id)}>
+        <Text class="flex-1 text-sm text-sidebar-foreground">{agentLabel(agent())}</Text>
         <If when={agent().id === partition()}><WorkbenchIcon name="check" /></If>
       </NavigationRow>}</Each>
     </View></If>
@@ -519,6 +524,9 @@ export function MemoryNebula(props: {
         resetSearch();
         if (!value.trim()) rawQuery.set(null);
       }} />
+    <If when={query().trim() && partition()}>
+      <Text class="px-2 text-xs text-muted-foreground">{label("搜索范围：", "Search scoped to ")}{agentName()}{label("。", ".")}</Text>
+    </If>
     <Button onPress={() => void search()} disabled={!partition() || searching()}>
       <Text>{raw() ? label("搜索记录", "Search records") : label("搜索", "Search")}</Text>
     </Button>
@@ -583,6 +591,7 @@ export function MemoryNebula(props: {
                 windowKey={snapshot().windowKey}
                 selected={selectedIndex}
                 density={density}
+                visible={() => !detailOnly()}
                 hasOverlay={() => galaxyOverlay() && (selected() !== null || showRecent())}
                 labels={() => snapshot().labels}
                 prominence={() => snapshot().prominence}
@@ -673,10 +682,14 @@ export function MemoryNebula(props: {
           <PaneFrame role="detail" detailEdge={galaxyOverlay() ? "none" : "top"}
             class={galaxyOverlay() ? "absolute bottom-2 right-2 w-56 max-h-40 max-w-[42%] rounded-(--radius) border" : "max-h-28"}>
             <Scroll scrollbar class="min-h-0" contentClass="gap-1 p-2">
-              <Text class="text-sm font-semibold text-foreground">{label("最近查看", "Recently viewed")}</Text>
-              <Each of={recentNotes()} key={(entry) => addressKey(entry.address)}>
-                {(entry) => <NavigationRow label={entry().name} onPress={() => navigateNote(entry().address, entry().name, true)} />}
-              </Each>
+              <If when={recentNotes().length} else={<Text class="text-sm text-muted-foreground">
+                {label("选择星图中的笔记以查看详情。", "Select a note in the graph to see its details.")}
+              </Text>}>
+                <Text class="text-sm font-semibold text-foreground">{label("最近查看", "Recently viewed")}</Text>
+                <Each of={recentNotes()} key={(entry) => addressKey(entry.address)}>
+                  {(entry) => <NavigationRow label={entry().name} onPress={() => navigateNote(entry().address, entry().name, true)} />}
+                </Each>
+              </If>
             </Scroll>
           </PaneFrame>
         </If>

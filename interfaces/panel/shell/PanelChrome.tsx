@@ -25,9 +25,9 @@ export function PaneFrame(props: Pick<ViewProps, "class" | "style" | "onLayout" 
   const detail = props.role === "detail";
   const role = props.role === "navigation" ? "navigation" : main || (detail && props.label) ? "region" : "group";
   const webMain = main && platform.os === "web";
-  const edge = !detail || props.detailEdge === "none" ? "" : props.detailEdge === "top" ? "border-t" : "border-l";
+  const edge = () => !detail || props.detailEdge === "none" ? "" : props.detailEdge === "top" ? "border-t" : "border-l";
   return <View role={webMain ? undefined : role} web={webMain ? { element: "main" } : undefined}
-    accessibilityLabel={props.label} class={`${FRAME_CLASSES[props.role]} ${edge} ${props.class ?? ""}`} style={props.style}
+    accessibilityLabel={props.label} class={`${FRAME_CLASSES[props.role]} ${edge()} ${props.class ?? ""}`} style={props.style}
     onLayout={props.onLayout} testID={props.testID} captureKeys={props.captureKeys} onKeyDown={props.onKeyDown}>
     {props.children}
   </View>;
