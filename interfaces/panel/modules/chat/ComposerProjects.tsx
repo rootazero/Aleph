@@ -9,14 +9,18 @@ type ProjectChoice = { id: string; name: string; workspace_path?: string | null 
 export function ComposerProjects(props: {
   sdk: PanelSdk;
   chinese: boolean;
-  workingDirectory?: {
+  workingDirectory: {
     selected: ChatWorkingDirectory | null;
     select: (directory: ChatWorkingDirectory | null) => void;
     disabled: boolean;
   };
 }) {
   const opened = signal(false);
-  const browserMode = signal<"existing" | "new" | null>(null);
+  const menu = signal<"folders" | "existing" | "new" | "projects">("folders");
+  const browserMode = () => {
+    const mode = menu();
+    return mode === "existing" || mode === "new" ? mode : null;
+  };
   const projects = signal<ProjectChoice[] | null>(null);
   const failed = signal(false);
   const navigationFailed = signal(false);
@@ -24,9 +28,10 @@ export function ComposerProjects(props: {
   cleanup(() => { generation += 1; });
 
   const label = (zh: string, en: string) => props.chinese ? zh : en;
-  const choices = () => props.workingDirectory
-    ? projects()?.filter((project) => typeof project.workspace_path === "string" && project.workspace_path.length > 0)
-    : projects();
+  const directory = () => props.workingDirectory;
+  const projectMode = () => menu() === "projects";
+  const choices = () => projectMode() ? projects() : projects()?.filter((project) =>
+    typeof project.workspace_path === "string" && project.workspace_path.length > 0);
   async function load() {
     const request = ++generation;
     projects.set(null);
@@ -43,7 +48,7 @@ export function ComposerProjects(props: {
 
   function change(next: boolean) {
     opened.set(next);
-    browserMode.set(null);
+    menu.set("folders");
     navigationFailed.set(false);
     if (next) void load();
     else generation += 1;
@@ -60,58 +65,58 @@ export function ComposerProjects(props: {
     selectDirectory(project?.workspace_path ? { projectId: project.id, name: project.name, path: project.workspace_path } : null);
   }
 
-  function selectDirectory(directory: ChatWorkingDirectory | null) {
-    if (!props.workingDirectory || props.workingDirectory.disabled) return;
-    props.workingDirectory.select(directory);
+  function selectDirectory(directoryChoice: ChatWorkingDirectory | null) {
+    if (directory().disabled) return;
+    directory().select(directoryChoice);
     change(false);
   }
 
   return (
     <ComposerPopover open={opened()} change={change} trigger={
-      <Button class={composerActionClass} disabled={props.workingDirectory?.disabled}
-        accessibilityLabel={props.workingDirectory ? label("选择工作目录", "Choose working directory") : undefined}
-        accessibilityDescription={props.workingDirectory?.selected?.name}>
-        <Text class="text-xs text-foreground">{props.workingDirectory
-          ? props.workingDirectory.selected?.name ?? label("工作目录", "Working directory")
-          : label("进入项目工作", "Open projects")}</Text>
+      <Button class={composerActionClass}
+        accessibilityLabel={label("选择工作目录", "Choose working directory")}
+        accessibilityDescription={directory().selected?.name}>
+        <Text class="text-xs text-foreground">{directory().selected?.name ?? label("工作目录", "Working directory")}</Text>
       </Button>
     }>
       <If when={browserMode()} else={
         <View class="gap-1">
-          <If when={props.workingDirectory} else={
-            <ComposerChoice title={label("所有项目", "All projects")} onPress={() => navigate()} />
-          }>{(directory) =>
+          <If when={projectMode()} else={
             <ComposerChoice title={label("智能体默认目录", "Agent default directory")}
               selected={!directory().selected} disabled={directory().disabled} onPress={() => selectProjectDirectory()} />
-          }</If>
+          }>
+            <ComposerChoice title={label("返回工作目录选项", "Back to working directory choices")} onPress={() => menu.set("folders")} />
+            <ComposerChoice title={label("所有项目", "All projects")} onPress={() => navigate()} />
+          </If>
           <Scroll class="max-h-48" scrollbar>
             <Each of={choices() ?? []} key={(project) => project.id}>
-              {(project) => <ComposerChoice accessibilityLabel={`${props.workingDirectory
-                ? label("使用工作目录 ", "Use working directory ") : label("打开项目 ", "Open project ")}${project().name}`}
-                title={project().name} description={props.workingDirectory ? project().workspace_path ?? undefined : undefined}
-                selected={props.workingDirectory?.selected?.projectId === project().id && props.workingDirectory?.selected?.path === project().workspace_path}
-                disabled={props.workingDirectory?.disabled}
-                onPress={() => props.workingDirectory ? selectProjectDirectory(project()) : navigate(project())} />}
+              {(project) => <ComposerChoice accessibilityLabel={`${projectMode()
+                ? label("打开项目 ", "Open project ") : label("使用工作目录 ", "Use working directory ")}${project().name}`}
+                title={project().name} description={projectMode() ? undefined : project().workspace_path ?? undefined}
+                selected={!projectMode() && directory().selected?.projectId === project().id && directory().selected?.path === project().workspace_path}
+                disabled={!projectMode() && directory().disabled}
+                onPress={() => projectMode() ? navigate(project()) : selectProjectDirectory(project())} />}
             </Each>
           </Scroll>
           <If when={failed()}>
             <Button onPress={() => void load()}><Text>{label("项目读取失败，重试", "Could not load projects. Retry")}</Text></Button>
           </If>
           <If when={!failed() && projects() === null}><Text>{label("正在读取项目…", "Loading projects…")}</Text></If>
-          <If when={choices()?.length === 0}><Text>{props.workingDirectory
-            ? label("没有项目绑定工作目录。", "No projects have a working directory.")
-            : label("没有可用项目。", "No projects are available.")}</Text></If>
+          <If when={choices()?.length === 0}><Text>{projectMode()
+            ? label("没有可用项目。", "No projects are available.")
+            : label("没有项目绑定工作目录。", "No projects have a working directory.")}</Text></If>
           <If when={navigationFailed()}><Text>{label("项目页面不可用。", "The Projects module is unavailable.")}</Text></If>
-          <If when={props.workingDirectory}>{(directory) => <View class="gap-1">
+          <If when={!projectMode()}><View class="gap-1">
             <ComposerChoice title={label("使用现有目录", "Use an existing folder")} disabled={directory().disabled}
-              onPress={() => browserMode.set("existing")} />
+              onPress={() => menu.set("existing")} />
             <ComposerChoice title={label("新建空目录", "New blank")} disabled={directory().disabled}
-              onPress={() => browserMode.set("new")} />
-          </View>}</If>
+              onPress={() => menu.set("new")} />
+            <ComposerChoice title={label("打开项目", "Open projects")} onPress={() => menu.set("projects")} />
+          </View></If>
         </View>
       }>{(mode) => <ComposerDirectoryBrowser sdk={props.sdk} chinese={props.chinese} mode={mode()}
-        disabled={props.workingDirectory?.disabled ?? true}
-        back={() => browserMode.set(null)} select={selectDirectory} />}</If>
+        disabled={directory().disabled}
+        back={() => menu.set("folders")} select={selectDirectory} />}</If>
     </ComposerPopover>
   );
 }

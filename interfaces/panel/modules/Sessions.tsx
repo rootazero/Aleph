@@ -3,10 +3,14 @@
 // `session_key` intent (Overview's usage queue and subagents do) to show that
 // row selected and scrolled into view. A rename or delete made in another
 // window arrives as `stream.session_updated` and re-reads the list.
-import { cleanup, computed, effect, List, signal, Text, View, type InputRef, type ListRef, type ViewRef } from "nsh";
-import { Button, Input } from "nsh/base";
+import { cleanup, computed, effect, List, Scroll, signal, Text, View, type InputRef, type JSX, type ListRef, type ViewRef } from "nsh";
+import { Button, Dialog, Input } from "nsh/base";
 import { ListFilter, type FilterFocusRegistration } from "../shell/ListFilter";
+import { NavigationRow } from "../shell/PanelChrome";
+import { PANEL_DIALOG_BODY, PANEL_DIALOG_FRAME, PanelAction } from "../shell/panelLook";
 import type { PanelSdk } from "../shell/sdk";
+import { WorkbenchIcon } from "../shell/WorkbenchIcon";
+import { TeamDetails } from "./TeamDetails";
 import type { TeamConversation } from "./chat/TeamConversation";
 import { newIdempotencyKey } from "./chatIdempotency";
 
@@ -67,6 +71,10 @@ export function Sessions(props: {
   // An explicit agent filter wins over the caller's own agent choice.
   filterAgentId?: () => string | null;
   selectedTeam?: () => string | null;
+  unreadTeam?: (id: string) => boolean;
+  createTeam?: () => JSX.Element;
+  onTeamName?: (id: string, name: string) => void;
+  onTeamRemoved?: (id: string) => void;
   focusRequest?: () => { search: boolean } | null;
   onFocusHandled?: () => void;
   registerFilterFocus?: FilterFocusRegistration;
@@ -76,6 +84,13 @@ export function Sessions(props: {
   const teams = signal<TeamConversation[] | null>(null);
   const teamPreviews = signal(new Map<string, TeamPreview>());
   const showTeams = signal(false);
+  const groupsExpanded = signal(true);
+  const managing = signal<TeamConversation | null>(null);
+  let manageTrigger: ViewRef | undefined;
+  const closeManagement = () => {
+    managing.set(null);
+    requestAnimationFrame(() => manageTrigger?.focus());
+  };
   const desktop = props.desktop === true;
   const label = (zh: string, en: string) => props.chinese?.() ? zh : en;
   // Chat's embedded list follows Chat's own conversation, so only the standalone
@@ -98,10 +113,11 @@ export function Sessions(props: {
   });
   const displayedTeams = computed(() => {
     const search = needle();
-    const filtered = teams()?.filter((team) => team.name.toLowerCase().includes(search));
-    if (!desktop || !filtered) return filtered;
+    const filtered = teams()?.filter(team => (!props.workspace || !team.status || team.status === "active") && team.name.toLowerCase().includes(search));
+    if (!filtered) return filtered;
     const previews = teamPreviews();
-    return filtered.sort((a, b) => (previews.get(b.id)?.last_message_at ?? 0) - (previews.get(a.id)?.last_message_at ?? 0));
+    const lastActivity = (team: TeamConversation) => previews.get(team.id)?.last_message_at ?? team.created_at ?? 0;
+    return filtered.sort((a, b) => lastActivity(b) - lastActivity(a));
   });
   let list: ListRef | undefined;
   let search: InputRef | undefined;
@@ -228,9 +244,11 @@ export function Sessions(props: {
   const stopGaps = props.sdk.on("connection.", ({ topic }) => {
     if (topic !== "connection.warning" && topic !== "connection.stale") return;
     if (sessions() !== null) void load(false);
-    if (desktop) refreshDesktopTeams();
+    if (desktop || showTeams()) refreshTeams();
   });
-  const stopTeamUpdates = desktop ? props.sdk.on("team.changed", refreshDesktopTeams) : undefined;
+  const stopTeamUpdates = props.workspace ? props.sdk.on("team.changed", () => {
+    if (desktop || showTeams()) refreshTeams();
+  }) : undefined;
   cleanup(() => {
     stopUpdates();
     stopGaps();
@@ -304,20 +322,66 @@ export function Sessions(props: {
     }
   }
 
-  function refreshDesktopTeams() {
+  function refreshTeams() {
     void loadDesktopTeams();
-    void loadTeamPreviews(props.teamAgent?.() ?? null);
+    if (props.workspace) void loadTeamPreviews(props.teamAgent?.() ?? null);
+  }
+
+  function teamRow(team: () => TeamConversation) {
+    const preview = () => teamPreviews().get(team().id);
+    const members = () => preview()?.members_preview?.slice(0, 3) ?? [];
+    const unread = () => props.unreadTeam?.(team().id) === true;
+    const manageLabel = () => label(`Manage ${team().name}`, `管理${team().name}`);
+    let button: ViewRef | undefined;
+    return <View class="flex-row items-center gap-1">
+      <View class="min-w-0 flex-1">
+        <NavigationRow label={team().name} disabled={actionDisabled()}
+          accessibilityDescription={unread() ? label("Unread messages", "有未读消息") : undefined}
+          selected={props.selectedTeam?.() === team().id} onPress={() => {
+            if (props.workspace) props.workspace.openTeam(team());
+            else navigationFailed.set(!props.sdk.navigate("aleph:chat", { team_id: team().id, team_name: team().name }));
+          }}>
+          <If when={members().length > 0} else={
+            <View class="size-6 items-center justify-center rounded-full bg-sidebar-accent">
+              <Text class="text-xs text-foreground" accessibilityElementsHidden>{team().name.slice(0, 1)}</Text>
+            </View>
+          }>
+            <View class="flex-row items-center pl-1" accessibilityElementsHidden>
+              <Each of={members()} key={member => member.id}>{(member, index) =>
+                <View class="-ml-1 size-5 items-center justify-center rounded-full border border-sidebar"
+                  style={{ backgroundColor: teamAvatarColors[index()] }}>
+                  <Text class="text-xs text-white">{member().emoji || member().name.slice(0, 1)}</Text>
+                </View>}
+              </Each>
+            </View>
+          </If>
+          <View class="min-w-0 flex-1">
+            <Text class="text-sm text-sidebar-foreground" style={{ numberOfLines: 1 }}>{team().name}</Text>
+            <If when={preview()?.last_message}>{message =>
+              <Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>{message()}</Text>}
+            </If>
+          </View>
+          <If when={unread()}><View testID={`unread-team-${team().id}`}
+            class="size-2 shrink-0 rounded-full bg-primary" accessibilityElementsHidden /></If>
+        </NavigationRow>
+      </View>
+      <If when={props.workspace}>
+        <Button class="size-7 shrink-0 items-center justify-center rounded-md hover:bg-muted focus-visible:bg-muted"
+          accessibilityLabel={manageLabel()} disabled={actionDisabled()} ref={node => { button = node; }}
+          onPress={() => { manageTrigger = button; managing.set(team()); }}>
+          <WorkbenchIcon name="more" color="muted-foreground" />
+        </Button>
+      </If>
+    </View>;
   }
 
   void load();
-  if (desktop) {
-    void loadDesktopTeams();
-    effect(() => {
-      const agentId = props.teamAgent?.() ?? null;
-      teamPreviews.set(new Map());
-      void loadTeamPreviews(agentId);
-    });
-  }
+  if (desktop) void loadDesktopTeams();
+  if (props.workspace) effect(() => {
+    const agentId = props.teamAgent?.() ?? null;
+    teamPreviews.set(new Map());
+    void loadTeamPreviews(agentId);
+  });
 
   return (
     <View class={desktop ? "flex-1 min-h-0 gap-2" : "flex-1 gap-2 p-4"}>
@@ -328,6 +392,7 @@ export function Sessions(props: {
         </View>
       </If>
       <If when={!desktop}>
+        {props.createTeam?.()}
         <View class="flex-row flex-wrap gap-2">
           <Button disabled={loading() || updating() || !showTeams()} onPress={() => {
             showTeams.set(false);
@@ -374,13 +439,25 @@ export function Sessions(props: {
         <If when={displayedTeams()} else={<If when={loading()}><Text>Loading teams…</Text></If>}>
           {(rows) => <List each={rows()} class="flex-1" keyExtractor={(team) => team.id}
             empty={<Text class="text-muted-foreground">{needle() ? "No matching teams" : "No teams available"}</Text>}>
-            {(team) => <Button disabled={actionDisabled()} class="justify-start rounded p-2"
-              onPress={() => {
-                if (props.workspace) props.workspace.openTeam(team());
-                else navigationFailed.set(!props.sdk.navigate("aleph:chat", { team_id: team().id, team_name: team().name }));
-              }}><Text>{team().name}</Text></Button>}
+            {teamRow}
           </List>}
         </If>
+      </If>
+      <If when={desktop && teamError()}>
+        <Button onPress={refreshTeams}><Text class="text-xs text-destructive">{label("群聊加载失败，重试", "Couldn't load team chats. Retry")}</Text></Button>
+      </If>
+      <If when={desktop && (displayedTeams()?.length ?? 0) > 0}>
+        <View class="gap-1 border-b border-sidebar-border pb-2">
+          <NavigationRow label={label("群聊列表", "Team chat list")} expanded={groupsExpanded()}
+            onPress={() => groupsExpanded.update(value => !value)}>
+            <WorkbenchIcon name={groupsExpanded() ? "expand" : "collapse"} color="muted-foreground" />
+            <Text class="text-xs text-muted-foreground">{label("群聊", "Team chats")} {displayedTeams()?.length}</Text>
+          </NavigationRow>
+          <If when={groupsExpanded()}>
+            <List each={displayedTeams() ?? []} keyExtractor={team => team.id}
+              style={{ height: Math.min(5, displayedTeams()?.length ?? 0) * 48 }}>{teamRow}</List>
+          </If>
+        </View>
       </If>
       <If when={!showTeams() ? displayedSessions() : null} else={<If when={!showTeams() && loading()}><Text class="text-muted-foreground">Loading sessions…</Text></If>}>
         {(rows) => (
@@ -429,45 +506,23 @@ export function Sessions(props: {
           </List>
         )}
       </If>
-      <If when={desktop && teamError()}>
-        <Button onPress={() => void loadDesktopTeams()}><Text class="text-xs text-destructive">{label("群聊加载失败，重试", "Couldn't load team chats. Retry")}</Text></Button>
-      </If>
-      <If when={desktop && (displayedTeams()?.length ?? 0) > 0}>
-        <View class="gap-1 border-t border-sidebar-border pt-2">
-          <Text class="px-1 text-xs text-muted-foreground">{label("群聊", "Team chats")} {displayedTeams()?.length}</Text>
-          <List each={displayedTeams() ?? []} keyExtractor={(team) => team.id}
-            style={{ height: Math.min(6, displayedTeams()?.length ?? 0) * 38 }}>
-            {(team) => {
-              const preview = () => teamPreviews().get(team().id);
-              const members = () => preview()?.members_preview?.slice(0, 3) ?? [];
-              return <Button disabled={actionDisabled()} onPress={() => props.workspace?.openTeam(team())}
-                accessibilityLabel={team().name} accessibilityState={{ selected: props.selectedTeam?.() === team().id }}
-                class={`h-[38px] flex-row items-center justify-start gap-2 rounded-lg px-1 hover:bg-muted focus-visible:bg-muted ${props.selectedTeam?.() === team().id ? "bg-muted" : ""}`}>
-                <If when={members().length > 0} else={
-                  <View class="size-6 items-center justify-center rounded-full bg-sidebar-accent">
-                    <Text class="text-xs text-foreground" accessibilityElementsHidden>{team().name.slice(0, 1)}</Text>
-                  </View>
-                }>
-                  <View class="flex-row items-center pl-1" accessibilityElementsHidden>
-                    <Each of={members()} key={(member) => member.id}>{(member, index) => (
-                      <View class="-ml-1 size-5 items-center justify-center rounded-full border border-sidebar"
-                        style={{ backgroundColor: teamAvatarColors[index()] }}>
-                        <Text class="text-xs text-white">{member().emoji || member().name.slice(0, 1)}</Text>
-                      </View>
-                    )}</Each>
-                  </View>
-                </If>
-                <View class="flex-1 min-w-0">
-                  <Text class="text-sm text-foreground" style={{ numberOfLines: 1 }}>{team().name}</Text>
-                  <If when={preview()?.last_message}>{(message) => (
-                    <Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>{message()}</Text>
-                  )}</If>
-                </View>
-              </Button>;
-            }}
-          </List>
+      <If when={managing()}>{group => <Dialog open animation="none" class={PANEL_DIALOG_FRAME}
+        backdropClass="bg-black/40" accessibilityLabel={label("Manage team chat", "管理群聊")}
+        onOpenChange={({ open }) => { if (!open) closeManagement(); }}>
+        <View class={`${PANEL_DIALOG_BODY} h-[70%]`}>
+          <Scroll class="min-h-0 flex-1">
+            <TeamDetails sdk={props.sdk} chinese={() => props.chinese?.() ?? false} teamId={group().id} inline
+              onUnavailable={() => { closeManagement(); props.onTeamRemoved?.(group().id); refreshTeams(); }}
+              onName={name => {
+                const id = group().id;
+                teams.update(rows => rows?.map(row => row.id === id ? { ...row, name } : row) ?? null);
+                props.onTeamName?.(id, name);
+              }}
+              onChanged={() => { closeManagement(); props.onTeamRemoved?.(group().id); refreshTeams(); }} />
+          </Scroll>
+          <PanelAction onPress={closeManagement}><Text>{label("Close", "关闭")}</Text></PanelAction>
         </View>
-      </If>
+      </Dialog>}</If>
     </View>
   );
 }

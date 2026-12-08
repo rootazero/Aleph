@@ -991,6 +991,7 @@ export function Shell() {
     toggleSidebar: () => chatSidebarOpen.update((open) => !open),
     openAlerts: () => showPhoneOverlay("alerts"),
     setSidebarContent: (content: ChatSidebarContent | null) => chatSidebarContent.set(content),
+    density: () => prefs()?.density ?? "cozy",
   };
   const currentSidebarLabel = () => {
     if (settingsOpen()) return chinese() ? "设置" : "Settings";
