@@ -130,7 +130,7 @@ export function AgentTrace(props: { sdk: PanelSdk; contextAgentId?: string; chin
 
   function clearLive() {
     live.set([]);
-    selected.set(null);
+    if (!directoryOpen()) selected.set(null);
   }
 
   async function loadReplay(taskId = task().trim()) {
