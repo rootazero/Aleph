@@ -35,6 +35,66 @@ use crate::executor::ToolRegistry;
 use crate::tools::scoped::ScopedToolService;
 use crate::tools::service::{ToolError, ToolService};
 
+/// Private ingress data: only the fixed RPC scopes this value around registry dispatch.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RosterCreateArgs {
+    pub leader_id: String,
+    pub member_ids: Vec<String>,
+    pub team_name: Option<String>,
+    pub idempotency_key: String,
+}
+
+tokio::task_local! {
+    pub(crate) static ROSTER_INGRESS: RosterCreateArgs;
+}
+
+pub(crate) fn roster_ingress() -> Option<RosterCreateArgs> {
+    ROSTER_INGRESS.try_with(Clone::clone).ok()
+}
+
+pub(crate) async fn validate_roster_agents(
+    registry: &crate::gateway::agent_instance::AgentRegistry,
+    args: &RosterCreateArgs,
+) -> crate::error::Result<()> {
+    let mut seen = std::collections::HashSet::new();
+    if args.idempotency_key.trim().is_empty() || args.member_ids.is_empty() {
+        return Err(crate::error::AlephError::invalid_input(
+            "idempotency_key and members must not be empty",
+        ));
+    }
+    for id in std::iter::once(&args.leader_id).chain(&args.member_ids) {
+        if id.trim().is_empty() || !seen.insert(id) {
+            return Err(crate::error::AlephError::invalid_input(
+                "empty or duplicate roster agent",
+            ));
+        }
+        // Exact config lookup: never fall back to the default agent for a spoofed ID.
+        let config = registry.get_config(id).await.ok_or_else(|| {
+            crate::error::AlephError::invalid_input(format!("unavailable roster agent: {id}"))
+        })?;
+        if !crate::gateway::caller_identity::caller_may_act_as_agent(
+            config.allowed_users.as_deref(),
+        ) {
+            return Err(crate::error::AlephError::invalid_input(format!(
+                "roster agent is not admitted: {id}"
+            )));
+        }
+        if id == &args.leader_id
+            && !crate::gateway::agent_instance::tool_allowed_by(
+                "team_create",
+                &config.tool_whitelist,
+                &config.tool_blacklist,
+            )
+        {
+            return Err(crate::error::AlephError::invalid_input(
+                "team_create not allowed for leader",
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub fn group_tool_ingress(
     registry: Arc<crate::tools::ToolHandlerRegistry>,
     facade: Arc<crate::capability::zahir_facade::ZahirFacade>,
@@ -167,6 +227,94 @@ where
         }
     }
     response
+}
+
+/// Narrow roster-only ingress. The private task-local selects the registry branch;
+/// no JSON argument can select it through generic tool invocation.
+pub async fn handle_create_from_roster<R>(
+    request: JsonRpcRequest,
+    registry: Arc<R>,
+    agents: Arc<crate::gateway::agent_instance::AgentRegistry>,
+    policy: Arc<crate::capability::policy::PolicyEngine>,
+) -> JsonRpcResponse
+where
+    R: ToolRegistry + ?Sized + 'static,
+{
+    let params: RosterCreateArgs = match parse_params(&request) {
+        Ok(params) => params,
+        Err(error) => return error,
+    };
+    if let Err(error) = validate_roster_agents(&agents, &params).await {
+        return JsonRpcResponse::error(request.id, INVALID_PARAMS, error.to_string());
+    }
+    let capability = crate::capability::descriptor::CapabilityId {
+        namespace: crate::capability::backend::TOOL_NAMESPACE.into(),
+        name: "team_create".into(),
+    };
+    if policy.is_configured(&capability) {
+        return JsonRpcResponse::error(
+            request.id,
+            INVALID_PARAMS,
+            "team_create capability requires controlled dispatch",
+        );
+    }
+    let journal = match crate::tools::execution_journal::ExecutionJournal::start_operation(
+        "team_create",
+        crate::gateway::caller_identity::current_caller_verified_user(),
+    )
+    .await
+    {
+        Ok(journal) => journal,
+        Err(error) => return journal_failure(request.id, error),
+    };
+    let arguments = match serde_json::to_value(&params) {
+        Ok(arguments) => arguments,
+        Err(error) => return JsonRpcResponse::error(request.id, INVALID_PARAMS, error.to_string()),
+    };
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let _interest = cancel.clone().drop_guard();
+    let owner = tokio::spawn(crate::memory::runtime::carry(async move {
+        let result = ROSTER_INGRESS
+            .scope(params.clone(), async {
+                if let Err(error) = validate_roster_agents(&agents, &params).await {
+                    return Ok(Err(ToolError::PermissionDenied {
+                        name: "team_create".into(),
+                        reason: error.to_string(),
+                    }));
+                }
+                journal
+                    .clone()
+                    .invoke_registry(registry.as_ref(), "team_create", arguments, || {
+                        if cancel.is_cancelled() || policy.is_configured(&capability) {
+                            return Err(ToolError::PermissionDenied {
+                                name: "team_create".into(),
+                                reason: "roster creation admission revoked".into(),
+                            });
+                        }
+                        Ok(())
+                    })
+                    .await
+            })
+            .await?;
+        journal.finish_operation(result.is_ok()).await?;
+        Ok::<_, crate::session::SessionError>(result)
+    }));
+    match owner.await {
+        Ok(Ok(Ok(result))) if result.get("team_id").and_then(Value::as_str).is_some() => {
+            JsonRpcResponse::success(request.id, json!({"team_id": result["team_id"]}))
+        }
+        Ok(Ok(Ok(_))) => JsonRpcResponse::error(
+            request.id,
+            INTERNAL_ERROR,
+            "team_create returned no team_id",
+        ),
+        Ok(Ok(Err(error))) => JsonRpcResponse::error(request.id, INTERNAL_ERROR, error.to_string()),
+        Ok(Err(error)) => journal_failure(request.id, error),
+        Err(error) => journal_failure(
+            request.id,
+            crate::session::SessionError::Other(error.to_string()),
+        ),
+    }
 }
 
 /// Real handler — executes the tool directly via the registry trait.
@@ -584,6 +732,197 @@ mod tests {
             Arc::new(crate::capability::ownership::OwnershipTree::new()),
         )
         .unwrap()
+    }
+
+    async fn roster_fixture() -> (
+        tempfile::TempDir,
+        Arc<crate::gateway::agent_instance::AgentRegistry>,
+        Arc<crate::teams::SqliteTeamStore>,
+        Arc<crate::executor::BuiltinToolRegistry>,
+    ) {
+        use crate::gateway::session_store::sqlite_backend::{
+            SqliteSessionStore, SqliteSessionStoreConfig,
+        };
+        crate::session::in_process::install_test_session_service();
+        let temp = tempfile::tempdir().unwrap();
+        let sessions = Arc::new(
+            SqliteSessionStore::new(SqliteSessionStoreConfig {
+                db_path: temp.path().join("sessions.db"),
+                ..Default::default()
+            })
+            .unwrap(),
+        );
+        let agents = Arc::new(crate::gateway::agent_instance::AgentRegistry::new());
+        for id in ["leader", "member", "foreign"] {
+            agents
+                .register_config(
+                    crate::gateway::agent_instance::AgentInstanceConfig {
+                        agent_id: id.into(),
+                        workspace: temp.path().join(id),
+                        agent_dir: temp.path().join("agents").join(id),
+                        allowed_users: Some(vec![
+                            if id == "foreign" { "bob" } else { "alice" }.into()
+                        ]),
+                        ..Default::default()
+                    },
+                    sessions.clone(),
+                )
+                .await;
+        }
+        let store = Arc::new(crate::teams::SqliteTeamStore::new(
+            rusqlite::Connection::open_in_memory().unwrap(),
+        ));
+        store.migrate().await.unwrap();
+        let scoped = crate::teams::ScopedTeamStore::wrap(store.clone());
+        let coord = Arc::new(
+            crate::agents::swarm::tasks::store::SqliteCoordTaskStore::new(
+                rusqlite::Connection::open_in_memory().unwrap(),
+            ),
+        );
+        coord.migrate().await.unwrap();
+        let registry =
+            crate::executor::BuiltinToolRegistry::with_config(crate::executor::BuiltinToolConfig {
+                team_store: Some(scoped),
+                coord_task_store: Some(coord),
+                session_manager: Some(sessions),
+                agent_registry: Some(agents.clone()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        (temp, agents, store, Arc::new(registry))
+    }
+
+    fn roster_request(params: Value) -> JsonRpcRequest {
+        JsonRpcRequest::with_id("teams.create_from_roster", Some(params), json!(1))
+    }
+
+    #[tokio::test]
+    async fn roster_creation_fixed_handler_readback_and_soul_untouched() {
+        use crate::teams::TeamStore;
+        let (temp, agents, store, registry) = roster_fixture().await;
+        let soul = temp.path().join("agents/leader/SOUL.md");
+        std::fs::create_dir_all(soul.parent().unwrap()).unwrap();
+        std::fs::write(&soul, "original leader identity").unwrap();
+        crate::gateway::caller_identity::CALLER_USER.scope(Some("alice".into()), async {
+            let response = handle_create_from_roster(roster_request(json!({
+                "leader_id": "leader", "member_ids": ["member"], "team_name": "  ", "idempotency_key": "roster-1"
+            })), registry, agents, empty_policy()).await;
+            assert!(response.is_success(), "{response:?}");
+            let id = response.result.unwrap()["team_id"].as_str().unwrap().to_owned();
+            let scoped = crate::teams::ScopedTeamStore::wrap(store.clone());
+            assert!(scoped.get_team(&id).await.unwrap().is_some());
+            let members = scoped.get_members(&id).await.unwrap();
+            assert_eq!(members.len(), 2);
+            assert!(members.iter().any(|m| m.agent_id == "leader" && m.role == "leader"));
+            assert!(members.iter().any(|m| m.agent_id == "member" && m.role == "member"));
+            crate::gateway::caller_identity::CALLER_USER.scope(Some("bob".into()), async {
+                assert!(scoped.get_team(&id).await.unwrap().is_none());
+                assert!(scoped.get_members(&id).await.is_err());
+            }).await;
+            assert!(store.take_auto_name_flag(&id).await.unwrap());
+            assert!(!store.take_auto_name_flag(&id).await.unwrap());
+            assert_eq!(std::fs::read_to_string(&soul).unwrap(), "original leader identity");
+        }).await;
+        assert!(
+            roster_ingress().is_none(),
+            "private ingress must not escape its scope"
+        );
+    }
+
+    #[tokio::test]
+    async fn roster_creation_rejects_mixed_owner_spoofed_duplicate_and_unknown_fields() {
+        use crate::teams::TeamStore;
+        let (_temp, agents, store, registry) = roster_fixture().await;
+        crate::gateway::caller_identity::CALLER_USER.scope(Some("alice".into()), async {
+            for params in [
+                json!({"leader_id":"leader","member_ids":["foreign"],"idempotency_key":"1"}),
+                json!({"leader_id":"foreign","member_ids":["member"],"idempotency_key":"2"}),
+                json!({"leader_id":"spoofed","member_ids":["member"],"idempotency_key":"3"}),
+                json!({"leader_id":"leader","member_ids":["spoofed"],"idempotency_key":"4"}),
+                json!({"leader_id":"leader","member_ids":["member","member"],"idempotency_key":"5"}),
+                json!({"leader_id":"leader","member_ids":["leader"],"idempotency_key":"6"}),
+                json!({"leader_id":"leader","member_ids":["member"],"idempotency_key":"7","protocol":"spoof"}),
+                json!({"leader_id":"leader","member_ids":[],"idempotency_key":"8"}),
+                json!({"leader_id":"leader","member_ids":["member"],"idempotency_key":""}),
+            ] {
+                let response = handle_create_from_roster(roster_request(params.clone()), registry.clone(), agents.clone(), empty_policy()).await;
+                assert!(!response.is_success(), "accepted {params}");
+                assert!(store.list_teams().await.unwrap().is_empty());
+            }
+        }).await;
+    }
+
+    #[tokio::test]
+    async fn roster_creation_json_cannot_select_private_registry_branch() {
+        use crate::teams::TeamStore;
+        let (_temp, _agents, store, registry) = roster_fixture().await;
+        let params = json!({"leader_id":"leader","member_ids":["member"],"idempotency_key":"forged","roster_only":true});
+        assert!(registry.execute_tool("team_create", params).await.is_err());
+        assert!(store.list_teams().await.unwrap().is_empty());
+        assert!(roster_ingress().is_none());
+    }
+
+    #[tokio::test]
+    async fn roster_creation_leader_tool_denial_has_zero_writes() {
+        use crate::teams::TeamStore;
+        let (temp, agents, store, registry) = roster_fixture().await;
+        let mut config = agents.get_config("leader").await.unwrap();
+        config.tool_blacklist = vec!["team_create".into()];
+        let sessions = Arc::new(
+            crate::gateway::session_store::sqlite_backend::SqliteSessionStore::new(
+                crate::gateway::session_store::sqlite_backend::SqliteSessionStoreConfig {
+                    db_path: temp.path().join("denied-sessions.db"),
+                    ..Default::default()
+                },
+            )
+            .unwrap(),
+        );
+        agents.register_config(config, sessions).await;
+        crate::gateway::caller_identity::CALLER_USER
+            .scope(Some("alice".into()), async {
+                let response = handle_create_from_roster(
+                    roster_request(json!({
+                        "leader_id":"leader","member_ids":["member"],"idempotency_key":"tool-denied"
+                    })),
+                    registry,
+                    agents,
+                    empty_policy(),
+                )
+                .await;
+                assert!(!response.is_success());
+                assert!(store.list_teams().await.unwrap().is_empty());
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn roster_creation_policy_denial_has_zero_writes() {
+        use crate::teams::TeamStore;
+        let (_temp, agents, store, registry) = roster_fixture().await;
+        let config: crate::Config = toml::from_str(
+            "[policies.capability_constraints.\"aleph/tools/team_create\"]\nrequired_conditions = { provider_ready = true }\n"
+        ).unwrap();
+        let policy = crate::capability::production_init::build_capability_policy(
+            &config,
+            Arc::new(crate::capability::ownership::OwnershipTree::new()),
+        )
+        .unwrap();
+        crate::gateway::caller_identity::CALLER_USER
+            .scope(Some("alice".into()), async {
+                let response = handle_create_from_roster(
+                    roster_request(json!({
+                        "leader_id":"leader","member_ids":["member"],"idempotency_key":"denied"
+                    })),
+                    registry,
+                    agents,
+                    policy,
+                )
+                .await;
+                assert!(!response.is_success());
+                assert!(store.list_teams().await.unwrap().is_empty());
+            })
+            .await;
     }
 
     #[tokio::test]

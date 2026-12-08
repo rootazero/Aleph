@@ -137,16 +137,45 @@ pub struct FileSetParams {
 
 /// Handle agents.list — list all agents with summaries
 pub async fn handle_list(request: JsonRpcRequest, manager: Arc<AgentManager>) -> JsonRpcResponse {
+    handle_list_with_runtime(request, manager, None).await
+}
+
+pub async fn handle_list_with_runtime(
+    request: JsonRpcRequest,
+    manager: Arc<AgentManager>,
+    runtime: Option<Arc<AgentsRuntimeCtx>>,
+) -> JsonRpcResponse {
     debug!("Handling agents.list request");
 
+    let runnable_only = request
+        .params
+        .as_ref()
+        .and_then(|params| params.get("runnable_only"))
+        .and_then(Value::as_bool)
+        == Some(true);
     match manager.list() {
         Ok(agents) => {
-            let default_id = agents
+            let mut summaries = Vec::with_capacity(agents.len());
+            for agent in agents {
+                if runnable_only {
+                    let Some(registry) = runtime.as_ref().map(|context| &context.registry) else {
+                        break;
+                    };
+                    let Some(allowed) = registry.get_allowed_users(&agent.id).await else {
+                        continue;
+                    };
+                    if !crate::gateway::caller_identity::caller_may_act_as_agent(allowed.as_deref())
+                    {
+                        continue;
+                    }
+                }
+                summaries.push(AgentSummary::from(&agent));
+            }
+            let default_id = summaries
                 .iter()
-                .find(|a| a.default)
-                .map(|a| a.id.clone())
+                .find(|agent| agent.is_default)
+                .map(|agent| agent.id.clone())
                 .unwrap_or_default();
-            let summaries: Vec<AgentSummary> = agents.iter().map(AgentSummary::from).collect();
             JsonRpcResponse::success(
                 request.id,
                 json!({ "agents": summaries, "default_id": default_id }),

@@ -11,7 +11,15 @@ pub(in crate::commands::start) fn register_agents_handlers(
 ) {
     use alephcore::gateway::handlers::agents;
 
-    register_handler!(server, "agents.list", agents::handle_list, manager);
+    {
+        let manager = Arc::clone(manager);
+        let runtime = runtime.clone();
+        server.handlers_mut().register("agents.list", move |req| {
+            let manager = Arc::clone(&manager);
+            let runtime = runtime.clone();
+            async move { agents::handle_list_with_runtime(req, manager, runtime).await }
+        });
+    }
     register_handler!(server, "agents.get", agents::handle_get, manager);
     // agents.create / agents.update / agents.delete are hand-wired (not
     // `register_handler!`) because they take an `Option<Arc<AgentsRuntimeCtx>>`

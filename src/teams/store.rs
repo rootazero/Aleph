@@ -96,6 +96,19 @@ pub trait TeamStore: Send + Sync {
     /// Create a new active team and return it.
     async fn create_team(&self, input: NewTeam) -> crate::error::Result<Team>;
 
+    /// Create a roster and its auto-name flag in one transaction.
+    /// Stores without atomic roster support must fail before writing anything.
+    async fn create_team_with_members(
+        &self,
+        _input: NewTeam,
+        _member_ids: &[String],
+        _auto_name: bool,
+    ) -> crate::error::Result<Team> {
+        Err(AlephError::invalid_input(
+            "atomic roster creation is unavailable",
+        ))
+    }
+
     /// Fetch a team by its ID. Returns `None` if not found.
     async fn get_team(&self, id: &str) -> crate::error::Result<Option<Team>>;
 
@@ -461,6 +474,61 @@ impl TeamStore for SqliteTeamStore {
             disbanded_at: None,
             // Protocol is set post-creation via `set_protocol` (keeps `NewTeam`
             // — and its 20+ call-site literals — unchanged).
+            protocol: None,
+            owner_user_id,
+            scope_id,
+        })
+    }
+
+    async fn create_team_with_members(
+        &self,
+        input: NewTeam,
+        member_ids: &[String],
+        auto_name: bool,
+    ) -> crate::error::Result<Team> {
+        let mut seen = std::collections::HashSet::new();
+        for id in std::iter::once(&input.leader_id).chain(member_ids) {
+            if id.trim().is_empty() || !seen.insert(id) {
+                return Err(AlephError::invalid_input("empty or duplicate roster agent"));
+            }
+        }
+        let owner_user_id = crate::scope::ambient_owner();
+        let scope_id = crate::scope::current_scope().map(|attr| attr.scope.render());
+        let id = uuid::Uuid::new_v4().to_string();
+        let now = now_epoch();
+        {
+            let mut conn = self.conn.lock().await;
+            let tx = conn.transaction().map_err(db_err)?;
+            tx.execute(
+                "INSERT INTO teams (id, name, description, leader_id, status, created_at, owner_user_id, scope_id, name_auto) VALUES (?1, ?2, ?3, ?4, 'active', ?5, ?6, ?7, ?8)",
+                params![id, input.name, input.description, input.leader_id, now, owner_user_id, scope_id, auto_name],
+            ).map_err(db_err)?;
+            for (agent_id, role) in std::iter::once((&input.leader_id, "leader"))
+                .chain(member_ids.iter().map(|id| (id, "member")))
+            {
+                tx.execute(
+                    "INSERT INTO team_members (team_id, agent_id, role, joined_at, kind) VALUES (?1, ?2, ?3, ?4, 'agent')",
+                    params![id, agent_id, role, now],
+                ).map_err(db_err)?;
+            }
+            tx.commit().map_err(db_err)?;
+        }
+        broadcast_team_event(
+            &id,
+            crate::event::AlephEvent::TeamCreated {
+                team_id: id.clone(),
+                name: input.name.clone(),
+            },
+        )
+        .await;
+        Ok(Team {
+            id,
+            name: input.name,
+            description: input.description,
+            leader_id: input.leader_id,
+            status: TeamStatus::Active,
+            created_at: now,
+            disbanded_at: None,
             protocol: None,
             owner_user_id,
             scope_id,
@@ -882,6 +950,60 @@ mod tests {
         let store = SqliteTeamStore::new(conn);
         store.migrate().await.expect("migrate");
         store
+    }
+
+    #[tokio::test]
+    async fn roster_creation_rolls_back_on_member_failure() {
+        let store = setup_store().await;
+        store.conn.lock().await.execute_batch(
+            "CREATE TRIGGER fail_roster_member BEFORE INSERT ON team_members WHEN NEW.agent_id = 'fail' BEGIN SELECT RAISE(ABORT, 'member failure'); END;"
+        ).unwrap();
+        assert!(store
+            .create_team_with_members(
+                NewTeam {
+                    name: "Rollback".into(),
+                    description: String::new(),
+                    leader_id: "leader".into(),
+                },
+                &["ok".into(), "fail".into()],
+                true
+            )
+            .await
+            .is_err());
+        let conn = store.conn.lock().await;
+        for table in ["teams", "team_members"] {
+            let count: i64 = conn
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(count, 0, "{table} must roll back, including name_auto");
+        }
+    }
+
+    #[tokio::test]
+    async fn roster_creation_readback_and_auto_name() {
+        let store = setup_store().await;
+        let team = store
+            .create_team_with_members(
+                NewTeam {
+                    name: "Roster".into(),
+                    description: String::new(),
+                    leader_id: "leader".into(),
+                },
+                &["member".into()],
+                true,
+            )
+            .await
+            .unwrap();
+        let members = store.get_members(&team.id).await.unwrap();
+        assert_eq!(members.len(), 2);
+        assert!(members
+            .iter()
+            .any(|m| m.agent_id == "leader" && m.role == "leader"));
+        assert!(members
+            .iter()
+            .any(|m| m.agent_id == "member" && m.role == "member"));
+        assert!(store.take_auto_name_flag(&team.id).await.unwrap());
+        assert!(!store.take_auto_name_flag(&team.id).await.unwrap());
     }
 
     #[tokio::test]
