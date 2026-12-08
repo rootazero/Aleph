@@ -8336,8 +8336,6 @@ test("Teams plan reads past the board limit and shows dependency layers and faul
     "teams.list_task_events": () => ({ events: [] }),
   }) } });
   await openModuleTab(app, "Teams");
-  await app.press("label:Open team Release");
-  await app.waitFor("Load all tasks");
   await openTeamsPage(app, "Plan");
   await app.waitFor("Layer 1");
   const dependencyLabel = "Review release → Publish release · Fixture task 251 → Publish release · Fixture task 252 → Publish release";
@@ -8357,16 +8355,60 @@ test("Teams plan reads past the board limit and shows dependency layers and faul
   await app.waitFor(dependencyLabel);
 });
 
+test("Teams work pages show an empty directory without requesting a team", async () => {
+  const app = await openPanel({ host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([TEAMS_TAB]),
+    "teams.list": () => ({ teams: [] }),
+  }) } });
+  await openModuleTab(app, "Teams");
+  await app.waitFor("No teams");
+  await openTeamsPage(app, "Plan");
+  await app.waitFor("There are no teams to open.");
+  expect(rpcParams(app, "teams.list_tasks")).toEqual([]);
+});
+
+test("Teams shows restored Replay navigation in Chinese", async () => {
+  const app = await openPanel({ width: 1100, host: { handlers: gateway({
+    "general_config.get": () => ({ language: "zh-CN" }),
+    "panel.capabilities.snapshot": () => nebulaSnapshot([TEAMS_TAB]),
+    "teams.list": () => ({ teams: [{ id: "release", name: "发布组" }] }),
+    "teams.list_tasks": () => ({ tasks: [{ id: "task-1", team_id: "release", subject: "发布说明", status: "completed" }] }),
+    "teams.task.journal.list": () => ({ journals: [] }),
+  }) } });
+  const tab = "label:打开团队";
+  const switcher = "label:聊天工具与页面";
+  const more = "label:更多";
+  await app.waitUntil(() => app.shows(tab) || app.shows(switcher) || app.shows(more));
+  if (app.shows(tab)) await app.press(tab);
+  else {
+    await app.press(app.shows(switcher) ? switcher : more);
+    await app.press("label:更多：团队");
+  }
+  await openTeamsPage(app, "回放");
+  await app.waitFor("当前团队");
+  await app.waitFor("审计轨迹");
+  await app.waitFor("选择任务以查看回放。");
+  expect(rpcParams(app, "teams.list_tasks")).toEqual([{ team_id: "release" }]);
+});
+
 test("Teams replay marks journals and refreshes the selected activity only for its team", async () => {
   let summary = "Initial audit";
   let reads = 0;
-  const tasks = [{ id: "task-1", team_id: "team-1", subject: "Ship notes", status: "completed", dependencies: [], created_at: 1, owner: "reviewer" }];
+  let holdTasks = false;
+  let resumeTasks!: () => void;
+  const taskRefresh = new Promise<void>((resolve) => { resumeTasks = resolve; });
+  let tasks = [{ id: "task-1", team_id: "team-1", subject: "Ship notes", status: "completed", dependencies: [], created_at: 1, owner: "reviewer" }];
   const journal = () => ({ task_id: "task-1", agent_id: "journal-agent", summary, decisions: [], artifacts_ref: [], next_steps: [], confidence: 0, created_at: 0 });
   const app = await openPanel({ width: 390, host: { handlers: gateway({
     "panel.capabilities.snapshot": () => nebulaSnapshot([TEAMS_TAB]),
     "teams.list": () => ({ teams: [{ id: "team-1", name: "Release" }] }),
-    "teams.list_tasks": (params) => (params as { observation?: unknown }).observation
-      ? { observation: { status: "snapshot", cursor: "cut", truncated: false, tasks } } : { tasks },
+    "teams.list_tasks": async (params) => {
+      if ((params as { observation?: unknown }).observation) {
+        return { observation: { status: "snapshot", cursor: "cut", truncated: false, tasks } };
+      }
+      if (holdTasks) await taskRefresh;
+      return { tasks };
+    },
     "teams.task.journal.list": () => { reads++; return { journals: [{ ...journal(), summary: "Stale roster copy" }] }; },
     "teams.task.trace": () => ({
       task: tasks[0], journal: journal(),
@@ -8400,10 +8442,26 @@ test("Teams replay marks journals and refreshes the selected activity only for i
   summary = "Updated audit";
   await app.host.send("aleph.event", { topic: "team.other.task.completed", data: {} });
   expect(reads).toBe(before);
-  await app.host.send("aleph.event", { topic: "team.team-1.task.completed", data: {} });
+  const listed = rpcParams(app, "teams.list_tasks").length;
+  holdTasks = true;
+  const refreshing = app.host.send("aleph.event", { topic: "team.team-1.task.completed", data: {} });
+  try {
+    await app.waitUntil(() => rpcParams(app, "teams.list_tasks").length > listed);
+    expect(app.texts()).toContain("Back to replay tasks");
+    expect(app.texts()).toContain("Initial audit");
+  } finally {
+    resumeTasks();
+    await refreshing;
+  }
   await app.waitFor("Updated audit");
   expect(reads).toBe(before + 1);
   expect(rpcParams(app, "teams.task.trace")).toEqual([{ task_id: "task-1" }, { task_id: "task-1" }]);
+  tasks = [];
+  await app.host.send("aleph.event", { topic: "team.team-1.task.deleted", data: {} });
+  await app.waitFor("No tasks");
+  expect(app.texts()).not.toContain("Updated audit");
+  expect(app.texts()).not.toContain("Back to replay tasks");
+  expect(rpcParams(app, "teams.task.trace")).toHaveLength(2);
 });
 
 test("Teams replay discards a late trace after switching tasks", async () => {
@@ -8510,7 +8568,8 @@ for (const view of ["Plan", "Replay"]) test(`Teams ${view} drops withdrawn conne
   const refreshing = app.press(view === "Replay" ? "Refresh replay" : "Refresh plan");
   try {
     await app.waitUntil(() => finish !== undefined);
-    await app.waitFor(view === "Replay" ? "Loading replay…" : "Loading plan…");
+    await app.waitFor(view === "Replay" ? "Refreshing replay…" : "Refreshing plan…");
+    expect(app.shows("Private audit")).toBe(true);
     declarations = [];
     const changed = app.host.send("aleph.connection", { ...CONNECTED, subject: "fedcba9876543210fedcba9876543210" });
     await app.waitFor("label:Open Teams", { state: "gone" });
@@ -8559,6 +8618,35 @@ test("Teams refreshes a scoped board on live invalidation and renews a cursor at
   ]);
 });
 
+test("Teams template creation uses the default goal for blank input", async () => {
+  let created = false;
+  const app = await openPanel({ width: 390, host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([TEAMS_TAB]),
+    "teams.list": () => ({ teams: created ? [{ id: "release", name: "Release" }] : [] }),
+    "teams.list_templates": () => ({ templates: [{ name: "Release review", description: "Check the release",
+      default_goal: "Publish approved notes", leader_id: "reviewer", member_count: 2, task_count: 3 }] }),
+    "teams.create_from_template": () => { created = true; return { team_id: "release" }; },
+    "teams.list_tasks": () => ({ tasks: [] }),
+  }) } });
+  await openModuleTab(app, "Teams");
+  await app.press("Create from template");
+  await app.press("label:Team template");
+  await app.press("role:option[Release review]");
+  await app.waitFor("Default goal · Publish approved notes");
+  await app.type("label:New team name", "   ");
+  await app.press("Create team").catch((error: Error) => expect(error.message).toContain("disabled"));
+  expect(rpcParams(app, "teams.create_from_template")).toEqual([]);
+  await app.type("label:New team name", "Release");
+  await app.type("label:Team goal", "   ");
+  await app.press("Create team");
+  await app.waitFor("label:Open team Release");
+  const writes = rpcParams(app, "teams.create_from_template");
+  expect(writes).toHaveLength(1);
+  const { idempotency_key, ...input } = writes[0];
+  expect(idempotency_key).toMatch(/^[0-9a-f-]{36}$/);
+  expect(input).toEqual({ template: "Release review", team_name: "Release" });
+});
+
 test("Teams creates an assigned task with a stable submission key", async () => {
   let submitted = 0;
   let tasks: { id: string; subject: string; status: string }[] = [];
@@ -8585,6 +8673,9 @@ test("Teams creates an assigned task with a stable submission key", async () => 
   await app.press("label:Open team Release");
   await app.waitFor("No tasks");
   await app.press("New task");
+  await app.type("label:Task title", "   ");
+  await app.press("Create task").catch((error: Error) => expect(error.message).toContain("disabled"));
+  expect(rpcParams(app, "teams.create_task")).toEqual([]);
   await app.type("label:Task title", "  Ship notes  ");
   await app.type("label:Task description", "Review before release");
   await app.type("label:Task owner", "  reviewer  ");
@@ -8859,6 +8950,7 @@ test("Teams Workers cancels live work and shuts down dormant associations", asyn
   await app.press("Shut down");
   await app.press("Confirm shut down");
   await app.waitFor("No ACP workers.");
+  await app.waitFor("Sessions appear here after an agent delegates work with acp_delegate.");
   const shutdown = rpcParams(app, "acp.sessions.shutdown")[0];
   expect(shutdown).toMatchObject(address);
   expect(shutdown.idempotency_key).toMatch(/^[a-f0-9-]{36}$/);
