@@ -70,7 +70,11 @@ Aleph 的组合方式：
 
 English mirror: one screen of "who borrows from whom, at which layer, and what is explicitly not copied". Aleph's Tool capability closure is done (registry is the sole authority, catalog is a projection); pi contributes the extension-API *shape* but not its in-process full-permission model; oh-my-pi contributes observable config layering but not last-wins silent override; acpx/A2A contribute "protocols are projections" but not an external process's registry as runtime authority; pi-btw contributes the side-question shape but not whole-session copying (Aleph uses a cursor delta).
 
-### 0.4 当前基线与本阶段边界（2026-10-22 复核）
+### 0.4 历史基线与当时的阶段边界 / Historical baseline and scope (2026-10-22)
+
+> 2026-12-08 校对：MCP sidecar 与受授权的按需启动已有生产入口。有界 Tool 恢复已在重启路径中为 `memory_runtime_status` 使用专用的 SQLite 重放预留。下表保留 2026-10-22 的基线。 [MCP 能力](../reference/MCP_CAPABILITY.md) · [工具执行与恢复](../reference/ARCHITECTURE.md#durable-tool-execution-and-recovery--工具执行持久化与恢复)
+>
+> 2026-12-08 update. The MCP sidecar and authorized activation have production entry points. Bounded Tool recovery uses a dedicated SQLite replay reservation for `memory_runtime_status` after restart. The table preserves the 2026-10-22 baseline. [MCP Capability](../reference/MCP_CAPABILITY.md) · [Tool execution and recovery](../reference/ARCHITECTURE.md#durable-tool-execution-and-recovery--工具执行持久化与恢复)
 
 > 本节把「文档里的方案」与「代码里的现状」对齐，避免把设计读成已实现。
 > 同一基线的条目另见 `docs/reference/FEATURE_LOCATOR.md` §3.5d 的「三态基线」与 `docs/reference/PLUGIN_SYSTEM.md` 的 `Provider lifecycle foundation` 段落。
