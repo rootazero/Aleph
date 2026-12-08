@@ -30,8 +30,16 @@ const SECTIONS = [
   { key: "usage", icon: "usage", en: "Usage", zh: "用量", action: "Open usage" },
 ] as const;
 
-function Tasks(props: { sdk: PanelSdk; chinese: () => boolean; initialAgentId: () => string | null }) {
-  const tab = signal<"cron" | "wakeups" | "heartbeat">("cron");
+function scheduledSection(section: DashboardSection) {
+  return section === "jobs" || section === "tasks" || section === "heartbeat";
+}
+
+type TaskTab = "cron" | "wakeups" | "heartbeat";
+
+function Tasks(props: { sdk: PanelSdk; chinese: () => boolean; initialAgentId: () => string | null; entry: () => DashboardSection }) {
+  const entryTab = (): TaskTab => props.entry() === "heartbeat" ? "heartbeat" : "cron";
+  const tab = signal<TaskTab>(entryTab());
+  effect(() => { tab.set(entryTab()); });
   // Consume the landing agent once, including across Cron subtab remounts.
   let landingAgent = props.initialAgentId();
   const takeLandingAgent = () => {
@@ -45,12 +53,12 @@ function Tasks(props: { sdk: PanelSdk; chinese: () => boolean; initialAgentId: (
         <PanelTabs label={props.chinese() ? "计划任务" : "Tasks"} selected={tab()} select={tab.set} items={[
           { key: "cron", label: "Cron" },
           { key: "wakeups", label: props.chinese() ? "会话唤醒" : "Session wakeups", accessibilityLabel: "Session wakeups tab" },
-          { key: "heartbeat", label: "Heartbeat" },
+          { key: "heartbeat", label: "Heartbeat", accessibilityLabel: "Heartbeat tab" },
         ]} />
       </View>
-      <If when={tab() === "cron"}><ScheduledJobs sdk={props.sdk} initialAgentId={takeLandingAgent} /></If>
-      <If when={tab() === "wakeups"}><SessionWakeups sdk={props.sdk} /></If>
-      <If when={tab() === "heartbeat"}><Heartbeat sdk={props.sdk} /></If>
+      <If when={tab() === "cron"}><ScheduledJobs sdk={props.sdk} chinese={props.chinese} initialAgentId={takeLandingAgent} /></If>
+      <If when={tab() === "wakeups"}><SessionWakeups sdk={props.sdk} chinese={props.chinese} /></If>
+      <If when={tab() === "heartbeat"}><Heartbeat sdk={props.sdk} chinese={props.chinese} /></If>
     </View>
   );
 }
@@ -138,7 +146,8 @@ export function Overview(props: {
           </If>
           <Each of={SECTIONS} key={(item) => item.key}>
             {(item) => <NavigationRow label={props.chinese() ? item().zh : item().action}
-              density={props.density()} selected={page() === item().key} onPress={() => open(item().key)}>
+              density={props.density()} selected={item().key === "jobs" ? scheduledSection(page()) : page() === item().key}
+              onPress={() => open(item().key)}>
               <WorkbenchIcon name={item().icon} />
               <Text class="min-w-0 flex-1 truncate text-sm text-sidebar-foreground">{props.chinese() ? item().zh : item().en}</Text>
               <If when={item().key === "trace" && props.traceAlertCount() > 0}>
@@ -184,8 +193,9 @@ export function Overview(props: {
           <If when={page() === "overview"}><OverviewHome sdk={sdk} chinese={props.chinese} open={open}
             restart={props.restart} reconnect={props.reconnect} disconnect={props.disconnect} /></If>
           <If when={page() === "runtimes"}><Runtimes sdk={sdk} chinese={props.chinese} /></If>
-          <If when={page() === "jobs" || page() === "tasks"}><Tasks sdk={sdk} chinese={props.chinese} initialAgentId={activeLandingAgent} /></If>
-          <If when={page() === "heartbeat"}><Heartbeat sdk={sdk} /></If>
+          <If when={scheduledSection(page())}>
+            <Tasks sdk={sdk} chinese={props.chinese} initialAgentId={activeLandingAgent} entry={page} />
+          </If>
           <If when={page() === "trace"}><AgentTrace sdk={sdk} chinese={props.chinese} contextAgentId={activeLandingAgent() ?? undefined} /></If>
           <If when={page() === "extensions"}><Extensions sdk={sdk} chinese={props.chinese}
             setSidebarContent={props.setSidebarContent ? setExtensionSidebar : undefined}

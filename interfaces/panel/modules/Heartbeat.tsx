@@ -1,7 +1,10 @@
 import { cleanup, Scroll, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
+import { NavigationRow } from "../shell/PanelChrome";
+import { PANEL_CONTROL } from "../shell/panelLook";
 import { HOST_UNAVAILABLE, type PanelSdk, RpcError } from "../shell/sdk";
 import { HeartbeatEditor, type HeartbeatTask } from "./HeartbeatEditor";
+import { ScheduledTaskWorkspace } from "./ScheduledTaskWorkspace";
 
 type HeartbeatMutation = "create" | "update" | "toggle" | "wake" | "delete";
 type Editor = { initial: HeartbeatTask | null };
@@ -16,10 +19,11 @@ type HeartbeatRun = {
   error?: string | null;
 };
 
-export function Heartbeat(props: { sdk: PanelSdk }) {
+export function Heartbeat(props: { sdk: PanelSdk; chinese?: () => boolean }) {
   const { sdk } = props;
   const tasks = signal<HeartbeatTask[]>([]);
   const selected = signal<string | null>(null);
+  const detailOpen = signal(false);
   const task = signal<HeartbeatTask | null>(null);
   const runs = signal<HeartbeatRun[]>([]);
   const loading = signal(false);
@@ -90,6 +94,7 @@ export function Heartbeat(props: { sdk: PanelSdk }) {
     if (writing() || editor()) return;
     deleteTarget.set(null);
     status.set(null);
+    detailOpen.set(true);
     editor.set({ initial });
   }
 
@@ -120,22 +125,34 @@ export function Heartbeat(props: { sdk: PanelSdk }) {
   void refresh();
 
   return (
-    <Scroll class="flex-1" scrollbar>
-      <View class="gap-3 p-4">
-        <View class="flex-row flex-wrap items-center gap-2">
-          <Text class="text-lg font-semibold">Heartbeat</Text>
-          <Button disabled={loading() || writing()} onPress={() => void refresh()}><Text>Refresh</Text></Button>
-          <Button disabled={writing() || !!editor()} onPress={() => showEditor(null)}><Text>New task</Text></Button>
+    <ScheduledTaskWorkspace detailOpen={detailOpen() && (!!selected() || !!editor())} chinese={props.chinese?.()}
+      editing={!!editor()} onBack={() => { deleteTarget.set(null); detailOpen.set(false); }}
+      feedback={<If when={status()}>{(feedback) =>
+        <Text class={`px-4 py-2 ${feedback().error ? "text-destructive" : "text-foreground"}`}>{feedback().message}</Text>}
+      </If>}
+      list={<View class="gap-2 p-3">
+        <Text class="font-semibold text-foreground">Heartbeat</Text>
+        <View class="flex-row flex-wrap gap-2">
+          <Button class={PANEL_CONTROL} disabled={loading() || writing() || !!editor()} onPress={() => void refresh()}><Text>Refresh</Text></Button>
+          <Button class={PANEL_CONTROL} disabled={writing() || !!editor()} onPress={() => showEditor(null)}><Text>New task</Text></Button>
         </View>
-        <If when={status()}>{(feedback) => <Text class={feedback().error ? "text-destructive" : "text-foreground"}>{feedback().message}</Text>}</If>
-        <If when={editor()}>
-          {(form) => <HeartbeatEditor initial={form().initial} pending={writing}
-            onCancel={() => editor.set(null)} onSave={(payload) => {
-              const initial = form().initial;
-              if (initial) void mutate("update", { task_id: initial.id, ...payload });
-              else void mutate("create", payload);
-            }} />}
-        </If>
+        <If when={loading()}><Text>Loading Heartbeat tasks…</Text></If>
+        <If when={loadError()}><Text class="text-destructive">Could not load Heartbeat tasks.</Text></If>
+        <If when={!loading() && !loadError() && tasks().length === 0}><Text>No Heartbeat tasks.</Text></If>
+        <Each of={tasks()} key={(entry) => entry.id}>
+          {(entry) => <NavigationRow label={`Open Heartbeat task ${entry().name}`} selected={selected() === entry().id}
+            disabled={writing() || !!editor()} onPress={() => {
+              detailOpen.set(true);
+              deleteTarget.set(null);
+              if (selected() !== entry().id || historyError() || !task()) void openTask(entry().id);
+            }}>
+            <Text class="min-w-0 flex-1 text-sm">{entry().name} · {entry().enabled ? "Enabled" : "Disabled"}</Text>
+          </NavigationRow>}
+        </Each>
+      </View>}
+      detail={<Scroll class="min-h-0 flex-1" scrollbar><View class="gap-3 p-4">
+        <If when={editor()} else={<>
+          <If when={!selected()}><Text class="text-muted-foreground">Select a Heartbeat task.</Text></If>
         <If when={deleteTarget()}>
           {(target) => <View class="gap-2 rounded-lg border border-border p-3">
             <Text>Delete {target().name}?</Text>
@@ -145,17 +162,6 @@ export function Heartbeat(props: { sdk: PanelSdk }) {
             </View>
           </View>}
         </If>
-        <If when={loading()}><Text>Loading Heartbeat tasks…</Text></If>
-        <If when={loadError()}><Text class="text-destructive">Could not load Heartbeat tasks.</Text></If>
-        <If when={!loading() && !loadError() && tasks().length === 0}><Text>No Heartbeat tasks.</Text></If>
-        <Each of={tasks()} key={(entry) => entry.id}>
-          {(entry) => (
-            <Button accessibilityLabel={`Open Heartbeat task ${entry().name}`} disabled={writing()}
-              onPress={() => void openTask(entry().id)}>
-              <Text>{entry().name} · {entry().enabled ? "Enabled" : "Disabled"}</Text>
-            </Button>
-          )}
-        </Each>
         <If when={historyLoading()}><Text>Loading task and run history…</Text></If>
         <If when={historyError()}><Text class="text-destructive">Could not load this task and its run history.</Text></If>
         <If when={task()}>
@@ -196,7 +202,14 @@ export function Heartbeat(props: { sdk: PanelSdk }) {
             </View>
           )}
         </If>
-      </View>
-    </Scroll>
+        </>}>
+          {(form) => <HeartbeatEditor initial={form().initial} pending={writing}
+            onCancel={() => editor.set(null)} onSave={(payload) => {
+              const initial = form().initial;
+              if (initial) void mutate("update", { task_id: initial.id, ...payload });
+              else void mutate("create", payload);
+            }} />}
+        </If>
+      </View></Scroll>} />
   );
 }
