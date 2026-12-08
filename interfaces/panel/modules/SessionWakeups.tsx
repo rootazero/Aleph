@@ -6,7 +6,10 @@
 // the row and disables what the server did not permit.
 import { cleanup, computed, Scroll, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
+import { NavigationRow } from "../shell/PanelChrome";
+import { PANEL_CONTROL } from "../shell/panelLook";
 import { type PanelSdk, RpcError } from "../shell/sdk";
+import { ScheduledTaskWorkspace } from "./ScheduledTaskWorkspace";
 import { SessionWakeupEditor } from "./SessionWakeupEditor";
 import { newIdempotencyKey } from "./chatIdempotency";
 import {
@@ -30,11 +33,12 @@ function loadMessage(error: unknown, fallback: string): string {
   return fallback;
 }
 
-export function SessionWakeups(props: { sdk: PanelSdk }) {
+export function SessionWakeups(props: { sdk: PanelSdk; chinese?: () => boolean }) {
   const { sdk } = props;
   const rows = signal<WakeupRow[] | null>(null);
   const sessions = signal<WakeupSession[] | null>(null);
   const openSession = signal<string | null>(null);
+  const detailOpen = signal(false);
   const editor = signal<{ row: WakeupRow | null } | null>(null);
   const loading = signal(false);
   const loadingSessions = signal(false);
@@ -139,7 +143,10 @@ export function SessionWakeups(props: { sdk: PanelSdk }) {
   async function openNewWakeup() {
     if (loadingSessions()) return;
     await loadSessions();
-    if (mounted && sdk.active() && !openSession()) editor.set({ row: null });
+    if (mounted && sdk.active()) {
+      detailOpen.set(true);
+      editor.set({ row: null });
+    }
   }
 
   async function changeWakeup(row: WakeupRow, action: "pause" | "resume" | "stop") {
@@ -191,33 +198,39 @@ export function SessionWakeups(props: { sdk: PanelSdk }) {
   void loadSessions();
 
   return (
-    <If when={editor()} else={<View class="flex-1 gap-3 p-4">
-      <View class="flex-row flex-wrap gap-2">
-        <If when={openSession()}>
-          <Button onPress={() => openSession.set(null)} disabled={saving()}><Text>All session wakeups</Text></Button>
-        </If>
-        <Button onPress={() => void load()} disabled={loading() || saving()}><Text>Refresh session wakeups</Text></Button>
-      </View>
-      <If when={loading()}><Text class="text-muted-foreground">Checking session wakeups…</Text></If>
-      <If when={error()}><Text class="text-destructive">{error()}</Text></If>
-      <If when={notice()}><Text class="text-foreground">{notice()}</Text></If>
-      <Scroll class="flex-1" scrollbar>
-        <If when={openRow()} else={<View class="gap-2">
-          <Text class="font-semibold text-foreground">Session wakeups</Text>
+    <ScheduledTaskWorkspace detailOpen={detailOpen() && (!!openSession() || !!editor())} chinese={props.chinese?.()}
+      editing={!!editor()} onBack={() => detailOpen.set(false)}
+      feedback={<If when={loading() || error() || notice()}><View class="gap-1 px-4 py-2">
+        <If when={loading()}><Text class="text-muted-foreground">Checking session wakeups…</Text></If>
+        <If when={error()}><Text class="text-destructive">{error()}</Text></If>
+        <If when={notice()}><Text class="text-foreground">{notice()}</Text></If>
+      </View></If>}
+      list={<View class="gap-2 p-3">
+        <Text class="font-semibold text-foreground">Session wakeups</Text>
+        <View class="flex-row flex-wrap gap-2">
+          <Button class={PANEL_CONTROL} onPress={() => void load()} disabled={loading() || saving() || !!editor()}>
+            <Text>Refresh session wakeups</Text>
+          </Button>
           <If when={rows() != null}>
-            <Button onPress={() => void openNewWakeup()} disabled={loading() || loadingSessions() || saving()}>
+            <Button class={PANEL_CONTROL} onPress={() => void openNewWakeup()} disabled={loading() || loadingSessions() || saving() || !!editor()}>
               <Text>New session wakeup</Text>
             </Button>
           </If>
-          <If when={rows()?.length === 0}><Text class="text-muted-foreground">No session wakeups.</Text></If>
-          <Each of={rows() ?? []} key={(row) => `${sessionIdOf(row)}:${instanceIdOf(row) ?? ""}`}>
-            {(row) => <Button onPress={() => openSession.set(sessionIdOf(row()))}
-              accessibilityLabel={`Open session wakeup ${sessionTitle(sessionIdOf(row()))}`}>
-              <Text>{sessionTitle(sessionIdOf(row()))} · {row().status ?? "unknown"}</Text>
-            </Button>}
-          </Each>
-        </View>}>
-          {(row) => <View class="gap-2">
+        </View>
+        <If when={rows()?.length === 0}><Text class="text-muted-foreground">No session wakeups.</Text></If>
+        <Each of={rows() ?? []} key={(row) => `${sessionIdOf(row)}:${instanceIdOf(row) ?? ""}`}>
+          {(row) => <NavigationRow label={`Open session wakeup ${sessionTitle(sessionIdOf(row()))}`}
+            selected={openSession() === sessionIdOf(row())} disabled={saving() || !!editor()} onPress={() => {
+              openSession.set(sessionIdOf(row()));
+              detailOpen.set(true);
+            }}>
+            <Text class="min-w-0 flex-1 text-sm">{sessionTitle(sessionIdOf(row()))} · {row().status ?? "unknown"}</Text>
+          </NavigationRow>}
+        </Each>
+      </View>}
+      detail={<If when={editor()} else={<Scroll class="min-h-0 flex-1" scrollbar>
+        <If when={openRow()} else={<Text class="p-4 text-muted-foreground">Select a session wakeup.</Text>}>
+          {(row) => <View class="gap-2 p-4">
             <Text class="font-semibold text-foreground">Session wakeup · {sessionTitle(sessionIdOf(row()))}</Text>
             <Text class="text-foreground">Target session · {sessionIdOf(row()) || "unknown"}</Text>
             <Text class="text-foreground">Status · {row().status ?? "unknown"}</Text>
@@ -272,27 +285,26 @@ export function SessionWakeups(props: { sdk: PanelSdk }) {
             </View>
           </View>}
         </If>
-      </Scroll>
-    </View>}>
-      {(view) => <SessionWakeupEditor sdk={sdk} row={view().row} sessions={sessions() ?? []} readRows={readRows}
-        onCancel={(reload) => {
-          editor.set(null);
-          if (reload) void load();
-          else refreshChanged();
-        }} onRefused={() => {
-          pendingRefresh = false;
-          rows.set(null);
-          openSession.set(null);
-          error.set("Session wakeups require permission for this session.");
-          editor.set(null);
-        }} onSave={(inventory) => {
-          rows.set(inventory);
-          openSession.set(null);
-          notice.set(view().row ? "Session wakeup updated." : "Session wakeup created.");
-          error.set(null);
-          editor.set(null);
-          refreshChanged();
-        }} />}
-    </If>
+      </Scroll>}>
+        {(view) => <SessionWakeupEditor sdk={sdk} row={view().row} sessions={sessions() ?? []} readRows={readRows}
+          onCancel={(reload) => {
+            editor.set(null);
+            if (reload) void load();
+            else refreshChanged();
+          }} onRefused={() => {
+            pendingRefresh = false;
+            rows.set(null);
+            openSession.set(null);
+            error.set("Session wakeups require permission for this session.");
+            editor.set(null);
+          }} onSave={(inventory) => {
+            rows.set(inventory);
+            openSession.set(null);
+            notice.set(view().row ? "Session wakeup updated." : "Session wakeup created.");
+            error.set(null);
+            editor.set(null);
+            refreshChanged();
+          }} />}
+      </If>} />
   );
 }

@@ -155,6 +155,49 @@ test("compact Dashboard index opens the menu and its overview bookmark opens hom
   await app.waitFor("Scheduled Tasks");
 });
 
+test("Scheduled Tasks bookmarks highlight their shared Dashboard navigation", async () => {
+  const app = await openPanel({ platform: "web", width: 1100, host: { handlers: {
+    ...gateway({ "cron.list": () => ({ jobs: [] }), "heartbeat.list": () => ({ tasks: [] }) }),
+    "aleph.initialRoute": () => ({ section: "tasks" }),
+  } } });
+  await app.waitFor("No scheduled jobs.");
+  expect(app.accessibility("label:Open scheduled jobs")?.selected).toBe(true);
+  await app.host.send("aleph.route.changed", { section: "heartbeat" });
+  await app.waitFor("No Heartbeat tasks.");
+  expect(app.accessibility("label:Open scheduled jobs")?.selected).toBe(true);
+  expect(app.accessibility("label:Heartbeat tab")?.selected).toBe(true);
+  await app.host.send("aleph.route.changed", { section: "jobs" });
+  await app.waitFor("No scheduled jobs.");
+  expect(app.accessibility("label:Open scheduled jobs")?.selected).toBe(true);
+});
+
+test("Scheduled Tasks keeps the list and selection across compact Back and resize", async () => {
+  const app = await openPanel({ platform: "web", width: 390, host: { handlers: {
+    ...gateway({
+      "cron.list": () => ({ jobs: [{ id: "release", name: "Release notes", enabled: true,
+        schedule_kind: { kind: "every", every_ms: 60000 }, agent_id: "main", session_target: "isolated" }] }),
+      "cron.runs": () => ({ runs: [] }),
+    }),
+    "aleph.initialRoute": () => ({ section: "tasks" }),
+  } } });
+  const job = "label:Open scheduled job Release notes";
+  await app.waitFor(job);
+  await app.press(job);
+  await app.waitFor("Back to task list");
+  await app.waitFor("Schedule · Every 60 seconds");
+  await app.press("Back to task list");
+  await app.waitFor(job);
+  expect(app.accessibility(job)?.selected).toBe(true);
+  await app.press(job);
+  await app.waitFor("Schedule · Every 60 seconds");
+  await app.setViewport(1100, 844);
+  await app.waitFor(job);
+  const list = app.layout("id:scheduled-task-list")!;
+  const detail = app.layout("id:scheduled-task-detail")!;
+  expect(list.x + list.width).toBeLessThanOrEqual(detail.x);
+  expect(app.shows("Schedule · Every 60 seconds")).toBe(true);
+});
+
 test("Dashboard shows a real zero and only records admitted activity topics", async () => {
   const app = await openPanel({ host: { handlers: gateway({ "activity.stats": () => ({ active_total: 0 }) }) } });
   await app.waitFor("Active tasks");
@@ -525,11 +568,8 @@ test("Scheduled jobs shows scoped history and confirms status changes through Co
   await app.waitFor("The requested job status could not be confirmed.");
   expect(app.shows("Job status · Enabled")).toBe(true);
   expect(changes).toEqual([{ job_id: job.id, enabled: true }, { job_id: job.id, enabled: false }]);
-  await app.press("All scheduled jobs");
   await app.waitFor("Release notes · Enabled");
-  expect(app.shows("23 ms")).toBe(false);
-  await app.press("label:Open scheduled job Release notes");
-  await app.waitFor("23 ms");
+  expect(app.shows("23 ms")).toBe(true);
   await app.press("Run scheduled job now");
   await app.waitFor("Run queued. Check Recent runs for its result.");
   expect(rpcCalls(app, "cron.run")).toBe(1);

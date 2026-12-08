@@ -1,7 +1,10 @@
 import { cleanup, Scroll, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
+import { NavigationRow } from "../shell/PanelChrome";
+import { PANEL_CONTROL } from "../shell/panelLook";
 import { type PanelSdk, RpcError } from "../shell/sdk";
 import { ScheduledJobEditor } from "./ScheduledJobEditor";
+import { ScheduledTaskWorkspace } from "./ScheduledTaskWorkspace";
 
 export type Schedule =
   | { kind: "cron"; expr: string; tz?: string | null; stagger_ms?: number | null }
@@ -118,7 +121,7 @@ export function scheduledJobError(error: unknown, fallback: string, chinese = fa
   return fallback;
 }
 
-export function ScheduledJobs(props: { sdk: PanelSdk; initialAgentId?: () => string | null }) {
+export function ScheduledJobs(props: { sdk: PanelSdk; initialAgentId?: () => string | null; chinese?: () => boolean }) {
   const { sdk } = props;
   const jobs = signal<Job[] | null>(null);
   const selected = signal<Job | null>(null);
@@ -128,8 +131,10 @@ export function ScheduledJobs(props: { sdk: PanelSdk; initialAgentId?: () => str
   const editor = signal<{ job: Job | null; initialAgentId?: string } | null>(null);
   // An agent link lands in the new editor itself; later editors start clean.
   const landingAgent = props.initialAgentId?.() ?? null;
+  const detailOpen = signal(landingAgent !== null);
   if (landingAgent !== null) editor.set({ job: null, initialAgentId: landingAgent });
   const openNewEditor = () => {
+    detailOpen.set(true);
     editor.set({ job: null });
   };
   const confirmingDelete = signal(false);
@@ -261,30 +266,39 @@ export function ScheduledJobs(props: { sdk: PanelSdk; initialAgentId?: () => str
 
   void load(null);
   return (
-    <If when={editor()} else={<View class="flex-1 gap-3 p-4">
-      <View class="flex-row flex-wrap gap-2">
-        <If when={selected()}>
-          <Button onPress={() => void load(null)} disabled={saving()}><Text>All scheduled jobs</Text></Button>
-        </If>
-        <Button onPress={() => void load(selected())} disabled={loading() || saving()}><Text>Refresh scheduled jobs</Text></Button>
-      </View>
-      <If when={loading()}><Text class="text-muted-foreground">Checking scheduled jobs…</Text></If>
-      <If when={error()}><Text class="text-destructive">{error()}</Text></If>
-      <If when={notice()}><Text class="text-foreground">{notice()}</Text></If>
-      <Scroll class="flex-1" scrollbar>
-        <If when={selected()} else={<View class="gap-2">
-          <Text class="font-semibold text-foreground">Scheduled jobs</Text>
+    <ScheduledTaskWorkspace detailOpen={detailOpen()} chinese={props.chinese?.()} editing={!!editor()}
+      onBack={() => { confirmingDelete.set(false); detailOpen.set(false); }}
+      feedback={<If when={loading() || error() || notice()}><View class="gap-1 px-4 py-2">
+        <If when={loading()}><Text class="text-muted-foreground">Checking scheduled jobs…</Text></If>
+        <If when={error()}><Text class="text-destructive">{error()}</Text></If>
+        <If when={notice()}><Text class="text-foreground">{notice()}</Text></If>
+      </View></If>}
+      list={<View class="gap-2 p-3">
+        <Text class="font-semibold text-foreground">Scheduled jobs</Text>
+        <View class="flex-row flex-wrap gap-2">
+          <Button class={PANEL_CONTROL} onPress={() => void load(selected())} disabled={loading() || saving() || !!editor()}>
+            <Text>Refresh scheduled jobs</Text>
+          </Button>
           <If when={jobs() != null}>
-            <Button onPress={openNewEditor} disabled={loading()}><Text>New scheduled job</Text></Button>
+            <Button class={PANEL_CONTROL} onPress={openNewEditor} disabled={loading() || saving() || !!editor()}>
+              <Text>New scheduled job</Text>
+            </Button>
           </If>
-          <If when={jobs()?.length === 0}><Text class="text-muted-foreground">No scheduled jobs.</Text></If>
-          <Each of={jobs() ?? []} key={(job) => job.id}>
-            {(job) => <Button onPress={() => void load(job())} accessibilityLabel={`Open scheduled job ${job().name}`}>
-              <Text>{job().name} · {job().parked ? "Parked" : job().enabled ? "Enabled" : "Disabled"}</Text>
-            </Button>}
-          </Each>
-        </View>}>
-          {(job) => <View class="gap-2">
+        </View>
+        <If when={jobs()?.length === 0}><Text class="text-muted-foreground">No scheduled jobs.</Text></If>
+        <Each of={jobs() ?? []} key={(job) => job.id}>
+          {(job) => <NavigationRow label={`Open scheduled job ${job().name}`} selected={selected()?.id === job().id}
+            disabled={saving() || !!editor()} onPress={() => {
+              detailOpen.set(true);
+              if (selected()?.id !== job().id || error() || runs() === null) void load(job());
+            }}>
+            <Text class="min-w-0 flex-1 text-sm">{job().name} · {job().parked ? "Parked" : job().enabled ? "Enabled" : "Disabled"}</Text>
+          </NavigationRow>}
+        </Each>
+      </View>}
+      detail={<If when={editor()} else={<Scroll class="min-h-0 flex-1" scrollbar>
+        <If when={selected()} else={<Text class="p-4 text-muted-foreground">Select a scheduled job.</Text>}>
+          {(job) => <View class="gap-2 p-4">
             <Text class="font-semibold text-foreground">{job().name}</Text>
             <Text class="text-foreground">Job status · {job().parked ? "Parked" : job().enabled ? "Enabled" : "Disabled"}</Text>
             <View class="flex-row flex-wrap gap-2">
@@ -341,33 +355,35 @@ export function ScheduledJobs(props: { sdk: PanelSdk; initialAgentId?: () => str
             </Each>
           </View>}
         </If>
-      </Scroll>
-    </View>}>
-      {(view) => <ScheduledJobEditor sdk={sdk} job={view().job} initialAgentId={view().initialAgentId} readJobs={() => readScheduledJobs(sdk)}
-        onCancel={(reload) => {
-          editor.set(null);
-          if (reload) {
+      </Scroll>}>
+        {(view) => <ScheduledJobEditor sdk={sdk} job={view().job} initialAgentId={view().initialAgentId} readJobs={() => readScheduledJobs(sdk)}
+          onCancel={(reload) => {
+            editor.set(null);
+            detailOpen.set(selected() !== null);
+            if (reload) {
+              jobs.set(null);
+              void load(null);
+            } else {
+              refreshChangedJobs();
+            }
+          }} onRefused={() => {
+            pendingRefresh = false;
             jobs.set(null);
-            void load(null);
-          } else {
+            selected.set(null);
+            runs.set(null);
+            detailOpen.set(false);
+            error.set("Scheduled jobs require administrator permission.");
+            editor.set(null);
+          }} onSave={(inventory) => {
+            jobs.set(inventory);
+            selected.set(null);
+            runs.set(null);
+            detailOpen.set(false);
+            notice.set(view().job ? "Scheduled job updated." : "Scheduled job created.");
+            error.set(null);
+            editor.set(null);
             refreshChangedJobs();
-          }
-        }} onRefused={() => {
-          pendingRefresh = false;
-          jobs.set(null);
-          selected.set(null);
-          runs.set(null);
-          error.set("Scheduled jobs require administrator permission.");
-          editor.set(null);
-        }} onSave={(inventory) => {
-          jobs.set(inventory);
-          selected.set(null);
-          runs.set(null);
-          notice.set(view().job ? "Scheduled job updated." : "Scheduled job created.");
-          error.set(null);
-          editor.set(null);
-          refreshChangedJobs();
-        }} />}
-    </If>
+          }} />}
+      </If>} />
   );
 }
