@@ -412,12 +412,16 @@ fn cap_v1_page(id: &Option<serde_json::Value>, out: &mut ToolOutputPage) {
 /// labelled `Expired`. "We could not read it" never becomes "here are some
 /// bytes" (判据 §8).
 fn resolve_source(text: String, call_id: &str, session_key: &str) -> (String, ToolOutputSource) {
-    let Some(path) = crate::tools::result_store::extract_persisted_path(&text) else {
+    let mut paths = crate::tools::result_store::persisted_paths(&text).peekable();
+    if paths.peek().is_none() {
+        drop(paths);
         return (text, ToolOutputSource::Inline);
-    };
+    }
     let blob = crate::tools::result_store::global_tool_result_store()
         .map(|store| crate::tools::result_store::ToolResultStore::for_session(&store, session_key))
-        .and_then(|store| store.read_call_blob(Path::new(path), call_id).ok());
+        .and_then(move |store| {
+            paths.find_map(|path| store.read_call_blob(Path::new(path), call_id).ok())
+        });
     match blob {
         Some(blob) => (blob, ToolOutputSource::Persisted),
         None => (text, ToolOutputSource::Expired),
@@ -688,8 +692,15 @@ mod tests {
             .persist_if_large("c-persisted", "grep", &content, 1)
             .expect("content over the threshold is persisted");
 
+        let stale_marker = scoped.persist("c-earlier", "grep", "earlier call").unwrap();
         seed_session(&sessions, &key, "u-alice").await;
-        seed_result(&key, 1, "c-persisted", json!(marker)).await;
+        seed_result(
+            &key,
+            1,
+            "c-persisted",
+            json!(format!("{stale_marker}\n{marker}")),
+        )
+        .await;
 
         let served = parse(call(&key, sessions, json!({ "tool_call_id": "c-persisted" })).await);
         assert_eq!(served.source, ToolOutputSource::Persisted);
