@@ -957,7 +957,7 @@ verified = true'''), encoding='utf-8')
                     agents_member_ticket = pairing_ticket(args.server, root, env, 'u-agents-member')
                 memory_member_ticket = None
                 if args.memory_settings:
-                    with sqlite3.connect(aleph / 'data' / 'security.db') as db:
+                    with closing(sqlite3.connect(aleph / 'data' / 'security.db')) as db, db:
                         db.execute("INSERT INTO users (user_id, display_name, role, status, created_at) "
                                    "VALUES ('u-memory-settings-member', 'Memory settings member fixture', 'member', 'active', 1700000000)")
                     memory_member_ticket = pairing_ticket(args.server, root, env, 'u-memory-settings-member')
