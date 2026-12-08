@@ -90,12 +90,18 @@ export function TeamWorkers(props: { sdk: PanelSdk; chinese: () => boolean }) {
   void refresh();
 
   return <View class="flex-1 gap-3">
+    <Text class="shrink-0 text-sm text-muted-foreground">{t("Inspect and manage ACP sessions launched by agents.", "查看和管理 Agent 启动的 ACP 会话。")}</Text>
     <View class="flex-row flex-wrap gap-2 items-center">
       <PanelAction disabled={pending()} onPress={() => void refresh()}><Text>{t("Refresh ACP workers", "刷新 ACP Worker")}</Text></PanelAction>
     </View>
     <If when={error()}>{(message) => <Text accessibilityLiveRegion="polite" class="text-destructive">{message()}</Text>}</If>
     <List each={workers()} keyExtractor={workerKey} class="min-h-0 flex-1"
-      empty={<If when={!error()}><Text class="text-muted-foreground">{pending() ? t("Loading ACP workers…", "正在读取 ACP Worker…") : t("No ACP workers.", "暂无 ACP Worker。")}</Text></If>}>
+      empty={<If when={!error()}><View class="gap-1">
+        <Text class="text-muted-foreground">{pending() ? t("Loading ACP workers…", "正在读取 ACP Worker…") : t("No ACP workers.", "暂无 ACP Worker。")}</Text>
+        <If when={!pending()}><Text class="text-sm text-muted-foreground">
+          {t("Sessions appear here after an agent delegates work with acp_delegate.", "Agent 通过 acp_delegate 委派工作后，会话会显示在这里。")}
+        </Text></If>
+      </View></If>}>
       {(row) => <View class={`${PANEL_CARD} mb-2 gap-2 p-3`}>
         <Text class="text-foreground">{row().harness_id}{row().session_name ? ` · ${row().session_name}` : ""}</Text>
         <Text class="text-sm text-muted-foreground">{row().cwd}</Text>

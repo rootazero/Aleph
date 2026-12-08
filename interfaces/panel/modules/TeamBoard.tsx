@@ -145,7 +145,7 @@ export function TeamBoard(props: {
         </View>
         <View class="flex-row flex-wrap gap-1">
           <Each of={primaryTaskActions(task())} key={(action) => action}>{(action) => <PanelAction disabled={props.busy}
-            onPress={() => props.onAction(task().id, action())}>
+            accessibilityDescription={task().subject} onPress={() => props.onAction(task().id, action())}>
             <Text class="text-xs">{TASK_ACTIONS[action()][props.chinese() ? "zh" : "en"]}</Text>
           </PanelAction>}</Each>
         </View>
