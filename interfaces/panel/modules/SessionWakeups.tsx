@@ -11,6 +11,7 @@ import { PANEL_CONTROL } from "../shell/panelLook";
 import { type PanelSdk, RpcError } from "../shell/sdk";
 import { ScheduledTaskWorkspace } from "./ScheduledTaskWorkspace";
 import { SessionWakeupEditor } from "./SessionWakeupEditor";
+import { watchScheduledChanges } from "./watchScheduledChanges";
 import { newIdempotencyKey } from "./chatIdempotency";
 import {
   allowedAction,
@@ -46,8 +47,13 @@ export function SessionWakeups(props: { sdk: PanelSdk; chinese?: () => boolean }
   const notice = signal<string | null>(null);
   const error = signal<string | null>(null);
   let version = 0;
-  let pendingRefresh = false;
   let mounted = true;
+  cleanup(() => {
+    mounted = false;
+    version += 1;
+  });
+  const flushChanges = watchScheduledChanges(sdk, "loop.wakeup.changed",
+    () => loading() || saving() || !!editor(), () => void load());
 
   const sessionLabels = computed(() => wakeupSessionLabels(sessions() ?? []));
 
@@ -60,33 +66,6 @@ export function SessionWakeups(props: { sdk: PanelSdk; chinese?: () => boolean }
     if (!session) return null;
     return rows()?.find((row) => sessionIdOf(row) === session) ?? null;
   }
-
-  function refreshChanged() {
-    if (!pendingRefresh || !mounted || !sdk.active() || loading() || saving() || editor()) return;
-    pendingRefresh = false;
-    void load();
-  }
-
-  const stopChanges = sdk.on("loop.wakeup.changed", () => {
-    if (!mounted || !sdk.active()) return;
-    // The notification only invalidates: the scoped projection is re-read.
-    pendingRefresh = true;
-    refreshChanged();
-  });
-  let lastConnection: string | null = sdk.connection().state;
-  const unsubscribe = sdk.subscribe((state) => {
-    const previous = lastConnection;
-    lastConnection = state.state;
-    if (state.state !== "connected" || previous === "connected") return;
-    // A reconnect re-reads the snapshot: the previous one may be stale.
-    void load();
-  });
-  cleanup(() => {
-    mounted = false;
-    version += 1;
-    stopChanges();
-    unsubscribe();
-  });
 
   async function readRows(): Promise<WakeupRow[]> {
     const projection = await sdk.invoke("loop.list", {}) as { rows?: WakeupRow[] } | null;
@@ -118,11 +97,11 @@ export function SessionWakeups(props: { sdk: PanelSdk; chinese?: () => boolean }
     } catch (failure) {
       if (!current()) return;
       rows.set(null);
+      openSession.set(null);
       error.set(loadMessage(failure, "Could not load session wakeups."));
     } finally {
       if (current()) loading.set(false);
-      else if (mounted && sdk.active()) pendingRefresh = true;
-      refreshChanged();
+      flushChanges();
     }
   }
 
@@ -161,6 +140,7 @@ export function SessionWakeups(props: { sdk: PanelSdk; chinese?: () => boolean }
     saving.set(true);
     error.set(null);
     notice.set(null);
+    let acknowledged = false;
     try {
       const result = await sdk.invoke("loop.wakeup.manage", { action, session, idempotency_key: newIdempotencyKey() }) as ManageReply | null;
       if (!current()) return;
@@ -168,18 +148,24 @@ export function SessionWakeups(props: { sdk: PanelSdk; chinese?: () => boolean }
         error.set(result?.message || "The request was refused.");
         return;
       }
+      acknowledged = true;
+      notice.set(action === "pause" ? "Session wakeup paused."
+        : action === "resume" ? "Session wakeup resumed." : "Session wakeup stopped.");
       const inventory = await readRows();
       if (!current()) return;
       rows.set(inventory);
       if (!inventory.some((entry) => sessionIdOf(entry) === session)) openSession.set(null);
-      notice.set(action === "pause" ? "Session wakeup paused."
-        : action === "resume" ? "Session wakeup resumed." : "Session wakeup stopped.");
     } catch (failure) {
       if (!current()) return;
-      error.set(loadMessage(failure, "The operation could not be confirmed. Refresh the list before trying again."));
+      if (acknowledged || (failure instanceof RpcError && failure.code === -32000)) {
+        rows.set(null);
+        openSession.set(null);
+      }
+      error.set(loadMessage(failure, acknowledged ? "Could not read back the wakeup. Refresh session wakeups."
+        : "The operation could not be confirmed. Refresh the list before trying again."));
     } finally {
       if (current()) saving.set(false);
-      refreshChanged();
+      flushChanges();
     }
   }
 
@@ -290,9 +276,9 @@ export function SessionWakeups(props: { sdk: PanelSdk; chinese?: () => boolean }
           onCancel={(reload) => {
             editor.set(null);
             if (reload) void load();
-            else refreshChanged();
-          }} onRefused={() => {
-            pendingRefresh = false;
+            else flushChanges();
+          }} onRefused={(acknowledged) => {
+            if (acknowledged) notice.set("Session wakeup save accepted by the Gateway.");
             rows.set(null);
             openSession.set(null);
             error.set("Session wakeups require permission for this session.");
@@ -303,7 +289,7 @@ export function SessionWakeups(props: { sdk: PanelSdk; chinese?: () => boolean }
             notice.set(view().row ? "Session wakeup updated." : "Session wakeup created.");
             error.set(null);
             editor.set(null);
-            refreshChanged();
+            flushChanges();
           }} />}
       </If>} />
   );

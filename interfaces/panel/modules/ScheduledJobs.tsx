@@ -5,6 +5,7 @@ import { PANEL_CONTROL } from "../shell/panelLook";
 import { type PanelSdk, RpcError } from "../shell/sdk";
 import { ScheduledJobEditor } from "./ScheduledJobEditor";
 import { ScheduledTaskWorkspace } from "./ScheduledTaskWorkspace";
+import { watchScheduledChanges } from "./watchScheduledChanges";
 
 export type Schedule =
   | { kind: "cron"; expr: string; tz?: string | null; stagger_ms?: number | null }
@@ -127,6 +128,7 @@ export function ScheduledJobs(props: { sdk: PanelSdk; initialAgentId?: () => str
   const selected = signal<Job | null>(null);
   const runs = signal<ScheduledRun[] | null>(null);
   const loading = signal(false);
+  const inventoryLoading = signal(false);
   const saving = signal(false);
   const editor = signal<{ job: Job | null; initialAgentId?: string } | null>(null);
   // An agent link lands in the new editor itself; later editors start clean.
@@ -141,25 +143,10 @@ export function ScheduledJobs(props: { sdk: PanelSdk; initialAgentId?: () => str
   const notice = signal<string | null>(null);
   const error = signal<string | null>(null);
   let version = 0;
-  let pendingRefresh = false;
-  let mounted = true;
+  cleanup(() => { version += 1; });
 
-  function refreshChangedJobs() {
-    if (!pendingRefresh || !mounted || !sdk.active() || loading() || saving() || editor()) return;
-    pendingRefresh = false;
-    void load(selected(), true);
-  }
-
-  const stopChanges = sdk.on("cron.job.changed", ({ topic }) => {
-    if (topic !== "cron.job.changed" || !mounted || !sdk.active()) return;
-    pendingRefresh = true;
-    refreshChangedJobs();
-  });
-  cleanup(() => {
-    mounted = false;
-    version += 1;
-    stopChanges();
-  });
+  const flushChanges = watchScheduledChanges(sdk, "cron.job.changed",
+    () => loading() || saving() || !!editor(), () => void load(selected(), true));
 
   async function load(job: Job | null, refreshInventory = false) {
     if (saving()) return;
@@ -173,36 +160,45 @@ export function ScheduledJobs(props: { sdk: PanelSdk; initialAgentId?: () => str
     }
     loading.set(true);
     error.set(null);
+    let readingInventory = refreshInventory || !job;
+    inventoryLoading.set(readingInventory);
     try {
-      if (refreshInventory || !job) {
+      if (readingInventory) {
         const inventory = await readScheduledJobs(sdk);
         if (!current()) return;
         jobs.set(inventory);
+        inventoryLoading.set(false);
         const jobId = job?.id;
         job = inventory.find((row) => row.id === jobId) ?? null;
         selected.set(job);
         if (!job) {
           confirmingDelete.set(false);
+          detailOpen.set(false);
           runs.set(null);
         }
       }
       if (job) {
+        readingInventory = false;
         const history = await readScheduledRuns(sdk, job.id);
         if (!current()) return;
         runs.set(history);
       }
     } catch (failure) {
       if (!current()) return;
-      if (!job || refreshInventory || (failure instanceof RpcError && failure.code === -32000)) {
+      runs.set(null);
+      if (readingInventory || (failure instanceof RpcError && failure.code === -32000)) {
         jobs.set(null);
         selected.set(null);
-        runs.set(null);
+        confirmingDelete.set(false);
+        detailOpen.set(false);
       }
-      error.set(scheduledJobError(failure, job && !refreshInventory ? "Could not load run history." : "Could not load scheduled jobs."));
+      error.set(scheduledJobError(failure, readingInventory ? "Could not load scheduled jobs." : "Could not load run history."));
     } finally {
-      if (current()) loading.set(false);
-      else if (refreshInventory && mounted && sdk.active()) pendingRefresh = true;
-      refreshChangedJobs();
+      if (current()) {
+        loading.set(false);
+        inventoryLoading.set(false);
+      }
+      flushChanges();
     }
   }
 
@@ -216,6 +212,7 @@ export function ScheduledJobs(props: { sdk: PanelSdk; initialAgentId?: () => str
     notice.set(null);
     saving.set(true);
     error.set(null);
+    let acknowledged = false;
     try {
       const result = await sdk.invoke(`cron.${change.kind}`, params) as {
         job_id?: string;
@@ -225,42 +222,39 @@ export function ScheduledJobs(props: { sdk: PanelSdk; initialAgentId?: () => str
         deleted?: string;
       } | null;
       if (!current()) return;
+      acknowledged = change.kind === "toggle" ? result?.job_id === job.id && result.enabled === change.enabled
+        : change.kind === "run" ? result?.triggered === job.id && result.status === "queued"
+        : result?.deleted === job.id;
+      if (acknowledged) {
+        notice.set(change.kind === "run" ? "Run queued. Check Recent runs for its result."
+          : change.kind === "delete" ? "Scheduled job deleted."
+          : change.enabled ? "Scheduled job enabled." : "Scheduled job disabled.");
+      }
       const inventory = await readScheduledJobs(sdk);
       if (!current()) return;
       const updated = inventory.find((row) => row.id === job.id) ?? null;
       jobs.set(inventory);
       selected.set(updated);
-      if (!updated) runs.set(null);
-      switch (change.kind) {
-        case "toggle":
-          if (result?.job_id !== job.id || result.enabled !== change.enabled || updated?.enabled !== change.enabled) {
-            error.set("The requested job status could not be confirmed.");
-          }
-          break;
-        case "run":
-          if (result?.triggered === job.id && result.status === "queued") {
-            notice.set("Run queued. Check Recent runs for its result.");
-          } else {
-            error.set("The run request could not be confirmed.");
-          }
-          break;
-        case "delete":
-          if (result?.deleted === job.id && !updated) {
-            notice.set("Scheduled job deleted.");
-          } else {
-            error.set("Job deletion could not be confirmed.");
-          }
-          break;
+      if (!updated) {
+        runs.set(null);
+        detailOpen.set(false);
+      }
+      if (!acknowledged || (change.kind === "toggle" && updated?.enabled !== change.enabled) || (change.kind === "delete" && !!updated)) {
+        notice.set(null);
+        error.set(change.kind === "toggle" ? "The requested job status could not be confirmed."
+          : change.kind === "run" ? "The run request could not be confirmed." : "Job deletion could not be confirmed.");
       }
     } catch (failure) {
       if (!current()) return;
       jobs.set(null);
       selected.set(null);
       runs.set(null);
-      error.set(scheduledJobError(failure, "The operation could not be confirmed. Refresh the list before trying again."));
+      detailOpen.set(false);
+      error.set(scheduledJobError(failure, acknowledged ? "Could not read back the job. Refresh scheduled jobs."
+        : "The operation could not be confirmed. Refresh the list before trying again."));
     } finally {
       if (current()) saving.set(false);
-      refreshChangedJobs();
+      flushChanges();
     }
   }
 
@@ -276,7 +270,7 @@ export function ScheduledJobs(props: { sdk: PanelSdk; initialAgentId?: () => str
       list={<View class="gap-2 p-3">
         <Text class="font-semibold text-foreground">Scheduled jobs</Text>
         <View class="flex-row flex-wrap gap-2">
-          <Button class={PANEL_CONTROL} onPress={() => void load(selected())} disabled={loading() || saving() || !!editor()}>
+          <Button class={PANEL_CONTROL} onPress={() => void load(selected(), true)} disabled={loading() || saving() || !!editor()}>
             <Text>Refresh scheduled jobs</Text>
           </Button>
           <If when={jobs() != null}>
@@ -288,7 +282,7 @@ export function ScheduledJobs(props: { sdk: PanelSdk; initialAgentId?: () => str
         <If when={jobs()?.length === 0}><Text class="text-muted-foreground">No scheduled jobs.</Text></If>
         <Each of={jobs() ?? []} key={(job) => job.id}>
           {(job) => <NavigationRow label={`Open scheduled job ${job().name}`} selected={selected()?.id === job().id}
-            disabled={saving() || !!editor()} onPress={() => {
+            disabled={inventoryLoading() || saving() || !!editor()} onPress={() => {
               detailOpen.set(true);
               if (selected()?.id !== job().id || error() || runs() === null) void load(job());
             }}>
@@ -364,10 +358,10 @@ export function ScheduledJobs(props: { sdk: PanelSdk; initialAgentId?: () => str
               jobs.set(null);
               void load(null);
             } else {
-              refreshChangedJobs();
+              flushChanges();
             }
-          }} onRefused={() => {
-            pendingRefresh = false;
+          }} onRefused={(acknowledged) => {
+            if (acknowledged) notice.set("Scheduled job save accepted by the Gateway.");
             jobs.set(null);
             selected.set(null);
             runs.set(null);
@@ -382,7 +376,7 @@ export function ScheduledJobs(props: { sdk: PanelSdk; initialAgentId?: () => str
             notice.set(view().job ? "Scheduled job updated." : "Scheduled job created.");
             error.set(null);
             editor.set(null);
-            refreshChangedJobs();
+            flushChanges();
           }} />}
       </If>} />
   );

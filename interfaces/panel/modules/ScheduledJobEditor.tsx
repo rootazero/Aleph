@@ -86,7 +86,7 @@ export function ScheduledJobEditor(props: {
   initialAgentId?: string;
   readJobs: () => Promise<Job[]>;
   onCancel: (reload: boolean) => void;
-  onRefused: () => void;
+  onRefused: (acknowledged: boolean) => void;
   onSave: (jobs: Job[]) => void;
 }) {
   const { job, sdk } = props;
@@ -231,13 +231,17 @@ export function ScheduledJobEditor(props: {
     try {
       const result = await sdk.invoke(job ? "cron.update" : "cron.create", job ? { job_id: job.id, ...fields } : fields) as { job?: Job } | null;
       if (!current()) return;
-      accepted = true;
       const id = result?.job?.id;
+      accepted = !!id && (!job || job.id === id);
+      if (!accepted) {
+        uncertain.set(true);
+        error.set("The save could not be confirmed. Return to the list and refresh before retrying.");
+        return;
+      }
       const inventory = await props.readJobs();
       if (!current()) return;
       const saved = inventory.find((candidate) => candidate.id === id);
-      if (!id || (job && id !== job.id) || !saved ||
-          Object.keys(fields).some((key) => {
+      if (!saved || Object.keys(fields).some((key) => {
             const field = key as keyof Fields;
             if (field === "schedule_kind") return !sameSchedule(saved.schedule_kind, fields.schedule_kind ?? null);
             if (field === "tags") return JSON.stringify(saved.tags ?? []) !== JSON.stringify(fields.tags);
@@ -252,12 +256,13 @@ export function ScheduledJobEditor(props: {
     } catch (failure) {
       if (!current()) return;
       if (failure instanceof RpcError && failure.code === -32000) {
-        props.onRefused();
+        props.onRefused(accepted);
       } else if (!accepted && failure instanceof RpcError && failure.code === -32602) {
         error.set(failure.message);
       } else {
         uncertain.set(true);
-        error.set("The save could not be confirmed. Return to the list and refresh before retrying.");
+        error.set(accepted ? "The Gateway accepted the save. Return to the list to refresh the job."
+          : "The save could not be confirmed. Return to the list and refresh before retrying.");
       }
     } finally {
       if (current()) saving.set(false);

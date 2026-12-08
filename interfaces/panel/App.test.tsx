@@ -440,7 +440,7 @@ test("Heartbeat shows the selected task's recorded runs and clears the detail wh
   await app.waitFor("Probe unavailable");
   expect(app.shows("Probe fixture_probe · Every 60 seconds")).toBe(true);
   tasks = [];
-  await app.press("Refresh");
+  await app.host.send("aleph.event", { topic: "heartbeat.task.changed", data: { task_id: task.id } });
   await app.waitFor("No Heartbeat tasks.");
   expect(app.shows("Probe unavailable")).toBe(false);
   expect(rpcCalls(app, "heartbeat.runs")).toBe(1);
@@ -598,6 +598,11 @@ test("Scheduled job notifications refresh the current job and defer reads while 
   await app.waitFor("Original reminder · Disabled");
   await app.press("label:Open scheduled job Original reminder");
   await app.waitFor("1200 ms");
+  const beforeManual = rpcCalls(app, "cron.list");
+  durationMs = 1600;
+  await app.press("Refresh scheduled jobs");
+  await app.waitFor("1600 ms");
+  expect(rpcCalls(app, "cron.list")).toBe(beforeManual + 1);
   durationMs = 1900;
   await notify();
   await app.waitFor("1900 ms");
@@ -612,6 +617,66 @@ test("Scheduled job notifications refresh the current job and defer reads while 
   await app.press("Return to scheduled jobs");
   await app.waitFor("Renamed elsewhere");
   expect(rpcCalls(app, "cron.list")).toBe(before + 1);
+  job.name = "Renamed during event gap";
+  await app.host.send("aleph.event", { topic: "connection.warning", data: {} });
+  await app.waitFor("Renamed during event gap · Disabled");
+});
+
+test("Scheduled job selection ignores a slow history for the previous job", async () => {
+  const jobs = [{ id: "first", name: "First job", enabled: true }, { id: "second", name: "Second job", enabled: true }];
+  let release!: () => void;
+  const slow = new Promise<void>((resolve) => { release = resolve; });
+  const app = await openPanel({ host: { handlers: gateway({
+    "cron.list": () => ({ jobs }),
+    "cron.runs": async (params) => {
+      const { job_id, limit } = params as { job_id: string; limit: number };
+      if (limit !== 20) return { runs: [] };
+      if (job_id === "first") await slow;
+      return { runs: [{ id: job_id, status: "error", started_at: 1700000000000, error: `${job_id} history` }] };
+    },
+  }) } });
+  await app.waitFor("Gateway: healthy");
+  await app.press("label:Open scheduled jobs");
+  await app.waitFor("First job · Enabled");
+  const before = rpcCalls(app, "cron.runs");
+  const first = app.press("label:Open scheduled job First job");
+  try {
+    await app.waitUntil(() => rpcCalls(app, "cron.runs") === before + 1);
+    const second = app.press("label:Open scheduled job Second job");
+    await app.waitUntil(() => rpcCalls(app, "cron.runs") === before + 2);
+    release();
+    await second;
+  } finally {
+    release();
+    await first;
+  }
+  await app.waitFor("second history");
+  expect(app.shows("first history")).toBe(false);
+});
+
+test("Scheduled job keeps a queue acknowledgement when readback fails", async () => {
+  const job = { id: "acknowledged-job", name: "Acknowledged job", enabled: true };
+  let readable = true;
+  const app = await openPanel({ host: { handlers: gateway({
+    "cron.list": () => readable ? { jobs: [job] } : new FixtureRefusal("Permission denied"),
+    "cron.runs": () => ({ runs: [] }),
+    "cron.run": () => {
+      readable = false;
+      return { triggered: job.id, status: "queued" };
+    },
+  }) } });
+  await app.waitFor("Gateway: healthy");
+  await app.press("label:Open scheduled jobs");
+  await app.press("label:Open scheduled job Acknowledged job");
+  await app.waitFor("No recorded runs.");
+  await app.press("Run scheduled job now");
+  await app.waitFor("Scheduled jobs require administrator permission.");
+  expect(app.shows("Run queued. Check Recent runs for its result.")).toBe(true);
+  expect(app.shows("Acknowledged job · Enabled")).toBe(false);
+  readable = true;
+  await app.press("Refresh scheduled jobs");
+  await app.waitFor("Acknowledged job · Enabled");
+  expect(rpcCalls(app, "cron.run")).toBe(1);
 });
 
 test("Scheduled job editor preserves a single-time schedule when only the name changes", async () => {
