@@ -9807,6 +9807,27 @@ test("desktop team previews only enrich teams from the authorized directory", as
   expect(rpcParams(app, "teams.list_tasks").every(({ team_id }) => team_id === "team-1")).toBe(true);
 });
 
+test("Chat sidebar keeps an unread team message until history loads successfully", async () => {
+  let failed = true;
+  const { handlers } = chatGateway({
+    "teams.list": () => ({ teams: [{ id: "team-1", name: "Release team" }] }),
+    "teams.chat.history": () => failed ? new FixtureRefusal("Team history unavailable") : { items: [] },
+  });
+  const app = await openPanel({ storage: {}, host: { handlers } });
+  await app.waitFor("label:Release team");
+  const unread = "id:unread-team-team-1";
+  const notify = () => app.host.send("aleph.event", { topic: "team.team-1.message", data: {} });
+  await notify();
+  await app.waitFor(unread);
+  await app.press("label:Release team");
+  await app.waitFor("Team history unavailable");
+  expect(app.shows(unread)).toBe(true);
+  failed = false;
+  await notify();
+  await app.waitFor("No team messages yet");
+  await app.waitFor(unread, { state: "gone" });
+});
+
 test("team mentions match authorized member names and complete by keyboard", async () => {
   const { handlers } = chatGateway({
     "teams.list": () => ({ teams: [{ id: "team-1", name: "Release team" }] }),
@@ -12147,6 +12168,95 @@ test("desktop composer queues a follow-up and follows its server admission", asy
   expect(rpcParams(app, "chat.abort").at(-1)).toMatchObject({ run_id: "next", session_key: "s-1" });
 });
 
+test("desktop composer edits and removes owned queued drafts without overwriting new input", async () => {
+  const pending = [
+    { run_id: "edit-me", ahead: 0, owned: true, message: "Recovered words" },
+    { run_id: "remove-me", ahead: 1, owned: true, message: "Discard these words" },
+    { run_id: "foreign", ahead: 2, owned: false, message: "Another user's follow-up" },
+  ];
+  const recovered = { message: "Recovered words", attachments: [{ name: "note.txt", mime_type: "text/plain", data: "QUI=" }] };
+  const content = JSON.stringify(recovered);
+  const item = { run_id: "edit-me", recovery_id: "recover-edit-me", byte_len: content.length };
+  let complete!: () => void;
+  const deferred = new Promise<void>(resolve => { complete = resolve; });
+  let available = false;
+  const { handlers } = chatGateway({
+    "chat.history": () => ({ session_key: "s-1", queue_controls: true, active_run: "active", pending: [...pending],
+      recoverable_drafts: available ? [item] : [], messages: [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }] }),
+    "chat.queue.withdraw": async params => {
+      const { run_id, action } = params as { run_id: string; action: string };
+      if (run_id === "edit-me" && action === "edit") await deferred;
+      const index = pending.findIndex(entry => entry.run_id === run_id && entry.owned);
+      if (index < 0) return new FixtureRefusal("Draft unavailable");
+      pending.splice(index, 1);
+      if (action === "remove") return { status: "removed" };
+      available = true;
+      return { status: "recoverable", ...item };
+    },
+    "chat.queue.recovery.read": () => ({ offset: 0, data_base64: btoa(content), next_offset: null }),
+    "chat.queue.recovery.ack": () => { available = false; return { status: "acknowledged" }; },
+  });
+  const app = await openChat(handlers);
+  const editing = app.press("id:queued-edit-edit-me");
+  try {
+    await app.waitUntil(() => rpcCalls(app, "chat.queue.withdraw") === 1);
+    await app.type("label:Message", "Keep my new input");
+  } finally {
+    complete();
+    await editing;
+  }
+  await app.waitFor("Recover draft");
+  expect(app.value("label:Message")).toBe("Keep my new input");
+  expect(rpcCalls(app, "chat.queue.recovery.read")).toBe(0);
+  expect(rpcCalls(app, "chat.queue.recovery.ack")).toBe(0);
+  await app.keyboard.press("mod+a");
+  await app.keyboard.press("Backspace");
+  await app.press("Recover draft");
+  await app.waitFor("note.txt");
+  await app.waitFor("Recover draft", { state: "gone" });
+  expect(app.value("label:Message")).toBe(recovered.message);
+  expect(rpcParams(app, "chat.queue.recovery.ack")[0]).toMatchObject({ session_key: "s-1", recovery_id: item.recovery_id });
+  await app.press("id:queued-remove-remove-me");
+  await app.waitFor("Discard these words", { state: "gone" });
+  expect(app.shows("Another user's follow-up")).toBe(true);
+  expect(app.shows("id:queued-remove-foreign")).toBe(false);
+  expect(rpcParams(app, "chat.queue.withdraw")).toMatchObject([
+    { session_key: "s-1", run_id: "edit-me", action: "edit" },
+    { session_key: "s-1", run_id: "remove-me", action: "remove" },
+  ]);
+  expect(rpcCalls(app, "chat.abort")).toBe(0);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+});
+
+test("desktop Chat creates a roster team from the sidebar and reuses the key after rejection", async () => {
+  let created = false;
+  const { handlers } = chatGateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([TEAMS_TAB]),
+    "agents.list": () => ({ agents: [{ id: "main", name: "Main Agent" }, { id: "reviewer", name: "Review Agent" }], default_id: "main" }),
+    "teams.create_from_roster": () => {
+      if (!created) { created = true; return new FixtureRefusal("Please retry this group chat"); }
+      return { team_id: "review-team" };
+    },
+    "teams.chat.history": () => ({ items: [] }),
+    "teams.list_members": () => ({ members: [] }),
+    "teams.list_tasks": () => ({ tasks: [] }),
+  });
+  const app = await openChat(handlers);
+  await app.press("label:Team chats");
+  await app.press("label:Review Agent");
+  await app.press("Create group chat");
+  await app.waitFor("Please retry this group chat");
+  await app.press("Create group chat");
+  await app.waitFor("label:Message team");
+  expect(rpcParams(app, "agents.list").some(params => params?.runnable_only === true)).toBe(true);
+  const [first, second] = rpcParams(app, "teams.create_from_roster");
+  expect(first).toMatchObject({ leader_id: "main", member_ids: ["reviewer"] });
+  expect(first.team_name).toBe(undefined);
+  expect(typeof first.idempotency_key).toBe("string");
+  expect(first).toEqual(second);
+  expect(rpcParams(app, "teams.chat.history")[0]).toMatchObject({ team_id: "review-team" });
+});
+
 test("desktop composer force insert keeps the draft on a stale target", async () => {
   const { handlers } = chatGateway({
     "chat.history": () => ({ session_key: "s-1", queue_controls: true, active_run: "observed",
@@ -12387,7 +12497,7 @@ test("desktop composer exports and confirms clearing history without losing its 
   expect(rpcParams(app, "chat.send")[0]).toMatchObject({ session_key: "s-1", message: "Keep this draft" });
 });
 
-test("desktop composer selects an authorized project before leaving chat", async () => {
+test("desktop composer opens projects from the single working-directory control", async () => {
   const projectTab = { ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor,
     key: { plugin_id: "aleph", tab_id: "projects" }, label: "Projects", entry: "shell/projects" } };
   const project = { id: "fixture-project", name: "Fixture project", status: "active",
@@ -12399,6 +12509,8 @@ test("desktop composer selects an authorized project before leaving chat", async
   });
   const app = await openChat(handlers);
   await app.type("label:Message", "Keep the current draft until I choose");
+  expect(app.shows("Open projects")).toBe(false);
+  await app.press("label:Choose working directory");
   await app.press("Open projects");
   await app.waitFor("label:Open project Fixture project");
   expect(app.shows("Earlier answer")).toBe(true);

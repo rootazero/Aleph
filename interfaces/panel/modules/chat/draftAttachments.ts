@@ -141,6 +141,13 @@ export function createDraftAttachments(active: () => boolean,
     }),
     available: () => remainingCount(files()) > 0 && remainingBytes(files()) > 0,
     capacity: () => remainingCount(files()) > 0 ? remainingBytes(files()) : -1,
+    restoreEncoded(payloads: DraftPayload[]) {
+      if (!isCurrent() || picking() || files().length) return false;
+      const sizes = payloads.map(payload => atob(payload.data).length);
+      if (payloads.length > remainingCount([]) || sizes.reduce((total, size) => total + size, 0) > remainingBytes([])) return false;
+      files.set(payloads.map((encoded, index) => ({ id: ++nextId, encoded, size: sizes[index] })));
+      return true;
+    },
     addEncoded(encoded: DraftPayload, size: number) {
       const saved = files();
       if (!isCurrent() || picking() || remainingCount(saved) <= 0 || size > remainingBytes(saved)) return false;
