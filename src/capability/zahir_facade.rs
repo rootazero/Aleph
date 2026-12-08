@@ -1975,6 +1975,40 @@ impl ZahirFacade {
             .then(|| (entry.descriptor, source.status()))
     }
 
+    pub(crate) fn describe_channel_service(&self, scope: &Scope) -> Option<CapabilityDescriptor> {
+        if self.adapter.registry.is_closed() {
+            return None;
+        }
+        let id = crate::gateway::channel_registry::capability::channel_service_id();
+        let entry = self.provider_adapter.entry(&id)?;
+        if !ToolBackendAdapter::descriptor_in_scope(&entry.descriptor, scope) {
+            return None;
+        }
+        self.tree.generation(&id, &scope.visibility)?;
+        Some(entry.descriptor)
+    }
+
+    pub(crate) fn register_channel_service(
+        &self,
+    ) -> Result<crate::capability::ownership::RegistrationToken, String> {
+        if self.adapter.registry.is_closed() {
+            return Err("Capability registry is closed".into());
+        }
+        self.provider_adapter.registry.register_owned_resource(
+            &self.tree,
+            crate::gateway::channel_registry::capability::registration(),
+        )
+    }
+
+    pub(crate) fn withdraw_channel_service(
+        &self,
+        binding: crate::capability::ownership::RegistrationToken,
+    ) {
+        self.provider_adapter
+            .registry
+            .withdraw_owned_resource(&self.tree, binding);
+    }
+
     pub(crate) fn mount_sandbox(&self, sandbox: Arc<crate::sandbox::provider::SandboxProvider>) {
         let registration = sandbox.registration();
         self.tree
@@ -2018,8 +2052,10 @@ impl ZahirFacade {
     fn resources_in_scope(&self, scope: &Scope) -> Vec<CapabilityDescriptor> {
         let mut capabilities = self.provider_adapter.enumerate(scope);
         capabilities.extend(self.provider_adapter.describe_skills(scope, &self.tree));
+        let channel_service = crate::gateway::channel_registry::capability::channel_service_id();
+        let sandbox = crate::sandbox::provider::capability_id();
         capabilities.retain(|descriptor| {
-            descriptor.id != crate::sandbox::provider::capability_id()
+            (descriptor.id != sandbox && descriptor.id != channel_service)
                 || self
                     .tree
                     .generation(&descriptor.id, &scope.visibility)
@@ -2471,7 +2507,10 @@ impl Zahir for ZahirFacade {
         let mut descriptor = if let Some(entry) = tool_entry {
             crate::capability::backend::to_descriptor(&entry.entry().descriptor)
         } else if let Some(entry) = self.provider_adapter.entry(&reference.id) {
-            if reference.id == crate::sandbox::provider::capability_id() {
+            if reference.id == crate::sandbox::provider::capability_id()
+                || reference.id
+                    == crate::gateway::channel_registry::capability::channel_service_id()
+            {
                 self.tree.generation(&reference.id, &reference.visibility)?;
             }
             // Preserve describe's metadata-only provider view. This does not
@@ -2671,7 +2710,9 @@ impl Zahir for ZahirFacade {
     }
 
     fn activate(&self, reference: Reference) -> Result<BackendLease, ActivationError> {
-        if reference.id.namespace == SKILL_NAMESPACE {
+        if reference.id.namespace == SKILL_NAMESPACE
+            || reference.id == crate::gateway::channel_registry::capability::channel_service_id()
+        {
             return Err(ActivationError::Rejected);
         }
         let entry = self

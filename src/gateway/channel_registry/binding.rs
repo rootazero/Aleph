@@ -137,8 +137,6 @@ pub(crate) struct ChannelLifecycleContract {
     pub(super) owner: OwnerRef,
     pub(super) lifetime: LifetimeScope,
     pub(super) visibility: VisibilityScope,
-    #[allow(dead_code)] // Retained for later source lifecycle validation.
-    pub(super) lifecycle_schema: Value,
     pub(super) schema: SchemaRef,
     pub(super) metadata: ProjectionMetadata,
     pub(super) transport: crate::capability::provider::ProviderTransport,
@@ -148,7 +146,6 @@ pub(crate) struct ChannelLifecycleContract {
 }
 
 impl ChannelLifecycleContract {
-    #[allow(dead_code)] // Validated cold registration is not mounted in production yet.
     pub(crate) fn new(
         owner: OwnerRef,
         lifetime: LifetimeScope,
@@ -181,7 +178,6 @@ impl ChannelLifecycleContract {
                 version: 1,
                 fingerprint: canonical_schema_fingerprint(&lifecycle_schema),
             },
-            lifecycle_schema,
             metadata,
             transport,
             ingress: None,
@@ -1369,7 +1365,6 @@ impl super::ChannelRegistry {
                 }
             }
             desired.insert(id.clone(), super::DesiredChannelState::Stopped);
-            self.notify_bound_change();
             Ok(())
         })?;
         Ok(entry)
@@ -1518,7 +1513,6 @@ impl super::ChannelRegistry {
         channels.insert(id.clone(), candidate.clone());
         self.allow_bound_ingress_publication_locked(id);
         desired.insert(id.clone(), super::DesiredChannelState::Stopped);
-        self.notify_bound_change();
         Ok(candidate)
     }
 
@@ -1562,7 +1556,6 @@ impl super::ChannelRegistry {
         }
         channels.remove(id);
         desired.remove(id);
-        self.notify_bound_change();
         Ok(())
     }
 
@@ -1619,7 +1612,6 @@ impl super::ChannelRegistry {
         runtime.operation = Some(marker.clone());
         runtime.residual.transport_may_be_live = true;
         drop(runtime);
-        self.notify_bound_change();
         Ok((entry, marker, generation))
     }
 
@@ -1805,7 +1797,6 @@ impl super::ChannelRegistry {
                 }
                 let _source = self.lifecycle_sync.lock().await;
                 bound.provider.transition(ProviderState::Failed)?;
-                self.notify_bound_change();
                 return Err(ChannelBindingError::Runtime {
                     phase: ChannelRuntimePhase::Start,
                     error,
@@ -1882,7 +1873,6 @@ impl super::ChannelRegistry {
                     bound.provider.transition(ProviderState::Failed)?;
                     let mut runtime = entry.runtime.lock().unwrap();
                     runtime.residual.transport_may_be_live = stop.is_err();
-                    self.notify_bound_change();
                     return Err(ChannelBindingError::Runtime {
                         phase: ChannelRuntimePhase::Start,
                         error: stop.err().map_or_else(
@@ -1893,7 +1883,6 @@ impl super::ChannelRegistry {
                     });
                 }
                 bound.provider.transition(ProviderState::Failed)?;
-                self.notify_bound_change();
                 return Err(ChannelBindingError::Runtime {
                     phase: ChannelRuntimePhase::Start,
                     error: "could not publish the bound webhook route".into(),
@@ -2042,7 +2031,6 @@ impl super::ChannelRegistry {
             drop(_source);
             return Err(self.fail_feishu_start(entry, error.to_string()).await?);
         }
-        self.notify_bound_change();
         Ok(())
     }
 
@@ -2061,7 +2049,6 @@ impl super::ChannelRegistry {
             .transition(crate::capability::provider::ProviderState::Failed)?;
         let mut runtime = entry.runtime.lock().unwrap();
         runtime.residual.transport_may_be_live = stop.is_err();
-        self.notify_bound_change();
         Ok(ChannelBindingError::Runtime {
             phase: ChannelRuntimePhase::Start,
             error: stop
@@ -2102,7 +2089,6 @@ impl super::ChannelRegistry {
         self.invalidate_bound_ingress_locked(id);
         self.webhook_mounts.unmount_channel(id).await;
         *status.write().await = super::ChannelStatus::Error;
-        self.notify_bound_change();
     }
 
     async fn admit_bound_stop(
@@ -2153,7 +2139,6 @@ impl super::ChannelRegistry {
             runtime.operation = Some(marker.clone());
             desired.insert(id.clone(), super::DesiredChannelState::Stopped);
             self.invalidate_bound_ingress_locked(id);
-            self.notify_bound_change();
             Ok(marker)
         })?;
         Ok((entry, marker))
@@ -2313,7 +2298,6 @@ impl super::ChannelRegistry {
             runtime.operation = None;
             runtime.retiring = false;
         }
-        self.notify_bound_change();
         Ok(())
     }
 
