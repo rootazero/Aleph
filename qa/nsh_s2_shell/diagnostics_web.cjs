@@ -84,7 +84,7 @@ async function authenticate(context, ticket) {
     page.goto(target.href).catch(error => { if (!String(error).includes('ERR_ABORTED')) throw error; }),
   ]);
   assert.equal(exchange.status(), 204);
-  await page.getByPlaceholder('Message Aleph').waitFor();
+  await page.waitForURL(`${fixture.origin}/v1/panel/#/chat`);
   return page;
 }
 
@@ -238,7 +238,7 @@ function distributions() {
 }
 
 (async () => {
-  const browser = await chromium.launch({ headless: true,
+  const browser = await chromium.launch({ headless: true, executablePath: process.env.ALEPH_QA_CHROMIUM,
     args: [`--ignore-certificate-errors-spki-list=${fixture.spki}`] });
   const contexts = {};
   try {
