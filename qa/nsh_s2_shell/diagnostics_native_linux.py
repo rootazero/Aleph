@@ -127,7 +127,7 @@ async def exercise_native(shell, env, endpoint, out, variant, data):
                 # The global destination is exposed directly at wide sizes, through More at compact sizes.
                 names = await asyncio.to_thread(dump, panel, f"native-{width}-entry")
                 labels = {row["name"] for row in names}
-                if "Back to Dashboard menu" in labels or "Dashboard menu" in labels:
+                if labels.intersection({"Back to Dashboard menu", "Dashboard menu", "Open Agent Trace", "Open subagents"}):
                     pass
                 elif "Open Dashboard" in labels:
                     await press("Open Dashboard")

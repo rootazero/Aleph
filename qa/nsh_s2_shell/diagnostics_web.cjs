@@ -1,6 +1,6 @@
 // Production TLS Chromium driver. No request routing, mocked RPCs or injected UI state.
 const assert = require('node:assert/strict');
-const detailText = 'Step · 7 / 8';
+const detailField = /^Step · 7(?: \/ 8)?$/;
 const fs = require('node:fs');
 const path = require('node:path');
 const { performance } = require('node:perf_hooks');
@@ -138,16 +138,19 @@ async function measure(context, variant, role, width, round) {
     } else {
       await page.getByText(fixture.data.latest_text, { exact: false }).first().waitFor();
       const first = performance.now() - start;
+      let detailEndpoint = 'inline replay text rendered';
       if (sel.traceRow) {
         await page.getByRole('button', { name: sel.traceRow, exact: true }).click();
-        await page.getByText(detailText, { exact: true }).waitFor();
+        const field = page.getByText(detailField);
+        await field.waitFor();
+        detailEndpoint = await field.textContent();
       }
       const detail = performance.now() - start;
       assert.equal(calls.filter(call => call.method === 'trace.get').length, 1);
       samples.push({ variant, role, width, round, surface: 'trace', ready_ms: traceReady,
         first_content_ms: first, usable_detail_ms: detail,
         first_content_actions: 3, detail_actions: sel.traceRow ? 1 : 0,
-        detail_endpoint: sel.traceRow ? detailText : 'inline replay text rendered',
+        detail_endpoint: detailEndpoint,
         rows: await page.getByText(/Reviewed release section|Release notes are ready for review\./).count() });
       if (round === 0) await snapshot(page, `${scope}-trace-detail`);
       if (sel.back && width === 390) {

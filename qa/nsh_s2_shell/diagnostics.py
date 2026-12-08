@@ -168,7 +168,13 @@ max_requests = 4096
                         raise RuntimeError(f"Chromium runner failed ({process.returncode}); see {out / 'browser.log'}")
                 if args.shell:
                     from diagnostics_native_linux import exercise_native
-                    await exercise_native(args.shell, env, gateway.endpoint, out, args.native_variant, data)
+                    baseline_shell = getattr(args, "baseline_shell", None)
+                    shells = [("baseline", baseline_shell), ("final", args.shell)] if baseline_shell else [(args.native_variant, args.shell)]
+                    for round_number in range(args.samples if baseline_shell else 1):
+                        for variant, shell in (reversed(shells) if round_number % 2 else shells):
+                            native_out = out / f"native-{variant}-{round_number}" if baseline_shell else out
+                            native_out.mkdir(exist_ok=True)
+                            await exercise_native(shell, env, gateway.endpoint, native_out, variant, data)
             finally:
                 (out / "provider-requests.json").write_text(json.dumps(model.requests, indent=2) + "\n")
                 if gateway.child:
@@ -179,13 +185,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("server", "node-modules", "out"):
         parser.add_argument(f"--{name}", type=Path, required=True)
-    for name in ("baseline-web", "final-web", "subagents-provider", "shell"):
+    for name in ("baseline-web", "final-web", "subagents-provider", "shell", "baseline-shell"):
         parser.add_argument(f"--{name}", type=Path)
     parser.add_argument("--native-only", action="store_true", help="validate the embedded shell without a Web package")
     parser.add_argument("--samples", type=int, default=6)
     parser.add_argument("--native-variant", choices=("baseline", "final"), default="final")
     parser.add_argument("--trace-only", action="store_true", help="explicitly skip tree seeding; never counts as full acceptance")
     args = parser.parse_args()
+    if args.baseline_shell and not args.native_only:
+        parser.error("--baseline-shell requires --native-only")
     if args.native_only and (not args.shell or args.trace_only):
         parser.error("--native-only requires --shell and populated subagents")
     if not args.native_only and not args.baseline_web:
@@ -194,7 +202,7 @@ def main():
         parser.error("--samples must be 1..30")
     if not args.trace_only and not args.subagents_provider:
         parser.error("full populated-tree validation requires --subagents-provider")
-    for name in ("server", "baseline_web", "final_web", "node_modules", "subagents_provider", "shell"):
+    for name in ("server", "baseline_web", "final_web", "node_modules", "subagents_provider", "shell", "baseline_shell"):
         if getattr(args, name):
             setattr(args, name, getattr(args, name).resolve(strict=True))
     out = args.out.resolve()
@@ -204,6 +212,7 @@ def main():
                   "native_only": args.native_only, "chromium": os.environ.get("ALEPH_QA_CHROMIUM"),
                   "shell": str(args.shell) if args.shell else None,
                   "shell_sha256": sha256(args.shell) if args.shell else None,
+                  "baseline_shell_sha256": sha256(args.baseline_shell) if args.baseline_shell else None,
                   "provider_sha256": sha256(args.subagents_provider) if args.subagents_provider else None}
     (out / "provenance.json").write_text(json.dumps(provenance, indent=2) + "\n")
     activity = {"start": machine_state()}
