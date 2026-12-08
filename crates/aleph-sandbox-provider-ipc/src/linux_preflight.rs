@@ -96,19 +96,50 @@ pub const JSONL_ARGS: [&str; 5] = [
 
 #[cfg(target_os = "linux")]
 pub fn check_immutable_system_executable(path: &str) -> io::Result<()> {
-    let canonical = fs::canonicalize(path)?;
+    let canonical = trusted_executable(std::path::Path::new(path))?;
     if !canonical.starts_with("/usr") {
         return Err(io::Error::other(
             "executable resolves outside the trusted runtime",
         ));
     }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn trusted_executable(path: &std::path::Path) -> io::Result<PathBuf> {
+    let canonical = fs::canonicalize(path)?;
     for entry in canonical.ancestors() {
         let meta = fs::metadata(entry)?;
-        if meta.uid() != 0 || meta.mode() & 0o022 != 0 || (entry == canonical && !meta.is_file()) {
+        if meta.uid() != 0
+            || meta.mode() & 0o022 != 0
+            || (entry == canonical && (!meta.is_file() || meta.mode() & 0o111 == 0))
+        {
             return Err(io::Error::other(
                 "runtime executable or ancestor is not trusted",
             ));
         }
     }
-    Ok(())
+    Ok(canonical)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn foreground_helper_trust_preserves_distribution_layouts() {
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::path::Path;
+
+    for executable in ["/bin/sh", "/usr/bin/env"] {
+        let path = Path::new(executable);
+        if path.exists() {
+            assert_eq!(
+                trusted_executable(path).unwrap(),
+                path.canonicalize().unwrap()
+            );
+        }
+    }
+    let root = tempfile::tempdir().unwrap();
+    let executable = root.path().join("fixture");
+    fs::write(&executable, []).unwrap();
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o777)).unwrap();
+    assert!(trusted_executable(&executable).is_err());
 }

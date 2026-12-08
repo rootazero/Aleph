@@ -26,6 +26,7 @@ pub use framing::{read_frame, write_frame, MAX_PAYLOAD_BYTES};
 
 pub const PROVIDER_ID: &str = "aleph-sandbox-provider";
 pub const PROTOCOL_VERSION: u16 = 1;
+pub const OBSERVATIONS_ENV: &str = "ALEPH_SANDBOX_OBSERVATIONS";
 pub const MAX_STREAM_BYTES: usize = 64 * 1024;
 pub const QUEUE_FRAMES: usize = 16;
 /// Per-generation execution budget, including the existing 32 background jobs.
@@ -66,7 +67,7 @@ impl Sequence {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ExecutionMode {
     Foreground,
@@ -199,6 +200,28 @@ pub struct Completion {
     pub spawned: bool,
     pub reaped: bool,
     pub error: Option<ExecutionFailure>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native: Option<NativeExecutionEvidence>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(
+    tag = "mechanism",
+    content = "state",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+pub enum NativeExecutionEvidence {
+    LinuxLandlock(LandlockState),
+    WindowsLauncherJobAssigned,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LandlockState {
+    Full,
+    Partial,
+    Unavailable,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -215,6 +238,65 @@ pub enum ExecutionFailure {
     Other { reason: String },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ObservationVersion {
+    V1,
+}
+
+impl ObservationVersion {
+    pub const V1_ENV_VALUE: &'static str = "1";
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NativePreflight {
+    pub platform: String,
+    pub modes: Vec<ModePreflight>,
+}
+
+impl NativePreflight {
+    pub fn blocked_by_fixed_policy(&self) -> bool {
+        !self.modes.is_empty()
+            && self.modes.iter().all(|entry| {
+                matches!(entry.outcome, PreflightOutcome::Blocked(
+                    PreflightBlocker::DenyReadGlobs | PreflightBlocker::AppContainerDisabled | PreflightBlocker::RestrictedTokenDisabled,
+                ))
+            })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ModePreflight {
+    pub mode: ExecutionMode,
+    pub outcome: PreflightOutcome,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(
+    tag = "state",
+    content = "reason",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+pub enum PreflightOutcome {
+    PreconditionsChecked,
+    Blocked(PreflightBlocker),
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PreflightBlocker {
+    BackendUnavailable,
+    ManagedPrerequisites,
+    FixedJsonlPrerequisites,
+    DenyReadGlobs,
+    AppContainerDisabled,
+    RestrictedTokenDisabled,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SandboxEvent {
@@ -223,9 +305,13 @@ pub enum SandboxEvent {
         protocol: u16,
         generation: u64,
         modes: Vec<ExecutionMode>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        observations: Option<ObservationVersion>,
     },
     Configured {
         generation: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        native: Option<NativePreflight>,
     },
     StdinCredit {
         id: ExecutionId,
