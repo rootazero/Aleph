@@ -28,7 +28,9 @@
 | 群聊历史读取期间收到更新，随后切换主体。 / An update arrives during team history load, followed by a principal change. | 任务 4，左栏未读与会话连接。 / Task 4, rail state and connection. |
 | 领取期间用户编辑、切换会话或断线且重复领取。 / The user edits, switches conversations, or disconnects and retries during recovery. | 任务 4，草稿交接。 / Task 4, draft handoff. |
 
-## 任务 1　输入框和时间线 / Task 1. Composer and transcript
+## 实施任务 / Implementation tasks
+
+### Task 1: 输入框和时间线 / Composer and transcript
 
 文件 / Files: `interfaces/panel/modules/Chat.tsx`, `interfaces/panel/modules/chat/TranscriptList.tsx`, `interfaces/panel/modules/chat/VoiceOrb.tsx`, `interfaces/panel/App.test.tsx`.
 
@@ -41,7 +43,7 @@
 - [ ] 在虚拟转录的文本行使用 NSH `Clipboard.writeText`，复用 `GatewayCredentials.tsx` 的回执语义。`retryLastPrompt()` 只挂在最新已完成回复，读取当前会话最后提示，走 `sendMessage` 的会话、幂等和运行准入。当前草稿、先前回复和选中行继续留在原处。 Add copy and retry through the existing platform and send paths.
 - [ ] 运行定向 composer、转录回归和 `nsh check interfaces/panel`。三者通过后提交本任务。 Run the targeted composer and transcript tests and NSH check. Commit on success.
 
-## 任务 2　自由选员建群 / Task 2. Roster-based team creation
+### Task 2: 自由选员建群 / Roster-based team creation
 
 文件 / Files: `src/teams/{store,scoped}.rs`, `src/builtin_tools/team/create.rs`, `src/gateway/handlers/tools_invoke.rs`, `src/bin/aleph-server/commands/start/builder/agent_init/tool_catalog_init.rs`. 共用 V1 与方法分类文件在任务 5 统一接线。 Task 5 owns the shared v1 allowlist and method classification files.
 
@@ -53,7 +55,7 @@
 - [ ] 在 `tools_invoke.rs` 中增加固定入口 `handle_create_from_roster`。参数限制为现有 Agent ID、可选组名和幂等键。按 Core `caller_may_act_as_agent` 校验组长和成员。复用团队创建 Capability 的策略与执行记录，以及 `store.rs` 的事务路径。角色提示局限在团队上下文。提交后广播既有目录变更。 Add the fixed handler with policy checks, team-only writes, and post-commit invalidation.
 - [ ] 运行团队存储与处理器定向测试。核对成功与重放的 `team_id`，关闭或拒绝 Capability 时零写入，组长 `SOUL.md` 内容保持一致。提交团队领域实现。 Run the targeted store and handler tests. Commit the team implementation.
 
-## 任务 3　等待队列撤回和领取 / Task 3. Waiting-only withdrawal and recovery
+### Task 3: 等待队列撤回和领取 / Waiting-only withdrawal and recovery
 
 文件 / Files: `src/gateway/busy_queue/mod.rs`, `src/gateway/busy_queue/recovery.rs`, `src/gateway/execution_engine/gate.rs`, `src/gateway/handlers/chat.rs`, `src/bin/aleph-server/commands/start/builder/agent_init/common_handlers.rs`.
 
@@ -74,7 +76,7 @@
 - [ ] 在 `handlers/chat.rs` 为请求校验规范化的会话键、现有会话授权、`current_session_control_user` 与条目拥有者。保留仅当前主体可见的回执和历史摘要。分页兼容空结果，`ack` 支持同键重放。绑到已初始化的会话运行准入，Core 缺少队列支持时返回现有不可用语义。 Add session and ownership checks, receipts, and history projection. Bind handlers to initialized queue support.
 - [ ] 跑通两组定向测试与既有 `busy_queue` 回归。提交 Core 队列实现。 Run the focused tests and existing `busy_queue` regression. Commit the queue implementation.
 
-## 任务 4　Chat 左栏与队列控件 / Task 4. Chat rail and queue controls
+### Task 4: Chat 左栏与队列控件 / Chat rail and queue controls
 
 文件 / Files: `interfaces/panel/shell/{ChatSidebar,Shell}.tsx`, `interfaces/panel/modules/{Sessions,TeamDetails,Chat}.tsx`, `interfaces/panel/modules/chat/TeamConversation.tsx`, `interfaces/panel/modules/chat/recoverDraft.ts`, `interfaces/panel/modules/chat/draftAttachments.ts`, `interfaces/panel/App.test.tsx`. 与任务 1 共用的文件在其提交后修改。 Apply after Task 1 for any shared files.
 
@@ -87,7 +89,7 @@
 - [ ] 在 `recoverDraft.ts` 逐段读取，校验 offset、总长度和附件结构。`Chat.tsx` 复用会话草稿和附件容器。等待 Core 回执后更新队列。恢复动作校验主体、会话及草稿版本，提交本地草稿后确认领取。复用现有 UI 按钮和消息提示。 Wire bounded recovery and caller-owned queue controls into the existing draft lifecycle.
 - [ ] 运行 Chat 和 Teams 定向回归以及 `nsh check interfaces/panel`。提交 Panel 侧栏和队列接线。 Run targeted regressions and commit the Panel wiring.
 
-## 任务 5　接线、真实 Gateway 验收与参考文档 / Task 5. Integration, live QA, and references
+### Task 5: 接线、真实 Gateway 验收与参考文档 / Integration, live QA, and references
 
 文件 / Files: `src/gateway/{lane,method_admin,method_visibility,method_census}.rs`, `src/gateway/server/connection/{mod,rpc}.rs`, `qa/nsh_s3_chat/run.py`, `docs/reference/{FEATURE_LOCATOR,DESKTOP_SHELL,GATEWAY,TRANSCRIPT_RENDERING}.md`, `docs/superpowers/runs/2026-12-08-nsh-chat-restoration-pass2-verification.md`.
 
