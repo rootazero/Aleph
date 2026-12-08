@@ -65,7 +65,7 @@ function isRecoverableDraft(value: Partial<RecoverableDraft> | null): value is R
 
 type History = {
   session_key: string;
-  messages: { role: string; run_id?: string; context_tokens?: number; context_window?: number }[];
+  messages: { role: string; run_id?: string; content?: string; context_tokens?: number; context_window?: number }[];
   active_run?: string | null;
   pending?: QueuedFollowUp[];
   recoverable_drafts?: RecoverableDraft[];
@@ -364,7 +364,8 @@ export function Chat(props: {
   const canResume = signal(false);
   const limited = signal(false);
   const notice = signal<string | null>(null);
-  const retryProvenance = signal<{ session: string; text: string; attachments: boolean } | null>(null);
+  const retryProvenance = signal<{ session: string; run: string; text: string; attachments: boolean } | null>(null);
+  const lastCommittedPrompt = signal<{ run: string; text: string } | null>(null);
   const draft = props.projectRoom?.draft ?? signal("");
   const dismissedCommandDraft = signal<string | null>(null);
   const attachments = createDraftAttachments(sdk.active, undefined, () => sdk.chatAttachmentReservations?.(sessionKey()) ?? []);
@@ -634,6 +635,10 @@ export function Chat(props: {
       // A committed row has a different key and would discard the live reveal.
       if (settling()) return;
       const messages = history.messages;
+      const prompt = messages.findLast(row => row.role === "user");
+      const reply = messages.findLast(row => row.role === "assistant");
+      const committedPrompt = prompt?.run_id && prompt.run_id === reply?.run_id && typeof prompt.content === "string"
+        ? { run: prompt.run_id, text: prompt.content } : null;
       const observation = history.run_observation;
       const observed = observation?.status === "snapshot" || observation?.status === "changes" ? observation : undefined;
       const snapshot = model.replaceHistory({
@@ -653,6 +658,7 @@ export function Chat(props: {
         sessionMemory.set(history.session.memory_mode ?? null);
       }
       batch(() => {
+        lastCommittedPrompt.set(committedPrompt);
         if (queueRevision === currentQueueRevision) queuedFollowUps.set(history.pending ?? []);
         if (recoveryRevision === currentRecoveryRevision) {
           recoverableDrafts.set(Array.isArray(history.recoverable_drafts) ? history.recoverable_drafts.filter(isRecoverableDraft) : []);
@@ -947,6 +953,7 @@ export function Chat(props: {
       limited.set(false);
       notice.set(null);
       retryProvenance.set(null);
+      lastCommittedPrompt.set(null);
       modeHelp.set(null);
       draft.set(retained?.text ?? "");
       selectedModel.set(null);
@@ -1357,7 +1364,8 @@ export function Chat(props: {
       submittingFollowUp = queueMode !== undefined;
       const result = await sdk.sendChat(params, lease);
       if (sendIsStale()) return "refused";
-      if (!queueMode) retryProvenance.set({ session: result.session_key, text: message, attachments: submittedFiles.length > 0 || (canvasAttachments?.length ?? 0) > 0 });
+      if (!queueMode) retryProvenance.set({ session: result.session_key, run: result.run_id, text: message,
+        attachments: submittedFiles.length > 0 || (canvasAttachments?.length ?? 0) > 0 });
       if (!sdk.rememberChat(result.session_key)) return "unknown";
       if (result.queue_controls === true) queueControls.set(true);
       if (queueMode) {
@@ -1605,6 +1613,12 @@ export function Chat(props: {
   const cancelVoiceHold = () => {
     if (voiceHold()?.phase() === "held") closeVoice();
   };
+  const voiceIconState = () => {
+    const phase = voiceStatus()?.phase;
+    if (phase === "listening") return "recording";
+    return voiceOpen() && phase !== "error" && (phase !== "idle" || voiceHold()?.phase() === "held") ? "busy" : "idle";
+  };
+  const voiceIcon = () => <VoiceOrb reducedMotion={reduceMotion()} state={voiceIconState()} />;
   const voice = () => <ComposerPopover open={voiceOpen()} change={(open) => {
     if (!open) closeVoice();
     else if (!composersBlocked()) voiceOpen.set(true);
@@ -1612,12 +1626,10 @@ export function Chat(props: {
     <View role="button" focusable class={composerToolbarIconClass()} disabled={composersBlocked()}
       accessibilityLabel={voiceLabel()} delayLongPress={450} onLongPress={startVoiceHold}
       onTouchEnd={() => voiceHold()?.end(true)} onTouchCancel={cancelVoiceHold} onMouseLeave={cancelVoiceHold}>
-      <VoiceOrb reducedMotion={reduceMotion()} state={voiceStatus()?.phase === "listening" ? "recording" : voiceOpen() && voiceStatus()?.phase !== "error" && (voiceStatus()?.phase !== "idle" || voiceHold()?.phase() === "held")
-        ? "busy" : "idle"} />
+      {voiceIcon}
     </View> :
     <Button class={composerToolbarIconClass()} disabled={composersBlocked()} accessibilityLabel={voiceLabel()} tooltip={voiceLabel()}>
-      <VoiceOrb reducedMotion={reduceMotion()} state={voiceStatus()?.phase === "listening" ? "recording" : voiceOpen() && voiceStatus()?.phase !== "error" && voiceStatus()?.phase !== "idle"
-        ? "busy" : "idle"} />
+      {voiceIcon}
     </Button>
   }>
     <If when={voiceOpen()}>
@@ -1673,16 +1685,9 @@ export function Chat(props: {
     });
   };
   const retryLastPrompt = () => {
-    const ordered = keys();
-    const completed = [...ordered].reverse().find((key) => {
-      const row = rows.get(key)?.();
-      return row?.kind === "text" && row.role === "assistant" && !row.streaming;
-    });
-    if (!completed) return;
     const provenance = retryProvenance();
-    const prompt = [...ordered.slice(0, ordered.indexOf(completed))].reverse().map((key) => rows.get(key)?.())
-      .find((row) => row?.kind === "text" && row.role === "user") as TextRow | undefined;
-    if (!provenance || provenance.session !== sessionKey() || !prompt || provenance.text !== prompt.text) {
+    const prompt = lastCommittedPrompt();
+    if (!provenance || provenance.session !== sessionKey() || !prompt || provenance.run !== prompt.run || provenance.text !== prompt.text) {
       notice.set(chinese() ? "无法确认上次提示的完整输入来源。" : "The previous prompt input provenance is unavailable.");
       return;
     }
