@@ -218,3 +218,48 @@ test("Cron diagnoses failures and recovers an enabled parked job", async () => {
   await app.waitFor("Overdue");
   expect(writes).toEqual([{ job_id: job.id, enabled: true }]);
 });
+
+test("Scheduled Tasks operates Cron and Heartbeat in Chinese", async () => {
+  const job = { id: "cron-zh", name: "每日核对", agent_id: "main", prompt: "核对库存",
+    schedule_kind: { kind: "every", every_ms: 60_000 }, enabled: true, parked: false };
+  const heartbeat = { id: "heartbeat-zh", name: "库存检查", agent_id: "main", enabled: true,
+    interval_ms: 300_000, probe: { tool_name: "inventory.check", trigger_condition: { type: "Always" } },
+    state: { consecutive_errors: 0 } };
+  const updates: unknown[] = [];
+  const app = await openPanel({ locale: "zh-CN", host: { handlers: gateway({
+    "general_config.get": () => ({ language: "zh-CN" }),
+    "cron.list": () => ({ jobs: [{ ...job }] }),
+    "cron.runs": () => ({ runs: [] }),
+    "cron.update": (params) => {
+      updates.push(params);
+      Object.assign(job, params);
+      return { job: { ...job } };
+    },
+    "heartbeat.list": () => ({ tasks: [heartbeat] }),
+    "heartbeat.get": () => ({ task: heartbeat }),
+    "heartbeat.runs": () => ({ runs: [] }),
+  }) } });
+
+  await app.waitFor("网关系统");
+  await app.press("label:计划任务");
+  await app.press("快捷创建");
+  await app.press("每天上午 9 点摘要");
+  expect(app.value("label:任务名称")).toBe("每天上午 9 点摘要");
+  expect(app.value("label:调度值")).toBe("0 0 9 * * *");
+  await app.press("返回计划任务");
+  await app.press("label:打开计划任务 每日核对");
+  await app.press("编辑计划任务");
+  await app.clear("label:任务名称");
+  await app.type("label:任务名称", "每周核对");
+  await app.press("保存任务变更");
+  await app.waitFor("计划任务已更新。");
+  expect(updates).toEqual([{ job_id: job.id, name: "每周核对" }]);
+  expect(app.accessibility("label:打开计划任务 每周核对")?.selected).toBe(true);
+
+  await app.press("label:心跳页签");
+  await app.press("label:打开心跳任务 库存检查");
+  await app.waitFor("探针 inventory.check · 每 300 秒");
+  await app.waitFor("运行历史");
+  await app.press("编辑任务");
+  expect(app.value("label:心跳探针工具")).toBe("inventory.check");
+});
