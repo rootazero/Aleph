@@ -2799,12 +2799,24 @@ test("legacy glass prefs open as Pleiades", async () => {
 test("system scheme follows the system appearance without rewriting prefs", async () => {
   const app = await openPanel({ colorScheme: "light", host: { handlers: gateway() } });
   await openModuleTab(app, "Chat");
-  const pane = () => app.viewStyle("id:desktop-chat-sidebar")?.backgroundColor?.toUpperCase();
+  const pane = () => app.viewStyle("id:panel-main-pane")?.backgroundColor?.toUpperCase();
   await app.waitUntil(() => pane() === "#FFFFFFC7");
   const before = (await app.storage())[PREFS_KEY];
   await app.setColorScheme("dark");
   await app.waitUntil(() => pane() === "#050B22C7");
   expect((await app.storage())[PREFS_KEY]).toBe(before);
+});
+
+test("the sidebar lies flush on the ground and the main pane floats 6 px off it", async () => {
+  const app = await openPanel({ colorScheme: "light", host: { handlers: gateway() } });
+  await openModuleTab(app, "Chat");
+  await app.waitFor("label:Chat tools and pages");
+  const sidebar = app.layout("id:desktop-chat-sidebar")!;
+  const main = app.layout("id:panel-main-pane")!;
+  expect([sidebar.x, sidebar.y, sidebar.height]).toEqual([0, 0, 768]);
+  expect(app.viewStyle("id:desktop-chat-sidebar")?.backgroundColor).toBeUndefined();
+  expect(main.x).toBe(sidebar.x + sidebar.width);
+  expect([main.y, 1024 - (main.x + main.width), 768 - (main.y + main.height)]).toEqual([6, 6, 6]);
 });
 
 test("theme quick toggle cycles system, light and dark", async () => {

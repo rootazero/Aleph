@@ -115,8 +115,8 @@ pub struct Appearance {
 
 | 层 / Layer | 用途 / Use | 外观 / Look |
 | --- | --- | --- |
-| Ground | 窗口底 / window | `ground-1..4` 180° 线性渐变，铺满应用根视图 |
-| Pane | 左栏、主区、右栏 / structural columns | `pane` 半透明 + `backdropFilter: blur(24px) saturate(1.5)`；顶部 1px `edge` 高光；栏间 8px 间隙露出 Ground |
+| Ground | 窗口底与左栏 / window and sidebar | `ground-1..4` 180° 线性渐变，铺满应用根视图。每个色点是海拔原色叠一层面板色「垫层」，垫层取让正文与次要文字 ≥ 4.5 : 1、强调色 ≥ 3 : 1 的最低不透明度（`veil_alpha`），所以左栏文字直接放在 Ground 上即可读。/ Each stop is the altitude colour under the lightest veil that keeps text legible, so the sidebar stands on the Ground unfilled. |
+| Pane | 主区 / main column | 左栏贴住窗口左、上、下三边，不加面板（2026-12-08 用户选择「侧栏贴底，主区浮起」）。主区是唯一浮起的面板：`pane` 半透明 + `backdropFilter: blur(24px) saturate(1.5)`、顶部 1px `edge` 高光、`shadow-md`，上右下离窗口 6px，左缘与左栏相接。/ The sidebar is flush with the window; the main pane alone floats 6 px off the ground. |
 | Float | 浮层、对话框、菜单、命令面板 / popovers, dialogs | `float`（更不透明）+ 模糊 + `shade` 双层阴影 + `edge` |
 
 - 卡片和行在 Pane 内只用平面半透明填充，不再叠模糊：模糊只出现在结构面和浮层上，控制 GPU 成本。/ No blur below Pane level, to bound GPU cost.

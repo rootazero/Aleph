@@ -8,9 +8,9 @@ export const PANEL_NAVIGATION = "shrink-0 border-r border-border";
 export const PANEL_CONTENT = "min-w-0 flex-1";
 export const PANEL_DIVIDER = "border-border";
 
-// A structural column standing on the altitude ground: translucent fill,
-// a 1 px highlight along its top edge, the user's corner radius.
-const PANE_SURFACE = "overflow-hidden rounded-(--radius) border-t border-(--edge) bg-(--pane)";
+// The main column floats over the altitude ground: translucent fill, a 1 px
+// highlight along its top edge, the user's corner radius and a soft shadow.
+const PANE_SURFACE = "overflow-hidden rounded-(--radius) border-t border-(--edge) bg-(--pane) shadow-md";
 
 /** The altitude ground, top to bottom, painted on the Shell root. */
 export const groundGradient = () =>
@@ -45,11 +45,20 @@ export function PaneFrame(props: Pick<ViewProps, "class" | "style" | "onLayout" 
   const role = props.role === "navigation" ? "navigation" : main || (detail && props.label) ? "region" : "group";
   const webMain = main && platform.os === "web";
   const edge = () => !detail || props.detailEdge === "none" ? "" : props.detailEdge === "top" ? "border-t" : "border-l";
-  // A navigation column standing alone needs no divider: the gap is its edge.
+  // A navigation column on the ground needs no divider: the floating main
+  // pane's own edge and shadow separate the two.
   const frame = () => props.column && props.role === "navigation" ? "shrink-0 min-h-0" : FRAME_CLASSES[props.role];
-  const surface = () => !props.column ? "" : touchLayout() ? "bg-(--pane)" : PANE_SURFACE;
+  const navigation = props.role === "navigation";
+  const surface = () => {
+    if (!props.column) return "";
+    if (touchLayout()) return "bg-(--pane)";
+    // The sidebar lies flat on the ground, flush with the window: its text is
+    // legible there by construction (`theme_tokens` veils the ground), and
+    // nothing but the smooth gradient is behind it, so no fill and no blur.
+    return navigation ? "" : PANE_SURFACE;
+  };
   const style = () => {
-    const backdrop = props.column ? paneBackdrop() : null;
+    const backdrop = props.column && !navigation ? paneBackdrop() : null;
     return backdrop ? { backdropFilter: backdrop, ...props.style } : props.style;
   };
   return <View role={webMain ? undefined : role} web={webMain ? { element: "main" } : undefined}

@@ -1626,7 +1626,11 @@ mod tests {
                 .expect("known axis");
         let view = PanelModel::prefs(Some(stored.clone()), true);
         assert_eq!(view["appearance"]["dark"], "orionNebula");
-        assert_eq!(view["theme"]["cssVars"]["dark"]["ground-1"], "#5C3976");
+        let orion = Appearance {
+            dark: DarkAltitude::OrionNebula,
+            ..Appearance::default()
+        };
+        assert_eq!(view["theme"], theme_tokens(&orion, Backdrop::Blurred));
         for (axis, value) in [
             ("accent", "ocean"),
             ("light", "andromeda"),
