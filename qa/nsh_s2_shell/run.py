@@ -764,8 +764,8 @@ def receipt(args):
                 return (f'qa_halt_{len(messages)}', 'bash', {'cmd': 'true'})
             return None
         fixture_execution = fixture_chat or preview_usage or args.scheduled_heartbeat
-        if args.provider_settings and fixture_execution:
-            raise RuntimeError('Provider settings and scheduled or Chat execution require separate provider fixtures')
+        if args.provider_settings and (fixture_chat or args.scheduled_heartbeat):
+            raise RuntimeError('Provider settings and Heartbeat or Chat require separate provider fixtures')
         if fixture_execution:
             sys.path.insert(0, str(HERE.parent / 'nsh_s3_chat'))
             import fixture_provider
