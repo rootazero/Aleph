@@ -30,20 +30,21 @@ Every request is appended to REQUEST_LOG as
 
 Usage:  mock_wire.py PORT SCENARIO REQUEST_LOG [--require-field NAME]
 
-  SCENARIO   replay | ingress | gate | firstparty
+  SCENARIO   replay | ingress | overflow | gate | firstparty | history
   --require-field  the assistant-message field the 400 rule checks
              (default `reasoning_content`). Pointing it at a field the code
              never sends is the fixture's own break-it switch.
 """
 import argparse
 import json
+import re
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ap = argparse.ArgumentParser()
 ap.add_argument("port", type=int)
-ap.add_argument("scenario", choices=["replay", "ingress", "gate", "firstparty"])
+ap.add_argument("scenario", choices=["replay", "ingress", "overflow", "gate", "firstparty", "history"])
 ap.add_argument("request_log")
 ap.add_argument("--require-field", default="reasoning_content")
 ARGS = ap.parse_args()
@@ -59,7 +60,7 @@ def log(*a):
     print(f"{time.monotonic() - T0:7.2f}s [mock]", *a, flush=True)
 
 
-def record(path, headers, body, rejected):
+def record(path, headers, body, rejected, received_ns):
     with _lock:
         _n[0] += 1
         n = _n[0]
@@ -72,6 +73,8 @@ def record(path, headers, body, rejected):
                         "headers": {k.lower(): v for k, v in headers.items()},
                         "body": body,
                         "rejected": rejected,
+                        "received_ns": received_ns,
+                        "body_bytes": int(headers.get("content-length", 0)),
                     }
                 )
                 + "\n"
@@ -144,22 +147,24 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         try:
             n = int(self.headers.get("content-length", 0))
-            body = json.loads(self.rfile.read(n) or b"{}")
+            raw = self.rfile.read(n)
+            received_ns = time.monotonic_ns()
+            body = json.loads(raw or b"{}")
             if self.path.endswith("/chat/completions"):
-                self._deepseek(body)
+                self._deepseek(body, received_ns)
             elif self.path.endswith("/v1/messages"):
-                self._anthropic(body)
+                self._anthropic(body, received_ns)
             else:
-                record(self.path, self.headers, body, False)
+                record(self.path, self.headers, body, False, received_ns)
                 self._json(404, {"error": {"message": f"mock: no route {self.path}"}})
         except (BrokenPipeError, ConnectionResetError):
             log("client disconnected")
 
     # ── DeepSeek ──
 
-    def _deepseek(self, body):
+    def _deepseek(self, body, received_ns):
         missing = deepseek_missing(body)
-        n = record(self.path, self.headers, body, bool(missing))
+        n = record(self.path, self.headers, body, bool(missing), received_ns)
         if missing:
             log(f"#{n} 400: assistant messages {missing} lack {ARGS.require_field}")
             self._json(
@@ -203,8 +208,8 @@ class Handler(BaseHTTPRequestHandler):
 
     # ── Anthropic ──
 
-    def _anthropic(self, body):
-        n = record(self.path, self.headers, body, False)
+    def _anthropic(self, body, received_ns):
+        n = record(self.path, self.headers, body, False, received_ns)
         msgs = body.get("messages", [])
 
         def is_tool_result(m):
@@ -216,12 +221,19 @@ class Handler(BaseHTTPRequestHandler):
         done = sum(1 for m in msgs if is_tool_result(m))
         tool = None
         if body.get("tools"):
-            if ARGS.scenario == "ingress" and done == 0:
-                # One process is enough for this stage; compound commands also
-                # work (a `| cat` variant passed 2026-09-26). The exit 71 once
-                # blamed on process-fork was the Homebrew-bash resolution defect.
-                tool = ("bash", {"cmd": "awk 'BEGIN{for(i=1;i<=90000;i++){print i; "
+            if ARGS.scenario in ("ingress", "overflow") and done == 0:
+                # Both exceed the reply budget. Only overflow exceeds the FTS line limit.
+                lines = 90000 if ARGS.scenario == "overflow" else 65000
+                tool = ("bash", {"cmd": f"awk 'BEGIN{{for(i=1;i<={lines};i++){{print i; "
                                         f"if(i==60000) print \"{NEEDLE}\"}}}}'"})
+            elif ARGS.scenario == "overflow" and done == 1:
+                # Reproduce the old fallback only if the footer advertises it.
+                marker = re.search(
+                    r"\[Full output persisted: ([^\]]+) \(\d+ tokens, bash\)\].*Read it back with file_read",
+                    json.dumps(msgs),
+                )
+                if marker:
+                    tool = ("file_read", {"path": marker[1], "offset": 59995, "limit": 25})
             elif ARGS.scenario == "ingress" and done == 1:
                 tool = ("ctx_search", {"queries": ["unicorn marmalade"]})
             elif ARGS.scenario == "gate" and done == 0:
@@ -253,8 +265,12 @@ class Handler(BaseHTTPRequestHandler):
             idx += 1
         ev({"type": "content_block_start", "index": idx,
             "content_block": {"type": "text", "text": ""}})
+        reply = f"QA turn {n}."
+        if ARGS.scenario == "history":
+            turns = re.findall(r"QA history turn (\d{3}):", json.dumps(msgs))
+            reply = f"QA reply {turns[-1]}." if body.get("tools") and turns else "QA auxiliary reply."
         ev({"type": "content_block_delta", "index": idx,
-            "delta": {"type": "text_delta", "text": f"QA turn {n}."}})
+            "delta": {"type": "text_delta", "text": reply}})
         ev({"type": "content_block_stop", "index": idx})
         idx += 1
         if tool:
