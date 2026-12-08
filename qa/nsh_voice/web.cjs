@@ -135,7 +135,18 @@ function instrument({ bypassSyntheticSignalProcessing }) {
 }
 
 const step = (page, name) => page.getByRole('button', { name, exact: typeof name === 'string' });
-const clickOpen = (page, tab) => page.getByLabel(`Open ${tab}`, { exact: true }).click();
+async function clickOpen(page, tab) {
+  const row = page.getByLabel(`Open ${tab}`, { exact: true });
+  const switcher = page.getByLabel('Chat tools and pages', { exact: true });
+  const more = page.getByLabel('More', { exact: true });
+  await row.or(switcher).or(more).first().waitFor();
+  if (await row.isVisible()) {
+    await row.click();
+  } else {
+    await (await switcher.isVisible() ? switcher : more).click();
+    await page.getByLabel(`More: ${tab}`, { exact: true }).click();
+  }
+}
 const snapshot = (page) => page.evaluate(() => window.__voiceQa.snapshot());
 const sttRequest = (row) => row && typeof row.turn === 'string' && row.inputPcmBytes > 0 && !row.captureId;
 const hello = (rows) => requests(rows, 'system.hello').map((req) => {

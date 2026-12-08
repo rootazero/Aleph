@@ -532,7 +532,12 @@ class Desktop:
 
     def __init__(self, shell, winlist, root, env, out):
         self.shell, self.winlist, self.root, self.env, self.out = shell, winlist, root, env, out
-        self.storage = Path(env['HOME']) / 'Library/Application Support' / PANEL_APP_ID / 'storage.json'
+        self.storage_dir = Path(env['HOME']) / 'Library/Application Support' / PANEL_APP_ID
+
+    @property
+    def storage(self):
+        layouts = self.storage_dir / 'tab-layouts.json'
+        return layouts if layouts.is_file() else self.storage_dir / 'storage.json'
 
     def main_window(self, pid):
         result = subprocess.run([str(self.winlist), str(pid)], capture_output=True, text=True, timeout=10)
@@ -608,7 +613,15 @@ class Desktop:
             image = None
             if capture_screen:
                 image = self.out / f'desktop-{name}.png'
-                subprocess.run(['screencapture', '-x', '-o', f'-l{window["id"]}', str(image)], check=True, timeout=20)
+                for attempt in range(3):
+                    capture = subprocess.run(['screencapture', '-x', '-o', f'-l{window["id"]}', str(image)],
+                                             capture_output=True, text=True, timeout=20)
+                    if capture.returncode == 0:
+                        break
+                    if attempt == 2:
+                        raise RuntimeError(f'{name}: window capture failed: {capture.stderr.strip()}')
+                    window = self.visible_window(child)
+                    require(window and window['onscreen'], f'{name}: window disappeared during capture')
             return {
                 'phase': name,
                 'window': {k: window[k] for k in ('width', 'height', 'name')},

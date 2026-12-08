@@ -54,6 +54,7 @@ def verify_archived_attachment(aleph, source):
 
 
 MOTION_PROMPT = 'Replay the chat motion fixture'
+QUEUE_PROMPT = 'Hold the chat queue fixture'
 MOTION_BURSTS = tuple(
     '\n\n'.join(f'Motion row {row:02d} — 中文与 👩🏽‍💻' for row in range(first, first + 8))
     for first in range(1, 49, 8)
@@ -85,12 +86,14 @@ def install(aleph, desktop_ready, desktop_release, web_release, log, *, alternat
             fixture_turn = next((marker for message in reversed(messages)
                                  if message.get('role') == 'user'
                                  for marker in ('Stop probe', '你好', 'desktophello', 'Approve fixture write',
-                                                'Read the fixture attachment', PROJECT_BOARD_PROMPT, MOTION_PROMPT)
+                                                'Read the fixture attachment', PROJECT_BOARD_PROMPT, MOTION_PROMPT, QUEUE_PROMPT)
                                  if marker in json.dumps(message.get('content'), ensure_ascii=False)), None)
             step = None
             release = None
             text = ATTACHMENT_REPLY if fixture_turn == 'Read the fixture attachment' else REPLY
-            if fixture_turn == PROJECT_BOARD_PROMPT:
+            if fixture_turn == QUEUE_PROMPT:
+                release = web_release
+            elif fixture_turn == PROJECT_BOARD_PROMPT:
                 if 'goal' in tools and '"qa_s5_project_goal"' not in history:
                     step = ('qa_s5_project_goal', 'goal', {'action': 'set', 'objective': PROJECT_BOARD_GOAL})
                 elif 'loop' in tools and '"qa_s5_project_loop"' not in history:

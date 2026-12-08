@@ -39,6 +39,8 @@ Use `--rich` to execute a real Desktop IPC Write/Edit and reopen its durable car
 
 `--rich` 不联网调用模型，不读写真实工作区。Desktop IPC 驱动真实写入/编辑，在终态前截图。Chrome 重开历史验证变更、悬停、全屏退出与焦点归还、Markdown、Context 和跳到末尾，并单独发起一次真实写入，在完成前断言正文 → 工具 → 正文顺序。可用环境变量指定本机 Chrome。
 
+`--restoration` 使用回环脚本模型和两个 Agent。原生壳通过 Desktop IPC 自由选员建群，加载团队交付物并进入 Aleph Hub。配对 Chromium 读取原生历史，检查系统剪贴板，并通过 Web v1 创建群聊和取回等待草稿。`--native-composer baseline|restored` 单独测七次原生工作目录菜单，并保存输入框截图。 / `--restoration` uses a loopback scripted model and two agents. The native shell creates a group from the roster over Desktop IPC, loads team deliverables, and opens Aleph Hub. Paired Chromium reads native history, verifies the system clipboard, creates a team, and recovers a waiting draft over Web v1. Run `--native-composer baseline|restored` separately to measure seven native directory-menu opens and capture the composer. [第二轮验收 / Second-pass verification](../../docs/superpowers/runs/2026-12-08-nsh-chat-restoration-pass2-verification.md)
+
 ## macOS native attachment / macOS 原生附件
 
 使用 `--attachment png` 或 `--attachment jpeg` 验证系统选取框、归档和预览像素。这两种模式需要 Pillow，可用 `uv run --with Pillow` 运行。 / The PNG and JPEG modes compare the archived file and both color bands in the native preview. Run these modes with Pillow installed.
