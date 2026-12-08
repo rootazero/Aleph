@@ -13296,7 +13296,7 @@ test("Chat reserves pending attachment capacity across same origin remount and r
     if (++sends === 1) { await held; return new FixtureRefusal("Definite send refusal"); }
     return { session_key: "s-1", run_id: "retry-run", streaming: true };
   } });
-  const app = await openChat(handlers, { clock: {}, reducedMotion: true });
+  const app = await openChat(handlers);
   app.onPick(() => [{ name: "submitted.bin", type: "application/octet-stream", data: new Uint8Array(450 * 1024) }]);
   await app.type("label:Message", "with attachment");
   await app.press("label:Attach files");
