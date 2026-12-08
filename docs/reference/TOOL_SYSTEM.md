@@ -283,9 +283,9 @@ B7（2026-10-24，未提交）把已冻结的 provider lifecycle contract 复用
 
 ### Scoped production replay / 按权限域约束的生产重放
 
-The canonical builtin registry declares `memory_runtime_status` replay-safe with a versioned implementation contract. Ordinary scoped dispatch attests to the exact public `{}` input and the verified session owner, scope, and project before entering the handler. Recovery compares that evidence with the current registry, Zahir lease, and Gateway permissions. The current turn policy must allow the tool. Under Ask, `memory_runtime_status` requires an explicit allow. Recovery rechecks owner and permission before answer delivery and can persist a sanitized error when delivery authority is lost. [Architecture](ARCHITECTURE.md#durable-tool-execution-and-recovery--工具执行持久化与恢复)
+The canonical builtin registry declares `memory_runtime_status` replay-safe with a versioned implementation contract. Before entering the handler, ordinary scoped dispatch records the exact public `{}` input, authorized session owner and scope, and workspace evidence in a V2 attestation. Recovery requires verified workspace evidence for replay and compares it with the reconstructed run. It also checks the current registry, Zahir lease, and Gateway permissions. The current turn policy must allow the tool. Under Ask, `memory_runtime_status` requires an explicit allow. Recovery rechecks owner and permission before answer delivery and can persist a sanitized error when delivery authority is lost. [Architecture](ARCHITECTURE.md#durable-tool-execution-and-recovery--工具执行持久化与恢复)
 
-canonical builtin registry 通过带版本的实现契约声明 `memory_runtime_status` 可安全重放。普通 scoped dispatch 在进入 handler 前记录精确的公开 `{}` 输入，以及已核验的会话 owner、权限域和项目。恢复流程核对当前注册表、Zahir lease 与 Gateway 权限。当前轮次策略必须允许该工具。Ask 档要求显式允许 `memory_runtime_status`。恢复流程在交付前复核 owner 和权限，交付授权失效时可提交脱敏错误。 [架构](ARCHITECTURE.md#durable-tool-execution-and-recovery--工具执行持久化与恢复)
+canonical builtin registry 通过带版本的实现契约声明 `memory_runtime_status` 可安全重放。普通 scoped dispatch 在进入 handler 前签发 V2 凭据，记录精确的公开 `{}` 输入、已授权的会话 owner 和权限域，以及工作区证据。重放要求工作区证据可核实且与重建的回合一致，并检查当前注册表、Zahir lease 与 Gateway 权限。当前轮次策略必须允许该工具。Ask 档要求显式允许 `memory_runtime_status`。恢复流程在交付前复核 owner 和权限，交付授权失效时可提交脱敏错误。 [架构](ARCHITECTURE.md#durable-tool-execution-and-recovery--工具执行持久化与恢复)
 
 
 ## Overview

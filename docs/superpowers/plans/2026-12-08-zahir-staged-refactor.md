@@ -10,6 +10,8 @@
 
 **设计 / Spec** — [2026-12-08-zahir-staged-refactor-design.md](../specs/2026-12-08-zahir-staged-refactor-design.md)
 
+工作区修复、配对性能测量及 Windows MCP 检查的执行结果见实测报告。完整 MCP 生产夹具需要 Linux 环境。 / The evidence report records the workspace repair, paired measurements, and Windows MCP checks. The complete production MCP fixture requires a Linux environment. [实测报告 / Evidence report](../runs/2026-12-08-zahir-staged-refactor.md)
+
 ## 全局约束 / Global Constraints
 
 - 工作在 `refactor/zahir` 的 `.worktrees/zahir`，Rust Core 持有状态与授权。动态能力用 Capability 契约。 / Work in `.worktrees/zahir` on `refactor/zahir`. Rust Core owns state and authorization. Dynamic operations use the Capability contract.
