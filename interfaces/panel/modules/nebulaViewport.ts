@@ -22,7 +22,7 @@ export function relationBudget(density: number, edgeCount: number): number {
   return Math.round(maximum * level / 10);
 }
 
-export function fitViewport(points: ProjectedPoint[], width: number, height: number): Viewport {
+export function fitViewport(points: ProjectedPoint[], width: number, height: number, anchor?: ProjectedPoint): Viewport {
   if (points.length === 0 || width <= 0 || height <= 0) return { scale: 1, x: width / 2, y: height / 2 };
   let left = Infinity;
   let right = -Infinity;
@@ -36,11 +36,15 @@ export function fitViewport(points: ProjectedPoint[], width: number, height: num
     bottom = Math.max(bottom, y);
   }
   if (left === Infinity) return { scale: 1, x: width / 2, y: height / 2 };
+  const centerX = anchor?.x ?? (left + right) / 2;
+  const centerY = anchor?.y ?? (top + bottom) / 2;
+  const spanX = 2 * Math.max(centerX - left, right - centerX);
+  const spanY = 2 * Math.max(centerY - top, bottom - centerY);
   const scale = Math.min(MAX_SCALE,
-    Math.max(1, width - 48) / Math.max(1, right - left),
-    Math.max(1, height - 48) / Math.max(1, bottom - top),
+    Math.max(1, width - 48) / Math.max(1, spanX),
+    Math.max(1, height - 48) / Math.max(1, spanY),
   );
-  return { scale, x: width / 2 - ((left + right) / 2) * scale, y: height / 2 - ((top + bottom) / 2) * scale };
+  return { scale, x: width / 2 - centerX * scale, y: height / 2 - centerY * scale };
 }
 
 export function sceneCameraDistance(points: Scene["points"]): number {
@@ -99,7 +103,9 @@ export function focusCamera(scene: Scene, index: number, width: number, height: 
   const focusedPoints = [...indices].map((pointIndex) => scene.points[pointIndex]);
   const distance = cameraDistance(scene.points, camera);
   const projected = projectScene(focusedPoints, { ...camera, x: 0, y: 0, scale: 1, distance });
-  return { ...camera, ...fitViewport(projected, width, height), distance };
+  const anchor = projected[0];
+  if (!Number.isFinite(anchor.x) || !Number.isFinite(anchor.y)) return null;
+  return { ...camera, ...fitViewport(projected, width, height, anchor), distance };
 }
 
 export function zoomAt<T extends Viewport>(viewport: T, anchor: Point, factor: number): T {

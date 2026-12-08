@@ -300,10 +300,13 @@ async function verifyNebula(page, fixture, frames, graphRequests, vaultFrames, s
     step('nebula_paired_motion', { active, dragging, simulatedBackground: background, reduced, resumed, unmounted });
   }
   if (pairedSample) {
-    const record = async (sample, record) => step(sample, {
-      nodes: record.response.result.nodes.length, edges: record.response.result.edges.length,
-      graphBytes: record.bytes, viewport: page.viewportSize(), canvas: await canvas.boundingBox(), ...await sampleZoomFrames(page),
-    });
+    const record = async (sample, frame) => {
+      const { nodes, edges } = frame.response.result;
+      const measured = await sampleZoomFrames(page);
+      assert.ok(measured.fills.max <= nodes.length + 26, 'static graph redraws must bound extra halo fills');
+      step(sample, { nodes: nodes.length, edges: edges.length, graphBytes: frame.bytes,
+        viewport: page.viewportSize(), canvas: await canvas.boundingBox(), ...measured });
+    };
     await expectGraphPixel();
     await record('nebula_paired_overview', graph);
     if (fixture.nebula === 'dense') {
@@ -377,7 +380,7 @@ async function verifyNebula(page, fixture, frames, graphRequests, vaultFrames, s
 
     const fitted = await snapshot();
     if (motionSample) {
-      const fitButton = page.getByLabel('Fit graph', { exact: true });
+      const fitButton = page.getByRole('button', { name: 'Fit graph', exact: true });
       await fitButton.focus();
       await page.keyboard.press('Shift+Equal');
       await waitForGraphPaint();

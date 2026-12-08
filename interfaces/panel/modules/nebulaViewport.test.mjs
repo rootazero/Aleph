@@ -35,6 +35,7 @@ test("focus fits one-hop links outside the drawn edge budget", () => {
   assert.deepEqual(focusCamera({ points: [], edges: [] }, 0, 180, 120, camera), null);
   assert.deepEqual(focusCamera(scene, 1, 0, 120, camera), null);
   const projected = projectScene(points, focused);
+  assert.deepEqual([projected[1].x, projected[1].y], [90, 60]);
   for (const index of [0, 1, 2, 3]) assert.ok(Number.isFinite(projected[index].x));
   for (const index of [0, 1, 2, 3]) {
     assert.ok(projected[index].x >= 24 && projected[index].x <= 156);

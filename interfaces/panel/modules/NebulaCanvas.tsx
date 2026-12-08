@@ -32,6 +32,7 @@ const AMBIENT_TICK_MS = 125;
 const AMBIENT_CYCLE_TICKS = 48;
 const INTERACTION_SETTLE_MS = 200;
 const MAX_CURVE_BEND = 18;
+const NEIGHBOR_HALO_LIMIT = 24;
 const CONTROLS = "rounded-(--radius) border border-border bg-background px-2 py-1";
 
 export function NebulaCanvas(props: {
@@ -332,6 +333,7 @@ export function NebulaCanvas(props: {
           const prominence = props.prominence();
           const hovered = hover();
           const twinkle = 0.055 + 0.025 * Math.cos((phase / AMBIENT_CYCLE_TICKS) * Math.PI * 2);
+          const sparseNeighbors = neighborhood.nodes.size <= NEIGHBOR_HALO_LIMIT;
           for (const index of order) {
             const point = points[index];
             if (!isVisible(point, width, height)) continue;
@@ -340,13 +342,15 @@ export function NebulaCanvas(props: {
             const community = scene.communities?.[index] ?? 0;
             const color = emphasized ? "#fbbf24" : COMMUNITY_COLORS[community % COMMUNITY_COLORS.length];
             const weight = prominence[index] ?? 0.72;
-            const radius = emphasized ? 6 : 2 + weight;
-            const highlighted = emphasized || index === hovered || neighborhood.nodes.has(index);
+            const connected = neighborhood.nodes.has(index);
+            const halo = emphasized || index === hovered || (sparseNeighbors && connected);
+            // Dense neighborhoods distinguish their nodes by size in the existing fill pass.
+            const radius = emphasized ? 6 : 2 + weight + (connected && !sparseNeighbors ? 0.75 : 0);
             cx.fillStyle = color;
-            if (highlighted || (weight >= 0.75 && index % 8 === 0)) {
-              cx.globalAlpha = highlighted ? 0.2 : twinkle;
+            if (halo || (phase !== 0 && weight >= 0.75 && index % 8 === 0)) {
+              cx.globalAlpha = halo ? 0.2 : twinkle;
               cx.beginPath();
-              cx.arc(x, y, radius + (highlighted ? 4 : 2), 0, Math.PI * 2);
+              cx.arc(x, y, radius + (halo ? 4 : 2), 0, Math.PI * 2);
               cx.fill();
             }
             cx.globalAlpha = 1;
