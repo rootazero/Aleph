@@ -1,0 +1,82 @@
+# NSH Panel altitude round — measurements / NSH Panel 海拔轮次测量
+
+Plan: [docs/superpowers/plans/2026-12-08-nsh-panel-altitude.md](../plans/2026-12-08-nsh-panel-altitude.md) · Spec: [docs/superpowers/specs/2026-12-08-nsh-panel-altitude-design.md](../specs/2026-12-08-nsh-panel-altitude-design.md)
+
+Machine: Mac mini M4, macOS 27.2, NSH 0.8 (`~/.local/bin/nsh`), 60 Hz display. Base commit `cc59ab52a6`.
+
+机器：Mac mini M4，macOS 27.2，NSH 0.8，60 Hz 显示器。基线提交 `cc59ab52a6`。
+
+## Static baseline / 静态基线
+
+`bash qa/panel_altitude/metrics.sh --web` on the base commit. Production TS/TSX excludes tests, `out-*`, `.nsh`, `target` and `node_modules`.
+
+在基线提交上运行 `bash qa/panel_altitude/metrics.sh --web`。生产 TS/TSX 不含测试、构建产物和生成目录。
+
+| Metric / 指标 | Base / 基线 |
+|---|---:|
+| `tsx_lines` production TS/TSX lines / 生产代码行数 | 38,529 |
+| `text_class_literals` hand-picked text sizes / 手写字号类 | 488 |
+| `bordered_boxes` hand-drawn rounded bordered boxes / 手绘圆角边框盒 | 126 |
+| `spring_literals` inline spring parameters / 内联弹簧参数 | 2 |
+| `legacy_constant_refs` old style-constant references / 旧样式常量引用 | 282 |
+| `nsh_tests` NSH test cases / NSH 测试用例 | 537 |
+| `node_tests` Node test cases / Node 测试用例 | 71 |
+| `web_js_bytes` Web package JS / Web 包 JS 总字节 | 1,716,089 |
+| `app.js` raw · gzip | 1,197,625 · 320,461 |
+
+Round two's locator reports Web JS as "674.0 KB" with a method it does not record. This round compares only its own base and candidate measured with the same script.
+
+第二轮在功能定位文档中记录的 Web JS 为「674.0 KB」，但没有说明测法。本轮只比较用同一脚本测得的本轮基线和候选。
+
+## Type scale experiment / 字阶实验
+
+`interfaces/panel/nsh.json` overrides the Tailwind scale as `[size, lineHeightRatio]`. A throwaway `nsh test` probe measured line boxes:
+
+`interfaces/panel/nsh.json` 以 `[字号, 行高比]` 覆盖 Tailwind 字阶。一次性 `nsh test` 探针测得的行盒高度如下：
+
+| Class / 类 | Before (NSH default) / 之前 | After / 之后 | Measured line box / 实测行盒 |
+|---|---:|---:|---:|
+| `text-2xs` | 10 px | 10 px | 13 px |
+| `text-xs` | 12 px | 11 px | 14 px |
+| `text-sm` | 14 px | 12 px | 16 px |
+| `text-base` | 16 px | 13 px | 18 px |
+| `text-2xl` | 24 px | 20 px | 26 px |
+
+The host text-size preference (`aleph.fontScale`, `desktop/nsh-shell/src/panel_surface/macos.rs:147`) scales the view after the theme resolves sizes, so it composes with the new scale.
+
+宿主的文字大小偏好在主题解析字号之后缩放视图，因此可以叠加在新字阶上。
+
+## Backdrop blur frame cost / 背景模糊帧开销
+
+A throwaway macOS app (release `nsh run --target macos --fps`) drew three panes of `#19234FC7` over the Sunrise-to-Edge gradient and scrolled a 200-row list 6 pt every `requestAnimationFrame` for 900 frames. The same app ran with `backdropFilter: "blur(24px) saturate(1.5)"` and without it.
+
+一次性 macOS 应用在 release 模式下绘制三块 `#19234FC7` 面板，叠在渐变背景上，中栏 200 行列表每帧滚动 6 pt，共 900 帧。同一应用分别在开启和关闭 `blur(24px) saturate(1.5)` 时运行。
+
+| Backdrop / 背景 | Median interval / 中位帧间隔 | p95 | p99 | Max / 最大 | Avg CPU / 平均 CPU | Frames over budget / 超预算帧 |
+|---|---:|---:|---:|---:|---:|---:|
+| `blur(24px) saturate(1.5)` | 16.65 ms | 17.25 ms | 17.49 ms | 26.53 ms | 6.8 % | 0 % |
+| None / 无 | 16.65 ms | 17.26 ms | 17.49 ms | 27.15 ms | 7.2 % | 0 % |
+
+A 15 s `xctrace` *Animation Hitches* recording of the blurred run reported zero hitches. Screenshots with high-contrast text behind the sidebar confirm the filter is drawn: without blur the text shows through at about 22 %; with blur it disappears into a lighter tint. The ladder's first level (24 px) passes the plan's limit (p99 ≤ 1.5 × 16.67 ms = 25 ms), so the Frosted level uses it.
+
+对模糊版本做 15 秒 `xctrace` 卡顿录制，未发现卡顿。在侧栏背后放置高对比文字后截图，确认滤镜确实被绘制：无模糊时文字以约 22% 透出，开启模糊后只剩更亮的色晕。阶梯第一档 24 px 满足计划阈值，因此 Frosted 档采用 24 px。
+
+## Context opening choreography / 上下文展开编排
+
+`qa/panel_altitude/context_opening.sh` appends a bench to `interfaces/panel/App.test.tsx` for one run, presses Context, waits for the request breakdown, closes it, and repeats: 5 warmups, then 30 samples. It runs in the headless `nsh test` runner, the only target that loads the Panel's Rust module (`--target macos` fails with `could not load module 'aleph/panel'`).
+
+该脚本临时向 `App.test.tsx` 追加基准，按下「上下文」、等待请求分项出现、关闭，循环 5 次预热和 30 次采样。它在无界面 `nsh test` 运行器中执行，这是唯一能加载 Panel Rust 模块的目标。
+
+The runner uses a manual clock: a step advances through due timers and animation frames until the app is idle (`docs/dev/architecture.md` in NSH). The number is therefore the time until the opening motion settles, not the time until content appears. The breakdown is visible when `press` returns: the following `waitFor` adds 0.1 ms. The settle time comes from `PanelOverlaySurface`'s spring (`stiffness 420, damping 35`, `interfaces/panel/shell/panelLook.tsx:157`). Removing the trigger's tooltip did not change it.
+
+运行器使用手动时钟，每一步推进到所有到期计时器和动画帧完成、应用空闲为止。所以这个数字是展开动效停稳的时间，不是内容出现的时间。`press` 返回时分项已经可见，随后的 `waitFor` 只多 0.1 ms。停稳时间来自 `PanelOverlaySurface` 的弹簧。去掉触发器的提示后数值不变。
+
+| Run / 轮次 | Samples / 样本 | Median / 中位数 | p95 | Min / 最小 | Max / 最大 |
+|---|---:|---:|---:|---:|---:|
+| 1 | 30 | 584.04 ms | 613.35 ms | 583.99 ms | 621.83 ms |
+| 2 | 30 | 584.07 ms | 600.13 ms | 583.97 ms | 671.31 ms |
+| 3 | 30 | 584.08 ms | 671.56 ms | 583.98 ms | 675.41 ms |
+
+Real time per open-and-close cycle: runs of 35 and 5 cycles took 22.0 / 22.2 s and 3.4 / 3.4 s, so one cycle costs (22.1 − 3.4) / 30 ≈ 0.62 s, matching the virtual time. Round two's 64 ms was measured on a native host with a Gateway and is not comparable.
+
+每轮「打开 + 关闭」的真实耗时约 0.62 s，与虚拟时间一致。第二轮的 64 ms 在原生宿主和 Gateway 上测得，口径不同，不可比较。
