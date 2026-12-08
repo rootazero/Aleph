@@ -179,5 +179,15 @@ async def exercise_native(shell, env, endpoint, out, variant, data):
                     process.kill()
                     await process.wait()
             (out / "native-report.json").write_text(json.dumps(receipts, indent=2) + "\n")
-    assert any(row["direction"] == "request" and row["frame"].get("method") == "trace.get" for row in frames)
-    assert any(row["direction"] == "request" and row["frame"].get("method") == "chat.history" for row in frames)
+    requests = [row["frame"] for row in frames if row["direction"] == "request"]
+    responses = {row["frame"].get("id"): row["frame"] for row in frames
+                 if row["direction"] == "response" and "id" in row["frame"]}
+    for method in ("trace.get", "chat.history"):
+        calls = [request for request in requests if request.get("method") == method]
+        assert len(calls) == 2, (method, "expected one request per width", calls)
+        for request in calls:
+            reply = responses[request["id"]]
+            assert "error" not in reply, reply
+            if method == "chat.history":
+                assert request["params"]["limit"] == 50
+                assert any(message["role"] == "assistant" for message in reply["result"]["messages"])

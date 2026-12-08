@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -84,6 +85,32 @@ def seed_native(endpoint, data, out):
         raise AssertionError(f"native sibling runs did not complete: {tree}")
 
 
+def read_scoped_audit(database, expected):
+    """Select only the expected cross-user read identifiers, without content."""
+    with sqlite3.connect(database) as db:
+        rows = db.execute("SELECT detail FROM security_audit_log WHERE event_type='scoped_content_read' AND actor_user=? AND session_id=?",
+                          (expected["actor"], expected["session_id"])).fetchall()
+    found = set()
+    for (detail,) in rows:
+        method = detail.split(":", 1)[0]
+        if method in expected["methods"] and re.search(rf"\brun {re.escape(expected['run_id'])}(?:\s|$)", detail):
+            found.add(method)
+    return [{"method": method, "actor": expected["actor"], "session_id": expected["session_id"],
+             "run_id": expected["run_id"]} for method in expected["methods"] if method in found]
+
+
+def persist_scoped_audit(aleph, out):
+    expected = json.loads((out / "audit-reads.json").read_text())
+    deadline = time.monotonic() + 10
+    while True:
+        evidence = read_scoped_audit(aleph / "data/security.db", expected)
+        (out / "scoped-content-read.json").write_text(json.dumps(evidence, indent=2) + "\n")
+        if len(evidence) == len(expected["methods"]):
+            return
+        assert time.monotonic() < deadline, f"missing ScopedContentRead methods for {expected['run_id']}"
+        time.sleep(0.1)
+
+
 async def scenario(args, out, root):
     model = DiagnosticsModel()
     async with await asyncio.start_server(model.handle, "127.0.0.1", 0) as model_server:
@@ -158,7 +185,7 @@ max_requests = 4096
                     fixture = {"origin": f"https://127.0.0.1:{port}", "spki": base64.b64encode(hashlib.sha256(der).digest()).decode(),
                                "tickets": tickets, "data": data, "packages": packages, "asset_link": str(assets),
                                "out": str(out), "samples": args.samples, "trace_only": args.trace_only,
-                               "widths": [1100, 390]}
+                               "widths": [1100, 390], "audit_scoped_reads": args.audit_scoped_reads}
                     process = await asyncio.create_subprocess_exec("node", str(Path(__file__).with_name("diagnostics_web.cjs")),
                         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
                         env=dict(os.environ, NODE_PATH=str(args.node_modules)))
@@ -166,6 +193,8 @@ max_requests = 4096
                     (out / "browser.log").write_bytes(output)
                     if process.returncode:
                         raise RuntimeError(f"Chromium runner failed ({process.returncode}); see {out / 'browser.log'}")
+                    if args.audit_scoped_reads:
+                        await asyncio.to_thread(persist_scoped_audit, aleph, out)
                 if args.shell:
                     from diagnostics_native_linux import exercise_native
                     baseline_shell = getattr(args, "baseline_shell", None)
@@ -187,11 +216,14 @@ def main():
         parser.add_argument(f"--{name}", type=Path, required=True)
     for name in ("baseline-web", "final-web", "subagents-provider", "shell", "baseline-shell"):
         parser.add_argument(f"--{name}", type=Path)
+    parser.add_argument("--audit-scoped-reads", action="store_true", help="verify operator reads of a real member run in security.db")
     parser.add_argument("--native-only", action="store_true", help="validate the embedded shell without a Web package")
     parser.add_argument("--samples", type=int, default=6)
     parser.add_argument("--native-variant", choices=("baseline", "final"), default="final")
     parser.add_argument("--trace-only", action="store_true", help="explicitly skip tree seeding; never counts as full acceptance")
     args = parser.parse_args()
+    if args.audit_scoped_reads and (args.trace_only or args.native_only):
+        parser.error("--audit-scoped-reads requires the browser and real member delegation")
     if args.baseline_shell and not args.native_only:
         parser.error("--baseline-shell requires --native-only")
     if args.native_only and (not args.shell or args.trace_only):
@@ -209,7 +241,8 @@ def main():
     out.mkdir(parents=True, exist_ok=False)
     provenance = {"checkout": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
                   "server": str(args.server), "server_sha256": sha256(args.server), "trace_only": args.trace_only,
-                  "native_only": args.native_only, "chromium": os.environ.get("ALEPH_QA_CHROMIUM"),
+                  "native_only": args.native_only, "audit_scoped_reads": args.audit_scoped_reads,
+                  "chromium": os.environ.get("ALEPH_QA_CHROMIUM"),
                   "shell": str(args.shell) if args.shell else None,
                   "shell_sha256": sha256(args.shell) if args.shell else None,
                   "baseline_shell_sha256": sha256(args.baseline_shell) if args.baseline_shell else None,

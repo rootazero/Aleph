@@ -1,9 +1,12 @@
 """Bounded fixture delegation: reruns and tool results must never fan out forever."""
 
 import json
+from pathlib import Path
+import sqlite3
+import tempfile
 import unittest
 
-from diagnostics import DiagnosticsModel
+from diagnostics import DiagnosticsModel, read_scoped_audit
 from diagnostics_fixture import CHILD_TASK, SECOND_CHILD_TASK, ROOT_PROMPT, TRANSCRIPT_TEXT
 
 
@@ -45,6 +48,31 @@ class DiagnosticsModelTests(unittest.IsolatedAsyncioTestCase):
             events = await self.reply(model, task)
             self.assertFalse(any(event.get("content_block", {}).get("type") == "tool_use" for event in events))
             self.assertTrue(any(event.get("delta", {}).get("text") == TRANSCRIPT_TEXT for event in events))
+
+
+class ScopedAuditEvidenceTests(unittest.TestCase):
+    def test_scoped_read_evidence_requires_actor_session_run_and_event(self):
+        expected = {"actor": "operator", "session_id": "member-session", "run_id": "member-run",
+                    "methods": ["trace.list", "trace.get"]}
+        with tempfile.TemporaryDirectory() as root:
+            database = Path(root) / "security.db"
+            with sqlite3.connect(database) as db:
+                db.execute("CREATE TABLE security_audit_log (event_type TEXT, actor_user TEXT, session_id TEXT, detail TEXT)")
+                db.executemany("INSERT INTO security_audit_log VALUES (?,?,?,?)", [
+                    ("scoped_content_read", "someone-else", "member-session", "trace.get: read run member-run"),
+                    ("scoped_content_read", "operator", "another-session", "trace.get: read run member-run"),
+                    ("authority_change", "operator", "member-session", "trace.get: read run member-run"),
+                    ("scoped_content_read", "operator", "member-session", "trace.get: read run member-run-extra"),
+                ])
+            self.assertEqual(read_scoped_audit(database, expected), [])
+            with sqlite3.connect(database) as db:
+                db.executemany("INSERT INTO security_audit_log VALUES (?,?,?,?)", [
+                    ("scoped_content_read", "operator", "member-session", "trace.list: page includes run member-run the caller cannot reach"),
+                    ("scoped_content_read", "operator", "member-session", "trace.get: private content is excluded; read run member-run"),
+                ])
+            evidence = read_scoped_audit(database, expected)
+            self.assertEqual(evidence, [{"method": method, "actor": "operator", "session_id": "member-session",
+                                         "run_id": "member-run"} for method in expected["methods"]])
 
 
 if __name__ == "__main__":
