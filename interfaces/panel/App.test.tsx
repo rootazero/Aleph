@@ -802,10 +802,15 @@ test("Dashboard subagents summarize authorized nodes independently of the filter
     "subagent.tree": () => ({ nodes }),
   }) } });
   await app.press("label:Open subagents");
+  await app.waitFor("All visible sessions");
+  const globalSummary = "3 agents · 2 active · 12 tool calls · max depth 2";
+  await app.waitFor(globalSummary);
+  await app.waitFor("label:Agent depth distribution");
   await app.waitFor("2 agents · 1 active · 4 tool calls · max depth 2");
   await app.waitFor("1 agent · 1 active · 8 tool calls · max depth 1");
   await app.press("Failed");
   await app.waitFor("2 agents · 1 active · 4 tool calls · max depth 2");
+  expect(app.shows(globalSummary)).toBe(true);
   expect(app.shows("Review build")).toBe(false);
   await app.press("label:Show subagent details · Investigate latency");
   await app.waitFor("Branch activity · 2.00 tool calls/s");
@@ -814,7 +819,7 @@ test("Dashboard subagents summarize authorized nodes independently of the filter
   await app.waitFor("No subagents match this filter.");
 });
 
-test("Dashboard subagent transcripts load only on selection and show the Core's authorization result", async () => {
+test("Dashboard subagents read transcripts only on explicit activation and show the Core's authorization result", async () => {
   const root = { node_id: "root", task: "Inspect primary session", root_session: "agent:main:qa",
     child_session: "agent:main:subagent:qa", lifecycle: "completed", tool_count: 0,
     started_at_ms: 1, elapsed_ms: 60, depth: 1, total_tokens: 80 };
@@ -832,14 +837,38 @@ test("Dashboard subagent transcripts load only on selection and show the Core's 
   await app.waitFor(root.task);
   expect(reads).toBe(0);
   await app.press("label:Show subagent details · Inspect primary session");
+  await app.waitFor("Open transcript");
+  expect(reads).toBe(0);
+  await app.press("Open transcript");
   await app.waitFor("Scoped child reply");
   await app.waitFor("80 tokens");
-  await app.press("label:Hide subagent details · Inspect primary session");
-  expect(app.shows("Scoped child reply")).toBe(false);
-  await app.press("label:Show subagent details · Inspect primary session");
+  await app.press("Refresh transcript");
   await app.waitFor("This account cannot read the child transcript.");
   expect(app.shows("Scoped child reply")).toBe(false);
   expect(reads).toBe(2);
+});
+
+test("Dashboard subagents share localized compact detail with the right workspace", async () => {
+  const node = { node_id: "embedded", task: "Embedded inspection", root_session: "s-1", child_session: "child-1",
+    lifecycle: "running", tool_count: 1, started_at_ms: 1, elapsed_ms: 1000, depth: 1 };
+  const app = await openPanel({ width: 1320, storage: { [LAYOUT_KEY]: JSON.stringify({
+    version: 1, order: [], hidden: [], active: { plugin_id: "aleph", tab_id: "terminal" },
+  }) }, host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => ({ revision: 5, declarations: [terminalDeclaration] }),
+    "general_config.get": () => ({ language: "zh-CN" }),
+    "pty.list": () => ({ sessions: [] }),
+    "subagent.tree": () => ({ nodes: [node] }),
+  }) } });
+  await app.waitFor("没有终端会话");
+  await app.waitFor("label:关闭工作区");
+  await app.waitFor(node.task);
+  await app.press(`label:查看子 Agent 详情 · ${node.task}`);
+  await app.waitFor("返回子 Agent 列表");
+  await app.waitFor("打开会话记录");
+  expect(app.shows("id:subagents-list")).toBe(false);
+  expect(rpcCalls(app, "chat.history")).toBe(0);
+  await app.press("返回子 Agent 列表");
+  await app.waitFor(`label:查看子 Agent 详情 · ${node.task}`);
 });
 
 test("Dashboard subagents open Sessions with the subagents' conversation selected", async () => {
