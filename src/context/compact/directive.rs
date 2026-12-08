@@ -6,7 +6,7 @@
 //! all compaction policy lives in `context::compact`; the loop only forwards
 //! its dependencies and branches on the returned [`DirectiveOutcome`].
 
-use crate::context::budget::{ContextBudget, LoopDirective};
+use crate::context::budget::{ContextBudget, LoopDirective, PromptMeasurement};
 use crate::context::compact::compactor::ContextCompactor;
 use crate::context::fabric::runtime::ContextFabricError;
 use crate::context::fabric::{AuthenticatedCaller, ContextFabric};
@@ -21,11 +21,10 @@ use tokio_util::sync::CancellationToken;
 /// Fresh-tail fallback when context budgeting is disabled.
 const NO_BUDGET_FRESH_TAIL: usize = 6;
 
-/// Prepare pressure and invoke preflight without holding the budget lock across
-/// any handler await. Cancellation is fatal; other errors preserve native
-/// fail-soft turn semantics.
+/// Run preflight, then publish and evaluate pressure for the resulting prompt.
+/// Retain the raw estimate only when preflight proves it left the prompt intact.
 #[allow(clippy::too_many_arguments)]
-pub async fn preflight(
+pub(crate) async fn prepare_turn(
     fabric: Option<&ContextFabric>,
     budget: Option<&Arc<Mutex<ContextBudget>>>,
     messages: &mut Vec<UnifiedMessage>,
@@ -34,10 +33,11 @@ pub async fn preflight(
     transient_tail: usize,
     session_id: &SessionId,
     cancel: &CancellationToken,
-) -> Result<(), ContextFabricError> {
+) -> Result<Option<(LoopDirective, PromptMeasurement)>, ContextFabricError> {
     if cancel.is_cancelled() {
         return Err(ContextFabricError::Cancelled);
     }
+    let mut measurement = None;
     let result: Result<(), ContextFabricError> = async {
         // 2a. Preflight cheap passes (hermes-inspired). Run BEFORE the budget
         // check so token-saving transforms — tool_result pruning + historical
@@ -61,7 +61,10 @@ pub async fn preflight(
             let (pressure, fresh_tail) = match budget {
                 Some(budget) => {
                     let guard = budget.lock().await;
-                    let pressure = guard.peek_pressure(messages, system_prompt, budget_tool_tokens);
+                    let measured =
+                        guard.measure_prompt(messages, system_prompt, budget_tool_tokens);
+                    let pressure = guard.pressure_from(&measured);
+                    measurement = Some(measured);
                     (pressure, guard.fresh_tail_count())
                 }
                 None => (
@@ -93,6 +96,9 @@ pub async fn preflight(
                     Some(cancel),
                 )
                 .await?;
+            if !outcome.prompt_unchanged {
+                measurement = None;
+            }
             let freed = outcome.tokens_freed;
             if freed > 0 {
                 tracing::debug!(
@@ -114,14 +120,27 @@ pub async fn preflight(
         Ok(())
     }
     .await;
+    if cancel.is_cancelled() {
+        return Err(ContextFabricError::Cancelled);
+    }
     match result {
-        Err(ContextFabricError::Cancelled) => Err(ContextFabricError::Cancelled),
+        Err(ContextFabricError::Cancelled) => return Err(ContextFabricError::Cancelled),
         Err(e) => {
             tracing::warn!(?session_id, error = %e, "context preflight failed; continuing");
-            Ok(())
+            measurement = None;
         }
-        Ok(()) => Ok(()),
+        Ok(()) => {}
     }
+    let Some(budget) = budget else {
+        return Ok(None);
+    };
+    let mut guard = budget.lock().await;
+    if cancel.is_cancelled() {
+        return Err(ContextFabricError::Cancelled);
+    }
+    let measured =
+        guard.reuse_measurement(measurement, messages, system_prompt, budget_tool_tokens);
+    Ok(Some((guard.before_turn_measured(&measured), measured)))
 }
 
 /// Authenticate exclusively from the host's resolved session, never a plugin

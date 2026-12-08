@@ -90,7 +90,7 @@ pub use runtime::{
 };
 
 #[cfg(test)]
-mod runtime_task3_tests;
+pub(crate) mod runtime_task3_tests;
 
 #[cfg(test)]
 mod lifecycle_tests;
