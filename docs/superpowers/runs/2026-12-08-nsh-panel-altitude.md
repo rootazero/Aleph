@@ -157,3 +157,32 @@ Test: `App.test.tsx` "the sidebar lies flush on the ground and the main pane flo
 | ![Cloud Line flush](2026-12-08-nsh-panel-altitude/task3b-cloudline.jpg) | ![Andromeda flush](2026-12-08-nsh-panel-altitude/task3b-andromeda.jpg) |
 
 Verification / 验证：full `nsh test .` 612 / 613, the one failure `tests::set_appearance_rejects_unknown_axis` asserted the raw Orion Nebula stop and now compares the whole theme with `theme_tokens`, passing on rerun; `cargo test --lib` shared_ui_logic 397 passed, interfaces/panel 22 passed; `cargo clippy --lib --tests` clean for `appearance.rs`; `just panel-tsx-bundle` built.
+
+## Task 4: type scale and 28 px controls / 第 4 步：字阶与 28 px 控件
+
+The one-step-smaller scale (`interfaces/panel/nsh.json` `tailwind.fontSize`, from Task 1) now meets the controls. `PanelAction` and `panelInputClass` use `min-h-7` on the desktop and keep `min-h-11` under `touchLayout()`; the four hand-written `min-h-8` rows (select items, composer choices, the Discord channel row) follow. `PANEL_HEADING` gains `tracking-tight`, and the Settings overview and pairing headings, which wrote `text-2xl font-bold` by hand, now use it. `DENSITY_CLASSES` already matched the plan (`py-1` / `py-1.5` / `py-2`): a 16 px line plus `py-1.5` is exactly 28 px at the default density, so it is unchanged.
+
+更小一级的字阶（Task 1 写入 `nsh.json`）现在与控件高度对齐：桌面 `PanelAction` 与输入框为 `min-h-7`，触控布局保留 `min-h-11`；四处手写 `min-h-8` 一并改为 28 px。`PANEL_HEADING` 加 `tracking-tight`，设置概览与配对页原先手写的 `text-2xl font-bold` 改用它。密度表已符合计划，默认密度下 16 px 行高加 `py-1.5` 正好 28 px，未改。
+
+| Measure / 度量 | Before / 前 | After / 后 |
+|---|---:|---:|
+| Desktop `PanelAction` height / 桌面按钮高度 | 32 px | 28 px |
+| Touch `PanelAction` height / 触控按钮高度 | 44 px | 44 px |
+| Page heading / 页面标题 | 20 px bold, two styles / 两种写法 | 20 px semibold tight, one constant / 一个常量 |
+| `min-h-8` outside tests / 测试外 `min-h-8` | 5 | 0 |
+
+### Bug found by the dark screenshot / 深色截图发现的缺陷
+
+Every `<Text>` that names no colour (Settings overview actions, help links, most `PanelAction` labels) drew black, because NSH text colour inherits and nothing above it set one: near-invisible on every dark altitude. Instead of adding `text-foreground` to each text, the Shell root now sets it once, so a text without a colour reads as body text in either scheme and this cannot recur on any page under the Shell. Test: "text without its own colour follows the theme foreground in both schemes" (the help link's resolved colour equals the heading's in dark and light).
+
+所有未指定颜色的 `<Text>`（设置概览的操作、帮助链接、大部分按钮文字）在深色主题下画成黑色，几乎不可见：NSH 文字颜色继承父级，而上层没有设置。修复方式不是逐个补 `text-foreground`，而是在 Shell 根视图设置一次，Shell 下任何页面都不会再出现这类问题。测试比对帮助链接与标题在深浅两种外观下的实际颜色。
+
+`nsh run` 的开发宿主不实现 `aleph.fontScale`（外观页显示「此平台不支持调整字号」），所以「特大」字号只能在打包的 Aleph 应用中截图验收。/ The development host does not implement `aleph.fontScale`, so the Largest size is verified in the packaged app only.
+
+Tests: `App.test.tsx` "panel actions are 28 px tall on the desktop and 44 px under touch layout" (the clear-conversation dialog, macOS 1024 px and web 390 px).
+
+| Settings, Andromeda / 设置（仙女座） | Appearance, Cloud Line / 外观（云线） |
+|---|---|
+| ![Settings dark](2026-12-08-nsh-panel-altitude/t4-settings-dark.jpg) | ![Appearance light](2026-12-08-nsh-panel-altitude/t4-appearance-light.jpg) |
+
+Verification / 验证：full `nsh test .` 615 / 615 (8 m 54 s), including both new tests.

@@ -1788,6 +1788,21 @@ test("desktop Teams uses the workbench sidebar and keeps the compact page menu",
   await app.waitFor(navigation, { state: "gone" });
 });
 
+test("text without its own colour follows the theme foreground in both schemes", async () => {
+  const app = await openPanel({ colorScheme: "dark", host: { handlers: gateway({ "general_config.get": () => ({ language: "en" }) }) } });
+  await openModuleTab(app, "Chat");
+  await app.press("label:Chat tools and pages");
+  await app.press("label:More: Settings");
+  await app.waitFor("Documentation");
+  // The heading sets `text-foreground` itself; the help link sets nothing.
+  const color = (text: string) => app.spanStyle(text).color.toUpperCase();
+  await app.waitUntil(() => color("Documentation") === color("Settings overview"));
+  const dark = color("Documentation");
+  await app.setColorScheme("light");
+  await app.waitUntil(() => color("Documentation") !== dark);
+  expect(color("Documentation")).toBe(color("Settings overview"));
+});
+
 test("settings opens the overview and mounts only the selected form", async () => {
   const app = await openPanel({ host: { handlers: gateway({
     "providers.list": () => ({ providers: [{ enabled: true, has_api_key: true }] }),
@@ -12891,6 +12906,17 @@ test("desktop composer exports and confirms clearing history without losing its 
   expect(rpcParams(app, "chat.clear")).toEqual([{ session_key: "s-1" }]);
   await app.press("Send");
   expect(rpcParams(app, "chat.send")[0]).toMatchObject({ session_key: "s-1", message: "Keep this draft" });
+});
+
+test("panel actions are 28 px tall on the desktop and 44 px under touch layout", async () => {
+  for (const [options, height] of [[{}, 28], [{ platform: "web", width: 390 }, 44]] as const) {
+    const app = await openChat(chatGateway().handlers, options);
+    await app.press("label:Conversation actions");
+    await app.press("label:Clear conversation history");
+    await app.waitFor("Confirm clear");
+    expect(app.layout("id:clear-conversation-confirm")?.height).toBe(height);
+    expect(app.layout("id:clear-conversation-cancel")?.height).toBe(height);
+  }
 });
 
 test("desktop composer opens projects from the single working-directory control", async () => {

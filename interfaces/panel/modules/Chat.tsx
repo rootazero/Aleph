@@ -1715,8 +1715,8 @@ export function Chat(props: {
             ? "清空本会话的消息记录。此操作无法撤销。"
             : "This permanently clears the messages in this conversation."}</Text>
           <View class="flex-row justify-end gap-2">
-            <PanelAction tone="quiet" onPress={() => confirmingClear.set(false)}><Text>{chinese() ? "取消" : "Cancel"}</Text></PanelAction>
-            <PanelAction tone="danger" disabled={!canSend()} onPress={() => void clearConversation()}>
+            <PanelAction tone="quiet" testID="clear-conversation-cancel" onPress={() => confirmingClear.set(false)}><Text>{chinese() ? "取消" : "Cancel"}</Text></PanelAction>
+            <PanelAction tone="danger" testID="clear-conversation-confirm" disabled={!canSend()} onPress={() => void clearConversation()}>
               <Text class="text-destructive">{chinese() ? "确认清空" : "Confirm clear"}</Text>
             </PanelAction>
           </View>

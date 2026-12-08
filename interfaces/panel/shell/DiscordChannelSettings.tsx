@@ -115,7 +115,7 @@ export function DiscordChannelSettings(props: {
       <Each of={channels() ?? []} key={item => item.channel_id_text}>{item => {
         const checked = () => props.allowedChannels().includes(item().channel_id_text);
         return <Checkbox accessibilityLabel={item().name} checked={checked()} disabled={disabled()} onChange={({ checked }) => selectChannel(item().channel_id_text, checked)}
-          class="min-h-8 flex-row items-center gap-2 rounded-(--radius) focus-visible:outline focus-visible:outline-ring disabled:opacity-40"
+          class="min-h-7 flex-row items-center gap-2 rounded-(--radius) focus-visible:outline focus-visible:outline-ring disabled:opacity-40"
           indicatorClass="size-4 items-center justify-center rounded-sm border border-border checked:border-primary checked:bg-primary"
           indicator={<View accessibilityElementsHidden={true}><Text class="text-xs text-primary-foreground">{checked() ? "✓" : ""}</Text></View>}>
           <Text>{item().name}</Text>
