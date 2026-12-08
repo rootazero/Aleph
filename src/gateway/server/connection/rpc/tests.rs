@@ -1126,6 +1126,85 @@ async fn checked_graph_writes_require_a_bound_caller_and_key() {
 }
 
 #[tokio::test]
+async fn panel_team_creation_replays_only_the_same_roster_for_a_bound_user() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let method = "teams.create_from_roster";
+    let alice = peer("alice");
+    let bob = peer("bob");
+    let bound = bound_tests::bind(&alice).await;
+    let other = bound_tests::bind(&bob).await;
+    let hits = Arc::new(AtomicUsize::new(0));
+    let mut handlers = HandlerRegistry::new();
+    handlers.register(method, {
+        let hits = hits.clone();
+        move |req| {
+            let hit = hits.fetch_add(1, Ordering::SeqCst) + 1;
+            Box::pin(async move { JsonRpcResponse::success(req.id, json!({"team_id": hit})) })
+        }
+    });
+    let executor = executor(handlers, Arc::new(RateLimiter::new(Default::default())));
+    let request = |id, member| {
+        JsonRpcRequest::with_id(
+            method,
+            Some(json!({"leader_id": "main", "member_ids": [member], "idempotency_key": "key"})),
+            json!(id),
+        )
+    };
+
+    assert_eq!(
+        invoke(&executor, &bound, request(1, "writer")).await["result"]["team_id"],
+        1
+    );
+    let replay = invoke(&executor, &bound, request(2, "writer")).await;
+    assert_eq!(replay["result"]["team_id"], 1);
+    assert_eq!(replay["id"], 2);
+    assert!(invoke(&executor, &alice, request(3, "writer"))
+        .await
+        .get("error")
+        .is_some());
+    assert_eq!(
+        invoke(&executor, &bound, request(4, "reviewer")).await["error"]["code"],
+        INVALID_PARAMS
+    );
+    assert_eq!(
+        invoke(&executor, &other, request(5, "writer")).await["result"]["team_id"],
+        2
+    );
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn panel_queue_mutations_require_a_key_and_replay_in_the_queue() {
+    let caller = peer("alice").snapshot().await.unwrap();
+    for method in [
+        "chat.queue.withdraw",
+        "chat.queue.recovery.ack",
+        "teams.create_from_roster",
+    ] {
+        for params in [None, Some(json!({"idempotency_key": " "}))] {
+            let req = JsonRpcRequest::with_id(method, params, json!(1));
+            assert_eq!(
+                prepare(&req, &caller, false)
+                    .err()
+                    .unwrap()
+                    .error
+                    .unwrap()
+                    .code,
+                IDEMPOTENCY_KEY_REQUIRED
+            );
+        }
+    }
+    for method in ["chat.queue.withdraw", "chat.queue.recovery.ack"] {
+        let req =
+            JsonRpcRequest::with_id(method, Some(json!({"idempotency_key": "key"})), json!(1));
+        let plan = prepare(&req, &caller, false).unwrap();
+        assert_eq!(plan.lane, Lane::Mutate);
+        assert!(plan.key.is_none());
+    }
+}
+
+#[tokio::test]
 async fn ordinary_rpc_uses_one_inflight_slot() {
     let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let release = Arc::new(Notify::new());

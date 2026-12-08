@@ -200,6 +200,7 @@ pub(super) const V1_METHODS: &[&str] = &[
     "exec.grant.revoke",
     "teams.list",
     "teams.list_templates",
+    "teams.create_from_roster",
     "teams.create_from_template",
     "teams.disband",
     "teams.delete",
@@ -348,6 +349,9 @@ pub(super) const V1_METHODS: &[&str] = &[
     aleph_protocol::memory_graph::GRAPH_NODE_DETAIL_METHOD,
     aleph_protocol::memory_graph::GRAPH_MUTATE_NOTE_METHOD,
     "chat.history",
+    "chat.queue.withdraw",
+    "chat.queue.recovery.read",
+    "chat.queue.recovery.ack",
     "canvas.list",
     "canvas.get",
     "canvas.asset.put_chunk",
@@ -500,6 +504,7 @@ fn v1_teams_surface_is_exact_and_keeps_generic_tool_invocation_closed() {
 
     for method in [
         "teams.list_templates",
+        "teams.create_from_roster",
         "teams.create_from_template",
         "teams.disband",
         "teams.delete",
@@ -519,6 +524,25 @@ fn v1_teams_surface_is_exact_and_keeps_generic_tool_invocation_closed() {
             "{method}"
         );
     }
+}
+
+#[cfg(test)]
+#[test]
+fn v1_chat_queue_controls_use_waiting_only_methods() {
+    use crate::gateway::{lane::Lane, protocol::JsonRpcRequest};
+
+    for method in ["chat.queue.withdraw", "chat.queue.recovery.ack"] {
+        assert!(v1_request_mounted(&JsonRpcRequest::notification(
+            method, None
+        )));
+        assert_eq!(Lane::for_method(method), Lane::Mutate);
+    }
+    let read = "chat.queue.recovery.read";
+    assert!(v1_request_mounted(&JsonRpcRequest::notification(
+        read, None
+    )));
+    assert_eq!(Lane::for_method(read), Lane::Query);
+    assert!(!v1_mounted("chat.queue.cancel_run"));
 }
 
 #[cfg(test)]

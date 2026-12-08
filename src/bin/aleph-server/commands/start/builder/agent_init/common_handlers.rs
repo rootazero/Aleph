@@ -225,6 +225,34 @@ pub(super) fn register_common_handlers(
         async move { chat_handlers::handle_history(req, manager, runs).await }
     });
 
+    let queue_sessions = session_store.clone();
+    let queue_runs = run_manager.clone();
+    server
+        .handlers_mut()
+        .register("chat.queue.withdraw", move |req| {
+            let sessions = queue_sessions.clone();
+            let runs = queue_runs.clone();
+            async move { chat_handlers::handle_queue_withdraw(req, sessions, runs).await }
+        });
+    let queue_sessions = session_store.clone();
+    let queue_runs = run_manager.clone();
+    server
+        .handlers_mut()
+        .register("chat.queue.recovery.read", move |req| {
+            let sessions = queue_sessions.clone();
+            let runs = queue_runs.clone();
+            async move { chat_handlers::handle_queue_recovery_read(req, sessions, runs).await }
+        });
+    let queue_sessions = session_store.clone();
+    let queue_runs = run_manager.clone();
+    server
+        .handlers_mut()
+        .register("chat.queue.recovery.ack", move |req| {
+            let sessions = queue_sessions.clone();
+            let runs = queue_runs.clone();
+            async move { chat_handlers::handle_queue_recovery_ack(req, sessions, runs).await }
+        });
+
     let sm_clear = session_store.clone();
     server.handlers_mut().register("chat.clear", move |req| {
         let manager = sm_clear.clone();

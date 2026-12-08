@@ -666,7 +666,9 @@ async fn validate_live(
     };
     if matches!(
         method,
-        aleph_protocol::memory_graph::GRAPH_MUTATE_NOTE_METHOD | "memory.delete"
+        aleph_protocol::memory_graph::GRAPH_MUTATE_NOTE_METHOD
+            | "memory.delete"
+            | "teams.create_from_roster"
     ) && peer.bound.is_none()
     {
         return Err(viewer_denied_response(id));

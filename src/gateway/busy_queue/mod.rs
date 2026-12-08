@@ -78,6 +78,7 @@ pub(crate) mod deliver;
 /// Doc: the module header carries the four tombstone arms and the
 /// duplicate-over-loss contract.
 pub mod durable;
+pub mod recovery;
 mod spawn;
 
 pub use config::BusyQueueConfig;
@@ -162,6 +163,10 @@ fn panel_attachments_fit<'a>(
 /// waiter on this session parks on.
 #[derive(Default)]
 struct Lane {
+    // Recoveries stay available after the last worker exits.
+    recovery: recovery::RecoveryStore,
+    // The configured waiting-item limit also bounds unclaimed Panel drafts.
+    panel_capacity: usize,
     /// Tickets in arrival order; the front one may attempt delivery.
     tickets: VecDeque<Ticket>,
     /// Fires on slot-free, on ticket departure, and on cancellation. Shared by
@@ -272,6 +277,7 @@ pub(crate) fn register_panel_draft(
         0
     };
     let waiting = lane.tickets.iter().filter(|t| !t.cancelled).count();
+    lane.panel_capacity = max_per_session;
     if waiting - replace_count >= max_per_session {
         return Err("The chat queue is full. Your draft was not sent.");
     }
@@ -543,7 +549,7 @@ pub fn mark_admitted(session_key: &str, run_id: &str) {
             return;
         }
         let wake = Arc::clone(&lane.wake);
-        if lane.tickets.is_empty() {
+        if lane.tickets.is_empty() && lane.recovery.is_empty() {
             map.remove(session_key);
         }
         wake
@@ -946,8 +952,8 @@ impl Drop for TicketGuard {
     fn drop(&mut self) {
         // Leaving the lane promotes whoever is behind us, so wake them. A
         // ticket already withdrawn by `mark_admitted` simply finds nothing to
-        // remove. Removes the lane entirely once empty, so idle sessions leak
-        // nothing (and a later arrival gets a fresh, uncancelled ticket).
+        // remove. A lane without recovery data or replay receipts can be removed
+        // once empty; retained recovery state follows the Core process lifetime.
         let wake = {
             let mut map = lock();
             let Some(lane) = map.get_mut(&self.session_key) else {
@@ -955,7 +961,7 @@ impl Drop for TicketGuard {
             };
             lane.tickets.retain(|t| t.id != self.ticket);
             let wake = Arc::clone(&lane.wake);
-            if lane.tickets.is_empty() {
+            if lane.tickets.is_empty() && lane.recovery.is_empty() {
                 map.remove(&self.session_key);
             }
             wake

@@ -18,6 +18,8 @@ use crate::teams::member_provision::{
 use crate::teams::{NewTeam, NewTeamMember, TeamStore};
 use crate::tools::AlephTool;
 
+use crate::gateway::handlers::tools_invoke::{validate_roster_agents, RosterCreateArgs};
+
 // =============================================================================
 // Inline agent creation spec
 // =============================================================================
@@ -146,6 +148,32 @@ pub struct TeamCreateTool {
 }
 
 impl TeamCreateTool {
+    pub(crate) async fn execute_from_roster(
+        &self,
+        args: RosterCreateArgs,
+    ) -> Result<serde_json::Value> {
+        validate_roster_agents(&self.registry, &args).await?;
+        let name = args.team_name.as_deref().unwrap_or("").trim();
+        let auto_name = name.is_empty();
+        let team = self
+            .store
+            .create_team_with_members(
+                NewTeam {
+                    name: if auto_name {
+                        format!("Chat {}", uuid::Uuid::new_v4())
+                    } else {
+                        name.to_owned()
+                    },
+                    description: String::new(),
+                    leader_id: args.leader_id,
+                },
+                &args.member_ids,
+                auto_name,
+            )
+            .await?;
+        Ok(serde_json::json!({"team_id": team.id}))
+    }
+
     /// The agent acting in THIS call — the identity of the running turn, not
     /// the one this tool was constructed with. See [`acting_agent_id`].
     fn actor(&self) -> String {

@@ -25,6 +25,7 @@ pub(super) struct RpcPlan {
     lane: Lane,
     pub(super) key: Option<String>,
     note_mutation: Option<NoteMutationReplay>,
+    roster_fingerprint: Option<[u8; 32]>,
 }
 
 struct NoteMutationReplay {
@@ -84,6 +85,12 @@ pub(super) fn prepare(
 ) -> Result<RpcPlan, Box<JsonRpcResponse>> {
     const SEP: char = '\u{1f}';
     let is_note_mutation = req.method == GRAPH_MUTATE_NOTE_METHOD;
+    let is_roster_creation = req.method == "teams.create_from_roster";
+    let is_queue_mutation = matches!(
+        req.method.as_str(),
+        "chat.queue.withdraw" | "chat.queue.recovery.ack"
+    );
+    let requires_stable_key = is_note_mutation || is_roster_creation || is_queue_mutation;
     // Desktop owns deduplication and settlement by (session_id, request_id).
     // Caching a pending receipt at the transport would hide later settlement.
     let uses_desktop_receipt = req.method == DESKTOP_ACT_METHOD;
@@ -92,7 +99,7 @@ pub(super) fn prepare(
         .as_ref()
         .and_then(|params| params.get("idempotency_key"))
         .and_then(serde_json::Value::as_str)
-        .filter(|key| !uses_desktop_receipt && (!is_note_mutation || !key.trim().is_empty()));
+        .filter(|key| !uses_desktop_receipt && (!requires_stable_key || !key.trim().is_empty()));
     // Prevent a raw key from forging another principal/method's slot.
     if raw_key.is_some_and(|key| key.contains(SEP)) {
         return Err(Box::new(JsonRpcResponse::error(
@@ -109,7 +116,7 @@ pub(super) fn prepare(
     });
     let lane = Lane::for_method(&req.method);
     let needs_gateway_key = lane.needs_idempotency() && !uses_desktop_receipt;
-    if (is_note_mutation || require_key && needs_gateway_key) && key.is_none() {
+    if (requires_stable_key || require_key && needs_gateway_key) && key.is_none() {
         warn!(method = %req.method, %lane, "Rejecting mutating RPC without a required idempotency_key");
         return Err(Box::new(JsonRpcResponse::error_with_data(
             req.id.clone(),
@@ -141,10 +148,24 @@ pub(super) fn prepare(
     } else {
         None
     };
+    let roster_fingerprint = if is_roster_creation {
+        let payload = serde_json::to_vec(&req.params).map_err(|_| {
+            Box::new(JsonRpcResponse::error(
+                req.id.clone(),
+                INVALID_PARAMS,
+                "Invalid roster creation request",
+            ))
+        })?;
+        Some(Sha256::digest(payload).into())
+    } else {
+        None
+    };
     Ok(RpcPlan {
         lane,
-        key,
+        // Queue mutations replay inside Core after the live ownership check.
+        key: if is_queue_mutation { None } else { key },
         note_mutation,
+        roster_fingerprint,
     })
 }
 
@@ -195,10 +216,20 @@ impl RpcExecutor {
         }) else {
             return dispatch().await;
         };
-        let acquisition = match &plan.note_mutation {
-            Some(operation) => self
-                .idempotency
-                .try_acquire_for_payload(&key, operation.fingerprint),
+        if plan.roster_fingerprint.is_some()
+            && dispatch::revalidate_peer(peer, &req.method, start)
+                .await
+                .is_none()
+        {
+            return dispatch::viewer_denied_response(req.id.clone());
+        }
+        let fingerprint = plan
+            .note_mutation
+            .as_ref()
+            .map(|operation| operation.fingerprint)
+            .or(plan.roster_fingerprint);
+        let acquisition = match fingerprint {
+            Some(fingerprint) => self.idempotency.try_acquire_for_payload(&key, fingerprint),
             None => self.idempotency.try_acquire(&key),
         };
         let value = match acquisition {

@@ -559,6 +559,9 @@ pub const SCOPED_METHODS: &[(&str, Treatment)] = &[
     ("chat.send", Treatment::KeyChecked),
     ("chat.abort", Treatment::KeyChecked),
     ("chat.history", Treatment::KeyChecked),
+    ("chat.queue.withdraw", Treatment::KeyChecked),
+    ("chat.queue.recovery.read", Treatment::KeyChecked),
+    ("chat.queue.recovery.ack", Treatment::KeyChecked),
     ("chat.models.list", Treatment::OrgShared),
     (
         aleph_protocol::chat_transcript::CHAT_TRANSCRIPT_DETAILS_METHOD,
@@ -680,6 +683,8 @@ pub const SCOPED_METHODS: &[(&str, Treatment)] = &[
     // --- teams.* (see the module doc's `teams.*` section) ---
     ("teams.list", Treatment::ListFiltered),
     ("teams.snapshot.list", Treatment::ListFiltered),
+    // Creation checks the caller’s admission to every selected agent.
+    ("teams.create_from_roster", Treatment::KeyChecked),
     ("teams.get", Treatment::KeyChecked),
     ("teams.rename", Treatment::KeyChecked),
     ("teams.disband", Treatment::KeyChecked),

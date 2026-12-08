@@ -34,6 +34,7 @@ pub(super) async fn init_tool_catalog(
     facade: Option<Arc<alephcore::capability::zahir_facade::ZahirFacade>>,
     capability_policy: Arc<alephcore::capability::policy::PolicyEngine>,
     event_bus: Arc<alephcore::gateway::event_bus::GatewayEventBus>,
+    runtime_agents: Option<Arc<alephcore::gateway::agent_instance::AgentRegistry>>,
 ) -> Arc<alephcore::tool_metadata::ToolCatalog> {
     use alephcore::executor::BUILTIN_TOOL_DEFINITIONS;
 
@@ -304,6 +305,40 @@ pub(super) async fn init_tool_catalog(
                                 team_id: team_id.to_owned(),
                                 change: alephcore::gateway::events::ChangeKind::Created,
                             });
+                        }
+                        response
+                    }
+                });
+        }
+        if let Some(runtime_agents) = runtime_agents {
+            let registry = reg.clone();
+            let policy = capability_policy.clone();
+            let event_bus = event_bus.clone();
+            server
+                .handlers_mut()
+                .register("teams.create_from_roster", move |req| {
+                    let registry = registry.clone();
+                    let agents = runtime_agents.clone();
+                    let policy = policy.clone();
+                    let event_bus = event_bus.clone();
+                    async move {
+                        let response =
+                            alephcore::gateway::handlers::tools_invoke::handle_create_from_roster(
+                                req, registry, agents, policy,
+                            )
+                            .await;
+                        if let Some(team_id) = response
+                            .result
+                            .as_ref()
+                            .and_then(|v| v.get("team_id"))
+                            .and_then(serde_json::Value::as_str)
+                        {
+                            let _ = event_bus.publish_frame(
+                                &alephcore::gateway::events::GatewayEventFrame::TeamChanged {
+                                    team_id: team_id.to_owned(),
+                                    change: alephcore::gateway::events::ChangeKind::Created,
+                                },
+                            );
                         }
                         response
                     }

@@ -307,6 +307,17 @@ pub trait ExecutionAdapter: Send + Sync {
         false
     }
 
+    async fn withdraw_panel_draft(
+        &self,
+        _session: &crate::routing::session_key::SessionKey,
+        _issuer: &str,
+        _run_id: &str,
+        _action: crate::gateway::busy_queue::recovery::WithdrawAction,
+        _key: &str,
+    ) -> Result<serde_json::Value, &'static str> {
+        Err("Chat queue is unavailable")
+    }
+
     /// Opt in only if `execute_chat_run` consumes this handle through admission and execution.
     fn chat_run_cancellation(&self) -> Option<ChatRunCancellation> {
         None

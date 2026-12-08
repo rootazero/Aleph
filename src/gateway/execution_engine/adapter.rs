@@ -82,6 +82,18 @@ where
         true
     }
 
+    async fn withdraw_panel_draft(
+        &self,
+        session: &crate::routing::session_key::SessionKey,
+        issuer: &str,
+        run_id: &str,
+        action: crate::gateway::busy_queue::recovery::WithdrawAction,
+        key: &str,
+    ) -> Result<serde_json::Value, &'static str> {
+        self.withdraw_panel_draft(session, issuer, run_id, action, key)
+            .await
+    }
+
     fn chat_run_cancellation(&self) -> Option<ChatRunCancellation> {
         Some(ChatRunCancellation::default())
     }
