@@ -104,10 +104,12 @@ async def connect(ws, name):
     return reply
 
 
-async def send(ws, rid, message, session_key=None):
+async def send(ws, rid, message, session_key=None, *, attachments=None):
     params = {"message": message, "channel": CHANNEL}
     if session_key:
         params["session_key"] = session_key
+    if attachments:
+        params["attachments"] = attachments
     reply, frames = await call(ws, rid, "chat.send", params)
     if "error" in reply:
         print(f"  chat.send rejected: {json.dumps(reply['error'])[:300]}")
@@ -461,6 +463,11 @@ async def history():
     payload = ("上下文重放. Rust `const ITEMS: [usize; 3] = [1, 2, 3];`\n" * 60).rstrip()
     turns = int(os.environ.get("QA_HISTORY_TURNS", "12"))
     assert turns > 0
+    image = None
+    if os.environ.get("QA_HISTORY_IMAGE") == "1":
+        image = {"name": "pixel.png", "mime_type": "image/png", "data": (
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jvlkAAAAASUVORK5CYII="
+        )}
     started = []
     async with websockets.connect(URL, max_size=None) as ws:
         await connect(ws, "qa-context-history")
@@ -470,7 +477,8 @@ async def history():
             if turn == turns:
                 seed_rows, seed_payload_bytes = seed_footprint()
             started.append(time.monotonic_ns())
-            key, _ = await send(ws, 2 + turn, f"{marker}\n{payload}", key)
+            key, _ = await send(ws, 2 + turn, f"{marker}\n{payload}", key,
+                                attachments=[image] if image and turn == 1 else None)
             if not check(key, f"history turn {turn} accepted"):
                 return
             ok, runs = await wait_runs(turn + 1)
@@ -487,6 +495,12 @@ async def history():
     if not check(all(f"QA history turn {i:03d}:" in messages for i in range(turns + 1)),
                  "provider received all history markers"):
         return
+    if image:
+        image_sources = [block.get("source") for message in req["body"]["messages"]
+                         for block in message["content"] if isinstance(block, dict)
+                         and block.get("type") == "image"]
+        check(image_sources == [{"type": "base64", "media_type": "image/png", "data": image["data"]}],
+              "provider replay contains the exact image bytes once")
     summarizer_system = "You are a precise summarizer."
     summaries = [r["body"]["messages"] for r in all_requests
                  if summarizer_system in json.dumps(r["body"].get("system"))]
