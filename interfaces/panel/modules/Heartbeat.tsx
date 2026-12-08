@@ -5,6 +5,7 @@ import { PANEL_CONTROL } from "../shell/panelLook";
 import { HOST_UNAVAILABLE, type PanelSdk, RpcError } from "../shell/sdk";
 import { HeartbeatEditor, type HeartbeatTask } from "./HeartbeatEditor";
 import { ScheduledTaskWorkspace } from "./ScheduledTaskWorkspace";
+import { taskDeliveryLabel, taskTriggerLabel } from "./scheduledTaskLabels";
 import { watchScheduledChanges } from "./watchScheduledChanges";
 
 type HeartbeatMutation = "create" | "update" | "toggle" | "wake" | "delete";
@@ -13,6 +14,10 @@ type Editor = { initial: HeartbeatTask | null };
 type HeartbeatRun = {
   id: string;
   created_at: number;
+  started_at?: number | null;
+  ended_at?: number | null;
+  l1_duration_ms?: number | null;
+  l2_duration_ms?: number | null;
   trigger_source: string;
   l1_status: string;
   l2_status?: string | null;
@@ -22,6 +27,10 @@ type HeartbeatRun = {
 
 export function Heartbeat(props: { sdk: PanelSdk; chinese?: () => boolean }) {
   const { sdk } = props;
+  const chinese = () => props.chinese?.() ?? false;
+  const t = (english: string, zh: string) => chinese() ? zh : english;
+  const stateLabel = (entry: HeartbeatTask) => entry.state.running_at_ms != null ? t("Running", "运行中")
+    : entry.enabled ? t("Enabled", "已启用") : t("Disabled", "已停用");
   const tasks = signal<HeartbeatTask[]>([]);
   const selected = signal<string | null>(null);
   const detailOpen = signal(false);
@@ -94,17 +103,19 @@ export function Heartbeat(props: { sdk: PanelSdk; chinese?: () => boolean }) {
     loadError.set(false);
     try {
       const reply = await sdk.invoke("heartbeat.list") as { tasks?: HeartbeatTask[] } | null;
-      if (!active() || request !== listRequest) return;
+      if (!active() || request !== listRequest) return null;
       if (!Array.isArray(reply?.tasks)) throw new Error();
       tasks.set(reply.tasks);
       const snapshot = reply.tasks.find((entry) => entry.id === selected());
       if (snapshot) await openTask(snapshot.id, snapshot);
       else clearDetail();
+      return active() && request === listRequest && !loadError() ? reply.tasks : null;
     } catch {
-      if (!active() || request !== listRequest) return;
+      if (!active() || request !== listRequest) return null;
       tasks.set([]);
       clearDetail();
       loadError.set(true);
+      return null;
     } finally {
       if (active() && request === listRequest) loading.set(false);
       flushChanges();
@@ -138,11 +149,21 @@ export function Heartbeat(props: { sdk: PanelSdk; chinese?: () => boolean }) {
         status.set({ error: true, message: "Could not confirm the Heartbeat operation. Refresh before retrying." });
         return;
       }
-      if (action === "create") selected.set(reply?.task?.id ?? null);
+      const receipt = reply?.task;
+      if (action === "create") selected.set(receipt?.id ?? null);
       if (action === "create" || action === "update") editor.set(null);
       if (action === "delete") deleteTarget.set(null);
-      status.set({ error: false, message: action === "wake" ? "Run requested." : "Heartbeat task updated." });
-      await refresh();
+      const inventory = await refresh();
+      if (!active()) return;
+      const saved = inventory?.find((entry) => entry.id === (receipt?.id ?? id));
+      const confirmed = action === "wake" || (inventory !== null && (
+        action === "delete" ? !saved : action === "toggle" ? saved?.enabled === payload.enabled
+          : !!receipt && !!saved && saved.name === receipt.name && saved.agent_id === receipt.agent_id
+            && saved.interval_ms === receipt.interval_ms && JSON.stringify(saved.probe) === JSON.stringify(receipt.probe)
+      ));
+      status.set(confirmed
+        ? { error: false, message: action === "wake" ? "Run requested." : "Heartbeat task updated." }
+        : { error: true, message: "The Gateway accepted the Heartbeat operation, but the task could not be verified. Refresh Heartbeat tasks." });
     } catch (failure) {
       if (!active()) return;
       const code = failure instanceof RpcError ? failure.code : null;
@@ -180,7 +201,16 @@ export function Heartbeat(props: { sdk: PanelSdk; chinese?: () => boolean }) {
               deleteTarget.set(null);
               if (selected() !== entry().id || historyError() || !task()) void openTask(entry().id);
             }}>
-            <Text class="min-w-0 flex-1 text-sm">{entry().name} · {entry().enabled ? "Enabled" : "Disabled"}</Text>
+            <View class="min-w-0 flex-1 gap-1">
+              <Text class="text-sm">{entry().name} · {stateLabel(entry())}</Text>
+              <Text class="text-xs text-muted-foreground">{entry().agent_id} · {chinese() ? `每 ${entry().interval_ms / 1000} 秒` : `Every ${entry().interval_ms / 1000} seconds`}</Text>
+              <If when={entry().state.next_due_ms != null}>
+                <Text class="text-xs text-muted-foreground">{t("Next run", "下次运行")} · {new Date(entry().state.next_due_ms ?? 0).toLocaleString()}</Text>
+              </If>
+              <If when={entry().state.consecutive_errors > 0}>
+                <Text class="text-xs text-destructive">{entry().state.consecutive_errors} {t("consecutive errors", "次连续失败")}</Text>
+              </If>
+            </View>
           </NavigationRow>}
         </Each>
       </View>}
@@ -202,14 +232,18 @@ export function Heartbeat(props: { sdk: PanelSdk; chinese?: () => boolean }) {
           {(entry) => (
             <View class="gap-2 rounded-lg border border-border p-3">
               <Text class="font-semibold">{entry().name}</Text>
-              <Text>Agent {entry().agent_id} · {entry().enabled ? "Enabled" : "Disabled"}</Text>
-              <Text>Probe {entry().probe.tool_name} · Every {entry().interval_ms / 1000} seconds</Text>
+              <Text>Agent {entry().agent_id} · {stateLabel(entry())}</Text>
+              <Text>{t("Probe", "探针")} {entry().probe.tool_name} · {chinese() ? `每 ${entry().interval_ms / 1000} 秒` : `Every ${entry().interval_ms / 1000} seconds`}</Text>
               <If when={entry().state.next_due_ms != null}>
-                <Text>Next run {new Date(entry().state.next_due_ms ?? 0).toLocaleString()}</Text>
+                <Text>{t("Next run", "下次运行")} {new Date(entry().state.next_due_ms ?? 0).toLocaleString()}</Text>
+              </If>
+              <If when={entry().state.last_probe_at_ms != null}>
+                <Text>{t("Last probe", "上次探测")} · {new Date(entry().state.last_probe_at_ms ?? 0).toLocaleString()}</Text>
               </If>
               <If when={entry().state.consecutive_errors > 0}>
-                <Text>{entry().state.consecutive_errors} consecutive errors</Text>
+                <Text class="text-destructive">{entry().state.consecutive_errors} {t("consecutive errors", "次连续失败")}</Text>
               </If>
+              <If when={entry().state.last_error}><Text class="text-destructive">{entry().state.last_error}</Text></If>
               <View class="flex-row flex-wrap gap-2">
                 <Button disabled={writing() || !!editor()} onPress={() => showEditor(entry())}><Text>Edit task</Text></Button>
                 <Button disabled={writing() || !!editor() || !!deleteTarget()}
@@ -221,14 +255,19 @@ export function Heartbeat(props: { sdk: PanelSdk; chinese?: () => boolean }) {
                 <Button disabled={writing() || !!editor() || !!deleteTarget()}
                   onPress={() => { status.set(null); deleteTarget.set(entry()); }}><Text>Delete task</Text></Button>
               </View>
-              <Text class="font-medium">Run history</Text>
-              <If when={runs().length === 0}><Text>No runs recorded.</Text></If>
+              <Text class="font-medium">{t("Run history", "运行历史")}</Text>
+              <If when={!historyLoading() && !historyError() && runs().length === 0}><Text>{t("No runs recorded.", "暂无运行记录。")}</Text></If>
               <Each of={runs()} key={(run) => run.id}>
                 {(run) => (
                   <View class="gap-1 border-t border-border py-2">
-                    <Text>{new Date(run().created_at).toLocaleString()} · {run().trigger_source}</Text>
-                    <Text>Probe {run().l1_status}{run().l2_status ? ` · Agent ${run().l2_status}` : ""}</Text>
-                    <If when={run().delivery_status}>{(status) => <Text>Delivery {status()}</Text>}</If>
+                    <Text>{t("Trigger", "触发来源")} · {taskTriggerLabel(run().trigger_source, chinese())}</Text>
+                    <Text>{t("Started", "开始时间")} · {new Date(run().started_at ?? run().created_at).toLocaleString()}</Text>
+                    <If when={run().ended_at != null}><Text>{t("Finished", "结束时间")} · {new Date(run().ended_at ?? 0).toLocaleString()}</Text></If>
+                    <Text>{t("L1 probe", "L1 探针")} · {run().l1_status}{run().l1_duration_ms != null ? ` · ${run().l1_duration_ms} ms` : ""}</Text>
+                    <If when={run().l2_status}>
+                      <Text>{t("L2 Agent", "L2 智能体")} · {run().l2_status}{run().l2_duration_ms != null ? ` · ${run().l2_duration_ms} ms` : ""}</Text>
+                    </If>
+                    <If when={run().delivery_status}>{(status) => <Text>{t("Delivery", "投递")} · {taskDeliveryLabel(status(), chinese())}</Text>}</If>
                     <If when={run().error}>{(error) => <Text class="text-destructive">{error()}</Text>}</If>
                   </View>
                 )}
@@ -237,7 +276,7 @@ export function Heartbeat(props: { sdk: PanelSdk; chinese?: () => boolean }) {
           )}
         </If>
         </>}>
-          {(form) => <HeartbeatEditor initial={form().initial} pending={writing}
+          {(form) => <HeartbeatEditor initial={form().initial} pending={writing} chinese={props.chinese}
             onCancel={() => { editor.set(null); flushChanges(); }} onSave={(payload) => {
               const initial = form().initial;
               if (initial) void mutate("update", { task_id: initial.id, ...payload });
