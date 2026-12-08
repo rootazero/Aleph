@@ -20,7 +20,7 @@ use crate::sync_primitives::Mutex;
 /// Tracks the single in-flight run per session. `session_key_string -> run_id`.
 #[derive(Default)]
 pub(super) struct SessionRunRegistry {
-    running: Mutex<HashMap<String, String>>,
+    running: Mutex<HashMap<String, RunClaim>>,
     admission: crate::sync_primitives::KeyedAsyncLocks,
     /// Monotonic version stamped under the `running` lock on every effective
     /// claim/release, so a `(seq, keys)` snapshot is internally consistent and
@@ -30,6 +30,11 @@ pub(super) struct SessionRunRegistry {
     /// engine's own `event_bus: Option`). When present, every state change
     /// publishes `RunningSetChanged` so the Panel red-dot stays authoritative.
     event_bus: OnceLock<Arc<GatewayEventBus>>,
+}
+
+struct RunClaim {
+    run_id: String,
+    queued_draft_issuer: Option<String>,
 }
 
 impl SessionRunRegistry {
@@ -151,7 +156,13 @@ impl SessionRunRegistry {
             if map.contains_key(&key) {
                 return false;
             }
-            map.insert(key.clone(), run_id.to_string());
+            map.insert(
+                key.clone(),
+                RunClaim {
+                    run_id: run_id.to_owned(),
+                    queued_draft_issuer: None,
+                },
+            );
             let new_seq = self.seq.fetch_add(1, Ordering::AcqRel) + 1;
             let keys = map.keys().cloned().collect::<Vec<_>>();
             (new_seq, keys)
@@ -164,7 +175,12 @@ impl SessionRunRegistry {
         // while it runs (that is how `Steer` and `Interrupt` work at all). A run
         // that never came through the lane matches no ticket and this is a
         // cheap no-op.
-        crate::gateway::busy_queue::mark_admitted(&key, run_id);
+        if let Some(issuer) = crate::gateway::busy_queue::mark_admitted(&key, run_id) {
+            let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(claim) = running.get_mut(&key).filter(|claim| claim.run_id == run_id) {
+                claim.queued_draft_issuer = Some(issuer);
+            }
+        }
         self.publish_snapshot(seq, snap);
         true
     }
@@ -179,7 +195,7 @@ impl SessionRunRegistry {
         let key = session_key.to_key_string();
         let release_seq_snap = {
             let mut map = self.running.lock().unwrap_or_else(|e| e.into_inner());
-            if map.get(&key).map(String::as_str) != Some(run_id) {
+            if map.get(&key).map(|claim| claim.run_id.as_str()) != Some(run_id) {
                 return;
             }
             map.remove(&key);
@@ -213,7 +229,22 @@ impl SessionRunRegistry {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(session_key)
-            .cloned()
+            .map(|claim| claim.run_id.clone())
+    }
+
+    pub(super) fn owns_admitted_draft(
+        &self,
+        session_key: &str,
+        run_id: &str,
+        issuer: &str,
+    ) -> bool {
+        self.running
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(session_key)
+            .is_some_and(|claim| {
+                claim.run_id == run_id && claim.queued_draft_issuer.as_deref() == Some(issuer)
+            })
     }
 
     /// Snapshot of every session with a run currently claimed — the live,

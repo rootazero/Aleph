@@ -537,22 +537,21 @@ pub fn notify_burst_drained(session_key: &str) {
 /// stopping among the "queued messages dropped" it reports, and
 /// `gateway.metrics.busy_queue.total_waiting` counted messages that had already
 /// become runs — the opposite of that gauge's documented meaning.
-pub fn mark_admitted(session_key: &str, run_id: &str) {
-    let wake = {
+pub fn mark_admitted(session_key: &str, run_id: &str) -> Option<String> {
+    let (wake, issuer) = {
         let mut map = lock();
-        let Some(lane) = map.get_mut(session_key) else {
-            return;
-        };
-        let before = lane.tickets.len();
-        lane.tickets.retain(|t| t.run_id != run_id);
-        if lane.tickets.len() == before {
-            return;
-        }
+        let lane = map.get_mut(session_key)?;
+        let index = lane
+            .tickets
+            .iter()
+            .position(|ticket| ticket.run_id == run_id)?;
+        let ticket = lane.tickets.remove(index)?;
+        let issuer = ticket.panel_draft.map(|draft| draft.issuer);
         let wake = Arc::clone(&lane.wake);
         if lane.tickets.is_empty() && lane.recovery.is_empty() {
             map.remove(session_key);
         }
-        wake
+        (wake, issuer)
     };
     // Admission is one of the journal's four tombstone arms: from here the
     // message is a *run*, owned by the run's own lifecycle (and the resume
@@ -563,6 +562,7 @@ pub fn mark_admitted(session_key: &str, run_id: &str) {
     // Promote whoever was behind the admitted run so it can attempt right away
     // instead of waiting out the fallback tick.
     wake.notify_waiters();
+    issuer
 }
 
 /// When the still-waiting message that would become `run_id` joined
