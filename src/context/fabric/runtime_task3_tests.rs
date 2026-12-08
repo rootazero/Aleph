@@ -19,7 +19,7 @@ pub(super) fn caller() -> AuthenticatedCaller {
     AuthenticatedCaller::from_host_boundary(SESSION).unwrap()
 }
 
-pub(super) fn descriptor(
+pub(crate) fn descriptor(
     id: &str,
     phase: ContextPhase,
     mode: ContextCapabilityMode,
@@ -46,6 +46,13 @@ pub(super) fn descriptor(
 pub(super) async fn registry_with(
     registrations: Vec<(&str, ContextCapabilityDescriptor)>,
 ) -> Arc<RwLock<PluginRegistry>> {
+    registry_for(&caller(), registrations)
+}
+
+pub(crate) fn registry_for(
+    caller: &AuthenticatedCaller,
+    registrations: Vec<(&str, ContextCapabilityDescriptor)>,
+) -> Arc<RwLock<PluginRegistry>> {
     let mut registry = PluginRegistry::new();
     for (plugin, _) in &registrations {
         registry.register_plugin(PluginRecord::new(
@@ -60,7 +67,7 @@ pub(super) async fn registry_with(
         let grant = ContextGrant::host_issue(
             &descriptor,
             plugin,
-            &caller(),
+            caller,
             ContextGrantApproval {
                 expires_at: now + 300,
                 audit_reason: "runtime test approval".into(),
@@ -138,7 +145,7 @@ impl ContextHandler for Handler {
     }
 }
 
-pub(super) fn handler(
+pub(crate) fn handler(
     transform: impl Fn(ContextCapabilityRequest) -> Result<ContextTransformResult, String>
         + Send
         + Sync
