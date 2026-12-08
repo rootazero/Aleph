@@ -1,4 +1,4 @@
-import { Text, View } from "nsh";
+import { signal, Text, View } from "nsh";
 import { Checkbox, Slider, Switch } from "nsh/base";
 import { controlSize, PanelAction } from "./Button";
 import { springTransition } from "./motion";
@@ -14,15 +14,42 @@ type BooleanControl = {
   class?: string;
   /** Why the control is locked or what it does, read by screen readers. */
   hint?: string;
-  change(next: boolean): void;
+  /**
+   * Applies the new value. A returned promise is a write in flight: the
+   * control shows the new value at once (optimistic update) and, when the
+   * promise settles, returns to `checked`, so a refused write rolls back to
+   * whatever the owner still holds and a confirmed one stays.
+   */
+  change(next: boolean): void | Promise<unknown>;
 };
+
+/**
+ * The value a boolean control shows: the one pressed while its write is in
+ * flight, otherwise `checked`. Only the latest press may clear it, so an
+ * earlier write that answers late cannot undo a later choice.
+ */
+function optimistic(props: BooleanControl) {
+  const pending = signal<boolean | null>(null);
+  let press = 0;
+  const shown = () => pending() ?? props.checked;
+  const change = (next: boolean) => {
+    const result = props.change(next);
+    if (!(result instanceof Promise)) return;
+    const mine = ++press;
+    pending.set(next);
+    const settle = () => { if (mine === press) pending.set(null); };
+    result.then(settle, settle);
+  };
+  return { shown, change };
+}
 
 const row = () => `${controlSize()} flex-row items-center gap-2 disabled:opacity-40`;
 
 /** A box to tick: a choice that takes effect when the form is saved. */
 export function PanelCheck(props: BooleanControl) {
-  return <Checkbox accessibilityLabel={props.label} checked={props.checked} disabled={props.disabled}
-    onChange={({ checked }) => props.change(checked === true)} class={`${row()} ${props.class ?? ""}`}
+  const value = optimistic(props);
+  return <Checkbox accessibilityLabel={props.label} checked={value.shown()} disabled={props.disabled}
+    onChange={({ checked }) => value.change(checked === true)} class={`${row()} ${props.class ?? ""}`}
     indicatorClass={`size-3.5 shrink-0 rounded-[3px] border border-input bg-background transition ${springTransition("snap")} checked:border-primary checked:bg-primary`}>
     <Text class="text-sm text-foreground">{props.label}</Text>
   </Checkbox>;
@@ -32,12 +59,15 @@ export function PanelCheck(props: BooleanControl) {
 export function PanelSwitch(props: BooleanControl & {
   /** The row shows the title itself; the switch keeps it only as its label. */
   bare?: boolean;
+  /** Visible text when it differs from the accessible label (`Enabled` beside a named item). */
+  caption?: string;
 }) {
-  return <Switch accessibilityLabel={props.label} accessibilityHint={props.hint} checked={props.checked} disabled={props.disabled}
-    hitSlop={6} onChange={({ checked }) => props.change(checked)} class={`${row()} ${props.class ?? ""}`}
+  const value = optimistic(props);
+  return <Switch accessibilityLabel={props.label} accessibilityHint={props.hint} checked={value.shown()} disabled={props.disabled}
+    hitSlop={6} onChange={({ checked }) => value.change(checked)} class={`${row()} ${props.class ?? ""}`}
     trackClass={`h-4 w-7 justify-center rounded-full bg-muted transition ${springTransition("snap")} checked:bg-primary`}
     thumbClass={`size-3 translate-x-0.5 rounded-full bg-background shadow-sm transition ${springTransition("snap")} checked:translate-x-3.5`}>
-    <If when={!props.bare}><Text class="text-sm text-foreground">{props.label}</Text></If>
+    <If when={!props.bare}><Text class="text-sm text-foreground">{props.caption ?? props.label}</Text></If>
   </Switch>;
 }
 

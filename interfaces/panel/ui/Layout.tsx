@@ -1,4 +1,4 @@
-import { cleanup, createAnimatedValue, effect, signal, Text, View, type JSX, type ViewRef } from "nsh";
+import { cleanup, createAnimatedValue, effect, Scroll, signal, Text, View, type JSX, type ViewRef } from "nsh";
 import { Dialog, Popover, Tab, Tabs, type PopoverProps } from "nsh/base";
 import { createAsyncAction } from "./asyncAction";
 import { controlSize, PanelAction, type PanelActionTone } from "./Button";
@@ -172,6 +172,22 @@ export function PanelFloat(props: { class: string; inset?: boolean; children: JS
   );
 }
 
+// Where each restorable scroll view was left, for the life of the Panel.
+// The active module is unmounted on a switch, so its own state cannot hold it.
+const scrollOffsets = new Map<string, number>();
+
+/**
+ * A page's scroll view that comes back where the user left it after a module
+ * switch (scroll position restoration). `restoreKey` names the page; two
+ * views with one key share the offset.
+ */
+export function PanelScroll(props: { restoreKey: string; class?: string; children: JSX.Element }) {
+  return <Scroll class={props.class} scrollbar contentOffset={{ x: 0, y: scrollOffsets.get(props.restoreKey) ?? 0 }}
+    onScroll={({ offset }) => { scrollOffsets.set(props.restoreKey, offset.y); }}>
+    {props.children}
+  </Scroll>;
+}
+
 /**
  * A popup at its trigger on the floating surface. It grows out of the
  * trigger (spatial continuity) and goes at once when a choice is made, so
@@ -229,8 +245,11 @@ export function PanelDialog(props: {
 }) {
   // The confirm action holds the focus as the dialog opens, so Enter presses
   // it the platform's way (the default button); Tab reaches Cancel, and a
-  // focused comment input keeps its Enter as a newline.
+  // focused comment input keeps its Enter as a newline. A danger action is
+  // never the default: Cancel holds the focus, so a reflexive Enter keeps
+  // the current state and the destructive step takes a deliberate press.
   let confirmButton: ViewRef | undefined;
+  let cancelButton: ViewRef | undefined;
   const confirming = createAsyncAction(async () => { await props.confirm.run(); });
   const pending = () => confirming.state().phase === "pending";
   const confirm = () => {
@@ -242,12 +261,13 @@ export function PanelDialog(props: {
   return <Dialog open role={props.role ?? "alertdialog"} class={PANEL_DIALOG_FRAME} animation="fade"
     backdropClass="bg-black/40" closeOnBackdropPress={false} accessibilityLabel={props.title} testID={props.testID}
     onCancel={cancel} onOpenChange={({ open }) => { if (!open) cancel(); }}
-    onOpen={() => confirmButton?.focus()}>
+    onOpen={() => (props.confirm.tone === "danger" ? cancelButton : confirmButton)?.focus()}>
     <View class={PANEL_DIALOG_BODY}>
       <Text role="header" class="text-lg font-semibold text-foreground">{props.title}</Text>
       {props.children}
       <View class="flex-row flex-wrap justify-end gap-2">
-        <PanelAction tone="quiet" label={props.cancel.label} disabled={pending()} onPress={cancel} />
+        <PanelAction tone="quiet" label={props.cancel.label} disabled={pending()} onPress={cancel}
+          ref={(node: ViewRef) => { cancelButton = node; }} />
         <PanelAction tone={props.confirm.tone ?? "primary"} label={props.confirm.label} busy={pending()} testID={props.confirm.testID}
           ref={(node: ViewRef) => { confirmButton = node; }}
           disabled={props.confirm.disabled || pending()} onPress={confirm} />

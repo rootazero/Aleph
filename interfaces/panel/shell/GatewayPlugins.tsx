@@ -1,10 +1,11 @@
 import { computed, Scroll, signal, Text, View, type ViewRef } from "nsh";
-import { Button, Dialog, Input, Switch } from "nsh/base";
+import { Button, Dialog, Input } from "nsh/base";
 import type { PanelSdk } from "./sdk";
 import type { CapabilitySettingsModel } from "./CapabilityActivation";
 import type { CapabilitySetting } from "./capabilitySettings";
 import { createGatewayPluginSettings, offerKey, type PluginOperation } from "./gatewayPluginSettings";
 import { PANEL_CONTROL, PANEL_FIELD } from "./panelLook";
+import { PanelSwitch } from "../ui";
 
 type Copy = [english: string, chinese: string];
 type Confirmation = { title: Copy; operation: PluginOperation; receipt: Copy };
@@ -177,12 +178,10 @@ export function GatewayPlugins(props: { sdk: PanelSdk; capabilitySettings: Capab
             </If>
             <Each of={plugin().import_diagnostics ?? []}>{diagnostic => <Text class={MUTED}>{diagnostic().message}</Text>}</Each>
             <If when={item()}>{current => <View class="gap-1">
-              <Switch class="flex-row items-center gap-2 rounded-(--radius) focus-visible:border-ring"
-                trackClass="h-5 w-9 justify-center rounded-full bg-muted checked:bg-primary disabled:opacity-40"
-                thumbClass="size-4 translate-x-0.5 rounded-full bg-foreground checked:translate-x-4 checked:bg-primary-foreground"
-                accessibilityLabel={t(current().label, `启用插件 ${plugin().name}${scope() ? `（${scope()}）` : ""}`)} checked={current().configured_enabled}
+              <PanelSwitch class="self-start" caption={t("Enabled", "已启用")}
+                label={t(current().label, `启用插件 ${plugin().name}${scope() ? `（${scope()}）` : ""}`)} checked={current().configured_enabled}
                 disabled={blocked() || !current().editable || !!props.capabilitySettings.loadError()}
-                onChange={({ checked }) => void activate(current(), checked)}><Text class="text-foreground">{t("Enabled", "已启用")}</Text></Switch>
+                change={(checked) => activate(current(), checked)} />
               <If when={current().blocked_reason}>{reason => <Text class={MUTED}>{reason()}</Text>}</If>
               <If when={props.capabilitySettings.notice()?.id === current().id}>
                 <Text accessibilityLiveRegion="polite" class={MUTED}>{props.capabilitySettings.notice()?.text(props.chinese())}</Text>

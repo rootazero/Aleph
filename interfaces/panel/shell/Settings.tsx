@@ -1,6 +1,6 @@
 // The Settings page in the right column: appearance, shortcuts and the menu.
 // Device preferences are stored by the shell; Gateway settings use its scoped SDK.
-import { cleanup, Scroll, signal, Text, View } from "nsh";
+import { cleanup, signal, Text, View } from "nsh";
 import type { BindingProblem } from "./commands";
 import { ShortcutEditor, type ShortcutRow } from "./ShortcutEditor";
 import { BuiltinCommandsSettings } from "./BuiltinCommandsSettings";
@@ -28,7 +28,7 @@ import { SessionArchive } from "./SessionArchive";
 import { GatewayProviders } from "./GatewayProviders";
 import { GatewayEmbeddingProviders } from "./GatewayEmbeddingProviders";
 import { LayoutEditor } from "./LayoutEditor";
-import { PanelAction, PanelHeading, PanelSection, PanelSlider } from "../ui";
+import { PanelAction, PanelHeading, PanelScroll, PanelSection, PanelSlider } from "../ui";
 import type { ReembedJob } from "./reembedJob";
 import type { ConnectionState, PanelSdk } from "./sdk";
 import { type Binding, DENSITY_CLASSES, type DiffViewMode, type Prefs } from "./prefs";
@@ -113,7 +113,7 @@ export function Settings(props: {
     </View>;
   }
   return (
-    <Scroll class="flex-1" scrollbar>
+    <PanelScroll restoreKey={`settings:${props.section()}`} class="flex-1">
       <View class={`w-full max-w-4xl self-center px-5 py-6 ${gap()}`}>
         <If when={!directPage}>
           {() => <SettingsOverview sdk={sdk} chinese={props.chinese} openSection={props.openSection} />}
@@ -221,7 +221,7 @@ export function Settings(props: {
             capabilityModel={capabilities || null} />}
         </If>
       </View>
-    </Scroll>
+    </PanelScroll>
   );
 }
 
