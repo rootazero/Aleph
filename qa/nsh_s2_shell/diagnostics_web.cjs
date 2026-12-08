@@ -148,10 +148,37 @@ async function measure(context, variant, role, width, round) {
         first_content_actions: 3, detail_actions: sel.traceRow ? 1 : 0,
         detail_endpoint: sel.traceRow ? detailText : 'inline replay text rendered',
         rows: await page.getByText(/Reviewed release section|Release notes are ready for review\./).count() });
-      if (sel.back && width === 390) await page.getByRole('button', { name: sel.back, exact: true }).click();
-      if (sel.history) {
-        await page.getByRole('button', { name: sel.history, exact: true }).click();
-        await expect.poll(() => calls.filter(call => call.method === 'trace.list').length).toBeGreaterThan(0);
+      if (round === 0) await snapshot(page, `${scope}-trace-detail`);
+      if (sel.back && width === 390) {
+        await page.getByRole('button', { name: sel.back, exact: true }).click();
+        await page.getByRole('button', { name: sel.traceRow, exact: true }).waitFor();
+      }
+    }
+    if (sel.history && round === 0) {
+      await page.getByRole('button', { name: sel.history, exact: true }).click();
+      if (role === 'member') {
+        await page.getByText('Trace history requires operator access.', { exact: true }).waitFor();
+        const denied = calls.find(call => call.method === 'trace.list');
+        assert.equal(denied?.response?.error?.code, -32000);
+        assert(!JSON.stringify(denied.response).includes(fixture.data.task_id));
+        receipts.push({ scope, directory_denied: denied.response });
+      } else {
+        await page.getByRole('button', { name: sel.directoryRow(fixture.data.task_id) }).waitFor();
+        const first = calls.find(call => call.method === 'trace.list');
+        assert(first?.response?.result?.next_cursor);
+        await page.getByRole('button', { name: sel.historyOlder, exact: true }).click();
+        await expect.poll(() => calls.filter(call => call.method === 'trace.list' && call.response).length).toBe(2);
+        const older = calls.filter(call => call.method === 'trace.list')[1];
+        assert.deepEqual(older.params.before, first.response.result.next_cursor);
+        const firstIDs = new Set(first.response.result.traces.map(row => row.task_id));
+        assert(older.response.result.traces.every(row => !firstIDs.has(row.task_id)));
+        const row = older.response.result.traces[0];
+        await page.getByRole('button', { name: sel.directoryRow(row.task_id) }).click();
+        await page.getByRole('button', { name: sel.directoryReplay, exact: true }).click();
+        await page.getByText(fixture.data.latest_text, { exact: false }).first().waitFor();
+        assert.equal(calls.filter(call => call.method === 'trace.get').at(-1).params.task_id, row.task_id);
+        receipts.push({ scope, directory_first: first.response, directory_older: older.response,
+          selected_task: row.task_id, replay_loaded: true });
       }
     }
     if (round === 0) await snapshot(page, `${scope}-trace`);
@@ -223,7 +250,9 @@ function distributions() {
       for (const method of ['trace.list', 'trace.get']) {
         const reply = await rpc(page, method, method === 'trace.list' ? { limit: 20 } : { task_id: fixture.data.task_id });
         if (role === 'member') {
-          assert.equal(reply.error?.code, -32000);
+          if (method === 'trace.list' && reply.error?.code === -32601) {
+            assert(!fixture.packages.final, 'only the baseline Core may lack the Web directory mount');
+          } else assert.equal(reply.error?.code, -32000);
           assert(!JSON.stringify(reply).match(/prompt_preview|traces|Release notes|release-review-/));
         } else if (method === 'trace.list') {
           if (reply.error) {
