@@ -200,21 +200,12 @@ where
     ) -> Result<serde_json::Value, &'static str> {
         let canonical = session.to_key_string();
         let _admission = self.session_run_registry.lock_admission(&canonical).await;
-        // Only an exact authorized active run may disclose that admission won.
-        // Unknown and foreign identifiers retain the common refusal semantics.
-        if self.session_run_registry.run_id_for(&canonical).as_deref() == Some(run_id) {
-            let active = self.active_runs.read().await;
-            if active.get(run_id).is_some_and(|run| {
-                run.request.session_key == *session
-                    && run
-                        .request
-                        .metadata
-                        .get(super::AUTHOR_USER_KEY)
-                        .map(String::as_str)
-                        == Some(issuer)
-            }) {
-                return Err("This draft has already started and cannot be withdrawn");
-            }
+        // The claim becomes visible before the runner joins active_runs.
+        if self
+            .session_run_registry
+            .owns_admitted_draft(&canonical, run_id, issuer)
+        {
+            return Err("This draft has already started and cannot be withdrawn");
         }
         crate::gateway::busy_queue::recovery::withdraw(&canonical, issuer, run_id, action, key)
     }
@@ -655,7 +646,12 @@ mod tests {
         assert!(futures::poll!(&mut withdrawing).is_pending());
         drop(permit);
         assert!(admission.await.unwrap());
-        assert!(withdrawing.await.is_err());
+        let already_started = "This draft has already started and cannot be withdrawn";
+        assert_eq!(withdrawing.await.unwrap_err(), already_started);
+        let foreign = engine
+            .withdraw_panel_draft(&session, "alice", "other", Edit, "foreign")
+            .await;
+        assert_ne!(foreign.unwrap_err(), already_started);
         assert_eq!(registry.run_id_for(&key).as_deref(), Some("other"));
     }
 
