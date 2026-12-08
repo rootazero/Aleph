@@ -419,7 +419,7 @@ test("Runtimes consumes install progress and reloads the resolved inventory", as
 
 test("Heartbeat shows the selected task's recorded runs and clears the detail when removed", async () => {
   const task = { id: "heartbeat-qa", name: "Probe availability", agent_id: "main", enabled: true,
-    interval_ms: 60000, probe: { tool_name: "fixture_probe" }, state: { consecutive_errors: 0 } };
+    interval_ms: 60000, probe: { tool_name: "fixture_probe" }, state: { consecutive_errors: 0, next_due_ms: 1700000060000 } };
   let tasks = [task];
   const app = await openPanel({ host: { handlers: gateway({
     "heartbeat.list": () => ({ tasks }),
@@ -430,7 +430,8 @@ test("Heartbeat shows the selected task's recorded runs and clears the detail wh
     "heartbeat.runs": (params) => {
       expect(params).toEqual({ task_id: task.id, limit: 20 });
       return { runs: [{ id: "current-run", created_at: 1700000000000,
-        trigger_source: "Interval", l1_status: "Error", error: "Probe unavailable" }] };
+        trigger_source: "Interval", l1_status: "Ok", l1_duration_ms: 17, l2_status: "Error", l2_duration_ms: 83,
+        delivery_status: "not_delivered", error: "Probe unavailable" }] };
     },
   }) } });
   await app.waitFor("Gateway: healthy");
@@ -439,6 +440,9 @@ test("Heartbeat shows the selected task's recorded runs and clears the detail wh
   await app.press("label:Open Heartbeat task Probe availability");
   await app.waitFor("Probe unavailable");
   expect(app.shows("Probe fixture_probe · Every 60 seconds")).toBe(true);
+  expect(app.shows("L1 probe · Ok · 17 ms")).toBe(true);
+  expect(app.shows("L2 Agent · Error · 83 ms")).toBe(true);
+  expect(app.shows("Delivery · Not delivered")).toBe(true);
   tasks = [];
   await app.host.send("aleph.event", { topic: "heartbeat.task.changed", data: { task_id: task.id } });
   await app.waitFor("No Heartbeat tasks.");
@@ -685,7 +689,7 @@ test("Scheduled job editor preserves a single-time schedule when only the name c
     "cron.list": () => ({ jobs: "name" in created ? [created] : [] }),
     "cron.create": (params) => {
       const fields = params as Record<string, unknown>;
-      expect(fields.schedule_kind).toEqual({ kind: "at", at: Date.parse("2030-01-12T09:30:00Z"), delete_after_run: true });
+      expect(fields.schedule_kind).toEqual({ kind: "at", at: Date.parse("2030-01-13T09:30:00Z"), delete_after_run: true });
       expect(fields.enabled).toBe(false);
       Object.assign(created, fields);
       return { job: created };
@@ -712,6 +716,11 @@ test("Scheduled job editor preserves a single-time schedule when only the name c
   await app.type("label:Job name", "One time QA");
   await app.press("label:One time");
   await app.type("label:Schedule value", "2030-01-12T10:30:00+01:00");
+  await app.waitFor("2030-01-12 09:30:00 UTC");
+  await app.press("label:Choose one-time date and time (UTC)");
+  await app.press("label:2030-01-13");
+  await app.waitFor("2030-01-13 09:30:00 UTC");
+  if (app.shows("label:2030-01-13")) await app.press("label:2030-01-13");
   await app.press("Create scheduled job");
   await app.waitFor("Scheduled job created.");
   await app.press("label:Open scheduled job One time QA");

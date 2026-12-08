@@ -1,5 +1,5 @@
 import { cleanup, Scroll, signal, Text, View } from "nsh";
-import { Button, Checkbox, Radio, RadioGroup } from "nsh/base";
+import { Button, Checkbox, DatePicker, Radio, RadioGroup } from "nsh/base";
 import { PanelInput } from "../shell/panelLook";
 import { SettingsSelect } from "../shell/SettingsSelect";
 import { type PanelSdk, RpcError } from "../shell/sdk";
@@ -79,24 +79,29 @@ function sameSchedule(first: Schedule | null, second: Schedule | null): boolean 
     (first.delete_after_run ?? false) === (second.delete_after_run ?? false);
 }
 
+export type ScheduledJobDraft = { name: string; prompt: string; schedule: Schedule };
+
 export function ScheduledJobEditor(props: {
   sdk: PanelSdk;
   job: Job | null;
+  chinese?: () => boolean;
+  draft?: ScheduledJobDraft;
   // An agent handed over by a landing intent; it is never trusted without Core verification.
   initialAgentId?: string;
   readJobs: () => Promise<Job[]>;
   onCancel: (reload: boolean) => void;
   onRefused: (acknowledged: boolean) => void;
-  onSave: (jobs: Job[]) => void;
+  onSave: (jobs: Job[], saved: Job) => void;
 }) {
-  const { job, sdk } = props;
-  const schedule = job?.schedule_kind;
-  const name = signal(job?.name ?? "");
+  const { job, sdk, draft } = props;
+  const t = (english: string, chinese: string) => props.chinese?.() ? chinese : english;
+  const schedule = job?.schedule_kind ?? draft?.schedule;
+  const name = signal(job?.name ?? draft?.name ?? "");
   const initialAgent = props.initialAgentId?.trim() ?? "";
   const agentId = signal(initialAgent ? "" : (job?.agent_id ?? "main"));
   const roster = signal<{ value: string; title: string }[]>([]);
-  const prompt = signal(job?.prompt ?? "");
-  const enabled = signal(job?.enabled ?? false);
+  const prompt = signal(job?.prompt ?? draft?.prompt ?? "");
+  const enabled = signal(job?.enabled ?? !!draft);
   const sessionTarget = signal(job?.session_target ?? "isolated");
   const tags = signal(job?.tags?.join(", ") ?? "");
   const kind = signal<ScheduleKind>(schedule?.kind ?? "cron");
@@ -148,6 +153,14 @@ export function ScheduledJobEditor(props: {
     scheduleEdited.set(true);
   }
 
+  function pickerValue() {
+    try {
+      return new Date(timestamp(value().trim())).toISOString().slice(0, 19);
+    } catch {
+      return null;
+    }
+  }
+
   function buildSchedule(): Schedule {
     const text = value().trim();
     if (!text) throw new Error("Enter a schedule.");
@@ -188,9 +201,7 @@ export function ScheduledJobEditor(props: {
       case "Webhook": {
         const url = alertUrl().trim();
         if (!url) throw new Error("Enter the alert webhook URL.");
-        target = previous?.kind === "Webhook" && previous.url === url
-          ? previous
-          : { kind: "Webhook", url };
+        target = { ...(previous?.kind === "Webhook" ? previous : {}), kind: "Webhook", url };
         break;
       }
       case "Memory":
@@ -252,7 +263,7 @@ export function ScheduledJobEditor(props: {
         error.set("The changes could not be confirmed. Return to the list and refresh before retrying.");
         return;
       }
-      props.onSave(inventory);
+      props.onSave(inventory, saved);
     } catch (failure) {
       if (!current()) return;
       if (failure instanceof RpcError && failure.code === -32000) {
@@ -302,8 +313,8 @@ export function ScheduledJobEditor(props: {
           : kind() === "every" ? "Interval in milliseconds" : "Date and time with a zone, such as 2030-01-12T09:30:00Z"}</Text>
         <PanelInput accessibilityLabel="Schedule value" value={value()} onChange={({ value: next }) => updateSchedule(() => value.set(next))} disabled={locked()} />
         <If when={kind() === "cron"}>
-          <Text class="text-foreground">Time zone</Text>
-          <PanelInput accessibilityLabel="Cron time zone" value={timezone()} onChange={({ value }) => updateSchedule(() => timezone.set(value))} disabled={locked()} />
+          <Text class="text-foreground">{t("Time zone", "时区")}</Text>
+          <PanelInput accessibilityLabel={t("Cron time zone", "Cron 时区")} placeholder="UTC" value={timezone()} onChange={({ value }) => updateSchedule(() => timezone.set(value))} disabled={locked()} />
           <Text class="text-foreground">Stagger in milliseconds</Text>
           <PanelInput accessibilityLabel="Cron stagger" value={stagger()} onChange={({ value }) => updateSchedule(() => stagger.set(value))} disabled={locked()} />
         </If>
@@ -312,6 +323,20 @@ export function ScheduledJobEditor(props: {
           <PanelInput accessibilityLabel="Interval anchor" value={anchor()} onChange={({ value }) => updateSchedule(() => anchor.set(value))} disabled={locked()} />
         </If>
         <If when={kind() === "at"}>
+          <DatePicker disabled={locked()} value={pickerValue()} timePrecision="second" hourCycle="h23"
+            accessibilityLabel={t("Choose one-time date and time (UTC)", "选择一次性任务的日期与时间（UTC）")}
+            timeAccessibilityLabel={t("One-time run time (UTC)", "一次性任务运行时间（UTC）")}
+            onChange={({ value: next }) => {
+              if (typeof next === "string" && next.includes("T")) updateSchedule(() => value.set(`${next}Z`));
+            }}
+            popupClass="rounded-lg border border-border bg-popover p-3 text-popover-foreground shadow-md"
+            headerClass="flex-row items-center justify-between" rowClass="flex-row justify-between"
+            itemClass="h-8 min-w-8 items-center justify-center rounded-md text-sm selected:bg-primary selected:text-primary-foreground disabled:opacity-50"
+            timeClass="mt-2 flex-row items-center gap-2" timeLabel={<Text>UTC</Text>}
+            timeFieldClass="flex-row rounded-md border border-input px-2 py-1" segmentClass="text-sm tabular-nums focus:bg-accent"
+            trigger={<View class="rounded-md border border-input px-3 py-2"><Text>
+              {pickerValue()?.replace("T", " ") ?? t("Choose date and time", "选择日期与时间")} UTC
+            </Text></View>} />
           <Checkbox checked={deleteAfterRun()} onChange={({ checked }) => updateSchedule(() => deleteAfterRun.set(checked))} disabled={locked()}>
             <Text>Delete after the run</Text>
           </Checkbox>
