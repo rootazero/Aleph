@@ -1793,7 +1793,7 @@ Core starts a managed upstream host for Pi and DeepSeek Harness packages with ex
 
 ### 3.14 工具输出 ingress 清洗 (Tool-Output Ingress Hygiene · 2026-07-30)
 - **口语关键词**：命令输出浪费 token、cat/grep/rg/测试日志原始输出、进上下文前先清洗裁剪摘要化、只把关键错误路径给模型、cargo test 日志太大、缩减器没生效
-- **代码锚点**：**`src/tool_output/ingress.rs`（唯一入口 `clean_for_ingress_of`，2026-08-04 从 `dispatch.rs` 抽出；首版曾在后续重构中随字段级压缩一起丢失，2026-08-06 第三轮重建）**、`src/tool_output/hygiene.rs`（`clean_result_value(&mut Value)` 字段级走查 + `ReductionMethod{Structured,Distilled,Sanitized}` 三级）、**`src/tool_output/walk.rs`（两个 stage 共用的深度有界文本字段走查）**、**`src/tool_output/fence.rs`（`rewrite_interior`——围栏是结构不是内容）**、`src/tool_output/structured/`（类型路由缩减器，**2026-07-30 从 `src/context/budget/cheap_passes/` 迁入**）、`src/tool_output/{distill,sanitize,compressor}.rs`、`src/tools/result_processing.rs`（`apply_result_budget` 级联 + `recovery_footer_for` + `hoist_inline_images`）、`src/tools/adapters/mcp_adapter.rs::fence_mcp_result`、`src/tools/scoped/dispatch.rs::apply_layer_two`（唯一触发点）、`src/context/budget/pressure.rs::chars_for_token_budget`（token→字符换算单一源）
+- **代码锚点**：**`src/tool_output/ingress.rs`（唯一入口 `clean_for_ingress_of`，2026-08-04 从 `dispatch.rs` 抽出；首版曾在后续重构中随字段级压缩一起丢失，2026-08-06 第三轮重建）**、`src/tool_output/hygiene.rs`（`clean_result_value(value: &mut Value, budget_tokens: Option<usize>)` 字段级走查 + `ReductionMethod{Structured,Distilled,Sanitized}` 三级）、**`src/tool_output/walk.rs`（两个 stage 共用的深度有界文本字段走查）**、**`src/tool_output/fence.rs`（`rewrite_interior`——围栏是结构不是内容）**、`src/tool_output/structured/`（类型路由缩减器，**2026-07-30 从 `src/context/budget/cheap_passes/` 迁入**）、`src/tool_output/{distill,sanitize,compressor}.rs`、`src/tools/result_processing.rs`（`apply_result_budget` 级联 + `recovery_footer_for` + `hoist_inline_images`）、`src/tools/adapters/mcp_adapter.rs::fence_mcp_result`、`src/tools/scoped/dispatch.rs::apply_layer_two`（唯一触发点）、`src/context/budget/pressure.rs::chars_for_token_budget`（token→字符换算单一源）
 - **职责**：把工具输出在**进入模型上下文之前**本地清洗、裁剪、摘要化——只留关键错误、路径、上下文，原文落盘可回溯。零 LLM、零新依赖。
 - **⚠️ 这一节存在的唯一原因：`Value::to_string()` 会把整个结果压成一行，两个内容感知清洗器因此全瞎**。每个 builtin 工具返回 typed struct ⇒ `AlephTool::call_json` 交给 dispatcher 一个 `Value::Object` ⇒ 扁平化成**紧凑单行 JSON**（`stdout` 里每个 `\n` 变成两字符转义）。而 `structured::classify` 要求 ≥ `MIN_LINES`(8) 行、`distill_output` 遍历 `text.lines()`——于是：
   - log/search/diff/json **四个缩减器对所有 builtin 工具从不触发**；**⚠️ 括号里原写「只在 MCP 工具上生效，因为那边返回裸 `Value::String`，带真换行」——这句是错的，2026-08-04 实测证伪**：`mcp_adapter` 在交给 dispatcher 之前先 `serde_json::to_string(&output.value)`，所以 MCP 那边拿到的是**一行转义 JSON 外面套 3 行围栏**，同一个病、同一个成因，只是没人去看。修复见下方第二轮 ②。
@@ -6634,7 +6634,7 @@ Windows 精确窗口验证使用 HWND 与 UI Automation 作用域。其他平台
 
 ### 附录 E.2 · 工具输出 · 结果处理（`src/tool_output/`）
 
-- **内容感知清洗必须跑在扁平化之前** —— `Value::to_string()` 把结果压成一行，四个行制缩减器对 builtin/MCP **全瞎**；清洗点是字段级 `hygiene::clean_result_value(&mut Value)` → §3.14
+- **内容感知清洗必须跑在扁平化之前** —— `Value::to_string()` 把结果压成一行，四个行制缩减器对 builtin/MCP **全瞎**。调度器先调用 `clean_for_ingress_of`，其结构化结果分支使用 `hygiene::clean_result_value`（§3.14）。 / The dispatcher calls `clean_for_ingress_of` before flattening. Its structured result branch uses `hygiene::clean_result_value` (§3.14).
 - **同一个病有三个宿主（builtin / MCP / 每工具压缩器）** —— 「接通了谁来跑」≠「接通了跑在什么上」 → §3.14
 - **持久化的永远是未经清洗的原文**（`reduced_from`），否则缩减不可逆、`ctx_search`/`read_file` 挖不回 → §3.14
 - **只有类型路由成功时才把信号内联**；opaque 输出保持"仅 marker"——分不清信号与噪声时 head/tail 只是猜 → §3.14
