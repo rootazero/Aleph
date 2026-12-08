@@ -187,7 +187,7 @@ def open_native_panel(helper, shell, name, root, env, endpoint, out, report, sid
             if controls := {'Chat tools and pages', '聊天工具与页面'} & landing:
                 native(helper, 'press', pid, next(iter(controls)))
                 evidence = out / f'{name}-more.json'
-                entries = {'More: Overview', 'More: 概览', '更多：概览'}
+                entries = {'More: Dashboard', 'More: 仪表盘', '更多：仪表盘'}
                 menu = wait_for(helper, pid, evidence, lambda labels: labels & entries)
                 native(helper, 'press', pid, min(entries & menu))
             evidence = out / f'{name}-overview.json'

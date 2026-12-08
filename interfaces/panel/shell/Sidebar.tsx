@@ -105,6 +105,7 @@ export function SidebarModules(props: SidebarModulesProps) {
 
 export function Sidebar(props: SidebarModulesProps & {
   connection: () => ConnectionState;
+  hideModules?: () => boolean;
   onSettings: () => void;
   onMore: () => void;
   moreOpen: () => boolean;
@@ -130,8 +131,10 @@ export function Sidebar(props: SidebarModulesProps & {
       style={glassChrome(props.theme.mode(), props.theme.material())}
       onLayout={({ bounds }) => props.onWidth?.(bounds.size.width)}
     >
-      <SidebarModules view={props.view} settingsOpen={props.settingsOpen} compact={props.compact}
-        density={props.density} chinese={props.chinese} onOpen={props.onOpen} registerFilterFocus={props.registerFilterFocus} />
+      <If when={!props.hideModules?.()} else={<View class="flex-1" />}>
+        <SidebarModules view={props.view} settingsOpen={props.settingsOpen} compact={props.compact}
+          density={props.density} chinese={props.chinese} onOpen={props.onOpen} registerFilterFocus={props.registerFilterFocus} />
+      </If>
       <If when={props.compact() && props.view()?.slots.some((slot) => slot.state === "live")}>
         <NavigationRow onPress={props.onMore} label={moreLabel()} density={props.density()} selected={false}
           class="justify-center gap-0.5" expanded={props.moreOpen()} buttonRef={props.moreTriggerRef}>

@@ -337,7 +337,7 @@ struct ShellModule {
 const SHELL_MODULES: [ShellModule; 4] = [
     ShellModule {
         tab_id: "overview",
-        label: "Overview",
+        label: "Dashboard",
         icon: "layout-dashboard",
         order: -30,
     },
