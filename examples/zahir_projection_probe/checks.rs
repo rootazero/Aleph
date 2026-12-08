@@ -367,6 +367,13 @@ fn execution_attempt_round_trips_replay_attestation() {
     let attested: ToolExecutionAttempt = serde_json::from_value(wire.clone()).unwrap();
     assert_eq!(serde_json::to_value(attested).unwrap(), wire);
     wire["replay"]["version"] = json!("v2");
+    assert!(serde_json::from_value::<ToolExecutionAttempt>(wire.clone()).is_err());
+    wire["replay"]["workspace_evidence"] = json!({"kind": "no_workspace"});
+    let attested_with_workspace: ToolExecutionAttempt =
+        serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(serde_json::to_value(attested_with_workspace).unwrap(), wire);
+
+    wire["replay"]["version"] = json!("v3");
     let future: ToolExecutionAttempt = serde_json::from_value(wire).unwrap();
     assert_eq!(
         future.replay,
