@@ -339,7 +339,7 @@ function distributions() {
       for (let count = 0; count < 200 && !found; count++) {
         const reply = await rpc(page, 'trace.list', { limit: 1, ...(cursor ? { before: cursor } : {}) });
         assert(!reply.error, 'operator must read the real member directory');
-        found = reply.result.traces.some(row => row.task_id === member.run_id && row.session_id === member.session);
+        found = reply.result.traces.some(row => row.task_id === member.run_id && row.status === 'completed');
         cursor = reply.result.next_cursor;
         if (!cursor) break;
       }
