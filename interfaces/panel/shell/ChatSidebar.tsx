@@ -9,6 +9,7 @@ import { WorkbenchIcon } from "./WorkbenchIcon";
 
 export type ChatSidebarContent = {
   agent: () => JSX.Element;
+  createTeam: () => JSX.Element;
   sessions: () => JSX.Element;
   newConversation: () => void;
   disabled: () => boolean;
@@ -57,12 +58,7 @@ export function ChatSidebar(props: MoreModulesProps & {
       <If when={props.chat()} else={props.children}>
         {(chat) => <View class="flex-1 gap-1.5">
           <View class="gap-0.5">
-            <If when={live("aleph:teams")}>
-              <NavigationRow label={label("团队群聊", "Team chats")} selected={false} density={props.density()} onPress={() => props.navigate("aleph:teams")}>
-                <WorkbenchIcon name="teams" color="muted-foreground" />
-                <Text class="text-sm text-sidebar-foreground">{label("团队群聊", "Team chats")}</Text>
-              </NavigationRow>
-            </If>
+            <If when={live("aleph:teams")}>{chat().createTeam()}</If>
             <If when={live("aleph:projects")}>
               <NavigationRow label={label("项目管理", "Projects")} selected={false} density={props.density()} onPress={() => props.navigate("aleph:projects")}>
                 <WorkbenchIcon name="projects" color="muted-foreground" />

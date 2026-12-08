@@ -8,7 +8,7 @@ import { PanelAction, PanelTabs } from "../../shell/panelLook";
 import { WorkspacePane, WorkspaceToggle } from "../../shell/WorkspacePane";
 import { TeamDeliverables } from "./TeamDeliverables";
 
-export type TeamConversation = { id: string; name: string; description?: string };
+export type TeamConversation = { id: string; name: string; description?: string; status?: string; created_at?: number };
 type Message = {
   content: string;
   from_agent: string;
@@ -121,6 +121,8 @@ export function TeamConversationView(props: {
   chinese: () => boolean;
   preferredWorkspaceWidth: number | null;
   onWorkspaceWidth: (width: number | null) => void;
+  unreadRevision?: (id: string) => number;
+  onHistoryRead?: (id: string, revision: number) => void;
   close(): void;
 }) {
   const { sdk } = props;
@@ -192,11 +194,14 @@ export function TeamConversationView(props: {
     const id = teamId;
     if (!id || !current(id)) return;
     reading = true;
+    const revision = props.unreadRevision?.(id) ?? 0;
     try {
       const reply = await sdk.invoke("teams.chat.history", { team_id: id }) as { items: Message[] };
       if (current(id)) {
+        if (!Array.isArray(reply?.items)) throw new Error("Invalid team history.");
         messages.set(reply.items);
         historyError.set(null);
+        props.onHistoryRead?.(id, revision);
       }
     } catch (error) {
       if (current(id)) historyError.set((error as Error).message);

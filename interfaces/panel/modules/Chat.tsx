@@ -3,7 +3,7 @@
 import { batch, cleanup, effect, horizontalSizeClass, Image, platform, Scroll, signal, type InputRef, type Signal, type ViewRef, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import { ChatModel } from "aleph/panel";
-import type { DiffViewMode } from "../shell/prefs";
+import type { Density, DiffViewMode } from "../shell/prefs";
 import { PANEL_CARD, PANEL_CONTROL, PANEL_FIELD, PanelAction, PanelTabs } from "../shell/panelLook";
 import { WorkbenchIcon } from "../shell/WorkbenchIcon";
 import { WorkspacePane, WorkspaceToggle } from "../shell/WorkspacePane";
@@ -21,6 +21,8 @@ import { ThoughtReader } from "./chat/ThoughtReader";
 import { PixelCompanion } from "./chat/PixelCompanion";
 import { Sessions, title, type SessionRow } from "./Sessions";
 import { TeamConversationView, type TeamConversation } from "./chat/TeamConversation";
+import { TeamRosterPopover } from "./chat/TeamRosterPopover";
+import { recoverDraft } from "./chat/recoverDraft";
 import { ContextSheet } from "./chat/ContextSheet";
 import { ContextVial } from "./chat/ContextVial";
 import { vialLevel, vialStatus } from "./chat/vialLevel";
@@ -51,15 +53,23 @@ const COMMIT_REREAD_MS = 350;
 const DETAIL_RUN_LIMIT = 12;
 
 type QueuedFollowUp = { run_id: string; ahead: number; owned?: boolean; message?: string };
+type RecoverableDraft = { run_id: string; recovery_id: string; byte_len: number };
+type QueueAction = "edit" | "remove";
 type QueueMode = "queue" | "force_insert";
+
+function isRecoverableDraft(value: Partial<RecoverableDraft> | null): value is RecoverableDraft {
+  return typeof value?.run_id === "string" && typeof value.recovery_id === "string" &&
+    typeof value.byte_len === "number" && Number.isSafeInteger(value.byte_len) && value.byte_len > 0;
+}
 
 type History = {
   session_key: string;
   messages: { role: string; run_id?: string; context_tokens?: number; context_window?: number }[];
   active_run?: string | null;
   pending?: QueuedFollowUp[];
+  recoverable_drafts?: RecoverableDraft[];
   queue_controls?: boolean;
-  session?: { think_level?: string | null; mode?: string | null; fixed_mode?: string | null; exec_tier?: string | null; memory_mode?: string | null; project_id?: string | null };
+  session?: { agent_id?: string | null; think_level?: string | null; mode?: string | null; fixed_mode?: string | null; exec_tier?: string | null; memory_mode?: string | null; project_id?: string | null };
   run_observation?:
     | { status: "snapshot" | "changes"; cursor: string; markers: { phase: string; run_id: string }[] }
     | { status: "resync_required" | "unavailable" };
@@ -134,6 +144,7 @@ export function Chat(props: {
     toggleSidebar: () => void;
     openAlerts: () => void;
     setSidebarContent: (content: ChatSidebarContent | null) => void;
+    density?: () => Density;
   };
   diffViewMode: () => DiffViewMode;
   workspaceWidth: () => number | null;
@@ -166,6 +177,11 @@ export function Chat(props: {
   const cachePercentage = signal<number | null>(null);
   const haltLabel = signal<string | null>(null);
   const queuedFollowUps = signal<QueuedFollowUp[]>([]);
+  const recoverableDrafts = signal<RecoverableDraft[]>([]);
+  const draftQueueBusy = signal(false);
+  let recoveryRevision = 0;
+  const withdrawalKeys = new Map<string, string>();
+  const pendingAcknowledgements = signal(new Map<string, string>());
   const queueControls = signal(false);
   let queueRevision = 0;
   let submittingFollowUp = false;
@@ -381,6 +397,23 @@ export function Chat(props: {
   const focusSessions = signal<{ search: boolean } | null>(null);
   const newChatAgent = signal<string | null>(null);
   const defaultChatAgent = signal<string | null>(null);
+  const sessionAgent = signal<string | null>(null);
+  const teamLeader = () => sessionKey() && sessionAgent() ? sessionAgent() : newChatAgent() ?? defaultChatAgent();
+  const unreadTeams = signal(new Map<string, number>());
+  let nextTeamRevision = 0;
+  cleanup(sdk.on("team.", ({ topic }) => {
+    if (!sdk.active() || !topic.endsWith(".message")) return;
+    const id = topic.slice("team.".length, -".message".length);
+    if (id) unreadTeams.update(items => new Map(items).set(id, ++nextTeamRevision));
+  }));
+  const clearTeamUnread = (id: string, seen: number) => {
+    if ((unreadTeams().get(id) ?? 0) > seen || !unreadTeams().has(id)) return;
+    unreadTeams.update(items => {
+      const next = new Map(items);
+      next.delete(id);
+      return next;
+    });
+  };
   const selectedModel = signal<ChatModelChoice | null>(null);
   const reasoning = signal<string | null>(null);
   const sessionMode = signal<string | null>(null);
@@ -518,6 +551,9 @@ export function Chat(props: {
       waitingForAdmission.set(true);
       historyReady.set(false);
       resetWindowRequests();
+      queuedFollowUps.set([]);
+      recoverableDrafts.set([]);
+      queueControls.set(false);
       rows.clear();
       keys.set([]);
       resetGroups();
@@ -573,6 +609,7 @@ export function Chat(props: {
     const modeRequest = ++modeRead;
     const revision = liveRevision;
     const currentQueueRevision = queueRevision;
+    const currentRecoveryRevision = recoveryRevision;
     const currentPlanRevision = planRevision;
     const current = () => sdk.active() && request === historyRequest && key === sessionKey();
     if (recovering() && historyFailed()) {
@@ -605,6 +642,7 @@ export function Chat(props: {
       if (snapshot.scrollbackReset) resetWindowRequests();
       if (history.session && typeof history.session === "object") {
         hasSessionRecord = true;
+        sessionAgent.set(history.session.agent_id ?? null);
         reasoning.set(history.session.think_level ?? null);
         if (modeRequest === modeRead) applyMode(key, history.session);
         sessionTier.set(history.session.exec_tier ?? null);
@@ -612,6 +650,9 @@ export function Chat(props: {
       }
       batch(() => {
         if (queueRevision === currentQueueRevision) queuedFollowUps.set(history.pending ?? []);
+        if (recoveryRevision === currentRecoveryRevision) {
+          recoverableDrafts.set(Array.isArray(history.recoverable_drafts) ? history.recoverable_drafts.filter(isRecoverableDraft) : []);
+        }
         if (history.queue_controls !== undefined) queueControls.set(history.queue_controls === true);
         const projectId = history.session?.project_id ?? room;
         projectScope.set(projectId ? { key, id: projectId } : null);
@@ -877,6 +918,7 @@ export function Chat(props: {
       resetWindowRequests();
       scrolling.set(NO_SCROLLBACK);
       sessionKey.set(key);
+      sessionAgent.set(null);
       workingDirectory.set(retained?.workingDirectory ?? null);
       attachments.replace((retained?.files as DraftFile[] | undefined) ?? []);
       sessionTitle.set(name);
@@ -886,6 +928,7 @@ export function Chat(props: {
       cachePercentage.set(null);
       haltLabel.set(null);
       queuedFollowUps.set([]);
+      recoverableDrafts.set([]);
       queueControls.set(false);
       roomProjectId.set(null);
       rows.clear();
@@ -1106,6 +1149,107 @@ export function Chat(props: {
 
   let draftRevision = 0;
   effect(() => { draft(); ++draftRevision; });
+  let recoveryDraftRevision = 0;
+  effect(() => { draft(); attachments.files(); team(); ++recoveryDraftRevision; });
+  const canRecoverDraft = () => historyReady() && !waitingForAdmission() && !team() && !composing &&
+    !sending() && !attachments.picking() && !draft() && !attachments.files().length;
+
+  async function acknowledgeDraft(key: string, epoch: number, item: RecoverableDraft) {
+    const id = item.recovery_id;
+    let idempotencyKey = pendingAcknowledgements().get(id);
+    if (!idempotencyKey) {
+      idempotencyKey = newIdempotencyKey();
+      pendingAcknowledgements.update(entries => new Map(entries).set(id, idempotencyKey!));
+    }
+    const reply = await sdk.invoke("chat.queue.recovery.ack", {
+      session_key: key, recovery_id: id, idempotency_key: idempotencyKey,
+    }) as { status?: string } | null;
+    if (reply?.status !== "acknowledged") throw new Error("Draft recovery could not be confirmed.");
+    if (!sdk.active()) return;
+    pendingAcknowledgements.update(entries => {
+      const next = new Map(entries);
+      next.delete(id);
+      return next;
+    });
+    if (key !== sessionKey() || epoch !== conversationEpoch) return;
+    ++recoveryRevision;
+    recoverableDrafts.update(items => items.filter(saved => saved.recovery_id !== id));
+  }
+
+  async function takeDraft(key: string, epoch: number, revision: number, item: RecoverableDraft) {
+    const canApply = () => sdk.active() && key === sessionKey() && epoch === conversationEpoch &&
+      revision === recoveryDraftRevision && canRecoverDraft();
+    if (!canApply()) return;
+    const restored = await recoverDraft(sdk, key, item.recovery_id, item.byte_len);
+    if (!canApply()) return;
+    batch(() => {
+      if (!attachments.restoreEncoded(restored.attachments)) throw new Error(ATTACHMENT_LIMIT_ERROR);
+      dismissedCommandDraft.set(null);
+      draft.set(restored.message);
+    });
+    await acknowledgeDraft(key, epoch, item);
+    if (sdk.active() && key === sessionKey() && epoch === conversationEpoch) focusComposer();
+  }
+
+  async function changeQueuedDraft(entry: QueuedFollowUp, action: QueueAction) {
+    const key = sessionKey();
+    if (!key || !entry.owned || draftQueueBusy() || !sdk.active() || !historyReady()) return;
+    const epoch = conversationEpoch;
+    const revision = recoveryDraftRevision;
+    const attempt = JSON.stringify([key, entry.run_id, action]);
+    const idempotencyKey = withdrawalKeys.get(attempt) ?? newIdempotencyKey();
+    if (withdrawalKeys.size >= 64 && !withdrawalKeys.has(attempt)) {
+      const oldest = withdrawalKeys.keys().next().value;
+      if (oldest !== undefined) withdrawalKeys.delete(oldest);
+    }
+    withdrawalKeys.set(attempt, idempotencyKey);
+    draftQueueBusy.set(true);
+    const current = () => sdk.active() && key === sessionKey() && epoch === conversationEpoch;
+    try {
+      const reply = await sdk.invoke("chat.queue.withdraw", {
+        session_key: key, run_id: entry.run_id, action, idempotency_key: idempotencyKey,
+      }) as ({ status?: string } & Partial<RecoverableDraft>) | null;
+      if (action === "remove" ? reply?.status !== "removed" : reply?.status !== "recoverable") {
+        throw new Error(chinese() ? "无法确认排队条目已撤回。" : "Could not confirm the queued draft was withdrawn.");
+      }
+      const item = { ...reply, run_id: entry.run_id };
+      if (action === "edit" && !isRecoverableDraft(item)) throw new Error("Invalid draft recovery receipt.");
+      withdrawalKeys.delete(attempt);
+      if (!current()) {
+        if (sdk.active() && key === sessionKey()) void load();
+        return;
+      }
+      ++queueRevision;
+      queuedFollowUps.update(entries => entries.filter(queued => queued.run_id !== entry.run_id));
+      if (isRecoverableDraft(item)) {
+        ++recoveryRevision;
+        recoverableDrafts.update(items => [...items.filter(saved => saved.recovery_id !== item.recovery_id), item]);
+        await takeDraft(key, epoch, revision, item);
+      }
+    } catch (failure) {
+      if (current()) {
+        report(failure);
+        void load();
+      }
+    } finally {
+      if (sdk.active()) draftQueueBusy.set(false);
+    }
+  }
+
+  async function claimRecoveredDraft(item: RecoverableDraft) {
+    const key = sessionKey();
+    if (!key || draftQueueBusy() || !sdk.active()) return;
+    const epoch = conversationEpoch;
+    draftQueueBusy.set(true);
+    try {
+      if (pendingAcknowledgements().has(item.recovery_id)) await acknowledgeDraft(key, epoch, item);
+      else await takeDraft(key, epoch, recoveryDraftRevision, item);
+    } catch (failure) {
+      if (sdk.active() && key === sessionKey() && epoch === conversationEpoch) report(failure);
+    } finally {
+      if (sdk.active()) draftQueueBusy.set(false);
+    }
+  }
 
   function beginDesignCapture() {
     if (!canSend() || !attachments.available()) return null;
@@ -1343,10 +1487,25 @@ export function Chat(props: {
   const showCommands = () => desktop() && !fullscreen() && !sending()
     && draft().trimStart().startsWith("/") && draft() !== dismissedCommandDraft();
   const chinese = props.chinese;
+  const openTeam = (selected: TeamConversation) => {
+    resetWorkspace();
+    thoughtTarget.set(null);
+    team.set(selected);
+    hideWorkspace();
+  };
+  const createTeam = () => <TeamRosterPopover sdk={sdk} chinese={chinese} leader={teamLeader}
+    conversation={sessionKey} density={props.desktop?.density?.()} disabled={() => !canChangeConversation()}
+    onCreated={openTeam} />;
   const sessionWorkspace = () => <Sessions sdk={sdk} desktop={desktop()} chinese={chinese}
     registerFilterFocus={props.registerFilterFocus}
     filterAgentId={() => filterAgentId()}
-    teamAgent={() => newChatAgent() ?? defaultChatAgent()} selectedTeam={() => team()?.id ?? null}
+    teamAgent={teamLeader} selectedTeam={() => team()?.id ?? null} unreadTeam={id => unreadTeams().has(id)}
+    createTeam={!desktop() ? createTeam : undefined}
+    onTeamName={(id, name) => team.update(value => value?.id === id ? { ...value, name } : value)}
+    onTeamRemoved={id => {
+      if (team()?.id === id) team.set(null);
+      clearTeamUnread(id, nextTeamRevision);
+    }}
     focusRequest={focusSessions} onFocusHandled={() => focusSessions.set(null)} workspace={{
     selected: sessionKey,
     disabled: () => !canChangeConversation(),
@@ -1360,7 +1519,7 @@ export function Chat(props: {
       desktopDrafts.delete(key);
       if (key === sessionKey() && switchConversation(null, true)) notice.set("Conversation deleted.");
     },
-    openTeam: (selected) => { resetWorkspace(); thoughtTarget.set(null); team.set(selected); },
+    openTeam,
   }} />;
   const startConversation = () => {
     if (!canChangeConversation()) return;
@@ -1593,6 +1752,7 @@ export function Chat(props: {
   if (desktopControls) {
     desktopControls.setSidebarContent({
       sessions: sessionWorkspace,
+      createTeam,
       agent: () => <ChatAgentPicker sdk={sdk} chinese={chinese} selected={newChatAgent}
         onDefault={(id) => defaultChatAgent.set(id)}
         disabled={() => !canChangeConversation()} select={(id) => {
@@ -1708,6 +1868,7 @@ export function Chat(props: {
       </If>
       <If when={team()}>{(selected) => <TeamConversationView sdk={sdk} team={selected} chinese={chinese}
         preferredWorkspaceWidth={props.workspaceWidth()} onWorkspaceWidth={props.changeWorkspaceWidth}
+        unreadRevision={id => unreadTeams().get(id) ?? 0} onHistoryRead={clearTeamUnread}
         close={() => team.set(null)} />}</If>
       <If when={thoughtTarget()}>
         {(target) => <ThoughtReader sdk={sdk} target={target()} chinese={chinese} close={() => thoughtTarget.set(null)} />}
@@ -1939,16 +2100,35 @@ export function Chat(props: {
         <If when={!fullscreen() && visibleWorkspace() !== "activity" && historyReady() && !waitingForAdmission() ? sessionKey() : null}>
           <Activity plan={plan} nodes={children} canOpen={canChangeConversation} fontFactor={props.fontFactor} openChild={openChild} />
         </If>
-        <If when={!fullscreen() && queuedFollowUps().length > 0}>
-          <Scroll class="max-h-24 rounded-(--radius) border border-input bg-muted/30 px-3 py-1.5">
-            <Text class="text-xs text-muted-foreground" accessibilityLiveRegion="polite">
-              {() => chinese() ? `待发送 ${queuedFollowUps().length} 条` : `Queued follow-ups (${queuedFollowUps().length})`}
-            </Text>
-            <Each of={queuedFollowUps().filter((entry) => entry.message || entry.owned)} key={(entry) => entry.run_id}>
-              {(entry) => <Text class="line-clamp-1 text-sm text-foreground">
-                {entry().message || (chinese() ? "仅附件" : "Attachments only")}
-              </Text>}
+        <If when={!fullscreen() && (queuedFollowUps().length > 0 || recoverableDrafts().length > 0)}>
+          <Scroll class="max-h-36 rounded-(--radius) border border-input bg-muted/30 px-3 py-1.5">
+            <If when={queuedFollowUps().length > 0}>
+              <Text class="text-xs text-muted-foreground" accessibilityLiveRegion="polite">
+                {() => chinese() ? `待发送 ${queuedFollowUps().length} 条` : `Queued follow-ups (${queuedFollowUps().length})`}
+              </Text>
+            </If>
+            <Each of={queuedFollowUps().filter(entry => entry.message || entry.owned)} key={entry => entry.run_id}>
+              {entry => <View class="flex-row flex-wrap items-center gap-1">
+                <Text class="min-w-0 flex-1 text-sm text-foreground" style={{ numberOfLines: 1 }}>
+                  {entry().message || (chinese() ? "仅附件" : "Attachments only")}
+                </Text>
+                <If when={entry().owned && queueControls()}>
+                  <PanelAction tone="quiet" testID={`queued-edit-${entry().run_id}`} disabled={draftQueueBusy()} onPress={() => void changeQueuedDraft(entry(), "edit")}>
+                    <Text>{chinese() ? "取回编辑" : "Edit draft"}</Text>
+                  </PanelAction>
+                  <PanelAction tone="quiet" testID={`queued-remove-${entry().run_id}`} disabled={draftQueueBusy()} onPress={() => void changeQueuedDraft(entry(), "remove")}>
+                    <Text>{chinese() ? "移除" : "Remove"}</Text>
+                  </PanelAction>
+                </If>
+              </View>}
             </Each>
+            <Each of={recoverableDrafts()} key={item => item.recovery_id}>{item => {
+              const confirm = () => pendingAcknowledgements().has(item().recovery_id);
+              return <PanelAction tone="quiet" disabled={draftQueueBusy() || (!confirm() && !canRecoverDraft())}
+                onPress={() => void claimRecoveredDraft(item())}>
+                <Text>{confirm() ? (chinese() ? "确认取回" : "Confirm recovery") : (chinese() ? "取回草稿" : "Recover draft")}</Text>
+              </PanelAction>;
+            }}</Each>
           </Scroll>
         </If>
         <View class={fullscreen() ? "hidden" : wideComposer()
@@ -1998,7 +2178,6 @@ export function Chat(props: {
                 {voice()}
                 {companion()}
                 {pickWorkingDirectory()}
-                <ComposerProjects sdk={sdk} chinese={chinese()} />
                 {pickModel()}
                 {pickMode()}
                 <ChatSessionOptions sdk={sdk} kind="exec_tier" value={sessionTier()} chinese={chinese()}
