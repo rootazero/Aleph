@@ -1,4 +1,4 @@
-import { Canvas, cleanup, effect, Path2D, signal, token, type CanvasRenderingContext2D, type CanvasSize } from "nsh";
+import { Canvas, Path2D, token, type CanvasRenderingContext2D, type CanvasSize } from "nsh";
 
 const SIZE = 20;
 const TAU = Math.PI * 2;
@@ -8,30 +8,13 @@ const MICROPHONE_STAND = "M4 8a4 4 0 1 0 8 0m-4 4v2m-2 0h4";
 type OrbState = "idle" | "recording" | "busy";
 
 export function VoiceOrb(props: { reducedMotion: boolean; state?: OrbState }) {
-  const time = signal(0);
-  let frame: number | undefined;
-  let sampledAt = 0;
-  const stop = () => {
-    if (frame !== undefined) cancelAnimationFrame(frame);
-    frame = undefined;
-  };
-  const animate = (now: number) => {
-    if (now - sampledAt >= 30) {
-      sampledAt = now;
-      time.set(now);
-    }
-    frame = requestAnimationFrame(animate);
-  };
-  effect(() => {
-    stop();
-    if (!props.reducedMotion && props.state !== "recording") frame = requestAnimationFrame(animate);
-  });
-  cleanup(stop);
-  return <Canvas class="shrink-0" style={{ width: SIZE, height: SIZE }} accessibilityElementsHidden
-    draw={(cx, size) => paint(cx, size, props.state ?? "idle", props.reducedMotion ? 0 : time())} />;
+  const rotates = () => !props.reducedMotion && props.state !== "recording";
+  return <Canvas class={rotates() ? "shrink-0 animate-spin" : "shrink-0"}
+    style={{ width: SIZE, height: SIZE, animationDuration: props.state === "busy" ? 950 : 7000 }}
+    accessibilityElementsHidden draw={(cx, size) => paint(cx, size, props.state ?? "idle")} />;
 }
 
-function paint(cx: CanvasRenderingContext2D, { width, height }: CanvasSize, state: OrbState, ms: number) {
+function paint(cx: CanvasRenderingContext2D, { width, height }: CanvasSize, state: OrbState) {
   if (width <= 0 || height <= 0) return;
   cx.clearRect(0, 0, width, height);
   const x = width / 2;
@@ -49,14 +32,11 @@ function paint(cx: CanvasRenderingContext2D, { width, height }: CanvasSize, stat
     cx.strokeStyle = token("primary");
     cx.lineWidth = 1.6;
     cx.lineCap = "round";
-    const angle = ms / 950 * TAU;
     cx.beginPath();
-    cx.arc(x, y, radius * 0.67, angle, angle + TAU * 0.72);
+    cx.arc(x, y, radius * 0.67, 0, TAU * 0.72);
     cx.stroke();
   } else {
-    // The Tauri mini orb has a circular mask, a seven-second flow and a moving sheen.
-    const angle = ms / 7000 * TAU;
-    const flow = cx.createConicGradient(angle, x, y);
+    const flow = cx.createConicGradient(0, x, y);
     const primary = token("primary");
     flow.addColorStop(0, primary);
     flow.addColorStop(1 / 3, "oklch(0.69 0.138 10)");
@@ -66,9 +46,8 @@ function paint(cx: CanvasRenderingContext2D, { width, height }: CanvasSize, stat
     circle.arc(x, y, radius, 0, TAU);
     cx.fillStyle = flow;
     cx.fill(circle);
-    const drift = (1 - Math.cos(ms / 4400 * TAU)) / 2;
-    const hx = x - radius * (0.45 - drift * 0.2);
-    const hy = y - radius * (0.45 + drift * 0.14);
+    const hx = x - radius * 0.45;
+    const hy = y - radius * 0.52;
     const sheen = cx.createRadialGradient(hx, hy, 0, hx, hy, radius * 1.25);
     sheen.addColorStop(0, "#ffffffbe");
     sheen.addColorStop(1, "#ffffff00");
