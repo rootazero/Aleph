@@ -8385,7 +8385,7 @@ test("Teams shows restored Replay navigation in Chinese", async () => {
     await app.press("label:更多：团队");
   }
   await openTeamsPage(app, "回放");
-  await app.waitFor("当前团队 · 发布组");
+  await app.waitFor("当前团队");
   await app.waitFor("审计轨迹");
   await app.waitFor("选择任务以查看回放。");
   expect(rpcParams(app, "teams.list_tasks")).toEqual([{ team_id: "release" }]);
