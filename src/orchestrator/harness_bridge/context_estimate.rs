@@ -1,7 +1,7 @@
 //! Context-occupancy estimation for sessions that never ran an LLM turn.
 //!
-//! Pure token arithmetic + a per-(session, model) prompt-overhead cache, so a
-//! freshly-opened conversation can show a `≈N%` gauge before its first reply.
+//! Pure token arithmetic and a prompt-overhead cache scoped to the session,
+//! provider, and model let a new conversation show a `≈N%` gauge before its first reply.
 //! No LLM call, no decision — scaffolding only (R7/R10). Reuses the
 //! `budget::pressure` estimators so the whole estimate is self-consistent.
 
@@ -26,14 +26,13 @@ pub struct ContextEstimate {
     pub window_tokens: u32,
 }
 
-/// How many (session, model) overhead entries to retain. Sessions are
-/// unbounded — agents were not — so the map that used to hold this needs a
-/// ceiling. Sized for a plausible sidebar-switching working set; an entry is
-/// two short strings plus a `usize`, so the whole cache is a few KB.
+/// Maximum number of session/provider/model overhead entries to retain.
+/// Sized for a plausible sidebar-switching working set. Each entry stores
+/// the three identifiers and a token count.
 const OVERHEAD_CACHE_CAPACITY: usize = 64;
 
-/// Per-(session_key, model_id) cache of the assembled prompt overhead
-/// (system prompt + tool schemas) in tokens.
+/// Cache of the assembled prompt overhead (system prompt + tool schemas) in
+/// tokens, keyed by session, provider, and model.
 ///
 /// **Keyed by session, not by agent.** The measured prompt is assembled from a
 /// *real* `SessionId`, and `prompt_build::resolve_prompt_context` fills it from
@@ -45,12 +44,12 @@ const OVERHEAD_CACHE_CAPACITY: usize = 64;
 /// discriminating *and* one field smaller: `SessionKey` already encodes the
 /// agent id.
 ///
-/// Model stays in the key so a model change is a natural miss. No TTL —
+/// Provider and model stay in the key so a route change is a natural miss. No TTL —
 /// overhead drifts only on tool/skill/identity edits, where a slightly stale
 /// `≈` estimate is acceptable (spec D5) — but the map is now a bounded LRU.
 #[derive(Debug)]
 pub struct OverheadCache {
-    inner: Mutex<LruCache<(String, String), usize>>,
+    inner: Mutex<LruCache<(String, String, String), usize>>,
 }
 
 impl Default for OverheadCache {
@@ -73,19 +72,30 @@ impl OverheadCache {
     /// Read the cached overhead for this session under `model`, marking the
     /// entry most-recently-used.
     #[must_use]
-    pub fn get(&self, session_key: &str, model: &str) -> Option<usize> {
+    pub fn get(&self, session_key: &str, provider: &str, model: &str) -> Option<usize> {
         self.inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&(session_key.to_string(), model.to_string()))
+            .get(&(
+                session_key.to_string(),
+                provider.to_string(),
+                model.to_string(),
+            ))
             .copied()
     }
 
-    pub fn insert(&self, session_key: &str, model: &str, overhead: usize) {
+    pub fn insert(&self, session_key: &str, provider: &str, model: &str, overhead: usize) {
         self.inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .put((session_key.to_string(), model.to_string()), overhead);
+            .put(
+                (
+                    session_key.to_string(),
+                    provider.to_string(),
+                    model.to_string(),
+                ),
+                overhead,
+            );
     }
 }
 
@@ -212,11 +222,12 @@ mod tests {
     #[test]
     fn cache_round_trips_and_model_change_misses() {
         let cache = OverheadCache::default();
-        assert_eq!(cache.get("agent:main:s1", "kimi"), None);
-        cache.insert("agent:main:s1", "kimi", 12_345);
-        assert_eq!(cache.get("agent:main:s1", "kimi"), Some(12_345));
+        assert_eq!(cache.get("agent:main:s1", "primary", "kimi"), None);
+        cache.insert("agent:main:s1", "primary", "kimi", 12_345);
+        assert_eq!(cache.get("agent:main:s1", "primary", "kimi"), Some(12_345));
+        assert_eq!(cache.get("agent:main:s1", "mirror", "kimi"), None);
         // Model change = different key = natural miss (D5).
-        assert_eq!(cache.get("agent:main:s1", "claude"), None);
+        assert_eq!(cache.get("agent:main:s1", "primary", "claude"), None);
     }
 
     #[test]
@@ -226,11 +237,11 @@ mod tests {
         // the curated freeze point are all session-scoped). An agent-scoped key
         // leaked session A's overhead into session B's gauge.
         let cache = OverheadCache::default();
-        cache.insert("agent:main:s1", "kimi", 40_000);
-        assert_eq!(cache.get("agent:main:s2", "kimi"), None);
-        cache.insert("agent:main:s2", "kimi", 9_000);
-        assert_eq!(cache.get("agent:main:s1", "kimi"), Some(40_000));
-        assert_eq!(cache.get("agent:main:s2", "kimi"), Some(9_000));
+        cache.insert("agent:main:s1", "primary", "kimi", 40_000);
+        assert_eq!(cache.get("agent:main:s2", "primary", "kimi"), None);
+        cache.insert("agent:main:s2", "primary", "kimi", 9_000);
+        assert_eq!(cache.get("agent:main:s1", "primary", "kimi"), Some(40_000));
+        assert_eq!(cache.get("agent:main:s2", "primary", "kimi"), Some(9_000));
     }
 
     #[test]
@@ -239,19 +250,19 @@ mod tests {
         // every conversation ever gauged.
         let cache = OverheadCache::default();
         for i in 0..OVERHEAD_CACHE_CAPACITY {
-            cache.insert(&format!("agent:main:s{i}"), "kimi", i);
+            cache.insert(&format!("agent:main:s{i}"), "primary", "kimi", i);
         }
         // Touch the oldest so it is no longer the eviction victim.
-        assert_eq!(cache.get("agent:main:s0", "kimi"), Some(0));
-        cache.insert("agent:main:overflow", "kimi", 999);
+        assert_eq!(cache.get("agent:main:s0", "primary", "kimi"), Some(0));
+        cache.insert("agent:main:overflow", "primary", "kimi", 999);
 
         assert_eq!(
-            cache.get("agent:main:s0", "kimi"),
+            cache.get("agent:main:s0", "primary", "kimi"),
             Some(0),
             "recently-read entry must survive"
         );
         assert_eq!(
-            cache.get("agent:main:s1", "kimi"),
+            cache.get("agent:main:s1", "primary", "kimi"),
             None,
             "least-recently-used entry must be the one evicted"
         );

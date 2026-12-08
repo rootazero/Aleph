@@ -1328,7 +1328,7 @@ pub async fn handle_rewind(
 /// estimate. It is byte-identical to the malformed-key answer.
 pub async fn handle_context_estimate(
     request: JsonRpcRequest,
-    harness: Arc<dyn crate::orchestrator::dispatch::HarnessRunner>,
+    orchestrator: Arc<crate::orchestrator::Orchestrator>,
     sessions: Arc<dyn SessionStore>,
 ) -> JsonRpcResponse {
     let params: EstimateParams = match parse_params(&request) {
@@ -1337,9 +1337,7 @@ pub async fn handle_context_estimate(
     };
     let unresolved = |id| JsonRpcResponse::success(id, serde_json::Value::Null);
 
-    // A key core cannot even parse has always answered `null` (the estimator
-    // parses it again and gives up); keep that answer here so the visibility
-    // gate does not become the thing that changes it.
+    // Invalid and invisible sessions both produce a null estimate.
     let Some(session_key) = SessionKey::from_key_string(&params.session_key) else {
         return unresolved(request.id);
     };
@@ -1347,7 +1345,7 @@ pub async fn handle_context_estimate(
         return unresolved(request.id);
     }
 
-    match harness.estimate_context(&params.session_key).await {
+    match orchestrator.estimate_context(&session_key).await {
         Some(est) => JsonRpcResponse::success(
             request.id,
             json!({
@@ -3575,7 +3573,8 @@ mod tests {
 
             async fn estimate_context(
                 &self,
-                _session_key: &str,
+                _session: &SessionKey,
+                _spec: &crate::orchestrator::flow_spec::FlowSpec,
             ) -> Option<crate::orchestrator::harness_bridge::context_estimate::ContextEstimate>
             {
                 self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -3589,11 +3588,30 @@ mod tests {
         }
 
         fn counting_estimator() -> (
-            Arc<dyn crate::orchestrator::dispatch::HarnessRunner>,
+            Arc<crate::orchestrator::Orchestrator>,
             std::sync::Arc<std::sync::atomic::AtomicUsize>,
         ) {
-            let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-            (Arc::new(CountingEstimator(calls.clone())), calls)
+            use crate::orchestrator::{flow_registry::FlowRegistry, Orchestrator};
+            use crate::session::store::{migrate_add_session_events, SqliteEventStore};
+
+            let conn = rusqlite::Connection::open_in_memory().unwrap();
+            migrate_add_session_events(&conn).unwrap();
+            let session_service = crate::session::in_process::InProcessActorSessionService::new(
+                Arc::new(SqliteEventStore::new(conn)),
+            );
+            let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let orchestrator = Orchestrator::new(
+                Arc::new(FlowRegistry::new(
+                    crate::orchestrator::loader::load_presets().unwrap(),
+                )),
+                Arc::new(std::collections::HashMap::new()),
+                Arc::new(session_service),
+                crate::orchestrator::sandbox_factory::build_sandbox_factory(Arc::new(|_| {
+                    unreachable!("context estimate does not start a sandbox")
+                })),
+                Arc::new(CountingEstimator(calls.clone())),
+            );
+            (Arc::new(orchestrator), calls)
         }
 
         /// `chat.context_estimate` discloses the addressed session's occupancy
@@ -3606,7 +3624,7 @@ mod tests {
             let temp = tempfile::tempdir().unwrap();
             let store = store(&temp);
             let alice_key = alice_session(&store).await;
-            let (harness, calls) = counting_estimator();
+            let (orchestrator, calls) = counting_estimator();
 
             let as_bob = CALLER_USER
                 .scope(
@@ -3616,7 +3634,7 @@ mod tests {
                             "chat.context_estimate",
                             json!({ "session_key": alice_key.to_key_string() }),
                         ),
-                        harness.clone(),
+                        orchestrator.clone(),
                         store.clone(),
                     ),
                 )
@@ -3639,7 +3657,7 @@ mod tests {
                             "chat.context_estimate",
                             json!({ "session_key": alice_key.to_key_string() }),
                         ),
-                        harness.clone(),
+                        orchestrator.clone(),
                         store.clone(),
                     ),
                 )
@@ -3663,7 +3681,7 @@ mod tests {
         async fn context_estimate_still_answers_for_a_not_yet_created_session() {
             let temp = tempfile::tempdir().unwrap();
             let store = store(&temp);
-            let (harness, calls) = counting_estimator();
+            let (orchestrator, calls) = counting_estimator();
 
             let fresh = CALLER_USER
                 .scope(
@@ -3673,7 +3691,7 @@ mod tests {
                             "chat.context_estimate",
                             json!({ "session_key": "agent:neverwascreated:main" }),
                         ),
-                        harness,
+                        orchestrator,
                         store.clone(),
                     ),
                 )
@@ -3696,7 +3714,7 @@ mod tests {
             let temp = tempfile::tempdir().unwrap();
             let store = store(&temp);
             let alice_key = alice_session(&store).await;
-            let (harness, _calls) = counting_estimator();
+            let (orchestrator, _calls) = counting_estimator();
 
             let denied = CALLER_USER
                 .scope(
@@ -3706,7 +3724,7 @@ mod tests {
                             "chat.context_estimate",
                             json!({ "session_key": alice_key.to_key_string() }),
                         ),
-                        harness.clone(),
+                        orchestrator.clone(),
                         store.clone(),
                     ),
                 )
@@ -3719,7 +3737,7 @@ mod tests {
                             "chat.context_estimate",
                             json!({ "session_key": "not a real session key" }),
                         ),
-                        harness,
+                        orchestrator,
                         store.clone(),
                     ),
                 )
