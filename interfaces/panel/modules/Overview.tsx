@@ -1,6 +1,7 @@
 import { effect, horizontalSizeClass, platform, Scroll, signal, Text, View, type JSX } from "nsh";
 import { Button } from "nsh/base";
 import { NavigationRow, PANEL_NAVIGATION, PaneFrame } from "../shell/PanelChrome";
+import { ConnectionBadge } from "../shell/Sidebar";
 import { WorkbenchIcon } from "../shell/WorkbenchIcon";
 import type { SetWorkbenchSidebarContent } from "../shell/Shell";
 import { LocalRestartButton, type LocalRestart } from "../shell/localRestart";
@@ -22,6 +23,7 @@ import { Subagents } from "./Subagents";
 import { UsageMetrics } from "./UsageMetrics";
 
 const SECTIONS = [
+  { key: "overview", icon: "overview", en: "Overview", zh: "概览", action: "Open overview home" },
   { key: "trace", icon: "trace", en: "Agent Trace", zh: "Agent 追踪", action: "Open Agent Trace" },
   { key: "subagents", icon: "teams", en: "Subagents", zh: "子 Agent", action: "Open subagents" },
   { key: "jobs", icon: "schedule", en: "Scheduled Tasks", zh: "计划任务", action: "Open scheduled jobs" },
@@ -148,14 +150,16 @@ export function Overview(props: {
           </Each>
         </View>
       </Scroll>
-      <View class={`shrink-0 gap-1 border-t ${PANEL_DIVIDER} py-2 ${workbench ? "px-1" : "px-3"}`}>
-        <If when={!workbench && !compact()}>
-          <Text class="text-sm text-sidebar-foreground">{props.chinese() ? "已连接" : "Connected"}</Text>
-        </If>
-        <Text class="truncate text-xs text-muted-foreground">{sdk.connection().endpoint === "desktop-ipc"
-          ? (props.chinese() ? "本地 Gateway · 桌面 IPC" : "Local Gateway · Desktop IPC")
-          : sdk.connection().endpoint}</Text>
-      </View>
+      <If when={!compact()}>
+        <View class={`shrink-0 gap-1 border-t ${PANEL_DIVIDER} py-2 ${workbench ? "px-1" : "px-3"}`}>
+          <If when={!workbench}>
+            <ConnectionBadge connection={sdk.connection} chinese={props.chinese} />
+          </If>
+          <Text class="truncate text-xs text-muted-foreground">{sdk.connection().endpoint === "desktop-ipc"
+            ? (props.chinese() ? "本地 Gateway · 桌面 IPC" : "Local Gateway · Desktop IPC")
+            : sdk.connection().endpoint}</Text>
+        </View>
+      </If>
     </View>
   );
   const extensionSidebar = signal<(() => JSX.Element) | null>(null);
