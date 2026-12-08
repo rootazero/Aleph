@@ -213,10 +213,10 @@ Vial extras in Step 2: `accessibilityDescription` names the state ("warning: 84%
 - `PanelDialog` with `confirm.tone: "danger"` is the only path for destructive actions (two-step confirm, Cancel focused by default).
 - Shell keeps `scrollOffsets: Map<moduleId, number>` for the session; a module's root scroll view restores its offset on remount (the active module is unmounted on switch). Chat keeps its existing follow/anchor logic (`interfaces/panel/modules/chat/transcriptFollow.ts`).
 
-- [ ] **Step 1: Write failing tests:** `snapWidth(rest + 10, rest) == rest`, `snapWidth(rest + 13, rest) == rest + 13`; "switch rolls back and explains a failed commit"; "switching to Sessions and back restores the Settings scroll offset"; "danger dialog focuses Cancel".
-- [ ] **Step 2: Implement** the four items above.
-- [ ] **Step 3: Run** `just panel-tsx-test` — PASS.
-- [ ] **Step 4: Commit** `feat(panel): snap hysteresis, optimistic switches and scroll restoration`.
+- [x] **Step 1: Write failing tests:** `snapWidth(rest + 10, rest) == rest`, `snapWidth(rest + 13, rest) == rest + 13`; "switch rolls back and explains a failed commit"; "switching to Sessions and back restores the Settings scroll offset"; "danger dialog focuses Cancel".
+- [x] **Step 2: Implement** the four items above.
+- [x] **Step 3: Run** `just panel-tsx-test` — PASS.
+- [x] **Step 4: Commit** `feat(panel): snap hysteresis, optimistic switches and scroll restoration`.
 
 ### Task 8: 逐页签迁移 / Tab-by-tab migration (8a–8f, independent)
 

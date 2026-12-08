@@ -294,3 +294,21 @@ Deviations from the plan, as my call / 与计划不同之处（我的判断）: 
 
 All p99 values are within the plan's budget (≤ 25 ms, 1.5 × the refresh period); springs cost at most 0.54 ms at p99 (popover).
 所有 p99 均在 25 ms 预算内，弹簧最多增加 0.54 ms（弹出层）。
+
+## Task 7.5: interaction state / 第 7.5 步：交互状态
+
+| Principle / 原则 | Before / 之前 | After / 之后 | Test / 测试 |
+|---|---|---|---|
+| Hysteresis, Fitts / 滞回、菲茨 | Workspace width kept any dragged pixel; returning to the default meant pixel hunting | `snapWidth(size, rest)`: a drag ending within 12 px of 400 px lands on the default and stores `null` (follows future defaults) | `workspace width snaps to its default within 12 px and lets go beyond` |
+| Optimistic update, eventual consistency / 乐观更新、最终一致 | A capability switch stayed on the old value until the Gateway answered | `PanelSwitch` / `PanelCheck` show the pressed value while the returned promise is in flight, then fall back to the owner's `checked`; a generation counter keeps a late answer from undoing a newer press | `a capability switch shows its new value at once and rolls back when the write is refused` |
+| Mode error / 模式错误 | `PanelDialog` focused Confirm, so Enter performed a danger action | A `danger` confirm never holds the default focus; Cancel does | `a danger dialog focuses Cancel, so Enter keeps the current state` |
+| Scroll restoration / 滚动位置恢复 | Settings sidebar and pages reopened at the top after a module switch | `PanelScroll restoreKey` keeps each page's offset for the life of the Panel (`settings-sidebar`, `settings:<section>`) | `a settings page keeps its scroll offset across a module switch` |
+
+Found on the way / 顺带发现: the Plugins page still drew its enable switch with a raw `nsh/base` `Switch`, so the optimistic update could not reach it. It now uses `PanelSwitch` (new `caption` prop for the visible `Enabled` beside a named item); the style guard ratchet lowered `bordered-box shell/GatewayPlugins.tsx` from 3 to 2.
+插件页的启用开关仍是原生 `Switch`，乐观更新无法生效；已迁到 `PanelSwitch`，样式守卫的允许数随之从 3 降到 2。
+
+The test of the optimistic switch waits for the rollback instead of asserting it beside the refusal: the refusal is reported first, and the switch returns once the owner has re-read (eventual consistency, not a race to hide).
+乐观开关的测试等待回滚而不是与拒绝消息同时断言：先报告拒绝，所有者重新读取后开关才回到原值。
+
+Full suite: 635 tests, 632 passed, 1 skipped, 2 failed, both from the run's timing, not the code: the style guard ran before the allowlist ratchet was saved (passes alone), and `Voice can show captions for the owned turn and clears them when hidden` hit its 30 s limit under suite load (5.5 s alone, 3/3 passes, and also passes with this step's changes stashed).
+全量 635 项：632 通过、1 跳过、2 失败，均与代码无关：样式守卫在允许数下调保存前运行；Voice 字幕测试在全量负载下超时，单独运行 3/3 通过，回退本步改动后同样通过。

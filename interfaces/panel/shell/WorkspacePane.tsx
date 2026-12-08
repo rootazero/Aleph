@@ -8,6 +8,17 @@ const WORKSPACE_MIN = 280;
 const WORKSPACE_DEFAULT = 400;
 const HANDLE_SPACE = 12;
 const RESIZE_STEP = 24;
+/** How close a dragged width must come to the default to land on it. */
+const SNAP_DISTANCE = 12;
+
+/**
+ * A detent at the default width: a drag that ends within 12 px of `rest`
+ * lands on it exactly, so returning to the default needs no pixel hunting;
+ * beyond that the width is the user's.
+ */
+export function snapWidth(size: number, rest: number): number {
+  return Math.abs(size - rest) <= SNAP_DISTANCE ? rest : size;
+}
 
 export function WorkspaceToggle(props: {
   open: boolean;
@@ -82,7 +93,11 @@ export function WorkspacePane(props: {
         </ResizablePanel>
         <ResizablePanel visible={props.open} fixed={!compact()} size={compact() ? null : width()}
           minSize={compact() ? 0 : WORKSPACE_MIN} maxSize={compact() ? null : maximum()}
-          onResize={({ size }) => { if (props.open && !compact()) props.onCommitWidth(clamp(size)); }}>
+          onResize={({ size }) => {
+            if (!props.open || compact()) return;
+            const snapped = snapWidth(clamp(size), WORKSPACE_DEFAULT);
+            props.onCommitWidth(snapped === WORKSPACE_DEFAULT ? null : snapped);
+          }}>
           <PaneFrame role="detail" detailEdge="none" class="flex-1" label={props.title}
             testID="panel-workspace-pane" captureKeys={["Escape"]} onKeyDown={({ key }) => {
               if (key === "Escape" && props.open) props.close();

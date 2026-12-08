@@ -37,7 +37,7 @@ bordered-box shell/GatewayEmbeddingProviders.tsx 4
 bordered-box shell/GatewayGeneral.tsx 3
 bordered-box shell/GatewayGeneration.tsx 6
 bordered-box shell/GatewayNetwork.tsx 1
-bordered-box shell/GatewayPlugins.tsx 3
+bordered-box shell/GatewayPlugins.tsx 2
 bordered-box shell/GatewayPolicies.tsx 1
 bordered-box shell/GatewayReranking.tsx 1
 bordered-box shell/GatewaySearch.tsx 1

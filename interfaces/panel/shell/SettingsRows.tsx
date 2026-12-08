@@ -59,7 +59,7 @@ export function CapabilitySettingRow(props: {
     <PanelSwitch bare label={props.item().label} hint={props.lockedHint} class="shrink-0"
       checked={props.item().configured_enabled}
       disabled={!props.item().editable || props.model.loading() || props.model.writing() !== null || !!props.model.loadError()}
-      change={(checked) => void props.model.set(props.item(), checked)} />
+      change={(checked) => props.model.set(props.item(), checked)} />
   }>
     <SettingsBadge label={capabilityBadgeLabel(badge(), props.chinese())}
       tone={badge() === "failed" || badge() === "blocked" ? "error" : badge() === "enabled" ? "positive" : undefined} />

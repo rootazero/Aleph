@@ -5025,6 +5025,55 @@ test("Plugin Settings capability uses exact selectors and Core revisions", async
   expect(rpcCalls(app, "plugins.list")).toBe(3);
 });
 
+test("a capability switch shows its new value at once and rolls back when the write is refused", async () => {
+  const project = { ...settingsPlugin, selector: "p:fixture:manifest-id", scope_kind: "project" };
+  const item = {
+    id: `plugin:${project.selector}`, kind: "plugin", category: "plugins", label: "Fixture optimistic plugin",
+    origin: "test", aliases: [], configured_enabled: true, effective_enabled: true,
+    runtime_state: "available", editable: true, revision: "optimistic-1",
+  };
+  let refuse: (() => void) | undefined;
+  const host = gateway({
+    "plugins.list": () => ({ plugins: [settingsPlugin, project] }),
+    "capabilities.settings.list": () => ({ items: [item] }),
+  });
+  const app = await openPluginSettings({}, (call) => {
+    if (call.method !== "capabilities.settings.set") return host["aleph.rpc"](call);
+    return new Promise((resolve) => {
+      refuse = () => resolve({ error: { code: -32000, message: "Fixture write refused" } });
+    });
+  });
+  const control = "label:Fixture optimistic plugin";
+  await app.waitFor(control);
+  expect(app.accessibility(control)?.checked).toBe("true");
+  // The press settles only once the write answers, so it is not awaited here.
+  const pressing = app.press(control);
+  await app.waitUntil(() => refuse !== undefined);
+  expect(app.accessibility(control)?.checked).toBe("false");
+  refuse!();
+  await pressing;
+  await app.waitFor("Fixture write refused");
+  // The refusal is reported first; the switch returns once the owner has re-read.
+  await app.waitUntil(() => app.accessibility(control)?.checked === "true");
+});
+
+test("a settings page keeps its scroll offset across a module switch", async () => {
+  const app = await openPanel({ host: { handlers: gateway() }, storage: { [LAYOUT_KEY]: OVERVIEW_LAYOUT } });
+  await app.waitFor("Gateway: healthy");
+  await app.press("label:Settings");
+  const row = "label:Settings page: Policies";
+  await app.waitFor(row);
+  const before = app.layout(row)!.y;
+  await app.scroll(row, 240);
+  const scrolled = app.layout(row)!.y;
+  expect(scrolled).toBeLessThan(before);
+  await openModuleTab(app, "Dashboard");
+  await app.waitFor("Gateway: healthy");
+  await app.press("label:Settings");
+  await app.waitFor(row);
+  expect(Math.abs(app.layout(row)!.y - scrolled)).toBeLessThan(2);
+});
+
 test("Plugin Settings capability read failure is shared and never enables legacy writes", async () => {
   const app = await openPluginSettings({
     "plugins.list": () => ({ plugins: [settingsPlugin, { ...settingsPlugin, name: "another", selector: "g:another" }] }),
@@ -8744,6 +8793,25 @@ test("dialog footer: Escape cancels, Enter confirms once, and Enter in a comment
   await app.type("label:Review comment", "Missing revision");
   await app.keyboard.press("enter");
   expect(app.shows("Keep task status")).toBe(true);
+  expect(rpcCalls(app, "teams.workflow.reject_step")).toBe(0);
+});
+
+test("a danger dialog focuses Cancel, so Enter keeps the current state", async () => {
+  const tasks = [{ id: "task-2", subject: "Review notes", status: "waiting_review" }];
+  const handlers = gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([TEAMS_TAB]),
+    "teams.list": () => ({ teams: [{ id: "team-1", name: "Release" }] }),
+    "teams.list_tasks": () => ({ observation: { status: "snapshot", cursor: "cut", truncated: false, tasks } }),
+    "teams.workflow.reject_step": () => ({ status: "failed" }),
+  });
+  const app = await openPanel({ width: 390, host: { handlers } });
+  await openModuleTab(app, "Teams");
+  await app.press("label:Open team Release");
+  await app.press("label:Open task Review notes");
+  await app.press("Reject task");
+  await app.waitFor("Keep task status");
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => !app.shows("Keep task status"));
   expect(rpcCalls(app, "teams.workflow.reject_step")).toBe(0);
 });
 

@@ -1,6 +1,6 @@
-import { Scroll, signal, Text, View } from "nsh";
+import { signal, Text, View } from "nsh";
 import { ListFilter, type FilterFocusRegistration } from "./ListFilter";
-import { NavigationRow } from "../ui";
+import { NavigationRow, PanelScroll } from "../ui";
 import type { Density } from "./prefs";
 import { SETTINGS_GROUPS, settingsPage, type SettingsSection } from "./settingsSections";
 
@@ -50,7 +50,7 @@ export function SettingsSidebar(props: {
       </NavigationRow>
     </If>
     <ListFilter label={searchLabel()} value={query} onChange={query.set} registerFocus={props.registerFilterFocus} />
-    <If when={props.inline} else={<Scroll class="flex-1 min-h-0" scrollbar>{pageList()}</Scroll>}>
+    <If when={props.inline} else={<PanelScroll restoreKey="settings-sidebar" class="flex-1 min-h-0">{pageList()}</PanelScroll>}>
       {pageList()}
     </If>
   </View>;
