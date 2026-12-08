@@ -185,7 +185,8 @@ max_requests = 4096
                     fixture = {"origin": f"https://127.0.0.1:{port}", "spki": base64.b64encode(hashlib.sha256(der).digest()).decode(),
                                "tickets": tickets, "data": data, "packages": packages, "asset_link": str(assets),
                                "out": str(out), "samples": args.samples, "trace_only": args.trace_only,
-                               "widths": [1100, 390], "audit_scoped_reads": args.audit_scoped_reads}
+                               "widths": [1100, 390], "audit_scoped_reads": args.audit_scoped_reads,
+                               "skip_directory": args.skip_directory}
                     process = await asyncio.create_subprocess_exec("node", str(Path(__file__).with_name("diagnostics_web.cjs")),
                         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
                         env=dict(os.environ, NODE_PATH=str(args.node_modules)))
@@ -216,12 +217,15 @@ def main():
         parser.add_argument(f"--{name}", type=Path, required=True)
     for name in ("baseline-web", "final-web", "subagents-provider", "shell", "baseline-shell"):
         parser.add_argument(f"--{name}", type=Path)
+    parser.add_argument("--skip-directory", action="store_true", help="partial UI validation only: omit unavailable baseline Core directory checks")
     parser.add_argument("--audit-scoped-reads", action="store_true", help="verify operator reads of a real member run in security.db")
     parser.add_argument("--native-only", action="store_true", help="validate the embedded shell without a Web package")
     parser.add_argument("--samples", type=int, default=6)
     parser.add_argument("--native-variant", choices=("baseline", "final"), default="final")
     parser.add_argument("--trace-only", action="store_true", help="explicitly skip tree seeding; never counts as full acceptance")
     args = parser.parse_args()
+    if args.skip_directory and args.audit_scoped_reads:
+        parser.error("--skip-directory cannot satisfy --audit-scoped-reads")
     if args.audit_scoped_reads and (args.trace_only or args.native_only):
         parser.error("--audit-scoped-reads requires the browser and real member delegation")
     if args.baseline_shell and not args.native_only:
@@ -242,6 +246,7 @@ def main():
     provenance = {"checkout": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
                   "server": str(args.server), "server_sha256": sha256(args.server), "trace_only": args.trace_only,
                   "native_only": args.native_only, "audit_scoped_reads": args.audit_scoped_reads,
+                  "skip_directory": args.skip_directory,
                   "chromium": os.environ.get("ALEPH_QA_CHROMIUM"),
                   "shell": str(args.shell) if args.shell else None,
                   "shell_sha256": sha256(args.shell) if args.shell else None,

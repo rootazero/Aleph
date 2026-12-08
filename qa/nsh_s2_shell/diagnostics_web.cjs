@@ -158,7 +158,7 @@ async function measure(context, variant, role, width, round) {
         await page.getByRole('button', { name: sel.traceRow, exact: true }).waitFor();
       }
     }
-    if (sel.history && round === 0) {
+    if (sel.history && round === 0 && !fixture.skip_directory) {
       await page.getByRole('button', { name: sel.history, exact: true }).click();
       if (role === 'member') {
         await page.getByText(sel.directoryDenied, { exact: true }).waitFor();
@@ -222,6 +222,37 @@ async function measure(context, variant, role, width, round) {
   }
 }
 
+async function verifyClearLive(context) {
+  fs.unlinkSync(fixture.asset_link);
+  fs.symlinkSync(fixture.packages.final.path, fixture.asset_link);
+  const page = await context.newPage();
+  const scope = 'final-clear-live-history';
+  const calls = observe(page, scope);
+  const sel = selectors.final;
+  try {
+    await page.goto(`${fixture.origin}/v1/panel/#/dashboard/trace`);
+    const clear = page.getByRole('button', { name: 'Clear live trace', exact: true });
+    await clear.waitFor();
+    const sent = await rpc(page, 'chat.send', { message: 'Show a short release note.', channel: 'gui:release-review-clear' });
+    assert(!sent.error);
+    await expect(clear).toBeEnabled({ timeout: 30000 });
+    await page.getByRole('button', { name: sel.history, exact: true }).click();
+    await page.getByRole('button', { name: sel.directoryRow(fixture.data.task_id) }).click();
+    const replay = page.getByRole('button', { name: sel.directoryReplay, exact: true });
+    await replay.waitFor();
+    await clear.click();
+    await replay.click();
+    await page.getByText(fixture.data.latest_text, { exact: false }).first().waitFor();
+    const loaded = calls.filter(call => call.method === 'trace.get').at(-1);
+    assert.equal(loaded.params.task_id, fixture.data.task_id);
+    assert.equal(loaded.response.result.traces.length, fixture.data.steps_per_task);
+    receipts.push({ scope, directory_task_survives_clear_live: fixture.data.task_id });
+    await snapshot(page, scope);
+  } finally {
+    await page.close();
+  }
+}
+
 function distributions() {
   const groups = {};
   for (const sample of samples) {
@@ -252,7 +283,7 @@ function distributions() {
       contexts[role] = context;
       const page = await authenticate(context, fixture.tickets[role]);
       if (!fixture.trace_only) seeded[role] = await seedTree(page, role);
-      for (const method of ['trace.list', 'trace.get']) {
+      for (const method of (fixture.skip_directory ? ['trace.get'] : ['trace.list', 'trace.get'])) {
         const reply = await rpc(page, method, method === 'trace.list' ? { limit: 20 } : { task_id: fixture.data.task_id });
         if (role === 'member') {
           if (method === 'trace.list' && reply.error?.code === -32601) {
@@ -292,6 +323,7 @@ function distributions() {
       }
     }
     if (fixture.audit_scoped_reads) {
+      if (fixture.packages.final) await verifyClearLive(contexts.operator);
       const member = seeded.member;
       assert(member?.run_id, 'audit smoke requires the real member run');
       const page = await contexts.operator.newPage();
@@ -319,6 +351,7 @@ function distributions() {
       await page.close();
     }
     fs.writeFileSync(path.join(out, 'summary.json'), JSON.stringify({ protocol: 'same Core process; alternating AB/BA; fresh page in authenticated per-role context; no warm-up discarded',
+      directory_checks_skipped: !!fixture.skip_directory,
       browser: browser.version(), packages: fixture.packages, data: fixture.data, distributions: distributions() }, null, 2));
     console.log(`PASS ${samples.length} diagnostics measurements`);
   } finally {
