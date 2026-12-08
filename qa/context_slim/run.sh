@@ -168,6 +168,24 @@ arm() {
   # The line below says whether this run exercises it (a non-system first bash).
   say "[$name] first bash on PATH: $(command -v bash)"
   start_server "$proxy" "$dir/server.log" || return 1
+  if [ "$name" = "history" ]; then
+    # The prompt reads the runtime ledger. Use the completed startup snapshot
+    # in every history run so background probing cannot change the first request.
+    local runtime_ready=0
+    for _ in $(seq 1 90); do
+      if grep -qsE 'runtime warmup: all capabilities ready|runtime capabilities missing' \
+          "$ALEPH_HOME"/logs/aleph-server.log*; then
+        runtime_ready=1
+        break
+      fi
+      kill -0 "$SERVER_PID" 2>/dev/null || break
+      sleep 1
+    done
+    if [ "$runtime_ready" != 1 ]; then
+      echo "  [FAIL] runtime capability probing did not finish before history replay"
+      return 1
+    fi
+  fi
   # A server with no usable provider key runs `Mode: Simulated`, where tool
   # calls are placeholders — every downstream result would be meaningless.
   local mode
