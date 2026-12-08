@@ -110,7 +110,7 @@ test("Web Dashboard routes follow bookmarks, section actions and browser history
   const navigation = app.layout("label:Dashboard navigation")!;
   const main = app.layout("id:panel-main-pane")!;
   expect(navigation.x + navigation.width).toBeLessThanOrEqual(main.x);
-  expect(app.count("label:Open overview home")).toBe(0);
+  expect(app.count("label:Open overview home")).toBe(1);
   expect(app.count("label:Open Chat")).toBe(0);
   await openModuleTab(app, "Dashboard");
   await app.waitFor("Gateway: healthy");
@@ -135,7 +135,7 @@ test("compact Dashboard index opens the menu and its overview bookmark opens hom
   } } });
   await app.waitFor("Scheduled Tasks");
   expect(rpcCalls(app, "health")).toBe(0);
-  expect(app.count("label:Open overview home")).toBe(0);
+  expect(app.count("label:Open overview home")).toBe(1);
   expect(app.count("label:Open Chat")).toBe(0);
   await app.press("label:More");
   await app.press("label:More: Dashboard");
@@ -1041,6 +1041,8 @@ test("Dashboard usage coalesces run updates without reloading teams", async () =
   }
   await app.waitFor("3 / 4 slots in use");
   expect(reads).toBe(3);
+  expect(app.shows("No runs in flight.")).toBe(false);
+  expect(app.shows("Per-agent run slots")).toBe(false);
   expect(rpcCalls(app, "teams.list")).toBe(teamReads);
   expect(rpcCalls(app, "teams.usage")).toBe(usageReads);
 });
@@ -1141,6 +1143,7 @@ test("Dashboard team usage follows the selected team and clears withdrawn rows",
   await app.press("label:Open usage");
   await app.waitFor("agent-one");
   await app.waitFor("Input · 382 (65%)");
+  await app.press("label:Team");
   await app.press("Review");
   await app.waitFor("agent-two");
   expect(app.shows("agent-one")).toBe(false);
@@ -1149,6 +1152,110 @@ test("Dashboard team usage follows the selected team and clears withdrawn rows",
   await app.waitFor("No visible teams.");
   expect(app.shows("agent-two")).toBe(false);
   expect(rpcParams(app, "teams.usage").map((params) => params.team_id)).toEqual(["one", "two"]);
+});
+
+test("Dashboard usage restores lane, slot and team details in historical order", async () => {
+  const totals = { call_count: 12, input_tokens: 400, output_tokens: 200, cache_read_tokens: 100,
+    cache_creation_tokens: 50, reasoning_tokens: 250, cache_hit_ratio: 0.2 };
+  const app = await openPanel({ host: { handlers: gateway({
+    "gateway.metrics.lanes": () => ({ lanes: [
+      { lane: "query", shared_total: 10, shared_available: 4 },
+      { lane: "control", shared_total: 10, shared_available: 3 },
+      { lane: "execute", shared_total: 10, shared_available: 1, desktop_total: 2, desktop_available: 1 },
+      { lane: "empty", shared_total: 0, shared_available: 0 },
+    ] }),
+    "gateway.metrics.run_concurrency": () => ({
+      run_concurrency: { global_total: 8, global_in_use: 3, waiting: 2, per_agent_cap: 4,
+        per_agent: [{ agent_id: "active-agent", in_use: 3 }] },
+    }),
+    "teams.list": () => ({ teams: [{ id: "ops", name: "Operations" }] }),
+    "teams.usage": () => ({ team_id: "ops", total: totals, member_count: 2,
+      per_agent: [{ ...totals, agent_id: "usage-agent" }] }),
+  }) } });
+  await app.press("label:Open usage");
+  await app.waitFor("usage-agent");
+  const texts = app.texts();
+  const headings = ["Gateway Lane Saturation", "Run-Slot Concurrency", "Per-Team Token Usage"];
+  expect(texts.filter((text) => headings.includes(text))).toEqual(headings);
+  expect(app.accessibility("label:Open usage")?.selected).toBe(true);
+  for (const text of ["Usage & Saturation", "Desktop reserve · 1 / 2", "Shared · 0 / 0", "3 / 8 slots in use",
+    "2 waiting for a slot", "3 / 4 slots in use", "Calls", "Input Tokens", "Output Tokens", "Members", "Cache Hit Rate",
+    "20%", "Token Breakdown", "Cache Creation · 50 (5%)", "Reasoning · 250 (25%)", "Per-Agent Breakdown"]) {
+    expect(app.shows(text)).toBe(true);
+  }
+  expect(app.accessibility("label:execute shared occupancy")?.role).toBe("progressbar");
+  expect(app.accessibility("label:Reasoning share of reported token categories")?.role).toBe("progressbar");
+});
+
+test("Dashboard usage keeps compact rows readable when lane metrics are denied", async () => {
+  const agent = "wide-agent-identifier-without-natural-line-breaks-0123456789";
+  const zero = { call_count: 0, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0,
+    cache_creation_tokens: 0, reasoning_tokens: 0 };
+  const app = await openPanel({ platform: "web", width: 390, host: { handlers: {
+    ...gateway({
+      "gateway.metrics.lanes": () => new FixtureRefusal("Admin only"),
+      "gateway.metrics.run_concurrency": () => ({
+        run_concurrency: { global_total: 0, global_in_use: 0, waiting: 2, per_agent_cap: 4, per_agent: [] },
+      }),
+      "teams.list": () => ({ teams: [{ id: "ops", name: "Operations" }] }),
+      "teams.usage": () => ({ team_id: "ops", total: zero, member_count: 1, per_agent: [{ ...zero, agent_id: agent }] }),
+    }),
+    "aleph.initialRoute": () => ({ section: "dashboard" }),
+  } } });
+  await app.press("label:Open usage");
+  await app.waitFor(agent);
+  expect(app.shows("Lane metrics require administrator permission.")).toBe(true);
+  expect(app.shows("This Gateway does not report run-slot limits.")).toBe(true);
+  expect(app.shows("2 waiting for a slot")).toBe(true);
+  expect(app.shows("No runs in flight.")).toBe(true);
+  expect(app.shows("Reasoning · 0 (0%)")).toBe(true);
+  expect(app.layout(`text:${agent}`)!.width).toBeLessThanOrEqual(390);
+  await app.press("Back to Dashboard menu");
+  expect(app.shows("label:Open usage")).toBe(true);
+  expect(app.shows(agent)).toBe(false);
+});
+
+test("Dashboard usage ignores a team's delayed response after switching or leaving", async () => {
+  const zero = { call_count: 0, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0,
+    cache_creation_tokens: 0, reasoning_tokens: 0 };
+  const held = new Map<number, () => void>();
+  let oldRead = 0;
+  const app = await openPanel({ host: { handlers: gateway({
+    "teams.list": () => ({ teams: [{ id: "old", name: "Editing" }, { id: "new", name: "Review" }] }),
+    "teams.usage": async (params) => {
+      const { team_id } = params as { team_id: string };
+      const read = team_id === "old" ? ++oldRead : 0;
+      if (read === 1 || read === 2) await new Promise<void>((resolve) => held.set(read, resolve));
+      return { team_id, total: zero, member_count: 1,
+        per_agent: [{ ...zero, agent_id: read ? `old-read-${read}` : "new-team-agent" }] };
+    },
+  }) } });
+  const actions = [app.press("label:Open usage")];
+  try {
+    await app.waitUntil(() => held.has(1));
+    actions.push(app.press("label:Team"));
+    await app.waitFor("Review");
+    actions.push(app.press("Review"));
+    await app.waitFor("new-team-agent");
+    held.get(1)!();
+    await Promise.all(actions);
+    expect(app.shows("old-read-1")).toBe(false);
+
+    await app.press("label:Open overview home");
+    actions.push(app.press("label:Open usage"));
+    await app.waitUntil(() => held.has(2));
+    actions.push(app.press("label:Open overview home"));
+    await app.waitFor("Gateway: healthy");
+    actions.push(app.press("label:Open usage"));
+    await app.waitFor("old-read-3");
+    held.get(2)!();
+    await Promise.all(actions);
+    expect(app.shows("old-read-2")).toBe(false);
+    expect(app.shows("old-read-3")).toBe(true);
+  } finally {
+    for (const release of held.values()) release();
+    await Promise.allSettled(actions);
+  }
 });
 
 test("the compact Overview home bookmark survives a Web reconnect", async () => {
@@ -1427,10 +1534,9 @@ test("desktop Overview and Agents keep one scoped navigation above the tab menu"
     expect(app.layout(menu)).toEqual(footer);
   };
   expectSidebarNavigation(overview);
-  for (const label of ["Open Agent Trace", "Open subagents", "Open scheduled jobs", "Open Gateway logs", "Open runtimes", "Open usage"]) {
+  for (const label of ["Open overview home", "Open Agent Trace", "Open subagents", "Open scheduled jobs", "Open Gateway logs", "Open runtimes", "Open usage"]) {
     expect(app.count(`label:${label}`)).toBe(1);
   }
-  expect(app.count("label:Open overview home")).toBe(0);
   expect(app.shows(`${overview} >> text:${CONNECTED.endpoint}`)).toBe(true);
   expect(app.count("text:Connected")).toBe(1);
   await app.press("label:Open runtimes");
