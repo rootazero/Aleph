@@ -257,7 +257,17 @@ Append `--nebula normal` to the replay above. It verifies two distinct Vault pag
 
 Use fresh output directories with `--nebula dense` and `--nebula off` to check dense links and a mounted-but-unavailable runtime. For native interaction, compile `swiftc -O qa/nsh_s3_chat/native-view.swift -o /tmp/native-view` and pass `--native-view /tmp/native-view`. The runner then selects the exact personal note and opens its 500-note neighborhood in the dense case. `--web-only` omits the `--shell` and `--winlist` requirements and runs real Gateway + Chrome on hosts without the macOS embedding. Use `ALEPH_BROWSER_LIVE_CHROME_PATH` to name the installed Chrome and pass the package directory containing `index.html` to `--web`.
 
-Set `ALEPH_NEBULA_PAIRED_SAMPLE=1` to replay the common Galaxy path on both packages. It samples the 100-node overview and the dense fixture’s 500-node neighborhood. Keep the same Core binary, Chrome and viewport across both runs, and supply separate output directories. For projection, culling and edge clipping measurements, run `node qa/memory/nebula_viewport_bench.mjs --baseline 6ce5b3111`. / 设置 `ALEPH_NEBULA_PAIRED_SAMPLE=1` 可在两版产物上回放共通的星图路径，测量 100 节点总览与密集夹具的 500 节点邻域。使用同一 Core、Chrome 和视口，输出到不同目录。视口投影、裁剪和可见性计算单独用上述 Node 命令测量。
+Set `ALEPH_NEBULA_PAIRED_SAMPLE=1` to replay the common Galaxy path on both packages. It samples the 100-node overview and the dense fixture’s 500-node neighborhood with reduced motion enabled. Keep the same Core binary, Chrome and viewport across both runs, and supply separate output directories. The report counts Canvas 2D replay calls and samples time from `clearRect` to the final `restore`, plus browser frame intervals. Run `node qa/memory/nebula_viewport_bench.mjs --baseline <revision>` separately for projection, culling and clipping. / 设置 `ALEPH_NEBULA_PAIRED_SAMPLE=1` 可在两版产物上关闭动效并回放共通的星图路径，测量 100 节点总览与密集夹具的 500 节点邻域。使用同一 Core、Chrome 和视口，输出到不同目录。报告统计 Canvas 2D 绘图调用次数、从 `clearRect` 到最终 `restore` 的耗时和浏览器帧间隔。使用上述 Node 命令单独测量投影、裁剪和可见性计算。
+
+加 `ALEPH_NEBULA_HOVER_SAMPLE=1` 可另测固定相机上的悬停进入与离开。 / Add `ALEPH_NEBULA_HOVER_SAMPLE=1` to separately sample pointer entry and exit with a fixed camera.
+
+Run a separate `--nebula normal` replay against the current package with `ALEPH_NEBULA_MOTION_SAMPLE=1`. It counts idle redraws with motion enabled and checks the pause during drag, resumption, simulated document visibility changes, reduced motion, and teardown. Add `--nebula-conflict` to cover revision conflicts and retry. Run `--memory-settings` separately with no `--nebula` argument so the fixture starts with Memory disabled. / 对当前构建另用 `--nebula normal` 和 `ALEPH_NEBULA_MOTION_SAMPLE=1` 回放，统计开启动效后的静置重绘，验证拖拽暂停与恢复、模拟文档可见性变化、减少动态效果以及退出星图后的停止。加 `--nebula-conflict` 验证修订冲突与重试。单独运行 `--memory-settings`，省略 `--nebula`，让设置夹具从停用 Memory 开始。
+
+The Windows NSH development host can replay the production Canvas and search control with a synthetic graph. / Windows NSH 开发宿主可使用合成图复验生产 Canvas 和搜索控件。
+
+```bash
+nsh test qa/nsh_s2_shell/native-galaxy/App.test.tsx --target windows
+```
 
 Normal and dense fixtures put same-path notes in separate partitions. The driver checks painted pixels in the 100-note overview, samples Chrome animation-frame intervals over 12 zoom-in/out cycles, opens an actual painted node, resolves the exact personal note, verifies foreign notes are absent, and records framed graph/detail byte counts. The dense fixture also checks a painted 500-note neighborhood. The normal fixture edits the selected note, renames it, then confirms deletion through the UI. The oversized detail must return one bounded error. Animation-frame intervals include idle and vsync time. The runner uses an isolated Gateway, pairing state and note corpus.
 

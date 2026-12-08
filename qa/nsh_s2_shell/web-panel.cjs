@@ -68,8 +68,8 @@ function recordTopicFrames(page, topic) {
   return frames;
 }
 
-async function graphPixel(canvas, [r, g, b], margin = 0) {
-  return canvas.evaluate((element, [red, green, blue, padding]) => {
+async function graphPixel(canvas, [r, g, b], margin = 0, pointerTarget = false) {
+  return canvas.evaluate((element, [red, green, blue, padding, needsPointer]) => {
     const { width, height } = element;
     const context = element.getContext('2d');
     if (!context || !width || !height) return null;
@@ -80,14 +80,16 @@ async function graphPixel(canvas, [r, g, b], margin = 0) {
       const x = (i / 4) % width;
       const y = Math.floor(i / 4 / width);
       if (x < width * padding || x >= width * (1 - padding) || y < height * padding || y >= height * (1 - padding)) continue;
-      return { x: bounds.left + (x + 0.5) / width * bounds.width,
+      const point = { x: bounds.left + (x + 0.5) / width * bounds.width,
         y: bounds.top + (y + 0.5) / height * bounds.height };
+      if (needsPointer && document.elementFromPoint(point.x, point.y) !== element) continue;
+      return point;
     }
     return null;
-  }, [r, g, b, margin]);
+  }, [r, g, b, margin, pointerTarget]);
 }
 
-async function sampleZoomFrames(page) {
+async function sampleCanvasFrames(page, exercise) {
   await page.evaluate(() => {
     const canvas = document.querySelector('[aria-label="Memory graph"] canvas, canvas[aria-label="Memory graph"]');
     const context = canvas.getContext('2d');
@@ -134,11 +136,7 @@ async function sampleZoomFrames(page) {
   });
   let measured;
   try {
-    for (let index = 0; index < 12; index += 1) {
-      await page.getByLabel('Zoom in').click();
-      await page.getByLabel('Zoom out').click();
-    }
-    await page.getByText('Fit graph', { exact: true }).click();
+    await exercise();
     await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   } finally {
     measured = await page.evaluate(() => {
@@ -149,8 +147,8 @@ async function sampleZoomFrames(page) {
     });
   }
   const { deltas, draws, peakJsHeapBytes, pixelRatio } = measured;
-  assert.ok(deltas.length >= 12, 'expected frame samples throughout the zoom sequence');
-  assert.ok(draws.length > 0, 'expected actual Canvas replay during the zoom sequence');
+  assert.ok(deltas.length >= 12, 'expected frame samples throughout the replay');
+  assert.ok(draws.length > 0, 'expected actual Canvas draws throughout the replay');
   const summary = (samples) => {
     const ordered = [...samples].sort((left, right) => left - right);
     const percentile = (p) => Number(ordered[Math.ceil(ordered.length * p) - 1].toFixed(3));
@@ -159,6 +157,32 @@ async function sampleZoomFrames(page) {
   return { framesMs: summary(deltas), canvasReplayMs: summary(draws.map(({ ms }) => ms)),
     fills: summary(draws.map(({ fill }) => fill)), strokes: summary(draws.map(({ stroke }) => stroke)),
     textDraws: summary(draws.map(({ fillText }) => fillText)), peakJsHeapBytes, pixelRatio };
+}
+
+async function sampleZoomFrames(page) {
+  return sampleCanvasFrames(page, async () => {
+    for (let index = 0; index < 12; index += 1) {
+      await page.getByLabel('Zoom in').click();
+      await page.getByLabel('Zoom out').click();
+    }
+    await page.getByText('Fit graph', { exact: true }).click();
+  });
+}
+
+async function sampleHoverFrames(page, canvas) {
+  const star = await graphPixel(canvas, [147, 197, 253], 0.24, true);
+  assert.ok(star, 'expected a visible star near the center of the viewport');
+  const bounds = await canvas.boundingBox();
+  const nextFrame = () => page.evaluate(() => new Promise(requestAnimationFrame));
+  await page.mouse.move(bounds.x - 4, star.y);
+  return sampleCanvasFrames(page, async () => {
+    for (let index = 0; index < 12; index += 1) {
+      await page.mouse.move(star.x, star.y);
+      await nextFrame();
+      await page.mouse.move(bounds.x - 4, star.y);
+      await nextFrame();
+    }
+  });
 }
 
 async function sampleIdleDraws(canvas, ms) {
@@ -306,6 +330,9 @@ async function verifyNebula(page, fixture, frames, graphRequests, vaultFrames, s
       assert.ok(measured.fills.max <= nodes.length + 26, 'static graph redraws must bound extra halo fills');
       step(sample, { nodes: nodes.length, edges: edges.length, graphBytes: frame.bytes,
         viewport: page.viewportSize(), canvas: await canvas.boundingBox(), ...measured });
+      if (process.env.ALEPH_NEBULA_HOVER_SAMPLE === '1') {
+        step(`${sample}_hover`, { nodes: nodes.length, edges: edges.length, ...await sampleHoverFrames(page, canvas) });
+      }
     };
     await expectGraphPixel();
     await record('nebula_paired_overview', graph);
