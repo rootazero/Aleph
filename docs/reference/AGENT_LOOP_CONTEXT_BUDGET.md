@@ -43,8 +43,9 @@ path and format checks. A complete marker identifies the blob for authorized
 `trace.tool_output` reads when the result budget can hold it. Trace recovery
 checks each marker against the session and the selected tool call. An indexed
 structured result can include its reduced signal inline. When space is tight,
-`apply_result_budget` shortens the index hint and keeps the final summary line
-when it fits. If the full truncation notice leaves no room for text, the result
+`apply_result_budget` can shorten a new index hint. It keeps a footer supplied
+by the tool whole when the footer fits, and retains the final summary line
+when there is room. If the full truncation notice leaves no room for text, the result
 keeps a UTF-8 prefix and adds an ellipsis when there is space. The complete
 result, including any truncation text and recovery footer, uses the same budget.
 
@@ -52,7 +53,8 @@ result, including any truncation text and recovery footer, uses the same budget.
 可保存原文并建立索引。`ctx_search` 只能检索授权范围内的切片。回退到
 `file_read` 前会验证路径、文件大小与文本格式。已保存但模型无法回取的原文，可在
 结果预算容纳完整标记时通过获授权的 `trace.tool_output` 分页读取。读取时逐条校验
-标记归属的会话与工具调用。预算紧张时缩短索引提示，并在容量允许时保留末尾摘要行。
+标记归属的会话与工具调用。预算紧张时可以缩短新生成的索引提示。工具已提供的
+回读说明在预算容得下时完整保留，末尾摘要行在有余量时保留。
 完整截断说明挤掉正文时，保留 UTF-8 正文前缀，有余量则加省略号。
 最终结果连同截断说明和回读提示一起计量。
 
