@@ -167,6 +167,8 @@ pub struct Goal {
     /// `#[serde(default)]` → old payloads read `None`.
     #[serde(default)]
     pub workspace: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_evidence: Option<crate::session::events::WorkspaceEvidence>,
     /// P1 data isolation: the user id that created this goal, stamped once
     /// at `goal(action='set')` time from `scope::current_scope()` inside the
     /// creating run. Owned by the claim pipeline exactly like `workspace` —
@@ -256,6 +258,7 @@ impl Goal {
             budget_members: Vec::new(),
             completed_at_ms: None,
             workspace: None,
+            workspace_evidence: None,
             owner_user_id: None,
             scope_id: None,
             author_user_id: None,
@@ -330,6 +333,7 @@ impl Goal {
     #[must_use]
     pub fn with_workspace(mut self, workspace: Option<String>) -> Self {
         self.workspace = workspace;
+        self.workspace_evidence = None;
         self
     }
 

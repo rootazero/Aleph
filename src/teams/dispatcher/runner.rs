@@ -606,7 +606,8 @@ fn member_workspace_binding(
             return Some(checkout);
         }
     }
-    crate::projects::current_project_root().map(ExecWorkspace::Directory)
+    crate::projects::current_project_root()
+        .map(crate::sandbox::context::directory_with_current_provenance)
 }
 
 /// Resolve the checkout from authorized project attribution, never daemon cwd.
@@ -953,6 +954,40 @@ mod tests {
             .await;
         })
         .await;
+    }
+
+    #[tokio::test]
+    async fn workspace_evidence_member_keeps_only_matching_provenance() {
+        use crate::sandbox::context::with_exec_workspace_binding;
+        let path = std::path::PathBuf::from("legacy-\u{fffd}");
+        for (binding, selected, expected) in [
+            (
+                ExecWorkspace::UnverifiedDirectory(path.clone()),
+                Some(path.clone()),
+                Some(ExecWorkspace::UnverifiedDirectory(path.clone())),
+            ),
+            (
+                ExecWorkspace::Directory(path.clone()),
+                Some(path.clone()),
+                Some(ExecWorkspace::Directory(path.clone())),
+            ),
+            (
+                ExecWorkspace::UnverifiedDirectory(path.clone()),
+                Some("other".into()),
+                Some(ExecWorkspace::Directory("other".into())),
+            ),
+            (ExecWorkspace::UnverifiedDirectory(path.clone()), None, None),
+        ] {
+            for synchronous in [false, true] {
+                with_exec_workspace_binding(
+                    Some(binding.clone()),
+                    crate::projects::with_project_root(selected.clone(), async {
+                        assert_eq!(member_workspace_binding(None, synchronous), expected);
+                    }),
+                )
+                .await;
+            }
+        }
     }
 
     #[tokio::test]

@@ -92,6 +92,7 @@ async fn emit_session(
     let run_started = make_record(
         seq,
         SessionEvent::RunStarted {
+            workspace_evidence: None,
             run_id: run_id.clone(),
             at: chrono::Utc::now().timestamp(),
             project_root: Some(format!("/tmp/test_project_{}", session_id)),

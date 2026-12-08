@@ -1500,6 +1500,7 @@ mod tests {
 
     fn run_started(run: &str) -> SessionEvent {
         SessionEvent::RunStarted {
+            workspace_evidence: None,
             run_id: run.into(),
             at: 1,
             project_root: None,

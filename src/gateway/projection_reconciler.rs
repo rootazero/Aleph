@@ -605,6 +605,7 @@ mod tests {
             (
                 1,
                 SessionEvent::RunStarted {
+                    workspace_evidence: None,
                     run_id: "r1".into(),
                     at: 1,
                     project_root: None,
@@ -670,6 +671,7 @@ mod tests {
             (
                 3,
                 SessionEvent::RunStarted {
+                    workspace_evidence: None,
                     run_id: "r1".into(),
                     at: 3,
                     project_root: None,
@@ -757,6 +759,7 @@ mod tests {
             (
                 3,
                 SessionEvent::RunStarted {
+                    workspace_evidence: None,
                     run_id: "split".into(),
                     at: now,
                     project_root: None,
@@ -1388,6 +1391,7 @@ mod tests {
             (
                 3,
                 SessionEvent::RunStarted {
+                    workspace_evidence: None,
                     run_id: "r1".into(),
                     at: 3,
                     project_root: None,

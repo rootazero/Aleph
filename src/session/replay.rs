@@ -142,6 +142,7 @@ pub(crate) mod fixtures {
                 session,
                 1,
                 &SessionEvent::RunStarted {
+                    workspace_evidence: None,
                     run_id: "replay-test".into(),
                     at,
                     project_root: None,

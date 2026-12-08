@@ -342,6 +342,7 @@ pub enum ResumeRefusal {
     /// The log could not be read, or the repair events could not be appended.
     /// Resuming anyway would hand the model a `tool_use` with no result.
     BoundaryRepairFailed(String),
+    WorkspaceUnverified(String),
     /// The repair landed but the run could not be dispatched.
     RetriggerFailed(String),
     /// The stamp did not land, so the retrigger must not happen: a resume
@@ -394,6 +395,7 @@ impl ResumeRefusal {
             Self::LogInconsistent(_) => "log_inconsistent",
             Self::AgentMissing => "agent_missing",
             Self::BoundaryRepairFailed(_) => "boundary_repair_failed",
+            Self::WorkspaceUnverified(_) => "workspace_unverified",
             Self::RetriggerFailed(_) => "retrigger_failed",
             Self::IntentStampFailed(_) => "intent_stamp_failed",
             Self::TailReadFailed(_) => "tail_read_failed",
@@ -411,6 +413,7 @@ impl ResumeRefusal {
             Self::LogInconsistent(c) => c.to_string(),
             Self::AgentMissing => "the session's agent is not registered".to_string(),
             Self::BoundaryRepairFailed(e)
+            | Self::WorkspaceUnverified(e)
             | Self::RetriggerFailed(e)
             | Self::IntentStampFailed(e)
             | Self::TailReadFailed(e)
@@ -716,7 +719,10 @@ pub(crate) fn plan_resume(
     // the agent's workspace rather than failing the run mid-tool-call — and
     // says so, because a silent fallback means the recovered run writes its
     // files somewhere the user is not looking (ruling A9).
-    if let Some(root) = facts.project_root.as_deref() {
+    let workspace_evidence = facts.workspace_evidence.clone().unwrap_or_else(|| {
+        crate::session::events::WorkspaceEvidence::legacy(facts.project_root.as_deref())
+    });
+    if let Ok(Some(root)) = workspace_evidence.verified_path() {
         let path = std::path::PathBuf::from(root);
         if dir_exists(&path) {
             plan.workspace = Some(path);
@@ -1851,6 +1857,44 @@ impl ResumeCoordinator {
             return;
         }
 
+        // Workspace uncertainty is terminal before replay or spending an attempt.
+        if let Some(facts) = reduction.open_run.as_ref() {
+            let evidence = facts.workspace_evidence.clone().unwrap_or_else(|| {
+                crate::session::events::WorkspaceEvidence::legacy(facts.project_root.as_deref())
+            });
+            if let Err(reason) = evidence.verified_path() {
+                match crate::session::boundary_repair::repair_boundary(
+                    self.event_store.as_ref(),
+                    session_id,
+                    &reduction,
+                    None,
+                )
+                .await
+                {
+                    Ok(repair) if repair.deferred == 0 => {
+                        self.abandon(
+                            session_id,
+                            Abandoned::InterruptedRun,
+                            Some(&facts.run_id),
+                            reason,
+                        )
+                        .await;
+                        report.abandoned += 1;
+                        report.refused.push((
+                            session_id.clone(),
+                            ResumeRefusal::WorkspaceUnverified(reason.into()),
+                        ));
+                    }
+                    Ok(_) => report.busy += 1,
+                    Err(error) => report.refused.push((
+                        session_id.clone(),
+                        ResumeRefusal::BoundaryRepairFailed(error.to_string()),
+                    )),
+                }
+                return;
+            }
+        }
+
         // Recency filter — abandon runs interrupted too long ago. Dated by the
         // run's own activity and its `RunStarted`; this boot's predecessors'
         // stamps do not keep it young.
@@ -2181,20 +2225,32 @@ impl ResumeCoordinator {
         plan: &ResumePlan,
     ) -> Option<RunRequest> {
         use crate::session::tool_execution::ReplayAttestation;
-        let ReplayAttestation::V1 {
-            owner_user_id,
-            scope_id,
-            project_root,
-            ..
-        } = &candidate.attestation
-        else {
-            return None;
+        let (owner_user_id, scope_id, evidence) = match &candidate.attestation {
+            ReplayAttestation::V1 {
+                owner_user_id,
+                scope_id,
+                project_root,
+                ..
+            } => (
+                owner_user_id,
+                scope_id,
+                crate::session::events::WorkspaceEvidence::legacy(project_root.as_deref()),
+            ),
+            ReplayAttestation::V2 {
+                owner_user_id,
+                scope_id,
+                workspace_evidence,
+                ..
+            } => (owner_user_id, scope_id, workspace_evidence.clone()),
+            ReplayAttestation::Unsupported => return None,
         };
+        evidence.verified_path().ok()?;
         let (request, agent) = self.build_resume_request(session_id, plan).await.ok()?;
         let scope = crate::gateway::execution_engine::request_scope(&request)?;
         if &scope.owner_user_id != owner_user_id
             || &scope.scope.render() != scope_id
-            || request.workspace_path().and_then(std::path::Path::to_str) != project_root.as_deref()
+            || crate::session::events::WorkspaceEvidence::capture(request.workspace_path())
+                != evidence
             || request
                 .metadata
                 .get(crate::gateway::execution_engine::AUTHOR_USER_KEY)
@@ -3120,6 +3176,7 @@ mod tests {
 
     fn run_started(at: i64) -> SessionEvent {
         SessionEvent::RunStarted {
+            workspace_evidence: None,
             run_id: format!("r-{at}"),
             at,
             project_root: None,
@@ -3368,6 +3425,7 @@ mod tests {
         telecom_provenance: crate::gateway::telecom::persisted_marker::PersistedTelecomMarker,
     ) -> crate::session::reduction::RunStartFacts {
         crate::session::reduction::RunStartFacts {
+            workspace_evidence: None,
             seq: 1,
             run_id: "r".to_string(),
             project_root: project_root.map(str::to_string),

@@ -42,6 +42,7 @@ pub(crate) struct LoopBinding {
     pub(crate) role: Option<String>,
     pub(crate) channel_tool_permissions: Option<String>,
     pub(crate) project_root: Option<std::path::PathBuf>,
+    pub(crate) workspace_evidence: Option<crate::session::events::WorkspaceEvidence>,
     pub(crate) owner: Option<String>,
     pub(crate) scope: Option<String>,
     pub(crate) created_at: i64,
@@ -515,12 +516,22 @@ impl WakeupControl {
                 "A session wakeup cannot outlive its owned worktree",
             ));
         }
+        let project_root = crate::projects::current_project_root();
+        let workspace_evidence = project_root.as_deref().map(|root| {
+            crate::sandbox::context::current_exec_workspace_for(Some(root))
+                .as_ref()
+                .map_or_else(
+                    || crate::session::events::WorkspaceEvidence::capture(Some(root)),
+                    crate::sandbox::context::ExecWorkspace::workspace_evidence,
+                )
+        });
         let binding = LoopBinding {
             principal: principal.to_owned(),
             role,
             channel_tool_permissions: current_turn_context()
                 .and_then(|turn| turn.channel_tool_permissions),
-            project_root: crate::projects::current_project_root(),
+            project_root,
+            workspace_evidence,
             source_channel: source_channel(&session).map(str::to_owned),
             owner: session.owner_user_id.clone(),
             scope: session.scope_id.clone(),
