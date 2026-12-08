@@ -14,7 +14,7 @@ import { ChatAgentPicker } from "./chat/ChatAgentPicker";
 import { ChatCommands, loadChatCommands, type CommandGroup } from "./chat/ChatCommands";
 import { ChatHero } from "./chat/ChatHero";
 import type { ChatSidebarContent } from "../shell/ChatSidebar";
-import { PaneFrame } from "../ui";
+import { PaneFrame, PanelMeta } from "../ui";
 import { Activity, type ChildActivityNode, type Plan } from "./chat/Activity";
 import type { RevealPhase } from "./chat/liveTextReveal";
 import { ThoughtReader } from "./chat/ThoughtReader";
@@ -26,7 +26,7 @@ import { recoverDraft } from "./chat/recoverDraft";
 import { ContextSheet } from "./chat/ContextSheet";
 import { ContextVial } from "./chat/ContextVial";
 import { VoiceOrb } from "./chat/VoiceOrb";
-import { vialLevel, vialStatus } from "./chat/vialLevel";
+import { vialLevel, vialShort, vialState, vialStatus } from "./chat/vialLevel";
 import { CanvasLibrary } from "./chat/CanvasLibrary";
 import { BrowserWorkspace } from "./chat/BrowserWorkspace";
 import { DesignPreview, type DesignCapture } from "./chat/DesignPreview";
@@ -1996,6 +1996,9 @@ export function Chat(props: {
                     expanded={showContext()} onPress={() => showContext.set(!showContext())}>
                     <ContextVial level={contextLevel} />
                     <Text class="text-sm font-medium text-foreground">{chinese() ? "上下文" : "Context"}</Text>
+                    <If when={vialState(contextLevel()) === "overflow"}>
+                      <Text class="text-xs font-semibold text-destructive" style={{ fontVariant: ["tabular-nums"] }}>{">100%"}</Text>
+                    </If>
                   </PanelAction>
                   <Button ref={rememberOpener("files")} class="rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted"
                     onPress={() => openWorkspaceFrom("files")} accessibilityLabel={chinese() ? "打开会话文件" : "Open conversation files"}
@@ -2027,6 +2030,7 @@ export function Chat(props: {
         <If when={showContext() && sessionKey()}>
           <View class="gap-1">
             <View class="flex-row flex-wrap gap-2">
+              <PanelMeta numeric>{() => vialShort(occupancy()) ?? contextStatus()}</PanelMeta>
               <Text class="text-xs text-muted-foreground" style={{ fontVariant: ["tabular-nums"] }}>{contextStatus()}</Text>
               <If when={cachePercentage() !== null}>
                 <Text class="text-xs text-muted-foreground" style={{ fontVariant: ["tabular-nums"] }}>
