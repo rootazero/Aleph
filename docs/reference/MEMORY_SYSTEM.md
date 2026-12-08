@@ -326,14 +326,17 @@ other three. **Fact Decay** and **Salience** control decay and recall reinforcem
 respectively. Recall reinforcement uses `memory.retrieval_scoring.reinforcement_enabled`
 and `reinforcement_weight`. Settings → Reranking owns reranking.
 
-启用记忆使用 `capabilities.settings.*`。其余表单由管理员通过
+基础设置中的**记忆与 Nebula**通过 `capabilities.settings.*` 保存网关默认值。跟随默认值的会话从下一轮应用该设置，已保存的单会话设置继续由 Core 解析。
+其余表单由管理员通过
 `memory_config.get` 读取、通过 `memory_config.update` 仅写改动字段，再回读确认。
 Core 递归合并配置，并把 `compression` 投影到 `[policies.memory.compression]`。
 `[memory]` 的重载影响为 `ReloadImpact::Restart`。包含 `CuratedConfig` 在内的启动期
 配置在下次 Gateway 启动时生效。检索调试、梦境洞察、纠正记录各自调用有范围限制的
 诊断接口，数据可见性由 Core 决定。
 
-Memory activation uses `capabilities.settings.*`. Administrators load the form
+**Memory and Nebula** in Basic Settings saves the Gateway default through
+`capabilities.settings.*`. Conversations that inherit the default use it on the next turn.
+Core still resolves any saved conversation override. Administrators load the form
 with `memory_config.get`, send edited fields with `memory_config.update`, and
 verify them by reading back. Core merges the configuration recursively and maps
 `compression` to `[policies.memory.compression]`. `[memory]` has

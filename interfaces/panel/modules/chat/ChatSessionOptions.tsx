@@ -6,12 +6,10 @@ import { ComposerChoice, ComposerPopover, composerActionClass } from "./Composer
 import { modeLabel, readModeCatalog } from "./modeCommands";
 
 const LABELS: Record<string, [string, string]> = {
-  on: ["开启", "On"], off: ["关闭", "Off"],
   plan: ["规划", "Plan"], ask: ["询问", "Ask"], auto: ["自动", "Auto"], full: ["完全访问", "Full access"],
 };
 
-const TITLES = { mode: ["模式", "Mode"], exec_tier: ["执行权限", "Execution permissions"], memory: ["记忆", "Memory"] } as const;
-const CATALOG_KEYS = { mode: "modes", exec_tier: "session_tiers", memory: "memory_modes" } as const;
+const TITLES = { mode: ["模式", "Mode"], exec_tier: ["执行权限", "Execution permissions"] } as const;
 type SessionOption = keyof typeof TITLES;
 
 const DESCRIPTIONS: Record<SessionOption, Record<string, [string, string]>> = {
@@ -27,16 +25,11 @@ const DESCRIPTIONS: Record<SessionOption, Record<string, [string, string]>> = {
     auto: ["自动执行常规操作，不可逆操作仍需批准。", "Run routine actions automatically and ask before irreversible actions."],
     full: ["跳过此档审批，沙箱的命令限制仍适用。", "Skip tier approvals while sandbox command restrictions still apply."],
   },
-  memory: {
-    on: ["把长期记忆、笔记索引和按需召回加入提示词。", "Include curated memory, the note index, and relevant recall in the prompt."],
-    off: ["从提示词省略记忆，仍可使用记忆工具。", "Omit memory from the prompt and keep memory tools available."],
-  },
 };
 
 const NOTES: Record<SessionOption, [string, string]> = {
   mode: ["执行权限决定审批。模式从下一轮生效。", "Execution permissions govern approvals. Mode changes apply from the next turn."],
   exec_tier: ["所有档位都受沙箱命令限制。", "Sandbox command restrictions apply at every tier."],
-  memory: ["仅控制提示词中的记忆，从下一轮生效。", "Controls memory in the prompt from the next turn."],
 };
 
 export function ChatSessionOptions(props: {
@@ -81,14 +74,12 @@ export function ChatSessionOptions(props: {
         }
         return;
       }
-      const catalog = await props.sdk.invoke("config.get_tool_permissions") as (
-        Partial<Record<SessionOption, string>> & Partial<Record<typeof CATALOG_KEYS[SessionOption], { id: string }[]>>
-      ) | null;
+      const catalog = await props.sdk.invoke("config.get_tool_permissions") as {
+        exec_tier?: string; session_tiers?: { id: string }[];
+      } | null;
       if (request !== generation || !props.sdk.active()) return;
-      const choices = catalog?.[CATALOG_KEYS[props.kind]];
-      if (!Array.isArray(choices)) throw new Error("Missing session options");
-      const inherited = catalog?.[props.kind] ?? null;
-      options.set({ choices, inherited });
+      if (!Array.isArray(catalog?.session_tiers)) throw new Error("Missing execution tiers");
+      options.set({ choices: catalog.session_tiers, inherited: catalog.exec_tier ?? null });
     } catch {
       if (request === generation && props.sdk.active()) failed.set(true);
     }

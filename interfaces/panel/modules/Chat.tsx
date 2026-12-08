@@ -70,7 +70,7 @@ type History = {
   pending?: QueuedFollowUp[];
   recoverable_drafts?: RecoverableDraft[];
   queue_controls?: boolean;
-  session?: { agent_id?: string | null; think_level?: string | null; mode?: string | null; fixed_mode?: string | null; exec_tier?: string | null; memory_mode?: string | null; project_id?: string | null };
+  session?: { agent_id?: string | null; think_level?: string | null; mode?: string | null; fixed_mode?: string | null; exec_tier?: string | null; project_id?: string | null };
   run_observation?:
     | { status: "snapshot" | "changes"; cursor: string; markers: { phase: string; run_id: string }[] }
     | { status: "resync_required" | "unavailable" };
@@ -397,7 +397,7 @@ export function Chat(props: {
   });
   effect(() => rememberComposer(sessionKey()));
   const desktopDrafts = new Map<string | null, {
-    mode: string | null; tier: string | null; memory: string | null;
+    mode: string | null; tier: string | null;
   }>();
   const focusSessions = signal<{ search: boolean } | null>(null);
   const newChatAgent = signal<string | null>(null);
@@ -446,7 +446,6 @@ export function Chat(props: {
     fixedMode.set(session.fixed_mode ?? null);
   };
   const sessionTier = signal<string | null>(null);
-  const sessionMemory = signal<string | null>(null);
   const modeCatalog = signal<ModeCatalog | null>(null);
   const modeHelp = signal<string | null>(null);
   const savingSessionOption = signal(false);
@@ -551,7 +550,6 @@ export function Chat(props: {
       sessionMode.set(null);
       fixedMode.set(null);
       sessionTier.set(null);
-      sessionMemory.set(null);
       occupancy.set(null);
       waitingForAdmission.set(true);
       historyReady.set(false);
@@ -655,7 +653,6 @@ export function Chat(props: {
         reasoning.set(history.session.think_level ?? null);
         if (modeRequest === modeRead) applyMode(key, history.session);
         sessionTier.set(history.session.exec_tier ?? null);
-        sessionMemory.set(history.session.memory_mode ?? null);
       }
       batch(() => {
         lastCommittedPrompt.set(committedPrompt);
@@ -905,9 +902,9 @@ export function Chat(props: {
     const previous = sessionKey();
     if (previous !== key) rememberComposer(previous);
     if (props.desktop && previous !== key) {
-      if (!force && (draft() || attachments.files().length || (!previous && (sessionMode() || sessionTier() || sessionMemory())))) {
+      if (!force && (draft() || attachments.files().length || (!previous && (sessionMode() || sessionTier())))) {
         desktopDrafts.set(previous, {
-          mode: sessionMode(), tier: sessionTier(), memory: sessionMemory(),
+          mode: sessionMode(), tier: sessionTier(),
         });
       } else {
         desktopDrafts.delete(previous);
@@ -961,7 +958,6 @@ export function Chat(props: {
       sessionMode.set(restored?.mode ?? null);
       fixedMode.set(null);
       sessionTier.set(restored?.tier ?? null);
-      sessionMemory.set(restored?.memory ?? null);
       showContext.set(false);
       thoughtTarget.set(null);
       setFullscreen(null);
@@ -1039,10 +1035,10 @@ export function Chat(props: {
   cleanup(stopSessionUpdates);
   if (sessionTitle() === null) void refreshTitle();
 
-  const selectSessionOption = async (field: "think_level" | "session_mode" | "exec_tier" | "memory_mode", value: string | null) => {
+  const selectSessionOption = async (field: "think_level" | "session_mode" | "exec_tier", value: string | null) => {
     if (sending() || savingSessionOption() || activeRun() || waitingForAdmission() || recovering() ||
       (field === "session_mode" && fixedMode())) return false;
-    const option = { think_level: reasoning, session_mode: sessionMode, exec_tier: sessionTier, memory_mode: sessionMemory }[field];
+    const option = { think_level: reasoning, session_mode: sessionMode, exec_tier: sessionTier }[field];
     const key = sessionKey();
     if (!key || !hasSessionRecord) {
       option.set(value);
@@ -1071,7 +1067,7 @@ export function Chat(props: {
           denyHistory(key);
           historyFailed.set(true);
         }
-        const label = { think_level: "reasoning depth", session_mode: "mode", exec_tier: "execution permissions", memory_mode: "memory setting" }[field];
+        const label = { think_level: "reasoning depth", session_mode: "mode", exec_tier: "execution permissions" }[field];
         notice.set(failure instanceof RpcError && failure.code === SESSION_BUSY
           ? failure.message : `Could not confirm the conversation’s ${label}.`);
       }
@@ -1286,7 +1282,6 @@ export function Chat(props: {
       if (reasoning() !== null) options.thinking = reasoning();
       if (sessionMode() !== null) options.mode = sessionMode();
       if (sessionTier() !== null) options.exec_tier = sessionTier();
-      if (sessionMemory() !== null) options.memory = sessionMemory();
     }
     return options;
   };
@@ -2228,8 +2223,6 @@ export function Chat(props: {
                 <ChatSessionOptions sdk={sdk} kind="exec_tier" value={sessionTier()} chinese={chinese()}
                   select={(value) => selectSessionOption("exec_tier", value)} disabled={composersBlocked() || savingSessionOption()} />
                 {pickReasoning()}
-                <ChatSessionOptions sdk={sdk} kind="memory" value={sessionMemory()} chinese={chinese()}
-                  select={(value) => selectSessionOption("memory_mode", value)} disabled={composersBlocked() || savingSessionOption()} />
               </View>
               {conversationActions()}
               {submitFollowUp()}

@@ -11832,31 +11832,26 @@ test("Chat saves and clears reasoning from the authorized conversation snapshot"
   expect(rpcCalls(app, "sessions.patch")).toBe(2);
 });
 
-test("desktop Chat persists session options and sends draft options on the first turn", async () => {
+test("desktop Chat preserves session options and leaves memory policy to Core", async () => {
   let mode: string | null = "work";
-  let memory: string | null = "off";
   const { handlers } = chatGateway({
     "config.get_tool_permissions": () => ({ mode: "chat", modes: [{ id: "chat" }, { id: "work" }, { id: "code" }],
       exec_tier: "auto", session_tiers: [{ id: "ask" }, { id: "auto" }], memory: "on", memory_modes: [{ id: "on" }, { id: "off" }] }),
     "chat.history": () => ({ session_key: "s-1", messages: [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }],
-      session: { mode, memory_mode: memory } }),
+      session: { mode, memory_mode: "off" } }),
     "sessions.patch": (params) => {
       const { metadata } = params as { metadata: Record<string, string | null> };
       if ("session_mode" in metadata) mode = metadata.session_mode;
-      if ("memory_mode" in metadata) memory = metadata.memory_mode;
       return { session_key: "s-1", updated: true };
     },
   });
-  const app = await openChat(handlers);
+  const app = await openChat(handlers, { clock: {}, reducedMotion: true });
   await app.press("Mode · Work");
   await app.press("label:Mode Code");
   await app.waitFor("Mode · Code");
-  await app.press("Memory · Off");
-  await app.press("Use default · On");
-  await app.waitFor("Memory · Default");
+  expect(app.shows("Memory · Off")).toBe(false);
   expect(rpcParams(app, "sessions.patch")).toEqual([
     { session_key: "s-1", metadata: { session_mode: "code" } },
-    { session_key: "s-1", metadata: { memory_mode: null } },
   ]);
 
   await app.press("label:Start new conversation");
@@ -11864,12 +11859,13 @@ test("desktop Chat persists session options and sends draft options on the first
   await app.press("label:Mode Work");
   await app.press("Execution permissions · Default");
   await app.press("label:Execution permissions Ask");
-  await app.press("Memory · Default");
-  await app.press("label:Memory Off");
+  expect(app.shows("Memory · Default")).toBe(false);
   await app.type("label:Message", "Use my conversation preferences");
   await app.press("Send");
-  expect(rpcParams(app, "chat.send")[0]).toMatchObject({ mode: "work", exec_tier: "ask", memory: "off" });
-  expect(rpcCalls(app, "sessions.patch")).toBe(2);
+  const params = rpcParams(app, "chat.send")[0];
+  expect(params).toMatchObject({ mode: "work", exec_tier: "ask" });
+  expect(params.memory).toBeUndefined();
+  expect(rpcCalls(app, "sessions.patch")).toBe(1);
 });
 
 test("desktop Chat switches the mode with the /mode command without starting a turn", async () => {
@@ -12330,12 +12326,12 @@ for (const platform of ["macos", "web"] as const) test(`${platform === "macos" ?
   await app.press("label:Attach files");
   await app.waitFor("fixture.txt");
   expect(app.picks().map(({ kind }) => kind)).toEqual(["files"]);
+  expect(app.shows("Memory · Default")).toBe(false);
   for (const [trigger, choice, selected] of [
     ["label:Choose chat model", "label:Choose Fixture Fast", "Fixture · Fast"],
     ["Mode · Default", "label:Mode Work", "Mode · Work"],
     ["Execution permissions · Default", "label:Execution permissions Ask", "Execution permissions · Ask"],
     ["label:Choose reasoning depth", "label:Reasoning High", "Reasoning · High"],
-    ["Memory · Default", "label:Memory Off", "Memory · Off"],
   ]) {
     const anchor = app.layout(trigger)!;
     await app.press(trigger);
@@ -12355,7 +12351,7 @@ for (const platform of ["macos", "web"] as const) test(`${platform === "macos" ?
   }
   await app.press("Send");
   expect(rpcParams(app, "chat.send")[0]).toMatchObject({
-    message: "Choose settings and send this attachment", mode: "work", exec_tier: "ask", thinking: "high", memory: "off",
+    message: "Choose settings and send this attachment", mode: "work", exec_tier: "ask", thinking: "high",
     attachments: [{ name: "fixture.txt", mime_type: "text/plain", data: "QUI=" }],
   });
 });
