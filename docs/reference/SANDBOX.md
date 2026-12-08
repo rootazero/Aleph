@@ -58,13 +58,34 @@ the provider process itself has exited.
 joins admitted work, and waits for the provider to exit. Complete termination
 evidence permits `Disabled` or `Stopped`. Uncertain cleanup produces a residual
 status and admission stays sealed. A live revision switch verifies the installed
-candidate with a handshake-only probe before retiring the incumbent generation.
+candidate with a handshake-and-cleanup probe before retiring the incumbent
+ generation. A serving incumbent is retained when a verified candidate reports
+ that fixed configuration blocks every declared mode.
 
 The transport uses private typed frames. Bounded command, output and control
 queues preserve cancellation under load. The Linux fixed JSONL route transfers
 an approved workspace reference through private IPC and repeats the native
 launch prerequisites when the effect begins. See [process ownership](PROCESS_MANAGEMENT.md#sandbox-provider)
 and [installed revisions](RELEASE.md#构建与发布--build-and-publish).
+
+`Ready` confirms a configured connection can admit work. The optional
+`provider_status.native` snapshot is bound to the serving generation and visible
+through the existing operator discovery scope. Each declared mode has a
+`preflight` state (`preconditions_checked`, `blocked` with a reason, or `unknown`)
+and may gain `last_terminal` after Core validates a completion. The summary
+contains spawn/reap facts, a failure category and any available native evidence.
+Linux foreground and controlled shell can report the Landlock result from trusted
+init. Windows can report that its launcher was assigned to a Job Object. Windows
+token tier remains unknown. Closing admission withdraws the snapshot. Discovery
+does not start the provider. Installed peers lacking the optional observations
+extension still use protocol 1.
+
+`Ready` 表示配置已确认、连接可准入。现有运维可见域下的 `provider_status.native`
+绑定当前服务代际。每个声明模式带有 `preflight`，取值为前置条件已检查、带理由码的
+阻塞或未知。Core 校验终态后可添加 `last_terminal`，其中有创建、回收、失败类别及已取得的
+原生证据。Linux 前台与受控 Shell 可报告可信初始化进程取得的 Landlock 结果。Windows 可报告
+启动器已分配至 Job Object，目标 token 档位仍未知。关闭准入会撤下快照，查询不会启动 provider。
+缺少可选观测扩展的安装件继续使用协议 1。
 
 ## Lifecycle — per-session workspace
 
@@ -150,13 +171,19 @@ inside a platform's pre-existing scratch area.
 
 Team 只从已授权项目选择源目录。超时后最多等待 250 ms 让 Rust harness 响应取消，最后一个持有者退出后才清理工作树；这不证明原生进程树已回收。临时路径不写入持久项目字段，Team 恢复时走自己的调度与工作树创建流程。现有显式审批和系统临时目录规则保持不变。
 
-Inside the pipeline, `SandboxCapabilities::is_within` (`src/sandbox/capabilities.rs:36`)
-enforces four monotonic checks: `fs_read` ⊆ (prefix), `fs_write` ⊆ (prefix),
-`network` (`None ⊆ AllowHosts ⊆ AllowAll`), `spawn_subprocess` (false ⊆ any).
+`SandboxCapabilities::is_within` checks filesystem path prefixes, containment
+between compatible network policies, subprocess permission, memory and timeout
+limits. Network host allowlists and loopback port allowlists each use subset
+checks within their own policy type. `None` for a resource limit means unlimited.
+
+`SandboxCapabilities::is_within` 校验文件路径前缀、可比较的网络策略、子进程权限及内存和
+超时上限。主机白名单与回环端口白名单各自在同类策略内按子集比较。资源上限的 `None` 表示不限。
 
 ## Capabilities
 
-`SandboxCapabilities` (`src/sandbox/capabilities.rs`) is a plain struct:
+The shared types live in
+[the private provider IPC crate](../../crates/aleph-sandbox-provider-ipc/src/capabilities.rs).
+Core re-exports these types from `src/sandbox/capabilities.rs`.
 
 ```rust
 pub struct SandboxCapabilities {
@@ -164,12 +191,15 @@ pub struct SandboxCapabilities {
     pub fs_write: Vec<PathBuf>,
     pub network: NetworkPolicy,
     pub spawn_subprocess: bool,
+    pub max_memory_mb: Option<u64>,
+    pub timeout_secs: Option<u64>,
 }
 
 pub enum NetworkPolicy {
     None,
     AllowAll,
     AllowHosts { hosts: Vec<String> },
+    LoopbackPorts { ports: Vec<u16> },
 }
 ```
 
@@ -593,7 +623,7 @@ Closes three follow-ups deferred from Cycle 2:
 
 ### Full macOS SBPL platform defaults
 
-`src/sandbox/platforms/macos/seatbelt.rs` now ships the complete codex
+The then-current `src/sandbox/platforms/macos/seatbelt.rs` added the complete codex
 `restricted_read_only_platform_defaults.sbpl` (mach-lookups to logd /
 trustd / runningboard / analyticsd, IOSurface, system-mac-syscall,
 firmlink ancestors, terminal/PTY/dev handles, `/tmp` scratch space,
@@ -623,7 +653,7 @@ status` continue to work. Cycle 5 closes the absent-path gap (below).
 | `AllowHosts(hosts)` | **Cycle 6**: managed proxy enforces hostname allowlist + Seatbelt restricts to loopback only | **Phase B (live)**: managed proxy + netns→UDS→loopback bridge; `--unshare-net` isolates the netns and the only egress is the bridge to the host proxy. `SeccompNetworkMode::ProxyRouted` narrows the target's socket surface to `AF_INET`/`AF_INET6` and denies `AF_UNIX` socketpairs | **Rejected** — pre-resolved IPs surfaced in error; Phase D (WFP, admin) deferred |
 | `LoopbackPorts { ports }` | Default-deny network. Bind and accept only on the listed localhost ports | Rejected | Managed-launch policy. Production launch stays gated on AppContainer and WFP enforcement |
 
-macOS 托管浏览器伴侣使用其已审批的一个回环端口。Seatbelt 允许该端口的监听和入站连接，端口 `0` 会被拒绝。通用 `allow_local_binding` 设置无法扩大此规则。 / A macOS managed browser companion uses its single approved loopback port. Seatbelt allows bind and inbound on that port, rejects port `0`, and keeps the port restriction when `allow_local_binding` is enabled. [Seatbelt](../../src/sandbox/platforms/macos/seatbelt.rs) · [Companion policy](../../src/builtin_tools/browser_tools/companion/process.rs)
+macOS 托管浏览器伴侣使用其已审批的一个回环端口。Seatbelt 允许该端口的监听和入站连接，端口 `0` 会被拒绝。通用 `allow_local_binding` 设置无法扩大此规则。 / A macOS managed browser companion uses its single approved loopback port. Seatbelt allows bind and inbound on that port, rejects port `0`, and keeps the port restriction when `allow_local_binding` is enabled. [Seatbelt](../../crates/aleph-sandbox-provider/src/sandbox/platforms/macos/seatbelt.rs) · [Companion policy](../../src/builtin_tools/browser_tools/companion/process.rs)
 
 Cycle 3 lifted Linux closer to codex parity by adding seccomp-level
 socket-family deny for `None` mode (defense in depth on top of
@@ -1216,7 +1246,7 @@ whose second half has not been read yet.
 ### Deleted
 
 `normalize_path_for_sandbox`, `path_is_allowed`, `glob_to_regex` — three
-zero-consumer helpers in `src/sandbox/platforms/common.rs`. `glob_to_regex` was a
+zero-consumer helpers in the then-current `src/sandbox/platforms/common.rs`. `glob_to_regex` was a
 semantically weaker twin of the live `deny_globs::glob_to_anchored_regex`
 (no whole-component `**`, escaped character classes instead of preserving
 them, no bare-pattern-subtree rule), and `deny_globs.rs` explicitly invites a
