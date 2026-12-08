@@ -4,6 +4,7 @@
 import { expect, open, type OpenOptions, test } from "nsh/test";
 import { createAgentSettingsState } from "./modules/AgentSettings";
 import { DEVICE_TOKEN_KEY, GATEWAY_TOKEN_KEY } from "./shell/auth";
+import { formatMemoryValue, matchesMemoryValues, memoryPatch, memorySections, readMemoryValues } from "./shell/memorySettings";
 
 const ENDPOINT = "https://aleph.test";
 const SUBJECT = "0123456789abcdef0123456789abcdef";
@@ -4831,6 +4832,36 @@ function memorySettingsFixture() {
   };
 }
 
+test("Gateway memory fields parse and read back all supported settings", () => {
+  const memory = memorySettingsFixture();
+  const fields = memorySections.flatMap((section) => section.fields);
+  expect(fields).toHaveLength(29);
+  expect(fields.some(({ path }) => path === "memory_decay.access_boost" || path === "memory.vector_db")).toBe(false);
+  const values = readMemoryValues(memory);
+  expect(values).not.toBeNull();
+  const draft: Record<string, boolean | string> = {};
+  for (const field of fields) {
+    const value = values![field.path];
+    draft[field.path] = typeof value === "boolean" ? !value : field.kind === "clock" ? "06:15" :
+      field.kind === "list" ? "project, preference" :
+        field.kind === "fraction" ? "0.42" : String(Number(value) + 1);
+    expect(formatMemoryValue(field, value)).toBe(typeof value === "boolean" ? value :
+      Array.isArray(value) ? value.join(", ") : String(value));
+  }
+  const { changed, params } = memoryPatch(values!, draft, false);
+  expect(Object.keys(changed)).toHaveLength(fields.length);
+  const updated: Record<string, unknown> = { ...memory };
+  for (const [key, patch] of Object.entries(params)) {
+    updated[key] = typeof patch === "object" && !Array.isArray(patch)
+      ? { ...(updated[key] as object), ...patch } : patch;
+  }
+  const readback = readMemoryValues(updated);
+  expect(readback).not.toBeNull();
+  expect(matchesMemoryValues(readback!, changed)).toBe(true);
+  expect(memoryPatch(readback!, draft, false).params).toEqual({});
+  expect(updated.embedding).toEqual(memory.embedding);
+});
+
 test("Gateway memory uses one activation contract and shows capability group blocking", async () => {
   const memory = { ...memorySettingsFixture(), enabled: false };
   const item = { id: "memory:memory", kind: "memory", category: "memory", label: "Memory and Nebula",
@@ -8711,6 +8742,58 @@ test("Task activity reuses a comment submission key and discards prior details o
 function nebulaSnapshot(declarations: unknown[]) {
   return { revision: 4, declarations, project_context: { project_id: null, generation: 0 } };
 }
+
+test("Nebula shows scoped search and first-visit details", async () => {
+  const node = { id: "concept/lab", agent_id: "main", name: "Lab note", category: "concept", link_count: 0 };
+  const app = await openPanel({ platform: "web", host: { handlers: {
+    ...gateway({
+      "panel.capabilities.snapshot": () => nebulaSnapshot([NEBULA_TAB]),
+      "agents.list": () => ({ agents: [
+        { id: "main", name: "Research Agent", emoji: "🧪", is_default: true },
+        { id: "other", name: "Other Agent", is_default: false },
+      ] }),
+      "graph.query": (params) => ({ nodes: (params as { agent_id: string }).agent_id === "main" ? [node] : [], edges: [] }),
+      "graph.node_detail": () => ({ node, content: "Research partition body", backlinks: [] }),
+    }),
+    "aleph.initialRoute": () => ({ module: "aleph:memory-nebula" }),
+  } } });
+  await app.waitFor("🧪 Research Agent");
+  await app.waitFor("Select a note in the graph to see its details.");
+  await app.type("label:Search notes", "lab");
+  await app.waitFor("Search scoped to Research Agent.");
+  await app.press("label:Graph notes");
+  await app.press("Lab note");
+  await app.waitFor("Research partition body");
+  await app.press("🧪 Research Agent");
+  await app.press("label:Other Agent");
+  await app.waitFor("No graph notes");
+  expect(app.shows("Research partition body")).toBe(false);
+  expect(app.shows("Lab note")).toBe(false);
+  expect(rpcParams(app, "graph.query")).toEqual([{ limit: 100, agent_id: "main" }, { limit: 100, agent_id: "other" }]);
+});
+
+test("Nebula shortcuts respect the search editor and work from graph controls", async () => {
+  const node = { id: "concept/orbit", agent_id: "main", name: "Orbit note", category: "concept", link_count: 0 };
+  const app = await open("./App.tsx", { width: 1280, height: 900, reducedMotion: true,
+    storage: { [LAYOUT_KEY]: OVERVIEW_LAYOUT }, host: { handlers: gateway({
+      "panel.capabilities.snapshot": () => nebulaSnapshot([NEBULA_TAB]),
+      "graph.query": () => ({ nodes: [node], edges: [] }),
+      "graph.node_detail": () => ({ node, content: "Orbit detail body", backlinks: [] }),
+    }) },
+  });
+  await openModuleTab(app, "Memory Nebula");
+  await app.press("label:Graph notes");
+  await app.press("Orbit note");
+  await app.waitFor("Orbit detail body");
+  await app.type("label:Search notes", "orbit");
+  await app.keyboard.press("escape");
+  expect(app.value("label:Search notes")).toBe("");
+  expect(app.shows("Orbit detail body")).toBe(true);
+  await app.press("label:Fit graph");
+  await app.keyboard.press("shift+2");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("Orbit detail body"));
+});
 
 test("Memory sidebar submits search once and fences an old Agent result", async () => {
   let settleSearch!: (result: { results: unknown[] }) => void;
