@@ -70,6 +70,36 @@ pub struct Appearance {
 }
 ```
 
+十组色值取自用户提供的参考图（「有人说这绝对是你能见到的最棒的配色方案之一」001–010，每张标注 FROM / VIA / VIA / TO，180°）。180° 按 CSS 含义从上到下：第 1 个色点在顶部。这张表是代码里常量表的唯一来源。/ Values come from the user's ten reference images; 180° means stop 1 at the top. This table is the source of the Rust constants.
+
+| # | 海拔 / Altitude | 高度 / Height | FROM | VIA | VIA | TO | 分组 / Scheme |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 01 | Sunrise | 0 m | `#FEE2CE` | `#FDD2C7` | `#FCA3A4` | `#E78DA5` | light |
+| 02 | Cloud Line | 2 km | `#B7E3FB` | `#ABE0FD` | `#B7CAFA` | `#E4C3EA` | light |
+| 03 | Cruising | 11 km | `#64C5FC` | `#59BEFD` | `#4B9EF4` | `#3A86EB` | light |
+| 04 | Stratosphere | 50 km | `#6F96F0` | `#628DEC` | `#626ACE` | `#4854B7` | dark |
+| 05 | Kármán Line | 100 km | `#21569E` | `#174A8D` | `#123E82` | `#0D306F` | dark |
+| 06 | Low Orbit | 400 km | `#1C458E` | `#113B7D` | `#102C6A` | `#0E235E` | dark |
+| 07 | Pleiades | 444 ly | `#443784` | `#322B71` | `#252266` | `#1C1B5A` | dark |
+| 08 | Orion Nebula | 1,344 ly | `#5C3976` | `#4E2F6A` | `#2A1E56` | `#1D164D` | dark |
+| 09 | Andromeda | 2.5 Mly | `#283167` | `#19234F` | `#0A1845` | `#061242` | dark |
+| 10 | Edge of Light | 13.8 Bly | `#0D1D46` | `#051333` | `#02102F` | `#000B29` | dark |
+
+各色点直接放文字时的最低对比度（WCAG 相对亮度，2026-12-08 实测）/ Worst-stop contrast with bare text (measured):
+
+| 海拔 | 黑字 / black | 白字 / white |
+| --- | --- | --- |
+| Sunrise | 8.8 | 1.2 |
+| Cloud Line | 12.8 | 1.4 |
+| Cruising | 5.8 | 1.9 |
+| Stratosphere | 3.2 | 2.9 |
+| Kármán Line | 1.7 | 7.3 |
+| Low Orbit | 1.4 | 9.2 |
+| Pleiades | 1.4 | 9.9 |
+| Orion Nebula | 1.3 | 9.1 |
+| Andromeda | 1.2 | 12.2 |
+| Edge of Light | 1.1 | 16.4 |
+
 - 两个枚举在类型上分开浅色和深色海拔，「把深色海拔配给浅色模式」在类型层面无法表达。/ Separate light/dark enums make a dark altitude in the light slot unrepresentable.
 - 分组依据实测亮度（相对亮度，WCAG 公式），不是我之前说的「前 5 后 5」：Sunrise、Cloud Line、Cruising 上黑字最低对比 8.8 / 12.8 / 5.8，归浅色；Kármán Line 起白字最低对比 7.3–16.4，归深色；Stratosphere 黑字 3.2、白字 2.9，两边都不达标，靠面板着色，归深色（底部 `#4854B7` 正对输入区，深色面板更稳）。/ Grouping is measured: three light, seven dark; Stratosphere passes neither scheme directly and joins dark because its deep end sits behind the composer.
 - 默认：浅色 Cloud Line、深色 Andromeda（沿用第二轮参照）、`scheme = System`、`translucency = Frosted`。/ Defaults keep round two's references.
@@ -150,19 +180,19 @@ pub struct Appearance {
 | 滞回、悬停意图 / Hysteresis, hover intent | 提示 400ms 进入、150ms 宽限；侧栏宽度拖拽在吸附点附近有回滞 |
 | 输入缓冲 / Input buffering | 发送中输入框继续接受输入并排队（已有排队，统一状态呈现） |
 | 指针捕获、指针取消 / Pointer capture, cancel | 滑块、分栏拖拽捕获指针；`pointerCancel` 回到拖拽前的值 |
-| 手势消歧 / Gesture disambiguation | 列表行：点击打开、长按/右键菜单、拖动重排，以位移阈值区分 |
+| 手势消歧 / Gesture disambiguation | 分栏拖动与双击复位、列表行点击与右键菜单，以位移阈值区分（只用于已有手势，不新增拖动重排） |
 | 滚动吸附、惯性、橡皮筋 / Snap, inertia, rubber band | 原生滚动；透明度滑块三个吸附点 |
 | 滚动锚定、位置恢复 / Scroll anchoring, restoration | 聊天流式输出时锚定阅读位置；每个页签记住滚动位置 |
 | 状态持久化、恢复、任务恢复延迟 / Persistence, restoration | 页签、左右栏宽度和展开状态按设备保存；重启后回到原位 |
 | 焦点管理 / Focus | 浮层打开时焦点进入，关闭时回到触发点（已有，进入控件包） |
-| 乐观更新、幂等、竞态、最终一致 / Optimistic, idempotent, races | 开关类设置立即生效，失败回滚并提示；请求带修订号，过期响应丢弃 |
+| 乐观更新、幂等、竞态、最终一致 / Optimistic, idempotent, races | 开关类设置立即生效，失败回滚并提示；过期响应丢弃用客户端请求序号，重试用现有幂等键（`interfaces/panel/modules/chatIdempotency` 和 `ExecutionApprovals.tsx` 的 `request`/`generation` 计数已是这种做法），控件包的状态机把它统一起来，不改 Gateway 契约 |
 | 渐进式渲染、帧间隔稳定 / Progressive rendering, frame pacing | 长列表虚拟化（NSH 列表）；模糊只在结构层 |
 | 渐进式披露、信息气味、分面导航 / Disclosure, scent, facets | 设置的高级项折叠；列表筛选用分面标签；入口文字说明目的地 |
 | 模式错误、过早承诺 / Mode errors, premature commitment | 不引入隐藏模式；破坏性操作两步确认；草稿不在切换时丢失 |
 | 变化盲视、注意力捕获 / Change blindness, capture | 状态变化在原位以颜色+文字短暂提示；只有需要用户决定的事件用强调色 |
 | 图底关系、视觉重量、节奏 / Figure-ground, weight, rhythm | 三层光学层；4px 间距网格；每视图一个主按钮 |
 | 光学对齐与居中、字形超调、基线对齐 / Optical alignment | 图标在按钮内做光学偏移（播放三角形右移）；`Field` 基线对齐 |
-| 混合主动、可调自主、信任校准 / Mixed initiative, autonomy, trust | 工具审批卡显示风险级别、来源和将要执行的内容；Agent 自主级别作为显式控件；运行状态显示「Agent 正在做什么」 |
+| 混合主动、可调自主、信任校准 / Mixed initiative, autonomy, trust | 只用现有数据：执行审批卡（`interfaces/panel/modules/chat/ExecutionApprovals.tsx`）逐字显示命令、发起 Agent、理由和倒计时；四种决定（仅此一次 / 本会话 / 总是 / 拒绝）就是自主级别的调节器，按授权范围由轻到重排列，「总是允许」说明其长期后果；运行状态显示「Agent 正在做什么」。风险等级需要 Core 新字段，不在本轮 |
 | 情境性能力受限、动态字号 / Situational impairment | 减少动态效果、对比度不随透明度降低、FontScale |
 
 ### 8. 守卫 / Guards
@@ -187,6 +217,8 @@ pub struct Appearance {
 
 ### 10. 度量 / Measurements
 
+验收平台是 macOS 桌面（当前开发机 Mac mini M4）；Web 和 Linux 只验证降级路径能用。帧预算：聊天滚动和弹簧期间帧间隔 p99 不超过刷新周期的 1.5 倍。第 1 步实验如果超预算，按顺序降级直到达标：模糊半径 24→12px → 只给 Float 层模糊，Pane 用不透明度更高的平面填充 → 默认透明度改为 Solid。触屏 44px 沿用现有 `touchLayout()` 判断，不新增触屏适配。/ macOS desktop is the acceptance platform. Budget: p99 frame interval ≤ 1.5× the refresh period. Over budget, degrade in order: blur 24→12px, blur on Float only, default Solid. Touch sizing keeps the existing `touchLayout()` switch.
+
 前后对比都在同一台机器、同一构建配置下测：/ Same machine, same build profile:
 
 - 生产 TSX 行数、控件包外样式字面量数（字号类、手写盒子、弹簧字面量）。/ Source lines and style literals outside the kit.
@@ -195,6 +227,18 @@ pub struct Appearance {
 - 上下文明细打开时间（第二轮中位数 64ms 为基线）。/ Context opening time vs 64 ms.
 - 十个主题的最低对比度表。/ Minimum contrast per theme.
 - 测试数量。/ Test counts.
+
+## 设计者做出的决定 / Calls made by the designer
+
+这些是我的判断，不是用户确认过的选择，用户可以推翻：/ My calls, open to the user's override:
+
+- 浅色 3 个、深色 7 个，Stratosphere 归深色（按实测对比度）。/ 3 light, 7 dark.
+- 浅色、深色各选一个海拔，保留「跟随系统」。/ A light and a dark pick, System kept.
+- 放弃 5 种强调色偏好，强调色归主题所有。/ The five accents go; accent belongs to the theme.
+- 窗口不透明，渐变画在应用内。/ Opaque window, gradient inside.
+- 本轮只改 UI：自主级别、信任校准落在现有审批数据上；风险等级、拖动重排等需要新数据或新功能的项目不做。/ UI-only round.
+- macOS 桌面为验收平台，帧预算和降级顺序如第 10 节。/ macOS acceptance, budget and fallback as section 10.
+- 字阶整体下调一级，正文 13px。/ One step smaller, 13px body.
 
 ## 留给实施者 / Left to the builder
 
