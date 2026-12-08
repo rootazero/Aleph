@@ -570,25 +570,6 @@ fn assistant_message_event(text: &str) -> SessionEvent {
 
 #[tokio::test]
 async fn unchanged_think_reuses_one_full_measurement() {
-    use tracing_subscriber::prelude::*;
-
-    struct PressureScans(Arc<AtomicUsize>);
-    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for PressureScans {
-        fn on_event(
-            &self,
-            event: &tracing::Event<'_>,
-            _: tracing_subscriber::layer::Context<'_, S>,
-        ) {
-            let callsite = event.metadata();
-            if callsite.target() == "context_budget" && callsite.level() == &tracing::Level::TRACE {
-                self.0.fetch_add(1, Ordering::Relaxed);
-            }
-        }
-    }
-
-    let scans = Arc::new(AtomicUsize::new(0));
-    let subscriber = tracing_subscriber::registry().with(PressureScans(scans.clone()));
-    let _dispatch = tracing::subscriber::set_default(subscriber);
     let session = MockSession::new(vec![
         turn_started_event(),
         user_message_event("steady prompt"),
@@ -596,7 +577,8 @@ async fn unchanged_think_reuses_one_full_measurement() {
     let llm = PlainTextProvider::new("answer");
     let mut deps = build_deps(session, llm.clone(), None);
     let config = budget_config();
-    deps.context_budget = Some(Arc::new(Mutex::new(ContextBudget::new(&config))));
+    let budget = Arc::new(Mutex::new(ContextBudget::new(&config)));
+    deps.context_budget = Some(budget.clone());
     deps.context_fabric = Some(Arc::new(
         crate::context::fabric::ContextFabric::builder(Arc::new(tokio::sync::RwLock::new(
             crate::extension::registry::PluginRegistry::new(),
@@ -614,7 +596,7 @@ async fn unchanged_think_reuses_one_full_measurement() {
         .expect("calm turn should send a request");
     assert_eq!(state, TurnState::Done);
     assert_eq!(llm.call_count(), 1);
-    assert_eq!(scans.load(Ordering::Relaxed), 1);
+    assert_eq!(budget.lock().await.measurement_count(), 1);
 }
 
 #[tokio::test]
