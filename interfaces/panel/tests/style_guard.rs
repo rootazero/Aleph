@@ -32,6 +32,10 @@ const RULES: &[(&str, &str)] = &[
     ),
     // A raw `nsh/base` button painted by hand.
     ("raw-button-style", r#"<Button\s+class=\{?["`][^"`\n]*(\bborder\b|\bbg-)"#),
+    // A raw `nsh/base` control the kit already wraps (`PanelSwitch`,
+    // `PanelCheck`, `PanelSlider`, `PanelInput`): it misses the kit's sizing,
+    // labels and optimistic writes.
+    ("raw-control", r"<(Switch|Checkbox|Slider|Input)\b"),
 ];
 
 fn panel_root() -> PathBuf {
