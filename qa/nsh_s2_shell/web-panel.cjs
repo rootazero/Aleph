@@ -1713,9 +1713,18 @@ async function verifyScheduledJobs(page, jobId, frames, step, shot, toggle, acti
     await page.screenshot({ path: shot('scheduled-job-deleted-narrow') });
     step('scheduled_job_deleted', { width, jobId });
   } else {
-    await page.getByText('All scheduled jobs', { exact: true }).click();
-    const status = toggle ? 'Enabled' : 'Disabled';
-    await page.getByText(`S5 release reminder · ${status}`, { exact: true }).waitFor();
+    const row = page.getByText(`S5 release reminder · ${toggle ? 'Enabled' : 'Disabled'}`, { exact: true });
+    const back = page.getByText('Back to task list', { exact: true });
+    if (width === 390) {
+      await back.waitFor();
+      assert.equal(await row.isVisible(), false);
+      await back.click();
+      await row.waitFor();
+    } else {
+      await row.waitFor();
+      assert.equal(await back.isVisible(), false);
+      await page.getByText('Recent runs', { exact: true }).waitFor();
+    }
   }
   const beforeOverview = frames.length;
   await openDashboardHome(page);
@@ -1736,6 +1745,12 @@ async function verifyScheduledJobs(page, jobId, frames, step, shot, toggle, acti
 async function verifyScheduledJobEditor(page, frames, step, shot, width = 390) {
   await page.setViewportSize({ width, height: width === 390 ? 844 : 720 });
   await openDashboardSection(page, 'Open scheduled jobs');
+  const beforePreset = frames.length;
+  await page.getByText('Quick create', { exact: true }).click();
+  await page.getByText('Daily 9 AM digest', { exact: true }).click();
+  assert.equal(await page.getByRole('textbox', { name: 'Schedule value', exact: true }).inputValue(), '0 0 9 * * *');
+  await page.getByText('Return to scheduled jobs', { exact: true }).click();
+  assert.equal(frames.slice(beforePreset).some(({ request }) => request.method === 'cron.create'), false);
   await page.getByText('New scheduled job', { exact: true }).click();
   await page.getByRole('textbox', { name: 'Job name', exact: true }).fill('S5 created reminder');
   await page.getByRole('textbox', { name: 'Scheduled job prompt', exact: true }).fill('Synthetic schedule editor prompt');
@@ -1766,6 +1781,7 @@ async function verifyScheduledJobEditor(page, frames, step, shot, width = 390) {
     const before = frames.length;
     await page.getByText('Save job changes', { exact: true }).click();
     try {
+      await page.getByText('Save job changes', { exact: true }).waitFor({ state: 'hidden' });
       await page.getByText('Scheduled job updated.', { exact: true }).waitFor();
     } catch (cause) {
       const replies = frames.slice(before).map(({ request, response }) => ({ method: request.method, error: response.error }));
@@ -1774,7 +1790,7 @@ async function verifyScheduledJobEditor(page, frames, step, shot, width = 390) {
   }
   await page.getByRole('textbox', { name: 'Job name', exact: true }).fill('S5 created reminder revised');
   await saveChanges();
-  await page.getByText('S5 created reminder revised · Disabled', { exact: true }).waitFor();
+  await page.getByText('S5 created reminder revised', { exact: true }).waitFor();
   const updateFrame = frames.find(({ request }) => request.method === 'cron.update');
   assert.deepEqual(updateFrame.request.params, { job_id: id, name: 'S5 created reminder revised' });
   assert.deepEqual(updateFrame.response.result.job.schedule_kind, createFrame.request.params.schedule_kind);
@@ -1786,7 +1802,6 @@ async function verifyScheduledJobEditor(page, frames, step, shot, width = 390) {
       saved: { kind: 'Webhook', url: 'https://cron-alert.invalid/s5', method: null, headers: null } },
   ]) {
     const firstFrame = frames.length;
-    await page.getByRole('button', { name: 'Open scheduled job S5 created reminder revised', exact: true }).click();
     await page.getByText('Edit scheduled job', { exact: true }).click();
     await page.getByRole('radio', { name: `Alert via ${target.kind}`, exact: true }).click();
     if (target.url) await page.getByRole('textbox', { name: 'Failure alert webhook URL', exact: true }).fill(target.url);
@@ -1795,31 +1810,107 @@ async function verifyScheduledJobEditor(page, frames, step, shot, width = 390) {
     const requestedTarget = target.url ? { kind: target.kind, url: target.url } : { kind: target.kind };
     assert.deepEqual(update.request.params, { job_id: id, failure_alert: { ...alert, target: requestedTarget } });
     assert.deepEqual(update.response.result.job.failure_alert, { ...alert, target: target.saved });
-    const readback = frames.slice(firstFrame).filter(({ request }) => request.method === 'cron.list').at(-1);
+    await page.getByText(`Alert target · ${target.kind}`, { exact: true }).waitFor();
+    const readback = frames.slice(firstFrame).find(({ request, response }) =>
+      request.method === 'cron.list' && response.result?.jobs.some((job) =>
+        job.id === id && job.failure_alert?.target.kind === target.kind));
+    assert.ok(readback, `missing confirmed ${target.kind} alert inventory`);
     const found = readback.response.result.jobs.find((job) => job.id === id);
     assert.equal(found.enabled, false);
     assert.deepEqual(found.failure_alert, update.response.result.job.failure_alert);
-    await page.getByRole('button', { name: 'Open scheduled job S5 created reminder revised', exact: true }).click();
-    await page.getByText(`Alert target · ${target.kind}`, { exact: true }).waitFor();
-    await page.getByText('All scheduled jobs', { exact: true }).click();
   }
   const beforeClear = frames.length;
-  await page.getByRole('button', { name: 'Open scheduled job S5 created reminder revised', exact: true }).click();
   await page.getByText('Edit scheduled job', { exact: true }).click();
   await page.getByRole('checkbox', { name: 'Enable failure alert', exact: true }).click();
   await saveChanges();
+  await page.getByText('Failure alert · After 3 consecutive failures', { exact: true }).waitFor({ state: 'hidden' });
   const clearFrame = frames.slice(beforeClear).find(({ request }) => request.method === 'cron.update');
   assert.deepEqual(clearFrame.request.params, { job_id: id, failure_alert: null });
   assert.equal(clearFrame.response.result.job.failure_alert ?? null, null);
-  await page.getByRole('button', { name: 'Open scheduled job S5 created reminder revised', exact: true }).click();
   await page.getByText('No recorded runs.', { exact: true }).waitFor();
   assert.equal(await page.getByText('Failure alert · After 3 consecutive failures', { exact: true }).count(), 0);
   assert.equal(await page.evaluate(() => window.innerWidth), width);
-  await page.getByText('All scheduled jobs', { exact: true }).click();
+  if (width === 390) await page.getByText('Back to task list', { exact: true }).click();
   await openDashboardHome(page);
   await page.setViewportSize({ width: 1100, height: 720 });
-  step('scheduled_job_edited', { width, jobId: id,
+  step('scheduled_job_edited', { width, jobId: id, presetDraft: true,
     failureAlert: { targets: ['Gateway', 'Memory', 'Webhook'], added: true, preserved: true, cleared: true } });
+}
+
+async function verifyScheduledHeartbeat(page, frames, events, step, shot, width = 390) {
+  await page.setViewportSize({ width, height: width === 390 ? 844 : 720 });
+  const origin = new URL(page.url()).origin;
+  await page.goto(`${origin}${PANEL_PATH}#/dashboard/heartbeat`);
+  await page.getByText('No Heartbeat tasks.', { exact: true }).waitFor();
+  await page.getByText('New task', { exact: true }).click();
+  await page.getByRole('textbox', { name: 'Heartbeat task name', exact: true }).fill('QA Heartbeat');
+  assert.equal(await page.getByRole('textbox', { name: 'Heartbeat agent ID', exact: true }).inputValue(), 'main');
+  await page.getByRole('textbox', { name: 'Heartbeat interval', exact: true }).fill('5m');
+  await page.getByRole('textbox', { name: 'Heartbeat probe tool', exact: true }).fill('qa.unavailable_probe');
+  await page.getByText('Save task', { exact: true }).click();
+  await page.getByText('Agent main · Enabled', { exact: true }).waitFor();
+  const task = frames.find(({ request }) => request.method === 'heartbeat.create')?.response.result.task;
+  assert.equal(task.interval_ms, 300000);
+  assert.equal(task.probe.tool_name, 'qa.unavailable_probe');
+
+  const changed = await projectRoomRpc(page, 'heartbeat.update', { task_id: task.id, name: 'QA Heartbeat renamed' });
+  assert.equal(changed.result.task.id, task.id);
+  await page.getByText('QA Heartbeat renamed', { exact: true }).waitFor();
+  assert.ok(events.some((event) => event.task_id === task.id && event.change === 'updated'));
+
+  await page.getByText('Disable task', { exact: true }).click();
+  await page.getByText('Agent main · Disabled', { exact: true }).waitFor();
+  await page.getByText('Enable task', { exact: true }).click();
+  await page.getByText('Agent main · Enabled', { exact: true }).waitFor();
+  await page.getByText('Run now', { exact: true }).click();
+  await page.getByText('Run requested.', { exact: true }).waitFor();
+  assert.equal(frames.find(({ request }) => request.method === 'heartbeat.wake')?.response.result.status, 'queued');
+  await page.getByText(/^L1 probe · /).waitFor({ timeout: 30000 });
+  const history = frames.filter(({ request }) => request.method === 'heartbeat.runs').at(-1);
+  assert.equal(history.request.params.task_id, task.id);
+  assert.ok(history.response.result.runs.length > 0);
+  await page.screenshot({ path: shot('scheduled-heartbeat-history') });
+  await page.getByText('Delete task', { exact: true }).click();
+  await page.getByText('Confirm delete', { exact: true }).click();
+  await page.getByText('No Heartbeat tasks.', { exact: true }).waitFor();
+  assert.equal(frames.find(({ request }) => request.method === 'heartbeat.delete')?.response.result.deleted, task.id);
+  step('scheduled_heartbeat_lifecycle', { width, liveUpdate: true, runCount: history.response.result.runs.length });
+}
+
+async function verifyScheduledMember(owner, browser, fixture, step, width) {
+  const context = await browser.newContext({ locale: 'en-US', viewport: { width, height: 844 } });
+  try {
+    const member = await context.newPage();
+    const cron = recordRpcFrames(member, 'cron.list');
+    const heartbeatEvents = recordTopicFrames(member, 'heartbeat.task.changed');
+    await member.goto(`${fixture.origin}${PANEL_PATH}#/dashboard/tasks`);
+    await member.getByPlaceholder('Pairing ticket or device token').fill(fixture.scheduled_member_ticket);
+    await member.getByText('Pair with ticket').click();
+    await member.getByText('Scheduled jobs require administrator permission.', { exact: true }).waitFor();
+    assert.equal(cron.at(-1)?.response.error?.code, -32000);
+    await member.goto(`${fixture.origin}${PANEL_PATH}#/dashboard/heartbeat`);
+    await member.getByText('No Heartbeat tasks.', { exact: true }).waitFor();
+    const write = await projectRoomRpc(member, 'heartbeat.create', { name: 'Denied Heartbeat' });
+    assert.equal(write.error?.code, -32000);
+    const read = await projectRoomRpc(member, 'heartbeat.list', {});
+    assert.deepEqual(read.result.tasks, []);
+
+    const created = await projectRoomRpc(owner, 'heartbeat.create', {
+      name: 'Member-visible Heartbeat', interval_ms: 300000, probe: { tool_name: 'qa.unavailable_probe' },
+    });
+    const taskId = created.result.task.id;
+    try {
+      await member.getByRole('button', { name: 'Open Heartbeat task Member-visible Heartbeat', exact: true }).waitFor();
+      assert.ok(heartbeatEvents.some((event) => event.task_id === taskId && event.change === 'created'));
+    } finally {
+      const deleted = await projectRoomRpc(owner, 'heartbeat.delete', { task_id: taskId });
+      assert.equal(deleted.result.deleted, taskId);
+    }
+    await member.getByText('No Heartbeat tasks.', { exact: true }).waitFor();
+    step('scheduled_member_permissions', { cronList: -32000, heartbeatList: true, heartbeatCreate: -32000, heartbeatEvents: true });
+  } finally {
+    await context.close();
+  }
 }
 
 async function verifyRuntimeBookmark(page, frames, step) {
@@ -3689,6 +3780,8 @@ async function run(fixturePath) {
       left: recordTopicFrames(page, 'presence.left'),
     } : null;
     const cronFrames = fixture.scheduled_job ? recordRpcFrames(page, 'cron.') : [];
+    const heartbeatFrames = fixture.scheduled_heartbeat ? recordRpcFrames(page, 'heartbeat.') : [];
+    const heartbeatEvents = fixture.scheduled_heartbeat ? recordTopicFrames(page, 'heartbeat.task.changed') : [];
     const usageFrames = fixture.usage ? recordRpcFrames(page, 'gateway.metrics.') : [];
     if (fixture.gateway_logs) logFrames = recordRpcFrames(page, 'daemon.logs', logRequests);
     const legacyCoexistenceHello = fixture.legacy_credentials ? recordRpcFrames(page, 'system.hello') : [];
@@ -3951,6 +4044,11 @@ async function run(fixturePath) {
     }
     if (fixture.scheduled_job_editor) {
       await verifyScheduledJobEditor(page, cronFrames, step, shot, fixture.viewport_width ?? undefined);
+    }
+    if (fixture.scheduled_heartbeat) {
+      const width = fixture.viewport_width ?? 390;
+      await verifyScheduledHeartbeat(page, heartbeatFrames, heartbeatEvents, step, shot, width);
+      await verifyScheduledMember(page, browser, fixture, step, width);
     }
     if (fixture.usage) await verifyUsage(page, usageFrames, step, shot, fixture.viewport_width);
     if (fixture.subagents) await verifySubagents(page, subagentFrames, step, shot, fixture.viewport_width);
