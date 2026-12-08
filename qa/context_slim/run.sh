@@ -102,6 +102,30 @@ kill "$GEN_PID" 2>/dev/null; wait "$GEN_PID" 2>/dev/null
 [ -f "$CONFIG" ] || { echo "no config generated at $CONFIG"; tail -20 "$QA_ROOT/gen.log"; exit 1; }
 cp "$CONFIG" "$QA_ROOT/config.baseline.toml"
 
+start_server() {
+  local proxy="$1" log="$2"
+  say "start server (proxy=$proxy)"
+  if [ "$proxy" = "1" ]; then
+    HTTP_PROXY="http://127.0.0.1:$MOCK_PORT" http_proxy="http://127.0.0.1:$MOCK_PORT" \
+      NO_PROXY="127.0.0.1,localhost" no_proxy="127.0.0.1,localhost" \
+      "$BIN" start >"$log" 2>&1 &
+  else
+    "$BIN" start >"$log" 2>&1 &
+  fi
+  SERVER_PID=$!
+  for _ in $(seq 1 90); do
+    if curl -sf -o /dev/null "http://127.0.0.1:$GATEWAY_PORT/health" 2>/dev/null; then
+      echo "gateway up on $GATEWAY_PORT"
+      return 0
+    fi
+    kill -0 "$SERVER_PID" 2>/dev/null || break
+    sleep 1
+  done
+  echo "gateway did not become healthy"
+  tail -40 "$log"
+  return 1
+}
+
 # One arm: patch the provider, start the mock and the server, drive, stop.
 #   arm NAME SCENARIO PROTOCOL BASE_URL MODEL PROXY(0|1) [--server-context-editing]
 arm() {
@@ -135,21 +159,7 @@ arm() {
   # sandbox can run. Do not reorder PATH here — that would hide the defect.
   # The line below says whether this run exercises it (a non-system first bash).
   say "[$name] first bash on PATH: $(command -v bash)"
-  say "[$name] start server (proxy=$proxy)"
-  if [ "$proxy" = "1" ]; then
-    HTTP_PROXY="http://127.0.0.1:$MOCK_PORT" http_proxy="http://127.0.0.1:$MOCK_PORT" \
-      NO_PROXY="127.0.0.1,localhost" no_proxy="127.0.0.1,localhost" \
-      "$BIN" start >"$dir/server.log" 2>&1 &
-  else
-    "$BIN" start >"$dir/server.log" 2>&1 &
-  fi
-  SERVER_PID=$!
-  for _ in $(seq 1 90); do
-    curl -sf -o /dev/null "http://127.0.0.1:$GATEWAY_PORT/health" 2>/dev/null && break
-    kill -0 "$SERVER_PID" 2>/dev/null || { echo "server died"; tail -40 "$dir/server.log"; return 1; }
-    sleep 1
-  done
-  echo "gateway up on $GATEWAY_PORT"
+  start_server "$proxy" "$dir/server.log" || return 1
   # A server with no usable provider key runs `Mode: Simulated`, where tool
   # calls are placeholders — every downstream result would be meaningless.
   local mode
@@ -179,6 +189,13 @@ arm() {
   if [ -n "${QA_PERF:-}" ] && [ ! -s "$dir/server.perf" ]; then
     tail -10 "$dir/perf.log"
     return 1
+  fi
+  if [ "$PHASE" = "overflow" ] && [ -f "$dir/trace-recovery.json" ]; then
+    say "[$name] verify persisted recovery after restart"
+    start_server "$proxy" "$dir/server-restart.log" || return 1
+    python3 "$HERE/drive.py" "ws://127.0.0.1:$GATEWAY_PORT/ws" "$DB" overflow-restart \
+      "$dir/requests.jsonl" || rc=1
+    stop_all
   fi
   return "$rc"
 }

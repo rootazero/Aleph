@@ -44,6 +44,28 @@ def server_log_line(needle):
                     return line
     return ""
 NEEDLE = "QA_NEEDLE_LINE"
+
+
+async def read_saved_tail(ws, call_id, key, offset, request_id):
+    reply, _ = await call(ws, request_id, "trace.tool_output", {
+        "session_key": key,
+        "tool_call_id": call_id,
+        "offset": offset,
+        "limit": 512,
+    })
+    page = reply.get("result") or {}
+    return page.get("source") == "persisted" and NEEDLE in page.get("text", ""), reply
+
+
+async def overflow_restart():
+    saved = json.loads(Path(LOG).with_name("trace-recovery.json").read_text())
+    async with websockets.connect(URL, max_size=None) as ws:
+        await connect(ws, "qa-context-slim")
+        ok, reply = await read_saved_tail(ws, saved["call_id"], saved["key"], saved["offset"], 2)
+        check(ok, "the authenticated trace reader retrieved the saved tail after restart",
+              json.dumps(reply.get("error")))
+
+
 WARNING = "server_context_editing is enabled but"
 CHANNEL = "gui:qa-context-slim"
 rc = 0
@@ -245,16 +267,26 @@ async def ingress(breakdown, overflow=False):
             offset = blobs[0].read_bytes().find(NEEDLE.encode())
             if not check(offset >= 0, "the saved original contains the needle"):
                 return
-            reply, _ = await call(ws, 9, "trace.tool_output", {
-                "session_key": key,
-                "tool_call_id": blobs[0].name.removesuffix("_bash.txt"),
+            tool_call_id = blobs[0].name.removesuffix("_bash.txt")
+            ok, reply = await read_saved_tail(ws, tool_call_id, key, offset, 9)
+            check(ok, "the authenticated trace reader retrieved the saved tail",
+                  json.dumps(reply.get("error")))
+            if ok:
+                Path(LOG).with_name("trace-recovery.json").write_text(json.dumps({
+                    "call_id": tool_call_id, "key": key, "offset": offset,
+                }))
+            created, _ = await call(ws, 10, "session.create", {"name": "main"})
+            foreign_key = (created.get("result") or {}).get("session_key")
+            if not check(foreign_key and foreign_key != key, "a distinct session was created"):
+                return
+            foreign, _ = await call(ws, 11, "trace.tool_output", {
+                "session_key": foreign_key,
+                "tool_call_id": tool_call_id,
                 "offset": offset,
                 "limit": 512,
             })
-            page = reply.get("result") or {}
-            check(page.get("source") == "persisted" and NEEDLE in page.get("text", ""),
-                  "the authenticated trace reader retrieved the saved tail",
-                  json.dumps(reply.get("error")))
+            check("error" in foreign and NEEDLE not in json.dumps(foreign),
+                  "trace cannot retrieve the call through another session", str(foreign))
             return
         check("[Full output persisted: " in text, "the model-facing result is the persist marker",
               text[:160].replace("\n", " | "))
@@ -492,6 +524,8 @@ def main():
         asyncio.run(ingress(None))
     elif PHASE == "overflow":
         asyncio.run(ingress(None, overflow=True))
+    elif PHASE == "overflow-restart":
+        asyncio.run(overflow_restart())
     elif PHASE == "breakdown":
         asyncio.run(ingress("present"))
     elif PHASE == "optout":
