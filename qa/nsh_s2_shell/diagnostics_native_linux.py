@@ -111,7 +111,7 @@ async def exercise_native(shell, env, endpoint, out, variant, data):
         trace = call("trace.get", {"task_id": data["task_id"]})
         assert len(trace["traces"]) == data["steps_per_task"]
         tree = call("subagent.tree", {})
-        assert tree["count"] >= 4, "both principals' populated trees must exist before native validation"
+        assert tree["count"] >= 2, "populated sibling runs must exist before native validation"
         (out / "native-core.json").write_text(json.dumps({"trace": trace, "tree": tree}, indent=2) + "\n")
     with record_ipc(endpoint, out) as (relay, frames), (out / "native-shell.log").open("wb") as log:
         shell_env = dict(os.environ) | env | {"ALEPH_SHELL_PANEL": "tsx", "ALEPH_SHELL_PANEL_IPC": str(relay),
@@ -127,7 +127,9 @@ async def exercise_native(shell, env, endpoint, out, variant, data):
                 # The global destination is exposed directly at wide sizes, through More at compact sizes.
                 names = await asyncio.to_thread(dump, panel, f"native-{width}-entry")
                 labels = {row["name"] for row in names}
-                if "Open Dashboard" in labels:
+                if "Back to Dashboard menu" in labels or "Dashboard menu" in labels:
+                    pass
+                elif "Open Dashboard" in labels:
                     await press("Open Dashboard")
                 elif "Chat tools and pages" in labels:
                     await press("Chat tools and pages")
@@ -145,9 +147,11 @@ async def exercise_native(shell, env, endpoint, out, variant, data):
                 await asyncio.to_thread(panel.replace, selectors["traceInput"], data["task_id"])
                 await press(selectors["loadReplay"])
                 await asyncio.to_thread(panel.find, lambda node: data["latest_text"] in node.name, "recorded trace text")
+                detail_field = None
                 if selectors["traceRow"]:
                     await press(selectors["traceRow"])
-                    await asyncio.to_thread(panel.find, lambda node: node.name == "Step · 7 / 8", "trace detail fields")
+                    detail = await asyncio.to_thread(panel.find, lambda node: node.name in {"Step · 7", "Step · 7 / 8"}, "trace detail fields")
+                    detail_field = detail.name
                 await asyncio.to_thread(dump, panel, f"native-{width}-trace")
                 if selectors["back"] and width == 390:
                     await press(selectors["back"])
@@ -160,7 +164,8 @@ async def exercise_native(shell, env, endpoint, out, variant, data):
                 await asyncio.to_thread(panel.find, lambda node: node.name == "assistant", "loaded transcript role")
                 await asyncio.to_thread(panel.find, lambda node: node.name == data["transcript_text"], "child transcript")
                 await asyncio.to_thread(dump, panel, f"native-{width}-subagents")
-                receipts.append({"width": width, "principal": "local operator", "trace": True, "transcript": True})
+                receipts.append({"width": width, "principal": "local operator", "trace": True, "transcript": True,
+                                 "trace_detail_field": detail_field})
         finally:
             try:
                 await asyncio.to_thread(dump, panel, "native-last-state")

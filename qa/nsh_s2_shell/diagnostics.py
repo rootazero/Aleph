@@ -12,7 +12,9 @@ import shutil
 import sqlite3
 import subprocess
 import tempfile
+import time
 
+from desktop_ipc import desktop_rpc
 from diagnostics_fixture import (CHILD_TASK, SECOND_CHILD_TASK, MEMBER, ROOT_PROMPT,
                                  TRANSCRIPT_TEXT, seed_traces)
 from run import Gateway, fixture_port, pairing_ticket, sha256, write_config
@@ -65,6 +67,23 @@ def package_info(directory):
     return {"path": str(directory), "files": len(files), "bytes": total, "sha256": digest.hexdigest()}
 
 
+def seed_native(endpoint, data, out):
+    """Create actual operator-owned sibling runs without requiring a Web package."""
+    with desktop_rpc(endpoint, name="diagnostics-native-seed") as call:
+        sent = call("chat.send", {"message": data["root_prompt"], "channel": "gui:release-review"})
+        deadline = time.monotonic() + 120
+        while time.monotonic() < deadline:
+            tree = call("subagent.tree", {"root_session": sent["session_key"]})
+            nodes = tree["nodes"]
+            if len(nodes) == 2 and all(node["lifecycle"] == "completed" for node in nodes):
+                assert {node["task"] for node in nodes} == {data["child_task"], data["second_child_task"]}
+                assert all(not node.get("parent_id") for node in nodes)
+                (out / "native-seed.json").write_text(json.dumps({"sent": sent, "tree": tree}, indent=2) + "\n")
+                return
+            time.sleep(0.25)
+        raise AssertionError(f"native sibling runs did not complete: {tree}")
+
+
 async def scenario(args, out, root):
     model = DiagnosticsModel()
     async with await asyncio.start_server(model.handle, "127.0.0.1", 0) as model_server:
@@ -72,7 +91,10 @@ async def scenario(args, out, root):
         home.mkdir(mode=0o700)
         aleph.mkdir(mode=0o700)
         assets = root / "panel"
-        assets.symlink_to(args.baseline_web, target_is_directory=True)
+        if args.baseline_web:
+            assets.symlink_to(args.baseline_web, target_is_directory=True)
+        else:
+            assets.mkdir()
         port = fixture_port()
         write_config(aleph, port, assets, preview_bookmarks=True)
         config = aleph / "config.toml"
@@ -122,25 +144,28 @@ max_requests = 4096
                 with sqlite3.connect(aleph / "data/security.db") as db:
                     db.execute("INSERT INTO users (user_id,display_name,role,status,created_at) VALUES (?,?,'member','active',1700000000)",
                                (MEMBER, "Release reviewer"))
-                tickets = {role: await asyncio.to_thread(pairing_ticket, server, root, env, user)
-                           for role, user in (("operator", "u-owner"), ("member", MEMBER))}
-                cert = next(aleph.rglob("cert.pem"))
-                public = subprocess.check_output(["openssl", "x509", "-in", str(cert), "-pubkey", "-noout"])
-                der = subprocess.check_output(["openssl", "pkey", "-pubin", "-outform", "DER"], input=public)
-                packages = {"baseline": package_info(args.baseline_web)}
-                if args.final_web:
-                    packages["final"] = package_info(args.final_web)
-                fixture = {"origin": f"https://127.0.0.1:{port}", "spki": base64.b64encode(hashlib.sha256(der).digest()).decode(),
-                           "tickets": tickets, "data": data, "packages": packages, "asset_link": str(assets),
-                           "out": str(out), "samples": args.samples, "trace_only": args.trace_only,
-                           "widths": [1100, 390]}
-                process = await asyncio.create_subprocess_exec("node", str(Path(__file__).with_name("diagnostics_web.cjs")),
-                    stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
-                    env=dict(os.environ, NODE_PATH=str(args.node_modules)))
-                output, _ = await process.communicate(json.dumps(fixture).encode())
-                (out / "browser.log").write_bytes(output)
-                if process.returncode:
-                    raise RuntimeError(f"Chromium runner failed ({process.returncode}); see {out / 'browser.log'}")
+                if getattr(args, "native_only", False):
+                    await asyncio.to_thread(seed_native, gateway.endpoint, data, out)
+                else:
+                    tickets = {role: await asyncio.to_thread(pairing_ticket, server, root, env, user)
+                               for role, user in (("operator", "u-owner"), ("member", MEMBER))}
+                    cert = next(aleph.rglob("cert.pem"))
+                    public = subprocess.check_output(["openssl", "x509", "-in", str(cert), "-pubkey", "-noout"])
+                    der = subprocess.check_output(["openssl", "pkey", "-pubin", "-outform", "DER"], input=public)
+                    packages = {"baseline": package_info(args.baseline_web)}
+                    if args.final_web:
+                        packages["final"] = package_info(args.final_web)
+                    fixture = {"origin": f"https://127.0.0.1:{port}", "spki": base64.b64encode(hashlib.sha256(der).digest()).decode(),
+                               "tickets": tickets, "data": data, "packages": packages, "asset_link": str(assets),
+                               "out": str(out), "samples": args.samples, "trace_only": args.trace_only,
+                               "widths": [1100, 390]}
+                    process = await asyncio.create_subprocess_exec("node", str(Path(__file__).with_name("diagnostics_web.cjs")),
+                        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+                        env=dict(os.environ, NODE_PATH=str(args.node_modules)))
+                    output, _ = await process.communicate(json.dumps(fixture).encode())
+                    (out / "browser.log").write_bytes(output)
+                    if process.returncode:
+                        raise RuntimeError(f"Chromium runner failed ({process.returncode}); see {out / 'browser.log'}")
                 if args.shell:
                     from diagnostics_native_linux import exercise_native
                     await exercise_native(args.shell, env, gateway.endpoint, out, args.native_variant, data)
@@ -152,14 +177,19 @@ max_requests = 4096
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("server", "baseline-web", "node-modules", "out"):
+    for name in ("server", "node-modules", "out"):
         parser.add_argument(f"--{name}", type=Path, required=True)
-    for name in ("final-web", "subagents-provider", "shell"):
+    for name in ("baseline-web", "final-web", "subagents-provider", "shell"):
         parser.add_argument(f"--{name}", type=Path)
+    parser.add_argument("--native-only", action="store_true", help="validate the embedded shell without a Web package")
     parser.add_argument("--samples", type=int, default=6)
     parser.add_argument("--native-variant", choices=("baseline", "final"), default="final")
     parser.add_argument("--trace-only", action="store_true", help="explicitly skip tree seeding; never counts as full acceptance")
     args = parser.parse_args()
+    if args.native_only and (not args.shell or args.trace_only):
+        parser.error("--native-only requires --shell and populated subagents")
+    if not args.native_only and not args.baseline_web:
+        parser.error("Web validation requires --baseline-web")
     if not 1 <= args.samples <= 30:
         parser.error("--samples must be 1..30")
     if not args.trace_only and not args.subagents_provider:
@@ -171,6 +201,7 @@ def main():
     out.mkdir(parents=True, exist_ok=False)
     provenance = {"checkout": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
                   "server": str(args.server), "server_sha256": sha256(args.server), "trace_only": args.trace_only,
+                  "native_only": args.native_only, "chromium": os.environ.get("ALEPH_QA_CHROMIUM"),
                   "shell": str(args.shell) if args.shell else None,
                   "shell_sha256": sha256(args.shell) if args.shell else None,
                   "provider_sha256": sha256(args.subagents_provider) if args.subagents_provider else None}
