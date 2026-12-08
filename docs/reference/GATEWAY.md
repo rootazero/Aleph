@@ -1523,6 +1523,14 @@ Panel advertises Teams when both `teams.list` and `teams.list_tasks` have real h
 
 [RPC registration](../../src/gateway/handlers/mod.rs) · [Discovery handler](../../src/gateway/handlers/capabilities.rs) · [Capability facade](../../src/capability/zahir_facade.rs) · [Tool projection host](../../src/capability/projection_host.rs)
 
+### Dashboard diagnostics / 仪表盘诊断
+
+Desktop IPC 与 Web 的 Protocol v1 方法表向 operator 开放 `trace.list` 和 `trace.get`。`trace.list` 返回全实例持久追踪摘要，包含任务 ID、最近事件时间、步骤数及可用的 Prompt 预览。请求后续页时，将响应的 `next_cursor`（`last_timestamp`、`task_id`）原样传入 `before`。`trace.get` 按 `task_id` 读取回放。Core 对两种方法执行 operator 授权，并在读取包含调用者凭普通资源权限无法访问的内容时记录 `ScopedContentRead`（审计库中的 `scoped_content_read`）。实时 `stream.agent_trace` 按事件接收者权限投影。 / The shared Desktop IPC and Web Protocol v1 table exposes `trace.list` and `trace.get` to operators. The instance-wide persisted directory returns the task ID, latest event time, step count and available prompt preview. To request the next page, pass the response's `next_cursor` (`last_timestamp`, `task_id`) unchanged as `before`. `trace.get` reads replay by `task_id`. Core checks the operator role and records `ScopedContentRead` (`scoped_content_read` in the audit database) when the response includes content outside the caller's ordinary resource visibility. Live `stream.agent_trace` uses recipient-specific event admission.
+
+子代理目录依照 `subagent.tree` 的 Core 投影显示获准节点。`run.subagent_tree` 触发快照刷新。用户明确打开子会话转录时，`chat.history` 按会话重新授权读取。 / The Subagents directory displays nodes admitted by Core through `subagent.tree`. `run.subagent_tree` triggers a snapshot refresh. When the user explicitly opens a child transcript, `chat.history` authorizes the read for the child session.
+
+[V1 方法表 / V1 method table](../../src/gateway/server/connection/mod.rs) · [追踪处理器 / Trace handlers](../../src/gateway/handlers/trace_replay.rs) · [Panel 诊断页 / Panel diagnostics](FEATURE_LOCATOR.md#nsh-概览--nsh-overview)
+
 ### Teams workspace / 团队工作台
 
 Desktop IPC 和 Web 共用 V1 方法表。目录与生命周期使用 `teams.list_templates`、`teams.create_from_template`、`teams.disband` 和 `teams.delete`。模板创建接收 `{template, team_name, goal?, idempotency_key}` 并返回 `{team_id}`，沿用固定 `team_from_template` Capability 的授权、策略和执行记录。模型供应商尚未配置时，工具仍使用已初始化的团队与任务存储。 / Desktop IPC and Web share the V1 method table. The directory and lifecycle use `teams.list_templates`, `teams.create_from_template`, `teams.disband` and `teams.delete`. Template creation accepts `{template, team_name, goal?, idempotency_key}` and returns `{team_id}` through the fixed Capability's authorization, policy and execution journal. The tool uses the initialized team and task stores before a model provider is configured.

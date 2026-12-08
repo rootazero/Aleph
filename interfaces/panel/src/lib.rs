@@ -835,6 +835,16 @@ impl PanelModel {
         )
     }
 
+    /// Summarize the admitted snapshot before display filters and session grouping.
+    pub fn subagent_summary(nodes: JsonValue) -> JsonValue {
+        use aleph_protocol::subagent_tree::{summarize, SubagentNode};
+
+        let Ok(nodes) = serde_json::from_value::<Vec<SubagentNode>>(nodes) else {
+            return JsonValue::Null;
+        };
+        json!(summarize(&nodes))
+    }
+
     /// Arrange an admitted subagent snapshot using the shared tree projection.
     pub fn subagent_trees(nodes: JsonValue, sort: String, filter: String) -> JsonValue {
         use aleph_protocol::subagent_tree::{build_tree, summarize, SubagentNode};

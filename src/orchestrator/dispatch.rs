@@ -1039,7 +1039,8 @@ pub trait HarnessRunner: Send + Sync {
     /// keeps test mocks / the simple engine gauge-less.
     async fn estimate_context(
         &self,
-        _session_key: &str,
+        _session: &crate::routing::session_key::SessionKey,
+        _spec: &FlowSpec,
     ) -> Option<crate::orchestrator::harness_bridge::context_estimate::ContextEstimate> {
         None
     }
@@ -1141,31 +1142,35 @@ impl Orchestrator {
                 .flow_registry
                 .resolve(id)
                 .ok_or_else(|| FlowError::UnknownFlow(id.clone())),
-            None => {
-                let fallback = || {
-                    self.flow_registry
-                        .resolve(DEFAULT_AGENT_FLOW_ID)
-                        .map(|base| fallback_spec_with_agent(base, &req.agent_id))
-                };
-                match resolve_flow_id(&req.agent_id, &self.default_routing) {
-                    Ok(flow_id) => match self.flow_registry.resolve(&flow_id) {
-                        Some(spec) => Ok(spec),
-                        None => {
-                            // Routing succeeded but the resolved flow id is unknown
-                            // (a routing-table entry whose flow was never
-                            // registered). Prefer serving through the default agent
-                            // over a hard error; if the default is missing too,
-                            // surface the original UnknownFlow so the caller sees
-                            // what actually went wrong.
-                            fallback().ok_or(FlowError::UnknownFlow(flow_id))
-                        }
-                    },
-                    Err(FlowError::UnknownAgent(_)) => fallback()
-                        .ok_or_else(|| FlowError::UnknownFlow(DEFAULT_AGENT_FLOW_ID.to_string())),
-                    Err(e) => Err(e),
-                }
-            }
+            None => self.resolve_agent_spec(&req.agent_id),
         }
+    }
+
+    fn resolve_agent_spec(&self, agent_id: &str) -> Result<Arc<FlowSpec>, FlowError> {
+        let fallback = || {
+            self.flow_registry
+                .resolve(DEFAULT_AGENT_FLOW_ID)
+                .map(|base| fallback_spec_with_agent(base, agent_id))
+        };
+        match resolve_flow_id(agent_id, &self.default_routing) {
+            Ok(flow_id) => self
+                .flow_registry
+                .resolve(&flow_id)
+                .or_else(fallback)
+                .ok_or(FlowError::UnknownFlow(flow_id)),
+            Err(FlowError::UnknownAgent(_)) => {
+                fallback().ok_or_else(|| FlowError::UnknownFlow(DEFAULT_AGENT_FLOW_ID.to_string()))
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    pub(crate) async fn estimate_context(
+        &self,
+        session: &crate::routing::session_key::SessionKey,
+    ) -> Option<crate::orchestrator::harness_bridge::context_estimate::ContextEstimate> {
+        let spec = self.resolve_agent_spec(session.agent_id()).ok()?;
+        self.harness.estimate_context(session, &spec).await
     }
 
     /// Seven-step dispatch. See design §6.

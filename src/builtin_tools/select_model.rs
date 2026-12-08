@@ -2,15 +2,9 @@
 //!
 //! An explicit per-session model pin: the `select_model` tool lets the main-loop
 //! LLM choose a model and optionally pin its provider. This is explicit model
-//! binding selected by the user or LLM, with no automatic routing layer. The pick is
-//! recorded in `session_model_handle` and resolved by `SessionModelProvider` at
-//! each provider request boundary. The request already in flight remains
-//! immutable while subsequent requests use the pick.
-//!
-//! A pick therefore takes effect at the next provider request for this session;
-//! the request already in flight remains immutable. Crash recovery preserves the
-//! interrupted run's frozen target, so a pick made after a crash applies to the
-//! next new message rather than retroactively changing the resumed run.
+//! binding selected by the user or LLM. The pick is stored in
+//! `session_model_handle` and read when the next run binds its model. Crash
+//! recovery preserves the interrupted run's frozen target.
 
 use async_trait::async_trait;
 use schemars::JsonSchema;
@@ -74,9 +68,7 @@ impl AlephTool for SelectModelTool {
         Use when a task needs a different model than the current one — e.g. a larger context \
         window for a big document, a vision-capable model for images, a reasoning model for hard \
         problems, or a cheaper model for simple chat. Pass `model` (required) and optionally \
-        `provider` to pin a specific provider. The change applies at the next provider request boundary: \
-        the request currently in flight finishes on its immutable target, and subsequent requests use \
-        the new selection.";
+        `provider` to pin a specific provider. The selection applies to the next new run in this session.";
 
     type Args = SelectModelArgs;
     type Output = SelectModelOutput;
@@ -161,21 +153,12 @@ impl AlephTool for SelectModelTool {
             provider: pref.provider,
         };
 
-        // A normal live run reads the selection at its next provider request
-        // boundary. Crash-resume replays the interrupted run's frozen
-        // RunStarted envelope, so a selection made after the crash applies to
-        // the next new message rather than retroactively changing that replay.
         let mut message = match &args.provider {
             Some(p) => format!(
-                "Model switched to '{}' (provider '{}'); the current request finishes on its \
-                 immutable target, and the next provider request uses the new selection.",
+                "Model '{}' (provider '{}') selected for the next run.",
                 args.model, p
             ),
-            None => format!(
-                "Model switched to '{}'; the current request finishes on its immutable target, \
-                 and the next provider request uses the new selection.",
-                args.model
-            ),
+            None => format!("Model '{}' selected for the next run.", args.model),
         };
         if let Some(caveat) = caveat_for_model(&args.model, args.provider.as_deref()) {
             message.push(' ');

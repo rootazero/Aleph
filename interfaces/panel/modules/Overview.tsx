@@ -1,6 +1,7 @@
 import { effect, horizontalSizeClass, platform, Scroll, signal, Text, View, type JSX } from "nsh";
 import { Button } from "nsh/base";
 import { NavigationRow, PANEL_NAVIGATION, PaneFrame } from "../shell/PanelChrome";
+import { ConnectionBadge } from "../shell/Sidebar";
 import { WorkbenchIcon } from "../shell/WorkbenchIcon";
 import type { SetWorkbenchSidebarContent } from "../shell/Shell";
 import { LocalRestartButton, type LocalRestart } from "../shell/localRestart";
@@ -22,16 +23,25 @@ import { Subagents } from "./Subagents";
 import { UsageMetrics } from "./UsageMetrics";
 
 const SECTIONS = [
+  { key: "overview", icon: "overview", en: "Overview", zh: "概览", action: "Open overview home" },
   { key: "trace", icon: "trace", en: "Agent Trace", zh: "Agent 追踪", action: "Open Agent Trace" },
   { key: "subagents", icon: "teams", en: "Subagents", zh: "子 Agent", action: "Open subagents" },
   { key: "jobs", icon: "schedule", en: "Scheduled Tasks", zh: "计划任务", action: "Open scheduled jobs" },
-  { key: "logs", icon: "sessions", en: "Server Logs", zh: "服务日志", action: "Open Gateway logs" },
-  { key: "runtimes", icon: "terminal", en: "Runtimes", zh: "运行时", action: "Open runtimes" },
+  { key: "logs", icon: "logs", en: "Server Logs", zh: "服务器日志", action: "Open Gateway logs" },
+  { key: "runtimes", icon: "runtimes", en: "Runtimes", zh: "运行时", action: "Open runtimes" },
   { key: "usage", icon: "usage", en: "Usage", zh: "用量", action: "Open usage" },
 ] as const;
 
-function Tasks(props: { sdk: PanelSdk; chinese: () => boolean; initialAgentId: () => string | null }) {
-  const tab = signal<"cron" | "wakeups" | "heartbeat">("cron");
+function scheduledSection(section: DashboardSection) {
+  return section === "jobs" || section === "tasks" || section === "heartbeat";
+}
+
+type TaskTab = "cron" | "wakeups" | "heartbeat";
+
+function Tasks(props: { sdk: PanelSdk; chinese: () => boolean; initialAgentId: () => string | null; entry: () => DashboardSection }) {
+  const entryTab = (): TaskTab => props.entry() === "heartbeat" ? "heartbeat" : "cron";
+  const tab = signal<TaskTab>(entryTab());
+  effect(() => { tab.set(entryTab()); });
   // Consume the landing agent once, including across Cron subtab remounts.
   let landingAgent = props.initialAgentId();
   const takeLandingAgent = () => {
@@ -45,12 +55,12 @@ function Tasks(props: { sdk: PanelSdk; chinese: () => boolean; initialAgentId: (
         <PanelTabs label={props.chinese() ? "计划任务" : "Tasks"} selected={tab()} select={tab.set} items={[
           { key: "cron", label: "Cron" },
           { key: "wakeups", label: props.chinese() ? "会话唤醒" : "Session wakeups", accessibilityLabel: "Session wakeups tab" },
-          { key: "heartbeat", label: "Heartbeat" },
+          { key: "heartbeat", label: props.chinese() ? "心跳" : "Heartbeat", accessibilityLabel: props.chinese() ? "心跳页签" : "Heartbeat tab" },
         ]} />
       </View>
-      <If when={tab() === "cron"}><ScheduledJobs sdk={props.sdk} initialAgentId={takeLandingAgent} /></If>
-      <If when={tab() === "wakeups"}><SessionWakeups sdk={props.sdk} /></If>
-      <If when={tab() === "heartbeat"}><Heartbeat sdk={props.sdk} /></If>
+      <If when={tab() === "cron"}><ScheduledJobs sdk={props.sdk} chinese={props.chinese} initialAgentId={takeLandingAgent} /></If>
+      <If when={tab() === "wakeups"}><SessionWakeups sdk={props.sdk} chinese={props.chinese} /></If>
+      <If when={tab() === "heartbeat"}><Heartbeat sdk={props.sdk} chinese={props.chinese} /></If>
     </View>
   );
 }
@@ -138,7 +148,8 @@ export function Overview(props: {
           </If>
           <Each of={SECTIONS} key={(item) => item.key}>
             {(item) => <NavigationRow label={props.chinese() ? item().zh : item().action}
-              density={props.density()} selected={page() === item().key} onPress={() => open(item().key)}>
+              density={props.density()} selected={item().key === "jobs" ? scheduledSection(page()) : page() === item().key}
+              onPress={() => open(item().key)}>
               <WorkbenchIcon name={item().icon} />
               <Text class="min-w-0 flex-1 truncate text-sm text-sidebar-foreground">{props.chinese() ? item().zh : item().en}</Text>
               <If when={item().key === "trace" && props.traceAlertCount() > 0}>
@@ -148,12 +159,16 @@ export function Overview(props: {
           </Each>
         </View>
       </Scroll>
-      <View class={workbench ? "px-1" : `gap-1 border-t ${PANEL_DIVIDER} px-3 py-2`}>
-        <If when={!workbench}>
-          <Text class="text-sm text-sidebar-foreground">{props.chinese() ? "已连接" : "Connected"}</Text>
-        </If>
-        <Text class="truncate text-xs text-muted-foreground">{sdk.connection().endpoint}</Text>
-      </View>
+      <If when={!compact()}>
+        <View class={`shrink-0 gap-1 border-t ${PANEL_DIVIDER} py-2 ${workbench ? "px-1" : "px-3"}`}>
+          <If when={!workbench}>
+            <ConnectionBadge connection={sdk.connection} chinese={props.chinese} />
+          </If>
+          <Text class="truncate text-xs text-muted-foreground">{sdk.connection().endpoint === "desktop-ipc"
+            ? (props.chinese() ? "本地 Gateway · 桌面 IPC" : "Local Gateway · Desktop IPC")
+            : sdk.connection().endpoint}</Text>
+        </View>
+      </If>
     </View>
   );
   const extensionSidebar = signal<(() => JSX.Element) | null>(null);
@@ -184,8 +199,9 @@ export function Overview(props: {
           <If when={page() === "overview"}><OverviewHome sdk={sdk} chinese={props.chinese} open={open}
             restart={props.restart} reconnect={props.reconnect} disconnect={props.disconnect} /></If>
           <If when={page() === "runtimes"}><Runtimes sdk={sdk} chinese={props.chinese} /></If>
-          <If when={page() === "jobs" || page() === "tasks"}><Tasks sdk={sdk} chinese={props.chinese} initialAgentId={activeLandingAgent} /></If>
-          <If when={page() === "heartbeat"}><Heartbeat sdk={sdk} /></If>
+          <If when={scheduledSection(page())}>
+            <Tasks sdk={sdk} chinese={props.chinese} initialAgentId={activeLandingAgent} entry={page} />
+          </If>
           <If when={page() === "trace"}><AgentTrace sdk={sdk} chinese={props.chinese} contextAgentId={activeLandingAgent() ?? undefined} /></If>
           <If when={page() === "extensions"}><Extensions sdk={sdk} chinese={props.chinese}
             setSidebarContent={props.setSidebarContent ? setExtensionSidebar : undefined}

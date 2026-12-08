@@ -1342,14 +1342,18 @@ async fn final_binding_refuses_withdrawn_selection_and_reports_ignored_pin() {
     let key = SessionKey::ephemeral(agent_id);
     let key_string = key.to_key_string();
     let mut config = crate::Config::default();
-    config.providers.insert(
-        "relay".into(),
-        crate::config::ProviderConfig::test_config("claude-sonnet-5.5"),
-    );
+    let mut relay = crate::config::ProviderConfig::test_config("claude-sonnet-5.5");
+    relay.context_window = Some(77_777);
+    config.providers.insert("relay".into(), relay);
     let ready = std::collections::BTreeSet::from(["relay".to_string()]);
     let eligible = SelectableModelsSnapshot::from_config(&config, ready.clone(), &ready, |_| true);
-    config.providers.remove("relay");
+    let relay = config.providers.remove("relay").unwrap();
     let withdrawn = SelectableModelsSnapshot::from_config(&config, ready.clone(), &ready, |_| true);
+    config.providers.insert("relay".into(), relay);
+    config.context_budget = Some(crate::ContextBudgetToml {
+        enabled: true,
+        ..Default::default()
+    });
 
     let agents = Arc::new(AgentRegistry::new());
     agents.register(crate::agents::AgentDef::new(
@@ -1360,6 +1364,10 @@ async fn final_binding_refuses_withdrawn_selection_and_reports_ignored_pin() {
     let default = Arc::new(Recorder::new("default-route"));
     let mut runner = runner_with_default_provider(fresh_service(), agents, default.clone());
     runner.named_providers.insert("relay".into(), old.clone());
+    runner.primary_context_window = Some(33_333);
+    runner.context_budget_refiner =
+        crate::orchestrator::deps_builder::build_context_budget_refiner(&config, "default-route");
+    assert!(runner.context_budget_refiner.is_some());
     let (tx, mut rx) = broadcast::channel::<FlowStreamEvent>(256);
     let run = |directive: Option<RunModelDirective>, input| {
         runner.run(
@@ -1431,7 +1439,9 @@ async fn final_binding_refuses_withdrawn_selection_and_reports_ignored_pin() {
         },
         media,
     };
-    with_test_selectable_models(Some(eligible), async {
+    let spec = probe_spec(agent_id);
+    let estimate = || runner.estimate_context(&key, &spec);
+    let active_estimate = with_test_selectable_models(Some(eligible), async {
         let pin = before.pref.as_ref().unwrap();
         assert!(crate::providers::session_model_handle::validate_persisted_model(pin).is_ok());
         assert!(
@@ -1439,8 +1449,16 @@ async fn final_binding_refuses_withdrawn_selection_and_reports_ignored_pin() {
                 .unwrap()
                 .supports_vision
         );
+        estimate().await.unwrap()
     })
     .await;
+    assert_eq!(active_estimate.window_tokens, 77_777);
+    let stale_estimate = with_test_selectable_models(Some(withdrawn.clone()), estimate())
+        .await
+        .unwrap();
+    assert_eq!(stale_estimate.window_tokens, 33_333);
+    assert_eq!(old.calls.load(Ordering::Relaxed), 0);
+    assert_eq!(default.calls.load(Ordering::Relaxed), 0);
     // The gateway holds pending image data when the pin is withdrawn. The
     // runner's text-only default must get a description marker, not pixels.
     let _ = with_test_selectable_models(Some(withdrawn), run(None, input)).await;
@@ -1457,6 +1475,42 @@ async fn final_binding_refuses_withdrawn_selection_and_reports_ignored_pin() {
     assert!(default.calls.load(Ordering::Relaxed) > 0);
     assert!(!default.saw_inline_image.load(Ordering::Relaxed));
     assert!(default.saw_text_image_notice.load(Ordering::Relaxed));
+
+    // Flow budget configuration follows the declared provider key even when
+    // the transport's live provider hint names a different endpoint.
+    runner
+        .named_providers
+        .insert("relay".into(), default.clone());
+    let mut custom = spec.as_ref().clone();
+    custom.brain = crate::orchestrator::flow_spec::BrainRef::Strict {
+        provider: "relay".into(),
+        model: Some("claude-sonnet-5.5".into()),
+    };
+    let flow_id = custom.id.clone();
+    let registry = crate::orchestrator::flow_registry::FlowRegistry::new(
+        std::collections::HashMap::from([(flow_id.clone(), Arc::new(custom))]),
+    );
+    let orchestrator = crate::orchestrator::Orchestrator::new(
+        Arc::new(registry),
+        Arc::new(std::collections::HashMap::from([(
+            agent_id.into(),
+            flow_id,
+        )])),
+        fresh_service(),
+        crate::orchestrator::sandbox_factory::build_sandbox_factory(Arc::new(|_| {
+            unreachable!("context estimate does not start a sandbox")
+        })),
+        Arc::new(runner),
+    );
+    assert_eq!(
+        orchestrator
+            .estimate_context(&key)
+            .await
+            .unwrap()
+            .window_tokens,
+        77_777
+    );
+    assert_eq!(old.calls.load(Ordering::Relaxed), 0);
 }
 
 #[tokio::test]
@@ -1468,7 +1522,10 @@ async fn cancelling_blocked_attachment_preparation_leaves_the_session_empty_and_
     use std::{sync::Arc, time::Duration};
     use tokio::sync::Notify;
 
-    struct BlockedTranscription(Arc<Notify>);
+    struct BlockedTranscription {
+        started: Arc<Notify>,
+        release: Arc<Notify>,
+    }
     #[async_trait::async_trait]
     impl TranscriptionService for BlockedTranscription {
         async fn transcribe(
@@ -1476,34 +1533,86 @@ async fn cancelling_blocked_attachment_preparation_leaves_the_session_empty_and_
             _audio: &CachedMedia,
             _language: Option<&str>,
         ) -> anyhow::Result<TranscriptionResult> {
-            self.0.notify_one();
-            std::future::pending().await
+            self.started.notify_one();
+            self.release.notified().await;
+            Ok(TranscriptionResult {
+                text: "transcript".into(),
+                language: None,
+            })
+        }
+    }
+
+    struct LiveHint(std::sync::atomic::AtomicBool);
+    impl AiProvider for LiveHint {
+        fn process<'a>(
+            &'a self,
+            _payload: crate::providers::adapter::RequestPayload<'a>,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<
+                        Output = crate::error::Result<crate::providers::adapter::ProviderResponse>,
+                    > + Send
+                    + 'a,
+            >,
+        > {
+            Box::pin(async {
+                Err(crate::providers::MockError::Authentication("fixture".into()).into())
+            })
+        }
+        fn name(&self) -> &str {
+            "live-hint"
+        }
+        fn color(&self) -> &str {
+            "#000000"
+        }
+        fn serving_model_hint(&self) -> Option<std::borrow::Cow<'_, str>> {
+            let switched = self.0.load(std::sync::atomic::Ordering::SeqCst);
+            Some(
+                if switched {
+                    "after-switch"
+                } else {
+                    "before-switch"
+                }
+                .into(),
+            )
         }
     }
 
     let started = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
     let processor = Arc::new(MediaProcessor::new(
-        Some(Box::new(BlockedTranscription(started.clone()))),
+        Some(Box::new(BlockedTranscription {
+            started: started.clone(),
+            release: release.clone(),
+        })),
         None,
     ));
-    let media = Arc::new(PendingMedia::new(
-        processor,
-        vec![crate::gateway::channel::Attachment {
-            id: "blocked-audio".into(),
-            mime_type: "audio/mp3".into(),
-            filename: Some("voice.mp3".into()),
-            size: None,
-            url: None,
-            path: None,
-            data: Some(vec![0xFF, 0xFB]),
-            is_voice_note: false,
-            is_video_note: false,
-        }],
-    ));
+    let pending_media = || {
+        Arc::new(PendingMedia::new(
+            processor.clone(),
+            vec![crate::gateway::channel::Attachment {
+                id: "blocked-audio".into(),
+                mime_type: "audio/mp3".into(),
+                filename: Some("voice.mp3".into()),
+                size: None,
+                url: None,
+                path: None,
+                data: Some(vec![0xFF, 0xFB]),
+                is_voice_note: false,
+                is_video_note: false,
+            }],
+        ))
+    };
     let service = fresh_service();
     let agent_id = "blocked-attachment-fixture";
     let key = SessionKey::ephemeral(agent_id);
     let spec = probe_spec(agent_id);
+    let provider = Arc::new(LiveHint(false.into()));
+    let agents = Arc::new(AgentRegistry::new());
+    agents.register(crate::agents::AgentDef::new(
+        agent_id,
+        crate::agents::AgentMode::Primary,
+    ));
     let orch = Orchestrator::new(
         Arc::new(FlowRegistry::new(HashMap::from([(
             spec.id.clone(),
@@ -1514,7 +1623,11 @@ async fn cancelling_blocked_attachment_preparation_leaves_the_session_empty_and_
         build_sandbox_factory(Arc::new(|_| {
             Ok(Arc::new(crate::sandbox::factory::NoopSandbox))
         })),
-        Arc::new(runner_with_failing_provider(service.clone(), agent_id)),
+        Arc::new(runner_with_default_provider(
+            service.clone(),
+            agents,
+            provider.clone(),
+        )),
     );
     let request = |input| FlowRequest {
         flow_id: None,
@@ -1538,16 +1651,17 @@ async fn cancelling_blocked_attachment_preparation_leaves_the_session_empty_and_
         model_directive: None,
         telecom_public: None,
     };
+    let with_audio = |text: &str| FlowInput::PendingAttachments {
+        message: crate::session::events::MessageContent {
+            text: text.into(),
+            blocks: vec![],
+            thinking: None,
+            thinking_signature: None,
+        },
+        media: pending_media(),
+    };
     let first = orch
-        .dispatch(request(FlowInput::PendingAttachments {
-            message: crate::session::events::MessageContent {
-                text: "transcribe this".into(),
-                blocks: vec![],
-                thinking: None,
-                thinking_signature: None,
-            },
-            media,
-        }))
+        .dispatch(request(with_audio("transcribe this")))
         .await
         .unwrap();
     assert_eq!(first.session_key, key.to_key_string());
@@ -1569,10 +1683,15 @@ async fn cancelling_blocked_attachment_preparation_leaves_the_session_empty_and_
         .is_empty());
 
     let second = orch
-        .dispatch(request(FlowInput::Prompt("try again".into())))
+        .dispatch(request(with_audio("try again")))
         .await
         .expect("cancelled runner released its session lock");
     assert_eq!(second.session_key, key.to_key_string());
+    tokio::time::timeout(Duration::from_secs(5), started.notified())
+        .await
+        .unwrap();
+    provider.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    release.notify_one();
     // The mock provider intentionally refuses, but the new run must finish
     // and seed its own prompt rather than inheriting the cancelled turn.
     let outcome = tokio::time::timeout(Duration::from_secs(5), second.completion)
@@ -1592,6 +1711,14 @@ async fn cancelling_blocked_attachment_preparation_leaves_the_session_empty_and_
         })
         .collect();
     assert_eq!(prompts, ["try again"]);
+    let saved_model = events.iter().find_map(|record| match &record.event {
+        SessionEvent::RunStarted {
+            envelope: Some(envelope),
+            ..
+        } => envelope.model.as_deref(),
+        _ => None,
+    });
+    assert_eq!(saved_model, Some("after-switch"));
 }
 
 /// The behavioural half of `the_terminal_settle_runs_on_both_arms_of_a_finished_run`.
