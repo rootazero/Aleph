@@ -251,6 +251,55 @@ impl ProviderRegistry {
         Ok(())
     }
 
+    /// Commit a host-owned Resource and its ownership binding together.
+    pub(crate) fn register_owned_resource(
+        &self,
+        tree: &OwnershipTree,
+        registration: ProviderRegistration,
+    ) -> Result<RegistrationToken, String> {
+        let descriptor = &registration.descriptor;
+        debug_assert_eq!(descriptor.kind, CapabilityKind::Resource);
+        let key = ProviderKey::global(&descriptor.id);
+        let provider_id = registration.provider.provider_id();
+        let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
+        if state.entries.contains_key(&key) {
+            return Err(ProviderRegistryError::Duplicate(descriptor.id.clone()).to_string());
+        }
+        let mut bindings = tree
+            .replace_source_bindings(
+                &[],
+                None,
+                [(
+                    descriptor.id.clone(),
+                    registration.owner.clone(),
+                    descriptor.lifetime,
+                    registration.visibility.clone(),
+                )],
+            )
+            .map_err(|error| format!("Resource ownership rejected: {error:?}"))?
+            .ok_or_else(|| "Resource already has an owner".to_string())?;
+        let binding = bindings.pop().expect("one Resource binding was registered");
+        state
+            .entries
+            .insert(key, ProviderEntry::new(registration, provider_id));
+        state.revision = state.revision.saturating_add(1);
+        drop(state);
+        tree.notify_source_bindings_changed();
+        Ok(binding)
+    }
+
+    pub(crate) fn withdraw_owned_resource(&self, tree: &OwnershipTree, binding: RegistrationToken) {
+        let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
+        tree.replace_source_bindings(std::slice::from_ref(&binding), None, [])
+            .expect("retiring an exact binding requires no new generations");
+        state
+            .entries
+            .remove(&ProviderKey::global(binding.capability()));
+        state.revision = state.revision.saturating_add(1);
+        drop(state);
+        tree.notify_source_bindings_changed();
+    }
+
     pub(crate) fn entry(&self, id: &CapabilityId) -> Option<ProviderEntry> {
         self.state
             .read()

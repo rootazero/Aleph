@@ -496,7 +496,9 @@ pub(in crate::commands::start) async fn initialize_channels(
             if feishu_outbox.is_ok() {
                 let id = alephcore::gateway::channel::ChannelId::new(&inst.id);
                 let mut config = inst.config.clone();
-                inject_channel_secrets(&inst.id, &mut config, &vault);
+                if !disabled {
+                    inject_channel_secrets(&inst.id, &mut config, &vault);
+                }
                 if let Err(error) = channel_registry
                     .register_feishu(&id, config, !disabled)
                     .await
@@ -509,7 +511,9 @@ pub(in crate::commands::start) async fn initialize_channels(
         if inst.channel_type == "webhook" {
             let id = alephcore::gateway::channel::ChannelId::new(&inst.id);
             let mut config = inst.config.clone();
-            inject_channel_secrets(&inst.id, &mut config, &vault);
+            if !disabled {
+                inject_channel_secrets(&inst.id, &mut config, &vault);
+            }
             if let Err(error) = channel_registry
                 .register_webhook(&id, config, !disabled)
                 .await
