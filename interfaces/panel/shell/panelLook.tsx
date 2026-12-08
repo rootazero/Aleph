@@ -1,4 +1,4 @@
-import { cleanup, createAnimatedValue, effect, reduceMotion, Text, View, type JSX, type Theme } from "nsh";
+import { cleanup, createAnimatedValue, effect, reduceMotion, signal, Text, View, type JSX, type Theme, type ViewRef } from "nsh";
 import { Button, Input, Tab, Tabs, type ButtonProps, type InputProps } from "nsh/base";
 import { NavigationRow, PaneFrame, touchLayout } from "./PanelChrome";
 export { NavigationRow, PANEL_CONTENT, PANEL_DIVIDER, PANEL_NAVIGATION } from "./PanelChrome";
@@ -57,6 +57,67 @@ export function PanelHeader(props: { title: string; children?: JSX.Element }) {
     class="shrink-0 flex-row flex-wrap items-center justify-between gap-2 border-b border-border bg-sidebar px-4 py-2.5">
     <Text class="min-w-0 flex-1 truncate text-sm font-semibold text-foreground">{props.title}</Text>
     {props.children}
+  </View>;
+}
+
+export function PanelStatus(props: { message: string; error?: boolean }) {
+  return <Text accessibilityLiveRegion="polite" class={props.error ? "text-sm text-destructive" : "text-sm text-muted-foreground"}>
+    {props.message}
+  </Text>;
+}
+
+const LIST_DETAIL_MIN_WIDTH = 624;
+
+export function PanelListDetail(props: {
+  id: string;
+  compact?: boolean;
+  selected: () => boolean;
+  detailLabel: string;
+  backLabel: string;
+  back: () => void;
+  returnFocus?: () => void;
+  list: () => JSX.Element;
+  detail: () => JSX.Element;
+}) {
+  const width = signal(0);
+  const compact = () => props.compact || width() < LIST_DETAIL_MIN_WIDTH;
+  const detailOnly = () => compact() && props.selected();
+  let backButton: ViewRef | undefined;
+  let focusFrame: ReturnType<typeof requestAnimationFrame> | undefined;
+
+  function returnToList() {
+    props.back();
+    focusFrame = requestAnimationFrame(() => {
+      if (!props.selected()) props.returnFocus?.();
+    });
+  }
+
+  effect(() => {
+    if (!detailOnly()) return;
+    const frame = requestAnimationFrame(() => backButton?.focus());
+    return () => cancelAnimationFrame(frame);
+  });
+  cleanup(() => {
+    if (focusFrame !== undefined) cancelAnimationFrame(focusFrame);
+  });
+
+  return <View class="min-h-0 min-w-0 flex-1 flex-row" testID={`${props.id}-layout`}
+    onLayout={({ bounds }) => width.set(bounds.size.width)}>
+    <View class={detailOnly() ? "hidden" : "min-h-0 min-w-0 flex-1"} testID={`${props.id}-list`}>
+      {props.list()}
+    </View>
+    <If when={props.selected()}>
+      <PaneFrame role="detail" label={props.detailLabel} detailEdge={compact() ? "none" : "left"}
+        class={compact() ? "flex-1" : "w-[40%]"} testID={`${props.id}-detail`}>
+        <If when={detailOnly()}>
+          <PanelAction class="mx-4 mt-2 self-start" accessibilityLabel={props.backLabel} onPress={returnToList}
+            ref={(ref) => { backButton = ref; }}>
+            <Text class="text-sm text-foreground">{props.backLabel}</Text>
+          </PanelAction>
+        </If>
+        {props.detail()}
+      </PaneFrame>
+    </If>
   </View>;
 }
 

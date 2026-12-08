@@ -193,7 +193,7 @@ export function PanelRightWorkspace(props: {
       </If>
       <View class="min-h-0 min-w-0 flex-1">
         <If when={selected() === "subagents"}>
-          <Subagents sdk={props.sdk} />
+          <Subagents sdk={props.sdk} chinese={props.chinese} compact />
         </If>
         <Artifacts hidden={!open() || selected() !== "artifacts"} sdk={props.sdk}
           chinese={props.chinese} conversationKey={conversationKey} team={props.team}

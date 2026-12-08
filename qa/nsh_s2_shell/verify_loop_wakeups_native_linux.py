@@ -69,9 +69,9 @@ class NativePanel:
         assert action.nActions and action.doAction(0), f"Native action failed: {label}"
 
     def replace(self, label, text):
-        field = self.find(lambda item: item.name == label, repr(label))
-        node = next((item for item in self.nodes(field) if "EditableText" in item.get_interfaces()), None)
-        assert node is not None, f"Native {label} has no editable control"
+        field = self.find(lambda item: item.name == label and any(
+            "EditableText" in child.get_interfaces() for child in self.nodes(item)), repr(label))
+        node = next(item for item in self.nodes(field) if "EditableText" in item.get_interfaces())
         assert node.queryEditableText().setTextContents(text), f"Native edit failed: {label}"
         assert node.queryText().getText(0, -1) == text, label
 
@@ -92,7 +92,17 @@ class NativePanel:
         return output.name
 
 
-async def exercise(panel, rpc, session):
+async def open_scheduled_tasks(panel):
+    await asyncio.to_thread(panel.press, "Chat tools and pages")
+    await asyncio.to_thread(panel.press, "More: Dashboard")
+    try:
+        await asyncio.to_thread(panel.press, "Open scheduled jobs")
+    except AssertionError:
+        await asyncio.to_thread(panel.press, "Dashboard menu")
+        await asyncio.to_thread(panel.press, "Open scheduled jobs")
+
+
+async def exercise(panel, rpc, session, *, already_in_scheduled_tasks=False):
     async def press(label):
         await asyncio.to_thread(panel.press, label)
 
@@ -105,7 +115,8 @@ async def exercise(panel, rpc, session):
     async def confirm(predicate, label):
         return await wait_until(row, lambda value: value is not None and predicate(value), label)
 
-    await press("Open scheduled jobs")
+    if not already_in_scheduled_tasks:
+        await open_scheduled_tasks(panel)
     await press("Session wakeups tab")
     await press("New session wakeup")
     choice = await asyncio.to_thread(panel.find, lambda node: node.name.startswith("Wakeup session ")
@@ -126,6 +137,13 @@ async def exercise(panel, rpc, session):
     await press("Edit session wakeup")
     await replace("Session wakeup prompt", "QA GTK wakeup edited")
     await press("Save session wakeup")
+    try:
+        await asyncio.to_thread(panel.find, lambda node: node.name == "Back to task list"
+                                and node.getState().contains(pyatspi.STATE_SHOWING), "compact task navigation", 1)
+    except AssertionError:
+        pass
+    else:
+        await press("Back to task list")
     await press("Refresh session wakeups")
     await press(open_label)
     edited = await confirm(lambda value: value["prompt"] == "QA GTK wakeup edited", "Core edit")
@@ -140,6 +158,67 @@ async def exercise(panel, rpc, session):
         await asyncio.to_thread(panel.status, status)
         snapshots[action.lower()] = result
     return snapshots
+
+
+async def exercise_scheduled_tasks(panel, rpc, session):
+    async def press(label):
+        await asyncio.to_thread(panel.press, label)
+
+    async def replace(label, text):
+        await asyncio.to_thread(panel.replace, label, text)
+
+    async def task(method, key, name):
+        result = await rpc.result(method, {"include_disabled": True} if key == "jobs" else {})
+        return next((entry for entry in result[key] if entry["name"] == name), None)
+
+    async def confirm(method, key, name, predicate, label):
+        return await wait_until(lambda: task(method, key, name), predicate, label)
+
+    await open_scheduled_tasks(panel)
+    await press("New scheduled job")
+    await replace("Job name", "QA GTK Cron")
+    await replace("Scheduled job prompt", "QA GTK Cron prompt")
+    await press("One time")
+    await replace("Schedule value", "2030-01-01T00:00:00Z")
+    await press("Create scheduled job")
+    cron = await confirm("cron.list", "jobs", "QA GTK Cron", bool, "Core Cron create")
+    await press("Open scheduled job QA GTK Cron")
+    await press("Edit scheduled job")
+    await replace("Job name", "QA GTK Cron edited")
+    await press("Save job changes")
+    edited = await confirm("cron.list", "jobs", "QA GTK Cron edited", bool, "Core Cron edit")
+    assert edited["id"] == cron["id"] and edited["schedule_kind"] == cron["schedule_kind"], edited
+    await press("Enable scheduled job")
+    await confirm("cron.list", "jobs", edited["name"], lambda row: row and row["enabled"], "Core Cron enable")
+    await press("Disable scheduled job")
+    await confirm("cron.list", "jobs", edited["name"], lambda row: row and not row["enabled"], "Core Cron disable")
+    await press("Delete scheduled job")
+    await press("Confirm job deletion")
+    await confirm("cron.list", "jobs", edited["name"], lambda row: row is None, "Core Cron delete")
+
+    await press("Heartbeat tab")
+    await press("New task")
+    await replace("Heartbeat task name", "QA GTK Heartbeat")
+    await replace("Heartbeat interval", "5m")
+    await replace("Heartbeat probe tool", "qa.unavailable_probe")
+    await press("Save task")
+    heartbeat = await confirm("heartbeat.list", "tasks", "QA GTK Heartbeat", bool, "Core Heartbeat create")
+    assert heartbeat["agent_id"] == "main" and heartbeat["interval_ms"] == 300_000, heartbeat
+    await press("Edit task")
+    await replace("Heartbeat task name", "QA GTK Heartbeat edited")
+    await press("Save task")
+    updated = await confirm("heartbeat.list", "tasks", "QA GTK Heartbeat edited", bool, "Core Heartbeat edit")
+    assert updated["id"] == heartbeat["id"] and updated["probe"] == heartbeat["probe"], updated
+    await press("Disable task")
+    await confirm("heartbeat.list", "tasks", updated["name"], lambda row: row and not row["enabled"],
+                  "Core Heartbeat disable")
+    await press("Delete task")
+    await press("Confirm delete")
+    await confirm("heartbeat.list", "tasks", updated["name"], lambda row: row is None, "Core Heartbeat delete")
+
+    wakeup = await exercise(panel, rpc, session, already_in_scheduled_tasks=True)
+    return {"cron": {"created": cron, "edited": edited, "deleted": True},
+            "heartbeat": {"created": heartbeat, "edited": updated, "deleted": True}, "session_wakeup": wakeup}
 
 
 async def exercise_workspace(panel, _rpc, _session):
@@ -165,18 +244,20 @@ async def exercise_workspace(panel, _rpc, _session):
     return {"files": True, "canvas": True, "tray": True, "adjacent_composer": True}
 
 
-async def scenario(server, shell, evidence, endpoint, chat_workspace=False):
+async def scenario(server, shell, evidence, endpoint, *, chat_workspace=False, scheduled_tasks=False):
     model = WakeupModel()
     async with await asyncio.start_server(model.handle, HOST, 0) as model_server:
         port = socket_port()
         config, env = configure(evidence, port, model_server.sockets[0].getsockname()[1])
         text = config.read_text().replace("[memory]\nenabled = true", "[memory]\nenabled = false")
         text = text.replace("[skills]\nenabled = false\n", "")
-        if chat_workspace:
-            if "[general]\n" in text:
-                text = text.replace("[general]\n", '[general]\nlanguage = "en"\n', 1)
-            else:
-                text += '\n[general]\nlanguage = "en"\n'
+        if "[general]\n" in text:
+            text = text.replace("[general]\n", '[general]\nlanguage = "en"\n', 1)
+        else:
+            text += '\n[general]\nlanguage = "en"\n'
+        if scheduled_tasks:
+            text = text.replace("[cron]\nenabled = false", "[cron]\nenabled = true")
+            text = text.replace("[heartbeat]\nenabled = false", "[heartbeat]\nenabled = true\ntick_interval_secs = 1")
         config.write_text(text, encoding="utf-8")
         connection_env = dict(os.environ) | env | {
             "ALEPH_SHELL_PANEL": "tsx",
@@ -206,8 +287,12 @@ async def scenario(server, shell, evidence, endpoint, chat_workspace=False):
                 panel = NativePanel(process.pid, evidence)
                 try:
                     window = await asyncio.to_thread(panel.window)
-                    replay = exercise_workspace if chat_workspace else exercise
-                    snapshots = await replay(panel, rpc, seeded["session_key"])
+                    if chat_workspace:
+                        snapshots = await exercise_workspace(panel, rpc, seeded["session_key"])
+                    elif scheduled_tasks:
+                        snapshots = await exercise_scheduled_tasks(panel, rpc, seeded["session_key"])
+                    else:
+                        snapshots = await exercise(panel, rpc, seeded["session_key"])
                     screenshot_name = "chat-workspace" if chat_workspace else "session-wakeup-stopped"
                     screenshot = await asyncio.to_thread(panel.screenshot, screenshot_name)
                 finally:
@@ -232,7 +317,9 @@ def main():
     parser.add_argument("--server", type=Path, required=True)
     parser.add_argument("--shell", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--chat-workspace", action="store_true", help="verify Files, Canvas and tray over Desktop IPC")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--chat-workspace", action="store_true", help="verify Files, Canvas and tray over Desktop IPC")
+    mode.add_argument("--scheduled-tasks", action="store_true", help="also exercise Cron and Heartbeat over Desktop IPC")
     args = parser.parse_args()
     evidence = args.out.resolve()
     evidence.mkdir(parents=True, exist_ok=False)
@@ -240,11 +327,14 @@ def main():
     shell = args.shell.resolve(strict=True)
     print(f"Evidence directory: {evidence}", flush=True)
     with tempfile.TemporaryDirectory(prefix="aleph-native-wakeup-") as socket_dir:
-        report = asyncio.run(scenario(server, shell, evidence, Path(socket_dir) / "gw.sock", args.chat_workspace))
+        report = asyncio.run(scenario(server, shell, evidence, Path(socket_dir) / "gw.sock",
+                                      chat_workspace=args.chat_workspace, scheduled_tasks=args.scheduled_tasks))
     report.update(server_sha256=sha256(server), shell_sha256=sha256(shell))
     (evidence / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     if args.chat_workspace:
         print("PASS real Linux NSH Chat workspace and adjacent composer over Desktop IPC")
+    elif args.scheduled_tasks:
+        print("PASS real Linux NSH Cron, Heartbeat and Session Wakeups over Desktop IPC")
     else:
         print("PASS real Linux NSH window create, edit, refresh, pause, resume and stop over Desktop IPC")
 

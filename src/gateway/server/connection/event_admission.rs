@@ -600,6 +600,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn heartbeat_notifications_reach_authenticated_readers_in_v1() {
+        let fixture = fixture(false);
+        let frame = json!({
+            "topic": "heartbeat.task.changed",
+            "data": {"task_id": "fixture-task", "change": "updated"}
+        });
+        assert!(v1_event_admitted(&frame.to_string(), true));
+        assert!(matches!(
+            admit(&fixture, "alice", &frame).await,
+            EventVerdict::Send(_)
+        ));
+        assert_eq!(admit(&fixture, "missing", &frame).await, EventVerdict::Skip);
+    }
+
+    #[tokio::test]
     async fn token_rotation_closes_remote_and_is_swallowed_on_loopback() {
         let frame = json!({"topic": "gateway.token.rotated", "data": {"type": "token_rotated"}});
         let remote = fixture(false);

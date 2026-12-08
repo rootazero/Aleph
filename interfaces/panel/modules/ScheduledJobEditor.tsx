@@ -1,14 +1,14 @@
 import { cleanup, Scroll, signal, Text, View } from "nsh";
-import { Button, Checkbox, Radio, RadioGroup } from "nsh/base";
+import { Button, Checkbox, DatePicker, Radio, RadioGroup } from "nsh/base";
 import { PanelInput } from "../shell/panelLook";
 import { SettingsSelect } from "../shell/SettingsSelect";
 import { type PanelSdk, RpcError } from "../shell/sdk";
 import type { FailureAlert, FailureAlertTarget, Job, Schedule } from "./ScheduledJobs";
 
 const SCHEDULES = [
-  { kind: "cron", label: "Cron expression" },
-  { kind: "every", label: "Interval" },
-  { kind: "at", label: "One time" },
+  { kind: "cron", label: "Cron expression", chinese: "Cron 表达式" },
+  { kind: "every", label: "Interval", chinese: "固定间隔" },
+  { kind: "at", label: "One time", chinese: "一次性" },
 ] as const;
 
 type ScheduleKind = Schedule["kind"];
@@ -79,24 +79,29 @@ function sameSchedule(first: Schedule | null, second: Schedule | null): boolean 
     (first.delete_after_run ?? false) === (second.delete_after_run ?? false);
 }
 
+export type ScheduledJobDraft = { name: string; prompt: string; schedule: Schedule };
+
 export function ScheduledJobEditor(props: {
   sdk: PanelSdk;
   job: Job | null;
+  chinese?: () => boolean;
+  draft?: ScheduledJobDraft;
   // An agent handed over by a landing intent; it is never trusted without Core verification.
   initialAgentId?: string;
   readJobs: () => Promise<Job[]>;
   onCancel: (reload: boolean) => void;
-  onRefused: () => void;
-  onSave: (jobs: Job[]) => void;
+  onRefused: (acknowledged: boolean) => void;
+  onSave: (jobs: Job[], saved: Job) => void;
 }) {
-  const { job, sdk } = props;
-  const schedule = job?.schedule_kind;
-  const name = signal(job?.name ?? "");
+  const { job, sdk, draft } = props;
+  const t = (english: string, chinese: string) => props.chinese?.() ? chinese : english;
+  const schedule = job?.schedule_kind ?? draft?.schedule;
+  const name = signal(job?.name ?? draft?.name ?? "");
   const initialAgent = props.initialAgentId?.trim() ?? "";
   const agentId = signal(initialAgent ? "" : (job?.agent_id ?? "main"));
   const roster = signal<{ value: string; title: string }[]>([]);
-  const prompt = signal(job?.prompt ?? "");
-  const enabled = signal(job?.enabled ?? false);
+  const prompt = signal(job?.prompt ?? draft?.prompt ?? "");
+  const enabled = signal(job?.enabled ?? !!draft);
   const sessionTarget = signal(job?.session_target ?? "isolated");
   const tags = signal(job?.tags?.join(", ") ?? "");
   const kind = signal<ScheduleKind>(schedule?.kind ?? "cron");
@@ -148,6 +153,14 @@ export function ScheduledJobEditor(props: {
     scheduleEdited.set(true);
   }
 
+  function pickerValue() {
+    try {
+      return new Date(timestamp(value().trim())).toISOString().slice(0, 19);
+    } catch {
+      return null;
+    }
+  }
+
   function buildSchedule(): Schedule {
     const text = value().trim();
     if (!text) throw new Error("Enter a schedule.");
@@ -188,9 +201,7 @@ export function ScheduledJobEditor(props: {
       case "Webhook": {
         const url = alertUrl().trim();
         if (!url) throw new Error("Enter the alert webhook URL.");
-        target = previous?.kind === "Webhook" && previous.url === url
-          ? previous
-          : { kind: "Webhook", url };
+        target = { ...(previous?.kind === "Webhook" ? previous : {}), kind: "Webhook", url };
         break;
       }
       case "Memory":
@@ -210,7 +221,7 @@ export function ScheduledJobEditor(props: {
       if (!job || agentId() !== job.agent_id) fields.agent_id = agentId().trim();
       if (!job || prompt() !== job.prompt) fields.prompt = prompt();
       if (!job || enabled() !== job.enabled) fields.enabled = enabled();
-      if (!job || sessionTarget() !== job.session_target) fields.session_target = sessionTarget();
+      if (!job || sessionTarget() !== (job.session_target ?? "isolated")) fields.session_target = sessionTarget();
       if (!job || tags() !== (job.tags?.join(", ") ?? "")) fields.tags = tags().split(",").map((tag) => tag.trim()).filter(Boolean);
       if (!job || scheduleEdited()) fields.schedule_kind = buildSchedule();
       if (alertEdited()) {
@@ -231,13 +242,17 @@ export function ScheduledJobEditor(props: {
     try {
       const result = await sdk.invoke(job ? "cron.update" : "cron.create", job ? { job_id: job.id, ...fields } : fields) as { job?: Job } | null;
       if (!current()) return;
-      accepted = true;
       const id = result?.job?.id;
+      accepted = !!id && (!job || job.id === id);
+      if (!accepted) {
+        uncertain.set(true);
+        error.set("The save could not be confirmed. Return to the list and refresh before retrying.");
+        return;
+      }
       const inventory = await props.readJobs();
       if (!current()) return;
       const saved = inventory.find((candidate) => candidate.id === id);
-      if (!id || (job && id !== job.id) || !saved ||
-          Object.keys(fields).some((key) => {
+      if (!saved || Object.keys(fields).some((key) => {
             const field = key as keyof Fields;
             if (field === "schedule_kind") return !sameSchedule(saved.schedule_kind, fields.schedule_kind ?? null);
             if (field === "tags") return JSON.stringify(saved.tags ?? []) !== JSON.stringify(fields.tags);
@@ -248,16 +263,17 @@ export function ScheduledJobEditor(props: {
         error.set("The changes could not be confirmed. Return to the list and refresh before retrying.");
         return;
       }
-      props.onSave(inventory);
+      props.onSave(inventory, saved);
     } catch (failure) {
       if (!current()) return;
       if (failure instanceof RpcError && failure.code === -32000) {
-        props.onRefused();
+        props.onRefused(accepted);
       } else if (!accepted && failure instanceof RpcError && failure.code === -32602) {
         error.set(failure.message);
       } else {
         uncertain.set(true);
-        error.set("The save could not be confirmed. Return to the list and refresh before retrying.");
+        error.set(accepted ? "The Gateway accepted the save. Return to the list to refresh the job."
+          : "The save could not be confirmed. Return to the list and refresh before retrying.");
       }
     } finally {
       if (current()) saving.set(false);
@@ -265,40 +281,40 @@ export function ScheduledJobEditor(props: {
   }
 
   return <View class="flex-1 gap-3 p-4">
-    <Text class="font-semibold text-foreground">{job ? "Edit scheduled job" : "New scheduled job"}</Text>
+    <Text class="font-semibold text-foreground">{job ? t("Edit scheduled job", "编辑计划任务") : t("New scheduled job", "新建计划任务")}</Text>
     <Scroll class="flex-1" scrollbar>
       <View class="gap-3">
-        <Text class="text-foreground">Job name</Text>
-        <PanelInput accessibilityLabel="Job name" value={name()} onChange={({ value }) => name.set(value)} disabled={locked()} />
+        <Text class="text-foreground">{t("Job name", "任务名称")}</Text>
+        <PanelInput accessibilityLabel={t("Job name", "任务名称")} value={name()} onChange={({ value }) => name.set(value)} disabled={locked()} />
         <Text class="text-foreground">Agent ID</Text>
-        <PanelInput accessibilityLabel="Scheduled job Agent ID" value={agentId()} onChange={({ value }) => agentId.set(value)} disabled={locked() || verifying()} />
+        <PanelInput accessibilityLabel={t("Scheduled job Agent ID", "计划任务 Agent ID")} value={agentId()} onChange={({ value }) => agentId.set(value)} disabled={locked() || verifying()} />
         <If when={roster().length > 0}>
-          <SettingsSelect label="Choose scheduled job Agent" placeholder="Choose an Agent from the Core roster"
+          <SettingsSelect label={t("Choose scheduled job Agent", "选择计划任务 Agent")} placeholder={t("Choose an Agent from the Core roster", "从 Core 列表选择 Agent")}
             value={agentId()} items={roster()} disabled={locked() || verifying()}
             onChange={(id) => { if (id) agentId.set(id); }} />
         </If>
         <If when={job}>
-          <Text class="text-muted-foreground">Source channel · {job?.source_channel_id || "None"}</Text>
+          <Text class="text-muted-foreground">{t("Source channel", "来源频道")} · {job?.source_channel_id || t("None", "无")}</Text>
         </If>
-        <Text class="text-foreground">Prompt</Text>
-        <PanelInput accessibilityLabel="Scheduled job prompt" multiline value={prompt()} onChange={({ value }) => prompt.set(value)} disabled={locked()} />
-        <Text class="text-foreground">Schedule</Text>
-        <RadioGroup accessibilityLabel="Schedule kind" class="flex-row flex-wrap gap-2">
+        <Text class="text-foreground">{t("Prompt", "提示词")}</Text>
+        <PanelInput accessibilityLabel={t("Scheduled job prompt", "计划任务提示词")} multiline value={prompt()} onChange={({ value }) => prompt.set(value)} disabled={locked()} />
+        <Text class="text-foreground">{t("Schedule", "调度计划")}</Text>
+        <RadioGroup accessibilityLabel={t("Schedule kind", "调度类型")} class="flex-row flex-wrap gap-2">
           <Each of={SCHEDULES} key={(option) => option.kind}>
-            {(option) => <Radio checked={kind() === option().kind} accessibilityLabel={option().label} disabled={locked()} onChange={({ checked }) => {
+            {(option) => <Radio checked={kind() === option().kind} accessibilityLabel={t(option().label, option().chinese)} disabled={locked()} onChange={({ checked }) => {
               if (checked && kind() !== option().kind) updateSchedule(() => {
                 kind.set(option().kind);
                 value.set(option().kind === schedule?.kind ? scheduleValue(schedule) : "");
               });
-            }}><Text>{option().label}</Text></Radio>}
+            }}><Text>{t(option().label, option().chinese)}</Text></Radio>}
           </Each>
         </RadioGroup>
-        <Text class="text-muted-foreground">{kind() === "cron" ? "Six-field cron expression, including seconds"
-          : kind() === "every" ? "Interval in milliseconds" : "Date and time with a zone, such as 2030-01-12T09:30:00Z"}</Text>
-        <PanelInput accessibilityLabel="Schedule value" value={value()} onChange={({ value: next }) => updateSchedule(() => value.set(next))} disabled={locked()} />
+        <Text class="text-muted-foreground">{kind() === "cron" ? t("Six-field cron expression, including seconds", "六字段 Cron 表达式，包含秒")
+          : kind() === "every" ? t("Interval in milliseconds", "间隔（毫秒）") : t("Date and time with a zone, such as 2030-01-12T09:30:00Z", "带时区的日期与时间，例如 2030-01-12T09:30:00Z")}</Text>
+        <PanelInput accessibilityLabel={t("Schedule value", "调度值")} value={value()} onChange={({ value: next }) => updateSchedule(() => value.set(next))} disabled={locked()} />
         <If when={kind() === "cron"}>
-          <Text class="text-foreground">Time zone</Text>
-          <PanelInput accessibilityLabel="Cron time zone" value={timezone()} onChange={({ value }) => updateSchedule(() => timezone.set(value))} disabled={locked()} />
+          <Text class="text-foreground">{t("Time zone", "时区")}</Text>
+          <PanelInput accessibilityLabel={t("Cron time zone", "Cron 时区")} placeholder="UTC" value={timezone()} onChange={({ value }) => updateSchedule(() => timezone.set(value))} disabled={locked()} />
           <Text class="text-foreground">Stagger in milliseconds</Text>
           <PanelInput accessibilityLabel="Cron stagger" value={stagger()} onChange={({ value }) => updateSchedule(() => stagger.set(value))} disabled={locked()} />
         </If>
@@ -307,6 +323,20 @@ export function ScheduledJobEditor(props: {
           <PanelInput accessibilityLabel="Interval anchor" value={anchor()} onChange={({ value }) => updateSchedule(() => anchor.set(value))} disabled={locked()} />
         </If>
         <If when={kind() === "at"}>
+          <DatePicker disabled={locked()} value={pickerValue()} timePrecision="second" hourCycle="h23"
+            accessibilityLabel={t("Choose one-time date and time (UTC)", "选择一次性任务的日期与时间（UTC）")}
+            timeAccessibilityLabel={t("One-time run time (UTC)", "一次性任务运行时间（UTC）")}
+            onChange={({ value: next }) => {
+              if (typeof next === "string" && next.includes("T")) updateSchedule(() => value.set(`${next}Z`));
+            }}
+            popupClass="rounded-lg border border-border bg-popover p-3 text-popover-foreground shadow-md"
+            headerClass="flex-row items-center justify-between" rowClass="flex-row justify-between"
+            itemClass="h-8 min-w-8 items-center justify-center rounded-md text-sm selected:bg-primary selected:text-primary-foreground disabled:opacity-50"
+            timeClass="mt-2 flex-row items-center gap-2" timeLabel={<Text>UTC</Text>}
+            timeFieldClass="flex-row rounded-md border border-input px-2 py-1" segmentClass="text-sm tabular-nums focus:bg-accent"
+            trigger={<View class="rounded-md border border-input px-3 py-2"><Text>
+              {pickerValue()?.replace("T", " ") ?? t("Choose date and time", "选择日期与时间")} UTC
+            </Text></View>} />
           <Checkbox checked={deleteAfterRun()} onChange={({ checked }) => updateSchedule(() => deleteAfterRun.set(checked))} disabled={locked()}>
             <Text>Delete after the run</Text>
           </Checkbox>
@@ -350,8 +380,8 @@ export function ScheduledJobEditor(props: {
         </If>
         <If when={error()}><Text class="text-destructive">{error()}</Text></If>
         <View class="flex-row flex-wrap gap-2">
-          <Button onPress={() => props.onCancel(uncertain())} disabled={saving()}><Text>Return to scheduled jobs</Text></Button>
-          <Button onPress={() => void save()} disabled={locked() || verifying()}><Text>{job ? "Save job changes" : "Create scheduled job"}</Text></Button>
+          <Button onPress={() => props.onCancel(uncertain())} disabled={saving()}><Text>{t("Return to scheduled jobs", "返回计划任务")}</Text></Button>
+          <Button onPress={() => void save()} disabled={locked() || verifying()}><Text>{job ? t("Save job changes", "保存任务变更") : t("Create scheduled job", "创建计划任务")}</Text></Button>
         </View>
       </View>
     </Scroll>
