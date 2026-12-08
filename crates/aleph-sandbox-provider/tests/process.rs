@@ -419,9 +419,26 @@ async fn parent_disconnect_exits_provider() {
 async fn windows_native_output_remains_separate_until_both_eofs() {
     let root = tempfile::tempdir().unwrap();
     let mut provider = Provider::spawn(Stdio::inherit(), Some("1"));
-    assert!(matches!(provider.event().await, SandboxEvent::Hello { observations: Some(_), .. }));
-    provider.send(SandboxRequest::Configure { generation: GENERATION, config: Default::default() }).await;
-    assert!(matches!(provider.event().await, SandboxEvent::Configured { native: Some(_), .. }));
+    assert!(matches!(
+        provider.event().await,
+        SandboxEvent::Hello {
+            observations: Some(_),
+            ..
+        }
+    ));
+    provider
+        .send(SandboxRequest::Configure {
+            generation: GENERATION,
+            config: Default::default(),
+        })
+        .await;
+    assert!(matches!(
+        provider.event().await,
+        SandboxEvent::Configured {
+            native: Some(_),
+            ..
+        }
+    ));
     let id = ExecutionId {
         generation: GENERATION,
         sequence: 1,

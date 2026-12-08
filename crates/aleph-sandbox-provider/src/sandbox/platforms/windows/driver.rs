@@ -90,9 +90,15 @@ impl WindowsSandboxDriver {
 
     fn disabled_requirement(&self) -> Option<(PreflightBlocker, &'static str)> {
         if self.options.require_app_container && !self.options.use_app_container {
-            Some((PreflightBlocker::AppContainerDisabled, "require_app_container"))
+            Some((
+                PreflightBlocker::AppContainerDisabled,
+                "require_app_container",
+            ))
         } else if self.options.require_restricted_token && !self.options.use_restricted_token {
-            Some((PreflightBlocker::RestrictedTokenDisabled, "require_restricted_token"))
+            Some((
+                PreflightBlocker::RestrictedTokenDisabled,
+                "require_restricted_token",
+            ))
         } else {
             None
         }
@@ -223,9 +229,10 @@ impl OsSandboxDriverTrait for WindowsSandboxDriver {
 
     fn mode_preflight(&self, _mode: ExecutionMode) -> PreflightOutcome {
         // The token and Job Object checks happen during native launch.
-        self.disabled_requirement().map_or(PreflightOutcome::Unknown, |(blocker, _)| {
-            PreflightOutcome::Blocked(blocker)
-        })
+        self.disabled_requirement()
+            .map_or(PreflightOutcome::Unknown, |(blocker, _)| {
+                PreflightOutcome::Blocked(blocker)
+            })
     }
 
     fn profile_for(
@@ -659,11 +666,30 @@ mod tests {
     #[test]
     fn required_windows_isolation_cannot_be_disabled() {
         for (options, blocker, feature) in [
-            (WindowsSandboxOptions { use_app_container: false, require_app_container: true, ..Default::default() }, PreflightBlocker::AppContainerDisabled, "require_app_container"),
-            (WindowsSandboxOptions { use_restricted_token: false, require_restricted_token: true, ..Default::default() }, PreflightBlocker::RestrictedTokenDisabled, "require_restricted_token"),
+            (
+                WindowsSandboxOptions {
+                    use_app_container: false,
+                    require_app_container: true,
+                    ..Default::default()
+                },
+                PreflightBlocker::AppContainerDisabled,
+                "require_app_container",
+            ),
+            (
+                WindowsSandboxOptions {
+                    use_restricted_token: false,
+                    require_restricted_token: true,
+                    ..Default::default()
+                },
+                PreflightBlocker::RestrictedTokenDisabled,
+                "require_restricted_token",
+            ),
         ] {
             let driver = WindowsSandboxDriver::with_options(options);
-            assert_eq!(driver.mode_preflight(ExecutionMode::Foreground), PreflightOutcome::Blocked(blocker));
+            assert_eq!(
+                driver.mode_preflight(ExecutionMode::Foreground),
+                PreflightOutcome::Blocked(blocker)
+            );
             assert!(matches!(
                 driver.profile_for(&SandboxCapabilities::strict(), Path::new(".")),
                 Err(SandboxError::UnsupportedPolicy { feature: reported, .. }) if reported == feature

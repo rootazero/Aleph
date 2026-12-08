@@ -259,9 +259,14 @@ impl NativePreflight {
     pub fn blocked_by_fixed_policy(&self) -> bool {
         !self.modes.is_empty()
             && self.modes.iter().all(|entry| {
-                matches!(entry.outcome, PreflightOutcome::Blocked(
-                    PreflightBlocker::DenyReadGlobs | PreflightBlocker::AppContainerDisabled | PreflightBlocker::RestrictedTokenDisabled,
-                ))
+                matches!(
+                    entry.outcome,
+                    PreflightOutcome::Blocked(
+                        PreflightBlocker::DenyReadGlobs
+                            | PreflightBlocker::AppContainerDisabled
+                            | PreflightBlocker::RestrictedTokenDisabled,
+                    )
+                )
             })
     }
 }
