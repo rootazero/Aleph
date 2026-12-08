@@ -12,9 +12,9 @@
 //! The family is split by whether a member surface depends on it:
 //!
 //! - `trace.list` / `trace.get` are **admin-gated** (`method_admin.rs`'s
-//!   `trace.` prefix). Their only callers are the operator debugging
-//!   surfaces `aleph trace list|get` (CLI) and the TUI's `/trace` command;
-//!   the Panel calls neither. Gating `trace.list` is what removes the
+//!   `trace.` prefix). Their operator-facing callers are `aleph trace list|get`
+//!   (CLI), the TUI's `/trace` command and the NSH Panel's replay directory and
+//!   detail. Gating `trace.list` is what removes the
 //!   enumeration oracle, which is the load-bearing half — the remaining
 //!   `run_id`s are uuid4 and are not disclosed to a non-owner by any other
 //!   surface (run-correlated events are owner-filtered by
