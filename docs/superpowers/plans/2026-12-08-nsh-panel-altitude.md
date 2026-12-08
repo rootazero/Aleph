@@ -179,11 +179,11 @@
 **Interfaces:**
 - Consumes: Task 5 kit; Task 2 `PanelModel.altitudes()`.
 
-- [ ] **Step 1: Write failing `App.test.tsx` tests** for the new Appearance page: "appearance shows three light and seven dark altitude cards"; "choosing Orion Nebula stores dark=orionNebula and repaints ground"; "translucency slider snaps to solid, frosted, clear"; "reset appearance keeps pixel companion".
-- [ ] **Step 2: Implement** `SettingsAppearance.tsx`: Scheme `PanelSegmented`; two card rows (light, dark) each card a 4-stop gradient swatch + name + `PanelMeta` height (e.g. `2.5 MLY`), selected card ringed in `primary`; Translucency `PanelSlider` `min 0 max 2 step 1`; text size, corners, density, pixel companion as `PanelSegmented`; Reset as `PanelAction tone="quiet"`. Migrate the listed shell files to the kit; delete `ThemePicker.tsx`.
-- [ ] **Step 3: Lower the allowlist** for every migrated file to its new count (target 0) and run the guard — PASS.
-- [ ] **Step 4: Run** `just panel-tsx-test` — PASS; screenshots of Settings → Appearance in Sunrise and Edge of Light.
-- [ ] **Step 5: Commit** `feat(panel): migrate shell, side columns and settings to the kit`.
+- [x] **Step 1: Write failing `App.test.tsx` tests** for the new Appearance page: "appearance shows three light and seven dark altitude cards"; "choosing Orion Nebula stores dark=orionNebula and repaints ground"; "translucency slider snaps to solid, frosted, clear"; "reset appearance keeps pixel companion".
+- [x] **Step 2: Implement** `SettingsAppearance.tsx`: Scheme `PanelSegmented`; two card rows (light, dark) each card a 4-stop gradient swatch + name + `PanelMeta` height (e.g. `2.5 MLY`), selected card ringed in `primary`; Translucency `PanelSlider` `min 0 max 2 step 1`; text size, corners, density, pixel companion as `PanelSegmented`; Reset as `PanelAction tone="quiet"`. Migrate the listed shell files to the kit; delete `ThemePicker.tsx`.
+- [x] **Step 3: Lower the allowlist** for every migrated file to its new count (target 0) and run the guard — PASS.
+- [x] **Step 4: Run** `just panel-tsx-test` — PASS; screenshots of Settings → Appearance in Sunrise and Edge of Light.
+- [x] **Step 5: Commit** `feat(panel): migrate shell, side columns and settings to the kit`.
 
 ### Task 7: 编舞与小瓶 / Choreography and the vial
 
@@ -194,11 +194,11 @@
 - Produces: `vialLevel(measure): number | null` now returns `used / window` **unclamped above 1** (still ≥ 0); `vialPercent` unclamped; `vialStatus` appends `— over window` / `— 超出窗口` above 100 %; `vialState(level: number | null): "unknown" | "empty" | "normal" | "warning" | "overflow"` (warning ≥ 0.8, overflow > 1).
 - `ContextVial(props: { level: () => number | null })` unchanged signature.
 
-- [ ] **Step 1: Write failing tests** in `vialLevel.test.ts` with `WINDOW_FIXTURE = 512_000`: `vialLevel({used: 530_000, window}) > 1`; `vialState(null) == "unknown"`, `vialState(0) == "empty"`, `vialState(0.79) == "normal"`, `vialState(0.8) == "warning"`, `vialState(1.04) == "overflow"`; `vialStatus({used: 214_000, window}) == "214,000 / 512,000 tokens (42%)"`; overflow status contains `(104%) — over window`.
-- [ ] **Step 2: Implement** the paint: liquid gradient `ground-2 → ground-4`, outline `edge`, 1 px ticks at 25/50/75 %, `warning` liquid `token("destructive")` at 70 % mix, `overflow` draws a bead above the neck and the trigger text `>100%`, `unknown` dashed outline, `empty` solid outline. Slosh uses `settle` constants from `ui/motion.ts` (keep the 2 s cap). The detail popover formats `214K / 512K` with `PanelMeta numeric`.
-- [ ] **Step 3: Choreography:** `PanelTabs` indicator slides on `snap`; `PanelFloat` grows from its trigger on `glide`; list removals in Sessions and Chat sidebar collapse height on `glide` with `staggerDelay`. No input waits for an animation (handlers run before springs start).
-- [ ] **Step 4: Run** `just panel-tsx-test` — PASS. Record frame intervals for tab switches and popover opens (Task 1 method).
-- [ ] **Step 5: Commit** `feat(panel): spring choreography and the 512K vial states`.
+- [x] **Step 1: Write failing tests** in `vialLevel.test.ts` with `WINDOW_FIXTURE = 512_000`: `vialLevel({used: 530_000, window}) > 1`; `vialState(null) == "unknown"`, `vialState(0) == "empty"`, `vialState(0.79) == "normal"`, `vialState(0.8) == "warning"`, `vialState(1.04) == "overflow"`; `vialStatus({used: 214_000, window}) == "214,000 / 512,000 tokens (42%)"`; overflow status contains `(104%) — over window`.
+- [x] **Step 2: Implement** the paint: liquid gradient `ground-2 → ground-4`, outline `edge`, 1 px ticks at 25/50/75 %, `warning` liquid `token("destructive")` at 70 % mix, `overflow` draws a bead above the neck and the trigger text `>100%`, `unknown` dashed outline, `empty` solid outline. Slosh uses `settle` constants from `ui/motion.ts` (keep the 2 s cap). The detail popover formats `214K / 512K` with `PanelMeta numeric`.
+- [x] **Step 3: Choreography:** `PanelTabs` indicator slides on `snap`; `PanelFloat` grows from its trigger on `glide`; list removals in Sessions and Chat sidebar collapse height on `glide` with `staggerDelay`. No input waits for an animation (handlers run before springs start).
+- [x] **Step 4: Run** `just panel-tsx-test` — PASS. Record frame intervals for tab switches and popover opens (Task 1 method).
+- [x] **Step 5: Commit** `feat(panel): spring choreography and the 512K vial states`.
 
 Vial extras in Step 2: `accessibilityDescription` names the state ("warning: 84% of the context window" / "超出窗口"); the slosh loop stops when the canvas is not visible (`reduceMotion()` or the Chat module unmounted) — tested by asserting no `requestAnimationFrame` after unmount in `vialSurface` tests.
 

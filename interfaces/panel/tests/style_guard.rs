@@ -22,8 +22,9 @@ const RULES: &[(&str, &str)] = &[
         "bordered-box",
         r#"["`][^"`\n]*\brounded[^"`\n]*\bborder\b[^"`\n]*["`]|["`][^"`\n]*\bborder\b[^"`\n]*\brounded[^"`\n]*["`]"#,
     ),
-    // A spring tuned by hand instead of a named one (`ui/motion.ts`).
-    ("spring-literal", r"\b(stiffness|damping)\b"),
+    // A spring tuned by hand (`stiffness: 300`) instead of a named one
+    // (`ui/motion.ts`); code reading `SPRINGS.settle`'s fields is fine.
+    ("spring-literal", r"\b(stiffness|damping)\s*:\s*[\d.]"),
     // A pre-kit name that still has a caller.
     (
         "legacy-constant",

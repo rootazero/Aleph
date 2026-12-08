@@ -261,3 +261,36 @@ Verification / 验证：`just panel-tsx-test` — `nsh test` 625 passed, 0 faile
 Real macOS window (`nsh run --target macos`, driven by a temporary `nsh test --attach` script, no Gateway), Appearance in Sunrise and Edge of Light, and the Settings overview. The review found three faults, fixed in the follow-up commit: the seventh dark card wrapped onto a row of its own (cards 112 → 96 px wide, swatch 48 → 40 px tall, so all seven fit one row at the default width); the preview window left an empty band under its actions (176 → 144 px); the sidebar's connection state was a size larger than the row beneath it (now 12 px text and a 6 px dot, as in the chat sidebar).
 
 用真实 macOS 窗口截图复查外观页（日出与光之边缘）和设置概览，发现并修复三处问题：第七张深色卡片单独折行（卡片宽度 112 → 96 px，色带高 48 → 40 px，默认宽度下七张一行）；预览窗按钮下方留白（176 → 144 px）；侧栏连接状态比下方行大一号（改为 12 px 文字、6 px 圆点，与聊天侧栏一致）。
+
+## Task 7: choreography and the 512K vial / 第 7 步：编舞与 512K 小瓶
+
+**Vial / 小瓶.** `vialLevel` no longer caps at 1, so a conversation past its window shows as overflow instead of a full glass that hides it. `vialState` names five bands, and each band draws differently, not only in another colour: `unknown` dashed outline, `empty` solid outline, `normal` primary liquid, `warning` (≥ 80 %) liquid mixed 70 % towards `destructive`, `overflow` (> 100 %) full glass, destructive outline, a drop at the neck and a `>100%` mark on the trigger. Quarter ticks on the wall give a scale. The liquid now rises and falls on the `settle` spring (180/24) while the surface sloshes; a change mid-motion retargets from the shown level and keeps its velocity, and the two-second cap still holds. The accessible description names the band (`— near limit` / `— 接近上限`, `— over window` / `— 超出窗口`), and the detail shows `214K / 512K` as `PanelMeta numeric`.
+
+`vialLevel` 不再截断到 1，超出窗口显示为溢出。五个区间各有不同画法而不只是换色。液面在 `settle` 弹簧上升降并晃动，中途改变时从当前液面和速度继续，两秒上限保留。无障碍描述说出所处区间，详情以等宽数字显示 `214K / 512K`。
+
+Deviations from the plan, as my call / 与计划不同之处（我的判断）: the liquid stays `primary-foreground → primary` and the outline `muted-foreground`, not `ground-2 → ground-4` and `edge`. The ground stops are the pane's own background under the veil, and `edge` is white at 14 % in dark altitudes, so both would make the liquid and glass nearly vanish against the pane (figure–ground).
+液体仍用 `primary`、轮廓用 `muted-foreground`：海拔底色就是面板背景，`edge` 在深色主题只有 14% 白，用它们会让小瓶与面板融为一体。
+
+**Choreography / 编舞.** The `PanelTabs` indicator (snap) and `PanelFloat` (glide) were already in place. New: `PanelPopover` grows from the corner nearest its trigger (`growOrigin`: placement + align → `origin-*`); a confirmed session delete removes the row at once and `springNextLayout("glide")` (NSH `LayoutAnimation.configureNext` with physical spring phases) slides the neighbours up and fades the row, while the Gateway reload only reconciles. No handler waits for a motion. Removal stagger was dropped: one commit takes one delete phase, and a single row needs none.
+新增：弹出层从触发器一侧长出；会话删除确认后立即移除该行，邻行在 glide 弹簧上补位，被删行淡出，之后的刷新只做对账。没有任何输入等待动画。
+
+**Fixes found on the way / 顺带修复.**
+- `PanelTabs` passed `!placed` as `springTo`'s `reduced` argument, overriding the system setting: the indicator sprang under reduced motion. Redesigned rather than patched: `springTo(value, target, name, { jump?, reduced? })` always honours reduced motion, `jump` is the separate "land at once" request, and `reduced` is a test seam only. Test: *a jump lands at once, and a placement that travels still honours reduced motion*.
+  `PanelTabs` 把首次放置标志当作 `reduced` 传入，覆盖了系统的减弱动态设置。改为重新设计 `springTo` 的参数，减弱动态始终生效。
+- The style guard's `spring-literal` rule matched the words `stiffness`/`damping`, flagging code that reads the named `SPRINGS`. It now matches hand-tuned numbers only (`stiffness: 300`); allowlist unchanged (0 entries).
+  样式守卫只拦截手写数值的弹簧参数，读取具名弹簧不再误报。
+
+**Frame intervals / 帧间隔.** Release macOS bench (`nsh run --target macos --release --fps`, Mac mini M4, 60 Hz) drove the real `ui/` kit from `requestAnimationFrame`: every 36 frames it switched a `PanelTabs` tab, toggled a `PanelPopover`, or removed a row from a 41-row list under `springNextLayout`, recording the 30 frame gaps after each action, 40 rounds. The baseline ran the same actions with every motion forced to jump.
+在 release 模式下用真实控件包驱动：每 36 帧切换页签、开关弹出层或删除一行，记录每次动作后 30 帧的间隔，共 40 轮；基线为所有动效直接跳到终点。
+
+| Action / 动作 | Motion / 动效 | Frames / 帧 | Median / 中位 | p95 | p99 | Max / 最大 |
+|---|---|---:|---:|---:|---:|---:|
+| Tab switch / 切换页签 | springs / 弹簧 | 1170 | 16.66 ms | 16.73 ms | 16.75 ms | 17.84 ms |
+| Tab switch / 切换页签 | jump / 跳变 | 1170 | 16.67 ms | 16.70 ms | 16.72 ms | 16.98 ms |
+| Popover open/close / 弹出层 | springs / 弹簧 | 1200 | 16.66 ms | 16.74 ms | 17.28 ms | 20.12 ms |
+| Popover open/close / 弹出层 | jump / 跳变 | 1200 | 16.67 ms | 16.71 ms | 16.74 ms | 16.89 ms |
+| Row removal / 删除一行 | springs / 弹簧 | 1200 | 16.66 ms | 16.82 ms | 16.86 ms | 16.92 ms |
+| Row removal / 删除一行 | jump / 跳变 | 1200 | 16.67 ms | 16.71 ms | 16.74 ms | 17.31 ms |
+
+All p99 values are within the plan's budget (≤ 25 ms, 1.5 × the refresh period); springs cost at most 0.54 ms at p99 (popover).
+所有 p99 均在 25 ms 预算内，弹簧最多增加 0.54 ms（弹出层）。

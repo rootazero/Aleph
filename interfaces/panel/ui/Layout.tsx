@@ -127,9 +127,10 @@ export function PanelTabs<Key extends string>(props: {
     const bottom = frame.y + frame.height - 2;
     const width = frame.width / INDICATOR_BASE_WIDTH;
     // The first placement lands at once; later ones travel (object constancy).
-    springTo(x, frame.x, "snap", !placed);
-    springTo(y, bottom, "snap", !placed);
-    springTo(scale, width, "snap", !placed);
+    const jump = !placed;
+    springTo(x, frame.x, "snap", { jump });
+    springTo(y, bottom, "snap", { jump });
+    springTo(scale, width, "snap", { jump });
     placed = true;
   });
   cleanup(() => { void x.stop(); void y.stop(); void scale.stop(); });
@@ -192,12 +193,23 @@ export function PanelPopover(props: Pick<PopoverProps, "placement" | "align" | "
         props.setOpen(open);
         if (!open && reason === "cancel") requestAnimationFrame(() => props.returnFocus?.()?.focus());
       }}
-      popupClass={`${PANEL_POPOVER} p-1 transition ${springTransition("glide")} ${props.class ?? ""}`}
+      popupClass={`${PANEL_POPOVER} ${growOrigin(props.placement ?? "bottom", props.align ?? "start")} p-1 transition ${springTransition("glide")} ${props.class ?? ""}`}
       popupStartingClass="opacity-0 scale-95"
       popupStyle={props.popupStyle} trigger={props.trigger}>
       {props.children}
     </Popover>
   );
+}
+
+/** The popup's corner or edge nearest its trigger, so it grows out of the trigger. */
+function growOrigin(placement: NonNullable<PopoverProps["placement"]>, align: NonNullable<PopoverProps["align"]>): string {
+  const side = placement.split("-")[0];
+  if (side === "top" || side === "bottom") {
+    const vertical = side === "bottom" ? "top" : "bottom";
+    return align === "center" ? `origin-${vertical}` : `origin-${vertical}-${align === "start" ? "left" : "right"}`;
+  }
+  const horizontal = side === "right" ? "left" : "right";
+  return align === "center" ? `origin-${horizontal}` : `origin-${align === "start" ? "top" : "bottom"}-${horizontal}`;
 }
 
 type DialogAction = { label: string; tone?: PanelActionTone; disabled?: boolean; testID?: string; run(): void | Promise<unknown> };

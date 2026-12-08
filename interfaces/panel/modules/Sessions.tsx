@@ -6,7 +6,7 @@
 import { cleanup, computed, effect, List, Scroll, signal, Text, View, type InputRef, type JSX, type ListRef, type ViewRef } from "nsh";
 import { Button, Dialog, Input } from "nsh/base";
 import { ListFilter, type FilterFocusRegistration } from "../shell/ListFilter";
-import { NavigationRow } from "../ui";
+import { NavigationRow, springNextLayout } from "../ui";
 import { PANEL_DIALOG_BODY, PANEL_DIALOG_FRAME, PanelAction } from "../shell/panelLook";
 import type { PanelSdk } from "../shell/sdk";
 import { WorkbenchIcon } from "../shell/WorkbenchIcon";
@@ -278,6 +278,10 @@ export function Sessions(props: {
       }
       if (!active()) return;
       if (edit.kind === "delete") {
+        // The confirmed row leaves now, its neighbours closing the gap on the glide
+        // spring; the reload below only reconciles with the Gateway.
+        springNextLayout("glide");
+        sessions.set(sessions()?.filter((row) => row.key !== edit.key) ?? null);
         props.workspace?.deleted(edit.key);
         if (target() === edit.key) target.set(null);
       }

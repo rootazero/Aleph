@@ -9,7 +9,7 @@ export {
   PANEL_DIALOG_BODY, PANEL_DIALOG_FRAME, PANEL_HEADING, PANEL_PAGE_BODY, PanelDialog, PanelFloat, PanelHeader,
   PanelListDetail, PanelPopover, PanelRow, PanelSection, PanelStatus, PanelTabs, PanelWorkspace,
 } from "./Layout";
-export { SPRINGS, springTo, springTransition, staggerDelay, type SpringName } from "./motion";
+export { SPRINGS, springNextLayout, springTo, springTransition, staggerDelay, type SpringName } from "./motion";
 export {
   groundGradient, groundTop, NavigationRow, PaneFrame, PANEL_CARD, PANEL_PANE_SURFACE, PANEL_CONTENT, PANEL_DIVIDER, PANEL_NAVIGATION,
   PANEL_POPOVER, touchLayout,
