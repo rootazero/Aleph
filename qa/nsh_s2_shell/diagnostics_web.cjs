@@ -112,7 +112,7 @@ async function snapshot(page, stem) {
 }
 
 async function measure(context, variant, role, width, round) {
-  const sel = selectors[variant];
+  let sel = selectors[variant];
   const scope = `${variant}-${role}-${width}-${round}`;
   const page = await context.newPage();
   await page.setViewportSize({ width, height: 820 });
@@ -122,13 +122,14 @@ async function measure(context, variant, role, width, round) {
   try {
     let start = performance.now();
     await page.goto(`${fixture.origin}/v1/panel/#/dashboard/trace`);
-    await page.getByRole('textbox', { name: sel.traceInput, exact: true }).waitFor();
+    await page.getByRole('textbox', { name: /^(Trace task ID|追踪任务 ID)$/ }).waitFor();
+    sel = selectors.localize(variant, await page.getByRole('textbox', { name: '追踪任务 ID', exact: true }).count() > 0);
     const traceReady = performance.now() - start;
     await page.getByRole('textbox', { name: sel.traceInput, exact: true }).fill(fixture.data.task_id);
     start = performance.now();
     await page.getByRole('button', { name: sel.loadReplay, exact: true }).click();
     if (role === 'member') {
-      await page.getByText('Trace replay requires operator access.', { exact: true }).waitFor();
+      await page.getByText(sel.traceDenied, { exact: true }).waitFor();
       const denied = calls.find(call => call.method === 'trace.get');
       assert.equal(denied?.response?.error?.code, -32000);
       assert(!JSON.stringify(denied.response).includes(fixture.data.latest_text));
@@ -157,7 +158,7 @@ async function measure(context, variant, role, width, round) {
     if (sel.history && round === 0) {
       await page.getByRole('button', { name: sel.history, exact: true }).click();
       if (role === 'member') {
-        await page.getByText('Trace history requires operator access.', { exact: true }).waitFor();
+        await page.getByText(sel.directoryDenied, { exact: true }).waitFor();
         const denied = calls.find(call => call.method === 'trace.list');
         assert.equal(denied?.response?.error?.code, -32000);
         assert(!JSON.stringify(denied.response).includes(fixture.data.task_id));
@@ -193,7 +194,7 @@ async function measure(context, variant, role, width, round) {
       if (sel.transcript) {
         await page.getByRole('button', { name: sel.transcript, exact: true }).click();
       }
-      await page.getByText('Child transcript', { exact: true }).waitFor();
+      await page.getByText(sel.childTranscript, { exact: true }).waitFor();
       await page.getByText('assistant', { exact: true }).first().waitFor();
       await page.getByText(fixture.data.transcript_text, { exact: true }).first().waitFor();
       const detail = performance.now() - start;
@@ -204,7 +205,7 @@ async function measure(context, variant, role, width, round) {
       samples.push({ variant, role, width, round, surface: 'subagents', first_content_ms: first,
         usable_detail_ms: detail, first_content_actions: 1, detail_actions: sel.transcript ? 2 : 1,
         detail_endpoint: 'assistant transcript message rendered after history reply',
-        rows: await page.getByRole('button', { name: /subagent details/ }).count(),
+        rows: await page.getByRole('button', { name: /subagent details|子 Agent 详情/ }).count(),
         rpc_count: calls.length - before });
       if (round === 0) await snapshot(page, `${scope}-subagents`);
     }
