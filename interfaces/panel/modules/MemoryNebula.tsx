@@ -591,6 +591,7 @@ export function MemoryNebula(props: {
                 windowKey={snapshot().windowKey}
                 selected={selectedIndex}
                 density={density}
+                visible={() => !detailOnly()}
                 hasOverlay={() => galaxyOverlay() && (selected() !== null || showRecent())}
                 labels={() => snapshot().labels}
                 prominence={() => snapshot().prominence}
