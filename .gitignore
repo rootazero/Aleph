@@ -210,7 +210,8 @@ cef-rs/
 /.phase10-target/
 /.phase10-target-optimized/
 
-# NSH Panel shell build output (interfaces/panel)
+# NSH Panel build and native Galaxy test output
 interfaces/panel/.nsh/
 interfaces/panel/out-*/
 interfaces/panel/target/
+qa/nsh_s2_shell/native-galaxy/.nsh/
