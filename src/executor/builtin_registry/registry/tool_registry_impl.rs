@@ -1067,7 +1067,11 @@ impl ToolRegistry for BuiltinToolRegistry {
                 let tool = self.team_create_tool.as_ref().ok_or_else(|| {
                     AlephError::tool("team_create not available: no TeamStore configured")
                 })?;
-                tool.call_json(arguments).await
+                if let Some(args) = crate::gateway::handlers::tools_invoke::roster_ingress() {
+                    tool.execute_from_roster(args).await
+                } else {
+                    tool.call_json(arguments).await
+                }
             }),
             "team_delegate" => Box::pin(async move {
                 let tool = self.team_delegate_tool.as_ref().ok_or_else(|| {

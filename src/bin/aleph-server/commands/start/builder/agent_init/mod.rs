@@ -1754,6 +1754,7 @@ pub(in crate::commands::start) async fn register_agent_handlers(
             acp_facade.upgrade(),
             capability_policy,
             event_bus.clone(),
+            agent_reg.clone(),
         )
         .await,
     );

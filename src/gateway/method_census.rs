@@ -154,6 +154,9 @@ pub(crate) mod tests {
         ("chat.context_estimate", Class::Open),
         ("chat.history", Class::Open),
         ("chat.models.list", Class::Open),
+        ("chat.queue.recovery.ack", Class::Open),
+        ("chat.queue.recovery.read", Class::Open),
+        ("chat.queue.withdraw", Class::Open),
         ("chat.rewind", Class::Open),
         ("chat.send", Class::Open),
         (
@@ -455,6 +458,7 @@ pub(crate) mod tests {
         ("teams.chat.send", Class::Open),
         ("teams.chat.thread", Class::Open),
         ("teams.create", Class::Open),
+        ("teams.create_from_roster", Class::Open),
         ("teams.create_from_template", Class::Open),
         ("teams.create_task", Class::Open),
         ("teams.delete", Class::Open),

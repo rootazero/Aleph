@@ -190,6 +190,35 @@ where
         Ok(ticket)
     }
 
+    pub(crate) async fn withdraw_panel_draft(
+        &self,
+        session: &SessionKey,
+        issuer: &str,
+        run_id: &str,
+        action: crate::gateway::busy_queue::recovery::WithdrawAction,
+        key: &str,
+    ) -> Result<serde_json::Value, &'static str> {
+        let canonical = session.to_key_string();
+        let _admission = self.session_run_registry.lock_admission(&canonical).await;
+        // Only an exact authorized active run may disclose that admission won.
+        // Unknown and foreign identifiers retain the common refusal semantics.
+        if self.session_run_registry.run_id_for(&canonical).as_deref() == Some(run_id) {
+            let active = self.active_runs.read().await;
+            if active.get(run_id).is_some_and(|run| {
+                run.request.session_key == *session
+                    && run
+                        .request
+                        .metadata
+                        .get(super::AUTHOR_USER_KEY)
+                        .map(String::as_str)
+                        == Some(issuer)
+            }) {
+                return Err("This draft has already started and cannot be withdrawn");
+            }
+        }
+        crate::gateway::busy_queue::recovery::withdraw(&canonical, issuer, run_id, action, key)
+    }
+
     /// Admission gate for a run. Verbatim extraction of the original
     /// `execute()` body (`execute.rs:123-247`) — see Task 2 (behavior-
     /// preserving split). Task 6 replaces the per-agent gate predicate with
@@ -575,6 +604,59 @@ mod tests {
             is_voice_note: false,
             is_video_note: false,
         }
+    }
+
+    #[tokio::test]
+    async fn withdraw_panel_draft_races_admission() {
+        use busy_queue::recovery::WithdrawAction::Edit;
+        let engine = test_engine();
+        let session = SessionKey::peer("main", "withdraw-race");
+        let key = session.to_key_string();
+        let registry = &engine.session_run_registry;
+        let mut request = draft(&session, "withdraw-first", "alice", "recover me");
+        let ticket = engine
+            .register_panel_draft(&mut request, "alice".into(), 4, Queue, None)
+            .await
+            .unwrap();
+        let mut other = draft(&session, "other", "bob", "keep me");
+        let other_ticket = engine
+            .register_panel_draft(&mut other, "bob".into(), 4, Queue, None)
+            .await
+            .unwrap();
+        let permit = registry.lock_admission(&key).await;
+        let mut withdrawing = Box::pin(engine.withdraw_panel_draft(
+            &session,
+            "alice",
+            "withdraw-first",
+            Edit,
+            "first",
+        ));
+        assert!(futures::poll!(&mut withdrawing).is_pending());
+        let mut admission = Box::pin(registry.admit(&session, "withdraw-first", None));
+        assert!(futures::poll!(&mut admission).is_pending());
+        drop(permit);
+        let receipt = withdrawing.await.unwrap();
+        assert!(matches!(admission.await, Err(ExecutionError::Cancelled)));
+        assert!(ticket.is_cancelled());
+        assert!(!other_ticket.is_cancelled());
+        drop(ticket);
+        assert_eq!(
+            engine
+                .withdraw_panel_draft(&session, "alice", "withdraw-first", Edit, "first")
+                .await
+                .unwrap(),
+            receipt
+        );
+        let permit = registry.lock_admission(&key).await;
+        let mut admission = Box::pin(registry.admit(&session, "other", None));
+        assert!(futures::poll!(&mut admission).is_pending());
+        let mut withdrawing =
+            Box::pin(engine.withdraw_panel_draft(&session, "bob", "other", Edit, "late"));
+        assert!(futures::poll!(&mut withdrawing).is_pending());
+        drop(permit);
+        assert!(admission.await.unwrap());
+        assert!(withdrawing.await.is_err());
+        assert_eq!(registry.run_id_for(&key).as_deref(), Some("other"));
     }
 
     #[tokio::test]

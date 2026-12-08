@@ -458,6 +458,140 @@ impl ChatSendParams {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct QueueWithdrawParams {
+    session_key: String,
+    run_id: String,
+    action: crate::gateway::busy_queue::recovery::WithdrawAction,
+    idempotency_key: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct QueueReadParams {
+    session_key: String,
+    recovery_id: String,
+    offset: usize,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct QueueAckParams {
+    session_key: String,
+    recovery_id: String,
+    idempotency_key: String,
+}
+
+fn queue_key_valid(key: &str) -> bool {
+    !key.trim().is_empty() && key.len() <= 256 && !key.chars().any(char::is_control)
+}
+
+async fn queue_scope(raw: &str, sessions: &dyn SessionStore) -> Option<(SessionKey, String)> {
+    let key = SessionKey::from_key_string(raw)?;
+    if key.to_key_string() != raw {
+        return None;
+    }
+    let owner = crate::gateway::caller_identity::current_session_control_user()?;
+    let meta = sessions.get_metadata(&key).await.ok()??;
+    visibility::session_visible(&meta).then_some((key, owner))
+}
+
+pub async fn handle_queue_withdraw(
+    request: JsonRpcRequest,
+    sessions: Arc<dyn SessionStore>,
+    runs: Option<Arc<AgentRunManager>>,
+) -> JsonRpcResponse {
+    let params: QueueWithdrawParams = match parse_params(&request) {
+        Ok(p) => p,
+        Err(e) => return e,
+    };
+    if !queue_key_valid(&params.idempotency_key) || !queue_key_valid(&params.run_id) {
+        return JsonRpcResponse::error(request.id, INVALID_PARAMS, "Invalid queue operation key");
+    }
+    let Some((session, owner)) = queue_scope(&params.session_key, sessions.as_ref()).await else {
+        return visibility::not_found_response(request.id);
+    };
+    let Some(runs) = runs.filter(|runs| runs.supports_chat_queue()) else {
+        return service_unavailable(request, "Chat queue is unavailable");
+    };
+    match runs
+        .withdraw_panel_draft(
+            &session,
+            &owner,
+            &params.run_id,
+            params.action,
+            &params.idempotency_key,
+        )
+        .await
+    {
+        Ok(result) => JsonRpcResponse::success(request.id, result),
+        Err(crate::gateway::busy_queue::recovery::REFUSED) => {
+            visibility::not_found_response(request.id)
+        }
+        Err(reason) => JsonRpcResponse::error(request.id, INVALID_PARAMS, reason),
+    }
+}
+
+pub async fn handle_queue_recovery_read(
+    request: JsonRpcRequest,
+    sessions: Arc<dyn SessionStore>,
+    runs: Option<Arc<AgentRunManager>>,
+) -> JsonRpcResponse {
+    let params: QueueReadParams = match parse_params(&request) {
+        Ok(p) => p,
+        Err(e) => return e,
+    };
+    let Some((session, owner)) = queue_scope(&params.session_key, sessions.as_ref()).await else {
+        return visibility::not_found_response(request.id);
+    };
+    if !runs.is_some_and(|runs| runs.supports_chat_queue()) {
+        return service_unavailable(request, "Chat queue is unavailable");
+    }
+    match crate::gateway::busy_queue::recovery::read(
+        &session.to_key_string(),
+        &owner,
+        &params.recovery_id,
+        params.offset,
+    ) {
+        Ok(result) => JsonRpcResponse::success(request.id, result),
+        Err(crate::gateway::busy_queue::recovery::REFUSED) => {
+            visibility::not_found_response(request.id)
+        }
+        Err(reason) => JsonRpcResponse::error(request.id, INVALID_PARAMS, reason),
+    }
+}
+
+pub async fn handle_queue_recovery_ack(
+    request: JsonRpcRequest,
+    sessions: Arc<dyn SessionStore>,
+    runs: Option<Arc<AgentRunManager>>,
+) -> JsonRpcResponse {
+    let params: QueueAckParams = match parse_params(&request) {
+        Ok(p) => p,
+        Err(e) => return e,
+    };
+    if !queue_key_valid(&params.idempotency_key) {
+        return JsonRpcResponse::error(request.id, INVALID_PARAMS, "Invalid queue operation key");
+    }
+    let Some((session, owner)) = queue_scope(&params.session_key, sessions.as_ref()).await else {
+        return visibility::not_found_response(request.id);
+    };
+    if !runs.is_some_and(|runs| runs.supports_chat_queue()) {
+        return service_unavailable(request, "Chat queue is unavailable");
+    }
+    match crate::gateway::busy_queue::recovery::ack(
+        &session.to_key_string(),
+        &owner,
+        &params.recovery_id,
+        &params.idempotency_key,
+    ) {
+        Ok(result) => JsonRpcResponse::success(request.id, result),
+        Err(crate::gateway::busy_queue::recovery::REFUSED) => {
+            visibility::not_found_response(request.id)
+        }
+        Err(reason) => JsonRpcResponse::error(request.id, INVALID_PARAMS, reason),
+    }
+}
+
 /// Handle chat.send RPC request
 ///
 /// Sends a message and starts agent execution. This is a high-level wrapper
@@ -1062,6 +1196,13 @@ pub async fn handle_history(
             // `RunQueued` frames — they fired before its socket existed — so
             // without this it paints "thinking" over a queue it cannot see.
             let pending = crate::gateway::busy_queue::pending_for_caller(&canonical);
+            let recoverable_drafts =
+                crate::gateway::caller_identity::current_session_control_user()
+                    .filter(|_| queue_controls)
+                    .map(|owner| {
+                        crate::gateway::busy_queue::recovery::summaries(&canonical, &owner)
+                    })
+                    .unwrap_or_default();
             let mut result = json!({
                     "session_key": params.session_key,
                     "messages": chat_messages,
@@ -1075,6 +1216,7 @@ pub async fn handle_history(
                     "active_run": active_run,
                     "pending": pending,
                     "queue_controls": queue_controls,
+                    "recoverable_drafts": recoverable_drafts,
                     // A SIBLING of `active_run`, not a field inside it. That
                     // key is `string | null` on the wire and two clients read
                     // it that way — the TUI's three-way parse keys off its
@@ -2275,6 +2417,49 @@ mod tests {
                 params: Some(params),
                 id: Some(json!(1)),
             }
+        }
+
+        #[tokio::test]
+        async fn panel_recovery_scope_checks_current_verified_caller_and_session() {
+            use crate::gateway::caller_identity::with_verified_caller_identity;
+            let temp = tempfile::tempdir().unwrap();
+            let sessions = store(&temp);
+            let key = alice_session(&sessions).await;
+            let canonical = key.to_key_string();
+            assert!(CALLER_USER
+                .scope(
+                    Some("u-alice".into()),
+                    queue_scope(&canonical, sessions.as_ref())
+                )
+                .await
+                .is_none());
+            for (user, admitted) in [("u-alice", true), ("u-bob", false)] {
+                let scope = with_verified_caller_identity(
+                    Some("member".into()),
+                    Some(user.into()),
+                    false,
+                    None,
+                    Some(user.into()),
+                    queue_scope(&canonical, sessions.as_ref()),
+                )
+                .await;
+                assert_eq!(scope.is_some(), admitted);
+            }
+            sessions.delete_session(&key).await.unwrap();
+            assert!(with_verified_caller_identity(
+                Some("member".into()),
+                Some("u-alice".into()),
+                false,
+                None,
+                Some("u-alice".into()),
+                queue_scope(&canonical, sessions.as_ref()),
+            )
+            .await
+            .is_none());
+            let invalid = handle_queue_withdraw(request("chat.queue.withdraw", json!({
+                "session_key": canonical, "run_id": "run", "action": "edit", "idempotency_key": " "
+            })), sessions.clone(), None).await;
+            assert_eq!(invalid.error.unwrap().code, INVALID_PARAMS);
         }
 
         /// Every test in this module gets its OWN session key. The stores are
