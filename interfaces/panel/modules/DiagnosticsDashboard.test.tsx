@@ -68,11 +68,10 @@ test("Dashboard Trace pages history with the exact cursor and opens projected de
   expect(calls).toEqual([]);
   await app.press("Browse trace history");
   await app.waitFor("task-first");
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    await app.host.send("aleph.event", { topic: "stream.agent_trace", data: {
-      run_id: "run-during-directory", seq: 1, event: { kind: "tool_summary", iteration: 0, summary: "Captured during history" },
-    } });
-  }
+  const event = { topic: "stream.agent_trace", data: {
+    run_id: "run-during-directory", seq: 1, event: { kind: "tool_summary", iteration: 0, summary: "Captured during history" },
+  } };
+  await app.host.send("aleph.event", event);
   await app.press("Load older traces");
   await app.waitFor("task-oldest");
   expect(calls).toEqual([
@@ -80,6 +79,10 @@ test("Dashboard Trace pages history with the exact cursor and opens projected de
     { method: "trace.list", params: { limit: 50, before: firstCursor } },
   ]);
   await app.press("label:Trace task task-first, running, 3 events");
+  await app.press("Clear live trace");
+  await app.waitFor("Load this trace");
+  await app.host.send("aleph.event", event);
+  await app.host.send("aleph.event", event);
   await app.press("Load this trace");
   await app.waitFor("Step 1 of 1");
   expect(app.shows("id:agent-trace-detail")).toBe(false);
