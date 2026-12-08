@@ -12275,6 +12275,41 @@ test("desktop composer leaves uncommitted input method text out of sends", async
   expect(rpcParams(app, "chat.send")[0]?.message).toBe("你好");
 });
 
+test("desktop composer clear draft keeps attachments and transcript", async () => {
+  const { handlers } = chatGateway();
+  const app = await openChat(handlers);
+  await app.type("label:Message", "Draft to clear");
+  app.onPick(() => [{ name: "keep.txt", type: "text/plain", data: new Uint8Array([65]) }]);
+  await app.press("label:Attach files");
+  await app.waitFor("keep.txt");
+  await app.press("label:Conversation actions");
+  await app.press("Clear draft");
+  expect(app.value("label:Message")).toBe("");
+  expect(app.shows("keep.txt")).toBe(true);
+  expect(app.shows("Earlier answer")).toBe(true);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+});
+
+test("desktop composer retry last prompt keeps the current draft and attachments", async () => {
+  const { handlers } = chatGateway({
+    "chat.history": () => ({ session_key: "s-1", active_run: null, messages: [
+      { role: "user", content: "The previous prompt", timestamp: "t0" },
+      { role: "assistant", content: "Earlier answer", timestamp: "t1" },
+    ] }),
+  });
+  const app = await openChat(handlers);
+  await app.type("label:Message", "Current editing draft");
+  app.onPick(() => [{ name: "draft.txt", type: "text/plain", data: new Uint8Array([66]) }]);
+  await app.press("label:Attach files");
+  await app.waitFor("draft.txt");
+  await app.press("label:Retry last prompt");
+  await app.waitUntil(() => rpcCalls(app, "chat.send") === 1);
+  expect(rpcParams(app, "chat.send")[0]).toMatchObject({ session_key: "s-1", message: "The previous prompt" });
+  expect(rpcParams(app, "chat.send")[0]?.attachments).toBe(undefined);
+  expect(app.value("label:Message")).toBe("Current editing draft");
+  expect(app.shows("draft.txt")).toBe(true);
+});
+
 test("desktop composer opens existing voice controls without taking the chat draft", async () => {
   const voiceTab = { ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor,
     key: { plugin_id: "aleph", tab_id: "voice" }, label: "Voice", entry: "shell/voice" } };

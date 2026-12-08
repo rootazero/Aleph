@@ -35,6 +35,7 @@ export function Voice(props: {
   composerScope?: () => ComposerVoiceScope;
   chinese?: boolean;
   hold?: () => ComposerVoiceHold | null;
+  onStatus?: (status: VoiceTurnStatus | null) => void;
 }) {
   const availability = signal<"checking" | "unavailable" | VoiceCaptureTransport>("checking");
   const transport = () => {
@@ -53,7 +54,10 @@ export function Voice(props: {
   let statusRequest = 0;
   let mounted = true;
 
-  const release = turn.subscribe(status.set);
+  const release = turn.subscribe((next) => {
+    status.set(next);
+    props.onStatus?.(next);
+  });
   const unsubscribeVisibility = host.on<{ visible: boolean }>("aleph.voice.visibility", (event) => {
     if (typeof event?.visible !== "boolean") return;
     visible.set(event.visible);
@@ -84,6 +88,7 @@ export function Voice(props: {
     unsubscribeVisibility();
     unsubscribeCapabilities();
     release();
+    props.onStatus?.(null);
     turn.dispose();
   });
   void host.call("aleph.voice.availability", null).then((result) => {

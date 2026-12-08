@@ -1,6 +1,6 @@
 // Core owns committed history. Rust folds authorized live presentation into
 // the same list, while TSX owns RPC lifetimes and composer interaction.
-import { batch, cleanup, effect, horizontalSizeClass, Image, platform, Scroll, signal, type InputRef, type Signal, type ViewRef, Text, View } from "nsh";
+import { batch, cleanup, effect, horizontalSizeClass, Image, platform, reduceMotion, Scroll, signal, type InputRef, type Signal, type ViewRef, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import { ChatModel } from "aleph/panel";
 import type { DiffViewMode } from "../shell/prefs";
@@ -23,6 +23,7 @@ import { Sessions, title, type SessionRow } from "./Sessions";
 import { TeamConversationView, type TeamConversation } from "./chat/TeamConversation";
 import { ContextSheet } from "./chat/ContextSheet";
 import { ContextVial } from "./chat/ContextVial";
+import { VoiceOrb } from "./chat/VoiceOrb";
 import { vialLevel, vialStatus } from "./chat/vialLevel";
 import { CanvasLibrary } from "./chat/CanvasLibrary";
 import { BrowserWorkspace } from "./chat/BrowserWorkspace";
@@ -144,10 +145,12 @@ export function Chat(props: {
   const { sdk } = props;
   const fullscreen = signal<string | null>(null);
   const voiceOpen = signal(false);
+  const voiceStatus = signal<import("./voiceTurn").VoiceTurnStatus | null>(null);
   const voiceHold = signal<(ComposerVoiceHold & { end: (submit: boolean) => void }) | null>(null);
   const closeVoice = () => batch(() => {
     voiceHold()?.end(false);
     voiceHold.set(null);
+    voiceStatus.set(null);
     voiceOpen.set(false);
   });
   cleanup(closeVoice);
@@ -345,6 +348,7 @@ export function Chat(props: {
   const canResume = signal(false);
   const limited = signal(false);
   const notice = signal<string | null>(null);
+  const lastSentHadAttachments = signal(false);
   const draft = props.projectRoom?.draft ?? signal("");
   const dismissedCommandDraft = signal<string | null>(null);
   const attachments = createDraftAttachments(sdk.active, undefined, () => sdk.chatAttachmentReservations?.(sessionKey()) ?? []);
@@ -899,6 +903,7 @@ export function Chat(props: {
       runState({ activeRun: null, missingPrefix: false, unconfirmed: false, droppedUnconfirmed: false, canResume: false });
       limited.set(false);
       notice.set(null);
+      lastSentHadAttachments.set(false);
       modeHelp.set(null);
       draft.set(retained?.text ?? "");
       selectedModel.set(null);
@@ -1135,12 +1140,12 @@ export function Chat(props: {
     return options;
   };
 
-  const sendMessage = async (text: string, canvasAttachments?: CanvasAttachment[], queueMode?: QueueMode): Promise<CanvasSendResult> => {
+  const sendMessage = async (text: string, canvasAttachments?: CanvasAttachment[], queueMode?: QueueMode, preserveDraft = false): Promise<CanvasSendResult> => {
     const key = sessionKey();
     const interruptRun = queueMode === "force_insert" ? activeRun() : null;
     if (queueMode === "force_insert" && !canForceInsert()) return "refused";
     if (queueMode ? !key || !canQueue() : !canSend()) return "refused";
-    const submittedFiles = [...attachments.files()];
+    const submittedFiles = preserveDraft ? [] : [...attachments.files()];
     if (!text && queueMode !== "force_insert" && !(queueMode === "queue" && submittedFiles.length)) return "refused";
     if (canvasAttachments ? !encodedAttachmentsWithinLimit(canvasAttachments) : !attachmentsWithinLimit(submittedFiles)) {
       notice.set(ATTACHMENT_LIMIT_ERROR);
@@ -1149,13 +1154,13 @@ export function Chat(props: {
     const submittedText = draft();
     const submittedRevision = draftRevision;
     const submittedEpoch = conversationEpoch;
-    const lease = sdk.acquireChatSend(key, { text: canvasAttachments ? "" : submittedText, files: canvasAttachments ? [] : submittedFiles });
+    const lease = sdk.acquireChatSend(key, { text: canvasAttachments ? "" : preserveDraft ? text : submittedText, files: canvasAttachments ? [] : submittedFiles });
     if (!lease) return "refused";
     closeVoice();
     // Normally the composer prevents switching during a send. An external
     // delete is the exception, so its late result must not reopen the old key.
     const sendIsStale = () => key !== null && key !== sessionKey();
-    const message = canvasAttachments ? text : attachments.withDesignFeedback(text);
+    const message = canvasAttachments ? text : preserveDraft ? text : attachments.withDesignFeedback(text);
     const params: Record<string, unknown> = {
       ...conversationTurnOptions(), message, channel: "gui:chat", stream: true, idempotency_key: newIdempotencyKey(),
     };
@@ -1202,12 +1207,13 @@ export function Chat(props: {
     }
     lease.clearSubmittedText();
     if (!queueMode) apply(model.beginSend(message, Date.now()) as Patch);
-    if (!canvasAttachments) draft.set("");
+    if (!canvasAttachments && !preserveDraft) draft.set("");
     pendingCanvasEvents = new Map();
     try {
       submittingFollowUp = queueMode !== undefined;
       const result = await sdk.sendChat(params, lease);
       if (sendIsStale()) return "refused";
+      lastSentHadAttachments.set(submittedFiles.length > 0 && !canvasAttachments);
       if (!sdk.rememberChat(result.session_key)) return "unknown";
       if (result.queue_controls === true) queueControls.set(true);
       if (queueMode) {
@@ -1444,17 +1450,20 @@ export function Chat(props: {
     <View role="button" focusable class={composerToolbarIconClass()} disabled={composersBlocked()}
       accessibilityLabel={voiceLabel()} delayLongPress={450} onLongPress={startVoiceHold}
       onTouchEnd={() => voiceHold()?.end(true)} onTouchCancel={cancelVoiceHold} onMouseLeave={cancelVoiceHold}>
-      <WorkbenchIcon name="voice" color="muted-foreground" />
+      <VoiceOrb reducedMotion={reduceMotion()} state={voiceHold()?.phase() === "held" || voiceStatus()?.phase === "listening"
+        ? "recording" : voiceOpen() && (!voiceStatus() || (voiceStatus()?.phase !== "idle" && voiceStatus()?.phase !== "error"))
+          ? "busy" : "idle"} />
     </View> :
     <Button class={composerToolbarIconClass()} disabled={composersBlocked()} accessibilityLabel={voiceLabel()} tooltip={voiceLabel()}>
-      <WorkbenchIcon name="voice" color="muted-foreground" />
+      <VoiceOrb reducedMotion={reduceMotion()} state={voiceOpen() && voiceStatus() && voiceStatus()?.phase !== "idle" && voiceStatus()?.phase !== "error"
+        ? voiceStatus()?.phase === "listening" ? "recording" : "busy" : "idle"} />
     </Button>
   }>
     <If when={voiceOpen()}>
       <If when={props.voiceAvailable()} else={<Text class="text-xs text-muted-foreground">{
         chinese() ? "语音服务不可用" : "Voice service is unavailable"
       }</Text>}>
-        <Voice sdk={sdk} compact composerScope={composerVoiceScope} chinese={chinese()} hold={voiceHold} />
+        <Voice sdk={sdk} compact composerScope={composerVoiceScope} chinese={chinese()} hold={voiceHold} onStatus={voiceStatus.set} />
       </If>
     </If>
   </ComposerPopover>;
@@ -1496,6 +1505,31 @@ export function Chat(props: {
       clearing.set(null);
     }
   };
+  const clearDraft = (): void => {
+    batch(() => {
+      draft.set("");
+      dismissedCommandDraft.set("");
+    });
+  };
+  const retryLastPrompt = () => {
+    const ordered = keys();
+    const completed = [...ordered].reverse().find((key) => {
+      const row = rows.get(key)?.();
+      return row?.kind === "text" && row.role === "assistant" && !row.streaming;
+    });
+    if (!completed) return;
+    if (lastSentHadAttachments()) {
+      notice.set(chinese() ? "无法重建上次提示所需的附件。" : "The attachments required by the previous prompt cannot be reconstructed.");
+      return;
+    }
+    const prompt = [...ordered.slice(0, ordered.indexOf(completed))].reverse().map((key) => rows.get(key)?.())
+      .find((row) => row?.kind === "text" && row.role === "user") as TextRow | undefined;
+    if (!prompt) {
+      notice.set(chinese() ? "无法重建上次提示及其附件。" : "The previous prompt and its attachments cannot be reconstructed.");
+      return;
+    }
+    void sendMessage(prompt.text, undefined, undefined, true);
+  };
   const conversationActions = () => <If when={sessionKey() && historyReady()}>
     <ComposerPopover open={conversationActionsOpen()} change={(open) => {
       conversationActionsOpen.set(open);
@@ -1510,6 +1544,8 @@ export function Chat(props: {
         <If when={confirmingClear()} else={<>
           <ComposerChoice title={chinese() ? "导出 Markdown" : "Export Markdown"} disabled={exporting() !== null}
             onPress={() => { conversationActionsOpen.set(false); void exportMarkdown(); }} />
+          <ComposerChoice title={chinese() ? "清除草稿" : "Clear draft"} disabled={!draft() && attachments.files().length === 0}
+            onPress={() => { conversationActionsOpen.set(false); clearDraft(); }} />
           <ComposerChoice title={chinese() ? "清空对话记录" : "Clear conversation history"} disabled={!canSend() || clearing() !== null}
             onPress={() => confirmingClear.set(true)} />
         </>}>
@@ -1848,6 +1884,7 @@ export function Chat(props: {
               const session = sessionKey();
               if (session && sdk.active()) thoughtTarget.set({ session, run });
             }}
+            retryLastPrompt={retryLastPrompt}
             scrollback={scrolling} loadingOlder={loadingOlder} olderFailed={olderFailed}
             loadOlder={() => void loadOlder()} reloadLatest={() => void load()}
             canLoadOlder={() => !waitingForAdmission()}
