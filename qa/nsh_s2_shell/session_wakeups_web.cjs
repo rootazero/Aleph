@@ -74,7 +74,14 @@ async function main() {
     await shown('Session wakeup updated.').waitFor();
     await page.getByLabel(/^Open session wakeup .+/).click();
     await shown(editedPrompt).waitFor();
-    await click('Refresh session wakeups');
+    const back = shown('Back to task list');
+    if (await back.isVisible()) {
+      await back.click();
+      await click('Refresh session wakeups');
+      await page.getByLabel(/^Open session wakeup .+/).click();
+    } else {
+      await click('Refresh session wakeups');
+    }
     await shown(editedPrompt).waitFor();
     await click('Stop session wakeup');
     await status('stopped');
