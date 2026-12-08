@@ -88,7 +88,8 @@ def fixture_port():
 
 
 def write_config(aleph, port, panel_web_dir, memory_enabled=False, reverse_proxy=False, skills_enabled=False,
-                 cron_enabled=False, preview_bookmarks=False, *, tls_enabled=True, require_idempotency_key=False):
+                 cron_enabled=False, preview_bookmarks=False, *, heartbeat_enabled=False,
+                 tls_enabled=True, require_idempotency_key=False):
     web_path = '' if panel_web_dir is None else (
         f'panel_web_root = true\npanel_web_dir = {json.dumps(str(panel_web_dir))}\n'
     )
@@ -120,7 +121,7 @@ active_provider_id = ""
 enabled = {'true' if cron_enabled else 'false'}
 db_path = {json.dumps(str(aleph / 'data' / 'cron-qa.db'))}
 [heartbeat]
-enabled = false
+enabled = {str(heartbeat_enabled).lower()}
 [mcp]
 enabled = false
 [acp]
@@ -727,19 +728,20 @@ def receipt(args):
                      ),
                      reverse_proxy=args.reverse_proxy, skills_enabled=args.agent_catalog or args.skill_settings,
                      cron_enabled=args.scheduled_jobs or args.dashboard,
+                     heartbeat_enabled=args.scheduled_heartbeat,
                      preview_bookmarks=args.preview_bookmarks or args.dashboard,
                      require_idempotency_key=args.teams_workspace)
-        if args.dashboard:
-            # The combined smoke test opens several fresh WebSockets within one auth window.
+        if args.dashboard or args.scheduled_heartbeat or args.project_chat:
+            # These scenarios open several fresh WebSockets within one auth window.
+            max_auth_requests = 60 if args.project_chat else 40
             with (aleph / 'config.toml').open('a', encoding='utf-8') as config:
-                config.write('\n[gateway.rate_limit.auth]\nmax_requests = 40\n')
-        if args.dashboard or (args.execution_settings and os.environ.get('ALEPH_QA_EXECUTION_READ_SAMPLES') == '1'):
+                config.write(f'\n[gateway.rate_limit.auth]\nmax_requests = {max_auth_requests}\n')
+        if args.dashboard or args.scheduled_heartbeat or (
+            args.execution_settings and os.environ.get('ALEPH_QA_EXECUTION_READ_SAMPLES') == '1'
+        ):
             # Combined scenarios share the same origin and complete many reads in one window.
             with (aleph / 'config.toml').open('a', encoding='utf-8') as config:
                 config.write('\n[gateway.rate_limit.rpc_default]\nmax_requests = 1000\n')
-        if args.project_chat:
-            with (aleph / 'config.toml').open('a', encoding='utf-8') as config:
-                config.write('\n[gateway.rate_limit.auth]\nmax_requests = 60\n')
         if args.nebula == 'normal' or preview_memory:
             seed_curated_memory(aleph)
         if args.project_memory:
@@ -761,7 +763,10 @@ def receipt(args):
                              for message in messages if message.get('role') == 'user'):
                 return (f'qa_halt_{len(messages)}', 'bash', {'cmd': 'true'})
             return None
-        if fixture_chat or preview_usage:
+        fixture_execution = fixture_chat or preview_usage or args.scheduled_heartbeat
+        if args.provider_settings and (fixture_chat or args.scheduled_heartbeat):
+            raise RuntimeError('Provider settings and Heartbeat or Chat require separate provider fixtures')
+        if fixture_execution:
             sys.path.insert(0, str(HERE.parent / 'nsh_s3_chat'))
             import fixture_provider
             provider = fixture_provider.install(aleph, root / 'desktop-ready', root / 'desktop-release',
@@ -783,8 +788,6 @@ def receipt(args):
                 config.write('\n[policies]\nexec_tier = "ask"\n')
         cron_db = aleph / 'data' / 'cron-qa.db'
         scheduled_job = seed_scheduled_job(cron_db, count=8 if args.overview_baseline else 1) if args.scheduled_jobs else None
-        if args.provider_settings and fixture_chat:
-            raise RuntimeError('Provider settings and Chat require separate provider fixtures')
         if args.agent_settings or args.provider_settings:
             with (aleph / 'config.toml').open('a', encoding='utf-8') as config:
                 config.write('''
@@ -917,6 +920,10 @@ verified = true'''), encoding='utf-8')
                             ])
                     gateway.start()
 
+                if args.scheduled_heartbeat:
+                    require('Heartbeat timer loop: started' in (out / 'gateway.log').read_text(encoding='utf-8'),
+                            'Heartbeat QA requires a running timer and execution adapter')
+
                 web_port, certificate = port, aleph / 'data/tls/cert.pem'
                 if args.reverse_proxy:
                     with (out / 'proxy.log').open('w', encoding='utf-8') as proxy_log:
@@ -932,6 +939,12 @@ verified = true'''), encoding='utf-8')
                         db.execute("INSERT INTO users (user_id, display_name, role, status, created_at) "
                                    "VALUES ('u-overview-member', 'Overview member fixture', 'member', 'active', 1700000000)")
                     dashboard_member_ticket = pairing_ticket(args.server, root, env, 'u-overview-member')
+                scheduled_member_ticket = None
+                if args.scheduled_heartbeat:
+                    with closing(sqlite3.connect(aleph / 'data' / 'security.db')) as db, db:
+                        db.execute("INSERT INTO users (user_id, display_name, role, status, created_at) "
+                                   "VALUES ('u-scheduled-member', 'Scheduled Tasks member', 'member', 'active', 1700000000)")
+                    scheduled_member_ticket = pairing_ticket(args.server, root, env, 'u-scheduled-member')
                 log_member_ticket = None
                 if args.gateway_logs:
                     log_dir = aleph / 'logs'
@@ -1016,10 +1029,12 @@ verified = true'''), encoding='utf-8')
                     'agent_manage': args.agent_manage,
                     'dashboard': args.dashboard,
                     'dashboard_member_ticket': dashboard_member_ticket,
+                    'scheduled_member_ticket': scheduled_member_ticket,
                     'scheduled_job': scheduled_job,
                     'scheduled_job_toggle': args.scheduled_job_toggle,
                     'scheduled_job_action': args.scheduled_job_action,
                     'scheduled_job_editor': args.scheduled_job_editor,
+                    'scheduled_heartbeat': args.scheduled_heartbeat,
                     'usage': args.usage,
                     'gateway_logs': args.gateway_logs,
                     'preview_bookmarks': args.preview_bookmarks,
@@ -1424,6 +1439,7 @@ def main():
     parser.add_argument('--scheduled-job-toggle', action='store_true', help='enable the isolated fixture job and verify persistence')
     parser.add_argument('--scheduled-job-action', choices=('run', 'delete'), help='verify a manual queue or confirmed deletion in SQLite')
     parser.add_argument('--scheduled-job-editor', action='store_true', help='create and edit an isolated one-shot job')
+    parser.add_argument('--scheduled-heartbeat', action='store_true', help='exercise Heartbeat writes, run history, and live changes')
     parser.add_argument('--usage', action='store_true', help='verify live Core lane and run-slot occupancy')
     parser.add_argument('--gateway-logs', action='store_true', help='verify filters on a synthetic log file in the fixture profile')
     parser.add_argument('--preview-bookmarks', action='store_true',
