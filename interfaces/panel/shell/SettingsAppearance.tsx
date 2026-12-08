@@ -77,10 +77,10 @@ export function SettingsAppearance(props: {
       <PanelSection title={t("Theme", "主题")} gap={gap()}>
         <PanelSegmented label="Scheme" chineseLabel="深浅" chinese={props.chinese()} choices={SCHEMES}
           selected={appearance().scheme} change={(value) => props.change("scheme", value)} />
-        <Text class="text-xs font-medium text-muted-foreground">{t("Light theme", "浅色主题")}</Text>
+        <Text class="mt-1 text-xs font-medium text-muted-foreground">{t("Light theme", "浅色主题")}</Text>
         <PanelCardChoice label="Light theme" chineseLabel="浅色主题" chinese={props.chinese()} choices={LIGHT_CARDS}
           selected={appearance().light} change={(value) => props.change("light", value)} />
-        <Text class="text-xs font-medium text-muted-foreground">{t("Dark theme", "深色主题")}</Text>
+        <Text class="mt-1 text-xs font-medium text-muted-foreground">{t("Dark theme", "深色主题")}</Text>
         <PanelCardChoice label="Dark theme" chineseLabel="深色主题" chinese={props.chinese()} choices={DARK_CARDS}
           selected={appearance().dark} change={(value) => props.change("dark", value)} />
       </PanelSection>
@@ -116,7 +116,7 @@ function AppearancePreview(props: { t: (en: string, zh: string) => string }) {
   const sample = signal("");
   const saved = signal(false);
   return (
-    <View class="h-44 flex-row gap-2 overflow-hidden rounded-(--radius) border border-(--edge) p-2"
+    <View class="h-36 flex-row gap-2 overflow-hidden rounded-(--radius) border border-(--edge) p-2"
       style={{ backgroundImage: groundGradient() }}>
       <View accessibilityElementsHidden class="w-24 gap-1 pt-1">
         <View class="h-5 rounded-sm bg-(--pane-raised)" />
