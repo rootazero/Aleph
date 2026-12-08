@@ -27,7 +27,7 @@ async def discover(rpc):
 async def assert_cold(rpc, pid, expected):
     status = await discover(rpc)
     assert status is not None and status["state"] == expected, status
-    assert status["active_revision"] is None, status
+    assert status["active_revision"] is None and "native" not in status, status
     assert all(evidence["parent"] != pid for evidence in (await asyncio.to_thread(processes)).values()), status
     return status
 
