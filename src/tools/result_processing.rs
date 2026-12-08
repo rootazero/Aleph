@@ -609,13 +609,23 @@ fn fit_footer(
             return full;
         }
     }
+    if footer.is_empty() {
+        return reduce(text, budget);
+    }
     let mut room = budget.saturating_sub(estimate_tokens_smart(footer) + 1);
     while room > 0 {
-        let combined = compose(&reduce(text, room), footer);
+        let body = reduce(text, room);
+        if body.is_empty() {
+            break;
+        }
+        let combined = compose(&body, footer);
         if estimate_tokens_smart(&combined) <= budget {
             return combined;
         }
         room /= 2;
+    }
+    if footer == NO_RECOVERY_NOTE && !text.trim().is_empty() {
+        return reduce(text, budget);
     }
     footer.to_string()
 }
@@ -1108,9 +1118,6 @@ pub fn truncate_with_budget(text: &str, budget_tokens: usize) -> String {
     let omitted = estimated.saturating_sub(budget_tokens);
     let marker = format!("... [output truncated, ~{omitted} tokens omitted] ...");
     let marker_tokens = estimate_tokens_smart(&marker);
-    if marker_tokens > budget_tokens {
-        return String::new();
-    }
     let total_chars = text.chars().count();
     let last_line = text.trim_end_matches(['\n', '\r']);
     let last_line_chars = last_line.rsplit_once('\n').map_or(0, |(_, line)| {
@@ -1132,7 +1139,21 @@ pub fn truncate_with_budget(text: &str, budget_tokens: usize) -> String {
         }
         room /= 2;
     }
-    marker
+
+    // Small budgets can still carry the beginning of the output.
+    let mut prefix_chars = chars_for_token_budget(text, budget_tokens).min(total_chars);
+    while prefix_chars > 0 {
+        let prefix = &text[..char_byte_offset(text, prefix_chars)];
+        let marked = format!("{prefix}…");
+        if estimate_tokens_smart(&marked) <= budget_tokens {
+            return marked;
+        }
+        if estimate_tokens_smart(prefix) <= budget_tokens {
+            return prefix.to_string();
+        }
+        prefix_chars /= 2;
+    }
+    String::new()
 }
 
 /// Byte offset where the `n`-th char starts, clamped to `text.len()`. Lets the
@@ -2341,6 +2362,19 @@ mod tests {
             "expected inline error digest above marker, got: {}",
             &out.text[..160.min(out.text.len())]
         );
+    }
+
+    #[test]
+    fn tiny_positive_budget_keeps_an_inline_prefix() {
+        let text = format!("error: denied\n{}", "x".repeat(100));
+        let result =
+            apply_result_budget("c", "bash", &text, None, Some(12), None, RecoveryTools::ALL);
+        assert!(result.text.starts_with("error: denied"), "{}", result.text);
+        assert!(estimate_tokens_smart(&result.text) <= 12);
+
+        let cjk = truncate_with_budget(&"权限不足".repeat(20), 1);
+        assert!(cjk.starts_with('权'), "{cjk}");
+        assert!(estimate_tokens_smart(&cjk) <= 1);
     }
 
     #[test]
