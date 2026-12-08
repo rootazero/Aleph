@@ -159,7 +159,13 @@ export function GatewayMemory(props: {
     <View class="gap-4" onLayout={({ bounds }) => width.set(bounds.size.width)}>
       <SettingsGroup title={text("Basic Settings", "基础设置")} gap="gap-3">
         <If when={props.capabilityModel}>
-          {(model) => <CapabilityActivation model={model()} kinds={["memory"]} chinese={props.chinese} />}
+          {(model) => <>
+            <CapabilityActivation model={model()} kinds={["memory"]} chinese={props.chinese} />
+            <Text class="text-muted-foreground">{text(
+              "This is the default for conversations that follow Gateway settings. Saved conversation overrides still apply.",
+              "这是跟随网关设置的会话所用的默认值。已保存的会话设置仍然生效。",
+            )}</Text>
+          </>}
         </If>
         <View class="gap-1">
           <Text class="text-muted-foreground">{text("Storage backend", "存储后端")}</Text>
