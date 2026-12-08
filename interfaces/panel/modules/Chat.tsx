@@ -348,7 +348,7 @@ export function Chat(props: {
   const canResume = signal(false);
   const limited = signal(false);
   const notice = signal<string | null>(null);
-  const lastSentHadAttachments = signal(false);
+  const retryProvenance = signal<{ session: string; text: string; attachments: boolean } | null>(null);
   const draft = props.projectRoom?.draft ?? signal("");
   const dismissedCommandDraft = signal<string | null>(null);
   const attachments = createDraftAttachments(sdk.active, undefined, () => sdk.chatAttachmentReservations?.(sessionKey()) ?? []);
@@ -903,7 +903,7 @@ export function Chat(props: {
       runState({ activeRun: null, missingPrefix: false, unconfirmed: false, droppedUnconfirmed: false, canResume: false });
       limited.set(false);
       notice.set(null);
-      lastSentHadAttachments.set(false);
+      retryProvenance.set(null);
       modeHelp.set(null);
       draft.set(retained?.text ?? "");
       selectedModel.set(null);
@@ -1140,7 +1140,7 @@ export function Chat(props: {
     return options;
   };
 
-  const sendMessage = async (text: string, canvasAttachments?: CanvasAttachment[], queueMode?: QueueMode, preserveDraft = false): Promise<CanvasSendResult> => {
+  const sendMessageInternal = async (text: string, canvasAttachments?: CanvasAttachment[], queueMode?: QueueMode, preserveDraft = false): Promise<CanvasSendResult> => {
     const key = sessionKey();
     const interruptRun = queueMode === "force_insert" ? activeRun() : null;
     if (queueMode === "force_insert" && !canForceInsert()) return "refused";
@@ -1213,7 +1213,7 @@ export function Chat(props: {
       submittingFollowUp = queueMode !== undefined;
       const result = await sdk.sendChat(params, lease);
       if (sendIsStale()) return "refused";
-      lastSentHadAttachments.set(submittedFiles.length > 0 && !canvasAttachments);
+      if (!queueMode) retryProvenance.set({ session: result.session_key, text: message, attachments: submittedFiles.length > 0 || (canvasAttachments?.length ?? 0) > 0 });
       if (!sdk.rememberChat(result.session_key)) return "unknown";
       if (result.queue_controls === true) queueControls.set(true);
       if (queueMode) {
@@ -1271,6 +1271,9 @@ export function Chat(props: {
       if (sdk.active()) sending.set(false);
     }
   };
+
+  const sendMessage = (text: string, canvasAttachments?: CanvasAttachment[], queueMode?: QueueMode): Promise<CanvasSendResult> =>
+    sendMessageInternal(text, canvasAttachments, queueMode);
 
   let catalog: { agent: string | null; promise: Promise<CommandGroup[]> } | null = null;
   const commands = () => {
@@ -1450,13 +1453,12 @@ export function Chat(props: {
     <View role="button" focusable class={composerToolbarIconClass()} disabled={composersBlocked()}
       accessibilityLabel={voiceLabel()} delayLongPress={450} onLongPress={startVoiceHold}
       onTouchEnd={() => voiceHold()?.end(true)} onTouchCancel={cancelVoiceHold} onMouseLeave={cancelVoiceHold}>
-      <VoiceOrb reducedMotion={reduceMotion()} state={voiceHold()?.phase() === "held" || voiceStatus()?.phase === "listening"
-        ? "recording" : voiceOpen() && (!voiceStatus() || (voiceStatus()?.phase !== "idle" && voiceStatus()?.phase !== "error"))
-          ? "busy" : "idle"} />
+      <VoiceOrb reducedMotion={reduceMotion()} state={voiceStatus()?.phase === "listening" ? "recording" : voiceOpen() && voiceStatus()?.phase !== "error" && (voiceStatus()?.phase !== "idle" || voiceHold()?.phase() === "held")
+        ? "busy" : "idle"} />
     </View> :
     <Button class={composerToolbarIconClass()} disabled={composersBlocked()} accessibilityLabel={voiceLabel()} tooltip={voiceLabel()}>
-      <VoiceOrb reducedMotion={reduceMotion()} state={voiceOpen() && voiceStatus() && voiceStatus()?.phase !== "idle" && voiceStatus()?.phase !== "error"
-        ? voiceStatus()?.phase === "listening" ? "recording" : "busy" : "idle"} />
+      <VoiceOrb reducedMotion={reduceMotion()} state={voiceStatus()?.phase === "listening" ? "recording" : voiceOpen() && voiceStatus()?.phase !== "error" && voiceStatus()?.phase !== "idle"
+        ? "busy" : "idle"} />
     </Button>
   }>
     <If when={voiceOpen()}>
@@ -1518,17 +1520,18 @@ export function Chat(props: {
       return row?.kind === "text" && row.role === "assistant" && !row.streaming;
     });
     if (!completed) return;
-    if (lastSentHadAttachments()) {
+    const provenance = retryProvenance();
+    const prompt = [...ordered.slice(0, ordered.indexOf(completed))].reverse().map((key) => rows.get(key)?.())
+      .find((row) => row?.kind === "text" && row.role === "user") as TextRow | undefined;
+    if (!provenance || provenance.session !== sessionKey() || !prompt || provenance.text !== prompt.text) {
+      notice.set(chinese() ? "无法确认上次提示的完整输入来源。" : "The previous prompt input provenance is unavailable.");
+      return;
+    }
+    if (provenance.attachments) {
       notice.set(chinese() ? "无法重建上次提示所需的附件。" : "The attachments required by the previous prompt cannot be reconstructed.");
       return;
     }
-    const prompt = [...ordered.slice(0, ordered.indexOf(completed))].reverse().map((key) => rows.get(key)?.())
-      .find((row) => row?.kind === "text" && row.role === "user") as TextRow | undefined;
-    if (!prompt) {
-      notice.set(chinese() ? "无法重建上次提示及其附件。" : "The previous prompt and its attachments cannot be reconstructed.");
-      return;
-    }
-    void sendMessage(prompt.text, undefined, undefined, true);
+    void sendMessageInternal(prompt.text, undefined, undefined, true);
   };
   const conversationActions = () => <If when={sessionKey() && historyReady()}>
     <ComposerPopover open={conversationActionsOpen()} change={(open) => {
