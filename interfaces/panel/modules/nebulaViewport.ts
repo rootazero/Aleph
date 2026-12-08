@@ -6,7 +6,7 @@ export type ProjectedPoint = { x: number; y: number; depth: number };
 export type Edge = { from: number; to: number; kind: string | null; surprising?: boolean; confidence?: number };
 export type Scene = { points: (Point3 | null)[]; edges: Edge[]; communities?: (number | null)[]; bridges?: boolean[] };
 export type Viewport = { scale: number; x: number; y: number };
-export type Camera = Viewport & { yaw: number; pitch: number };
+export type Camera = Viewport & { yaw: number; pitch: number; distance?: number };
 export type DragState = { x: number; y: number; startX: number; startY: number; moved: boolean };
 
 const MIN_SCALE = 0.2;
@@ -42,27 +42,67 @@ export function fitViewport(points: ProjectedPoint[], width: number, height: num
   return { scale, x: width / 2 - ((left + right) / 2) * scale, y: height / 2 - ((top + bottom) / 2) * scale };
 }
 
+function rotatedPoint(point: Point3, cy: number, sy: number, cp: number, sp: number): { x: number; y: number; depth: number } {
+  const [x, y, z] = point;
+  const orbitX = x * cy + z * sy;
+  const orbitZ = z * cy - x * sy;
+  return { x: orbitX, y: y * cp - orbitZ * sp, depth: y * sp + orbitZ * cp };
+}
+
+function sceneDepthBound(points: Scene["points"]): number {
+  let bound = 0;
+  for (const point of points) {
+    if (point) bound = Math.max(bound, Math.hypot(point[0], point[1], point[2]));
+  }
+  return bound;
+}
+
+function cameraDistance(points: Scene["points"], camera: Camera): number {
+  if (Number.isFinite(camera.distance) && camera.distance! > 0) return camera.distance!;
+  return Math.max(1, sceneDepthBound(points) * 3);
+}
+
 export function projectScene(points: Scene["points"], camera: Camera): ProjectedPoint[] {
+  const distance = cameraDistance(points, camera);
   const cy = Math.cos(camera.yaw);
   const sy = Math.sin(camera.yaw);
   const cp = Math.cos(camera.pitch);
   const sp = Math.sin(camera.pitch);
   return points.map((point) => {
     if (!point) return { x: NaN, y: NaN, depth: -Infinity };
-    const [x, y, z] = point;
-    const orbitX = x * cy + z * sy;
-    const orbitZ = z * cy - x * sy;
+    const rotated = rotatedPoint(point, cy, sy, cp, sp);
+    const perspective = distance / (distance - rotated.depth);
     return {
-      x: camera.x + orbitX * camera.scale,
-      y: camera.y + (y * cp - orbitZ * sp) * camera.scale,
-      depth: y * sp + orbitZ * cp,
+      x: camera.x + rotated.x * camera.scale * perspective,
+      y: camera.y + rotated.y * camera.scale * perspective,
+      depth: rotated.depth,
     };
   });
 }
 
 export function fitCamera(points: Scene["points"], width: number, height: number, yaw = 0, pitch = 0): Camera {
-  const rotated = projectScene(points, { x: 0, y: 0, scale: 1, yaw, pitch });
-  return { ...fitViewport(rotated, width, height), yaw, pitch };
+  const distance = Math.max(1, sceneDepthBound(points) * 3);
+  const rotated = projectScene(points, { x: 0, y: 0, scale: 1, yaw, pitch, distance });
+  return { ...fitViewport(rotated, width, height), yaw, pitch, distance };
+}
+
+function isFinitePoint(point: Point3 | null | undefined): point is Point3 {
+  return point !== null && point !== undefined && point.every(Number.isFinite);
+}
+
+export function focusCamera(scene: Scene, index: number, width: number, height: number, camera: Camera): Camera | null {
+  if (!Number.isInteger(index) || index < 0 || index >= scene.points.length ||
+      !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0 ||
+      !isFinitePoint(scene.points[index])) return null;
+  const indices = new Set([index]);
+  for (const edge of scene.edges) {
+    if (edge.from === index && isFinitePoint(scene.points[edge.to])) indices.add(edge.to);
+    if (edge.to === index && isFinitePoint(scene.points[edge.from])) indices.add(edge.from);
+  }
+  const focusedPoints = [...indices].map((pointIndex) => scene.points[pointIndex]);
+  const distance = cameraDistance(scene.points, camera);
+  const projected = projectScene(focusedPoints, { ...camera, x: 0, y: 0, scale: 1, distance });
+  return { ...camera, ...fitViewport(projected, width, height), distance };
 }
 
 export function zoomAt<T extends Viewport>(viewport: T, anchor: Point, factor: number): T {
@@ -142,7 +182,8 @@ export function drawSlots(edges: Edge[], selected: number, budget: number): Edge
   return background.concat(emphasized);
 }
 
-type EdgePen = Pick<CanvasRenderingContext2D, "strokeStyle" | "beginPath" | "moveTo" | "lineTo" | "stroke">;
+type EdgePen = Pick<CanvasRenderingContext2D, "strokeStyle" | "beginPath" | "moveTo" | "lineTo" | "stroke"> &
+  Partial<Pick<CanvasRenderingContext2D, "quadraticCurveTo">>;
 
 export function clipEdge(points: ProjectedPoint[], edge: Edge, width: number, height: number, margin = 12): [Point, Point] | null {
   const start = points[edge.from];
@@ -168,14 +209,15 @@ export function clipEdge(points: ProjectedPoint[], edge: Edge, width: number, he
   return [[start.x + low * dx, start.y + low * dy], [start.x + high * dx, start.y + high * dy]];
 }
 
-export function drawSegment(pen: EdgePen, start: Point, end: Point, kind: string | null, emphasized: boolean, surprising = false): void {
+export function drawSegment(pen: EdgePen, start: Point, end: Point, kind: string | null, emphasized: boolean, surprising = false, control?: Point): void {
   const [x, y] = start;
   const [endX, endY] = end;
   if (kind === "related_similarity") {
     pen.strokeStyle = surprising ? "#f9a8d4" : emphasized ? "#d8b4fe" : "#745c90";
     pen.beginPath();
     pen.moveTo(x, y);
-    pen.lineTo(endX, endY);
+    if (control && pen.quadraticCurveTo) pen.quadraticCurveTo(control[0], control[1], endX, endY);
+    else pen.lineTo(endX, endY);
     pen.stroke();
     return;
   }
@@ -188,7 +230,8 @@ export function drawSegment(pen: EdgePen, start: Point, end: Point, kind: string
   pen.strokeStyle = surprising && !emphasized ? "#f9a8d4" : emphasized ? "#7dd3fc" : "#3e506d";
   pen.beginPath();
   pen.moveTo(x - uy * 2, y + ux * 2);
-  pen.lineTo(tipX, tipY);
+  if (control && pen.quadraticCurveTo) pen.quadraticCurveTo(control[0], control[1], endX, endY);
+  else pen.lineTo(tipX, tipY);
   pen.moveTo(tipX - ux * 5 - uy * 2, tipY - uy * 5 + ux * 2);
   pen.lineTo(tipX, tipY);
   pen.lineTo(tipX - ux * 5 + uy * 2, tipY - uy * 5 - ux * 2);
