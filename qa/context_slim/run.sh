@@ -103,6 +103,11 @@ for _ in $(seq 1 50); do [ -f "$CONFIG" ] && break; sleep 0.5; done
 kill "$GEN_PID" 2>/dev/null; wait "$GEN_PID" 2>/dev/null
 [ -f "$CONFIG" ] || { echo "no config generated at $CONFIG"; tail -20 "$QA_ROOT/gen.log"; exit 1; }
 cp "$CONFIG" "$QA_ROOT/config.baseline.toml"
+# Bootstrap may create a default identity before shutdown. Each arm should
+# resolve its identity from the patched QA config, independent of that timing.
+if [ -d "$ALEPH_HOME/agents" ]; then
+  mv "$ALEPH_HOME/agents" "$QA_ROOT/generated-agents" || exit 1
+fi
 
 start_server() {
   local proxy="$1" log="$2"

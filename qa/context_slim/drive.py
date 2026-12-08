@@ -506,9 +506,14 @@ async def history():
                  if summarizer_system in json.dumps(r["body"].get("system"))]
     if os.environ.get("QA_HISTORY_MEMORY") == "off":
         check(not summaries, "no background summarizer calls in the isolated arm", str(len(summaries)))
-    serialized = json.dumps(req["body"], ensure_ascii=False, sort_keys=True)
     escaped_home = json.dumps(os.environ["ALEPH_HOME"], ensure_ascii=False)[1:-1]
-    normalized = serialized.replace(escaped_home, "<QA_ALEPH_HOME>")
+
+    def request_digest(body, *, normalize_home):
+        serialized = json.dumps(body, ensure_ascii=False, sort_keys=True)
+        if normalize_home:
+            serialized = serialized.replace(escaped_home, "<QA_ALEPH_HOME>")
+        return hashlib.sha256(serialized.encode()).hexdigest()
+
     sample = {
         "history_turns": turns,
         "request_ms": (req["received_ns"] - started[-1]) / 1e6,
@@ -517,8 +522,9 @@ async def history():
         "request_bytes": req["body_bytes"],
         "message_bytes": len(messages.encode()),
         "message_sha256": hashlib.sha256(messages.encode()).hexdigest(),
-        "raw_request_sha256": hashlib.sha256(serialized.encode()).hexdigest(),
-        "request_sha256": hashlib.sha256(normalized.encode()).hexdigest(),
+        "raw_request_sha256": request_digest(req["body"], normalize_home=False),
+        "request_sha256": request_digest(req["body"], normalize_home=True),
+        "request_digests": [request_digest(item["body"], normalize_home=True) for item in payloads],
         "auxiliary_requests": len(all_requests) - len(payloads),
         "summarizer_requests": len(summaries),
         "unique_summarizer_prompts": len({json.dumps(msgs, sort_keys=True) for msgs in summaries}),
