@@ -32,10 +32,10 @@ pub async fn handle(request: JsonRpcRequest) -> JsonRpcResponse {
             "capability projection host is not mounted",
         );
     };
-    describe_mounted(request.id, scope, host).await
+    describe_mounted(request.id, scope, host)
 }
 
-async fn describe_mounted(
+fn describe_mounted(
     id: Option<serde_json::Value>,
     scope: Scope,
     host: &crate::capability::projection_host::ProjectionHost,
@@ -53,9 +53,7 @@ async fn describe_mounted(
             )),
         });
     }
-    let channel_cursor = if crate::gateway::caller_identity::caller_is_member() {
-        None
-    } else {
+    if !crate::gateway::caller_identity::caller_is_member() {
         if let Some((descriptor, status)) = facade.describe_graph_recompute(&scope) {
             let mut descriptor = wire_descriptor(&descriptor);
             descriptor["provider_status"] = json!(status);
@@ -82,19 +80,14 @@ async fn describe_mounted(
                 schema: crate::sandbox::provider::status_schema(),
             });
         }
-        host.describe_channels(&scope).await.map(|(cursor, rows)| {
-            descriptions.extend(rows.into_iter().map(|row| {
-                let mut descriptor = wire_descriptor(&row.descriptor);
-                descriptor["state"] = json!(row.state);
-                CapabilityDescription {
-                    descriptor,
-                    schema: row.schema,
-                }
-            }));
-            cursor.0
-        })
-    };
-    let mut response = encode_descriptions(id, cursor, descriptions, channel_cursor);
+        if let Some(descriptor) = facade.describe_channel_service(&scope) {
+            descriptions.push(CapabilityDescription {
+                descriptor: wire_descriptor(&descriptor),
+                schema: crate::gateway::channel_registry::capability::schema().clone(),
+            });
+        }
+    }
+    let mut response = encode_descriptions(id, cursor, descriptions);
     if !crate::gateway::caller_identity::caller_is_member()
         && scope
             .namespace
@@ -125,15 +118,10 @@ fn encode_descriptions(
     id: Option<Value>,
     cursor: Cursor,
     descriptions: Vec<CapabilityDescription>,
-    channel_cursor: Option<u64>,
 ) -> JsonRpcResponse {
     match serde_json::to_value(descriptions) {
         Ok(data) => {
-            let mut response = json!({ "capabilities": data, "cursor": cursor.0 });
-            if let Some(cursor) = channel_cursor {
-                response["channel_cursor"] = json!(cursor);
-            }
-            JsonRpcResponse::success(id, response)
+            JsonRpcResponse::success(id, json!({ "capabilities": data, "cursor": cursor.0 }))
         }
         Err(error) => JsonRpcResponse::error(
             id,
@@ -190,7 +178,7 @@ mod discovery_tests {
             namespace: Some("aleph/resources".into()),
             ..Scope::default()
         };
-        let response = describe_mounted(Some(json!(1)), scope.clone(), &host).await;
+        let response = describe_mounted(Some(json!(1)), scope.clone(), &host);
         let rows = response.result.unwrap();
         let descriptor = &rows["capabilities"][0]["descriptor"];
         assert_eq!(descriptor["id"], "aleph/resources/memory.graph.recompute");
@@ -204,17 +192,16 @@ mod discovery_tests {
         assert_eq!(rows["capabilities"][0]["schema"]["type"], "object");
 
         let member = CALLER_ROLE
-            .scope(
-                Some("member".into()),
-                describe_mounted(Some(json!(2)), scope, &host),
-            )
+            .scope(Some("member".into()), async {
+                describe_mounted(Some(json!(2)), scope, &host)
+            })
             .await;
         assert_eq!(member.result.unwrap()["capabilities"], json!([]));
         let wrong_scope = Scope {
             namespace: Some("test".into()),
             ..Scope::default()
         };
-        let filtered = describe_mounted(Some(json!(3)), wrong_scope, &host).await;
+        let filtered = describe_mounted(Some(json!(3)), wrong_scope, &host);
         assert_eq!(filtered.result.unwrap()["capabilities"], json!([]));
         memory.stop().await.unwrap();
         host.close_and_await().await;
@@ -279,7 +266,7 @@ mod discovery_tests {
             }),
             Err(ActivationError::Rejected)
         ));
-        let response = describe_mounted(Some(json!(1)), scope, &host).await;
+        let response = describe_mounted(Some(json!(1)), scope, &host);
         let data = response.result.unwrap();
         let rows: Vec<_> = data["capabilities"]
             .as_array()
@@ -302,7 +289,7 @@ mod discovery_tests {
     }
 
     #[tokio::test]
-    async fn mounted_webhook_discovery_uses_the_channel_source() {
+    async fn mounted_channel_discovery_only_advertises_registered_rpc_methods() {
         let ownership = Arc::new(OwnershipTree::new());
         let channels = Arc::new(ChannelRegistry::new().with_webhook_ownership(ownership.clone()));
         let id = ChannelId::new("qa-webhook-cold");
@@ -311,19 +298,41 @@ mod discovery_tests {
             .await
             .unwrap();
         let host = ProjectionHost::mount(Default::default(), ownership);
-        host.mount_channels(channels.clone()).await.unwrap();
+        host.mount_channels(channels.clone()).unwrap();
         let scope = Scope {
-            namespace: Some("aleph/gateway/channels".into()),
+            namespace: Some("aleph/gateway".into()),
             ..Scope::default()
         };
-        let response = describe_mounted(Some(json!(1)), scope, &host).await;
+        let response = describe_mounted(Some(json!(1)), scope, &host);
         let data = response.result.unwrap();
         host.close_and_await().await;
+        assert!(data.get("channel_cursor").is_none());
+        let entries = data["capabilities"].as_array().unwrap();
+        assert_eq!(entries.len(), 1);
+        let entry = &entries[0];
+        assert_eq!(entry["descriptor"]["id"], "aleph/gateway/channels");
+        assert_eq!(entry["descriptor"]["kind"], "Resource");
+        assert_eq!(entry["schema"]["contract_version"], 1);
         assert_eq!(
-            data["capabilities"][0]["descriptor"]["id"],
-            "aleph/gateway/channels/qa-webhook-cold"
+            entry["schema"]["operations"],
+            json!([
+                "channels.list",
+                "channels.status",
+                "channel.start",
+                "channel.stop",
+                "channel.send"
+            ])
         );
-        assert_eq!(data["capabilities"][0]["schema"]["type"], "object");
+        let (registered, _) = crate::gateway::method_census::tests::sweep_rpc_methods();
+        for group in ["operations", "settings", "pairing"] {
+            for method in entry["schema"][group].as_array().unwrap() {
+                let method = method.as_str().unwrap();
+                assert!(
+                    registered.contains_key(method),
+                    "{method} is absent from the Gateway registry"
+                );
+            }
+        }
         assert!(channels
             .webhook_mounts()
             .lookup("/webhook/generic")
@@ -539,7 +548,7 @@ mod tests {
             (new, &new_schema, new_revision, new_revision),
         ] {
             let response =
-                encode_descriptions(Some(json!(1)), cursor, special_descriptions(records), None);
+                encode_descriptions(Some(json!(1)), cursor, special_descriptions(records));
             let body = response.result.expect("discovery response");
             let entries = body["capabilities"].as_array().expect("capability list");
             assert_eq!(entries.len(), 1, "exclude the ownerless special");
@@ -572,7 +581,6 @@ mod tests {
             Some(json!(1)),
             other_cursor,
             special_descriptions(other_entries),
-            None,
         )
         .result
         .expect("namespace response");
@@ -584,7 +592,6 @@ mod tests {
             Some(json!(1)),
             closed_cursor,
             special_descriptions(closed_entries),
-            None,
         )
         .result
         .expect("closed Tool source response");

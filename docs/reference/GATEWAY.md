@@ -422,11 +422,22 @@ regression, but it cannot enumerate `impl ChannelFactory`, so it will not catch 
 *future* adapter that forgets to register — adding the name to that list is the
 same manual step as the registration.
 
+### Channel Capability / 频道 Capability
+
+An operator can call `capabilities.describe` with `{"namespace":"aleph/gateway"}` and select `aleph/gateway/channels`. Its `schema.contract_version` is `1`, and `schema.operations`, `schema.settings` and `schema.pairing` list the existing RPC methods. The Resource is present whenever the Channel service is mounted, including with zero instances. Instance IDs, configuration and credentials stay out of discovery. Core checks access on each operation.
+
+操作员可用 `{"namespace":"aleph/gateway"}` 调用 `capabilities.describe`，查找 `aleph/gateway/channels`。`schema.contract_version` 为 `1`，`schema.operations`、`schema.settings`、`schema.pairing` 列出现有 RPC 方法。服务挂载后零实例也可发现，发现结果不携带实例 ID、配置或凭据。Core 在各操作入口校验权限。
+
+Discovery clients migrating from the per-instance `aleph/gateway/channels` namespace and `channel_cursor` now query `aleph/gateway`. Call `channels.list` for the instance inventory and `channels.status` with `channel_id` for current state. Existing `channel.start`, `channel.stop`, `channel.send`, settings and pairing keep their request and effect semantics. Agents use `channel_directory` for supported directory reads and `channel_message` for writes.
+
+调用方从旧逐实例命名空间 `aleph/gateway/channels` 与 `channel_cursor` 迁移时，改查 `aleph/gateway`。实例目录用 `channels.list`，状态用带 `channel_id` 的 `channels.status`。原有 `channel.start`、`channel.stop`、`channel.send`、设置和配对保留请求及执行语义。Agent 通过 `channel_directory` 执行支持的目录查询，通过 `channel_message` 执行写操作。 [Core declaration](../../src/gateway/channel_registry/capability.rs) · [Architecture and ownership](ARCHITECTURE.md#channel-resource-and-ownership--channel-resource-与所有权)
+
 ### Cold declarations / 冷声明
 
 A JSON boolean `enabled: false` (TOML `enabled = false`) leaves the declaration in
-`Config`. At boot, `initialize_channels` skips vault hydration and adapter
-construction, including the iMessage/BlueBubbles branch. `channel.create` saves
+`Config`. At boot, `initialize_channels` skips vault hydration and keeps the
+transport inactive, including iMessage/BlueBubbles, Feishu and Generic Webhook.
+Bound instances can retain a registration with a disabled lifecycle. `channel.create` saves
 before construction and returns `disabled` for cold declarations. It stages supported
 credentials outside the config, then commits them together to the vault only after
 config persistence succeeds. Unsupported nested credentials and vault write failures
@@ -436,24 +447,23 @@ An omitted flag retains that adapter's existing default.
 
 `channels.list` and `channels.status` report an uninstantiated disabled declaration
 with no runtime capabilities. If a runtime exists under the same ID, its live
-status wins; the list summary counts the ID once. `channel.start` for a config-only
-ID validates the latest config and policy, requires a factory that returns the
-same ID, and publishes policy before starting the adapter. It does not set
-`enabled = true` on disk. The inbound router and system continuations read the
+status wins, and the list summary counts the ID once. An explicitly disabled
+declaration must be enabled before `channel.start` accepts it. For an enabled
+config-only ID, start validates the latest config and policy, requires a factory
+that returns the same ID, and publishes policy before opening ingress. The inbound router and system continuations read the
 same policy projection. Send and stop still require a runtime; delete can remove
-a cold declaration. This is not hot reconfiguration, a Zahir Gateway mount, or a
-claim that stopping a channel reclaims every resource or unloads native code.
+a cold declaration.
 
-显式 `enabled = false` 的声明留在 `Config`。启动时不补齐 vault 密钥、不构造
-adapter（包括 iMessage/BlueBubbles）；`channel.create` 先保存，再返回 `disabled`，
+显式 `enabled = false` 的声明留在 `Config`。启动跳过 vault 凭据解析，保持传输停用，
+覆盖 iMessage/BlueBubbles、飞书和 Generic Webhook。Bound 实例可保留停用的注册记录。
+`channel.create` 先保存，再返回 `disabled`，
 仅在配置落盘后，才将本次明确提供且受支持的凭证一次写入 vault。不支持的嵌套凭证或
 vault 写入失败会报错，不回退到明文。如果 vault 提交与配置回滚都失败，留下的声明
 仍处于冷态，不含新提交的凭证。省略 `enabled` 保留适配器原有默认行为。
 `channels.list` / `channels.status` 显示冷声明且不声明运行能力；同 ID 有运行实例时
-以实时状态为准，只计一次。对仅有配置的 ID，`channel.start` 校验最新配置与策略、
-要求工厂返回同一 ID，并在启动适配器前发布策略，不改写磁盘上的 `enabled`。
+以实时状态为准，只计一次。显式停用的声明需要先启用才能调用 `channel.start`。
+对已启用且仅有配置的 ID，启动会校验最新配置与策略、要求工厂返回同一 ID，并在开放入站前发布策略。
 入站与系统续跑读取同一策略投影。发送和停止仍需运行实例，删除可只移除冷声明。
-不提供热更新，不新增 Zahir Gateway 挂载，也不声称 stop 回收全部资源或卸载原生代码。
 
 ### Self-healing needs intent, not just status
 
@@ -1497,9 +1507,9 @@ pi（经 pi-mcp-adapter）、Claude Code `.mcp.json`（`type: http`）与 dsh `c
 
 ### Feishu provider / 飞书 Provider
 
-`ChannelRegistry` 将 Feishu 注册为 Bound `Channel` Capability。停用时可查询描述、配置和状态。启用后，Core 校验制品清单、目标平台与摘要，并启动独立 Provider。Webhook 沿用配置的监听地址和路径，由子进程验签、解密并接收事件。WebSocket 使用平台二进制协议。普通回复、附件上传与 CardKit 流式更新由该子进程执行。 [Gateway adapter](../../src/gateway/interfaces/feishu/bound.rs) · [IPC](../../crates/aleph-feishu-provider-ipc/src/lib.rs) · [Provider](../../crates/aleph-feishu-provider/src/main.rs)
+`ChannelRegistry` 将 Feishu 注册为 Bound `Channel` 实例。停用时通过原有设置接口和 `channels.status` 查询配置和状态。启用后，Core 校验制品清单、目标平台与摘要，并启动独立 Provider。Webhook 沿用配置的监听地址和路径，由子进程验签、解密并接收事件。WebSocket 使用平台二进制协议。普通回复、附件上传与 CardKit 流式更新由该子进程执行。 [Gateway adapter](../../src/gateway/interfaces/feishu/bound.rs) · [IPC](../../crates/aleph-feishu-provider-ipc/src/lib.rs) · [Provider](../../crates/aleph-feishu-provider/src/main.rs)
 
-`ChannelRegistry` registers Feishu as a Bound `Channel` Capability. Its descriptor, configuration, and status remain readable when stopped. On enablement, Core verifies the manifest, target, and digest before starting the companion. The companion binds the configured Webhook address and path, verifies and decrypts incoming callbacks, or connects using the platform's binary WebSocket protocol. It also owns ordinary replies, attachment uploads, and CardKit streaming. [Gateway adapter](../../src/gateway/interfaces/feishu/bound.rs) · [IPC](../../crates/aleph-feishu-provider-ipc/src/lib.rs) · [Provider](../../crates/aleph-feishu-provider/src/main.rs)
+`ChannelRegistry` registers Feishu as a Bound `Channel` instance. Its configuration and status remain readable through the existing settings and `channels.status` when stopped. On enablement, Core verifies the manifest, target, and digest before starting the companion. The companion binds the configured Webhook address and path, verifies and decrypts incoming callbacks, or connects using the platform's binary WebSocket protocol. It also owns ordinary replies, attachment uploads, and CardKit streaming. [Gateway adapter](../../src/gateway/interfaces/feishu/bound.rs) · [IPC](../../crates/aleph-feishu-provider-ipc/src/lib.rs) · [Provider](../../crates/aleph-feishu-provider/src/main.rs)
 
 Core 在确认入站事件前完成授权并写入有界 Router 队列。回执为缓冲事件和运行中的回复保留原始代次。兼容的同账号替换可继续已接纳的 Core 工作；平台回复仍绑定原代次。停用、撤权和不兼容配置收紧准入，停止流程回收旧进程及监听。普通消息只有在确认未发送且目的地证明仍有效时才可重试。旧队列中的未证实目的地和可能已发生的写入可在 `channel_outbox.dead_letters` 查看。卡片结算分别记录正文和清理结果。`channels.status` 的 `provider_activation` 随当前配置与 Provider 代次报告 `incumbent_retained`（保留原实例）、`fallback_active`（已就绪的回退实例）或 `failed`，并给出失败阶段、原因及可验证制品。 [Ingress](../../src/gateway/channel_registry/binding/ingress.rs) · [Delivery](../../src/gateway/delivery_queue.rs) · [CardKit](../../crates/aleph-feishu-provider/src/card_stream.rs)
 
@@ -1536,6 +1546,8 @@ Desktop IPC 与 Web 的 Protocol v1 方法表向 operator 开放 `trace.list` �
 Desktop IPC 和 Web 共用 V1 方法表。目录与生命周期使用 `teams.list_templates`、`teams.create_from_template`、`teams.disband` 和 `teams.delete`。模板创建接收 `{template, team_name, goal?, idempotency_key}` 并返回 `{team_id}`，沿用固定 `team_from_template` Capability 的授权、策略和执行记录。模型供应商尚未配置时，工具仍使用已初始化的团队与任务存储。 / Desktop IPC and Web share the V1 method table. The directory and lifecycle use `teams.list_templates`, `teams.create_from_template`, `teams.disband` and `teams.delete`. Template creation accepts `{template, team_name, goal?, idempotency_key}` and returns `{team_id}` through the fixed Capability's authorization, policy and execution journal. The tool uses the initialized team and task stores before a model provider is configured.
 
 任务写入使用 `teams.update_task`、`teams.task.{pause,resume,retry,skip}` 与 `teams.workflow.{approve_step,reject_step}`。Panel 写入附带 V1 幂等键。Web Gateway 可通过 `gateway.require_idempotency_key` 强制校验。回放以 `teams.task.journal.list` 标记列表行，以 `teams.task.trace` 读取选中任务的活动、产物和退出日志，Core 检查资源可见性。V1 `team.changed` 仅提示客户端重新读取已授权团队目录，事件载荷为空。任务事件 `team.<id>.task.*` 仍按团队接收权限准入。 / Task writes use `teams.update_task`, `teams.task.{pause,resume,retry,skip}` and `teams.workflow.{approve_step,reject_step}`. The Panel supplies V1 idempotency keys for writes. The Web Gateway can require them through `gateway.require_idempotency_key`. Replay marks list rows with `teams.task.journal.list` and reads the selected task's activity, artifacts, and exit journal with `teams.task.trace`, under Core resource authorization. V1 `team.changed` carries an empty payload and prompts clients to refresh their authorized directory. Task events under `team.<id>.task.*` are admitted using team access.
+
+Panel 首次进入看板、计划或回放时可从 `teams.list` 返回的目录选中首个团队。Core 仍按连接主体决定目录及各次任务读取的可见性。计划和回放刷新后按任务 ID 更新详情，并清理由 Core 返回为不可见或已移除的结果。模板目标留空时，Panel 省略 `goal`，由 Core 应用模板的默认目标。 / On first entry to Kanban, Plan or Replay, the Panel can select the first team returned by `teams.list`. Core determines visibility for the connection principal on the directory and each task read. Plan and Replay reconcile detail by task ID after refresh and clear entries that Core reports as unavailable or removed. When the template goal field is blank, the Panel omits `goal` so Core applies the template default.
 
 `teams.create_from_roster` 接收 `{leader_id, member_ids, team_name?, idempotency_key}` 并返回 `{team_id}`。Core 校验连接主体、Capability 和各 Agent 的运行准入，原子写入团队和成员，再广播 `team.changed`。空组名启用首条消息自动命名。 / `teams.create_from_roster` accepts `{leader_id, member_ids, team_name?, idempotency_key}` and returns `{team_id}`. Core checks the connected principal, the capability, and run admission for every agent. It commits the team and memberships before broadcasting `team.changed`. A blank name enables first-message naming.
 

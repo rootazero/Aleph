@@ -28,7 +28,8 @@ export function teamPageTitle(page: TeamPage, chinese: boolean) {
 
 export function TeamNavigation(props: {
   teams: TeamSummary[] | null;
-  team: TeamSummary | null;
+  teamId?: string;
+  teamName: string;
   page: TeamPage;
   chinese: () => boolean;
   wide: boolean;
@@ -54,12 +55,16 @@ export function TeamNavigation(props: {
     </View>
     <If when={!props.scoped}>
       <View class="min-h-0 flex-1 gap-2 border-t border-sidebar-border pt-2">
+        <If when={props.teamName}><View class="shrink-0 px-2" testID="team-current-selection">
+          <Text class="text-xs text-muted-foreground">{t("Current team", "当前团队")}</Text>
+          <Text class="truncate text-sm text-sidebar-foreground">{props.teamName}</Text>
+        </View></If>
         <PanelInput value={query()} accessibilityLabel={t("Search teams", "搜索团队")}
           placeholder={t("Search teams", "搜索团队")} onChange={({ value }) => query.set(value)} />
         <Scroll class="min-h-0 flex-1" scrollbar>
           <View class="gap-0.5">
             <Each of={matches()} key={(team) => team.id}>{(team) => <NavigationRow
-              label={t(`Select team ${team().name}`, `选择团队 ${team().name}`)} selected={props.team?.id === team().id}
+              label={t(`Select team ${team().name}`, `选择团队 ${team().name}`)} selected={props.teamId === team().id}
               accessibilityDescription={team().status === "disbanded" ? t("Disbanded", "已解散") : t("Active", "活跃")}
               onPress={() => props.onTeam(team())}>
               <View class={`h-2 w-2 shrink-0 rounded-full ${team().status === "disbanded" ? "bg-muted-foreground" : "bg-emerald-500"}`} />

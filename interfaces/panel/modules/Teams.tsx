@@ -17,6 +17,7 @@ import { newIdempotencyKey } from "./chatIdempotency";
 import { createTeamTaskReader, needsGrounding, performTaskAction, TASK_ACTIONS, taskActions, taskStatusLabel, type ReviewGrounding, type TaskAction, type TeamTask } from "./teamTasks";
 
 const BOARD_CHECK_MS = 10_000;
+const teamWorkPage = (page: TeamPage) => page === "kanban" || page === "plan" || page === "replay";
 
 type Observation =
   | { status: "snapshot"; cursor: string; tasks: TeamTask[]; truncated: boolean }
@@ -59,6 +60,7 @@ export function Teams(props: {
   const busy = () => taskWrite()?.phase === "pending";
   const truncated = signal(false);
   const directoryError = signal<string | null>(null);
+  const directoryLoading = signal(false);
   const boardError = signal<string | null>(null);
   let directoryGeneration = 0;
   let boardGeneration = 0;
@@ -105,11 +107,15 @@ export function Teams(props: {
       activeTaskId.set(null);
       if (!busy()) taskWrite.set(null);
       clearTimeout(checking);
-      page.set(next);
-      if (next === "kanban") {
-        void loadBoard();
-        if (fullMode()) void loadFullBoard();
-      }
+      batch(() => {
+        page.set(next);
+        const first = teamWorkPage(next) && !selected() ? teams()?.[0] : undefined;
+        if (first) open(first);
+        else if (next === "kanban") {
+          void loadBoard();
+          if (fullMode()) void loadFullBoard();
+        }
+      });
     }
     navigationOpen.set(false);
   }
@@ -136,6 +142,7 @@ export function Teams(props: {
     if (expandedId() === id) expandedId.set(null);
     if (!props.scopedTeam) {
       directoryGeneration += 1;
+      directoryLoading.set(false);
       teams.set(teams()?.filter((team) => team.id !== id) ?? null);
       directoryError.set(message);
     }
@@ -145,6 +152,8 @@ export function Teams(props: {
     if (createdId) createdTeamId = createdId;
     const generation = ++directoryGeneration;
     const current = () => active() && generation === directoryGeneration;
+    directoryLoading.set(true);
+    directoryError.set(null);
     try {
       const reply = await sdk.invoke("teams.list") as { teams?: TeamSummary[] };
       if (!current()) return;
@@ -156,21 +165,24 @@ export function Teams(props: {
       createdTeamId = undefined;
       batch(() => {
         teams.set(rows);
-        directoryError.set(null);
         if (chosen && !rows.some(({ id }) => id === chosen.id)) unavailable(chosen.id);
         if (expandedId() && !rows.some(({ id }) => id === expandedId())) expandedId.set(null);
         if (created) {
           open(created);
           expandedId.set(created.id);
           showPage("overview");
-        } else if (!chosen && remembered) {
-          const team = rows.find(({ id }) => id === remembered.target);
-          if (team) openBoard(team);
-          else rememberObservation(null);
+        } else if (!chosen) {
+          const restored = remembered && rows.find(({ id }) => id === remembered.target);
+          if (!restored && remembered) rememberObservation(null);
+          if (restored && page() === "overview") openBoard(restored);
+          else if (restored) open(restored);
+          else if (teamWorkPage(page()) && rows[0]) open(rows[0]);
         }
       });
     } catch {
       if (current()) directoryError.set(t("Unable to read teams.", "无法读取团队。"));
+    } finally {
+      if (current()) directoryLoading.set(false);
     }
   }
 
@@ -357,7 +369,7 @@ export function Teams(props: {
   const showDetails = (teamId: string) => { expandedId.set(teamId); showPage("overview"); };
 
   const sidebar = () => !props.scopedTeam && horizontalSizeClass() !== "compact" && props.setSidebarContent;
-  const navigation = (embedded = false) => <TeamNavigation teams={teams()} team={selected()} page={page()}
+  const navigation = (embedded = false) => <TeamNavigation teams={teams()} teamId={selected()?.id} teamName={selectedName()} page={page()}
     chinese={props.chinese} wide={wide()} embedded={embedded} scoped={!!props.scopedTeam} onPage={showPage}
     onTeam={(team) => {
       open(team);
@@ -389,13 +401,15 @@ export function Teams(props: {
           </Text>
         </View>
         <If when={page() === "overview" && !props.scopedTeam}>
-          <TeamDirectory sdk={sdk} teams={teams()} chinese={props.chinese} expandedId={expandedId()} error={directoryError()}
+          <TeamDirectory sdk={sdk} teams={teams()} chinese={props.chinese} expandedId={expandedId()} error={directoryError()} loading={directoryLoading()}
             onToggle={(team) => expandedId.set(expandedId() === team.id ? null : team.id)} onOpen={openBoard} onName={renameTeam}
             onUnavailable={unavailable} onRefresh={(id) => { void loadTeams(id); }} readTasks={taskReader.read} />
         </If>
         <If when={page() === "workers"}><TeamWorkers sdk={sdk} chinese={props.chinese} /></If>
         <If when={page() !== "workers" && (page() !== "overview" || !!props.scopedTeam)}>
-          <If when={selected()} else={<Text class="text-muted-foreground">{boardError() ?? t("Choose a team to continue.", "请选择团队。")}</Text>}>
+          <If when={selected()} else={<Text class="text-muted-foreground">{boardError() ?? directoryError() ??
+            (directoryLoading() ? t("Loading teams…", "正在加载团队…") : teams()?.length === 0
+              ? t("There are no teams to open.", "暂无可打开的团队。") : t("Choose a team to continue.", "请选择团队。"))}</Text>}>
             {(team) => <Each of={[team()]} key={(row) => row.id}>{(row) => <View class="min-h-0 flex-1 gap-3">
               <If when={page() === "overview"}>
                 <TeamDetails sdk={sdk} teamId={row().id} chinese={props.chinese} onUnavailable={() => unavailable(row().id)}
@@ -417,6 +431,9 @@ export function Teams(props: {
                       <PanelAction onPress={() => { creatingTask.set(true); activeTaskId.set(null); }}><Text>{t("New task", "新建任务")}</Text></PanelAction>
                     </If>
                   </View>
+                  <If when={busy() ? taskWrite() : null}>{(pending) => <Text accessibilityLiveRegion="polite" class="text-sm text-muted-foreground">
+                    {t(`Updating task status · ${pending().task.subject}`, `正在更新任务状态 · ${pending().task.subject}`)}
+                  </Text>}</If>
                   <If when={taskFailure()}>{(failed) => <View class="flex-row flex-wrap items-center gap-2">
                     <Text class="text-destructive">{t("Task status change could not be confirmed.", "无法确认任务状态已变更。")}</Text>
                     <PanelAction onPress={() => void writeTask(failed())}><Text>{t("Retry task change", "重试任务变更")}</Text></PanelAction>
