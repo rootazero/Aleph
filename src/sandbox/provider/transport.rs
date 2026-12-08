@@ -343,22 +343,26 @@ impl Connection {
         } else {
             None
         };
-        let delivery = match job.events.try_reserve() {
-            Ok(permit) => Some(permit),
-            Err(mpsc::error::TrySendError::Closed(_)) => None,
-            Err(mpsc::error::TrySendError::Full(_)) => {
-                return Err(io::Error::other("sandbox provider exceeded per-execution credit"));
+        {
+            let delivery = match job.events.try_reserve() {
+                Ok(permit) => Some(permit),
+                Err(mpsc::error::TrySendError::Closed(_)) => None,
+                Err(mpsc::error::TrySendError::Full(_)) => {
+                    return Err(io::Error::other(
+                        "sandbox provider exceeded per-execution credit",
+                    ));
+                }
+            };
+            if let Some(finished) = finished {
+                self.record_terminal(mode, finished);
             }
-        };
-        if let Some(finished) = finished {
-            self.record_terminal(mode, finished);
-        }
-        if let Some(permit) = delivery {
-            permit.send(JobEvent {
-                event,
-                #[cfg(target_os = "linux")]
-                fixed_input,
-            });
+            if let Some(permit) = delivery {
+                permit.send(JobEvent {
+                    event,
+                    #[cfg(target_os = "linux")]
+                    fixed_input,
+                });
+            }
         }
         if terminal {
             jobs.remove(&id);
