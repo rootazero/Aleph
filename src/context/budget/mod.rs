@@ -342,6 +342,8 @@ pub struct ContextBudget {
     /// told it ([`Self::publish_message_tokens_as`]). Each measured prompt's
     /// message split is then recorded on that turn's prompt-size record.
     breakdown_turn: Option<(String, u64)>,
+    #[cfg(test)]
+    measurement_count: std::sync::atomic::AtomicUsize,
 }
 
 impl ContextBudget {
@@ -390,7 +392,15 @@ impl ContextBudget {
             reasoning_replay: ReasoningReplay::default(),
             server_clears_tool_results: false,
             breakdown_turn: None,
+            #[cfg(test)]
+            measurement_count: std::sync::atomic::AtomicUsize::new(0),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn measurement_count(&self) -> usize {
+        self.measurement_count
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Count reasoning as `replay` sends it (the serving provider's
@@ -512,6 +522,9 @@ impl ContextBudget {
             self.token_budget,
             self.token_estimate_ratio,
         );
+        #[cfg(test)]
+        self.measurement_count
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         tracing::trace!(target: "context_budget", "measured projected prompt");
         PromptMeasurement {
             raw,
