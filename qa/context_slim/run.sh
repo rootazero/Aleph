@@ -10,6 +10,7 @@
 #   ./qa/context_slim/run.sh gate        # a result between DEFAULT_RESULT_BUDGET_TOKENS and MAX_RESULT_BUDGET_TOKENS is offloaded
 #   ./qa/context_slim/run.sh firstparty  # Anthropic 1P vs a custom host: reasoning copy + context_management on the wire
 #   ./qa/context_slim/run.sh history     # replay deterministic turns and measure arrival at the mock
+#   ./qa/context_slim/run.sh fold        # compact and reopen the live prompt after restart
 #   ./qa/context_slim/run.sh usage       # stream cache usage, then read durable traces and diagnostics
 #
 #   KEEP=1 ./qa/context_slim/run.sh replay   # keep the scratch dir for post-mortem
@@ -48,8 +49,8 @@ GATEWAY_PORT="${GATEWAY_PORT:-18841}"
 MOCK_PORT="${MOCK_PORT:-18842}"
 
 case "$PHASE" in
-  replay|carve|ingress|overflow|breakdown|optout|gate|firstparty|history|usage) ;;
-  *) echo "unknown phase: $PHASE (replay|carve|ingress|overflow|breakdown|optout|gate|firstparty|history|usage)" >&2; exit 64 ;;
+  replay|carve|ingress|overflow|breakdown|optout|gate|firstparty|history|usage|fold) ;;
+  *) echo "unknown phase: $PHASE (replay|carve|ingress|overflow|breakdown|optout|gate|firstparty|history|usage|fold)" >&2; exit 64 ;;
 esac
 
 . "$HERE/../lib/scratch_home.sh"
@@ -198,6 +199,16 @@ arm() {
       "$dir/requests.jsonl" || rc=1
     stop_all
   fi
+  if [ "$PHASE" = "fold" ] && [ -f "$dir/fold-evidence.json" ]; then
+    say "[$name] verify folded prompt after restart"
+    python3 "$HERE/mock_wire.py" "$MOCK_PORT" "$scenario" "$dir/requests.jsonl" \
+      >>"$dir/mock.log" 2>&1 &
+    MOCK_PID=$!
+    start_server "$proxy" "$dir/server-restart.log" || return 1
+    python3 "$HERE/drive.py" "ws://127.0.0.1:$GATEWAY_PORT/ws" "$DB" fold-restart \
+      "$dir/requests.jsonl" || rc=1
+    stop_all
+  fi
   return "$rc"
 }
 
@@ -231,6 +242,10 @@ case "$PHASE" in
   usage)
     arm "$PHASE" usage anthropic "http://127.0.0.1:$MOCK_PORT" claude-sonnet-4-6 0 \
       --memory-compactor-off || RC=1
+    ;;
+  fold)
+    arm "$PHASE" history anthropic "http://127.0.0.1:$MOCK_PORT" claude-sonnet-4-6 0 \
+      --memory-compactor-off --manual-fold-fixture || RC=1
     ;;
   history)
     memory_flags=()

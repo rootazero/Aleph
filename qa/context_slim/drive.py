@@ -515,6 +515,75 @@ async def history():
     print("QA_HISTORY_SAMPLE", json.dumps(sample, sort_keys=True))
 
 
+async def fold():
+    """Fold two live spans, leaving the second tail available for a restart."""
+    payload = ("Context fold fixture. Rust `const ITEMS: [usize; 3] = [1, 2, 3];`\n" * 80).rstrip()
+    results = []
+    async with websockets.connect(URL, max_size=None) as ws:
+        await connect(ws, "qa-context-fold")
+        key = None
+        for turn in range(12):
+            key, _ = await send(ws, 10 + turn, f"QA history turn {turn:03d}:\n{payload}", key)
+            if not check(key, f"fold seed turn {turn} accepted"):
+                return
+            ok, _ = await wait_runs(turn + 1)
+            if not check(ok, f"fold seed turn {turn} completed"):
+                return
+            if turn in (5, 11):
+                reply, _ = await call(ws, 30 + turn, "session.compact", {"session_key": key})
+                result = reply.get("result", {})
+                if not check(result.get("compacted", 0) > 0 and result.get("tokens_saved", 0) > 0,
+                             f"manual fold after turn {turn} committed and removed tokens", str(reply)[:700]):
+                    return
+                results.append(result)
+        reply, _ = await call(ws, 50, "diagnostics.run", {"only": ["core/fold-economics"]})
+    slog = SessionLog(DB)
+    folds = slog.payloads("fold_recorded")
+    check(len(slog.sessions()) == 1 and len(folds) == 2
+          and len(slog.rows("compaction_performed")) == 2,
+          "both fold records and checkpoints are committed", str(folds))
+    finding = next(iter(reply.get("result", {}).get("findings", [])), {})
+    check(finding.get("check_id") == "core/fold-economics"
+          and "No folds to judge" not in finding.get("title", ""),
+          "fold diagnostics recognize committed folds", str(finding)[:600])
+    requests_with_tools = [r["body"]["messages"] for r in requests() if r["body"].get("tools")]
+    check(len(requests_with_tools) == 12 and all(
+        "QA history turn 000:" not in json.dumps(messages, ensure_ascii=False)
+        for messages in requests_with_tools[6:]
+    ), "retired transcript stays out of all six requests after the first fold")
+    seeded_texts = [row.get("content", {}).get("text", "") for row in slog.payloads("user_message")]
+    seed_count = sum(text.startswith("QA history turn ") for text in seeded_texts)
+    check(seed_count == 12, "each user turn was durably imported exactly once", str(seed_count))
+    Path(LOG).with_name("fold-evidence.json").write_text(json.dumps({
+        "session_key": key, "folds": folds, "results": results, "diagnostics": finding,
+        "model_message_counts": [len(messages) for messages in requests_with_tools],
+        "seed_count": seed_count,
+    }, indent=2) + "\n")
+
+
+async def fold_restart():
+    evidence = json.loads(Path(LOG).with_name("fold-evidence.json").read_text())
+    key = evidence["session_key"]
+    marker = "QA history turn 012:"
+    async with websockets.connect(URL, max_size=None) as ws:
+        await connect(ws, "qa-context-fold-restart")
+        resumed, _ = await send(ws, 2, f"{marker} Reopen the folded session.", key)
+        if not check(resumed == key, "reopened the original session"):
+            return
+        ok, _ = await wait_runs(13)
+        if not check(ok, "the reopened run completed"):
+            return
+    payloads = [r["body"] for r in requests() if r["body"].get("tools")]
+    messages = json.dumps(payloads[-1]["messages"], ensure_ascii=False, sort_keys=True)
+    check(marker in messages and "QA reply 011." in messages
+          and "QA history turn 000:" not in messages,
+          "provider receives the new task and protected tail, with the old span folded")
+    check(evidence["results"][-1]["summary"] in messages,
+          "provider receives the latest committed summary")
+    evidence["reopened_request_message_sha256"] = hashlib.sha256(messages.encode()).hexdigest()
+    Path(LOG).with_name("fold-evidence.json").write_text(json.dumps(evidence, indent=2) + "\n")
+
+
 async def usage():
     """Verify provider cache fields from SSE through durable traces and doctor."""
     cases = ["read"] * 6 + ["creation"] * 5 + ["unreported"]
@@ -574,6 +643,10 @@ def main():
         asyncio.run(firstparty())
     elif PHASE == "history":
         asyncio.run(history())
+    elif PHASE == "fold":
+        asyncio.run(fold())
+    elif PHASE == "fold-restart":
+        asyncio.run(fold_restart())
     elif PHASE == "usage":
         asyncio.run(usage())
     print(f"\n{PHASE}{'/' + ARM if ARM else ''}: {'PASS' if rc == 0 else 'FAIL'}")

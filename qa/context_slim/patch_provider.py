@@ -27,6 +27,7 @@ ap.add_argument("--model", required=True)
 ap.add_argument("--server-context-editing", action="store_true")
 ap.add_argument("--context-budget-off", action="store_true")
 ap.add_argument("--memory-compactor-off", action="store_true")
+ap.add_argument("--manual-fold-fixture", action="store_true")
 a = ap.parse_args()
 
 src = open(a.path).read()
@@ -54,6 +55,10 @@ if a.context_budget_off:
     if re.search(r"^\[context_budget\]", src, re.M):
         raise SystemExit("config already has [context_budget]; refusing to add a second header")
     src = src.rstrip("\n") + "\n\n[context_budget]\nenabled = false\n"
+if a.manual_fold_fixture:
+    if re.search(r"^\[context_budget\]", src, re.M):
+        raise SystemExit("config already has [context_budget]; refusing to add a second header")
+    src = src.rstrip("\n") + "\n\n[context_budget]\nmanual_compact_keep_tokens = 2000\n"
 if a.memory_compactor_off:
     policy = re.compile(r"^\[policies\.memory\.session_compactor\]\n[^\[]*", re.M)
     src, changed = policy.subn(lambda m: set_line(m[0], "enabled", "false"), src)
