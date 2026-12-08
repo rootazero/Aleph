@@ -25,8 +25,8 @@ const SECTIONS = [
   { key: "trace", icon: "trace", en: "Agent Trace", zh: "Agent 追踪", action: "Open Agent Trace" },
   { key: "subagents", icon: "teams", en: "Subagents", zh: "子 Agent", action: "Open subagents" },
   { key: "jobs", icon: "schedule", en: "Scheduled Tasks", zh: "计划任务", action: "Open scheduled jobs" },
-  { key: "logs", icon: "sessions", en: "Server Logs", zh: "服务日志", action: "Open Gateway logs" },
-  { key: "runtimes", icon: "terminal", en: "Runtimes", zh: "运行时", action: "Open runtimes" },
+  { key: "logs", icon: "logs", en: "Server Logs", zh: "服务器日志", action: "Open Gateway logs" },
+  { key: "runtimes", icon: "runtimes", en: "Runtimes", zh: "运行时", action: "Open runtimes" },
   { key: "usage", icon: "usage", en: "Usage", zh: "用量", action: "Open usage" },
 ] as const;
 
@@ -148,11 +148,13 @@ export function Overview(props: {
           </Each>
         </View>
       </Scroll>
-      <View class={workbench ? "px-1" : `gap-1 border-t ${PANEL_DIVIDER} px-3 py-2`}>
-        <If when={!workbench}>
+      <View class={`shrink-0 gap-1 border-t ${PANEL_DIVIDER} py-2 ${workbench ? "px-1" : "px-3"}`}>
+        <If when={!workbench && !compact()}>
           <Text class="text-sm text-sidebar-foreground">{props.chinese() ? "已连接" : "Connected"}</Text>
         </If>
-        <Text class="truncate text-xs text-muted-foreground">{sdk.connection().endpoint}</Text>
+        <Text class="truncate text-xs text-muted-foreground">{sdk.connection().endpoint === "desktop-ipc"
+          ? (props.chinese() ? "本地 Gateway · 桌面 IPC" : "Local Gateway · Desktop IPC")
+          : sdk.connection().endpoint}</Text>
       </View>
     </View>
   );
