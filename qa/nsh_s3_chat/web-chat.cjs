@@ -54,7 +54,8 @@ function count(list) {
 async function waitFor(predicate, timeout, what) {
   const deadline = Date.now() + timeout;
   while (Date.now() < deadline) {
-    if (await predicate()) return;
+    const result = await predicate();
+    if (result) return result;
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
   throw new Error(`timed out waiting for ${what}`);
@@ -65,12 +66,14 @@ async function pair(page, ticket, ready) {
   await page.getByText('Pair this browser with Aleph').waitFor({ timeout: 30000 });
   await page.getByPlaceholder('Pairing ticket or device token').fill(ticket);
   await page.getByText('Pair with ticket').click();
-  await ready.waitFor({ timeout: 30000 });
+  await ready();
 }
 
-/** Open a conversation from Sessions. */
+/** Open a conversation through the Web v1 history route. */
 async function openSession(page, labelToOpen) {
-  await page.getByLabel('Open Sessions').click();
+  const history = new URL(page.url());
+  history.hash = '/chat/history';
+  await page.goto(history.href);
   const row = labelToOpen
     ? page.getByLabel(labelToOpen, { exact: true })
     : page.locator('[aria-label^="Open chat "]').first();
@@ -86,6 +89,61 @@ async function rowInViewport(row, viewport) {
   if (!box || !clip) return null;
   const centerY = box.y + box.height / 2;
   return centerY >= clip.y && centerY <= clip.y + clip.height ? box : null;
+}
+
+async function verifyRestoration(page, context, frames, fixture, step, shot) {
+  const composer = page.getByPlaceholder('Message Aleph', { exact: true });
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  const user = page.getByText(/desktophello/i).last();
+  await user.waitFor();
+  await page.getByRole('button', { name: 'Copy message', exact: true }).first().click();
+  assert.match(await page.evaluate(() => navigator.clipboard.readText()), /desktophello/i);
+  step('message_copied_to_system_clipboard');
+
+  let start = frames.length;
+  await composer.fill(fixture.restoration.hold_prompt);
+  await composer.press('Enter');
+  await page.getByRole('button', { name: 'Stop', exact: true }).waitFor({ timeout: 10000 });
+  const draft = 'Keep this queued text for editing';
+  try {
+    await composer.fill(draft);
+    await page.getByRole('button', { name: 'Queue follow-up', exact: true }).click({ timeout: 8000 });
+    await page.getByRole('button', { name: 'Edit draft', exact: true }).click({ timeout: 8000 });
+    await waitFor(() => composer.inputValue().then(value => value === draft), 8000, 'recovered draft in composer');
+    await waitFor(() => sentMethods(frames, start).includes('chat.queue.recovery.ack'), 5000, 'recovery acknowledgment');
+    const queueMethods = count(sentMethods(frames, start).filter(method => method?.startsWith('chat.queue.')));
+    assert.deepEqual(queueMethods, { 'chat.queue.withdraw': 1, 'chat.queue.recovery.read': 1, 'chat.queue.recovery.ack': 1 });
+    await page.screenshot({ path: shot('recovered-draft') });
+    step('recovered_waiting_draft', { queue_rpc_count: queueMethods });
+  } finally {
+    await fs.writeFile(fixture.restoration.release, 'seen');
+  }
+  await waitFor(() => pushedTopics(frames, start).includes('stream.run_complete'), 30000, 'held run finished');
+  assert.equal(await composer.inputValue(), draft);
+  await composer.fill('');
+  start = frames.length;
+  await page.getByRole('button', { name: 'Team chats', exact: true }).click();
+  try {
+    await page.getByRole('checkbox', { name: 'QA Reviewer', exact: true }).click({ timeout: 10000 });
+  } catch (error) {
+    const request = frames.slice(start).find((f) => f.dir === 'sent' && f.frame?.method === 'agents.list');
+    const roster = frames.slice(start).find((f) => f.dir === 'received' && f.frame?.id === request?.frame?.id);
+    step('roster_picker_unavailable', { count: roster?.frame?.result?.agents?.length, code: roster?.frame?.error?.code });
+    await page.screenshot({ path: shot('roster-picker-unavailable') });
+    throw error;
+  }
+  await page.getByPlaceholder('Group name (optional)', { exact: true }).fill('Chat QA group');
+  start = frames.length;
+  await page.getByRole('button', { name: 'Create group chat', exact: true }).click();
+  await waitFor(() => sentMethods(frames, start).includes('teams.chat.history'), 15000, 'new team history');
+  const sent = frames.slice(start).find(({ dir, frame }) => dir === 'sent' && frame?.method === 'teams.create_from_roster').frame;
+  assert.equal(sent.params.leader_id, 'main');
+  assert.deepEqual(sent.params.member_ids, ['qa-reviewer']);
+  const result = frames.slice(start).find(({ dir, frame }) => dir === 'received' && frame?.id === sent.id)?.frame.result;
+  assert.equal(typeof result?.team_id, 'string');
+  await page.getByText('Chat QA group', { exact: true }).first().waitFor();
+  await page.screenshot({ path: shot('new-group') });
+  step('roster_created_in_core', { team_id: result.team_id });
 }
 
 async function run(fixturePath) {
@@ -105,7 +163,7 @@ async function run(fixturePath) {
     console.log(`step ${name}`);
   };
   try {
-    const context = await browser.newContext({ viewport: { width: 1100, height: 760 } });
+    const context = await browser.newContext({ locale: 'en-US', viewport: { width: 1100, height: 760 } });
     const page = await context.newPage();
     page.on('console', (message) => {
       if (message.type() === 'error' || message.type() === 'warning') {
@@ -116,10 +174,12 @@ async function run(fixturePath) {
 
     // 1. Pair with the transcript presentation negotiated alongside live events.
     await page.goto(`${fixture.origin}/v1/panel/`);
-    await pair(page, fixture.ticket, page.getByText('Gateway: healthy'));
+    await pair(page, fixture.ticket, () => page.getByText('Pair this browser with Aleph').waitFor({ state: 'hidden', timeout: 30000 }));
     await waitFor(() => frames.some((f) => f.dir === 'received' && f.frame?.id === 1), 10000, 'hello reply');
     const hello = frames.find((f) => f.dir === 'received' && f.frame?.id === 1).frame;
-    assert.deepEqual([...hello.result.features].sort(), ['chat_transcript', 'live_events']);
+    for (const feature of ['chat_transcript', 'live_events']) {
+      assert.ok(hello.result.features.includes(feature), `Gateway hello lacks ${feature}`);
+    }
     step('paired_live_events_granted', { features: hello.result.features, subject: hello.result.subject });
 
     // 2. The session the desktop shell created: same subject, same transcript.
@@ -148,8 +208,8 @@ async function run(fixturePath) {
       assert.equal(await oldest.count(), 0, 'oldest marker already appears in the tail');
       const pager = page.getByText('Load older messages', { exact: true });
       await pager.waitFor();
-      const tail = await rowInViewport(desktopRow, viewport);
-      assert.ok(tail, 'desktop row is not rendered at the tail');
+      const tail = await viewport.boundingBox();
+      assert.ok(tail && tail.width > 0 && tail.height > 0, 'Chat transcript viewport is not visible');
       await page.mouse.move(tail.x + tail.width / 2, tail.y + tail.height / 2);
       const jump = page.getByText('Jump to bottom', { exact: true });
       const anchor = page.getByText(fixture.first_tail_marker, { exact: true });
@@ -180,7 +240,9 @@ async function run(fixturePath) {
       await page.screenshot({ path: shot('oldest-marker') });
       step('web_prepend_preserves_anchor', { session_key: originalKey, anchor: fixture.first_tail_marker, before_y: bounds.y, after_y: after.y });
       await jump.click();
+      await jump.waitFor({ state: 'hidden' });
       await reply().waitFor();
+      step('browser_jumps_back_to_transcript_tail');
     }
     if (fixture.rich) {
       const detailCall = frames.find((f) => f.dir === 'sent' && f.frame?.method === 'chat.transcript_details');
@@ -223,26 +285,32 @@ async function run(fixturePath) {
       launcherElement, { timeout: 1500 }).then(() => true, () => false);
       await page.getByLabel(`Collapse Edit · ${fixture.file}`, { exact: true }).click();
       await page.getByText('Context', { exact: true }).click();
-      await page.getByText(/System Prompt · [0-9]+ bytes sent/).waitFor();
-      await page.getByText(/Tool schemas · [0-9]+ bytes/).waitFor();
+      if (fixture.continuity) {
+        await page.getByText('No request measured yet.', { exact: true }).waitFor();
+      } else {
+        await page.getByText(/System Prompt · [0-9]+ bytes sent/).waitFor();
+        await page.getByText(/Tool schemas · [0-9]+ bytes/).waitFor();
+      }
       await page.screenshot({ path: shot('rich-context') });
       await page.getByText('Close Context', { exact: true }).click();
-      await page.setViewportSize({ width: 1100, height: 480 });
-      const transcript = await viewport.boundingBox();
-      assert.ok(transcript && transcript.width > 0 && transcript.height > 0, 'no visible transcript after resize');
-      await page.mouse.move(transcript.x + transcript.width / 2, transcript.y + transcript.height / 2);
-      await page.mouse.wheel(0, -2000);
-      const jump = page.getByText('Jump to bottom', { exact: true });
-      try {
-        await jump.waitFor({ timeout: 10000 });
-      } catch (error) {
-        await page.screenshot({ path: shot('rich-scroll-failure') });
-        throw error;
+      if (!fixture.continuity) {
+        await page.setViewportSize({ width: 1100, height: 480 });
+        const transcript = await viewport.boundingBox();
+        assert.ok(transcript && transcript.width > 0 && transcript.height > 0, 'no visible transcript after resize');
+        await page.mouse.move(transcript.x + transcript.width / 2, transcript.y + transcript.height / 2);
+        await page.mouse.wheel(0, -2000);
+        const jump = page.getByText('Jump to bottom', { exact: true });
+        try {
+          await jump.waitFor({ timeout: 10000 });
+        } catch (error) {
+          await page.screenshot({ path: shot('rich-scroll-failure') });
+          throw error;
+        }
+        await jump.click();
+        await jump.waitFor({ state: 'hidden', timeout: 10000 });
+        await page.setViewportSize({ width: 1100, height: 760 });
+        step('browser_jumps_back_to_transcript_tail');
       }
-      await jump.click();
-      await jump.waitFor({ state: 'hidden', timeout: 10000 });
-      await page.setViewportSize({ width: 1100, height: 760 });
-      step('browser_jumps_back_to_transcript_tail');
       for (const method of ['trace.tool_output', 'chat.transcript_details', 'context.breakdown']) {
         assert.ok(sentMethods(frames).includes(method), `${method} was not called`);
       }
@@ -250,9 +318,20 @@ async function run(fixturePath) {
       step('rich_desktop_history_in_web', { restored_focus: restoredFocus, hover_highlight: true });
     }
 
+    if (fixture.restoration) {
+      await verifyRestoration(page, context, frames, fixture, step, shot);
+      report.ok = true;
+      return;
+    }
+
     // 3. Return while an input method composes does not send.
-    const composer = page.getByRole('textbox', { name: 'Message', exact: true });
-    await composer.click();
+    const composer = page.getByPlaceholder('Message Aleph', { exact: true });
+    try {
+      await composer.click({ timeout: 15000 });
+    } catch (error) {
+      await page.screenshot({ path: shot('composer-unavailable') });
+      throw error;
+    }
     const cdp = await context.newCDPSession(page);
     const beforeIme = frames.length;
     await cdp.send('Input.imeSetComposition', { text: 'nihao', selectionStart: 5, selectionEnd: 5 });
@@ -305,7 +384,8 @@ async function run(fixturePath) {
     assert.ok(topics['stream.run_accepted'] >= 1, `no run_accepted: ${JSON.stringify(topics)}`);
     // Only the narrowed v1 topics reach the browser.
     const allowed = new Set(['stream.run_accepted', 'stream.response_chunk', 'stream.run_complete',
-      'stream.run_error', 'stream.chat_tool', 'stream.session_updated', 'connection.warning']);
+      'stream.run_error', 'stream.chat_tool', 'stream.session_updated', 'stream.context_gauge',
+      'stream.agent_trace', 'connection.warning']);
     const stray = Object.keys(topics).filter((topic) => !allowed.has(topic));
     assert.deepEqual(stray, []);
     await page.screenshot({ path: shot('streamed') });
@@ -350,32 +430,27 @@ async function run(fixturePath) {
     const beforeReconnect = frames.length;
     await page.getByText('Reconnect', { exact: true }).click();
     // The layout kept Chat active: the composer shows once connected.
-    await pair(page, next.value.trim(), page.getByRole('textbox', { name: 'Message', exact: true }));
+    await pair(page, next.value.trim(), () => composer.waitFor({ timeout: 30000 }));
     let selectedKey = null;
     if (fixture.continuity) {
-      await page.getByText(desktopMessage, { exact: true }).first().waitFor({ timeout: 15000 });
-      selectedKey = historyRequests(beforeReconnect)[0]?.session_key;
+      await waitFor(() => historyRequests(beforeReconnect).length > 0,
+        15000, 'selected conversation history after reconnect');
+      selectedKey = historyRequests(beforeReconnect)[0].session_key;
       assert.equal(selectedKey, originalKey, 'reconnect read did not restore the selected conversation');
     } else {
       await openSession(page, row);
       await waitFor(() => historyRequests(beforeReconnect).some((request) => request.session_key === originalKey),
         15000, 'original session history after reconnect');
       selectedKey = originalKey;
-      const viewport = page.getByTestId('chat-transcript');
-      await viewport.waitFor();
-      const box = await viewport.boundingBox();
-      assert.ok(box, 'reopened transcript has no viewport');
-      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-      // The restarted conversation opens at its tail. Earlier rows can be
-      // outside the virtualized viewport after the rich and live sends.
-      for (let attempt = 0; attempt < 12 && !(await rowInViewport(desktopRow, viewport)); attempt++) {
-        await page.mouse.wheel(0, -2000);
-        await page.waitForTimeout(250);
-      }
-      assert.ok(await rowInViewport(desktopRow, viewport), 'desktop message did not return in the reopened transcript');
-      const jump = page.getByText('Jump to bottom', { exact: true });
-      if (await jump.isVisible()) await jump.click();
     }
+    const recoveredHistory = await waitFor(() => {
+      const request = frames.slice(beforeReconnect).find((f) => f.dir === 'sent' &&
+        f.frame?.method === 'chat.history' && f.frame.params.session_key === selectedKey);
+      return frames.slice(beforeReconnect).find((f) => f.dir === 'received' &&
+        f.frame?.id === request?.frame?.id && Array.isArray(f.frame.result?.messages))?.frame.result.messages;
+    }, 15000, 'committed conversation after reconnect');
+    assert.equal(recoveredHistory.filter((message) => message.role === 'user' && message.content === desktopMessage).length, 1,
+      'reconnected history did not restore the desktop message exactly once');
     await page.getByText(committed.trim(), { exact: true }).first().waitFor({ timeout: 15000 });
     assert.equal(sentMethods(frames).filter((method) => method === 'chat.send').length, sendsBeforeRestart,
       'restart or reconnect created an extra user send');

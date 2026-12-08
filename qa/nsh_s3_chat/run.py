@@ -44,7 +44,7 @@ def keys(pid, body):
         raise RuntimeError(f'Native keyboard action failed: {result.stderr.strip()}')
 
 
-def native_text(desktop, pid, shot, expected, timeout=15, *, words=False, where=None):
+def native_text(desktop, pid, shot, expected, timeout=15, *, words=False, chinese=False, where=None):
     """Wait for text actually rendered in the owned native window."""
     path = desktop.out / f'{shot}.png'
     deadline = time.monotonic() + timeout
@@ -60,7 +60,8 @@ def native_text(desktop, pid, shot, expected, timeout=15, *, words=False, where=
                 capture_error = error
             else:
                 # Vision may cold-start its text model while the fixture is building.
-                scan = subprocess.check_output([str(desktop.native_view), 'words' if words else 'read', str(path)], timeout=45)
+                mode = 'words' if words else 'read-zh' if chinese else 'read'
+                scan = subprocess.check_output([str(desktop.native_view), mode, str(path)], timeout=45)
                 rows = json.loads(scan)
                 match = next((row for row in rows if expected.search(row['text'])
                               and (where is None or where(row))), None)
@@ -102,16 +103,15 @@ def seed_history(aleph):
         return key, f'Fixture earlier answer {205 + existing - 200:03d}'
 
 
-def native_scrollback(desktop, key, first_tail_marker, evidence):
+def native_scrollback(desktop, key, first_tail_marker, reply_marker, evidence):
     def action(pid):
         session = native_text(desktop, pid, 'desktop-session-row', re.compile(r'\d+ messages'))
         native_input(desktop, pid, 'click', session)
-        marker = re.compile('desktophello$', re.IGNORECASE)
         oldest = re.compile(re.escape(OLDEST_MARKER), re.IGNORECASE)
         def in_transcript(row):
             return 0.2 < row['x'] < 0.98 and 0.18 < row['y'] < 0.86
 
-        tail = native_text(desktop, pid, 'desktop-tail', marker, where=in_transcript)
+        tail = native_text(desktop, pid, 'desktop-tail', reply_marker, where=in_transcript)
         anchor = re.compile(f'^{re.escape(first_tail_marker)}$')
         for _ in range(12):
             native_input(desktop, pid, 'up', tail)
@@ -144,13 +144,23 @@ def native_scrollback(desktop, key, first_tail_marker, evidence):
     return action
 
 
-def native_control(desktop, pid, action, *names, roles=None):
-    tree = subprocess.check_output([str(desktop.session_ax), 'list', str(pid)], timeout=10)
-    labels = {label for row in json.loads(tree)
-              if roles is None or row['role'] in roles for label in row['labels']}
-    name = next((name for name in names if name in labels), None)
-    s2.require(name is not None, f'Expected {action} on {names}; available labels: {sorted(labels)}')
-    subprocess.run([str(desktop.session_ax), action, str(pid), name], check=True, timeout=10)
+def native_control(desktop, pid, action, *names, roles=None, value=None):
+    deadline = time.monotonic() + 12
+    while True:
+        tree = subprocess.check_output([str(desktop.session_ax), 'list', str(pid)], timeout=10)
+        labels = {label for row in json.loads(tree)
+                  if roles is None or row['role'] in roles for label in row['labels']}
+        name = next((name for name in names if name in labels), None)
+        if name is not None:
+            break
+        s2.require(time.monotonic() < deadline, f'Expected {action} on {names}; available labels: {sorted(labels)}')
+        if not labels:
+            desktop.bring_to_front(pid)
+        time.sleep(0.25)
+    command = [str(desktop.session_ax), action, str(pid), name]
+    if value is not None:
+        command.append(value)
+    subprocess.run(command, check=True, timeout=10)
 
 
 def native_press(desktop, pid, *names):
@@ -217,7 +227,54 @@ def verify_image_preview(attachment, screenshot):
             print(f'{attachment.name}: {count} preview pixels match {sample}', flush=True)
 
 
-def type_and_send(desktop, text, live_capture=None, continuity=None, attachment=None):
+def replay_composer(desktop, pid, mode):
+    evidence = {'directory_menu_ms': []}
+    choose = ('Choose working directory', '选择工作目录')
+    existing = ('Use an existing folder', '使用现有目录')
+    for _ in range(7):
+        start = time.monotonic_ns()
+        native_press(desktop, pid, *choose)
+        deadline = time.monotonic() + 4
+        while True:
+            rows = json.loads(subprocess.check_output([str(desktop.session_ax), 'list', str(pid)], timeout=5))
+            labels = {label for row in rows for label in row['labels']}
+            if labels.intersection(existing):
+                break
+            s2.require(time.monotonic() < deadline, 'Working directory choices did not open')
+            time.sleep(0.025)
+        evidence['directory_menu_ms'].append(round((time.monotonic_ns() - start) / 1e6, 2))
+        if mode == 'restored':
+            s2.require(bool(labels.intersection(('Open projects', '打开项目'))), 'Project navigation is missing from the directory menu')
+        keys(pid, '  key code 53')
+    if mode == 'restored':
+        focus_composer(desktop, pid)
+        keys(pid, '  keystroke "discardqa"')
+        native_press(desktop, pid, 'Conversation actions', '会话操作')
+        native_press(desktop, pid, 'Clear draft', '清除草稿')
+        keys(pid, '  key code 53')
+    return evidence
+
+
+def native_restoration(desktop, pid):
+    native_press(desktop, pid, 'Team chats', '团队群聊')
+    native_text(desktop, pid, 'desktop-team-roster', re.compile(r'QA Reviewer', re.I))
+    native_control(desktop, pid, 'replace-text', 'Group name (optional)', '群聊名称（可选）',
+                   roles={'AXTextField', 'AXTextArea'}, value='Native QA group')
+    native_press(desktop, pid, 'QA Reviewer')
+    native_press(desktop, pid, 'Create group chat', '创建群聊')
+    native_text(desktop, pid, 'desktop-team-open', re.compile(r'Native QA group', re.I))
+    native_press(desktop, pid, 'Team tasks', '团队任务')
+    native_press(desktop, pid, 'Deliverables', '交付物')
+    native_text(desktop, pid, 'desktop-team-deliverables',
+                re.compile(r'No team deliverables|暂无团队交付物', re.I), chinese=True)
+    native_press(desktop, pid, 'Aleph Hub')
+    native_text(desktop, pid, 'desktop-hub', re.compile(r'\bRefresh extensions\b', re.I))
+    native_press(desktop, pid, 'Back to Chat', '返回聊天')
+    return {'group_chat': True, 'team_deliverables': True, 'aleph_hub': True}
+
+
+def type_and_send(desktop, text, live_capture=None, continuity=None, attachment=None, reply_marker=None,
+                  *, use_accessibility=False):
     """Keystrokes into the frontmost shell window (the Chat composer has
     focus). Under an input method the first Return commits the composition
     and must not send; the second sends. With a plain layout the first Return
@@ -227,14 +284,19 @@ def type_and_send(desktop, text, live_capture=None, continuity=None, attachment=
     def action(pid):
         if attachment is not None:
             pick_attachment(desktop, pid, attachment)
-        keys(pid, f'  keystroke {json.dumps(text)}')
-        time.sleep(1)
-        keys(pid, '  key code 36')
+        if use_accessibility:
+            native_control(desktop, pid, 'replace-text', 'Message', '消息', roles={'AXTextField', 'AXTextArea'}, value=text)
+            native_press(desktop, pid, 'Send', '发送')
+        else:
+            keys(pid, f'  keystroke {json.dumps(text)}')
+            time.sleep(1)
+            keys(pid, '  key code 36')
         time.sleep(1.5)
         window = desktop.main_window(pid)
         subprocess.run(['screencapture', '-x', '-o', f'-l{window["id"]}',
                         str(desktop.out / 'desktop-first-return.png')], check=True, timeout=20)
-        keys(pid, '  key code 36')
+        if not use_accessibility:
+            keys(pid, '  key code 36')
         if live_capture:
             ready, release = live_capture
             try:
@@ -270,12 +332,11 @@ def type_and_send(desktop, text, live_capture=None, continuity=None, attachment=
                 native_input(desktop, pid, 'click', row)
             focus_composer(desktop, pid)
         if continuity is not None:
-            marker = re.compile('desktophello$', re.IGNORECASE)
-            native_text(desktop, pid, 'desktop-before-settings', marker)
+            native_text(desktop, pid, 'desktop-before-settings', reply_marker)
             native_press(desktop, pid, '外观与设置', 'Settings')
-            native_text(desktop, pid, 'desktop-settings-open', re.compile(r'^(Appearance|外观)$'))
+            native_text(desktop, pid, 'desktop-settings-open', re.compile(r'^(Appearance|外观)$'), chinese=True)
             native_press(desktop, pid, '外观与设置', '设置', 'Settings')
-            restored = native_text(desktop, pid, 'desktop-after-settings', marker)
+            restored = native_text(desktop, pid, 'desktop-after-settings', reply_marker)
             continuity['settings_restore'] = {'pid': pid, 'restored_marker': restored['text']}
 
     return action
@@ -298,10 +359,11 @@ def web_phase(args, gateway, root, env, port, aleph, out, web_release, first_tai
         'ticket': s2.pairing_ticket(args.server, root, env),
         'desktop_marker': 'desktophello',
         'rich': args.rich,
+        'restoration': {'hold_prompt': fixture_provider.QUEUE_PROMPT, 'release': str(web_release)} if args.restoration else None,
         'continuity': args.continuity,
         'oldest_marker': OLDEST_MARKER,
         'first_tail_marker': first_tail_marker,
-        'reply': fixture_provider.REPLY if args.rich else 'This response is from',
+        'reply': fixture_provider.REPLY if args.rich or args.restoration else 'This response is from',
         'file': fixture_provider.FILE if args.rich else None,
         'live_tool': {
             'file': fixture_provider.WEB_FILE,
@@ -359,8 +421,12 @@ def receipt(args):
         web_release = root / 'release-web-reply'
         provider = fixture_provider.install(
             aleph, desktop_ready, desktop_release, web_release, out / 'provider.log',
-        ) if args.rich or args.attachment else None
-        if args.attachment:
+        ) if args.rich or args.attachment or args.restoration else None
+        if args.restoration:
+            with (aleph / 'config.toml').open('a', encoding='utf-8') as config:
+                config.write('\n[gateway.rate_limit.rpc_default]\nmax_requests = 1000\n')
+                config.write('\n[[agents.list]]\nid = "qa-reviewer"\nname = "QA Reviewer"\nprovider = "qa-s3"\nmodel = "qa-s3-model"\n')
+        if args.attachment or args.restoration:
             desktop_release.touch()
         env = {
             'PATH': os.environ['PATH'],
@@ -382,11 +448,11 @@ def receipt(args):
                 image.paste((35, 179, 96), (48, 0, 96, 72))
                 image.save(attachment)
         desktop = s2.Desktop(args.shell, args.winlist, root, shell_env, out)
-        if args.continuity or attachment is not None:
+        if args.continuity or attachment is not None or args.restoration:
             desktop.native_view = root / 'native-view'
             subprocess.run(['swiftc', str(HERE / 'native-view.swift'), '-o', str(desktop.native_view)],
                            check=True, timeout=90)
-        if args.continuity or attachment is not None:
+        if args.continuity or attachment is not None or args.native_composer or args.restoration:
             desktop.session_ax = root / 'session-ax'
             subprocess.run(['swiftc', str(HERE.parent / 'nsh_s2_shell/session_restart_ax.swift'),
                             '-o', str(desktop.session_ax)], check=True, timeout=90)
@@ -404,10 +470,26 @@ def receipt(args):
                 # Open Chat through the stored layout, type a message, Return.
                 desktop.write_layout(key, {**first, 'active': s2.tabs('chat')[0]})
                 capture = (desktop_ready, desktop_release) if args.rich else None
+                reply_marker = re.compile(r'^S3 Finish$' if args.rich else r'desktophello$', re.I)
                 continuity = {} if args.continuity else None
-                action = type_and_send(desktop, DESKTOP_MESSAGE, capture, continuity, attachment)
+                send = type_and_send(desktop, DESKTOP_MESSAGE, capture, continuity, attachment, reply_marker,
+                                     use_accessibility=args.continuity or args.restoration)
+                composer = {}
+                restoration = {}
+
+                def action(pid):
+                    send(pid)
+                    if args.native_composer:
+                        composer.update(replay_composer(desktop, pid, args.native_composer))
+                    if args.restoration:
+                        restoration.update(native_restoration(desktop, pid))
+
                 phases.append(desktop.run('chat-sent', ipc, settle=6, action=action))
                 report['desktop'] = {'phases': phases, 'layout_key': key}
+                if args.restoration:
+                    report['desktop']['restoration'] = restoration
+                if args.native_composer:
+                    report['desktop']['composer'] = composer
                 if attachment is not None:
                     report['desktop']['attachment'] = fixture_provider.verify_archived_attachment(aleph, attachment)
                 print('PASS desktop: Chat opened, message typed and sent over Desktop IPC', flush=True)
@@ -425,10 +507,10 @@ def receipt(args):
                     ipc = {'ALEPH_SHELL_PANEL_IPC': str(gateway.endpoint)}
                     desktop.write_layout(key, {**first, 'active': s2.tabs('sessions')[0]})
                     phases.append(desktop.run('scrollback', ipc, settle=6,
-                                              action=native_scrollback(desktop, session_key, first_tail_marker, continuity)))
+                                              action=native_scrollback(desktop, session_key, first_tail_marker, reply_marker, continuity)))
                     report['desktop']['continuity'] = continuity
 
-                if attachment is None:
+                if attachment is None and not args.native_composer:
                     web = web_phase(args, gateway, root, env, port, aleph, out, web_release, first_tail_marker)
                     report['web'] = web
                     if args.rich:
@@ -436,7 +518,10 @@ def receipt(args):
                         s2.require(len(files) == 1 and files[0].read_text(encoding='utf-8') == 's3 web line\n',
                                    f'real Web Write did not produce the expected fixture file: {files}')
                         report['web']['updated_fixture'] = str(files[0].relative_to(root))
-                    print('PASS web: cross-surface history, IME hold, live stream, Gateway restart', flush=True)
+                    if args.restoration:
+                        print('PASS web: roster creation, clipboard, and waiting-draft recovery', flush=True)
+                    else:
+                        print('PASS web: cross-surface history, IME hold, live stream, Gateway restart', flush=True)
             finally:
                 if gateway.child is not None:
                     report['gateway_exit'] = gateway.stop()
@@ -459,13 +544,20 @@ def main():
     parser.add_argument('--node-modules', type=Path, help='node_modules holding playwright, required for Web QA')
     parser.add_argument('--out', type=Path, required=True, help='new directory for evidence')
     parser.add_argument('--rich', action='store_true', help='exercise actual Write/Edit via a loopback scripted provider')
+    parser.add_argument('--restoration', action='store_true', help='exercise roster creation and queue recovery against Core')
     parser.add_argument('--continuity', action='store_true', help='verify Chat survives reconnect and preserves the selected session without a send')
     parser.add_argument('--attachment', nargs='?', const='text', choices=['text', 'png', 'jpeg'],
                         help='run native picker, archive and preview QA (image modes require Pillow)')
+    parser.add_argument('--native-composer', choices=['baseline', 'restored'],
+                        help='measure the native directory menu and verify restored actions')
     args = parser.parse_args()
+    if args.restoration and (args.rich or args.continuity or args.attachment or args.native_composer):
+        parser.error('--restoration uses its own provider fixture')
+    if args.native_composer and (args.rich or args.continuity or args.attachment):
+        parser.error('--native-composer uses the default Desktop IPC fixture')
     if args.attachment and (args.rich or args.continuity):
         parser.error('--attachment has its own fixture and cannot be combined with --rich or --continuity')
-    if not args.attachment and args.node_modules is None:
+    if not args.attachment and not args.native_composer and args.node_modules is None:
         parser.error('--node-modules is required for Web QA')
     if sys.platform != 'darwin':
         parser.error('the desktop surface is macOS-only')
