@@ -12290,7 +12290,7 @@ test("desktop composer clear draft keeps attachments and transcript", async () =
   expect(rpcCalls(app, "chat.send")).toBe(0);
 });
 
-test("desktop composer retry last prompt keeps the current draft and attachments", async () => {
+test("desktop composer refuses to retry a prompt without current-session input provenance", async () => {
   const { handlers } = chatGateway({
     "chat.history": () => ({ session_key: "s-1", active_run: null, messages: [
       { role: "user", content: "The previous prompt", timestamp: "t0" },
@@ -12303,9 +12303,8 @@ test("desktop composer retry last prompt keeps the current draft and attachments
   await app.press("label:Attach files");
   await app.waitFor("draft.txt");
   await app.press("label:Retry last prompt");
-  await app.waitUntil(() => rpcCalls(app, "chat.send") === 1);
-  expect(rpcParams(app, "chat.send")[0]).toMatchObject({ session_key: "s-1", message: "The previous prompt" });
-  expect(rpcParams(app, "chat.send")[0]?.attachments).toBe(undefined);
+  await app.waitFor("The previous prompt input provenance is unavailable.");
+  expect(rpcCalls(app, "chat.send")).toBe(0);
   expect(app.value("label:Message")).toBe("Current editing draft");
   expect(app.shows("draft.txt")).toBe(true);
 });
