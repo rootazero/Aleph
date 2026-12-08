@@ -15,7 +15,7 @@ export function ComposerChoice(props: {
   onPress: () => void;
 }) {
   return (
-    <Button class={`w-full min-h-8 flex-row items-start gap-2 rounded-md border border-transparent px-2 py-1.5 hover:bg-muted focus-visible:border-ring ${PANEL_CHOICE}`}
+    <Button class={`w-full min-h-7 flex-row items-start gap-2 rounded-md border border-transparent px-2 py-1.5 hover:bg-muted focus-visible:border-ring ${PANEL_CHOICE}`}
       accessibilityLabel={props.accessibilityLabel ?? props.title} accessibilityDescription={props.description}
       selected={props.selected} disabled={props.disabled} onPress={props.onPress}>
       <View class="min-w-0 flex-1 gap-0.5">

@@ -138,10 +138,10 @@
 **Interfaces:**
 - Produces: the Tailwind scale; `text-2xs` available; metrics rendered with `tabular-nums` (added in the kit's `PanelMeta`, Task 5).
 
-- [ ] **Step 1: Write failing test** in `App.test.tsx` "desktop controls are 28 px tall": render Settings, measure a `PanelAction` frame height == 28 on desktop and 44 under `touchLayout()`.
-- [ ] **Step 2: Implement** the heading and control height; review `DENSITY_CLASSES` so `compact` row padding fits a 28 px control (`py-1`), `cozy` `py-1.5`, `spacious` `py-2`.
-- [ ] **Step 3: Run** `just panel-tsx-test` — PASS. Screenshot Settings and Chat at Default and Largest text size.
-- [ ] **Step 4: Commit** `feat(panel): one-step-smaller type scale and 28px controls`.
+- [x] **Step 1: Write failing test** in `App.test.tsx` "desktop controls are 28 px tall": render Settings, measure a `PanelAction` frame height == 28 on desktop and 44 under `touchLayout()`.
+- [x] **Step 2: Implement** the heading and control height; review `DENSITY_CLASSES` so `compact` row padding fits a 28 px control (`py-1`), `cozy` `py-1.5`, `spacious` `py-2`.
+- [x] **Step 3: Run** `just panel-tsx-test` — PASS. Screenshot Settings and Chat at Default and Largest text size.
+- [x] **Step 4: Commit** `feat(panel): one-step-smaller type scale and 28px controls`.
 
 ### Task 5: 控件包与守卫 / Control kit and style guard
 

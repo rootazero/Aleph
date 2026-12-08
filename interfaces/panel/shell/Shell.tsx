@@ -1015,7 +1015,9 @@ export function Shell() {
           ref={(node) => (root = node)}
           focusable
           onLayout={({ bounds }) => takeFocus(bounds)}
-          class="flex-1 flex-row"
+          // Text colour inherits: a text that names none reads as body text in
+          // either scheme, so no page can leave black text on a dark pane.
+          class="flex-1 flex-row text-foreground"
           style={{ backgroundImage: groundGradient() }}
         >
           <If when={showWorkbenchSidebar()}>

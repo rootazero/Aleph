@@ -2,6 +2,7 @@ import { cleanup, openUrl, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import type { PanelSdk } from "./sdk";
 import type { SettingsSection } from "./settingsSections";
+import { PANEL_HEADING } from "./panelLook";
 
 const CHECKS = [
   {
@@ -83,7 +84,7 @@ export function SettingsOverview(props: {
   }
 
   return <View class="gap-4">
-    <Text accessibilityLabel={props.chinese() ? "设置概览" : "Settings overview"} class="text-2xl font-bold text-foreground">
+    <Text accessibilityLabel={props.chinese() ? "设置概览" : "Settings overview"} class={PANEL_HEADING}>
       {props.chinese() ? "设置概览" : "Settings overview"}
     </Text>
     <Each of={CHECKS} key={(check) => check.section}>

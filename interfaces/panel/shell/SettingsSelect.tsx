@@ -18,5 +18,5 @@ export function SettingsSelect(props: {
       <View accessibilityElementsHidden={true}><Text class="text-muted-foreground">▾</Text></View>
     </View>}
     popupClass={`p-1 ${PANEL_POPOVER}`}
-    itemClass="min-h-8 rounded-(--radius) px-2 py-1.5 text-popover-foreground focus:bg-muted selected:bg-muted" />;
+    itemClass="min-h-7 rounded-(--radius) px-2 py-1.5 text-popover-foreground focus:bg-muted selected:bg-muted" />;
 }
