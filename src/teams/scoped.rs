@@ -168,6 +168,17 @@ impl TeamStore for ScopedTeamStore {
         self.inner.create_team(input).await
     }
 
+    async fn create_team_with_members(
+        &self,
+        input: NewTeam,
+        member_ids: &[String],
+        auto_name: bool,
+    ) -> crate::error::Result<Team> {
+        self.inner
+            .create_team_with_members(input, member_ids, auto_name)
+            .await
+    }
+
     async fn get_team(&self, id: &str) -> crate::error::Result<Option<Team>> {
         Ok(self
             .inner

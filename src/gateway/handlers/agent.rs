@@ -453,6 +453,19 @@ impl AgentRunManager {
         Some(QueuedChatBinding { control, runs })
     }
 
+    pub(super) async fn withdraw_panel_draft(
+        &self,
+        session: &crate::routing::session_key::SessionKey,
+        issuer: &str,
+        run_id: &str,
+        action: crate::gateway::busy_queue::recovery::WithdrawAction,
+        key: &str,
+    ) -> Result<serde_json::Value, &'static str> {
+        self.execution_adapter
+            .withdraw_panel_draft(session, issuer, run_id, action, key)
+            .await
+    }
+
     pub(super) fn supports_chat_queue(&self) -> bool {
         self.execution_adapter.supports_chat_queue()
     }
