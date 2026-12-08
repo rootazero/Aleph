@@ -223,14 +223,41 @@ export function drawSegment(pen: EdgePen, start: Point, end: Point, kind: string
   }
   const length = Math.hypot(endX - x, endY - y);
   if (length < 10) return;
-  const ux = (endX - x) / length;
-  const uy = (endY - y) / length;
-  const tipX = endX - ux * 6 - uy * 2;
-  const tipY = endY - uy * 6 + ux * 2;
+  let ux = (endX - x) / length;
+  let uy = (endY - y) / length;
+  let tipX = endX - ux * 6 - uy * 2;
+  let tipY = endY - uy * 6 + ux * 2;
+  let curveControl = control;
+  if (control && pen.quadraticCurveTo) {
+    const targetGap = Math.hypot(6, 2);
+    const pointAt = (t: number): Point => {
+      const inverse = 1 - t;
+      return [inverse * inverse * x + 2 * inverse * t * control[0] + t * t * endX,
+        inverse * inverse * y + 2 * inverse * t * control[1] + t * t * endY];
+    };
+    let low = 0;
+    let high = 1;
+    for (let step = 0; step < 16; step++) {
+      const middle = (low + high) / 2;
+      const point = pointAt(middle);
+      if (Math.hypot(endX - point[0], endY - point[1]) > targetGap) low = middle;
+      else high = middle;
+    }
+    const t = (low + high) / 2;
+    [tipX, tipY] = pointAt(t);
+    curveControl = [x + (control[0] - x) * t, y + (control[1] - y) * t];
+    const tangentX = tipX - curveControl[0];
+    const tangentY = tipY - curveControl[1];
+    const tangentLength = Math.hypot(tangentX, tangentY);
+    if (tangentLength > 0) {
+      ux = tangentX / tangentLength;
+      uy = tangentY / tangentLength;
+    }
+  }
   pen.strokeStyle = surprising && !emphasized ? "#f9a8d4" : emphasized ? "#7dd3fc" : "#3e506d";
   pen.beginPath();
   pen.moveTo(x - uy * 2, y + ux * 2);
-  if (control && pen.quadraticCurveTo) pen.quadraticCurveTo(control[0], control[1], endX, endY);
+  if (curveControl && pen.quadraticCurveTo) pen.quadraticCurveTo(curveControl[0], curveControl[1], tipX, tipY);
   else pen.lineTo(tipX, tipY);
   pen.moveTo(tipX - ux * 5 - uy * 2, tipY - uy * 5 + ux * 2);
   pen.lineTo(tipX, tipY);
