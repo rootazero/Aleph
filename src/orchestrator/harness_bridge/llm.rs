@@ -1,11 +1,14 @@
 //! LLM provider selection logic for harness bridge.
 
-use crate::sync_primitives::Arc;
+use std::borrow::Cow;
 use std::collections::HashMap;
 
+use crate::orchestrator::dispatch::RunModelDirective;
 use crate::orchestrator::errors::FlowError;
 use crate::orchestrator::flow_spec::BrainRef;
-use crate::providers::{AiProvider, DefaultProviderHandle};
+use crate::providers::session_model_handle::{get_session_model, SessionModelPref};
+use crate::providers::{AiProvider, DefaultProviderHandle, ModelOverrideProvider};
+use crate::sync_primitives::Arc;
 
 /// Pick the `AiProvider` for a given [`BrainRef`]. `Strict` returns
 /// `ProviderUnavailable` when the named provider is not registered; when it
@@ -54,23 +57,167 @@ pub(super) fn pick_llm(
     }
 }
 
-/// Wrap `fallback` (the result of [`pick_llm`] or the agent/brain resolution
-/// this run would otherwise use) with session-model resolution, so a
-/// `select_model` pick takes effect at the next request boundary rather than
-/// only at run construction.
-///
-/// `fallback` serves every request whose session has no selection;
-/// `named`/`default_provider` resolve qualified/unqualified picks (fail-closed
-/// when the selected provider is missing). The seam lives here so the bridge
-/// owns the construction contract without touching [`pick_llm`]'s precedence.
-#[allow(dead_code)] // wired by runner_impl (Task 3); exercised by the test below
-pub(super) fn with_session_model(
-    session_key: String,
-    fallback: Arc<dyn AiProvider>,
-    default_provider: Arc<dyn DefaultProviderHandle>,
-    named: Arc<HashMap<String, Arc<dyn AiProvider>>>,
-) -> Arc<dyn AiProvider> {
-    crate::providers::SessionModelProvider::new(session_key, fallback, default_provider, named)
+/// The transport and initial target selected for a flow. Failover can report a
+/// different serving target after dispatch through the provider route witness.
+pub(super) struct ModelBinding {
+    pub(super) transport: Arc<dyn AiProvider>,
+    pub(super) directive: Option<(Option<String>, String)>,
+    pub(super) ignored_pin: Option<String>,
+}
+
+impl ModelBinding {
+    pub(super) fn initial_route(&self) -> (String, Option<String>) {
+        if let Some((Some(provider), model)) = &self.directive {
+            return (provider.clone(), Some(model.clone()));
+        }
+        let (provider, hint) = self.transport.as_failover_provider().map_or_else(
+            || {
+                (
+                    self.transport
+                        .serving_provider_hint()
+                        .map_or_else(|| self.transport.name().to_owned(), Cow::into_owned),
+                    self.transport.serving_model_hint().map(Cow::into_owned),
+                )
+            },
+            crate::providers::failover::FailoverProvider::initial_route,
+        );
+        let model = self
+            .directive
+            .as_ref()
+            .map(|(_, model)| model.clone())
+            .or(hint);
+        (provider, model)
+    }
+
+    pub(super) fn context_route(&self, brain: &BrainRef) -> (String, Option<String>) {
+        match (&self.directive, brain) {
+            (
+                None,
+                BrainRef::Strict {
+                    provider,
+                    model: Some(model),
+                },
+            ) => (provider.clone(), Some(model.clone())),
+            _ => self.initial_route(),
+        }
+    }
+}
+
+impl super::AgentHarnessRunner {
+    pub(super) fn bind_flow_model(
+        &self,
+        brain: &BrainRef,
+        session_key: &str,
+        turn: Option<RunModelDirective>,
+    ) -> Result<ModelBinding, FlowError> {
+        let stored_pin = turn
+            .is_none()
+            .then(|| get_session_model(session_key))
+            .flatten();
+        let (explicit, ignored_pin) = bind_model_directive(
+            &self.named_providers,
+            self.default_provider.as_ref(),
+            turn,
+            stored_pin,
+        )?;
+        let (transport, directive) = match explicit {
+            Some(binding) => (binding.transport, Some((binding.provider, binding.model))),
+            None => (
+                pick_llm(brain, &self.default_provider, &self.named_providers)?,
+                None,
+            ),
+        };
+        Ok(ModelBinding {
+            transport,
+            directive,
+            ignored_pin,
+        })
+    }
+}
+
+struct BoundModel {
+    provider: Option<String>,
+    model: String,
+    transport: Arc<dyn AiProvider>,
+}
+
+fn bind_model_directive(
+    named: &HashMap<String, Arc<dyn AiProvider>>,
+    default: &dyn DefaultProviderHandle,
+    turn: Option<RunModelDirective>,
+    stored_pin: Option<SessionModelPref>,
+) -> Result<(Option<BoundModel>, Option<String>), FlowError> {
+    use crate::providers::model_catalog::discovery_authority::mutation_fence;
+    use crate::providers::session_model_handle::{selectable_models, validate_persisted_model};
+
+    let exact = |provider: String, model: String| -> Result<BoundModel, FlowError> {
+        let transport = qualified_model_provider(named, provider.clone(), model.clone())?;
+        Ok(BoundModel {
+            provider: Some(provider),
+            model,
+            transport,
+        })
+    };
+    match turn {
+        Some(RunModelDirective::Selected { provider, model }) => {
+            let _fence = mutation_fence();
+            if !selectable_models()
+                .is_some_and(|snapshot| snapshot.resolve(Some(&provider), &model).is_ok())
+            {
+                return Err(FlowError::ProviderUnavailable(provider));
+            }
+            Ok((Some(exact(provider, model)?), None))
+        }
+        Some(RunModelDirective::Internal(pref)) => {
+            let binding = match pref.provider {
+                Some(provider) => exact(provider, pref.model)?,
+                None => BoundModel {
+                    provider: None,
+                    transport: Arc::new(ModelOverrideProvider::new(
+                        default.current(),
+                        pref.model.clone(),
+                    )),
+                    model: pref.model,
+                },
+            };
+            Ok((Some(binding), None))
+        }
+        None => {
+            let Some(pin) = stored_pin else {
+                return Ok((None, None));
+            };
+            let _fence = mutation_fence();
+            if let Ok(pref) = validate_persisted_model(&pin) {
+                if let Some(provider) = pref.provider {
+                    if let Ok(binding) = exact(provider, pref.model) {
+                        return Ok((Some(binding), None));
+                    }
+                }
+            }
+            Ok((None, Some(pin.model)))
+        }
+    }
+}
+
+pub(crate) fn qualified_model_provider(
+    named: &HashMap<String, Arc<dyn AiProvider>>,
+    provider: String,
+    model: String,
+) -> Result<Arc<dyn AiProvider>, FlowError> {
+    let transport =
+        exact_named_transport(named, &provider).ok_or(FlowError::ProviderUnavailable(provider))?;
+    Ok(Arc::new(ModelOverrideProvider::new(transport, model)))
+}
+
+fn exact_named_transport(
+    named: &HashMap<String, Arc<dyn AiProvider>>,
+    name: &str,
+) -> Option<Arc<dyn AiProvider>> {
+    let route = named.get(name)?;
+    if let Some(chain) = route.as_failover_provider() {
+        return chain.exact_transport(name);
+    }
+    (route.serving_provider_hint().as_deref() == Some(name)).then(|| Arc::clone(route))
 }
 
 #[cfg(test)]
@@ -171,53 +318,5 @@ mod tests {
         };
         let empty: HashMap<String, Arc<dyn AiProvider>> = HashMap::new();
         assert!(pick_llm(&brain, &default_handle(), &empty).is_err());
-    }
-
-    #[tokio::test]
-    async fn with_session_model_resolves_selection_at_request_boundary() {
-        let rec = Recorder::arc("openai");
-        let fallback = Recorder::arc("fallback");
-        let wrapped = with_session_model(
-            "llm-seam".to_string(),
-            fallback.clone(),
-            default_handle(),
-            Arc::new(named(rec.clone())),
-        );
-
-        // No selection — the fallback serves the caller's own model.
-        let msgs = [UnifiedMessage::user("hi")];
-        let payload = RequestPayload::new(&msgs).with_model(Some("caller-model".to_string()));
-        let _ = wrapped.process(payload).await.unwrap();
-        assert_eq!(
-            fallback
-                .seen
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .as_deref(),
-            Some("caller-model")
-        );
-
-        // A session pick reroutes the next request to the named provider.
-        crate::providers::session_model_handle::set_session_model(
-            "llm-seam",
-            Some("openai".to_string()),
-            "gpt-5".to_string(),
-        );
-        let _ = wrapped.process(RequestPayload::new(&msgs)).await.unwrap();
-        assert_eq!(
-            rec.seen
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .as_deref(),
-            Some("gpt-5")
-        );
-        assert_eq!(
-            wrapped.last_request_target(),
-            Some(crate::providers::ResolvedModelTarget {
-                provider: "openai".to_string(),
-                model: "gpt-5".to_string(),
-                generation: 1,
-            })
-        );
     }
 }

@@ -2,7 +2,7 @@
 //!
 //! `AgentHarnessRunner` implements `HarnessRunner` by:
 //!   1. Verifying `spec.agent` is registered in the [`AgentRegistry`].
-//!   2. Picking an `Arc<dyn AiProvider>` from `BrainRef`.
+//!   2. Binding a provider from the turn directive, session pin, or `BrainRef`.
 //!   3. Seeding the session with the `FlowInput` as a `UserMessage` event.
 //!   4. Running the inner `AgentHarness` loop to completion.
 //!   5. Extracting the last `AssistantMessage.text` as `final_text`.
@@ -47,7 +47,8 @@ mod public_lookup_tool;
 pub mod public_run;
 mod runner_impl;
 #[cfg(test)]
-pub(crate) use runner_impl::qualified_model_provider;
+#[cfg(test)]
+pub(crate) use llm::qualified_model_provider;
 
 pub mod context_estimate;
 pub mod replay_adapter;
