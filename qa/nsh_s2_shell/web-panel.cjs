@@ -161,7 +161,32 @@ async function sampleZoomFrames(page) {
     textDraws: summary(draws.map(({ fillText }) => fillText)), peakJsHeapBytes, pixelRatio };
 }
 
+async function sampleIdleDraws(canvas, ms) {
+  return canvas.evaluate(async (element, duration) => {
+    const context = element.getContext('2d');
+    const clearRect = context.clearRect;
+    let draws = 0;
+    const started = performance.now();
+    context.clearRect = function (...args) {
+      draws += 1;
+      return clearRect.apply(this, args);
+    };
+    try {
+      await new Promise((resolve) => setTimeout(resolve, duration));
+      return { elapsedMs: performance.now() - started, draws,
+        focused: document.hasFocus(), visibility: document.visibilityState,
+        reducedMotion: matchMedia('(prefers-reduced-motion: reduce)').matches };
+    } finally {
+      delete context.clearRect;
+    }
+  }, ms);
+}
+
 async function verifyNebula(page, fixture, frames, graphRequests, vaultFrames, step, shot) {
+  const pairedSample = process.env.ALEPH_NEBULA_PAIRED_SAMPLE === '1';
+  const motionSample = process.env.ALEPH_NEBULA_MOTION_SAMPLE === '1';
+  // Pixel comparisons in the interaction replay use a stable camera and scene.
+  await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.goto(`${new URL(page.url()).origin}${PANEL_PATH}#/dashboard/memory`);
   await page.getByText(/^(Galaxy|Show graph)$/).waitFor();
   const directGalaxy = await page.getByText('Galaxy', { exact: true }).isVisible();
@@ -212,7 +237,69 @@ async function verifyNebula(page, fixture, frames, graphRequests, vaultFrames, s
   assert.ok(edgeCount >= (fixture.nebula === 'dense' ? 1200 : 90), `only ${edgeCount} edges arrived`);
   const canvas = page.locator('[aria-label="Memory graph"] canvas, canvas[aria-label="Memory graph"]');
   await canvas.waitFor();
-  if (process.env.ALEPH_NEBULA_PAIRED_SAMPLE === '1') {
+  if (motionSample) {
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    const active = await sampleIdleDraws(canvas, 1200);
+    assert.equal(active.visibility, 'visible');
+    assert.ok(active.focused && !active.reducedMotion);
+    assert.ok(active.draws >= 2, 'expected recurring ambient draws on the active graph');
+    const bounds = await canvas.boundingBox();
+    assert.ok(bounds);
+    const x = bounds.x + bounds.width * 0.4;
+    const y = bounds.y + bounds.height * 0.4;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    let dragging;
+    try {
+      await page.mouse.move(x + 20, y + 10);
+      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      dragging = await sampleIdleDraws(canvas, 800);
+      assert.equal(dragging.draws, 0, 'ambient draws must settle while the primary pointer owns the camera');
+    } finally {
+      await page.mouse.up();
+    }
+    await page.getByText('Reset view', { exact: true }).click();
+    // Chromium headless keeps both pages visible. Drive the same NSH lifecycle listener explicitly.
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    let background;
+    try {
+      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      background = await sampleIdleDraws(canvas, 1200);
+      assert.equal(background.visibility, 'hidden');
+      assert.equal(background.draws, 0, 'ambient draws must settle when the graph goes to the background');
+    } finally {
+      await page.evaluate(() => {
+        delete document.visibilityState;
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+    }
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const reduced = await sampleIdleDraws(canvas, 1200);
+    assert.ok(reduced.reducedMotion);
+    assert.equal(reduced.draws, 0, 'ambient draws must settle with reduced motion enabled');
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    const resumed = await sampleIdleDraws(canvas, 800);
+    assert.ok(resumed.draws >= 2, 'ambient draws must resume after motion is enabled');
+    const oldCanvas = await canvas.elementHandle();
+    await page.getByText('Browse notes', { exact: true }).click();
+    await canvas.waitFor({ state: 'detached' });
+    let unmounted;
+    try {
+      unmounted = await sampleIdleDraws(oldCanvas, 800);
+      assert.equal(unmounted.draws, 0, 'a detached Galaxy canvas must stop drawing');
+    } finally {
+      await oldCanvas.dispose();
+    }
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.getByText('Galaxy', { exact: true }).click();
+    await canvas.waitFor();
+    step('nebula_paired_motion', { active, dragging, simulatedBackground: background, reduced, resumed, unmounted });
+  }
+  if (pairedSample) {
     const record = async (sample, record) => step(sample, {
       nodes: record.response.result.nodes.length, edges: record.response.result.edges.length,
       graphBytes: record.bytes, viewport: page.viewportSize(), canvas: await canvas.boundingBox(), ...await sampleZoomFrames(page),
@@ -289,6 +376,27 @@ async function verifyNebula(page, fixture, frames, graphRequests, vaultFrames, s
     step('nebula_middle_button_pan');
 
     const fitted = await snapshot();
+    if (motionSample) {
+      const fitButton = page.getByLabel('Fit graph', { exact: true });
+      await fitButton.focus();
+      await page.keyboard.press('Shift+Equal');
+      await waitForGraphPaint();
+      assert.notEqual(await snapshot(), fitted, 'the graph should zoom from a focused viewport control');
+      const search = page.getByPlaceholder('Search notes');
+      await search.focus();
+      const editing = await snapshot();
+      await page.keyboard.press('0');
+      await page.keyboard.press('Shift+Equal');
+      await waitForGraphPaint();
+      assert.equal(await search.inputValue(), '0+');
+      assert.equal(await snapshot(), editing, 'editing search must leave the graph camera alone');
+      await search.fill('');
+      await fitButton.focus();
+      await page.keyboard.press('0');
+      await waitForGraphPaint();
+      assert.equal(await snapshot(), fitted, '0 should reset the graph camera outside an editor');
+      step('nebula_scoped_shortcuts');
+    }
     await page.mouse.move(beforePan.x, beforePan.y);
     await page.keyboard.down('Shift');
     await page.mouse.down();
@@ -335,6 +443,13 @@ async function verifyNebula(page, fixture, frames, graphRequests, vaultFrames, s
       await waitForGraphPaint();
       assert.ok(await snapshot() !== fitted, 'a two-finger pinch must repaint the graph');
       assert.equal(reads(), readsBeforeDrag, 'releasing a pinch must not open a note');
+      if (motionSample) {
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: fingers(24) });
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchCancel', touchPoints: [] });
+        await waitForGraphPaint();
+        assert.equal(reads(), readsBeforeDrag, 'a cancelled touch must not open a note');
+        step('nebula_touch_cancel');
+      }
     } finally {
       await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: false });
       await cdp.detach();

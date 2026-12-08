@@ -110,6 +110,10 @@ test("absent projected coordinates are never picked, connected or included in a 
   assert.equal(pickedNode(projected, 80, 60, 160, 120), 1);
   assert.equal(clipEdge(projected, { from: 0, to: 1 }, 160, 120), null);
   assert.deepEqual(fitCamera([null], 160, 120), { scale: 1, x: 80, y: 60, yaw: 0, pitch: 0, distance: 1 });
+  const nearCamera = { ...camera, x: 80, y: 60, distance: 3 };
+  const behindCamera = projectScene([[0, 0, 4], [0, 0, 0]], nearCamera);
+  assert.equal(behindCamera[0].depth, -Infinity);
+  assert.equal(pickedNode(behindCamera, 80, 60, 160, 120), 1);
 });
 
 test("link density controls a bounded and monotone edge budget", () => {
@@ -166,6 +170,10 @@ test("clipped edges retain crossings through the viewport", () => {
   const clipped = clipEdge(positions([[-30, 50], [130, 50]]), edge(0, 1), 100, 100);
   assert.deepEqual(clipped, [[12, 50], [88, 50]]);
   assert.equal(clipEdge(positions([[-30, -30], [-10, -10]]), edge(0, 1), 100, 100), null);
+  assert.deepEqual(clipEdge(positions([[50, 130], [50, -30]]), edge(0, 1), 100, 100), [[50, 88], [50, 12]]);
+  assert.equal(clipEdge(positions([[5, -30], [5, 130]]), edge(0, 1), 100, 100), null);
+  assert.equal(clipEdge(positions([[-30, 11], [130, 11]]), edge(0, 1), 100, 23), null);
+  assert.deepEqual(clipEdge(positions([[-8, 20], [-8, 50]]), edge(0, 1), 100, 100, -9), [[-8, 20], [-8, 50]]);
 });
 
 test("drag release never picks even when it ends over a node", () => {

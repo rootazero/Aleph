@@ -43,24 +43,19 @@ export function fitViewport(points: ProjectedPoint[], width: number, height: num
   return { scale, x: width / 2 - ((left + right) / 2) * scale, y: height / 2 - ((top + bottom) / 2) * scale };
 }
 
-function rotatedPoint(point: Point3, cy: number, sy: number, cp: number, sp: number): { x: number; y: number; depth: number } {
-  const [x, y, z] = point;
-  const orbitX = x * cy + z * sy;
-  const orbitZ = z * cy - x * sy;
-  return { x: orbitX, y: y * cp - orbitZ * sp, depth: y * sp + orbitZ * cp };
-}
-
-function sceneDepthBound(points: Scene["points"]): number {
+export function sceneCameraDistance(points: Scene["points"]): number {
   let bound = 0;
   for (const point of points) {
-    if (point) bound = Math.max(bound, Math.hypot(point[0], point[1], point[2]));
+    if (!point) continue;
+    const radius = Math.hypot(...point);
+    if (Number.isFinite(radius)) bound = Math.max(bound, radius);
   }
-  return bound;
+  return Math.max(1, bound * 3);
 }
 
 function cameraDistance(points: Scene["points"], camera: Camera): number {
-  if (Number.isFinite(camera.distance) && camera.distance! > 0) return camera.distance!;
-  return Math.max(1, sceneDepthBound(points) * 3);
+  const distance = camera.distance ?? 0;
+  return Number.isFinite(distance) && distance > 0 ? distance : sceneCameraDistance(points);
 }
 
 export function projectScene(points: Scene["points"], camera: Camera): ProjectedPoint[] {
@@ -71,18 +66,19 @@ export function projectScene(points: Scene["points"], camera: Camera): Projected
   const sp = Math.sin(camera.pitch);
   return points.map((point) => {
     if (!point) return { x: NaN, y: NaN, depth: -Infinity };
-    const rotated = rotatedPoint(point, cy, sy, cp, sp);
-    const perspective = distance / (distance - rotated.depth);
-    return {
-      x: camera.x + rotated.x * camera.scale * perspective,
-      y: camera.y + rotated.y * camera.scale * perspective,
-      depth: rotated.depth,
-    };
+    const [x, y, z] = point;
+    const orbitX = x * cy + z * sy;
+    const orbitZ = z * cy - x * sy;
+    const depth = y * sp + orbitZ * cp;
+    const gap = distance - depth;
+    if (!(gap > 0)) return { x: NaN, y: NaN, depth: -Infinity };
+    const scale = camera.scale * (distance / gap);
+    return { x: camera.x + orbitX * scale, y: camera.y + (y * cp - orbitZ * sp) * scale, depth };
   });
 }
 
 export function fitCamera(points: Scene["points"], width: number, height: number, yaw = 0, pitch = 0): Camera {
-  const distance = Math.max(1, sceneDepthBound(points) * 3);
+  const distance = sceneCameraDistance(points);
   const rotated = projectScene(points, { x: 0, y: 0, scale: 1, yaw, pitch, distance });
   return { ...fitViewport(rotated, width, height), yaw, pitch, distance };
 }
@@ -192,6 +188,7 @@ export function clipEdge(points: ProjectedPoint[], edge: Edge, width: number, he
   if (!start || !end || start.depth === -Infinity || end.depth === -Infinity || width <= 0 || height <= 0) return null;
   const right = width - margin;
   const bottom = height - margin;
+  if (right < margin || bottom < margin) return null;
   if (start.x >= margin && start.x <= right && start.y >= margin && start.y <= bottom &&
       end.x >= margin && end.x <= right && end.y >= margin && end.y <= bottom) {
     return [[start.x, start.y], [end.x, end.y]];
@@ -200,11 +197,22 @@ export function clipEdge(points: ProjectedPoint[], edge: Edge, width: number, he
   const dy = end.y - start.y;
   let low = 0;
   let high = 1;
-  const tests: [number, number][] = [[-dx, start.x - margin], [dx, right - start.x], [-dy, start.y - margin], [dy, bottom - start.y]];
-  for (const [p, q] of tests) {
-    if (p === 0) { if (q < 0) return null; continue; }
-    const t = q / p;
-    if (p < 0) low = Math.max(low, t); else high = Math.min(high, t);
+  if (dx === 0) {
+    if (start.x < margin || start.x > right) return null;
+  } else {
+    const leftCrossing = (margin - start.x) / dx;
+    const rightCrossing = (right - start.x) / dx;
+    low = Math.max(low, Math.min(leftCrossing, rightCrossing));
+    high = Math.min(high, Math.max(leftCrossing, rightCrossing));
+    if (low > high) return null;
+  }
+  if (dy === 0) {
+    if (start.y < margin || start.y > bottom) return null;
+  } else {
+    const topCrossing = (margin - start.y) / dy;
+    const bottomCrossing = (bottom - start.y) / dy;
+    low = Math.max(low, Math.min(topCrossing, bottomCrossing));
+    high = Math.min(high, Math.max(topCrossing, bottomCrossing));
     if (low > high) return null;
   }
   return [[start.x + low * dx, start.y + low * dy], [start.x + high * dx, start.y + high * dy]];
@@ -216,93 +224,67 @@ export function drawSegment(pen: EdgePen, start: Point, end: Point, kind: string
   const dx = endX - x;
   const dy = endY - y;
   const lengthSquared = dx * dx + dy * dy;
-  const color = kind === "related_similarity"
-    ? surprising ? "#f9a8d4" : emphasized ? "#d8b4fe" : "#745c90"
-    : surprising && !emphasized ? "#f9a8d4" : emphasized ? "#7dd3fc" : "#3e506d";
+  const similarity = kind === "related_similarity";
+  const curve = pen.quadraticCurveTo ? control : undefined;
+  let startX = x;
+  let startY = y;
+  let tipX = endX;
+  let tipY = endY;
+  let controlX = curve?.[0] ?? 0;
+  let controlY = curve?.[1] ?? 0;
+  let ux = 0;
+  let uy = 0;
 
-  if (kind === "related_similarity") {
-    pen.strokeStyle = color;
-    pen.beginPath();
-    pen.moveTo(x, y);
-    if (control && pen.quadraticCurveTo) pen.quadraticCurveTo(control[0], control[1], endX, endY);
-    else pen.lineTo(endX, endY);
-    pen.stroke();
-    return;
+  if (!similarity && curve) {
+    const controlDx = controlX - x;
+    const controlDy = controlY - y;
+    if (lengthSquared < 100) {
+      const visible = lengthSquared === 0
+        ? controlDx * controlDx + controlDy * controlDy > 0.25
+        : (dx * controlDy - dy * controlDx) ** 2 > 0.25 * lengthSquared;
+      if (!visible) return;
+    } else {
+      const tangentX = endX - controlX;
+      const tangentY = endY - controlY;
+      const tangentLength = Math.hypot(tangentX, tangentY);
+      if (tangentLength > 0) {
+        const t = 1 - Math.min(0.3, ARROW_TIP_GAP / (2 * tangentLength));
+        const inverse = 1 - t;
+        const arrowX = inverse * controlDx + t * tangentX;
+        const arrowY = inverse * controlDy + t * tangentY;
+        const arrowLength = Math.hypot(arrowX, arrowY);
+        if (arrowLength > 0) {
+          ux = arrowX / arrowLength;
+          uy = arrowY / arrowLength;
+          tipX = inverse * inverse * x + 2 * inverse * t * controlX + t * t * endX;
+          tipY = inverse * inverse * y + 2 * inverse * t * controlY + t * t * endY;
+          controlX = x + t * controlDx;
+          controlY = y + t * controlDy;
+        }
+      }
+    }
+  } else if (!similarity) {
+    if (lengthSquared < 100) return;
+    const length = Math.sqrt(lengthSquared);
+    ux = dx / length;
+    uy = dy / length;
+    startX -= uy * 2;
+    startY += ux * 2;
+    tipX -= ux * 6 + uy * 2;
+    tipY -= uy * 6 - ux * 2;
   }
 
-  if (!control || !pen.quadraticCurveTo) {
-    if (lengthSquared < 100) return;
-    const length = Math.hypot(dx, dy);
-    const ux = dx / length;
-    const uy = dy / length;
-    const tipX = endX - ux * 6 - uy * 2;
-    const tipY = endY - uy * 6 + ux * 2;
-    pen.strokeStyle = color;
-    pen.beginPath();
-    pen.moveTo(x - uy * 2, y + ux * 2);
-    pen.lineTo(tipX, tipY);
+  pen.strokeStyle = similarity
+    ? surprising ? "#f9a8d4" : emphasized ? "#d8b4fe" : "#745c90"
+    : surprising && !emphasized ? "#f9a8d4" : emphasized ? "#7dd3fc" : "#3e506d";
+  pen.beginPath();
+  pen.moveTo(startX, startY);
+  if (curve) pen.quadraticCurveTo?.(controlX, controlY, tipX, tipY);
+  else pen.lineTo(tipX, tipY);
+  if (ux !== 0 || uy !== 0) {
     pen.moveTo(tipX - ux * 5 - uy * 2, tipY - uy * 5 + ux * 2);
     pen.lineTo(tipX, tipY);
     pen.lineTo(tipX - ux * 5 + uy * 2, tipY - uy * 5 - ux * 2);
-    pen.stroke();
-    return;
   }
-
-  const controlX = control[0];
-  const controlY = control[1];
-  const controlDx = controlX - x;
-  const controlDy = controlY - y;
-  const isVisibleCurve = lengthSquared === 0
-    ? controlDx * controlDx + controlDy * controlDy > 0.25
-    : (dx * controlDy - dy * controlDx) ** 2 > 0.25 * lengthSquared;
-  const tangentX = endX - controlX;
-  const tangentY = endY - controlY;
-  const tangentSquared = tangentX * tangentX + tangentY * tangentY;
-  if (lengthSquared < 100) {
-    if (!isVisibleCurve) return;
-    pen.strokeStyle = color;
-    pen.beginPath();
-    pen.moveTo(x, y);
-    pen.quadraticCurveTo(controlX, controlY, endX, endY);
-    pen.stroke();
-    return;
-  }
-  if (tangentSquared === 0) {
-    pen.strokeStyle = color;
-    pen.beginPath();
-    pen.moveTo(x, y);
-    pen.quadraticCurveTo(controlX, controlY, endX, endY);
-    pen.stroke();
-    return;
-  }
-
-  const tangentLength = Math.sqrt(tangentSquared);
-  const t = 1 - Math.min(0.3, ARROW_TIP_GAP / (2 * tangentLength));
-  const inverse = 1 - t;
-  const tipX = inverse * inverse * x + 2 * inverse * t * controlX + t * t * endX;
-  const tipY = inverse * inverse * y + 2 * inverse * t * controlY + t * t * endY;
-  const curveControlX = x + t * controlDx;
-  const curveControlY = y + t * controlDy;
-  const arrowX = inverse * controlDx + t * tangentX;
-  const arrowY = inverse * controlDy + t * tangentY;
-  const arrowLengthSquared = arrowX * arrowX + arrowY * arrowY;
-  if (arrowLengthSquared === 0) {
-    pen.strokeStyle = color;
-    pen.beginPath();
-    pen.moveTo(x, y);
-    pen.quadraticCurveTo(controlX, controlY, endX, endY);
-    pen.stroke();
-    return;
-  }
-  const arrowLength = Math.sqrt(arrowLengthSquared);
-  const ux = arrowX / arrowLength;
-  const uy = arrowY / arrowLength;
-  pen.strokeStyle = color;
-  pen.beginPath();
-  pen.moveTo(x, y);
-  pen.quadraticCurveTo(curveControlX, curveControlY, tipX, tipY);
-  pen.moveTo(tipX - ux * 5 - uy * 2, tipY - uy * 5 + ux * 2);
-  pen.lineTo(tipX, tipY);
-  pen.lineTo(tipX - ux * 5 + uy * 2, tipY - uy * 5 - ux * 2);
   pen.stroke();
 }
