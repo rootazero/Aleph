@@ -12,6 +12,7 @@
 #   ./qa/context_slim/run.sh history     # replay deterministic turns and measure arrival at the mock
 #   ./qa/context_slim/run.sh fold        # compact and reopen the live prompt after restart
 #   ./qa/context_slim/run.sh usage       # stream cache usage, then read durable traces and diagnostics
+#   QA_USAGE_ZERO_READS=1 …                 # explicit zero cache reads with no write counter
 #
 #   KEEP=1 ./qa/context_slim/run.sh replay   # keep the scratch dir for post-mortem
 #   SKIP_BUILD=1 …                           # use the already-built aleph-server

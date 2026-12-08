@@ -252,9 +252,9 @@ class Handler(BaseHTTPRequestHandler):
         initial_usage = {"input_tokens": 50, "output_tokens": 1}
         final_usage = {"output_tokens": 12}
         if ARGS.scenario == "usage" and body.get("tools"):
-            usage_case = re.findall(r"QA usage (read|creation|unreported):", json.dumps(msgs))[-1]
-            if usage_case == "read":
-                initial_usage["cache_read_input_tokens"] = 150
+            usage_case = re.findall(r"QA usage (read|zero|creation|unreported):", json.dumps(msgs))[-1]
+            if usage_case in {"read", "zero"}:
+                initial_usage["cache_read_input_tokens"] = 150 if usage_case == "read" else 0
             elif usage_case == "creation":
                 initial_usage["cache_creation_input_tokens"] = 150
             else:

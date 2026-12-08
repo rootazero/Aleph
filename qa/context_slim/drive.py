@@ -606,7 +606,9 @@ async def fold_restart():
 
 async def usage():
     """Verify provider cache fields from SSE through durable traces and doctor."""
-    cases = ["read"] * 6 + ["creation"] * 5 + ["unreported"]
+    zeros = os.environ.get("QA_USAGE_ZERO_READS") == "1"
+    read_case, read_count = ("zero", 10) if zeros else ("read", 6)
+    cases = [read_case] * read_count + ["creation"] * 5 + ["unreported"]
     async with websockets.connect(URL, max_size=None) as ws:
         await connect(ws, "qa-context-usage")
         key = None
@@ -628,12 +630,18 @@ async def usage():
         )]
     totals = [(r["input_tokens"], r["output_tokens"], r["cache_read_tokens"],
                r["cache_creation_tokens"]) for r in observed]
-    check(totals == [(50, 12, 150, None)] * 6 + [(50, 12, None, 150)] * 5,
+    read_tokens = 0 if zeros else 150
+    check(totals == [(50, 12, read_tokens, None)] * read_count + [(50, 12, None, 150)] * 5,
           "durable usage preserves cache writes, observed reads, and absent usage", str(totals))
     cache = findings.get("core/cache-hit-rate", {})
-    check(cache.get("title") == "Not enough cache-active calls"
-          and cache.get("detail", "").startswith("6 cache-reporting call(s)"),
-          "cache diagnostics count only observed reads in the measured rate", str(cache))
+    if zeros:
+        check(cache.get("severity") == "warning" and "0%" in cache.get("title", "")
+              and cache.get("detail", "").startswith("across 10 cache-reporting calls"),
+              "cache diagnostics include explicit zero without a write count", str(cache))
+    else:
+        check(cache.get("title") == "Not enough cache-active calls"
+              and cache.get("detail", "").startswith("6 cache-reporting call(s)"),
+              "cache diagnostics count only observed reads in the measured rate", str(cache))
     folds = findings.get("core/fold-economics", {})
     check(folds.get("title") == "No folds to judge in the last 24h",
           "fold diagnostics find no measured folds in this fixture", str(folds))
