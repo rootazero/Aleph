@@ -2,6 +2,8 @@
 
 历史行为以 `4cc118298a232ae0f442c85806f3aec70f9b0106` 为准，实施前的 NSH 对照基点是 `6ce5b311118ac0b0eefbb834de93a005228a990e`。当前 NSH 模块由 Core 的 Capability 和项目房间授权挂载。 / Historical behavior comes from `4cc118298a232ae0f442c85806f3aec70f9b0106`. The pre-change NSH baseline is `6ce5b311118ac0b0eefbb834de93a005228a990e`. Core Capability and project-room authorization govern the mounted NSH modules.
 
+Chat 的旧版「清除」指清除输入草稿并保留附件。本轮验收时的 NSH 只有「清空对话记录」，两个操作的补齐见第二轮记录。 / In historical Chat, Clear erased the draft text and retained attachments. At the time of this audit, NSH offered Clear conversation history. The second pass covers both actions. [Chat 第二轮验收 / Second-pass Chat verification](2026-12-08-nsh-chat-restoration-pass2-verification.md)
+
 | 区域 / Area | 历史交互 / Historical workflow | 当前入口与核对 / Current path and checks |
 | --- | --- | --- |
 | Chat 输入框 / Composer | 两行输入栏、向上档位菜单、轻点语音与长按听写、导出和清空。 / Two-row composer, upward policy menus, tap for voice or hold for dictation, export and clear. | 共享宽屏 NSH 输入栏。macOS 与 Chromium 已回放档位菜单及发送，语音长按与连续录制使用 NSH 测试夹具。 / Native and Chromium replayed the anchored menu and send. The NSH fixture exercised hold-to-dictate and consecutive recordings. [Chat 首批验收 / Composer receipt](2026-12-07-nsh-chat-composer-verification.md) |
