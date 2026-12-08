@@ -1529,7 +1529,15 @@ Desktop IPC 和 Web 共用 V1 方法表。目录与生命周期使用 `teams.lis
 
 任务写入使用 `teams.update_task`、`teams.task.{pause,resume,retry,skip}` 与 `teams.workflow.{approve_step,reject_step}`。Panel 写入附带 V1 幂等键。Web Gateway 可通过 `gateway.require_idempotency_key` 强制校验。回放以 `teams.task.journal.list` 标记列表行，以 `teams.task.trace` 读取选中任务的活动、产物和退出日志，Core 检查资源可见性。V1 `team.changed` 仅提示客户端重新读取已授权团队目录，事件载荷为空。任务事件 `team.<id>.task.*` 仍按团队接收权限准入。 / Task writes use `teams.update_task`, `teams.task.{pause,resume,retry,skip}` and `teams.workflow.{approve_step,reject_step}`. The Panel supplies V1 idempotency keys for writes. The Web Gateway can require them through `gateway.require_idempotency_key`. Replay marks list rows with `teams.task.journal.list` and reads the selected task's activity, artifacts, and exit journal with `teams.task.trace`, under Core resource authorization. V1 `team.changed` carries an empty payload and prompts clients to refresh their authorized directory. Task events under `team.<id>.task.*` are admitted using team access.
 
-[V1 admission](../../src/gateway/server/connection/mod.rs) · [Template Capability adapter](../../src/gateway/handlers/tools_invoke.rs) · [Task observation](../../src/gateway/handlers/observation.rs)
+`teams.create_from_roster` 接收 `{leader_id, member_ids, team_name?, idempotency_key}` 并返回 `{team_id}`。Core 校验连接主体、Capability 和各 Agent 的运行准入，原子写入团队和成员，再广播 `team.changed`。空组名启用首条消息自动命名。 / `teams.create_from_roster` accepts `{leader_id, member_ids, team_name?, idempotency_key}` and returns `{team_id}`. Core checks the connected principal, the capability, and run admission for every agent. It commits the team and memberships before broadcasting `team.changed`. A blank name enables first-message naming.
+
+`teams.chat.thread` 返回已授权团队的任务和持久化交付物。Chat 右栏和独立工作区共用这个只读方法。 / `teams.chat.thread` returns tasks and committed deliverables for an authorized team. The Chat right pane and the standalone workspace share this read method.
+
+[V1 admission](../../src/gateway/server/connection/mod.rs) · [Team creation Capability adapter](../../src/gateway/handlers/tools_invoke.rs) · [Team thread](../../src/gateway/handlers/teams/tasks.rs) · [Task observation](../../src/gateway/handlers/observation.rs)
+
+### Chat queued drafts / Chat 排队草稿
+
+`chat.queue.withdraw` 接收 `session_key`、`run_id`、`action` 和幂等键。只有条目仍在等待且归当前主体时，`remove` 才会移除，`edit` 才会保留完整草稿并撤回。`chat.history.recoverable_drafts` 列出当前主体的待领取项。`chat.queue.recovery.read` 按偏移返回 Base64 分段，每段解码后最多 48 KiB。Panel 将完整草稿放回输入框后调用 `chat.queue.recovery.ack`。待领取条目在同一个 Core 进程内可以重连读取。 / `chat.queue.withdraw` takes `session_key`, `run_id`, `action`, and an idempotency key. `remove` withdraws a waiting entry that belongs to the caller. `edit` saves the full draft before withdrawing it. `chat.history.recoverable_drafts` lists recoveries for the caller. `chat.queue.recovery.read` returns Base64 chunks by byte offset with at most 48 KiB of decoded bytes each. Panel calls `chat.queue.recovery.ack` after restoring the complete draft. Pending recoveries survive reconnects to the same Core process. [Queue recovery](../../src/gateway/busy_queue/recovery.rs) · [Chat handlers](../../src/gateway/handlers/chat.rs)
 
 ### Current source-owned Generic Gateway capability read/lease slice / 当前源所有 Generic Gateway capability read/lease 切片（2026-10-30）
 
