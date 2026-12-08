@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 
+use aleph_sandbox_provider_ipc::{ExecutionMode, PreflightBlocker, PreflightOutcome};
 use async_trait::async_trait;
 use tracing::debug;
 
@@ -84,6 +85,16 @@ impl WindowsSandboxDriver {
         Self {
             options,
             deny_read_globs,
+        }
+    }
+
+    fn disabled_requirement(&self) -> Option<(PreflightBlocker, &'static str)> {
+        if self.options.require_app_container && !self.options.use_app_container {
+            Some((PreflightBlocker::AppContainerDisabled, "require_app_container"))
+        } else if self.options.require_restricted_token && !self.options.use_restricted_token {
+            Some((PreflightBlocker::RestrictedTokenDisabled, "require_restricted_token"))
+        } else {
+            None
         }
     }
 
@@ -210,11 +221,25 @@ impl OsSandboxDriverTrait for WindowsSandboxDriver {
         cfg!(target_os = "windows")
     }
 
+    fn mode_preflight(&self, _mode: ExecutionMode) -> PreflightOutcome {
+        // The token and Job Object checks happen during native launch.
+        self.disabled_requirement().map_or(PreflightOutcome::Unknown, |(blocker, _)| {
+            PreflightOutcome::Blocked(blocker)
+        })
+    }
+
     fn profile_for(
         &self,
         capabilities: &SandboxCapabilities,
         cwd: &Path,
     ) -> Result<OsSandboxProfile, SandboxError> {
+        if let Some((_, feature)) = self.disabled_requirement() {
+            return Err(SandboxError::UnsupportedPolicy {
+                platform: self.platform(),
+                feature: feature.into(),
+                reason: "the required isolation option is disabled".into(),
+            });
+        }
         let policy = SandboxPolicy::from(capabilities);
         let contents = self.generate_profile(&policy, cwd)?;
         // SP-3a/SP-6: serialize the WindowsInitPolicy so run() can wrap
@@ -446,6 +471,9 @@ impl OsSandboxDriverTrait for WindowsSandboxDriver {
                         "failed to assign process to job object: {e}{detail}"
                     )));
                 }
+                if let Some(control) = lifecycle {
+                    control.observe_native(aleph_sandbox_provider_ipc::NativeExecutionEvidence::WindowsLauncherJobAssigned);
+                }
             }
 
             // `_job` is kept alive across the await: its Drop closes the
@@ -627,6 +655,21 @@ struct ParsedProfile {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn required_windows_isolation_cannot_be_disabled() {
+        for (options, blocker, feature) in [
+            (WindowsSandboxOptions { use_app_container: false, require_app_container: true, ..Default::default() }, PreflightBlocker::AppContainerDisabled, "require_app_container"),
+            (WindowsSandboxOptions { use_restricted_token: false, require_restricted_token: true, ..Default::default() }, PreflightBlocker::RestrictedTokenDisabled, "require_restricted_token"),
+        ] {
+            let driver = WindowsSandboxDriver::with_options(options);
+            assert_eq!(driver.mode_preflight(ExecutionMode::Foreground), PreflightOutcome::Blocked(blocker));
+            assert!(matches!(
+                driver.profile_for(&SandboxCapabilities::strict(), Path::new(".")),
+                Err(SandboxError::UnsupportedPolicy { feature: reported, .. }) if reported == feature
+            ));
+        }
+    }
 
     /// Launcher, handle-derived identity and WFP confinement are all still
     /// unproven on this host, so preflight refuses (typed) before any spawn.

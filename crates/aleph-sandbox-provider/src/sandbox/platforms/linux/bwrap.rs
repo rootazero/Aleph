@@ -111,10 +111,6 @@ impl BubblewrapDriver {
         self
     }
 
-    fn find_bwrap(&self) -> Option<PathBuf> {
-        aleph_sandbox_provider_ipc::platform::find_bwrap()
-    }
-
     fn check_wsl(&self) {
         if is_wsl() {
             match wsl_version() {
@@ -148,7 +144,7 @@ impl BubblewrapDriver {
         // is insufficient (the walk can be truncated, skips unreadable trees
         // and platform defaults, and misses names created or symlinked after
         // the snapshot). Refuse rather than run with the floor dropped.
-        if !self.deny_read_globs.is_empty() {
+        if self.configured_policy_blocker().is_some() {
             return Err(SandboxError::UnsupportedPolicy {
                 platform: "linux/bwrap",
                 feature: "deny_read_globs".into(),
@@ -550,7 +546,12 @@ impl OsSandboxDriverTrait for BubblewrapDriver {
     }
 
     fn is_supported(&self) -> bool {
-        self.find_bwrap().is_some()
+        aleph_sandbox_provider_ipc::platform::find_bwrap().is_some()
+    }
+
+    fn configured_policy_blocker(&self) -> Option<aleph_sandbox_provider_ipc::PreflightBlocker> {
+        (!self.deny_read_globs.is_empty())
+            .then_some(aleph_sandbox_provider_ipc::PreflightBlocker::DenyReadGlobs)
     }
 
     fn profile_for(
@@ -627,8 +628,7 @@ impl OsSandboxDriverTrait for BubblewrapDriver {
         max_output_bytes: usize,
         lifecycle: Option<&crate::sandbox::shell_lifecycle::ShellLifecycle>,
     ) -> Result<SandboxOutput, SandboxError> {
-        let bwrap_path = self
-            .find_bwrap()
+        let bwrap_path = aleph_sandbox_provider_ipc::platform::find_bwrap()
             .ok_or_else(|| SandboxError::ExecutionFailed("bubblewrap (bwrap) not found".into()))?;
 
         let mut bwrap_args: Vec<String> = profile.contents.lines().map(|s| s.to_string()).collect();
@@ -692,6 +692,19 @@ impl OsSandboxDriverTrait for BubblewrapDriver {
         } else {
             None
         };
+        let receipt = if init_binary.is_some()
+            && lifecycle.is_some_and(|control| control.observes_native())
+        {
+            use std::os::unix::net::UnixDatagram;
+            UnixDatagram::pair()
+                .and_then(|(reader, writer)| {
+                    reader.set_nonblocking(true)?;
+                    Ok((reader, writer))
+                })
+                .ok()
+        } else {
+            None
+        };
 
         debug!(
             "running bubblewrap with {} profile arguments",
@@ -709,9 +722,12 @@ impl OsSandboxDriverTrait for BubblewrapDriver {
         // Otherwise fall back to direct exec (matches pre-SP-2 behavior).
         match init_policy_json {
             Some(policy) => {
-                cmd.arg("/aleph-sandbox-init")
-                    .arg("sandbox-init")
-                    .arg("--policy")
+                use std::os::fd::AsRawFd as _;
+                cmd.arg("/aleph-sandbox-init").arg("sandbox-init");
+                if let Some((_, writer)) = &receipt {
+                    cmd.arg("--receipt-fd").arg(writer.as_raw_fd().to_string());
+                }
+                cmd.arg("--policy")
                     .arg(policy)
                     .arg("--")
                     .arg(program)
@@ -736,13 +752,18 @@ impl OsSandboxDriverTrait for BubblewrapDriver {
 
         if let Some(binary) = &init_binary {
             use std::os::fd::AsRawFd;
-            let fd = binary.as_raw_fd();
-            // SAFETY: the descriptor remains owned through spawn and the
-            // child callback only clears CLOEXEC on its inherited copy.
+            let descriptors = [
+                Some(binary.as_raw_fd()),
+                receipt.as_ref().map(|(_, writer)| writer.as_raw_fd()),
+            ];
+            // SAFETY: Both descriptors remain owned through spawn. The forked
+            // child clears CLOEXEC only on these explicitly transferred copies.
             unsafe {
                 cmd.pre_exec(move || {
-                    if libc::fcntl(fd, libc::F_SETFD, 0) == -1 {
-                        return Err(std::io::Error::last_os_error());
+                    for fd in descriptors.into_iter().flatten() {
+                        if libc::fcntl(fd, libc::F_SETFD, 0) == -1 {
+                            return Err(std::io::Error::last_os_error());
+                        }
                     }
                     Ok(())
                 });
@@ -801,6 +822,7 @@ impl OsSandboxDriverTrait for BubblewrapDriver {
             Some(control) => control.spawn(spawn),
             None => spawn(),
         }?;
+        let receipt_reader = receipt.map(|(reader, _writer)| reader);
 
         // `_cgroup_scope` is kept alive across the await so its Drop —
         // which rmdir's the cgroup directory — only fires after the
@@ -808,7 +830,23 @@ impl OsSandboxDriverTrait for BubblewrapDriver {
         if let Some(control) = lifecycle {
             control.ready().await;
         }
-        run_child_with_drain(child, stdin, timeout, max_output_bytes, lifecycle).await
+        let result = run_child_with_drain(child, stdin, timeout, max_output_bytes, lifecycle).await;
+        if let (Some(control), Some(reader)) = (lifecycle, receipt_reader) {
+            use aleph_sandbox_provider_ipc::{LandlockState, NativeExecutionEvidence};
+            let mut record = [0; 2];
+            if reader.recv(&mut record).ok() == Some(1) {
+                let state = match record[0] {
+                    1 => Some(LandlockState::Full),
+                    2 => Some(LandlockState::Partial),
+                    3 => Some(LandlockState::Unavailable),
+                    _ => None,
+                };
+                if let Some(state) = state {
+                    control.observe_native(NativeExecutionEvidence::LinuxLandlock(state));
+                }
+            }
+        }
+        result
     }
 }
 

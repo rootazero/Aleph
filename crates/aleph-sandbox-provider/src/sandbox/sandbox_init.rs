@@ -341,6 +341,8 @@ fn rewrite_proxy_env_value(proxy_url: &str, local_port: u16) -> Option<String> {
 #[cfg(target_os = "linux")]
 #[allow(clippy::print_stderr, clippy::exit)]
 pub fn run_init(args: Vec<String>) -> ! {
+    use std::io::Write as _;
+    use std::os::fd::{AsRawFd as _, FromRawFd as _};
     use std::os::unix::process::CommandExt as _;
     use std::process::Command;
 
@@ -351,6 +353,15 @@ pub fn run_init(args: Vec<String>) -> ! {
             std::process::exit(66);
         }
     };
+
+    let receipt = parsed.receipt_fd.and_then(|fd| {
+        // SAFETY: The dedicated descriptor is transferred by the provider to
+        // this init process. Setting CLOEXEC also verifies that it is open.
+        // rust-doctor-disable-next-line unsafe-block-audit
+        (unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } == 0)
+            // rust-doctor-disable-next-line unsafe-block-audit
+            .then(|| unsafe { std::fs::File::from_raw_fd(fd) })
+    });
 
     // PR_SET_NO_NEW_PRIVS is required before seccomp arms safely (else
     // setuid binaries we exec could regain privileges). Cheap, idempotent.
@@ -367,25 +378,37 @@ pub fn run_init(args: Vec<String>) -> ! {
     // leaves the trusted bridge unrestricted while the target still inherits
     // the full landlock+seccomp lockdown. No-op when the env var is absent
     // (NetworkPolicy other than proxied AllowHosts).
-    if let Err(e) = activate_proxy_routes_from_env() {
+    if let Err(e) = activate_proxy_routes_from_env(receipt.as_ref().map(|file| file.as_raw_fd())) {
         eprintln!("aleph sandbox-init: proxy route bridge activation failed: {e}");
         std::process::exit(68);
     }
 
-    if let Err(e) = apply_landlock(&parsed.policy) {
-        if parsed.policy.require_landlock {
+    let landlock = match apply_landlock(&parsed.policy) {
+        Ok(state) => state,
+        Err(e) if parsed.policy.require_landlock => {
             eprintln!("aleph sandbox-init: landlock required but unavailable: {e}");
             std::process::exit(64);
         }
-        eprintln!(
-            "aleph sandbox-init: landlock unavailable on this kernel ({e}); \
-             continuing with bwrap+seccomp only"
-        );
-    }
+        Err(e) => {
+            eprintln!("aleph sandbox-init: landlock unavailable on this kernel ({e}); continuing with bwrap+seccomp only");
+            aleph_sandbox_provider_ipc::LandlockState::Unavailable
+        }
+    };
 
     if let Err(e) = apply_seccomp(&parsed.policy) {
         eprintln!("aleph sandbox-init: seccomp filter rejected: {e}");
         std::process::exit(65);
+    }
+
+    if let Some(mut receipt) = receipt {
+        use aleph_sandbox_provider_ipc::LandlockState;
+        let record = match landlock {
+            LandlockState::Full => 1,
+            LandlockState::Partial => 2,
+            LandlockState::Unavailable => 3,
+        };
+        // The write end is closed before the target can execute.
+        let _ = receipt.write_all(&[record]);
     }
 
     let mut cmd = Command::new(&parsed.target);
@@ -413,16 +436,18 @@ pub fn run_init(_args: Vec<String>) -> ! {
 #[derive(Debug)]
 struct ParsedInitArgs {
     policy: LinuxInitPolicy,
+    receipt_fd: Option<i32>,
     target: String,
     target_args: Vec<String>,
 }
 
-/// argv layout: `[--policy <json> -- <target> <target-args...>]`.
+/// argv layout: `[--receipt-fd <fd>] --policy <json> -- <target> <target-args...>`.
 /// (The leading `sandbox-init` subcommand name is stripped by the CLI
 /// dispatcher before calling `run_init`.)
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn parse_init_args(args: &[String]) -> Result<ParsedInitArgs, String> {
     let mut policy_json: Option<&str> = None;
+    let mut receipt_fd = None;
     let mut i = 0;
     while let Some(arg) = args.get(i) {
         match arg.as_str() {
@@ -431,6 +456,15 @@ fn parse_init_args(args: &[String]) -> Result<ParsedInitArgs, String> {
                     .get(i + 1)
                     .ok_or_else(|| "--policy requires a value".to_string())?;
                 policy_json = Some(v.as_str());
+                i += 2;
+            }
+            "--receipt-fd" if receipt_fd.is_none() => {
+                receipt_fd = Some(
+                    args.get(i + 1)
+                        .and_then(|value| value.parse().ok())
+                        .filter(|fd| *fd >= 3)
+                        .ok_or_else(|| "invalid --receipt-fd".to_string())?,
+                );
                 i += 2;
             }
             "--" => {
@@ -453,6 +487,7 @@ fn parse_init_args(args: &[String]) -> Result<ParsedInitArgs, String> {
 
     Ok(ParsedInitArgs {
         policy,
+        receipt_fd,
         target,
         target_args,
     })
@@ -476,7 +511,7 @@ fn set_no_new_privs() -> Result<(), std::io::Error> {
 /// loopback port, rewrites each listed proxy env var to that port, then strips
 /// the spec var so the untrusted target never sees the routing internals.
 #[cfg(target_os = "linux")]
-fn activate_proxy_routes_from_env() -> std::io::Result<()> {
+fn activate_proxy_routes_from_env(receipt_fd: Option<i32>) -> std::io::Result<()> {
     use crate::sandbox::proxy::{ProxyRouteSpec, PROXY_ROUTE_SPEC_ENV};
 
     let Ok(raw) = std::env::var(PROXY_ROUTE_SPEC_ENV) else {
@@ -489,7 +524,7 @@ fn activate_proxy_routes_from_env() -> std::io::Result<()> {
         )
     })?;
 
-    let local_port = spawn_local_bridge(&spec.uds_path)?;
+    let local_port = spawn_local_bridge(&spec.uds_path, receipt_fd)?;
 
     for key in &spec.env_keys {
         // The pre-rewrite value points at the (unreachable-from-netns) host
@@ -520,7 +555,7 @@ fn activate_proxy_routes_from_env() -> std::io::Result<()> {
 /// `execvp` (it is a separate process) and dies with us via `PR_SET_PDEATHSIG`.
 /// Safe because `sandbox-init` is single-threaded at this point.
 #[cfg(target_os = "linux")]
-fn spawn_local_bridge(uds_path: &std::path::Path) -> std::io::Result<u16> {
+fn spawn_local_bridge(uds_path: &std::path::Path, receipt_fd: Option<i32>) -> std::io::Result<u16> {
     use std::fs::File;
     use std::io::Read as _;
     use std::os::fd::FromRawFd as _;
@@ -539,7 +574,7 @@ fn spawn_local_bridge(uds_path: &std::path::Path) -> std::io::Result<u16> {
     if pid == 0 {
         // Child: close the read end, run the bridge forever. Any failure →
         // _exit(1) so the parent's read_exact sees EOF and surfaces an error.
-        if close_fd(read_fd).is_err() {
+        if close_fd(read_fd).is_err() || receipt_fd.is_some_and(|fd| close_fd(fd).is_err()) {
             // SAFETY: `_exit` terminates the child without running destructors.
             // rust-doctor-disable-next-line unsafe-block-audit
             unsafe { libc::_exit(1) };
@@ -676,7 +711,10 @@ fn set_parent_death_signal() -> std::io::Result<()> {
 
 #[cfg(target_os = "linux")]
 // rust-doctor-disable-next-line high-cyclomatic-complexity
-fn apply_landlock(policy: &LinuxInitPolicy) -> Result<(), String> {
+fn apply_landlock(
+    policy: &LinuxInitPolicy,
+) -> Result<aleph_sandbox_provider_ipc::LandlockState, String> {
+    use aleph_sandbox_provider_ipc::LandlockState;
     use landlock::{
         Access, AccessFs, CompatLevel, Compatible, PathBeneath, PathFd, RestrictionStatus, Ruleset,
         RulesetAttr, RulesetCreatedAttr, RulesetStatus, ABI,
@@ -748,7 +786,7 @@ fn apply_landlock(policy: &LinuxInitPolicy) -> Result<(), String> {
         .map_err(|e| format!("restrict_self: {e}"))?;
     match status.ruleset {
         RulesetStatus::NotEnforced => {
-            return Err("landlock kernel-side enforcement returned NotEnforced".into());
+            Err("landlock kernel-side enforcement returned NotEnforced".into())
         }
         RulesetStatus::PartiallyEnforced => {
             // BestEffort downgraded some access bits because the running
@@ -759,12 +797,13 @@ fn apply_landlock(policy: &LinuxInitPolicy) -> Result<(), String> {
                 "landlock partially enforced (kernel ABI < V5); \
                  confinement active at the highest supported level"
             );
+            Ok(LandlockState::Partial)
         }
         RulesetStatus::FullyEnforced => {
             tracing::debug!("landlock fully enforced at ABI V5");
+            Ok(LandlockState::Full)
         }
     }
-    Ok(())
 }
 
 #[cfg(target_os = "linux")]

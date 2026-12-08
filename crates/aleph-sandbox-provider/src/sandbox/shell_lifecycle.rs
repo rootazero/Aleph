@@ -1,9 +1,11 @@
 use std::sync::{
     atomic::{AtomicU8, Ordering},
-    Mutex,
+    Mutex, OnceLock,
 };
 
-use aleph_sandbox_provider_ipc::{queue::Outbound, ExecutionId, SandboxEvent};
+use aleph_sandbox_provider_ipc::{
+    queue::Outbound, ExecutionId, NativeExecutionEvidence, SandboxEvent,
+};
 use tokio_util::sync::CancellationToken;
 
 use super::SandboxError;
@@ -18,6 +20,7 @@ const CANCELLED_BEFORE_SPAWN: u8 = 5;
 pub struct Reports {
     pub id: ExecutionId,
     pub deadline: tokio::time::Instant,
+    pub observe_native: bool,
     pub out: Outbound<SandboxEvent>,
     pub disconnected: CancellationToken,
     #[cfg(target_os = "linux")]
@@ -34,6 +37,7 @@ pub struct ShellLifecycle {
     spawn_fence: Mutex<()>,
     phase: AtomicU8,
     reports: Option<Reports>,
+    native: OnceLock<NativeExecutionEvidence>,
     #[cfg(target_os = "linux")]
     input_closed: CancellationToken,
 }
@@ -44,6 +48,22 @@ impl ShellLifecycle {
             reports: Some(reports),
             ..Self::default()
         }
+    }
+
+    pub fn observes_native(&self) -> bool {
+        self.reports
+            .as_ref()
+            .is_some_and(|reports| reports.observe_native)
+    }
+
+    pub fn observe_native(&self, evidence: NativeExecutionEvidence) {
+        if self.observes_native() {
+            let _ = self.native.set(evidence);
+        }
+    }
+
+    pub fn native_evidence(&self) -> Option<NativeExecutionEvidence> {
+        self.native.get().copied()
     }
 
     pub fn request_cancel(&self) {
