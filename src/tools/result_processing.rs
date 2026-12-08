@@ -411,7 +411,7 @@ pub fn apply_result_budget(
         let (footer, persisted_path) =
             recovery_footer_for(store, tool_call_id, tool_name, full, budget, recovery)
                 .unwrap_or_else(|| (NO_RECOVERY_NOTE.to_string(), None));
-        let body = fit_footer(text, &footer, budget, distill_or_truncate);
+        let body = fit_footer(text, &footer, budget, distill_or_truncate, true);
         return ProcessedResult {
             tokens_in_context: estimate_tokens_smart(&body),
             text: body,
@@ -435,14 +435,14 @@ pub fn apply_result_budget(
         // For opaque output only use the error digest. Fenced output keeps the
         // original text inside its fence, so no digest is emitted above it.
         let composed = match original {
-            Some(_) => fit_footer(text, &footer, budget, distill_or_truncate),
+            Some(_) => fit_footer(text, &footer, budget, distill_or_truncate, true),
             None => {
                 let preview = if rendered.fenced {
                     String::new()
                 } else {
                     inline_error_digest(&rendered.text, Some(budget)).unwrap_or_default()
                 };
-                fit_footer(&preview, &footer, budget, truncate_with_budget)
+                fit_footer(&preview, &footer, budget, truncate_with_budget, true)
             }
         };
         return ProcessedResult {
@@ -452,7 +452,7 @@ pub fn apply_result_budget(
         };
     }
 
-    let truncated = fit_footer(text, NO_RECOVERY_NOTE, budget, distill_or_truncate);
+    let truncated = fit_footer(text, NO_RECOVERY_NOTE, budget, distill_or_truncate, false);
     let tokens_after = estimate_tokens_smart(&truncated);
     ProcessedResult {
         text: truncated,
@@ -558,16 +558,18 @@ fn bounded_around_footer(text: &str, span: std::ops::Range<usize>, budget: usize
         footer,
         budget,
         truncate_with_budget,
+        false,
     )
 }
 
-/// Keep the result and footer within budget. Shorten an index hint before
-/// cutting useful inline content, and preserve only complete recovery markers.
+/// Keep the result and footer within budget. Shorten a generated index hint
+/// before cutting inline content, and preserve only complete recovery markers.
 fn fit_footer(
     text: &str,
     footer: &str,
     budget: usize,
     reduce: fn(&str, usize) -> String,
+    shorten_index_hint: bool,
 ) -> String {
     let compose = |body: &str, footer: &str| match (body.trim().is_empty(), footer.is_empty()) {
         (true, _) => footer.to_string(),
@@ -586,7 +588,7 @@ fn fit_footer(
         // A tool may have embedded its own footer in a flattened JSON field.
         line.find(")]\\n").map_or(line, |at| &line[..at + 2])
     });
-    let short_index_footer = marker.and_then(|marker| {
+    let short_index_footer = marker.filter(|_| shorten_index_hint).and_then(|marker| {
         let hint = footer.strip_prefix(marker)?;
         let hint = hint
             .strip_prefix('\n')
@@ -757,7 +759,7 @@ pub(crate) fn spill_replacement(
         return footer;
     }
     let residue = crate::tools::turn_budget::spill_residue_tokens(tokens);
-    fit_footer(text, NO_RECOVERY_NOTE, residue, truncate_with_budget)
+    fit_footer(text, NO_RECOVERY_NOTE, residue, truncate_with_budget, false)
 }
 
 /// The shared body of [`recovery_footer_for`], for a caller that already holds
