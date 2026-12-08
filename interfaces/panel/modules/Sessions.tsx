@@ -413,7 +413,6 @@ export function Sessions(props: {
           const match = showTeams() ? undefined : displayedSessions()?.[0];
           if (match) open(match);
         }}
-        class={desktop ? "rounded-lg bg-muted px-2 py-1.5 text-sm text-foreground" : undefined}
         label={label("搜索对话", "Search conversations")} />
       <If when={error()}>{(message) => <Text class="text-destructive">{message()}</Text>}</If>
       <If when={navigationFailed()}>

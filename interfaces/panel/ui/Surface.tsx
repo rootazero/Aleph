@@ -17,7 +17,7 @@ export const PANEL_POPOVER = "rounded-(--radius) border border-(--edge) bg-(--fl
 
 // The main column floats over the altitude ground: translucent fill, a 1 px
 // highlight along its top edge, the user's corner radius and a soft shadow.
-const PANE_SURFACE = "overflow-hidden rounded-(--radius) border-t border-(--edge) bg-(--pane) shadow-md";
+export const PANEL_PANE_SURFACE = "overflow-hidden rounded-(--radius) border-t border-(--edge) bg-(--pane) shadow-md";
 
 /** The altitude ground, top to bottom, painted on the Shell root. */
 export const groundGradient = () =>
@@ -62,7 +62,7 @@ export function PaneFrame(props: Pick<ViewProps, "class" | "style" | "onLayout" 
     // The sidebar lies flat on the ground, flush with the window: its text is
     // legible there by construction (`theme_tokens` veils the ground), and
     // nothing but the smooth gradient is behind it, so no fill and no blur.
-    return navigation ? "" : PANE_SURFACE;
+    return navigation ? "" : PANEL_PANE_SURFACE;
   };
   const style = () => {
     const backdrop = props.column && !navigation ? paneBackdrop() : null;

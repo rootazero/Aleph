@@ -1,8 +1,8 @@
 import { cleanup, createAnimatedValue, effect, signal, Text, View, type JSX, type ViewRef } from "nsh";
-import { Dialog, Tab, Tabs } from "nsh/base";
+import { Dialog, Popover, Tab, Tabs, type PopoverProps } from "nsh/base";
 import { createAsyncAction } from "./asyncAction";
 import { controlSize, PanelAction, type PanelActionTone } from "./Button";
-import { springTo } from "./motion";
+import { springTo, springTransition } from "./motion";
 import { PaneFrame, PANEL_CARD, PANEL_POPOVER } from "./Surface";
 
 // The structures every page is made of: a header, sections of rows,
@@ -168,6 +168,35 @@ export function PanelFloat(props: { class: string; inset?: boolean; children: JS
     <View class={`${props.inset ? PANEL_CARD : PANEL_POPOVER} ${props.class}`} style={{ opacity, transform: [{ scale }] }}>
       {props.children}
     </View>
+  );
+}
+
+/**
+ * A popup at its trigger on the floating surface. It grows out of the
+ * trigger (spatial continuity) and goes at once when a choice is made, so
+ * the result is never covered by a fading menu. When Escape closes it the
+ * keyboard focus goes back to the trigger.
+ */
+export function PanelPopover(props: Pick<PopoverProps, "placement" | "align" | "popupStyle"> & {
+  open: boolean;
+  setOpen(open: boolean): void;
+  trigger: JSX.Element;
+  /** The trigger's node, focused again after Escape. */
+  returnFocus?: () => ViewRef | undefined;
+  class?: string;
+  children: JSX.Element;
+}) {
+  return (
+    <Popover open={props.open} placement={props.placement ?? "bottom"} align={props.align ?? "start"} offset={4} margin={4}
+      onOpenChange={({ open, reason }) => {
+        props.setOpen(open);
+        if (!open && reason === "cancel") requestAnimationFrame(() => props.returnFocus?.()?.focus());
+      }}
+      popupClass={`${PANEL_POPOVER} p-1 transition ${springTransition("glide")} ${props.class ?? ""}`}
+      popupStartingClass="opacity-0 scale-95"
+      popupStyle={props.popupStyle} trigger={props.trigger}>
+      {props.children}
+    </Popover>
   );
 }
 

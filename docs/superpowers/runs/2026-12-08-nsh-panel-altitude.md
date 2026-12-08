@@ -221,3 +221,37 @@ The style guard (`interfaces/panel/tests/style_guard.rs`) counts hand-written st
 Tests: `ui/motion.test.ts` (3), `ui/asyncAction.test.ts` (4), `App.test.tsx` "dialog footer: Escape cancels, Enter confirms once, and Enter in a comment types a newline".
 
 Verification / 验证：`just panel-tsx-test` — `nsh test` 624 passed, 0 failed (the one skip is the `#[ignore]` `print_allowlist` helper), `nsh check` clean, `node --test` 53 / 53; `cargo test -p aleph-panel-ui` all pass.
+
+## Task 6: shell, side columns and Settings on the kit / 第 6 步：外壳、左右栏与设置迁到控件包
+
+Settings → Appearance is rebuilt around the altitude themes: a live preview (a small window on the current ground with a pane, a field and both action tones), the scheme as a segmented choice, and the three light and seven dark altitudes as swatch cards showing each gradient's four stops, its name and its height (`ui/Choice.tsx` `PanelCardChoice`). The plan asked for a 0–2 slider for translucency; it is a segmented choice instead, because three named values read better as words than as positions on a track. The plan also asked to delete `shell/ThemePicker.tsx`; it stays, rewritten as the sidebars' quick scheme switch on the kit (`PanelAction` icon + `PanelPopover` + `PanelSegmented`), since both sidebars use it.
+
+外观页围绕海拔主题重建：实时预览（在当前海拔底上放一个小窗，含面板、输入框和两种按钮色调）、深浅用分段选择、三个浅色与七个深色海拔用色卡展示四个色点、名称和海拔。计划中透明度原为 0–2 滑杆，改为分段选择：三个有名字的取值用文字比用滑杆位置更易读。计划还要求删除 `ThemePicker.tsx`；两个侧栏都用到它，因此保留并改写为基于控件包的快捷深浅切换。
+
+Kit additions / 控件包新增：
+- `PanelAction` `icon`: a square 28 px (44 px touch) target for one glyph. / 图标按钮：28 px 正方形（触控 44 px）。
+- `PanelPopover`: grows out of its trigger on the `glide` spring and returns focus to the trigger after Escape. It has no exit fade: a menu that fades out after a choice covers the result it just produced. / 弹出层从触发点按 `glide` 弹簧展开，Esc 后焦点回到触发点；不做退出淡出，避免淡出中的菜单遮住刚产生的结果。
+- `PanelSlider` `commit`: previews on every step, stores where the drag ends (typing speed). / 拖动时实时预览，松手时保存。
+- `PanelSwitch` `hint` and `bare` (the row shows the title; the switch keeps it as its label). / 开关支持无障碍提示与无文字形态。
+- `PanelKey`: a keycap for shortcuts, its bottom edge one hair heavier so it reads as raised. / 快捷键键帽，底边加厚一像素以呈现凸起感。
+- `PANEL_PANE_SURFACE` exported for the preview's pane. / 导出浮起面板表面供预览使用。
+
+Migrated / 已迁移：`ChatSidebar`、`Sidebar`、`ThemePicker`、`Settings`（back action, page title, typing speed）、`SettingsOverview`（a readiness checklist: status dot, state, "Set up ›"）、`SettingsAppearance`、`ShortcutEditor`、`LayoutEditor`（↑ ↓ icon actions, Show/Hide）、`ListFilter`（every list filter now uses the kit field; Sessions' own filled variant removed）、`SettingsRows`（its section, row, badge, empty state, retry and capability switch now come from the kit, which restyles its 25 Settings callers at once）、`PanelRightWorkspace`、`MoreDrawer`。
+
+| Guard rule / 守卫规则 | Task 5 files / matches | Task 6 files / matches |
+|---|---:|---:|
+| `legacy-constant` | 80 / 603 | 71 / 561 |
+| `bordered-box` | 57 / 119 | 51 / 108 |
+| `raw-button-style` | 16 / 24 | 16 / 24 |
+| `arbitrary-text` | 1 / 1 | 1 / 1 |
+
+| Metric / 指标 | Baseline / 基线 | Task 5 | Task 6 |
+|---|---:|---:|---:|
+| `legacy_constant_refs` | 282 | 279 | 262 |
+| `bordered_boxes` (kit included / 含控件包) | 126 | 128 | 119 |
+| `tsx_lines` | — | 38968 | 39066 |
+| `nsh_tests` | 537 | 549 | 550 |
+
+New test: "appearance offers three light and seven dark altitude cards, and a chosen card repaints the ground" (asserts the `aleph.windowTop` host call changes when Orion Nebula is chosen and `appearance.dark` is stored). The theme quick-toggle test now presses the scheme ids (`Panel theme system|light|dark`).
+
+Verification / 验证：`just panel-tsx-test` — `nsh test` 625 passed, 0 failed, 1 skipped (`print_allowlist`); `cargo test -p aleph-panel-ui --test style_guard` passes with the lowered allowlist.
