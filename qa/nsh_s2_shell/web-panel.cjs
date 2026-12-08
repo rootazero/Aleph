@@ -1481,6 +1481,7 @@ async function verifyDashboard(page, frames, fixture, browser, step, shot) {
     assert.equal(await page.getByText('Active tasks', { exact: true }).count(), 0);
     await page.screenshot({ path: shot('dashboard-menu') });
   } else {
+    assert.equal(await page.getByText('Connected', { exact: true }).count(), 1);
     const main = await page.getByRole('main').boundingBox();
     const rail = await nav.boundingBox();
     assert.ok(rail.x + rail.width <= main.x);
@@ -3436,10 +3437,12 @@ async function verifyGatewayLogs(page, frames, requests, step, shot) {
   const infoColor = await page.getByText(info, { exact: true }).evaluate((row) => getComputedStyle(row).color);
   const warningColor = await warningRow.evaluate((row) => getComputedStyle(row).color);
   assert.notEqual(infoColor, warningColor, 'Core log severity must change the rendered color');
-  await page.getByRole('radio', { name: 'Warn level', exact: true }).click();
+  await page.getByRole('combobox', { name: 'Log level', exact: true }).click();
+  await page.getByRole('option', { name: 'Warn', exact: true }).click();
   await page.getByText(info, { exact: true }).waitFor({ state: 'hidden' });
   await page.getByText(warning, { exact: true }).waitFor();
-  await page.getByRole('radio', { name: '50 log lines', exact: true }).click();
+  await page.getByRole('combobox', { name: 'Log lines', exact: true }).click();
+  await page.getByRole('option', { name: '50', exact: true }).click();
   for (let attempt = 0; attempt < 100 && frames.length < 3; attempt++) await page.waitForTimeout(100);
   await page.getByText(warning, { exact: true }).waitFor();
   assert.deepEqual(frames.map(({ request }) => request.params), [
@@ -4458,6 +4461,7 @@ async function run(fixturePath) {
 
     // 5. Without the cookie (as after expiry) the shell falls back to pairing.
     const previousLogSubject = logHelloFrames.at(-1)?.response.result?.subject;
+    const requestsBeforePairing = logRequests.length;
     await context.clearCookies();
     if (fixture.gateway_logs) {
       // End the existing authenticated socket before revisiting the bookmark.
@@ -4471,12 +4475,11 @@ async function run(fixturePath) {
     await page.screenshot({ path: shot('cookie-cleared') });
     step('cookie_cleared_shows_pairing');
     if (fixture.gateway_logs) {
-      const requestsBefore = logRequests.length;
-      assert.equal(requestsBefore, 4, JSON.stringify(logRequests));
+      assert.equal(logRequests.length, requestsBeforePairing);
       await page.getByPlaceholder('Pairing ticket or device token').fill(fixture.log_member_ticket);
       await page.getByText('Pair with ticket').click();
       await page.getByText('Gateway logs require administrator permission.', { exact: true }).waitFor();
-      assert.equal(logRequests.length, requestsBefore + 1);
+      assert.equal(logRequests.length, requestsBeforePairing + 1);
       assert.deepEqual(logFrames.at(-1).request.params, { lines: 100 });
       assert.equal(logFrames.at(-1).response.error.code, -32000);
       assert.equal(logFrames.at(-1).response.result, undefined);

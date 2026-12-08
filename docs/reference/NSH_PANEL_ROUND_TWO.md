@@ -1,5 +1,49 @@
 # NSH Panel 第二轮复核 / Second-round NSH Panel review
 
+## Dashboard 诊断恢复 / Dashboard diagnostics recovery
+
+本轮从 Capability 重构前的 `4cc118298` 追溯 Dashboard 的导航、Server Logs 和 Runtimes，以 `9790458dbc` 为 NSH 基线。桌面和 Web 复用同一套面板组件。Rust Core 继续负责日志授权、运行时清单、探测和安装。 [设计 / Design](../superpowers/specs/2026-12-08-nsh-dashboard-logs-runtimes-design.md) · [计划 / Plan](../superpowers/plans/2026-12-08-nsh-dashboard-logs-runtimes.md)
+
+This pass traces Dashboard navigation, Server Logs, and Runtimes to the pre-Capability revision `4cc118298` and uses `9790458dbc` as its NSH baseline. Desktop and Web share the Panel components. Rust Core owns log authorization, runtime inventory, probing, and installation.
+
+| 对照 / Reference | 恢复后的行为 / Restored behavior |
+| --- | --- |
+| 历史 Dashboard 侧栏、Noop 应用侧栏、NSH Tasks 紧凑导航。 / Historical Dashboard rail, Noop application rail, and the compact navigation in NSH Tasks. | 文档与显示器图标进入共享导航。宽屏侧栏显示连接阶段和端点，窄屏从 Dashboard 菜单进入并返回。 / Shared navigation uses document and monitor icons. The wide rail shows connection phase and endpoint. Compact views use the Dashboard menu and back action. [Overview](../../interfaces/panel/modules/Overview.tsx) · [NSH App Stories](https://nsh.dev/apps/) |
+| 历史日志选择控件与 NSH Hopper 按键稳定的日志列表。 / Historical log selectors and the keyed log list in NSH Hopper. | 共享选择控件提供六档级别与 50、100、200、500 行，默认全部级别和 100 行。日志页显示源文件和可选择的等宽文本。 / Shared selectors offer six levels and 50, 100, 200, or 500 lines, with all levels and 100 lines selected initially. The view shows the source file and selectable monospace text. [Server Logs](../../interfaces/panel/modules/GatewayLogs.tsx) |
+| 历史运行时卡片及 NSH 原生进度控件。 / Historical runtime cards and the native NSH progress control. | 卡片显示状态、版本、路径、提示、依赖、手动安装说明和无确定百分比的进度。受理和终态后回读清单，重扫返回缺失时继续保护进行中的安装。 / Cards show status, version, path, hints, dependencies, manual installation guidance, and indeterminate progress. Acceptance and terminal events trigger inventory readback. A missing probe result keeps the active installation guarded. [Runtimes](../../interfaces/panel/modules/Runtimes.tsx) · [Core handlers](../../src/gateway/handlers/runtimes.rs) |
+
+现有事件契约用运行时名称关联安装进度。若终态事件缺失且 Core 清单仍返回 `missing`，Panel 保留安装保护，避免重复提交。 / The existing event contract identifies progress by runtime name. If a terminal event is missing and Core inventory still reports `missing`, the Panel keeps the install guarded to avoid duplicate submission.
+
+### 定向验证 / Focused verification
+
+- 基线的六项定向测试通过三项。失败分别出现在日志控件、安装受理后的清单回读、以及回执仍在等待时的终态回读。最终候选通过十项定向测试，覆盖权限和连接、日志刷新与响应隔离、手动安装、清单回读、事件缺口和重扫竞态。 / Three of six focused tests passed on the baseline. The failures occurred in the log controls, inventory readback after acceptance, and terminal readback while the acknowledgement was still pending. The candidate passed all ten focused tests, covering permissions and connection, log refresh and response isolation, manual installation, inventory readback, event gaps, and the rescan race. [Diagnostics tests](../../interfaces/panel/modules/DiagnosticsDashboard.test.tsx)
+- 连接侧栏去重前的全量 Panel 回归通过 577 项。去重后，共享导航用例和 10 项诊断回归重跑通过，`nsh check interfaces/panel` 通过。Web 宿主测试通过 53 项。独立复审核对了安装中的 `missing` 结果、迟到回执和日志刷新期间的连接切换。 / All 577 Panel tests passed before deduplicating the sidebar connection label. After the adjustment, the shared-navigation test, all 10 diagnostics tests, and `nsh check interfaces/panel` passed. All 53 Web host tests passed. Independent review checked a `missing` result during an installation, late acknowledgements, and connection changes during log refresh. [Web host tests](../../interfaces/panel/web/host.test.mjs)
+- Windows 原生 NSH 和 Chrome 158 的 Web NSH 渲染器均在 390 和 1,100 px 走通日志筛选、Dashboard 导航、运行时依赖展示和安装受理后回读。两组渲染器回放使用进程内 SDK 夹具。 / Both the native Windows NSH renderer and the Web NSH renderer in Chrome 158 exercised log filtering, Dashboard navigation, runtime dependencies, and post-acceptance readback at 390 and 1,100 px with in-process SDK fixtures.
+- 生产 Web 包与当前检出构建的 Windows Core 在 Chrome 158 联测，390 和 1,100 px 均通过。两种宽度均经真实 RPC 过滤警告与 50 行、重载日志书签、确认成员连接获拒后看不到管理员日志，并从 Core 重扫读回 7 条运行时记录。 / The production Web package passed Chrome 158 integration tests at 390 and 1,100 px against Windows Core built from this checkout. Both widths exercised Warn and 50-line filtering over real RPCs, reloaded the log bookmark, verified denial without administrator log contents for a member connection, and read seven runtime entries from Core after rescan. [Browser QA](../../qa/nsh_s2_shell/web-panel.cjs)
+
+### 日志刷新实测 / Log refresh measurements
+
+Windows 11、Intel Core i9-13900H、NSH 0.8.0 (`9a8afff`)、1024 × 768。使用相同的进程内 SDK、日志文本和请求回执。每组预热一次，交替采样，每版保留 12 次。计时从按下刷新至新批次首行可见，并核对批次及总行数。p95 取最近秩，含测试驱动耗时。 / On Windows 11 with an Intel Core i9-13900H and NSH 0.8.0 (`9a8afff`), both variants ran headless at 1024 × 768 with the same in-process SDK, log text, and replies. Each group used one warm-up and 12 measured samples per revision in alternating order. Timing ran from pressing Refresh until the first row of the next batch appeared, with batch identity and row count asserted. The nearest-rank p95 includes driver time.
+
+| 尾部条数 / Tail rows | 基线 p50 / p95 (ms) | 候选 p50 / p95 (ms) | 每版成功 / Success per revision |
+| ---: | ---: | ---: | ---: |
+| 50 | 8.53 / 15.51 | 8.11 / 25.93 | 12/12 |
+| 500 | 26.51 / 32.49 | 13.97 / 20.66 | 12/12 |
+
+500 行中位耗时下降 47.3%，50 行的 p95 从 15.51 ms 增至 25.93 ms。该夹具计量 Panel 刷新，不含 Core 文件读取、RPC 网络往返或原生绘制。 / Median latency fell 47.3% at 500 rows, while the 50-row p95 rose from 15.51 ms to 25.93 ms. This fixture measures Panel refresh and excludes Core file reads, network round trips, and native drawing.
+
+### 源码范围 / Source size
+
+| 文件 / File | 基线行数 / Before | 候选行数 / After |
+| --- | ---: | ---: |
+| `Overview.tsx` | 200 | 202 |
+| `GatewayLogs.tsx` | 103 | 113 |
+| `Runtimes.tsx` | 123 | 206 |
+| `WorkbenchIcon.tsx` | 45 | 47 |
+| 合计 / Total | 471 | 568 |
+
+按四份产品源码的物理行计数，增加 97 行（20.6%）。运行时增加的代码负责安装回执、进度事件、清单回读和错误状态。 / The four production files gained 97 physical lines (20.6%). Runtimes accounts for most of the increase through acknowledgement, progress events, inventory readback, and error handling.
+
 ## 统一控件与历史工作流 / Shared controls and historical workflows
 
 本次从 `afe3b2f12b` 比较实现与性能，从 `4cc118298a232ae0f442c85806f3aec70f9b0106` 追溯 Capability 重构前的界面。参考 NSH Gallery 的表面和页签、Tasks 的紧凑导航、Deskfolk 的分栏，以及十张配色参考图。暖白和墨蓝通过现有 Rust 外观投影进入 NSH。桌面与 Gateway Web 使用同一套 TSX，房间和团队的授权及写入由 Core 决定。 [设计 / Design](../superpowers/specs/2026-12-07-nsh-panel-unified-workflows-design.md) · [实施计划 / Implementation plan](../superpowers/plans/2026-12-07-nsh-panel-unified-workflows.md) · [NSH App Stories](https://nsh.dev/apps/)

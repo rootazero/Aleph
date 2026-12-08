@@ -169,7 +169,7 @@ test("Dashboard shows a real zero and only records admitted activity topics", as
   await app.waitFor("No recent activity");
   expect(rpcCalls(app, "chat.clear")).toBe(0);
   await app.press("View all logs");
-  await app.waitFor("Gateway logs");
+  await app.waitFor("View recent log output from Aleph Core.");
   expect(rpcCalls(app, "activity.stats")).toBe(1);
 });
 
@@ -1431,7 +1431,7 @@ test("desktop Overview and Agents keep one scoped navigation above the tab menu"
   }
   expect(app.count("label:Open overview home")).toBe(0);
   expect(app.shows(`${overview} >> text:${CONNECTED.endpoint}`)).toBe(true);
-  expect(app.count("Connected")).toBe(1);
+  expect(app.count("text:Connected")).toBe(1);
   await app.press("label:Open runtimes");
   await app.waitFor("Rescan runtimes");
   expect(app.accessibility("label:Open runtimes")?.selected).toBe(true);
