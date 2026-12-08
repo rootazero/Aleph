@@ -841,7 +841,7 @@ async function profileTeamsBoard(page, frames, step) {
   const samples = [];
   const boardReads = () => frames.filter(({ request }) => request.method === 'teams.list_tasks' && request.params.observation);
   const start = performance.now();
-  await page.getByLabel('Open Teams', { exact: true }).click();
+  await openPanelModule(page, 'Teams');
   await page.getByLabel('Open team S4 Release', { exact: true }).click();
   await page.getByLabel('Open task S4 publish notes', { exact: true }).waitFor();
   const openMs = performance.now() - start;
@@ -890,7 +890,7 @@ async function verifyTeamsWorkspace(page, frames, teamChanges, step, shot) {
     assert.equal(response.error, undefined, JSON.stringify(response.error));
     return response.result;
   };
-  await page.getByLabel('Open Teams', { exact: true }).click();
+  await openPanelModule(page, 'Teams');
   await page.getByLabel('Details for S4 Release', { exact: true }).click();
   await text('Task summary').waitFor();
   await text('Pending 1 · Waiting review 1').waitFor();
@@ -1100,7 +1100,7 @@ async function invokePairedV1(page, requests) {
 
 async function verifyTeamDetails(page, frames, step, shot) {
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.getByLabel('Open Teams', { exact: true }).click();
+  await openPanelModule(page, 'Teams');
   await page.getByLabel('Details for S4 Release', { exact: true }).click();
   await page.getByText('Coordinate the release fixture', { exact: true }).waitFor();
   await page.getByText('s5-reviewer', { exact: true }).waitFor();
@@ -1145,7 +1145,7 @@ async function verifyTeamDisband(page, frames, step, teamName) {
 
 async function verifyTeamTaskActivity(page, fixture, frames, step, shot) {
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.getByLabel('Open Teams', { exact: true }).click();
+  await openPanelModule(page, 'Teams');
   await page.getByLabel('Open team S4 Release', { exact: true }).click();
   await page.getByLabel('Open task S4 publish notes', { exact: true }).waitFor();
   const detailReads = () => frames.filter(({ request }) => request.method === 'teams.task.get');
@@ -1341,7 +1341,7 @@ with sqlite3.connect(pathlib.Path(sys.argv[1]).with_name('teams.db')) as db:
 }
 
 async function verifyObservation(page, fixture, frames, step, shot) {
-  await page.getByLabel('Open Teams', { exact: true }).click();
+  await openPanelModule(page, 'Teams');
   await page.getByLabel('Open team S4 Release', { exact: true }).click();
   await page.getByText('S4 publish notes', { exact: true }).waitFor();
   await page.getByText('Pending · 1', { exact: true }).waitFor();
@@ -1439,14 +1439,28 @@ with sqlite3.connect(sys.argv[1]) as db:
   await page.setViewportSize({ width: 1100, height: 720 });
 }
 
+async function openPanelModule(page, label) {
+  const row = page.getByRole('button', { name: `Open ${label}`, exact: true }).first();
+  const switcher = page.getByRole('button', { name: 'Chat tools and pages', exact: true });
+  const compactMore = page.getByRole('button', { name: /^More(?:,|$)/ });
+  await row.or(switcher).or(compactMore).first().waitFor();
+  if (await row.isVisible()) {
+    await row.click();
+    return;
+  }
+  if (await switcher.isVisible()) await switcher.click();
+  else await compactMore.click();
+  await page.getByRole('button', { name: `More: ${label}`, exact: true }).click();
+}
+
 async function openDashboardSection(page, label) {
-  const nav = page.getByLabel('Overview navigation', { exact: true });
-  if (!await nav.isVisible()) await page.getByRole('button', { name: 'Back to Overview', exact: true }).click();
+  const nav = page.getByLabel('Dashboard navigation', { exact: true });
+  if (!await nav.isVisible()) await page.getByRole('button', { name: /^(?:Back to )?Dashboard menu$/i }).click();
   await nav.getByLabel(label, { exact: true }).click();
 }
 
 async function openDashboardHome(page) {
-  await openDashboardSection(page, 'Open overview home');
+  await openPanelModule(page, 'Dashboard');
   await page.getByText('Gateway: healthy', { exact: true }).waitFor();
 }
 
@@ -1457,16 +1471,21 @@ async function verifyDashboard(page, frames, fixture, browser, step, shot) {
   const index = await page.goto(`${fixture.origin}/dashboard`);
   assert.equal(new URL(page.url()).hash, '#/dashboard');
   assert.equal(new URL(index.request().redirectedFrom().url()).pathname, '/dashboard');
-  const nav = page.getByLabel('Overview navigation', { exact: true });
+  const nav = page.getByLabel('Dashboard navigation', { exact: true });
   await nav.waitFor();
   assert.deepEqual(await nav.getByRole('button').allTextContents(), [
-    'Overview', 'Agent Trace', 'Subagents', 'Scheduled Tasks', 'Server Logs', 'Runtimes', 'Usage',
+    'Agent Trace', 'Subagents', 'Scheduled Tasks', 'Server Logs', 'Runtimes', 'Usage',
   ]);
+  assert.equal(await page.getByLabel('Open Chat', { exact: true }).count(), 0);
   if (width === 390) {
     assert.equal(await page.getByText('Active tasks', { exact: true }).count(), 0);
     await page.screenshot({ path: shot('dashboard-menu') });
+  } else {
+    const main = await page.getByRole('main').boundingBox();
+    const rail = await nav.boundingBox();
+    assert.ok(rail.x + rail.width <= main.x);
   }
-  await nav.getByLabel('Open overview home', { exact: true }).click();
+  await openDashboardHome(page);
   await page.getByText(/^Platform · /).waitFor();
   await page.getByText(/^\d+ facts · \d+ memories$/).waitFor();
   assert.equal(new URL(page.url()).hash, '#/dashboard/overview');
@@ -1489,8 +1508,8 @@ async function verifyDashboard(page, frames, fixture, browser, step, shot) {
   while (activity.length === beforeReconnect && Date.now() < activityDeadline) {
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
-  assert.ok(activity.length > beforeReconnect, 'Overview must reread task counts after reconnect');
-  if (width === 390) await page.getByRole('button', { name: 'Back to Overview', exact: true }).waitFor();
+  assert.ok(activity.length > beforeReconnect, 'Dashboard must reread task counts after reconnect');
+  if (width === 390) await page.getByRole('button', { name: 'Dashboard menu', exact: true }).waitFor();
 
   const beforeDisconnect = activity.length;
   await page.getByRole('button', { name: 'Disconnect from Gateway', exact: true }).click();
@@ -1501,7 +1520,7 @@ async function verifyDashboard(page, frames, fixture, browser, step, shot) {
   await page.getByRole('button', { name: 'Reconnect', exact: true }).click();
   await page.getByText('Gateway: healthy', { exact: true }).waitFor();
   await page.getByText(`Platform · ${info.platform}`, { exact: true }).waitFor();
-  assert.ok(activity.length > beforeDisconnect, 'Explicit reconnect must refresh the same Overview route');
+  assert.ok(activity.length > beforeDisconnect, 'Explicit reconnect must refresh the same Dashboard route');
   assert.equal(new URL(page.url()).hash, '#/dashboard/overview');
 
   const memberContext = await browser.newContext({ locale: 'en-US', viewport: { width, height: 844 } });
@@ -1568,9 +1587,11 @@ async function verifyDashboard(page, frames, fixture, browser, step, shot) {
   await page.goto(`${fixture.origin}${PANEL_PATH}#/settings/general`);
   await page.getByRole('button', { name: 'Chinese', exact: true }).click();
   await page.getByText('语言已保存', { exact: true }).waitFor();
-  await page.goto(`${fixture.origin}${PANEL_PATH}#/dashboard`);
-  const menu = page.getByLabel('概览导航', { exact: true });
-  await menu.getByRole('button', { name: '概览', exact: true }).click();
+  await page.goto(`${fixture.origin}${PANEL_PATH}#/dashboard/overview`);
+  const dashboardMenu = width === 390
+    ? page.getByRole('button', { name: '仪表盘菜单', exact: true })
+    : page.getByRole('navigation', { name: '仪表盘导航', exact: true });
+  await dashboardMenu.waitFor();
   await page.getByText('活跃任务', { exact: true }).waitFor();
   await page.getByRole('button', { name: '断开 Gateway 连接', exact: true }).waitFor();
   await page.screenshot({ path: shot('dashboard-home-zh') });
@@ -2022,7 +2043,7 @@ async function verifyProjectChannels(page, frames, step, shot, write) {
 async function verifyProjectBoard(page, fixture, frames, step, shot) {
   const scope = { scope_id: 'project:p-s5-visible' };
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.getByLabel('Open Projects', { exact: true }).click();
+  await openPanelModule(page, 'Projects');
   await page.getByLabel('Open project S5 shared project room', { exact: true }).click();
   await page.getByText('Open project chat', { exact: true }).click();
   await page.getByText('No messages yet', { exact: true }).waitFor();
@@ -2030,7 +2051,7 @@ async function verifyProjectBoard(page, fixture, frames, step, shot) {
   await composer.fill(fixture.prompt);
   await composer.press('Enter');
   await page.getByText(fixture.reply, { exact: true }).first().waitFor();
-  await page.getByLabel('Open Projects', { exact: true }).click();
+  await openPanelModule(page, 'Projects');
   await page.getByLabel('Open project S5 shared project room', { exact: true }).click();
   await page.getByText('Open project board', { exact: true }).click();
   await page.getByText(fixture.goal, { exact: true }).waitFor();
@@ -2129,7 +2150,7 @@ async function verifyProjectMemory(page, frames, step, shot) {
 
 async function verifyChatApproval(page, chat, approvals, step, shot, file, phoneAlerts) {
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.getByLabel('Open Chat', { exact: true }).click();
+  await openPanelModule(page, 'Chat');
   const newConversation = page.getByRole('button', { name: 'Start new conversation', exact: true });
   if (await newConversation.isVisible()) await newConversation.click();
   const composer = page.getByRole('textbox', { name: 'Message', exact: true });
@@ -2180,13 +2201,13 @@ async function verifyChatApproval(page, chat, approvals, step, shot, file, phone
   step(phoneAlerts ? 'phone_alerts_execution_approval' : 'chat_execution_approval', {
     narrowWidth: 390, sessionKey, file, ...(phoneAlerts ? { route: '#/more/alerts', pendingBadge: [1, 0], keyboard: true } : {}),
   });
-  await page.getByLabel('Open Overview', { exact: true }).click();
+  await openPanelModule(page, 'Dashboard');
   await page.setViewportSize({ width: 1100, height: 720 });
 }
 
 async function verifyChatAttachments(page, chat, artifactFrames, step, shot, fixture, certificate) {
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.getByLabel('Open Chat', { exact: true }).click();
+  await openPanelModule(page, 'Chat');
   const newConversation = page.getByRole('button', { name: 'Start new conversation', exact: true });
   if (await newConversation.isVisible()) await newConversation.click();
   const attach = page.getByRole('button', { name: 'Attach files', exact: true });
@@ -2479,14 +2500,14 @@ async function verifyChatAttachments(page, chat, artifactFrames, step, shot, fix
     }
     artifactAddress = { session_key: sessionKey, id: row.id };
   }
-  await page.getByLabel('Open Overview', { exact: true }).click();
+  await openPanelModule(page, 'Dashboard');
   await page.setViewportSize({ width: 1100, height: 720 });
   return artifactAddress;
 }
 
 async function verifyChatReasoning(page, chat, presets, sessions, step, shot, reply) {
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.getByLabel('Open Chat', { exact: true }).click();
+  await openPanelModule(page, 'Chat');
   const newConversation = page.getByRole('button', { name: 'Start new conversation', exact: true });
   if (await newConversation.isVisible()) await newConversation.click();
   const start = chat.length;
@@ -2511,8 +2532,8 @@ async function verifyChatReasoning(page, chat, presets, sessions, step, shot, re
   assert.equal(patches().length, 1);
   assert.deepEqual(patches()[0].request.params, { session_key: key, metadata: { think_level: 'low' } });
   assert.equal(patches()[0].response.result.updated, true);
-  await page.getByLabel('Open Overview', { exact: true }).click();
-  await page.getByLabel('Open Chat', { exact: true }).click();
+  await openPanelModule(page, 'Dashboard');
+  await openPanelModule(page, 'Chat');
   await page.getByText('Reasoning · Low', { exact: true }).waitFor();
   assert.ok(chat.some(({ request, response }) => request.method === 'chat.history' &&
     response?.result?.session_key === key && response.result.session?.think_level === 'low'));
@@ -2525,12 +2546,12 @@ async function verifyChatReasoning(page, chat, presets, sessions, step, shot, re
   assert.ok(presets.some(({ request, response }) => request.method === 'config.get_tool_permissions' &&
     response?.result?.think_levels?.some(({ id }) => id === 'high')));
   step('chat_reasoning', { narrowWidth: 390, firstTurn: 'high', saved: 'low', cleared: true });
-  await page.getByLabel('Open Overview', { exact: true }).click();
+  await openPanelModule(page, 'Dashboard');
   await page.setViewportSize({ width: 1100, height: 720 });
 }
 
 async function verifySettledThoughts(page, trace, translation, raw, reply, step) {
-  await page.getByLabel('Open Chat', { exact: true }).click();
+  await openPanelModule(page, 'Chat');
   const composer = page.getByRole('textbox', { name: 'Message', exact: true });
   await composer.fill('Read the settled fixture thought');
   await composer.press('Enter');
@@ -2560,7 +2581,7 @@ async function verifySettledThoughts(page, trace, translation, raw, reply, step)
 }
 
 async function verifyConversationExports(page, reply, exports, step) {
-  await page.getByLabel('Open Chat', { exact: true }).click();
+  await openPanelModule(page, 'Chat');
   const composer = page.getByRole('textbox', { name: 'Message', exact: true });
   const prompt = 'Export this complete fixture transcript';
   await composer.fill(prompt);
@@ -2593,7 +2614,7 @@ async function verifyConversationExports(page, reply, exports, step) {
 }
 
 async function verifyChatHalt(page, prompt, completed, step) {
-  await page.getByLabel('Open Chat', { exact: true }).click();
+  await openPanelModule(page, 'Chat');
   const composer = page.getByRole('textbox', { name: 'Message', exact: true });
   await composer.fill(prompt);
   await composer.press('Enter');
@@ -2607,7 +2628,7 @@ async function verifyChatHalt(page, prompt, completed, step) {
 }
 
 async function verifyChatCache(page, reply, step) {
-  await page.getByLabel('Open Chat', { exact: true }).click();
+  await openPanelModule(page, 'Chat');
   const composer = page.getByRole('textbox', { name: 'Message', exact: true });
   await composer.fill('Show cache usage from this provider call');
   await composer.press('Enter');
@@ -2622,7 +2643,7 @@ async function verifyChatCache(page, reply, step) {
 
 async function verifyChatModel(page, chat, context, step, shot, reply) {
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.getByLabel('Open Chat', { exact: true }).click();
+  await openPanelModule(page, 'Chat');
   const newConversation = page.getByRole('button', { name: 'Start new conversation', exact: true });
   if (await newConversation.isVisible()) await newConversation.click();
   const start = chat.length;
@@ -2667,7 +2688,7 @@ async function verifyChatModel(page, chat, context, step, shot, reply) {
   const sessionKey = sends[0].response.result.session_key;
   const sessions = recordRpcFrames(page, 'sessions.');
   await page.reload();
-  await page.getByLabel('Open Sessions', { exact: true }).click();
+  await openPanelModule(page, 'Sessions');
   await page.getByRole('button', { name: /^Open chat / }).filter({ visible: true }).first().waitFor();
   const saved = sessions.flatMap(({ response }) => response.result?.sessions ?? []).find((row) => row.key === sessionKey);
   assert.ok(saved, 'Sessions did not list the original conversation');
@@ -2709,14 +2730,14 @@ async function verifyChatModel(page, chat, context, step, shot, reply) {
   assert.equal(context.length, 3);
   step('chat_context', { narrowWidth: 390, sessionKey, ...counts, usedTokens: 112, windowTokens: 512000,
     reads: context.length, contextReadyMs, removedOnNewConversation: true });
-  await page.getByLabel('Open Overview', { exact: true }).click();
+  await openPanelModule(page, 'Dashboard');
   await page.setViewportSize({ width: 1100, height: 720 });
 }
 
 async function verifyProjectChat(page, projects, chat, step, shot, reply) {
   const projectId = 'p-s5-visible';
   const prompt = 'S5 first project message';
-  await page.getByLabel('Open Projects', { exact: true }).click();
+  await openPanelModule(page, 'Projects');
   await page.getByLabel('Open project S5 shared project room', { exact: true }).click();
   await page.getByText('Open project chat', { exact: true }).click();
   await page.getByText('No messages yet', { exact: true }).waitFor();
@@ -2756,7 +2777,7 @@ async function verifyProjectChat(page, projects, chat, step, shot, reply) {
   assert.equal(reopened.request.params.room_project_id, projectId);
   await page.screenshot({ path: shot('project-chat-narrow') });
   step('project_chat', { narrowWidth: 390, projectId, sessionKey, inline: true, draftRestored: true });
-  await page.getByLabel('Open Overview', { exact: true }).click();
+  await openPanelModule(page, 'Dashboard');
   await page.setViewportSize({ width: 1100, height: 720 });
   return { projectId, sessionKey };
 }
@@ -2827,7 +2848,7 @@ async function verifyProjectChatAccess(browser, owner, fixture, room, step) {
   }
   try {
     const memberPage = await pair(fixture.project_chat_tickets.member);
-    await memberPage.getByLabel('Open Projects', { exact: true }).tap();
+    await openPanelModule(memberPage, 'Projects');
     await memberPage.getByLabel('Open project S5 shared project room', { exact: true }).tap();
     await memberPage.getByText('Open project chat', { exact: true }).tap();
     await memberPage.getByTestId('chat-transcript').getByText(fixture.project_chat_reply, { exact: true }).waitFor();
@@ -2851,7 +2872,7 @@ async function verifyProjects(page, frames, step, shot, fixture) {
   const { project_workspace: withWorkspace, project_rename: rename, project_archive: archive } = fixture;
   const name = rename ? 'S5 shared project revised' : 'S5 shared project room';
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.getByLabel('Open Projects', { exact: true }).click();
+  await openPanelModule(page, 'Projects');
   const room = page.getByLabel('Open project S5 shared project room', { exact: true });
   try {
     await room.click();
@@ -2943,7 +2964,6 @@ async function verifyProjects(page, frames, step, shot, fixture) {
     await page.screenshot({ path: shot('project-created-narrow') });
     step('project_create', { narrowWidth: 390, projectId: project.id });
   }
-  await page.getByLabel('Open Overview', { exact: true }).click();
   await openDashboardHome(page);
   await page.setViewportSize({ width: 1100, height: 720 });
   step('project_directory', { narrowWidth: 390, projectId: 'p-s5-visible' });
@@ -3795,9 +3815,9 @@ async function run(fixturePath) {
       return;
     }
     if (!fixture.gateway_logs && width === 390) {
-      const home = page.getByLabel('Open overview home', { exact: true });
-      await home.or(page.getByText('Gateway: healthy', { exact: true })).first().waitFor({ timeout: 30000 });
-      if (await home.isVisible()) await home.click();
+      const menu = page.getByLabel('Dashboard navigation', { exact: true });
+      await menu.or(page.getByText('Gateway: healthy', { exact: true })).first().waitFor({ timeout: 30000 });
+      if (await menu.isVisible()) await openDashboardHome(page);
     }
     await page.getByText(fixture.gateway_logs ? LOG_INFO : 'Gateway: healthy').waitFor({ timeout: 30000 });
     if (fixture.teams_workspace || fixture.teams_board_profile) {
@@ -3935,7 +3955,7 @@ async function run(fixturePath) {
     if (fixture.usage) await verifyUsage(page, usageFrames, step, shot, fixture.viewport_width);
     if (fixture.subagents) await verifySubagents(page, subagentFrames, step, shot, fixture.viewport_width);
     if (fixture.projects) await verifyProjects(page, projectFrames, step, shot, fixture);
-    await page.getByLabel('Open Sessions').click();
+    await openPanelModule(page, 'Sessions');
     let listedSessions;
     for (let attempt = 0; attempt < 150; attempt++) {
       listedSessions = sessionListFrames.findLast((frame) => frame.response)?.response.result?.sessions;
@@ -3973,7 +3993,7 @@ async function run(fixturePath) {
     }
     await page.setViewportSize({ width: 390, height: 844 });
     const directoryStart = agentFrames.length;
-    await page.getByLabel('Open Agents', { exact: true }).click();
+    await openPanelModule(page, 'Agents');
     const mainAgentRow = page.getByRole('button', { name: 'Open agent Main Agent', exact: true });
     const agentBack = page.getByRole('button', { name: 'All agents', exact: true });
     const showAgentDirectory = async () => {
@@ -4018,7 +4038,7 @@ async function run(fixturePath) {
         await memberPage.goto(`${fixture.origin}/v1/panel/`);
         await memberPage.getByPlaceholder('Pairing ticket or device token').fill(fixture.agents_member_ticket);
         await memberPage.getByText('Pair with ticket').click();
-        await memberPage.getByLabel('Open Agents', { exact: true }).click();
+        await openPanelModule(memberPage, 'Agents');
         const memberAgent = memberPage.getByRole('button', { name: 'Open agent Main Agent', exact: true });
         await memberAgent.waitFor();
         for (let attempt = 0; attempt < 100 && memberFrames.length < 2; attempt++) {
@@ -4305,7 +4325,7 @@ async function run(fixturePath) {
         await cronAgent.waitFor();
         assert.equal(await cronAgent.inputValue(), 'main');
         await button('Return to scheduled jobs').click();
-        await page.getByLabel('Open Agents', { exact: true }).click();
+        await openPanelModule(page, 'Agents');
         await openAgent('S5 Renamed Agent');
         step('agent_scheduled_job_landing', { scopedAgent: 's5-qa-created', ordinaryAgent: 'main' });
       }
@@ -4332,7 +4352,7 @@ async function run(fixturePath) {
     }
     if (fixture.project_memory) await verifyProjectMemory(page, projectFrames, step, shot);
     if (projectBoardFrames) await verifyProjectBoard(page, fixture.project_board, projectBoardFrames, step, shot);
-    await page.getByLabel('Open Capabilities').click();
+    await openPanelModule(page, 'Capabilities');
     await page.getByText('enabled').first().waitFor({ timeout: 15000 });
     await page.screenshot({ path: shot('capabilities') });
     step('capabilities_open', { texts: (await page.locator('body').innerText()).split('\n').filter(Boolean) });
@@ -4405,7 +4425,7 @@ async function run(fixturePath) {
     }
     await page.getByLabel('Hide Sessions').click();
     // The menu entry comes first; Settings also lists its shortcut row.
-    await page.getByLabel('Open Capabilities', { exact: true }).first().click();
+    await openPanelModule(page, 'Capabilities');
     await page.waitForTimeout(500);
     const edited = await layoutEntries(page);
     const [key] = Object.keys(edited);
@@ -4419,7 +4439,7 @@ async function run(fixturePath) {
     // 4. An ordinary entry without a deep link restores the saved layout.
     // An explicit #/dashboard/overview must keep selecting Overview instead.
     await page.evaluate((path) => history.replaceState(null, '', path), PANEL_PATH);
-    await page.getByLabel('Open Capabilities', { exact: true }).first().click();
+    await openPanelModule(page, 'Capabilities');
     await page.waitForTimeout(500);
     const ordinary = await layoutEntries(page);
     assert.equal(JSON.parse(ordinary[key]).active.tab_id, 'capabilities');
@@ -4472,7 +4492,7 @@ async function run(fixturePath) {
       const beforeActivation = memoryCapabilityFrames.length;
       await page.getByPlaceholder('Pairing ticket or device token').fill(fixture.memory_member_ticket);
       await page.getByText('Pair with ticket').click();
-      await page.getByLabel('Open Overview', { exact: true }).waitFor();
+      await page.getByText('Gateway: healthy', { exact: true }).waitFor();
       await page.goto(`${fixture.origin}/v1/panel/#/settings/memory`);
       await page.getByText('Memory settings require administrator permission.', { exact: true }).waitFor();
       await page.getByRole('button', { name: 'Retry capability settings', exact: true }).waitFor();
@@ -4510,7 +4530,9 @@ async function run(fixturePath) {
         await memberPage.getByPlaceholder('Pairing ticket or device token').fill(fixture.download_member_ticket);
         await memberPage.getByText('Pair with ticket').click();
       }
-      await memberPage.waitForFunction(() => !!document.querySelector('[aria-label="Open Overview"]'));
+      await memberPage.getByLabel('Dashboard navigation', { exact: true }).or(
+        memberPage.getByRole('button', { name: 'Dashboard menu', exact: true }),
+      ).waitFor();
       assert.ok(helloFrames.some(({ response }) => !!response.result?.subject));
       const status = await memberPage.evaluate(async (params) => {
         const response = await fetch('/v1/artifacts/download', {

@@ -196,7 +196,7 @@ test("Voice hide and module removal stop their owned run, without auto-start on 
   await app.press(START);
   await app.waitUntil(() => host.activeRuns.has("voice-run-2"));
   await app.press("label:Chat tools and pages");
-  await app.press("label:More: Overview");
+  await app.press("label:More: Dashboard");
   await app.waitFor("Gateway: healthy");
   await app.waitUntil(() => host.activeRuns.size === 0);
   await app.host.send("aleph.event", terminal("voice-run-2"));
