@@ -12,6 +12,7 @@ export type DragState = { x: number; y: number; startX: number; startY: number; 
 const MIN_SCALE = 0.2;
 const MAX_SCALE = 8;
 const DRAG_THRESHOLD = 5;
+const ARROW_TIP_GAP = Math.sqrt(40);
 
 export function relationBudget(density: number, edgeCount: number): number {
   const level = Math.max(0, Math.min(10, Math.round(density)));
@@ -212,8 +213,15 @@ export function clipEdge(points: ProjectedPoint[], edge: Edge, width: number, he
 export function drawSegment(pen: EdgePen, start: Point, end: Point, kind: string | null, emphasized: boolean, surprising = false, control?: Point): void {
   const [x, y] = start;
   const [endX, endY] = end;
+  const dx = endX - x;
+  const dy = endY - y;
+  const lengthSquared = dx * dx + dy * dy;
+  const color = kind === "related_similarity"
+    ? surprising ? "#f9a8d4" : emphasized ? "#d8b4fe" : "#745c90"
+    : surprising && !emphasized ? "#f9a8d4" : emphasized ? "#7dd3fc" : "#3e506d";
+
   if (kind === "related_similarity") {
-    pen.strokeStyle = surprising ? "#f9a8d4" : emphasized ? "#d8b4fe" : "#745c90";
+    pen.strokeStyle = color;
     pen.beginPath();
     pen.moveTo(x, y);
     if (control && pen.quadraticCurveTo) pen.quadraticCurveTo(control[0], control[1], endX, endY);
@@ -221,44 +229,78 @@ export function drawSegment(pen: EdgePen, start: Point, end: Point, kind: string
     pen.stroke();
     return;
   }
-  const length = Math.hypot(endX - x, endY - y);
-  if (length < 10) return;
-  let ux = (endX - x) / length;
-  let uy = (endY - y) / length;
-  let tipX = endX - ux * 6 - uy * 2;
-  let tipY = endY - uy * 6 + ux * 2;
-  let curveControl = control;
-  if (control && pen.quadraticCurveTo) {
-    const targetGap = Math.hypot(6, 2);
-    const pointAt = (t: number): Point => {
-      const inverse = 1 - t;
-      return [inverse * inverse * x + 2 * inverse * t * control[0] + t * t * endX,
-        inverse * inverse * y + 2 * inverse * t * control[1] + t * t * endY];
-    };
-    let low = 0;
-    let high = 1;
-    for (let step = 0; step < 16; step++) {
-      const middle = (low + high) / 2;
-      const point = pointAt(middle);
-      if (Math.hypot(endX - point[0], endY - point[1]) > targetGap) low = middle;
-      else high = middle;
-    }
-    const t = (low + high) / 2;
-    [tipX, tipY] = pointAt(t);
-    curveControl = [x + (control[0] - x) * t, y + (control[1] - y) * t];
-    const tangentX = tipX - curveControl[0];
-    const tangentY = tipY - curveControl[1];
-    const tangentLength = Math.hypot(tangentX, tangentY);
-    if (tangentLength > 0) {
-      ux = tangentX / tangentLength;
-      uy = tangentY / tangentLength;
-    }
+
+  if (!control || !pen.quadraticCurveTo) {
+    if (lengthSquared < 100) return;
+    const length = Math.hypot(dx, dy);
+    const ux = dx / length;
+    const uy = dy / length;
+    const tipX = endX - ux * 6 - uy * 2;
+    const tipY = endY - uy * 6 + ux * 2;
+    pen.strokeStyle = color;
+    pen.beginPath();
+    pen.moveTo(x - uy * 2, y + ux * 2);
+    pen.lineTo(tipX, tipY);
+    pen.moveTo(tipX - ux * 5 - uy * 2, tipY - uy * 5 + ux * 2);
+    pen.lineTo(tipX, tipY);
+    pen.lineTo(tipX - ux * 5 + uy * 2, tipY - uy * 5 - ux * 2);
+    pen.stroke();
+    return;
   }
-  pen.strokeStyle = surprising && !emphasized ? "#f9a8d4" : emphasized ? "#7dd3fc" : "#3e506d";
+
+  const controlX = control[0];
+  const controlY = control[1];
+  const controlDx = controlX - x;
+  const controlDy = controlY - y;
+  const isVisibleCurve = lengthSquared === 0
+    ? controlDx * controlDx + controlDy * controlDy > 0.25
+    : (dx * controlDy - dy * controlDx) ** 2 > 0.25 * lengthSquared;
+  const tangentX = endX - controlX;
+  const tangentY = endY - controlY;
+  const tangentSquared = tangentX * tangentX + tangentY * tangentY;
+  if (lengthSquared < 100) {
+    if (!isVisibleCurve) return;
+    pen.strokeStyle = color;
+    pen.beginPath();
+    pen.moveTo(x, y);
+    pen.quadraticCurveTo(controlX, controlY, endX, endY);
+    pen.stroke();
+    return;
+  }
+  if (tangentSquared === 0) {
+    pen.strokeStyle = color;
+    pen.beginPath();
+    pen.moveTo(x, y);
+    pen.quadraticCurveTo(controlX, controlY, endX, endY);
+    pen.stroke();
+    return;
+  }
+
+  const tangentLength = Math.sqrt(tangentSquared);
+  const t = 1 - Math.min(0.3, ARROW_TIP_GAP / (2 * tangentLength));
+  const inverse = 1 - t;
+  const tipX = inverse * inverse * x + 2 * inverse * t * controlX + t * t * endX;
+  const tipY = inverse * inverse * y + 2 * inverse * t * controlY + t * t * endY;
+  const curveControlX = x + t * controlDx;
+  const curveControlY = y + t * controlDy;
+  const arrowX = inverse * controlDx + t * tangentX;
+  const arrowY = inverse * controlDy + t * tangentY;
+  const arrowLengthSquared = arrowX * arrowX + arrowY * arrowY;
+  if (arrowLengthSquared === 0) {
+    pen.strokeStyle = color;
+    pen.beginPath();
+    pen.moveTo(x, y);
+    pen.quadraticCurveTo(controlX, controlY, endX, endY);
+    pen.stroke();
+    return;
+  }
+  const arrowLength = Math.sqrt(arrowLengthSquared);
+  const ux = arrowX / arrowLength;
+  const uy = arrowY / arrowLength;
+  pen.strokeStyle = color;
   pen.beginPath();
-  pen.moveTo(x - uy * 2, y + ux * 2);
-  if (curveControl && pen.quadraticCurveTo) pen.quadraticCurveTo(curveControl[0], curveControl[1], tipX, tipY);
-  else pen.lineTo(tipX, tipY);
+  pen.moveTo(x, y);
+  pen.quadraticCurveTo(curveControlX, curveControlY, tipX, tipY);
   pen.moveTo(tipX - ux * 5 - uy * 2, tipY - uy * 5 + ux * 2);
   pen.lineTo(tipX, tipY);
   pen.lineTo(tipX - ux * 5 + uy * 2, tipY - uy * 5 - ux * 2);

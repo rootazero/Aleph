@@ -52,15 +52,17 @@ test("curved drawSegment keeps clipped endpoints and existing relationship styli
     lineTo: (...point) => drawn.push(["line", ...point]),
     quadraticCurveTo: (...point) => drawn.push(["curve", ...point]), stroke: () => {},
   };
-  drawSegment(pen, [12, 50], [88, 50], "related_similarity", true, false, [50, 35]);
-  assert.deepEqual(drawn, [["move", 12, 50], ["curve", 50, 35, 88, 50]]);
+  drawSegment(pen, [12, 50], [88, 50], "related_similarity", true, false, [50, 40]);
+  assert.ok(Math.abs(40 - 50) <= Math.hypot(88 - 12, 50 - 50) * 0.16);
+  assert.deepEqual(drawn, [["move", 12, 50], ["curve", 50, 40, 88, 50]]);
   assert.equal(pen.strokeStyle, "#d8b4fe");
 
   drawn.length = 0;
-  drawSegment(pen, [12, 50], [88, 50], "refers", true, false, [50, 35]);
+  drawSegment(pen, [12, 50], [88, 50], "refers", true, false, [50, 40]);
   const curve = drawn.find((call) => call[0] === "curve");
   const arrowTip = drawn.filter((call) => call[0] === "line")[0];
   assert.ok(curve && arrowTip);
+  assert.deepEqual(drawn[0], ["move", 12, 50]);
   assert.deepEqual(curve.slice(3), arrowTip.slice(1));
   assert.equal(pen.strokeStyle, "#7dd3fc");
 
@@ -69,6 +71,22 @@ test("curved drawSegment keeps clipped endpoints and existing relationship styli
   const straightShaftTip = drawn.filter((call) => call[0] === "line")[0];
   const straightArrowTip = drawn.filter((call) => call[0] === "line")[1];
   assert.deepEqual(straightShaftTip.slice(1), straightArrowTip.slice(1));
+
+  drawn.length = 0;
+  drawSegment(pen, [10, 10], [16, 10], "refers", false, false, [13, 10.8]);
+  assert.deepEqual(drawn, [["move", 10, 10], ["curve", 13, 10.8, 16, 10]]);
+
+  drawn.length = 0;
+  drawSegment(pen, [10, 10], [10, 10], "refers", false, false, [12, 10]);
+  assert.deepEqual(drawn, [["move", 10, 10], ["curve", 12, 10, 10, 10]]);
+
+  drawn.length = 0;
+  drawSegment(pen, [12, 10], [32, 10], "refers", false, false, [32, 10]);
+  assert.deepEqual(drawn, [["move", 12, 10], ["curve", 32, 10, 32, 10]]);
+
+  drawn.length = 0;
+  drawSegment(pen, [10, 10], [15, 10], "refers", false, false, [12.5, 10]);
+  assert.deepEqual(drawn, []);
 });
 
  test("picking returns the foreground node after orbit", () => {
