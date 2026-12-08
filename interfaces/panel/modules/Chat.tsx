@@ -14,7 +14,7 @@ import { ChatAgentPicker } from "./chat/ChatAgentPicker";
 import { ChatCommands, loadChatCommands, type CommandGroup } from "./chat/ChatCommands";
 import { ChatHero } from "./chat/ChatHero";
 import type { ChatSidebarContent } from "../shell/ChatSidebar";
-import { PaneFrame } from "../shell/PanelChrome";
+import { PaneFrame } from "../ui";
 import { Activity, type ChildActivityNode, type Plan } from "./chat/Activity";
 import type { RevealPhase } from "./chat/liveTextReveal";
 import { ThoughtReader } from "./chat/ThoughtReader";

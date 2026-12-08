@@ -3,7 +3,7 @@ import { Button, Slider, TextView } from "nsh/base";
 import { NebulaModel } from "aleph/panel";
 import { PANEL_CONTROL, PANEL_PAGE_BODY, PanelInput } from "../shell/panelLook";
 import { RpcError, type PanelRoute, type PanelSdk } from "../shell/sdk";
-import { NavigationRow, PaneFrame } from "../shell/PanelChrome";
+import { NavigationRow, PaneFrame } from "../ui";
 import { WorkbenchIcon } from "../shell/WorkbenchIcon";
 import { ListFilter, type FilterFocusRegistration } from "../shell/ListFilter";
 import { MemoryDiagnostics } from "../shell/MemoryDiagnostics";

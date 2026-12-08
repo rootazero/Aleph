@@ -42,7 +42,7 @@ import { createLocalRestart, type LocalRestart, LocalRestartNotice } from "./loc
 import { PanelWorkspace } from "./panelLook";
 import { Sidebar, SidebarModules } from "./Sidebar";
 import { MoreDrawer } from "./MoreDrawer";
-import { groundGradient, groundTop, PaneFrame, touchLayout } from "./PanelChrome";
+import { groundGradient, groundTop, PaneFrame, touchLayout } from "../ui";
 import { PhoneAlerts, type SystemAlert } from "./PhoneAlerts";
 import { localizedTabLabel, tabLabel, type LayoutSave, type PanelTab, type PanelView, type Slot } from "./view";
 

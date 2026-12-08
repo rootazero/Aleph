@@ -1,7 +1,7 @@
 import { cleanup, Scroll, signal, Text, View, type ViewRef } from "nsh";
 import { Radio, RadioGroup, Slider } from "nsh/base";
 import { PanelModel } from "aleph/panel";
-import { NavigationRow } from "../shell/PanelChrome";
+import { NavigationRow } from "../ui";
 import { PANEL_PAGE_BODY, PanelAction, PanelHeader, PanelInput, PanelListDetail, PanelStatus } from "../shell/panelLook";
 import { type PanelSdk, RpcError } from "../shell/sdk";
 

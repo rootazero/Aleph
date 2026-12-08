@@ -6,7 +6,7 @@
 import { cleanup, computed, effect, List, Scroll, signal, Text, View, type InputRef, type JSX, type ListRef, type ViewRef } from "nsh";
 import { Button, Dialog, Input } from "nsh/base";
 import { ListFilter, type FilterFocusRegistration } from "../shell/ListFilter";
-import { NavigationRow } from "../shell/PanelChrome";
+import { NavigationRow } from "../ui";
 import { PANEL_DIALOG_BODY, PANEL_DIALOG_FRAME, PanelAction } from "../shell/panelLook";
 import type { PanelSdk } from "../shell/sdk";
 import { WorkbenchIcon } from "../shell/WorkbenchIcon";

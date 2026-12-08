@@ -1,6 +1,6 @@
 import { batch, cleanup, effect, horizontalSizeClass, List, Scroll, signal, Text, untracked, View, type JSX } from "nsh";
 import { Button } from "nsh/base";
-import { PaneFrame, NavigationRow, PANEL_NAVIGATION } from "../shell/PanelChrome";
+import { PaneFrame, NavigationRow, PANEL_NAVIGATION } from "../ui";
 import type { SetWorkbenchSidebarContent } from "../shell/Shell";
 import { PANEL_PAGE_BODY, PanelAction, PanelTabs } from "../shell/panelLook";
 import { SettingsSelect } from "../shell/SettingsSelect";

@@ -1,6 +1,6 @@
 import { cleanup, effect, Scroll, signal, Text, View, type ViewRef } from "nsh";
 import { Checkbox, Popover } from "nsh/base";
-import { NavigationRow } from "../../shell/PanelChrome";
+import { NavigationRow } from "../../ui";
 import { PANEL_POPOVER, PanelAction, PanelInput } from "../../shell/panelLook";
 import type { Density } from "../../shell/prefs";
 import type { PanelSdk } from "../../shell/sdk";

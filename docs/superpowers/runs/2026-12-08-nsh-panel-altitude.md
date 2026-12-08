@@ -186,3 +186,38 @@ Tests: `App.test.tsx` "panel actions are 28 px tall on the desktop and 44 px und
 | ![Settings dark](2026-12-08-nsh-panel-altitude/t4-settings-dark.jpg) | ![Appearance light](2026-12-08-nsh-panel-altitude/t4-appearance-light.jpg) |
 
 Verification / 验证：full `nsh test .` 615 / 615 (8 m 54 s), including both new tests.
+
+## Task 5: control kit and style guard / 第 5 步：控件包与样式守卫
+
+The kit lives in `interfaces/panel/ui/` (`index.ts` exports it): `motion.ts` (named springs `snap` 520/40, `glide` 380/34, `settle` 180/24, `springTo`, `staggerDelay`, `springTransition`), `asyncAction.ts` (idle → pending → saved / failed, one run at a time, stale replies dropped), `Button.tsx` (`PanelAction` tones), `Field.tsx` (`PanelInput`, `PanelSelect`, `PanelField`), `Choice.tsx` (`PanelCheck`, `PanelSwitch`, `PanelSegmented`, `PanelSlider`), `Text.tsx` (`PanelHeading`, `PanelMeta`, `PanelEmpty`, `PanelDisclosure`), `Layout.tsx` (`PanelSection`, `PanelRow`, `PanelTabs`, `PanelFloat`, `PanelDialog` …) and `Surface.tsx` (moved from `shell/PanelChrome.tsx`; `PANEL_CARD` and `PANEL_POPOVER` on the altitude tokens, the selected navigation row raised with a 2 px leading bar). `shell/panelLook.tsx`, `shell/SettingsControls.tsx` and `shell/SettingsSelect.tsx` are thin aliases until the page migrations delete them; `shell/SettingsRows.tsx` (five Settings callers) moves with Task 6.
+
+控件包位于 `interfaces/panel/ui/`，由 `index.ts` 统一导出：命名弹簧与交错延迟、单次运行的异步动作状态机、按钮、输入、选择、文字角色、布局与确认对话框，以及从 `shell/PanelChrome.tsx` 迁来的表面层。旧文件 `panelLook.tsx`、`SettingsControls.tsx`、`SettingsSelect.tsx` 暂时只做别名，随页面迁移删除；`SettingsRows.tsx` 随第 6 步（设置页）迁移。
+
+`PanelDialog` puts the keyboard focus on its confirm action as it opens, so Return presses it the platform's way and Tab reaches Cancel; Escape cancels. A first attempt captured `Enter` on the dialog body instead: the focused Cancel button took the key natively (and `captureKeys` names keys in lower case, `"enter"`), so Return cancelled. Focusing the default button removes the interception and keeps a focused multi-line comment's Return as a newline by construction. Focus returning to the trigger is the NSH `Dialog`'s own behaviour; `nsh/test` has no query for the focused view, so it is not asserted here.
+
+`PanelDialog` 打开时把焦点放在确认按钮上：回车按平台方式按下它，Tab 可到达取消，Esc 取消。最初的做法是在对话框正文拦截 Enter，但聚焦的「取消」按钮会先原生接走按键，导致回车变成取消；改为聚焦默认按钮后无需拦截，多行评论框里的回车也自然保持换行。焦点归还触发按钮由 NSH `Dialog` 负责，`nsh/test` 没有查询焦点的接口，此处不做断言。
+
+The style guard (`interfaces/panel/tests/style_guard.rs`) counts hand-written styles in `App.tsx`, `shell/` and `modules/` and requires each `(rule, file)` count to equal `tests/style_allowlist.txt`: new hand styling fails, and a migration that forgets to lower the list fails too. Teams' task confirmation is the first page moved (`legacy-constant modules/Teams.tsx` 7 → 0).
+
+样式守卫统计页面中的手写样式，并要求每个「规则 + 文件」的计数与允许清单完全相等：新增手写样式会失败，迁移后忘记下调清单也会失败。团队页任务确认是第一个迁移的页面。
+
+| Guard rule / 守卫规则 | Files / 文件 | Matches at kit commit / 本次提交计数 |
+|---|---:|---:|
+| `legacy-constant` | 80 | 603 |
+| `bordered-box` | 57 | 119 |
+| `raw-button-style` | 16 | 24 |
+| `arbitrary-text` | 1 | 1 |
+| `spring-literal` | 0 | 0 |
+
+`qa/panel_altitude/metrics.sh` counts the whole Panel, kit included, so `spring_literals` 12 and `bordered_boxes` 128 now include the kit's own definitions; the page-level guard is the measure for migration. / `metrics.sh` 统计整个 Panel（含控件包），因此 `spring_literals` 与 `bordered_boxes` 包含控件包自身的定义；迁移进度以页面级守卫为准。
+
+| Metric / 指标 | Baseline / 基线 | Task 5 |
+|---|---:|---:|
+| `legacy_constant_refs` | 282 | 279 |
+| `bordered_boxes` (kit included / 含控件包) | 126 | 128 |
+| `spring_literals` (kit included / 含控件包) | 2 | 12 |
+| `nsh_tests` | 537 | 549 |
+
+Tests: `ui/motion.test.ts` (3), `ui/asyncAction.test.ts` (4), `App.test.tsx` "dialog footer: Escape cancels, Enter confirms once, and Enter in a comment types a newline".
+
+Verification / 验证：`just panel-tsx-test` — `nsh test` 624 passed, 0 failed (the one skip is the `#[ignore]` `print_allowlist` helper), `nsh check` clean, `node --test` 53 / 53; `cargo test -p aleph-panel-ui` all pass.

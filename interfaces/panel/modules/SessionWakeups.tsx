@@ -6,7 +6,7 @@
 // the row and disables what the server did not permit.
 import { cleanup, computed, Scroll, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
-import { NavigationRow } from "../shell/PanelChrome";
+import { NavigationRow } from "../ui";
 import { PANEL_CONTROL } from "../shell/panelLook";
 import { type PanelSdk, RpcError } from "../shell/sdk";
 import { ScheduledTaskWorkspace } from "./ScheduledTaskWorkspace";

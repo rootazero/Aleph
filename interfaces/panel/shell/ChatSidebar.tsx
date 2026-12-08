@@ -1,7 +1,7 @@
 import { Scroll, signal, Text, View, type JSX, type ViewRef } from "nsh";
 import { Button, Popover } from "nsh/base";
 import { MoreModules, type MoreModulesProps } from "./MoreDrawer";
-import { NavigationRow, PaneFrame } from "./PanelChrome";
+import { NavigationRow, PaneFrame } from "../ui";
 import { PANEL_POPOVER } from "./panelLook";
 import { ThemePicker, type ThemePickerProps } from "./ThemePicker";
 import { WorkbenchIcon } from "./WorkbenchIcon";

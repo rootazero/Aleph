@@ -1,7 +1,7 @@
 import { batch, cleanup, horizontalSizeClass, signal, Text, View } from "nsh";
 import { PanelModel } from "aleph/panel";
 import { newIdempotencyKey } from "../modules/chatIdempotency";
-import { NavigationRow, PaneFrame } from "./PanelChrome";
+import { NavigationRow, PaneFrame } from "../ui";
 import type { Density } from "./prefs";
 import { HOST_UNAVAILABLE, RESOURCE_NOT_FOUND, RpcError, type PanelSdk } from "./sdk";
 import { SettingsButton, SettingsGroup, SettingsInput, SettingsRow } from "./SettingsControls";

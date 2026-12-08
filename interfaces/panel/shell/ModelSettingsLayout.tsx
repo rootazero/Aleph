@@ -1,7 +1,7 @@
 import { computed, Scroll, signal, Text, View, type JSX, type ViewRef } from "nsh";
 import { Button, type InputProps } from "nsh/base";
 import { ListFilter } from "./ListFilter";
-import { PaneFrame } from "./PanelChrome";
+import { PaneFrame } from "../ui";
 import { PANEL_CONTROL, PANEL_FIELD, PANEL_HEADING } from "./panelLook";
 import { SettingsButton, SettingsInput } from "./SettingsControls";
 

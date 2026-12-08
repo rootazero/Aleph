@@ -8678,6 +8678,52 @@ test("Teams writes a rejection reason only after confirmation and retains it on 
   expect(calls[1]).toEqual(calls[0]);
 });
 
+test("dialog footer: Escape cancels, Enter confirms once, and Enter in a comment types a newline", async () => {
+  const tasks = [
+    { id: "task-1", subject: "Ship notes", status: "pending" },
+    { id: "task-2", subject: "Review notes", status: "waiting_review" },
+  ];
+  const handlers = gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([TEAMS_TAB]),
+    "teams.list": () => ({ teams: [{ id: "team-1", name: "Release" }] }),
+    "teams.list_tasks": () => ({ observation: { status: "snapshot", cursor: "cut", truncated: false, tasks } }),
+    "teams.update_task": (params) => {
+      tasks[0].status = String((params as { status: string }).status);
+      return { status: tasks[0].status };
+    },
+    "teams.workflow.reject_step": () => ({ status: "failed" }),
+  });
+  const app = await openPanel({ width: 390, host: { handlers } });
+  await openModuleTab(app, "Teams");
+  await app.press("label:Open team Release");
+  await app.waitFor("label:Open task Ship notes");
+  await app.press("label:Open task Ship notes");
+
+  await app.press("Cancel task");
+  await app.waitFor("Keep task status");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("Keep task status"));
+  expect(rpcCalls(app, "teams.update_task")).toBe(0);
+
+  await app.press("Cancel task");
+  await app.waitFor("Keep task status");
+  await app.keyboard.press("enter");
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => rpcCalls(app, "teams.update_task") > 0);
+  await app.waitUntil(() => !app.shows("Keep task status"));
+  const updates = rpcParams(app, "teams.update_task");
+  expect(updates).toHaveLength(1);
+  expect(updates[0]).toMatchObject({ task_id: "task-1", status: "cancelled" });
+
+  await app.press("Back to tasks");
+  await app.press("label:Open task Review notes");
+  await app.press("Reject task");
+  await app.type("label:Review comment", "Missing revision");
+  await app.keyboard.press("enter");
+  expect(app.shows("Keep task status")).toBe(true);
+  expect(rpcCalls(app, "teams.workflow.reject_step")).toBe(0);
+});
+
 test("Teams renames the selected team and reads back the canonical name", async () => {
   let name = "Release";
   let loseReply = true;
