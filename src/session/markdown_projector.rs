@@ -364,27 +364,19 @@ mod tests {
         };
 
         projector.on_appended(&session_id, &record);
-        // The projector works through a background worker, so the write lands
-        // when the worker gets to it — a fixed delay would be a race with the
-        // scheduler. Wait for the effect instead of assuming a delay covers it.
-        let session_dir = temp_dir.path().join("raw/sessions").join(
-            crate::memory::store::markdown::session_directory_key(&session_id.to_string()),
-        );
+        // The projector creates the session directory before writing its metadata.
+        let session_key = session_id.to_string();
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
-        while !session_dir.exists() {
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "the projector never created {session_dir:?}"
-            );
+        let metadata = loop {
+            match store.get_session_metadata(&session_key).await {
+                Ok(metadata) => break metadata,
+                Err(error) => assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "the projector never wrote readable metadata for {session_key}: {error}"
+                ),
+            }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
-
-        // Verify session directory exists
-        assert!(session_dir.exists());
-        let metadata = store
-            .get_session_metadata(&session_id.to_string())
-            .await
-            .unwrap();
+        };
         assert_eq!(metadata.agent_id, "test");
     }
 }

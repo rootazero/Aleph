@@ -1334,8 +1334,10 @@ async fn project_select_executes_again_after_intervening_selection() {
     let a = projects
         .create("A", Some("alice"), Some(root.path()))
         .unwrap();
+    let workspace_b = root.path().join("B");
+    std::fs::create_dir(&workspace_b).unwrap();
     let b = projects
-        .create("B", Some("alice"), Some(&root.path().join("B")))
+        .create("B", Some("alice"), Some(&workspace_b))
         .unwrap();
     let security = Arc::new(SecurityStore::in_memory().unwrap());
     security
