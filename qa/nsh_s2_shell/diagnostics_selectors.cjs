@@ -9,6 +9,8 @@ module.exports = {
     traceInput: 'Trace task ID', loadReplay: 'Load replay',
     subagent: task => `Show subagent details · ${task}`,
     transcript: 'Open transcript', back: 'Back to trace',
-    history: 'Browse trace history', traceRow: 'Replay step 7: text_emitted, success',
+    history: 'Browse trace history', historyOlder: 'Load older traces', directoryReplay: 'Load this trace',
+    directoryRow: task => new RegExp(`^Trace task ${task},`),
+    traceRow: 'Replay step 7: text_emitted, success',
   },
 };
