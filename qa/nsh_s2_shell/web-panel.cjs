@@ -750,9 +750,10 @@ async function verifyNebula(page, fixture, frames, graphRequests, vaultFrames, s
     await page.getByText('Next notes', { exact: true }).click();
     await page.getByText(`31–60 of ${total}`, { exact: true }).waitFor();
     const pages = vaultFrames.filter(({ request }) => request.method === 'memory.listFacts');
-    assert.deepEqual(pages.map(({ request }) => request.params), [0, 0, 30].map(offset => ({ agent_id: 'main', offset, limit: 30 })));
+    const offsets = process.env.ALEPH_NEBULA_MOTION_SAMPLE === '1' ? [0, 0, 0, 30] : [0, 0, 30];
+    assert.deepEqual(pages.map(({ request }) => request.params), offsets.map(offset => ({ agent_id: 'main', offset, limit: 30 })));
     const notes = pages.flatMap(({ response }) => response.result.facts);
-    assert.equal(notes.length, 90);
+    assert.equal(notes.length, offsets.length * 30);
     assert.equal(new Set(notes.map(note => `${note.agent_id}/${note.id}`)).size, 60);
     assert.ok(notes.every(note => ['main', 'main__u-owner'].includes(note.agent_id)));
     const detailCount = frames.filter(({ request }) => request.method === 'graph.node_detail').length;

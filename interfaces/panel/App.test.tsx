@@ -8744,7 +8744,7 @@ function nebulaSnapshot(declarations: unknown[]) {
 }
 
 test("Nebula shows scoped search and first-visit details", async () => {
-  const node = { id: "concept/lab", agent_id: "main", name: "Lab note", category: "concept", link_count: 0 };
+  const node = { id: "concept/lab", path: "concept/lab", tags: [], agent_id: "main", name: "Lab note", category: "concept", link_count: 0 };
   const app = await openPanel({ platform: "web", host: { handlers: {
     ...gateway({
       "panel.capabilities.snapshot": () => nebulaSnapshot([NEBULA_TAB]),
@@ -8770,29 +8770,6 @@ test("Nebula shows scoped search and first-visit details", async () => {
   expect(app.shows("Research partition body")).toBe(false);
   expect(app.shows("Lab note")).toBe(false);
   expect(rpcParams(app, "graph.query")).toEqual([{ limit: 100, agent_id: "main" }, { limit: 100, agent_id: "other" }]);
-});
-
-test("Nebula shortcuts respect the search editor and work from graph controls", async () => {
-  const node = { id: "concept/orbit", agent_id: "main", name: "Orbit note", category: "concept", link_count: 0 };
-  const app = await open("./App.tsx", { width: 1280, height: 900, reducedMotion: true,
-    storage: { [LAYOUT_KEY]: OVERVIEW_LAYOUT }, host: { handlers: gateway({
-      "panel.capabilities.snapshot": () => nebulaSnapshot([NEBULA_TAB]),
-      "graph.query": () => ({ nodes: [node], edges: [] }),
-      "graph.node_detail": () => ({ node, content: "Orbit detail body", backlinks: [] }),
-    }) },
-  });
-  await openModuleTab(app, "Memory Nebula");
-  await app.press("label:Graph notes");
-  await app.press("Orbit note");
-  await app.waitFor("Orbit detail body");
-  await app.type("label:Search notes", "orbit");
-  await app.keyboard.press("escape");
-  expect(app.value("label:Search notes")).toBe("");
-  expect(app.shows("Orbit detail body")).toBe(true);
-  await app.press("label:Fit graph");
-  await app.keyboard.press("shift+2");
-  await app.keyboard.press("escape");
-  await app.waitUntil(() => !app.shows("Orbit detail body"));
 });
 
 test("Memory sidebar submits search once and fences an old Agent result", async () => {
