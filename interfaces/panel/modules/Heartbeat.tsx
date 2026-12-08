@@ -186,16 +186,16 @@ export function Heartbeat(props: { sdk: PanelSdk; chinese?: () => boolean }) {
         <Text class={`px-4 py-2 ${feedback().error ? "text-destructive" : "text-foreground"}`}>{feedback().message}</Text>}
       </If>}
       list={<View class="gap-2 p-3">
-        <Text class="font-semibold text-foreground">Heartbeat</Text>
+        <Text class="font-semibold text-foreground">{t("Heartbeat", "心跳任务")}</Text>
         <View class="flex-row flex-wrap gap-2">
-          <Button class={PANEL_CONTROL} disabled={loading() || writing() || !!editor()} onPress={() => void refresh()}><Text>Refresh</Text></Button>
-          <Button class={PANEL_CONTROL} disabled={writing() || !!editor()} onPress={() => showEditor(null)}><Text>New task</Text></Button>
+          <Button class={PANEL_CONTROL} disabled={loading() || writing() || !!editor()} onPress={() => void refresh()}><Text>{t("Refresh", "刷新")}</Text></Button>
+          <Button class={PANEL_CONTROL} disabled={writing() || !!editor()} onPress={() => showEditor(null)}><Text>{t("New task", "新建任务")}</Text></Button>
         </View>
-        <If when={loading()}><Text>Loading Heartbeat tasks…</Text></If>
-        <If when={loadError()}><Text class="text-destructive">Could not load Heartbeat tasks.</Text></If>
-        <If when={!loading() && !loadError() && tasks().length === 0}><Text>No Heartbeat tasks.</Text></If>
+        <If when={loading()}><Text>{t("Loading Heartbeat tasks…", "正在加载心跳任务…")}</Text></If>
+        <If when={loadError()}><Text class="text-destructive">{t("Could not load Heartbeat tasks.", "无法加载心跳任务。")}</Text></If>
+        <If when={!loading() && !loadError() && tasks().length === 0}><Text>{t("No Heartbeat tasks.", "暂无心跳任务。")}</Text></If>
         <Each of={tasks()} key={(entry) => entry.id}>
-          {(entry) => <NavigationRow label={`Open Heartbeat task ${entry().name}`} selected={selected() === entry().id}
+          {(entry) => <NavigationRow label={t(`Open Heartbeat task ${entry().name}`, `打开心跳任务 ${entry().name}`)} selected={selected() === entry().id}
             disabled={writing() || !!editor()} onPress={() => {
               detailOpen.set(true);
               deleteTarget.set(null);
@@ -216,18 +216,18 @@ export function Heartbeat(props: { sdk: PanelSdk; chinese?: () => boolean }) {
       </View>}
       detail={<Scroll class="min-h-0 flex-1" scrollbar><View class="gap-3 p-4">
         <If when={editor()} else={<>
-          <If when={!selected()}><Text class="text-muted-foreground">Select a Heartbeat task.</Text></If>
+          <If when={!selected()}><Text class="text-muted-foreground">{t("Select a Heartbeat task.", "请选择心跳任务。")}</Text></If>
         <If when={deleteTarget()}>
           {(target) => <View class="gap-2 rounded-lg border border-border p-3">
-            <Text>Delete {target().name}?</Text>
+            <Text>{t(`Delete ${target().name}?`, `删除 ${target().name}？`)}</Text>
             <View class="flex-row flex-wrap gap-2">
-              <Button disabled={writing()} onPress={() => void mutate("delete", { task_id: target().id })}><Text>Confirm delete</Text></Button>
-              <Button disabled={writing()} onPress={() => deleteTarget.set(null)}><Text>Cancel</Text></Button>
+              <Button disabled={writing()} onPress={() => void mutate("delete", { task_id: target().id })}><Text>{t("Confirm delete", "确认删除")}</Text></Button>
+              <Button disabled={writing()} onPress={() => deleteTarget.set(null)}><Text>{t("Cancel", "取消")}</Text></Button>
             </View>
           </View>}
         </If>
-        <If when={historyLoading()}><Text>Loading task and run history…</Text></If>
-        <If when={historyError()}><Text class="text-destructive">Could not load this task and its run history.</Text></If>
+        <If when={historyLoading()}><Text>{t("Loading task and run history…", "正在加载任务与运行历史…")}</Text></If>
+        <If when={historyError()}><Text class="text-destructive">{t("Could not load this task and its run history.", "无法加载此任务及其运行历史。")}</Text></If>
         <If when={task()}>
           {(entry) => (
             <View class="gap-2 rounded-lg border border-border p-3">
@@ -245,15 +245,15 @@ export function Heartbeat(props: { sdk: PanelSdk; chinese?: () => boolean }) {
               </If>
               <If when={entry().state.last_error}><Text class="text-destructive">{entry().state.last_error}</Text></If>
               <View class="flex-row flex-wrap gap-2">
-                <Button disabled={writing() || !!editor()} onPress={() => showEditor(entry())}><Text>Edit task</Text></Button>
+                <Button disabled={writing() || !!editor()} onPress={() => showEditor(entry())}><Text>{t("Edit task", "编辑任务")}</Text></Button>
                 <Button disabled={writing() || !!editor() || !!deleteTarget()}
                   onPress={() => void mutate("toggle", { task_id: entry().id, enabled: !entry().enabled })}>
-                  <Text>{entry().enabled ? "Disable task" : "Enable task"}</Text>
+                  <Text>{entry().enabled ? t("Disable task", "停用任务") : t("Enable task", "启用任务")}</Text>
                 </Button>
                 <Button disabled={writing() || !!editor() || !!deleteTarget()}
-                  onPress={() => void mutate("wake", { task_id: entry().id })}><Text>Run now</Text></Button>
+                  onPress={() => void mutate("wake", { task_id: entry().id })}><Text>{t("Run now", "立即运行")}</Text></Button>
                 <Button disabled={writing() || !!editor() || !!deleteTarget()}
-                  onPress={() => { status.set(null); deleteTarget.set(entry()); }}><Text>Delete task</Text></Button>
+                  onPress={() => { status.set(null); deleteTarget.set(entry()); }}><Text>{t("Delete task", "删除任务")}</Text></Button>
               </View>
               <Text class="font-medium">{t("Run history", "运行历史")}</Text>
               <If when={!historyLoading() && !historyError() && runs().length === 0}><Text>{t("No runs recorded.", "暂无运行记录。")}</Text></If>

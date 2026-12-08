@@ -6,9 +6,9 @@ import { type PanelSdk, RpcError } from "../shell/sdk";
 import type { FailureAlert, FailureAlertTarget, Job, Schedule } from "./ScheduledJobs";
 
 const SCHEDULES = [
-  { kind: "cron", label: "Cron expression" },
-  { kind: "every", label: "Interval" },
-  { kind: "at", label: "One time" },
+  { kind: "cron", label: "Cron expression", chinese: "Cron 表达式" },
+  { kind: "every", label: "Interval", chinese: "固定间隔" },
+  { kind: "at", label: "One time", chinese: "一次性" },
 ] as const;
 
 type ScheduleKind = Schedule["kind"];
@@ -221,7 +221,7 @@ export function ScheduledJobEditor(props: {
       if (!job || agentId() !== job.agent_id) fields.agent_id = agentId().trim();
       if (!job || prompt() !== job.prompt) fields.prompt = prompt();
       if (!job || enabled() !== job.enabled) fields.enabled = enabled();
-      if (!job || sessionTarget() !== job.session_target) fields.session_target = sessionTarget();
+      if (!job || sessionTarget() !== (job.session_target ?? "isolated")) fields.session_target = sessionTarget();
       if (!job || tags() !== (job.tags?.join(", ") ?? "")) fields.tags = tags().split(",").map((tag) => tag.trim()).filter(Boolean);
       if (!job || scheduleEdited()) fields.schedule_kind = buildSchedule();
       if (alertEdited()) {
@@ -281,37 +281,37 @@ export function ScheduledJobEditor(props: {
   }
 
   return <View class="flex-1 gap-3 p-4">
-    <Text class="font-semibold text-foreground">{job ? "Edit scheduled job" : "New scheduled job"}</Text>
+    <Text class="font-semibold text-foreground">{job ? t("Edit scheduled job", "编辑计划任务") : t("New scheduled job", "新建计划任务")}</Text>
     <Scroll class="flex-1" scrollbar>
       <View class="gap-3">
-        <Text class="text-foreground">Job name</Text>
-        <PanelInput accessibilityLabel="Job name" value={name()} onChange={({ value }) => name.set(value)} disabled={locked()} />
+        <Text class="text-foreground">{t("Job name", "任务名称")}</Text>
+        <PanelInput accessibilityLabel={t("Job name", "任务名称")} value={name()} onChange={({ value }) => name.set(value)} disabled={locked()} />
         <Text class="text-foreground">Agent ID</Text>
-        <PanelInput accessibilityLabel="Scheduled job Agent ID" value={agentId()} onChange={({ value }) => agentId.set(value)} disabled={locked() || verifying()} />
+        <PanelInput accessibilityLabel={t("Scheduled job Agent ID", "计划任务 Agent ID")} value={agentId()} onChange={({ value }) => agentId.set(value)} disabled={locked() || verifying()} />
         <If when={roster().length > 0}>
-          <SettingsSelect label="Choose scheduled job Agent" placeholder="Choose an Agent from the Core roster"
+          <SettingsSelect label={t("Choose scheduled job Agent", "选择计划任务 Agent")} placeholder={t("Choose an Agent from the Core roster", "从 Core 列表选择 Agent")}
             value={agentId()} items={roster()} disabled={locked() || verifying()}
             onChange={(id) => { if (id) agentId.set(id); }} />
         </If>
         <If when={job}>
-          <Text class="text-muted-foreground">Source channel · {job?.source_channel_id || "None"}</Text>
+          <Text class="text-muted-foreground">{t("Source channel", "来源频道")} · {job?.source_channel_id || t("None", "无")}</Text>
         </If>
-        <Text class="text-foreground">Prompt</Text>
-        <PanelInput accessibilityLabel="Scheduled job prompt" multiline value={prompt()} onChange={({ value }) => prompt.set(value)} disabled={locked()} />
-        <Text class="text-foreground">Schedule</Text>
-        <RadioGroup accessibilityLabel="Schedule kind" class="flex-row flex-wrap gap-2">
+        <Text class="text-foreground">{t("Prompt", "提示词")}</Text>
+        <PanelInput accessibilityLabel={t("Scheduled job prompt", "计划任务提示词")} multiline value={prompt()} onChange={({ value }) => prompt.set(value)} disabled={locked()} />
+        <Text class="text-foreground">{t("Schedule", "调度计划")}</Text>
+        <RadioGroup accessibilityLabel={t("Schedule kind", "调度类型")} class="flex-row flex-wrap gap-2">
           <Each of={SCHEDULES} key={(option) => option.kind}>
-            {(option) => <Radio checked={kind() === option().kind} accessibilityLabel={option().label} disabled={locked()} onChange={({ checked }) => {
+            {(option) => <Radio checked={kind() === option().kind} accessibilityLabel={t(option().label, option().chinese)} disabled={locked()} onChange={({ checked }) => {
               if (checked && kind() !== option().kind) updateSchedule(() => {
                 kind.set(option().kind);
                 value.set(option().kind === schedule?.kind ? scheduleValue(schedule) : "");
               });
-            }}><Text>{option().label}</Text></Radio>}
+            }}><Text>{t(option().label, option().chinese)}</Text></Radio>}
           </Each>
         </RadioGroup>
-        <Text class="text-muted-foreground">{kind() === "cron" ? "Six-field cron expression, including seconds"
-          : kind() === "every" ? "Interval in milliseconds" : "Date and time with a zone, such as 2030-01-12T09:30:00Z"}</Text>
-        <PanelInput accessibilityLabel="Schedule value" value={value()} onChange={({ value: next }) => updateSchedule(() => value.set(next))} disabled={locked()} />
+        <Text class="text-muted-foreground">{kind() === "cron" ? t("Six-field cron expression, including seconds", "六字段 Cron 表达式，包含秒")
+          : kind() === "every" ? t("Interval in milliseconds", "间隔（毫秒）") : t("Date and time with a zone, such as 2030-01-12T09:30:00Z", "带时区的日期与时间，例如 2030-01-12T09:30:00Z")}</Text>
+        <PanelInput accessibilityLabel={t("Schedule value", "调度值")} value={value()} onChange={({ value: next }) => updateSchedule(() => value.set(next))} disabled={locked()} />
         <If when={kind() === "cron"}>
           <Text class="text-foreground">{t("Time zone", "时区")}</Text>
           <PanelInput accessibilityLabel={t("Cron time zone", "Cron 时区")} placeholder="UTC" value={timezone()} onChange={({ value }) => updateSchedule(() => timezone.set(value))} disabled={locked()} />
@@ -380,8 +380,8 @@ export function ScheduledJobEditor(props: {
         </If>
         <If when={error()}><Text class="text-destructive">{error()}</Text></If>
         <View class="flex-row flex-wrap gap-2">
-          <Button onPress={() => props.onCancel(uncertain())} disabled={saving()}><Text>Return to scheduled jobs</Text></Button>
-          <Button onPress={() => void save()} disabled={locked() || verifying()}><Text>{job ? "Save job changes" : "Create scheduled job"}</Text></Button>
+          <Button onPress={() => props.onCancel(uncertain())} disabled={saving()}><Text>{t("Return to scheduled jobs", "返回计划任务")}</Text></Button>
+          <Button onPress={() => void save()} disabled={locked() || verifying()}><Text>{job ? t("Save job changes", "保存任务变更") : t("Create scheduled job", "创建计划任务")}</Text></Button>
         </View>
       </View>
     </Scroll>

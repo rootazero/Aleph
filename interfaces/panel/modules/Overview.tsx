@@ -53,7 +53,7 @@ function Tasks(props: { sdk: PanelSdk; chinese: () => boolean; initialAgentId: (
         <PanelTabs label={props.chinese() ? "计划任务" : "Tasks"} selected={tab()} select={tab.set} items={[
           { key: "cron", label: "Cron" },
           { key: "wakeups", label: props.chinese() ? "会话唤醒" : "Session wakeups", accessibilityLabel: "Session wakeups tab" },
-          { key: "heartbeat", label: "Heartbeat", accessibilityLabel: "Heartbeat tab" },
+          { key: "heartbeat", label: props.chinese() ? "心跳" : "Heartbeat", accessibilityLabel: props.chinese() ? "心跳页签" : "Heartbeat tab" },
         ]} />
       </View>
       <If when={tab() === "cron"}><ScheduledJobs sdk={props.sdk} chinese={props.chinese} initialAgentId={takeLandingAgent} /></If>

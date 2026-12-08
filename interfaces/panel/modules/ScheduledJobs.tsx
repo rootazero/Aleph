@@ -311,7 +311,7 @@ export function ScheduledJobs(props: { sdk: PanelSdk; initialAgentId?: () => str
         </If>
         <If when={jobs()?.length === 0}><Text class="text-muted-foreground">{t("No scheduled jobs.", "暂无计划任务。")}</Text></If>
         <Each of={jobs() ?? []} key={(job) => job.id}>
-          {(job) => <NavigationRow label={`Open scheduled job ${job().name}`} selected={selected()?.id === job().id}
+          {(job) => <NavigationRow label={t(`Open scheduled job ${job().name}`, `打开计划任务 ${job().name}`)} selected={selected()?.id === job().id}
             disabled={inventoryLoading() || saving() || !!editor()} onPress={() => {
               detailOpen.set(true);
               if (selected()?.id !== job().id || error() || runs() === null) void load(job());
@@ -435,7 +435,7 @@ export function ScheduledJobs(props: { sdk: PanelSdk; initialAgentId?: () => str
               runs.set(null);
               detailOpen.set(false);
             }
-            notice.set(editing ? "Scheduled job updated." : "Scheduled job created.");
+            notice.set(editing ? t("Scheduled job updated.", "计划任务已更新。") : t("Scheduled job created.", "计划任务已创建。"));
             error.set(null);
             editor.set(null);
             flushChanges();
