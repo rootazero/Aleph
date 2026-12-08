@@ -1,13 +1,12 @@
 import { signal, Text, View } from "nsh";
 import { Button, Popover } from "nsh/base";
 import { PANEL_POPOVER } from "./panelLook";
-import { glassChrome, THEME_MODES, type Appearance, type ThemeMode } from "./prefs";
+import { SCHEMES, type Scheme } from "./prefs";
 
 export type ThemePickerProps = {
-  mode: () => ThemeMode;
-  material: () => Appearance["material"];
+  scheme: () => Scheme;
   chinese: () => boolean;
-  select: (mode: ThemeMode) => void;
+  select: (scheme: Scheme) => void;
 };
 
 export function ThemePicker(props: ThemePickerProps & { placement?: "top" | "bottom" }) {
@@ -16,15 +15,14 @@ export function ThemePicker(props: ThemePickerProps & { placement?: "top" | "bot
   return <Popover open={open()} onOpenChange={({ open: next }) => open.set(next)}
     placement={props.placement ?? "bottom"} align="start" offset={4}
     popupClass={`${PANEL_POPOVER} w-40 p-1`}
-    popupStyle={glassChrome(props.mode(), props.material())}
     trigger={<Button accessibilityLabel={title()} class="rounded-md p-1 hover:bg-muted focus-visible:bg-muted">
       <Text class="text-base text-sidebar-foreground" accessibilityElementsHidden>◐</Text>
     </Button>}>
     <View class="gap-0.5">
-      <Each of={THEME_MODES} key={(option) => option.value}>
+      <Each of={SCHEMES} key={(option) => option.value}>
         {(option) => {
           const label = () => props.chinese() ? option().chinese : option().label;
-          const selected = () => option().value === props.mode();
+          const selected = () => option().value === props.scheme();
           return <Button accessibilityLabel={`${title()} ${label()}`} accessibilityState={{ selected: selected() }}
             class={`w-full justify-start ${selected() ? "bg-muted" : "hover:bg-muted focus-visible:bg-muted"}`}
             onPress={() => { props.select(option().value); open.set(false); }}>

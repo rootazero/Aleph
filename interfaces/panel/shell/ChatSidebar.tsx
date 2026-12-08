@@ -3,7 +3,6 @@ import { Button, Popover } from "nsh/base";
 import { MoreModules, type MoreModulesProps } from "./MoreDrawer";
 import { NavigationRow, PaneFrame } from "./PanelChrome";
 import { PANEL_POPOVER } from "./panelLook";
-import { glassChrome } from "./prefs";
 import { ThemePicker, type ThemePickerProps } from "./ThemePicker";
 import { WorkbenchIcon } from "./WorkbenchIcon";
 
@@ -23,7 +22,6 @@ export function ChatSidebar(props: MoreModulesProps & {
   theme: ThemePickerProps;
   runningSessions: number | null;
   connected: boolean;
-  onWidth: (width: number) => void;
   children: JSX.Element;
 }) {
   const menuOpen = signal(false);
@@ -33,8 +31,7 @@ export function ChatSidebar(props: MoreModulesProps & {
   const live = (key: string) => props.view()?.slots.some((slot) => slot.key === key && slot.state === "live");
   const label = (zh: string, en: string) => props.chinese() ? zh : en;
   return (
-    <PaneFrame role="navigation" class="w-[230px] gap-1.5 px-2 pb-1" style={glassChrome(props.theme.mode(), props.theme.material())}
-      onLayout={({ bounds }) => props.onWidth(bounds.size.width)} testID="desktop-chat-sidebar">
+    <PaneFrame role="navigation" column class="w-[230px] gap-1.5 px-2 pb-1" testID="desktop-chat-sidebar">
       <View class="flex-row items-center gap-2 px-1 py-1">
         <View class="size-5 items-center justify-center rounded-full bg-sidebar-primary">
           <Text class="text-sm text-primary-foreground" accessibilityElementsHidden>א</Text>
@@ -98,7 +95,7 @@ export function ChatSidebar(props: MoreModulesProps & {
         }}
           placement="top" align="start" offset={4} margin={4}
           popupClass={`${PANEL_POPOVER} p-1`}
-          popupStyle={{ width: menuWidth(), ...glassChrome(props.theme.mode(), props.theme.material()) }}
+          popupStyle={{ width: menuWidth() }}
           trigger={
             <NavigationRow label={label("聊天工具与页面", "Chat tools and pages")} selected={false}
               expanded={menuOpen()} density={props.density()} buttonRef={(ref) => { menuTrigger = ref; }}>

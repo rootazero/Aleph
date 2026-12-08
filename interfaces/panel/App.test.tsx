@@ -2665,15 +2665,15 @@ test("desktop Settings routes within its own sidebar", async () => {
   await app.press("label:More: Settings");
   await app.waitFor("label:Search settings");
   expect(app.shows("label:Open Dashboard")).toBe(false);
-  expect(app.shows("label:Mode light")).toBe(false);
+  expect(app.shows("label:Scheme light")).toBe(false);
   expect(rpcCalls(app, "security_config.get")).toBe(0);
   await app.press("label:Settings page: Appearance");
-  await app.waitFor("label:Mode light");
+  await app.waitFor("label:Scheme light");
   await app.type("label:Search settings", "secur");
   expect(app.shows("label:Settings page: Appearance")).toBe(false);
   await app.press("label:Settings page: Security");
   await app.waitFor("Refresh security settings");
-  expect(app.shows("label:Mode light")).toBe(false);
+  expect(app.shows("label:Scheme light")).toBe(false);
   await app.press(switcher);
   await app.press("label:More: Chat");
   await app.waitFor("Open Canvas library");
@@ -2763,45 +2763,61 @@ test("settings general renders native autostart receipts independently of Gatewa
   expect(web.host.calls().filter((call) => call.name.startsWith("aleph.autostart."))).toEqual([]);
 });
 
-test("settings appearance keeps Glass and material independent", async () => {
-  const original = JSON.stringify({ version: 1, appearance: { mode: "glass" } });
+test("legacy glass prefs open as Pleiades", async () => {
+  const original = JSON.stringify({ version: 1, appearance: { mode: "glass", material: "aurora", accent: "rose" } });
   const app = await openPanel({ host: { handlers: gateway() }, storage: { [LAYOUT_KEY]: OVERVIEW_LAYOUT, [PREFS_KEY]: original } });
   await app.press("label:Settings");
   await app.press("label:Settings page: Appearance");
-  await app.waitFor("Glass ✓");
-  expect(JSON.parse((await app.storage())[PREFS_KEY]).appearance.material).toBe(undefined);
-  await app.press("label:Material liquid");
-  await app.waitFor("Liquid Glass ✓");
-  const saved = (await app.storage())[PREFS_KEY];
-  expect(JSON.parse(saved).appearance).toMatchObject({ mode: "glass", material: "liquid" });
+  await app.waitFor("Pleiades ✓");
+  expect(app.shows("Dark ✓")).toBe(true);
+  expect(app.shows("Clear ✓")).toBe(true);
+  expect(app.shows("Cloud Line ✓")).toBe(true);
+  await app.press("label:Light theme sunrise");
+  await app.waitFor("Sunrise ✓");
+  const saved = JSON.parse((await app.storage())[PREFS_KEY]).appearance;
+  expect(saved).toMatchObject({ scheme: "dark", light: "sunrise", dark: "pleiades", translucency: "clear" });
+  expect(saved.mode).toBe(undefined);
+  expect(saved.accent).toBe(undefined);
+  expect(saved.material).toBe(undefined);
 
-  const web = await openPanel({ platform: "web", width: 390, host: { handlers: gateway() }, storage: { [PREFS_KEY]: saved } });
+  const web = await openPanel({ platform: "web", width: 390, host: { handlers: gateway() }, storage: { [PREFS_KEY]: JSON.stringify({ version: 1, appearance: saved }) } });
   await web.host.send("aleph.route.changed", { settings: "appearance" });
-  await web.waitFor("Liquid Glass ✓");
-  await web.waitFor("Glass ✓");
-  await web.press("label:Mode light");
-  await web.press("label:Material aurora");
-  await web.waitFor("Light ✓");
-  expect(JSON.parse((await web.storage())[PREFS_KEY]).appearance).toMatchObject({ mode: "light", material: "aurora" });
+  await web.waitFor("Pleiades ✓");
+  await web.press("label:Scheme light");
+  await web.press("label:Translucency solid");
+  await web.waitFor("Solid ✓");
+  expect(JSON.parse((await web.storage())[PREFS_KEY]).appearance).toMatchObject({ scheme: "light", translucency: "solid" });
   await web.waitFor("Live preview");
   await web.press("label:Chat diff layout unified");
   await web.press("Reset appearance");
   await web.waitFor("System ✓");
   const reset = JSON.parse((await web.storage())[PREFS_KEY]);
-  expect(reset.appearance?.material).toBe(undefined);
+  expect(reset.appearance).toMatchObject({ scheme: "system", light: "cloudLine", dark: "andromeda", translucency: "frosted" });
   expect(reset.diffViewMode).toBe("unified");
 });
 
-test("theme picker and Appearance apply one Panel theme", async () => {
+test("system scheme follows the system appearance without rewriting prefs", async () => {
+  const app = await openPanel({ colorScheme: "light", host: { handlers: gateway() } });
+  await openModuleTab(app, "Chat");
+  const pane = () => app.viewStyle("id:desktop-chat-sidebar")?.backgroundColor?.toUpperCase();
+  await app.waitUntil(() => pane() === "#FFFFFFC7");
+  const before = (await app.storage())[PREFS_KEY];
+  await app.setColorScheme("dark");
+  await app.waitUntil(() => pane() === "#050B22C7");
+  expect((await app.storage())[PREFS_KEY]).toBe(before);
+});
+
+test("theme quick toggle cycles system, light and dark", async () => {
   const app = await openPanel({ host: { handlers: gateway() } });
   await openModuleTab(app, "Chat");
   await app.press("label:Panel theme");
-  await app.press("label:Panel theme Glass");
+  expect(app.shows("label:Panel theme Glass")).toBe(false);
+  await app.press("label:Panel theme Dark");
   await app.press("label:Settings");
   await app.press("label:Settings page: Appearance");
-  await app.waitFor("text:Glass ✓");
-  for (const [id, title] of [["system", "System"], ["light", "Light"], ["dark", "Dark"], ["glass", "Glass"]]) {
-    await app.press(`label:Mode ${id}`);
+  await app.waitFor("text:Dark ✓");
+  for (const [id, title] of [["system", "System"], ["light", "Light"], ["dark", "Dark"]]) {
+    await app.press(`label:Scheme ${id}`);
     await app.press("label:Panel theme");
     await app.waitFor(`label:Panel theme ${title}`);
     expect(app.shows(`text:${title} ✓`)).toBe(true);
@@ -5405,9 +5421,9 @@ test("open appearance settings keep working after the gateway disconnects", asyn
   });
   await app.waitFor("Gateway disconnected");
   await app.press("label:Settings page: Appearance");
-  await app.press("label:Mode light");
+  await app.press("label:Scheme light");
   await app.waitFor("Light ✓");
-  expect(JSON.parse((await app.storage())[PREFS_KEY]).appearance.mode).toBe("light");
+  expect(JSON.parse((await app.storage())[PREFS_KEY]).appearance.scheme).toBe("light");
 });
 
 test("settings open while disconnected", async () => {
@@ -5419,12 +5435,12 @@ test("settings open while disconnected", async () => {
   await app.waitFor("Disconnected from Aleph");
   await app.press("label:Settings");
   await app.press("label:Settings page: Appearance");
-  await app.press("label:Accent ocean");
-  await app.waitFor("Ocean ✓");
+  await app.press("label:Dark theme orionNebula");
+  await app.waitFor("Orion Nebula ✓");
   await app.press("label:Corners sharp");
   await app.waitFor("Sharp ✓");
   const stored = JSON.parse((await app.storage())[PREFS_KEY]);
-  expect([stored.appearance.accent, stored.appearance.roundness]).toEqual(["ocean", "sharp"]);
+  expect([stored.appearance.dark, stored.appearance.roundness]).toEqual(["orionNebula", "sharp"]);
   await app.press("label:Back to Settings");
   await app.press("label:Settings page: Tab layout");
   await app.waitFor("Connect to Aleph to arrange the menu.");
@@ -5437,7 +5453,7 @@ test("Settings changes and restores the typing speed while disconnected", async 
   };
   const app = await openPanel({ host: { handlers }, storage: {
     [LAYOUT_KEY]: OVERVIEW_LAYOUT,
-    [PREFS_KEY]: JSON.stringify({ version: 1, appearance: { accent: "ocean" } }),
+    [PREFS_KEY]: JSON.stringify({ version: 1, appearance: { dark: "karmanLine" } }),
   } });
   await app.press("label:Settings");
   await app.press("label:Settings page: Behavior");
@@ -5448,7 +5464,7 @@ test("Settings changes and restores the typing speed while disconnected", async 
   await app.waitFor("400 characters/s");
   await app.waitUntil(() => JSON.parse(app.storage()[PREFS_KEY]).typingSpeed === 400);
   const stored = app.storage()[PREFS_KEY];
-  expect(JSON.parse(stored).appearance.accent).toBe("ocean");
+  expect(JSON.parse(stored).appearance.dark).toBe("karmanLine");
   expect(rpcCalls(app, "behavior_config.update")).toBe(0);
 
   const restarted = await openPanel({ host: { handlers }, storage: {
@@ -5461,36 +5477,39 @@ test("Settings changes and restores the typing speed while disconnected", async 
 });
 
 test("appearance survives a restart", async () => {
-  const stored = JSON.stringify({ version: 1, appearance: { mode: "dark", accent: "rose" } });
+  const stored = JSON.stringify({ version: 1, appearance: { scheme: "dark", dark: "lowOrbit", translucency: "clear" } });
   const app = await openPanel({ host: { handlers: gateway() }, storage: { [LAYOUT_KEY]: OVERVIEW_LAYOUT, [PREFS_KEY]: stored } });
   await app.waitFor("Gateway: healthy");
   await app.press("label:Settings");
   await app.press("label:Settings page: Appearance");
-  await app.waitFor("Rose ✓");
+  await app.waitFor("Low Orbit ✓");
   await app.waitFor("Dark ✓");
-  expect(app.shows("Mauve ✓")).toBe(false);
+  await app.waitFor("Clear ✓");
+  expect(app.shows("Andromeda ✓")).toBe(false);
 });
 
-test("appearance exposes a live preview and resets the six appearance axes together", async () => {
+test("appearance exposes a live preview and resets every appearance axis together", async () => {
   const initial = { version: 1, appearance: {
-    mode: "dark", material: "liquid", accent: "rose", fontScale: "large", roundness: "round",
+    scheme: "dark", light: "sunrise", dark: "edgeOfLight", translucency: "clear", fontScale: "large", roundness: "round",
     density: "spacious", pixelCompanion: "off",
   }, typingSpeed: 400, diffViewMode: "split", keybindings: { "shell.quickOpen": "cleared" } };
   const options = { host: { handlers: gateway() }, storage: { [LAYOUT_KEY]: OVERVIEW_LAYOUT, [PREFS_KEY]: JSON.stringify(initial) } };
   const app = await openPanel(options);
   await app.press("label:Settings");
   await app.press("label:Settings page: Appearance");
-  await app.waitFor("id:swatch-liquid");
-  await app.waitFor("id:swatch-rose");
+  await app.waitFor("id:swatch-sunrise");
+  await app.waitFor("id:swatch-edgeOfLight");
+  await app.waitFor("Edge of Light ✓");
   await app.type("label:Sample input", "Hello");
   await app.press("label:Sample primary action");
   await app.waitFor("Sample saved");
   await app.press("label:Reset appearance");
-  await app.waitFor("Mauve ✓");
+  await app.waitFor("Andromeda ✓");
   const stored = (await app.storage())[PREFS_KEY];
   const result = JSON.parse(stored);
   expect(result.appearance).toEqual({
-    mode: "system", accent: "mauve", fontScale: "default", roundness: "default", density: "compact", pixelCompanion: "off",
+    scheme: "system", light: "cloudLine", dark: "andromeda", translucency: "frosted",
+    fontScale: "default", roundness: "default", density: "compact", pixelCompanion: "off",
   });
   expect(result.typingSpeed).toBe(400);
   expect(result.diffViewMode).toBe("split");
@@ -5498,7 +5517,7 @@ test("appearance exposes a live preview and resets the six appearance axes toget
   const restarted = await openPanel({ ...options, storage: { ...options.storage, [PREFS_KEY]: stored } });
   await restarted.press("label:Settings");
   await restarted.press("label:Settings page: Appearance");
-  await restarted.waitFor("Mauve ✓");
+  await restarted.waitFor("Andromeda ✓");
   await restarted.waitFor("Hide ✓");
   await restarted.waitFor("Split ✓");
 });
@@ -5508,7 +5527,7 @@ test("corrupt prefs are repaired on open", async () => {
   await app.waitFor("Gateway: healthy");
   const repaired = JSON.parse((await app.storage())[PREFS_KEY]);
   expect(repaired.version).toBe(1);
-  expect(repaired.appearance.accent).toBe("mauve");
+  expect(repaired.appearance).toMatchObject({ scheme: "system", light: "cloudLine", dark: "andromeda", translucency: "frosted" });
 });
 
 test("font size reaches the host", async () => {

@@ -4,7 +4,7 @@
 import { computed, Scroll, signal, Text, View, type ViewRef } from "nsh";
 import { ListFilter, type FilterFocusRegistration } from "./ListFilter";
 import { NavigationRow, PaneFrame } from "./PanelChrome";
-import { DENSITY_CLASSES, glassChrome, type Density } from "./prefs";
+import { DENSITY_CLASSES, type Density } from "./prefs";
 import type { ConnectionState } from "./sdk";
 import { CHINESE_TABS, tabLabel, type PanelView } from "./view";
 import { ThemePicker, type ThemePickerProps } from "./ThemePicker";
@@ -126,7 +126,6 @@ export function Sidebar(props: SidebarModulesProps & {
   moreTriggerRef: (ref: ViewRef) => void;
   theme: ThemePickerProps;
   pendingApprovals: () => number;
-  onWidth?: (width: number) => void;
 }) {
   const moreText = () => props.chinese() ? "更多" : "More";
   const settingsText = () => props.chinese() ? "设置" : "Settings";
@@ -139,10 +138,8 @@ export function Sidebar(props: SidebarModulesProps & {
   };
 
   return (
-    <PaneFrame role="navigation"
+    <PaneFrame role="navigation" column
       class={`${props.compact() ? "w-16" : "w-52"} p-2 ${DENSITY_CLASSES[props.density()].gap}`}
-      style={glassChrome(props.theme.mode(), props.theme.material())}
-      onLayout={({ bounds }) => props.onWidth?.(bounds.size.width)}
     >
       <If when={!props.hideModules?.()} else={<View class="flex-1" />}>
         <SidebarModules view={props.view} settingsOpen={props.settingsOpen} compact={props.compact}

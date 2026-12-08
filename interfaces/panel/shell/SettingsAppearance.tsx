@@ -1,7 +1,7 @@
 import { signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import { PanelModel } from "aleph/panel";
-import { DENSITY_CLASSES, type DiffViewMode, MATERIALS, type Prefs, THEME_MODES } from "./prefs";
+import { ALTITUDE_CHINESE, type Altitude, DENSITY_CLASSES, type DiffViewMode, type Prefs, SCHEMES, TRANSLUCENCIES } from "./prefs";
 import { SettingsChoices, SettingsGroup, SettingsRow, type SettingChoice } from "./SettingsControls";
 
 type Axis = {
@@ -11,16 +11,18 @@ type Axis = {
   choices: readonly SettingChoice[];
 };
 
+// The ten altitude gradients, light first; the table lives in Rust.
+const ALTITUDES = PanelModel.altitudes() as Altitude[];
+const altitudeChoices = (scheme: Altitude["scheme"]) => ALTITUDES
+  .filter((altitude) => altitude.scheme === scheme)
+  .map((altitude) => ({ value: altitude.id, label: altitude.name, chinese: ALTITUDE_CHINESE[altitude.id] }));
+const ALTITUDE_STOPS = new Map(ALTITUDES.map((altitude) => [altitude.id as string, altitude.stops]));
+
 const AXES: readonly Axis[] = [
-  { key: "mode", title: "Mode", chinese: "模式", choices: THEME_MODES },
-  { key: "material", title: "Material", chinese: "材质", choices: MATERIALS },
-  { key: "accent", title: "Accent", chinese: "强调色", choices: [
-    { value: "mauve", label: "Mauve", chinese: "灰紫" },
-    { value: "ocean", label: "Ocean", chinese: "海蓝" },
-    { value: "forest", label: "Forest", chinese: "森林绿" },
-    { value: "sunset", label: "Sunset", chinese: "落日橙" },
-    { value: "rose", label: "Rose", chinese: "玫瑰粉" },
-  ] },
+  { key: "scheme", title: "Scheme", chinese: "深浅", choices: SCHEMES },
+  { key: "light", title: "Light theme", chinese: "浅色主题", choices: altitudeChoices("light") },
+  { key: "dark", title: "Dark theme", chinese: "深色主题", choices: altitudeChoices("dark") },
+  { key: "translucency", title: "Translucency", chinese: "透明度", choices: TRANSLUCENCIES },
   { key: "fontScale", title: "Text size", chinese: "文字大小", choices: [
     { value: "compact", label: "Small", chinese: "小" },
     { value: "default", label: "Default", chinese: "默认" },
@@ -60,16 +62,10 @@ export function SettingsAppearance(props: {
   reset: () => void;
   changeDiff: (mode: DiffViewMode) => void;
 }) {
-  const swatches = PanelModel.appearanceSwatches() as {
-    accent: Record<string, string>;
-    material: Record<string, string[]>;
-  };
   const t = (en: string, zh: string) => props.chinese() ? zh : en;
   const gap = () => DENSITY_CLASSES[props.prefs().density].gap;
-  const colors = (axis: Axis["key"], value: string) => {
-    if (axis === "accent") return [swatches.accent[value]];
-    return axis === "material" ? swatches.material[value] : [];
-  };
+  const colors = (axis: Axis["key"], value: string) =>
+    axis === "light" || axis === "dark" ? ALTITUDE_STOPS.get(value) ?? [] : [];
   const sample = signal("");
   const saved = signal(false);
   return (

@@ -4,6 +4,7 @@
   "version": "0.1.0",
   "build": 1,
   "rust": ".",
+  "theme": "theme.json",
   "capabilities": {
     "clipboard": true,
     "picker": true,

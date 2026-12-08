@@ -35,8 +35,9 @@ export function CommunityModule(props: {
   const current = () => !disposed && sdk.active() && sdk.connection().state === "connected";
   const send = (value: object) => frame?.postMessage(JSON.stringify(value));
   const theme = () => ({
-    mode: props.appearance()?.mode ?? "system",
-    accent: props.appearance()?.accent ?? "mauve",
+    mode: props.appearance()?.scheme ?? "system",
+    // The altitude theme on screen now; it replaces the retired accent.
+    altitude: colorScheme() === "dark" ? props.appearance()?.dark ?? "andromeda" : props.appearance()?.light ?? "cloudLine",
     scheme: colorScheme(),
     fontScale: props.fontFactor(),
     palette: {

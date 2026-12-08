@@ -1,0 +1,30 @@
+{
+  "name": "aleph-panel",
+  "cssVars": {
+    "theme": {},
+    "light": {
+      "background": "#EDF8FF",
+      "edge": "#FFFFFF99",
+      "float": "#FFFFFFF2",
+      "ground-1": "#B7E3FB",
+      "ground-2": "#ABE0FD",
+      "ground-3": "#B7CAFA",
+      "ground-4": "#E4C3EA",
+      "pane": "#FFFFFFC7",
+      "pane-raised": "#FFFFFFDB",
+      "shade": "#1B1F3B1F"
+    },
+    "dark": {
+      "background": "#09102C",
+      "edge": "#FFFFFF24",
+      "float": "#141A2FF2",
+      "ground-1": "#283167",
+      "ground-2": "#19234F",
+      "ground-3": "#0A1845",
+      "ground-4": "#061242",
+      "pane": "#050B22C7",
+      "pane-raised": "#141A2FDB",
+      "shade": "#00000040"
+    }
+  }
+}
