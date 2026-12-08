@@ -1,4 +1,4 @@
-import { cleanup, effect, keymap, List, reduceMotion, signal, Text, untracked, View, type ListRef, type ScrollEvent, type Signal, type ViewRef } from "nsh";
+import { cleanup, Clipboard, effect, keymap, List, reduceMotion, signal, Text, untracked, View, type ListRef, type ScrollEvent, type Signal, type ViewRef } from "nsh";
 import { Button } from "nsh/base";
 import type { ChatRow, Scrollback, ToolRow } from "../Chat";
 import type { PanelSdk } from "../../shell/sdk";
@@ -24,7 +24,10 @@ function TranscriptItem(props: {
   onToggle: (key: string) => void;
   onFullscreen: (key: string) => void;
   onThoughts: (run: string) => void;
+  retryLastPrompt?: () => void;
+  canRetryLastPrompt: boolean;
 }) {
+  const copyStatus = signal<string | null>(null);
   const body = () => {
     const row = props.row();
     return row?.kind === "text" ? row : null;
@@ -41,8 +44,21 @@ function TranscriptItem(props: {
   return (
     <If when={props.row()?.kind === "tool"} else={
       <If when={body()?.role === "notice"} else={
-        <View class="gap-1 py-2">
-          <Text class="text-muted-foreground">{body()?.role === "user" ? "You" : "Aleph"}</Text>
+          <View class="gap-1 py-2">
+            <View class="flex-row items-center justify-between">
+              <Text class="text-muted-foreground">{body()?.role === "user" ? "You" : "Aleph"}</Text>
+              <View class="flex-row items-center gap-2">
+                <Button class="rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted" accessibilityLabel="Copy message"
+                  onPress={() => { const text = body()?.text ?? ""; void Clipboard.writeText(text).then(result => copyStatus.set(result === "written" ? "Copied." : "Check the system clipboard prompt."), () => copyStatus.set("Unable to copy.")); }}>
+                  <Text>Copy</Text>
+                </Button>
+                <If when={body()?.role === "assistant" && !body()?.streaming && props.canRetryLastPrompt && props.retryLastPrompt}>
+                  <Button class="rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted" accessibilityLabel="Retry last prompt"
+                    onPress={() => props.retryLastPrompt?.()}><Text>Retry last prompt</Text></Button>
+                </If>
+              </View>
+            </View>
+            <If when={copyStatus()}>{(status) => <Text class="text-xs text-muted-foreground">{status()}</Text>}</If>
           <If when={body()?.role === "assistant"} else={<Text class="text-foreground">{body()?.text}</Text>}>
             <MessageBody text={body()?.text ?? ""} streaming={body()?.streaming ?? false} reveal={props.reveal()}
               typingSpeed={props.typingSpeed} onRevealPending={props.onRevealPending} layout={props.diagram} />
@@ -84,6 +100,7 @@ export function TranscriptList(props: {
   dismissInspectRequest: () => void;
   setFullscreen: (key: string | null) => void;
   onThoughts: (run: string) => void;
+  retryLastPrompt?: () => void;
   scrollback: () => Scrollback;
   loadingOlder: () => boolean;
   olderFailed: () => boolean;
@@ -285,7 +302,8 @@ export function TranscriptList(props: {
     reveal={() => following() && !reduceMotion() ? props.revealPhase(key()) : "immediate"} typingSpeed={props.typingSpeed}
     onRevealPending={(pending) => props.onRevealPending(key(), pending)}
     reader={(call) => open().get(call)} diff={props.diff} diagram={props.diagram} fullscreen={props.fullscreen}
-    bindLauncher={bindLauncher} onToggle={toggle} onFullscreen={toggleFullscreen} onThoughts={props.onThoughts} />;
+    bindLauncher={bindLauncher} onToggle={toggle} onFullscreen={toggleFullscreen} onThoughts={props.onThoughts}
+    retryLastPrompt={props.retryLastPrompt} canRetryLastPrompt={key() === tail()} />;
   cleanup(() => {
     stop();
     for (const reader of open().values()) reader.reset();
