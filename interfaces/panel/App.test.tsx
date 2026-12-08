@@ -12419,6 +12419,31 @@ test("desktop composer refuses to retry a prompt without current-session input p
   expect(app.shows("draft.txt")).toBe(true);
 });
 
+test("desktop composer retries only the locally submitted settled run and keeps the draft", async () => {
+  let committedRun: string | null = null;
+  const { handlers } = chatGateway({
+    "chat.history": () => ({ session_key: "s-1", active_run: null, messages: committedRun ? [
+      { role: "user", content: "Verified prompt", timestamp: "t0", run_id: committedRun },
+      { role: "assistant", content: "Verified answer", timestamp: "t1", run_id: committedRun },
+    ] : [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }] }),
+  });
+  const app = await openChat(handlers);
+  await app.type("label:Message", "Verified prompt");
+  await app.press("Send");
+  committedRun = "r-1";
+  await app.host.send("aleph.event", { topic: "stream.run_complete", data: { type: "run_complete", run_id: committedRun } });
+  await app.waitFor("Verified answer");
+  await app.type("label:Message", "Keep this different draft");
+  app.onPick(() => [{ name: "draft.txt", type: "text/plain", data: new Uint8Array([66]) }]);
+  await app.press("label:Attach files");
+  await app.waitFor("draft.txt");
+  await app.press("label:Retry last prompt");
+  expect(rpcParams(app, "chat.send").map(params => params.message)).toEqual(["Verified prompt", "Verified prompt"]);
+  expect(rpcParams(app, "chat.send")[1].attachments).toBe(undefined);
+  expect(app.value("label:Message")).toBe("Keep this different draft");
+  expect(app.shows("draft.txt")).toBe(true);
+});
+
 test("desktop composer opens existing voice controls without taking the chat draft", async () => {
   const voiceTab = { ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor,
     key: { plugin_id: "aleph", tab_id: "voice" }, label: "Voice", entry: "shell/voice" } };
