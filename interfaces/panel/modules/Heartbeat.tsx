@@ -5,6 +5,7 @@ import { PANEL_CONTROL } from "../shell/panelLook";
 import { HOST_UNAVAILABLE, type PanelSdk, RpcError } from "../shell/sdk";
 import { HeartbeatEditor, type HeartbeatTask } from "./HeartbeatEditor";
 import { ScheduledTaskWorkspace } from "./ScheduledTaskWorkspace";
+import { watchScheduledChanges } from "./watchScheduledChanges";
 
 type HeartbeatMutation = "create" | "update" | "toggle" | "wake" | "delete";
 type Editor = { initial: HeartbeatTask | null };
@@ -39,27 +40,51 @@ export function Heartbeat(props: { sdk: PanelSdk; chinese?: () => boolean }) {
   let historyRequest = 0;
   const active = () => mounted && sdk.active();
   cleanup(() => { mounted = false; });
+  const flushChanges = watchScheduledChanges(sdk, "heartbeat.task.changed",
+    () => loading() || historyLoading() || writing() || !!editor(), () => void refresh());
 
-  async function openTask(id: string) {
-    const request = ++historyRequest;
-    selected.set(id);
+  function clearDetail() {
+    ++historyRequest;
+    selected.set(null);
     task.set(null);
     runs.set([]);
+    deleteTarget.set(null);
+    historyLoading.set(false);
+    historyError.set(false);
+    detailOpen.set(false);
+  }
+
+  async function openTask(id: string, snapshot?: HeartbeatTask) {
+    const request = ++historyRequest;
+    if (selected() !== id) {
+      task.set(null);
+      runs.set([]);
+    }
+    selected.set(id);
     historyError.set(false);
     historyLoading.set(true);
     try {
       const [detail, history] = await Promise.all([
-        sdk.invoke("heartbeat.get", { task_id: id }),
+        snapshot ? Promise.resolve({ task: snapshot }) : sdk.invoke("heartbeat.get", { task_id: id }),
         sdk.invoke("heartbeat.runs", { task_id: id, limit: 20 }),
       ]) as [{ task?: HeartbeatTask } | null, { runs?: HeartbeatRun[] } | null];
       if (!active() || request !== historyRequest) return;
       if (detail?.task?.id !== id || !Array.isArray(history?.runs)) throw new Error();
       task.set(detail.task);
       runs.set(history.runs);
-    } catch {
-      if (active() && request === historyRequest) historyError.set(true);
+    } catch (failure) {
+      if (!active() || request !== historyRequest) return;
+      if (failure instanceof RpcError && failure.code === -32000) {
+        tasks.set([]);
+        clearDetail();
+        loadError.set(true);
+      } else {
+        runs.set([]);
+        historyError.set(true);
+      }
     } finally {
       if (active() && request === historyRequest) historyLoading.set(false);
+      flushChanges();
     }
   }
 
@@ -72,21 +97,17 @@ export function Heartbeat(props: { sdk: PanelSdk; chinese?: () => boolean }) {
       if (!active() || request !== listRequest) return;
       if (!Array.isArray(reply?.tasks)) throw new Error();
       tasks.set(reply.tasks);
-      const id = selected();
-      if (id && reply.tasks.some((entry) => entry.id === id)) {
-        void openTask(id);
-      } else {
-        ++historyRequest;
-        selected.set(null);
-        task.set(null);
-        runs.set([]);
-        historyLoading.set(false);
-        historyError.set(false);
-      }
+      const snapshot = reply.tasks.find((entry) => entry.id === selected());
+      if (snapshot) await openTask(snapshot.id, snapshot);
+      else clearDetail();
     } catch {
-      if (active() && request === listRequest) loadError.set(true);
+      if (!active() || request !== listRequest) return;
+      tasks.set([]);
+      clearDetail();
+      loadError.set(true);
     } finally {
       if (active() && request === listRequest) loading.set(false);
+      flushChanges();
     }
   }
 
@@ -103,9 +124,21 @@ export function Heartbeat(props: { sdk: PanelSdk; chinese?: () => boolean }) {
     writing.set(true);
     status.set(null);
     try {
-      const reply = await sdk.invoke(`heartbeat.${action}`, payload) as { task?: HeartbeatTask } | null;
+      const reply = await sdk.invoke(`heartbeat.${action}`, payload) as {
+        task?: HeartbeatTask; deleted?: string; task_id?: string; enabled?: boolean; triggered?: string; status?: string;
+      } | null;
       if (!active()) return;
-      if (action === "create" && reply?.task?.id) selected.set(reply.task.id);
+      const id = payload.task_id;
+      const acknowledged = action === "create" ? !!reply?.task?.id
+        : action === "update" ? reply?.task?.id === id
+        : action === "delete" ? reply?.deleted === id
+        : action === "wake" ? reply?.triggered === id && reply?.status === "queued"
+        : reply?.task_id === id && reply?.enabled === payload.enabled;
+      if (!acknowledged) {
+        status.set({ error: true, message: "Could not confirm the Heartbeat operation. Refresh before retrying." });
+        return;
+      }
+      if (action === "create") selected.set(reply?.task?.id ?? null);
       if (action === "create" || action === "update") editor.set(null);
       if (action === "delete") deleteTarget.set(null);
       status.set({ error: false, message: action === "wake" ? "Run requested." : "Heartbeat task updated." });
@@ -119,6 +152,7 @@ export function Heartbeat(props: { sdk: PanelSdk; chinese?: () => boolean }) {
       status.set({ error: true, message });
     } finally {
       if (active()) writing.set(false);
+      flushChanges();
     }
   }
 
@@ -204,7 +238,7 @@ export function Heartbeat(props: { sdk: PanelSdk; chinese?: () => boolean }) {
         </If>
         </>}>
           {(form) => <HeartbeatEditor initial={form().initial} pending={writing}
-            onCancel={() => editor.set(null)} onSave={(payload) => {
+            onCancel={() => { editor.set(null); flushChanges(); }} onSave={(payload) => {
               const initial = form().initial;
               if (initial) void mutate("update", { task_id: initial.id, ...payload });
               else void mutate("create", payload);

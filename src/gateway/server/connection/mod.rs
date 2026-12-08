@@ -754,6 +754,7 @@ pub(super) const V1_EVENT_TOPICS: &[&str] = &[
     "presence.joined",
     "presence.left",
     "cron.job.changed",
+    "heartbeat.task.changed",
     "projects.changed",
     "loop.wakeup.changed",
     aleph_protocol::subagent_tree::TOPIC,
