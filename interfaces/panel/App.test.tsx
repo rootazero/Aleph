@@ -9310,6 +9310,43 @@ function nebulaSnapshot(declarations: unknown[]) {
   return { revision: 4, declarations, project_context: { project_id: null, generation: 0 } };
 }
 
+test("desktop Memory keeps the workbench tab switcher at the bottom", async () => {
+  const agents = [
+    { id: "main", name: "Main Agent", is_default: true },
+    ...Array.from({ length: 32 }, (_, index) => ({ id: `agent-${index}`, name: `Memory Agent ${index}` })),
+  ];
+  const app = await openPanel({ host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([NEBULA_TAB]),
+    "agents.list": () => ({ agents }),
+    "graph.query": () => ({ nodes: [], edges: [] }),
+    "memory.listFacts": () => ({ facts: [], total: 0 }),
+  }) } });
+  const switcher = "label:Chat tools and pages";
+  const switcherY = () => app.layout(switcher)!.y;
+  await openModuleTab(app, "Chat");
+  await app.waitFor(switcher);
+  const bottom = switcherY();
+
+  await openModuleTab(app, "Memory Nebula");
+  await app.waitFor("label:Choose Agent: Main Agent");
+  expect(switcherY()).toBe(bottom);
+  await app.press("label:Browse notes");
+  expect(switcherY()).toBe(bottom);
+
+  await app.press("label:Choose Agent: Main Agent");
+  const agent = "label:Memory Agent 0";
+  await app.waitFor(agent);
+  expect(switcherY()).toBe(bottom);
+  const agentY = app.layout(agent)!.y;
+  await app.scroll(agent, 240);
+  await app.waitUntil(() => app.layout(agent)!.y < agentY);
+  expect(switcherY()).toBe(bottom);
+
+  await app.press(switcher);
+  await app.press("label:More: Chat");
+  await app.waitFor("label:Start new conversation");
+});
+
 test("Nebula shows scoped search and first-visit details", async () => {
   const node = { id: "concept/lab", path: "concept/lab", tags: [], agent_id: "main", name: "Lab note", category: "concept", link_count: 0 };
   const app = await openPanel({ platform: "web", host: { handlers: {
