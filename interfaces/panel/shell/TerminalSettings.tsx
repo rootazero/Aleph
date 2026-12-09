@@ -1,6 +1,6 @@
 import { cleanup, signal, Text } from "nsh";
 import { newIdempotencyKey } from "../modules/chatIdempotency";
-import { SettingsButton, SettingsGroup, SettingsInput, SettingsRow } from "./SettingsControls";
+import { PanelAction, PanelCheck, PanelField, PanelInput, PanelRow, PanelSection, PanelStatus } from "../ui";
 import type { PanelSdk } from "./sdk";
 
 type Config = {
@@ -26,6 +26,8 @@ export function TerminalSettings(props: { sdk: PanelSdk; chinese?: () => boolean
   const saved = signal<Config | null>(null);
   const draft = signal<Draft | null>(null);
   const status = signal("");
+  // Whether `status` reports a refusal or an invalid value, not a result.
+  const statusError = signal(false);
   const pending = signal(false);
   let mounted = true;
   cleanup(() => { mounted = false; });
@@ -41,7 +43,12 @@ export function TerminalSettings(props: { sdk: PanelSdk; chinese?: () => boolean
     const value = draft();
     if (!value || pending()) return;
     draft.set({ ...value, ...patch });
-    status.set("");
+    report("");
+  }
+
+  function report(message: string, error = false) {
+    status.set(message);
+    statusError.set(error);
   }
 
   async function read() {
@@ -62,11 +69,11 @@ export function TerminalSettings(props: { sdk: PanelSdk; chinese?: () => boolean
   async function refresh() {
     if (!active() || pending()) return;
     pending.set(true);
-    status.set("");
+    report("");
     try {
       await read();
     } catch (failure) {
-      if (active()) status.set(failure instanceof Error ? failure.message : String(failure));
+      if (active()) report(failure instanceof Error ? failure.message : String(failure), true);
     } finally {
       if (active()) pending.set(false);
     }
@@ -83,13 +90,13 @@ export function TerminalSettings(props: { sdk: PanelSdk; chinese?: () => boolean
       if (next[key] === String(current[key])) continue;
       const value = Number(next[key]);
       if (!/^\d+$/.test(next[key]) || !Number.isSafeInteger(value) || value < min || value > max) {
-        status.set(t(`${label} must be a whole number from ${min} to ${max}.`, `${chinese}须为 ${min} 至 ${max} 的整数。`));
+        report(t(`${label} must be a whole number from ${min} to ${max}.`, `${chinese}须为 ${min} 至 ${max} 的整数。`), true);
         return;
       }
       if (value !== current[key]) patch[key] = value;
     }
     pending.set(true);
-    status.set("");
+    report("");
     let applied = false;
     try {
       if (Object.keys(patch).length) {
@@ -102,43 +109,42 @@ export function TerminalSettings(props: { sdk: PanelSdk; chinese?: () => boolean
         }
         applied = true;
         await read();
-        if (active()) status.set([t("Terminal settings saved.", "终端设置已保存。"),
+        if (active()) report([t("Terminal settings saved.", "终端设置已保存。"),
           ...(result.warnings ?? []), result.reload_impact?.hint].filter(Boolean).join(" "));
       } else {
         await read();
       }
     } catch (failure) {
-      if (active()) status.set(applied
-        ? t("Terminal settings saved. Reload to read the current values.", "终端设置已保存。请重新载入以读取当前值。")
-        : failure instanceof Error ? failure.message : String(failure));
+      if (!active()) return;
+      if (applied) report(t("Terminal settings saved. Reload to read the current values.", "终端设置已保存。请重新载入以读取当前值。"));
+      else report(failure instanceof Error ? failure.message : String(failure), true);
     } finally {
       if (active()) pending.set(false);
     }
   }
 
   void refresh();
-  return <SettingsGroup title={t("Terminal", "终端")}>
+  return <PanelSection title={t("Terminal", "终端")}>
     <If when={!!draft()}>{() => <>
-      <SettingsRow>
-        <Text>{t("Terminal access", "终端访问")}</Text>
-        <SettingsButton label={draft()!.enabled ? t("Enabled", "已启用") : t("Disabled", "已禁用")}
-          selected={draft()!.enabled} disabled={pending()} onPress={() => update({ enabled: !draft()!.enabled })} />
-      </SettingsRow>
-      <Text>{t("Terminal font family", "终端字体族")}</Text>
-      <SettingsInput accessibilityLabel={t("Terminal font family", "终端字体族")} disabled={pending()}
-        value={draft()!.font_family} onChange={({ value }) => update({ font_family: value })} />
-      <Each of={numbers} key={(field) => field.key}>{(field) => <>
-        <Text>{t(field().label, field().chinese)}</Text>
-        <SettingsInput accessibilityLabel={t(field().label, field().chinese)} disabled={pending()}
-          value={draft()![field().key]} onChange={({ value }) => update({ [field().key]: value })} />
-      </>}</Each>
-      <Text class="text-muted-foreground">{t("Set the idle timeout to 0 to disable automatic unload.", "空闲超时设为 0 可关闭自动卸载。")}</Text>
+      <PanelCheck label={t("Terminal access", "终端访问")} checked={draft()!.enabled} disabled={pending()}
+        change={(enabled) => update({ enabled })} />
+      <PanelField label={t("Terminal font family", "终端字体族")}>
+        <PanelInput accessibilityLabel={t("Terminal font family", "终端字体族")} disabled={pending()}
+          value={draft()!.font_family} onChange={({ value }) => update({ font_family: value })} />
+      </PanelField>
+      <Each of={numbers} key={(field) => field.key}>{(field) =>
+        <PanelField label={t(field().label, field().chinese)}>
+          <PanelInput accessibilityLabel={t(field().label, field().chinese)} disabled={pending()}
+            value={draft()![field().key]} onChange={({ value }) => update({ [field().key]: value })} />
+        </PanelField>}
+      </Each>
+      <Text class="text-xs text-muted-foreground">{t("Set the idle timeout to 0 to disable automatic unload.", "空闲超时设为 0 可关闭自动卸载。")}</Text>
     </>}</If>
-    <SettingsRow>
-      <SettingsButton label={t("Reload terminal settings", "重新载入终端设置")} disabled={pending()} onPress={() => void refresh()} />
-      <SettingsButton label={t("Save terminal settings", "保存终端设置")} tone="primary"
+    <PanelRow>
+      <PanelAction tone="quiet" label={t("Reload terminal settings", "重新载入终端设置")} disabled={pending()} onPress={() => void refresh()} />
+      <PanelAction label={t("Save terminal settings", "保存终端设置")} tone="primary"
         disabled={pending() || !dirty()} onPress={() => void save()} />
-    </SettingsRow>
-    <If when={!!status()}><Text accessibilityLiveRegion="polite">{status()}</Text></If>
-  </SettingsGroup>;
+    </PanelRow>
+    <If when={!!status()}><PanelStatus message={status()} error={statusError()} /></If>
+  </PanelSection>;
 }
