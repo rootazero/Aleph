@@ -1,8 +1,7 @@
 import { cleanup, Scroll, signal, Text, View } from "nsh";
-import { Button, Checkbox, DatePicker, Radio, RadioGroup } from "nsh/base";
-import { PanelInput } from "../shell/panelLook";
-import { SettingsSelect } from "../shell/SettingsSelect";
+import { DatePicker, Radio, RadioGroup } from "nsh/base";
 import { type PanelSdk, RpcError } from "../shell/sdk";
+import { PANEL_POPOVER, PanelAction, PanelCheck, PanelInput, panelInputClass, PanelRow, PanelSelect, PanelStatus } from "../ui";
 import type { FailureAlert, FailureAlertTarget, Job, Schedule } from "./ScheduledJobs";
 
 const SCHEDULES = [
@@ -281,7 +280,7 @@ export function ScheduledJobEditor(props: {
   }
 
   return <View class="flex-1 gap-3 p-4">
-    <Text class="font-semibold text-foreground">{job ? t("Edit scheduled job", "编辑计划任务") : t("New scheduled job", "新建计划任务")}</Text>
+    <Text class="text-sm font-semibold text-foreground">{job ? t("Edit scheduled job", "编辑计划任务") : t("New scheduled job", "新建计划任务")}</Text>
     <Scroll class="flex-1" scrollbar>
       <View class="gap-3">
         <Text class="text-foreground">{t("Job name", "任务名称")}</Text>
@@ -289,7 +288,7 @@ export function ScheduledJobEditor(props: {
         <Text class="text-foreground">Agent ID</Text>
         <PanelInput accessibilityLabel={t("Scheduled job Agent ID", "计划任务 Agent ID")} value={agentId()} onChange={({ value }) => agentId.set(value)} disabled={locked() || verifying()} />
         <If when={roster().length > 0}>
-          <SettingsSelect label={t("Choose scheduled job Agent", "选择计划任务 Agent")} placeholder={t("Choose an Agent from the Core roster", "从 Core 列表选择 Agent")}
+          <PanelSelect label={t("Choose scheduled job Agent", "选择计划任务 Agent")} placeholder={t("Choose an Agent from the Core roster", "从 Core 列表选择 Agent")}
             value={agentId()} items={roster()} disabled={locked() || verifying()}
             onChange={(id) => { if (id) agentId.set(id); }} />
         </If>
@@ -329,17 +328,16 @@ export function ScheduledJobEditor(props: {
             onChange={({ value: next }) => {
               if (typeof next === "string" && next.includes("T")) updateSchedule(() => value.set(`${next}Z`));
             }}
-            popupClass="rounded-lg border border-border bg-popover p-3 text-popover-foreground shadow-md"
+            popupClass={`${PANEL_POPOVER} p-3`}
             headerClass="flex-row items-center justify-between" rowClass="flex-row justify-between"
             itemClass="h-8 min-w-8 items-center justify-center rounded-md text-sm selected:bg-primary selected:text-primary-foreground disabled:opacity-50"
             timeClass="mt-2 flex-row items-center gap-2" timeLabel={<Text>UTC</Text>}
-            timeFieldClass="flex-row rounded-md border border-input px-2 py-1" segmentClass="text-sm tabular-nums focus:bg-accent"
-            trigger={<View class="rounded-md border border-input px-3 py-2"><Text>
+            timeFieldClass={`flex-row items-center ${panelInputClass()}`} segmentClass="text-sm tabular-nums focus:bg-accent"
+            trigger={<View class={`justify-center ${panelInputClass()}`}><Text class="text-sm tabular-nums text-foreground">
               {pickerValue()?.replace("T", " ") ?? t("Choose date and time", "选择日期与时间")} UTC
             </Text></View>} />
-          <Checkbox checked={deleteAfterRun()} onChange={({ checked }) => updateSchedule(() => deleteAfterRun.set(checked))} disabled={locked()}>
-            <Text>Delete after the run</Text>
-          </Checkbox>
+          <PanelCheck label="Delete after the run" checked={deleteAfterRun()} disabled={locked()}
+            change={(checked) => updateSchedule(() => deleteAfterRun.set(checked))} />
         </If>
         <Text class="text-foreground">Session</Text>
         <RadioGroup accessibilityLabel="Scheduled job session" class="flex-row flex-wrap gap-2">
@@ -348,9 +346,9 @@ export function ScheduledJobEditor(props: {
         </RadioGroup>
         <Text class="text-foreground">Tags, separated by commas</Text>
         <PanelInput accessibilityLabel="Scheduled job tags" value={tags()} onChange={({ value }) => tags.set(value)} disabled={locked()} />
-        <Checkbox checked={enabled()} onChange={({ checked }) => enabled.set(checked)} disabled={locked()}><Text>Enabled</Text></Checkbox>
-        <Checkbox accessibilityLabel="Enable failure alert" checked={alertEnabled()} disabled={locked()}
-          onChange={({ checked }) => updateAlert(() => alertEnabled.set(checked))}><Text>Enable failure alert</Text></Checkbox>
+        <PanelCheck label="Enabled" checked={enabled()} disabled={locked()} change={(checked) => enabled.set(checked)} />
+        <PanelCheck label="Enable failure alert" checked={alertEnabled()} disabled={locked()}
+          change={(checked) => updateAlert(() => alertEnabled.set(checked))} />
         <If when={alertEnabled()}>
           <Text class="text-foreground">Consecutive failures</Text>
           <PanelInput accessibilityLabel="Failure threshold" value={alertThreshold()} disabled={locked()}
@@ -378,11 +376,12 @@ export function ScheduledJobEditor(props: {
               onChange={({ value }) => updateAlert(() => alertUrl.set(value))} />
           </If>
         </If>
-        <If when={error()}><Text class="text-destructive">{error()}</Text></If>
-        <View class="flex-row flex-wrap gap-2">
-          <Button onPress={() => props.onCancel(uncertain())} disabled={saving()}><Text>{t("Return to scheduled jobs", "返回计划任务")}</Text></Button>
-          <Button onPress={() => void save()} disabled={locked() || verifying()}><Text>{job ? t("Save job changes", "保存任务变更") : t("Create scheduled job", "创建计划任务")}</Text></Button>
-        </View>
+        <If when={error()}>{(message) => <PanelStatus error message={message()} />}</If>
+        <PanelRow>
+          <PanelAction onPress={() => props.onCancel(uncertain())} disabled={saving()} label={t("Return to scheduled jobs", "返回计划任务")} />
+          <PanelAction tone="primary" onPress={() => void save()} disabled={locked() || verifying()}
+            label={job ? t("Save job changes", "保存任务变更") : t("Create scheduled job", "创建计划任务")} />
+        </PanelRow>
       </View>
     </Scroll>
   </View>;

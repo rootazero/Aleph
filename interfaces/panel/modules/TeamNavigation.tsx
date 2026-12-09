@@ -1,6 +1,5 @@
 import { Scroll, signal, Text, View } from "nsh";
-import { NavigationRow, PaneFrame } from "../ui";
-import { PanelInput } from "../shell/panelLook";
+import { NavigationRow, PaneFrame, PanelInput } from "../ui";
 
 export type TeamSummary = {
   id: string;

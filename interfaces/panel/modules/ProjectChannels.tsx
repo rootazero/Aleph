@@ -1,7 +1,7 @@
 import { cleanup, Text, View, List, signal } from "nsh";
-import { Button, Input } from "nsh/base";
 import { PanelModel } from "aleph/panel";
 import { type PanelSdk, RpcError } from "../shell/sdk";
+import { PanelAction, PanelDialog, PanelEmpty, PanelInput, PanelRow, PanelSection, PanelSegmented, PanelStatus } from "../ui";
 
 type PeerKind = "group" | "thread";
 type Binding = {
@@ -121,47 +121,47 @@ export function ProjectChannels(props: {
 
   void load();
   return <View class="flex-1 gap-2">
-    <View class="flex-row flex-wrap items-center gap-2">
-      <Text class="font-semibold text-foreground">{copy("项目渠道", "Project channels")}</Text>
-      <Button disabled={loading() || writing()} onPress={() => { notice.set(null); void load(); }}><Text>{copy("刷新项目渠道", "Refresh project channels")}</Text></Button>
+    <PanelRow>
+      <Text class="text-sm font-semibold text-foreground">{copy("项目渠道", "Project channels")}</Text>
+      <PanelAction tone="quiet" disabled={loading() || writing()} onPress={() => { notice.set(null); void load(); }}
+        label={copy("刷新项目渠道", "Refresh project channels")} />
       <If when={props.canWrite && !editing()}>
-        <Button disabled={loading() || writing() || !!unbinding()} onPress={() => editing.set(true)}><Text>{copy("绑定会话", "Bind conversation")}</Text></Button>
+        <PanelAction disabled={loading() || writing() || !!unbinding()} onPress={() => editing.set(true)} label={copy("绑定会话", "Bind conversation")} />
       </If>
-    </View>
-    <If when={loading()}><Text class="text-muted-foreground">{copy("正在加载渠道…", "Loading channels…")}</Text></If>
-    <If when={error()}>{(message) => <Text class="text-destructive">{message()}</Text>}</If>
-    <If when={notice()}>{(message) => <Text class="text-foreground">{message()}</Text>}</If>
+    </PanelRow>
+    <If when={loading()}><PanelStatus message={copy("正在加载渠道…", "Loading channels…")} /></If>
+    <If when={error()}>{(message) => <PanelStatus error message={message()} />}</If>
+    <If when={notice()}>{(message) => <PanelStatus message={message()} />}</If>
     <If when={editing()}>
-      <View class="gap-2 rounded border border-border p-3">
-        <Input accessibilityLabel={copy("渠道 ID", "Channel ID")} placeholder={copy("渠道 ID", "Channel ID")} value={channel()} readonly={writing()} onChange={({ value }) => channel.set(value)} />
-        <Input accessibilityLabel={copy("会话 ID", "Conversation ID")} placeholder={copy("会话 ID", "Conversation ID")} value={peer()} readonly={writing()} onChange={({ value }) => peer.set(value)} />
-        <Input accessibilityLabel={copy("渠道名称", "Channel label")} placeholder={copy("渠道名称（可选）", "Channel label (optional)")} value={label()} readonly={writing()} onChange={({ value }) => label.set(value)} />
-        <View class="flex-row flex-wrap gap-2">
-          <Button disabled={writing() || kind() === "group"} onPress={() => kind.set("group")}><Text>{copy("群组", "Group")}</Text></Button>
-          <Button disabled={writing() || kind() === "thread"} onPress={() => kind.set("thread")}><Text>{copy("话题", "Thread")}</Text></Button>
-        </View>
-        <Text class="text-muted-foreground">{copy("已有会话记录可能会迁入此项目。", "Existing conversation history may move to this project.")}</Text>
-        <View class="flex-row flex-wrap gap-2">
-          <Button disabled={writing() || !channel().trim() || !peer().trim()} onPress={() => void change()}><Text>{copy("确认绑定", "Confirm binding")}</Text></Button>
-          <Button disabled={writing()} onPress={() => editing.set(false)}><Text>{copy("取消绑定", "Cancel binding")}</Text></Button>
-        </View>
-      </View>
+      <PanelSection>
+        <PanelInput accessibilityLabel={copy("渠道 ID", "Channel ID")} placeholder={copy("渠道 ID", "Channel ID")} value={channel()} readonly={writing()} onChange={({ value }) => channel.set(value)} />
+        <PanelInput accessibilityLabel={copy("会话 ID", "Conversation ID")} placeholder={copy("会话 ID", "Conversation ID")} value={peer()} readonly={writing()} onChange={({ value }) => peer.set(value)} />
+        <PanelInput accessibilityLabel={copy("渠道名称", "Channel label")} placeholder={copy("渠道名称（可选）", "Channel label (optional)")} value={label()} readonly={writing()} onChange={({ value }) => label.set(value)} />
+        <PanelSegmented label="Conversation kind" chineseLabel="会话类型" chinese={props.chinese()} selected={kind()}
+          choices={[{ value: "group", label: "Group", chinese: "群组" }, { value: "thread", label: "Thread", chinese: "话题" }]}
+          change={(value: PeerKind) => { if (!writing()) kind.set(value); }} />
+        <Text class="text-sm text-muted-foreground">{copy("已有会话记录可能会迁入此项目。", "Existing conversation history may move to this project.")}</Text>
+        <PanelRow>
+          <PanelAction tone="primary" disabled={writing() || !channel().trim() || !peer().trim()} onPress={() => void change()}
+            label={copy("确认绑定", "Confirm binding")} />
+          <PanelAction disabled={writing()} onPress={() => editing.set(false)} label={copy("取消绑定", "Cancel binding")} />
+        </PanelRow>
+      </PanelSection>
     </If>
-    <If when={unbinding()}>{(binding) => <View class="gap-2 rounded border border-border p-3">
-      <Text>{copy(`解绑 ${binding().label ?? binding().peer_id}？`, `Unbind ${binding().label ?? binding().peer_id}?`)}</Text>
-      <Text class="text-muted-foreground">{unbindNotice()}</Text>
-      <View class="flex-row flex-wrap gap-2">
-        <Button disabled={writing()} onPress={() => void change(binding())}><Text>{copy("确认解绑", "Confirm unbinding")}</Text></Button>
-        <Button disabled={writing()} onPress={() => unbinding.set(null)}><Text>{copy("取消解绑", "Cancel unbinding")}</Text></Button>
-      </View>
-    </View>}</If>
+    <If when={unbinding()}>{(binding) => <PanelDialog
+      title={copy(`解绑 ${binding().label ?? binding().peer_id}？`, `Unbind ${binding().label ?? binding().peer_id}?`)}
+      cancel={{ label: copy("取消解绑", "Cancel unbinding"), run: () => unbinding.set(null) }}
+      confirm={{ label: copy("确认解绑", "Confirm unbinding"), tone: "danger", disabled: writing(), run: () => change(binding()) }}>
+      <Text class="text-sm text-muted-foreground">{unbindNotice()}</Text>
+    </PanelDialog>}</If>
     <If when={rows()}>{(bindings) => <List each={bindings()} class="flex-1"
-      keyExtractor={bindingKey} empty={<Text class="text-muted-foreground">{copy("没有已绑定的渠道。", "No channels bound.")}</Text>}>
+      keyExtractor={bindingKey} empty={<PanelEmpty text={copy("没有已绑定的渠道。", "No channels bound.")} />}>
       {(row) => <View class="gap-1 border-b border-border px-2 py-3">
-        <Text class="text-foreground">{row().label ?? row().peer_id}</Text>
-        <Text class="text-muted-foreground">{row().channel_id} · {row().peer_kind === "group" ? copy("群组", "Group") : copy("话题", "Thread")} · {row().peer_id}</Text>
+        <Text class="text-sm text-foreground">{row().label ?? row().peer_id}</Text>
+        <Text class="text-xs text-muted-foreground">{row().channel_id} · {row().peer_kind === "group" ? copy("群组", "Group") : copy("话题", "Thread")} · {row().peer_id}</Text>
         <If when={props.canWrite && !editing() && !unbinding()}>
-          <Button disabled={writing()} onPress={() => unbinding.set(row())}><Text>{copy(`解绑 ${row().label ?? row().peer_id}`, `Unbind ${row().label ?? row().peer_id}`)}</Text></Button>
+          <PanelAction tone="danger" class="self-start" disabled={writing()} onPress={() => unbinding.set(row())}
+            label={copy(`解绑 ${row().label ?? row().peer_id}`, `Unbind ${row().label ?? row().peer_id}`)} />
         </If>
       </View>}
     </List>}</If>

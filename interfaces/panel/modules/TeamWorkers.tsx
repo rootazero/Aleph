@@ -1,5 +1,5 @@
 import { cleanup, List, signal, Text, View } from "nsh";
-import { PANEL_CARD, PanelAction } from "../shell/panelLook";
+import { PanelAction, PanelDialog, PanelEmpty, PanelSection, PanelStatus } from "../ui";
 import { RpcError, type PanelSdk } from "../shell/sdk";
 import { newIdempotencyKey } from "./chatIdempotency";
 
@@ -91,28 +91,30 @@ export function TeamWorkers(props: { sdk: PanelSdk; chinese: () => boolean }) {
 
   return <View class="flex-1 gap-3">
     <View class="flex-row flex-wrap gap-2 items-center">
-      <PanelAction disabled={pending()} onPress={() => void refresh()}><Text>{t("Refresh ACP workers", "刷新 ACP Worker")}</Text></PanelAction>
+      <PanelAction disabled={pending()} onPress={() => void refresh()} label={t("Refresh ACP workers", "刷新 ACP Worker")} />
     </View>
-    <If when={error()}>{(message) => <Text accessibilityLiveRegion="polite" class="text-destructive">{message()}</Text>}</If>
+    <If when={error()}>{(message) => <PanelStatus error message={message()} />}</If>
     <List each={workers()} keyExtractor={workerKey} class="min-h-0 flex-1"
-      empty={<If when={!error()}><Text class="text-muted-foreground">{pending() ? t("Loading ACP workers…", "正在读取 ACP Worker…") : t("No ACP workers.", "暂无 ACP Worker。")}</Text></If>}>
-      {(row) => <View class={`${PANEL_CARD} mb-2 gap-2 p-3`}>
-        <Text class="text-foreground">{row().harness_id}{row().session_name ? ` · ${row().session_name}` : ""}</Text>
+      empty={<If when={!error()}><PanelEmpty text={pending() ? t("Loading ACP workers…", "正在读取 ACP Worker…") : t("No ACP workers.", "暂无 ACP Worker。")} /></If>}>
+      {(row) => <View class="mb-2"><PanelSection>
+        <Text class="text-sm text-foreground">{row().harness_id}{row().session_name ? ` · ${row().session_name}` : ""}</Text>
         <Text class="text-sm text-muted-foreground">{row().cwd}</Text>
-        <Text>{t(row().state, states[row().state])}</Text>
-        <If when={row().state !== "dormant"}><Text>{row().alive ? t("Online", "在线") : t("Offline", "离线")}</Text></If>
+        <Text class="text-sm text-foreground">{t(row().state, states[row().state])}</Text>
+        <If when={row().state !== "dormant"}><Text class="text-sm text-foreground">{row().alive ? t("Online", "在线") : t("Offline", "离线")}</Text></If>
         <If when={row().acp_session_id}><Text class="text-sm text-muted-foreground">{row().acp_session_id}</Text></If>
-        <If when={row().load_error}><Text class="text-destructive">{row().load_error}</Text></If>
+        <If when={row().load_error}>{(message) => <PanelStatus error message={message()} />}</If>
         <View class="flex-row flex-wrap gap-2">
-          <PanelAction disabled={pending() || !row().alive} onPress={() => void act(workerKey(row()), "cancel")}><Text>{t("Cancel turn", "取消当前运行")}</Text></PanelAction>
-          <If when={confirmation() === workerKey(row())} else={
-            <PanelAction disabled={pending()} onPress={() => confirmation.set(workerKey(row()))}><Text>{t("Shut down", "关闭")}</Text></PanelAction>
-          }>
-            <PanelAction tone="danger" disabled={pending()} onPress={() => void act(workerKey(row()), "shutdown")}><Text>{t("Confirm shut down", "确认关闭")}</Text></PanelAction>
-            <PanelAction onPress={() => confirmation.set(null)}><Text>{t("Keep worker", "保留 Worker")}</Text></PanelAction>
-          </If>
+          <PanelAction disabled={pending() || !row().alive} onPress={() => void act(workerKey(row()), "cancel")} label={t("Cancel turn", "取消当前运行")} />
+          <PanelAction tone="danger" disabled={pending()} onPress={() => confirmation.set(workerKey(row()))} label={t("Shut down", "关闭")} />
         </View>
-      </View>}
+      </PanelSection></View>}
     </List>
+    <If when={confirmation()}>{(key) => <PanelDialog title={t("Shut down ACP worker", "关闭 ACP Worker")}
+      cancel={{ label: t("Keep worker", "保留 Worker"), run: () => confirmation.set(null) }}
+      confirm={{ label: t("Confirm shut down", "确认关闭"), tone: "danger", disabled: pending(), run: () => act(key(), "shutdown") }}>
+      <If when={workers().find((worker) => workerKey(worker) === key())}>{(worker) => <Text class="text-sm text-foreground">
+        {worker().harness_id}{worker().session_name ? ` · ${worker().session_name}` : ""} · {worker().cwd}
+      </Text>}</If>
+    </PanelDialog>}</If>
   </View>;
 }
