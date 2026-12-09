@@ -64,6 +64,8 @@ pub struct GraphSearchParams {
     pub limit: usize,
     #[serde(default)]
     pub agent_id: Option<String>,
+    #[serde(default)]
+    pub(crate) facet: crate::memory::notes::store::NoteFacet,
 }
 const fn default_search_limit() -> usize {
     20

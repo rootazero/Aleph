@@ -46,6 +46,22 @@ pub struct ReviewArchiveRow {
     pub archived_at: i64,
 }
 
+/// Category filter shared by the paged index and full-text search.
+#[derive(Debug, Clone, Copy, Default, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum NoteFacet {
+    #[default]
+    All,
+    Facts,
+    Feedback,
+    Lessons,
+}
+
+pub(crate) struct NotePage {
+    pub entries: Vec<NoteIndexEntry>,
+    pub total: i64,
+}
+
 /// Lightweight index entry for a knowledge note (no full content).
 #[derive(Debug, Clone)]
 pub struct NoteIndexEntry {

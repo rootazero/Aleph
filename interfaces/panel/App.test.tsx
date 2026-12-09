@@ -6453,7 +6453,9 @@ test("Web Memory and Project routes reuse modules and clear stale fragments", as
     "aleph.initialRoute": () => ({ module: "aleph:memory-nebula", view: "table" }),
   } } });
   await app.waitFor("Vault note");
-  expect(rpcCalls(app, "graph.query")).toBe(1);
+  expect(rpcCalls(app, "graph.query")).toBe(0);
+  await app.press("Galaxy");
+  await app.waitUntil(() => rpcCalls(app, "graph.query") === 1);
   await app.host.send("aleph.route.changed", { module: "aleph:projects" });
   await app.waitFor("label:Open project Release project");
   await openModuleTab(app, "Sessions");
@@ -9216,7 +9218,82 @@ test("Memory sidebar submits search once and fences an old Agent result", async 
   expect(rpcParams(app, "graph.query")).toEqual([{ limit: 100, agent_id: "main" }, { limit: 100, agent_id: "other" }]);
 });
 
-test("Vault filters the loaded notes and opens exact shared paths", async () => {
+test("Memory keeps the selected note when a Galaxy search resolves after detail navigation", async () => {
+  const root = { id: "concept/root", path: "concept/root", tags: [], agent_id: "main", name: "Selected note", category: "concept", link_count: 0 };
+  const late = { ...root, id: "concept/late", path: "concept/late", name: "Late search hit" };
+  const address = { agent_id: root.agent_id, node_id: root.id };
+  let finishSearch!: (result: { results: typeof root[] }) => void;
+  const pendingSearch = new Promise<{ results: typeof root[] }>((resolve) => { finishSearch = resolve; });
+  const app = await openPanel({ platform: "web", width: 1280, host: { handlers: {
+    ...gateway({
+      "panel.capabilities.snapshot": () => nebulaSnapshot([NEBULA_TAB]),
+      "memory.listFacts": () => ({ facts: [{ ...root, content: root.name }], total: 1 }),
+      "graph.query": (params) => ({ nodes: [root], edges: [], focus: (params as { focus?: unknown }).focus }),
+      "graph.node_detail": (params) => (params as typeof address).node_id === root.id
+        ? { node: root, content: "Selected note body", backlinks: [] }
+        : { node: late, content: "Late search body", backlinks: [] },
+      "graph.search": () => pendingSearch,
+    }),
+    "aleph.initialRoute": () => ({ module: "aleph:memory-nebula" }),
+  } } });
+  await app.press("label:Graph notes");
+  await app.press(root.name);
+  await app.waitFor("Selected note body");
+  const filter = "label:Search notes";
+  await app.type(filter, "delayed");
+  const submit = app.submit(filter);
+  try {
+    await app.waitUntil(() => rpcCalls(app, "graph.search") === 1);
+    await app.waitFor("Searching…");
+    await app.press("View in list");
+    await app.press("Show neighborhood");
+    await app.waitFor("1 notes in this neighborhood");
+  } finally {
+    finishSearch({ results: [late] });
+    await submit;
+  }
+  await app.waitUntil(() => !app.shows("Searching…"));
+  expect(rpcParams(app, "graph.node_detail")).toEqual([address]);
+  expect(app.shows("Selected note body")).toBe(true);
+});
+
+test("Vault applies its facet across the entire authorized list", async () => {
+  const notes = Array.from({ length: 30 }, (_, index) => ({
+    id: `reference/note-${index}`, agent_id: "main", content: `Ordinary note ${index}`, category: "reference",
+  }));
+  const feedback = { id: "feedback/late", agent_id: "main", content: "Feedback on a later page", category: "feedback" };
+  const app = await openPanel({ platform: "web", width: 390, host: { handlers: {
+    ...gateway({
+      "panel.capabilities.snapshot": () => nebulaSnapshot([NEBULA_TAB]),
+      "agents.list": () => ({ agents: [{ id: "main", name: "Main", is_default: true }] }),
+      "memory.stats": () => ({ totalFacts: 31, totalMemories: 0 }),
+      "memory.listFacts": (params) => (params as { facet?: string }).facet === "feedback"
+        ? { facts: [feedback], total: 1 } : { facts: notes, total: 31 },
+      "graph.search": (params) => (params as { facet?: string }).facet === "feedback"
+        ? { results: [{ ...feedback, name: feedback.content }] } : { results: [] },
+    }),
+    "aleph.initialRoute": () => ({ module: "aleph:memory-nebula", view: "table" }),
+  } } });
+  await app.waitFor("Ordinary note 0");
+  await app.press("label:Feedback");
+  expect(rpcParams(app, "memory.listFacts").at(-1)).toEqual({ agent_id: "main", limit: 30, offset: 0, facet: "feedback" });
+  await app.waitFor("Feedback on a later page");
+  await app.waitFor("1–1 of 1");
+  expect(app.shows("Ordinary note 0")).toBe(false);
+  await app.type("label:Search notes", "later");
+  expect(rpcCalls(app, "graph.search")).toBe(0);
+  expect(app.shows("Feedback on a later page")).toBe(true);
+  await app.submit("label:Search notes");
+  await app.waitFor("1–1 of 1 returned matches");
+  expect(rpcParams(app, "graph.search")).toEqual([{ query: "later", agent_id: "main", facet: "feedback" }]);
+  await app.clear("label:Search notes");
+  expect(app.shows("1–1 of 1 returned matches")).toBe(true);
+  await app.submit("label:Search notes");
+  await app.waitFor("1–1 of 1");
+  expect(app.shows("1–1 of 1 returned matches")).toBe(false);
+});
+
+test("Vault browses scoped categories and opens exact shared paths", async () => {
   const rows = [
     { id: "reference/shared", agent_id: "org", content: "Shared manual", category: "custom" },
     { id: "feedback/one", agent_id: "other__u-owner", content: "Feedback entry", category: "feedback" },
@@ -9232,7 +9309,12 @@ test("Vault filters the loaded notes and opens exact shared paths", async () => 
       "panel.capabilities.snapshot": () => nebulaSnapshot([NEBULA_TAB]),
       "agents.list": () => ({ agents: [{ id: "other", name: "Other Agent", is_default: true }] }),
       "memory.stats": () => ({ totalFacts: 3, totalMemories: 7 }),
-      "memory.listFacts": () => ({ facts: rows, total: rows.length }),
+      "memory.listFacts": (params) => {
+        const { facet } = params as { facet?: string };
+        const facts = !facet ? rows : rows.filter((row) => row.category ===
+          (facet === "facts" ? "custom" : facet === "lessons" ? "goal-lessons" : "feedback"));
+        return { facts, total: facts.length };
+      },
       "graph.query": () => ({ nodes: [], edges: [] }),
       "graph.search": () => ({ results: [...hits, ...Array.from({ length: 29 }, (_, i) => ({
         id: `reference/match-${i}`, agent_id: "org", name: `Shared match ${i}`, category: "reference",
@@ -9245,7 +9327,7 @@ test("Vault filters the loaded notes and opens exact shared paths", async () => 
     "aleph.saveMemoryExport": () => ({ ok: true }),
   } } });
   await app.waitFor("3 notes · 7 raw records");
-  expect(rpcParams(app, "memory.stats")).toEqual([{ agent_id: "other" }]);
+  expect(rpcParams(app, "memory.stats")).toEqual([{ agent_id: "other", skip_graph: true }]);
   await app.press("label:Facts");
   await app.waitFor("Shared manual");
   expect(app.shows("Feedback entry")).toBe(false);
@@ -9255,15 +9337,16 @@ test("Vault filters the loaded notes and opens exact shared paths", async () => 
   await app.press("label:Lessons");
   await app.waitFor("Lesson entry");
   await app.press("Export memory facts");
-  await app.waitFor("Exported 3 memory facts.");
+  await app.waitFor("Download started · 3 memory facts");
   expect(rpcParams(app, "memory.listFacts").at(-1)).toEqual({ agent_id: "other", limit: 1000, offset: 0 });
+  await app.press("label:All notes");
   await app.type("label:Search notes", "shared");
   await app.submit("label:Search notes");
   await app.waitFor("Shared org");
   await app.waitFor("Shared legacy");
   expect(rpcCalls(app, "graph.node_detail")).toBe(0);
   await app.press("Next matches");
-  await app.waitFor("31–32 of 32 matches");
+  await app.waitFor("31–32 of 32 returned matches");
   expect(rpcCalls(app, "graph.search")).toBe(1);
   await app.press("Previous matches");
   await app.press("Shared org");
@@ -9282,6 +9365,95 @@ test("Vault filters the loaded notes and opens exact shared paths", async () => 
   await app.press("Back to notes");
   await app.waitFor("Shared legacy");
   expect(rpcCalls(app, "graph.search")).toBe(1);
+});
+
+test("Vault retries a submitted search and recovers a page invalidated by writes", async () => {
+  const row = { id: "reference/first", agent_id: "main", category: "reference", content: "First remaining note" };
+  let total = 31;
+  let searches = 0;
+  const app = await openPanel({ platform: "web", host: { handlers: {
+    ...gateway({
+      "panel.capabilities.snapshot": () => nebulaSnapshot([NEBULA_TAB]),
+      "agents.list": () => ({ agents: [{ id: "main", name: "Primary Agent", is_default: true }] }),
+      "graph.query": () => ({ nodes: [], edges: [] }),
+      "memory.listFacts": (params) => {
+        const { offset } = params as { offset: number };
+        const facts = Array.from({ length: Math.max(0, Math.min(30, total - offset)) }, (_, i) => ({
+          ...row, id: `reference/note-${offset + i}`, content: `Note ${offset + i + 1}`,
+        }));
+        return { facts, total };
+      },
+      "graph.search": () => {
+        if (++searches === 1) throw new Error("Search temporarily unavailable");
+        return { results: [{ ...row, name: "Recovered search match" }] };
+      },
+    }),
+    "aleph.initialRoute": () => ({ module: "aleph:memory-nebula", view: "table" }),
+  } } });
+  await app.waitFor("1–30 of 31");
+  expect(rpcCalls(app, "graph.query")).toBe(0);
+  await app.press("Next notes");
+  await app.waitFor("31–31 of 31");
+  total = 1;
+  await app.press("Refresh notes");
+  await app.waitFor("1–1 of 1");
+  expect(rpcParams(app, "memory.listFacts")).toEqual([0, 30, 30, 0].map((offset) => ({ agent_id: "main", limit: 30, offset })));
+
+  const input = "label:Search notes";
+  await app.type(input, "recover");
+  await app.submit(input);
+  await app.waitFor("Unable to search notes.");
+  await app.type(input, " draft");
+  await app.press("Retry search");
+  await app.waitFor("Recovered search match");
+  expect(rpcParams(app, "graph.search")).toEqual(Array.from({ length: 2 }, () => ({ agent_id: "main", query: "recover" })));
+});
+
+test("Vault retains the last page on refresh failure and fences an old Agent reply", async () => {
+  const row = { id: "reference/current", agent_id: "main", category: "reference", content: "Current note",
+    updated_at: 1700000000, tags: ["project", "team"] };
+  const other = { ...row, agent_id: "other", content: "Other Agent note" };
+  let finishOldPage!: (result: { facts: typeof row[]; total: number }) => void;
+  const oldPage = new Promise<{ facts: typeof row[]; total: number }>((resolve) => { finishOldPage = resolve; });
+  let loads = 0;
+  const app = await openPanel({ platform: "web", host: { handlers: {
+    ...gateway({
+      "panel.capabilities.snapshot": () => nebulaSnapshot([NEBULA_TAB]),
+      "agents.list": () => ({ agents: [
+        { id: "main", name: "Primary Agent", is_default: true },
+        { id: "other", name: "Other Agent", is_default: false },
+      ] }),
+      "memory.listFacts": (params) => {
+        if ((params as { agent_id: string }).agent_id === "other") return { facts: [other], total: 1 };
+        loads += 1;
+        if (loads === 2) throw new Error("List temporarily unavailable");
+        if (loads === 3) return oldPage;
+        return { facts: [row], total: 1 };
+      },
+    }),
+    "aleph.initialRoute": () => ({ module: "aleph:memory-nebula", view: "table" }),
+  } } });
+  await app.waitFor("Current note");
+  expect(app.texts().some((text) => text.includes("2023-11-14") && text.includes("project") && text.includes("team"))).toBe(true);
+  await app.press("Refresh notes");
+  await app.waitFor("Unable to read notes.");
+  expect(app.shows("Current note")).toBe(true);
+
+  const retry = app.press("Retry notes");
+  try {
+    await app.waitUntil(() => loads === 3);
+    await app.waitFor("Refreshing notes…");
+    expect(app.shows("Current note")).toBe(true);
+    await app.press("Primary Agent");
+    await app.press("label:Other Agent");
+    await app.waitFor("Other Agent note");
+    expect(app.shows("Current note")).toBe(false);
+  } finally {
+    finishOldPage({ facts: [{ ...row, content: "Late Primary Agent note" }], total: 1 });
+    await retry;
+  }
+  expect(app.shows("Other Agent note")).toBe(true);
+  expect(app.shows("Late Primary Agent note")).toBe(false);
 });
 
 test("Vault pages by Agent and opens the exact partition returned by Core", async () => {
@@ -9382,7 +9554,7 @@ test("Vault batch delete retains only retryable failures", async () => {
   await app.waitFor("1 deleted · 1 failed");
   await app.waitFor("Second record · Storage unavailable");
   await app.press("Export selected");
-  await app.waitFor("1 exported · 0 unavailable");
+  await app.waitFor("Download started · 1 prepared · 0 unavailable");
   await app.waitFor("First record · Deleted");
   await app.waitFor("Second record · Storage unavailable");
   await app.press("Retry failed deletes");
@@ -9506,7 +9678,9 @@ test("Vault exports only the selected Vault scope across pages", async () => {
       "memory.search": () => ({ memories: [{ id: "raw", agent_id: "main__u-owner", content: "Raw only" }], total: 1 }),
       "graph.node_detail": (params) => {
         const { agent_id, node_id } = params as { agent_id: string; node_id: string };
-        return { node: { id: node_id, agent_id, name: `Title ${node_id}` }, content: `Body ${node_id}` };
+        if (node_id === "notes/note-1") return { node: { id: node_id, agent_id, name: `Title ${node_id}` }, content: "", revision: "empty-note" };
+        if (node_id === "notes/note-2") return { node: { id: node_id, agent_id, name: `Title ${node_id}` }, content: "" };
+        return { node: { id: node_id, agent_id, name: `Title ${node_id}` }, content: `Body ${node_id}`, revision: node_id };
       },
     }),
     "aleph.saveMemoryExport": () => ({ ok: true }),
@@ -9521,6 +9695,7 @@ test("Vault exports only the selected Vault scope across pages", async () => {
   await app.waitFor("Select 50 entries or fewer to export.");
   expect(app.host.calls().filter(({ name }) => name === "aleph.saveMemoryExport")).toHaveLength(0);
   expect(rpcCalls(app, "graph.node_detail")).toBe(0);
+  await app.scroll("id:memory-vault-list", 750);
   await app.press("label:Select Note 51");
   await app.waitFor("50 selected");
   await app.press("Primary Agent");
@@ -9537,10 +9712,11 @@ test("Vault exports only the selected Vault scope across pages", async () => {
   await app.press("Knowledge notes");
   await app.waitFor("50 selected");
   await app.press("Export Markdown");
-  await app.waitFor("Exported 50 entries.");
+  await app.waitFor("Download started · 49 prepared · 1 unavailable");
   const save = app.host.calls().find(({ name }) => name === "aleph.saveMemoryExport")?.data as { content: string; format: string };
   expect(save.format).toBe("markdown");
-  expect(save.content).toContain("# Title notes/note-1\n\n`notes/note-1`\n\nBody notes/note-1");
+  expect(save.content).toContain("# Title notes/note-1\n\n`notes/note-1`\n\n");
+  expect(save.content).not.toContain("`notes/note-2`");
   expect(save.content).toContain("Body notes/note-50\n");
   expect(save.content).not.toContain("notes/note-51");
   expect(save.content).not.toContain("Raw only");
@@ -9590,7 +9766,7 @@ test("Dashboard exports the authorized memory snapshot and reports a truncated r
     "aleph.saveMemoryExport": () => ({ ok: true }),
   } } });
   await app.press("Export memory facts");
-  await app.waitFor("Exported 1 of 1001 available memory facts.");
+  await app.waitFor("Download started · 1 of 1001 available memory facts");
   expect(rpcParams(app, "memory.listFacts")).toEqual([{ agent_id: "main", limit: 1000, offset: 0 }]);
   const save = app.host.calls().find(({ name }) => name === "aleph.saveMemoryExport");
   const { exported_at, ...content } = JSON.parse((save?.data as { content: string }).content);
