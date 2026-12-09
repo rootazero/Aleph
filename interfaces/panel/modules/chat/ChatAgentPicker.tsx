@@ -1,6 +1,6 @@
 import { cleanup, Scroll, signal, Text, View } from "nsh";
-import { Button } from "nsh/base";
 import type { PanelSdk } from "../../shell/sdk";
+import { PanelAction, PanelFloat, PanelStatus } from "../../ui";
 
 type Agent = { id: string; name?: string | null };
 type Roster = { agents: Agent[]; default_id?: string | null };
@@ -55,31 +55,31 @@ export function ChatAgentPicker(props: {
   void load();
   return (
     <View class="min-w-0 flex-1 gap-1">
-      <Button accessibilityLabel={`${copy("新对话代理", "Agent for new conversations")}: ${name()}`}
+      <PanelAction accessibilityLabel={`${copy("新对话代理", "Agent for new conversations")}: ${name()}`}
         disabled={props.disabled()} onPress={() => {
           open.update((value) => !value);
           if (open()) void load();
-        }} class="flex-row items-center gap-2 rounded-lg bg-muted px-2 py-1.5 hover:bg-sidebar-accent focus-visible:bg-sidebar-accent">
-        <Text class="flex-1 truncate text-sm text-sidebar-foreground">{name()}</Text>
+        }} class="flex-row gap-2">
+        <Text class="flex-1 truncate text-sm text-foreground">{name()}</Text>
         <Text class="text-xs text-muted-foreground" accessibilityElementsHidden>{open() ? "⌃" : "⌄"}</Text>
-      </Button>
+      </PanelAction>
       <If when={open()}>
-        <View class="max-h-44 gap-1 rounded-lg border border-input bg-background p-1">
-          <If when={error()}>{(message) => <Text class="px-1 text-xs text-destructive">{message()}</Text>}</If>
-          <If when={loading() && !roster()}><Text class="px-1 text-xs text-muted-foreground">{copy("正在加载…", "Loading…")}</Text></If>
+        <PanelFloat inset class="max-h-44 gap-1 p-1">
+          <If when={error()}>{(message) => <PanelStatus error message={message()} />}</If>
+          <If when={loading() && !roster()}><PanelStatus message={copy("正在加载…", "Loading…")} /></If>
           <Scroll>
-            <Button disabled={props.disabled()} accessibilityState={{ selected: props.selected() === null }}
-              onPress={() => choose(null)} class="rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted">
+            <PanelAction tone="quiet" class="justify-start" disabled={props.disabled()}
+              accessibilityState={{ selected: props.selected() === null }} onPress={() => choose(null)}>
               <Text class="text-sm text-foreground">{copy("使用默认代理", "Use default agent")}</Text>
-            </Button>
+            </PanelAction>
             <Each of={roster()?.agents ?? []} key={(agent) => agent.id}>{(agent) => (
-              <Button disabled={props.disabled()} accessibilityState={{ selected: props.selected() === agent().id }}
-                onPress={() => choose(agent().id)} class="rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted">
+              <PanelAction tone="quiet" class="justify-start" disabled={props.disabled()}
+                accessibilityState={{ selected: props.selected() === agent().id }} onPress={() => choose(agent().id)}>
                 <Text class="text-sm text-foreground">{agent().name || agent().id}</Text>
-              </Button>
+              </PanelAction>
             )}</Each>
           </Scroll>
-        </View>
+        </PanelFloat>
       </If>
     </View>
   );

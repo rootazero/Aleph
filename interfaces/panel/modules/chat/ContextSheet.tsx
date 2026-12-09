@@ -1,5 +1,6 @@
 import { cleanup, effect, Scroll, signal, Text, View } from "nsh";
-import { PanelAction, PanelOverlaySurface } from "../../shell/panelLook";
+import { PanelOverlaySurface } from "../../shell/panelLook";
+import { PanelAction } from "../../ui";
 import { RpcError, type PanelSdk } from "../../shell/sdk";
 
 type Counts = {
