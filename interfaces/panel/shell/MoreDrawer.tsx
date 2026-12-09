@@ -1,7 +1,5 @@
 import { Overlay, Scroll, Text, View } from "nsh";
-import { Button } from "nsh/base";
-import { NavigationRow } from "./PanelChrome";
-import { PanelOverlaySurface } from "./panelLook";
+import { NavigationRow, PanelAction, PanelFloat } from "../ui";
 import type { Density } from "./prefs";
 import { tabLabel, type PanelView } from "./view";
 
@@ -57,17 +55,17 @@ export function MoreModules(props: MoreModulesProps & { showUnavailable?: boolea
 export function MoreDrawer(props: MoreModulesProps & { close: () => void }) {
   return (
     <Overlay class="inset-0 items-center justify-center bg-black/30 p-4" onPressOutside={props.close} onCancel={props.close}>
-      <PanelOverlaySurface class="w-full max-w-sm gap-3 p-5">
+      <PanelFloat class="w-full max-w-sm gap-3 p-5">
         <View class="flex-row items-center justify-between">
-          <Text class="text-lg font-semibold">{props.chinese() ? "更多模块" : "More modules"}</Text>
-          <Button accessibilityLabel={props.chinese() ? "关闭更多" : "Close more"} onPress={props.close}>
-            <Text>×</Text>
-          </Button>
+          <Text class="text-base font-semibold text-foreground">{props.chinese() ? "更多模块" : "More modules"}</Text>
+          <PanelAction tone="quiet" icon accessibilityLabel={props.chinese() ? "关闭更多" : "Close more"} onPress={props.close}>
+            <Text accessibilityElementsHidden class="text-base text-muted-foreground">×</Text>
+          </PanelAction>
         </View>
         <Scroll class="max-h-80" scrollbar>
           <MoreModules {...props} />
         </Scroll>
-      </PanelOverlaySurface>
+      </PanelFloat>
     </Overlay>
   );
 }

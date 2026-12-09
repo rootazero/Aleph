@@ -1,5 +1,5 @@
 import { cleanup, Image, signal, Text, View } from "nsh";
-import { Button } from "nsh/base";
+import { PanelAction, PanelStatus } from "../../ui";
 import { ViewerModel } from "aleph/panel";
 import type { PanelSdk } from "../../shell/sdk";
 import { viewportPoint } from "./viewportPoint";
@@ -133,34 +133,34 @@ export function DesignPreview(props: {
   return (
     <View class="gap-2 border-b border-border p-2" testID="design-preview">
       <View class="flex-row flex-wrap items-center gap-2">
-        <Button disabled={busy()} onPress={() => void run(async () => {
+        <PanelAction disabled={busy()} onPress={() => void run(async () => {
           await list();
           const frame = displayed();
           if (current() && frame && viewer) await refreshFrame(viewer, frame.resource_id);
-        })}><Text>{label("刷新预览", "Refresh preview")}</Text></Button>
+        })} label={label("刷新预览", "Refresh preview")} />
         <Each of={resources()} key={(resource) => resource.resource_id}>{(resource, index) => (
-          <Button disabled={busy()} onPress={() => void run(() => open(resource()))}>
+          <PanelAction disabled={busy()} onPress={() => void run(() => open(resource()))}>
             <Text>{() => resource().redaction === "pending"
               ? label("确认可显示预览", "Confirm preview is safe to display")
               : label(`打开预览 ${index() + 1}`, `Open preview ${index() + 1}`)}</Text>
-          </Button>
+          </PanelAction>
         )}</Each>
       </View>
       <If when={!busy() && !resources().length && !notice()}>
-        <Text>{managedLaunchSupported()
+        <PanelStatus message={managedLaunchSupported()
           ? label("本会话暂无受管原型预览。", "This conversation has no managed prototype preview.")
-          : label("此平台暂不支持启动受管原型。", "This platform cannot start managed prototypes.")}</Text>
+          : label("此平台暂不支持启动受管原型。", "This platform cannot start managed prototypes.")} />
       </If>
-      <If when={notice()}><Text accessibilityLiveRegion="polite">{notice()}</Text></If>
+      <If when={notice()}><PanelStatus message={notice()} /></If>
       <If when={pendingDetails()}>{(pending) => (
         <View class="flex-row flex-wrap items-center gap-2">
-          <Text accessibilityLiveRegion="polite">{label("截图不可用。", "Screenshot unavailable.")}</Text>
-          <Button onPress={() => {
+          <PanelStatus message={label("截图不可用。", "Screenshot unavailable.")} />
+          <PanelAction onPress={() => {
             const { capture, finish } = pending();
             pendingDetails.set(null);
             attach(capture, finish);
-          }}><Text>{label("保留元素描述", "Keep element details")}</Text></Button>
-          <Button onPress={() => pendingDetails.set(null)}><Text>{label("重新点选", "Select again")}</Text></Button>
+          }} label={label("保留元素描述", "Keep element details")} />
+          <PanelAction onPress={() => pendingDetails.set(null)} label={label("重新点选", "Select again")} />
         </View>
       )}</If>
       <If when={displayed()}>{(frame) => (

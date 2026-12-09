@@ -3,8 +3,8 @@
 // Settings is not a tab: it stays reachable with no Gateway and no layout.
 import { computed, Scroll, signal, Text, View, type ViewRef } from "nsh";
 import { ListFilter, type FilterFocusRegistration } from "./ListFilter";
-import { NavigationRow, PaneFrame } from "./PanelChrome";
-import { DENSITY_CLASSES, glassChrome, type Density } from "./prefs";
+import { NavigationRow, PaneFrame } from "../ui";
+import { DENSITY_CLASSES, type Density } from "./prefs";
 import type { ConnectionState } from "./sdk";
 import { CHINESE_TABS, tabLabel, type PanelView } from "./view";
 import { ThemePicker, type ThemePickerProps } from "./ThemePicker";
@@ -53,8 +53,8 @@ export function ConnectionBadge(props: {
   const label = () => (props.chinese() ? CHINESE_CONNECTION_LABELS : CONNECTION_LABELS)[props.connection().state];
   return <View class={`flex-row items-center gap-2 ${props.class ?? ""}`}
     accessibilityLabel={`${props.chinese() ? "连接：" : "Connection: "}${label()}`}>
-    <View class={`size-2 rounded-full ${CONNECTION_DOTS[props.connection().state]}`} />
-    <If when={!props.compact?.()}><Text class="text-muted-foreground">{label()}</Text></If>
+    <View class={`size-1.5 rounded-full ${CONNECTION_DOTS[props.connection().state]}`} />
+    <If when={!props.compact?.()}><Text class="text-xs text-muted-foreground">{label()}</Text></If>
   </View>;
 }
 
@@ -126,7 +126,6 @@ export function Sidebar(props: SidebarModulesProps & {
   moreTriggerRef: (ref: ViewRef) => void;
   theme: ThemePickerProps;
   pendingApprovals: () => number;
-  onWidth?: (width: number) => void;
 }) {
   const moreText = () => props.chinese() ? "更多" : "More";
   const settingsText = () => props.chinese() ? "设置" : "Settings";
@@ -139,10 +138,8 @@ export function Sidebar(props: SidebarModulesProps & {
   };
 
   return (
-    <PaneFrame role="navigation"
+    <PaneFrame role="navigation" column
       class={`${props.compact() ? "w-16" : "w-52"} p-2 ${DENSITY_CLASSES[props.density()].gap}`}
-      style={glassChrome(props.theme.mode(), props.theme.material())}
-      onLayout={({ bounds }) => props.onWidth?.(bounds.size.width)}
     >
       <If when={!props.hideModules?.()} else={<View class="flex-1" />}>
         <SidebarModules view={props.view} settingsOpen={props.settingsOpen} compact={props.compact}
@@ -162,7 +159,7 @@ export function Sidebar(props: SidebarModulesProps & {
       <NavigationRow onPress={props.onSettings} label={settingsText()} density={props.density()} selected={props.settingsOpen()}
         class={props.compact() ? "justify-center" : undefined}>
         <WorkbenchIcon name="settings" />
-        <If when={!props.compact()}><Text class="text-sidebar-foreground">{settingsText()}</Text></If>
+        <If when={!props.compact()}><Text class="text-sm text-sidebar-foreground">{settingsText()}</Text></If>
       </NavigationRow>
     </PaneFrame>
   );

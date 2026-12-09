@@ -1,6 +1,5 @@
-import { cleanup, host, platform, signal, Text } from "nsh";
-import { Button } from "nsh/base";
-import { SettingsGroup, SettingsRow } from "./SettingsControls";
+import { cleanup, host, platform, signal } from "nsh";
+import { PanelAction, PanelRow, PanelSection, PanelStatus } from "../ui";
 
 type AutostartStatus =
   | { status: "enabled" | "disabled" | "requires_approval" | "failed" }
@@ -49,19 +48,17 @@ export function LaunchAtLogin(props: { chinese: () => boolean }) {
   const canSet = () => status()?.status === "enabled" || status()?.status === "disabled" || status()?.status === "requires_approval";
   const turnOn = () => status()?.status === "disabled";
 
-  return <SettingsGroup title={text("Launch at login", "开机启动")}>
-    <Text class="text-sm text-muted-foreground">{message()}</Text>
-    <SettingsRow>
+  return <PanelSection title={text("Launch at login", "开机启动")}>
+    <PanelStatus message={message()} error={DESKTOP && pending() === null && status()?.status === "failed"} />
+    <PanelRow>
       <If when={canSet()}>
-        <Button disabled={pending() !== null} onPress={() => void request(turnOn())}>
-          <Text>{turnOn() ? text("Turn on launch at login", "开启开机启动") : text("Turn off launch at login", "关闭开机启动")}</Text>
-        </Button>
+        <PanelAction disabled={pending() !== null} onPress={() => void request(turnOn())}
+          label={turnOn() ? text("Turn on launch at login", "开启开机启动") : text("Turn off launch at login", "关闭开机启动")} />
       </If>
       <If when={status()?.status === "failed" || status()?.status === "requires_approval"}>
-        <Button disabled={pending() !== null} onPress={() => void request()}>
-          <Text>{text("Read launch at login status", "重新读取开机启动状态")}</Text>
-        </Button>
+        <PanelAction tone="quiet" disabled={pending() !== null} onPress={() => void request()}
+          label={text("Read launch at login status", "重新读取开机启动状态")} />
       </If>
-    </SettingsRow>
-  </SettingsGroup>;
+    </PanelRow>
+  </PanelSection>;
 }

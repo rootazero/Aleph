@@ -1,0 +1,174 @@
+//! The Panel's style guard: pages build from the control kit
+//! (`interfaces/panel/ui`), not from hand-written class strings. Every rule
+//! must match nowhere in a page: the migration is finished, so there is no
+//! allowlist, and a new hand-written style fails with its file and line.
+//!
+//! A match that is not a look at all (an invisible key-capture field) is
+//! exempted where it stands: the line above it says
+//! `// style-guard-exempt <rule>: <why>`, and the reason is required.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use regex::Regex;
+
+const EXEMPT_MARK: &str = "style-guard-exempt ";
+/// A reason short enough to be a placeholder (`ok`, `todo`) is no reason.
+const MIN_REASON_CHARS: usize = 12;
+
+/// `(rule, pattern)`: what each rule counts in a page's source.
+const RULES: &[(&str, &str)] = &[
+    // A text size outside the type scale.
+    ("arbitrary-text", r"text-\[|text-\(length:|\bfontSize:"),
+    // One class literal that draws its own box: corners and a border.
+    (
+        "bordered-box",
+        r#"["`][^"`\n]*\brounded[^"`\n]*\bborder\b[^"`\n]*["`]|["`][^"`\n]*\bborder\b[^"`\n]*\brounded[^"`\n]*["`]"#,
+    ),
+    // A spring tuned by hand (`stiffness: 300`) instead of a named one
+    // (`ui/motion.ts`); code reading `SPRINGS.settle`'s fields is fine.
+    ("spring-literal", r"\b(stiffness|damping)\s*:\s*[\d.]"),
+    // A pre-kit name that still has a caller.
+    (
+        "legacy-constant",
+        r"\b(PANEL_CONTROL|PANEL_CARD|PANEL_FIELD|PANEL_POPOVER|PANEL_CHOICE|PANEL_DIALOG_BODY|PANEL_DIALOG_FRAME|PANEL_HEADING|ACTION_CLASSES|glassChrome|SettingsButton|SettingsChoices|SettingsGroup|SettingsSelect)\b",
+    ),
+    // A raw `nsh/base` button painted by hand, whatever attribute comes first.
+    (
+        "raw-button-style",
+        r#"<Button\b[^>]*?\bclass=\{?["`][^"`\n]*(\bborder\b|\bbg-)"#,
+    ),
+    // An `nsh/base` control or surface the kit already wraps (`PanelRadio`,
+    // `PanelDialog`/`PanelSheet`, `PanelPopover`, `PanelTabs`, ...). Caught at
+    // the import, so a control with no class at all (an invisible radio) and
+    // a dialog that copies the kit's frame by hand both fail.
+    (
+        "raw-kit-import",
+        r#"import\s*\{[^}]*\b(Radio|RadioGroup|Dialog|Popover|Tabs|Tab|Switch|Checkbox|Slider)\b[^}]*\}\s*from\s*"nsh/base""#,
+    ),
+    // A raw `nsh/base` control the kit already wraps (`PanelSwitch`,
+    // `PanelCheck`, `PanelSlider`, `PanelInput`): it misses the kit's sizing,
+    // labels and optimistic writes.
+    ("raw-control", r"<(Switch|Checkbox|Slider|Input)\b"),
+];
+
+/// The checkout being tested. Read at run time: every worktree shares one
+/// cargo target dir (`.cargo/config.toml`), so a binary built in another
+/// worktree must still scan the sources of the checkout running it.
+fn panel_root() -> PathBuf {
+    std::env::var_os("CARGO_MANIFEST_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")))
+}
+
+/// Production page sources: `App.tsx`, `shell/` and `modules/`, without tests.
+fn page_sources(root: &Path) -> Vec<PathBuf> {
+    let mut files = vec![root.join("App.tsx")];
+    for dir in ["shell", "modules"] {
+        collect(&root.join(dir), &mut files);
+    }
+    files.sort();
+    files
+}
+
+fn collect(dir: &Path, files: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(dir).expect("read a Panel source directory") {
+        let path = entry.expect("read a directory entry").path();
+        if path.is_dir() {
+            collect(&path, files);
+            continue;
+        }
+        let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+        let source = name.ends_with(".ts") || name.ends_with(".tsx");
+        if source && !name.contains(".test.") {
+            files.push(path);
+        }
+    }
+}
+
+/// Every unexempted match, as `path:line: rule: source line`.
+fn violations(root: &Path) -> Vec<String> {
+    let rules: Vec<(&str, Regex)> = RULES
+        .iter()
+        .map(|(name, pattern)| (*name, Regex::new(pattern).expect("a valid rule pattern")))
+        .collect();
+    let mut found = Vec::new();
+    for path in page_sources(root) {
+        let text = fs::read_to_string(&path).expect("read a Panel source");
+        let relative = path.strip_prefix(root).expect("a path under the Panel").to_string_lossy().replace('\\', "/");
+        let line_starts: Vec<usize> = std::iter::once(0)
+            .chain(text.match_indices('\n').map(|(index, _)| index + 1))
+            .collect();
+        let lines: Vec<&str> = text.lines().collect();
+        for (name, pattern) in &rules {
+            for matched in pattern.find_iter(&text) {
+                let line = line_starts.partition_point(|start| *start <= matched.start()) - 1;
+                if line > 0 && exemption(lines[line - 1], name).is_some() {
+                    continue;
+                }
+                found.push(format!("{relative}:{}: {name}: {}", line + 1, lines[line].trim()));
+            }
+        }
+    }
+    found
+}
+
+/// The reason a `// style-guard-exempt <rule>: <why>` line gives for `rule`.
+fn exemption<'a>(line: &'a str, rule: &str) -> Option<&'a str> {
+    let (_, mark) = line.split_once(EXEMPT_MARK)?;
+    let (marked_rule, reason) = mark.split_once(':')?;
+    (marked_rule.trim() == rule).then(|| reason.trim())
+}
+
+#[test]
+fn pages_use_the_control_kit() {
+    let found = violations(&panel_root());
+    assert!(
+        found.is_empty(),
+        "style guard: build these from interfaces/panel/ui, or exempt a non-control look with \
+         `// style-guard-exempt <rule>: <why>` on the line above:\n{}",
+        found.join("\n")
+    );
+}
+
+#[test]
+fn exemptions_name_a_rule_and_a_reason() {
+    let root = panel_root();
+    let mut bad = Vec::new();
+    for path in page_sources(&root) {
+        let text = fs::read_to_string(&path).expect("read a Panel source");
+        for (number, line) in text.lines().enumerate() {
+            if !line.contains(EXEMPT_MARK) {
+                continue;
+            }
+            let known = RULES.iter().any(|(rule, _)| {
+                exemption(line, rule).is_some_and(|reason| reason.chars().count() >= MIN_REASON_CHARS)
+            });
+            if !known {
+                bad.push(format!("{}:{}: {}", path.display(), number + 1, line.trim()));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "an exemption needs a known rule and a reason:\n{}", bad.join("\n"));
+}
+
+/// Each rule catches the shapes that once slipped past it, and leaves alone
+/// what the kit itself is made of.
+#[test]
+fn rules_catch_known_escapes() {
+    let rule = |name: &str| {
+        let (_, pattern) = RULES.iter().find(|(rule, _)| *rule == name).expect("a known rule");
+        Regex::new(pattern).expect("a valid rule pattern")
+    };
+    let button = rule("raw-button-style");
+    assert!(button.is_match(r#"<Button testID="x" class="rounded border px-2">"#));
+    assert!(button.is_match(r#"<Button class={`bg-muted ${size}`}>"#));
+    assert!(!button.is_match(r#"<Button class="flex-1" onPress={go}>"#));
+
+    let import = rule("raw-kit-import");
+    assert!(import.is_match(r#"import { Radio, RadioGroup } from "nsh/base";"#));
+    assert!(import.is_match("import {\n  Dialog,\n} from \"nsh/base\";"));
+    assert!(import.is_match(r#"import { Progress, Tabs } from "nsh/base";"#));
+    assert!(!import.is_match(r#"import { Progress, TextView } from "nsh/base";"#));
+    assert!(!import.is_match(r#"import { PanelDialog, PanelRadio } from "../ui";"#));
+}

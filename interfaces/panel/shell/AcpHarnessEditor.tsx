@@ -1,8 +1,5 @@
 import { computed, signal, Text, View } from "nsh";
-import { Button, Input, Switch } from "nsh/base";
-import {
-  modelSettingsButton, modelSettingsInput, modelSettingsSave,
-} from "./ModelSettingsLayout";
+import { PanelAction, PanelDialog, PanelDisclosure, PanelInput, PanelRow, PanelSection, PanelStatus, PanelSwitch } from "../ui";
 
 export type HarnessMode = "oneshot" | "native_acp";
 export type HarnessConfig = {
@@ -91,13 +88,8 @@ export function AcpSwitch(props: {
   disabled?: boolean;
   onChange: (checked: boolean) => void;
 }) {
-  return <Switch accessibilityLabel={props.label} checked={props.checked} disabled={props.disabled}
-    class="flex-row items-center gap-3 self-start py-1 disabled:opacity-50"
-    trackClass="h-5 w-9 shrink-0 justify-center rounded-full border border-border bg-secondary px-0.5 checked:border-primary checked:bg-primary"
-    thumbClass="size-3.5 rounded-full bg-muted-foreground checked:translate-x-4 checked:bg-primary-foreground"
-    onChange={({ checked }) => props.onChange(checked)}>
-    <Text class="text-sm text-foreground">{props.label}</Text>
-  </Switch>;
+  return <PanelSwitch class="self-start" label={props.label} checked={props.checked} disabled={props.disabled}
+    change={props.onChange} />;
 }
 
 function AcpField(props: {
@@ -110,7 +102,7 @@ function AcpField(props: {
 }) {
   return <View class="min-w-0 gap-1">
     <Text class="text-sm font-medium text-foreground">{props.label}</Text>
-    <Input class={modelSettingsInput} accessibilityLabel={props.label} placeholder={props.placeholder}
+    <PanelInput accessibilityLabel={props.label} placeholder={props.placeholder}
       value={props.value} disabled={props.disabled} multiline={props.multiline} autoCorrect={false}
       autoComplete="off" onChange={({ value }) => props.onChange(value)} />
   </View>;
@@ -133,7 +125,6 @@ export function AcpHarnessEditor(props: {
   const t = props.t;
   const d = props.draft;
   const disabled = props.disabled;
-  const advanced = signal(false);
   const confirm = signal(false);
   const native = computed(() => d().config.default_mode === "native_acp");
   const json = computed(() => d().config.output_format?.type === "json");
@@ -147,8 +138,8 @@ export function AcpHarnessEditor(props: {
 
   return <View class="gap-4">
     <View class="gap-1">
-      <Text class="text-xl font-semibold text-foreground">{d().harness?.display_name || t("Add Custom CLI", "添加自定义 CLI")}</Text>
-      <If when={d().harness}><Text class="text-sm text-muted-foreground">{d().id}</Text></If>
+      <Text role="header" class="text-lg font-semibold text-foreground">{d().harness?.display_name || t("Add Custom CLI", "添加自定义 CLI")}</Text>
+      <If when={d().harness}><Text class="font-mono text-xs text-muted-foreground">{d().id}</Text></If>
     </View>
     <If when={d().harness}>
       <AcpSwitch label={t("Enable harness", "启用适配器")} checked={d().harness?.enabled ?? false}
@@ -164,24 +155,16 @@ export function AcpHarnessEditor(props: {
       onChange={executable => patchConfig({ executable })} />
     <View class="gap-1">
       <Text class="text-sm font-medium text-foreground">{t("Execution mode", "执行模式")}</Text>
-      <View class="flex-row flex-wrap gap-2">
-        <Button class={!native() ? modelSettingsSave : modelSettingsButton} accessibilityState={{ selected: !native() }}
-          disabled={disabled()} onPress={() => patchConfig({ default_mode: "oneshot" })}>
-          <Text class={!native() ? "text-primary-foreground" : "text-foreground"}>{t("Oneshot", "单次执行")}</Text>
-        </Button>
-        <Button class={native() ? modelSettingsSave : modelSettingsButton} accessibilityState={{ selected: native() }}
-          disabled={disabled()} onPress={() => patchConfig({ default_mode: "native_acp" })}>
-          <Text class={native() ? "text-primary-foreground" : "text-foreground"}>{t("Native ACP", "原生 ACP")}</Text>
-        </Button>
-      </View>
+      <PanelRow>
+        <PanelAction tone={native() ? "neutral" : "primary"} selected={!native()} accessibilityState={{ selected: !native() }}
+          disabled={disabled()} onPress={() => patchConfig({ default_mode: "oneshot" })} label={t("Oneshot", "单次执行")} />
+        <PanelAction tone={native() ? "primary" : "neutral"} selected={native()} accessibilityState={{ selected: native() }}
+          disabled={disabled()} onPress={() => patchConfig({ default_mode: "native_acp" })} label={t("Native ACP", "原生 ACP")} />
+      </PanelRow>
     </View>
     <AcpField label={t("Timeout in seconds", "超时（秒）")} value={d().timeout} disabled={disabled()}
       onChange={timeout => props.onChange({ ...d(), timeout })} />
-    <Button class={`${modelSettingsButton} self-start`} accessibilityState={{ expanded: advanced() }}
-      onPress={() => advanced.set(!advanced())}>
-      <Text>{t("Advanced settings", "高级设置")}</Text>
-    </Button>
-    <If when={advanced()}>
+    <PanelDisclosure title={t("Advanced settings", "高级设置")} persistKey="acp-harness-advanced">
       <View class="gap-3">
         <View class="gap-2">
           <Text class="text-sm font-medium text-foreground">{t("Arguments", "命令参数")}</Text>
@@ -190,16 +173,12 @@ export function AcpHarnessEditor(props: {
               <AcpField label={t(`Argument ${item().index + 1}`, `参数 ${item().index + 1}`)} value={item().value}
                 disabled={disabled()} multiline onChange={value => props.onChange({ ...d(),
                   args: d().args.map((arg, index) => index === item().index ? value : arg) })} />
-              <Button class={`${modelSettingsButton} self-start`} disabled={disabled()}
-                onPress={() => props.onChange({ ...d(), args: d().args.filter((_arg, index) => index !== item().index) })}>
-                <Text>{t("Remove argument", "删除参数")}</Text>
-              </Button>
+              <PanelAction tone="quiet" class="self-start" disabled={disabled()} label={t("Remove argument", "删除参数")}
+                onPress={() => props.onChange({ ...d(), args: d().args.filter((_arg, index) => index !== item().index) })} />
             </View>}
           </Each>
-          <Button class={`${modelSettingsButton} self-start`} disabled={disabled()}
-            onPress={() => props.onChange({ ...d(), args: [...d().args, ""] })}>
-            <Text>{t("Add argument", "添加参数")}</Text>
-          </Button>
+          <PanelAction class="self-start" disabled={disabled()} label={t("Add argument", "添加参数")}
+            onPress={() => props.onChange({ ...d(), args: [...d().args, ""] })} />
         </View>
         <If when={!native()}>
           <AcpSwitch label={t("Read result from JSON output", "从 JSON 输出读取结果")} checked={json()}
@@ -215,55 +194,43 @@ export function AcpHarnessEditor(props: {
         <View class="gap-2">
           <Text class="text-sm font-medium text-foreground">{t("Environment variables", "环境变量")}</Text>
           <Each of={d().env} key={field => field.id}>
-            {(field, index) => <View class="gap-2 rounded-(--radius) border border-border p-3">
+            {(field, index) => <PanelSection>
               <AcpField label={t(`Variable name ${index() + 1}`, `变量名 ${index() + 1}`)} value={field().name}
                 disabled={disabled()} onChange={name => changeEnv(field().id, { name })} />
               <AcpField label={t(`Variable value ${index() + 1}`, `变量值 ${index() + 1}`)} value={field().value}
                 disabled={disabled()} onChange={value => changeEnv(field().id, { value })} />
-              <Button class={`${modelSettingsButton} self-start`} disabled={disabled()}
-                onPress={() => props.onChange({ ...d(), env: d().env.filter(item => item.id !== field().id) })}>
-                <Text>{t("Remove variable", "删除变量")}</Text>
-              </Button>
-            </View>}
+              <PanelAction tone="quiet" class="self-start" disabled={disabled()} label={t("Remove variable", "删除变量")}
+                onPress={() => props.onChange({ ...d(), env: d().env.filter(item => item.id !== field().id) })} />
+            </PanelSection>}
           </Each>
-          <Button class={`${modelSettingsButton} self-start`} disabled={disabled()} onPress={addEnv}>
-            <Text>{t("Add environment variable", "添加环境变量")}</Text>
-          </Button>
+          <PanelAction class="self-start" disabled={disabled()} onPress={addEnv}
+            label={t("Add environment variable", "添加环境变量")} />
         </View>
       </View>
-    </If>
-    <View class="flex-row flex-wrap gap-2">
-      <Button class={modelSettingsSave} disabled={disabled()} onPress={props.onSave}>
-        <Text class="text-primary-foreground">{t("Save ACP harness", "保存 ACP 适配器")}</Text>
-      </Button>
+    </PanelDisclosure>
+    <PanelRow>
+      <PanelAction tone="primary" disabled={disabled()} onPress={props.onSave} label={t("Save ACP harness", "保存 ACP 适配器")} />
       <If when={d().harness}>
-        <Button class={modelSettingsButton} disabled={disabled() || !d().harness?.enabled} onPress={props.onTest}>
-          <Text>{props.probing() ? t("Checking…", "正在检查…") : t("Check Availability", "检查可用性")}</Text>
-        </Button>
+        <PanelAction disabled={disabled() || !d().harness?.enabled} onPress={props.onTest} busy={props.probing()}
+          label={props.probing() ? t("Checking…", "正在检查…") : t("Check Availability", "检查可用性")} />
         <If when={!props.preset()}>
-          <Button class={modelSettingsButton} disabled={disabled()} onPress={() => confirm.set(true)}>
-            <Text class="text-destructive">{t("Remove ACP harness", "删除 ACP 适配器")}</Text>
-          </Button>
+          <PanelAction tone="danger" disabled={disabled()} onPress={() => confirm.set(true)} label={t("Remove ACP harness", "删除 ACP 适配器")} />
         </If>
       </If>
       <If when={!d().harness}>
-        <Button class={modelSettingsButton} disabled={disabled()} onPress={props.onCancel}><Text>{t("Cancel", "取消")}</Text></Button>
+        <PanelAction tone="quiet" disabled={disabled()} onPress={props.onCancel} label={t("Cancel", "取消")} />
       </If>
-    </View>
-    <If when={props.probe()}>{result => <Text class={result().success ? "text-foreground" : "text-destructive"} accessibilityLiveRegion="polite">
-      {result().success ? t("Harness available", "适配器可用") : t("Harness unavailable", "适配器不可用")}
-      {result().duration_ms === undefined ? "" : ` · ${result().duration_ms} ms`} · {result().message}
-    </Text>}</If>
+    </PanelRow>
+    <If when={props.probe()}>{result => <PanelStatus error={!result().success} message={[
+      result().success ? t("Harness available", "适配器可用") : t("Harness unavailable", "适配器不可用"),
+      result().duration_ms === undefined ? "" : ` · ${result().duration_ms} ms`,
+      ` · ${result().message}`,
+    ].join("")} />}</If>
     <If when={confirm()}>
-      <View class="gap-2 rounded-(--radius) border border-border p-3">
-        <Text>{t(`Remove ${d().id}?`, `删除 ${d().id}？`)}</Text>
-        <View class="flex-row flex-wrap gap-2">
-          <Button class={modelSettingsButton} disabled={disabled()} onPress={() => { confirm.set(false); props.onDelete(); }}>
-            <Text class="text-destructive">{t("Confirm removal", "确认删除")}</Text>
-          </Button>
-          <Button class={modelSettingsButton} onPress={() => confirm.set(false)}><Text>{t("Cancel removal", "取消删除")}</Text></Button>
-        </View>
-      </View>
+      <PanelDialog title={t(`Remove ${d().id}?`, `删除 ${d().id}？`)}
+        confirm={{ label: t("Confirm removal", "确认删除"), tone: "danger", disabled: disabled(),
+          run: () => { confirm.set(false); props.onDelete(); } }}
+        cancel={{ label: t("Cancel removal", "取消删除"), run: () => confirm.set(false) }} />
     </If>
   </View>;
 }

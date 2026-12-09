@@ -96,7 +96,9 @@ pub struct ModelEntry {
     /// the provider is an aggregator / cloud reseller — treat the latter as a
     /// floor. Absent when the model has no rate at all.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub price_basis: Option<String>,
+    pub price_basis: Option<crate::pricing::RateBasis>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub cost_tiers: Vec<aleph_protocol::providers::catalog::RateTier>,
     /// Endpoint locality of the provider serving this model: `"local"`
     /// (on-machine / LAN) or `"cloud"` (public API). Lets the model prefer an
     /// on-machine option (privacy / offline / cost) when one exists. Always
@@ -264,10 +266,12 @@ fn enrich(
     is_default: bool,
     display_name: Option<String>,
     base_url: Option<&str>,
+    protocol: Option<&str>,
     source: ModelSource,
     model_def: Option<&crate::config::types::provider::ModelDef>,
 ) -> ModelEntry {
-    let record = ModelRecord::resolve(provider, model, base_url, source, model_def);
+    let record =
+        ModelRecord::resolve_with_protocol(provider, model, base_url, protocol, source, model_def);
     let caps = record.capabilities;
     let rate = record.cost;
     ModelEntry {
@@ -283,10 +287,8 @@ fn enrich(
         supports_reasoning: caps.map(|c| c.supports_reasoning),
         input_per_mtok: rate.and_then(|r| r.input_per_mtok),
         output_per_mtok: rate.and_then(|r| r.output_per_mtok),
-        price_basis: rate.map(|r| match r.basis {
-            crate::pricing::RateBasis::Direct => "direct".to_string(),
-            crate::pricing::RateBasis::VendorInferred => "vendor_inferred".to_string(),
-        }),
+        price_basis: rate.map(|r| r.basis),
+        cost_tiers: record.cost_tiers,
         endpoint: record.endpoint.as_str().to_string(),
         status: record.lifecycle.status.as_str().to_string(),
         successor: record.lifecycle.successor.map(|s| s.into_owned()),
@@ -478,7 +480,9 @@ impl crate::tools::AlephTool for ListModelsTool {
                     is_default,
                     display_name.clone(),
                     cfg.and_then(|c| c.base_url.as_deref())
-                        .or(Some(preset.base_url)),
+                        .or_else(|| effective.as_ref().map(|p| p.base_url.as_str())),
+                    cfg.and_then(|c| c.protocol.as_deref())
+                        .or_else(|| effective.as_ref().map(|p| p.protocol.as_str())),
                     source,
                     cfg.and_then(|c| model_def_for(&c.model_defs, &model)),
                 ));
@@ -533,6 +537,7 @@ impl crate::tools::AlephTool for ListModelsTool {
                     is_default,
                     None,
                     cfg.base_url.as_deref(),
+                    cfg.protocol.as_deref(),
                     source,
                     model_def_for(&cfg.model_defs, model),
                 ));
@@ -702,6 +707,7 @@ mod tests {
             true,
             None,
             Some("https://api.anthropic.com"),
+            Some("anthropic"),
             ModelSource::PresetDefault,
             None,
         );
@@ -714,6 +720,7 @@ mod tests {
             false,
             None,
             Some("http://localhost:11434"),
+            None,
             ModelSource::Configured,
             None,
         );
@@ -725,6 +732,7 @@ mod tests {
             "mystery-model",
             false,
             false,
+            None,
             None,
             None,
             ModelSource::Configured,
@@ -807,10 +815,14 @@ mod tests {
             false,
             None,
             Some("https://openrouter.ai/api"),
+            None,
             ModelSource::Configured,
             None,
         );
-        assert_eq!(row.price_basis.as_deref(), Some("vendor_inferred"));
+        assert_eq!(
+            row.price_basis,
+            Some(crate::pricing::RateBasis::VendorInferred)
+        );
         assert!(row.input_per_mtok.is_some());
 
         let direct = enrich(
@@ -820,9 +832,10 @@ mod tests {
             true,
             None,
             Some("https://api.anthropic.com"),
+            Some("anthropic"),
             ModelSource::PresetDefault,
             None,
         );
-        assert_eq!(direct.price_basis.as_deref(), Some("direct"));
+        assert_eq!(direct.price_basis, Some(crate::pricing::RateBasis::Direct));
     }
 }

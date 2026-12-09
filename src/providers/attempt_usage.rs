@@ -15,6 +15,7 @@ pub(crate) struct AttemptUsage {
     pub route: AttemptRoute,
     pub reported_model: Option<String>,
     pub usage: TokenUsage,
+    pub estimate: Option<crate::pricing::CostEstimate>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,6 +65,7 @@ pub(crate) fn observe_usage(
             },
             reported_model,
             usage: usage.clone(),
+            estimate: None,
         });
     });
 }

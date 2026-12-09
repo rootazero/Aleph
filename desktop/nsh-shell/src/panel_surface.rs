@@ -11,8 +11,7 @@ use nsh_core::color::rgb;
 use nsh_core::desktop::{TitleBarOptions, TitleBarStyle};
 use nsh_core::element::desktop::WindowRef;
 use nsh_core::prelude::{
-    AdaptiveColor, AnyElement, Interactive, IntoElement, ParentElement, Signal, Styled, native, px,
-    view,
+    AnyElement, Interactive, IntoElement, Signal, Styled, native, px, view,
 };
 use nsh_engine::HostChannel;
 use serde::Deserialize;
@@ -155,19 +154,11 @@ pub(crate) fn uses_bundled_gateway() -> bool {
     matches!(LOCAL_SOCKET.get(), Some(None))
 }
 
+/// What the Panel asks the title bar to paint: the top colour of its ground,
+/// so the window reads as one surface from the traffic lights down.
 #[derive(Clone, Copy, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
 pub(crate) struct WindowTop {
-    sidebar_width: f32,
-    dark: bool,
-    colors: Option<WindowTopColors>,
-}
-
-#[derive(Clone, Copy, Deserialize, PartialEq)]
-struct WindowTopColors {
-    background: u32,
-    sidebar: u32,
-    divider: u32,
+    ground: u32,
 }
 
 pub(crate) fn title_bar() -> TitleBarOptions {
@@ -178,33 +169,14 @@ pub(crate) fn title_bar() -> TitleBarOptions {
 }
 
 pub(crate) fn window_top(window: WindowRef, top: Signal<Option<WindowTop>>) -> AnyElement {
-    let color = move |fallback: AdaptiveColor, custom: fn(WindowTopColors) -> u32| match top.get() {
-        Some(top) if top.dark => fallback.dark.into(),
-        Some(top) => top.colors.map_or_else(
-            || fallback.light.into(),
-            |colors| rgb(custom(colors)).into(),
-        ),
-        None => fallback,
-    };
     view()
         .h(move || px(window.title_bar().top.0))
         .flex_shrink_0()
         .window_drag(true)
-        .bg(move || color(theme().background, |colors| colors.background))
-        .child(
-            view()
-                .w(move || px(top.get().map_or(0.0, |top| top.sidebar_width)))
-                .h_full()
-                .bg(move || color(theme().sidebar, |colors| colors.sidebar))
-                .border_r(move || {
-                    px(if top.get().is_some_and(|top| top.sidebar_width > 0.0) {
-                        1.0
-                    } else {
-                        0.0
-                    })
-                })
-                .border_r_color(move || color(theme().sidebar_border, |colors| colors.divider)),
-        )
+        .bg(move || match top.get() {
+            Some(top) => rgb(top.ground).into(),
+            None => theme().background,
+        })
         .into_element()
 }
 
@@ -213,15 +185,8 @@ fn bind_window_top(channel: &HostChannel, emit: impl Fn(Value) + Send + Sync + '
         let Ok(top) = serde_json::from_value::<WindowTop>(call.data().clone()) else {
             return call.reject("Invalid Panel window top");
         };
-        if !top.sidebar_width.is_finite() || top.sidebar_width < 0.0 {
-            return call.reject("Invalid Panel sidebar width");
-        }
-        if top.colors.is_some_and(|colors| {
-            [colors.background, colors.sidebar, colors.divider]
-                .into_iter()
-                .any(|color| color > 0xffffff)
-        }) {
-            return call.reject("Invalid Panel window colors");
+        if top.ground > 0xffffff {
+            return call.reject("Invalid Panel window colour");
         }
         emit(call.data().clone());
         call.resolve(Value::Null);

@@ -1,13 +1,14 @@
 import { computed, signal, Text, View } from "nsh";
-import { Checkbox, Slider } from "nsh/base";
 import { PanelModel } from "aleph/panel";
 import { newIdempotencyKey } from "../modules/chatIdempotency";
+import {
+  PanelAction, PanelCheck, PanelDialog, PanelEmpty, PanelField, PanelInput, PanelRow, PanelSection, PanelSegmented,
+  PanelSlider, PanelStatus,
+} from "../ui";
 import { ListFilter } from "./ListFilter";
 import {
-  AddProviderRow, ModelSettingsLayout, ProviderDirectoryRow, ProviderSectionTitle,
-  modelSettingsCheck, modelSettingsIndicator, type ModelSettingsPresentation,
+  AddProviderRow, ModelSettingsLayout, ProviderDirectoryRow, ProviderSectionTitle, type ModelSettingsPresentation,
 } from "./ModelSettingsLayout";
-import { SettingsButton, SettingsChoices, SettingsGroup, SettingsInput, SettingsRow } from "./SettingsControls";
 import {
   integer, privacyFields, providerAppearance, providerDraft, providerLabel, providerPatch,
   type Localize, type Preset, type Provider, type ProviderConfig, type ProviderDraft, type SearchConfig,
@@ -299,17 +300,17 @@ export function GatewaySearch(props: ModelSettingsPresentation & { sdk: PanelSdk
   function resourceStatus(lane: Lane) {
     const state = resource(lane);
     return <View class="gap-2">
-      <If when={state.loading()}><Text class="text-sm text-muted-foreground">{t("Loading…", "正在加载…")}</Text></If>
+      <If when={state.loading()}><PanelStatus message={t("Loading…", "正在加载…")} /></If>
       <If when={state.value() && state.value()?.supports_patch_v1 !== true}>
         <Text class="text-sm text-muted-foreground">{t("Upgrade the Gateway to edit or test these settings.", "请升级 Gateway 以编辑或测试这些设置。")}</Text>
       </If>
       <If when={state.error() && !state.readback()}>
-        <Text class="text-sm text-destructive">{state.error()}</Text>
-        <SettingsButton label={lane === "search" ? t("Retry Search", "重试搜索设置") : t("Retry Fetch", "重试抓取设置")}
+        <PanelStatus error message={state.error()} />
+        <PanelAction label={lane === "search" ? t("Retry Search", "重试搜索设置") : t("Retry Fetch", "重试抓取设置")}
           disabled={busy() || state.loading()} onPress={() => void state.read()} />
       </If>
       <If when={state.readback() && (selectedLane() !== lane || (!props.wide() && !selection()))}>
-        <SettingsButton label={t("Retry readback", "重试读回")} disabled={busy()} onPress={() => void run(() => reconcile(lane))} />
+        <PanelAction label={t("Retry readback", "重试读回")} disabled={busy()} onPress={() => void run(() => reconcile(lane))} />
       </If>
     </View>;
   }
@@ -327,7 +328,7 @@ export function GatewaySearch(props: ModelSettingsPresentation & { sdk: PanelSdk
             badge={badge(row(), "search")} selected={picked("search", name())} disabled={busy()}
             onPress={() => open({ kind: "provider", lane: "search", name: name() })} />;
         }}</Each>
-        <SettingsButton label={catalogOpen() ? t("Hide provider catalog", "收起服务目录") : t("Browse provider catalog", "浏览服务目录")}
+        <PanelAction label={catalogOpen() ? t("Hide provider catalog", "收起服务目录") : t("Browse provider catalog", "浏览服务目录")}
           onPress={() => catalogOverride.set(!catalogOpen())} />
         <If when={catalogOpen()}>
           <ListFilter label={t("Filter search providers", "筛选搜索服务")} value={filter} onChange={filter.set}
@@ -336,7 +337,7 @@ export function GatewaySearch(props: ModelSettingsPresentation & { sdk: PanelSdk
             <ProviderDirectoryRow title={providerLabel(row())} {...providerAppearance(row().name, t)}
               selected={picked("search", row().name)} disabled={busy()} onPress={() => open({ kind: "provider", lane: "search", name: row().name })} />
           )}</Each>
-          <If when={!catalog().length}><Text class="text-sm text-muted-foreground">{t("No matching presets.", "没有匹配的预设。")}</Text></If>
+          <If when={!catalog().length}><PanelEmpty text={t("No matching presets.", "没有匹配的预设。")} /></If>
           <AddProviderRow label={t("Add custom search provider", "添加自定义搜索服务")} disabled={busy()}
             onPress={() => open({ kind: "provider", lane: "search", name: "", custom: true })} />
         </If>
@@ -364,8 +365,8 @@ export function GatewaySearch(props: ModelSettingsPresentation & { sdk: PanelSdk
 
   function renderGlobals() {
     return <If when={search.value()}>{current => <>
-      <Text class="text-lg font-semibold">{t("Search settings", "搜索设置")}</Text>
-      <SettingsGroup>
+      <Text class="text-lg font-semibold text-foreground">{t("Search settings", "搜索设置")}</Text>
+      <PanelSection>
         <SearchToggle label={t("Enable search", "启用搜索")} checked={() => globals().enabled ?? current().enabled}
           disabled={disabled} change={checked => setGlobal("enabled", checked)} />
         <NumberField label={t("Maximum search results", "搜索结果上限")} sliderLabel={t("Maximum search results range", "搜索结果上限滑块")}
@@ -374,13 +375,13 @@ export function GatewaySearch(props: ModelSettingsPresentation & { sdk: PanelSdk
         <NumberField label={t("Search timeout (seconds)", "搜索超时（秒）")} sliderLabel={t("Search timeout range", "搜索超时滑块")}
           value={() => globals().timeout_seconds ?? String(current().timeout_seconds)} change={value => setGlobal("timeout_seconds", value)}
           min={5} max={60} step={5} disabled={disabled} />
-      </SettingsGroup>
-      <SettingsGroup title={t("Personal information filtering", "个人信息过滤")}>
+      </PanelSection>
+      <PanelSection title={t("Personal information filtering", "个人信息过滤")}>
         <Each of={privacyFields} key={field => field[0]}>{field => <SearchToggle label={t(field()[1], field()[2])}
           checked={() => globals()[field()[0]] ?? !!current()[field()[0]]} disabled={disabled}
           change={checked => setGlobal(field()[0], checked)} />}</Each>
-      </SettingsGroup>
-      <SettingsButton label={t("Save search settings", "保存搜索设置")} tone="primary" disabled={disabled() || !Object.keys(globals()).length}
+      </PanelSection>
+      <PanelAction label={t("Save search settings", "保存搜索设置")} tone="primary" disabled={disabled() || !Object.keys(globals()).length}
         onPress={() => void run(saveGlobal)} />
     </>}</If>;
   }
@@ -396,30 +397,30 @@ export function GatewaySearch(props: ModelSettingsPresentation & { sdk: PanelSdk
     const choices = presets.map(preset => ({ value: preset.name, label: providerLabel(preset), chinese: providerLabel(preset) }));
     return <>
       <View class="gap-1">
-        <Text class="text-lg font-semibold">{label(title(), kind())}</Text>
+        <Text class="text-lg font-semibold text-foreground">{label(title(), kind())}</Text>
         <If when={subtitle()}><Text class="text-sm text-muted-foreground">{subtitle()}</Text></If>
         <If when={selectedProvider()}>{row => <Text class="text-sm text-muted-foreground">{badge(row(), selectedLane())}</Text>}</If>
       </View>
       <If when={isCustom()}>
-        <SettingsGroup title={t("Provider type", "服务类型")}>
+        <PanelSection title={t("Provider type", "服务类型")}>
           <If when={editable()}>
-            <SettingsChoices choices={choices} title="Provider type" chineseTitle="服务类型" chinese={props.chinese}
-              selected={kind} change={chooseType} gap={() => "gap-2"} />
+            <PanelSegmented choices={choices} label="Provider type" chineseLabel="服务类型" chinese={props.chinese()}
+              selected={kind()} change={chooseType} gap="gap-2" />
           </If>
           <LabeledInput label={t("Provider name", "服务名称")} value={() => draft().name} disabled={disabled} change={value => setDraft("name", value)} />
-        </SettingsGroup>
+        </PanelSection>
       </If>
       <If when={shared()}>
-        <SettingsGroup>
-          <Text>{t("Firecrawl uses the endpoint and API key from Search settings.", "Firecrawl 使用搜索设置中的地址和 API 密钥。")}</Text>
+        <PanelSection>
+          <Text class="text-sm text-foreground">{t("Firecrawl uses the endpoint and API key from Search settings.", "Firecrawl 使用搜索设置中的地址和 API 密钥。")}</Text>
           <If when={selectedProvider()?.base_url}><Text class="text-sm text-muted-foreground">{selectedProvider()?.base_url}</Text></If>
           <Text class="text-sm text-muted-foreground">{selectedProvider()?.has_api_key ? t("Shared key configured", "已配置共享密钥") : t("Shared key required", "需要共享密钥")}</Text>
-          <SettingsButton label={t("Open Firecrawl Search settings", "打开 Firecrawl 搜索设置")} disabled={!search.value() || busy()}
+          <PanelAction label={t("Open Firecrawl Search settings", "打开 Firecrawl 搜索设置")} disabled={!search.value() || busy()}
             onPress={() => open({ kind: "provider", lane: "search", name: "firecrawl" })} />
-        </SettingsGroup>
+        </PanelSection>
       </If>
       <If when={!shared() && supported()}>
-        <SettingsGroup title={t("Connection", "连接")}>
+        <PanelSection title={t("Connection", "连接")}>
           <If when={!isSearch() || chosenPreset()?.needsApiKey || selectedProvider()?.has_api_key}>
             <LabeledInput label={apiKeyLabel()} value={() => draft().apiKey} masked disabled={disabled}
               placeholder={() => storeHint() ?? chosenPreset()?.apiKeyPlaceholder ?? undefined} change={value => setDraft("apiKey", value)} />
@@ -444,59 +445,56 @@ export function GatewaySearch(props: ModelSettingsPresentation & { sdk: PanelSdk
             <NumberField label={t("Fetch timeout (seconds)", "抓取超时（秒）")} sliderLabel={t("Fetch timeout range", "抓取超时滑块")}
               value={() => draft().timeout} change={value => setDraft("timeout", value)} min={5} max={300} step={5} disabled={disabled} />
           </If>
-        </SettingsGroup>
+        </PanelSection>
       </If>
       <If when={!!kind() && !supported()}>
         <Text class="text-sm text-muted-foreground">{t(`Provider type unavailable: ${kind()}`, `服务类型不可用：${kind()}`)}</Text>
         <If when={selectedProvider()?.base_url}><Text class="text-sm text-muted-foreground">{selectedProvider()?.base_url}</Text></If>
       </If>
-      <SettingsRow>
+      <PanelRow>
         <If when={supported()}>
-          <SettingsButton label={t("Test connection", "测试连接")} disabled={disabled() || (shared() && !selectedProvider()?.has_api_key)}
+          <PanelAction label={t("Test connection", "测试连接")} disabled={disabled() || (shared() && !selectedProvider()?.has_api_key)}
             onPress={() => void run(testProvider)} />
-          <If when={!shared()}><SettingsButton label={t("Save", "保存")} tone="primary" disabled={disabled()} onPress={() => void run(saveProvider)} /></If>
+          <If when={!shared()}><PanelAction label={t("Save", "保存")} tone="primary" disabled={disabled()} onPress={() => void run(saveProvider)} /></If>
         </If>
         <If when={isSearch() && !adding()}>
           <If when={supported() && selectedProvider()?.name !== defaultProvider()}>
-            <SettingsButton label={t("Set as default", "设为默认")} disabled={disabled() || !selectedProvider()?.verified}
+            <PanelAction label={t("Set as default", "设为默认")} disabled={disabled() || !selectedProvider()?.verified}
               onPress={() => void run(setDefault)} />
           </If>
-          <SettingsButton label={t("Remove provider", "移除服务")} tone="danger" disabled={disabled() || selectedProvider()?.name === defaultProvider()}
+          <PanelAction label={t("Remove provider", "移除服务")} tone="danger" disabled={disabled() || selectedProvider()?.name === defaultProvider()}
             onPress={() => confirmRemove.set(true)} />
         </If>
-      </SettingsRow>
+      </PanelRow>
       <If when={isSearch() && selectedProvider() && selectedProvider()?.name !== defaultProvider() && !selectedProvider()?.verified && supported()}>
         <Text class="text-sm text-muted-foreground">{t("Verify the saved connection to make this provider the default.", "验证已保存的连接后即可设为默认服务。")}</Text>
       </If>
       <If when={confirmRemove()}>
-        <SettingsGroup title={t(`Remove ${title()}?`, `移除 ${title()}？`)}>
-          <SettingsRow>
-            <SettingsButton label={t("Confirm removal", "确认移除")} tone="danger" disabled={disabled()} onPress={() => void run(removeProvider)} />
-            <SettingsButton label={t("Cancel", "取消")} disabled={busy()} onPress={() => confirmRemove.set(false)} />
-          </SettingsRow>
-        </SettingsGroup>
+        <PanelDialog title={t(`Remove ${title()}?`, `移除 ${title()}？`)}
+          cancel={{ label: t("Cancel", "取消"), run: () => { if (!busy()) confirmRemove.set(false); } }}
+          confirm={{ label: t("Confirm removal", "确认移除"), tone: "danger", disabled: disabled(), run: () => run(removeProvider) }} />
       </If>
     </>;
   }
 
   function operationStatus() {
     return <>
-      <If when={busy()}><Text accessibilityLiveRegion="polite">{t("Working…", "正在处理…")}</Text></If>
-      <If when={notice()}><Text accessibilityLiveRegion="polite">{notice()}</Text></If>
-      <If when={restart()}><Text accessibilityLiveRegion="polite">{t("Restart Gateway to apply the saved settings.", "请重启 Gateway 以应用已保存的设置。")}</Text></If>
-      <If when={actionError()}><Text class="text-destructive" accessibilityLiveRegion="polite">{actionError()}</Text></If>
+      <If when={busy()}><PanelStatus message={t("Working…", "正在处理…")} /></If>
+      <If when={notice()}><PanelStatus message={notice()} /></If>
+      <If when={restart()}><PanelStatus message={t("Restart Gateway to apply the saved settings.", "请重启 Gateway 以应用已保存的设置。")} /></If>
+      <If when={actionError()}><PanelStatus error message={actionError()} /></If>
     </>;
   }
 
   function renderDetail() {
     return <>
-      <If when={!selection()}><Text class="text-sm text-muted-foreground">{t("Select a provider or open Search settings.", "请选择服务或打开搜索设置。")}</Text></If>
+      <If when={!selection()}><PanelEmpty text={t("Select a provider or open Search settings.", "请选择服务或打开搜索设置。")} /></If>
       <If when={selection()?.kind === "global"}>{renderGlobals}</If>
       <If when={selection()?.kind === "provider"}>{renderProvider}</If>
       {operationStatus()}
       <If when={resource(selectedLane()).readback()}>
         <Text class="text-sm text-muted-foreground">{t("Read current settings before making another change.", "再次修改前请读回当前设置。")}</Text>
-        <SettingsButton label={t("Retry readback", "重试读回")} disabled={busy()} onPress={() => void run(() => reconcile(selectedLane()))} />
+        <PanelAction label={t("Retry readback", "重试读回")} disabled={busy()} onPress={() => void run(() => reconcile(selectedLane()))} />
       </If>
     </>;
   }
@@ -511,30 +509,24 @@ function LabeledInput(props: {
   label: string; value: () => string; disabled: () => boolean; change: (value: string) => void;
   masked?: boolean; placeholder?: () => string | undefined;
 }) {
-  return <View class="gap-1">
-    <Text class="text-sm text-foreground">{props.label}</Text>
-    <SettingsInput accessibilityLabel={props.label} value={props.value()} disabled={props.disabled()}
+  return <PanelField label={props.label}>
+    <PanelInput accessibilityLabel={props.label} value={props.value()} disabled={props.disabled()}
       masked={props.masked} placeholder={props.placeholder?.()} onChange={({ value }) => props.change(value)} />
-  </View>;
+  </PanelField>;
 }
 
 function SearchToggle(props: { label: string; checked: () => boolean; disabled: () => boolean; change: (value: boolean) => void }) {
-  return <Checkbox accessibilityLabel={props.label} checked={props.checked()} onChange={({ checked }) => props.change(checked === true)}
-    class={modelSettingsCheck} indicatorClass={modelSettingsIndicator} disabled={props.disabled()}>
-    <Text class="text-sm text-foreground">{props.label}</Text>
-  </Checkbox>;
+  return <PanelCheck label={props.label} checked={props.checked()} disabled={props.disabled()} change={props.change} />;
 }
 
 function NumberField(props: {
   label: string; sliderLabel: string; value: () => string; change: (value: string) => void;
   min: number; max: number; step: number; disabled: () => boolean;
 }) {
-  const sliderValue = () => Math.max(props.min, Math.min(props.max, Number(props.value()) || props.min));
-  return <View class="gap-1">
-    <LabeledInput label={props.label} value={props.value} change={props.change} disabled={props.disabled} />
-    <Slider accessibilityLabel={props.sliderLabel} disabled={props.disabled()} min={props.min} max={props.max} step={props.step} value={sliderValue()}
-      trackClass="h-6 justify-center" indicatorClass="h-1.5 rounded-full bg-muted" rangeClass="rounded-full bg-primary"
-      thumbClass="size-4 rounded-full border border-border bg-background"
-      onChange={({ value }) => { if (typeof value === "number") props.change(String(value)); }} />
-  </View>;
+  return <PanelField label={props.label}>
+    <PanelInput accessibilityLabel={props.label} value={props.value()} disabled={props.disabled()}
+      onChange={({ value }) => props.change(value)} />
+    <PanelSlider label={props.sliderLabel} disabled={props.disabled()} min={props.min} max={props.max} step={props.step}
+      value={Number(props.value()) || props.min} change={value => props.change(String(value))} />
+  </PanelField>;
 }
