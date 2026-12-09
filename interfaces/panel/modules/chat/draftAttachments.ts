@@ -60,6 +60,17 @@ export async function draftAttachmentPayload(entry: DraftFile): Promise<DraftPay
     : null;
 }
 
+export function withDesignFeedback(text: string, entries: DraftFile[]) {
+  const captures = entries.flatMap((entry) => {
+    if (!("capture" in entry)) return [];
+    const { locator, page_url, bounds, screenshot } = entry.capture;
+    return [{ locator, page_url, bounds, screenshot: screenshot.status === "image" ? captureName(entry.id) : null }];
+  });
+  if (!captures.length) return text;
+  const comment = text ? `${text}\n\n` : "";
+  return `${comment}Selected prototype elements (CSS pixels):\n${JSON.stringify(captures, null, 2)}`;
+}
+
 // IDs survive composer remounts, including files held by an in-flight send.
 let nextId = 0;
 
@@ -162,20 +173,11 @@ export function createDraftAttachments(active: () => boolean,
       files.set([...saved, entry]);
       return true;
     },
-    withDesignFeedback(text: string) {
-      const captures = files().flatMap((entry) => {
-        if (!("capture" in entry)) return [];
-        const { locator, page_url, bounds, screenshot } = entry.capture;
-        return [{ locator, page_url, bounds, screenshot: screenshot.status === "image" ? captureName(entry.id) : null }];
-      });
-      return captures.length ? `${text}\n\nSelected prototype elements (CSS pixels):\n${JSON.stringify(captures, null, 2)}` : text;
-    },
     remove: (id: number) => {
       files.set(files().filter((entry) => entry.id !== id));
       error.set(null);
     },
-    async payload() {
-      const entries = files();
+    async payload(entries = files()) {
       if (!attachmentsWithinLimit(entries)) throw new Error(ATTACHMENT_LIMIT_ERROR);
       return (await Promise.all(entries.map(draftAttachmentPayload))).filter((attachment) => attachment !== null);
     },
