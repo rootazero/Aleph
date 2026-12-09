@@ -1,31 +1,8 @@
-import { Text, View, type JSX } from "nsh";
-import { PanelAction, PanelEmpty, PanelSection, PanelSwitch } from "../ui";
+import { Text, type JSX } from "nsh";
+import { PanelAction, PanelBadge, PanelDetailRow, PanelEmpty, PanelSection, PanelSwitch } from "../ui";
 import type { CapabilitySettingsModel } from "./CapabilityActivation";
 import { capabilityBadge, capabilityBadgeLabel } from "./capabilityRows";
 import type { CapabilitySetting } from "./capabilitySettings";
-
-export function SettingsSection(props: { title: string; children: JSX.Element }) {
-  return <PanelSection title={props.title} gap="gap-0">{props.children}</PanelSection>;
-}
-
-export function SettingsRow(props: { title: string; divided?: boolean; control?: JSX.Element; children: JSX.Element }) {
-  return <View class={`flex-row items-start gap-3 py-2 ${props.divided ? "border-t border-border" : ""}`}>
-    <View class="min-w-0 flex-1 gap-1">
-      <Text class="text-sm font-medium text-foreground">{props.title}</Text>
-      {props.children}
-    </View>
-    {props.control}
-  </View>;
-}
-
-export function SettingsBadge(props: { label: string; tone?: "positive" | "error" }) {
-  const colors = () => props.tone === "error" ? "text-destructive" : props.tone === "positive" ? "text-primary" : "text-muted-foreground";
-  return <Text class={`self-start rounded-sm bg-muted px-1.5 py-px text-2xs font-medium ${colors()}`}>{props.label}</Text>;
-}
-
-export function SettingsEmptyState(props: { text: string }) {
-  return <PanelEmpty text={props.text} />;
-}
 
 export function CapabilitySettingsStatus(props: { model: CapabilitySettingsModel; chinese: () => boolean }) {
   const t = (en: string, zh: string) => props.chinese() ? zh : en;
@@ -34,7 +11,7 @@ export function CapabilitySettingsStatus(props: { model: CapabilitySettingsModel
       <Text class="text-sm text-muted-foreground">{t("Loading capability settings…", "正在加载能力设置…")}</Text>
     </If>
     <If when={!props.model.loading() && props.model.unsupported()}>
-      <SettingsEmptyState text={t("This Gateway does not support capability settings.", "此 Gateway 尚不支持能力设置。")} />
+      <PanelEmpty text={t("This Gateway does not support capability settings.", "此 Gateway 尚不支持能力设置。")} />
     </If>
     <If when={!props.model.loading() && props.model.loadError() && !props.model.unsupported()}>
       <PanelSection>
@@ -55,13 +32,13 @@ export function CapabilitySettingRow(props: {
   children: JSX.Element;
 }) {
   const badge = () => capabilityBadge(props.item());
-  return <SettingsRow title={props.item().label} divided={props.divided} control={
+  return <PanelDetailRow title={props.item().label} divided={props.divided} control={
     <PanelSwitch bare label={props.item().label} hint={props.lockedHint} class="shrink-0"
       checked={props.item().configured_enabled}
       disabled={!props.item().editable || props.model.loading() || props.model.writing() !== null || !!props.model.loadError()}
       change={(checked) => props.model.set(props.item(), checked)} />
   }>
-    <SettingsBadge label={capabilityBadgeLabel(badge(), props.chinese())}
+    <PanelBadge label={capabilityBadgeLabel(badge(), props.chinese())}
       tone={badge() === "failed" || badge() === "blocked" ? "error" : badge() === "enabled" ? "positive" : undefined} />
     {props.children}
     <If when={props.lockedHint}>
@@ -73,5 +50,5 @@ export function CapabilitySettingRow(props: {
     <If when={props.model.notice()?.id === props.item().id}>
       <Text class="text-sm text-muted-foreground" accessibilityLiveRegion="polite">{props.model.notice()?.text(props.chinese())}</Text>
     </If>
-  </SettingsRow>;
+  </PanelDetailRow>;
 }

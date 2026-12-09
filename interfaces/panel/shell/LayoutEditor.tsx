@@ -1,8 +1,7 @@
 // Rust owns the layout. The editor derives affordances only while mounted.
 import { computed, Text, View } from "nsh";
 import { PanelAction, PanelSection, PanelStatus } from "../ui";
-import { tabLabel } from "./panelLook";
-import type { LayoutSave, PanelView } from "./view";
+import { localizedTabLabel, type LayoutSave, type PanelView } from "./view";
 
 export function LayoutEditor(props: {
   view: PanelView;
@@ -32,7 +31,7 @@ export function LayoutEditor(props: {
       <PanelSection gap="gap-0">
         <Each of={rows()} key={(row) => row.key}>
           {(row) => {
-            const label = () => tabLabel(row().key, row().label, props.chinese());
+            const label = () => localizedTabLabel(row().key, row().label, props.chinese());
             const visibilityLabel = () => row().hidden
               ? t(`Show ${label()}`, `显示 ${label()}`)
               : t(`Hide ${label()}`, `隐藏 ${label()}`);

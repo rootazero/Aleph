@@ -1,10 +1,10 @@
 // Core owns committed history. Rust folds authorized live presentation into
 // the same list, while TSX owns RPC lifetimes and composer interaction.
 import { batch, cleanup, effect, horizontalSizeClass, Image, platform, reduceMotion, Scroll, signal, type InputRef, type Signal, type ViewRef, Text, View } from "nsh";
-import { Button, Input } from "nsh/base";
+import { Button } from "nsh/base";
 import { ChatModel } from "aleph/panel";
 import type { Density, DiffViewMode } from "../shell/prefs";
-import { PANEL_CARD, PanelAction, PanelEmpty, PanelFloat, panelInputClass, PanelStatus, PanelTabs } from "../ui";
+import { PanelAction, panelCard, PanelEmpty, PanelFloat, PanelInput, PanelStatus, PanelTabs } from "../ui";
 import { WorkbenchIcon } from "../shell/WorkbenchIcon";
 import { WorkspacePane, WorkspaceToggle } from "../shell/WorkspacePane";
 import { HOST_UNAVAILABLE, RESOURCE_NOT_FOUND, SESSION_BUSY, type ChatWorkingDirectory, type PanelEvent, type PanelSdk, RpcError } from "../shell/sdk";
@@ -2157,10 +2157,9 @@ export function Chat(props: {
             }}</Each>
           </Scroll></PanelFloat>
         </If>
-        {/* The card constant, not a kit surface: the same View switches between card and bare row with the width,
-            so the composer Input below keeps its focus and composition instead of remounting. */}
+        {/* Keep the composer mounted across card and compact layouts so focus and composition survive resizing. */}
         <View class={fullscreen() ? "hidden" : wideComposer()
-          ? `${PANEL_CARD} gap-1.5 px-3 py-2` : "flex-row items-end gap-2"}>
+          ? `${panelCard()} gap-1.5 px-3 py-2` : "flex-row items-end gap-2"}>
           <If when={!wideComposer()}>{companion}</If>
           <If when={!wideComposer()}>{attach}</If>
           <If when={!wideComposer() && props.voiceAvailable()}>{voice}</If>
@@ -2173,8 +2172,7 @@ export function Chat(props: {
                 focusComposer();
               }} />
           </If>
-          {/* Raw Input: the composer needs ref, key presses, composition and autoFocus, which PanelInput does not pass. */}
-          <Input
+          <PanelInput
             ref={(node) => { composer = node; }}
             value={draft()}
             onChange={({ value }) => {
@@ -2198,7 +2196,8 @@ export function Chat(props: {
             placeholder={chinese() ? "发送消息…" : "Message Aleph"}
             accessibilityLabel={chinese() ? "消息" : "Message"}
             autoFocus
-            class={wideComposer() ? "min-h-9 px-1 py-1.5 text-sm text-foreground" : `flex-1 ${panelInputClass()}`}
+            appearance={wideComposer() ? "plain" : undefined}
+            class={wideComposer() ? "min-h-9 px-1 py-1.5" : "flex-1"}
           />
           <If when={wideComposer()} else={<View class="flex-row items-center gap-1">{conversationActions()}{submitFollowUp()}{sendButton()}</View>}>
             <View class="flex-row items-end gap-2">

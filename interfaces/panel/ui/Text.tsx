@@ -37,6 +37,17 @@ export function PanelKey(props: { children: string }) {
   </Text>;
 }
 
+/** A short status or tag that fits beside a title. */
+export function PanelBadge(props: { label: string; tone?: "positive" | "error" }) {
+  const colors = () => props.tone === "error" ? "text-destructive" : props.tone === "positive" ? "text-primary" : "text-muted-foreground";
+  return <Text class={`self-start rounded-sm bg-muted px-1.5 py-px text-2xs font-medium ${colors()}`}>{props.label}</Text>;
+}
+
+/** Decorative verification mark that accompanies a visible status label. */
+export function PanelVerifiedMark() {
+  return <View class="absolute -right-0.5 -top-0.5 size-2.5 rounded-full border-2 border-card bg-emerald-600" accessibilityElementsHidden />;
+}
+
 /** What a list shows while it has nothing: one sentence, and the action that fills it. */
 export function PanelEmpty(props: { text: string; action?: JSX.Element }) {
   return <View class="items-center justify-center gap-2 px-4 py-8">

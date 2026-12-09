@@ -115,7 +115,8 @@ function AppearancePreview(props: { t: (en: string, zh: string) => string }) {
   const t = props.t;
   const sample = signal("");
   const saved = signal(false);
-  return (
+  return (<>
+    {/* style-guard-exempt bordered-box: The miniature intentionally draws its own window frame. */}
     <View class="h-36 flex-row gap-2 overflow-hidden rounded-(--radius) border border-(--edge) p-2"
       style={{ backgroundImage: groundGradient() }}>
       <View accessibilityElementsHidden class="w-24 gap-1 pt-1">
@@ -140,5 +141,5 @@ function AppearancePreview(props: { t: (en: string, zh: string) => string }) {
         </View>
       </View>
     </View>
-  );
+  </>);
 }

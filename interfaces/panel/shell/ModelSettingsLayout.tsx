@@ -1,15 +1,7 @@
 import { computed, Scroll, signal, Text, View, type JSX, type ViewRef } from "nsh";
 import { type InputProps } from "nsh/base";
 import { ListFilter } from "./ListFilter";
-import { NavigationRow, PaneFrame, PanelAction, PANEL_FIELD, PanelHeading, PanelInput } from "../ui";
-
-// Class strings for the Gateway editors that still draw raw `nsh/base`
-// controls; kept until those callers move to `PanelInput`/`PanelAction`/`PanelCheck`.
-export const modelSettingsInput = `${PANEL_FIELD} disabled:opacity-40`;
-export const modelSettingsButton = "rounded-(--radius) border border-border px-2 py-1 text-foreground hover:bg-accent focus-visible:border-ring disabled:opacity-40";
-export const modelSettingsSave = "rounded-(--radius) bg-primary px-3 py-1.5 disabled:opacity-50";
-export const modelSettingsCheck = "flex-row items-center gap-2 py-1 disabled:opacity-50";
-export const modelSettingsIndicator = "size-4 shrink-0 rounded border border-border bg-background checked:border-primary checked:bg-primary";
+import { NavigationRow, PaneFrame, PanelAction, PanelHeading, PanelInput, PanelVerifiedMark } from "../ui";
 
 export type ModelSettingsPresentation = {
   chinese: () => boolean;
@@ -92,7 +84,7 @@ export function ProviderDirectoryRow(props: {
           {props.mark || props.title.slice(0, 1).toUpperCase()}
         </Text>
         <If when={props.verifiedBadge}>
-          <View class="absolute -right-0.5 -top-0.5 size-2.5 rounded-full border-2 border-card bg-emerald-600" accessibilityElementsHidden />
+          <PanelVerifiedMark />
         </If>
       </View>
       <View class="min-w-0 flex-1 gap-1">

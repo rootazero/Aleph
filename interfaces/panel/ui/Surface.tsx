@@ -15,6 +15,11 @@ export const PANEL_DIVIDER = "border-border";
 export const PANEL_CARD = "rounded-(--radius) border border-border bg-(--pane-raised)";
 export const PANEL_POPOVER = "rounded-(--radius) border border-(--edge) bg-(--float) shadow-lg";
 
+/** The surface for a card that shares a mounted View with another layout. */
+export function panelCard(appearance: "raised" | "inset" = "raised") {
+  return appearance === "inset" ? "rounded-(--radius) border border-border bg-background" : PANEL_CARD;
+}
+
 // The main column floats over the altitude ground: translucent fill, a 1 px
 // highlight along its top edge, the user's corner radius and a soft shadow.
 export const PANEL_PANE_SURFACE = "overflow-hidden rounded-(--radius) border-t border-(--edge) bg-(--pane) shadow-md";
