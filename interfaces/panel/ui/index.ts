@@ -8,7 +8,7 @@ export { PANEL_FIELD, PanelDatePicker, PanelField, PanelInput, panelInputClass, 
 export { PANEL_DIALOG_BODY, PANEL_DIALOG_FRAME, PANEL_HEADING, PANEL_PAGE_BODY, PanelDetailRow, PanelDialog, PanelFloat, PanelHeader, PanelListDetail, PanelPopover, PanelRow, PanelScroll, PanelSection, PanelStatus, PanelTabs, PanelWorkspace } from "./Layout";
 export { SPRINGS, springNextLayout, springTo, springTransition, staggerDelay, type SpringName } from "./motion";
 export {
-  groundGradient, groundTop, NavigationRow, PaneFrame, panelCard, PANEL_PANE_SURFACE, PANEL_CONTENT, PANEL_DIVIDER, PANEL_NAVIGATION,
+  groundGradient, groundTop, NavigationRow, PaneFrame, panelCard, rowSurface, PANEL_PANE_SURFACE, PANEL_CONTENT, PANEL_DIVIDER, PANEL_NAVIGATION,
   PANEL_POPOVER, touchLayout,
 } from "./Surface";
 export { PanelBadge, PanelDisclosure, PanelEmpty, PanelHeading, PanelKey, PanelMeta, PanelVerifiedMark } from "./Text";
