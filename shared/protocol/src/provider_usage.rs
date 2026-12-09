@@ -19,6 +19,8 @@ pub struct UsageCost {
     pub status: CostStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<CostSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate_basis: Option<crate::providers::catalog::RateBasis>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
