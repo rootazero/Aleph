@@ -65,7 +65,7 @@ function isRecoverableDraft(value: Partial<RecoverableDraft> | null): value is R
 
 type History = {
   session_key: string;
-  messages: { role: string; run_id?: string; content?: string; context_tokens?: number; context_window?: number }[];
+  messages: { role: string; run_id?: string; content?: string; context_tokens?: number; context_window?: number; total_tokens?: number }[];
   active_run?: string | null;
   pending?: QueuedFollowUp[];
   recoverable_drafts?: RecoverableDraft[];
@@ -177,6 +177,7 @@ export function Chat(props: {
     contextTrigger?.focus();
   };
   const occupancy = signal<Occupancy | null>(null);
+  const turnTokens = signal<number | null>(null);
   const cachePercentage = signal<number | null>(null);
   const haltLabel = signal<string | null>(null);
   const queuedFollowUps = signal<QueuedFollowUp[]>([]);
@@ -551,6 +552,7 @@ export function Chat(props: {
       fixedMode.set(null);
       sessionTier.set(null);
       occupancy.set(null);
+      turnTokens.set(null);
       waitingForAdmission.set(true);
       historyReady.set(false);
       resetWindowRequests();
@@ -667,6 +669,7 @@ export function Chat(props: {
           const measured = messages.findLast((row) =>
             row.role === "assistant" && row.context_window !== undefined && row.context_window > 0);
           if (measured) occupancy.set(model.contextOccupancy(measured, true) as Occupancy | null);
+          turnTokens.set(messages.findLast(row => row.role === "assistant" && row.total_tokens != null)?.total_tokens ?? null);
         }
         const recovered = !historyReady() || recovering();
         historyReady.set(true);
@@ -786,7 +789,7 @@ export function Chat(props: {
   }
 
   const onStream = (event: PanelEvent) => {
-    const data = event.data as { run_id?: string; session_key?: string; seq?: number; ahead?: number; error_code?: string; error?: string; summary?: object; event?: {
+    const data = event.data as { run_id?: string; session_key?: string; seq?: number; ahead?: number; error_code?: string; error?: string; summary?: { total_tokens?: number; token_breakdown?: object }; event?: {
       kind?: string; call?: { tool_name?: string }; result?: { Success?: { output?: unknown } };
     } } | undefined;
     const run = activeRun();
@@ -829,6 +832,8 @@ export function Chat(props: {
       if (terminal) {
         companionComplete.set(true);
         haltLabel.set(halt);
+        const total = data.summary?.total_tokens;
+        turnTokens.set(typeof total === "number" && (total > 0 || data.summary?.token_breakdown) ? total : null);
       }
       if (event.topic === "stream.agent_trace" && data.event?.kind === "provider_usage") {
         const percentage = model.cachePercentage(data.event);
@@ -932,6 +937,7 @@ export function Chat(props: {
       settling.set(null);
       immediateRow.set(null);
       occupancy.set(null);
+      turnTokens.set(null);
       cachePercentage.set(null);
       haltLabel.set(null);
       queuedFollowUps.set([]);
@@ -2034,7 +2040,8 @@ export function Chat(props: {
                 </Text>
               </If>
             </View>
-            <ContextSheet session={sessionKey} sdk={sdk} chinese={chinese} project={(raw) => model.contextView(raw)} close={closeContext} />
+            <ContextSheet session={sessionKey} turnTokens={turnTokens} sdk={sdk} chinese={chinese}
+              project={(raw) => model.contextView(raw)} close={closeContext} />
           </View>
         </If>
         <If when={loading()}><Text class="text-muted-foreground">Loading conversation…</Text></If>

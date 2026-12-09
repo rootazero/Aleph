@@ -18,6 +18,7 @@ type State = { kind: "loading" | "unmeasured" | "unavailable" } | { kind: "ready
 
 export function ContextSheet(props: {
   session: () => string | null;
+  turnTokens: () => number | null;
   sdk: PanelSdk;
   project: (data: unknown) => unknown;
   chinese: () => boolean;
@@ -70,6 +71,10 @@ export function ContextSheet(props: {
           <PanelAction onPress={props.close}><Text>{label("关闭上下文", "Close Context")}</Text></PanelAction>
         </View>
       </View>
+      <If when={props.turnTokens() !== null}>
+        <Text>{label(`最近完成的回合累计 · ${props.turnTokens()} 个 token`,
+          `Last completed turn · ${props.turnTokens()} tokens`)}</Text>
+      </If>
       <If when={state().kind === "loading"}><Text>{label("正在加载上下文…", "Loading Context…")}</Text></If>
       <If when={state().kind === "unmeasured"}>
         <Text class="text-muted-foreground">{label("尚未测量任何请求。", "No request measured yet.")}</Text>
