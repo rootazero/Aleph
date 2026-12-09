@@ -1,5 +1,5 @@
 import { cleanup, effect, Scroll, signal, Text, View } from "nsh";
-import { Button, Input } from "nsh/base";
+import { PanelAction, PanelEmpty, PanelInput, PanelMeta, PanelSection, PanelStatus } from "../../ui";
 import { RpcError, type PanelSdk } from "../../shell/sdk";
 import { newIdempotencyKey } from "../chatIdempotency";
 import { CanvasEditor, type CanvasAttachment, type CanvasSendResult } from "./CanvasEditor";
@@ -111,32 +111,34 @@ export function CanvasLibrary(props: {
     <View class={props.hidden ? "hidden" : "min-h-0 min-w-0 flex-1"}>
       <If when={opened() !== null} else={<View class="flex-1 min-w-0 gap-2 p-4">
       <View class="flex-row flex-wrap items-center gap-2">
-        <Button disabled={busy() || !!editor()} onPress={() => void reload()}><Text>Refresh canvases</Text></Button>
-        <Button disabled={busy() || !loaded() || !!editor()} onPress={() => edit(null)}><Text>New canvas</Text></Button>
+        <PanelAction disabled={busy() || !!editor()} onPress={() => void reload()} label="Refresh canvases" />
+        <PanelAction disabled={busy() || !loaded() || !!editor()} onPress={() => edit(null)} label="New canvas" />
       </View>
-      <If when={notice()}><Text>{notice()}</Text></If>
+      <If when={notice()}>{(text) => <PanelStatus message={text()} />}</If>
       <If when={editor()}>
-        <View class="gap-2 rounded-lg border border-border p-3">
-          <Input accessibilityLabel="Canvas title" value={title()} onChange={({ value }) => title.set(value)} />
+        <PanelSection>
+          <PanelInput accessibilityLabel="Canvas title" value={title()} onChange={({ value }) => title.set(value)} />
           <View class="flex-row gap-2">
-            <Button disabled={busy() || !title().trim()} onPress={() => void save()}><Text>Save canvas title</Text></Button>
-            <Button disabled={busy()} onPress={() => editor.set(null)}><Text>Cancel</Text></Button>
+            <PanelAction disabled={busy() || !title().trim()} onPress={() => void save()} label="Save canvas title" />
+            <PanelAction disabled={busy()} onPress={() => editor.set(null)} label="Cancel" />
           </View>
-        </View>
+        </PanelSection>
       </If>
-      <If when={loaded() && rows().length === 0}><Text class="text-muted-foreground">No canvases</Text></If>
+      <If when={loaded() && rows().length === 0}><PanelEmpty text="No canvases" /></If>
       <Scroll class="flex-1" scrollbar>
         <View class="gap-2">
           <Each of={rows()} key={(row) => row.id}>
             {(row) => (
-              <View class="flex-row flex-wrap items-center gap-2 rounded border border-border p-2">
-                <Text>{row().title}</Text>
-                <Text class="text-muted-foreground">{row().shape_count} shapes</Text>
-                <Button accessibilityLabel={`Open canvas ${row().title}`} disabled={busy() || !!editor()}
-                  onPress={() => opened.set(row().id)}><Text>Open</Text></Button>
-                <Button accessibilityLabel={`Rename canvas ${row().title}`} disabled={busy() || !loaded() || !!editor()}
-                  onPress={() => edit(row())}><Text>Rename</Text></Button>
-              </View>
+              <PanelSection>
+                <View class="flex-row flex-wrap items-center gap-2">
+                <Text class="text-sm text-foreground">{row().title}</Text>
+                <PanelMeta numeric>{`${row().shape_count} shapes`}</PanelMeta>
+                <PanelAction accessibilityLabel={`Open canvas ${row().title}`} disabled={busy() || !!editor()}
+                  onPress={() => opened.set(row().id)} label="Open" />
+                <PanelAction accessibilityLabel={`Rename canvas ${row().title}`} disabled={busy() || !loaded() || !!editor()}
+                  onPress={() => edit(row())} label="Rename" />
+                </View>
+              </PanelSection>
             )}
           </Each>
         </View>
@@ -146,9 +148,7 @@ export function CanvasLibrary(props: {
         {(id) => (
           <View class="min-h-0 min-w-0 flex-1 gap-2">
             <If when={props.onOpenInChat}>
-              <Button class="self-start" onPress={() => props.onOpenInChat?.(id())}>
-                <Text>Continue this canvas in Chat</Text>
-              </Button>
+              <PanelAction class="self-start" onPress={() => props.onOpenInChat?.(id())} label="Continue this canvas in Chat" />
             </If>
             <CanvasEditor canvasId={id()} sdk={props.sdk} canSend={props.canSend} send={props.send} close={() => {
               opened.set(null);

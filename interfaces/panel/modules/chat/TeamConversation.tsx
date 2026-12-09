@@ -1,10 +1,10 @@
 import { cleanup, computed, effect, keymap, List, signal, Text, View, type InputRef, type ListRef, type ViewRef } from "nsh";
-import { Button, Input } from "nsh/base";
+import { Input } from "nsh/base";
 import { HOST_UNAVAILABLE, RpcError, type PanelSdk } from "../../shell/sdk";
 import { newIdempotencyKey } from "../chatIdempotency";
 import { Teams } from "../Teams";
 import { mostSalientTask, taskStatusLabel, type TeamTask } from "../teamTasks";
-import { PanelAction, PanelTabs } from "../../shell/panelLook";
+import { PanelAction, PanelEmpty, PanelFloat, PanelStatus, PanelTabs, panelInputClass } from "../../ui";
 import { WorkspacePane, WorkspaceToggle } from "../../shell/WorkspacePane";
 import { TeamDeliverables } from "./TeamDeliverables";
 
@@ -95,24 +95,25 @@ function TeamMentions(props: {
     }, { when: "always" });
     return () => { cancel(); previous(); next(); accept(); };
   });
-  return <View class="max-h-40 gap-1 rounded-md border border-input bg-sidebar p-2">
+  return <PanelFloat inset class="max-h-40 gap-1 p-2">
     <If when={failed()}>
-      <Button onPress={() => void load(props.team().id)}><Text>Couldn’t load team members. Retry</Text></Button>
+      <PanelAction onPress={() => void load(props.team().id)} label="Couldn’t load team members. Retry" />
     </If>
-    <If when={members()} else={<If when={!failed()}><Text>Loading team members…</Text></If>}>
+    <If when={members()} else={<If when={!failed()}><PanelStatus message="Loading team members…" /></If>}>
       <List each={matches()} keyExtractor={(id) => id} ref={(ref) => { list = ref; }}
-        style={{ height: Math.max(1, Math.min(4, matches().length)) * 30 }} empty={<Text>No matching team members</Text>}>
+        style={{ height: Math.max(1, Math.min(4, matches().length)) * 30 }}
+        empty={<Text class="text-sm text-muted-foreground">No matching team members</Text>}>
         {(member) => {
           const name = () => names().get(member());
           const display = () => name() ? `${name()} (@${member()})` : `@${member()}`;
           const active = () => activeMember() === member();
-          return <Button class="h-[30px] items-start px-2 selected:bg-sidebar-accent"
+          return <PanelAction tone="quiet" class="h-[30px] items-start justify-center px-2 selected:bg-sidebar-accent"
             selected={active()} accessibilityState={{ selected: active() }} accessibilityLabel={`Mention ${display()}`}
-            onPress={() => props.select(member())}><Text>{display()}</Text></Button>;
+            onPress={() => props.select(member())}><Text class="text-sm text-foreground">{display()}</Text></PanelAction>;
         }}
       </List>
     </If>
-  </View>;
+  </PanelFloat>;
 }
 
 export function TeamConversationView(props: {
@@ -306,27 +307,27 @@ export function TeamConversationView(props: {
             if (workspace()) closeWorkspace();
             else workspace.set("tasks");
           }} />
-        <Button disabled={pending()} onPress={props.close}><Text>Back to conversation</Text></Button>
+        <PanelAction disabled={pending()} onPress={props.close} label="Back to conversation" />
       </View>
-      <If when={notice()}>{(text) => <Text accessibilityLiveRegion="polite">{text()}</Text>}</If>
+      <If when={notice()}>{(text) => <PanelStatus message={text()} />}</If>
       <If when={historyError()}>
         {(error) => <View class="gap-2">
-          <Text accessibilityLiveRegion="polite">{error()}</Text>
-          <Button onPress={() => void load()}><Text>Reload team history</Text></Button>
+          <PanelStatus error message={error()} />
+          <PanelAction class="self-start" onPress={() => void load()} label="Reload team history" />
         </View>}
       </If>
-      <If when={messages()} else={<If when={!historyError()}><Text>Loading team conversation…</Text></If>}>
+      <If when={messages()} else={<If when={!historyError()}><PanelStatus message="Loading team conversation…" /></If>}>
         {(rows) => <List class="flex-1" each={rows()} initialScrollAtEnd
-          empty={<Text class="text-muted-foreground">No team messages yet</Text>}>
+          empty={<PanelEmpty text="No team messages yet" />}>
           {(row) => <View class={row().kind === "user" ? "items-end gap-1 p-2" : row().kind === "system" ? "items-center gap-1 p-2" : "gap-1 p-2"}>
-            <Text class="text-muted-foreground">{row().author_display_name || (row().kind === "system" ? "System" : row().from_agent)}</Text>
-            <Text class="text-foreground">{row().content}</Text>
+            <Text class="text-xs text-muted-foreground">{row().author_display_name || (row().kind === "system" ? "System" : row().from_agent)}</Text>
+            <Text class="text-base text-foreground">{row().content}</Text>
           </View>}
         </List>}
       </If>
-      <If when={run()}><Button disabled={pending()} onPress={() => void stop()}><Text>Stop team reply</Text></Button></If>
+      <If when={run()}><PanelAction class="self-start" disabled={pending()} onPress={() => void stop()} label="Stop team reply" /></If>
       <If when={unknown()}>
-        <Button onPress={() => { unknown.set(false); notice.set(null); }}><Text>Resume composing</Text></Button>
+        <PanelAction class="self-start" onPress={() => { unknown.set(false); notice.set(null); }} label="Resume composing" />
       </If>
       <If when={mention() !== null}>
         <TeamMentions sdk={sdk} team={props.team} query={() => mention()?.query ?? ""} focused={focused}
@@ -345,13 +346,14 @@ export function TeamConversationView(props: {
         </PanelAction>}
       </If>
       <View class="flex-row gap-2">
-        <Input ref={(node) => { composer = node; }} class="flex-1" value={draft()}
+        {/* Raw Input: the composer needs ref, selection, focus and composition events, which PanelInput does not pass. */}
+        <Input ref={(node) => { composer = node; }} class={`${panelInputClass()} flex-1`} value={draft()}
           onChange={({ value }) => changeDraft(value)} onSelectionChange={selection.set}
           onFocus={() => focused.set(true)} onBlur={() => focused.set(false)}
           onCompositionChange={({ composing: active }) => composing.set(active)} submitBehavior="submit"
           accessibilityLabel="Message team" placeholder="Message team" onSubmit={() => { if (!composing()) void send(); }} />
-        <Button disabled={pending() || unknown() || Boolean(run()) || !draft().trim()}
-          onPress={() => void send()}><Text>Send to team</Text></Button>
+        <PanelAction tone="primary" disabled={pending() || unknown() || Boolean(run()) || !draft().trim()}
+          onPress={() => void send()} label="Send to team" />
       </View>
     </View>}>
       <View class="min-h-0 flex-1 gap-2">
