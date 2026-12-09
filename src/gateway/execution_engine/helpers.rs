@@ -67,6 +67,7 @@ pub struct RunContextOccupancy {
     /// leaves the total honest-but-incomplete rather than silently understated by
     /// a fabricated $0.00.
     pub cost_usd: Option<f64>,
+    pub cost_coverage: Option<aleph_protocol::team_usage::UsageCostTotal>,
     /// Model that served this run, and the provider that served it — the same
     /// pair the cost estimate is keyed on. Recorded onto `sessions.model` /
     /// `sessions.model_provider`, whose only writer was the dead
@@ -114,7 +115,7 @@ pub(super) async fn stamp_run_meta(
         );
         return;
     };
-    let (gauge, cost_usd, model, model_provider) = match occupancy {
+    let (gauge, cost_usd, cost_coverage, model, model_provider) = match occupancy {
         Some(occ) => (
             (
                 Some(occ.context_tokens),
@@ -122,10 +123,11 @@ pub(super) async fn stamp_run_meta(
                 Some(occ.total_tokens),
             ),
             occ.cost_usd,
+            occ.cost_coverage,
             occ.model,
             occ.model_provider,
         ),
-        None => ((None, None, None), None, None, None),
+        None => ((None, None, None), None, None, None, None),
     };
     if let Err(e) = svc
         .emit_event(
@@ -137,6 +139,7 @@ pub(super) async fn stamp_run_meta(
                 context_window: gauge.1,
                 total_tokens: gauge.2,
                 cost_usd,
+                cost_coverage,
                 model,
                 model_provider,
                 at: crate::session::events::now_ms(),
@@ -486,7 +489,10 @@ pub async fn run_dispatch_and_drain_classified(
     // so the gauge stays hidden. On a provider-fallback retry the last
     // successful attempt overwrites the slot.
     let spent = outcome.token_breakdown != crate::orchestrator::dispatch::TokenBreakdown::default();
-    if (outcome.context_tokens > 0 && outcome.context_window > 0) || spent {
+    if (outcome.context_tokens > 0 && outcome.context_window > 0)
+        || spent
+        || outcome.cost_coverage.is_some()
+    {
         if let Ok(mut slot) = occupancy_out.lock() {
             *slot = Some(RunContextOccupancy {
                 context_tokens: outcome.context_tokens,
@@ -502,6 +508,7 @@ pub async fn run_dispatch_and_drain_classified(
                         | crate::pricing::CostStatus::PartialMissingPrice => Some(c.usd),
                         crate::pricing::CostStatus::Unknown => None,
                     }),
+                cost_coverage: outcome.cost_coverage.clone(),
                 model: outcome.serving_model.clone(),
                 model_provider: outcome.serving_provider.clone(),
             });
@@ -1251,6 +1258,7 @@ mod stamp_run_meta_tests {
             context_window: 20,
             total_tokens: 30,
             cost_usd: Some(0.5),
+            cost_coverage: None,
             model: Some("claude".into()),
             model_provider: Some("anthropic".into()),
         }

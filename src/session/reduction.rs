@@ -1673,6 +1673,7 @@ mod tests {
             context_window: Some(2),
             total_tokens: Some(3),
             cost_usd: None,
+            cost_coverage: None,
             model: None,
             model_provider: None,
             at: 6,

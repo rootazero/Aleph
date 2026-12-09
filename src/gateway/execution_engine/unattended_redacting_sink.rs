@@ -164,8 +164,21 @@ pub(crate) fn mask_trace_event(masker: &SecretMasker, event: &mut LoopTraceEvent
             output_tokens: _,
             cache_read_tokens: _,
             cache_creation_tokens: _,
-            thinking_tokens: _,
-        } => Some(mask_in_place(masker, agent_id)),
+            facts,
+            ..
+        } => {
+            let mut changed = mask_in_place(masker, agent_id);
+            if let Some(facts) = facts {
+                changed |= mask_in_place(masker, &mut facts.provider);
+                if let Some(model) = &mut facts.dispatched_model {
+                    changed |= mask_in_place(masker, model);
+                }
+                if let Some(model) = &mut facts.reported_model {
+                    changed |= mask_in_place(masker, model);
+                }
+            }
+            Some(changed)
+        }
         LoopTraceEvent::ReactiveCompactionAttempted {
             token_gap: _,
             succeeded: _,
@@ -571,6 +584,8 @@ mod tests {
                 cache_read_tokens: None,
                 cache_creation_tokens: None,
                 thinking_tokens: None,
+                attempt_id: None,
+                facts: None,
             },
             LoopTraceEvent::ReactiveCompactionAttempted {
                 token_gap: None,

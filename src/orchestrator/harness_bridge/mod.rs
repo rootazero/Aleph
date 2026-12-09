@@ -37,6 +37,7 @@ pub(crate) mod backfill;
 mod callback;
 mod error;
 mod llm;
+mod run_usage;
 mod session_seed;
 
 // New siblings carved out of the former single-file module.

@@ -98,6 +98,7 @@ fn broadcast_callback_on_complete_with_outcome_emits_terminal_event() {
         },
         tool_timeline: Vec::new(),
         estimated_cost: None,
+        cost_coverage: None,
         context_tokens: 0,
         context_window: 0,
         serving_model: None,

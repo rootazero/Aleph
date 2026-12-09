@@ -218,10 +218,9 @@ pub(crate) fn collect_run_spans(
 /// that is about to be appended. A `request_repair` on a live session (the
 /// doctor's repair) can, in the window between a run's `RunFinished` and its
 /// meta: the synthesized stamp lands first, under the run's own id since the
-/// markers carry the engine id (F1), so the meta then reads `AlreadyStamped`
-/// and bills nothing. The run's tokens are billed once; the cost and model
-/// the meta carried are not (ruling U5). Logs written before F1 still carry
-/// a marker id there, and for them the window still double-bills — U1.
+/// markers carry the engine id (F1). The store then applies an observed
+/// settlement to the existing stamp once, while preserving the token bill.
+/// Legacy metas without observed coverage keep their previous behavior (U5).
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn synthesize_missing_stamps(
     store: &Arc<dyn SessionStore>,
@@ -235,11 +234,10 @@ pub(crate) async fn synthesize_missing_stamps(
         let Some(end) = span.synthesis_end() else {
             continue;
         };
-        let Some(meta) =
-            crate::gateway::agent_instance::build_message_metadata(Some(&span.run_id), None)
-        else {
-            continue;
-        };
+        let meta = serde_json::json!({
+            "run_id": span.run_id,
+            (crate::gateway::session_store::RUN_COST_PENDING): "true",
+        });
         let ctx = ProjectionCtx {
             store,
             events: Some(event_store),
@@ -254,7 +252,7 @@ pub(crate) async fn synthesize_missing_stamps(
         // uses (I2), so the two cannot drift apart under a future change to
         // either.
         let Some((bill, if_stamped, anchor)) =
-            fold_run_bill(id, end, &ctx, &span.run_id, None, None, None)
+            fold_run_bill(id, end, &ctx, &span.run_id, None, None, None, None)
                 .await
                 .plan(span.start)
         else {

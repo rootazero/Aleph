@@ -107,6 +107,10 @@ pub enum LoopTraceEvent {
         cache_read_tokens: Option<u32>,
         cache_creation_tokens: Option<u32>,
         thinking_tokens: Option<u32>,
+        #[serde(skip)]
+        attempt_id: Option<uuid::Uuid>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        facts: Option<aleph_protocol::provider_usage::ProviderUsageFacts>,
     },
     /// Harness attempted reactive compaction in response to a provider
     /// `prompt_too_long` / 413 error and retried the LLM call once with a
@@ -277,6 +281,8 @@ mod tests {
             cache_read_tokens: Some(100),
             cache_creation_tokens: Some(30),
             thinking_tokens: None,
+            attempt_id: None,
+            facts: None,
         };
         let json = serde_json::to_string(&event).expect("serialize");
         assert!(json.contains(r#""type":"provider_usage""#));

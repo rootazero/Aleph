@@ -315,11 +315,18 @@ impl BuiltinToolRegistry {
             (&config.team_store, &config.state_db)
         {
             use crate::builtin_tools::team::TeamUsageTool;
+            use crate::teams::usage::TeamUsageVisibility;
+            let visibility = config
+                .session_manager
+                .clone()
+                .zip(config.coord_task_store.clone())
+                .map(|(sessions, tasks)| TeamUsageVisibility::new(sessions, tasks));
             let tool = TeamUsageTool::new(
                 Arc::clone(team_store),
                 Arc::clone(state_db),
                 current_agent_id.clone(),
-            );
+            )
+            .with_visibility(visibility);
             {
                 use crate::tools::AlephTool;
                 let td = tool.definition();

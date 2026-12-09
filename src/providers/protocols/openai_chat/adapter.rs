@@ -42,14 +42,7 @@ impl ProtocolAdapter for OpenAiProtocol {
             .model
             .as_deref()
             .unwrap_or_else(|| config.default_model());
-        // Endpoint-aware: preserves the `openai/` slug on aggregators (OpenRouter)
-        // while stripping it on the first-party OpenAI API. See `model_id`.
-        let model_name =
-            crate::providers::protocols::openai_common::model_id::normalize_openai_model_id(
-                raw_model,
-                config.base_url.as_deref(),
-            )
-            .into_owned();
+        let model_name = self.wire_model(raw_model, config).into_owned();
 
         // Per-model `ModelDef::compat` lookup. Exact-id join keyed on the
         // normalized `model_name` (the same string the request body carries)
@@ -564,6 +557,13 @@ impl ProtocolAdapter for OpenAiProtocol {
 
     /// Forgive common `OpenAI` model-id typos that production users hit.
     ///
+    fn wire_model<'a>(&self, model: &'a str, config: &ProviderConfig) -> std::borrow::Cow<'a, str> {
+        crate::providers::protocols::openai_common::model_id::normalize_openai_model_id(
+            model,
+            config.base_url.as_deref(),
+        )
+    }
+
     /// Endpoint-blind hook (the trait signature carries no `base_url`), so it
     /// assumes the first-party `OpenAI` host. The hot path in `build_request`
     /// instead calls `normalize_openai_model_id` directly with the configured

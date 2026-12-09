@@ -332,6 +332,8 @@ mod tests {
             cache_read_tokens: Some(4_000),
             cache_creation_tokens: Some(0),
             thinking_tokens: None,
+            attempt_id: None,
+            facts: None,
         });
 
         let inner = Arc::new(CollectingEventEmitter::new());

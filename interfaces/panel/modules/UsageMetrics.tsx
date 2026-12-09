@@ -28,9 +28,21 @@ type TokenCounts = {
   call_count: number; input_tokens: number; output_tokens: number;
   cache_read_tokens: number; cache_creation_tokens: number; reasoning_tokens: number;
 };
+type UsageMode = "member_history" | "team_runs";
+type Period = "all" | "7" | "30";
+type UsageCost = { usd?: number | null; complete_calls: number; partial_calls: number; unpriced_calls: number };
+type UsageTotal = TokenCounts & {
+  cache_hit_ratio?: number | null;
+  context_tokens?: number;
+  cache_reported_calls?: number;
+  cost?: UsageCost;
+};
+type ModelUsage = { provider: string; dispatched_model?: string; reported_model?: string; totals: UsageTotal };
 type TeamUsage = {
-  team_id: string; member_count: number; total: TokenCounts & { cache_hit_ratio?: number | null };
+  team_id: string; member_count: number; total: UsageTotal;
   per_agent: (TokenCounts & { agent_id: string })[];
+  mode?: UsageMode;
+  by_model?: ModelUsage[];
 };
 
 type Translate = (en: string, zh: string) => string;
@@ -111,10 +123,31 @@ function AgentUsage(props: { agents: TeamUsage["per_agent"]; t: Translate }) {
   </View>;
 }
 
+function costLabel(cost: UsageCost | undefined) {
+  if (cost?.usd == null) return "—";
+  const amount = cost.usd > 0 && cost.usd < 0.000001 ? "<$0.000001" : `$${cost.usd.toFixed(6).replace(/0{1,4}$/, "")}`;
+  return cost.partial_calls || cost.unpriced_calls ? `≥ ${amount}` : amount;
+}
+
+function CostCoverage(props: { cost: UsageCost; t: Translate }) {
+  const { t } = props;
+  const counts = () => {
+    const { complete_calls, partial_calls, unpriced_calls } = props.cost;
+    return [
+      t(`${formatCount(complete_calls)} priced`, `已计价 ${formatCount(complete_calls)} 次`),
+      t(`${formatCount(partial_calls)} partially priced`, `部分计价 ${formatCount(partial_calls)} 次`),
+      t(`${formatCount(unpriced_calls)} unpriced`, `未计价 ${formatCount(unpriced_calls)} 次`),
+    ].join(" · ");
+  };
+  return <Text class="text-xs text-muted-foreground">{counts()}</Text>;
+}
+
 function TeamReport(props: { report: TeamUsage; t: Translate }) {
   const { t } = props;
   const total = () => props.report.total;
-  const tokenSum = computed(() => TOKEN_CATEGORIES.reduce((sum, category) => sum + total()[category.key], 0));
+  const teamRuns = () => props.report.mode === "team_runs";
+  const tokenSum = computed(() => teamRuns() ? total().context_tokens ?? 0
+    : TOKEN_CATEGORIES.reduce((sum, category) => sum + total()[category.key], 0));
   const tiles = [
     { key: "calls", title: "Calls", zh: "调用次数", value: () => formatCount(total().call_count) },
     { key: "input", title: "Input Tokens", zh: "输入 Token", value: () => formatCount(total().input_tokens) },
@@ -132,16 +165,32 @@ function TeamReport(props: { report: TeamUsage; t: Translate }) {
         <Text class="text-lg font-semibold text-foreground">{tile().value()}</Text>
       </View>}</Each>
     </View>
+    <If when={teamRuns()}>
+      <View class="gap-1 px-1">
+        <Text class="text-xs text-muted-foreground">{t("Estimated cost", "估算费用")}</Text>
+        <Text class="text-lg font-semibold text-foreground">{costLabel(total().cost)}</Text>
+        <If when={total().cost}>{(cost) => <CostCoverage cost={cost()} t={t} />}</If>
+        <Text class="text-xs text-muted-foreground">{t(
+          `Cache reads reported for ${formatCount(total().cache_reported_calls ?? 0)} calls`,
+          `${formatCount(total().cache_reported_calls ?? 0)} 次调用报告了缓存读取量`,
+        )}</Text>
+      </View>
+    </If>
     <View class="gap-2">
       <Text class="text-sm font-semibold text-foreground">{t("Token Breakdown", "Token 明细")}</Text>
       <Each of={TOKEN_CATEGORIES} key={(category) => category.key}>{(category) => {
         const count = () => total()[category().key];
         const percent = () => percentOf(count(), tokenSum());
+        const reasoningDetail = () => teamRuns() && category().key === "reasoning_tokens";
         return <View class="gap-1">
-          <Text class="text-xs text-muted-foreground">{t(category().title, category().zh)} · {formatCount(count())} ({Math.round(percent())}%)</Text>
-          <UsageMeter value={percent()} color={category().color} label={t(
-            `${category().title} share of reported token categories`, `${category().zh}在报告的 Token 类别中的占比`,
-          )} />
+          <Text class="text-xs text-muted-foreground">{reasoningDetail()
+            ? `${t("Reasoning within output", "输出中的推理")} · ${formatCount(count())}`
+            : `${t(category().title, category().zh)} · ${formatCount(count())} (${Math.round(percent())}%)`}</Text>
+          <If when={!reasoningDetail()}>
+            <UsageMeter value={percent()} color={category().color} label={t(
+              `${category().title} share of reported token categories`, `${category().zh}在报告的 Token 类别中的占比`,
+            )} />
+          </If>
         </View>;
       }}</Each>
     </View>
@@ -149,6 +198,28 @@ function TeamReport(props: { report: TeamUsage; t: Translate }) {
       {t("No agent usage recorded.", "没有 Agent 用量记录。")}
     </Text>}>
       <AgentUsage agents={props.report.per_agent} t={t} />
+    </If>
+    <If when={teamRuns() && (props.report.by_model?.length ?? 0) > 0}>
+      <View class="gap-2">
+        <Text class="text-sm font-semibold text-foreground">{t("By provider and model", "按提供方和模型统计")}</Text>
+        <Each of={props.report.by_model ?? []} key={(row) => JSON.stringify([row.provider, row.dispatched_model, row.reported_model])}>{(row) =>
+          <View class={`gap-1 border-b ${PANEL_DIVIDER} py-2`}>
+            <Text class="text-sm font-medium text-foreground">{row().provider} · {row().reported_model ?? row().dispatched_model ?? "—"}</Text>
+            <If when={row().reported_model || row().dispatched_model}>
+              <Text class="text-xs text-muted-foreground">{row().reported_model
+                ? t("Reported model", "上游报告模型")
+                : t("Dispatched model", "实际请求模型")}</Text>
+            </If>
+            <If when={row().reported_model && row().dispatched_model && row().reported_model !== row().dispatched_model}>
+              <Text class="text-xs text-muted-foreground">{t("Dispatched model", "实际请求模型")} · {row().dispatched_model}</Text>
+            </If>
+            <Text class="text-xs text-muted-foreground">{t("Calls", "调用")} · {formatCount(row().totals.call_count)}</Text>
+            <Text class="text-xs text-muted-foreground">{t("Tokens", "Token")} · {row().totals.context_tokens == null ? "—" : formatCount(row().totals.context_tokens!)}</Text>
+            <Text class="text-xs text-foreground">{t("Estimated cost", "估算费用")} · {costLabel(row().totals.cost)}</Text>
+            <If when={row().totals.cost}>{(cost) => <CostCoverage cost={cost()} t={t} />}</If>
+          </View>}
+        </Each>
+      </View>
     </If>
   </View>;
 }
@@ -163,6 +234,8 @@ export function UsageMetrics(props: { sdk: PanelSdk; chinese?: () => boolean }) 
   const loading = signal(false);
   const teams = signal<Team[]>([]);
   const selected = signal<string | null>(null);
+  const mode = signal<UsageMode>("member_history");
+  const period = signal<Period>("all");
   const usage = signal<TeamUsage | null>(null);
   const teamError = signal<"directory" | "report" | "empty" | null>(null);
   const sessionsHidden = signal(false);
@@ -177,16 +250,36 @@ export function UsageMetrics(props: { sdk: PanelSdk; chinese?: () => boolean }) 
     if (selected() !== id) usage.set(null);
     selected.set(id);
     teamError.set(null);
+    const requestMode = mode();
+    const requestPeriod = period();
+    const until = Math.floor(Date.now() / 1000);
+    const bounds = requestMode === "team_runs" && requestPeriod !== "all"
+      ? { since: until - Number(requestPeriod) * 86400, until }
+      : {};
     try {
-      const result = await sdk.invoke("teams.usage", { team_id: id }) as TeamUsage;
+      const result = await sdk.invoke("teams.usage", {
+        team_id: id,
+        ...(requestMode === "team_runs" ? { mode: requestMode, ...bounds } : {}),
+      }) as TeamUsage;
       if (!current() || revision !== selectionRevision) return;
-      if (result?.team_id !== id || !result.total || !Array.isArray(result.per_agent)) throw new Error();
+      if (result?.team_id !== id || !result.total || !Array.isArray(result.per_agent)
+        || (result.mode ?? "member_history") !== requestMode
+        || (requestMode === "team_runs" && !Array.isArray(result.by_model))) throw new Error();
       usage.set(result);
     } catch {
       if (!current() || revision !== selectionRevision) return;
       usage.set(null);
       teamError.set("report");
     }
+  }
+
+  function changeReport(next: UsageMode, range: Period) {
+    if (next === mode() && range === period()) return;
+    mode.set(next);
+    period.set(range);
+    usage.set(null);
+    const id = selected();
+    if (id) void readTeam(id);
   }
 
   async function refreshTeams() {
@@ -361,13 +454,34 @@ export function UsageMetrics(props: { sdk: PanelSdk; chinese?: () => boolean }) 
           </UsageSection>
 
           <UsageSection title={t("Per-Team Token Usage", "各团队 Token 用量")}
-            description={t("Aggregated from execution traces. Apply your provider's rates to estimate cost.",
-              "按执行轨迹汇总。可按提供方费率估算成本。")}
             action={<If when={teams().length > 0}>
-              <View class="min-w-40 max-w-80">
-                <SettingsSelect label={t("Team", "团队")} placeholder={t("Select a team…", "选择团队…")}
-                  value={selected()} items={teams().map(({ id, name }) => ({ value: id, title: name }))}
-                  disabled={false} onChange={(id) => { if (id !== null && id !== selected()) void readTeam(id); }} />
+              <View class="flex-row flex-wrap gap-2">
+                <View class="min-w-40 max-w-80">
+                  <SettingsSelect label={t("Team", "团队")} placeholder={t("Select a team…", "选择团队…")}
+                    value={selected()} items={teams().map(({ id, name }) => ({ value: id, title: name }))}
+                    disabled={false} onChange={(id) => { if (id !== null && id !== selected()) void readTeam(id); }} />
+                </View>
+                <View class="min-w-40">
+                  <SettingsSelect label={t("Usage scope", "用量范围")} placeholder={t("Usage scope", "用量范围")}
+                    value={mode()} items={[
+                      { value: "member_history", title: t("Member history", "成员历史") },
+                      { value: "team_runs", title: t("Team runs", "团队运行") },
+                    ]} disabled={false} onChange={(value) => {
+                      if (value === "member_history" || value === "team_runs") changeReport(value, period());
+                    }} />
+                </View>
+                <If when={mode() === "team_runs"}>
+                  <View class="min-w-36">
+                    <SettingsSelect label={t("Time range", "时间范围")} placeholder={t("Time range", "时间范围")}
+                      value={period()} items={[
+                        { value: "all", title: t("All time", "全部时间") },
+                        { value: "7", title: t("Last 7 days", "最近 7 天") },
+                        { value: "30", title: t("Last 30 days", "最近 30 天") },
+                      ]} disabled={false} onChange={(value) => {
+                        if (value === "all" || value === "7" || value === "30") changeReport("team_runs", value);
+                      }} />
+                  </View>
+                </If>
               </View>
             </If>}>
             <If when={teamError()}>{(error) => <Text class="text-sm text-muted-foreground">{{

@@ -6,68 +6,22 @@
 use super::StateDatabase;
 use crate::error::AlephError;
 use crate::resilience::{TaskTrace, TaskTraceInfo};
+use crate::teams::usage_run::TeamUsageRun;
 use aleph_protocol::AgentTraceEvent;
-use rusqlite::params;
 use rusqlite::types::Type;
-
-use schemars::JsonSchema;
+use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
-/// Per-agent rollup of `ProviderUsage` trace events.
-///
-/// Sums are saturating-cast from `SQLite` `INTEGER` (i64) to u64; in practice
-/// token counts fit comfortably below `i64::MAX`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct AgentUsageTotal {
-    pub agent_id: String,
-    pub call_count: u64,
-    pub input_tokens: u64,
-    pub output_tokens: u64,
-    pub cache_read_tokens: u64,
-    pub cache_creation_tokens: u64,
-    pub reasoning_tokens: u64,
-}
+pub use aleph_protocol::team_usage::AgentUsageTotal;
 
-impl AgentUsageTotal {
-    /// Cumulative cache-hit ratio across every `ProviderUsage` event that
-    /// contributed to this rollup. `None` when no cached input was ever
-    /// observed (cumulative `cache_read` == 0 AND input == 0); `Some(0.0)`
-    /// when input was non-zero but no cache reads occurred. See
-    /// [`crate::providers::adapter::TokenUsage::cache_hit_ratio`] for the
-    /// per-call counterpart, which enforces the same disjoint-counter
-    /// invariant this function relies on.
-    ///
-    /// The denominator is unconditionally `input + cache_read`. Every adapter
-    /// normalises its provider's usage into *disjoint* counters before it is
-    /// persisted (Anthropic reports them that way natively;
-    /// `openai_chat/sse.rs`, `openai_responses/mod.rs` and `gemini/sse.rs` each
-    /// subtract the cached portion out of the inclusive prompt total), so
-    /// `input_tokens` never contains `cache_read_tokens` in any stored row.
-    ///
-    /// This used to guess the protocol from the magnitudes
-    /// (`cache_read > input ⇒ Anthropic, else assume inclusive`) — the same
-    /// heuristic the per-call twin deleted as a bug. The guess was wrong for
-    /// every provider, and wrong in the direction that hides trouble: it took
-    /// the else-branch exactly when `cache_read <= input`, i.e. when less than
-    /// half the prompt came from cache, and reported `cache_read / input`
-    /// instead of `cache_read / (input + cache_read)`. A true 50% hit rate
-    /// read as 100%; a true 20% read as 25%. The rollup therefore flattered
-    /// the cache monotonically harder as the prefix broke — the one number a
-    /// user checks after a suspicious bill.
-    #[must_use]
-    pub fn cache_hit_ratio(&self) -> Option<f64> {
-        if self.cache_read_tokens == 0 && self.input_tokens == 0 {
-            return None;
-        }
-        if self.cache_read_tokens == 0 {
-            return Some(0.0);
-        }
-        let total_prompt = self.input_tokens.saturating_add(self.cache_read_tokens);
-        if total_prompt == 0 {
-            return None;
-        }
-        Some(self.cache_read_tokens as f64 / total_prompt as f64)
-    }
+pub(crate) struct ScopedUsageRow {
+    pub(crate) agent: AgentUsageTotal,
+    pub(crate) provider: String,
+    pub(crate) dispatched_model: Option<String>,
+    pub(crate) reported_model: Option<String>,
+    pub(crate) reported_cache_calls: u64,
+    pub(crate) reported_cache_input: u64,
+    pub(crate) cost: aleph_protocol::team_usage::UsageCostTotal,
 }
 
 /// Optional provenance shares the existing event JSON, so older rows and
@@ -78,6 +32,10 @@ struct StoredTraceEvent {
     event: AgentTraceEvent,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     thought_provenance: Option<crate::resilience::ThoughtProvenance>,
+}
+
+fn usage_query_error(error: rusqlite::Error) -> AlephError {
+    AlephError::config(format!("Failed to query team model usage: {error}"))
 }
 
 /// Construct `TaskTrace` from a rusqlite row.
@@ -191,6 +149,20 @@ impl StateDatabase {
 
     /// Insert a single trace entry
     pub async fn insert_trace(&self, trace: &TaskTrace) -> Result<i64, AlephError> {
+        self.insert_trace_with_usage(trace, None, None).await
+    }
+
+    pub(crate) async fn insert_trace_with_usage(
+        &self,
+        trace: &TaskTrace,
+        attempt_id: Option<uuid::Uuid>,
+        usage_run: Option<TeamUsageRun>,
+    ) -> Result<i64, AlephError> {
+        let attempt_id = attempt_id.map(|id| id.to_string());
+        let (team_id, session_key, coord_task_id) = usage_run.map_or_else(
+            || (None, None, None),
+            |run| (Some(run.team_id), Some(run.session_key), run.coord_task_id),
+        );
         let event_json = serde_json::to_string(&StoredTraceEvent {
             event: trace.event.clone(),
             thought_provenance: trace.thought_provenance,
@@ -202,18 +174,115 @@ impl StateDatabase {
         let timestamp = trace.timestamp;
 
         self.with_conn(move |conn| {
-            conn.execute(
+            let rowid = conn.query_row(
                 r#"
-                INSERT INTO task_traces (task_id, step_index, event_kind, event_json, timestamp)
-                VALUES (?1, ?2, ?3, ?4, ?5)
+                INSERT INTO task_traces (task_id, step_index, event_kind, event_json, timestamp,
+                                         usage_attempt_id, usage_team_id, usage_session_key, usage_coord_task_id)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                ON CONFLICT(usage_attempt_id) WHERE usage_attempt_id IS NOT NULL DO NOTHING
+                RETURNING id
                 "#,
-                params![task_id, step_index, event_kind, event_json, timestamp],
-            )
-            .map_err(|e| AlephError::config(format!("Failed to insert trace: {e}")))?;
-
-            Ok(conn.last_insert_rowid())
+                params![task_id, step_index, event_kind, event_json, timestamp, attempt_id, team_id, session_key, coord_task_id],
+                |row| row.get(0),
+            ).optional().map_err(|e| AlephError::config(format!("Failed to insert trace: {e}")))?;
+            if let Some(rowid) = rowid {
+                return Ok(rowid);
+            }
+            conn.query_row(
+                "SELECT id FROM task_traces WHERE usage_attempt_id = ?1 AND task_id = ?2",
+                params![attempt_id, task_id],
+                |row| row.get(0),
+            ).map_err(|e| AlephError::config(format!("Failed to resolve existing trace attempt: {e}")))
         })
         .await
+    }
+
+    pub(crate) async fn team_usage_scopes(
+        &self,
+        team_id: &str,
+        since: i64,
+        until: i64,
+    ) -> Result<Vec<(String, Option<String>)>, AlephError> {
+        let team_id = team_id.to_owned();
+        self.with_conn(move |conn| {
+            let mut statement = conn.prepare(
+                "SELECT DISTINCT usage_session_key, usage_coord_task_id FROM task_traces
+                 WHERE usage_team_id = ?1 AND timestamp BETWEEN ?2 AND ?3 AND usage_session_key IS NOT NULL",
+            ).map_err(usage_query_error)?;
+            let rows = statement.query_map(params![team_id, since, until], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            }).map_err(usage_query_error)?;
+            rows.collect::<rusqlite::Result<_>>().map_err(usage_query_error)
+        }).await
+    }
+
+    pub(crate) async fn aggregate_team_runs(
+        &self,
+        team_id: &str,
+        since: i64,
+        until: i64,
+        scopes: &[(String, Option<String>)],
+    ) -> Result<Vec<ScopedUsageRow>, AlephError> {
+        if scopes.is_empty() {
+            return Ok(Vec::new());
+        }
+        let scopes = serde_json::to_string(scopes).map_err(|error| {
+            AlephError::config(format!("Failed to serialize usage scope: {error}"))
+        })?;
+        let team_id = team_id.to_owned();
+        self.with_conn(move |conn| {
+            let mut statement = conn.prepare(r#"
+                WITH visible AS (
+                    SELECT json_extract(value, '$[0]') AS session_key,
+                           COALESCE(json_extract(value, '$[1]'), '') AS coord_task_id
+                    FROM json_each(?4)
+                ), facts AS MATERIALIZED (
+                    SELECT json_extract(event_json, '$.agent_id') AS agent_id,
+                           json_extract(event_json, '$.facts.provider') AS provider,
+                           json_extract(event_json, '$.facts.dispatched_model') AS dispatched_model,
+                           json_extract(event_json, '$.facts.reported_model') AS reported_model,
+                           json_extract(event_json, '$.input_tokens') AS fresh_input,
+                           json_extract(event_json, '$.output_tokens') AS generated,
+                           json_extract(event_json, '$.cache_read_tokens') AS cache_read,
+                           json_extract(event_json, '$.cache_creation_tokens') AS cache_creation,
+                           json_extract(event_json, '$.thinking_tokens') AS reasoning,
+                           json_extract(event_json, '$.facts.cost.usd') AS cost_usd,
+                           json_extract(event_json, '$.facts.cost.status') AS cost_status
+                    FROM task_traces WHERE usage_team_id = ?1 AND timestamp BETWEEN ?2 AND ?3
+                      AND event_kind = 'provider_usage' AND usage_attempt_id IS NOT NULL
+                      AND (usage_session_key, COALESCE(usage_coord_task_id, '')) IN
+                          (SELECT session_key, coord_task_id FROM visible)
+                )
+                SELECT agent_id, provider, dispatched_model, reported_model, COUNT(*),
+                       COALESCE(SUM(fresh_input), 0), COALESCE(SUM(generated), 0),
+                       COALESCE(SUM(cache_read), 0), COALESCE(SUM(cache_creation), 0),
+                       COALESCE(SUM(reasoning), 0), COUNT(cache_read),
+                       SUM(CASE WHEN cache_read IS NOT NULL THEN fresh_input ELSE 0 END),
+                       SUM(CASE WHEN cost_status IN ('complete', 'partial_missing_price') THEN cost_usd END),
+                       COUNT(CASE WHEN cost_status = 'complete' AND cost_usd IS NOT NULL THEN 1 END),
+                       COUNT(CASE WHEN cost_status = 'partial_missing_price' AND cost_usd IS NOT NULL THEN 1 END)
+                FROM facts GROUP BY agent_id, provider, dispatched_model, reported_model
+            "#).map_err(usage_query_error)?;
+            let rows = statement.query_map(params![team_id, since, until, scopes], |row| {
+                let call_count: u64 = row.get(4)?;
+                let complete_calls: u64 = row.get(13)?;
+                let partial_calls: u64 = row.get(14)?;
+                Ok(ScopedUsageRow {
+                    agent: AgentUsageTotal {
+                        agent_id: row.get(0)?, call_count, input_tokens: row.get(5)?,
+                        output_tokens: row.get(6)?, cache_read_tokens: row.get(7)?,
+                        cache_creation_tokens: row.get(8)?, reasoning_tokens: row.get(9)?,
+                    },
+                    provider: row.get(1)?, dispatched_model: row.get(2)?, reported_model: row.get(3)?,
+                    reported_cache_calls: row.get(10)?, reported_cache_input: row.get(11)?,
+                    cost: aleph_protocol::team_usage::UsageCostTotal {
+                        usd: row.get(12)?, complete_calls, partial_calls,
+                        unpriced_calls: call_count - complete_calls - partial_calls,
+                    },
+                })
+            }).map_err(usage_query_error)?;
+            rows.collect::<rusqlite::Result<_>>().map_err(usage_query_error)
+        }).await
     }
 
     /// Get all traces for a task (ordered by `step_index`)
@@ -413,7 +482,7 @@ impl StateDatabase {
                     SUM(COALESCE(CAST(json_extract(event_json, '$.cache_creation_tokens') AS INTEGER), 0)) AS cache_creation,
                     SUM(COALESCE(CAST(json_extract(event_json, '$.thinking_tokens') AS INTEGER), 0)) AS reasoning
                 FROM task_traces
-                WHERE event_kind = 'provider_usage'
+                WHERE event_kind = 'provider_usage' AND json_valid(event_json)
                   AND json_extract(event_json, '$.agent_id') IN ({in_list}){extra_sql}
                 GROUP BY agent_id
                 ORDER BY agent_id ASC
@@ -707,6 +776,7 @@ mod tests {
                 cache_read_tokens: cache_read,
                 cache_creation_tokens: cache_creation,
                 thinking_tokens: thinking,
+                facts: None,
             },
             timestamp: ts,
         };

@@ -655,6 +655,9 @@ pub enum SessionEvent {
         /// session total.
         #[serde(default)]
         cost_usd: Option<f64>,
+        /// Coverage of the recorded request settlements for this run.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cost_coverage: Option<aleph_protocol::team_usage::UsageCostTotal>,
         /// Model that served this run, and its provider — recorded onto
         /// `sessions.model` / `sessions.model_provider`.
         #[serde(default)]
@@ -1237,6 +1240,7 @@ pub(crate) mod fixtures {
                     context_window: Some(0),
                     total_tokens: Some(0),
                     cost_usd: None,
+                    cost_coverage: None,
                     model: None,
                     model_provider: None,
                     at: 0,
@@ -2102,6 +2106,7 @@ mod tests {
             context_window: None,
             total_tokens: None,
             cost_usd: None,
+            cost_coverage: None,
             model: None,
             model_provider: None,
             at: 3,

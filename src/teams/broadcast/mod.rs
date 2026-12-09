@@ -824,12 +824,11 @@ impl GroupChatBroadcaster {
         if tree.cancel.is_cancelled() {
             return;
         }
-        if let Err(e) = self
-            .ctx
-            .execution_adapter()
-            .execute(req, agent, emitter)
-            .await
-        {
+        let usage_run =
+            crate::teams::usage_run::TeamUsageRun::new(&team_id, &req.session_key, None);
+        let run_id = req.run_id.clone();
+        let execution = self.ctx.execution_adapter().execute(req, agent, emitter);
+        if let Err(e) = usage_run.scope(run_id, execution).await {
             // A run the USER stopped is not a member failure. `teams.chat.cancel`
             // aborts every in-flight member, so treating `Cancelled` like a
             // fault wrote one permanent "@X 执行失败或超时" row per member into
