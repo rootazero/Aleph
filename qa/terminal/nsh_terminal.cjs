@@ -60,7 +60,7 @@ async function revokePanelDevice(origin, ticket) {
 }
 
 async function main() {
-  const { origin, width, bookmark, spki, operator, member, admin, expectedWasm, benchmark, workspace, fontSize } = JSON.parse(readFileSync(0, 'utf8'));
+  const { origin, width, bookmark, spki, operator, member, admin, expectedWasm, benchmark, extendedInput, fontSize } = JSON.parse(readFileSync(0, 'utf8'));
   const browser = await chromium.launch({ channel: 'chrome', args: spki ? [`--ignore-certificate-errors-spki-list=${spki}`] : [] });
   const pair = async (context, ticket) => {
     await context.route(`${origin}/__terminal_qa__`, route => route.fulfill({ contentType: 'text/html', body: '<!doctype html>' }));
@@ -132,6 +132,15 @@ async function main() {
       assert.equal(wasmSha256, expectedWasm.sha256);
     }
     await page.getByText('No terminal sessions', { exact: true }).waitFor();
+    const main = await page.getByRole('main').boundingBox();
+    const create = await add.boundingBox();
+    assert(main && create, 'Terminal controls and main pane must be visible');
+    if (width > 390) {
+      assert(create.x + create.width <= main.x, 'New terminal must be in the left sidebar');
+    } else {
+      assert(create.x >= main.x, 'New terminal must remain available in the compact main pane');
+    }
+    assert.equal(await page.getByRole('button', { name: /^(Open|Close) workspace$/ }).count(), 0);
     const readyMs = performance.now() - start;
     const spawn = performance.now();
     await add.click();
@@ -139,7 +148,7 @@ async function main() {
     await page.waitForFunction(() => !document.querySelector('[placeholder="Terminal input"]')?.disabled);
     const spawnMs = performance.now() - spawn;
     await composer.click();
-    if (windows && workspace) {
+    if (windows && extendedInput) {
       await page.keyboard.insertText("Set-PSReadLineOption -PredictionSource None; [Console]::WriteLine('QA-'+'ready')");
       await composer.press('Enter');
       await page.getByText('QA-ready', { exact: true }).waitFor({ timeout: 15_000 });
@@ -175,7 +184,7 @@ async function main() {
     const committed = calls.filter(call => call.method === 'pty.input').map(call => Buffer.from(call.params.data, 'base64').toString());
     assert.equal(committed.filter(part => part === '你').length, 1);
     assert(!committed.includes('ni'));
-    if (workspace) {
+    if (extendedInput) {
       const command = shell.output('nsh-paste-', 'verified');
       const priorCalls = calls.length;
       await composer.evaluate((element, text) => {
@@ -208,7 +217,7 @@ async function main() {
     await page.getByRole('button', { name: 'Close history' }).click();
     await page.reload();
     await page.getByText('nsh-live-PTY-verified', { exact: true }).waitFor({ timeout: 20_000 });
-    const sessionClose = page.getByRole('button', { name: /^Close (?!workspace$|history$)/ });
+    const sessionClose = page.getByRole('button', { name: /^Close (?!history$)/ });
     const metrics = benchmark ? { readyMs, spawnMs, switchMs: null, inputMs: [], burstMs: null, burstFrames: null } : undefined;
     if (metrics) {
       const firstTab = sessionClose.first().locator('xpath=preceding-sibling::*[1]');
@@ -246,23 +255,6 @@ async function main() {
     }
     assert(calls.slice(priorCalls).some(call => call.method === 'pty.close' && call.reply?.result !== undefined));
     await sessionClose.waitFor({ state: 'detached' });
-    if (workspace) {
-      const openWorkspace = page.getByRole('button', { name: /^(Open workspace|打开工作区)$/ });
-      const closeWorkspace = page.getByRole('button', { name: /^(Close workspace|关闭工作区)$/ });
-      const artifacts = page.getByText(/^(Artifacts|制品)$/).last();
-      const files = page.getByText(/^(No recent conversation files\.|没有最近的对话文件。)$/);
-      if (width === 390) {
-        await openWorkspace.waitFor();
-        await openWorkspace.click();
-      }
-      await closeWorkspace.waitFor();
-      await artifacts.click();
-      await files.waitFor();
-      await closeWorkspace.click();
-      await openWorkspace.waitFor();
-      await openWorkspace.click();
-      await files.waitFor();
-    }
     for (const method of ['pty.list', 'pty.spawn', 'pty.attach', 'pty.input', 'pty.resize', 'pty.history', 'pty.close']) {
       assert(calls.some(call => call.method === method && call.reply?.result !== undefined), `Missing successful ${method}`);
     }
@@ -356,7 +348,7 @@ async function main() {
     assert.deepEqual(faults, []);
     const sizes = calls.filter(call => call.method === 'pty.resize' && call.reply?.result !== undefined)
       .map(({ params: { rows, cols } }) => ({ rows, cols }));
-    console.log(JSON.stringify({ commands: calls.filter(call => call.method?.startsWith('pty.')).map(call => call.method), terminalOutput: true, alternateScreen: true, composedText: true, memberDenied, revoked, history: true, reattached: true, workspaceReplayed: Boolean(workspace), settingsReplayed, fontSize, legacyAssets: 0, wasmSha256, sizes, metrics }));
+    console.log(JSON.stringify({ commands: calls.filter(call => call.method?.startsWith('pty.')).map(call => call.method), terminalOutput: true, alternateScreen: true, composedText: true, memberDenied, revoked, history: true, reattached: true, terminalLayout: width > 390 ? 'sidebar' : 'inline', extendedInput: Boolean(extendedInput), settingsReplayed, fontSize, legacyAssets: 0, wasmSha256, sizes, metrics }));
   } catch (error) {
     console.error('Panel:', (await page.locator('body').innerText()).slice(0, 1800));
     console.error('Calls:', calls.map(call => [call.method, call.reply?.error?.code, call.reply?.error?.message]));

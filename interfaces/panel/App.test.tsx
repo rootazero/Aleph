@@ -963,19 +963,16 @@ test("Dashboard subagents read transcripts only on explicit activation and show 
   expect(reads).toBe(2);
 });
 
-test("Dashboard subagents share localized compact detail with the right workspace", async () => {
+test("Dashboard subagents show localized details in a compact window", async () => {
   const node = { node_id: "embedded", task: "Embedded inspection", root_session: "s-1", child_session: "child-1",
     lifecycle: "running", tool_count: 1, started_at_ms: 1, elapsed_ms: 1000, depth: 1 };
-  const app = await openPanel({ width: 1320, storage: { [LAYOUT_KEY]: JSON.stringify({
-    version: 1, order: [], hidden: [], active: { plugin_id: "aleph", tab_id: "terminal" },
-  }) }, host: { handlers: gateway({
-    "panel.capabilities.snapshot": () => ({ revision: 5, declarations: [terminalDeclaration] }),
+  const app = await openPanel({ width: 390, host: { handlers: gateway({
     "general_config.get": () => ({ language: "zh-CN" }),
-    "pty.list": () => ({ sessions: [] }),
     "subagent.tree": () => ({ nodes: [node] }),
   }) } });
-  await app.waitFor("没有终端会话");
-  await app.waitFor("label:关闭工作区");
+  await app.waitFor("仪表盘菜单");
+  await app.press("仪表盘菜单");
+  await app.press("label:子 Agent");
   await app.waitFor(node.task);
   await app.press(`label:查看子 Agent 详情 · ${node.task}`);
   await app.waitFor("返回子 Agent 列表");
@@ -2195,20 +2192,44 @@ test("Terminal keeps the selected session when a previous session emits a frame"
   expect(app.shows("old-output")).toBe(false);
 });
 
-test("Terminal workspace keeps the selected slot across collapse and route changes", async () => {
-  const app = await openTerminal({ "pty.list": () => ({ sessions: [] }) }, 1100);
+test("Terminal tab puts session controls below its sidebar row and fills the main pane", async () => {
+  const app = await openTerminal({
+    "pty.list": () => ({ sessions: [terminalRow("first"), terminalRow("second")] }),
+    "pty.attach": (params) => {
+      const { session_id } = params as { session_id: string };
+      return terminalSnapshot(session_id, `screen-${session_id}`);
+    },
+  }, 1100);
   await openModuleTab(app, "Terminal");
-  await app.waitFor("label:Close workspace");
-  await app.press("Artifacts");
-  await app.waitFor("No recent conversation files.");
-  await app.press("label:Close workspace");
-  await app.waitFor("Open workspace");
-  await app.press("Open workspace");
-  await app.waitFor("No recent conversation files.");
+  await app.waitFor("screen-first");
+  const terminalRowFrame = app.layout("label:Open Terminal")!;
+  const create = app.layout("label:New terminal")!;
+  const session = app.layout("text:second-shell")!;
+  const screen = app.layout("label:Terminal screen")!;
+  const main = app.layout("id:panel-main-pane")!;
+  expect(create.y).toBeGreaterThanOrEqual(terminalRowFrame.y + terminalRowFrame.height);
+  expect(create.x + create.width).toBeLessThanOrEqual(main.x);
+  expect(session.x + session.width).toBeLessThanOrEqual(main.x);
+  expect(screen.width).toBeGreaterThan(main.width - 48);
+  expect(app.shows("label:Close workspace")).toBe(false);
+  expect(app.shows("Refresh browser binding")).toBe(false);
+  await app.press("text:second-shell");
+  await app.waitFor("screen-second");
   await openModuleTab(app, "Dashboard");
-  await app.waitFor("Gateway: healthy");
+  expect(app.shows("label:New terminal")).toBe(false);
   await openModuleTab(app, "Terminal");
-  await app.waitFor("No recent conversation files.");
+  await app.waitFor("label:New terminal");
+  expect(rpcCalls(app, "pty.spawn")).toBe(0);
+});
+
+test("Terminal tab keeps session controls inside the main pane in a compact window", async () => {
+  const app = await openTerminal({ "pty.list": () => ({ sessions: [] }) }, 390);
+  await openModuleTab(app, "Terminal");
+  await app.waitFor("No terminal sessions");
+  const create = app.layout("label:New terminal")!;
+  const main = app.layout("id:panel-main-pane")!;
+  expect(create.x).toBeGreaterThanOrEqual(main.x);
+  expect(app.shows("Open workspace")).toBe(false);
   expect(rpcCalls(app, "pty.spawn")).toBe(0);
 });
 
@@ -2231,54 +2252,6 @@ test("Terminal retries an unchanged grid after a transient resize failure", asyn
   const sizes = rpcParams(app, "pty.resize").map(grid);
   expect(sizes[1]).toEqual(sizes[0]);
   expect(app.shows("Retry resize")).toBe(false);
-});
-
-test("Terminal removes remembered team deliverables on deletion", async () => {
-  const { handlers } = chatGateway({
-    "panel.capabilities.snapshot": () => ({ revision: 5, declarations: [terminalDeclaration] }),
-    "teams.list": () => ({ teams: [{ id: "release", name: "Release team" }] }),
-    "teams.chat.history": () => ({ items: [] }),
-    "teams.get": () => ({ team: { id: "release" }, members: [] }),
-    "teams.chat.thread": () => ({ items: [{ kind: "artifact", artifact_id: "notes", title: "Release notes",
-      agent_id: "review", content: "Approved release deliverable" }] }),
-    "pty.list": () => ({ sessions: [] }),
-  });
-  const app = await openPanel({ storage: {}, width: 1440, host: { handlers } });
-  await app.press("label:Release team");
-  await app.waitFor("label:Message team");
-  await app.press("label:Aleph Hub");
-  await openModuleTab(app, "Terminal");
-  await app.press("Artifacts");
-  await app.press("Deliverables");
-  await app.waitFor("Approved release deliverable");
-  await app.host.send("aleph.event", { topic: "team.changed", data: { team_id: "release", change: "deleted" } });
-  await app.waitFor("No recent conversation files.");
-  expect(app.shows("Approved release deliverable")).toBe(false);
-  expect(app.shows("Deliverables")).toBe(false);
-});
-
-test("Terminal workspace restores the Browser address and removes an empty binding", async () => {
-  const url = "https://aleph.test/already-open";
-  const handlers = gateway({
-    "panel.capabilities.snapshot": () => ({ revision: 5, declarations: [terminalDeclaration] }),
-    "pty.list": () => ({ sessions: [] }),
-    "browser.workspace": (params) => {
-      const call = params as { action: string; command?: { action: string } };
-      if (call.command?.action === "close") return { type: "closed" };
-      const tab = { id: "browser-tab", generation: 2, url, engine: "chromium" };
-      return call.action === "list" ? { type: "tabs", tabs: [tab] } : { type: "tab", tab };
-    },
-  });
-  const app = await openPanel({ width: 1440, host: { handlers: {
-    ...handlers, "aleph.connection": () => ({ ...CONNECTED, native_browser_workspace: true }),
-  } } });
-  await openModuleTab(app, "Terminal");
-  await app.press("Browser");
-  await app.waitFor("label:Browser address");
-  expect(app.value("label:Browser address")).toBe(url);
-  await app.press("Close tab");
-  await app.waitFor("Refresh browser binding");
-  expect(app.shows("label:Browser address")).toBe(false);
 });
 
 test("settings policies refreshes standing grants after confirmed revocation", async () => {
@@ -9336,6 +9309,43 @@ test("Task activity reuses a comment submission key and discards prior details o
 function nebulaSnapshot(declarations: unknown[]) {
   return { revision: 4, declarations, project_context: { project_id: null, generation: 0 } };
 }
+
+test("desktop Memory keeps the workbench tab switcher at the bottom", async () => {
+  const agents = [
+    { id: "main", name: "Main Agent", is_default: true },
+    ...Array.from({ length: 32 }, (_, index) => ({ id: `agent-${index}`, name: `Memory Agent ${index}` })),
+  ];
+  const app = await openPanel({ host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([NEBULA_TAB]),
+    "agents.list": () => ({ agents }),
+    "graph.query": () => ({ nodes: [], edges: [] }),
+    "memory.listFacts": () => ({ facts: [], total: 0 }),
+  }) } });
+  const switcher = "label:Chat tools and pages";
+  const switcherY = () => app.layout(switcher)!.y;
+  await openModuleTab(app, "Chat");
+  await app.waitFor(switcher);
+  const bottom = switcherY();
+
+  await openModuleTab(app, "Memory Nebula");
+  await app.waitFor("label:Choose Agent: Main Agent");
+  expect(switcherY()).toBe(bottom);
+  await app.press("label:Browse notes");
+  expect(switcherY()).toBe(bottom);
+
+  await app.press("label:Choose Agent: Main Agent");
+  const agent = "label:Memory Agent 0";
+  await app.waitFor(agent);
+  expect(switcherY()).toBe(bottom);
+  const agentY = app.layout(agent)!.y;
+  await app.scroll(agent, 240);
+  await app.waitUntil(() => app.layout(agent)!.y < agentY);
+  expect(switcherY()).toBe(bottom);
+
+  await app.press(switcher);
+  await app.press("label:More: Chat");
+  await app.waitFor("label:Start new conversation");
+});
 
 test("Nebula shows scoped search and first-visit details", async () => {
   const node = { id: "concept/lab", path: "concept/lab", tags: [], agent_id: "main", name: "Lab note", category: "concept", link_count: 0 };
