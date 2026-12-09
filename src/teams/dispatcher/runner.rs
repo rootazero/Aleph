@@ -481,9 +481,15 @@ pub async fn execute_member_task(
         .as_ref()
         .is_some_and(crate::sandbox::context::ExecWorkspace::is_owned_worktree);
     // Dropping the dispatcher future must not detach a run from its checkout owner.
+    let usage_run =
+        crate::teams::usage_run::TeamUsageRun::new(team_id, &session_key, Some(task_id));
     let mut handle = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(async move {
-        adapter_for_exec
-            .execute(request, agent_for_exec, emitter)
+        let run_id = request.run_id.clone();
+        usage_run
+            .scope(
+                run_id,
+                adapter_for_exec.execute(request, agent_for_exec, emitter),
+            )
             .await
     }));
     let timeout_duration = std::time::Duration::from_secs(timeout_secs);
@@ -606,7 +612,8 @@ fn member_workspace_binding(
             return Some(checkout);
         }
     }
-    crate::projects::current_project_root().map(ExecWorkspace::Directory)
+    crate::projects::current_project_root()
+        .map(crate::sandbox::context::directory_with_current_provenance)
 }
 
 /// Resolve the checkout from authorized project attribution, never daemon cwd.
@@ -953,6 +960,40 @@ mod tests {
             .await;
         })
         .await;
+    }
+
+    #[tokio::test]
+    async fn workspace_evidence_member_keeps_only_matching_provenance() {
+        use crate::sandbox::context::with_exec_workspace_binding;
+        let path = std::path::PathBuf::from("legacy-\u{fffd}");
+        for (binding, selected, expected) in [
+            (
+                ExecWorkspace::UnverifiedDirectory(path.clone()),
+                Some(path.clone()),
+                Some(ExecWorkspace::UnverifiedDirectory(path.clone())),
+            ),
+            (
+                ExecWorkspace::Directory(path.clone()),
+                Some(path.clone()),
+                Some(ExecWorkspace::Directory(path.clone())),
+            ),
+            (
+                ExecWorkspace::UnverifiedDirectory(path.clone()),
+                Some("other".into()),
+                Some(ExecWorkspace::Directory("other".into())),
+            ),
+            (ExecWorkspace::UnverifiedDirectory(path.clone()), None, None),
+        ] {
+            for synchronous in [false, true] {
+                with_exec_workspace_binding(
+                    Some(binding.clone()),
+                    crate::projects::with_project_root(selected.clone(), async {
+                        assert_eq!(member_workspace_binding(None, synchronous), expected);
+                    }),
+                )
+                .await;
+            }
+        }
     }
 
     #[tokio::test]

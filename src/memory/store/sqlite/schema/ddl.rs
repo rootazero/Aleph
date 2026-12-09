@@ -92,6 +92,7 @@ CREATE INDEX IF NOT EXISTS idx_notes_filename ON notes_index(filename);
 CREATE INDEX IF NOT EXISTS idx_notes_agent ON notes_index(agent_id);
 CREATE INDEX IF NOT EXISTS idx_notes_category ON notes_index(category);
 CREATE INDEX IF NOT EXISTS idx_notes_filename_agent ON notes_index(agent_id, filename);
+CREATE INDEX IF NOT EXISTS idx_notes_agent_updated_path ON notes_index(agent_id, updated_at DESC, path);
 "#;
 
 pub const NOTES_LINKS_DDL: &str = r#"

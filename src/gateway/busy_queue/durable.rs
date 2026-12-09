@@ -121,6 +121,8 @@ pub struct QueuedRunPayload {
     pub timeout_secs: Option<u64>,
     /// Per-run workspace override (project mode), if any.
     pub workspace_override: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_evidence: Option<crate::session::events::WorkspaceEvidence>,
     /// Per-run Think→Act iteration cap override, if any.
     pub max_iterations_override: Option<u32>,
     /// Chat-window model pin, if any.
@@ -168,7 +170,10 @@ impl QueuedRunPayload {
         use crate::sandbox::context::ExecWorkspace;
         let workspace_override = match &request.workspace_override {
             Some(ExecWorkspace::OwnedWorktree(_)) => return None,
-            Some(ExecWorkspace::Directory(path)) => Some(path.clone()),
+            Some(ExecWorkspace::Directory(path) | ExecWorkspace::UnverifiedDirectory(path)) => {
+                path.to_str()?;
+                Some(path.clone())
+            }
             None => None,
         };
         let lane = crate::gateway::btw::execution_session(&request.session_key, &request.metadata);
@@ -180,6 +185,10 @@ impl QueuedRunPayload {
             metadata: request.metadata.clone(),
             timeout_secs: request.timeout_secs,
             workspace_override,
+            workspace_evidence: Some(request.workspace_override.as_ref().map_or(
+                crate::session::events::WorkspaceEvidence::NoWorkspace,
+                ExecWorkspace::workspace_evidence,
+            )),
             max_iterations_override: request.max_iterations_override,
             model_override: request.model_override.clone(),
             attachments: request.attachments.clone(),
@@ -428,6 +437,17 @@ pub(crate) fn admit_reinjection<R>(
 where
     R: FnOnce(crate::scope::authority::FireSubject<'_>) -> crate::scope::authority::FireAuthority,
 {
+    let workspace_evidence = payload.workspace_evidence.clone().unwrap_or_else(|| {
+        crate::session::events::WorkspaceEvidence::legacy(
+            payload
+                .workspace_override
+                .as_deref()
+                .and_then(std::path::Path::to_str),
+        )
+    });
+    let workspace = workspace_evidence
+        .verified_path()
+        .map_err(|reason| crate::gateway::fire_gate::FireStop::Refused(reason.to_owned()))?;
     // Provenance first: an unrecognised / corrupt marker must never run as an
     // ordinary message, whatever the fire-time grant would say. Refused is
     // tombstoned by the caller (same arm as an authority refusal; the detail
@@ -455,10 +475,8 @@ where
         metadata,
         attachments: payload.attachments.clone(),
         pending_media: Default::default(),
-        workspace_override: payload
-            .workspace_override
-            .clone()
-            .map(crate::sandbox::context::ExecWorkspace::Directory),
+        workspace_override: workspace
+            .map(|path| crate::sandbox::context::ExecWorkspace::Directory(PathBuf::from(path))),
         max_iterations_override: payload.max_iterations_override,
         model_override: payload.model_override.clone(),
         telecom_public,
@@ -717,6 +735,7 @@ mod tests {
             metadata: HashMap::new(),
             timeout_secs: None,
             workspace_override: None,
+            workspace_evidence: None,
             max_iterations_override: None,
             model_override: None,
             attachments: Vec::new(),
@@ -945,6 +964,63 @@ mod tests {
             payload,
             &key,
         )
+    }
+
+    #[test]
+    fn workspace_evidence_queue_decoding_matrix() {
+        for (path, evidence, allowed) in [
+            (Some("ordinary"), None, true),
+            (Some("legacy-\u{fffd}"), None, false),
+            (None, Some(serde_json::json!({"kind":"no_workspace"})), true),
+            (
+                Some("literal-\u{fffd}"),
+                Some(serde_json::json!({"kind":"verified","path":"literal-\u{fffd}"})),
+                true,
+            ),
+            (None, Some(serde_json::json!({"kind":"unverified"})), false),
+            (None, Some(serde_json::json!({"kind":"future"})), false),
+        ] {
+            let mut wire = serde_json::to_value(payload("matrix")).unwrap();
+            wire["workspace_override"] = serde_json::json!(path);
+            if let Some(evidence) = evidence {
+                wire["workspace_evidence"] = evidence;
+            } else {
+                wire.as_object_mut().unwrap().remove("workspace_evidence");
+            }
+            let queued: QueuedRunPayload = serde_json::from_value(wire).unwrap();
+            let request = admit(&queued);
+            assert_eq!(request.is_ok(), allowed);
+            if let Ok(request) = request {
+                assert_eq!(
+                    request.workspace_path().and_then(std::path::Path::to_str),
+                    path
+                );
+                assert_eq!(
+                    request.metadata.get("caller_role").map(String::as_str),
+                    Some("member")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn workspace_evidence_queue_refuses_legacy_ambiguity() {
+        let mut request = live_request(None);
+        request.workspace_override = Some(crate::sandbox::context::ExecWorkspace::Directory(
+            "literal-\u{fffd}".into(),
+        ));
+        let queued =
+            QueuedRunPayload::from_request(&request, crate::gateway::i18n::Locale::En).unwrap();
+        assert_eq!(
+            admit(&queued).unwrap().workspace_path(),
+            request.workspace_path()
+        );
+        let mut wire = serde_json::to_value(&queued).unwrap();
+        wire.as_object_mut().unwrap().remove("workspace_evidence");
+        let legacy = serde_json::from_value(wire).unwrap();
+        assert!(
+            matches!(admit(&legacy), Err(crate::gateway::fire_gate::FireStop::Refused(reason)) if reason.contains("workspace"))
+        );
     }
 
     #[test]
@@ -1299,6 +1375,87 @@ mod tests {
             vec![keys[0].clone(), keys[2].clone()],
             "the selected pair reached the engine; the held one did not"
         );
+    }
+
+    #[tokio::test]
+    async fn workspace_evidence_queue_settles_ambiguous_survivors_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let _guard = arm(tmp.path());
+        let key = crate::routing::session_key::SessionKey::main("workspace-queue").to_key_string();
+        for (id, evidence) in [
+            ("legacy", None),
+            (
+                "unverified",
+                Some(crate::session::events::WorkspaceEvidence::Unverified),
+            ),
+        ] {
+            let mut queued = payload(id);
+            queued.lane_key = key.clone();
+            queued.addressed_session_key = key.clone();
+            queued.workspace_override = Some("legacy-\u{fffd}".into());
+            queued.workspace_evidence = evidence;
+            assert!(record_enqueued(queued));
+        }
+        let (registry, _dir) = registry_with_agents(&["workspace-queue"]).await;
+        let ran = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let adapter: std::sync::Arc<dyn crate::gateway::execution_adapter::ExecutionAdapter> =
+            std::sync::Arc::new(RecordingAdapter { ran: ran.clone() });
+        let bus = std::sync::Arc::new(crate::gateway::event_bus::GatewayEventBus::new());
+        assert_eq!(
+            reinject_survivors(
+                adapter.clone(),
+                registry.clone(),
+                bus.clone(),
+                Default::default(),
+                &|_| true
+            )
+            .await,
+            0
+        );
+        let first: Vec<_> = ["legacy", "unverified"]
+            .into_iter()
+            .map(|id| {
+                let bytes = std::fs::read(entry_dir(tmp.path(), id).join("state.json")).unwrap();
+                let entry: JournalEntry = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(entry.reason, Some(SettleReason::AuthorityRefused));
+                assert!(entry.detail.unwrap().contains("workspace"));
+                bytes
+            })
+            .collect();
+        assert!(survivors().is_empty());
+        assert_eq!(
+            reinject_survivors(adapter, registry, bus, Default::default(), &|_| true).await,
+            0
+        );
+        for (id, before) in ["legacy", "unverified"].into_iter().zip(first) {
+            assert_eq!(
+                std::fs::read(entry_dir(tmp.path(), id).join("state.json")).unwrap(),
+                before
+            );
+        }
+        assert!(ran.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn workspace_evidence_queue_keeps_native_invalid_paths_in_process() {
+        let mut request = live_request(None);
+        #[cfg(windows)]
+        let path = {
+            use std::os::windows::ffi::OsStringExt;
+            std::ffi::OsString::from_wide(&[0xd800])
+        };
+        #[cfg(unix)]
+        let path = {
+            use std::os::unix::ffi::OsStringExt;
+            std::ffi::OsString::from_vec(vec![0xff])
+        };
+        request.workspace_override = Some(crate::sandbox::context::ExecWorkspace::Directory(
+            path.into(),
+        ));
+        assert!(
+            QueuedRunPayload::from_request(&request, crate::gateway::i18n::Locale::En).is_none()
+        );
+        assert!(request.workspace_path().unwrap().to_str().is_none());
     }
 
     /// Admits like the engine does — `mark_admitted` under the request's own

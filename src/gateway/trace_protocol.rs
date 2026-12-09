@@ -144,6 +144,8 @@ impl From<LoopTraceEvent> for aleph_protocol::AgentTraceEvent {
                 cache_read_tokens,
                 cache_creation_tokens,
                 thinking_tokens,
+                facts,
+                ..
             } => Self::ProviderUsage {
                 agent_id,
                 input_tokens,
@@ -151,6 +153,7 @@ impl From<LoopTraceEvent> for aleph_protocol::AgentTraceEvent {
                 cache_read_tokens,
                 cache_creation_tokens,
                 thinking_tokens,
+                facts,
             },
             LoopTraceEvent::ReactiveCompactionAttempted {
                 token_gap,

@@ -3147,6 +3147,7 @@ mod tests {
             let turn_id = uuid::Uuid::new_v4();
             let private_input = "private-input-only-in-event-log";
             let start = |run_id: &str| SessionEvent::RunStarted {
+                workspace_evidence: None,
                 run_id: run_id.into(),
                 at: 1,
                 project_root: None,

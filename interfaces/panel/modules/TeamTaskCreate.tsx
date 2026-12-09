@@ -61,9 +61,9 @@ export function TeamTaskCreate(props: {
   return <Scroll class="flex-1" style={{ minHeight: 0 }}>
     <View class="gap-3">
       <Text class="text-sm font-semibold text-foreground">{tr("New task", "新建任务")}</Text>
-      <PanelInput accessibilityLabel={tr("Task title", "任务标题")} placeholder={tr("Title", "标题")} value={subject()}
+      <PanelInput accessibilityLabel={tr("Task title", "任务标题")} placeholder={tr("Title (required)", "标题（必填）")} value={subject()}
         onChange={({ value }) => subject.set(value)} disabled={locked()} />
-      <PanelInput accessibilityLabel={tr("Task description", "任务描述")} placeholder={tr("Description", "描述")} value={description()}
+      <PanelInput accessibilityLabel={tr("Task description", "任务描述")} placeholder={tr("Describe the work and acceptance criteria", "描述任务内容和验收标准")} value={description()}
         onChange={({ value }) => description.set(value)} disabled={locked()} multiline />
       <PanelInput accessibilityLabel={tr("Task owner", "任务负责人")} placeholder={tr("Agent ID (optional)", "Agent ID（可选）")}
         value={owner()} onChange={({ value }) => owner.set(value)} disabled={locked()} />
@@ -74,7 +74,7 @@ export function TeamTaskCreate(props: {
       <View class="flex-row flex-wrap gap-2">
         <PanelAction tone="quiet" onPress={props.onClose} disabled={sending()} label={tr("Back to tasks", "返回任务")} />
         <PanelAction tone="primary" onPress={() => void create()} disabled={sending() || !subject().trim()} busy={sending()}
-          label={unconfirmed() ? tr("Retry task creation", "重试创建任务") : tr("Create task", "创建任务")} />
+          label={sending() ? tr("Creating task…", "正在创建任务…") : unconfirmed() ? tr("Retry task creation", "重试创建任务") : tr("Create task", "创建任务")} />
       </View>
     </View>
   </Scroll>;

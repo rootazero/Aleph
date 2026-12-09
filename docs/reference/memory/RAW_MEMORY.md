@@ -153,6 +153,8 @@ Trait defined in `src/memory/store/raw_memory.rs`; the production implementation
 | `async fn get_raw_by_path_prefix_since(&self, path_prefix: &str, agent_id: &str, since_created_at: i64, limit: usize) -> Result<Vec<RawMemory>, AlephError>` | Like `get_raw_by_path_prefix`, but only returns rows with `created_at > since`. Used by watermark-based consumers. |
 | `async fn find_by_path(&self, path: &str, agent_id: &str) -> Result<Option<RawMemory>, AlephError>` | Exact-match lookup by `(agent_id, path)` through the metadata index, followed by Markdown body loading. |
 | `async fn get_raw_by_source(&self, source: RawMemorySource, agent_id: &str, limit: usize) -> Result<Vec<RawMemory>, AlephError>` | Filter by source type. Used for cross-session retrieval of specific source kinds. |
+| `raw_dashboard_page` | `memory.search` 透过一次 SQLite 事务返回授权范围内的原始记录页和总数。浏览只读取该页的 Markdown，正文搜索单次遍历并统计字面匹配。 / `memory.search` reads a scoped page and count in one SQLite transaction. Browsing loads Markdown for the page only. Text search counts literal matches in a single pass. |
+| `raw_dashboard_count` | `memory.stats` 复用同一计数入口，无搜索时只查索引。 / `memory.stats` reuses the count path and reads only the index when there is no search term. |
 
 ## 6. Writers
 

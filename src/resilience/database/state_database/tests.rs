@@ -213,9 +213,81 @@ fn test_task_traces_use_structured_agent_trace_schema() {
             "step_index",
             "event_kind",
             "event_json",
-            "timestamp"
+            "timestamp",
+            "usage_attempt_id",
+            "usage_team_id",
+            "usage_session_key",
+            "usage_coord_task_id",
         ]
     );
+}
+
+#[test]
+fn test_trace_usage_migration_keeps_legacy_rows_and_can_reopen() {
+    let temp_dir = tempdir().unwrap();
+    let path = temp_dir.path().join("usage.db");
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE task_traces (id INTEGER PRIMARY KEY, task_id TEXT NOT NULL,
+            step_index INTEGER NOT NULL, event_kind TEXT NOT NULL, event_json TEXT NOT NULL,
+            timestamp INTEGER NOT NULL, UNIQUE(task_id, step_index));
+         INSERT INTO task_traces VALUES
+            (1, 'task', 1, 'provider_usage', '{\"agent_id\":\"main\"}', 10),
+            (2, 'task', 2, 'provider_usage', 'malformed legacy value', 20);",
+    )
+    .unwrap();
+    drop(conn);
+
+    for reopen in 0..2 {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        crate::resilience::database::migration::migrate_task_traces_unique_step_index(&conn)
+            .unwrap();
+        crate::resilience::database::migration::migrate_task_trace_usage(&conn).unwrap();
+        if reopen == 0 {
+            conn.execute(
+                "INSERT INTO task_traces (task_id, step_index, event_kind, event_json, timestamp,
+                     usage_attempt_id, usage_team_id, usage_session_key, usage_coord_task_id)
+                 VALUES ('task', 3, 'provider_usage', '{}', 30,
+                     'attempt', 'team', 'session', 'coord')",
+                [],
+            )
+            .unwrap();
+        }
+        let attribution: (String, String, String, String) = conn
+            .query_row(
+                "SELECT usage_attempt_id, usage_team_id, usage_session_key, usage_coord_task_id
+                   FROM task_traces WHERE step_index = 3",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            (
+                attribution.0.as_str(),
+                attribution.1.as_str(),
+                attribution.2.as_str(),
+                attribution.3.as_str(),
+            ),
+            ("attempt", "team", "session", "coord")
+        );
+        let rows: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM task_traces WHERE usage_attempt_id IS NULL",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(rows, 2);
+        let valid: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM task_traces WHERE event_kind = 'provider_usage'
+             AND json_valid(event_json) AND json_extract(event_json, '$.agent_id') = 'main'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(valid, 1);
+    }
 }
 
 #[test]

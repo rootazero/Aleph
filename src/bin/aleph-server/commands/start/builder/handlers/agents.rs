@@ -223,6 +223,7 @@ pub(in crate::commands::start) fn register_teams_handlers(
     event_store: Option<&Arc<dyn alephcore::teams::events::EventLogStore>>,
     snapshot_store: Option<&Arc<alephcore::teams::SqliteSnapshotStore>>,
     state_db: Option<&Arc<alephcore::resilience::StateDatabase>>,
+    session_store: &Arc<dyn alephcore::gateway::session_store::SessionStore>,
     artifact_store: Option<&Arc<dyn alephcore::teams::artifacts::ArtifactStore>>,
     msg_store: Option<Arc<dyn alephcore::teams::messages::MessageStore>>,
     agent_manager: Option<Arc<alephcore::AgentManager>>,
@@ -577,7 +578,18 @@ pub(in crate::commands::start) fn register_teams_handlers(
     // is simply absent and the placeholder in handlers/mod.rs surfaces a clear
     // error.
     if let Some(db) = state_db {
-        register_handler!(server, "teams.usage", teams::handle_usage, store, db);
+        let visibility = Some(alephcore::teams::usage::TeamUsageVisibility::new(
+            session_store.clone(),
+            coord_store.clone(),
+        ));
+        let store = store.clone();
+        let db = db.clone();
+        server
+            .handlers_mut()
+            .register("teams.usage", move |request| {
+                let (store, db, visibility) = (store.clone(), db.clone(), visibility.clone());
+                async move { teams::handle_usage(request, store, db, visibility).await }
+            });
     }
 }
 

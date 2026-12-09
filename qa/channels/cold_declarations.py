@@ -132,7 +132,14 @@ bot_token = "12345:dummy-qa-value"
 type = "feishu"
 enabled = false
 app_id = "cli_dummy_qa"
-app_secret = "dummy-qa-value"
+app_secret = ""
+
+[channels.cold-webhook]
+type = "webhook"
+enabled = false
+path = "/webhook/qa-cold"
+callback_url = "{api_url}/qa-cold"
+secret = ""
 '''
     config.write_text(config_text)
     env = dict(os.environ, HOME=str(home), ALEPH_HOME=str(aleph_home),
@@ -195,12 +202,15 @@ app_secret = "dummy-qa-value"
                     return await rpc("channel.create", {"id": name, "type": "signal", "config": cfg})
 
                 await rpc("connect", {"client": "qa-cold-declarations", "version": "1"})
-                for name in ("cold-boot", "imessage", "cold-telegram", "cold-feishu"):
-                    assert (await rpc("channels.status", params(name)))["status"] == "disabled"
+                cold = ("cold-boot", "imessage", "cold-telegram", "cold-feishu", "cold-webhook")
                 await wait_for(lambda: all(receives(n) and constructs(n) == 1 for n in ("true-boot", "default-boot")))
                 assert receives("cold-boot") == constructs("cold-boot") == 0
                 assert hydrations("true-boot") > 0 and hydrations("default-boot") > 0
-                assert all(hydrations(name) == 0 for name in ("cold-boot", "cold-telegram", "cold-feishu"))
+                cold_hydrations = {name: hydrations(name) for name in cold}
+                assert all(count == 0 for count in cold_hydrations.values()), cold_hydrations
+                for name in cold:
+                    status = await rpc("channels.status", params(name))
+                    assert status["status"] == "disabled", (name, status)
                 assert not any(path.startswith("/api/v1/") for path in upstream), upstream
                 await rpc("channels.status", params("missing"), error=True)
                 await rpc("channel.send", params("cold-boot") | {"to": SENDER, "text": "must not send"}, error=True)
@@ -213,8 +223,8 @@ app_secret = "dummy-qa-value"
                     assert (await create(name, enabled))["status"] == "started"
                 await wait_for(lambda: all(receives(n) and constructs(n) == 1 for n in ("true-create", "default-create")))
                 listed = await rpc("channels.list")
-                assert listed["summary"]["disabled"] == 6, listed
-                assert listed["summary"]["total"] == len(listed["channels"]) == 10, listed
+                assert listed["summary"]["disabled"] == 7, listed
+                assert listed["summary"]["total"] == len(listed["channels"]) == 11, listed
                 assert receives("cold-create") == constructs("cold-create") == hydrations("cold-create") == 0
                 assert not outbound
                 await rpc("channel.delete", {"id": "cold-delete"})
@@ -222,20 +232,32 @@ app_secret = "dummy-qa-value"
                 assert receives("cold-delete") == constructs("cold-delete") == 0
                 print("PASS cold create/list/delete; enabled/default create controls", flush=True)
 
-                await rpc("config.patch", {"path": "channels.cold-boot", "patch": {"group_allow_admin_from": "invalid"}})
-                await rpc("channel.start", params("cold-boot"), error=True)
-                assert (await rpc("channels.status", params("cold-boot")))["status"] == "disabled"
-                assert receives("cold-boot") == constructs("cold-boot") == 0
-                await rpc("config.patch", {"path": "channels.cold-boot", "patch": {"group_allow_admin_from": [ADMIN]}})
+                async def set_policy(name, admins):
+                    await rpc("config.patch", {"path": "channels", "channel_id": name,
+                                               "patch": {"group_allow_admin_from": admins}})
+
                 for name in ("cold-boot", "cold-create"):
+                    denied = await rpc("channel.start", params(name), error=True)
+                    assert denied["message"] == "Channel is disabled in configuration", denied
+                    inventory = (await rpc("capabilities.settings.list"))["items"]
+                    item = next(row for row in inventory if row["id"] == f"channel:{name}")
+                    receipt = await rpc("capabilities.settings.set", {"id": item["id"],
+                                        "revision": item["revision"], "enabled": True})
+                    assert receipt["item"]["configured_enabled"], receipt
+                await set_policy("cold-boot", "invalid")
+                denied = await rpc("channel.start", params("cold-boot"), error=True)
+                assert denied["message"] == "Configuration error: Invalid channel slash access policy", denied
+                assert receives("cold-boot") == constructs("cold-boot") == 0
+                for name in ("cold-boot", "cold-create"):
+                    await set_policy(name, [ADMIN])
                     assert (await rpc("channel.start", params(name)))["status"] == "started"
                     await wait_for(lambda: any(body["number"] == NUMBERS[name] for body in outbound))
                     reply = next(body for body in outbound if body["number"] == NUMBERS[name])
                     assert reply["recipients"] == [GROUP] and "not enabled for your account" in reply["message"], reply
                     assert receives(name) == constructs(name) == 1
                     assert (await rpc("channels.status", params(name)))["status"] == "connected"
-                    assert tomllib.loads(config.read_text())["channels"][name]["enabled"] is False
-                print("PASS malformed policy rejection; first inbound uses policy on both activation paths", flush=True)
+                    assert tomllib.loads(config.read_text())["channels"][name]["enabled"] is True
+                print("PASS disabled and malformed policy rejection; first inbound uses policy after enablement", flush=True)
         finally:
             if process.returncode is None:
                 process.terminate()

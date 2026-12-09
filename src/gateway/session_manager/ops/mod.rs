@@ -31,7 +31,7 @@ pub(crate) const SESSION_COLUMNS: &str =
      message_count, total_tokens, state, metadata, \
      label, input_tokens, output_tokens, model, model_provider, \
      parent_session_key, compaction_count, derived_title, \
-     estimated_cost_usd, owner_user_id, scope_id, last_message_preview";
+     estimated_cost_usd, owner_user_id, scope_id, last_message_preview, usage_cost_coverage";
 
 impl SessionManager {
     /// Run a blocking SQLite section OFF the async runtime.
@@ -104,6 +104,9 @@ pub(crate) fn map_session_metadata(
         // Column added later; `.ok()` + default keeps a pre-migration row (or a
         // NULL) reading as 0.0 rather than panicking.
         estimated_cost_usd: row.get::<_, Option<f64>>(17).ok().flatten().unwrap_or(0.0),
+        usage_cost_coverage: row
+            .get::<_, Option<String>>(21)?
+            .and_then(|json| serde_json::from_str(&json).ok()),
         // P1 columns; `.ok()` keeps a pre-migration row reading as `None`
         // (legacy, adoption-by-absence) rather than panicking.
         owner_user_id: row.get(18).ok(),

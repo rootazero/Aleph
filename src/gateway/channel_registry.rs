@@ -368,7 +368,6 @@ pub struct ChannelRegistry {
     /// This is a synchronization boundary only; channel maps remain the sole
     /// instance authority and desired_state remains the sole intent authority.
     lifecycle_sync: Arc<AsyncMutex<()>>,
-    bound_changes: tokio::sync::watch::Sender<u64>,
     channel_admission_closed: std::sync::atomic::AtomicBool,
     /// Serializes source publication reservations across retirement and commit.
     source_publication_sync: AsyncMutex<()>,
@@ -427,7 +426,6 @@ impl ChannelRegistry {
                 Arc::new(ChannelSourceGuard { channels }),
             )),
             lifecycle_sync: Arc::new(AsyncMutex::new(())),
-            bound_changes: tokio::sync::watch::channel(0).0,
             channel_admission_closed: std::sync::atomic::AtomicBool::new(false),
             source_publication_sync: AsyncMutex::new(()),
             source_revision: AtomicU64::new(0),
@@ -2120,7 +2118,6 @@ impl ChannelRegistry {
             DesiredChannelState::Stopped
         };
         desired.insert(channel_id.clone(), desired_state);
-        self.notify_bound_change();
         Ok(entry)
     }
 
@@ -2301,10 +2298,12 @@ impl ChannelRegistry {
         entry: &ChannelRegistrationEntry,
         channel: &dyn Channel,
     ) -> ChannelStatus {
-        if matches!(&entry.registration, ChannelRegistration::Bound(bound) if bound.feishu
-            && bound.provider.state() == crate::capability::provider::ProviderState::Starting)
-        {
-            return ChannelStatus::Connecting;
+        if let ChannelRegistration::Bound(bound) = &entry.registration {
+            match bound.provider.state() {
+                ProviderState::Disabled => return ChannelStatus::Disabled,
+                ProviderState::Starting if bound.feishu => return ChannelStatus::Connecting,
+                _ => {}
+            }
         }
         channel.status()
     }

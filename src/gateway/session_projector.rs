@@ -893,6 +893,7 @@ pub(crate) async fn project_event(
             context_window,
             total_tokens,
             cost_usd,
+            cost_coverage,
             model,
             model_provider,
             ..
@@ -907,6 +908,7 @@ pub(crate) async fn project_event(
                         context_window: *context_window,
                         total_tokens: *total_tokens,
                         cost_usd: *cost_usd,
+                        cost_coverage: cost_coverage.clone(),
                         model: model.clone(),
                         model_provider: model_provider.clone(),
                     },
@@ -927,6 +929,7 @@ pub(crate) async fn project_event(
                 ctx,
                 run_id,
                 *cost_usd,
+                cost_coverage.as_ref(),
                 model.as_deref(),
                 model_provider.as_deref(),
             )
@@ -1137,6 +1140,7 @@ async fn fold_run_bill(
     ctx: &ProjectionCtx<'_>,
     run_id: &str,
     cost_usd: Option<f64>,
+    cost_coverage: Option<&aleph_protocol::team_usage::UsageCostTotal>,
     model: Option<&str>,
     provider: Option<&str>,
 ) -> FoldedBill {
@@ -1169,7 +1173,7 @@ async fn fold_run_bill(
             "projector: run bill is a floor; some assistant messages carried no usage"
         );
     }
-    if totals.input == 0 && totals.output == 0 && cost_usd.is_none() {
+    if totals.input == 0 && totals.output == 0 && cost_usd.is_none() && cost_coverage.is_none() {
         return FoldedBill::Nothing(anchor);
     }
     FoldedBill::Owe(
@@ -1177,6 +1181,7 @@ async fn fold_run_bill(
             input_tokens: i64::try_from(totals.input).unwrap_or(i64::MAX),
             output_tokens: i64::try_from(totals.output).unwrap_or(i64::MAX),
             cost_usd: cost_usd.unwrap_or(0.0),
+            cost_coverage: cost_coverage.cloned(),
             model: model.map(str::to_string),
             model_provider: provider.map(str::to_string),
         },
@@ -1476,6 +1481,7 @@ mod tests {
             context_window: Some(200_000),
             total_tokens: Some(70),
             cost_usd: Some(0.12),
+            cost_coverage: None,
             model: Some("claude".into()),
             model_provider: Some("anthropic".into()),
             at: 3,
@@ -1492,6 +1498,7 @@ mod tests {
             context_window: None,
             total_tokens: None,
             cost_usd: None,
+            cost_coverage: None,
             model: None,
             model_provider: None,
             at: 3,
@@ -1500,6 +1507,7 @@ mod tests {
 
     fn run_started(run: &str) -> SessionEvent {
         SessionEvent::RunStarted {
+            workspace_evidence: None,
             run_id: run.into(),
             at: 1,
             project_root: None,
@@ -2804,6 +2812,7 @@ mod tests {
                     input_tokens: 55,
                     output_tokens: 30,
                     cost_usd: 0.12,
+                    cost_coverage: None,
                     model: None,
                     model_provider: None,
                 }),
@@ -3491,6 +3500,71 @@ mod tests {
             (0.0, None),
             "U5: the late meta's cost and model are not accumulated"
         );
+    }
+
+    /// A repair can synthesize the token stamp before the settlement event.
+    /// The frozen cost and coverage still land exactly once in both stores.
+    #[tokio::test]
+    async fn late_observed_cost_survives_repair_and_replay() {
+        let temp = tempdir().unwrap();
+        let sqlite = sqlite_store(temp.path(), "late_cost.db");
+        use crate::gateway::session_store::file_backend::{
+            FileSessionStore, FileSessionStoreConfig,
+        };
+        let file = Arc::new(
+            FileSessionStore::new(FileSessionStoreConfig {
+                base_dir: temp.path().join("file"),
+                ..Default::default()
+            })
+            .unwrap(),
+        );
+        let stores: [Arc<dyn SessionStore>; 2] = [sqlite, file];
+        for store in stores {
+            let id = SessionId::ephemeral("late-cost");
+            store.get_or_create(&id).await.unwrap();
+            let turn = uuid::Uuid::new_v4();
+            let run = [
+                (1, run_started("engine-late")),
+                (2, assistant_msg_billed(turn, 45, 25)),
+                (3, run_finished("engine-late")),
+            ];
+            let log = own_event_log(&id, &run).await;
+            let projector =
+                MessageProjector::with_event_store(store.clone(), None, Some(log.clone()));
+            for (seq, event) in run {
+                projector.on_appended(&id, &rec(seq, event));
+            }
+            projector.flush(Duration::from_secs(5)).await.unwrap();
+            assert_eq!(projector.request_repair(&id).await.stamps_synthesized, 1);
+
+            let mut event = run_meta(turn, "engine-late");
+            let expected = aleph_protocol::team_usage::UsageCostTotal {
+                usd: Some(0.12),
+                complete_calls: 1,
+                unpriced_calls: 1,
+                ..Default::default()
+            };
+            if let SessionEvent::AssistantRunMeta {
+                cost_coverage,
+                model,
+                ..
+            } = &mut event
+            {
+                *cost_coverage = Some(expected.clone());
+                *model = Some("unknown-current-rate".to_string());
+            }
+            log.append(&id, 4, &event, 0).await.unwrap();
+            projector.on_appended(&id, &rec(4, event.clone()));
+            projector.flush(Duration::from_secs(5)).await.unwrap();
+            projector.on_appended(&id, &rec(4, event));
+            projector.flush(Duration::from_secs(5)).await.unwrap();
+            assert!(projector.request_repair(&id).await.up_to_date);
+
+            let metadata = store.get_metadata(&id).await.unwrap().unwrap();
+            assert_eq!((metadata.input_tokens, metadata.output_tokens), (45, 25));
+            assert_eq!(metadata.estimated_cost_usd, 0.12);
+            assert_eq!(metadata.usage_cost_coverage, Some(expected));
+        }
     }
 
     /// One engine run whose first attempt failed and was retried under the

@@ -2,7 +2,6 @@ use crate::gateway::handlers::graph_types::{
     GraphSearchParams, GraphSearchResponse, SearchResultDto,
 };
 use crate::gateway::protocol::{JsonRpcRequest, JsonRpcResponse, INTERNAL_ERROR, INVALID_PARAMS};
-use crate::memory::notes::store::NoteStore;
 use crate::memory::store::MemoryBackend;
 
 /// Real implementation of graph.search.
@@ -44,7 +43,7 @@ pub async fn handle_search_impl(req: JsonRpcRequest, db: MemoryBackend) -> JsonR
     }
 
     let entries = match db
-        .search_notes_fts_multi(
+        .search_notes_fts_multi_with_facet(
             &params.query,
             // Notes land in the partition the session's writers composed, so a
             // search of the bare persona found nothing on a stock install. Each
@@ -52,6 +51,7 @@ pub async fn handle_search_impl(req: JsonRpcRequest, db: MemoryBackend) -> JsonR
             // verb must be handed back. See `memory_scope`'s module doc.
             &crate::gateway::handlers::memory_scope::read_partitions(agent_id),
             params.limit,
+            params.facet,
         )
         .await
     {
@@ -152,6 +152,31 @@ mod tests {
             !names.iter().any(|n| n.contains("BetaSearchNote")),
             "beta hit must NOT appear when querying alpha: {names:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn graph_search_applies_note_facet_before_limit() {
+        let (_scratch, db) = make_db();
+        let ordinary = make_note_with_fact("Ordinary", &"facetword ".repeat(24));
+        let feedback = make_note_with_fact("CourseCorrection", "facetword");
+        db.index_note(&ordinary, "alpha", "concept").await.unwrap();
+        db.index_note(&feedback, "alpha", "feedback").await.unwrap();
+
+        let request = search_request("facetword", 1, Some("alpha"));
+        let unfiltered = handle_search_impl(request, db.clone()).await;
+        assert_eq!(
+            unfiltered.result.unwrap()["results"][0]["category"],
+            "concept"
+        );
+
+        let mut request = search_request("facetword", 1, Some("alpha"));
+        request.params.as_mut().unwrap()["facet"] = serde_json::json!("feedback");
+        let filtered = handle_search_impl(request, db).await;
+        let response = filtered.result.unwrap();
+        let results = response["results"].as_array().unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0]["category"], "feedback");
+        assert_eq!(results[0]["agent_id"], "alpha");
     }
 
     #[tokio::test]

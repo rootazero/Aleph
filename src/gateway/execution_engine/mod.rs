@@ -470,7 +470,8 @@ impl RunRequest {
 
     pub(crate) fn durable_workspace_path(&self) -> Option<&std::path::Path> {
         match self.workspace_override.as_ref()? {
-            crate::sandbox::context::ExecWorkspace::Directory(root) => Some(root),
+            crate::sandbox::context::ExecWorkspace::Directory(root)
+            | crate::sandbox::context::ExecWorkspace::UnverifiedDirectory(root) => Some(root),
             crate::sandbox::context::ExecWorkspace::OwnedWorktree(_) => None,
         }
     }

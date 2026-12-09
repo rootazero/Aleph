@@ -957,7 +957,7 @@ async function verifyRawMemory(page, frames, step, shot, memoryOff) {
     assert.match(markdown, /`s5-raw-00` · main__u-owner/);
     assert.match(markdown, /Owner raw record 00/);
     assert.doesNotMatch(markdown, /Organization raw|Foreign raw/);
-    await page.getByText('Exported 1 entries.', { exact: true }).waitFor();
+    await page.getByText('Download started · 1 prepared · 0 unavailable', { exact: true }).waitFor();
     step('memory_raw_markdown', { file: download.suggestedFilename(), bytes: Buffer.byteLength(markdown) });
     const deletes = () => frames.filter(({ request }) => request.method === 'memory.delete');
     assert.equal(deletes().length, 0);
@@ -986,11 +986,13 @@ async function openTeamsPage(page, name) {
 async function profileTeamsBoard(page, frames, step) {
   const samples = [];
   const boardReads = () => frames.filter(({ request }) => request.method === 'teams.list_tasks' && request.params.observation);
+  const beforeOpen = frames.length;
   const start = performance.now();
   await openPanelModule(page, 'Teams');
   await page.getByLabel('Open team S4 Release', { exact: true }).click();
   await page.getByLabel('Open task S4 publish notes', { exact: true }).waitFor();
   const openMs = performance.now() - start;
+  const openMethods = frames.slice(beforeOpen).map(({ request }) => request.method);
   assert.equal(boardReads().length, 1);
   const snapshot = boardReads()[0];
   assert.equal(snapshot.response.result.observation.tasks[0].id, 's4-visible-task');
@@ -1023,7 +1025,41 @@ async function profileTeamsBoard(page, frames, step) {
     await page.getByLabel('Replay task S4 publish notes', { exact: true }).click();
     await page.getByText('No recorded activity', { exact: true }).waitFor();
   });
-  step('teams_board_profile', { width: page.viewportSize().width, snapshotBytes: snapshot.bytes, openMs, samples, pages });
+  step('teams_board_profile', { width: page.viewportSize().width, snapshotBytes: snapshot.bytes, openMs, openMethods, samples, pages });
+}
+
+// Hold delivery to the Panel while leaving the real Gateway exchange visible to the frame recorder.
+async function instrumentTeamDirectory(page) {
+  await page.addInitScript(() => {
+    let holding = false;
+    let release;
+    const decode = (data) => JSON.parse(new TextDecoder().decode(new Uint8Array(data).subarray(4)));
+    window.addEventListener('qa:hold-teams-directory', () => { holding = true; });
+    window.addEventListener('qa:release-teams-directory', () => { holding = false; release?.(); release = undefined; });
+    window.WebSocket = class extends window.WebSocket {
+      directoryRequest;
+
+      constructor(...args) {
+        super(...args);
+        if (new URL(this.url).pathname !== '/v1/ws') return;
+        this.addEventListener('message', (event) => {
+          if (!holding || this.directoryRequest === undefined || !(event.data instanceof ArrayBuffer)) return;
+          if (decode(event.data).id !== this.directoryRequest) return;
+          window.__qaTeamDirectoryHeld = true;
+          event.stopImmediatePropagation();
+          release = () => this.dispatchEvent(new MessageEvent('message', { data: event.data }));
+        });
+      }
+
+      send(data) {
+        if (holding && new URL(this.url).pathname === '/v1/ws') {
+          const request = decode(data);
+          if (request.method === 'teams.list') this.directoryRequest = request.id;
+        }
+        super.send(data);
+      }
+    };
+  });
 }
 
 async function verifyTeamsWorkspace(page, frames, teamChanges, step, shot) {
@@ -1036,7 +1072,27 @@ async function verifyTeamsWorkspace(page, frames, teamChanges, step, shot) {
     assert.equal(response.error, undefined, JSON.stringify(response.error));
     return response.result;
   };
-  await openPanelModule(page, 'Teams');
+  const content = page.getByTestId('team-workspace-content');
+  await page.evaluate(() => window.dispatchEvent(new Event('qa:hold-teams-directory')));
+  try {
+    await openPanelModule(page, 'Teams');
+    await text('Loading teams…').waitFor();
+    await page.waitForFunction(() => window.__qaTeamDirectoryHeld === true);
+    await openTeamsPage(page, 'Plan');
+    await content.getByText('Plan', { exact: true }).waitFor();
+    await text('Loading teams…').waitFor();
+    assert.equal(calls('teams.list_tasks').length, 0);
+  } finally {
+    await page.evaluate(() => window.dispatchEvent(new Event('qa:release-teams-directory')));
+  }
+  await page.getByLabel('Open plan task S4 publish notes', { exact: true }).waitFor();
+  assert.deepEqual(calls('teams.list_tasks')[0].request.params, { team_id: 's4-owned' });
+  const nav = page.getByRole('button', { name: 'Team pages', exact: true });
+  if (await nav.isVisible()) await nav.click();
+  const currentTeam = page.getByTestId('team-current-selection');
+  await currentTeam.getByText('Current team', { exact: true }).waitFor();
+  await currentTeam.getByText('S4 Release', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Overview', exact: true }).click();
   await page.getByLabel('Details for S4 Release', { exact: true }).click();
   await text('Task summary').waitFor();
   await text('Pending 1 · Waiting review 1').waitFor();
@@ -1047,7 +1103,7 @@ async function verifyTeamsWorkspace(page, frames, teamChanges, step, shot) {
   await text('s5-reviewer').first().waitFor();
   assert.equal(await page.getByLabel('Open team S4 Private', { exact: true }).count(), 0);
   await page.screenshot({ path: shot(`teams-overview-${width}`) });
-  await page.getByLabel('Open team S4 Release', { exact: true }).click();
+  await openTeamsPage(page, 'Kanban');
   await page.getByLabel('Open task S4 publish notes', { exact: true }).click();
   await text('Release checklist approved').waitFor();
   const taskDetails = page.getByLabel('Task details', { exact: true });
@@ -1106,7 +1162,11 @@ async function verifyTeamsWorkspace(page, frames, teamChanges, step, shot) {
   const taskTitle = 'Review the rollout notes';
   await page.getByRole('button', { name: 'All statuses', exact: true }).click();
   await page.getByRole('button', { name: 'New task', exact: true }).click();
-  await page.getByLabel('Task title', { exact: true }).fill(`  ${taskTitle}  `);
+  const title = page.getByLabel('Task title', { exact: true });
+  await title.fill('   ');
+  assert.equal(await page.getByRole('button', { name: 'Create task', exact: true }).isEnabled(), false);
+  assert.equal(calls('teams.create_task').length, 0);
+  await title.fill(`  ${taskTitle}  `);
   await page.getByLabel('Task description', { exact: true }).fill('Cross-check the release summary.');
   await page.getByLabel('Task owner', { exact: true }).fill('s5-reviewer');
   await page.getByRole('radio', { name: 'High', exact: true }).click();
@@ -1122,6 +1182,8 @@ async function verifyTeamsWorkspace(page, frames, teamChanges, step, shot) {
   await page.getByLabel('Open plan task S4 publish notes', { exact: true }).waitFor();
   await page.screenshot({ path: shot(`teams-plan-${width}`) });
   await openTeamsPage(page, 'Replay');
+  await text('Audit Trail').waitFor();
+  await text('Select a task to view its replay.').waitFor();
   const replayTask = page.getByLabel('Replay task S4 publish notes', { exact: true });
   await replayTask.getByText('Pending · s5-reviewer', { exact: true }).waitFor();
   await replayTask.click();
@@ -1137,12 +1199,16 @@ async function verifyTeamsWorkspace(page, frames, teamChanges, step, shot) {
   await page.screenshot({ path: shot(`teams-replay-${width}`) });
   await openTeamsPage(page, 'ACP Workers');
   await text('Refresh ACP workers').waitFor();
+  await text('Inspect and manage ACP sessions launched by agents.').waitFor();
   await page.screenshot({ path: shot(`teams-workers-${width}`) });
 
   await openTeamsPage(page, 'Overview');
   await text('Create from template').click();
   await page.getByLabel('Team template', { exact: true }).click();
   await page.getByRole('option', { name: 'code-review', exact: true }).click();
+  const template = result('teams.list_templates').templates.find(({ name }) => name === 'code-review');
+  assert.ok(template?.default_goal);
+  await text(`Default goal · ${template.default_goal}`).waitFor();
   const name = 'S5 template lifecycle';
   await page.getByLabel('New team name', { exact: true }).fill(name);
   await page.getByLabel('Team goal', { exact: true }).fill('Review the isolated release fixture');
@@ -1155,7 +1221,6 @@ async function verifyTeamsWorkspace(page, frames, teamChanges, step, shot) {
   assert.ok(teamId);
   const openCreated = page.getByLabel(`Open team ${name}`, { exact: true });
   await openCreated.waitFor();
-  assert.ok(result('teams.list_templates').templates.some(({ name }) => name === 'code-review'));
   const creation = calls('teams.create_from_template')[0].request.params;
   assert.deepEqual(creation, {
     template: 'code-review', team_name: name, goal: 'Review the isolated release fixture',
@@ -3974,6 +4039,7 @@ async function run(fixturePath) {
     const providerFrames = recordRpcFrames(page, 'providers.');
     const principalFrames = recordRpcFrames(page, 'users.');
     const observationFrames = fixture.observation_db ? recordRpcFrames(page, 'teams.') : [];
+    if (fixture.teams_workspace) await instrumentTeamDirectory(page);
     const teamChanges = fixture.teams_workspace ? recordTopicFrames(page, 'team.changed') : [];
     const graphRequests = [];
     const graphFrames = fixture.nebula ? recordRpcFrames(page, 'graph.', graphRequests) : [];

@@ -2,8 +2,7 @@
 mod tests {
 
     use super::super::body_text_sha256;
-    use crate::memory::notes::store::GraphDerivedRows;
-    use crate::memory::notes::store::NoteStore;
+    use crate::memory::notes::store::{GraphDerivedRows, NoteFacet, NoteStore};
     use crate::memory::notes::KnowledgeNote;
     use crate::memory::store::SqliteMemoryBackend;
 
@@ -23,6 +22,54 @@ mod tests {
             content_hash: format!("hash_{title}"),
             ..Default::default()
         }
+    }
+
+    #[tokio::test]
+    async fn note_page_filters_before_paging_and_keeps_exact_addresses() {
+        let backend = make_backend();
+        let shared = make_note("shared", "feedback");
+        for agent in ["alpha", "org", "foreign"] {
+            backend
+                .index_note(&shared, agent, "feedback")
+                .await
+                .unwrap();
+        }
+        let mut reference = make_note("newer", "reference");
+        reference.updated_at += 1;
+        backend
+            .index_note(&reference, "alpha", "reference")
+            .await
+            .unwrap();
+        let partitions = ["org".into(), "alpha".into()];
+
+        let all = backend
+            .list_note_page(&partitions, NoteFacet::All, 5, 0)
+            .await
+            .unwrap();
+        assert_eq!(all.total, 3);
+        assert_eq!(all.entries[0].path, "reference/newer");
+        assert_eq!(all.entries[1].agent_id, "alpha");
+        assert_eq!(all.entries[2].agent_id, "org");
+        assert_eq!(all.entries[1].path, all.entries[2].path);
+        let feedback = backend
+            .list_note_page(&partitions, NoteFacet::Feedback, 1, 1)
+            .await
+            .unwrap();
+        assert_eq!(feedback.total, 2);
+        assert_eq!(feedback.entries.len(), 1);
+        assert_eq!(feedback.entries[0].agent_id, "org");
+        let beyond = backend
+            .list_note_page(&partitions, NoteFacet::Facts, 1, usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(beyond.total, 1);
+        assert!(beyond.entries.is_empty());
+        let count = backend
+            .list_note_page(&partitions, NoteFacet::Feedback, 0, 0)
+            .await
+            .unwrap();
+        assert_eq!(count.total, 2);
+        assert!(count.entries.is_empty());
     }
 
     #[tokio::test]

@@ -418,6 +418,7 @@ impl LoopTool {
             state.creator_role = binding.role;
             state.channel_tool_permissions = binding.channel_tool_permissions;
             state.project_root = binding.project_root;
+            state.workspace_evidence = binding.workspace_evidence;
             state.bound_session_created_at = Some(binding.created_at);
             state.bound_source_channel = binding.source_channel;
             state.task_watch = binding.task_watch;
