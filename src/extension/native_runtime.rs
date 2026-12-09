@@ -28,7 +28,6 @@ enum NativeRuntime {
     Pi {
         host: Arc<PiMount>,
         registration: RegistrationHandle,
-        tool: super::ToolRegistration,
     },
     Dsh {
         host: Arc<DshMount>,
@@ -165,26 +164,17 @@ impl ExtensionManager {
         });
         let definition = handler.definition();
         let descriptor = ToolCapabilityDescriptor::from_definition(&definition, 0);
-        let tool = super::ToolRegistration {
-            name: logical_name,
-            description: definition.description,
-            parameters: definition.input_schema,
-            plugin_id: instance.runtime_key(),
-            handler: String::new(),
-        };
         let mut published = None;
         let publication = host.publish_ready(|| {
-            let registration = match incumbent {
-                Some(old) => {
-                    match registry.replace_registration(old, descriptor.clone(), handler.clone()) {
-                        Err(ToolError::NotFound { .. }) => {
-                            registry.register(descriptor, handler)?
-                        }
-                        result => result?,
-                    }
-                }
-                None => registry.register(descriptor, handler)?,
-            };
+            let registration = registry.publish_native_plugin_tool(
+                super::visibility::PluginToolIdentity {
+                    instance: instance.clone(),
+                    logical_name,
+                },
+                descriptor,
+                handler,
+                incumbent,
+            )?;
             published = Some(registration);
             Ok(())
         });
@@ -199,11 +189,7 @@ impl ExtensionManager {
             cancellation.cancelled().await;
             let _ = on_exit.dispose();
         });
-        Ok(NativeRuntime::Pi {
-            host,
-            registration,
-            tool,
-        })
+        Ok(NativeRuntime::Pi { host, registration })
     }
 
     async fn start_native_dsh(
@@ -236,20 +222,6 @@ impl ExtensionManager {
             }
         });
         Ok(NativeRuntime::Dsh { host, registration })
-    }
-
-    pub(super) fn ready_native_tools(&self) -> Vec<super::ToolRegistration> {
-        self.native_mounts
-            .lock()
-            .unwrap()
-            .values()
-            .filter_map(|mount| match &mount.runtime {
-                NativeRuntime::Pi { host, tool, .. } if host.require_ready().is_ok() => {
-                    Some(tool.clone())
-                }
-                _ => None,
-            })
-            .collect()
     }
 
     pub(super) async fn revoke_native_locked(

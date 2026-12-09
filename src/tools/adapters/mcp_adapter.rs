@@ -39,17 +39,10 @@ use crate::tools::service::ToolSource;
 /// The definition (name, description, and metadata flags) is snapshotted at
 /// construction; execution delegates to the live handler.
 pub struct McpRegistryTool {
-    name: String,
-    description: String,
-    schema: Value,
-    concurrent_safe: bool,
-    requires_confirmation: bool,
-    idempotent: bool,
-    max_duration_ms: Option<u64>,
+    request_name: Option<String>,
     max_result_tokens: Option<usize>,
-    builtin_dispatch: bool,
     handler: Arc<dyn ToolHandler>,
-    descriptor: crate::tools::descriptor::ToolCapabilityDescriptor,
+    descriptor: Arc<crate::tools::descriptor::ToolCapabilityDescriptor>,
 }
 
 impl McpRegistryTool {
@@ -63,11 +56,16 @@ impl McpRegistryTool {
             .handler
             .bind_visible_servers(visible)
             .unwrap_or_else(|| Arc::clone(&entry.handler));
-        Self::from_registry_entry_with_budget(handler, &entry.descriptor, entry.max_result_tokens)
+        Self {
+            request_name: None,
+            max_result_tokens: entry.max_result_tokens,
+            handler,
+            descriptor: Arc::clone(&entry.descriptor),
+        }
     }
 
     pub(crate) fn with_request_name(mut self, name: String) -> Self {
-        self.name = name;
+        self.request_name = (name != self.descriptor.name).then_some(name);
         self
     }
 
@@ -87,17 +85,10 @@ impl McpRegistryTool {
         max_result_tokens: Option<usize>,
     ) -> Self {
         Self {
-            name: descriptor.name.clone(),
-            description: descriptor.description.clone(),
-            schema: descriptor.input_schema.clone(),
-            concurrent_safe: descriptor.concurrent_safe,
-            requires_confirmation: descriptor.requires_confirmation,
-            idempotent: descriptor.idempotent,
-            max_duration_ms: descriptor.max_duration_ms,
+            request_name: None,
             max_result_tokens,
-            builtin_dispatch: matches!(&descriptor.source, ToolSource::Builtin),
             handler,
-            descriptor: descriptor.clone(),
+            descriptor: Arc::new(descriptor.clone()),
         }
     }
 }
@@ -105,28 +96,30 @@ impl McpRegistryTool {
 #[async_trait::async_trait]
 impl LoopTool for McpRegistryTool {
     fn name(&self) -> &str {
-        &self.name
+        self.request_name
+            .as_deref()
+            .unwrap_or(&self.descriptor.name)
     }
 
     fn description(&self) -> &str {
-        &self.description
+        &self.descriptor.description
     }
 
     fn schema(&self) -> Value {
-        self.schema.clone()
+        self.descriptor.input_schema.clone()
     }
 
     fn is_concurrent_safe(&self, _input: &Value) -> bool {
         // Server-declared readOnlyHint only. Default false: an unannotated
         // MCP tool can mutate arbitrary external state, so it claims
         // whole-world exclusive and never joins a parallel group.
-        self.concurrent_safe
+        self.descriptor.concurrent_safe
     }
 
     fn concurrency_claim(&self, input: &Value) -> crate::tools::concurrency::ConcurrencyClaim {
-        if self.builtin_dispatch {
-            crate::tools::adapters::builtin_concurrency_claim(&self.name, input)
-        } else if self.concurrent_safe {
+        if matches!(self.descriptor.source, ToolSource::Builtin) {
+            crate::tools::adapters::builtin_concurrency_claim(self.name(), input)
+        } else if self.descriptor.concurrent_safe {
             crate::tools::concurrency::ConcurrencyClaim::Shared
         } else {
             crate::tools::concurrency::ConcurrencyClaim::global()
@@ -138,14 +131,14 @@ impl LoopTool for McpRegistryTool {
     }
 
     fn requires_confirmation(&self) -> bool {
-        self.requires_confirmation
+        self.descriptor.requires_confirmation
     }
 
     fn is_idempotent(&self) -> bool {
         // Server-declared readOnlyHint / idempotentHint (see
         // `ToolAnnotations::is_idempotent`). Default false: an unannotated MCP
         // tool can mutate arbitrary external state.
-        self.idempotent
+        self.descriptor.idempotent
     }
 
     fn max_duration_ms(&self) -> Option<u64> {
@@ -154,7 +147,7 @@ impl LoopTool for McpRegistryTool {
         // definition builders would resolve MCP tools from the *builtin* budget
         // table — which never lists them — and hand the harness a budget far
         // below the MCP client's own timeout.
-        self.max_duration_ms
+        self.descriptor.max_duration_ms
     }
 
     fn capability_descriptor(&self) -> Option<&crate::tools::descriptor::ToolCapabilityDescriptor> {

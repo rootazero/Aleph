@@ -135,9 +135,11 @@ async def check_run(conn, marker, project_root, expected_copy, project_tool):
     bodies = requests_of(marker)
     main = [body for body in bodies if tool_names(body)]
     L.check(f"{marker}: a main request reached the model", bool(main), str(len(bodies)))
-    L.check(f"{marker}: skill index and agent catalog rendered",
-            any("<available_skills>" in system_text(body) for body in main)
-            and any("<available_agents>" in system_text(body) for body in main))
+    if expected_copy is not None:
+        L.check(f"{marker}: skill index rendered",
+                any("<available_skills>" in system_text(body) for body in main))
+    L.check(f"{marker}: agent catalog rendered",
+            any("<available_agents>" in system_text(body) for body in main))
 
     for copy, tool in [("project", project_tool), ("global", GLOBAL_TOOL)]:
         wanted = expected_copy == copy

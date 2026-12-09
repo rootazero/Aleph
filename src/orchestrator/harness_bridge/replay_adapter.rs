@@ -388,6 +388,12 @@ mod tests {
                 plugin_id: plugin_id.into(),
                 owner_generation: 1,
                 entries: vec![crate::tools::registry::PluginColdBatchEntry {
+                    identity: crate::extension::visibility::PluginToolIdentity {
+                        instance: crate::extension::visibility::PluginInstanceKey::global(
+                            plugin_id,
+                        ),
+                        logical_name: name.into(),
+                    },
                     descriptor,
                     handler,
                     max_result_tokens: None,

@@ -55,6 +55,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+#[cfg(test)]
 use crate::tool_metadata::UnifiedTool;
 
 /// Request-metadata key carrying this run's tool RESTRICTION (a plugin
@@ -248,6 +249,7 @@ pub(crate) fn is_typed(metadata: &HashMap<String, String>) -> bool {
 /// being empty rather than by a second refusal path: `build_registry_from_tools`
 /// builds the request's registry out of exactly this list, so a tool that is
 /// not here is not dispatchable, listable, or describable.
+#[cfg(test)]
 pub(crate) fn narrow(tools: &mut Vec<UnifiedTool>, scope: Option<&HashSet<String>>) -> usize {
     let Some(scope) = scope else {
         return 0;
@@ -257,10 +259,7 @@ pub(crate) fn narrow(tools: &mut Vec<UnifiedTool>, scope: Option<&HashSet<String
     before - tools.len()
 }
 
-/// Whether a tool joined *after* [`narrow`] ran may still enter this run's
-/// surface. Sources joined later (MCP, markdown CLI skills) must consult the
-/// same set rather than re-deriving it — the second derivation is how the
-/// third source ends up unfiltered.
+/// Test a canonical request name against the slash-skill scope.
 pub(crate) fn admits(scope: Option<&HashSet<String>>, name: &str) -> bool {
     scope.is_none_or(|s| s.contains(name))
 }

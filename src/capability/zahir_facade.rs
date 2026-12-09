@@ -129,6 +129,7 @@ pub(crate) struct FacadeEntriesSnapshot {
     /// so cloning a snapshot is cheap. Each entry's `handler` and `descriptor`
     /// `Arc`s are frozen at the registry snapshot generation.
     pub(crate) entries: Arc<HashMap<String, RegistryEntry>>,
+    pub(crate) plugin_packages: Arc<crate::extension::visibility::PluginPackageVisibility>,
     /// The registry revision the `entries` were frozen from (registry cut).
     pub(crate) registry_cursor: Cursor,
     /// The registry close flag captured from the same frozen state (registry cut).
@@ -1402,6 +1403,7 @@ impl ZahirFacade {
 
         FacadeEntriesSnapshot {
             entries,
+            plugin_packages: Arc::clone(&snap.plugin_packages),
             registry_cursor,
             registry_closed,
             owner_generations,

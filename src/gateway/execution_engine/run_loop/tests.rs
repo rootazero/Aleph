@@ -2434,6 +2434,7 @@ fn canonical_test_entry(name: &str, server: &'static str) -> crate::tools::regis
         domain_policy: None,
         computer_use: None,
         published_handler: None,
+        plugin_tool: None,
     }
 }
 
@@ -2492,6 +2493,7 @@ fn invoking_canonical_test_entry(
         domain_policy: None,
         computer_use: None,
         published_handler: None,
+        plugin_tool: None,
     }
 }
 
@@ -2549,27 +2551,30 @@ fn run_loop_consumes_host_snapshot() {
         canonical_test_entry("applied", "github"),
     );
     let entries = Arc::new(entries);
-    let selected =
-        select_canonical_mcp_projection(true, CanonicalMcpHostState::Applied(Arc::clone(&entries)));
+    let selected = select_canonical_mcp_projection(
+        true,
+        CanonicalMcpHostState::Applied(CanonicalToolCut {
+            entries: Arc::clone(&entries),
+            ..Default::default()
+        }),
+    );
     let CanonicalMcpProjection::Applied(applied) = selected else {
         panic!("an applied host state must remain an applied canonical input");
     };
     assert!(
-        Arc::ptr_eq(&entries, &applied),
+        Arc::ptr_eq(&entries, &applied.entries),
         "selector must preserve the applied payload"
     );
 
     let mut registry = crate::tools::runtime::LoopToolRegistry::new();
-    let mut allowed = ["applied".to_string()].into_iter().collect();
     let joined = join_canonical_tools(
-        &applied,
+        &applied.entries,
         &mut registry,
         |name, _| Some(name.to_owned()),
         &visible_mcp_servers(
             crate::extension::visibility::VisibilityCtx { project_root: None },
             None,
         ),
-        &mut allowed,
     );
     assert_eq!(joined, ["applied".to_string()].into_iter().collect());
     assert!(registry.get("applied").is_some());
@@ -2633,22 +2638,23 @@ async fn actual_builtin_budget_reaches_canonical_join() {
     }
     let selected = select_canonical_mcp_projection(
         true,
-        CanonicalMcpHostState::Applied(Arc::new(snapshot.entries().clone())),
+        CanonicalMcpHostState::Applied(CanonicalToolCut {
+            entries: Arc::new(snapshot.entries().clone()),
+            ..Default::default()
+        }),
     );
     let CanonicalMcpProjection::Applied(entries) = selected else {
         panic!("actual snapshot must be applied")
     };
     let mut loop_registry = crate::tools::runtime::LoopToolRegistry::new();
-    let mut allowed = cases.iter().map(|(name, _)| (*name).to_string()).collect();
     let joined = join_canonical_tools(
-        &entries,
+        &entries.entries,
         &mut loop_registry,
         |name, _| Some(name.to_owned()),
         &visible_mcp_servers(
             crate::extension::visibility::VisibilityCtx { project_root: None },
             None,
         ),
-        &mut allowed,
     );
     assert!(joined.is_empty(), "builtin rows do not become MCP names");
     for (name, budget) in cases {
@@ -2673,6 +2679,111 @@ async fn canonical_projection_selector_distinguishes_fail_closed_states() {
         select_canonical_mcp_projection(false, CanonicalMcpHostState::Missing),
         CanonicalMcpProjection::HostlessCompatibility
     ));
+}
+
+#[test]
+fn agent_plugin_tool_projection_binds_selected_instance() {
+    use crate::config::types::policies::SessionMode;
+    use crate::extension::visibility::{
+        PluginInstanceKey, PluginPackageVisibility, PluginToolIdentity, ScopeKey, VisibilityCtx,
+    };
+    use crate::tools::descriptor::ToolSource;
+
+    let root_a = tempfile::tempdir().unwrap();
+    let root_b = tempfile::tempdir().unwrap();
+    let scope_a = ScopeKey::project(root_a.path());
+    let scope_b = ScopeKey::project(root_b.path());
+    let project_a = PluginInstanceKey::new(scope_a.clone(), "shared".into());
+    let project_b = PluginInstanceKey::new(scope_b, "shared".into());
+    let namesake = PluginInstanceKey::new(scope_a.clone(), "z-namesake".into());
+    let global = PluginInstanceKey::global("shared");
+    let tool_name = "fixture_tool";
+    let collision = "fixture_builtin";
+    let mut entries = std::collections::HashMap::new();
+    for (instance, logical_name) in [
+        (&global, tool_name),
+        (&project_a, tool_name),
+        (&project_b, tool_name),
+        (&namesake, tool_name),
+        (&project_a, collision),
+    ] {
+        let name = instance.tool_provider_name(logical_name);
+        let mut entry = canonical_test_entry(&name, "fixture");
+        Arc::make_mut(&mut entry.descriptor).source = ToolSource::Extension {
+            plugin_id: instance.runtime_key(),
+        };
+        entry.plugin_tool = Some(Arc::new(PluginToolIdentity {
+            instance: instance.clone(),
+            logical_name: logical_name.into(),
+        }));
+        entries.insert(name, entry);
+    }
+    let mut builtin = canonical_test_entry(collision, "fixture");
+    Arc::make_mut(&mut builtin.descriptor).source = ToolSource::Builtin;
+    entries.insert(collision.into(), builtin);
+    let mut packages = PluginPackageVisibility::default();
+    for instance in [&project_a, &project_b, &namesake] {
+        packages.insert(instance);
+    }
+    let cut = CanonicalToolCut {
+        entries: Arc::new(entries),
+        plugin_packages: Arc::new(packages),
+    };
+    let ctx = |root: &tempfile::TempDir| VisibilityCtx {
+        project_root: Some(root.path().canonicalize().unwrap()),
+    };
+    let project = |cut: &CanonicalToolCut, visibility: VisibilityCtx, allowed: &[&str]| {
+        let mut registry = crate::tools::runtime::LoopToolRegistry::new();
+        cut.join_request(
+            &mut registry,
+            &visibility,
+            &visible_mcp_servers(visibility.clone(), None),
+            SessionMode::Work,
+            |name| allowed.contains(&name),
+        );
+        registry
+    };
+    for (visibility, expected) in [
+        (VisibilityCtx::default(), &global),
+        (ctx(&root_a), &project_a),
+        (ctx(&root_b), &project_b),
+    ] {
+        let registry = project(&cut, visibility, &[tool_name, collision]);
+        let tool = registry.get(tool_name).unwrap();
+        assert_eq!(tool.name(), tool_name);
+        assert_eq!(
+            tool.capability_descriptor().unwrap().name,
+            expected.tool_provider_name(tool_name)
+        );
+        assert_eq!(
+            registry
+                .get(collision)
+                .unwrap()
+                .capability_descriptor()
+                .unwrap()
+                .source,
+            ToolSource::Builtin
+        );
+    }
+    let denied = project(
+        &cut,
+        ctx(&root_a),
+        &[&project_a.tool_provider_name(tool_name)],
+    );
+    assert!(denied.get(tool_name).is_none());
+    let mut withdrawn = cut.entries.as_ref().clone();
+    withdrawn.remove(&project_a.tool_provider_name(tool_name));
+    withdrawn.remove(&namesake.tool_provider_name(tool_name));
+    let withdrawn = CanonicalToolCut {
+        entries: Arc::new(withdrawn),
+        plugin_packages: Arc::clone(&cut.plugin_packages),
+    };
+    assert!(project(&withdrawn, ctx(&root_a), &[tool_name])
+        .get(tool_name)
+        .is_none());
+    assert!(project(&cut, ctx(&root_a), &[tool_name])
+        .get(tool_name)
+        .is_some());
 }
 
 #[test]
@@ -2702,33 +2813,33 @@ fn canonical_dispatch_filters_unchanged() {
     builtin_descriptor.source = ToolSource::Builtin;
     builtin.descriptor = Arc::new(builtin_descriptor);
     entries.insert("builtin".to_string(), builtin);
-    let selected =
-        select_canonical_mcp_projection(true, CanonicalMcpHostState::Applied(Arc::new(entries)));
+    let selected = select_canonical_mcp_projection(
+        true,
+        CanonicalMcpHostState::Applied(CanonicalToolCut {
+            entries: Arc::new(entries),
+            ..Default::default()
+        }),
+    );
     let CanonicalMcpProjection::Applied(applied) = selected else {
         panic!("canonical fixture must be applied");
     };
 
     let mut registry = crate::tools::runtime::LoopToolRegistry::new();
-    let duplicate_entry = applied.get("duplicate").unwrap();
+    let duplicate_entry = applied.entries.get("duplicate").unwrap();
     registry.register(Box::new(
         crate::tools::adapters::McpRegistryTool::from_registry_entry(
             Arc::clone(&duplicate_entry.handler),
             &duplicate_entry.descriptor,
         ),
     ));
-    let mut allowed = ["kept", "duplicate", "plugin", "builtin"]
-        .into_iter()
-        .map(str::to_string)
-        .collect();
     let joined = join_canonical_tools(
-        &applied,
+        &applied.entries,
         &mut registry,
         |name, _| (name != "denied").then(|| name.to_owned()),
         &visible_mcp_servers(
             crate::extension::visibility::VisibilityCtx { project_root: None },
             None,
         ),
-        &mut allowed,
     );
     assert!(joined.contains("kept"));
     assert!(!joined.contains("duplicate"));
@@ -2750,21 +2861,18 @@ fn canonical_dispatch_filters_unchanged() {
             .max_result_tokens(),
         Some(17)
     );
-    assert!(!allowed.contains("denied"));
+    assert!(registry.get("denied").is_none());
 
     let mut allow_all_registry = crate::tools::runtime::LoopToolRegistry::new();
-    let mut empty_allowed = std::collections::BTreeSet::new();
     let joined = join_canonical_tools(
-        &applied,
+        &applied.entries,
         &mut allow_all_registry,
         |name, _| Some(name.to_owned()),
         &visible_mcp_servers(
             crate::extension::visibility::VisibilityCtx { project_root: None },
             None,
         ),
-        &mut empty_allowed,
     );
-    assert!(empty_allowed.is_empty());
     assert!(joined.contains("kept"));
     assert!(joined.contains("duplicate"));
 }
@@ -2780,36 +2888,42 @@ fn revoked_projection_is_not_joined() {
         "revoked".to_string(),
         canonical_test_entry("revoked", "github"),
     );
-    let first =
-        select_canonical_mcp_projection(true, CanonicalMcpHostState::Applied(Arc::new(entries)));
+    let first = select_canonical_mcp_projection(
+        true,
+        CanonicalMcpHostState::Applied(CanonicalToolCut {
+            entries: Arc::new(entries),
+            ..Default::default()
+        }),
+    );
     let CanonicalMcpProjection::Applied(first) = first else {
         panic!("initial projection must be applied");
     };
-    assert!(first.contains_key("revoked"));
+    assert!(first.entries.contains_key("revoked"));
 
     let mut current = std::collections::HashMap::new();
     current.insert(
         "unrelated".to_string(),
         canonical_test_entry("unrelated", "github"),
     );
-    let current =
-        select_canonical_mcp_projection(true, CanonicalMcpHostState::Applied(Arc::new(current)));
+    let current = select_canonical_mcp_projection(
+        true,
+        CanonicalMcpHostState::Applied(CanonicalToolCut {
+            entries: Arc::new(current),
+            ..Default::default()
+        }),
+    );
     let CanonicalMcpProjection::Applied(current) = current else {
         panic!("replacement projection must be applied");
     };
     let mut registry = crate::tools::runtime::LoopToolRegistry::new();
-    let mut allowed = ["unrelated".to_string(), "revoked".to_string()]
-        .into_iter()
-        .collect();
     let joined = join_canonical_tools(
-        &current,
+        &current.entries,
         &mut registry,
         |name, _| Some(name.to_owned()),
         &visible_mcp_servers(
             crate::extension::visibility::VisibilityCtx { project_root: None },
             None,
         ),
-        &mut allowed,
     );
     assert!(joined.contains("unrelated"));
     assert!(!joined.contains("revoked"));
@@ -2828,22 +2942,25 @@ async fn already_running_invocation_is_not_cut() {
 
     let mut entries = std::collections::HashMap::new();
     entries.insert("captured".to_string(), entry);
-    let selected =
-        select_canonical_mcp_projection(true, CanonicalMcpHostState::Applied(Arc::new(entries)));
+    let selected = select_canonical_mcp_projection(
+        true,
+        CanonicalMcpHostState::Applied(CanonicalToolCut {
+            entries: Arc::new(entries),
+            ..Default::default()
+        }),
+    );
     let CanonicalMcpProjection::Applied(applied) = selected else {
         panic!("captured invocation must start from an applied projection");
     };
     let mut registry = crate::tools::runtime::LoopToolRegistry::new();
-    let mut allowed = ["captured".to_string()].into_iter().collect();
     join_canonical_tools(
-        &applied,
+        &applied.entries,
         &mut registry,
         |name, _| Some(name.to_owned()),
         &visible_mcp_servers(
             crate::extension::visibility::VisibilityCtx { project_root: None },
             None,
         ),
-        &mut allowed,
     );
     assert!(
         registry.get("captured").is_some(),
@@ -2855,8 +2972,13 @@ async fn already_running_invocation_is_not_cut() {
     // selector, the canonical join, and the next snapshot cannot reach into
     // an Arc that has been cloned outside the projection.
     let revoked = std::collections::HashMap::<String, _>::new();
-    let _revoked =
-        select_canonical_mcp_projection(true, CanonicalMcpHostState::Applied(Arc::new(revoked)));
+    let _revoked = select_canonical_mcp_projection(
+        true,
+        CanonicalMcpHostState::Applied(CanonicalToolCut {
+            entries: Arc::new(revoked),
+            ..Default::default()
+        }),
+    );
 
     // Invoke the captured handler through its real `ToolHandler::invoke`
     // path (not the LoopTool fence wrapper) so the assertion observes the
@@ -3004,7 +3126,6 @@ async fn the_mcp_join_gates_owned_tools_and_binds_capability_builtins_to_the_run
     let elsewhere = VisibilityCtx { project_root: None };
     for (ctx, in_project) in [(elsewhere, false), (here, true)] {
         let mut registry = crate::tools::runtime::LoopToolRegistry::new();
-        let mut allowed: std::collections::BTreeSet<String> = ["file_read".to_string()].into();
         let visible = visible_mcp_servers(ctx, Some(Arc::clone(&manager)));
         registry.bind_canonical_registry(bridged.clone(), visible.clone());
         let host = crate::capability::projection_host::ProjectionHost::mount(
@@ -3020,8 +3141,8 @@ async fn the_mcp_join_gates_owned_tools_and_binds_capability_builtins_to_the_run
             &mut registry,
             |name, _| Some(name.to_owned()),
             &visible,
-            &mut allowed,
         );
+        let allowed: std::collections::BTreeSet<_> = registry.names().map(str::to_owned).collect();
 
         let owned_joined = registry.get(owned_tool.as_str()).is_some();
         assert_eq!(owned_joined, in_project, "plugin tool in the loop registry");
@@ -3125,7 +3246,6 @@ async fn the_turn_start_hooks_are_told_the_turns_permission_mode() {
             crate::providers::create_mock_provider(),
         )),
         Arc::new(super::super::tests::EmptyToolRegistry),
-        Vec::new(),
     );
 
     let hook = |event: HookEvent, kind: HookKind, command: String| HookConfig {

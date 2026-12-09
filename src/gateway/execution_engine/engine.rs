@@ -18,7 +18,6 @@ use crate::resilience::StateDatabase;
 
 use crate::executor::ToolRegistry;
 use crate::thinker::ProviderRegistry as ThinkerProviderRegistry;
-use crate::tool_metadata::UnifiedTool;
 
 /// Deferred-injected deps for the post-run autonomous-continuation hook.
 /// Named struct replacing the old 2-tuple, and carries the goal-loop's objective-gate handler.
@@ -55,8 +54,6 @@ pub struct ExecutionEngine<P: ThinkerProviderRegistry + 'static, R: ToolRegistry
     pub(super) provider_registry: Arc<P>,
     /// Tool registry for tool execution
     pub(super) tool_registry: Arc<R>,
-    /// Available tools for all agents
-    pub(super) tools: Arc<Vec<UnifiedTool>>,
     /// Workspace manager for workspace-scoped profile resolution
     pub(super) workspace_manager: Option<Arc<AgentEnvStore>>,
     /// Runtime tool-health cache, shared with the `ToolCatalog` that registers
@@ -149,7 +146,6 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         config: ExecutionEngineConfig,
         provider_registry: Arc<P>,
         tool_registry: Arc<R>,
-        tools: Vec<UnifiedTool>,
     ) -> Self {
         let engine = Self {
             session_run_registry: Arc::new(Default::default()),
@@ -161,7 +157,6 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             active_runs: Arc::new(RwLock::new(HashMap::new())),
             provider_registry,
             tool_registry,
-            tools: Arc::new(tools),
             workspace_manager: None,
             tool_health: None,
             raw_memory_writer: None,

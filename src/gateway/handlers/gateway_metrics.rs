@@ -386,7 +386,6 @@ mod tests {
                 crate::providers::create_mock_provider(),
             )),
             Arc::new(EmptyToolRegistry),
-            Vec::new(),
         );
         for key in keys {
             engine.claim_session_for_test(key);
