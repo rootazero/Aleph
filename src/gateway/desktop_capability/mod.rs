@@ -90,6 +90,12 @@ impl DesktopInvocation {
         self.ticket.is_some()
     }
 
+    pub(crate) fn escape_allows(&self, generation: Option<u64>) -> bool {
+        self.ticket
+            .as_ref()
+            .is_none_or(|ticket| ticket.escape_allows(generation))
+    }
+
     pub(crate) fn approval_window(&self) -> Option<(tokio_util::sync::CancellationToken, Instant)> {
         let ticket = self.ticket.as_ref()?;
         Some((ticket.approval_cancel.clone(), ticket.deadline))
@@ -103,10 +109,12 @@ impl DesktopInvocation {
         let provider = has_native_references
             .then(crate::capability::computer_use::current_call)
             .flatten();
-        self.session
-            .as_ref()
-            .ok_or(DesktopErrorCode::SessionUnavailable)?
-            .publish_snapshot(provider, operation)
+        self.principal.with_active(|| {
+            self.session
+                .as_ref()
+                .ok_or(DesktopErrorCode::SessionUnavailable)?
+                .publish_snapshot(provider, operation)
+        })?
     }
 
     pub(crate) fn claim_submission(&self) -> Result<(), DesktopErrorCode> {

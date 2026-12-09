@@ -58,7 +58,6 @@ const MAX_STABLE_SAMPLES: u64 = 5;
 /// tree walk on every tick, short enough that a satisfied state is noticed
 /// promptly.
 const POLL_MS: u64 = 300;
-const MAX_PREDICATES: usize = 8;
 /// Depth for the verification walk. Deeper than the default read (6) because a
 /// postcondition often names a control buried in a form, list or web view; the
 /// node budget ([`DEFAULT_MAX_NODES`]) still bounds the total work per sample.
@@ -149,7 +148,7 @@ pub async fn run_verify_state(
     timeout_ms: Option<u64>,
     stable_samples: Option<u64>,
 ) -> DesktopOutput {
-    if let Err(message) = validate(expect) {
+    if let Err(message) = aleph_protocol::desktop_capability::validate_state_predicates(expect) {
         return DesktopOutput {
             success: false,
             data: None,
@@ -344,51 +343,6 @@ fn timeout_report(
     }
     let overall = fold(&evals);
     report(false, overall, samples, elapsed, &evals, Some("timeout"))
-}
-
-/// Validate the predicate list at the request boundary (fail fast, P7).
-fn validate(expect: &[StatePredicate]) -> Result<(), String> {
-    if expect.is_empty() {
-        return Err("verify_state needs at least one `expect` predicate (e.g. \
-             {assert:'exists', role:'AXButton', title:'Save'})."
-            .to_string());
-    }
-    if expect.len() > MAX_PREDICATES {
-        return Err(format!(
-            "verify_state takes at most {MAX_PREDICATES} predicates; got {}. Split the check.",
-            expect.len()
-        ));
-    }
-    for (i, p) in expect.iter().enumerate() {
-        let has_selector = p.role.is_some() || p.title.is_some() || p.title_contains.is_some();
-        match p.assert {
-            StateAssertion::ValueEquals | StateAssertion::ValueContains => {
-                if p.value.is_none() {
-                    return Err(format!(
-                        "predicate {i} asserts a value but has no `value` to compare against."
-                    ));
-                }
-                if !has_selector {
-                    return Err(format!(
-                        "predicate {i} needs a selector (role / title / title_contains) so it \
-                         names which element's value to read."
-                    ));
-                }
-            }
-            StateAssertion::Exists => {
-                if !has_selector {
-                    return Err(format!(
-                        "predicate {i} asserts existence but names no element — give it a \
-                         role / title / title_contains selector (asserting that *anything* \
-                         exists is always trivially true)."
-                    ));
-                }
-            }
-            // `focused` with no selector is meaningful: "something holds focus".
-            StateAssertion::Focused => {}
-        }
-    }
-    Ok(())
 }
 
 #[derive(Clone, Copy)]

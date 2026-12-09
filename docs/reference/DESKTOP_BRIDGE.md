@@ -331,9 +331,31 @@ Gateway uses the mounted desktop capability and the existing Panel approval prom
 
 Gateway 调用已挂载的桌面 Capability。策略要求确认时，沿用 Panel 审批。各平台先完成原生预检，再向 Gateway 请求提交授权。Gateway 复核配对设备、会话、桌面策略和 Capability lease。macOS helper 在写入前通过同一条 Bridge 连接请求授权。关闭、到期或撤销先于授权时，回执为 `undelivered`。授权后，在原生平台返回证据前，交付状态为 `unknown`。原生平台确认写入前已拒绝时，回执结算为 `undelivered`。关闭会话时立即结算尚未获准的动作。
 
-One mutation may be outstanding per session. An identical `--request-id` and payload returns the stored receipt. Look up an interrupted request with `status --session ID --request-id ID`. Wait for pending settlement and inspect the original scope after an unknown outcome. A session expires 30 minutes after opening, and receipts remain available for five minutes after expiry or close. A Gateway restart invalidates both.
+`desktop status` without IDs actively probes permissions through the mounted desktop capability. `capabilities.describe` reads the provider projection. With both IDs, `desktop status --session ID --request-id ID` reads the existing action or batch receipt. A session expires 30 minutes after opening, and receipts remain available for five minutes after expiry or close. A Gateway restart invalidates both.
 
-每个会话同时允许一个待结算动作。相同请求 ID 与载荷返回原回执。请求中断后用 `status --session ID --request-id ID` 查询。动作待定时等候回执，结果未知时复查原目标。会话自打开起 30 分钟到期，过期或关闭后回执保留五分钟。Gateway 重启后两者失效。
+`desktop status` 不带 ID 时经已挂载的桌面 Capability 主动探测权限。`capabilities.describe` 读取提供器状态投影。带两个 ID 的 `desktop status --session ID --request-id ID` 查询已有的动作或批次回执。会话自打开起 30 分钟到期，过期或关闭后回执保留五分钟。Gateway 重启后两者失效。
+
+#### Paired reference batches / 配对引用批次
+
+Run `aleph desktop batch --session ID --request-id ID --file plan.json --json`. Use `--file -` for standard input. The plan accepts 1–16 actions. CLI input and the Gateway’s compact JSON representation are each limited to 256 KiB. Use tokens from the same session’s snapshot. Each mutation is `set_value` with `value` or `perform` with an advertised `action`. An optional `observe` uses `snapshot` or `verify` with the same target fields as those standalone commands.
+
+运行 `aleph desktop batch --session ID --request-id ID --file plan.json --json`。`--file -` 从标准输入读取。计划接受 1–16 个动作。CLI 输入字节数与 Gateway 计算的紧凑 JSON 大小均限制在 256 KiB。引用来自同一会话的快照。动作可用 `set_value` 和 `value` 设置值，或用 `perform` 和 `action` 调用已公布的原生操作。可选的 `observe` 接受 `snapshot` 或 `verify`，目标字段与相应的独立命令一致。
+
+```json
+{
+  "actions": [
+    {"element":"REF_FROM_SNAPSHOT","mutation":{"kind":"set_value","value":"ready"}},
+    {"element":"BUTTON_FROM_SNAPSHOT","mutation":{"kind":"perform","action":"AXPress"}}
+  ],
+  "observe":{"kind":"verify","pid":1234,"window_id":262340,"expect":[{"assert":"exists","title":"Saved"}]}
+}
+```
+
+Single actions and batches share one write reservation per session. Gateway checks all tokens before admitting a new batch and rechecks the native target and existing approval for every step. The first failed or uncertain step stops the remaining writes. When the provider exposes an Escape monitor, a change during an action or between steps stops further submission. The optional observation starts after every action succeeds. It has its own status, so a verification mismatch preserves the completed actions. `delivered_count` counts actions with confirmed delivery, and `results` stays in plan order. Observations whose body exceeds the cache limit or has been evicted keep their status and report `observation.recovery: "repeat_observation"`. Repeat only the snapshot or verification.
+
+单步与批次共享会话的一个写入席位。Gateway 接纳新批次前校验所有引用，每一步仍复核原生目标并走原有审批。首个失败或交付未知的步骤会停止后续写入。提供器支持 Escape 监听时，动作执行期间或两步之间的 Escape 会阻止后续提交。所有动作成功后才发起末尾观察。观察独立结算，验证失败时仍保留已完成动作。`delivered_count` 统计已确认交付，`results` 按计划顺序返回。观察正文超出缓存上限或被回收后，回执仍保留观察状态，并返回 `observation.recovery: "repeat_observation"`。此时仅重新执行快照或验证。
+
+Reusing an ID with the same payload returns its existing receipt. A different payload with that ID produces `request_conflict`. After a lost reply, query the original ID and inspect the original target if delivery remains unknown. / 相同请求 ID 与载荷返回原回执。相同 ID 携带不同载荷会返回 `request_conflict`。回包丢失后查询原 ID，交付结果仍未知时检查原目标。
 
 Display capture passes the selected display ID through `ScreenCapability`. Window capture requires the window ID and owner PID. Providers without owner-checked capture report `window_scope_unsupported`. PID-scoped `desktop_gui_locate` uses an exact or uniquely attributable window for OCR and reports ambiguous window IDs when a choice is required. OCR coordinates use the captured window's origin and backing scale. Exact-window verification uses the Windows UI Automation window tree. Providers without this observation return `window_scope_unsupported`.
 
