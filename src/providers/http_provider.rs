@@ -554,6 +554,14 @@ impl HttpProvider {
         .await;
 
         let request = self.adapter.build_request(&final_payload, &self.config)?;
+        let observer = capture_observer();
+        let model = observer.as_ref().and_then(|_| {
+            let model = final_payload
+                .model
+                .as_deref()
+                .unwrap_or_else(|| self.config.default_model());
+            self.adapter.dispatched_model(model, &self.config, &request)
+        });
         // Cheap clone of the outgoing request (the json body is `Bytes`, so
         // `try_clone` is an Arc bump, not a deep copy) so a provider HTTP
         // rejection can log the exact body that was rejected — the only way to
@@ -617,14 +625,6 @@ impl HttpProvider {
                 return Err(e);
             }
         };
-        let observer = capture_observer();
-        let model = observer.as_ref().map(|_| {
-            let model = payload
-                .model
-                .as_deref()
-                .unwrap_or_else(|| self.config.default_model());
-            self.adapter.wire_model(model, &self.config).into_owned()
-        });
         let mut attempt = AttemptCollector {
             collector: DeltaCollector::new(),
             observer,

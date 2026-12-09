@@ -115,6 +115,17 @@ pub(crate) fn parse_chat_sse_event(
             reasoning_included_in_output: true,
             reported_model: v.get("model").and_then(|v| v.as_str()).map(str::to_owned),
         })));
+    } else if v
+        .pointer("/choices/0/delta/role")
+        .and_then(|role| role.as_str())
+        == Some("assistant")
+    {
+        if let Some(model) = v.get("model").and_then(|value| value.as_str()) {
+            out.push_back(Ok(ProviderDelta::UsageUpdate(UsageUpdate {
+                reported_model: Some(model.to_owned()),
+                ..UsageUpdate::default()
+            })));
+        }
     }
 
     let choice = match v.get("choices").and_then(|c| c.get(0)) {
