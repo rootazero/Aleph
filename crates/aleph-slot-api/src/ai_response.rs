@@ -193,6 +193,7 @@ impl TokenCost {
 #[derive(Debug, Clone, Default)]
 pub struct TokenUsage {
     pub input_tokens: u32,
+    /// Total generated tokens, including any separately reported reasoning.
     pub output_tokens: u32,
     pub cache_read_tokens: Option<u32>,
     /// Anthropic `cache_creation_input_tokens`: tokens written *into* the
@@ -265,31 +266,136 @@ impl TokenUsage {
             .saturating_add(u64::from(self.cache_creation_tokens.unwrap_or(0)))
     }
 
-    /// Tokens occupying the model's context window as of this call: the full
-    /// prompt actually sent ([`Self::prompt_tokens_total`]) plus the tokens
-    /// generated on this call (which join the context for the next turn).
-    ///
-    /// Reasoning/thinking tokens are folded in without double-counting:
-    ///
-    /// * OpenAI/Anthropic report them as part of `output_tokens` already.
-    /// * Gemini reports `thoughtsTokenCount` disjoint from `candidatesTokenCount`,
-    ///   so when thinking exceeds output we add the excess on top.
-    ///
-    /// Provider-aware via `prompt_tokens_total` — no cache double-count. This
-    /// is the display-gauge numerator (current occupancy), distinct from the
-    /// run-cumulative token counters.
+    /// Full prompt plus total generated tokens for this request. This is the
+    /// current context occupancy, independent of the run's accumulated usage.
     #[must_use]
     pub fn context_occupancy_tokens(&self) -> u64 {
-        let prompt = self.prompt_tokens_total();
-        let output = u64::from(self.output_tokens);
-        let thinking = u64::from(self.thinking_tokens.unwrap_or(0));
-        // Avoid double-counting reasoning that is already inside output.
-        let generated = if thinking > output {
-            output.saturating_add(thinking)
-        } else {
+        self.prompt_tokens_total()
+            .saturating_add(u64::from(self.output_tokens))
+    }
+}
+
+/// A presence-aware usage observation.
+///
+/// Providers report token counters across several frames, and the *presence* of
+/// a field carries meaning that a plain number cannot:
+///
+/// * an absent field means "not reported (yet)" — keep whatever the same
+///   attempt already observed;
+/// * an explicit zero means "reported, and it is zero" — it replaces the
+///   earlier value.
+///
+/// A single merged [`TokenUsage`] cannot express that difference (its
+/// counters are plain `u32`s and its optional fields collapse "absent" and
+/// "zero" into the same `None`/`Some(0)` split only by accident), so the
+/// protocol adapters report [`UsageUpdate`] observations and the consumer
+/// merges them.
+///
+/// The reasoning accounting is stated explicitly rather than inferred:
+/// OpenAI, Anthropic and DeepSeek count reasoning *inside* their output
+/// counter, while Gemini reports `thoughtsTokenCount` disjoint from
+/// `candidatesTokenCount`. Inferring that from magnitudes (the old
+/// heuristic) mis-bills whichever provider happens to think harder than it
+/// speaks.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UsageUpdate {
+    /// Prompt tokens exactly as reported by the provider.
+    pub input_tokens: Option<u32>,
+    /// Whether the provider's prompt counter includes its cache-read tokens.
+    pub input_includes_cache_read: bool,
+    /// Output tokens exactly as the provider reported them.
+    pub output_tokens: Option<u32>,
+    /// Prompt tokens served from the provider's cache.
+    pub cache_read_tokens: Option<u32>,
+    /// Prompt tokens written into the provider's cache.
+    pub cache_creation_tokens: Option<u32>,
+    /// Reasoning / thinking tokens (Gemini `thoughtsTokenCount`, OpenAI
+    /// `completion_tokens_details.reasoning_tokens`).
+    pub thinking_tokens: Option<u32>,
+    /// `true` when the provider's output counter already contains the
+    /// reasoning tokens (OpenAI, Anthropic, DeepSeek); `false` when the
+    /// reasoning counter is disjoint from it (Gemini).
+    pub reasoning_included_in_output: bool,
+}
+
+impl UsageUpdate {
+    /// Fold a later observation into this one, field by field.
+    ///
+    /// A field the later observation actually reported replaces the earlier
+    /// value — including an explicit zero, which is a reported value and not
+    /// an absence. A field it did not report leaves the earlier value alone.
+    ///
+    /// The reasoning accounting is adopted only together with an output or
+    /// thinking counter: a cache-only frame must not reset it, and neither
+    /// must an observation that carries no usage at all.
+    pub fn merge(&mut self, next: Self) {
+        if next.input_tokens.is_some() {
+            self.input_tokens = next.input_tokens;
+            self.input_includes_cache_read = next.input_includes_cache_read;
+        }
+        if next.output_tokens.is_some() {
+            self.output_tokens = next.output_tokens;
+        }
+        if next.cache_read_tokens.is_some() {
+            self.cache_read_tokens = next.cache_read_tokens;
+        }
+        if next.cache_creation_tokens.is_some() {
+            self.cache_creation_tokens = next.cache_creation_tokens;
+        }
+        if next.thinking_tokens.is_some() {
+            self.thinking_tokens = next.thinking_tokens;
+        }
+        if next.output_tokens.is_some() || next.thinking_tokens.is_some() {
+            self.reasoning_included_in_output = next.reasoning_included_in_output;
+        }
+    }
+
+    /// The normalized usage this observation (and everything merged into it)
+    /// describes.
+    ///
+    /// `output_tokens` in the result is the **total generated** count: for a
+    /// protocol whose reasoning counter is disjoint from the output counter
+    /// (Gemini) the reasoning tokens are added, for one that folds them into
+    /// it (OpenAI, Anthropic) they are not. The reasoning detail itself stays
+    /// available in `thinking_tokens`.
+    #[must_use]
+    pub fn token_usage(&self) -> TokenUsage {
+        let output = self.output_tokens.unwrap_or(0);
+        let thinking = self.thinking_tokens.unwrap_or(0);
+        let output_tokens = if self.reasoning_included_in_output {
             output
+        } else {
+            output.saturating_add(thinking)
         };
-        prompt.saturating_add(generated)
+        let input = self.input_tokens.unwrap_or(0);
+        let input_tokens = if self.input_includes_cache_read {
+            input.saturating_sub(self.cache_read_tokens.unwrap_or(0))
+        } else {
+            input
+        };
+        TokenUsage {
+            input_tokens,
+            output_tokens,
+            cache_read_tokens: self.cache_read_tokens,
+            cache_creation_tokens: self.cache_creation_tokens,
+            thinking_tokens: self.thinking_tokens,
+            cost: None,
+        }
+    }
+
+    /// Adapt a normalized legacy delta. Its required zero-valued input and
+    /// output counters mean no update, as in the original delta merge contract.
+    #[must_use]
+    pub fn from_legacy(usage: &TokenUsage) -> Self {
+        Self {
+            input_tokens: (usage.input_tokens != 0).then_some(usage.input_tokens),
+            input_includes_cache_read: false,
+            output_tokens: (usage.output_tokens != 0).then_some(usage.output_tokens),
+            cache_read_tokens: usage.cache_read_tokens,
+            cache_creation_tokens: usage.cache_creation_tokens,
+            thinking_tokens: usage.thinking_tokens,
+            reasoning_included_in_output: true,
+        }
     }
 }
 
@@ -527,17 +633,13 @@ mod tests {
     }
 
     #[test]
-    fn context_occupancy_adds_disjoint_gemini_thinking() {
-        // Gemini shape: thoughtsTokenCount is disjoint from candidatesTokenCount.
+    fn context_occupancy_counts_normalized_gemini_output() {
         let u = TokenUsage {
             input_tokens: 100,
-            output_tokens: 5,
-            cache_read_tokens: None,
-            cache_creation_tokens: None,
+            output_tokens: 105,
             thinking_tokens: Some(100),
-            cost: None,
+            ..Default::default()
         };
-        // prompt 100 + output 5 + disjoint thinking 100 = 205
         assert_eq!(u.context_occupancy_tokens(), 205);
     }
 
@@ -567,5 +669,158 @@ mod tests {
             cost: None,
         };
         assert_eq!(u.context_occupancy_tokens(), 140);
+    }
+
+    // ── UsageUpdate: presence-aware merge semantics ─────────────────────────
+
+    /// Gemini reports `thoughtsTokenCount` disjoint from `candidatesTokenCount`.
+    /// The prompt is 1000, the visible output 120 and the reasoning 80, so the
+    /// call occupies 1200 context tokens (the reasoning joins the context).
+    #[test]
+    fn gemini_disjoint_reasoning_occupies_prompt_plus_generated() {
+        let update = UsageUpdate {
+            input_tokens: Some(1_000),
+            input_includes_cache_read: true,
+            output_tokens: Some(120),
+            cache_read_tokens: None,
+            cache_creation_tokens: None,
+            thinking_tokens: Some(80),
+            reasoning_included_in_output: false,
+        };
+        let usage = update.token_usage();
+        assert_eq!(
+            usage.output_tokens, 200,
+            "total generated = visible + reasoning"
+        );
+        assert_eq!(usage.thinking_tokens, Some(80));
+        assert_eq!(usage.context_occupancy_tokens(), 1200);
+    }
+
+    /// OpenAI counts reasoning *inside* `completion_tokens`: the same 1000/120/80
+    /// shape occupies 1120 context tokens, not 1200.
+    #[test]
+    fn openai_included_reasoning_occupies_prompt_plus_output_only() {
+        let update = UsageUpdate {
+            input_tokens: Some(1_000),
+            input_includes_cache_read: true,
+            output_tokens: Some(120),
+            cache_read_tokens: None,
+            cache_creation_tokens: None,
+            thinking_tokens: Some(80),
+            reasoning_included_in_output: true,
+        };
+        let usage = update.token_usage();
+        assert_eq!(
+            usage.output_tokens, 120,
+            "reasoning is already inside the output"
+        );
+        assert_eq!(usage.thinking_tokens, Some(80));
+        assert_eq!(usage.context_occupancy_tokens(), 1120);
+    }
+
+    /// A later observation replaces only the fields it actually reported; an
+    /// explicit zero is a reported value, an absent field is not.
+    #[test]
+    fn merge_keeps_absent_fields_and_honours_explicit_zero() {
+        let mut acc = UsageUpdate {
+            input_tokens: Some(42),
+            input_includes_cache_read: false,
+            output_tokens: Some(12),
+            cache_read_tokens: None,
+            cache_creation_tokens: None,
+            thinking_tokens: None,
+            reasoning_included_in_output: false,
+        };
+        acc.merge(UsageUpdate {
+            input_tokens: None,
+            output_tokens: Some(0),
+            ..Default::default()
+        });
+        assert_eq!(acc.input_tokens, Some(42), "input was not reported again");
+        assert_eq!(
+            acc.output_tokens,
+            Some(0),
+            "explicit zero replaces the old value"
+        );
+        assert_eq!(
+            acc.cache_read_tokens, None,
+            "absent cache field stays absent"
+        );
+        let usage = acc.token_usage();
+        assert_eq!(usage.input_tokens, 42);
+        assert_eq!(usage.output_tokens, 0);
+        assert_eq!(usage.cache_read_tokens, None);
+    }
+
+    /// Candidates and thoughts arriving on distinct frames still add up to the
+    /// full generated count.
+    #[test]
+    fn merge_across_frames_yields_total_generated() {
+        let mut acc = UsageUpdate {
+            input_tokens: Some(1_000),
+            input_includes_cache_read: true,
+            output_tokens: Some(120),
+            ..Default::default()
+        };
+        acc.merge(UsageUpdate {
+            cache_read_tokens: Some(400),
+            thinking_tokens: Some(80),
+            ..Default::default()
+        });
+        let usage = acc.token_usage();
+        assert_eq!(usage.input_tokens, 600);
+        assert_eq!(usage.cache_read_tokens, Some(400));
+        assert_eq!(usage.output_tokens, 200);
+        assert_eq!(usage.context_occupancy_tokens(), 1200);
+    }
+
+    /// The reasoning accounting is adopted with the observation that carries
+    /// an output or thinking counter, and never by a cache-only frame.
+    #[test]
+    fn merge_keeps_reasoning_accounting_until_a_counter_arrives() {
+        let mut acc = UsageUpdate {
+            input_tokens: Some(10),
+            input_includes_cache_read: false,
+            output_tokens: Some(20),
+            cache_read_tokens: None,
+            cache_creation_tokens: None,
+            thinking_tokens: None,
+            reasoning_included_in_output: true,
+        };
+        acc.merge(UsageUpdate {
+            cache_read_tokens: Some(5),
+            ..Default::default()
+        });
+        assert!(acc.reasoning_included_in_output);
+        acc.merge(UsageUpdate {
+            output_tokens: Some(30),
+            reasoning_included_in_output: false,
+            ..Default::default()
+        });
+        assert!(!acc.reasoning_included_in_output);
+    }
+
+    /// Missing counters stay zero instead of being invented, and the generated
+    /// sum saturates instead of wrapping.
+    #[test]
+    fn missing_counters_and_overflow_are_safe() {
+        let empty = UsageUpdate::default();
+        let usage = empty.token_usage();
+        assert_eq!(usage.input_tokens, 0);
+        assert_eq!(usage.output_tokens, 0);
+        assert_eq!(usage.cache_read_tokens, None);
+
+        let huge = UsageUpdate {
+            input_tokens: Some(u32::MAX),
+            input_includes_cache_read: false,
+            output_tokens: Some(u32::MAX),
+            cache_read_tokens: Some(u32::MAX),
+            cache_creation_tokens: None,
+            thinking_tokens: Some(u32::MAX),
+            reasoning_included_in_output: false,
+        };
+        let usage = huge.token_usage();
+        assert_eq!(usage.output_tokens, u32::MAX, "saturating, never wrapping");
+        assert_eq!(usage.context_occupancy_tokens(), u64::from(u32::MAX) * 3);
     }
 }

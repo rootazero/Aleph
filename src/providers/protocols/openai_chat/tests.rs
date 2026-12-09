@@ -35,7 +35,8 @@ fn openai_chat_usage_deserializes_cache_and_reasoning_tokens() {
     let usage_delta = collected
         .iter()
         .find_map(|res| match res {
-            Ok(crate::providers::ProviderDelta::Usage(u)) => Some(u),
+            Ok(crate::providers::ProviderDelta::UsageUpdate(u)) => Some(u.token_usage()),
+            Ok(crate::providers::ProviderDelta::Usage(u)) => Some(u.clone()),
             _ => None,
         })
         .expect("expected a ProviderDelta::Usage emission");
@@ -70,7 +71,8 @@ fn openai_chat_usage_does_not_double_count_cached_prompt_tokens() {
     let usage = collected
         .iter()
         .find_map(|res| match res {
-            Ok(crate::providers::ProviderDelta::Usage(u)) => Some(u),
+            Ok(crate::providers::ProviderDelta::UsageUpdate(u)) => Some(u.token_usage()),
+            Ok(crate::providers::ProviderDelta::Usage(u)) => Some(u.clone()),
             _ => None,
         })
         .expect("usage delta should be emitted");
@@ -96,7 +98,8 @@ fn openai_chat_usage_clamps_inconsistent_cached_over_prompt() {
     let usage = collected
         .iter()
         .find_map(|res| match res {
-            Ok(crate::providers::ProviderDelta::Usage(u)) => Some(u),
+            Ok(crate::providers::ProviderDelta::UsageUpdate(u)) => Some(u.token_usage()),
+            Ok(crate::providers::ProviderDelta::Usage(u)) => Some(u.clone()),
             _ => None,
         })
         .expect("usage delta should be emitted");
@@ -116,7 +119,8 @@ fn openai_chat_usage_handles_missing_details() {
     let usage_delta = collected
         .iter()
         .find_map(|res| match res {
-            Ok(crate::providers::ProviderDelta::Usage(u)) => Some(u),
+            Ok(crate::providers::ProviderDelta::UsageUpdate(u)) => Some(u.token_usage()),
+            Ok(crate::providers::ProviderDelta::Usage(u)) => Some(u.clone()),
             _ => None,
         })
         .expect("usage delta must still be emitted with legacy-shaped payload");
@@ -143,7 +147,8 @@ fn openai_chat_usage_reads_deepseek_top_level_cache_hit_field() {
     let usage = collected
         .iter()
         .find_map(|res| match res {
-            Ok(crate::providers::ProviderDelta::Usage(u)) => Some(u),
+            Ok(crate::providers::ProviderDelta::UsageUpdate(u)) => Some(u.token_usage()),
+            Ok(crate::providers::ProviderDelta::Usage(u)) => Some(u.clone()),
             _ => None,
         })
         .expect("usage delta should be emitted for DeepSeek-shaped payload");
@@ -169,7 +174,8 @@ fn openai_chat_usage_prefers_openai_nested_over_deepseek_top_level() {
     let usage = collected
         .iter()
         .find_map(|res| match res {
-            Ok(crate::providers::ProviderDelta::Usage(u)) => Some(u),
+            Ok(crate::providers::ProviderDelta::UsageUpdate(u)) => Some(u.token_usage()),
+            Ok(crate::providers::ProviderDelta::Usage(u)) => Some(u.clone()),
             _ => None,
         })
         .expect("usage delta should be emitted");
@@ -1116,9 +1122,15 @@ fn test_parse_sse_finish_reason_stop() {
     // Should emit Usage then Done(EndTurn)
     let events: Vec<ProviderDelta> = pending.drain(..).map(|r| r.unwrap()).collect();
     assert_eq!(events.len(), 2);
-    assert!(
-        matches!(&events[0], ProviderDelta::Usage(u) if u.input_tokens == 10 && u.output_tokens == 5)
-    );
+    let (input, output) = match &events[0] {
+        ProviderDelta::Usage(u) => (u.input_tokens, u.output_tokens),
+        ProviderDelta::UsageUpdate(u) => {
+            let u = u.token_usage();
+            (u.input_tokens, u.output_tokens)
+        }
+        other => panic!("expected a usage delta, got {other:?}"),
+    };
+    assert!(input == 10 && output == 5);
     assert!(matches!(
         &events[1],
         ProviderDelta::Done(StopReason::EndTurn)
@@ -1992,7 +2004,8 @@ fn parse_sse_usage_from_choices_empty_chunk() {
     let usage = out
         .iter()
         .find_map(|r| match r {
-            Ok(ProviderDelta::Usage(u)) => Some(u),
+            Ok(ProviderDelta::UsageUpdate(u)) => Some(u.token_usage()),
+            Ok(ProviderDelta::Usage(u)) => Some(u.clone()),
             _ => None,
         })
         .expect("usage must be parsed even when choices is empty");
@@ -2010,7 +2023,10 @@ fn parse_sse_null_usage_emits_no_delta() {
     parse_chat_sse_event(data, &mut tracker, &mut out);
 
     assert!(
-        !out.iter().any(|r| matches!(r, Ok(ProviderDelta::Usage(_)))),
+        !out.iter().any(|r| matches!(
+            r,
+            Ok(ProviderDelta::Usage(_) | ProviderDelta::UsageUpdate(_))
+        )),
         "null usage must not emit a Usage delta"
     );
     assert!(
@@ -2057,7 +2073,10 @@ fn defer_done_releases_done_after_separate_usage_chunk() {
     assert!(deferred.is_none(), "deferred Done released");
     // Done must remain the LAST element so the Done-is-final contract holds.
     assert!(matches!(pending.back(), Some(Ok(ProviderDelta::Done(_)))));
-    assert!(matches!(pending.front(), Some(Ok(ProviderDelta::Usage(_)))));
+    assert!(matches!(
+        pending.front(),
+        Some(Ok(ProviderDelta::Usage(_) | ProviderDelta::UsageUpdate(_)))
+    ));
 }
 
 #[test]
@@ -2157,4 +2176,78 @@ fn defer_done_still_holds_a_done_that_followed_a_fault() {
     );
     assert!(deferred.is_some(), "Done still held for the usage chunk");
     assert!(pending.is_empty());
+}
+
+// ── Task 1 · normalized counter semantics ──────────────────────────────────
+
+/// OpenAI counts reasoning *inside* `completion_tokens`: the same
+/// 1000 prompt / 120 completion / 80 reasoning shape occupies 1120 context
+/// tokens — not the 1200 a disjoint counter (Gemini) would occupy.
+#[test]
+fn openai_chat_reasoning_detail_stays_inside_the_output_counter() {
+    let json_line = r#"{"id":"chatcmpl-x","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":1000,"completion_tokens":120,"total_tokens":1120,"completion_tokens_details":{"reasoning_tokens":80}}}"#;
+
+    let mut collected: std::collections::VecDeque<
+        crate::providers::Result<crate::providers::ProviderDelta>,
+    > = Default::default();
+    let mut tracker = IndexIdTracker::default();
+    parse_chat_sse_event(json_line, &mut tracker, &mut collected);
+
+    let usage = collected
+        .iter()
+        .find_map(|res| match res {
+            Ok(crate::providers::ProviderDelta::UsageUpdate(u)) => Some(u.token_usage()),
+            Ok(crate::providers::ProviderDelta::Usage(u)) => Some(u.clone()),
+            _ => None,
+        })
+        .expect("usage delta should be emitted");
+    assert_eq!(
+        usage.output_tokens, 120,
+        "reasoning is already inside the output"
+    );
+    assert_eq!(usage.thinking_tokens, Some(80));
+    assert_eq!(usage.context_occupancy_tokens(), 1120);
+}
+
+/// The same numbers on the Gemini protocol occupy 1200 context tokens. The
+/// two protocols report the same magnitudes with different meanings, so the
+/// difference has to come from the protocol, never from the magnitudes.
+#[test]
+fn identical_magnitudes_occupy_differently_per_protocol() {
+    let mut gemini_out = VecDeque::new();
+    let mut fc = 0u64;
+    let gemini = r#"{"candidates":[{"content":{"parts":[{"text":"done"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":1000,"candidatesTokenCount":120,"thoughtsTokenCount":80}}"#;
+    crate::providers::protocols::gemini::sse::parse_gemini_sse_chunk(
+        gemini,
+        &mut fc,
+        &mut gemini_out,
+    );
+    let gemini_usage = gemini_out
+        .iter()
+        .find_map(|d| match d {
+            Ok(crate::providers::ProviderDelta::UsageUpdate(u)) => Some(u.token_usage()),
+            Ok(crate::providers::ProviderDelta::Usage(u)) => Some(u.clone()),
+            _ => None,
+        })
+        .expect("gemini usage delta");
+
+    let mut chat_out: std::collections::VecDeque<
+        crate::providers::Result<crate::providers::ProviderDelta>,
+    > = Default::default();
+    let mut tracker = IndexIdTracker::default();
+    let chat = r#"{"id":"chatcmpl-x","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":1000,"completion_tokens":120,"total_tokens":1120,"completion_tokens_details":{"reasoning_tokens":80}}}"#;
+    parse_chat_sse_event(chat, &mut tracker, &mut chat_out);
+    let chat_usage = chat_out
+        .iter()
+        .find_map(|res| match res {
+            Ok(crate::providers::ProviderDelta::UsageUpdate(u)) => Some(u.token_usage()),
+            Ok(crate::providers::ProviderDelta::Usage(u)) => Some(u.clone()),
+            _ => None,
+        })
+        .expect("openai usage delta");
+
+    assert_eq!(gemini_usage.output_tokens, 200);
+    assert_eq!(chat_usage.output_tokens, 120);
+    assert_eq!(gemini_usage.context_occupancy_tokens(), 1200);
+    assert_eq!(chat_usage.context_occupancy_tokens(), 1120);
 }

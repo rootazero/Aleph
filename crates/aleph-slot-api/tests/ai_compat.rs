@@ -107,6 +107,9 @@ fn delta_facts(delta: &ProviderDelta) -> Value {
         ProviderDelta::ToolCallArgsComplete { id, arguments } => json!(["complete", id, arguments]),
         ProviderDelta::ToolCallEnd { id } => json!(["end", id]),
         ProviderDelta::Usage(usage) => json!(["usage", usage_facts(usage)]),
+        ProviderDelta::UsageUpdate(update) => {
+            json!(["usage", usage_facts(&update.token_usage())])
+        }
         ProviderDelta::Done(reason) => json!(["done", format!("{reason:?}")]),
         ProviderDelta::Error(error) => json!(["error", error]),
     }
@@ -304,7 +307,7 @@ fn default_streaming_replays_ordered_full_response_without_losing_diagnostics() 
         stop_reason: StopReason::ToolUse,
         usage: Some(TokenUsage {
             input_tokens: 10,
-            output_tokens: 3,
+            output_tokens: 11,
             cache_read_tokens: Some(30),
             cache_creation_tokens: Some(2),
             thinking_tokens: Some(8),
@@ -324,7 +327,7 @@ fn default_streaming_replays_ordered_full_response_without_losing_diagnostics() 
     );
     assert_eq!(usage.prompt_tokens_total(), 42);
     assert_eq!(usage.context_occupancy_tokens(), 53);
-    assert!((usage.cost.as_ref().unwrap().calculate(usage) - 0.000032).abs() < 1e-12);
+    assert!((usage.cost.as_ref().unwrap().calculate(usage) - 0.000064).abs() < 1e-12);
     let expected_facts = response_facts(&expected);
     let provider: Box<dyn AiProviderContract> = Box::new(Reply(expected));
     let events = Mutex::new(Vec::new());

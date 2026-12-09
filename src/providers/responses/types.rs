@@ -265,9 +265,9 @@ pub struct ContentPart {
 /// Token usage information
 #[derive(Debug, Deserialize)]
 pub struct UsageInfo {
-    pub input_tokens: u32,
-    pub output_tokens: u32,
-    pub total_tokens: u32,
+    pub input_tokens: Option<u32>,
+    pub output_tokens: Option<u32>,
+    pub total_tokens: Option<u32>,
     /// Breakdown of input tokens (`cache_read`).
     #[serde(default)]
     pub input_tokens_details: Option<ResponsesInputTokensDetails>,

@@ -3,12 +3,30 @@
 use std::collections::VecDeque;
 
 use crate::error::Result;
-use crate::providers::adapter::{StopReason, TokenUsage};
+use crate::providers::adapter::{StopReason, UsageUpdate};
 use crate::providers::delta::IndexIdTracker;
 use crate::providers::delta::ProviderDelta;
 use tracing::{info, warn};
 
 use super::ToolNameMap;
+
+fn usage_update(usage: &serde_json::Value) -> ProviderDelta {
+    let count = |key| {
+        usage
+            .get(key)
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|n| n.try_into().ok())
+    };
+    ProviderDelta::UsageUpdate(UsageUpdate {
+        input_tokens: count("input_tokens"),
+        output_tokens: count("output_tokens"),
+        cache_read_tokens: count("cache_read_input_tokens"),
+        cache_creation_tokens: count("cache_creation_input_tokens"),
+        reasoning_included_in_output: true,
+        ..Default::default()
+    })
+}
+
 // rust-doctor-disable-next-line high-cyclomatic-complexity
 pub(crate) fn parse_anthropic_sse_event(
     data: &str,
@@ -140,27 +158,7 @@ pub(crate) fn parse_anthropic_sse_event(
 
             // Extract usage (output_tokens for the delta portion)
             if let Some(usage) = v.get("usage") {
-                let output = usage
-                    .get("output_tokens")
-                    .and_then(|t| t.as_u64())
-                    .and_then(|t| t.try_into().ok())
-                    .unwrap_or(0);
-                let cache_read = usage
-                    .get("cache_read_input_tokens")
-                    .and_then(|t| t.as_u64())
-                    .and_then(|t| t.try_into().ok());
-                let cache_creation = usage
-                    .get("cache_creation_input_tokens")
-                    .and_then(|t| t.as_u64())
-                    .and_then(|t| t.try_into().ok());
-                out.push_back(Ok(ProviderDelta::Usage(TokenUsage {
-                    input_tokens: 0,
-                    output_tokens: output,
-                    cache_read_tokens: cache_read,
-                    cache_creation_tokens: cache_creation,
-                    thinking_tokens: None,
-                    cost: None,
-                })));
+                out.push_back(Ok(usage_update(usage)));
             }
 
             if let Some(reason) = stop_reason {
@@ -214,31 +212,8 @@ pub(crate) fn parse_anthropic_sse_event(
                     );
                 }
             }
-            // Extract initial usage: input_tokens, cache_read_input_tokens,
-            // and cache_creation_input_tokens are only present here, not in
-            // message_delta.
             if let Some(usage) = v.get("message").and_then(|m| m.get("usage")) {
-                let input = usage
-                    .get("input_tokens")
-                    .and_then(|t| t.as_u64())
-                    .and_then(|t| t.try_into().ok())
-                    .unwrap_or(0);
-                let cache_read = usage
-                    .get("cache_read_input_tokens")
-                    .and_then(|t| t.as_u64())
-                    .and_then(|t| t.try_into().ok());
-                let cache_creation = usage
-                    .get("cache_creation_input_tokens")
-                    .and_then(|t| t.as_u64())
-                    .and_then(|t| t.try_into().ok());
-                out.push_back(Ok(ProviderDelta::Usage(TokenUsage {
-                    input_tokens: input,
-                    output_tokens: 0,
-                    cache_read_tokens: cache_read,
-                    cache_creation_tokens: cache_creation,
-                    thinking_tokens: None,
-                    cost: None,
-                })));
+                out.push_back(Ok(usage_update(usage)));
             }
         }
 
@@ -446,14 +421,66 @@ mod tests {
         let data = r#"{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":42}}"#;
         let deltas = parse(data);
 
-        let usage = deltas.iter().find(|d| matches!(d, ProviderDelta::Usage(_)));
-        assert!(matches!(
-            usage,
-            Some(ProviderDelta::Usage(TokenUsage {
-                output_tokens: 42,
-                ..
-            }))
-        ));
+        let usage = deltas.iter().find_map(|d| match d {
+            ProviderDelta::Usage(u) => Some(u.clone()),
+            ProviderDelta::UsageUpdate(u) => Some(u.token_usage()),
+            _ => None,
+        });
+        assert!(
+            usage.as_ref().is_some_and(|u| u.output_tokens == 42),
+            "expected an output_tokens=42 usage delta, got {usage:?}"
+        );
+    }
+
+    // ── Task 1: presence-aware usage across frames ──────────────────────────
+
+    /// Anthropic splits its counters over the frames: `message_start` carries
+    /// the prompt and the cache counters, `message_delta` the generated
+    /// tokens. The merged observation keeps every counter that was reported
+    /// and stays absent for the ones that were not.
+    #[test]
+    fn message_start_and_message_delta_merge_into_one_observation() {
+        let events = [
+            r#"{"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","content":[],"model":"claude-3-5-sonnet","stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":1000,"output_tokens":0,"cache_read_input_tokens":80,"cache_creation_input_tokens":30}}}"#,
+            r#"{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":120}}"#,
+        ];
+        let deltas = parse_sequence(&events);
+
+        let mut collector = crate::providers::delta::DeltaCollector::new();
+        for delta in deltas {
+            collector.push(delta);
+        }
+        let usage = collector.finish().usage.expect("usage must be reported");
+
+        assert_eq!(usage.input_tokens, 1000);
+        assert_eq!(usage.output_tokens, 120);
+        assert_eq!(usage.cache_read_tokens, Some(80));
+        assert_eq!(usage.cache_creation_tokens, Some(30));
+        // Anthropic folds its reasoning into the output counter and reports no
+        // separate detail, so the generated total is the output counter.
+        assert_eq!(usage.thinking_tokens, None);
+        assert_eq!(usage.prompt_tokens_total(), 1000 + 80 + 30);
+        assert_eq!(usage.context_occupancy_tokens(), 1000 + 80 + 30 + 120);
+    }
+
+    /// A frame that reports no usage counter at all must not zero out the
+    /// counters an earlier frame reported.
+    #[test]
+    fn a_frame_without_usage_leaves_the_earlier_counters_alone() {
+        let events = [
+            r#"{"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","content":[],"model":"claude-3-5-sonnet","stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":1000,"output_tokens":0,"cache_read_input_tokens":80}}}"#,
+            r#"{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null}}"#,
+        ];
+        let deltas = parse_sequence(&events);
+
+        let mut collector = crate::providers::delta::DeltaCollector::new();
+        for delta in deltas {
+            collector.push(delta);
+        }
+        let usage = collector.finish().usage.expect("usage must be reported");
+
+        assert_eq!(usage.input_tokens, 1000);
+        assert_eq!(usage.cache_read_tokens, Some(80));
     }
 
     // ── Test 7: content_block_stop does not emit ToolCallEnd for text blocks ─
@@ -479,7 +506,8 @@ mod tests {
         let deltas = parse(data);
 
         let usage = deltas.iter().find_map(|d| match d {
-            ProviderDelta::Usage(u) => Some(u),
+            ProviderDelta::Usage(u) => Some(u.clone()),
+            ProviderDelta::UsageUpdate(u) => Some(u.token_usage()),
             _ => None,
         });
         assert!(usage.is_some(), "expected a Usage delta from message_start");
@@ -505,7 +533,10 @@ mod tests {
         // The model never sees it: message_start still yields only its Usage.
         let deltas = parse(data);
         assert_eq!(deltas.len(), 1, "got {deltas:?}");
-        assert!(matches!(deltas[0], ProviderDelta::Usage(_)));
+        assert!(matches!(
+            deltas[0],
+            ProviderDelta::Usage(_) | ProviderDelta::UsageUpdate(_)
+        ));
 
         // With the header every response carries the array, usually empty;
         // without it the field is absent. Neither is worth a log line.
@@ -524,7 +555,8 @@ mod tests {
         let deltas = parse(data);
 
         let usage = deltas.iter().find_map(|d| match d {
-            ProviderDelta::Usage(u) => Some(u),
+            ProviderDelta::Usage(u) => Some(u.clone()),
+            ProviderDelta::UsageUpdate(u) => Some(u.token_usage()),
             _ => None,
         });
         assert!(usage.is_some(), "expected a Usage delta from message_delta");

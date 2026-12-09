@@ -101,6 +101,7 @@ pub(crate) fn effective_fallback_names(
 ///
 /// * [`has_emitted`](Self::has_emitted) — did any **content** delta pass?
 ///   Bookkeeping-only deltas ([`Usage`](ProviderDelta::Usage),
+///   [`UsageUpdate`](ProviderDelta::UsageUpdate),
 ///   [`Done`](ProviderDelta::Done), [`Error`](ProviderDelta::Error)) do not
 ///   count. This is the **chain-terminal** predicate: once a candidate has
 ///   produced structural output the walk stops advancing, because a second
@@ -146,7 +147,10 @@ impl DeltaSink for EmissionGuard<'_> {
     async fn on_delta(&self, delta: &ProviderDelta) {
         if !matches!(
             delta,
-            ProviderDelta::Usage(_) | ProviderDelta::Done(_) | ProviderDelta::Error(_)
+            ProviderDelta::Usage(_)
+                | ProviderDelta::UsageUpdate(_)
+                | ProviderDelta::Done(_)
+                | ProviderDelta::Error(_)
         ) {
             self.emitted
                 .store(true, std::sync::atomic::Ordering::Relaxed);

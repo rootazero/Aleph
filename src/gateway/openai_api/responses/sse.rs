@@ -10,6 +10,7 @@
 use futures::stream::{self as fstream, BoxStream, StreamExt};
 use serde_json::{json, Value};
 
+use crate::providers::adapter::UsageUpdate;
 use crate::providers::delta::ProviderDelta;
 
 use super::super::stream as oai_stream;
@@ -44,7 +45,10 @@ struct StreamState {
     text_content: String,
     /// (id, name, `accumulated_args`)
     tool_calls: Vec<(String, String, String)>,
-    usage: Option<ResponsesUsage>,
+    /// Accumulated, presence-aware usage observation. A later observation
+    /// replaces the fields it reports (an explicit zero included) and leaves
+    /// the others alone.
+    usage: Option<UsageUpdate>,
     done: bool,
     sequence_number: u64,
 }
@@ -229,11 +233,16 @@ pub fn provider_deltas_to_responses_sse(
                             return Some((frame, state));
                         }
                         ProviderDelta::Usage(u) => {
-                            state.usage = Some(ResponsesUsage {
-                                input_tokens: u.input_tokens,
-                                output_tokens: u.output_tokens,
-                                total_tokens: u.input_tokens + u.output_tokens,
-                            });
+                            let mut acc = state.usage.take().unwrap_or_default();
+                            acc.merge(UsageUpdate::from_legacy(&u));
+                            state.usage = Some(acc);
+                            // Usage is emitted in the completed event
+                            continue;
+                        }
+                        ProviderDelta::UsageUpdate(u) => {
+                            let mut acc = state.usage.take().unwrap_or_default();
+                            acc.merge(u);
+                            state.usage = Some(acc);
                             // Usage is emitted in the completed event
                             continue;
                         }
@@ -247,7 +256,18 @@ pub fn provider_deltas_to_responses_sse(
                                         "incomplete_details": {
                                             "reason": "max_output_tokens"
                                         },
-                                        "usage": state.usage
+                                        "usage": state
+                                            .usage
+                                            .as_ref()
+                                            .map(responses_usage)
+                                            .map_or_else(
+                                                || json!({
+                                                    "input_tokens": 0,
+                                                    "output_tokens": 0,
+                                                    "total_tokens": 0
+                                                }),
+                                                |u| serde_json::to_value(u).unwrap_or(json!({})),
+                                            )
                                     });
                                     state.event("response.incomplete", data)
                                 }
@@ -280,6 +300,20 @@ pub fn provider_deltas_to_responses_sse(
         .boxed()
 }
 
+/// Project the accumulated, presence-aware usage onto the Responses wire shape.
+///
+/// `output_tokens` is the *total generated* count (reasoning included when
+/// the provider folds it into its output counter), matching what the provider
+/// itself reports on the wire.
+fn responses_usage(acc: &UsageUpdate) -> ResponsesUsage {
+    let usage = acc.token_usage();
+    ResponsesUsage {
+        input_tokens: usage.input_tokens,
+        output_tokens: usage.output_tokens,
+        total_tokens: usage.input_tokens + usage.output_tokens,
+    }
+}
+
 /// Build the `response.completed` SSE frame from accumulated state.
 fn completed_frame(state: &mut StreamState) -> String {
     // Build output items
@@ -302,7 +336,7 @@ fn completed_frame(state: &mut StreamState) -> String {
 
     let usage = state.usage.as_ref().map_or_else(
         || json!({"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}),
-        |u| serde_json::to_value(u).unwrap_or(json!({})),
+        |acc| serde_json::to_value(responses_usage(acc)).unwrap_or(json!({})),
     );
 
     let data = json!({
