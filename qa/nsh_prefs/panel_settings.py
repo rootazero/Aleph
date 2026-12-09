@@ -42,9 +42,10 @@ def exercise(args, desktop, gateway, report):
     overview = ('Settings page: Overview', '设置页：概览')
     layout = ('Settings page: Tab layout', '设置页：页签布局')
     history = ('Settings page: Session history', '设置页：会话历史')
-    move_up = ('Move Sessions up', '上移 会话')
+    moved_tab = 'sessions' if args.baseline else 'chat'
+    move_up = ('Move Sessions up', '上移 会话') if args.baseline else ('Move Chat up', '上移 对话')
     storage = desktop.storage if args.baseline else desktop.storage.with_name('tab-layouts.json')
-    move_down = ('Move Sessions down', '下移 会话')
+    move_down = ('Move Sessions down', '下移 会话') if args.baseline else ('Move Chat down', '下移 对话')
     hide = ('Hide Capabilities', '隐藏 能力')
     show = ('Show Capabilities', '显示 能力')
     hidden = lambda entry: 'aleph:capabilities' in tab_keys(entry, 'hidden')
@@ -99,9 +100,9 @@ def exercise(args, desktop, gateway, report):
         capture(desktop, pid, 'archive-tools')
         press(ax, pid, *layout)
         initial_order = tab_keys(wait_layout(storage, lambda entry: not hidden(entry)), 'order')
-        preceding = initial_order.index('aleph:sessions') - 1
+        preceding = initial_order.index(f'aleph:{moved_tab}') - 1
         if preceding < 0:
-            raise RuntimeError('The fixture requires a tab before Sessions')
+            raise RuntimeError(f'The fixture requires a tab before {moved_tab}')
         moved_order = initial_order.copy()
         moved_order[preceding:preceding + 2] = reversed(moved_order[preceding:preceding + 2])
         press(ax, pid, *move_up)
