@@ -228,6 +228,8 @@ sensitive = true
 
 | status | 含义 | 补救 |
 |--------|------|------|
+| `cold` | 已准入的 Tool-only WASM 声明可供 Agent 发现，尚未启动运行时。 / Admitted Tool-only WASM declaration available for Agent discovery before runtime startup. | 首次获准调用触发激活。 / The first admitted call activates it. |
+| `starting` | 当前 owner 正在激活。 / The current owner is activating. | 等待现有激活完成。 / Wait for the current activation. |
 | `loaded` | 活跃，capability 对模型可见（`PluginStatus::Loaded`） | — |
 | `pending` | 已 mount，但某个声明的依赖尚未到达终态（`PluginStatus::Pending { waiting_on }`：MCP manager 未接上 → `mcp:manager`；server 未完成 `initialize` → `mcp:<server_id>`）。**不因超时变 `error`**（判据 §8：「还没准备好」≠「失败了」） | `status_detail` 列出 `waiting on …`；`aleph doctor` 的 `extension/plugins-activated` 逐个点名 |
 | `disabled` | operator 关掉了（`plugins.toml`；`PluginStatus::Disabled`）。`origin: claude_cache` 详见 Runtime 模型后的 ClaudeCache 段落（默认 disabled，模型不能 `plugin_manage enable`，只能禁用）| `al plugin enable <name>` 或 Panel 插件开关（同一个 `plugins.enable` RPC，按 registry 解析 id，任何 origin 都认）；离线 `aleph-server plugin enable <name>` 同样认得 Claude Code 装的 id。`claude_cache` 行**模型不能启用**（`plugin_manage` 拒绝并给出上面的人类命令），只能禁用 |
@@ -640,6 +642,22 @@ id + 插件的可见性键；其它 skill——**用户自己写的也算**—�
 
 ---
 
+## Agent Tool Capabilities / Agent 工具能力
+
+安装包持有部署与生命周期状态，包中可独立发现和调用的 Tool 通过 Capability 契约发布。`RuntimeOwner` 把 WASM 的 Cold 声明与 Ready handler 写入 `ToolHandlerRegistry`。获批的 Pi 命令由同一个注册表发布。每条 Tool 记录携带 `PluginInstanceKey` 和逻辑名，已安装项目包的遮蔽状态随同一个注册修订发布。
+
+Packages hold deployment and lifecycle state. Independently discoverable and callable Tools are published through the Capability contract. `RuntimeOwner` writes Cold WASM declarations and Ready handlers to `ToolHandlerRegistry`. The same registry publishes approved Pi commands. Each Tool carries a `PluginInstanceKey` and logical name. Installed project package placement travels in the same registry revision.
+
+Agent 从 `ProjectionHost` 读取一个完整修订。在授权项目中，已安装的同 ID 项目包遮蔽整个全局包，包括项目包停用或没有 Tool 的情况。逻辑名冲突时保留内置工具优先和插件排序规则。一次请求共用 Agent 和 slash-skill 的名称限制，派发校验快照中的规范名与注册身份。同一 Cold owner 可以在首次调用时晋升到 Ready。重载更换注册身份后，旧请求必须重新投影。精确 selector RPC 与 mounted-only MCP face 继续使用各自的适配入口。
+
+The Agent reads one complete revision from `ProjectionHost`. An installed package shadows the whole global package with the same ID in its authorized project, including when disabled or without Tools. Logical name collisions retain builtin precedence and plugin ordering. Agent and slash-skill restrictions govern the same request names. Dispatch checks the canonical name and registration identity captured in the snapshot. A Cold owner can promote to Ready on its first call. A reload that replaces the registration requires a fresh request projection. Exact-selector RPC and the mounted-only MCP face retain their respective adapters.
+
+项目包卸载时，目录投影保留提交前的完整 Tool 与遮蔽状态，实时准入在停止时拒绝调用。卸载扫描直接检查授权项目的两个托管目录。成功后，撤销 Tool 与更新遮蔽状态在同一修订生效。若清理失败，已停止的 Tool 撤销，项目包继续遮蔽。Pi 停止准入时同步处理精确命令回执，调用前校验进程代际。
+
+During project uninstall, the catalog retains the complete pre-commit Tool and shadowing state. Live admission refuses calls as the producer stops. The uninstall scan checks both managed directories of the authorized project directly. On success, Tool withdrawal and the resulting placement take effect in one revision. If cleanup fails, stopped Tools are withdrawn and the project package continues to shadow. Pi handles the exact command receipt when closing admission and checks its process generation before dispatch.
+
+[发布 / Publication](../../src/tools/registry.rs) · [读取 / Capture](../../src/capability/projection_host.rs) · [Agent 投影 / Agent projection](../../src/gateway/execution_engine/run_loop/inner.rs) · [派发校验 / Dispatch check](../../src/tools/scoped/dispatch.rs) · [卸载 / Uninstall](../../src/extension/lifecycle.rs) · [Pi 准入 / Pi admission](../../src/gateway/native_plugin/process.rs)
+
 ## Gateway RPC 方法
 
 | 方法 | 说明 |
@@ -651,6 +669,7 @@ id + 插件的可见性键；其它 skill——**用户自己写的也算**—�
 | `plugins.enable` / `plugins.disable` | 修改所选实例的启用偏好。 / Change the selected instance's activation preference. |
 | `plugin.reload` | 预检后重载所选实例。 / Preflight and reload the selected instance. |
 | `plugins.callTool` | 调用已挂载的授权实例。 / Call an authorized, mounted instance. |
+| `plugins.callAgent` | 调用精确 selector 对应且已获批的原生 DSH Agent。 / Invoke the approved native DSH Agent selected by its exact selector. |
 | `plugin.marketplace.list` | 列出 marketplace **注册项**（name/source/type）——不是内容 |
 | `plugin.marketplace.browse` | 列出 marketplace **内容**（可选 `marketplace` / `query` 子串，匹配名称与描述）|
 | `plugin.marketplace.add` | 添加 marketplace |
@@ -1010,10 +1029,9 @@ R8/R9 的自我改进条款）。给它加 allowlist，要么自动放行模型�
 `EffectScope`；没有但能从 registry 重算 → **视图**（tool index 快照、`PLUGIN_SKILL_DIRS`、`PLUGIN_SUBAGENTS`、
 `HookExecutor`），由下一节那一个函数派生；两者都不是 → 它不该由插件写入运行时。
 
-**每次迁移之后，且只在 `after_transition()` 这一处（每个公共原语跑一次）**：`republish_plugin_projections()` +
-`sync_hooks_from_registry()` + `if let Some(face) = try_mcp_face() { face.notify_tools_list_changed() }`。
-迁移在既有的 `load_guard` 上串行。`set_plugin_enabled(true/false)`、watcher、`plugin.reload` / `hooks.reload` RPC
-都只调这四个原语——没有第五条改激活态的路。插件 id 就是 `String`（无 newtype）。
+生命周期通过 `Views::after_transition()` 同步 Hook 和派生贡献。挂载、卸载、实例重载及控制迁移共用 `publish_runtime_transition_views()`，每次只重建一次兼容 Tool 缓存。独立 watcher 更新可通过其现有入口触发刷新。迁移沿既有 `load_guard` 串行，作用域实例由 `PluginInstanceKey` 标识。
+
+`Views::after_transition()` synchronizes Hooks and derived contributions. Mount, unmount, instance reload, and control transitions share `publish_runtime_transition_views()` and perform one compatibility Tool cache rebuild per transition. Independent watcher updates retain their refresh entry point. Transitions serialize under the existing `load_guard`, and `PluginInstanceKey` identifies scoped instances.
 
 守卫：G1 census（`registrar/` `service_ops.rs` `src/extension/loader.rs` `src/memory/extensions/` 里产生运行时副作用的
 `pub fn` 必须返回 `Disposer`）· G2 往返（夹具插件覆盖六种效果，`mount` → 六面快照 → `unmount` → 快照 == mount 前）·
@@ -1021,14 +1039,14 @@ G3（`publishing_plugin_projections_has_exactly_one_author` 改钉 `lifecycle.rs
 
 ## 进程级投影的单一咽喉（`projection.rs`）
 
-一个插件不只活在 `PluginRegistry` 里。加载它会把它**发布**到四个活得比任何单次调用都久的面：
+插件加载后由各生产者发布和派生以下视图。 / Loading a plugin publishes and derives the following views through their respective producers.
 
 | 投影面 | 谁读它 |
 |--------|--------|
 | `utils::paths::PLUGIN_SKILL_DIRS` | `get_all_skills_dirs` → `skill_read` / `skill_list` 的搜索集；`SkillSystem::scan_roots` → 每次扫描/usage sidecar 遍历的插件那一半（**插件技能目录的唯一来源**——`init` 只收 base 目录，D-5，2026-09-22）；`skill::guess_source` → 技能的归属插件 id（随目录一起发布的**注册表 id**，不是目录名——D-4，2026-09-22） |
 | `agents::PLUGIN_SUBAGENTS` | `AgentRegistry::resolve`（委派）+ harness 的 `<available_agents>` |
 | `SkillSystem` | 模型的 `<available_skills>` 索引（base 目录 merge 进 `skill_dirs`；插件目录不进——从 `PLUGIN_SKILL_DIRS` 现读，禁用即离开索引） |
-| `ExtensionManager::active_plugin_tools` | 工具名索引 |
+| `ExtensionManager::mounted_plugin_tools_snapshot` | 已挂载 Tool 的兼容元数据。 / Compatibility metadata for mounted Tools. |
 
 这些是 **effect 不是返回值**——之后的任何一次调用都不会提醒你它们还装在那儿。2026-08-16 的答案是
 「一个函数从 registry 派生整套投影，每一条能改变插件激活状态的路径都调它」，并刻意不引入 fiber 运行时。
