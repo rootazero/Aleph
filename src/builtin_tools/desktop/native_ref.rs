@@ -85,6 +85,15 @@ impl DesktopTool {
             .and_then(|listener| listener.abort_generation());
         let dispatch_deadline = operator_approval::current_dispatch_deadline();
         let desktop_rpc = crate::gateway::desktop_capability::current_desktop_invocation();
+        if desktop_rpc
+            .as_ref()
+            .is_some_and(|call| !call.escape_allows(escape_generation))
+        {
+            return element_ref::reference_error_output(
+                "action_interrupted",
+                "Desktop input was interrupted between batch actions.",
+            );
+        }
         let mut invocation = operator_approval::take_desktop_approval();
         let mut approved_policy_request = None;
         let mut submission_policy_request = None;

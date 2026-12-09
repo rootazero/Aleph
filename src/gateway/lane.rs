@@ -90,7 +90,7 @@ impl Lane {
             | desktop::SNAPSHOT
             | desktop::VERIFY
             | desktop::SCREENSHOT => Some(Self::Query),
-            desktop::ACT => Some(Self::Execute),
+            desktop::ACT | desktop::BATCH => Some(Self::Execute),
             // Read-only ops with no dot-suffix (or whose suffix doesn't
             // match the Query rule).
             "health" | "echo" | "version" | "system.info" | "request.state" => Some(Self::Query),
