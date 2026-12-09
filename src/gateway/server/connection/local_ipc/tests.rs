@@ -931,6 +931,8 @@ async fn desktop_ipc_pushes_admitted_events_only_after_negotiation() {
         let mut quiet = connect(&endpoint).await;
         send(&mut quiet, hello(1, 1)).await;
         assert_eq!(receive(&mut quiet).await["result"]["features"], json!([]));
+        // The live peer receives the quiet peer's join after its hello reply.
+        assert_eq!(receive(&mut live).await["params"]["topic"], "presence.joined");
 
         let own_accepted = accepted("r-own", &own);
         let own_chunk = chunk("r-own", "hi");
