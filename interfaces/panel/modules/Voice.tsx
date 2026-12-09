@@ -1,6 +1,6 @@
 import { cleanup, effect, host, signal, Text, View } from "nsh";
-import { Button } from "nsh/base";
 import type { PanelSdk } from "../shell/sdk";
+import { PanelAction } from "../ui";
 import { bindVoiceHostAudio, type VoiceCaptureTransport } from "./voiceHostAudio";
 import { createVoiceTurn, type ComposerVoiceScope, type VoiceCaption, type VoiceTurnStatus } from "./voiceTurn";
 
@@ -156,41 +156,26 @@ export function Voice(props: {
       </If>
       <If when={canAct()}>
         <View class="flex-row flex-wrap gap-2">
-          <Button onPress={() => captions.set(!captions())}>
-            <Text>{captions() ? "Hide captions" : "Show captions"}</Text>
-          </Button>
+          <PanelAction label={captions() ? "Hide captions" : "Show captions"} onPress={() => captions.set(!captions())} />
           <If when={inactive()}>
-            <Button
-              class="rounded-(--radius) bg-primary px-4 py-2"
+            <PanelAction tone="primary" label={copy("开始对话", "Start")}
               accessibilityLabel={copy("开始语音对话", "Start voice conversation")}
-              onPress={() => start("conversation")}
-            >
-              <Text class="text-primary-foreground">{copy("开始对话", "Start")}</Text>
-            </Button>
+              onPress={() => start("conversation")} />
             <If when={props.composerScope}>
-              <Button class="rounded-(--radius) border border-input px-4 py-2" onPress={() => start("dictation")}>
-                <Text class="text-foreground">{copy("录制语音消息", "Record voice message")}</Text>
-              </Button>
+              <PanelAction label={copy("录制语音消息", "Record voice message")} onPress={() => start("dictation")} />
             </If>
           </If>
           <If when={status().phase === "listening"}>
-            <Button class="rounded-(--radius) border border-input px-4 py-2" accessibilityLabel={copy("结束录音并发送", "Finish speaking")} onPress={() => { if (canAct()) turn.finish(); }}>
-              <Text class="text-foreground">{dictating() ? copy("录制完成", "Finish recording") : copy("说完了", "Finish speaking")}</Text>
-            </Button>
+            <PanelAction label={dictating() ? copy("录制完成", "Finish recording") : copy("说完了", "Finish speaking")}
+              accessibilityLabel={copy("结束录音并发送", "Finish speaking")}
+              onPress={() => { if (canAct()) turn.finish(); }} />
           </If>
           <If when={status().phase === "playing" && !dictating()}>
-            <Button
-              class="rounded-(--radius) border border-input px-4 py-2"
-              accessibilityLabel="Interrupt reply and listen again"
-              onPress={() => { if (canAct()) turn.interrupt(); }}
-            >
-              <Text class="text-foreground">Interrupt</Text>
-            </Button>
+            <PanelAction label="Interrupt" accessibilityLabel="Interrupt reply and listen again"
+              onPress={() => { if (canAct()) turn.interrupt(); }} />
           </If>
           <If when={!inactive() && status().phase !== "stopping"}>
-            <Button class="rounded-(--radius) border border-input px-4 py-2" accessibilityLabel="Stop voice conversation" onPress={() => turn.cancel()}>
-              <Text class="text-foreground">Stop</Text>
-            </Button>
+            <PanelAction label="Stop" accessibilityLabel="Stop voice conversation" onPress={() => turn.cancel()} />
           </If>
         </View>
       </If>

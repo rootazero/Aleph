@@ -1,6 +1,5 @@
 import { batch, signal, Text } from "nsh";
-import { Button } from "nsh/base";
-import { SettingsGroup, SettingsRow } from "./SettingsControls";
+import { PanelAction, PanelRow, PanelSection, PanelStatus } from "../ui";
 import { newIdempotencyKey } from "../modules/chatIdempotency";
 import { HOST_UNAVAILABLE, RpcError, type PanelSdk } from "./sdk";
 
@@ -114,31 +113,29 @@ export function GatewayGeneral(props: { model: GatewayGeneralState; chinese: () 
   const text = (en: string, zh: string) => props.chinese() ? zh : en;
 
   return (
-    <SettingsGroup gap="gap-3">
+    <PanelSection gap="gap-3">
       <If when={config()}>
-        <Text class="text-muted-foreground">{text("Language", "语言")}</Text>
-        <SettingsRow>
+        <Text class="text-sm text-muted-foreground">{text("Language", "语言")}</Text>
+        <PanelRow>
           <Each of={options} key={(option) => option.en}>
             {(option) => {
               const chosen = () => languageOption(config()?.language ?? null) === option().value;
               const label = () => text(option().en, option().zh);
-              return <Button accessibilityLabel={label()} disabled={pending() || readRequired() || chosen()}
-                class={`rounded-(--radius) border px-3 py-1 ${chosen() ? "border-primary" : "border-border"}`}
-                onPress={() => choose(option().value)}>
-                <Text class={chosen() ? "text-foreground" : "text-muted-foreground"}>{chosen() ? `${label()} ✓` : label()}</Text>
-              </Button>;
+              return <PanelAction accessibilityLabel={label()} label={chosen() ? `${label()} ✓` : label()} selected={chosen()}
+                class={chosen() ? "border-primary" : ""} disabled={pending() || readRequired() || chosen()}
+                onPress={() => choose(option().value)} />;
             }}
           </Each>
-        </SettingsRow>
+        </PanelRow>
       </If>
-      <SettingsRow>
-        <If when={config()}><Button disabled={pending() || readRequired()} onPress={reload}
-          class="rounded-(--radius) border border-border px-3 py-1"><Text>{text("Reload configuration", "重载配置")}</Text></Button></If>
-        <Button disabled={pending()} onPress={refresh}
-          class="rounded-(--radius) border border-border px-3 py-1"><Text>{text("Refresh general settings", "刷新通用设置")}</Text></Button>
-      </SettingsRow>
-      <If when={notice()}>{(message) => <Text accessibilityLiveRegion="polite">{message()}</Text>}</If>
-      <If when={error()}>{(message) => <Text class="text-destructive" accessibilityLiveRegion="polite">{message()}</Text>}</If>
-    </SettingsGroup>
+      <PanelRow>
+        <If when={config()}>
+          <PanelAction label={text("Reload configuration", "重载配置")} disabled={pending() || readRequired()} onPress={reload} />
+        </If>
+        <PanelAction label={text("Refresh general settings", "刷新通用设置")} disabled={pending()} onPress={refresh} />
+      </PanelRow>
+      <If when={notice()}>{(message) => <PanelStatus message={message()} />}</If>
+      <If when={error()}>{(message) => <PanelStatus error message={message()} />}</If>
+    </PanelSection>
   );
 }
