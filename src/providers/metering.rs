@@ -134,12 +134,18 @@ impl MeteringProvider {
         let usage = &attempt.usage;
         let route = &attempt.route;
         let breakdown = crate::orchestrator::dispatch::TokenBreakdown::from(usage);
-        let estimate = crate::pricing::estimate_observed(
-            &route.provider,
-            route.model.as_deref(),
-            attempt.reported_model.as_deref(),
-            &breakdown,
-        );
+        let fallback;
+        let estimate = if let Some(estimate) = &attempt.estimate {
+            estimate
+        } else {
+            fallback = crate::pricing::estimate_observed(
+                &route.provider,
+                route.model.as_deref(),
+                attempt.reported_model.as_deref(),
+                &breakdown,
+            );
+            &fallback
+        };
         tracing::info!(
             target: "aleph::provider_usage",
             agent_id = %agent_id,
@@ -186,6 +192,7 @@ impl MeteringProvider {
                         status: estimate.status,
                         source: (estimate.status != CostStatus::Unknown)
                             .then_some(CostSource::CoreEstimate),
+                        rate_basis: estimate.basis,
                     },
                 }),
             });
@@ -199,7 +206,7 @@ impl MeteringProvider {
                 });
             }
         }
-        Self::record_spend(&estimate, breakdown.total() == 0, principal);
+        Self::record_spend(estimate, breakdown.total() == 0, principal);
     }
 
     fn metered<'a>(
