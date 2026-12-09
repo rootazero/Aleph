@@ -102,6 +102,8 @@ Real time per open-and-close cycle: runs of 35 and 5 cycles took 22.0 / 22.2 s a
 
 Secondary text clears 4.5 : 1 on every altitude even though the guard only requires 3 : 1, so captions stay readable at the new 11 px size. / 次要文字在所有海拔上都超过 4.5 : 1（守卫只要求 3 : 1），新 11 px 说明文字仍清晰可读。
 
+> **Superseded / 已更新.** Since Task 3 the guard requires 4.5 : 1 for secondary text (`muted-foreground`) too, and it also checks text on the ground surface, where the sidebar lies flush. The table above is the Task 2 report; the code is the authority (`shared/ui_logic/src/prefs/appearance.rs`). / 第 3 步之后，守卫对次要文字（`muted-foreground`）同样要求 4.5 : 1，并且也检查侧栏贴底所在的海拔底表面。上表是第 2 步时的报告，以代码 `shared/ui_logic/src/prefs/appearance.rs` 为准。
+
 ## Task 3: grounds and optical panes / 第 3 步：海拔底与光学面板
 
 The Shell root paints the altitude gradient; the left column and the main column are `PaneFrame column` panes (translucent `--pane`, 24 px backdrop blur unless Solid or Linux, 1 px `--edge` top highlight) with 8 px gaps that show the ground. `interfaces/panel/theme.json` declares the Panel's own tokens so classes and `token()` type-check and the first frame already shows Cloud Line / Andromeda; `tests::theme_file_matches_the_default_appearance` (`interfaces/panel/src/lib.rs`) fails when the file drifts from `theme_tokens`. The host title bar now takes one colour, the top of the ground (`aleph.windowTop { ground }`).
@@ -396,6 +398,8 @@ Springs and jumps are now indistinguishable at p99 (largest difference 0.11 ms),
 
 **Tests / 测试.** `just panel-tsx-test`: `nsh test` 635 passed, 0 failed; `nsh check` clean; `node --test` 53/53.
 全量 635 项全部通过，类型检查无误，Node 测试 53/53。
+
+The tables' `nsh_tests` (559) and `node_tests` (71) are static counts from `qa/panel_altitude/metrics.sh`: lines in test sources that start a `test(` / `it(` call. The runner's 635 is larger because loops and helpers declare more cases than lines; `just panel-tsx-test` runs `node --test` on `web/host.test.mjs` alone (53), while the static count covers every `*.test.mjs`. Compare each measure only with itself. / 表中 `nsh_tests`（559）和 `node_tests`（71）是 `qa/panel_altitude/metrics.sh` 的静态计数，统计测试源码中以 `test(` / `it(` 开头的行。运行器报告的 635 更多，因为循环和辅助函数会声明多个用例；`just panel-tsx-test` 的 `node --test` 只运行 `web/host.test.mjs`（53 项），而静态计数覆盖所有 `*.test.mjs`。两种口径只能各自前后比较。
 
 **Screenshots / 截图.** Real macOS window, Settings → Appearance in Sunrise and Edge of Light:
 
