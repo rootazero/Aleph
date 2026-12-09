@@ -3,7 +3,7 @@ import { Button, TextView } from "nsh/base";
 import { NebulaModel } from "aleph/panel";
 import { RpcError, type PanelRoute, type PanelSdk } from "../shell/sdk";
 import {
-  NavigationRow, PANEL_PAGE_BODY, PaneFrame, PanelAction, PanelEmpty, PanelInput, PanelSlider, PanelStatus, touchLayout,
+  NavigationRow, PANEL_PAGE_BODY, PaneFrame, PanelAction, panelCard, PanelEmpty, PanelInput, PanelSlider, PanelStatus, touchLayout,
 } from "../ui";
 import { WorkbenchIcon } from "../shell/WorkbenchIcon";
 import { ListFilter, type FilterFocusRegistration } from "../shell/ListFilter";
@@ -637,7 +637,7 @@ export function MemoryNebula(props: {
         <If when={!vault() && graphNotesOpen()}>
           <PaneFrame role="detail" detailEdge="none" label={label("图中笔记", "Graph notes")}
             class={detailOnly() ? "hidden" : galaxyOverlay()
-              ? "absolute left-2 top-14 bottom-28 z-10 w-60 max-w-[37%] rounded-(--radius) border p-2"
+              ? `absolute left-2 top-14 bottom-28 z-10 w-60 max-w-[37%] p-2 ${panelCard("floating")}`
               : "h-44 border-t p-2"}>
           <List
             each={hits() ?? graph()?.nodes ?? []}
@@ -674,7 +674,7 @@ export function MemoryNebula(props: {
         </If>
         <If when={showRecent()}>
           <PaneFrame role="detail" detailEdge={galaxyOverlay() ? "none" : "top"}
-            class={galaxyOverlay() ? "absolute bottom-2 right-2 w-56 max-h-40 max-w-[42%] rounded-(--radius) border" : "max-h-28"}>
+            class={galaxyOverlay() ? `absolute bottom-2 right-2 w-56 max-h-40 max-w-[42%] ${panelCard("floating")}` : "max-h-28"}>
             <Scroll scrollbar class="min-h-0" contentClass="gap-1 p-2">
               <If when={recentNotes().length} else={<Text class="text-sm text-muted-foreground">
                 {label("选择星图中的笔记以查看详情。", "Select a note in the graph to see its details.")}
@@ -691,7 +691,7 @@ export function MemoryNebula(props: {
           {(note) => (
             <PaneFrame role="detail" detailEdge={galaxyOverlay() ? "none" : "top"}
               label={label("笔记详情", "Note details")}
-              class={galaxyOverlay() ? "absolute bottom-2 right-2 z-10 h-96 max-h-[65%] w-72 max-w-[60%] rounded-(--radius) border" : "flex-1"}>
+              class={galaxyOverlay() ? `absolute bottom-2 right-2 z-10 h-96 max-h-[65%] w-72 max-w-[60%] ${panelCard("floating")}` : "flex-1"}>
               <Scroll scrollbar class="flex-1 min-h-0" contentClass="gap-2 p-3">
                 <View class="flex-row flex-wrap items-center gap-2">
                   <If when={detailOnly() || !vault()}>

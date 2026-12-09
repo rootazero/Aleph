@@ -1,21 +1,17 @@
 //! The Panel's style guard: pages build from the control kit
-//! (`interfaces/panel/ui`), not from hand-written class strings. For each
-//! rule and file the count of matches must equal its line in
-//! `style_allowlist.txt` (no line means 0): a new hand-written style fails,
-//! and so does a migration that forgets to lower the allowlist, which keeps
-//! the list an exact record of what is left to move.
+//! (`interfaces/panel/ui`), not from hand-written class strings. Every rule
+//! must match nowhere in a page: the migration is finished, so there is no
+//! allowlist, and a new hand-written style fails with its file and line.
 //!
 //! A match that is not a look at all (an invisible key-capture field) is
 //! exempted where it stands: the line above it says
 //! `// style-guard-exempt <rule>: <why>`, and the reason is required.
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use regex::Regex;
 
-const ALLOWLIST: &str = "tests/style_allowlist.txt";
 const EXEMPT_MARK: &str = "style-guard-exempt ";
 /// A reason short enough to be a placeholder (`ok`, `todo`) is no reason.
 const MIN_REASON_CHARS: usize = 12;
@@ -79,13 +75,13 @@ fn collect(dir: &Path, files: &mut Vec<PathBuf>) {
     }
 }
 
-/// `"rule path" -> count` for every non-zero count.
-fn measure(root: &Path) -> BTreeMap<String, usize> {
+/// Every unexempted match, as `path:line: rule: source line`.
+fn violations(root: &Path) -> Vec<String> {
     let rules: Vec<(&str, Regex)> = RULES
         .iter()
         .map(|(name, pattern)| (*name, Regex::new(pattern).expect("a valid rule pattern")))
         .collect();
-    let mut counts = BTreeMap::new();
+    let mut found = Vec::new();
     for path in page_sources(root) {
         let text = fs::read_to_string(&path).expect("read a Panel source");
         let relative = path.strip_prefix(root).expect("a path under the Panel").to_string_lossy().replace('\\', "/");
@@ -94,19 +90,16 @@ fn measure(root: &Path) -> BTreeMap<String, usize> {
             .collect();
         let lines: Vec<&str> = text.lines().collect();
         for (name, pattern) in &rules {
-            let found = pattern
-                .find_iter(&text)
-                .filter(|found| {
-                    let line = line_starts.partition_point(|start| *start <= found.start()) - 1;
-                    line == 0 || exemption(lines[line - 1], name).is_none()
-                })
-                .count();
-            if found > 0 {
-                counts.insert(format!("{name} {relative}"), found);
+            for matched in pattern.find_iter(&text) {
+                let line = line_starts.partition_point(|start| *start <= matched.start()) - 1;
+                if line > 0 && exemption(lines[line - 1], name).is_some() {
+                    continue;
+                }
+                found.push(format!("{relative}:{}: {name}: {}", line + 1, lines[line].trim()));
             }
         }
     }
-    counts
+    found
 }
 
 /// The reason a `// style-guard-exempt <rule>: <why>` line gives for `rule`.
@@ -116,37 +109,15 @@ fn exemption<'a>(line: &'a str, rule: &str) -> Option<&'a str> {
     (marked_rule.trim() == rule).then(|| reason.trim())
 }
 
-fn allowlist(root: &Path) -> BTreeMap<String, usize> {
-    let text = fs::read_to_string(root.join(ALLOWLIST)).unwrap_or_default();
-    text.lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty() && !line.starts_with('#'))
-        .map(|line| {
-            let (key, count) = line.rsplit_once(' ').expect("an allowlist line is `rule path count`");
-            (key.to_owned(), count.parse().expect("an allowlist count"))
-        })
-        .collect()
-}
-
 #[test]
 fn pages_use_the_control_kit() {
-    let root = panel_root();
-    let found = measure(&root);
-    let allowed = allowlist(&root);
-    let mut keys: Vec<&String> = found.keys().chain(allowed.keys()).collect();
-    keys.sort();
-    keys.dedup();
-    let mismatches: Vec<String> = keys
-        .into_iter()
-        .filter_map(|key| {
-            let actual = found.get(key).copied().unwrap_or(0);
-            let expected = allowed.get(key).copied().unwrap_or(0);
-            (actual != expected).then(|| {
-                format!("{key}: allowlist {expected}, found {actual} — migrate to interfaces/panel/ui or lower the allowlist")
-            })
-        })
-        .collect();
-    assert!(mismatches.is_empty(), "style guard:\n{}", mismatches.join("\n"));
+    let found = violations(&panel_root());
+    assert!(
+        found.is_empty(),
+        "style guard: build these from interfaces/panel/ui, or exempt a non-control look with \
+         `// style-guard-exempt <rule>: <why>` on the line above:\n{}",
+        found.join("\n")
+    );
 }
 
 #[test]
@@ -168,14 +139,4 @@ fn exemptions_name_a_rule_and_a_reason() {
         }
     }
     assert!(bad.is_empty(), "an exemption needs a known rule and a reason:\n{}", bad.join("\n"));
-}
-
-/// Prints the allowlist for the current sources:
-/// `cargo test -p aleph-panel-ui --test style_guard -- --ignored --nocapture print_allowlist`.
-#[test]
-#[ignore]
-fn print_allowlist() {
-    for (key, count) in measure(&panel_root()) {
-        println!("{key} {count}");
-    }
 }

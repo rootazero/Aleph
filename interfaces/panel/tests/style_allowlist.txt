@@ -1,4 +1,0 @@
-# What is left to migrate to interfaces/panel/ui: `rule path count`, exact (tests/style_guard.rs).
-# Lower a count when a page moves to the kit; never raise one.
-bordered-box modules/MemoryNebula.tsx 3
-bordered-box modules/Sessions.tsx 2

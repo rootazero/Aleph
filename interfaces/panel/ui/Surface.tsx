@@ -15,9 +15,22 @@ export const PANEL_DIVIDER = "border-border";
 export const PANEL_CARD = "rounded-(--radius) border border-border bg-(--pane-raised)";
 export const PANEL_POPOVER = "rounded-(--radius) border border-(--edge) bg-(--float) shadow-lg";
 
-/** The surface for a card that shares a mounted View with another layout. */
-export function panelCard(appearance: "raised" | "inset" = "raised") {
-  return appearance === "inset" ? "rounded-(--radius) border border-border bg-background" : PANEL_CARD;
+/**
+ * The surface for a card that shares a mounted View with another layout:
+ * raised on the pane, inset below it, or floating over a canvas.
+ */
+export function panelCard(appearance: "raised" | "inset" | "floating" = "raised") {
+  if (appearance === "inset") return "rounded-(--radius) border border-border bg-background";
+  return appearance === "floating" ? PANEL_POPOVER : PANEL_CARD;
+}
+
+/**
+ * The surface of a selectable list row: quiet until hovered or focused, a
+ * raised fill with the edge highlight when selected. Layout is the caller's.
+ */
+export function rowSurface(selected = false) {
+  const state = selected ? "border-(--edge) bg-(--pane-raised)" : "border-transparent";
+  return `rounded-(--radius) border ${state} transition ${springTransition("snap")} hover:bg-muted active:bg-accent focus-visible:border-ring focus-visible:bg-muted disabled:opacity-40`;
 }
 
 // The main column floats over the altitude ground: translucent fill, a 1 px
@@ -96,7 +109,7 @@ export function NavigationRow(props: {
     selected={props.selected} disabled={props.disabled}
     onPress={props.onPress} ref={props.buttonRef}
     accessibilityState={{ selected: props.selected, expanded: props.expanded }}
-    class={`relative w-full flex-row items-center justify-start gap-2 rounded-(--radius) border border-transparent ${touchLayout() ? "min-h-11" : ""} ${DENSITY_CLASSES[props.density ?? "cozy"].row} transition ${springTransition("snap")} hover:bg-muted active:bg-accent focus-visible:border-ring focus-visible:bg-muted selected:border-(--edge) selected:bg-(--pane-raised) disabled:opacity-40 ${props.class ?? ""}`}>
+    class={`relative w-full flex-row items-center justify-start gap-2 ${rowSurface(props.selected)} ${touchLayout() ? "min-h-11" : ""} ${DENSITY_CLASSES[props.density ?? "cozy"].row} ${props.class ?? ""}`}>
     {props.children ?? <Text class="text-sm text-sidebar-foreground">{props.label}</Text>}
     <If when={props.selected}>
       {/* The leading bar: where the eye lands first in a left-to-right list. */}

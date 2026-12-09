@@ -7,7 +7,7 @@ import { cleanup, computed, effect, List, Scroll, signal, Text, View, type Input
 import { Dialog } from "nsh/base";
 import { ListFilter, type FilterFocusRegistration } from "../shell/ListFilter";
 import {
-  NavigationRow, PanelAction, PanelDialog, PanelEmpty, PanelFloat, PanelInput, PanelSection, PanelStatus, springNextLayout,
+  NavigationRow, PanelAction, PanelDialog, PanelEmpty, PanelFloat, PanelInput, PanelSection, PanelStatus, rowSurface, springNextLayout,
 } from "../ui";
 import type { PanelSdk } from "../shell/sdk";
 import { WorkbenchIcon } from "../shell/WorkbenchIcon";
@@ -353,6 +353,7 @@ export function Sessions(props: {
           }>
             <View class="flex-row items-center pl-1" accessibilityElementsHidden>
               <Each of={members()} key={member => member.id}>{(member, index) =>
+                // style-guard-exempt bordered-box: avatar ring that separates overlapping member avatars, not a box
                 <View class="-ml-1 size-5 items-center justify-center rounded-full border border-sidebar"
                   style={{ backgroundColor: teamAvatarColors[index()] }}>
                   <Text class="text-xs text-white">{member().emoji || member().name.slice(0, 1)}</Text>
@@ -497,7 +498,7 @@ export function Sessions(props: {
                   onPress={() => open(row())}
                   accessibilityLabel={`Open chat ${title(row())}`}
                   accessibilityState={{ selected: isSelected(key) }}
-                  class={`flex-1 min-w-0 flex-col items-start gap-1 rounded-(--radius) border px-2 py-2 focus-visible:border-primary ${isSelected(key) ? "border-primary/40 bg-muted" : "border-transparent active:bg-muted"}`}
+                  class={`flex-1 min-w-0 flex-col items-start gap-1 px-2 py-2 ${rowSurface(isSelected(key))}`}
                 >
                   <Text class="text-sm font-medium text-foreground" style={{ numberOfLines: 2 }}>{title(row())}</Text>
                   <View class="flex-row flex-wrap gap-x-2">
