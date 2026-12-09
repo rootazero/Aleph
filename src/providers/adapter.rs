@@ -75,6 +75,16 @@ pub trait ProtocolAdapter: Send + Sync {
         self.normalize_model_id(model)
     }
 
+    /// Model sent by the built request, when the protocol can identify it.
+    fn dispatched_model(
+        &self,
+        model: &str,
+        config: &ProviderConfig,
+        _request: &reqwest::RequestBuilder,
+    ) -> Option<String> {
+        Some(self.wire_model(model, config).into_owned())
+    }
+
     /// Stream fine-grained delta events from an HTTP response.
     ///
     /// All adapters must implement this method directly — there is no default

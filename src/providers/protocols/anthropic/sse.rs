@@ -214,9 +214,9 @@ pub(crate) fn parse_anthropic_sse_event(
                 }
             }
             if let Some(message) = v.get("message") {
-                if let Some(usage) = message.get("usage") {
-                    let model = message.get("model").and_then(|value| value.as_str());
-                    out.push_back(Ok(usage_update(usage, model)));
+                let model = message.get("model").and_then(|value| value.as_str());
+                if message.get("usage").is_some() || model.is_some() {
+                    out.push_back(Ok(usage_update(&message["usage"], model)));
                 }
             }
         }

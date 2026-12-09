@@ -236,6 +236,11 @@ pub(crate) fn parse_gemini_sse_chunk(
         } else {
             out.push_back(usage_event);
         }
+    } else if let Some(model) = json.get("modelVersion").and_then(|value| value.as_str()) {
+        out.push_back(Ok(ProviderDelta::UsageUpdate(UsageUpdate {
+            reported_model: Some(model.to_owned()),
+            ..UsageUpdate::default()
+        })));
     }
 }
 

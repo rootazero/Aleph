@@ -140,11 +140,22 @@ impl ConfigurableProtocol {
 
 #[async_trait]
 impl ProtocolAdapter for ConfigurableProtocol {
-    fn wire_model<'a>(&self, model: &'a str, config: &ProviderConfig) -> std::borrow::Cow<'a, str> {
-        match &self.base_protocol {
-            Some(base) => base.wire_model(model, config),
-            None => std::borrow::Cow::Borrowed(model),
+    fn dispatched_model(
+        &self,
+        model: &str,
+        config: &ProviderConfig,
+        request: &reqwest::RequestBuilder,
+    ) -> Option<String> {
+        if let Some(base) = &self.base_protocol {
+            return base.dispatched_model(model, config, request);
         }
+        let request = request.try_clone()?.build().ok()?;
+        let body = request.body()?.as_bytes()?;
+        let body: serde_json::Value = serde_json::from_slice(body).ok()?;
+        body.get("model")?
+            .as_str()
+            .filter(|value| !value.trim().is_empty())
+            .map(str::to_owned)
     }
 
     // rust-doctor-disable-next-line high-cyclomatic-complexity
@@ -515,7 +526,7 @@ mod tests {
                     stream: None,
                 },
                 request_template: json!(
-                    r#"{"model": "{{config.model}}", "messages": [{"role": "user", "content": "{{input}}"}]}"#
+                    r#"{"model": "template-model", "messages": [{"role": "user", "content": "{{input}}"}]}"#
                 ),
                 response_mapping: ResponseMapping {
                     content: "$.choices[0].message.content".to_string(),
@@ -538,11 +549,14 @@ mod tests {
         )];
         let payload = RequestPayload::new(&msgs);
 
-        // Build request should work now
-        let result = proto.build_request(&payload, &config);
-        assert!(result.is_ok(), "Should build custom request successfully");
-
-        // The request was built (we can't easily inspect the body in unit tests,
-        // but we verified it didn't error which means template rendering worked)
+        let request = proto
+            .build_request(&payload, &config)
+            .expect("custom request");
+        assert_eq!(
+            proto
+                .dispatched_model("test-model", &config, &request)
+                .as_deref(),
+            Some("template-model")
+        );
     }
 }
