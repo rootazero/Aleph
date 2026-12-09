@@ -33,10 +33,12 @@
 //! statics (`OnceLock` / cached `DirectoryScanner`) — so a second test in the
 //! same binary would race on them.
 
+use std::sync::Arc;
+
 use alephcore::agents::AgentRegistry;
 use alephcore::discovery::DiscoveryConfig;
-use alephcore::extension::visibility::{canonical_root, ScopeKey, VisibilityCtx};
-use alephcore::extension::{ExtensionConfig, ExtensionManager};
+use alephcore::extension::visibility::{canonical_root, ScopeKey};
+use alephcore::extension::{init_extension_manager, ExtensionConfig, ExtensionManager};
 
 /// Plant a Project-scoped plugin whose directory name equals its registry
 /// id: `.claude-plugin/plugin.toml` (the preferred, highest-priority
@@ -113,21 +115,19 @@ async fn a_project_plugin_is_invisible_without_the_project_and_visible_inside_it
         },
         plugins_config_path: Some(home.path().join("plugins.toml")),
     };
-    let manager = ExtensionManager::new(cfg).await.expect("manager");
+    let manager = Arc::new(ExtensionManager::new(cfg).await.expect("manager"));
+    assert!(init_extension_manager(Arc::clone(&manager)).is_ok());
     manager.load_all().await.expect("load_all");
 
-    let inside = VisibilityCtx {
-        project_root: Some(canonical_root(project.path())),
-    };
-    let nowhere = VisibilityCtx { project_root: None };
-
-    // ---- Plugin 1 (dir name == id): row key + predicate --------------------
-    let key = manager
-        .plugin_scope_key("vis-proj")
-        .expect("the project plugin was discovered through the registered project");
-    assert_eq!(key, ScopeKey::project(project.path()));
-    assert!(manager.plugin_visible("vis-proj", &inside));
-    assert!(!manager.plugin_visible("vis-proj", &nowhere));
+    let records = manager.list_plugin_records().await;
+    let project_scope = ScopeKey::project(project.path());
+    for id in ["vis-proj", "vis-other"] {
+        let row = records
+            .iter()
+            .find(|record| record.id == id)
+            .unwrap_or_else(|| panic!("registered project did not discover {id}"));
+        assert_eq!(row.scope_key, project_scope);
+    }
 
     // ---- Plugin 1, face ③ end to end: sub-agent resolution -----------------
     let registry = AgentRegistry::with_builtins();
@@ -144,15 +144,7 @@ async fn a_project_plugin_is_invisible_without_the_project_and_visible_inside_it
             .is_none(),
         "from another project it does not exist"
     );
-
-    // ---- Plugin 2 (D-4, dir name != id): row key + predicate on the
-    //      REGISTRY id, not the directory name -----------------------------
-    let key2 = manager
-        .plugin_scope_key("vis-other")
-        .expect("Vis_Other auto-discovers under its sanitised registry id vis-other");
-    assert_eq!(key2, ScopeKey::project(project.path()));
-    assert!(manager.plugin_visible("vis-other", &inside));
-    assert!(!manager.plugin_visible("vis-other", &nowhere));
+    assert!(registry.resolve("vis-proj-agent", None).is_none());
 
     // ---- Plugin 2, face ② end to end: the `skill_read` search set ---------
     let expected_skills_dir =
@@ -175,4 +167,9 @@ async fn a_project_plugin_is_invisible_without_the_project_and_visible_inside_it
             .any(|d| canonical_root(d) == expected_skills_dir),
         "vis-other's skills dir must not leak to another project: {dirs_elsewhere:?}"
     );
+    let dirs_global =
+        alephcore::utils::paths::get_all_skills_dirs(None).expect("global skills dirs");
+    assert!(!dirs_global
+        .iter()
+        .any(|d| canonical_root(d) == expected_skills_dir));
 }
