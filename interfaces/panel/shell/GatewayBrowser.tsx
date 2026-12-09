@@ -1,9 +1,8 @@
 import { cleanup, signal, Text, View } from "nsh";
-import { Input, Radio, RadioGroup, Switch } from "nsh/base";
+import { Input, Radio, RadioGroup } from "nsh/base";
 import { PanelModel } from "aleph/panel";
 import { newIdempotencyKey } from "../modules/chatIdempotency";
-import { PANEL_CONTROL, PANEL_FIELD } from "./panelLook";
-import { SettingsButton, SettingsGroup } from "./SettingsControls";
+import { controlSize, PanelAction, panelInputClass, PanelSection, PanelStatus, PanelSwitch } from "../ui";
 import { RpcError, type ConnectionState, type PanelSdk } from "./sdk";
 
 type Writable = {
@@ -58,6 +57,10 @@ const LABELS: Record<TextField | Flag, Copy> = {
 const BOUNDS = { nav_timeout_secs: [5, 300], action_timeout_secs: [1, 60] } as const;
 const SECURITY = ["block_private", "block_secrets_in_url", "block_secrets_in_input", "redact_secrets_in_content"] as const;
 const MUTED = "text-sm text-muted-foreground";
+// One radio option. The kit has no radio group whose options keep their own
+// accessibility labels and disable while a write is pending.
+const RADIO_OPTION = "flex-row items-center gap-2 rounded-(--radius) border border-border px-2.5 py-1 hover:bg-muted " +
+  "focus-visible:border-ring disabled:opacity-40 checked:border-primary checked:bg-(--pane-raised)";
 
 const formatDraft = (value: number | string[]) => Array.isArray(value) ? value.join("\n") : String(value);
 const sameValue = (left: Writable[Field], right: WriteValue) => Array.isArray(left) && Array.isArray(right)
@@ -236,9 +239,9 @@ export function GatewayBrowser(props: { sdk: PanelSdk; chinese: () => boolean; o
   const message = (edit: Edit) => edit.kind === "saving" ? t("Saving…", "正在保存…") : edit.message;
   const action = (edit: Edit) => "act" in edit ? edit.act : undefined;
   const feedback = (field: Field) => <If when={edits()[field]}>{edit => <View class="gap-1">
-    <Text class={MUTED} accessibilityLiveRegion="polite">{message(edit())}</Text>
+    <PanelStatus message={message(edit())} />
     <If when={action(edit())}>{(act) =>
-      <SettingsButton onPress={() => act()()}
+      <PanelAction class="self-start" onPress={() => act()()}
         label={edit().kind === "refused" ? t("Retry save", "重试保存") : t("Check again", "再次回读")} />
     }</If>
   </View>}</If>;
@@ -246,32 +249,28 @@ export function GatewayBrowser(props: { sdk: PanelSdk; chinese: () => boolean; o
     options: readonly { value: Writable[K]; label: Copy }[]) => <View class="gap-2">
     <RadioGroup accessibilityLabel={heading} class="flex-row flex-wrap gap-3">
       <Each of={options} key={option => option.value}>{option =>
-        <Radio class={`${PANEL_CONTROL} flex-row items-center gap-2 checked:border-primary checked:bg-accent`}
+        <Radio class={`${controlSize()} ${RADIO_OPTION}`}
           accessibilityLabel={label(option().label)} checked={settings()?.[field] === option().value}
           disabled={saving(field)} onChange={({ checked }) => { if (checked && settings()?.[field] !== option().value) void save(field, option().value); }}>
           <View class="size-3.5 items-center justify-center rounded-full border border-muted-foreground">
             <If when={settings()?.[field] === option().value}><View class="size-2 rounded-full bg-primary" /></If>
           </View>
-          <Text>{label(option().label)}</Text>
+          <Text class="text-sm text-foreground">{label(option().label)}</Text>
         </Radio>
       }</Each>
     </RadioGroup>
     {feedback(field)}
   </View>;
   const toggle = (field: Flag) => <View class="gap-1">
-    <Switch class="flex-row items-center gap-2 rounded-(--radius) focus-visible:border-ring"
-      trackClass="h-5 w-9 justify-center rounded-full bg-muted checked:bg-primary disabled:opacity-40"
-      thumbClass="size-4 translate-x-0.5 rounded-full bg-foreground checked:translate-x-4 checked:bg-primary-foreground"
-      accessibilityLabel={label(LABELS[field])} checked={settings()?.[field] === true}
+    <PanelSwitch label={label(LABELS[field])} checked={settings()?.[field] === true}
       disabled={saving(field) || typeof settings()?.[field] !== "boolean"}
-      onChange={({ checked }) => { if (settings()?.[field] !== checked) void save(field, checked); }}>
-      <Text>{label(LABELS[field])}</Text>
-    </Switch>
+      change={(checked) => settings()?.[field] !== checked ? save(field, checked) : undefined} />
     {feedback(field)}
   </View>;
   const input = (field: TextField, multiline = false) => <View class="gap-1">
-    <Text>{label(LABELS[field])}{multiline ? "" : t(" (seconds)", "（秒）")}</Text>
-    <Input accessibilityLabel={label(LABELS[field])} class={multiline ? `${PANEL_FIELD} min-h-20` : PANEL_FIELD} multiline={multiline}
+    <Text class="text-sm text-foreground">{label(LABELS[field])}{multiline ? "" : t(" (seconds)", "（秒）")}</Text>
+    {/* Raw Input: these fields commit on blur, and `PanelInput` does not take `onBlur`. */}
+    <Input accessibilityLabel={label(LABELS[field])} class={multiline ? `${panelInputClass()} min-h-20` : panelInputClass()} multiline={multiline}
       value={drafts()[field] ?? formatDraft(settings()![field])} readonly={saving(field)}
       onChange={({ value }) => { drafts.set({ ...drafts(), [field]: value }); report(field); }}
       onSubmit={multiline ? undefined : () => commit(field)} onBlur={() => commit(field)} />
@@ -281,20 +280,20 @@ export function GatewayBrowser(props: { sdk: PanelSdk; chinese: () => boolean; o
   return <View class="gap-4">
     <Text class={MUTED}>{t("Choose how Aleph opens browsers and which network destinations it can access.", "选择 Aleph 打开浏览器的方式，以及可以访问的网络目标。")}</Text>
     <If when={!settings()}>
-      <Text class={MUTED} accessibilityLiveRegion="polite">{readError() ?? t("Loading browser settings…", "正在读取浏览器设置…")}</Text>
+      <PanelStatus message={readError() ?? t("Loading browser settings…", "正在读取浏览器设置…")} />
       <If when={readError() && connected()}>
-        <SettingsButton onPress={() => void load()} label={t("Retry loading", "重试读取")} />
+        <PanelAction class="self-start" onPress={() => void load()} label={t("Retry loading", "重试读取")} />
       </If>
     </If>
     <If when={settings()}>
-      <SettingsGroup title={t("Default browser mode", "默认浏览器模式")} gap="gap-3">
+      <PanelSection title={t("Default browser mode", "默认浏览器模式")} gap="gap-3">
         {choices("default_driver", t("Default browser mode", "默认浏览器模式"), PanelModel.browserDrivers().map(value => ({
           value, label: DRIVER_LABELS[value] ?? [value, value],
         })))}
-        <Text class={MUTED} accessibilityLiveRegion="polite">{verdict()}</Text>
-        <SettingsButton onPress={props.openRuntimes} label={t("Open Runtimes", "打开运行时")} />
-      </SettingsGroup>
-      <SettingsGroup title={t("Playwright CLI engine", "Playwright CLI 引擎")} gap="gap-3">
+        <PanelStatus message={verdict()} />
+        <PanelAction class="self-start" onPress={props.openRuntimes} label={t("Open Runtimes", "打开运行时")} />
+      </PanelSection>
+      <PanelSection title={t("Playwright CLI engine", "Playwright CLI 引擎")} gap="gap-3">
         {toggle("headless")}
         <If when={settings()?.headless_shadowed_by?.length}>
           <Text class={MUTED}>{t(`These profiles override headless mode: ${settings()?.headless_shadowed_by?.join(", ")}`,
@@ -302,16 +301,16 @@ export function GatewayBrowser(props: { sdk: PanelSdk; chinese: () => boolean; o
         </If>
         {input("nav_timeout_secs")}
         {input("action_timeout_secs")}
-      </SettingsGroup>
-      <SettingsGroup title={t("DevTools profile", "DevTools 配置")} gap="gap-3">
+      </PanelSection>
+      <PanelSection title={t("DevTools profile", "DevTools 配置")} gap="gap-3">
         {choices("devtools_profile", t("DevTools profile", "DevTools 配置"), PROFILES)}
-      </SettingsGroup>
-      <SettingsGroup title={t("Security", "安全")} gap="gap-3">
+      </PanelSection>
+      <PanelSection title={t("Security", "安全")} gap="gap-3">
         <Each of={SECURITY}>{field => toggle(field())}</Each>
         <Text class={MUTED}>{t("Enter one domain per line.", "每行输入一个域名。")}</Text>
         {input("blocked_domains", true)}
         {input("allowed_domains", true)}
-      </SettingsGroup>
+      </PanelSection>
     </If>
   </View>;
 }

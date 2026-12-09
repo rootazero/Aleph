@@ -1,10 +1,8 @@
 # What is left to migrate to interfaces/panel/ui: `rule path count`, exact (tests/style_guard.rs).
 # Lower a count when a page moves to the kit; never raise one.
-arbitrary-text modules/BrowserViewer.tsx 1
 bordered-box modules/AgentTrace.tsx 1
 bordered-box modules/Chat.tsx 3
 bordered-box modules/CuratedMemory.tsx 1
-bordered-box modules/Extensions.tsx 1
 bordered-box modules/Heartbeat.tsx 2
 bordered-box modules/HeartbeatEditor.tsx 1
 bordered-box modules/MemoryNebula.tsx 6
@@ -17,7 +15,6 @@ bordered-box modules/ScheduledJobs.tsx 3
 bordered-box modules/Sessions.tsx 3
 bordered-box modules/TeamHistory.tsx 1
 bordered-box modules/Terminal.tsx 1
-bordered-box modules/Voice.tsx 4
 bordered-box modules/chat/CanvasDecks.tsx 1
 bordered-box modules/chat/CanvasLibrary.tsx 2
 bordered-box modules/chat/ChatAgentPicker.tsx 1
@@ -33,9 +30,6 @@ bordered-box modules/chat/TranscriptList.tsx 4
 bordered-box shell/AcpHarnessEditor.tsx 3
 bordered-box shell/DiscordChannelSettings.tsx 1
 bordered-box shell/GatewayBrowser.tsx 2
-bordered-box shell/GatewayEmbeddingProviders.tsx 4
-bordered-box shell/GatewayGeneral.tsx 3
-bordered-box shell/GatewayGeneration.tsx 6
 bordered-box shell/GatewayNetwork.tsx 1
 bordered-box shell/GatewayPlugins.tsx 2
 bordered-box shell/GatewayPolicies.tsx 1
@@ -57,7 +51,6 @@ legacy-constant modules/AgentLinks.tsx 9
 legacy-constant modules/AgentManage.tsx 6
 legacy-constant modules/AgentSettings.tsx 10
 legacy-constant modules/Agents.tsx 4
-legacy-constant modules/Capabilities.tsx 2
 legacy-constant modules/Chat.tsx 13
 legacy-constant modules/DashboardActivity.tsx 5
 legacy-constant modules/DashboardMetrics.tsx 4
@@ -81,7 +74,6 @@ legacy-constant modules/TeamDetails.tsx 4
 legacy-constant modules/TeamDirectory.tsx 9
 legacy-constant modules/TeamTaskCreate.tsx 2
 legacy-constant modules/TeamWorkers.tsx 2
-legacy-constant modules/Terminal.tsx 14
 legacy-constant modules/UsageMetrics.tsx 7
 legacy-constant modules/chat/ComposerPopover.tsx 4
 legacy-constant modules/chat/TeamDeliverables.tsx 2
@@ -93,15 +85,6 @@ legacy-constant shell/CapabilityGroupsSettings.tsx 2
 legacy-constant shell/ChannelAgentBinding.tsx 5
 legacy-constant shell/ChannelPairingSettings.tsx 8
 legacy-constant shell/DiscordChannelSettings.tsx 11
-legacy-constant shell/GatewayBehavior.tsx 3
-legacy-constant shell/GatewayBrowser.tsx 18
-legacy-constant shell/GatewayChannels.tsx 21
-legacy-constant shell/GatewayCredentials.tsx 14
-legacy-constant shell/GatewayExecution.tsx 6
-legacy-constant shell/GatewayGeneral.tsx 3
-legacy-constant shell/GatewayGeneration.tsx 4
-legacy-constant shell/GatewayMcp.tsx 9
-legacy-constant shell/GatewayMemory.tsx 5
 legacy-constant shell/GatewayNetwork.tsx 19
 legacy-constant shell/GatewayPlugins.tsx 22
 legacy-constant shell/GatewayPolicies.tsx 28
@@ -128,15 +111,12 @@ raw-button-style modules/Sessions.tsx 3
 raw-button-style modules/Subagents.tsx 1
 raw-button-style modules/TeamHistory.tsx 1
 raw-button-style modules/UsageMetrics.tsx 1
-raw-button-style modules/Voice.tsx 5
 raw-button-style modules/chat/ChatHero.tsx 1
 raw-button-style modules/chat/ChatSessionOptions.tsx 1
 raw-button-style modules/chat/ComposerPopover.tsx 1
 raw-button-style modules/chat/ModelPicker.tsx 1
 raw-button-style modules/chat/TeamConversation.tsx 1
 raw-button-style modules/chat/TranscriptList.tsx 3
-raw-button-style shell/GatewayChannels.tsx 1
-raw-button-style shell/GatewayMcp.tsx 1
 raw-button-style shell/GatewaySkills.tsx 1
 raw-button-style shell/MemoryDiagnostics.tsx 1
 raw-control modules/AgentSettings.tsx 1
@@ -144,7 +124,6 @@ raw-control modules/AgentSkills.tsx 1
 raw-control modules/AgentTrace.tsx 1
 raw-control modules/Chat.tsx 1
 raw-control modules/CuratedMemory.tsx 1
-raw-control modules/Extensions.tsx 2
 raw-control modules/MemoryNebula.tsx 1
 raw-control modules/ProjectChannels.tsx 3
 raw-control modules/ProjectWorkspaceSettings.tsx 1
@@ -165,13 +144,7 @@ raw-control modules/chat/TeamRosterPopover.tsx 1
 raw-control shell/AcpHarnessEditor.tsx 2
 raw-control shell/CapabilityActivation.tsx 1
 raw-control shell/DiscordChannelSettings.tsx 1
-raw-control shell/GatewayBrowser.tsx 2
-raw-control shell/GatewayChannels.tsx 1
-raw-control shell/GatewayCredentials.tsx 1
-raw-control shell/GatewayEmbeddingProviders.tsx 1
-raw-control shell/GatewayGeneration.tsx 3
-raw-control shell/GatewayMcp.tsx 6
-raw-control shell/GatewayMemory.tsx 2
+raw-control shell/GatewayBrowser.tsx 1
 raw-control shell/GatewayPlugins.tsx 3
 raw-control shell/GatewayProviders.tsx 1
 raw-control shell/GatewayReranking.tsx 1
