@@ -15,7 +15,6 @@
 
 pub mod a2a_provider;
 pub mod artifact;
-pub mod workspace_tray;
 pub mod audit;
 pub mod auth;
 pub mod browser;
@@ -57,6 +56,7 @@ pub mod paths;
 pub mod plan;
 pub mod plugins;
 pub mod projects;
+pub mod provider_usage;
 pub mod providers;
 pub mod pty;
 pub mod queue;
@@ -82,6 +82,7 @@ pub mod trace_replay;
 pub mod users;
 pub mod voice_text;
 pub mod workspace;
+pub mod workspace_tray;
 
 // Re-export commonly used types at crate root
 pub use auth::{GuestScope, IdentityContext, Role};

@@ -66,6 +66,15 @@ pub trait ProtocolAdapter: Send + Sync {
         std::borrow::Cow::Borrowed(model_id)
     }
 
+    /// Model identifier written to the request by this protocol.
+    fn wire_model<'a>(
+        &self,
+        model: &'a str,
+        _config: &ProviderConfig,
+    ) -> std::borrow::Cow<'a, str> {
+        self.normalize_model_id(model)
+    }
+
     /// Stream fine-grained delta events from an HTTP response.
     ///
     /// All adapters must implement this method directly — there is no default

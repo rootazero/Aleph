@@ -532,6 +532,7 @@ impl FailoverProvider {
             RequestRequirements::from_request(messages, tools.is_some_and(|t| !t.is_empty()));
 
         Box::pin(async move {
+            crate::providers::attempt_usage::delegate_attempt();
             let mut plan = self.candidates();
             let total = plan.candidates.len();
             let mut last_error: Option<AlephError> = None;
@@ -805,9 +806,24 @@ impl FailoverProvider {
                             }
                             first_attempt = Some(dialed);
                         }
-                        let attempt_result = match &emission {
-                            Some(guard) => cand.provider.execute_streaming_dyn(inner, guard).await,
-                            None => cand.provider.process(inner).await,
+                        let call = async {
+                            match &emission {
+                                Some(guard) => {
+                                    cand.provider.execute_streaming_dyn(inner, guard).await
+                                }
+                                None => cand.provider.process(inner).await,
+                            }
+                        };
+                        let attempt_result = if cand.name == super::NESTED_CHAIN_NODE {
+                            call.await
+                        } else {
+                            crate::providers::attempt_usage::observe_candidate(
+                                cand.provider.as_ref(),
+                                &cand.name,
+                                model.as_deref(),
+                                call,
+                            )
+                            .await
                         };
                         match attempt_result {
                             Ok(resp) => {

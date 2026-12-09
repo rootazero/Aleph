@@ -1118,6 +1118,7 @@ mod usage_handler_tests {
                     cache_read_tokens: None,
                     cache_creation_tokens: None,
                     thinking_tokens: None,
+                    facts: None,
                 },
                 timestamp: ts,
             })
@@ -1202,6 +1203,7 @@ mod usage_handler_tests {
                 cache_read_tokens: Some(80),
                 cache_creation_tokens: None,
                 thinking_tokens: None,
+                facts: None,
             },
             timestamp: 1000,
         })

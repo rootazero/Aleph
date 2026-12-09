@@ -224,6 +224,10 @@ pub(crate) fn parse_gemini_sse_chunk(
             // `candidatesTokenCount`: the reasoning tokens are not part of the
             // reported output counter and must be added to it.
             reasoning_included_in_output: false,
+            reported_model: json
+                .get("modelVersion")
+                .and_then(|v| v.as_str())
+                .map(str::to_owned),
         }));
 
         if let Some(pos) = done_pos {

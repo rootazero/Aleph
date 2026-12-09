@@ -31,7 +31,7 @@ impl ProtocolAdapter for GeminiProtocol {
             .model
             .as_deref()
             .unwrap_or_else(|| config.default_model());
-        let normalized_model = self.normalize_model_id(raw_model);
+        let normalized_model = self.wire_model(raw_model, config);
         let endpoint = Self::build_endpoint(config, Some(normalized_model.as_ref()));
         let contents = Self::convert_messages(payload.messages);
         let system_instruction = Self::build_system_instruction(payload.system_prompt);

@@ -17,7 +17,7 @@
 //!   The stream is broken and no further deltas should be expected.
 
 use crate::providers::adapter::{
-    NativeToolCall, ProviderResponse, StopReason, TokenCost, UsageUpdate,
+    NativeToolCall, ProviderResponse, StopReason, TokenCost, TokenUsage, UsageUpdate,
 };
 use futures::stream::{self, BoxStream};
 use serde_json::Value;
@@ -80,6 +80,7 @@ pub struct DeltaCollector {
     /// last *reported* value (an explicit zero included) and an unreported
     /// field leaves the previous observation alone.
     usage: Option<UsageUpdate>,
+    reported_model: Option<String>,
     /// Cost carried by a legacy usage observation, if any.
     usage_cost: Option<TokenCost>,
     stop_reason: StopReason,
@@ -142,11 +143,17 @@ impl DeltaCollector {
                     self.usage_cost = cost;
                 }
             }
-            ProviderDelta::UsageUpdate(u) => {
-                // Presence-aware observation: a field it reports replaces the
-                // earlier value (an explicit zero included); a field it does
-                // not report leaves the earlier observation alone.
-                self.merge_usage_update(u);
+            ProviderDelta::UsageUpdate(mut update) => {
+                if let Some(model) = update
+                    .reported_model
+                    .take()
+                    .filter(|model| !model.trim().is_empty())
+                {
+                    self.reported_model = Some(model);
+                }
+                if update.has_token_counts() {
+                    self.merge_usage_update(update);
+                }
             }
             ProviderDelta::Done(reason) => self.stop_reason = reason,
             ProviderDelta::Error(_) => {
@@ -168,6 +175,17 @@ impl DeltaCollector {
             Some(acc) => acc.merge(next),
             None => self.usage = Some(next),
         }
+    }
+
+    /// Model identifier observed on this response's usage frames.
+    pub(crate) fn reported_model(&self) -> Option<&str> {
+        self.reported_model.as_deref()
+    }
+
+    pub(crate) fn usage_snapshot(&self) -> Option<TokenUsage> {
+        let mut usage = self.usage.as_ref()?.token_usage();
+        usage.cost = self.usage_cost.clone();
+        Some(usage)
     }
 
     /// Consume the collector and produce a [`ProviderResponse`].

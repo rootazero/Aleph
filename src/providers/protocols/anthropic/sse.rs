@@ -10,7 +10,7 @@ use tracing::{info, warn};
 
 use super::ToolNameMap;
 
-fn usage_update(usage: &serde_json::Value) -> ProviderDelta {
+fn usage_update(usage: &serde_json::Value, model: Option<&str>) -> ProviderDelta {
     let count = |key| {
         usage
             .get(key)
@@ -23,6 +23,7 @@ fn usage_update(usage: &serde_json::Value) -> ProviderDelta {
         cache_read_tokens: count("cache_read_input_tokens"),
         cache_creation_tokens: count("cache_creation_input_tokens"),
         reasoning_included_in_output: true,
+        reported_model: model.map(str::to_owned),
         ..Default::default()
     })
 }
@@ -158,7 +159,7 @@ pub(crate) fn parse_anthropic_sse_event(
 
             // Extract usage (output_tokens for the delta portion)
             if let Some(usage) = v.get("usage") {
-                out.push_back(Ok(usage_update(usage)));
+                out.push_back(Ok(usage_update(usage, None)));
             }
 
             if let Some(reason) = stop_reason {
@@ -212,8 +213,11 @@ pub(crate) fn parse_anthropic_sse_event(
                     );
                 }
             }
-            if let Some(usage) = v.get("message").and_then(|m| m.get("usage")) {
-                out.push_back(Ok(usage_update(usage)));
+            if let Some(message) = v.get("message") {
+                if let Some(usage) = message.get("usage") {
+                    let model = message.get("model").and_then(|value| value.as_str());
+                    out.push_back(Ok(usage_update(usage, model)));
+                }
             }
         }
 
