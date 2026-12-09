@@ -1,6 +1,5 @@
 import { cleanup, Scroll, signal, Text, View } from "nsh";
-import { Button } from "nsh/base";
-import { PANEL_CONTROL } from "../../shell/panelLook";
+import { PanelAction, PanelEmpty, PanelStatus } from "../../ui";
 import type { PanelSdk } from "../../shell/sdk";
 
 type Deliverable = { artifact_id: string; title: string; agent_id: string; content: string };
@@ -41,20 +40,19 @@ export function TeamDeliverables(props: { sdk: PanelSdk; teamId: string; chinese
   });
   cleanup(() => { request++; stopTeamUpdates(); });
   return <Scroll class="min-h-0 flex-1 p-3">
-    <Button class={PANEL_CONTROL} onPress={() => void refresh()}>
-      <Text>{props.chinese() ? "刷新交付物" : "Refresh deliverables"}</Text>
-    </Button>
-    <If when={failed()}><Text class="text-destructive" accessibilityLiveRegion="polite">
-      {props.chinese() ? "无法读取团队交付物。" : "Could not load team deliverables."}
-    </Text></If>
+    <PanelAction class="self-start" onPress={() => void refresh()}
+      label={props.chinese() ? "刷新交付物" : "Refresh deliverables"} />
+    <If when={failed()}>
+      <PanelStatus error message={props.chinese() ? "无法读取团队交付物。" : "Could not load team deliverables."} />
+    </If>
     <If when={!failed() && rows()?.length === 0}>
-      <Text>{props.chinese() ? "暂无团队交付物。" : "No team deliverables."}</Text>
+      <PanelEmpty text={props.chinese() ? "暂无团队交付物。" : "No team deliverables."} />
     </If>
     <Each of={rows() ?? []} key={(row) => row.artifact_id}>{(row) => (
       <View class="gap-1 border-b border-border py-2">
-        <Text class="font-semibold">{row().title}</Text>
-        <Text class="text-muted-foreground">{row().agent_id}</Text>
-        <Text>{row().content}</Text>
+        <Text class="text-sm font-semibold text-foreground">{row().title}</Text>
+        <Text class="text-xs text-muted-foreground">{row().agent_id}</Text>
+        <Text class="text-base text-foreground">{row().content}</Text>
       </View>
     )}</Each>
   </Scroll>;

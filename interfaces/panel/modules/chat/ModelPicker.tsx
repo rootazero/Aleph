@@ -1,7 +1,7 @@
 import { cleanup, Scroll, signal, Text, View } from "nsh";
-import { Button } from "nsh/base";
 import type { PanelSdk } from "../../shell/sdk";
-import { ComposerChoice, ComposerPopover, composerActionClass } from "./ComposerPopover";
+import { PanelAction, PanelStatus } from "../../ui";
+import { ComposerChoice, ComposerPopover } from "./ComposerPopover";
 
 export type ChatModelChoice = {
   provider: string;
@@ -55,25 +55,26 @@ export function ModelPicker(props: {
   return (
     <ComposerPopover open={opened()} change={(next) => { if (next && !props.disabled) void open(); else close(); }}
       placement={props.compact ? "top" : "bottom"} trigger={
-        <Button accessibilityLabel={props.chinese ? "选择对话模型" : "Choose chat model"} disabled={props.disabled}
-          class={props.compact ? composerActionClass : "self-start rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted"}>
-          <Text class={props.compact ? "text-xs text-foreground" : undefined}>
+        <PanelAction tone={props.compact ? "neutral" : "quiet"} class="self-start"
+          accessibilityLabel={props.chinese ? "选择对话模型" : "Choose chat model"} disabled={props.disabled}>
+          <Text class={props.compact ? "text-xs text-foreground" : "text-sm text-foreground"}>
             {props.selected ? `${props.selected.provider_label} · ${props.selected.model_label}` : useAgent()}
           </Text>
-        </Button>
+        </PanelAction>
       }>
         <View class="gap-1">
           <ComposerChoice title={useAgent()} onPress={() => pick(null)} disabled={props.disabled}
             selected={props.selected === null} />
           <If when={failed()}>
-            <Text>{props.chinese ? "模型暂不可用。" : "Chat models are unavailable."}</Text>
-            <Button onPress={() => void open()} disabled={props.disabled}><Text>{props.chinese ? "重试读取模型" : "Retry chat models"}</Text></Button>
+            <PanelStatus error message={props.chinese ? "模型暂不可用。" : "Chat models are unavailable."} />
+            <PanelAction class="self-start" onPress={() => void open()} disabled={props.disabled}
+              label={props.chinese ? "重试读取模型" : "Retry chat models"} />
           </If>
           <If when={!failed() && choices() === null}>
-            <Text>{props.chinese ? "正在读取模型…" : "Loading chat models…"}</Text>
+            <PanelStatus message={props.chinese ? "正在读取模型…" : "Loading chat models…"} />
           </If>
           <If when={choices()?.length === 0}>
-            <Text>{props.chinese ? "没有可用模型。" : "No model choices are available."}</Text>
+            <PanelStatus message={props.chinese ? "没有可用模型。" : "No model choices are available."} />
           </If>
           <If when={(choices()?.length ?? 0) > 0}>
             <Scroll class="max-h-48" scrollbar>
@@ -86,9 +87,9 @@ export function ModelPicker(props: {
               </Each>
             </Scroll>
           </If>
-          <Button class="self-end rounded-md px-2 py-1 hover:bg-muted focus-visible:bg-muted" onPress={close}>
+          <PanelAction tone="quiet" class="self-end" onPress={close}>
             <Text class="text-xs text-foreground">{props.chinese ? "关闭模型选择" : "Close model picker"}</Text>
-          </Button>
+          </PanelAction>
         </View>
     </ComposerPopover>
   );
