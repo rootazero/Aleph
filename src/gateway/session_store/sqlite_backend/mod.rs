@@ -651,7 +651,7 @@ impl SessionStore for SessionManager {
     /// `id` order inside a range is not seq order after a repair.
     ///
     /// The whole range is read, not only its newest row: the idempotence
-    /// guard is `run_stamped_in_range` over every row, then
+    /// guard is `matching_run_stamp` over every row, then
     /// `already_stamped_by` on the target, both inside the transaction and
     /// before any write.
     ///
@@ -685,7 +685,7 @@ impl SessionStore for SessionManager {
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(db)?;
             // Every row in range, newest first: the newest is the stamp's
-            // target, and all of them answer `run_stamped_in_range`.
+            // target, and all of them are searched by `matching_run_stamp`.
             let in_range: Vec<(i64, Option<String>)> = {
                 let mut stmt = tx
                     .prepare(
@@ -706,13 +706,23 @@ impl SessionStore for SessionManager {
             let Some((row_id, existing)) = in_range.first() else {
                 return Ok(StampOutcome::NoRowInRange);
             };
-            let row_id = *row_id;
-            if run_stamped_in_range(in_range.iter().map(|(_, m)| m.as_deref()), run_id) {
-                return Ok(StampOutcome::AlreadyStamped);
-            }
-            if already_stamped_by(existing.as_deref(), run_id) {
-                return Ok(StampOutcome::AlreadyStamped);
-            }
+            let pending;
+            let (row_id, bill) = match matching_run_stamp(
+                in_range.iter().map(|(id, meta)| (*id, meta.as_deref())),
+                run_id,
+            ) {
+                Some((id, stamp)) => {
+                    pending = super::late_run_cost(&stamp, bill);
+                    if pending.is_none() {
+                        return Ok(StampOutcome::AlreadyStamped);
+                    }
+                    (id, pending.as_ref())
+                }
+                None if already_stamped_by(existing.as_deref(), run_id) => {
+                    return Ok(StampOutcome::AlreadyStamped);
+                }
+                None => (*row_id, bill),
+            };
             tx.execute(
                 "UPDATE messages SET metadata = ?1 WHERE id = ?2",
                 params![metadata_json, row_id],
@@ -795,22 +805,15 @@ pub(crate) fn already_stamped_by(existing: Option<&str>, run_id: Option<&str>) -
 /// (`run_start`, not a fold anchor), which can reach back across a retired
 /// opener; it carries no bill, so a match there can only withhold a stamp,
 /// never add a charge.
-pub(crate) fn run_stamped_in_range<'a>(
-    rows_in_range: impl IntoIterator<Item = Option<&'a str>>,
+pub(crate) fn matching_run_stamp<'a, Row>(
+    rows_in_range: impl IntoIterator<Item = (Row, Option<&'a str>)>,
     run_id: Option<&str>,
-) -> bool {
-    let Some(run_id) = run_id else {
-        return false;
-    };
-    rows_in_range.into_iter().flatten().any(|existing| {
-        serde_json::from_str::<serde_json::Value>(existing)
-            .ok()
-            .and_then(|v| {
-                v.get("run_id")
-                    .and_then(serde_json::Value::as_str)
-                    .map(|r| r == run_id)
-            })
-            .unwrap_or(false)
+) -> Option<(Row, serde_json::Value)> {
+    let run_id = run_id?;
+    rows_in_range.into_iter().find_map(|(row, existing)| {
+        let stamp = serde_json::from_str::<serde_json::Value>(existing?).ok()?;
+        (stamp.get("run_id").and_then(|value| value.as_str()) == Some(run_id))
+            .then_some((row, stamp))
     })
 }
 
@@ -1064,6 +1067,12 @@ mod tests {
             input_tokens: input,
             output_tokens: output,
             cost_usd: 0.12,
+            cost_coverage: Some(aleph_protocol::team_usage::UsageCostTotal {
+                usd: Some(0.12),
+                complete_calls: 1,
+                unpriced_calls: 1,
+                ..Default::default()
+            }),
             model: Some("claude".into()),
             model_provider: Some("anthropic".into()),
         }

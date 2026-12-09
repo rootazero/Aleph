@@ -4265,6 +4265,7 @@ mod tests {
             context_window: None,
             total_tokens: None,
             cost_usd: None,
+            cost_coverage: None,
             model: None,
             model_provider: None,
             at,
