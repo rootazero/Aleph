@@ -1,6 +1,6 @@
 import { batch, cleanup, effect, horizontalSizeClass, Scroll, signal, Text, untracked, View, type JSX, type Signal } from "nsh";
 import type { SetWorkbenchSidebarContent } from "../shell/Shell";
-import { NavigationRow, PANEL_CARD, PANEL_PAGE_BODY, PanelAction, PanelInput } from "../shell/panelLook";
+import { NavigationRow, PANEL_PAGE_BODY, PanelAction, PanelDialog, PanelEmpty, PanelHeading, PanelInput, PanelRow, PanelSection, PanelStatus } from "../ui";
 import { type PanelSdk, type ProjectRoom, RpcError } from "../shell/sdk";
 import { ProjectChannels } from "./ProjectChannels";
 import { ProjectMembers } from "./ProjectMembers";
@@ -256,27 +256,26 @@ export function Projects(props: {
 
   const directory = () => <View class="gap-2">
     <If when={createDraft() === null} else={
-      <View class={`${PANEL_CARD} gap-2 p-3`}>
+      <PanelSection>
         <PanelInput accessibilityLabel={label("新项目名称", "New project name")} value={createDraft() ?? ""} readonly={writing()}
           onChange={({ value }) => createDraft.set(value)} />
-        <View class="flex-row flex-wrap gap-2">
-          <PanelAction tone="primary" disabled={writing() || !createDraft()?.trim()} onPress={() => void create()}>
-            <Text>{label("创建项目", "Create project")}</Text>
-          </PanelAction>
-          <PanelAction disabled={writing()} onPress={() => createDraft.set(null)}><Text>{label("取消创建", "Cancel creation")}</Text></PanelAction>
-        </View>
-      </View>
+        <PanelRow>
+          <PanelAction tone="primary" disabled={writing() || !createDraft()?.trim()} onPress={() => void create()}
+            label={label("创建项目", "Create project")} />
+          <PanelAction disabled={writing()} onPress={() => createDraft.set(null)} label={label("取消创建", "Cancel creation")} />
+        </PanelRow>
+      </PanelSection>
     }>
       <PanelAction class="self-start" disabled={loading() || writing() || projects() === null} onPress={() => {
         if (projectId()) void show(null);
         error.set(null);
         notice.set(null);
         createDraft.set("");
-      }}><Text>{label("新建项目", "New project")}</Text></PanelAction>
+      }} label={label("新建项目", "New project")} />
     </If>
-    <If when={directoryError()}><Text class="text-destructive">{label("无法加载项目。", "Projects could not be loaded.")}</Text></If>
-    <If when={loading() && projects() === null && !projectId()}><Text class="text-muted-foreground">{label("正在加载项目…", "Loading projects…")}</Text></If>
-    <If when={projects()?.length === 0}><Text class="text-muted-foreground">{label("没有可见项目。", "No visible projects.")}</Text></If>
+    <If when={directoryError()}><PanelStatus error message={label("无法加载项目。", "Projects could not be loaded.")} /></If>
+    <If when={loading() && projects() === null && !projectId()}><PanelStatus message={label("正在加载项目…", "Loading projects…")} /></If>
+    <If when={projects()?.length === 0}><PanelEmpty text={label("没有可见项目。", "No visible projects.")} /></If>
     <Each of={projects() ?? []} key={(project) => project.id}>
       {(project) => <NavigationRow label={label(`打开项目 ${project().name}`, `Open project ${project().name}`)}
         selected={projectId() === project().id} disabled={writing() || createDraft() !== null} onPress={() => void show(project().id)}>
@@ -287,7 +286,7 @@ export function Projects(props: {
   const refresh = () => <PanelAction tone="quiet" onPress={() => {
     if (projectId() && props.setSidebarContent) void loadDirectory();
     void show(projectId(), undefined, true);
-  }} disabled={loading() || writing() || openingRoom()}><Text>{label("刷新项目", "Refresh projects")}</Text></PanelAction>;
+  }} disabled={loading() || writing() || openingRoom()} label={label("刷新项目", "Refresh projects")} />;
 
   const sidebar = () => horizontalSizeClass() !== "compact" && props.setSidebarContent;
   effect(() => {
@@ -303,64 +302,59 @@ export function Projects(props: {
 
   return (
     <View class={PANEL_PAGE_BODY}>
-      <View class="flex-row flex-wrap gap-2">
-        <If when={projectId()}><PanelAction tone="quiet" disabled={writing()} onPress={() => void show(null)}><Text>{label("所有项目", "All projects")}</Text></PanelAction></If>
+      <PanelRow>
+        <If when={projectId()}><PanelAction tone="quiet" disabled={writing()} onPress={() => void show(null)} label={label("所有项目", "All projects")} /></If>
         <If when={!sidebar()}>{refresh()}</If>
-      </View>
-      <If when={loading() && projectId()}><Text class="text-muted-foreground">{label("正在加载项目…", "Loading projects…")}</Text></If>
-      <If when={notice()}>{(message) => <Text class="text-muted-foreground">{message()}</Text>}</If>
-      <If when={error()}>{(message) => <Text class="text-destructive">{message()}</Text>}</If>
+      </PanelRow>
+      <If when={loading() && projectId()}><PanelStatus message={label("正在加载项目…", "Loading projects…")} /></If>
+      <If when={notice()}>{(message) => <PanelStatus message={message()} />}</If>
+      <If when={error()}>{(message) => <PanelStatus error message={message()} />}</If>
       <If when={section() ? overview() : null} else={
         <Scroll class="flex-1" scrollbar>
           <View class="gap-2">
             <If when={!sidebar() && !projectId()}>{directory()}</If>
             <If when={overview()}>
-              {(project) => <View class={`${PANEL_CARD} gap-2 p-3`}>
-                <Text class="font-semibold text-foreground">{project().name}</Text>
-                <Text class="text-muted-foreground">{label("状态", "Status")} · {project().status === "active" ? label("活跃", "active")
+              {(project) => <PanelSection>
+                <Text class="text-sm font-semibold text-foreground">{project().name}</Text>
+                <Text class="text-sm text-muted-foreground">{label("状态", "Status")} · {project().status === "active" ? label("活跃", "active")
                   : project().status === "archived" ? label("已归档", "archived") : project().status}</Text>
-                <Text class="text-muted-foreground">{label("成员", "Members")} · {project().member_ids.length}</Text>
-                <Text class="text-muted-foreground">{project().workspace_path ?? label("未绑定工作区", "No workspace bound")}</Text>
-                <View class="flex-row flex-wrap gap-2">
-                  <PanelAction disabled={writing() || openingRoom() || !props.chatAvailable()} busy={openingRoom()} onPress={() => void openRoom(project())}>
-                    <Text>{label("打开项目对话", "Open project chat")}</Text>
-                  </PanelAction>
-                  <PanelAction disabled={writing()} onPress={() => section.set("workspace")}><Text>{label("打开工作区", "Open workspace")}</Text></PanelAction>
-                  <PanelAction disabled={writing()} onPress={() => section.set("members")}><Text>{label("打开项目成员", "Open project members")}</Text></PanelAction>
-                  <PanelAction disabled={writing()} onPress={() => section.set("channels")}><Text>{label("打开项目渠道", "Open project channels")}</Text></PanelAction>
-                  <PanelAction disabled={writing()} onPress={() => section.set("memory")}><Text>{label("打开项目记忆", "Open project memory")}</Text></PanelAction>
-                  <PanelAction disabled={writing()} onPress={() => section.set("board")}><Text>{label("打开项目看板", "Open project board")}</Text></PanelAction>
+                <Text class="text-sm tabular-nums text-muted-foreground">{label("成员", "Members")} · {project().member_ids.length}</Text>
+                <Text class="text-sm text-muted-foreground">{project().workspace_path ?? label("未绑定工作区", "No workspace bound")}</Text>
+                <PanelRow>
+                  <PanelAction tone="primary" disabled={writing() || openingRoom() || !props.chatAvailable()} busy={openingRoom()}
+                    onPress={() => void openRoom(project())} label={label("打开项目对话", "Open project chat")} />
+                  <PanelAction disabled={writing()} onPress={() => section.set("workspace")} label={label("打开工作区", "Open workspace")} />
+                  <PanelAction disabled={writing()} onPress={() => section.set("members")} label={label("打开项目成员", "Open project members")} />
+                  <PanelAction disabled={writing()} onPress={() => section.set("channels")} label={label("打开项目渠道", "Open project channels")} />
+                  <PanelAction disabled={writing()} onPress={() => section.set("memory")} label={label("打开项目记忆", "Open project memory")} />
+                  <PanelAction disabled={writing()} onPress={() => section.set("board")} label={label("打开项目看板", "Open project board")} />
                   <If when={project().manageable && renameDraft() === null && !archiveConfirm()}>
-                    <PanelAction disabled={writing()} onPress={() => section.set("workspace-settings")}>
-                      <Text>{label("工作区设置", "Workspace settings")}</Text>
-                    </PanelAction>
-                    <PanelAction onPress={() => { notice.set(null); error.set(null); renameDraft.set(project().name); }}>
-                      <Text>{label("重命名项目", "Rename project")}</Text>
-                    </PanelAction>
+                    <PanelAction disabled={writing()} onPress={() => section.set("workspace-settings")} label={label("工作区设置", "Workspace settings")} />
+                    <PanelAction onPress={() => { notice.set(null); error.set(null); renameDraft.set(project().name); }}
+                      label={label("重命名项目", "Rename project")} />
                     <If when={project().status === "active"}>
-                      <PanelAction onPress={() => { notice.set(null); error.set(null); archiveConfirm.set(true); }}>
-                        <Text>{label("归档项目", "Archive project")}</Text>
-                      </PanelAction>
+                      <PanelAction tone="danger" onPress={() => { notice.set(null); error.set(null); archiveConfirm.set(true); }}
+                        label={label("归档项目", "Archive project")} />
                     </If>
                   </If>
-                </View>
+                </PanelRow>
                 <If when={renameDraft() !== null}>
                   <PanelInput accessibilityLabel={label("项目名称", "Project name")} value={renameDraft() ?? ""} readonly={writing()}
                     onChange={({ value }) => renameDraft.set(value)} />
-                  <View class="flex-row flex-wrap gap-2">
-                    <PanelAction disabled={writing() || !renameDraft()?.trim() || renameDraft()?.trim() === project().name}
-                      onPress={() => void change(project(), "rename")}><Text>{label("保存项目名称", "Save project name")}</Text></PanelAction>
-                    <PanelAction disabled={writing()} onPress={() => renameDraft.set(null)}><Text>{label("取消重命名", "Cancel rename")}</Text></PanelAction>
-                  </View>
+                  <PanelRow>
+                    <PanelAction tone="primary" disabled={writing() || !renameDraft()?.trim() || renameDraft()?.trim() === project().name}
+                      onPress={() => void change(project(), "rename")} label={label("保存项目名称", "Save project name")} />
+                    <PanelAction disabled={writing()} onPress={() => renameDraft.set(null)} label={label("取消重命名", "Cancel rename")} />
+                  </PanelRow>
                 </If>
                 <If when={archiveConfirm()}>
-                  <Text class="text-muted-foreground">{label("归档后项目将从活跃列表移除，成员名单和记忆会保留。", "Archiving removes this project from the active list and keeps its roster and memory.")}</Text>
-                  <View class="flex-row flex-wrap gap-2">
-                    <PanelAction tone="danger" disabled={writing()} onPress={() => void change(project(), "archive")}><Text class="text-destructive">{label("确认归档", "Confirm archive")}</Text></PanelAction>
-                    <PanelAction disabled={writing()} onPress={() => archiveConfirm.set(false)}><Text>{label("取消归档", "Cancel archive")}</Text></PanelAction>
-                  </View>
+                  <PanelDialog title={label("归档项目", "Archive project")}
+                    cancel={{ label: label("取消归档", "Cancel archive"), run: () => archiveConfirm.set(false) }}
+                    confirm={{ label: label("确认归档", "Confirm archive"), tone: "danger", disabled: writing(), run: () => change(project(), "archive") }}>
+                    <Text class="text-sm text-muted-foreground">{label("归档后项目将从活跃列表移除，成员名单和记忆会保留。", "Archiving removes this project from the active list and keeps its roster and memory.")}</Text>
+                  </PanelDialog>
                 </If>
-              </View>}
+              </PanelSection>}
             </If>
           </View>
         </Scroll>
@@ -369,13 +363,13 @@ export function Projects(props: {
           <PanelAction class="self-start" onPress={() => {
             if (section() === "members") void show(project().id);
             else section.set(null);
-          }}><Text>{label("项目概览", "Project overview")}</Text></PanelAction>
+          }} label={label("项目概览", "Project overview")} />
         }>
-          <Text role="header" accessibilityLevel={2} class="font-semibold text-foreground">{project().name}</Text>
+          <PanelHeading level={2}>{project().name}</PanelHeading>
           <If when={props.chatAvailable() ? room() : null} else={
             <View class="gap-2">
-              <Text class="text-muted-foreground">{label("对话暂不可用。", "Chat is unavailable.")}</Text>
-              <PanelAction tone="quiet" class="self-start" onPress={closeRoom}><Text>{label("返回项目", "Back to project")}</Text></PanelAction>
+              <PanelStatus message={label("对话暂不可用。", "Chat is unavailable.")} />
+              <PanelAction tone="quiet" class="self-start" onPress={closeRoom} label={label("返回项目", "Back to project")} />
             </View>
           }>
             {(target) => props.renderRoom(target(), roomDraft, closeRoom, projectUnavailable)}

@@ -1,6 +1,5 @@
 import { cleanup, Scroll, signal, Text, View } from "nsh";
-import { Button } from "nsh/base";
-import { NavigationRow, PANEL_CONTROL, PanelHeader } from "../shell/panelLook";
+import { NavigationRow, PanelAction, PanelEmpty, PanelHeader, PanelStatus } from "../ui";
 import { type PanelSdk, RpcError } from "../shell/sdk";
 
 type Entry = { name: string; is_dir: boolean; size: number };
@@ -57,27 +56,25 @@ export function ProjectWorkspace(props: { sdk: PanelSdk; projectId: string; chin
     <View class="min-h-0 flex-1 gap-2">
       <PanelHeader title={[label("工作区", "Workspace"), ...trail(), ...(filename() ? [filename()] : [])].join(" / ")}>
         <If when={filename() || trail().length > 0}>
-          <Button class={PANEL_CONTROL} onPress={() => void open(filename() ? trail() : trail().slice(0, -1))}>
-            <Text>{filename() ? label("返回文件夹", "Back to folder") : label("上级文件夹", "Parent folder")}</Text>
-          </Button>
+          <PanelAction onPress={() => void open(filename() ? trail() : trail().slice(0, -1))}
+            label={filename() ? label("返回文件夹", "Back to folder") : label("上级文件夹", "Parent folder")} />
         </If>
-        <Button class={PANEL_CONTROL} disabled={loading()} onPress={() => void open(trail(), filename() ?? undefined)}>
-          <Text>{label("刷新工作区", "Refresh workspace")}</Text>
-        </Button>
+        <PanelAction tone="quiet" disabled={loading()} onPress={() => void open(trail(), filename() ?? undefined)}
+          label={label("刷新工作区", "Refresh workspace")} />
       </PanelHeader>
       <If when={listing()?.workspace_path}>
-        {(path) => <Text class="text-muted-foreground">{path()}</Text>}
+        {(path) => <Text class="text-sm text-muted-foreground">{path()}</Text>}
       </If>
-      <If when={loading()}><Text class="text-muted-foreground">{label("正在加载工作区…", "Loading workspace…")}</Text></If>
-      <If when={error()}>{(message) => <Text class="text-destructive">{message()}</Text>}</If>
+      <If when={loading()}><PanelStatus message={label("正在加载工作区…", "Loading workspace…")} /></If>
+      <If when={error()}>{(message) => <PanelStatus error message={message()} />}</If>
       <Scroll class="flex-1" scrollbar>
         <View class="gap-2">
           <If when={listing()}>{(result) => <View class="gap-2">
             <If when={!result().root_bound}>
-              <Text class="text-muted-foreground">{label("未绑定工作区", "No workspace bound")}</Text>
+              <PanelEmpty text={label("未绑定工作区", "No workspace bound")} />
             </If>
             <If when={result().root_bound && result().entries.length === 0}>
-              <Text class="text-muted-foreground">{label("此文件夹为空。", "This folder is empty.")}</Text>
+              <PanelEmpty text={label("此文件夹为空。", "This folder is empty.")} />
             </If>
             <Each of={result().entries} key={(entry) => entry.name}>
               {(entry) => <NavigationRow
@@ -87,13 +84,13 @@ export function ProjectWorkspace(props: { sdk: PanelSdk; projectId: string; chin
                   const item = entry();
                   void (item.is_dir ? open([...trail(), item.name]) : open(trail(), item.name));
                 }}>
-                <Text class="text-sm text-foreground">{entry().name}{entry().is_dir ? " /" : ` · ${entry().size} B`}</Text>
+                <Text class="text-sm tabular-nums text-foreground">{entry().name}{entry().is_dir ? " /" : ` · ${entry().size} B`}</Text>
               </NavigationRow>}
             </Each>
           </View>}</If>
           <If when={preview()}>{(result) => <View class="gap-2">
-            <If when={result().truncated}><Text class="text-muted-foreground">{label("文件预览已截断。", "The file preview is truncated.")}</Text></If>
-            <Text class="font-mono text-foreground">{result().content || label("空文件", "Empty file")}</Text>
+            <If when={result().truncated}><PanelStatus message={label("文件预览已截断。", "The file preview is truncated.")} /></If>
+            <Text class="font-mono text-sm text-foreground">{result().content || label("空文件", "Empty file")}</Text>
           </View>}</If>
         </View>
       </Scroll>

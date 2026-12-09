@@ -1,7 +1,5 @@
 import { cleanup, Scroll, signal, Text, View } from "nsh";
-import { Button } from "nsh/base";
-import { NavigationRow } from "../ui";
-import { PANEL_CONTROL } from "../shell/panelLook";
+import { NavigationRow, PanelAction, PanelDialog, PanelEmpty, PanelRow, PanelSection, PanelStatus } from "../ui";
 import { type PanelSdk, RpcError } from "../shell/sdk";
 import { ScheduledJobEditor, type ScheduledJobDraft } from "./ScheduledJobEditor";
 import { ScheduledTaskWorkspace } from "./ScheduledTaskWorkspace";
@@ -94,7 +92,7 @@ export function runMarker(status: string): { symbol: string; color: string; back
 
 function RunTimeline(props: { runs: ScheduledRun[] }) {
   return <View class="flex-row flex-wrap gap-1" accessibilityLabel="Recent run timeline">
-    <Each of={props.runs.slice(0, 12).reverse()} key={(run) => run.id}>{(run) => <View class="rounded border border-border px-2 py-1">
+    <Each of={props.runs.slice(0, 12).reverse()} key={(run) => run.id}>{(run) => <View class="rounded-(--radius) bg-muted px-2 py-1">
       <Text class={runMarker(run().status).color} accessibilityLabel={`${dateLabel(run().started_at)} · ${run().status}`}>
         {runMarker(run().status).symbol}
       </Text>
@@ -280,36 +278,32 @@ export function ScheduledJobs(props: { sdk: PanelSdk; initialAgentId?: () => str
     <ScheduledTaskWorkspace detailOpen={detailOpen()} chinese={props.chinese?.()} editing={!!editor()}
       onBack={() => { confirmingDelete.set(false); detailOpen.set(false); }}
       feedback={<If when={loading() || error() || notice()}><View class="gap-1 px-4 py-2">
-        <If when={loading()}><Text class="text-muted-foreground">Checking scheduled jobs…</Text></If>
-        <If when={error()}><Text class="text-destructive">{error()}</Text></If>
-        <If when={notice()}><Text class="text-foreground">{notice()}</Text></If>
+        <If when={loading()}><PanelStatus message="Checking scheduled jobs…" /></If>
+        <If when={error()}>{(message) => <PanelStatus error message={message()} />}</If>
+        <If when={notice()}>{(message) => <PanelStatus message={message()} />}</If>
       </View></If>}
       list={<View class="gap-2 p-3">
-        <Text class="font-semibold text-foreground">{t("Scheduled jobs", "计划任务")}</Text>
-        <View class="flex-row flex-wrap gap-2">
-          <Button class={PANEL_CONTROL} onPress={() => void load(selected(), true)} disabled={loading() || saving() || !!editor()}>
-            <Text>{t("Refresh scheduled jobs", "刷新计划任务")}</Text>
-          </Button>
+        <Text class="text-sm font-semibold text-foreground">{t("Scheduled jobs", "计划任务")}</Text>
+        <PanelRow>
+          <PanelAction tone="quiet" onPress={() => void load(selected(), true)} disabled={loading() || saving() || !!editor()}
+            label={t("Refresh scheduled jobs", "刷新计划任务")} />
           <If when={jobs() != null}>
-            <Button class={PANEL_CONTROL} onPress={() => openNewEditor()} disabled={loading() || saving() || !!editor()}>
-              <Text>{t("New scheduled job", "新建计划任务")}</Text>
-            </Button>
-            <Button class={PANEL_CONTROL} onPress={() => presetsOpen.set(!presetsOpen())} disabled={loading() || saving() || !!editor()}>
-              <Text>{t("Quick create", "快捷创建")}</Text>
-            </Button>
+            <PanelAction tone="primary" onPress={() => openNewEditor()} disabled={loading() || saving() || !!editor()}
+              label={t("New scheduled job", "新建计划任务")} />
+            <PanelAction expanded={presetsOpen()} onPress={() => presetsOpen.set(!presetsOpen())} disabled={loading() || saving() || !!editor()}
+              label={t("Quick create", "快捷创建")} />
           </If>
-        </View>
+        </PanelRow>
         <If when={jobs() != null && presetsOpen()}>
-          <View class="gap-1 rounded-md border border-border p-2">
+          <PanelSection gap="gap-1">
             <Each of={JOB_PRESETS} key={(preset) => preset.label}>{(preset) =>
-              <Button class={PANEL_CONTROL} disabled={loading() || saving() || !!editor()}
-                onPress={() => openNewEditor({ name: t(preset().label, preset().chinese), prompt: t(preset().prompt, preset().promptZh), schedule: preset().schedule })}>
-                <Text>{t(preset().label, preset().chinese)}</Text>
-              </Button>}
+              <PanelAction tone="quiet" class="justify-start" disabled={loading() || saving() || !!editor()}
+                onPress={() => openNewEditor({ name: t(preset().label, preset().chinese), prompt: t(preset().prompt, preset().promptZh), schedule: preset().schedule })}
+                label={t(preset().label, preset().chinese)} />}
             </Each>
-          </View>
+          </PanelSection>
         </If>
-        <If when={jobs()?.length === 0}><Text class="text-muted-foreground">{t("No scheduled jobs.", "暂无计划任务。")}</Text></If>
+        <If when={jobs()?.length === 0}><PanelEmpty text={t("No scheduled jobs.", "暂无计划任务。")} /></If>
         <Each of={jobs() ?? []} key={(job) => job.id}>
           {(job) => <NavigationRow label={t(`Open scheduled job ${job().name}`, `打开计划任务 ${job().name}`)} selected={selected()?.id === job().id}
             disabled={inventoryLoading() || saving() || !!editor()} onPress={() => {
@@ -334,35 +328,29 @@ export function ScheduledJobs(props: { sdk: PanelSdk; initialAgentId?: () => str
         </Each>
       </View>}
       detail={<If when={editor()} else={<Scroll class="min-h-0 flex-1" scrollbar>
-        <If when={selected()} else={<Text class="p-4 text-muted-foreground">Select a scheduled job.</Text>}>
+        <If when={selected()} else={<PanelEmpty text="Select a scheduled job." />}>
           {(job) => <View class="gap-2 p-4">
-            <Text class="font-semibold text-foreground">{job().name}</Text>
-            <Text class="text-foreground">{t("Job status", "任务状态")} · {jobStatus(job())}</Text>
-            <View class="flex-row flex-wrap gap-2">
-              <Button onPress={() => editor.set({ job: job() })} disabled={loading() || saving() || confirmingDelete()}>
-                <Text>{t("Edit scheduled job", "编辑计划任务")}</Text>
-              </Button>
+            <Text class="text-sm font-semibold text-foreground">{job().name}</Text>
+            <Text class="text-sm text-foreground">{t("Job status", "任务状态")} · {jobStatus(job())}</Text>
+            <PanelRow>
+              <PanelAction onPress={() => editor.set({ job: job() })} disabled={loading() || saving() || confirmingDelete()}
+                label={t("Edit scheduled job", "编辑计划任务")} />
               <If when={job().parked}>
-                <Button onPress={() => void changeJob(job(), { kind: "toggle", enabled: true })} disabled={loading() || saving() || confirmingDelete()}>
-                  <Text>{t("Resume parked job", "恢复停驻任务")}</Text>
-                </Button>
+                <PanelAction onPress={() => void changeJob(job(), { kind: "toggle", enabled: true })} disabled={loading() || saving() || confirmingDelete()}
+                  label={t("Resume parked job", "恢复停驻任务")} />
               </If>
-              <Button onPress={() => void changeJob(job(), { kind: "toggle", enabled: !job().enabled })} disabled={loading() || saving() || confirmingDelete()}>
-                <Text>{job().enabled ? t("Disable scheduled job", "停用计划任务") : t("Enable scheduled job", "启用计划任务")}</Text>
-              </Button>
-              <Button onPress={() => void changeJob(job(), { kind: "run" })} disabled={!job().enabled || job().running_at_ms != null || loading() || saving() || confirmingDelete()}>
-                <Text>Run scheduled job now</Text>
-              </Button>
-              <Button onPress={() => confirmingDelete.set(true)} disabled={loading() || saving() || confirmingDelete()}>
-                <Text>Delete scheduled job</Text>
-              </Button>
-            </View>
+              <PanelAction onPress={() => void changeJob(job(), { kind: "toggle", enabled: !job().enabled })} disabled={loading() || saving() || confirmingDelete()}
+                label={job().enabled ? t("Disable scheduled job", "停用计划任务") : t("Enable scheduled job", "启用计划任务")} />
+              <PanelAction onPress={() => void changeJob(job(), { kind: "run" })}
+                disabled={!job().enabled || job().running_at_ms != null || loading() || saving() || confirmingDelete()}
+                label="Run scheduled job now" />
+              <PanelAction tone="danger" onPress={() => confirmingDelete.set(true)} disabled={loading() || saving() || confirmingDelete()}
+                label="Delete scheduled job" />
+            </PanelRow>
             <If when={confirmingDelete()}>
-              <Text class="text-foreground">Delete {job().name}?</Text>
-              <View class="flex-row flex-wrap gap-2">
-                <Button onPress={() => confirmingDelete.set(false)}><Text>Cancel deletion</Text></Button>
-                <Button onPress={() => void changeJob(job(), { kind: "delete" })}><Text>Confirm job deletion</Text></Button>
-              </View>
+              <PanelDialog title={`Delete ${job().name}?`}
+                cancel={{ label: "Cancel deletion", run: () => confirmingDelete.set(false) }}
+                confirm={{ label: "Confirm job deletion", tone: "danger", disabled: saving(), run: () => changeJob(job(), { kind: "delete" }) }} />
             </If>
             <Text class="text-foreground">{t("Schedule", "计划")} · {scheduleLabel(job().schedule_kind, chinese(), job().timezone)}</Text>
             <Text class="text-foreground">Agent · {job().agent_id}</Text>
@@ -383,18 +371,18 @@ export function ScheduledJobs(props: { sdk: PanelSdk; initialAgentId?: () => str
               <Text class="text-muted-foreground">Alert target · {alert().target.kind}</Text>
             </View>}</If>
             <Text class="text-muted-foreground">{job().prompt}</Text>
-            <Text class="font-semibold text-foreground">{t("Recent runs", "最近运行")}</Text>
+            <Text class="text-sm font-semibold text-foreground">{t("Recent runs", "最近运行")}</Text>
             <If when={(runs()?.length ?? 0) > 0}><RunTimeline runs={runs() ?? []} /></If>
-            <If when={runs()?.length === 0}><Text class="text-muted-foreground">{t("No recorded runs.", "暂无运行记录。")}</Text></If>
+            <If when={runs()?.length === 0}><PanelEmpty text={t("No recorded runs.", "暂无运行记录。")} /></If>
             <Each of={runs() ?? []} key={(run) => run.id}>
-              {(run) => <View class="gap-1 rounded-md border border-border p-3">
+              {(run) => <PanelSection gap="gap-1">
                 <Text class={runMarker(run().status).color}>{runStatus(run().status)}</Text>
                 <Text class="text-muted-foreground">{t("Started", "开始时间")} · {dateLabel(run().started_at)}</Text>
                 <If when={run().ended_at != null}><Text class="text-muted-foreground">{t("Finished", "结束时间")} · {dateLabel(run().ended_at ?? 0)}</Text></If>
                 <If when={run().trigger_source}>{(source) =>
                   <Text class="text-muted-foreground">{t("Trigger", "触发来源")} · {taskTriggerLabel(source(), chinese())}</Text>}
                 </If>
-                <If when={run().duration_ms != null}><Text class="text-muted-foreground">{run().duration_ms} ms</Text></If>
+                <If when={run().duration_ms != null}><Text class="tabular-nums text-muted-foreground">{run().duration_ms} ms</Text></If>
                 <If when={run().delivery_status}>{(status) =>
                   <Text class="text-muted-foreground">{t("Delivery", "投递")} · {taskDeliveryLabel(status(), chinese())}</Text>}
                 </If>
@@ -403,7 +391,7 @@ export function ScheduledJobs(props: { sdk: PanelSdk; initialAgentId?: () => str
                     : reason() === "transient" ? t("Transient", "暂时") : reason()}</Text>}
                 </If>
                 <If when={run().error}><Text class="text-destructive">{run().error}</Text></If>
-              </View>}
+              </PanelSection>}
             </Each>
           </View>}
         </If>
