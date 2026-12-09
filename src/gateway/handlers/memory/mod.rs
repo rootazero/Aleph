@@ -73,22 +73,10 @@ impl Default for SearchParams {
 
 /// Search raw memory (Layer 1 conversation records).
 ///
-/// `query` filters `content` by substring; empty `query` browses. This handler
-/// is the **only** raw-memory entry point, and it returns **only** raw rows.
-///
-/// It used to run a note full-text search when `query` was non-empty —
-/// duplicating `graph.search`, which calls the same `search_notes_fts`. The
-/// panel wired that branch into its raw-memory table, so searching showed note
-/// filenames dressed as conversation records and the row delete button targeted
-/// raw deletion with a note path (always `Ok(false)` → error → swallowed).
-/// Note search belongs to `graph.search`; keep it there.
-///
-/// The response carries `total`, the row count under the *same* `(agent_id,
-/// query)` filter as `memories` (via `RawMemoryStore::raw_dashboard_count`),
-/// not the whole-store total. The panel's pager sizes itself from this field;
-/// a store-wide total would leave "next" enabled past the last match once a
-/// query narrows the list — the B4 phantom-page bug, resurrected for the
-/// filtered case.
+/// Return one page of raw conversation records and its exact filtered total.
+/// An empty query browses; a nonempty query matches the raw record body.
+/// `RawMemoryStore::raw_dashboard_page` reads both values from one snapshot.
+/// Note full-text search is handled by `graph.search`.
 pub async fn handle_search(
     request: JsonRpcRequest,
     raw_store: Arc<dyn RawMemoryStore>,
@@ -128,8 +116,8 @@ pub async fn handle_search(
     // See `memory_scope`'s module doc.
     let partitions = super::memory_scope::read_partitions(agent_id);
 
-    let memories = match raw_store
-        .raw_dashboard(
+    let page = match raw_store
+        .raw_dashboard_page(
             Some(&partitions),
             query,
             params.limit as usize,
@@ -137,7 +125,7 @@ pub async fn handle_search(
         )
         .await
     {
-        Ok(memories) => memories,
+        Ok(page) => page,
         Err(e) => {
             return JsonRpcResponse::error(
                 request.id,
@@ -147,25 +135,8 @@ pub async fn handle_search(
         }
     };
 
-    // Same (agent_id, query) as the list above, so `total` describes exactly
-    // that filtered set — not the whole store. A pager sized to the store
-    // total would keep "next" enabled past the last match (B4 phantom-page,
-    // resurrected for the filtered case).
-    let total = match raw_store
-        .raw_dashboard_count(Some(&partitions), query)
-        .await
-    {
-        Ok(total) => total,
-        Err(e) => {
-            return JsonRpcResponse::error(
-                request.id,
-                INTERNAL_ERROR,
-                format!("Count raw memories failed: {e}"),
-            )
-        }
-    };
-
-    let entries: Vec<MemoryEntry> = memories
+    let entries: Vec<MemoryEntry> = page
+        .memories
         .into_iter()
         .map(|m| MemoryEntry {
             id: m.id,
@@ -175,7 +146,10 @@ pub async fn handle_search(
             timestamp: m.created_at,
         })
         .collect();
-    JsonRpcResponse::success(request.id, json!({ "memories": entries, "total": total }))
+    JsonRpcResponse::success(
+        request.id,
+        json!({ "memories": entries, "total": page.total }),
+    )
 }
 
 // ============================================================================
@@ -251,12 +225,14 @@ pub async fn handle_delete(
 // List Facts
 // ============================================================================
 
-/// Parameters for `memory.list_facts`
+/// Parameters for `memory.listFacts`.
 #[derive(Debug, Default, Deserialize)]
 pub struct ListFactsParams {
     /// Filter by agent ID (workspace isolation)
     #[serde(default)]
     pub agent_id: Option<String>,
+    #[serde(default)]
+    facet: crate::memory::notes::store::NoteFacet,
     /// Maximum results (default: 50)
     #[serde(default = "default_facts_limit")]
     pub limit: usize,
@@ -291,11 +267,14 @@ pub struct FactEntry {
 
 /// List note memories (compiled knowledge notes from `notes_index`).
 pub async fn handle_list_facts(request: JsonRpcRequest, db: MemoryBackend) -> JsonRpcResponse {
-    let params: ListFactsParams = request
-        .params
-        .as_ref()
-        .and_then(|p| serde_json::from_value(p.clone()).ok())
-        .unwrap_or_default();
+    let params: ListFactsParams = if request.params.as_ref().is_some_and(|p| !p.is_null()) {
+        match parse_params(&request) {
+            Ok(params) => params,
+            Err(response) => return response,
+        }
+    } else {
+        ListFactsParams::default()
+    };
 
     let agent_id = params
         .agent_id
@@ -313,7 +292,15 @@ pub async fn handle_list_facts(request: JsonRpcRequest, db: MemoryBackend) -> Js
     // `memory_scope`'s module doc for why the reader used to miss every note
     // on a stock install.
     let partitions = super::memory_scope::read_partitions(agent_id);
-    list_notes(request.id, db, &partitions, params.offset, params.limit).await
+    list_notes(
+        request.id,
+        db,
+        &partitions,
+        params.offset,
+        params.limit,
+        params.facet,
+    )
+    .await
 }
 
 #[derive(Deserialize)]
@@ -349,7 +336,8 @@ pub async fn handle_project_memory(request: JsonRpcRequest, db: MemoryBackend) -
     if is_composed_id(agent) || !crate::gateway::visibility::partition_visible(&partition) {
         return crate::gateway::visibility::not_found_response(request.id);
     }
-    list_notes(request.id, db, &[partition], 0, 100).await
+    use crate::memory::notes::store::NoteFacet;
+    list_notes(request.id, db, &[partition], 0, 100, NoteFacet::All).await
 }
 
 async fn list_notes(
@@ -358,20 +346,13 @@ async fn list_notes(
     partitions: &[String],
     offset: usize,
     limit: usize,
+    facet: crate::memory::notes::store::NoteFacet,
 ) -> JsonRpcResponse {
-    use crate::memory::notes::store::NoteStore;
-
-    match db.list_notes_multi(partitions).await {
-        Ok(notes) => {
-            // `total` describes the whole window the pager slices, so it must
-            // count the same union the list above enumerated — a total taken
-            // from one partition and a list taken from two is the phantom-page
-            // bug with the operands swapped.
-            let total = notes.len() as i64;
-            let entries: Vec<FactEntry> = notes
+    match db.list_note_page(partitions, facet, limit, offset).await {
+        Ok(page) => {
+            let entries: Vec<FactEntry> = page
+                .entries
                 .into_iter()
-                .skip(offset)
-                .take(limit)
                 .map(|n| FactEntry {
                     id: n.path.clone(),
                     agent_id: n.agent_id,
@@ -386,7 +367,7 @@ async fn list_notes(
                 })
                 .collect();
 
-            JsonRpcResponse::success(id, json!({ "facts": entries, "total": total }))
+            JsonRpcResponse::success(id, json!({ "facts": entries, "total": page.total }))
         }
         Err(e) => JsonRpcResponse::error(id, INTERNAL_ERROR, format!("List notes failed: {e}")),
     }
@@ -408,6 +389,9 @@ pub struct StatsParams {
     /// field off.
     #[serde(default)]
     pub agent_id: Option<String>,
+    /// Skip the graph window when only note and raw-record counts are needed.
+    #[serde(default)]
+    pub skip_graph: bool,
 }
 
 /// Get memory statistics.
@@ -454,8 +438,8 @@ pub async fn handle_stats(
                     json!({
                         "totalMemories": 0,
                         "totalFacts": 0,
-                        "totalGraphNodes": 0,
-                        "totalGraphEdges": 0,
+                        "totalGraphNodes": (!params.skip_graph).then_some(0),
+                        "totalGraphEdges": (!params.skip_graph).then_some(0),
                         "scope": "agent",
                     }),
                 );
@@ -493,6 +477,7 @@ pub async fn handle_stats(
     // and insights still identify their endpoints by path within that window.
     let graph_partition = agent
         .as_deref()
+        .filter(|_| !params.skip_graph)
         .map(super::memory_scope::primary_read_partition);
     let (graph_nodes, graph_edges) = match graph_partition.as_deref() {
         Some(a) => match db.get_graph_data(a, 10000).await {
@@ -1923,7 +1908,7 @@ mod search_tests {
     }
 
     /// B4 phantom-page regression, filtered case: `total` must be the
-    /// FILTERED row count (`raw_dashboard_count(agent, query)`), not the
+    /// FILTERED row count returned from the page snapshot, not the
     /// whole-store count and not the page size. Seed count (5) and match
     /// count (2) are deliberately different numbers so a store-total
     /// implementation cannot pass by coincidence, and the page is capped
@@ -2203,6 +2188,26 @@ mod stats_tests {
         assert_eq!(v["scope"], "agent");
         assert_eq!(v["totalFacts"], 2, "alpha has 2 notes, not 3");
         assert_eq!(v["totalMemories"], 2, "alpha has 2 raw rows, not 3");
+    }
+
+    #[tokio::test]
+    async fn scoped_stats_can_skip_graph_counts() {
+        let (_scratch, db, raw_store) = db().await;
+        seed(&db, &raw_store).await;
+
+        let response = handle_stats(
+            req(Some(json!({ "agent_id": "alpha", "skip_graph": true }))),
+            raw_store,
+            db,
+        )
+        .await;
+        let stats = response.result.expect("success");
+
+        assert_eq!(stats["scope"], "agent");
+        assert_eq!(stats["totalFacts"], 2);
+        assert_eq!(stats["totalMemories"], 2);
+        assert_eq!(stats["totalGraphNodes"], serde_json::Value::Null);
+        assert_eq!(stats["totalGraphEdges"], serde_json::Value::Null);
     }
 
     #[tokio::test]

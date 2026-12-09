@@ -153,6 +153,7 @@ mod tests {
             rec(
                 seq,
                 SessionEvent::RunStarted {
+                    workspace_evidence: None,
                     run_id: id.into(),
                     at: now_ms(),
                     project_root: None,

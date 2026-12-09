@@ -108,6 +108,12 @@ A capability may also declare orthogonal behavior facets in `CapabilityDescripto
 能力还可以在 `CapabilityDescriptor::facets` 中声明正交行为 facet：`Callable`、`EventSource`、`Subscription`、`ProviderLifecycle` 与 `ExternalEffect`。`CapabilityKind` 仍是主分类，facet 描述可组合行为；未来 Gateway provider 可以组合入站事件、出站调用、生命周期控制与外部 effect，而不必伪装成 `Tool` 或新增 kind。`Scope::facet` 通过同一个 descriptor predicate 过滤 discovery、projection 与 live change visibility。facet 只是描述性元数据：provider instance/generation、owner generation、descriptor revision、lease、effect claim 与 durability 仍由既有 authority 单独拥有。本次修改中 Tool backend 只声明 `Callable`；Feishu 仍没有 descriptor、resolver 或 production mount。
 
 
+### Gateway capability descriptions / Gateway 能力描述
+
+`capabilities.describe` projects the mounted Special registry and the typed sources for providers and Channels. The Gateway handler applies the caller scope. `tools.catalog` reads the tool catalog through its own handler. Memory lifecycle transitions and operation admission stay with `MemoryRuntime`. Its graph recompute status reaches operators through the typed Resource description. [Capability handler](../../src/gateway/handlers/capabilities.rs) · [Tool catalog handler](../../src/gateway/handlers/tools_visibility.rs) · [Memory lifecycle](MEMORY_SYSTEM.md#runtime-lifecycle-boundary--运行时生命周期边界)
+
+`capabilities.describe` 投影已挂载的 Special 注册表，以及 Provider 和 Channel 的类型化来源，由 Gateway handler 按调用者权限域筛选。`tools.catalog` 通过自己的 handler 读取工具目录。Memory 的生命周期转换和操作准入由 `MemoryRuntime` 持有。管理者可通过类型化 Resource 描述读取图重算状态。 [能力描述入口](../../src/gateway/handlers/capabilities.rs) · [工具目录入口](../../src/gateway/handlers/tools_visibility.rs) · [Memory 生命周期](MEMORY_SYSTEM.md#runtime-lifecycle-boundary--运行时生命周期边界)
+
 ### B4 plugin authority chain / 插件权限链
 
 B4 (`d53821d7f`) binds canonical plugin execution to a captured
@@ -252,11 +258,13 @@ Terminal’s companion can exit on stop. Memory retires the derived bundle in Co
 
 Terminal 的 companion 可在停止时退出。Memory 在 Core 中回收派生运行时，原始聊天记录、会话检索和 Markdown 归档沿用各自路径。组 revision 协调管理写入，成员代际约束原生调用。 [设计与事实源](../superpowers/specs/2026-12-02-capability-group-design.md)
 
+### Channel Resource and ownership / Channel Resource 与所有权
+
+`ProjectionHost::mount_channels` registers one versioned Channel `Resource` under `aleph/gateway`. The mount retains the `ChannelRegistry` already used by Gateway dispatch and Capability settings. The shared `OwnershipTree` and Provider registry resolve the service and retire its Core leases on host close. Instance lifecycle, authorization and generation admission stay inside `ChannelRegistry`. [Gateway contract](GATEWAY.md#channel-capability--频道-capability)
+
+`ProjectionHost::mount_channels` 在 `aleph/gateway` 下注册一个带版本的 Channel `Resource`。挂载持有 Gateway 派发和 Capability 设置已使用的同一个 `ChannelRegistry`。共享的 `OwnershipTree` 和 Provider 注册表负责解析服务，宿主关闭时收回 Core 租约。实例生命周期、授权和代次准入由 `ChannelRegistry` 管理。
+
 ### Generic Webhook production Capability / Generic Webhook 生产 Capability
-
-`ChannelRegistry` publishes the Channel descriptor, exact generation and lifecycle state. `ProjectionHost::mount_channels` follows the registry and shared `OwnershipTree`. An authorized Gateway read takes a fresh cut from the same registry and returns `channel_cursor` alongside the existing discovery cursor. Cold or disabled declarations remain visible within their authorized scope.
-
-`ChannelRegistry` 发布 Channel descriptor、精确 generation 和生命周期状态。`ProjectionHost::mount_channels` 跟随 registry 和共享的 `OwnershipTree`。通过授权的 Gateway 读取直接从同一 registry 取得快照，并在原有发现游标旁返回 `channel_cursor`。冷态或停用声明在授权范围内可见。
 
 The Core owns the public HTTP listener, route and sender authorization. A trusted `aleph-webhook-provider` process per running instance owns payload decoding and signed callback HTTP behind private, bounded, versioned stdio. Replacement preflights the new executable, fences the incumbent, confirms retirement and admits the candidate under a fresh generation. A failed activation can restore the retained trusted revision under a fresh generation and the same effective authorized config. [Gateway](GATEWAY.md#channel-webhook-ingestion--通道-webhook-入站)
 
@@ -264,9 +272,9 @@ Core 持有公网 HTTP listener、路由和发送者授权。每个运行实例�
 
 ### Feishu Channel Capability / 飞书 Channel Capability
 
-生产入口由 Gateway `ChannelRegistry` 持有。它用已有 Channel Capability 发布入口公开停用状态与可用操作，启用后通过校验过的制品启动独立 Provider。Core 持有配置、授权、路由、代次与准入事实。Provider 启动后持有 WebSocket、Webhook 监听、平台 API 和 CardKit 状态，双方经私有管道使用共享 IPC 契约。Zahir 的 Tool/Memory ProjectionHost 范围仍由其自身挂载定义。 [运行和管理入口](GATEWAY.md#feishu-provider--飞书-provider)
+飞书是由 Gateway `ChannelRegistry` 管理的实例。`channels.status` 提供实例状态，启用后通过校验过的制品启动独立 Provider。Core 持有配置、授权、路由、代次与准入事实。Provider 持有 WebSocket、Webhook 监听、平台 API 和 CardKit 状态，双方经私有管道使用共享 IPC 契约。 [运行和管理入口](GATEWAY.md#feishu-provider--飞书-provider)
 
-The production entry is Gateway `ChannelRegistry`. The existing Channel Capability surface exposes stopped state and available operations. Enablement launches the verified companion. Core owns configuration, authorization, routing, generations, and admission. The companion owns the WebSocket, Webhook listener, platform API, and CardKit state. Private pipes carry the shared IPC contract. The Zahir ProjectionHost mount retains its Tool/Memory scope. [Runtime and operator paths](GATEWAY.md#feishu-provider--飞书-provider)
+Gateway `ChannelRegistry` owns Feishu as an instance. `channels.status` reports its availability; activation launches the verified companion. Core owns configuration, authorization, routing, generations and admission. The companion owns the WebSocket, Webhook listener, platform API and CardKit state. Private pipes carry the shared IPC contract. [Runtime and operator paths](GATEWAY.md#feishu-provider--飞书-provider)
 
 ### B8.2 historical Feishu lifecycle re-gate / B8.2 历史 Feishu 生命周期复闸（2026-10-25）
 
@@ -329,6 +337,10 @@ SQLite 会话事件流在同一事务提交请求和 `ToolExecutionTracked`。�
 The restart coordinator reads the active events, event head, and retirement generation in one SQLite transaction. An exact unsettled root admission for `memory_runtime_status` can reserve one replay attempt per original request sequence. Gateway reconstructs current scope and permission from the ordinary resume path, and the captured Tool entry and Zahir lease fence both entry and delivery. One transaction appends the answer and closes the claim. Repair defers a live claim, and interruption after reservation spends the attempt. Other history uses the existing execution classification and repair path. The EffectClaim reducer and event contract remain separate from this recovery flow.
 
 重启协调器在一次 SQLite 事务中读取活跃事件、日志头与退休代次。`memory_runtime_status` 的精确、未结算根准入可按原请求序号预留一次重放。Gateway 通过现有恢复路径重建当前权限域和授权，捕获的 Tool 条目和 Zahir lease 约束 handler 入口与交付。同一事务提交响应并关闭 claim。修复遇到活跃 claim 会延后，预留后中断会消耗该次尝试。其余记录沿用现有执行分类与修复路径。EffectClaim reducer 与事件契约独立于该恢复流程。
+
+Project bindings persist the canonical workspace path and its verification together. Both `RunStarted` writers, the durable busy queue, and V2 Tool attestations carry workspace evidence. An authorized rebind can verify a directory with a literal `U+FFFD`. An ambiguous legacy or unsupported run record leads to interrupted settlement and abandonment with a visible reason before any replay reservation or model continuation. V1 attestations remain readable, with ambiguous old paths excluded from replay. Standing goals and scheduled Loops retain workspace evidence in their existing state and pass it to each authorized continuation. [Workspace design](../superpowers/specs/2026-12-08-zahir-staged-refactor-design.md)
+
+项目绑定一并保存规范化工作区路径与其验证状态。两处 `RunStarted` 写入者、持久队列和 V2 Tool 凭据携带工作区证据。经授权重新绑定可验证包含字面 `U+FFFD` 的目录。遇到有歧义的旧回合记录或未知证据格式，恢复在预留重放或续跑模型之前结算中断并结束回合，向用户显示原因。系统继续读取 V1 凭据，并拒绝重放其中路径有歧义的请求。Standing goal 和定时 Loop 在既有状态记录中保留工作区证据，并传给每次授权后的续跑。 [工作区设计](../superpowers/specs/2026-12-08-zahir-staged-refactor-design.md)
 
 The pilot's crash and race acceptance criteria, its reference mapping, and measured query behavior are recorded in the design and evidence report. / 试点的崩溃与竞态验收标准、参考架构映射和查询实测见设计与证据记录。 [Production replay design / 生产重放设计](../superpowers/specs/2026-12-04-zahir-production-replay-design.md) · [Evidence / 证据](../superpowers/runs/2026-12-04-zahir-production-replay.md)
 

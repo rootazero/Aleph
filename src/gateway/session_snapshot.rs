@@ -319,6 +319,7 @@ mod last_run_tests {
 
     fn started(run: &str) -> SessionEvent {
         SessionEvent::RunStarted {
+            workspace_evidence: None,
             run_id: run.to_string(),
             at: 1,
             project_root: None,

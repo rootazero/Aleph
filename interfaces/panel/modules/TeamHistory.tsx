@@ -1,4 +1,4 @@
-import { Canvas, cleanup, computed, List, Scroll, signal, Text, token, View, type JSX } from "nsh";
+import { batch, Canvas, cleanup, computed, List, Scroll, signal, Text, token, View, type JSX } from "nsh";
 import { NavigationRow, PanelAction, PanelEmpty, PanelSection, PanelStatus } from "../ui";
 import { RESOURCE_NOT_FOUND, RpcError, type PanelSdk } from "../shell/sdk";
 import { TeamTaskActivity, TeamTaskJournalView } from "./TeamTaskActivity";
@@ -125,20 +125,21 @@ export function TeamHistory(props: {
   const selected = signal<Task | null>(null);
   const trace = signal<{ rows: TimelineRow[]; journal: TeamTaskJournal | null } | null>(null);
   const boardError = signal("");
+  const refreshing = signal(false);
   const traceError = signal("");
   let disposed = false;
   let boardRead = 0;
   let traceRead = 0;
-  let selectedId: string | undefined;
   cleanup(() => { disposed = true; });
   const current = () => sdk.active() && !disposed;
 
-  async function select(task: Task | null) {
+  async function select(task: Task | null, keepTrace = false) {
     const read = ++traceRead;
-    selectedId = task?.id;
-    selected.set(task);
-    trace.set(null);
-    traceError.set("");
+    batch(() => {
+      selected.set(task);
+      if (!keepTrace || !task) trace.set(null);
+      traceError.set("");
+    });
     if (!task || !replay) return;
     try {
       const result = await sdk.invoke("teams.task.trace", { task_id: task.id }) as Trace;
@@ -149,8 +150,9 @@ export function TeamHistory(props: {
       trace.set({ rows: timeline(result, t), journal: result.journal?.task_id === task.id ? result.journal : null });
     } catch (error) {
       if (!current() || read !== traceRead) return;
+      trace.set(null);
       if (error instanceof RpcError && error.code === RESOURCE_NOT_FOUND) {
-        selectedId = undefined;
+        void select(null);
         props.invalidate();
         void refresh();
       } else traceError.set(t("Unable to read task replay.", "无法读取任务回放。"));
@@ -160,11 +162,7 @@ export function TeamHistory(props: {
   async function refresh() {
     const read = ++boardRead;
     traceRead += 1;
-    selected.set(null);
-    trace.set(null);
-    traceError.set("");
-    tasks.set(null);
-    journalIds.set(new Set());
+    refreshing.set(true);
     boardError.set("");
     try {
       const rows = await props.readTasks();
@@ -175,12 +173,22 @@ export function TeamHistory(props: {
         if (!Array.isArray(records?.journals)) throw new Error("Invalid task journals");
         journalIds.set(new Set(records.journals.map((entry) => entry.task_id)));
       }
-      tasks.set(rows);
-      void select(rows.find((item) => item.id === selectedId) ?? null);
+      batch(() => {
+        tasks.set(rows);
+        const id = selected()?.id;
+        void select(rows.find((item) => item.id === id) ?? null, true);
+      });
     } catch (error) {
       if (!current() || read !== boardRead) return;
-      if (error instanceof RpcError && error.code === RESOURCE_NOT_FOUND) props.onUnavailable();
-      else boardError.set(replay ? t("Unable to read team replay.", "无法读取团队回放。") : t("Unable to read team plan.", "无法读取团队计划。"));
+      batch(() => {
+        void select(null);
+        tasks.set(null);
+        journalIds.set(new Set());
+        if (error instanceof RpcError && error.code === RESOURCE_NOT_FOUND) props.onUnavailable();
+        else boardError.set(replay ? t("Unable to read team replay.", "无法读取团队回放。") : t("Unable to read team plan.", "无法读取团队计划。"));
+      });
+    } finally {
+      if (current() && read === boardRead) refreshing.set(false);
     }
   }
 
@@ -210,8 +218,11 @@ export function TeamHistory(props: {
   </View>;
 
   return <View class="flex-1 min-h-0 gap-2">
-    <PanelAction class="self-start" onPress={() => { props.invalidate(); void refresh(); }}
+    <PanelAction class="self-start" disabled={refreshing()} onPress={() => { props.invalidate(); void refresh(); }}
       label={replay ? t("Refresh replay", "刷新回放") : t("Refresh plan", "刷新计划")} />
+    <If when={refreshing() && tasks() !== null}>
+      <PanelStatus message={replay ? t("Refreshing replay…", "正在刷新回放…") : t("Refreshing plan…", "正在刷新计划…")} />
+    </If>
     <If when={boardError()}>{(message) => <PanelStatus error message={message()} />}</If>
     <If when={tasks() === null && !boardError()}><PanelStatus message={replay ? t("Loading replay…", "正在加载回放…") : t("Loading plan…", "正在加载计划…")} /></If>
     <If when={tasks()?.length === 0}><PanelEmpty text={t("No tasks", "暂无任务")} /></If>
@@ -234,6 +245,13 @@ export function TeamHistory(props: {
           </If>} />
       </View>}
     </If>}>
+      <View class="shrink-0 gap-1">
+        <Text class="font-semibold">{t("Audit Trail", "审计轨迹")}</Text>
+        <Text class="text-sm text-muted-foreground">{t("Review task runs, comments, events, artifacts, and exit journals.", "查看任务运行、评论、事件、产物和退出日志。")}</Text>
+        <If when={!selected() && !!tasks()?.length}><Text class="text-sm text-muted-foreground">
+          {t("Select a task to view its replay.", "选择任务以查看回放。")}
+        </Text></If>
+      </View>
       <View class={props.wide() ? "flex-1 min-h-0 flex-row gap-2" : "flex-1 min-h-0 gap-2"}>
         <If when={props.wide() || !selected()}>
           <List each={tasks() ?? []} keyExtractor={(task) => task.id}

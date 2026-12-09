@@ -239,6 +239,7 @@ async fn seed_interrupted_run_with(
             author_user_id: None,
         },
         SessionEvent::RunStarted {
+            workspace_evidence: None,
             run_id: "run-1".into(),
             at: at + 2,
             project_root: None,
@@ -600,6 +601,7 @@ async fn on_demand_resume_of_a_finished_session_is_a_no_op() {
     let at = now_ms();
     for (i, ev) in [
         SessionEvent::RunStarted {
+            workspace_evidence: None,
             run_id: "run-1".into(),
             at,
             project_root: None,
@@ -748,6 +750,7 @@ async fn seed_crash_looped_run(store: &Arc<dyn SessionEventStore>, sid: &Session
             sid,
             1,
             &SessionEvent::RunStarted {
+                workspace_evidence: None,
                 run_id: "r1".into(),
                 at,
                 project_root: None,
@@ -1081,6 +1084,7 @@ async fn too_old_candidate_abandons_and_blocks_the_goal() {
             &sid,
             1,
             &SessionEvent::RunStarted {
+                workspace_evidence: None,
                 run_id: "r-old".into(),
                 at: old_at,
                 project_root: None,
@@ -1146,6 +1150,7 @@ async fn a_fresh_stamp_does_not_resurrect_a_run_interrupted_too_long_ago() {
             &sid,
             1,
             &SessionEvent::RunStarted {
+                workspace_evidence: None,
                 run_id: "r-old".into(),
                 at: old_at,
                 project_root: None,
@@ -1913,6 +1918,7 @@ async fn an_unanswered_seed_after_an_ordinary_run_is_still_refused_on_every_boot
     let at = now_ms();
     let events: Vec<SessionEvent> = vec![
         SessionEvent::RunStarted {
+            workspace_evidence: None,
             run_id: "run-0".into(),
             at,
             project_root: None,
@@ -2403,6 +2409,7 @@ async fn a_carrier_is_not_inherited_by_a_later_carrierless_message() {
         },
         seeded_user(tid, "first", at + 2),
         SessionEvent::RunStarted {
+            workspace_evidence: None,
             run_id: "run-0".into(),
             at: at + 3,
             project_root: None,
@@ -2787,6 +2794,7 @@ async fn an_abandoned_run_gets_a_system_note_after_its_closer() {
             &sid,
             1,
             &SessionEvent::RunStarted {
+                workspace_evidence: None,
                 run_id: "r-old".into(),
                 at: old_at,
                 project_root: None,
@@ -2892,6 +2900,7 @@ async fn a_task_whose_seed_landed_and_whose_run_closed_is_stamped_without_a_noti
     let events = [
         seeded_user(tid, "buy milk", at),
         SessionEvent::RunStarted {
+            workspace_evidence: None,
             run_id: "r-landed".into(),
             at: at + 1,
             project_root: None,
@@ -3206,4 +3215,149 @@ async fn resume_restores_public_into_the_dispatched_request() {
     let r = c.resume_interrupted_runs().await;
     assert_eq!(r.resumed, 1, "{r:?}");
     assert_eq!(telecom.lock().await.as_slice(), &[None]);
+}
+
+#[tokio::test]
+async fn workspace_evidence_refuses_ambiguous_turn_once_across_two_boots() {
+    for (root, evidence) in [
+        (Some("legacy-\u{fffd}"), None),
+        (None, Some(serde_json::json!({"kind": "unverified"}))),
+        (None, Some(serde_json::json!({"kind": "future"}))),
+    ] {
+        let store = store();
+        let sid = SessionKey::main("workspace-evidence");
+        seed_interrupted_run(&store, &sid).await;
+        let records = store.load_all_events(&sid).await.unwrap();
+        // Use the event store's normal append contract for a marker with a dangling call.
+        let fresh = self::store();
+        for record in records {
+            let mut wire = serde_json::to_value(&record.event).unwrap();
+            if matches!(&record.event, SessionEvent::RunStarted { .. }) {
+                wire["project_root"] = serde_json::json!(root);
+                if let Some(evidence) = &evidence {
+                    wire["workspace_evidence"] = evidence.clone();
+                }
+            }
+            let event = serde_json::from_value(wire).unwrap();
+            fresh
+                .append(&sid, record.seq, &event, record.created_at_ms)
+                .await
+                .unwrap();
+        }
+        let adapter = Arc::new(RecordingAdapter::new());
+        let calls = adapter.calls.clone();
+        let registry = registry_with_agent(sid.agent_id()).await;
+        let coordinator = Arc::new(ResumeCoordinator::new(
+            fresh.clone(),
+            ResumeConfig::default(),
+            adapter,
+            registry,
+            sessions(),
+            test_bus(),
+        ));
+        let first = coordinator.resume_interrupted_runs().await;
+        let second = coordinator.resume_interrupted_runs().await;
+        assert_eq!(second.abandoned, 0);
+        assert_eq!(second.resumed, 0);
+        assert_eq!(first.refused[0].1.reason(), "workspace_unverified");
+        assert_eq!(first.abandoned, 1, "{root:?} {evidence:?}");
+        assert_eq!(first.resumed, 0);
+        assert!(calls.lock().await.is_empty());
+        let records = fresh.load_all_events(&sid).await.unwrap();
+        assert_eq!(
+            records
+                .iter()
+                .filter(|r| matches!(&r.event, SessionEvent::ToolError { .. }))
+                .count(),
+            1
+        );
+        assert_eq!(
+            records
+                .iter()
+                .filter(|r| matches!(
+                    &r.event,
+                    SessionEvent::RunFinished {
+                        outcome: RunOutcome::Abandoned,
+                        ..
+                    }
+                ))
+                .count(),
+            1
+        );
+        assert!(records.iter().any(|r| matches!(&r.event, SessionEvent::SystemMessage { content, .. } if content.contains("workspace"))));
+    }
+}
+
+#[tokio::test]
+async fn workspace_evidence_valid_roots_preserve_directory_and_authorization() {
+    let dir = tempfile::tempdir().unwrap();
+    let ordinary = dir.path().join("ordinary");
+    let literal = dir.path().join("literal-\u{fffd}");
+    std::fs::create_dir(&ordinary).unwrap();
+    std::fs::create_dir(&literal).unwrap();
+    for (root, evidence) in [
+        (Some(ordinary.as_path()), None),
+        (None, Some(serde_json::json!({"kind": "no_workspace"}))),
+        (
+            Some(literal.as_path()),
+            Some(serde_json::json!({"kind": "verified", "path": literal.to_str().unwrap()})),
+        ),
+    ] {
+        let original = store();
+        let sid = SessionKey::main("workspace-valid");
+        seed_interrupted_run(&original, &sid).await;
+        let fresh = store();
+        for record in original.load_all_events(&sid).await.unwrap() {
+            let mut wire = serde_json::to_value(&record.event).unwrap();
+            if matches!(&record.event, SessionEvent::RunStarted { .. }) {
+                wire["project_root"] = serde_json::json!(root.and_then(std::path::Path::to_str));
+                if let Some(evidence) = &evidence {
+                    wire["workspace_evidence"] = evidence.clone();
+                }
+            }
+            fresh
+                .append(
+                    &sid,
+                    record.seq,
+                    &serde_json::from_value(wire).unwrap(),
+                    record.created_at_ms,
+                )
+                .await
+                .unwrap();
+        }
+        let sessions = sessions();
+        alephcore::scope::with_scope(
+            Some(alephcore::scope::ScopeAttribution {
+                owner_user_id: "u-alice".into(),
+                scope: alephcore::scope::ScopeId::Project("workspace-room".into()),
+            }),
+            sessions.get_or_create(&sid),
+        )
+        .await
+        .unwrap();
+        let adapter = Arc::new(RecordingAdapter::new());
+        let calls = adapter.calls.clone();
+        let coordinator = Arc::new(ResumeCoordinator::new(
+            fresh,
+            ResumeConfig::default(),
+            adapter,
+            registry_with_agent(sid.agent_id()).await,
+            sessions,
+            test_bus(),
+        ));
+        let report = coordinator.resume_interrupted_runs().await;
+        assert_eq!(report.resumed, 1, "{report:?}");
+        let calls = calls.lock().await;
+        let metadata = &calls[0].1;
+        assert_eq!(
+            metadata.get("project_root").map(String::as_str),
+            root.and_then(std::path::Path::to_str)
+        );
+        let scope = alephcore::scope::scope_from_metadata(metadata).unwrap();
+        assert_eq!(scope.owner_user_id, "u-alice");
+        assert_eq!(
+            scope.scope,
+            alephcore::scope::ScopeId::Project("workspace-room".into())
+        );
+    }
 }

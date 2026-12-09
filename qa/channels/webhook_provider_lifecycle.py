@@ -25,7 +25,8 @@ import websockets
 
 HOST = "127.0.0.1"
 SECRET = "local-webhook-lifecycle-fixture"
-NAMESPACE = "aleph/gateway/channels"
+NAMESPACE = "aleph/gateway"
+CHANNEL_SERVICE = "aleph/gateway/channels"
 DEFAULT_PATH = "/webhook/generic"
 SENDER = "qa-allowed"
 AGENT_REPLY = "Webhook QA agent reply"
@@ -211,6 +212,7 @@ path = "/webhook/qa-disabled"
 '''
     if not enabled:
         settings = settings.replace("[channels.webhook]\n", "[channels.webhook]\nenabled = false\n")
+        settings = settings.replace(f'secret = "{SECRET}"\n', "", 1)
         settings = settings.replace("[channels.qa-second]\n", "[channels.qa-second]\nenabled = false\n")
     settings += "\n[cron]\nenabled = true\ncheck_interval_secs = 1\n"
     for section in ("heartbeat", "mcp", "acp", "evolution", "memory", "skills", "strategy"):
@@ -281,13 +283,30 @@ def footprint(pid, started):
             "processes": [{"pid": child, "rss_kib": table[child][2]} for child in sorted(providers)]}
 
 
-async def discover(rpc):
+async def discover(rpc, *, permitted=True):
     data = await rpc.result("capabilities.describe", {"namespace": NAMESPACE})
-    return {entry["descriptor"]["id"].rsplit("/", 1)[1] for entry in data["capabilities"]}
+    assert "channel_cursor" not in data, data
+    entries = [entry for entry in data["capabilities"]
+               if entry["descriptor"]["id"] == CHANNEL_SERVICE]
+    assert len(entries) == int(permitted), data
+    if permitted:
+        schema = entries[0]["schema"]
+        assert schema["contract_version"] == 1, schema
+        assert set(schema["operations"]) == {
+            "channels.list", "channels.status", "channel.start", "channel.stop", "channel.send",
+        }, schema
+        legacy = await rpc.result("capabilities.describe", {"namespace": CHANNEL_SERVICE})
+        assert legacy["capabilities"] == [], legacy
+    return entries
+
+
+async def channel_ids(rpc):
+    return {row["id"] for row in (await rpc.result("channels.list"))["channels"]}
 
 
 async def exercise_bound(owner, port, fixture_port, fixtures):
-    assert await discover(owner) == {"webhook", "qa-second", "qa-disabled"}
+    service = await discover(owner)
+    assert await channel_ids(owner) == {"webhook", "qa-second", "qa-disabled"}
     assert not fixtures.callbacks and not fixtures.turns
     payload = {"id": "qa-first-ingress", "sender_id": SENDER, "conversation_id": "qa-inbound",
                "message": "Reply using the local Webhook QA model."}
@@ -304,12 +323,15 @@ async def exercise_bound(owner, port, fixture_port, fixtures):
         await member.result("connect", {"client_type": "panel", "bootstrap_ticket": ticket["ticket"],
                                         "device_id": "qa-webhook-member", "device_name": "Webhook QA"})
         assert "error" in await member.call("channel.send", address)
-        assert await discover(member) == set()
+        assert "error" in await member.call("channels.list")
+        assert "error" in await member.call("channels.status", {"channel_id": "qa-second"})
+        await discover(member, permitted=False)
     assert not fixtures.callbacks and not fixtures.turns
 
     cold = {"id": "qa-created-cold", "type": "webhook", "config": {"enabled": False}}
     assert (await owner.result("channel.create", cold))["status"] == "disabled"
-    assert "qa-created-cold" in await discover(owner)
+    assert "qa-created-cold" in await channel_ids(owner)
+    assert (await owner.result("channels.status", {"channel_id": "qa-created-cold"}))["status"] == "disabled"
     assert "error" in await owner.call("channel.start", {"channel_id": "qa-created-cold"})
     await owner.result("channel.delete", {"id": "qa-created-cold"})
     collision = {"id": "qa-collision", "type": "webhook", "config": {
@@ -356,10 +378,11 @@ async def exercise_bound(owner, port, fixture_port, fixtures):
 
     await owner.result("channel.stop", {"channel_id": "webhook"})
     assert await asyncio.to_thread(http_status, port, DEFAULT_PATH, payload) == 404
-    assert "webhook" in await discover(owner)
+    assert "webhook" in await channel_ids(owner)
     await owner.result("channel.start", {"channel_id": "webhook"})
     await owner.result("channel.delete", {"id": "webhook"})
-    assert await discover(owner) == {"qa-second", "qa-disabled"}
+    assert await channel_ids(owner) == {"qa-second", "qa-disabled"}
+    assert await discover(owner) == service
     assert await asyncio.to_thread(http_status, port, DEFAULT_PATH, payload) == 404
 
 
@@ -404,7 +427,8 @@ async def webhook_callback_ack_then_child_loss_is_indeterminate(owner, core_pid,
     async with asyncio.timeout(5):
         while await asyncio.to_thread(http_status, port, "/webhook/lost", {}) != 404:
             await asyncio.sleep(0.05)
-    assert instance in await discover(owner)
+    assert instance in await channel_ids(owner)
+    await discover(owner)
     await owner.result("channel.delete", {"id": instance})
     assert sum(path == "/callback/lost" for path, _, _ in fixtures.callbacks) == 1
     assert owned_providers(core_pid) == before
@@ -550,8 +574,25 @@ async def run(args, root):
                     if args.disabled:
                         assert await asyncio.to_thread(http_status, port, DEFAULT_PATH, {}) == 404
                         if args.stage in {"bound", "provider"}:
-                            assert await discover(owner) == {"webhook", "qa-second", "qa-disabled"}
+                            await discover(owner)
+                            assert await channel_ids(owner) == {"webhook", "qa-second", "qa-disabled"}
                         assert not fixtures.callbacks and not fixtures.turns
+                        if args.stage == "provider" and args.companion:
+                            await owner.result("secrets.set", {"key": "channel:webhook:secret", "value": SECRET})
+                            settings = await owner.result("capabilities.settings.list")
+                            item = next(row for row in settings["items"] if row["id"] == "channel:webhook")
+                            assert item["runtime_state"] == "disabled", item
+                            receipt = await owner.result("capabilities.settings.set", {
+                                "id": item["id"], "enabled": True, "revision": item["revision"],
+                            })
+                            assert receipt["item"]["configured_enabled"], receipt
+                            await owner.result("channel.send", {
+                                "channel_id": "webhook", "to": "qa-vault", "text": "Hydrated on enable",
+                            })
+                            await fixtures.expect_callback("/callback/default", "qa-vault", "Hydrated on enable")
+                            await owner.result("channel.stop", {"channel_id": "webhook"})
+                            assert await asyncio.to_thread(http_status, port, DEFAULT_PATH, {}) == 404
+                            print("PASS cold Webhook enables with the newly stored secret", flush=True)
                     before_shutdown = owned_providers(process.pid) if args.stage == "provider" else {}
                     result = await owner.result("daemon.shutdown")
                     assert result["status"] == "shutting_down", result

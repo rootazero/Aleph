@@ -311,6 +311,11 @@ impl ProjectStore {
                 .map_err(db_err)?;
             conn.execute_batch(BINDING_DDL).map_err(db_err)?;
             add_current_session_key_column(conn)?;
+            let verified: bool = conn.prepare("SELECT 1 FROM pragma_table_info('projects') WHERE name = 'workspace_path_verified'")
+                .and_then(|mut stmt| stmt.exists([])).map_err(db_err)?;
+            if !verified {
+                conn.execute("ALTER TABLE projects ADD COLUMN workspace_path_verified INTEGER NOT NULL DEFAULT 0", []).map_err(db_err)?;
+            }
             // AFTER the column migration, never inside `SCHEMA`. On a database
             // created before rooms existed, `SCHEMA`'s `CREATE TABLE IF NOT
             // EXISTS` is a no-op and the column is added by the line above — an
@@ -419,7 +424,7 @@ impl ProjectStore {
                             id,
                             entry.name,
                             OWNER_USER_ID,
-                            stored_path.to_string_lossy(),
+                            lossless_path(&stored_path)?,
                             entry.created_at,
                             entry.last_used_at,
                         ],
@@ -492,7 +497,7 @@ impl ProjectStore {
             id: mint_id(),
             name: trimmed.to_string(),
             owner_user_id: owner.map(str::to_string),
-            workspace_path: workspace.map(Path::to_path_buf),
+            workspace_path: workspace.map(canonical_dir).transpose()?,
             status: ProjectStatus::Active,
             created_at: now,
             updated_at: now,
@@ -538,13 +543,17 @@ impl ProjectStore {
         conn.execute(
             "INSERT INTO projects
                 (id, name, owner_user_id, workspace_path, status,
-                 created_at, updated_at, last_used_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?6)",
+                 created_at, updated_at, last_used_at, workspace_path_verified)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?6, 1)",
             rusqlite::params![
                 project.id,
                 project.name,
                 project.owner_user_id,
-                project.workspace_path.as_ref().map(|p| p.to_string_lossy()),
+                project
+                    .workspace_path
+                    .as_deref()
+                    .map(lossless_path)
+                    .transpose()?,
                 project.status.as_str(),
                 now,
             ],
@@ -727,13 +736,24 @@ impl ProjectStore {
         })
     }
 
+    /// Read the path and its provenance under one database lock.
+    pub fn workspace_binding(&self, id: &str) -> Result<Option<(PathBuf, bool)>, ProjectError> {
+        self.with_conn(|conn| {
+            conn.query_row(
+                "SELECT workspace_path, workspace_path_verified FROM projects WHERE id = ?1 AND workspace_path IS NOT NULL",
+                [id],
+                |row| Ok((PathBuf::from(row.get::<_, String>(0)?), row.get::<_, bool>(1)?)),
+            ).optional().map_err(db_err)
+        })
+    }
+
     pub fn bind_workspace(&self, id: &str, path: Option<&Path>) -> Result<Project, ProjectError> {
         let canonical = path.map(canonical_dir).transpose()?;
         self.update_one(
-            "UPDATE projects SET workspace_path = ?2, updated_at = ?3 WHERE id = ?1",
+            "UPDATE projects SET workspace_path = ?2, workspace_path_verified = 1, updated_at = ?3 WHERE id = ?1",
             rusqlite::params![
                 id,
-                canonical.as_ref().map(|p| p.to_string_lossy()),
+                canonical.as_deref().map(lossless_path).transpose()?,
                 now_secs()
             ],
             id,
@@ -1541,7 +1561,7 @@ impl ProjectStore {
              WHERE workspace_path = ?1
                AND COALESCE(owner_user_id, ?3) = ?2
                AND status = 'active'",
-            rusqlite::params![canonical.to_string_lossy(), owner_key, OWNER_USER_ID],
+            rusqlite::params![lossless_path(canonical)?, owner_key, OWNER_USER_ID],
             row_to_project,
         )
         .optional()
@@ -1653,6 +1673,14 @@ struct LegacyProject {
     last_used_at: i64,
 }
 
+fn lossless_path(path: &Path) -> Result<&str, ProjectError> {
+    path.to_str().ok_or_else(|| {
+        ProjectError::Invalid(
+            "workspace path is not valid UTF-8; it cannot be persisted losslessly".into(),
+        )
+    })
+}
+
 fn canonical_dir(path: &Path) -> Result<PathBuf, ProjectError> {
     if !path.is_absolute() {
         return Err(ProjectError::NotAbsolute(path.to_path_buf()));
@@ -1661,6 +1689,7 @@ fn canonical_dir(path: &Path) -> Result<PathBuf, ProjectError> {
         return Err(ProjectError::NotDirectory(path.to_path_buf()));
     }
     let canonical = std::fs::canonicalize(path)?;
+    lossless_path(&canonical)?;
     Ok(canonical)
 }
 
@@ -1692,6 +1721,68 @@ mod tests {
         let store = ProjectStore::new(Connection::open_in_memory().unwrap());
         store.create_schema().unwrap();
         store
+    }
+
+    #[test]
+    fn workspace_binding_keeps_verified_literal_replacement_character() {
+        let _guard = ROSTER_TEST_GUARD.lock().unwrap();
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("literal-\u{fffd}");
+        std::fs::create_dir(&path).unwrap();
+        let store = fresh_store();
+        let project = store.create("literal", None, Some(&path)).unwrap();
+        let canonical = std::fs::canonicalize(&path).unwrap();
+        assert_eq!(
+            store.workspace_binding(&project.id).unwrap(),
+            Some((canonical.clone(), true))
+        );
+        store
+            .with_conn(|conn| {
+                conn.execute(
+                    "UPDATE projects SET workspace_path_verified = 0 WHERE id = ?1",
+                    [&project.id],
+                )
+                .map_err(db_err)?;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            store.workspace_binding(&project.id).unwrap(),
+            Some((canonical.clone(), false))
+        );
+        store.bind_workspace(&project.id, Some(&path)).unwrap();
+        assert_eq!(
+            store.workspace_binding(&project.id).unwrap(),
+            Some((canonical, true))
+        );
+    }
+
+    #[test]
+    fn workspace_binding_rejects_invalid_native_encoding() {
+        let _guard = ROSTER_TEST_GUARD.lock().unwrap();
+        let dir = tempdir().unwrap();
+        #[cfg(unix)]
+        let invalid = {
+            use std::os::unix::ffi::OsStringExt;
+            std::ffi::OsString::from_vec(b"invalid-\xff".to_vec())
+        };
+        #[cfg(windows)]
+        let invalid = {
+            use std::os::windows::ffi::OsStringExt;
+            std::ffi::OsString::from_wide(&[105, 110, 118, 45, 0xd800])
+        };
+        let path = dir.path().join(invalid);
+        std::fs::create_dir(&path).unwrap();
+        let alias = PathBuf::from(path.to_string_lossy().into_owned());
+        std::fs::create_dir(&alias).unwrap();
+        let store = fresh_store();
+        let project = store.create("original", None, Some(dir.path())).unwrap();
+        let before = store.get(&project.id).unwrap();
+        assert!(store.bind_workspace(&project.id, Some(&path)).is_err());
+        assert_eq!(store.get(&project.id).unwrap(), before);
+        assert!(store.create("invalid", None, Some(&path)).is_err());
+        assert!(store.add_for(&path, None, None).is_err());
+        assert!(store.find_by_path_for(&path, None).is_err());
     }
 
     /// A catalogue created before rooms existed must still open.

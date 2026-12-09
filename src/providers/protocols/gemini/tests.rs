@@ -165,6 +165,7 @@ fn test_parse_sse_thinking_tokens_in_usage() {
     let usage = out
         .iter()
         .find_map(|d| match d {
+            Ok(ProviderDelta::UsageUpdate(u)) => Some(u.token_usage()),
             Ok(ProviderDelta::Usage(u)) => Some(u.clone()),
             _ => None,
         })
@@ -548,6 +549,7 @@ fn test_parse_sse_cached_content_tokens() {
     let usage = out
         .iter()
         .find_map(|d| match d {
+            Ok(ProviderDelta::UsageUpdate(u)) => Some(u.token_usage()),
             Ok(ProviderDelta::Usage(u)) => Some(u.clone()),
             _ => None,
         })
@@ -568,6 +570,7 @@ fn test_parse_sse_usage_without_cache_keeps_full_prompt() {
     let usage = out
         .iter()
         .find_map(|d| match d {
+            Ok(ProviderDelta::UsageUpdate(u)) => Some(u.token_usage()),
             Ok(ProviderDelta::Usage(u)) => Some(u.clone()),
             _ => None,
         })
@@ -1037,4 +1040,104 @@ fn test_gemini_thought_signature_full_round_trip() {
         json["parts"][0]["thoughtSignature"], "e2e_sig_value",
         "round-tripped signature must be replayed to Gemini"
     );
+}
+
+// ── Task 1 · normalized counter semantics ──────────────────────────────────
+
+/// Gemini reports `candidatesTokenCount` (the visible output) and
+/// `thoughtsTokenCount` (the reasoning) as **disjoint** counters. The
+/// normalized generated total is therefore 120 + 80 = 200, and the call
+/// occupies 1000 + 200 = 1200 context tokens.
+#[test]
+fn gemini_disjoint_reasoning_occupies_prompt_plus_generated() {
+    let mut out = VecDeque::new();
+    let mut fc = 0u64;
+    let data = r#"{"candidates":[{"content":{"parts":[{"text":"done"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":1000,"candidatesTokenCount":120,"thoughtsTokenCount":80}}"#;
+    parse_gemini_sse_chunk(data, &mut fc, &mut out);
+
+    let usage = out
+        .iter()
+        .find_map(|d| match d {
+            Ok(ProviderDelta::UsageUpdate(u)) => Some(u.token_usage()),
+            Ok(ProviderDelta::Usage(u)) => Some(u.clone()),
+            _ => None,
+        })
+        .expect("Usage event not found");
+    assert_eq!(
+        usage.output_tokens, 200,
+        "generated total = visible + reasoning"
+    );
+    assert_eq!(usage.thinking_tokens, Some(80));
+    assert_eq!(usage.context_occupancy_tokens(), 1200);
+}
+
+/// The candidates and the thoughts may arrive on distinct frames. The shared
+/// merge has to end up with the same 200 generated tokens — a frame that only
+/// carries `thoughtsTokenCount` must not drop the earlier candidate count,
+/// and one that only carries the candidates must not lose the thoughts.
+#[test]
+fn gemini_candidates_thoughts_and_cache_merge_across_frames() {
+    let mut out = VecDeque::new();
+    let mut fc = 0u64;
+    let candidates = r#"{"candidates":[{"content":{"parts":[{"text":"part"}]}}],"usageMetadata":{"promptTokenCount":1000,"candidatesTokenCount":120}}"#;
+    let thoughts = r#"{"candidates":[{"content":{"parts":[{"text":"done"}]},"finishReason":"STOP"}],"usageMetadata":{"thoughtsTokenCount":80,"cachedContentTokenCount":400}}"#;
+    parse_gemini_sse_chunk(candidates, &mut fc, &mut out);
+    parse_gemini_sse_chunk(thoughts, &mut fc, &mut out);
+
+    let mut collector = crate::providers::delta::DeltaCollector::new();
+    for delta in out.into_iter().flatten() {
+        collector.push(delta);
+    }
+    let response = collector.finish();
+    let usage = response.usage.expect("the merged frames must report usage");
+    assert_eq!(usage.input_tokens, 600);
+    assert_eq!(usage.cache_read_tokens, Some(400));
+    assert_eq!(
+        usage.output_tokens, 200,
+        "generated total = visible + reasoning"
+    );
+    assert_eq!(usage.thinking_tokens, Some(80));
+    assert_eq!(usage.context_occupancy_tokens(), 1200);
+}
+
+/// A frame without `usageMetadata` reports no counters at all: the missing
+/// counters stay absent instead of becoming an explicit zero.
+#[test]
+fn gemini_frame_without_usage_metadata_reports_nothing() {
+    let mut out = VecDeque::new();
+    let mut fc = 0u64;
+    let data = r#"{"candidates":[{"content":{"parts":[{"text":"hi"}]}}]}"#;
+    parse_gemini_sse_chunk(data, &mut fc, &mut out);
+
+    assert!(
+        !out.iter().any(|d| matches!(
+            d,
+            Ok(ProviderDelta::Usage(_) | ProviderDelta::UsageUpdate(_))
+        )),
+        "a frame without usageMetadata must not emit a usage delta"
+    );
+}
+
+/// A counter that does not fit the reported type is dropped, not wrapped: the
+/// field stays absent rather than becoming a plausible-looking number.
+#[test]
+fn gemini_counter_beyond_u32_is_dropped() {
+    let mut out = VecDeque::new();
+    let mut fc = 0u64;
+    let data = r#"{"candidates":[{"content":{"parts":[{"text":"hi"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":4294967296}}"#;
+    parse_gemini_sse_chunk(data, &mut fc, &mut out);
+
+    let usage = out
+        .iter()
+        .find_map(|d| match d {
+            Ok(ProviderDelta::UsageUpdate(u)) => Some(u.token_usage()),
+            Ok(ProviderDelta::Usage(u)) => Some(u.clone()),
+            _ => None,
+        })
+        .expect("Usage event not found");
+    assert_eq!(
+        usage.output_tokens, 0,
+        "an unrepresentable counter is absent"
+    );
+    assert_eq!(usage.input_tokens, 10);
 }

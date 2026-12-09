@@ -519,6 +519,7 @@ mod tests {
 
     fn run_started(at: i64) -> SessionEvent {
         SessionEvent::RunStarted {
+            workspace_evidence: None,
             run_id: format!("run-{at}"),
             at,
             project_root: None,

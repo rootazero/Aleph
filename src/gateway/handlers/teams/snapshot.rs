@@ -5,10 +5,12 @@ use serde_json::json;
 use tracing::debug;
 
 use crate::agents::swarm::tasks::CoordTaskStore;
-use crate::resilience::{AgentUsageTotal, StateDatabase};
+use crate::resilience::StateDatabase;
 use crate::sync_primitives::Arc;
 use crate::teams::snapshots::{capture_snapshot, restore_snapshot, SqliteSnapshotStore};
+use crate::teams::usage::{report_team_usage, TeamUsageVisibility};
 use crate::teams::TeamStore;
+use aleph_protocol::team_usage::{TeamUsageMode, TeamUsageQuery};
 
 use crate::gateway::handlers::parse_params;
 use crate::gateway::handlers::teams::visibility::{gate_team, snapshot_team_visible};
@@ -222,118 +224,44 @@ pub async fn handle_snapshot_restore(
 // teams.usage — per-team provider token aggregation (F5)
 // =============================================================================
 
-/// Params for `teams.usage`. `since` / `until` are optional epoch-second
-/// bounds. They default to "all time" when absent.
-#[derive(Debug, Deserialize)]
-pub struct UsageParams {
-    pub team_id: String,
-    #[serde(default)]
-    pub since: Option<i64>,
-    #[serde(default)]
-    pub until: Option<i64>,
-}
-
-/// teams.usage — returns provider-token usage aggregated across all members
-/// of `team_id`, plus a per-agent breakdown. Pure read-side: derived from
-/// `task_traces` `ProviderUsage` events that are already persisted by the
-/// gateway execution engine.
-///
-/// Cost is intentionally not computed here — tokens are factual, cost is
-/// rate-card policy that lives in the provider config / UI layer.
+/// `teams.usage` reports legacy member history or currently visible team runs.
 pub async fn handle_usage(
     request: JsonRpcRequest,
     team_store: Arc<dyn TeamStore>,
     state_db: Arc<StateDatabase>,
+    visibility: Option<TeamUsageVisibility>,
 ) -> JsonRpcResponse {
-    debug!("Handling teams.usage request");
-    let params: UsageParams = match parse_params(&request) {
-        Ok(p) => p,
-        Err(resp) => return resp,
+    let params: TeamUsageQuery = match parse_params(&request) {
+        Ok(params) => params,
+        Err(response) => return response,
     };
-
-    // Step 1 — resolve team members. Both "team not found" and "team exists
-    // but is empty" are distinguishable here so the response can disambiguate;
-    // "team exists but is someone else's" collapses into the first, which is
-    // the point of routing the existence check through the gate.
-    if let Err(resp) = gate_team(request.id.clone(), &team_store, &params.team_id).await {
-        return resp;
+    if let Err(response) = gate_team(request.id.clone(), &team_store, &params.team_id).await {
+        return response;
     }
-
-    let members = match team_store.get_members(&params.team_id).await {
-        Ok(m) => m,
-        Err(e) => {
-            return JsonRpcResponse::error(
-                request.id,
-                INTERNAL_ERROR,
-                format!("Failed to load members for '{}': {}", params.team_id, e),
-            );
-        }
-    };
-    let agent_ids: Vec<String> = members.iter().map(|m| m.agent_id.clone()).collect();
-
-    // Step 2 — aggregate usage across the team's members.
-    let per_agent: Vec<AgentUsageTotal> = match state_db
-        .aggregate_usage_by_agents(&agent_ids, params.since, params.until)
-        .await
+    if params.mode == TeamUsageMode::TeamRuns
+        && params
+            .since
+            .zip(params.until)
+            .is_some_and(|(since, until)| since > until)
     {
-        Ok(rows) => rows,
-        Err(e) => {
-            return JsonRpcResponse::error(
-                request.id,
-                INTERNAL_ERROR,
-                format!("Usage aggregation failed for '{}': {}", params.team_id, e),
-            );
+        return JsonRpcResponse::error(
+            request.id,
+            INVALID_PARAMS,
+            "since must be less than or equal to until".to_string(),
+        );
+    }
+    match report_team_usage(&params, team_store.as_ref(), &state_db, visibility.as_ref()).await {
+        Ok(report) => {
+            let mut result = json!(report);
+            // The legacy RPC explicitly included an unknown ratio as null.
+            if params.mode == TeamUsageMode::MemberHistory && report.total.cache_hit_ratio.is_none()
+            {
+                result["total"]["cache_hit_ratio"] = serde_json::Value::Null;
+            }
+            JsonRpcResponse::success(request.id, result)
         }
-    };
-
-    // Step 3 — fold into team totals. Saturating sums match the harness
-    // `TokenBreakdown::total()` semantics.
-    let mut total_calls: u64 = 0;
-    let mut total_input: u64 = 0;
-    let mut total_output: u64 = 0;
-    let mut total_cache_read: u64 = 0;
-    let mut total_cache_creation: u64 = 0;
-    let mut total_reasoning: u64 = 0;
-    for row in &per_agent {
-        total_calls = total_calls.saturating_add(row.call_count);
-        total_input = total_input.saturating_add(row.input_tokens);
-        total_output = total_output.saturating_add(row.output_tokens);
-        total_cache_read = total_cache_read.saturating_add(row.cache_read_tokens);
-        total_cache_creation = total_cache_creation.saturating_add(row.cache_creation_tokens);
-        total_reasoning = total_reasoning.saturating_add(row.reasoning_tokens);
+        Err(error) => JsonRpcResponse::error(request.id, INTERNAL_ERROR, error.to_string()),
     }
-    // Reuse the per-row method so the rollup denominator matches what each
-    // AgentUsageTotal would report on its own.
-    let cache_hit_ratio = AgentUsageTotal {
-        agent_id: String::new(),
-        call_count: total_calls,
-        input_tokens: total_input,
-        output_tokens: total_output,
-        cache_read_tokens: total_cache_read,
-        cache_creation_tokens: total_cache_creation,
-        reasoning_tokens: total_reasoning,
-    }
-    .cache_hit_ratio();
-
-    JsonRpcResponse::success(
-        request.id,
-        json!({
-            "team_id": params.team_id,
-            "since": params.since,
-            "until": params.until,
-            "member_count": agent_ids.len(),
-            "total": {
-                "call_count": total_calls,
-                "input_tokens": total_input,
-                "output_tokens": total_output,
-                "cache_read_tokens": total_cache_read,
-                "cache_creation_tokens": total_cache_creation,
-                "reasoning_tokens": total_reasoning,
-                "cache_hit_ratio": cache_hit_ratio,
-            },
-            "per_agent": per_agent,
-        }),
-    )
 }
 
 /// teams.snapshot.delete — idempotent removal. Returns `existed: bool`.

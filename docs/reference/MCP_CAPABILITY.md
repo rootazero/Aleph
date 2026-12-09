@@ -18,7 +18,11 @@ Gateway reads definitions and registers the passive `mcp.runtime` Resource at st
 
 Admin RPCs are `mcp_config.provider_status`, `mcp_config.provider_start`, and `mcp_config.provider_stop`. The shared Panel Extensions view shows state, enablement, desired and actual revisions, and errors. Patch, rollback, and reload verify the candidate installation before submitting runtime changes. A revision switch retires the old generation before checking the candidate process handshake. The 16 MiB IPC frame limit applies to complete catalog snapshots.
 
-- [Manager](../../src/mcp/manager/provider_manager.rs) · [Configuration patcher](../../src/config/patcher.rs) · [Extensions](../../interfaces/panel/modules/Extensions.tsx) · [Release layout](RELEASE.md)
+首次合格请求共享同一轮启动。Core 只接受当前 generation 的目录发布。启动中退休的 generation 无法再发布 Ready，已进入 stdio 的进程树需要完成清理才能确认退休。生产验收从 Gateway 清单、回合与管理入口观察这些行为。
+
+Concurrent eligible demand shares one startup. Core accepts catalog publication for the current generation. A generation retired during startup cannot publish Ready. Retirement acknowledgment accounts for cleanup of an admitted stdio process tree. Production verification observes these behaviors through Gateway inventory, turn, and management entry points.
+
+- [Manager](../../src/mcp/manager/provider_manager.rs) · [Supervisor](../../src/gateway/mcp_provider/supervisor.rs) · [Provider validation](../../qa/mcp_provider/run.sh) · [Configuration patcher](../../src/config/patcher.rs) · [Extensions](../../interfaces/panel/modules/Extensions.tsx) · [Release layout](RELEASE.md)
 
 Linux 为每个 stdio 进程树运行独立 guardian。Provider 进程组被强制终止时，guardian 继续回收后代。guardian 在启动子进程前落盘登记，确认全部后代退出后清除记录，并通过专用管道回执。Gateway 重启后仍能看到同一次开机中尚未确认回收的记录。有未完成记录时，Provider 保持故障状态。Windows 用 Job Object 约束进程树。macOS 接纳过 stdio 的 Provider 需要明确的清理回执才能确认停止。
 

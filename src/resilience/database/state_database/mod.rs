@@ -123,6 +123,7 @@ impl StateDatabase {
         // new databases simply don't create them.
         migration::migrate_task_traces_to_agent_trace(conn)?;
         migration::migrate_task_traces_unique_step_index(conn)?;
+        migration::migrate_task_trace_usage(conn)?;
         migration::migrate_add_channel_offsets(conn)?;
         migration::migrate_add_sticker_descriptions(conn)?;
         migration::migrate_add_group_chat_owner(conn)?;

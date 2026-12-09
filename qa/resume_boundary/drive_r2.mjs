@@ -684,7 +684,49 @@ async function cmdReplay(phase, expected = "") {
     }
     return;
   }
+  if (phase === "change-workspace") {
+    const key = readSession();
+    const alias = path.join(QA_ROOT, "legacy-\uFFFD-workspace");
+    fs.mkdirSync(alias);
+    const projectRoot = fs.realpathSync(alias);
+    check(fs.statSync(projectRoot).isDirectory(), "the ambiguous legacy path names an existing directory");
+    const started = rowsOfKind(key, "run_started").at(-1);
+    started.payload.project_root = projectRoot;
+    delete started.payload.workspace_evidence;
+    const db = new DatabaseSync(EVENTS_DB);
+    try {
+      const changed = db.prepare(`UPDATE session_events SET payload_json = ? WHERE ${MAIN_WHERE} AND seq = ? AND event_type = 'run_started'`).run(JSON.stringify(started.payload), ...mainKeyParams(key), started.seq);
+      check(changed.changes === 1, "changed exactly one RunStarted workspace with the Gateway down");
+    } finally {
+      db.close();
+    }
+    return;
+  }
   if (phase !== "final") throw new Error(`unknown replay step ${phase}`);
+  if (expected === "workspace") {
+    const key = readSession();
+    const workspaceNotices = () => rowsOfKind(key, "system_message").filter((row) =>
+      String(row.payload.content ?? "").includes("workspace identity is unverified"));
+    check(Boolean(await until(() => rowsOfKind(key, "run_finished").length && workspaceNotices().length, 30_000)),
+      "recovery durably closed the interrupted run and recorded the workspace reason");
+    const started = rowsOfKind(key, "run_started");
+    const finished = rowsOfKind(key, "run_finished");
+    const notices = workspaceNotices();
+    const { admitted, answers, cursors, modelRequests } = replaySnapshot();
+    check(admitted?.payload.attempt.replay.version === "v2", "the original Tool admitted under V2 workspace evidence");
+    check(answers.length === 1 && answers[0].event_type === "tool_error", "one durable interruption for the dangling Tool call", show(answers));
+    check(started.length === 1, "recovery never started a second run", show(started.length));
+    check(finished.length === 1 && finished[0].payload.run_id === started[0]?.payload.run_id
+      && finished[0].payload.outcome === "abandoned", "the original run was abandoned exactly once", show(finished));
+    check(notices.length === 1 && notices[0].payload.content.includes("rebind"),
+      "the conversation shows one workspace rebind instruction", show(notices));
+    check(cursors.length === 0 && rowsOfKind(key, "resume_attempted").length === 0,
+      "workspace refusal consumed no replay claim or resume attempt", show(cursors));
+    check(replayMarks("replay-claim") === 0 && replayMarks("replay-handler") === 0 && replayMarks("original-entry") === 0,
+      "no handler entered after the scope became ambiguous");
+    check(modelRequests.length === 1, "only the original turn reached the model", show(modelRequests.length));
+    return;
+  }
   const observed = await until(() => {
     const snapshot = replaySnapshot();
     return snapshot.answers.length && snapshot.modelRequests.length >= 2 && snapshot.completed ? snapshot : null;

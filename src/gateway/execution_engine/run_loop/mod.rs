@@ -526,11 +526,16 @@ pub(super) fn hook_stop_receipt(
         ));
     }
     events.push(SessionEvent::RunStarted {
+        workspace_evidence: Some(request.workspace_override.as_ref().map_or(
+            crate::session::events::WorkspaceEvidence::NoWorkspace,
+            crate::sandbox::context::ExecWorkspace::workspace_evidence,
+        )),
         run_id: run_id.clone(),
         at,
         project_root: request
             .durable_workspace_path()
-            .map(|p| p.display().to_string()),
+            .and_then(|p| p.to_str())
+            .map(str::to_owned),
         envelope: None,
         telecom_provenance:
             crate::gateway::telecom::persisted_marker::PersistedTelecomMarker::capture(
@@ -774,7 +779,8 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                     .unwrap_or_else(|_| source.to_path_buf());
                 crate::tools::fs_scope::FsScope::worktree(root, source)
             }
-            crate::sandbox::context::ExecWorkspace::Directory(_) => {
+            crate::sandbox::context::ExecWorkspace::Directory(_)
+            | crate::sandbox::context::ExecWorkspace::UnverifiedDirectory(_) => {
                 crate::tools::fs_scope::FsScope::workspace(scope_workspace.join("output/documents"))
             }
         };
@@ -1140,6 +1146,32 @@ mod hook_stop_tests {
         journal_hook_stop_with(None, &req, RunOutcome::Errored, "denied").await;
     }
 
+    #[test]
+    fn workspace_evidence_hook_writer_preserves_binding() {
+        use crate::sandbox::context::ExecWorkspace;
+        use crate::session::events::WorkspaceEvidence;
+        for binding in [
+            None,
+            Some(ExecWorkspace::Directory("literal-\u{fffd}".into())),
+            Some(ExecWorkspace::UnverifiedDirectory("legacy-\u{fffd}".into())),
+        ] {
+            let mut req = request("workspace", false);
+            req.workspace_override = binding.clone();
+            let expected = binding.as_ref().map_or(
+                WorkspaceEvidence::NoWorkspace,
+                ExecWorkspace::workspace_evidence,
+            );
+            let events = hook_stop_receipt(&req, RunOutcome::Cancelled, "halted");
+            let evidence = events.iter().find_map(|event| match event {
+                SessionEvent::RunStarted {
+                    workspace_evidence, ..
+                } => workspace_evidence.clone(),
+                _ => None,
+            });
+            assert_eq!(evidence, Some(expected));
+        }
+    }
+
     /// §5.2 "a hook-stopped resume does not retrigger", on the two REAL resume
     /// shapes rather than the receipt in isolation. The coordinator stamps
     /// `ResumeAttempted{target}` naming the open `RunStarted` (interrupted)
@@ -1167,6 +1199,7 @@ mod hook_stop_tests {
         // Interrupted: the crash landed after `RunStarted` (seq 3).
         let mut interrupted: Vec<SessionEvent> = seed.to_vec();
         interrupted.push(SessionEvent::RunStarted {
+            workspace_evidence: None,
             run_id: "crashed".into(),
             at: 1,
             project_root: None,

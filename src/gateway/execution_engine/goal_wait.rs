@@ -523,7 +523,12 @@ impl GoalWakeService {
         // Rebuild the wake run in the project the last claiming run recorded
         // (the post-run hook writes it into the goal row); `None` falls back
         // to the agent workspace exactly as before.
-        let workspace = goal.workspace.as_ref().map(std::path::PathBuf::from);
+        let workspace = goal.workspace.as_ref().map(|root| {
+            crate::sandbox::context::ExecWorkspace::restore_directory(
+                root.into(),
+                goal.workspace_evidence.as_ref(),
+            )
+        });
         // `agent` above is still live right now, but the closure sleeps
         // `delay_ms` before firing — the same agent-deletion race
         // `spawn_continuation_run` guards against elsewhere. Hand it the

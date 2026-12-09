@@ -1347,6 +1347,7 @@ mod tests {
             seq: 0,
             created_at_ms: now_ms(),
             event: SessionEvent::RunStarted {
+                workspace_evidence: None,
                 run_id: uuid::Uuid::new_v4().to_string(),
                 at: now_ms(),
                 project_root: None,

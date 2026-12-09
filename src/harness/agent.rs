@@ -406,13 +406,7 @@ impl AgentHarness {
             self.token_breakdown
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .accumulate(
-                    u.input_tokens,
-                    u.output_tokens,
-                    u.cache_read_tokens,
-                    u.cache_creation_tokens,
-                    u.thinking_tokens,
-                );
+                .accumulate_usage(u);
             // Snapshot the latest call's usage (last-writer-wins) so the
             // orchestrator can report *current* context-window occupancy, not
             // the run-cumulative input. Kept in lockstep with the cumulative

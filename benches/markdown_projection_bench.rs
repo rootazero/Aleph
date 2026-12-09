@@ -58,6 +58,7 @@ fn create_event_sequence(
             run_id: run_id.clone(),
             at: chrono::Utc::now().timestamp(),
             project_root: Some("/tmp/bench_project".to_string()),
+            workspace_evidence: None,
             envelope: None,
             telecom_provenance: Default::default(),
         },

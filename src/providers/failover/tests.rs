@@ -1521,6 +1521,109 @@ impl crate::providers::DeltaSink for RecordingSink {
 }
 
 #[tokio::test]
+async fn meters_failed_http_attempt_and_fallback_once_in_both_call_paths() {
+    use crate::harness::{trace::LoopTraceEvent, TraceSink};
+    use crate::providers::protocols::AnthropicProtocol;
+    use crate::providers::{http_provider::HttpProvider, metering::MeteringProvider};
+    use axum::{routing::post, Router};
+
+    #[derive(Default)]
+    struct Capture(Mutex<Vec<LoopTraceEvent>>);
+    impl TraceSink for Capture {
+        fn on_trace(&self, event: &LoopTraceEvent) {
+            self.0.lock().unwrap().push(event.clone());
+        }
+        fn flush(&self) {}
+    }
+
+    let failed = r#"data: {"type":"message_start","message":{"model":"claude-sonnet-4-6","usage":{"input_tokens":101}}}
+
+data: {"type":"error","error":{"message":"HTTP 429 too many requests"}}
+
+"#;
+    let succeeded = r#"data: {"type":"message_start","message":{"model":"claude-haiku-4-5","usage":{"input_tokens":29}}}
+
+data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"fallback"}}
+
+data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":7}}
+
+data: {"type":"message_stop"}
+
+"#;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let app = Router::new()
+            .route(
+                "/primary/v1/messages",
+                post(move || async move { ([("content-type", "text/event-stream")], failed) }),
+            )
+            .route(
+                "/fallback/v1/messages",
+                post(move || async move { ([("content-type", "text/event-stream")], succeeded) }),
+            );
+        axum::serve(listener, app).await.unwrap();
+    });
+    let provider = |name: &str, path: &str, model: &str| {
+        let mut config = crate::config::ProviderConfig::test_config(model);
+        config.base_url = Some(format!("http://{addr}/{path}"));
+        let adapter = Arc::new(AnthropicProtocol::new(reqwest::Client::new()));
+        Arc::new(HttpProvider::new(name.into(), config, adapter).unwrap())
+    };
+    let msgs = [UnifiedMessage::user("hi")];
+    for streaming in [false, true] {
+        let primary = provider("anthropic", "primary", "claude-sonnet-4-6");
+        let fallback = provider("backup", "fallback", "claude-haiku-4-5");
+        let chain = build(primary, vec![], vec![node("backup", fallback)]);
+        let trace = Arc::new(Capture::default());
+        let meter = MeteringProvider::new(Arc::new(chain), Some(trace.clone()), "metered-agent");
+        let req = RequestPayload::new(&msgs);
+        let response = if streaming {
+            meter
+                .execute_streaming_dyn(req, &RecordingSink::default())
+                .await
+        } else {
+            meter.process(req).await
+        }
+        .unwrap();
+        assert_eq!(response.text_content(), "fallback");
+        let events = trace.0.lock().unwrap();
+        let usage: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                LoopTraceEvent::ProviderUsage {
+                    attempt_id: Some(id),
+                    input_tokens,
+                    output_tokens,
+                    facts: Some(facts),
+                    ..
+                } => Some((*id, *input_tokens, *output_tokens, facts)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(usage.len(), 2);
+        assert_ne!(usage[0].0, usage[1].0);
+        for ((_, input, output, facts), expected) in usage.into_iter().zip([
+            (101, 0, "anthropic", "claude-sonnet-4-6"),
+            (29, 7, "backup", "claude-haiku-4-5"),
+        ]) {
+            assert_eq!(
+                (
+                    input,
+                    output,
+                    facts.provider.as_str(),
+                    facts.dispatched_model.as_deref()
+                ),
+                (expected.0, expected.1, expected.2, Some(expected.3))
+            );
+            assert_eq!(facts.reported_model.as_deref(), Some(expected.3));
+            assert!(facts.cost.usd.is_some_and(|amount| amount > 0.0));
+        }
+    }
+    server.abort();
+}
+
+#[tokio::test]
 async fn the_chain_reports_the_streaming_capability_of_the_slot_it_dials() {
     // The harness gates live streaming on this answer. `FailoverProvider`
     // implemented neither this nor `execute_streaming_dyn`, so the gate — which

@@ -82,6 +82,10 @@ The Panel reads `config.get` with `{section: "channels", snowflake_ids: "string"
 
 Panel 用 `{section: "channels", snowflake_ids: "string"}` 调用 `config.get`，用 `{path: "channels", channel_id, patch}` 调用 `config.patch`。`channel_id` 精确定位一个已有实例，也支持含点的旧 ID。平台类型、启用状态和凭据存在字段由 Core 管理。Discord 频道允许列表保留完整十进制 ID，空列表允许所有 Discord 频道。配对与代理绑定使用各自的 Core 操作。修改实例的代理需要管理员权限。
 
+Channel discovery has one `aleph/gateway/channels` Resource. Instance-level setting IDs and revisions stay on `capabilities.settings.list` and `capabilities.settings.set`. Read live instance state from `channels.list` or `channels.status`. [Channel contract](GATEWAY.md#channel-capability--频道-capability)
+
+通道发现公开一个 `aleph/gateway/channels` Resource。实例级设置 ID 与修订仍通过 `capabilities.settings.list` 和 `capabilities.settings.set` 管理。通过 `channels.list` 或 `channels.status` 查询实例实时状态。 [通道契约](GATEWAY.md#channel-capability--频道-capability)
+
 ### Windows verification / Windows 验证
 
 The baseline used the product source at `d30a53fe04`. Both Windows debug binaries used the same loopback Gateway fixture and the same CLI. Each RPC was warmed up five times before fifty measured round trips. The table pools three alternating baseline and feature runs per RPC and uses nearest-rank p95. Startup measures process launch to RPC connection across three launches per build.

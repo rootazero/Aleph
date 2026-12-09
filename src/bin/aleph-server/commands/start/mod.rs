@@ -2795,6 +2795,7 @@ async fn start_server_body(
             agent_result.event_store.as_ref(),
             agent_result.snapshot_store.as_ref(),
             agent_result.state_db.as_ref(),
+            &session_store,
             agent_result.artifact_store.as_ref(),
             agent_result.message_store.clone(),
             Some(Arc::clone(&agent_manager)),
@@ -3752,7 +3753,7 @@ async fn start_server_body(
     config_patcher.bind_capability_settings_channels(&channel_registry);
     projection_host
         .mount_channels(channel_registry.clone())
-        .await?;
+        .map_err(alephcore::AlephError::other)?;
 
     // ── HITL channel-backed approval & clarification wiring ─────────────
     // Now that `channel_registry` exists, wire the full HITL loop:

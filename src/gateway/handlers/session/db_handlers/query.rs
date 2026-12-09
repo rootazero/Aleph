@@ -312,11 +312,23 @@ pub async fn handle_history_db(
 /// so all pricing lives in core (R4 — the shells own no price table).
 fn session_usage_cost(
     accumulated_usd: f64,
+    coverage: Option<&aleph_protocol::team_usage::UsageCostTotal>,
     provider: Option<&str>,
     model: Option<&str>,
     input_tokens: u64,
     output_tokens: u64,
 ) -> (Option<f64>, &'static str) {
+    if let Some(coverage) = coverage {
+        let amount = (accumulated_usd > 0.0 || coverage.usd.is_some()).then_some(accumulated_usd);
+        let status = match amount {
+            None => "unknown",
+            Some(_) if coverage.partial_calls > 0 || coverage.unpriced_calls > 0 => {
+                "partial_missing_price"
+            }
+            Some(_) => "complete",
+        };
+        return (amount, status);
+    }
     if accumulated_usd > 0.0 {
         return (Some(accumulated_usd), "complete");
     }
@@ -394,6 +406,7 @@ pub async fn handle_usage_db(
 
     let (cost_usd, cost_status) = session_usage_cost(
         session_meta.estimated_cost_usd,
+        session_meta.usage_cost_coverage.as_ref(),
         session_meta.model_provider.as_deref(),
         session_meta.model.as_deref(),
         input_tokens,
@@ -412,6 +425,7 @@ pub async fn handle_usage_db(
             "last_active_at": last_active_at,
             "cost_usd": cost_usd,
             "cost_status": cost_status,
+            "cost_coverage": session_meta.usage_cost_coverage,
         }),
     )
 }
@@ -1047,6 +1061,7 @@ mod tests {
         // `cache_creation`, and it is the only one entitled to "complete".
         let (usd, status) = session_usage_cost(
             4.25,
+            None,
             Some("anthropic"),
             Some("claude-sonnet-4-6"),
             1_000_000,
@@ -1063,6 +1078,7 @@ mod tests {
         // it must not come back wearing the word clients render without a `≈`.
         let (usd, status) = session_usage_cost(
             0.0,
+            None,
             Some("anthropic"),
             Some("claude-sonnet-4-6"),
             1_000_000,
@@ -1074,13 +1090,50 @@ mod tests {
     }
 
     #[test]
+    fn session_usage_cost_distinguishes_zero_from_unknown_and_partial() {
+        use aleph_protocol::team_usage::UsageCostTotal;
+
+        let mut coverage = UsageCostTotal {
+            unpriced_calls: 1,
+            ..Default::default()
+        };
+        let read_cost = |usd, coverage: &UsageCostTotal| {
+            session_usage_cost(usd, Some(coverage), Some("openai"), Some("gpt-4o"), 10, 10)
+        };
+        assert_eq!(read_cost(0.0, &coverage), (None, "unknown"));
+        coverage.merge(&UsageCostTotal {
+            usd: Some(0.0),
+            complete_calls: 1,
+            ..Default::default()
+        });
+        assert_eq!(
+            read_cost(0.0, &coverage),
+            (Some(0.0), "partial_missing_price")
+        );
+        assert_eq!(
+            read_cost(0.25, &coverage),
+            (Some(0.25), "partial_missing_price")
+        );
+        coverage.unpriced_calls = 0;
+        assert_eq!(read_cost(0.0, &coverage), (Some(0.0), "complete"));
+    }
+
+    #[test]
     fn session_usage_cost_unknown_without_price() {
         assert_eq!(
-            session_usage_cost(0.0, None, None, 100, 100),
+            session_usage_cost(0.0, None, None, None, 100, 100),
             (None, "unknown")
         );
         assert_eq!(
-            session_usage_cost(0.0, Some("anthropic"), Some("no-such-model"), 100, 100).1,
+            session_usage_cost(
+                0.0,
+                None,
+                Some("anthropic"),
+                Some("no-such-model"),
+                100,
+                100
+            )
+            .1,
             "unknown"
         );
     }

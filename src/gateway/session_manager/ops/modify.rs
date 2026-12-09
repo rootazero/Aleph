@@ -30,12 +30,39 @@ pub(crate) fn add_usage(
     if bill.model_provider.is_some() {
         sql.push_str(", model_provider = ?");
     }
+    let merged_coverage = if let Some(coverage) = &bill.cost_coverage {
+        let saved = conn
+            .query_row(
+                "SELECT usage_cost_coverage FROM sessions WHERE key = ?",
+                [key_str],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten();
+        let mut merged: aleph_protocol::team_usage::UsageCostTotal = saved
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()
+            .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?
+            .unwrap_or_default();
+        merged.merge(coverage);
+        sql.push_str(", usage_cost_coverage = ?");
+        Some(
+            serde_json::to_string(&merged)
+                .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?,
+        )
+    } else {
+        None
+    };
     sql.push_str(" WHERE key = ?");
     if let Some(ref m) = bill.model {
         params.push(m);
     }
     if let Some(ref mp) = bill.model_provider {
         params.push(mp);
+    }
+    if let Some(ref coverage) = merged_coverage {
+        params.push(coverage);
     }
     params.push(&key_str);
     conn.execute(&sql, params.as_slice())
@@ -708,6 +735,7 @@ impl SessionManager {
             input_tokens,
             output_tokens,
             cost_usd,
+            cost_coverage: None,
             model: model.map(str::to_string),
             model_provider: model_provider.map(str::to_string),
         };

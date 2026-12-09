@@ -29,6 +29,8 @@ _spec.loader.exec_module(s2)
 # No spaces: the Mac this runs on may have a Chinese input method selected,
 # where space picks a candidate instead of typing one.
 DESKTOP_MESSAGE = 'S3desktophello'
+# The rich main turn makes four measured requests of 100 input and 12 output tokens.
+RICH_TURN_TOKENS = 448
 OLDEST_MARKER = 'Scrollback fixture start 000'
 
 
@@ -359,6 +361,7 @@ def web_phase(args, gateway, root, env, port, aleph, out, web_release, first_tai
         'ticket': s2.pairing_ticket(args.server, root, env),
         'desktop_marker': 'desktophello',
         'rich': args.rich,
+        'desktop_turn_tokens': RICH_TURN_TOKENS if args.rich else None,
         'restoration': {'hold_prompt': fixture_provider.QUEUE_PROMPT, 'release': str(web_release)} if args.restoration else None,
         'continuity': args.continuity,
         'oldest_marker': OLDEST_MARKER,
@@ -448,11 +451,11 @@ def receipt(args):
                 image.paste((35, 179, 96), (48, 0, 96, 72))
                 image.save(attachment)
         desktop = s2.Desktop(args.shell, args.winlist, root, shell_env, out)
-        if args.continuity or attachment is not None or args.restoration:
+        if args.continuity or attachment is not None or args.restoration or args.rich:
             desktop.native_view = root / 'native-view'
             subprocess.run(['swiftc', str(HERE / 'native-view.swift'), '-o', str(desktop.native_view)],
                            check=True, timeout=90)
-        if args.continuity or attachment is not None or args.native_composer or args.restoration:
+        if args.continuity or attachment is not None or args.native_composer or args.restoration or args.rich:
             desktop.session_ax = root / 'session-ax'
             subprocess.run(['swiftc', str(HERE.parent / 'nsh_s2_shell/session_restart_ax.swift'),
                             '-o', str(desktop.session_ax)], check=True, timeout=90)
@@ -473,12 +476,21 @@ def receipt(args):
                 reply_marker = re.compile(r'^S3 Finish$' if args.rich else r'desktophello$', re.I)
                 continuity = {} if args.continuity else None
                 send = type_and_send(desktop, DESKTOP_MESSAGE, capture, continuity, attachment, reply_marker,
-                                     use_accessibility=args.continuity or args.restoration)
+                                     use_accessibility=args.continuity or args.restoration or args.rich)
                 composer = {}
                 restoration = {}
 
                 def action(pid):
                     send(pid)
+                    if args.rich:
+                        native_text(desktop, pid, 'desktop-rich-complete', reply_marker)
+                        native_press(desktop, pid, 'Context', '上下文')
+                        total = native_text(desktop, pid, 'desktop-context-usage', re.compile(
+                            rf'^(Last completed turn\s*[·•]\s*{RICH_TURN_TOKENS} tokens|'
+                            rf'最近完成的回合累计\s*[·•]\s*{RICH_TURN_TOKENS}\s*个\s*token)$', re.I),
+                            chinese=True)
+                        report['desktop_turn_usage'] = total['text']
+                        native_press(desktop, pid, 'Close Context', '关闭上下文')
                     if args.native_composer:
                         composer.update(replay_composer(desktop, pid, args.native_composer))
                     if args.restoration:

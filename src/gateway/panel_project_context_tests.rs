@@ -103,13 +103,11 @@ fn refused_claim_preserves_selection_and_clear_is_explicit() {
         .projects
         .create("Blank", Some("panel-alice"), None)
         .unwrap();
+    let archived_workspace = root.path().join("archived");
+    std::fs::create_dir(&archived_workspace).unwrap();
     let archived = selector
         .projects
-        .create(
-            "Archived",
-            Some("panel-alice"),
-            Some(&root.path().join("archived")),
-        )
+        .create("Archived", Some("panel-alice"), Some(&archived_workspace))
         .unwrap();
     selector.projects.archive(&archived.id).unwrap();
     let selected = selector.select(&caller, Some(a.id.clone())).unwrap();

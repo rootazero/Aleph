@@ -58,12 +58,15 @@ async def exercise(panel, call):
     await open_page("Plan")
     await visible("Open plan task S4 publish notes")
     await open_page("Replay")
+    await visible("Audit Trail")
     await press("Replay task S4 publish notes")
     await visible("Ready for the release review")
     await open_page("ACP Workers")
     await visible("Refresh ACP workers")
+    await visible("Inspect and manage ACP sessions launched by agents.")
+    await visible("Sessions appear here after an agent delegates work with acp_delegate.")
     return {"pages": ["Overview", "Kanban", "Plan", "Replay", "ACP Workers"],
-            "pause": "paused", "resume": "pending", "compact": compact}
+            "pause": "paused", "resume": "pending", "compact": compact, "acp_workers": "empty"}
 
 
 async def scenario(server, shell, evidence, endpoint):
@@ -72,7 +75,8 @@ async def scenario(server, shell, evidence, endpoint):
     config.write_text(config.read_text(encoding="utf-8")
                       .replace('[general]\n', '[general]\nlanguage = "en"\n', 1)
                       .replace('[memory]\nenabled = true', '[memory]\nenabled = false')
-                      .replace('[skills]\nenabled = false\n', ''), encoding="utf-8")
+                      .replace('[skills]\nenabled = false\n', '')
+                      .replace('[acp]\nenabled = false', '[acp]\nenabled = true'), encoding="utf-8")
     shell_env = dict(os.environ) | env | {
         "ALEPH_SHELL_PANEL": "tsx",
         "ALEPH_SHELL_PANEL_IPC": str(endpoint),
@@ -83,6 +87,7 @@ async def scenario(server, shell, evidence, endpoint):
         async with desktop_peer(endpoint) as (call, _):
             teams = (await call("teams.list", {}))["teams"]
             assert any(row["id"] == "s4-owned" for row in teams), teams
+            assert await call("acp.sessions.list", {}) == []
             with (evidence / "panel-native.log").open("wb") as log:
                 process = await asyncio.create_subprocess_exec(str(shell), env=shell_env, stdout=log, stderr=log)
                 panel = NativePanel(process.pid, evidence)

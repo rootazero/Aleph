@@ -13,8 +13,8 @@ use rusqlite::{
 
 use crate::error::AlephError;
 use crate::memory::store::raw_memory::{
-    is_correction_path, CorrectionStatusCursor, RawMemory, RawMemorySource, RawMemoryStore,
-    SequencedCorrection,
+    is_correction_path, CorrectionStatusCursor, RawDashboardPage, RawMemory, RawMemorySource,
+    RawMemoryStore, SequencedCorrection,
 };
 
 use super::utils::compute_sha256;
@@ -434,35 +434,78 @@ impl MarkdownSessionStore {
 
 #[async_trait]
 impl RawMemoryStore for MarkdownSessionStore {
-    async fn raw_dashboard(
+    async fn raw_dashboard_page(
         &self,
-        agents: Option<&[String]>,
+        agent_ids: Option<&[String]>,
         query: Option<&str>,
         limit: usize,
         offset: usize,
-    ) -> Result<Vec<RawMemory>, AlephError> {
-        if limit == 0 {
-            return Ok(Vec::new());
-        }
-        let (predicate, values, needle) = dashboard_filter(agents, query);
+    ) -> Result<RawDashboardPage, AlephError> {
+        let (predicate, mut values, needle) = dashboard_filter(agent_ids, query);
+        let offset = i64::try_from(offset).unwrap_or(i64::MAX);
         self.with_raw_db(move |db, base| {
-            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(storage_error)?;
-            // Match the historical newest-first dashboard. Equal timestamps
-            // keep insertion order, as the old table scan did.
-            let sql = format!("SELECT id, agent_id, file_id, is_processed FROM raw_memory_index WHERE {predicate} ORDER BY created_at DESC, rowid ASC");
-            let mut stmt = tx.prepare(&sql).map_err(storage_error)?;
-            let mut rows = stmt.query(params_from_iter(values)).map_err(storage_error)?;
-            let mut results = Vec::new();
-            let mut skipped = 0;
-            while let Some(row) = rows.next().map_err(storage_error)? {
-                let raw = read_memory(base, &row.get::<_, String>(0).map_err(storage_error)?, &row.get::<_, String>(1).map_err(storage_error)?, &row.get::<_, String>(2).map_err(storage_error)?, row.get(3).map_err(storage_error)?)?;
-                if needle.as_ref().is_some_and(|q| !raw.content.to_ascii_lowercase().contains(q)) { continue; }
-                if skipped < offset { skipped += 1; continue; }
-                results.push(raw);
-                if results.len() == limit { break; }
+            // Hold the writer lock through both the index and Markdown reads.
+            let tx = db
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(storage_error)?;
+            let mut page = RawDashboardPage {
+                memories: Vec::new(),
+                total: 0,
+            };
+            let browse = needle.is_none();
+            if browse {
+                page.total = tx
+                    .query_row(
+                        &format!("SELECT COUNT(*) FROM raw_memory_index WHERE {predicate}"),
+                        params_from_iter(&values),
+                        |row| row.get(0),
+                    )
+                    .map_err(storage_error)?;
+                if limit == 0 || offset >= page.total {
+                    return Ok(page);
+                }
             }
-            Ok(results)
-        }).await
+
+            let mut sql = format!(
+                "SELECT id, agent_id, file_id, is_processed FROM raw_memory_index WHERE {predicate}"
+            );
+            if limit > 0 {
+                // Preserve insertion order for equal timestamps.
+                sql.push_str(" ORDER BY created_at DESC, rowid ASC");
+            }
+            if browse {
+                sql.push_str(" LIMIT ? OFFSET ?");
+                values.extend([
+                    Value::Integer(i64::try_from(limit).unwrap_or(i64::MAX)),
+                    Value::Integer(offset),
+                ]);
+            }
+
+            let mut statement = tx.prepare(&sql).map_err(storage_error)?;
+            let mut rows = statement
+                .query(params_from_iter(values))
+                .map_err(storage_error)?;
+            while let Some(row) = rows.next().map_err(storage_error)? {
+                let id: String = row.get(0).map_err(storage_error)?;
+                let agent: String = row.get(1).map_err(storage_error)?;
+                let file_id: String = row.get(2).map_err(storage_error)?;
+                let processed: bool = row.get(3).map_err(storage_error)?;
+                let raw = read_memory(base, &id, &agent, &file_id, processed)?;
+                if let Some(needle) = &needle {
+                    if !raw.content.to_ascii_lowercase().contains(needle) {
+                        continue;
+                    }
+                    let match_index = page.total;
+                    page.total += 1;
+                    if match_index < offset || page.memories.len() == limit {
+                        continue;
+                    }
+                }
+                page.memories.push(raw);
+            }
+            Ok(page)
+        })
+        .await
     }
 
     async fn raw_dashboard_count(
@@ -470,21 +513,7 @@ impl RawMemoryStore for MarkdownSessionStore {
         agents: Option<&[String]>,
         query: Option<&str>,
     ) -> Result<i64, AlephError> {
-        let (predicate, values, needle) = dashboard_filter(agents, query);
-        self.with_raw_db(move |db, base| {
-            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(storage_error)?;
-            let Some(needle) = needle else {
-                return tx.query_row(&format!("SELECT COUNT(*) FROM raw_memory_index WHERE {predicate}"), params_from_iter(values), |r| r.get(0)).map_err(storage_error);
-            };
-            let mut stmt = tx.prepare(&format!("SELECT id, agent_id, file_id, is_processed FROM raw_memory_index WHERE {predicate}")).map_err(storage_error)?;
-            let mut rows = stmt.query(params_from_iter(values)).map_err(storage_error)?;
-            let mut count = 0;
-            while let Some(row) = rows.next().map_err(storage_error)? {
-                let raw = read_memory(base, &row.get::<_, String>(0).map_err(storage_error)?, &row.get::<_, String>(1).map_err(storage_error)?, &row.get::<_, String>(2).map_err(storage_error)?, row.get(3).map_err(storage_error)?)?;
-                if raw.content.to_ascii_lowercase().contains(&needle) { count += 1; }
-            }
-            Ok(count)
-        }).await
+        Ok(self.raw_dashboard_page(agents, query, 0, 0).await?.total)
     }
 
     async fn raw_owner(&self, id: &str) -> Result<Option<String>, AlephError> {
