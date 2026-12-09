@@ -957,7 +957,7 @@ async function verifyRawMemory(page, frames, step, shot, memoryOff) {
     assert.match(markdown, /`s5-raw-00` · main__u-owner/);
     assert.match(markdown, /Owner raw record 00/);
     assert.doesNotMatch(markdown, /Organization raw|Foreign raw/);
-    await page.getByText('Exported 1 entries.', { exact: true }).waitFor();
+    await page.getByText('Download started · 1 prepared · 0 unavailable', { exact: true }).waitFor();
     step('memory_raw_markdown', { file: download.suggestedFilename(), bytes: Buffer.byteLength(markdown) });
     const deletes = () => frames.filter(({ request }) => request.method === 'memory.delete');
     assert.equal(deletes().length, 0);

@@ -13,6 +13,7 @@
 //!   SqliteMemoryBackend` block (cannot be split across files).
 
 mod helpers;
+mod query;
 mod store_impl;
 
 // `store_impl` imports helpers directly from `helpers`; the only consumer of a
