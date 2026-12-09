@@ -1,8 +1,7 @@
 import { cleanup, Scroll, signal, Text, token, View, type InputRef, type KeyEvent } from "nsh";
-import { Input } from "nsh/base";
 import { TerminalModel } from "aleph/panel";
 import { RpcError, type PanelSdk } from "../shell/sdk";
-import { PANEL_PAGE_BODY, PanelAction, PanelFloat, panelInputClass, PanelStatus } from "../ui";
+import { PANEL_PAGE_BODY, PanelAction, panelCard, PanelFloat, PanelInput, PanelStatus } from "../ui";
 import { newIdempotencyKey } from "./chatIdempotency";
 
 type Tab = { session_id: string; title: string; closed: boolean };
@@ -333,8 +332,7 @@ export function Terminal(props: { sdk: PanelSdk; chinese: () => boolean }) {
       <If when={state().connected && !state().selected && state().covered && !state().error}>
         <PanelStatus message={t("No terminal sessions", "没有终端会话")} />
       </If>
-      {/* The terminal screen's own frame: an edge-to-edge viewport, not a padded kit card. */}
-      <View class={state().history ? "hidden" : "relative min-h-0 min-w-0 flex-1 overflow-hidden rounded-(--radius) border border-border bg-background"}
+      <View class={state().history ? "hidden" : `relative min-h-0 min-w-0 flex-1 overflow-hidden ${panelCard("inset")}`}
         accessibilityLabel={t("Terminal screen", "终端屏幕")} onPress={() => inputRef?.focus()}
         onLayout={({ bounds }) => { viewport = bounds.size; resize(); }}>
         <Text class="absolute left-0 top-0" accessibilityElementsHidden
@@ -362,8 +360,7 @@ export function Terminal(props: { sdk: PanelSdk; chinese: () => boolean }) {
           </>
         )}</If>
       </View>
-      {/* Raw Input: the hidden key-capture field needs `ref`, `captureKeys`, `onKeyDown` and IME composition, which `PanelInput` does not take. */}
-      <Input ref={(ref) => { inputRef = ref; }} disabled={!state().screen || !state().covered}
+      <PanelInput ref={(ref) => { inputRef = ref; }} disabled={!state().screen || !state().covered}
         captureKeys={capturedKeys} onKeyDown={key}
         onChange={({ value }) => {
           reportedInput = value;
@@ -389,7 +386,7 @@ export function Terminal(props: { sdk: PanelSdk; chinese: () => boolean }) {
         }}
         pasteBehavior="report" onPaste={({ text }) => { if (text) send(model.paste(text) as number[]); }}
         placeholder={t("Terminal input", "终端输入")} accessibilityLabel={t("Terminal input", "终端输入")} submitBehavior="submit"
-        class={state().history ? "hidden" : panelInputClass()} style={font()} />
+        class={state().history ? "hidden" : undefined} style={font()} />
       <If when={state().history}>{(view) => (
         <PanelFloat inset class="min-h-0 flex-1 gap-2 p-2">
           <View class="flex-row flex-wrap items-center gap-2">

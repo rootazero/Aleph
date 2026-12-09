@@ -1,11 +1,11 @@
 import { computed, Scroll, signal, Text, View, type ViewRef } from "nsh";
-import { Dialog, Input } from "nsh/base";
+import { Dialog } from "nsh/base";
 import type { PanelSdk } from "./sdk";
 import type { CapabilitySettingsModel } from "./CapabilityActivation";
 import type { CapabilitySetting } from "./capabilitySettings";
 import { createGatewayPluginSettings, offerKey, type PluginOperation } from "./gatewayPluginSettings";
 import {
-  PanelAction, PanelDialog, PanelEmpty, PanelFloat, PanelHeading, PanelInput, panelInputClass, PanelRow, PanelSection, PanelStatus, PanelSwitch,
+  PanelAction, PanelDialog, PanelEmpty, PanelFloat, PanelHeading, PanelInput, PanelRow, PanelSection, PanelStatus, PanelSwitch,
   type PanelActionTone,
 } from "../ui";
 
@@ -244,13 +244,13 @@ export function GatewayPlugins(props: { sdk: PanelSdk; capabilitySettings: Capab
           </If>
           <Scroll class="min-h-0" scrollbar>
             <View class="gap-3">
-              <Input class={panelInputClass()} accessibilityLabel={t("Plugin install source", "插件安装来源")} value={installSource()}
+              <PanelInput accessibilityLabel={t("Plugin install source", "插件安装来源")} value={installSource()}
                 placeholder={t("Git URL or marketplace name", "Git URL 或市场中的插件名称")} autoFocus autoCorrect={false}
                 onKeyPress={handleInstallKey} onChange={({ value }) => installSource.set(value)}
                 onSubmit={({ text }) => confirmSource(text)} />
               <PanelAction class="self-start" label={t("Install from source", "从来源安装")} disabled={blocked() || !installSource().trim()} onPress={() => confirmSource(installSource())} />
               <PanelHeading level={2}>{t("Browse marketplaces", "浏览插件市场")}</PanelHeading>
-              <Input class={panelInputClass()} accessibilityLabel={t("Search marketplace plugins", "搜索市场插件")} value={query()}
+              <PanelInput accessibilityLabel={t("Search marketplace plugins", "搜索市场插件")} value={query()}
                 placeholder={t("Plugin name or description", "插件名称或说明")} onKeyPress={handleInstallKey} onChange={({ value }) => query.set(value)}
                 onSubmit={() => void settings.search(query())} />
               <PanelRow>

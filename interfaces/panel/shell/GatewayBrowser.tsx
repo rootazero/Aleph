@@ -1,8 +1,7 @@
 import { cleanup, signal, Text, View } from "nsh";
-import { Input, Radio, RadioGroup } from "nsh/base";
 import { PanelModel } from "aleph/panel";
 import { newIdempotencyKey } from "../modules/chatIdempotency";
-import { controlSize, PanelAction, panelInputClass, PanelSection, PanelStatus, PanelSwitch } from "../ui";
+import { PanelAction, PanelInput, PanelRadio, PanelRadioGroup, PanelSection, PanelStatus, PanelSwitch } from "../ui";
 import { RpcError, type ConnectionState, type PanelSdk } from "./sdk";
 
 type Writable = {
@@ -57,10 +56,6 @@ const LABELS: Record<TextField | Flag, Copy> = {
 const BOUNDS = { nav_timeout_secs: [5, 300], action_timeout_secs: [1, 60] } as const;
 const SECURITY = ["block_private", "block_secrets_in_url", "block_secrets_in_input", "redact_secrets_in_content"] as const;
 const MUTED = "text-sm text-muted-foreground";
-// One radio option. The kit has no radio group whose options keep their own
-// accessibility labels and disable while a write is pending.
-const RADIO_OPTION = "flex-row items-center gap-2 rounded-(--radius) border border-border px-2.5 py-1 hover:bg-muted " +
-  "focus-visible:border-ring disabled:opacity-40 checked:border-primary checked:bg-(--pane-raised)";
 
 const formatDraft = (value: number | string[]) => Array.isArray(value) ? value.join("\n") : String(value);
 const sameValue = (left: Writable[Field], right: WriteValue) => Array.isArray(left) && Array.isArray(right)
@@ -247,18 +242,12 @@ export function GatewayBrowser(props: { sdk: PanelSdk; chinese: () => boolean; o
   </View>}</If>;
   const choices = <K extends "default_driver" | "devtools_profile",>(field: K, heading: string,
     options: readonly { value: Writable[K]; label: Copy }[]) => <View class="gap-2">
-    <RadioGroup accessibilityLabel={heading} class="flex-row flex-wrap gap-3">
+    <PanelRadioGroup label={heading} axis={null} class="flex-row flex-wrap gap-3">
       <Each of={options} key={option => option.value}>{option =>
-        <Radio class={`${controlSize()} ${RADIO_OPTION}`}
-          accessibilityLabel={label(option().label)} checked={settings()?.[field] === option().value}
-          disabled={saving(field)} onChange={({ checked }) => { if (checked && settings()?.[field] !== option().value) void save(field, option().value); }}>
-          <View class="size-3.5 items-center justify-center rounded-full border border-muted-foreground">
-            <If when={settings()?.[field] === option().value}><View class="size-2 rounded-full bg-primary" /></If>
-          </View>
-          <Text class="text-sm text-foreground">{label(option().label)}</Text>
-        </Radio>
+        <PanelRadio label={label(option().label)} checked={settings()?.[field] === option().value} disabled={saving(field)}
+          choose={() => { if (settings()?.[field] !== option().value) void save(field, option().value); }} />
       }</Each>
-    </RadioGroup>
+    </PanelRadioGroup>
     {feedback(field)}
   </View>;
   const toggle = (field: Flag) => <View class="gap-1">
@@ -269,8 +258,7 @@ export function GatewayBrowser(props: { sdk: PanelSdk; chinese: () => boolean; o
   </View>;
   const input = (field: TextField, multiline = false) => <View class="gap-1">
     <Text class="text-sm text-foreground">{label(LABELS[field])}{multiline ? "" : t(" (seconds)", "（秒）")}</Text>
-    {/* Raw Input: these fields commit on blur, and `PanelInput` does not take `onBlur`. */}
-    <Input accessibilityLabel={label(LABELS[field])} class={multiline ? `${panelInputClass()} min-h-20` : panelInputClass()} multiline={multiline}
+    <PanelInput accessibilityLabel={label(LABELS[field])} class={multiline ? "min-h-20" : undefined} multiline={multiline}
       value={drafts()[field] ?? formatDraft(settings()![field])} readonly={saving(field)}
       onChange={({ value }) => { drafts.set({ ...drafts(), [field]: value }); report(field); }}
       onSubmit={multiline ? undefined : () => commit(field)} onBlur={() => commit(field)} />

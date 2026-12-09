@@ -1,6 +1,5 @@
 import { cleanup, horizontalSizeClass, signal, Text, View } from "nsh";
-import { DatePicker } from "nsh/base";
-import { controlSize, PanelAction, PanelEmpty, PanelInput, PanelMeta, PanelSection, PanelSegmented, PanelStatus, type SegmentChoice } from "../ui";
+import { PanelAction, PanelDatePicker, PanelEmpty, PanelInput, PanelMeta, PanelSection, PanelSegmented, PanelStatus, type SegmentChoice } from "../ui";
 import { archiveDate } from "./SessionArchiveFormat";
 import { SessionArchivePreview } from "./SessionArchivePreview";
 import { SessionArchiveSearch } from "./SessionArchiveSearch";
@@ -32,11 +31,6 @@ const statusChoices: readonly SegmentChoice<string>[] = [
   { value: "Compressed", label: "Compressed", chinese: "已压缩" },
   { value: "Archived", label: "Archived", chinese: "已归档" },
 ];
-
-// The kit has no date picker yet: its popup and trigger copy the kit's
-// popover surface and neutral action by hand.
-const DATE_POPUP = "rounded-(--radius) border border-(--edge) bg-(--float) p-2 shadow-lg";
-const dateTrigger = () => `${controlSize()} justify-center rounded-(--radius) border border-border px-2.5 hover:bg-muted`;
 
 function utcDate(value: string): number | null {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
@@ -146,18 +140,14 @@ export function SessionArchive(props: { sdk: PanelSdk; onChatOpened: () => void;
             <View class="flex-row items-center gap-2">
               <PanelInput class="flex-1" accessibilityLabel={t("Session history start date", "会话历史起始日期")}
                 placeholder={t("From YYYY-MM-DD (UTC)", "起始日期 YYYY-MM-DD（UTC）")} value={startDate()} onChange={({ value }) => startDate.set(value)} />
-              <DatePicker accessibilityLabel={t("Choose start date", "选择起始日期")} value={utcDate(startDate()) === null ? null : startDate()}
-                onChange={({ value }) => { if (typeof value === "string") startDate.set(value); }}
-                popupClass={DATE_POPUP} itemClass="rounded p-1 text-sm text-foreground selected:bg-accent"
-                trigger={<View class={dateTrigger()}><Text class="text-sm text-foreground">{t("Calendar", "日历")}</Text></View>} />
+              <PanelDatePicker accessibilityLabel={t("Choose start date", "选择起始日期")} value={utcDate(startDate()) === null ? null : startDate()}
+                onChange={({ value }) => { if (typeof value === "string") startDate.set(value); }} caption={t("Calendar", "日历")} />
             </View>
             <View class="flex-row items-center gap-2">
               <PanelInput class="flex-1" accessibilityLabel={t("Session history end date", "会话历史截止日期")}
                 placeholder={t("Through YYYY-MM-DD (UTC)", "截止日期 YYYY-MM-DD（UTC）")} value={endDate()} onChange={({ value }) => endDate.set(value)} />
-              <DatePicker accessibilityLabel={t("Choose end date", "选择截止日期")} value={utcDate(endDate()) === null ? null : endDate()}
-                onChange={({ value }) => { if (typeof value === "string") endDate.set(value); }}
-                popupClass={DATE_POPUP} itemClass="rounded p-1 text-sm text-foreground selected:bg-accent"
-                trigger={<View class={dateTrigger()}><Text class="text-sm text-foreground">{t("Calendar", "日历")}</Text></View>} />
+              <PanelDatePicker accessibilityLabel={t("Choose end date", "选择截止日期")} value={utcDate(endDate()) === null ? null : endDate()}
+                onChange={({ value }) => { if (typeof value === "string") endDate.set(value); }} caption={t("Calendar", "日历")} />
             </View>
             <If when={invalidDates()}><PanelStatus error message={t("Enter valid dates in YYYY-MM-DD order.", "请输入有效日期（YYYY-MM-DD），起始日期须早于或等于截止日期。")} /></If>
             <PanelSegmented label="Session status" chineseLabel="会话状态" chinese={props.chinese?.() ?? false}

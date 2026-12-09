@@ -1,8 +1,7 @@
 // Web exchanges a credential for a same-origin session. Desktop Remote
 // persists validated tokens in NSH Storage.
 import { host, Overlay, signal, Text, View } from "nsh";
-import { Input } from "nsh/base";
-import { PanelAction, PanelFloat, PanelHeading, PanelInput, panelInputClass, PanelStatus } from "../ui";
+import { PanelAction, PanelFloat, PanelHeading, PanelInput, PanelStatus } from "../ui";
 import {
   clearRejectedCredentials,
   connectRemote,
@@ -66,15 +65,14 @@ function DesktopTokenWall(props: { skipStored?: () => boolean }) {
           <PanelHeading level={1}>Authorize this device</PanelHeading>
           <Text class="text-sm text-muted-foreground">{rejected() ? TOKEN_WALL_REJECTED : TOKEN_WALL_INSTRUCTION}</Text>
         </View>
-        {/* A raw Input: the credential field takes focus as the wall opens, and PanelInput has no autoFocus. */}
-        <Input
+        <PanelInput
           value={credential()}
           onChange={({ value }) => credential.set(value)}
           onSubmit={() => void authorize()}
           placeholder="aleph-bt-… or aleph-…"
           masked
           autoFocus
-          class={`${panelInputClass()} w-full font-mono`}
+          class="w-full font-mono"
         />
         <PanelAction tone="primary" class="w-full" label="Authorize"
           disabled={busy() || !credential().trim()}

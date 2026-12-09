@@ -1,4 +1,4 @@
-import { Text, View, type JSX } from "nsh";
+import { split, Text, View, type JSX } from "nsh";
 import { DatePicker, Input, Select, type DatePickerProps, type InputProps } from "nsh/base";
 import { controlSize } from "./Button";
 import { springTransition } from "./motion";
@@ -16,8 +16,10 @@ export const panelInputClass = () => `${PANEL_FIELD} ${controlSize()} min-w-0 di
  * focus, key and composition events, layout), so no page needs a raw
  * `Input` for behaviour; only the look is fixed, `class` adds to it.
  */
-export function PanelInput(props: InputProps) {
-  return <Input {...props} class={`${panelInputClass()} ${props.class ?? ""}`} />;
+export function PanelInput(props: InputProps & { appearance?: "plain" }) {
+  const [look, input] = split(props, ["appearance", "class"]);
+  const skin = () => look.appearance === "plain" ? "text-sm text-foreground disabled:opacity-40" : panelInputClass();
+  return <Input {...input} class={`${skin()} ${look.class ?? ""}`} />;
 }
 
 export function PanelSelect(props: {

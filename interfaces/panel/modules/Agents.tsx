@@ -1,10 +1,9 @@
 import { batch, cleanup, effect, horizontalSizeClass, List, signal, Text, untracked, View, type JSX } from "nsh";
 import {
-  NavigationRow, PaneFrame, PANEL_NAVIGATION, PANEL_PAGE_BODY, PanelAction, PanelEmpty, PanelSegmented, PanelSelect,
+  NavigationRow, PaneFrame, PANEL_NAVIGATION, PANEL_PAGE_BODY, PanelAction, PanelBadge, PanelEmpty, PanelSegmented, PanelSelect,
   PanelStatus, PanelTabs, type SegmentChoice,
 } from "../ui";
 import type { SetWorkbenchSidebarContent } from "../shell/Shell";
-import { SettingsBadge } from "../shell/SettingsRows";
 import { type AgentRoute, type AgentTab, type PanelSdk, RpcError } from "../shell/sdk";
 import { AgentFiles } from "./AgentFiles";
 import { AgentChannels, AgentTeams, readAgentBindings } from "./AgentLinks";
@@ -412,7 +411,7 @@ export function Agents(props: {
           <Text class="text-xl">{detail()?.definition.identity?.emoji || agent().emoji}</Text>
         </If>
         <Text class="min-w-0 flex-1 truncate text-lg font-semibold text-foreground">{detail()?.definition.name || agent().name || agent().id}</Text>
-        <If when={agent().is_default}><SettingsBadge label={label("★ 默认", "★ Default")} tone="positive" /></If>
+        <If when={agent().is_default}><PanelBadge label={label("★ 默认", "★ Default")} tone="positive" /></If>
         <If when={!wide() && !agent().is_default}>
           <PanelAction disabled={controlsLocked()} onPress={() => void mutate({ action: "default", id: agent().id })}
             label={label("设为默认", "Set default")} />
