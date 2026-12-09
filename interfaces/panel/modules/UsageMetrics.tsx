@@ -204,9 +204,14 @@ function TeamReport(props: { report: TeamUsage; t: Translate }) {
         <Text class="text-sm font-semibold text-foreground">{t("By provider and model", "按提供方和模型统计")}</Text>
         <Each of={props.report.by_model ?? []} key={(row) => JSON.stringify([row.provider, row.dispatched_model, row.reported_model])}>{(row) =>
           <View class={`gap-1 border-b ${PANEL_DIVIDER} py-2`}>
-            <Text class="text-sm font-medium text-foreground">{row().provider} · {row().dispatched_model ?? "—"}</Text>
-            <If when={row().reported_model && row().reported_model !== row().dispatched_model}>
-              <Text class="text-xs text-muted-foreground">{t("Reported model", "报告模型")} · {row().reported_model}</Text>
+            <Text class="text-sm font-medium text-foreground">{row().provider} · {row().reported_model ?? row().dispatched_model ?? "—"}</Text>
+            <If when={row().reported_model || row().dispatched_model}>
+              <Text class="text-xs text-muted-foreground">{row().reported_model
+                ? t("Reported model", "上游报告模型")
+                : t("Dispatched model", "实际请求模型")}</Text>
+            </If>
+            <If when={row().reported_model && row().dispatched_model && row().reported_model !== row().dispatched_model}>
+              <Text class="text-xs text-muted-foreground">{t("Dispatched model", "实际请求模型")} · {row().dispatched_model}</Text>
             </If>
             <Text class="text-xs text-muted-foreground">{t("Calls", "调用")} · {formatCount(row().totals.call_count)}</Text>
             <Text class="text-xs text-muted-foreground">{t("Tokens", "Token")} · {row().totals.context_tokens == null ? "—" : formatCount(row().totals.context_tokens!)}</Text>

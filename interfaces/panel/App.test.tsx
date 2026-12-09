@@ -1334,7 +1334,9 @@ test("Dashboard team runs uses Core totals and ignores an out-of-order time filt
   expect(app.shows("Estimated cost · —")).toBe(true);
   expect(app.shows("Reasoning within output · 15")).toBe(true);
   expect(app.shows("Output · 30 (30%)")).toBe(true);
-  expect(app.shows("Reported model · gpt-4o-2024-08-06")).toBe(true);
+  expect(app.shows("openai · gpt-4o-2024-08-06")).toBe(true);
+  expect(app.shows("Reported model")).toBe(true);
+  expect(app.shows("Dispatched model · gpt-4o")).toBe(true);
   const slotReads = rpcCalls(app, "gateway.metrics.run_concurrency");
   await app.press("label:Time range");
   const actions = [app.press("Last 7 days")];
