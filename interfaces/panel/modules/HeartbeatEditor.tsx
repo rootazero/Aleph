@@ -1,6 +1,5 @@
 import { signal, Text, View } from "nsh";
-import { Button, Radio, RadioGroup } from "nsh/base";
-import { PanelInput } from "../shell/panelLook";
+import { PanelAction, PanelInput, PanelSection, PanelSegmented } from "../ui";
 
 const TRIGGERS = [
   { type: "Always", label: "Always", chinese: "总是" },
@@ -76,8 +75,8 @@ export function HeartbeatEditor(props: {
   }
 
   return (
-    <View class="gap-2 rounded-lg border border-border p-3">
-      <Text class="font-semibold">{initial ? t("Edit Heartbeat task", "编辑心跳任务") : t("New Heartbeat task", "新建心跳任务")}</Text>
+    <PanelSection>
+      <Text class="text-sm font-semibold text-foreground">{initial ? t("Edit Heartbeat task", "编辑心跳任务") : t("New Heartbeat task", "新建心跳任务")}</Text>
       <PanelInput accessibilityLabel={t("Heartbeat task name", "心跳任务名称")} placeholder={t("Task name", "任务名称")} value={name()}
         disabled={props.pending()} onChange={({ value }) => name.set(value)} />
       <PanelInput accessibilityLabel={t("Heartbeat agent ID", "心跳任务 Agent ID")} placeholder="Agent ID" value={agent()}
@@ -86,24 +85,18 @@ export function HeartbeatEditor(props: {
         disabled={props.pending()} onChange={({ value }) => interval.set(value)} />
       <PanelInput accessibilityLabel={t("Heartbeat probe tool", "心跳探针工具")} placeholder={t("Probe tool name", "探针工具名称")} value={tool()}
         disabled={props.pending()} onChange={({ value }) => tool.set(value)} />
-      <RadioGroup accessibilityLabel={t("Heartbeat trigger condition", "心跳触发条件")} class="flex-row flex-wrap gap-2">
-        <Each of={TRIGGERS} key={(option) => option.type}>
-          {(option) => (
-            <Radio accessibilityLabel={t(option().label, option().chinese)} checked={trigger() === option().type} disabled={props.pending()}
-              onChange={({ checked }) => { if (checked) trigger.set(option().type); }}>
-              <Text>{t(option().label, option().chinese)}</Text>
-            </Radio>
-          )}
-        </Each>
-      </RadioGroup>
+      {/* The kit's segmented choice has no disabled state; a pending save ignores presses instead. */}
+      <PanelSegmented label="Heartbeat trigger condition" chineseLabel="心跳触发条件" chinese={props.chinese?.() ?? false}
+        choices={TRIGGERS.map((option) => ({ value: option.type, label: option.label, chinese: option.chinese }))}
+        selected={trigger()} change={(value) => { if (!props.pending()) trigger.set(value); }} />
       <If when={requiresValue()}>
         <PanelInput accessibilityLabel={t("Heartbeat trigger value", "心跳触发值")} placeholder={trigger() === "Contains" ? t("Text", "文本") : t("Number", "数值")}
           value={triggerValue()} disabled={props.pending()} onChange={({ value }) => triggerValue.set(value)} />
       </If>
       <View class="flex-row flex-wrap gap-2">
-        <Button disabled={!canSave() || props.pending()} onPress={save}><Text>{t("Save task", "保存任务")}</Text></Button>
-        <Button disabled={props.pending()} onPress={props.onCancel}><Text>{t("Cancel", "取消")}</Text></Button>
+        <PanelAction tone="primary" disabled={!canSave() || props.pending()} onPress={save} label={t("Save task", "保存任务")} />
+        <PanelAction tone="quiet" disabled={props.pending()} onPress={props.onCancel} label={t("Cancel", "取消")} />
       </View>
-    </View>
+    </PanelSection>
   );
 }

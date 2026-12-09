@@ -1,6 +1,5 @@
 import { cleanup, Scroll, signal, Text, View } from "nsh";
-import { PANEL_CARD, PANEL_PAGE_BODY, PanelAction, PanelHeader } from "../shell/panelLook";
-import { SettingsSelect } from "../shell/SettingsSelect";
+import { PANEL_PAGE_BODY, PanelAction, PanelEmpty, PanelHeader, PanelSelect, PanelStatus } from "../ui";
 import { RpcError, type PanelSdk } from "../shell/sdk";
 
 const LEVELS = ["All", "Error", "Warn", "Info", "Debug", "Trace"] as const;
@@ -67,14 +66,14 @@ export function GatewayLogs(props: { sdk: PanelSdk; chinese?: () => boolean }) {
   };
   return <>
     <PanelHeader title={t("Server Logs", "服务器日志")}>
-      <PanelAction onPress={() => void load(true)} disabled={loading()}><Text>{t("Refresh Gateway logs", "刷新 Gateway 日志")}</Text></PanelAction>
+      <PanelAction onPress={() => void load(true)} disabled={loading()} label={t("Refresh Gateway logs", "刷新 Gateway 日志")} />
     </PanelHeader>
     <View class={PANEL_PAGE_BODY}>
-      <Text class="text-muted-foreground">{t("View recent log output from Aleph Core.", "查看 Aleph Core 的最近日志输出。")}</Text>
+      <Text class="text-sm text-muted-foreground">{t("View recent log output from Aleph Core.", "查看 Aleph Core 的最近日志输出。")}</Text>
       <View class="shrink-0 flex-row flex-wrap items-end gap-3">
         <View class="min-w-32 gap-1">
           <Text class="text-xs text-muted-foreground">{t("Level", "级别")}</Text>
-          <SettingsSelect label={t("Log level", "日志级别")} value={level()} disabled={false}
+          <PanelSelect label={t("Log level", "日志级别")} value={level()} disabled={false}
             items={LEVELS.map(value => ({ value, title: t(value, LEVEL_LABELS_ZH[value]) }))} onChange={value => {
               const selected = LEVELS.find(option => option === value);
               if (selected && selected !== level()) {
@@ -85,7 +84,7 @@ export function GatewayLogs(props: { sdk: PanelSdk; chinese?: () => boolean }) {
         </View>
         <View class="min-w-24 gap-1">
           <Text class="text-xs text-muted-foreground">{t("Lines", "行数")}</Text>
-          <SettingsSelect label={t("Log lines", "日志行数")} value={limit()} disabled={false} items={LIMIT_ITEMS}
+          <PanelSelect label={t("Log lines", "日志行数")} value={limit()} disabled={false} items={LIMIT_ITEMS}
             onChange={value => {
               const selected = LIMITS.find(option => option === value);
               if (selected && selected !== limit()) {
@@ -96,12 +95,13 @@ export function GatewayLogs(props: { sdk: PanelSdk; chinese?: () => boolean }) {
         </View>
       </View>
       <If when={data()?.file}>{(file) => <Text class="shrink-0 font-mono text-xs text-muted-foreground">{file()}</Text>}</If>
-      <Scroll class={`${PANEL_CARD} min-h-0 min-w-0 flex-1 bg-muted`} scrollbar>
+      {/* The log is an inset well on the pane: muted ground, no card border. */}
+      <Scroll class="min-h-0 min-w-0 flex-1 rounded-(--radius) bg-muted" scrollbar>
         <View class="min-w-0 gap-1 p-3" selectable>
-          <If when={loading()}><Text class="text-muted-foreground">{t("Loading Gateway logs…", "正在加载 Gateway 日志…")}</Text></If>
-          <If when={error()}><Text class="text-destructive">{error()}</Text></If>
+          <If when={loading()}><PanelStatus message={t("Loading Gateway logs…", "正在加载 Gateway 日志…")} /></If>
+          <If when={error()}>{(message) => <PanelStatus error message={message()} />}</If>
           <If when={data()}>{(tail) => <>
-            <If when={tail().logs.length === 0}><Text class="text-muted-foreground">{t("No log entries.", "没有日志条目。")}</Text></If>
+            <If when={tail().logs.length === 0}><PanelEmpty text={t("No log entries.", "没有日志条目。")} /></If>
             <Each of={tail().logs.map((line, index) => ({ line, index }))} key={(entry) => entry.index}>
               {(entry) => <Text class={`min-w-0 font-mono text-xs ${severityClass(entry().line)}`}>{entry().line}</Text>}
             </Each>
