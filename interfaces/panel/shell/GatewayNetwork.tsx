@@ -1,7 +1,7 @@
 import { batch, cleanup, Clipboard, platform, signal, Text, View } from "nsh";
 import { newIdempotencyKey } from "../modules/chatIdempotency";
 import { HOST_UNAVAILABLE, RpcError, type ConnectionState, type PanelSdk } from "./sdk";
-import { SettingsButton, SettingsChoices, SettingsGroup, SettingsInput, SettingsRow } from "./SettingsControls";
+import { PanelAction, PanelDialog, PanelEmpty, PanelHeading, PanelInput, PanelSection, PanelSegmented, PanelStatus } from "../ui";
 
 type Environment = {
   id: string;
@@ -63,12 +63,12 @@ export function GatewayServiceConnection(props: {
     return loopback(hostname) ? tr("Local network", "本地网络") : tr("Remote network", "远程网络");
   };
   const stateLabels = { connected: "已连接", connecting: "正在连接", disconnected: "已断开", unavailable: "不可用" };
-  return <SettingsGroup title={tr("Service Connection", "服务连接")}>
-    <Text>{tr(`Gateway connection: ${connection().state}`, `网关连接：${stateLabels[connection().state]}`)}</Text>
-    <Text>{connectionType()}</Text>
-    <If when={connection().endpoint !== "desktop-ipc"}><Text class="text-muted-foreground">{endpoint()?.host || tr("Unavailable", "不可用")}</Text></If>
-    <SettingsButton class="self-start" label={tr("Reconnect to Aleph", "重新连接 Aleph")} onPress={props.onReconnect} />
-  </SettingsGroup>;
+  return <PanelSection title={tr("Service Connection", "服务连接")}>
+    <Text class="text-sm text-foreground">{tr(`Gateway connection: ${connection().state}`, `网关连接：${stateLabels[connection().state]}`)}</Text>
+    <Text class="text-sm text-foreground">{connectionType()}</Text>
+    <If when={connection().endpoint !== "desktop-ipc"}><Text class="text-sm text-muted-foreground">{endpoint()?.host || tr("Unavailable", "不可用")}</Text></If>
+    <PanelAction class="self-start" label={tr("Reconnect to Aleph", "重新连接 Aleph")} onPress={props.onReconnect} />
+  </PanelSection>;
 }
 
 export function GatewayNetwork(props: { sdk: PanelSdk; chinese: () => boolean }) {
@@ -203,7 +203,7 @@ export function GatewayNetwork(props: { sdk: PanelSdk; chinese: () => boolean })
   function deregister() {
     const node = removal();
     if (!node) return;
-    void perform(false, async () => {
+    return perform(false, async () => {
       await sdk.invoke("cluster.deregister", { node: node.id, idempotency_key: newIdempotencyKey() });
       if (!active()) return;
       if (enrolled()?.node_id === node.id) enrolled.set(null);
@@ -229,46 +229,46 @@ export function GatewayNetwork(props: { sdk: PanelSdk; chinese: () => boolean })
   }
 
   refresh();
-  return <SettingsGroup title={tr("Cluster nodes", "集群节点")}>
-      <SettingsButton class="self-start" label={tr("Refresh nodes", "刷新节点")} disabled={pending() || connection().state !== "connected"} onPress={() => refresh(true)} />
-      <If when={pending() && nodes() === null}><Text class="text-muted-foreground">{tr("Loading cluster nodes…", "正在加载集群节点…")}</Text></If>
-      <If when={error()}>{(message) => <Text class="text-destructive" accessibilityLiveRegion="polite">{message()}</Text>}</If>
+  return <PanelSection title={tr("Cluster nodes", "集群节点")}>
+      <PanelAction class="self-start" label={tr("Refresh nodes", "刷新节点")} disabled={pending() || connection().state !== "connected"} onPress={() => refresh(true)} />
+      <If when={pending() && nodes() === null}><PanelStatus message={tr("Loading cluster nodes…", "正在加载集群节点…")} /></If>
+      <If when={error()}>{(message) => <PanelStatus error message={message()} />}</If>
       <If when={nodes()}>{(rows) => <>
-        <If when={rows().length === 0}><Text>{tr("No cluster nodes", "暂无集群节点")}</Text></If>
-        <Each of={rows()} key={(node) => node.id}>{(node) => <View class="rounded border border-border gap-1 p-2">
-          <Text>{node().name} · {tr(node().status, node().status === "online" ? "在线" : "离线")}</Text>
-          <Text class="text-muted-foreground">{node().id}</Text>
-          <If when={node().version}>{(version) => <Text>{tr("Version", "版本")} {version()}</Text>}</If>
-          <If when={node().status === "offline"}><Text class="text-muted-foreground">{lastSeen(node().last_seen_at)}</Text></If>
-          <If when={node().tags?.length}><Text>{tr("Tags:", "标签：")} {node().tags?.join(", ")}</Text></If>
-          <If when={node().status === "online" && node().commands?.length}><Text>{tr("Commands:", "命令：")} {node().commands?.map(({ name }) => name).join(", ")}</Text></If>
-          <SettingsButton class="self-start" label={tr(`Deregister ${node().name}`, `注销 ${node().name}`)} tone="danger"
+        <If when={rows().length === 0}><PanelEmpty text={tr("No cluster nodes", "暂无集群节点")} /></If>
+        <Each of={rows()} key={(node) => node.id}>{(node) => <View class="gap-1 border-t border-border pt-2">
+          <Text class="text-sm font-medium text-foreground">{node().name} · {tr(node().status, node().status === "online" ? "在线" : "离线")}</Text>
+          <Text class="font-mono text-xs text-muted-foreground">{node().id}</Text>
+          <If when={node().version}>{(version) => <Text class="text-sm text-foreground">{tr("Version", "版本")} {version()}</Text>}</If>
+          <If when={node().status === "offline"}><Text class="text-sm text-muted-foreground">{lastSeen(node().last_seen_at)}</Text></If>
+          <If when={node().tags?.length}><Text class="text-sm text-foreground">{tr("Tags:", "标签：")} {node().tags?.join(", ")}</Text></If>
+          <If when={node().status === "online" && node().commands?.length}><Text class="text-sm text-foreground">{tr("Commands:", "命令：")} {node().commands?.map(({ name }) => name).join(", ")}</Text></If>
+          <PanelAction class="self-start" label={tr(`Deregister ${node().name}`, `注销 ${node().name}`)} tone="danger"
             disabled={pending() || refreshRequired() || removal() !== null} onPress={() => removal.set(node())} />
         </View>}</Each>
-        <SettingsInput placeholder={tr("Node name", "节点名称")} accessibilityLabel={tr("Node name", "节点名称")} value={name()}
+        <PanelInput placeholder={tr("Node name", "节点名称")} accessibilityLabel={tr("Node name", "节点名称")} value={name()}
           disabled={pending() || refreshRequired() || removal() !== null} onChange={({ value }) => name.set(value)} onSubmit={enroll} />
-        <SettingsButton class="self-start" label={tr("Enroll node", "登记节点")} tone="primary"
+        <PanelAction class="self-start" label={tr("Enroll node", "登记节点")} tone="primary"
           disabled={pending() || refreshRequired() || removal() !== null || !name().trim()} onPress={enroll} />
       </>}</If>
-      <If when={enrolled()}>{(enrollment) => <SettingsGroup title={tr("Join command", "接入命令")}>
-        <Text accessibilityLiveRegion="polite">{enrollment().reused ? tr("Existing registration reused", "已复用现有登记") : tr("Node enrolled", "节点已登记")} · {enrollment().node_id}</Text>
-        <Text>{tr("Use --tags on the worker to advertise node tags.", "在工作节点使用 --tags 声明节点标签。")}</Text>
-        <Text>{tr("Enter the ws or wss center address reachable from the worker.", "输入工作节点可访问的 ws 或 wss 中心地址。")}</Text>
-        <SettingsInput accessibilityLabel={tr("Cluster center address", "集群中心地址")} placeholder="wss://gateway.example/cluster"
+      <If when={enrolled()}>{(enrollment) => <View class="gap-2 border-t border-border pt-3">
+        <PanelHeading level={2}>{tr("Join command", "接入命令")}</PanelHeading>
+        <Text class="text-sm text-foreground" accessibilityLiveRegion="polite">{enrollment().reused ? tr("Existing registration reused", "已复用现有登记") : tr("Node enrolled", "节点已登记")} · {enrollment().node_id}</Text>
+        <Text class="text-sm text-muted-foreground">{tr("Use --tags on the worker to advertise node tags.", "在工作节点使用 --tags 声明节点标签。")}</Text>
+        <Text class="text-sm text-muted-foreground">{tr("Enter the ws or wss center address reachable from the worker.", "输入工作节点可访问的 ws 或 wss 中心地址。")}</Text>
+        <PanelInput accessibilityLabel={tr("Cluster center address", "集群中心地址")} placeholder="wss://gateway.example/cluster"
           value={center()} onChange={({ value }) => { center.set(value); clipboard.set(""); }} />
-        <If when={center().trim() && !centerUrl()}><Text class="text-destructive">{tr("Enter a ws or wss address without credentials, a query, or a fragment.", "请输入不带凭据、查询参数或片段的 ws 或 wss 地址。")}</Text></If>
-        <SettingsChoices choices={formats} title="Command format" chineseTitle="命令格式" chinese={props.chinese} selected={format}
-          gap={() => "gap-2"} change={value => { format.set(value); clipboard.set(""); }} />
-        <If when={joinCommand()}>{(command) => <Text class="font-mono text-sm">{command()}</Text>}</If>
-        <SettingsButton class="self-start" label={tr("Copy join command", "复制接入命令")} disabled={pending() || !joinCommand()} onPress={() => void copy()} />
-        <If when={clipboard()}><Text accessibilityLiveRegion="polite">{clipboard()}</Text></If>
-      </SettingsGroup>}</If>
-      <If when={removal()}>{(node) => <SettingsGroup>
-        <Text>{tr(`Deregister ${node().name}? This disconnects the node and revokes its registration.`, `注销 ${node().name}？节点将断开连接，登记也会撤销。`)}</Text>
-        <SettingsRow>
-          <SettingsButton label={tr("Cancel", "取消")} disabled={pending()} onPress={() => removal.set(null)} />
-          <SettingsButton label={tr("Confirm deregistration", "确认注销")} tone="danger" disabled={pending() || refreshRequired()} onPress={deregister} />
-        </SettingsRow>
-      </SettingsGroup>}</If>
-  </SettingsGroup>;
+        <If when={center().trim() && !centerUrl()}><PanelStatus error message={tr("Enter a ws or wss address without credentials, a query, or a fragment.", "请输入不带凭据、查询参数或片段的 ws 或 wss 地址。")} /></If>
+        <PanelSegmented label="Command format" chineseLabel="命令格式" chinese={props.chinese()} choices={formats} selected={format()}
+          gap="gap-2" change={value => { format.set(value); clipboard.set(""); }} />
+        <If when={joinCommand()}>{(command) => <Text class="font-mono text-sm text-foreground">{command()}</Text>}</If>
+        <PanelAction class="self-start" label={tr("Copy join command", "复制接入命令")} disabled={pending() || !joinCommand()} onPress={() => void copy()} />
+        <If when={clipboard()}><PanelStatus message={clipboard()} /></If>
+      </View>}</If>
+      <If when={removal()}>{(node) => <PanelDialog title={tr(`Deregister ${node().name}?`, `注销 ${node().name}？`)}
+        confirm={{ label: tr("Confirm deregistration", "确认注销"), tone: "danger", disabled: pending() || refreshRequired(), run: deregister }}
+        cancel={{ label: tr("Cancel", "取消"), run: () => { if (!pending()) removal.set(null); } }}>
+        <Text class="text-sm text-foreground">{tr("This disconnects the node and revokes its registration.", "节点将断开连接，登记也会撤销。")}</Text>
+        <If when={error()}>{(message) => <PanelStatus error message={message()} />}</If>
+      </PanelDialog>}</If>
+  </PanelSection>;
 }

@@ -1,6 +1,6 @@
 import { cleanup, signal, Text, View } from "nsh";
 import { newIdempotencyKey } from "../modules/chatIdempotency";
-import { SettingsButton, SettingsGroup, SettingsRow } from "./SettingsControls";
+import { PanelAction, PanelDialog, PanelEmpty, PanelHeading, PanelRow, PanelSection, PanelStatus } from "../ui";
 import { TerminalSettings } from "./TerminalSettings";
 import { HOST_UNAVAILABLE, RpcError, type PanelSdk } from "./sdk";
 
@@ -50,20 +50,20 @@ function PresetOptions(props: {
   disabled: boolean;
   choose: (preset: Preset) => void;
 }) {
-  return <SettingsGroup title={props.title}>
+  return <PanelSection title={props.title}>
     <Each of={props.presets} key={(preset) => preset.id}>{preset => {
       const copy = () => Object.hasOwn(props.copy, preset().id) ? props.copy[preset().id] : { title: preset().id, description: "" };
       const current = () => props.current === preset().id;
       const title = () => `${copy().title}${current() ? " · Current" : ""}`;
-      return <SettingsRow>
-        <If when={props.canEdit} else={<Text>{title()}</Text>}>
-          <SettingsButton label={title()} accessibilityLabel={`${props.label} ${copy().title}`}
+      return <PanelRow>
+        <If when={props.canEdit} else={<Text class="text-sm text-foreground">{title()}</Text>}>
+          <PanelAction label={title()} accessibilityLabel={`${props.label} ${copy().title}`}
             selected={current()} disabled={props.disabled || current()} onPress={() => props.choose(preset())} />
         </If>
-        <If when={!!copy().description}><Text class="text-muted-foreground">{copy().description}</Text></If>
-      </SettingsRow>;
+        <If when={!!copy().description}><Text class="text-sm text-muted-foreground">{copy().description}</Text></If>
+      </PanelRow>;
     }}</Each>
-  </SettingsGroup>;
+  </PanelSection>;
 }
 
 export function GatewayPolicies({ sdk, chinese }: { sdk: PanelSdk; chinese?: () => boolean }) {
@@ -222,97 +222,89 @@ export function GatewayPolicies({ sdk, chinese }: { sdk: PanelSdk; chinese?: () 
   void refreshGrants();
   return (
     <View class="gap-4">
-      <Text role="header">{t("Policies", "策略")}</Text>
+      <PanelHeading level={1}>{t("Policies", "策略")}</PanelHeading>
       <If when={canEdit()}><TerminalSettings sdk={sdk} chinese={chinese} /></If>
-      <SettingsGroup title="Standing execution grants">
-        <SettingsRow><SettingsButton label="Refresh standing grants" disabled={grantsPending()}
-          onPress={() => void refreshGrants()} /></SettingsRow>
-        <If when={!!grantsStatus()}>{() => <Text accessibilityLiveRegion="polite">{grantsStatus()}</Text>}</If>
+      <PanelSection title="Standing execution grants">
+        <PanelRow><PanelAction label="Refresh standing grants" disabled={grantsPending()}
+          onPress={() => void refreshGrants()} /></PanelRow>
+        <If when={!!grantsStatus()}>{() => <PanelStatus message={grantsStatus()} />}</If>
         <If when={grants() !== null}>{() => <View class="gap-2">
-          <If when={grants()?.length === 0}><Text>No standing grants.</Text></If>
+          <If when={grants()?.length === 0}><PanelEmpty text="No standing grants." /></If>
           <Each of={grants() ?? []} key={(grant) => `${grant.scope}:${grant.fingerprint}:${grant.session_key ?? ""}`}>
-            {grant => <View class="rounded border border-border gap-2 p-3">
-              <Text>{grant().summary}</Text>
-              <Text>{grant().tool} · {grant().scope === "always" ? "Always" : "This session"}</Text>
-              <Text>Granted {new Date(grant().granted_at_ms).toLocaleString()}{grant().granted_by ? ` by ${grant().granted_by}` : ""}</Text>
-              <SettingsRow><SettingsButton label="Revoke standing grant" disabled={grantsPending()}
-                accessibilityLabel={`Revoke grant for ${grant().summary}`} onPress={() => grantConfirmation.set(grant())} /></SettingsRow>
+            {grant => <View class="gap-1 border-t border-border pt-2">
+              <Text class="text-sm font-medium text-foreground">{grant().summary}</Text>
+              <Text class="text-sm text-muted-foreground">{grant().tool} · {grant().scope === "always" ? "Always" : "This session"}</Text>
+              <Text class="text-xs tabular-nums text-muted-foreground">Granted {new Date(grant().granted_at_ms).toLocaleString()}{grant().granted_by ? ` by ${grant().granted_by}` : ""}</Text>
+              <PanelAction class="self-start" label="Revoke standing grant" tone="danger" disabled={grantsPending()}
+                accessibilityLabel={`Revoke grant for ${grant().summary}`} onPress={() => grantConfirmation.set(grant())} />
             </View>}
           </Each>
         </View>}</If>
-        <If when={grantConfirmation() !== null}>{() => <View class="gap-2">
-          <Text>Revoke {grantConfirmation()?.summary}?</Text>
-          <SettingsRow>
-            <SettingsButton label="Cancel grant revocation" disabled={grantsPending()} onPress={() => grantConfirmation.set(null)} />
-            <SettingsButton label="Confirm grant revocation" tone="danger" disabled={grantsPending()}
-              onPress={() => { const grant = grantConfirmation(); if (grant) void revokeGrant(grant); }} />
-          </SettingsRow>
-        </View>}</If>
-      </SettingsGroup>
-      <SettingsRow><SettingsButton label={t("Refresh policies", "刷新策略")} disabled={pending()} onPress={() => void perform()} /></SettingsRow>
-      <If when={!!status()}>{() => <Text accessibilityLiveRegion="polite">{status()}</Text>}</If>
+        <If when={grantConfirmation()}>{grant => <PanelDialog title={`Revoke ${grant().summary}?`}
+          cancel={{ label: "Cancel grant revocation", run: () => grantConfirmation.set(null) }}
+          confirm={{ label: "Confirm grant revocation", tone: "danger", disabled: grantsPending(), run: () => void revokeGrant(grant()) }} />}</If>
+      </PanelSection>
+      <PanelRow><PanelAction label={t("Refresh policies", "刷新策略")} disabled={pending()} onPress={() => void perform()} /></PanelRow>
+      <If when={!!status()}>{() => <PanelStatus message={status()} />}</If>
       <If when={policies() !== null}>
         {() => <View class="gap-4">
           <PresetOptions title="Execution tier" label="Tier" copy={tierCopy} presets={policies()?.tiers ?? []}
             current={policies()?.exec_tier ?? ""} canEdit={canEdit()} disabled={!editable()} choose={chooseTier} />
-          <If when={tierConfirmation() !== null}>
-            <SettingsGroup title="Apply the Full execution tier?">
-              <Text>Tier-level approval prompts will be skipped for sessions that use this default.</Text>
-              <SettingsRow>
-                <SettingsButton label="Cancel tier change" onPress={() => tierConfirmation.set(null)} />
-                <SettingsButton label="Confirm Full tier" tone="danger" disabled={!editable()} onPress={() => {
-                  const tier = tierConfirmation();
-                  tierConfirmation.set(null);
-                  if (tier) void perform({ exec_tier: tier.id });
-                }} />
-              </SettingsRow>
-            </SettingsGroup>
-          </If>
+          <If when={tierConfirmation()}>{tier => <PanelDialog title="Apply the Full execution tier?"
+            cancel={{ label: "Cancel tier change", run: () => tierConfirmation.set(null) }}
+            confirm={{ label: "Confirm Full tier", tone: "danger", disabled: !editable(), run: () => {
+              const id = tier().id;
+              tierConfirmation.set(null);
+              void perform({ exec_tier: id });
+            } }}>
+            <Text class="text-sm text-muted-foreground">Tier-level approval prompts will be skipped for sessions that use this default.</Text>
+          </PanelDialog>}</If>
           <PresetOptions title="Usage mode" label="Mode" copy={modeCopy} presets={policies()?.modes ?? []}
             current={policies()?.mode ?? ""} canEdit={canEdit()} disabled={!editable()}
             choose={mode => void perform({ mode: mode.id })} />
-          <If when={!canEdit()}><Text>{t("Only administrators can change policies.", "仅管理员可以修改策略。")}</Text></If>
+          <If when={!canEdit()}><PanelStatus message={t("Only administrators can change policies.", "仅管理员可以修改策略。")} /></If>
           <If when={canEdit()}>
-            <SettingsGroup title="Advanced tool permissions" gap="gap-3">
-              <Text>{t("Default tool permission", "默认工具权限")}: {permissionTitle[defaultPermission() ?? "ask"]}</Text>
-              <SettingsRow>
-                <Each of={[...permissionChoices]}>{choice => <SettingsButton label={permissionTitle[choice()]} disabled={!editable()}
+            <PanelSection title="Advanced tool permissions" gap="gap-3">
+              <Text class="text-sm text-foreground">{t("Default tool permission", "默认工具权限")}: {permissionTitle[defaultPermission() ?? "ask"]}</Text>
+              <PanelRow>
+                <Each of={[...permissionChoices]}>{choice => <PanelAction label={permissionTitle[choice()]} disabled={!editable()}
                   accessibilityLabel={`Default ${choice()}`} selected={defaultPermission() === choice()}
                   onPress={() => defaultPermission.set(choice())} />}</Each>
-              </SettingsRow>
+              </PanelRow>
               <Each of={groups()} key={group => group.name}>{group => {
                 const setAll = (permission: Permission | null) => setGroupPermission(group().tools.map(tool => tool.name), permission);
-                return <SettingsGroup title={group().name}>
-                  <SettingsRow>
-                    <SettingsButton label={`${group().name}: ${t("Allow all", "全组设为允许")}`} disabled={!editable()} onPress={() => setAll("allow")} />
-                    <SettingsButton label={`${group().name}: ${t("Deny all", "全组设为拒绝")}`} disabled={!editable()} onPress={() => setAll("deny")} />
-                    <SettingsButton label={`${group().name}: ${t("Inherit all", "全组继承默认值")}`} disabled={!editable()} onPress={() => setAll(null)} />
-                  </SettingsRow>
+                return <View class="gap-2 border-t border-border pt-3">
+                  <PanelHeading level={2}>{group().name}</PanelHeading>
+                  <PanelRow>
+                    <PanelAction label={`${group().name}: ${t("Allow all", "全组设为允许")}`} disabled={!editable()} onPress={() => setAll("allow")} />
+                    <PanelAction label={`${group().name}: ${t("Deny all", "全组设为拒绝")}`} disabled={!editable()} onPress={() => setAll("deny")} />
+                    <PanelAction label={`${group().name}: ${t("Inherit all", "全组继承默认值")}`} disabled={!editable()} onPress={() => setAll(null)} />
+                  </PanelRow>
                   <Each of={group().tools} key={tool => tool.name}>{tool => <View class="gap-1 border-t border-border pt-2">
-                    <Text>{permissionSummary(tool().name)}</Text>
-                    <Text class="text-muted-foreground">{tool().description}</Text>
-                    <SettingsRow>
-                      <SettingsButton label={t("Inherit default", "继承默认值")} disabled={!editable()}
+                    <Text class="text-sm text-foreground">{permissionSummary(tool().name)}</Text>
+                    <Text class="text-sm text-muted-foreground">{tool().description}</Text>
+                    <PanelRow>
+                      <PanelAction label={t("Inherit default", "继承默认值")} disabled={!editable()}
                         accessibilityLabel={`${tool().name} inherit`} selected={!Object.hasOwn(overrides(), tool().name)}
                         onPress={() => setGroupPermission([tool().name], null)} />
-                      <Each of={[...permissionChoices]}>{choice => <SettingsButton label={permissionTitle[choice()]} disabled={!editable()}
+                      <Each of={[...permissionChoices]}>{choice => <PanelAction label={permissionTitle[choice()]} disabled={!editable()}
                         accessibilityLabel={`${tool().name} ${choice()}`} selected={overrides()[tool().name] === choice()}
                         onPress={() => setGroupPermission([tool().name], choice())} />}</Each>
-                    </SettingsRow>
+                    </PanelRow>
                   </View>}</Each>
-                </SettingsGroup>;
+                </View>;
               }}</Each>
-              <SettingsRow>
-                <SettingsButton label={t("Reset tool permissions", "重置工具权限草稿")} disabled={!editable() || !dirty()} onPress={() => {
+              <PanelRow>
+                <PanelAction label={t("Reset tool permissions", "重置工具权限草稿")} disabled={!editable() || !dirty()} onPress={() => {
                   resetDraft();
                   status.set(t("Draft reset to the last Gateway snapshot.", "已重置为最近一次 Gateway 快照。"));
                 }} />
-                <SettingsButton label={t("Save tool permissions", "保存工具权限")} tone="primary" disabled={!editable() || !dirty()} onPress={() => {
+                <PanelAction label={t("Save tool permissions", "保存工具权限")} tone="primary" disabled={!editable() || !dirty()} onPress={() => {
                   const permission = defaultPermission();
                   if (permission && dirty()) void perform({ default: permission, overrides: overrides() });
                 }} />
-              </SettingsRow>
-            </SettingsGroup>
+              </PanelRow>
+            </PanelSection>
           </If>
         </View>}
       </If>
