@@ -212,6 +212,24 @@ test("invokeOnConnection completes after module disposal but stays fenced to its
   await expect(stale).rejects.toThrow("connection changed");
 });
 
+test("Design preview closer stays with its Chat session and original Gateway generation", async () => {
+  const fake = standIn();
+  const chat = createSdk("aleph:chat", 1, fake.shell);
+  const close = chat.designPreviewCloser("session");
+  chat.dispose();
+  const closing = close("late");
+  expect(fake.calls[0].envelope).toEqual({
+    method: "browser.design_preview",
+    params: { session_key: "session", operation: { action: "close", viewer_id: "late" } },
+  });
+  fake.answer({ closed: true });
+  await closing;
+  await chat.designPreviewCloser("session")("issued-after-dispose");
+  fake.reconnect();
+  await close("stale");
+  expect(fake.calls).toHaveLength(1);
+});
+
 test("connectionScope survives module remounts and changes across Gateway generations", () => {
   const fake = standIn();
   const first = createSdk("aleph:overview", 1, fake.shell);

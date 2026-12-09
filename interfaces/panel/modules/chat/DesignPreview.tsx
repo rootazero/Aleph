@@ -7,6 +7,11 @@ import { viewportPoint } from "./viewportPoint";
 const PREVIEW_UNAVAILABLE = -32033;
 const PERMISSION_DENIED = -32008;
 
+function needsResourceRefresh(error: unknown) {
+  return error instanceof RpcError &&
+    (error.code === PREVIEW_UNAVAILABLE || error.code === PERMISSION_DENIED);
+}
+
 export type DesignCapture = {
   locator: string;
   page_url: string;
@@ -45,7 +50,8 @@ export function DesignPreview(props: {
   const rpc = <T,>(operation: Record<string, unknown>) => props.sdk.invokeOnConnection("browser.design_preview", {
     session_key: props.sessionKey, operation,
   }) as Promise<T>;
-  const closeViewer = (id: string) => { void rpc({ action: "close", viewer_id: id }).catch(() => {}); };
+  const closeOnConnection = props.sdk.designPreviewCloser(props.sessionKey);
+  const closeViewer = (id: string) => { void closeOnConnection(id).catch(() => {}); };
 
   function releaseViewer() {
     if (viewer) closeViewer(viewer);
@@ -82,9 +88,10 @@ export function DesignPreview(props: {
         runtimeAvailable.set(result.runtime_available !== false);
       }
     } catch (error) {
-      if (current() && error instanceof RpcError && error.code === PERMISSION_DENIED) {
+      if (current()) {
         resources.set([]);
         selectedResource = null;
+        displayed.set(null);
         releaseViewer();
       }
       throw error;
@@ -110,16 +117,20 @@ export function DesignPreview(props: {
     displayed.set(null);
     releaseViewer();
     selectedResource = resource.resource_id;
-    const result = await rpc<{ viewer_id: string }>({ action: "open", resource_id: resource.resource_id });
-    if (!current()) {
-      closeViewer(result.viewer_id);
-      return;
-    }
-    viewer = result.viewer_id;
     try {
+      const result = await rpc<{ viewer_id: string }>({ action: "open", resource_id: resource.resource_id });
+      if (!current()) {
+        closeViewer(result.viewer_id);
+        return;
+      }
+      viewer = result.viewer_id;
       await refreshFrame(viewer, resource.resource_id);
     } catch (error) {
       releaseViewer();
+      if (current() && needsResourceRefresh(error)) {
+        await list();
+        if (!current() || !selectedSafeResource()) return;
+      }
       throw error;
     }
   }
@@ -145,8 +156,7 @@ export function DesignPreview(props: {
       } catch (error) {
         releaseViewer();
         if (!current()) return;
-        if (!(error instanceof RpcError) ||
-          (error.code !== PREVIEW_UNAVAILABLE && error.code !== PERMISSION_DENIED)) throw error;
+        if (!needsResourceRefresh(error)) throw error;
         // Core uses permission denial for viewer IDs whose grants have been removed.
         // List authorizes the conversation again before we request a new viewer.
         await list();
