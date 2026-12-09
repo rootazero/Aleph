@@ -213,6 +213,8 @@ export type PanelSdk = {
   connectionScope(): object;
   /** A started request may finish after this module unmounts, while its shell generation remains current. */
   invokeOnConnection(method: string, params?: Record<string, unknown>): Promise<unknown>;
+  /** Close a Design viewer on its original connection, including after Chat unmounts. */
+  designPreviewCloser(sessionKey: string): (viewerId: string) => Promise<void>;
   voiceActive(): boolean;
   invokeVoice<M extends keyof VoiceRpcParams>(method: M, params: VoiceRpcParams[M]): Promise<unknown>;
   sendOwnedChat(params: Record<string, unknown>): OwnedChatSend;
@@ -309,6 +311,15 @@ export function createSdk(key: string, generation: number, shell: ShellAccess, r
         if (shell.generation() !== generation) throw new Error("connection changed");
         throw error;
       }
+    },
+    designPreviewCloser(sessionKey) {
+      const ownedSession = ownsChatSession(sessionKey);
+      return async (viewerId) => {
+        if (!ownedSession || shell.generation() !== generation) return;
+        await shell.rpc("browser.design_preview", {
+          session_key: sessionKey, operation: { action: "close", viewer_id: viewerId },
+        });
+      };
     },
     voiceActive,
     async invokeVoice(method, params) {
