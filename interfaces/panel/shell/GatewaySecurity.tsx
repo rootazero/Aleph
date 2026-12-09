@@ -1,11 +1,11 @@
 import { cleanup, signal, Text, View } from "nsh";
 import { newIdempotencyKey } from "../modules/chatIdempotency";
+import { PanelAction, PanelDialog, PanelHeading, PanelRow, PanelSection, PanelStatus } from "../ui";
 import { GatewayCredentials } from "./GatewayCredentials";
 import {
   configOf, draftOf, GatewaySecurityEditors, SecurityField,
   type SecurityDraft, type SecuritySnapshot,
 } from "./GatewaySecurityEditors";
-import { SettingsButton, SettingsGroup, SettingsRow } from "./SettingsControls";
 import { HOST_UNAVAILABLE, RpcError, type PanelSdk } from "./sdk";
 
 const REVISION_CONFLICT = -32031;
@@ -119,50 +119,47 @@ export function GatewaySecurity(props: { sdk: PanelSdk; chinese?: () => boolean 
 
   void perform();
   return <View class="gap-4">
-    <Text role="header">{t("Security", "安全")}</Text>
-    <SettingsRow>
-      <SettingsButton label={dirty() ? t("Reload security settings and discard draft", "重新载入安全设置并放弃草稿")
+    <PanelHeading level={1}>{t("Security", "安全")}</PanelHeading>
+    <PanelRow>
+      <PanelAction label={dirty() ? t("Reload security settings and discard draft", "重新载入安全设置并放弃草稿")
         : t("Refresh security settings", "刷新安全设置")}
         disabled={pending() || confirm()} onPress={() => void perform()} />
-    </SettingsRow>
-    <If when={!!status()}>{() => <Text accessibilityLiveRegion="polite">{status()}</Text>}</If>
+    </PanelRow>
+    <If when={!!status()}>{() => <PanelStatus message={status()} />}</If>
     <If when={draft() !== null}>{() => <View class="gap-4">
-      <SettingsGroup title={t("Gateway access", "Gateway 访问")}>
-        <Text>{t("Gateway binds to", "Gateway 绑定到")} {current().network === "localhost"
+      <PanelSection title={t("Gateway access", "Gateway 访问")}>
+        <Text class="text-sm text-foreground">{t("Gateway binds to", "Gateway 绑定到")} {current().network === "localhost"
           ? t("loopback only", "仅回环地址") : t("all networks", "所有网络")}.</Text>
-        <SettingsRow><SettingsButton disabled={editingDisabled()}
+        <PanelRow><PanelAction disabled={editingDisabled()}
           label={current().network === "localhost" ? "Use all networks" : "Use loopback only"}
-          onPress={() => change({ network: current().network === "localhost" ? "allnetworks" : "localhost" })} /></SettingsRow>
-      </SettingsGroup>
-      <SettingsGroup title={t("Outbound request protection", "出站请求保护")}>
-        <SettingsRow>
-          <SettingsButton disabled={editingDisabled()} label={`${current().protectOutbound ? "Disable" : "Enable"} outbound protection`}
+          onPress={() => change({ network: current().network === "localhost" ? "allnetworks" : "localhost" })} /></PanelRow>
+      </PanelSection>
+      <PanelSection title={t("Outbound request protection", "出站请求保护")}>
+        <PanelRow>
+          <PanelAction disabled={editingDisabled()} label={`${current().protectOutbound ? "Disable" : "Enable"} outbound protection`}
             onPress={() => change({ protectOutbound: !current().protectOutbound })} />
-          <SettingsButton disabled={editingDisabled() || !current().protectOutbound}
+          <PanelAction disabled={editingDisabled() || !current().protectOutbound}
             label={`${current().allowPrivate ? "Block" : "Allow"} private networks`}
             onPress={() => change({ allowPrivate: !current().allowPrivate })} />
-        </SettingsRow>
+        </PanelRow>
         <SecurityField label="Maximum redirects" value={current().redirects} disabled={editingDisabled()}
           error={errors()["Maximum redirects"]} change={redirects => change({ redirects })} />
         <SecurityField label="Allowed hosts" value={current().allowed} disabled={editingDisabled()} multiline={true}
           change={allowed => change({ allowed })} />
         <SecurityField label="Blocked hosts" value={current().blocked} disabled={editingDisabled()} multiline={true}
           change={blocked => change({ blocked })} />
-      </SettingsGroup>
+      </PanelSection>
       <GatewaySecurityEditors t={t} draft={current()} disabled={editingDisabled()} errors={errors()} nextKey={nextKey} change={change} />
-      <SettingsRow>
-        <SettingsButton label={t("Reset security draft", "重置安全设置草稿")} disabled={editingDisabled() || !dirty()}
+      <PanelRow>
+        <PanelAction label={t("Reset security draft", "重置安全设置草稿")} disabled={editingDisabled() || !dirty()}
           onPress={resetDraft} />
-        <SettingsButton label={t("Save security settings", "保存安全设置")} tone="primary" disabled={editingDisabled() || !dirty()}
+        <PanelAction label={t("Save security settings", "保存安全设置")} tone="primary" disabled={editingDisabled() || !dirty()}
           onPress={() => void perform(true)} />
-      </SettingsRow>
+      </PanelRow>
       <If when={confirm()}>
-        <SettingsGroup title="Apply the changes to Gateway access or outbound protection?">
-          <SettingsRow>
-            <SettingsButton label="Cancel access changes" onPress={() => confirm.set(false)} />
-            <SettingsButton label="Confirm access changes" tone="danger" disabled={blocked()} onPress={() => void perform(true)} />
-          </SettingsRow>
-        </SettingsGroup>
+        <PanelDialog title="Apply the changes to Gateway access or outbound protection?"
+          cancel={{ label: "Cancel access changes", run: () => confirm.set(false) }}
+          confirm={{ label: "Confirm access changes", tone: "danger", disabled: blocked(), run: () => perform(true) }} />
       </If>
       <GatewayCredentials sdk={props.sdk} />
     </View>}</If>
