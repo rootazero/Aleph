@@ -1,7 +1,6 @@
 import { cleanup, Scroll, signal, Text, View } from "nsh";
-import { DatePicker, Radio, RadioGroup } from "nsh/base";
 import { type PanelSdk, RpcError } from "../shell/sdk";
-import { PANEL_POPOVER, PanelAction, PanelCheck, PanelInput, panelInputClass, PanelRow, PanelSelect, PanelStatus } from "../ui";
+import { PanelAction, PanelCheck, PanelDatePicker, PanelInput, PanelRadio, PanelRadioGroup, PanelRow, PanelSelect, PanelStatus } from "../ui";
 import type { FailureAlert, FailureAlertTarget, Job, Schedule } from "./ScheduledJobs";
 
 const SCHEDULES = [
@@ -298,16 +297,16 @@ export function ScheduledJobEditor(props: {
         <Text class="text-foreground">{t("Prompt", "提示词")}</Text>
         <PanelInput accessibilityLabel={t("Scheduled job prompt", "计划任务提示词")} multiline value={prompt()} onChange={({ value }) => prompt.set(value)} disabled={locked()} />
         <Text class="text-foreground">{t("Schedule", "调度计划")}</Text>
-        <RadioGroup accessibilityLabel={t("Schedule kind", "调度类型")} class="flex-row flex-wrap gap-2">
+        <PanelRadioGroup label={t("Schedule kind", "调度类型")} axis={null} class="flex-row flex-wrap gap-2">
           <Each of={SCHEDULES} key={(option) => option.kind}>
-            {(option) => <Radio checked={kind() === option().kind} accessibilityLabel={t(option().label, option().chinese)} disabled={locked()} onChange={({ checked }) => {
-              if (checked && kind() !== option().kind) updateSchedule(() => {
+            {(option) => <PanelRadio checked={kind() === option().kind} label={t(option().label, option().chinese)} disabled={locked()} choose={() => {
+              if (kind() !== option().kind) updateSchedule(() => {
                 kind.set(option().kind);
                 value.set(option().kind === schedule?.kind ? scheduleValue(schedule) : "");
               });
-            }}><Text>{t(option().label, option().chinese)}</Text></Radio>}
+            }} />}
           </Each>
-        </RadioGroup>
+        </PanelRadioGroup>
         <Text class="text-muted-foreground">{kind() === "cron" ? t("Six-field cron expression, including seconds", "六字段 Cron 表达式，包含秒")
           : kind() === "every" ? t("Interval in milliseconds", "间隔（毫秒）") : t("Date and time with a zone, such as 2030-01-12T09:30:00Z", "带时区的日期与时间，例如 2030-01-12T09:30:00Z")}</Text>
         <PanelInput accessibilityLabel={t("Schedule value", "调度值")} value={value()} onChange={({ value: next }) => updateSchedule(() => value.set(next))} disabled={locked()} />
@@ -322,28 +321,22 @@ export function ScheduledJobEditor(props: {
           <PanelInput accessibilityLabel="Interval anchor" value={anchor()} onChange={({ value }) => updateSchedule(() => anchor.set(value))} disabled={locked()} />
         </If>
         <If when={kind() === "at"}>
-          <DatePicker disabled={locked()} value={pickerValue()} timePrecision="second" hourCycle="h23"
+          <PanelDatePicker disabled={locked()} value={pickerValue()} timePrecision="second" hourCycle="h23"
             accessibilityLabel={t("Choose one-time date and time (UTC)", "选择一次性任务的日期与时间（UTC）")}
             timeAccessibilityLabel={t("One-time run time (UTC)", "一次性任务运行时间（UTC）")}
+            timeLabel={<Text>UTC</Text>}
+            caption={`${pickerValue()?.replace("T", " ") ?? t("Choose date and time", "选择日期与时间")} UTC`}
             onChange={({ value: next }) => {
               if (typeof next === "string" && next.includes("T")) updateSchedule(() => value.set(`${next}Z`));
-            }}
-            popupClass={`${PANEL_POPOVER} p-3`}
-            headerClass="flex-row items-center justify-between" rowClass="flex-row justify-between"
-            itemClass="h-8 min-w-8 items-center justify-center rounded-md text-sm selected:bg-primary selected:text-primary-foreground disabled:opacity-50"
-            timeClass="mt-2 flex-row items-center gap-2" timeLabel={<Text>UTC</Text>}
-            timeFieldClass={`flex-row items-center ${panelInputClass()}`} segmentClass="text-sm tabular-nums focus:bg-accent"
-            trigger={<View class={`justify-center ${panelInputClass()}`}><Text class="text-sm tabular-nums text-foreground">
-              {pickerValue()?.replace("T", " ") ?? t("Choose date and time", "选择日期与时间")} UTC
-            </Text></View>} />
+            }} />
           <PanelCheck label="Delete after the run" checked={deleteAfterRun()} disabled={locked()}
             change={(checked) => updateSchedule(() => deleteAfterRun.set(checked))} />
         </If>
         <Text class="text-foreground">Session</Text>
-        <RadioGroup accessibilityLabel="Scheduled job session" class="flex-row flex-wrap gap-2">
-          <Radio checked={sessionTarget() === "isolated"} onChange={({ checked }) => { if (checked) sessionTarget.set("isolated"); }} disabled={locked()}><Text>Isolated</Text></Radio>
-          <Radio checked={sessionTarget() === "main"} onChange={({ checked }) => { if (checked) sessionTarget.set("main"); }} disabled={locked()}><Text>Main</Text></Radio>
-        </RadioGroup>
+        <PanelRadioGroup label="Scheduled job session" axis={null} class="flex-row flex-wrap gap-2">
+          <PanelRadio label="Isolated" checked={sessionTarget() === "isolated"} disabled={locked()} choose={() => sessionTarget.set("isolated")} />
+          <PanelRadio label="Main" checked={sessionTarget() === "main"} disabled={locked()} choose={() => sessionTarget.set("main")} />
+        </PanelRadioGroup>
         <Text class="text-foreground">Tags, separated by commas</Text>
         <PanelInput accessibilityLabel="Scheduled job tags" value={tags()} onChange={({ value }) => tags.set(value)} disabled={locked()} />
         <PanelCheck label="Enabled" checked={enabled()} disabled={locked()} change={(checked) => enabled.set(checked)} />
@@ -356,12 +349,12 @@ export function ScheduledJobEditor(props: {
           <Text class="text-foreground">Cooldown in milliseconds</Text>
           <PanelInput accessibilityLabel="Failure alert cooldown" value={alertCooldown()} disabled={locked()}
             onChange={({ value }) => updateAlert(() => alertCooldown.set(value))} />
-          <RadioGroup accessibilityLabel="Failure alert target" class="flex-row flex-wrap gap-2">
+          <PanelRadioGroup label="Failure alert target" axis={null} class="flex-row flex-wrap gap-2">
             <Each of={["Gateway", "Webhook", "Memory"] as const} key={(target) => target}>
-              {(target) => <Radio accessibilityLabel={`Alert via ${target()}`} checked={alertKind() === target()} disabled={locked()}
-                onChange={({ checked }) => { if (checked) updateAlert(() => alertKind.set(target())); }}><Text>{target()}</Text></Radio>}
+              {(target) => <PanelRadio label={target()} accessibilityLabel={`Alert via ${target()}`} checked={alertKind() === target()}
+                disabled={locked()} choose={() => updateAlert(() => alertKind.set(target()))} />}
             </Each>
-          </RadioGroup>
+          </PanelRadioGroup>
           <If when={alertKind() === "Gateway"}>
             <Text class="text-foreground">Channel</Text>
             <PanelInput accessibilityLabel="Failure alert channel" value={alertChannel()} disabled={locked()}

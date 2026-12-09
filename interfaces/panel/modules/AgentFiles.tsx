@@ -1,5 +1,5 @@
 import { cleanup, horizontalSizeClass, List, signal, Text, View } from "nsh";
-import { PANEL_CARD, PanelAction, PanelEmpty, PanelInput, PanelStatus } from "../ui";
+import { PanelAction, panelCard, PanelEmpty, PanelInput, PanelStatus } from "../ui";
 import { type PanelSdk, RpcError } from "../shell/sdk";
 
 type WorkspaceFile = { filename: string; size_bytes: number | null };
@@ -145,7 +145,7 @@ export function AgentFiles(props: { sdk: PanelSdk; agentId: string; chinese: () 
   void list();
   return <View class={`flex-1 min-h-0 gap-3 ${compact() ? "" : "flex-row"}`}>
     <If when={!compact() || !selected()}>
-      <View class={`${PANEL_CARD} min-h-0 gap-2 p-3 ${compact() ? "flex-1" : "w-64 shrink-0"}`}>
+      <View class={`${panelCard()} min-h-0 gap-2 p-3 ${compact() ? "flex-1" : "w-64 shrink-0"}`}>
         <Text class="text-sm font-semibold text-foreground">{label("工作区文件", "Workspace files")}</Text>
         <List each={files() ?? []} class="flex-1" keyExtractor={(file) => file.filename} empty={
           <If when={listError()} else={<PanelStatus message={label("正在加载工作区文件…", "Loading workspace files…")} />}>
@@ -168,11 +168,11 @@ export function AgentFiles(props: { sdk: PanelSdk; agentId: string; chinese: () 
       </View>
     </If>
     <If when={selected()} else={<If when={!compact()}>
-      <View class={`${PANEL_CARD} flex-1 items-center justify-center p-3`}>
+      <View class={`${panelCard()} flex-1 items-center justify-center p-3`}>
         <PanelEmpty text={label("选择一个文件以查看或编辑。", "Select a file to view or edit.")} />
       </View>
     </If>}>
-      {(filename) => <View class={`${PANEL_CARD} min-w-0 min-h-0 flex-1 gap-2 p-3`}>
+      {(filename) => <View class={`${panelCard()} min-w-0 min-h-0 flex-1 gap-2 p-3`}>
         <View class="flex-row items-center gap-2">
           <If when={compact()}>
             <PanelAction tone="quiet" disabled={writing() || dirty() || acknowledged()} onPress={() => { operation++; clearEditor(); }}

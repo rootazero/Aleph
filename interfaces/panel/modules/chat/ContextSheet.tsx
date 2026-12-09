@@ -1,5 +1,5 @@
 import { cleanup, effect, Scroll, signal, Text, View } from "nsh";
-import { PanelOverlaySurface } from "../../shell/panelLook";
+import { PanelFloat } from "../../ui";
 import { PanelAction } from "../../ui";
 import { RpcError, type PanelSdk } from "../../shell/sdk";
 
@@ -61,7 +61,7 @@ export function ContextSheet(props: {
     return current.kind === "ready" ? current.counts : null;
   };
   return (
-    <PanelOverlaySurface inset class="gap-2 p-3">
+    <PanelFloat inset class="gap-2 p-3">
       <View class="flex-row flex-wrap items-center justify-between gap-2">
         <Text class="font-semibold">{label("上下文", "Context")}</Text>
         <View class="flex-row gap-2">
@@ -117,6 +117,6 @@ export function ContextSheet(props: {
           </Scroll>
         )}
       </If>
-    </PanelOverlaySurface>
+    </PanelFloat>
   );
 }

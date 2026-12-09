@@ -44,6 +44,17 @@ export function PanelRow(props: { children: JSX.Element; gap?: string }) {
   return <View class={`flex-row flex-wrap items-center ${props.gap ?? "gap-2"}`}>{props.children}</View>;
 }
 
+/** A labelled row of facts with an optional control at its trailing edge. */
+export function PanelDetailRow(props: { title: string; divided?: boolean; control?: JSX.Element; children: JSX.Element }) {
+  return <View class={`flex-row items-start gap-3 py-2 ${props.divided ? "border-t border-border" : ""}`}>
+    <View class="min-w-0 flex-1 gap-1">
+      <Text class="text-sm font-medium text-foreground">{props.title}</Text>
+      {props.children}
+    </View>
+    {props.control}
+  </View>;
+}
+
 const LIST_DETAIL_MIN_WIDTH = 624;
 
 export function PanelListDetail(props: {

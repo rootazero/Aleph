@@ -1,38 +1,24 @@
 import { Scroll, signal, Text, View } from "nsh";
-import { Checkbox, Radio, RadioGroup, TextView } from "nsh/base";
-import { PanelAction, PanelFloat, PanelInput, PanelSection, PanelStatus } from "../../ui";
+import { TextView } from "nsh/base";
+import { PanelAction, PanelCheck, PanelFloat, PanelInput, PanelRadio, PanelRadioGroup, PanelSection, PanelStatus } from "../../ui";
 import type { Clarification, Question, QuestionOption } from "./clarification";
 
-const optionClass = "flex-1 flex-row items-center gap-2 rounded px-2 py-2 hover:bg-muted focus-visible:bg-muted";
+const optionClass = "flex-1 rounded-(--radius) px-2 py-2 hover:bg-muted focus-visible:bg-muted";
 
 function Choice(props: {
   option: QuestionOption; multiple: boolean; checked: boolean; blocked: boolean; wide: boolean;
   choose: (checked: boolean) => void;
 }) {
   const open = signal(false);
-  const label = () => <View class="flex-1 gap-0.5">
-    <Text class="text-sm text-foreground">{props.option.label}</Text>
-    <If when={props.option.description}><Text class="text-xs text-muted-foreground">{props.option.description}</Text></If>
-  </View>;
   const sideBySide = () => props.wide && open() && !!props.option.preview;
   return <View class={sideBySide() ? "flex-row items-start gap-2" : "gap-1"}>
     <PanelFloat inset class={`flex-row items-start gap-2 ${sideBySide() ? "min-w-0 flex-1" : ""}`}>
-      {/* Raw Radio/Checkbox: an option shows a description under its label, which PanelCheck's string label cannot hold. */}
       <If when={props.multiple} else={
-        <Radio checked={props.checked} disabled={props.blocked} accessibilityLabel={props.option.label}
-          onChange={({ checked }) => props.choose(checked)} class={`group ${optionClass}`}>
-          <View class="size-4 shrink-0 items-center justify-center rounded-full border border-input group-checked:border-primary">
-            <View class="hidden size-2 rounded-full bg-primary group-checked:flex" />
-          </View>
-          {label()}
-        </Radio>
+        <PanelRadio checked={props.checked} disabled={props.blocked} label={props.option.label}
+          description={props.option.description} choose={() => props.choose(true)} class={optionClass} />
       }>
-        <Checkbox checked={props.checked} disabled={props.blocked} accessibilityLabel={props.option.label}
-          onChange={({ checked }) => props.choose(checked)} class={optionClass}
-          indicatorClass="size-4 shrink-0 items-center justify-center rounded border border-input checked:border-primary checked:bg-primary"
-          indicator={<If when={props.checked}><Text class="text-primary-foreground">✓</Text></If>}>
-          {label()}
-        </Checkbox>
+        <PanelCheck checked={props.checked} disabled={props.blocked} label={props.option.label}
+          description={props.option.description} change={props.choose} class={optionClass} />
       </If>
       <If when={props.option.preview}>
         <PanelAction tone="quiet" accessibilityLabel={`${open() ? "Hide preview for" : "Preview"} ${props.option.label}`}
@@ -78,7 +64,7 @@ function QuestionEditor(props: { state: Clarification; question: Question; wide:
     <Text class="text-base font-semibold text-foreground">{props.question.prompt}</Text>
     <If when={!textMode()}>
       <If when={props.question.multi_select} else={
-        <RadioGroup accessibilityLabel={props.question.prompt} class="gap-2">{options()}</RadioGroup>
+        <PanelRadioGroup label={props.question.prompt} axis={null} class="gap-2">{options()}</PanelRadioGroup>
       }><View class="gap-2">{options()}</View></If>
     </If>
     <If when={textMode()}>

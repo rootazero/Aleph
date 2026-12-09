@@ -58,23 +58,25 @@ function ChoiceLabel(props: { label: string; description?: string }) {
 }
 
 /** A box to tick: a choice that takes effect when the form is saved. */
-export function PanelCheck(props: BooleanControl) {
+export function PanelCheck(props: BooleanControl & { accessibilityLabel?: string; trailing?: JSX.Element }) {
   const value = optimistic(props);
-  return <Checkbox accessibilityLabel={props.label} accessibilityHint={props.hint} checked={value.shown()} disabled={props.disabled}
+  return <Checkbox accessibilityLabel={props.accessibilityLabel ?? props.label} accessibilityHint={props.hint} checked={value.shown()} disabled={props.disabled}
     onChange={({ checked }) => value.change(checked === true)}
     class={`${props.description ? rowWithDescription() : row()} ${props.class ?? ""}`}
     indicatorClass={`size-3.5 shrink-0 rounded-[3px] border border-input bg-background transition ${springTransition("snap")} checked:border-primary checked:bg-primary ${props.description ? "mt-0.5" : ""}`}>
     <ChoiceLabel label={props.label} description={props.description} />
+    {props.trailing}
   </Checkbox>;
 }
 
 /**
  * A set the user picks exactly one of, where each option needs its own line
- * (a description, a per-option lock). Arrow keys move along `axis`; Tab
- * enters at the checked option. For a few short names use `PanelSegmented`.
+ * (a description, a per-option lock). Arrow keys move along `axis`, or in
+ * both directions when `axis` is null. Tab enters at the checked option.
+ * For a few short names use `PanelSegmented`.
  */
-export function PanelRadioGroup(props: { label: string; axis?: Axis; class?: string; children: JSX.Element }) {
-  const axis = () => props.axis ?? "vertical";
+export function PanelRadioGroup(props: { label: string; axis?: Axis | null; class?: string; children: JSX.Element }) {
+  const axis = () => props.axis === undefined ? "vertical" : props.axis;
   return <RadioGroup accessibilityLabel={props.label} axis={axis()}
     class={`${axis() === "horizontal" ? "flex-row flex-wrap gap-1.5" : "gap-0.5"} ${props.class ?? ""}`}>
     {props.children}

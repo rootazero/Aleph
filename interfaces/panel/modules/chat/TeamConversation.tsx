@@ -1,10 +1,9 @@
 import { cleanup, computed, effect, keymap, List, signal, Text, View, type InputRef, type ListRef, type ViewRef } from "nsh";
-import { Input } from "nsh/base";
 import { HOST_UNAVAILABLE, RpcError, type PanelSdk } from "../../shell/sdk";
 import { newIdempotencyKey } from "../chatIdempotency";
 import { Teams } from "../Teams";
 import { mostSalientTask, taskStatusLabel, type TeamTask } from "../teamTasks";
-import { PanelAction, PanelEmpty, PanelFloat, PanelStatus, PanelTabs, panelInputClass } from "../../ui";
+import { PanelAction, PanelEmpty, PanelFloat, PanelInput, PanelStatus, PanelTabs } from "../../ui";
 import { WorkspacePane, WorkspaceToggle } from "../../shell/WorkspacePane";
 import { TeamDeliverables } from "./TeamDeliverables";
 
@@ -346,8 +345,7 @@ export function TeamConversationView(props: {
         </PanelAction>}
       </If>
       <View class="flex-row gap-2">
-        {/* Raw Input: the composer needs ref, selection, focus and composition events, which PanelInput does not pass. */}
-        <Input ref={(node) => { composer = node; }} class={`${panelInputClass()} flex-1`} value={draft()}
+        <PanelInput ref={(node) => { composer = node; }} class="flex-1" value={draft()}
           onChange={({ value }) => changeDraft(value)} onSelectionChange={selection.set}
           onFocus={() => focused.set(true)} onBlur={() => focused.set(false)}
           onCompositionChange={({ composing: active }) => composing.set(active)} submitBehavior="submit"
