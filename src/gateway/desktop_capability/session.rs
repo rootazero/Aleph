@@ -1,12 +1,15 @@
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
-use aleph_protocol::desktop_bridge::methods::ax::{AxMutation, AX_REFERENCE_TTL_SECS};
+use aleph_protocol::desktop_bridge::methods::ax::AX_REFERENCE_TTL_SECS;
 use aleph_protocol::desktop_capability::{
-    valid_request_id, DesktopActRequest, DesktopCommandError, DesktopDelivery, DesktopEffect,
-    DesktopErrorCode, DesktopReceipt, DesktopReceiptState, DesktopSessionOpened, MAX_VALUE_BYTES,
+    batch_json_fits_limit, valid_request_id, DesktopActRequest, DesktopBatchObservationReceipt,
+    DesktopBatchReceipt, DesktopBatchRequest, DesktopBatchStepReceipt, DesktopCommandError,
+    DesktopDelivery, DesktopEffect, DesktopErrorCode, DesktopReceipt, DesktopReceiptState,
+    DesktopSessionOpened,
 };
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::sync::{watch, Notify};
 use tokio::time::Instant;
@@ -32,7 +35,11 @@ struct SessionEntry {
     closed: Option<Instant>,
     cancellation: CancellationToken,
     actions: HashMap<String, ActionEntry>,
+    batches: HashMap<String, BatchEntry>,
     in_flight: Option<String>,
+    active_batch: Option<String>,
+    batch_step: Option<(usize, String, ActionEntry)>,
+    batch_observation: Option<(String, Value)>,
     native_snapshot: Option<(Instant, ComputerUseCall)>,
     snapshot_changed: Arc<Notify>,
 }
@@ -41,6 +48,24 @@ struct ActionEntry {
     fingerprint: [u8; 32],
     deadline: Instant,
     receipt: watch::Sender<DesktopReceipt>,
+}
+
+struct BatchEntry {
+    fingerprint: [u8; 32],
+    receipt: watch::Sender<DesktopBatchReceipt>,
+}
+
+pub(super) enum DesktopBatchAdmission {
+    Existing(DesktopBatchReceipt),
+    New(DesktopBatchTicket),
+}
+
+#[derive(Clone)]
+pub(super) struct DesktopBatchTicket {
+    pub(super) session: DesktopSession,
+    request_id: String,
+    receipt: watch::Receiver<DesktopBatchReceipt>,
+    escape_generation: Arc<OnceLock<u64>>,
 }
 
 #[derive(Clone)]
@@ -62,6 +87,41 @@ pub(super) struct DesktopActionTicket {
     pub(super) deadline: Instant,
     pub(super) approval_cancel: CancellationToken,
     receipt: watch::Receiver<DesktopReceipt>,
+    batch_escape: Option<Arc<OnceLock<u64>>>,
+}
+
+impl ActionEntry {
+    fn new(
+        session: DesktopSession,
+        request_id: String,
+        fingerprint: [u8; 32],
+        now: Instant,
+    ) -> (Self, DesktopActionTicket) {
+        let deadline = session.expires.min(now + PRE_SUBMISSION_LIFETIME);
+        let (sender, receipt) = watch::channel(DesktopReceipt {
+            session_id: session.id.clone(),
+            request_id,
+            state: DesktopReceiptState::Pending,
+            delivery: DesktopDelivery::Undelivered,
+            effect: None,
+            error: None,
+        });
+        let ticket = DesktopActionTicket {
+            approval_cancel: session.cancellation.child_token(),
+            session,
+            deadline,
+            receipt,
+            batch_escape: None,
+        };
+        (
+            Self {
+                fingerprint,
+                deadline,
+                receipt: sender,
+            },
+            ticket,
+        )
+    }
 }
 
 impl SessionEntry {
@@ -77,8 +137,39 @@ impl SessionEntry {
         now < self.ended_at() + RECEIPT_LIFETIME
     }
 
+    fn action(&self, id: &str) -> Option<&ActionEntry> {
+        self.actions.get(id).or_else(|| {
+            self.batch_step
+                .as_ref()
+                .filter(|(_, step_id, _)| step_id == id)
+                .map(|(_, _, action)| action)
+        })
+    }
+
+    fn batch_receipt(&self, request_id: &str) -> Option<DesktopBatchReceipt> {
+        let mut receipt = self.batches.get(request_id)?.receipt.borrow().clone();
+        if self.active_batch.as_deref() == Some(request_id) {
+            if let Some((index, _, action)) = &self.batch_step {
+                let step = action.receipt.borrow().clone();
+                if step.delivery == DesktopDelivery::Submitted {
+                    receipt.delivered_count += 1;
+                }
+                receipt.results[*index] = step.into();
+            }
+        }
+        if let (Some(observation), Some((_, value))) = (
+            receipt.observation.as_mut(),
+            self.batch_observation
+                .as_ref()
+                .filter(|(id, _)| id == request_id),
+        ) {
+            observation.restore_data(value.clone());
+        }
+        Some(receipt)
+    }
+
     fn settle_elapsed_action(&mut self, now: Instant) {
-        let Some(action) = self.in_flight.as_ref().and_then(|id| self.actions.get(id)) else {
+        let Some(action) = self.in_flight.as_deref().and_then(|id| self.action(id)) else {
             return;
         };
         let code = if !self.active_at(now) {
@@ -126,7 +217,11 @@ impl DesktopSessions {
                 closed: None,
                 cancellation: cancellation.clone(),
                 actions: HashMap::new(),
+                batches: HashMap::new(),
                 in_flight: None,
+                active_batch: None,
+                batch_step: None,
+                batch_observation: None,
                 native_snapshot: None,
                 snapshot_changed: Arc::clone(&snapshot_changed),
             },
@@ -208,11 +303,7 @@ impl DesktopSessions {
         owner: &str,
         request: &DesktopActRequest,
     ) -> Result<DesktopActionAdmission, DesktopErrorCode> {
-        if !valid_request_id(&request.request_id)
-            || request.element.is_empty()
-            || matches!(&request.mutation, AxMutation::SetValue { value } if value.len() > MAX_VALUE_BYTES)
-            || matches!(&request.mutation, AxMutation::Perform { action } if action.trim().is_empty())
-        {
+        if !request.valid() {
             return Err(DesktopErrorCode::InvalidInput);
         }
         let normalized = serde_json::to_vec(&(&request.element, &request.mutation))
@@ -233,35 +324,106 @@ impl DesktopSessions {
                 existing.receipt.borrow().clone(),
             ));
         }
-        if entry.in_flight.is_some() {
+        if entry.batches.contains_key(&request.request_id) {
+            return Err(DesktopErrorCode::RequestConflict);
+        }
+        if entry.in_flight.is_some() || entry.active_batch.is_some() {
             return Err(DesktopErrorCode::ActionPending);
         }
-        if entry.actions.len() >= ACTION_LIMIT {
+        if entry.actions.len() + entry.batches.len() >= ACTION_LIMIT {
             return Err(DesktopErrorCode::CapacityExceeded);
         }
-        let (sender, receipt) = watch::channel(DesktopReceipt {
+        let (action, ticket) = ActionEntry::new(
+            self.session(&request.session_id, entry),
+            request.request_id.clone(),
+            fingerprint,
+            now,
+        );
+        entry.actions.insert(request.request_id.clone(), action);
+        entry.in_flight = Some(request.request_id.clone());
+        Ok(DesktopActionAdmission::New(ticket))
+    }
+
+    pub(super) fn get_batch_receipt(
+        &self,
+        owner: &str,
+        id: &str,
+        request_id: &str,
+    ) -> Result<DesktopBatchReceipt, DesktopErrorCode> {
+        let entries = self.0.lock().expect("desktop sessions poisoned");
+        owned_entry(&entries, owner, id)?
+            .batch_receipt(request_id)
+            .ok_or(DesktopErrorCode::RequestUnavailable)
+    }
+
+    pub(super) fn admit_batch(
+        &self,
+        owner: &str,
+        request: &DesktopBatchRequest,
+        validate_refs: impl FnOnce() -> Result<(), DesktopErrorCode>,
+    ) -> Result<DesktopBatchAdmission, DesktopErrorCode> {
+        if !valid_request_id(&request.request_id) {
+            return Err(DesktopErrorCode::InvalidInput);
+        }
+        let plan = request
+            .plan
+            .validated_json()
+            .ok_or(DesktopErrorCode::InvalidInput)?;
+        let fingerprint: [u8; 32] = Sha256::digest(plan).into();
+        let mut entries = self.0.lock().expect("desktop sessions poisoned");
+        let now = Instant::now();
+        let entry = entries
+            .get_mut(&request.session_id)
+            .filter(|entry| entry.owner == owner && entry.retained_at(now))
+            .ok_or(DesktopErrorCode::SessionUnavailable)?;
+        if let Some(batch) = entry.batches.get(&request.request_id) {
+            if batch.fingerprint != fingerprint {
+                return Err(DesktopErrorCode::RequestConflict);
+            }
+            if let Some(receipt) = entry.batch_receipt(&request.request_id) {
+                return Ok(DesktopBatchAdmission::Existing(receipt));
+            }
+        }
+        if entry.actions.contains_key(&request.request_id) {
+            return Err(DesktopErrorCode::RequestConflict);
+        }
+        if !entry.active_at(now) {
+            return Err(DesktopErrorCode::SessionUnavailable);
+        }
+        entry.settle_elapsed_action(now);
+        if entry.in_flight.is_some() || entry.active_batch.is_some() {
+            return Err(DesktopErrorCode::ActionPending);
+        }
+        if entry.actions.len() + entry.batches.len() >= ACTION_LIMIT {
+            return Err(DesktopErrorCode::CapacityExceeded);
+        }
+        validate_refs()?;
+        let (sender, receipt) = watch::channel(DesktopBatchReceipt {
             session_id: request.session_id.clone(),
             request_id: request.request_id.clone(),
             state: DesktopReceiptState::Pending,
-            delivery: DesktopDelivery::Undelivered,
-            effect: None,
+            results: vec![DesktopBatchStepReceipt::NotStarted; request.plan.actions.len()],
+            delivered_count: 0,
+            observation: request
+                .plan
+                .observe
+                .as_ref()
+                .map(|_| DesktopBatchObservationReceipt::NotStarted),
             error: None,
         });
-        let deadline = entry.expires.min(now + PRE_SUBMISSION_LIFETIME);
-        entry.actions.insert(
+        entry.batches.insert(
             request.request_id.clone(),
-            ActionEntry {
+            BatchEntry {
                 fingerprint,
-                deadline,
                 receipt: sender,
             },
         );
-        entry.in_flight = Some(request.request_id.clone());
-        Ok(DesktopActionAdmission::New(DesktopActionTicket {
+        entry.active_batch = Some(request.request_id.clone());
+        Ok(DesktopBatchAdmission::New(DesktopBatchTicket {
             session: self.session(&request.session_id, entry),
-            deadline,
-            approval_cancel: entry.cancellation.child_token(),
+            request_id: request.request_id.clone(),
             receipt,
+            escape_generation: Arc::new(OnceLock::new()),
         }))
     }
 }
@@ -374,7 +536,115 @@ impl DesktopSession {
     }
 }
 
+impl DesktopBatchTicket {
+    fn with_entry<T>(
+        &self,
+        update: impl FnOnce(&mut SessionEntry) -> Result<T, DesktopErrorCode>,
+    ) -> Result<T, DesktopErrorCode> {
+        let book = self
+            .session
+            .authority
+            .upgrade()
+            .ok_or(DesktopErrorCode::SessionUnavailable)?;
+        let mut entries = book.lock().expect("desktop sessions poisoned");
+        let entry = entries
+            .get_mut(&self.session.id)
+            .ok_or(DesktopErrorCode::SessionUnavailable)?;
+        update(entry)
+    }
+
+    pub(super) async fn wait(&self, until: Instant) -> DesktopBatchReceipt {
+        let mut receipt = self.receipt.clone();
+        let _ = tokio::time::timeout_at(
+            until,
+            receipt.wait_for(|value| value.state != DesktopReceiptState::Pending),
+        )
+        .await;
+        self.with_entry(|entry| {
+            entry
+                .batch_receipt(&self.request_id)
+                .ok_or(DesktopErrorCode::RequestUnavailable)
+        })
+        .unwrap_or_else(|_| self.receipt.borrow().clone())
+    }
+
+    pub(super) fn start_step(&self, index: usize) -> Result<DesktopActionTicket, DesktopErrorCode> {
+        self.with_entry(|entry| {
+            let now = Instant::now();
+            if !entry.active_at(now) || entry.active_batch.as_deref() != Some(&self.request_id) {
+                return Err(DesktopErrorCode::SessionUnavailable);
+            }
+            let id = Uuid::new_v4().to_string();
+            let (action, mut ticket) =
+                ActionEntry::new(self.session.clone(), id.clone(), [0; 32], now);
+            ticket.batch_escape = Some(self.escape_generation.clone());
+            entry.batch_step = Some((index, id.clone(), action));
+            entry.in_flight = Some(id);
+            entry.batches[&self.request_id]
+                .receipt
+                .send_modify(|receipt| {
+                    receipt.results[index] = DesktopBatchStepReceipt::Pending {
+                        delivery: DesktopDelivery::Undelivered,
+                    };
+                });
+            Ok(ticket)
+        })
+    }
+
+    pub(super) fn record_step(&self, index: usize, action: DesktopReceipt) {
+        let _ = self.with_entry(|entry| {
+            entry.batch_step = None;
+            entry.batches[&self.request_id]
+                .receipt
+                .send_modify(|receipt| {
+                    if action.delivery == DesktopDelivery::Submitted {
+                        receipt.delivered_count += 1;
+                    }
+                    receipt.results[index] = action.into();
+                });
+            Ok(())
+        });
+    }
+
+    pub(super) fn finish(
+        &self,
+        state: DesktopReceiptState,
+        error: Option<DesktopCommandError>,
+        mut observation: Option<DesktopBatchObservationReceipt>,
+    ) {
+        let data = observation
+            .as_mut()
+            .and_then(DesktopBatchObservationReceipt::take_data)
+            .filter(batch_json_fits_limit);
+        let _ = self.with_entry(|entry| {
+            if let Some(data) = data {
+                entry.batch_observation = Some((self.request_id.clone(), data));
+            }
+            entry.active_batch = None;
+            entry.batches[&self.request_id]
+                .receipt
+                .send_modify(|receipt| {
+                    receipt.state = state;
+                    receipt.error = error;
+                    if observation.is_some() {
+                        receipt.observation = observation;
+                    }
+                });
+            Ok(())
+        });
+    }
+}
+
 impl DesktopActionTicket {
+    pub(super) fn escape_allows(&self, generation: Option<u64>) -> bool {
+        let Some(baseline) = &self.batch_escape else {
+            return true;
+        };
+        match generation {
+            Some(current) => *baseline.get_or_init(|| current) == current,
+            None => baseline.get().is_none(),
+        }
+    }
     pub(super) fn current(&self) -> DesktopReceipt {
         self.receipt.borrow().clone()
     }
@@ -412,8 +682,7 @@ impl DesktopActionTicket {
             return Err(DesktopErrorCode::ActionPending);
         }
         let action = entry
-            .actions
-            .get(&receipt.request_id)
+            .action(&receipt.request_id)
             .ok_or(DesktopErrorCode::RequestUnavailable)?;
         // The guard has authorized the native boundary. Until the provider
         // reports back, it may still refuse before issuing the write.
@@ -477,7 +746,7 @@ impl DesktopActionTicket {
         receipt.state = state;
         receipt.effect = effect;
         receipt.error = error;
-        let Some(action) = entry.actions.get(&receipt.request_id) else {
+        let Some(action) = entry.action(&receipt.request_id) else {
             return false;
         };
         action.receipt.send_replace(receipt);

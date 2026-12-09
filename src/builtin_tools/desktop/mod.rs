@@ -40,7 +40,8 @@ pub use ax::{
     DesktopAxSnapshotArgs,
 };
 pub(crate) use element_ref::{
-    invalidate_session as invalidate_reference_session, unsettled_target_count,
+    all_resolve as all_references_resolve, invalidate_session as invalidate_reference_session,
+    unsettled_target_count,
 };
 pub use gui_locate::{DesktopGuiLocate, DesktopGuiLocateArgs};
 pub use perm::{DesktopCheckPermissions, DesktopCheckPermissionsArgs};
