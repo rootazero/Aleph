@@ -2,10 +2,11 @@
 // Sessions list names it. A group's session opens in Sessions with that
 // conversation selected.
 import { cleanup, computed, effect, Scroll, signal, Text, token, View, type ViewRef } from "nsh";
-import { Progress, Radio, RadioGroup } from "nsh/base";
+import { Progress } from "nsh/base";
 import { PanelModel } from "aleph/panel";
 import {
-  NavigationRow, PANEL_PAGE_BODY, PanelAction, PanelEmpty, PanelHeader, PanelListDetail, PanelSection, PanelStatus,
+  PANEL_PAGE_BODY, NavigationRow, PanelAction, PanelEmpty, PanelHeader, PanelListDetail, PanelRadio, PanelRadioGroup,
+  PanelSection, PanelStatus
 } from "../ui";
 import { type PanelSdk, RpcError } from "../shell/sdk";
 import { type SessionRow, title } from "./Sessions";
@@ -415,18 +416,18 @@ export function Subagents(props: { sdk: PanelSdk; chinese?: () => boolean; compa
         <PanelAction onPress={() => void refresh()} label={t("Refresh subagents", "刷新子 Agent")} />
       </PanelHeader>
       <Text class="text-sm text-muted-foreground">{t("Counts cover all visible agents in each session.", "统计涵盖每个会话中所有有权查看的 Agent。")}</Text>
-      <RadioGroup accessibilityLabel={t("Filter subagents", "筛选子 Agent")} class="flex-row flex-wrap gap-2">
+      <PanelRadioGroup label={t("Filter subagents", "筛选子 Agent")} axis="horizontal">
         <Each of={filters} key={(option) => option.value}>
-          {(option) => <Radio checked={filter() === option().value} accessibilityLabel={t(option().label, option().zh)}
-            onChange={({ checked }) => { if (checked) filter.set(option().value); }}><Text>{t(option().label, option().zh)}</Text></Radio>}
+          {(option) => <PanelRadio label={t(option().label, option().zh)} checked={filter() === option().value}
+            choose={() => filter.set(option().value)} />}
         </Each>
-      </RadioGroup>
-      <RadioGroup accessibilityLabel={t("Sort subagents", "排序子 Agent")} class="flex-row flex-wrap gap-2">
+      </PanelRadioGroup>
+      <PanelRadioGroup label={t("Sort subagents", "排序子 Agent")} axis="horizontal">
         <Each of={sorts} key={(option) => option.value}>
-          {(option) => <Radio checked={sort() === option().value} accessibilityLabel={t(option().label, option().zh)}
-            onChange={({ checked }) => { if (checked) sort.set(option().value); }}><Text>{t(option().label, option().zh)}</Text></Radio>}
+          {(option) => <PanelRadio label={t(option().label, option().zh)} checked={sort() === option().value}
+            choose={() => sort.set(option().value)} />}
         </Each>
-      </RadioGroup>
+      </PanelRadioGroup>
       <If when={loading()}><PanelStatus message={t("Loading subagents…", "正在加载子 Agent…")} /></If>
       <If when={error() ?? (nodes() !== null && snapshot() === null ? t("Subagents could not be loaded.", "无法加载子 Agent。") : null)}>
         {(message) => <PanelStatus message={message()} error />}

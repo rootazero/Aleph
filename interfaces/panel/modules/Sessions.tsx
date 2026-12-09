@@ -3,11 +3,10 @@
 // `session_key` intent (Overview's usage queue and subagents do) to show that
 // row selected and scrolled into view. A rename or delete made in another
 // window arrives as `stream.session_updated` and re-reads the list.
-import { cleanup, computed, effect, List, Scroll, signal, Text, View, type InputRef, type JSX, type ListRef, type ViewRef } from "nsh";
-import { Dialog } from "nsh/base";
+import { cleanup, computed, effect, List, signal, Text, View, type InputRef, type JSX, type ListRef, type ViewRef } from "nsh";
 import { ListFilter, type FilterFocusRegistration } from "../shell/ListFilter";
 import {
-  NavigationRow, PanelAction, PanelDialog, PanelEmpty, PanelFloat, PanelInput, PanelSection, PanelStatus, rowSurface, springNextLayout,
+  NavigationRow, PanelAction, PanelDialog, PanelEmpty, PanelSheet, PanelInput, PanelSection, PanelStatus, rowSurface, springNextLayout,
 } from "../ui";
 import type { PanelSdk } from "../shell/sdk";
 import { WorkbenchIcon } from "../shell/WorkbenchIcon";
@@ -522,25 +521,17 @@ export function Sessions(props: {
           </List>
         )}
       </If>
-      {/* Team management is a content dialog, not a confirm, so it uses the
-          kit's floating surface inside a plain Dialog rather than PanelDialog. */}
-      <If when={managing()}>{group => <Dialog open animation="none" class="h-full w-full items-center justify-center p-4"
-        backdropClass="bg-black/40" accessibilityLabel={label("Manage team chat", "管理群聊")}
-        onOpenChange={({ open }) => { if (!open) closeManagement(); }}>
-        <PanelFloat class="h-[70%] max-h-full w-full max-w-lg gap-3 p-4">
-          <Scroll class="min-h-0 flex-1">
-            <TeamDetails sdk={props.sdk} chinese={() => props.chinese?.() ?? false} teamId={group().id} inline
-              onUnavailable={() => { closeManagement(); props.onTeamRemoved?.(group().id); refreshTeams(); }}
-              onName={name => {
-                const id = group().id;
-                teams.update(rows => rows?.map(row => row.id === id ? { ...row, name } : row) ?? null);
-                props.onTeamName?.(id, name);
-              }}
-              onChanged={() => { closeManagement(); props.onTeamRemoved?.(group().id); refreshTeams(); }} />
-          </Scroll>
-          <PanelAction onPress={closeManagement} label={label("Close", "关闭")} />
-        </PanelFloat>
-      </Dialog>}</If>
+      <If when={managing()}>{group => <PanelSheet title={label("Manage team chat", "管理群聊")} height="tall" close={closeManagement}
+        footer={<PanelAction class="self-end" onPress={closeManagement} label={label("Close", "关闭")} />}>
+        <TeamDetails sdk={props.sdk} chinese={() => props.chinese?.() ?? false} teamId={group().id} inline
+          onUnavailable={() => { closeManagement(); props.onTeamRemoved?.(group().id); refreshTeams(); }}
+          onName={name => {
+            const id = group().id;
+            teams.update(rows => rows?.map(row => row.id === id ? { ...row, name } : row) ?? null);
+            props.onTeamName?.(id, name);
+          }}
+          onChanged={() => { closeManagement(); props.onTeamRemoved?.(group().id); refreshTeams(); }} />
+      </PanelSheet>}</If>
     </View>
   );
 }

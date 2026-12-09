@@ -19,8 +19,6 @@ export function springTransition(name: SpringName): string {
   return `ease-spring-[${stiffness},${damping}]`;
 }
 
-const STAGGER_STEP_MS = 24;
-const STAGGER_MAX_STEPS = 3;
 
 /**
  * Spring `value` to `target`. A running spring is retargeted, keeping its
@@ -41,11 +39,6 @@ export function springTo(
     return;
   }
   void value.spring(target, SPRINGS[name]);
-}
-
-/** The entrance delay of the `index`th item of a list: 24 ms apart, at most three steps. */
-export function staggerDelay(index: number): number {
-  return Math.min(Math.max(index, 0), STAGGER_MAX_STEPS) * STAGGER_STEP_MS;
 }
 
 /**

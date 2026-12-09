@@ -5,9 +5,8 @@
 // decides whether a trigger is legal. A refused request is reported as such
 // instead of being retried with a different guess.
 import { cleanup, computed, Scroll, signal, Text, View } from "nsh";
-import { Radio, RadioGroup } from "nsh/base";
 import { type PanelSdk, RpcError } from "../shell/sdk";
-import { PanelAction, PanelField, PanelHeading, PanelInput, PanelStatus } from "../ui";
+import { PanelAction, PanelField, PanelHeading, PanelInput, PanelRadio, PanelRadioGroup, PanelStatus } from "../ui";
 import { newIdempotencyKey } from "./chatIdempotency";
 import {
   durationInput,
@@ -166,15 +165,12 @@ export function SessionWakeupEditor(props: {
           <If when={props.sessions.length === 0}>
             <PanelStatus message="No sessions are available for a wakeup." />
           </If>
-          <RadioGroup accessibilityLabel="Wakeup session" class="flex-row flex-wrap gap-2">
+          <PanelRadioGroup label="Wakeup session">
             <Each of={props.sessions} key={(entry) => entry.key}>
-              {(entry) => <Radio accessibilityLabel={`Wakeup session ${sessionLabel(entry())}`}
-                checked={session() === entry().key} disabled={locked()}
-                onChange={({ checked }) => { if (checked) session.set(entry().key); }}>
-                <Text class="text-sm text-foreground">{sessionLabel(entry())}</Text>
-              </Radio>}
+              {(entry) => <PanelRadio label={sessionLabel(entry())} accessibilityLabel={`Wakeup session ${sessionLabel(entry())}`}
+                checked={session() === entry().key} disabled={locked()} choose={() => session.set(entry().key)} />}
             </Each>
-          </RadioGroup>
+          </PanelRadioGroup>
         </If>
         <If when={existing}>
           <Text class="text-sm text-foreground">{sessionIdOf(existing) || "unknown session"}</Text>
@@ -186,14 +182,12 @@ export function SessionWakeupEditor(props: {
         <Text class="text-sm font-medium text-foreground">Trigger</Text>
         <If when={linkedTrigger}><Text class="text-sm text-foreground">{triggerLabel(trigger)}</Text></If>
         <If when={!linkedTrigger}>
-        <RadioGroup accessibilityLabel="Wakeup trigger kind" class="flex-row flex-wrap gap-2">
+        <PanelRadioGroup label="Wakeup trigger kind" axis="horizontal">
           <Each of={TRIGGERS} key={(option) => option.kind}>
-            {(option) => <Radio accessibilityLabel={option().label} checked={kind() === option().kind} disabled={locked()}
-              onChange={({ checked }) => { if (checked) kind.set(option().kind); }}>
-              <Text class="text-sm text-foreground">{option().label}</Text>
-            </Radio>}
+            {(option) => <PanelRadio label={option().label} checked={kind() === option().kind} disabled={locked()}
+              choose={() => kind.set(option().kind)} />}
           </Each>
-        </RadioGroup>
+        </PanelRadioGroup>
         <If when={kind() === "fixed"}>
           <PanelField label="Interval" help="Interval such as 30s, 5m, or 2h">
             <PanelInput accessibilityLabel="Wakeup interval" value={interval()} disabled={locked()}

@@ -1,5 +1,5 @@
 import { expect, test } from "nsh/test";
-import { SPRINGS, springTo, staggerDelay } from "./motion";
+import { SPRINGS, springTo } from "./motion";
 
 function recorder() {
   const calls: string[] = [];
@@ -14,10 +14,6 @@ function recorder() {
     },
   };
 }
-
-test("stagger steps 24 ms and stops after three items", () => {
-  expect([0, 1, 2, 3, 9, -1].map(staggerDelay)).toEqual([0, 24, 48, 72, 72, 0]);
-});
 
 test("springTo uses the named spring", () => {
   const { calls, value } = recorder();

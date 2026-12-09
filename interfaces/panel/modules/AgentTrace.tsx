@@ -1,8 +1,8 @@
 import { cleanup, Scroll, signal, Text, View, type ViewRef } from "nsh";
-import { Radio, RadioGroup } from "nsh/base";
 import { PanelModel } from "aleph/panel";
 import {
-  NavigationRow, PANEL_PAGE_BODY, PanelAction, PanelHeader, PanelInput, PanelListDetail, PanelSlider, PanelStatus,
+  PANEL_PAGE_BODY, NavigationRow, PanelAction, PanelHeader, PanelInput, PanelListDetail, PanelRadio, PanelRadioGroup,
+  PanelSlider, PanelStatus
 } from "../ui";
 import { type PanelSdk, RpcError } from "../shell/sdk";
 
@@ -354,13 +354,13 @@ export function AgentTrace(props: { sdk: PanelSdk; contextAgentId?: string; chin
               {/* The visible step counter above is 1-based; the slider shows the same number. */}
               <PanelSlider label={t("Trace replay step", "追踪回放步骤")} value={cursor()} min={0} max={Math.max(1, replay().length - 1)}
                 step={1} disabled={replay().length < 2} format={(value) => String(value + 1)} change={seek} />
-              <RadioGroup class="flex-row flex-wrap gap-2" accessibilityLabel={t("Replay speed", "回放速度")}>
-                <Each of={SPEEDS} key={(value) => value}>{(value) => <Radio checked={speed() === value()} accessibilityLabel={`${value()}×`} onChange={({ checked }) => {
-                  if (!checked) return;
-                  speed.set(value());
-                  if (playing()) play();
-                }}><Text>{value()}×</Text></Radio>}</Each>
-              </RadioGroup>
+              <PanelRadioGroup label={t("Replay speed", "回放速度")} axis="horizontal">
+                <Each of={SPEEDS} key={(value) => value}>{(value) => <PanelRadio label={`${value()}×`} checked={speed() === value()}
+                  choose={() => {
+                    speed.set(value());
+                    if (playing()) play();
+                  }} />}</Each>
+              </PanelRadioGroup>
             </View>
             <PanelListDetail id="agent-trace" selected={() => selected() !== null && detailEntry() !== undefined}
               detailLabel={t("Trace event details", "追踪事件详情")} backLabel={t("Back to trace", "返回追踪列表")}

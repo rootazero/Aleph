@@ -55,3 +55,13 @@ test("Context vial short form rounds to thousands", () => {
   expect(vialShort({ window: WINDOW_FIXTURE })).toBe(null);
   expect(vialShort(null)).toBe(null);
 });
+
+test("Context vial text agrees with the rounded percentage and rejects non-numbers", () => {
+  expect(vialStatus({ used: 409_400, window: 512_000 })).toBe("409,400 / 512,000 tokens (80%) — near limit");
+  expect(vialStatus({ used: 514_000, window: 512_000 })).toBe("514,000 / 512,000 tokens (100%) — near limit");
+  expect(vialStatus({ used: 520_000, window: 512_000 })).toBe("520,000 / 512,000 tokens (102%) — over window");
+  expect(vialLevel({ used: Number.NaN, window: 512_000 })).toBe(null);
+  expect(vialStatus({ used: Number.NaN, window: 512_000 })).toBe("512,000 token window");
+  expect(vialShort({ used: 999_500, window: 1_000_000 })).toBe("1M / 1M");
+  expect(vialShort({ used: 214_000, window: 512_000 })).toBe("214K / 512K");
+});
