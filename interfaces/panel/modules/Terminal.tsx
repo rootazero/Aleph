@@ -1,5 +1,6 @@
-import { cleanup, Scroll, signal, Text, token, View, type InputRef, type KeyEvent } from "nsh";
+import { cleanup, effect, horizontalSizeClass, Scroll, signal, Text, token, View, type InputRef, type KeyEvent } from "nsh";
 import { TerminalModel } from "aleph/panel";
+import type { SetWorkbenchSidebarContent } from "../shell/Shell";
 import { RpcError, type PanelSdk } from "../shell/sdk";
 import { PANEL_PAGE_BODY, PanelAction, panelCard, PanelFloat, PanelInput, PanelStatus } from "../ui";
 import { newIdempotencyKey } from "./chatIdempotency";
@@ -56,7 +57,7 @@ function textStyle(run: Run, foregroundDefault: string, backgroundDefault: strin
   };
 }
 
-export function Terminal(props: { sdk: PanelSdk; chinese: () => boolean }) {
+export function Terminal(props: { sdk: PanelSdk; chinese: () => boolean; setSidebarContent?: SetWorkbenchSidebarContent }) {
   const sdk = props.sdk;
   const t = (english: string, chinese: string) => props.chinese() ? chinese : english;
   const foreground = () => token("foreground");
@@ -287,36 +288,49 @@ export function Terminal(props: { sdk: PanelSdk; chinese: () => boolean }) {
     publish();
   }
 
-  return (
-    <View class={PANEL_PAGE_BODY}>
-      <View class="shrink-0 flex-row flex-wrap items-center gap-2">
+  const sessionRows = (sidebar: boolean) => (
+    <View class={sidebar ? "gap-1" : "flex-row items-center gap-2"}>
+      <Each of={state().tabs} key={(tab) => tab.session_id}>{(tab) => (
+        <View class={`${sidebar ? "min-w-0" : "shrink-0"} flex-row items-center gap-1`}>
+          <PanelAction selected={state().selected === tab().session_id}
+            accessibilityState={{ selected: state().selected === tab().session_id }}
+            onPress={() => {
+              focusRequested = true;
+              model.select(tab().session_id);
+              clearInput();
+              inputError.set("");
+              advance();
+            }}
+            class={sidebar ? "min-w-0 flex-1 justify-start selected:bg-accent" : "selected:bg-accent"}>
+            <Text class="truncate text-sm text-foreground" style={sidebar ? undefined : { maxWidth: 240 }}>{tab().title}</Text>
+          </PanelAction>
+          <PanelAction tone="quiet" class="shrink-0" label={t("Close", "关闭")} disabled={state().mutation_pending || !state().covered || tab().closed}
+            accessibilityLabel={t(`Close ${tab().title}`, `关闭 ${tab().title}`)} onPress={() => gesture(tab().session_id)} />
+        </View>
+      )}</Each>
+    </View>
+  );
+  const controls = (sidebar: boolean) => (
+    <View class="shrink-0 gap-2">
+      <View class="flex-row flex-wrap items-center gap-2">
         <PanelAction label={t("New terminal", "新建终端")} disabled={!state().covered || state().mutation_pending} onPress={() => gesture()} />
         <PanelAction label={t("History", "历史记录")} disabled={!state().screen || state().screen?.alt_screen} onPress={() => void history()} />
       </View>
       <If when={state().tabs.length > 0}>
-        <Scroll horizontal style={{ flexGrow: 0 }} accessibilityLabel={t("Terminal sessions", "终端会话")}>
-          <View class="flex-row items-center gap-2">
-            <Each of={state().tabs} key={(tab) => tab.session_id}>{(tab) => (
-              <View class="shrink-0 flex-row items-center gap-1">
-                <PanelAction selected={state().selected === tab().session_id}
-                  accessibilityState={{ selected: state().selected === tab().session_id }}
-                  onPress={() => {
-                    focusRequested = true;
-                    model.select(tab().session_id);
-                    clearInput();
-                    inputError.set("");
-                    advance();
-                  }}
-                  class="selected:bg-accent">
-                  <Text class="truncate text-sm text-foreground" style={{ maxWidth: 240 }}>{tab().title}</Text>
-                </PanelAction>
-                <PanelAction tone="quiet" label={t("Close", "关闭")} disabled={state().mutation_pending || !state().covered || tab().closed}
-                  accessibilityLabel={t(`Close ${tab().title}`, `关闭 ${tab().title}`)} onPress={() => gesture(tab().session_id)} />
-              </View>
-            )}</Each>
-          </View>
-        </Scroll>
+        {sidebar ? sessionRows(true) : (
+          <Scroll horizontal style={{ flexGrow: 0 }} accessibilityLabel={t("Terminal sessions", "终端会话")}>
+            {sessionRows(false)}
+          </Scroll>
+        )}
       </If>
+    </View>
+  );
+  const useSidebar = () => !!props.setSidebarContent && horizontalSizeClass() !== "compact";
+  effect(() => props.setSidebarContent?.(useSidebar() ? () => controls(true) : null));
+
+  return (
+    <View class={PANEL_PAGE_BODY}>
+      <If when={!useSidebar()}>{controls(false)}</If>
       <If when={resizeError()}>
         <PanelStatus error message={t("Terminal size could not be changed.", "无法调整终端大小。")} />
         <PanelAction class="self-start" label={t("Retry resize", "重试调整大小")}

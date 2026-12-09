@@ -1,7 +1,7 @@
 // The fixed left column: one entry per menu slot (the user's layout, from
 // `PanelModel.view`), then the connection state and Settings at the bottom.
 // Settings is not a tab: it stays reachable with no Gateway and no layout.
-import { computed, Scroll, signal, Text, View, type ViewRef } from "nsh";
+import { computed, Scroll, signal, Text, View, type JSX, type ViewRef } from "nsh";
 import { ListFilter, type FilterFocusRegistration } from "./ListFilter";
 import { NavigationRow, PaneFrame } from "../ui";
 import { DENSITY_CLASSES, type Density } from "./prefs";
@@ -66,6 +66,7 @@ type SidebarModulesProps = {
   chinese: () => boolean;
   onOpen: (key: string) => void;
   registerFilterFocus?: FilterFocusRegistration;
+  activeChildren?: () => (() => JSX.Element) | null;
 };
 
 export function SidebarModules(props: SidebarModulesProps) {
@@ -76,7 +77,8 @@ export function SidebarModules(props: SidebarModulesProps) {
     const search = props.compact() ? "" : query().trim().toLowerCase();
     if (!search) return rows;
     const labels = new Map(props.view()?.tabs.map((tab) => [tab.key, tab.label]));
-    return rows.filter(({ key }) => [labels.get(key), CHINESE_TABS[key], key]
+    const activeWithChildren = props.activeChildren?.() ? props.view()?.layout.active : undefined;
+    return rows.filter(({ key }) => key === activeWithChildren || [labels.get(key), CHINESE_TABS[key], key]
       .some((text) => text?.toLowerCase().includes(search)));
   });
   const shown = (text: string) => (props.compact() ? text.slice(0, 1).toUpperCase() : text);
@@ -105,6 +107,9 @@ export function SidebarModules(props: SidebarModulesProps) {
                   <Text class="text-sidebar-foreground">{shown(label(slot().key))}</Text>
                 </If>
               </NavigationRow>
+              <If when={slot().key === props.view()?.layout.active ? props.activeChildren?.() : null}>{(render) => (
+                <View class="pl-5 pr-1">{render()()}</View>
+              )}</If>
             </If>
           )}
           </Each>
@@ -143,7 +148,8 @@ export function Sidebar(props: SidebarModulesProps & {
     >
       <If when={!props.hideModules?.()} else={<View class="flex-1" />}>
         <SidebarModules view={props.view} settingsOpen={props.settingsOpen} compact={props.compact}
-          density={props.density} chinese={props.chinese} onOpen={props.onOpen} registerFilterFocus={props.registerFilterFocus} />
+          density={props.density} chinese={props.chinese} onOpen={props.onOpen} registerFilterFocus={props.registerFilterFocus}
+          activeChildren={props.activeChildren} />
       </If>
       <If when={props.compact() && props.view()?.slots.some((slot) => slot.state === "live")}>
         <NavigationRow onPress={props.onMore} label={moreLabel()} density={props.density()} selected={false}
