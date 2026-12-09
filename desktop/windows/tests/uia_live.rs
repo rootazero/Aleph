@@ -142,17 +142,19 @@ mod reference_fixture {
         NativeAxReference, QueryByRoleParams,
     };
     use windows::core::{w, HSTRING};
-    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::System::Threading::GetCurrentThreadId;
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetDlgItem, GetMessageW,
-        GetWindowLongPtrW, PostThreadMessageW, RegisterClassW, SetWindowLongPtrW, SetWindowTextW,
-        TranslateMessage, GWLP_USERDATA, HMENU, MSG, WINDOW_EX_STYLE, WM_APP, WM_COMMAND, WM_QUIT,
-        WNDCLASSW, WS_CHILD, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, GetDlgItem,
+        GetForegroundWindow, GetMessageW, GetWindowLongPtrW, PostThreadMessageW, RegisterClassW,
+        SetWindowLongPtrW, SetWindowTextW, ShowWindow, TranslateMessage, GWLP_USERDATA, HMENU, MSG,
+        SW_SHOWNOACTIVATE, WINDOW_EX_STYLE, WINDOW_LONG_PTR_INDEX, WM_ACTIVATE, WM_APP, WM_COMMAND,
+        WM_QUIT, WNDCLASSW, WS_CHILD, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
     };
 
     const REPLACE_SECOND_WINDOW: u32 = WM_APP + 1;
+    const ACTIVATION_COUNTER: WINDOW_LONG_PTR_INDEX = WINDOW_LONG_PTR_INDEX(0);
     const PRESS_ID: usize = 101;
     const STATUS_ID: usize = 102;
     const EDIT_ID: usize = 103;
@@ -248,6 +250,7 @@ mod reference_fixture {
                     hInstance: instance.into(),
                     lpfnWndProc: Some(window_proc),
                     lpszClassName: w!("AlephAxReferenceTestWindow"),
+                    cbWndExtra: std::mem::size_of::<isize>() as i32,
                     ..Default::default()
                 };
                 assert_ne!(RegisterClassW(&class), 0, "register fixture class");
@@ -283,11 +286,10 @@ mod reference_fixture {
                 WINDOW_EX_STYLE(0),
                 w!("AlephAxReferenceTestWindow"),
                 &HSTRING::from(WINDOW_TITLE),
-                WS_VISIBLE
-                    | match layout {
-                        Layout::Standard { .. } => WS_OVERLAPPEDWINDOW,
-                        Layout::Leaf => WS_POPUP,
-                    },
+                match layout {
+                    Layout::Standard { .. } => WS_OVERLAPPEDWINDOW,
+                    Layout::Leaf => WS_POPUP,
+                },
                 x,
                 100,
                 320,
@@ -299,6 +301,7 @@ mod reference_fixture {
             )
             .expect("create fixture window");
             let Layout::Standard { extra_children } = layout else {
+                let _ = ShowWindow(root, SW_SHOWNOACTIVATE);
                 return root;
             };
             for (id, class, text, y) in [
@@ -339,6 +342,7 @@ mod reference_fixture {
                 )
                 .expect("create wide fixture control");
             }
+            let _ = ShowWindow(root, SW_SHOWNOACTIVATE);
             root
         }
     }
@@ -351,6 +355,10 @@ mod reference_fixture {
     ) -> LRESULT {
         // SAFETY: Win32 calls this procedure on the fixture window's GUI thread.
         unsafe {
+            if message == WM_ACTIVATE && wparam.0 & 0xffff != 0 {
+                let count = GetWindowLongPtrW(hwnd, ACTIVATION_COUNTER);
+                SetWindowLongPtrW(hwnd, ACTIVATION_COUNTER, count + 1);
+            }
             if message == WM_COMMAND && wparam.0 == PRESS_ID && lparam.0 != 0 {
                 let count = GetWindowLongPtrW(hwnd, GWLP_USERDATA) + 1;
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, count);
@@ -556,6 +564,99 @@ mod reference_fixture {
             .map(|row| row.title.as_deref())
             .collect();
         assert_eq!(titles, expected);
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a real Windows interactive desktop for the owned window fixture"]
+    async fn uia_reference_sequence_measures_owned_background_window() {
+        use aleph_desktop::traits::ax::AxSubmissionGuard;
+        let fixture = Fixture::new();
+        let ax = WindowsAccessibility::new();
+        let pid = fixture.pid();
+        // SAFETY: these functions read the active input desktop without changing it.
+        let input_state = || unsafe {
+            let mut point = POINT::default();
+            GetCursorPos(&mut point).expect("read cursor position");
+            (window_id(GetForegroundWindow()), point.x, point.y)
+        };
+        let (foreground, _, _) = input_state();
+        let target = fixture
+            .windows
+            .into_iter()
+            .find(|id| *id != foreground)
+            .unwrap();
+        let sibling = fixture
+            .windows
+            .into_iter()
+            .find(|id| *id != target)
+            .unwrap();
+        let snapshot = ax
+            .snapshot_references(request(pid, Some(target)))
+            .await
+            .unwrap();
+        let field = snapshot
+            .elements
+            .iter()
+            .find(|row| row.element.role == "AXTextField")
+            .and_then(|row| row.reference.clone())
+            .expect("editable native reference");
+        let initial = input_state();
+        assert_ne!(initial.0, target);
+        // SAFETY: the counter lives in the fixture-owned target window.
+        let activations = || unsafe { GetWindowLongPtrW(hwnd(target), ACTIVATION_COUNTER) };
+        let initial_activations = activations();
+        let mut active_before_submission = [false; 16];
+        let mut active_after_mutation = [false; 16];
+        let start = std::time::Instant::now();
+        for step in 0..16 {
+            let (before_write, at_submission) = tokio::sync::oneshot::channel();
+            let guard = AxSubmissionGuard::new(move || async move {
+                // SAFETY: only reads the foreground window handle.
+                before_write
+                    .send(window_id(unsafe { GetForegroundWindow() }) == target)
+                    .is_ok()
+            });
+            let result = ax
+                .act_on_reference_guarded(
+                    AxReferenceAction {
+                        reference: field.clone(),
+                        mutation: AxMutation::SetValue {
+                            value: format!("背景 {step}"),
+                        },
+                    },
+                    guard,
+                )
+                .await
+                .unwrap();
+            assert!(result.performed);
+            assert_eq!(result.verification.unwrap().state, "verified");
+            active_before_submission[step] = at_submission.await.unwrap();
+            let (foreground, x, y) = input_state();
+            active_after_mutation[step] = foreground == target;
+            assert_eq!(
+                (x, y),
+                (initial.1, initial.2),
+                "cursor moved at step {step}"
+            );
+        }
+        println!(
+            "background_uia steps=16 time_us={} first_active_at_submission={:?} first_active_after_mutation={:?} target_activations={}",
+            start.elapsed().as_micros(),
+            active_before_submission.iter().position(|active| *active),
+            active_after_mutation.iter().position(|active| *active),
+            activations() - initial_activations,
+        );
+        for (window, expected) in [(target, "背景 15"), (sibling, "initial")] {
+            let observation = ax
+                .snapshot_references(request(pid, Some(window)))
+                .await
+                .unwrap();
+            assert!(observation
+                .elements
+                .iter()
+                .any(|row| row.element.value.as_deref() == Some(expected)));
+        }
+        assert_eq!(fixture.counts(), [0, 0]);
     }
 
     #[tokio::test]

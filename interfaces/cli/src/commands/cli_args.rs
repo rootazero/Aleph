@@ -340,6 +340,17 @@ pub(crate) enum DesktopAction {
         #[arg(long)]
         stdin: bool,
     },
+    /// Run an ordered group of accessibility actions on observed references
+    Batch {
+        #[arg(long, value_name = "ID", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+        session: String,
+        /// Save this ID to look up the batch receipt after a lost response
+        #[arg(long, value_name = "ID", value_parser = desktop_request_id)]
+        request_id: Option<String>,
+        /// Read a JSON plan from a file, or use - for stdin
+        #[arg(long, value_name = "PATH")]
+        file: std::path::PathBuf,
+    },
     /// Check accessibility predicates in an application or exact window
     Verify {
         #[arg(long, value_name = "ID", value_parser = clap::builder::NonEmptyStringValueParser::new())]
