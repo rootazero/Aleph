@@ -580,27 +580,8 @@ pub(in crate::commands::start) async fn register_agent_handlers(
         };
         let mut tool_registry = BuiltinToolRegistry::with_config(tool_config).await?;
 
-        use alephcore::executor::BUILTIN_TOOL_DEFINITIONS;
         use alephcore::tool_metadata::{ToolSource, UnifiedTool};
-        let mut tools: Vec<UnifiedTool> = BUILTIN_TOOL_DEFINITIONS
-            .iter()
-            .map(|def| {
-                let mut ut = UnifiedTool::new(
-                    format!("builtin:{}", def.name),
-                    def.name,
-                    def.description,
-                    ToolSource::Builtin,
-                );
-                // Attach parameter schemas from the tool registry so LLMs
-                // know which arguments each tool expects.
-                if let Some(schema) = tool_registry.get_tool_schema(def.name) {
-                    ut = ut.with_parameters_schema(schema);
-                }
-                ut
-            })
-            .collect();
-
-        // Add plugin tools to both LLM tool list and BuiltinToolRegistry
+        // Load plugin runtimes and register metadata for the legacy executor.
         {
             use alephcore::gateway::handlers::plugins::get_extension_manager;
             if let Ok(ext_manager) = get_extension_manager() {
@@ -678,63 +659,11 @@ pub(in crate::commands::start) async fn register_agent_handlers(
                                 tool = tool.with_parameters_schema(params);
                             }
                             // Register in BuiltinToolRegistry for execution routing
-                            tool_registry.register_tool(tool.clone());
-                            tools.push(tool);
+                            tool_registry.register_tool(tool);
                         }
                     }
                 }
             }
-        }
-
-        // Runtime-map completion: the registry constructor conditionally
-        // registers every executable tool — with full parameter schemas —
-        // into its unified metadata map, but the loop tool list above is
-        // sourced from the static BUILTIN_TOOL_DEFINITIONS. A hand-maintained
-        // patch list used to bridge the gap (scratchpad / voice_mode_set /
-        // goal) and silently drifted: meta discovery tools (`list_tools` —
-        // which act.rs error nudges tell the model to call), provider-gated
-        // generation tools (video/audio/speech_generate), store-gated team
-        // tools (`task_exit_journal` — "LLM-self-called" per its registration
-        // comment), and the desktop capability family were all dispatchable
-        // yet never advertised to the model. Complete the list from the map
-        // itself so registration is the single source of truth: anything the
-        // registry can execute, the model can see. Conditional registration
-        // already guarantees map entries have live dependencies, and the
-        // appended tail is sorted for a deterministic tool order
-        // (prompt-cache stability).
-        {
-            let existing: std::collections::HashSet<String> =
-                tools.iter().map(|t| t.name.clone()).collect();
-            let mut completion: Vec<UnifiedTool> = tool_registry
-                .unified_tools()
-                .filter(|t| !existing.contains(&t.name))
-                .cloned()
-                .collect();
-            completion.sort_by(|a, b| a.name.cmp(&b.name));
-            if !completion.is_empty() {
-                tracing::info!(
-                    count = completion.len(),
-                    "LLM tool list completed from registry runtime map"
-                );
-                tools.extend(completion);
-            }
-        }
-
-        {
-            let plugin_tool_count = tools
-                .iter()
-                .filter(|t| matches!(t.source, ToolSource::Plugin { .. }))
-                .count();
-            let builtin_tool_count = tools
-                .iter()
-                .filter(|t| matches!(t.source, ToolSource::Builtin))
-                .count();
-            tracing::info!(
-                builtin = builtin_tool_count,
-                plugin = plugin_tool_count,
-                total = tools.len(),
-                "LLM tool list assembled"
-            );
         }
 
         // Grab handles to OnceCell's before wrapping in Arc.
@@ -846,19 +775,18 @@ pub(in crate::commands::start) async fn register_agent_handlers(
                 }
             }
         };
-        let mut engine =
-            ExecutionEngine::new(engine_config, provider_registry, tool_registry, tools)
-                .with_subagents(subagents.clone())
-                .with_raw_memory_writer(raw_store.clone())
-                .with_memory_runtime(memory_runtime.clone())
-                .with_mcp_manager(hub_mcp_handle)
-                .with_app_config(app_config_arc.clone())
-                .with_capability_policy(capability_policy.clone())
-                .with_tool_health(tool_health.clone())
-                // Share the one parser cell with `chat.send` and `agent.run`, so the
-                // slash surfaces resolve `/foo` identically.
-                // Filled by `init_tool_catalog` further down, before readiness.
-                .with_command_parser_cell(command_parser_cell.clone());
+        let mut engine = ExecutionEngine::new(engine_config, provider_registry, tool_registry)
+            .with_subagents(subagents.clone())
+            .with_raw_memory_writer(raw_store.clone())
+            .with_memory_runtime(memory_runtime.clone())
+            .with_mcp_manager(hub_mcp_handle)
+            .with_app_config(app_config_arc.clone())
+            .with_capability_policy(capability_policy.clone())
+            .with_tool_health(tool_health.clone())
+            // Share the one parser cell with `chat.send` and `agent.run`, so the
+            // slash surfaces resolve `/foo` identically.
+            // Filled by `init_tool_catalog` further down, before readiness.
+            .with_command_parser_cell(command_parser_cell.clone());
         if let Some(ref state_db) = resilience_db {
             engine = engine.with_state_database(state_db.clone());
         }

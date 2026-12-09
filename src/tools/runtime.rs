@@ -421,6 +421,10 @@ impl LoopToolRegistry {
             .retain(|name| self.tools.contains_key(name));
     }
 
+    pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
+        self.tools.keys().map(String::as_str)
+    }
+
     /// Collect definitions for all registered tools (sorted by name for determinism).
     #[must_use]
     pub fn tool_definitions(&self) -> Vec<ToolDefinition> {

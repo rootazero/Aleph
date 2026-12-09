@@ -328,8 +328,7 @@ impl ExtensionManager {
             .await
             .ok_or_else(|| MountError::NotFound(id.to_owned()))?;
         let status = self.mount_inner(&instance, None).await?;
-        self.views().after_transition().await;
-        self.sync_runtime_snapshots().await;
+        self.publish_runtime_transition_views().await;
         Ok(status)
     }
 
@@ -348,8 +347,7 @@ impl ExtensionManager {
                 reason: error.to_string(),
             })?;
         let result = self.unmount_inner(&instance).await;
-        self.views().after_transition().await;
-        self.sync_runtime_snapshots().await;
+        self.publish_runtime_transition_views().await;
         result
     }
 
@@ -561,8 +559,7 @@ impl ExtensionManager {
             }
         }
         let result = self.mount_inner(instance, prepared).await;
-        self.views().after_transition().await;
-        self.sync_runtime_snapshots().await;
+        self.publish_runtime_transition_views().await;
         result
     }
 
@@ -680,7 +677,6 @@ impl ExtensionManager {
         // All control and owner transitions publish through this lifecycle
         // boundary so projection has one author and one trigger.
         self.views().after_transition().await;
-        self.sync_runtime_snapshots().await;
     }
 
     /// One declaration-only pass: scan, parse, apply admission, and publish
@@ -5620,6 +5616,97 @@ handler = "handler"
             "---\nname: helper\ndescription: helps\n---\nYou help.\n",
         )
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn package_only_visibility_change_reaches_host_snapshot() {
+        let tmp = tempfile::tempdir().unwrap();
+        let _home = isolated_home(tmp.path());
+        let (manager, _) = isolated_manager(tmp.path()).await;
+        let registry = Arc::new(crate::tools::ToolHandlerRegistry::new());
+        manager
+            .set_tool_handler_registry(registry.clone())
+            .await
+            .unwrap();
+        let host = crate::capability::projection_host::ProjectionHost::mount(
+            registry.as_ref().clone(),
+            Arc::new(crate::capability::ownership::OwnershipTree::new()),
+        );
+        assert!(host.wait_until_ready().await);
+        let before = registry.revision();
+        let project = project_instance(tmp.path(), "project-winner");
+        let mut row = PluginRecord::new(
+            project.plugin_id.clone(),
+            "Disabled winner".into(),
+            PluginKind::Static,
+            PluginOrigin::Workspace,
+        );
+        row.scope_key = project.scope.clone();
+        row.status = PluginStatus::Disabled;
+        manager.plugin_registry.write().await.register_plugin(row);
+        manager.publish_runtime_transition_views().await;
+        let installed = registry.revision();
+        assert!(
+            installed > before,
+            "a project winner changes the canonical projection without adding a Tool"
+        );
+        let snapshot = host
+            .wait_for_registry_revision(crate::capability::facade::Cursor(installed))
+            .await
+            .unwrap();
+        assert!(snapshot.entries.is_empty());
+        manager
+            .plugin_registry
+            .write()
+            .await
+            .unregister_plugin_instance(&project);
+        manager.publish_runtime_transition_views().await;
+        let removed = registry.revision();
+        assert!(
+            removed > installed,
+            "removing the winner changes the canonical projection without withdrawing a Tool"
+        );
+        let snapshot = host
+            .wait_for_registry_revision(crate::capability::facade::Cursor(removed))
+            .await
+            .unwrap();
+        assert!(snapshot.entries.is_empty());
+    }
+
+    #[tokio::test]
+    async fn plugin_transitions_rebuild_runtime_view_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let _home = isolated_home(tmp.path());
+        write_static_plugin(tmp.path(), "tool-view-probe");
+        let (manager, _) = isolated_manager(tmp.path()).await;
+        manager.load_all().await.unwrap();
+        let mut counts = Vec::new();
+        let mut start = manager.plugin_tool_revision();
+        manager.unmount("tool-view-probe").await.unwrap();
+        counts.push(("unmount", manager.plugin_tool_revision() - start));
+        start = manager.plugin_tool_revision();
+        assert!(manager.mount("tool-view-probe").await.unwrap().is_active());
+        counts.push(("mount", manager.plugin_tool_revision() - start));
+        start = manager.plugin_tool_revision();
+        assert!(manager
+            .reload_plugin("tool-view-probe")
+            .await
+            .unwrap()
+            .is_active());
+        counts.push(("reload", manager.plugin_tool_revision() - start));
+        start = manager.plugin_tool_revision();
+        manager.publish_runtime_transition_views().await;
+        counts.push(("runtime", manager.plugin_tool_revision() - start));
+        assert!(manager
+            .get_plugin_record("tool-view-probe")
+            .await
+            .unwrap()
+            .status
+            .is_active());
+        assert_eq!(
+            counts,
+            [("unmount", 1), ("mount", 1), ("reload", 1), ("runtime", 1)]
+        );
     }
 
     #[tokio::test]

@@ -239,7 +239,8 @@ impl ExtensionManager {
             .lock()
             .unwrap()
             .insert(instance, Arc::clone(&owner));
-        self.plugin_registry.write().await.register_plugin(record);
+        let mut plugin_rows = self.plugin_registry.write().await;
+        plugin_rows.register_plugin(record);
         let registry = self
             .tool_handler_registry
             .read()
@@ -266,6 +267,10 @@ impl ExtensionManager {
                     let descriptor =
                         ToolCapabilityDescriptor::from_definition(&handler.definition(), 0);
                     PluginColdBatchEntry {
+                        identity: super::visibility::PluginToolIdentity {
+                            instance: owner.record.instance_key(),
+                            logical_name: registration.name,
+                        },
                         descriptor,
                         handler,
                         max_result_tokens: None,
@@ -288,10 +293,7 @@ impl ExtensionManager {
                         .unwrap()
                         .push(OwnerFailure::Publication(error));
                     let _ = owner.provider.transition(ProviderState::Failed);
-                    self.plugin_registry
-                        .write()
-                        .await
-                        .register_plugin(owner.record.clone().with_error(reason.clone()));
+                    plugin_rows.register_plugin(owner.record.clone().with_error(reason.clone()));
                     return PluginStatus::Error(reason);
                 }
             }
@@ -546,6 +548,10 @@ impl ExtensionManager {
                 let descriptor =
                     ToolCapabilityDescriptor::from_definition(&handler.definition(), 0);
                 Ok(PluginBatchEntry {
+                    identity: super::visibility::PluginToolIdentity {
+                        instance: owner.record.instance_key(),
+                        logical_name: registration.name.clone(),
+                    },
                     descriptor,
                     handler,
                     binding,

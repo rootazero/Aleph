@@ -1121,7 +1121,6 @@ async fn run_loop_with_prompt_hook(hook: Option<&str>, metadata: &[(&str, &str)]
             crate::providers::create_mock_provider(),
         )),
         Arc::new(super::super::tests::EmptyToolRegistry),
-        Vec::new(),
     )
     .with_inline_consent(Arc::clone(&f.consent));
     let executor = hook.map(|command| {

@@ -94,6 +94,55 @@ pub(crate) struct PluginInstanceKey {
     pub(crate) plugin_id: String,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct PluginToolIdentity {
+    pub(crate) instance: PluginInstanceKey,
+    pub(crate) logical_name: String,
+}
+
+/// Installed project packages, including winners without active contributions.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) struct PluginPackageVisibility {
+    projects_by_package: std::collections::HashMap<String, std::collections::HashSet<PathBuf>>,
+}
+
+impl PluginPackageVisibility {
+    pub(crate) fn insert(&mut self, instance: &PluginInstanceKey) {
+        if let ScopeKey::Project(root) = &instance.scope {
+            self.projects_by_package
+                .entry(instance.plugin_id.clone())
+                .or_default()
+                .insert(root.clone());
+        }
+    }
+
+    pub(crate) fn has_project(&self, plugin_id: &str, root: &Path) -> bool {
+        self.projects_by_package
+            .get(plugin_id)
+            .is_some_and(|roots| roots.contains(root))
+    }
+
+    pub(crate) fn allows(&self, scope: &ScopeKey, plugin_id: &str, ctx: &VisibilityCtx) -> bool {
+        visible_to(scope, ctx)
+            && (scope != &ScopeKey::Global
+                || !ctx
+                    .project_root
+                    .as_deref()
+                    .is_some_and(|root| self.has_project(plugin_id, root)))
+    }
+}
+
+pub(crate) fn plugin_tool_owner_order(
+    a_scope: Option<&ScopeKey>,
+    a_id: &str,
+    b_scope: Option<&ScopeKey>,
+    b_id: &str,
+) -> std::cmp::Ordering {
+    matches!(b_scope, Some(ScopeKey::Project(_)))
+        .cmp(&matches!(a_scope, Some(ScopeKey::Project(_))))
+        .then_with(|| a_id.cmp(b_id))
+}
+
 impl PluginInstanceKey {
     pub(crate) fn new(scope: ScopeKey, plugin_id: String) -> Self {
         Self { scope, plugin_id }

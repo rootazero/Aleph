@@ -129,6 +129,7 @@ pub struct HostSnapshot {
     /// Registry entries in scope, keyed by tool name, SHARED behind an [`Arc`]
     /// so cloning a snapshot is cheap.
     pub entries: Arc<HashMap<String, RegistryEntry>>,
+    pub(crate) plugin_packages: Arc<crate::extension::visibility::PluginPackageVisibility>,
     /// Pure Resource descriptors, never callable registry entries.
     pub resources: Vec<crate::capability::descriptor::CapabilityDescriptor>,
     /// The registry revision `entries` were frozen from (registry cut).
@@ -150,6 +151,7 @@ impl HostSnapshot {
     fn from_facade(f: FacadeEntriesSnapshot) -> Self {
         HostSnapshot {
             entries: f.entries,
+            plugin_packages: f.plugin_packages,
             resources: f.resources,
             registry_cursor: f.registry_cursor,
             registry_closed: f.registry_closed,

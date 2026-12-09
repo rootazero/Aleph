@@ -90,6 +90,8 @@ pub(super) struct Views {
     pub(super) skill_system: crate::skill::SkillSystem,
     pub(super) plugin_runtime_view: Arc<StdRwLock<PluginRuntimeView>>,
     pub(super) plugin_tool_revision: Arc<AtomicU64>,
+    pub(super) tool_handler_registry:
+        Arc<crate::sync_primitives::RwLock<Option<Arc<crate::tools::ToolHandlerRegistry>>>>,
     pub(super) runtime_owners: Arc<
         StdMutex<
             HashMap<super::visibility::PluginInstanceKey, Arc<super::runtime_owner::RuntimeOwner>>,
@@ -111,6 +113,7 @@ impl ExtensionManager {
             skill_system: self.skill_system.clone(),
             plugin_runtime_view: Arc::clone(&self.plugin_runtime_view),
             plugin_tool_revision: Arc::clone(&self.plugin_tool_revision),
+            tool_handler_registry: Arc::clone(&self.tool_handler_registry),
             runtime_owners: Arc::clone(&self.runtime_owners),
             owner_trust_policy: Arc::clone(&self.owner_trust_policy),
             panel_publication: Arc::clone(&self.panel_publication),

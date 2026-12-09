@@ -17,12 +17,14 @@ use super::super::{
 };
 use crate::config::types::policies::{ExecTier, SessionMode};
 use crate::extension::hooks::{budget_hook_contexts, join_messages, HookExecutor};
-use crate::extension::visibility::VisibilityCtx;
+use crate::extension::visibility::{
+    plugin_tool_owner_order, PluginPackageVisibility, PluginToolIdentity, VisibilityCtx,
+};
 use crate::extension::ExtensionManager;
 use crate::extension::HookEvent;
 use crate::gateway::agent_instance::AgentInstance;
 use crate::gateway::event_emitter::EventEmitter;
-use crate::tool_metadata::UnifiedTool;
+use crate::tools::registry::RegistryEntry;
 use crate::tools::{runtime::LoopToolRegistry, scoped::DeferredTools};
 
 use crate::executor::ToolRegistry;
@@ -33,7 +35,6 @@ use super::super::engine::ExecutionEngine;
 // Submodule helpers used by the loop body.
 use super::super::callback::{StreamCallbackState, TracePersistence};
 use super::super::history::build_loop_history;
-use super::super::tool_refresh::active_plugin_tools_for_agent;
 
 // Free helpers carved into the sibling project_context module.
 use super::project_context::{fire_session_start, lifecycle_hook_context, workspace_directive};
@@ -41,81 +42,16 @@ use super::project_context::{fire_session_start, lifecycle_hook_context, workspa
 use super::journal_hook_stop;
 use crate::session::events::RunOutcome;
 
-struct AllowedToolMetadata {
-    names: BTreeSet<String>,
-    plugin_providers: HashMap<String, (String, String)>,
-}
+#[cfg(test)]
+#[path = "plugin_projection_probe.rs"]
+mod plugin_projection_probe;
 
 impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionEngine<P, R> {
-    fn allowed_tool_metadata(
-        &self,
-        run_id: &str,
-        agent: &AgentInstance,
-        visibility: &VisibilityCtx,
-        extension_manager: Option<&Arc<ExtensionManager>>,
-        slash_skill_scope: Option<&HashSet<String>>,
-    ) -> AllowedToolMetadata {
-        // Build tool registry inputs (filtered by agent whitelist).
-        let mut allowed_tools: Vec<UnifiedTool> = self
-            .tools
-            .iter()
-            .filter(|t| !matches!(t.source, crate::tool_metadata::ToolSource::Plugin { .. }))
-            .filter(|t| agent.is_tool_allowed(&t.name))
-            .cloned()
-            .collect();
-        if let Some(ext_manager) = extension_manager {
-            allowed_tools.extend(active_plugin_tools_for_agent(
-                ext_manager,
-                agent,
-                visibility,
-            ));
-        } else {
-            allowed_tools.extend(
-                self.tools
-                    .iter()
-                    .filter(|t| matches!(t.source, crate::tool_metadata::ToolSource::Plugin { .. }))
-                    .filter(|t| agent.is_tool_allowed(&t.name))
-                    .cloned(),
-            );
-        }
-
-        if slash_skill_scope.is_some() {
-            let before = allowed_tools.len();
-            let dropped =
-                super::super::slash_skill_scope::narrow(&mut allowed_tools, slash_skill_scope);
-            info!(
-                run_id = run_id,
-                before,
-                after = allowed_tools.len(),
-                dropped,
-                skill_scope = ?slash_skill_scope,
-                "Applied slash-skill allowed_tools restriction"
-            );
-        }
-
-        let plugin_providers = allowed_tools
-            .iter()
-            .filter_map(|tool| {
-                let crate::tool_metadata::ToolSource::Plugin { plugin_id } = &tool.source else {
-                    return None;
-                };
-                let provider =
-                    extension_manager?.plugin_tool_provider_name(plugin_id, &tool.name)?;
-                Some((provider, (plugin_id.clone(), tool.name.clone())))
-            })
-            .collect();
-        AllowedToolMetadata {
-            names: allowed_tools.into_iter().map(|tool| tool.name).collect(),
-            plugin_providers,
-        }
-    }
-
     #[allow(clippy::too_many_arguments)]
     async fn project_request_tools(
         &self,
         run_id: &str,
         agent: &AgentInstance,
-        allowed_tools: &AllowedToolMetadata,
         visibility: &VisibilityCtx,
         extension_manager: Option<&Arc<ExtensionManager>>,
         slash_skill_scope: Option<&HashSet<String>>,
@@ -123,14 +59,8 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         mode_core_tools: &mut Vec<String>,
         require_host: bool,
     ) -> Result<(Arc<LoopToolRegistry>, BTreeSet<String>, Arc<DeferredTools>), ExecutionError> {
-        // Project one immutable capability-registry snapshot for this request.
-        // Builtins, markdown skills, and MCP handlers all use the same
-        // descriptor/handler generation. Plugin tools remain a narrow
-        // compatibility projection below because their executor metadata
-        // (usage origin and result budget) is not represented by this
-        // registry entry.
+        // One immutable cut pairs each Tool with its handler and package placement.
         let mut loop_registry_inner = LoopToolRegistry::new();
-        let mut allowed_names = allowed_tools.names.clone();
 
         let mcp_tool_names = match super::super::tool_service_builder::mcp_tool_registry() {
             Some(mcp_registry) => {
@@ -148,32 +78,19 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                     )
                     .await,
                 ) {
-                    CanonicalMcpProjection::Applied(entries) => {
-                        let joined = join_canonical_tools(
-                            &entries,
+                    CanonicalMcpProjection::Applied(snapshot) => {
+                        let joined = snapshot.join_request(
                             &mut loop_registry_inner,
-                            |name, source| {
-                                if crate::capability::codemode::is_code_only_tool(name)
-                                    && session_mode != SessionMode::Code
-                                {
-                                    return None;
-                                }
-                                if let crate::tools::service::ToolSource::Extension { plugin_id } =
-                                    source
-                                {
-                                    let (owner, logical_name) =
-                                        allowed_tools.plugin_providers.get(name)?;
-                                    return (owner == plugin_id).then(|| logical_name.clone());
-                                }
-                                (agent.is_tool_allowed(name)
+                            visibility,
+                            &visible,
+                            session_mode,
+                            |name| {
+                                agent.is_tool_allowed(name)
                                     && super::super::slash_skill_scope::admits(
                                         slash_skill_scope,
                                         name,
-                                    ))
-                                .then(|| name.to_owned())
+                                    )
                             },
-                            &visible,
-                            &mut allowed_names,
                         );
                         if !joined.is_empty() {
                             info!(
@@ -222,10 +139,6 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             }
         };
 
-        // `allowed_names` is already complete for the canonical snapshot.
-        // An empty set retains the existing allow-all meaning used by
-        // ScopedToolService.
-
         // Register the on-demand schema loader ONLY when progressive
         // disclosure is active. When disabled (core empty / ["*"]), nothing
         // is collapsed, so get_tool_schema has nothing to serve and must NOT
@@ -245,12 +158,6 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                     schema_snapshot,
                 )),
             ));
-            // Ensure the loader survives a non-empty allow-filter (empty =
-            // allow-all; inserting into an empty set would flip it restrictive).
-            if !allowed_names.is_empty() {
-                allowed_names
-                    .insert(crate::tools::schema_lookup::SchemaLookupTool::NAME.to_string());
-            }
         }
 
         // Deferred exposure tier (opt-in): when `[tools] defer_mcp_tools`
@@ -275,10 +182,9 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         };
         deferred_names.extend(
             loop_registry_inner
-                .tool_definitions()
-                .into_iter()
-                .map(|d| d.name)
-                .filter(|name| session_mode.defers_tool(name)),
+                .names()
+                .filter(|name| session_mode.defers_tool(name))
+                .map(str::to_owned),
         );
         let deferred = if deferred_names.is_empty() {
             DeferredTools::empty()
@@ -298,9 +204,6 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             loop_registry_inner.register_request_local(Box::new(
                 crate::tools::tool_search::ToolSearchTool::new(docs, deferred.clone()),
             ));
-            if !allowed_names.is_empty() {
-                allowed_names.insert(crate::tools::tool_search::ToolSearchTool::NAME.to_string());
-            }
             // tool_search joins the collapsed-but-unsnapshotted class
             // (registered AFTER the get_tool_schema snapshot above, like
             // subagent/get_tool_schema — see `default_core_tools`'s
@@ -316,6 +219,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             }
         }
 
+        let allowed_names = loop_registry_inner.names().map(str::to_owned).collect();
         Ok((Arc::new(loop_registry_inner), allowed_names, deferred))
     }
 
@@ -644,18 +548,10 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             let visibility = VisibilityCtx::for_authorized_run();
             let mode = self.resolve_turn_mode(request).await;
             let mut core_tools = mode.effective_core_tools(&self.config.core_tools);
-            let allowed_tools = self.allowed_tool_metadata(
-                &request.run_id,
-                agent,
-                &visibility,
-                extension_manager.as_ref(),
-                slash_skill_scope.as_ref(),
-            );
             let (registry, allowed, deferred) = self
                 .project_request_tools(
                     &request.run_id,
                     agent,
-                    &allowed_tools,
                     &visibility,
                     extension_manager.as_ref(),
                     slash_skill_scope.as_ref(),
@@ -914,14 +810,6 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         // `slash_skill_scope`; see that module for the tri-state
         // (absent = allow-all / `[]` = deny-all / names = narrow).
         let slash_skill_scope = super::super::slash_skill_scope::from_metadata(&request.metadata);
-
-        let allowed_tools = self.allowed_tool_metadata(
-            run_id,
-            &agent,
-            &visibility,
-            extension_manager.as_ref(),
-            slash_skill_scope.as_ref(),
-        );
 
         // This turn's execution tier + explicit tool permission policy. Resolved
         // by the shared `turn_permissions` module: the slash-command fast path
@@ -1309,7 +1197,6 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                 .project_request_tools(
                     run_id,
                     &agent,
-                    &allowed_tools,
                     &visibility,
                     extension_manager.as_ref(),
                     slash_skill_scope.as_ref(),
@@ -1897,9 +1784,7 @@ fn publish_artifact_invalidation(
 pub(super) enum CanonicalMcpHostState {
     Missing,
     Unavailable,
-    Applied(
-        std::sync::Arc<std::collections::HashMap<String, crate::tools::registry::RegistryEntry>>,
-    ),
+    Applied(CanonicalToolCut),
 }
 
 /// The selected canonical input for one run-loop request.
@@ -1907,9 +1792,13 @@ pub(super) enum CanonicalMcpProjection {
     HostlessCompatibility,
     MissingHost,
     UnavailableHost,
-    Applied(
-        std::sync::Arc<std::collections::HashMap<String, crate::tools::registry::RegistryEntry>>,
-    ),
+    Applied(CanonicalToolCut),
+}
+
+#[derive(Default)]
+pub(super) struct CanonicalToolCut {
+    pub(super) entries: Arc<HashMap<String, RegistryEntry>>,
+    pub(super) plugin_packages: Arc<PluginPackageVisibility>,
 }
 
 /// Read the applied projection after it has caught up with the Tool bindings
@@ -1927,7 +1816,10 @@ pub(super) async fn canonical_mcp_host_state(
     )
     .await;
     match applied {
-        Ok(Some(snapshot)) => CanonicalMcpHostState::Applied(snapshot.entries),
+        Ok(Some(snapshot)) => CanonicalMcpHostState::Applied(CanonicalToolCut {
+            entries: snapshot.entries,
+            plugin_packages: snapshot.plugin_packages,
+        }),
         _ => CanonicalMcpHostState::Unavailable,
     }
 }
@@ -1949,6 +1841,87 @@ pub(super) fn select_canonical_mcp_projection(
     }
 }
 
+impl CanonicalToolCut {
+    pub(super) fn join_request(
+        &self,
+        registry: &mut LoopToolRegistry,
+        visibility: &VisibilityCtx,
+        visible_mcp: &crate::tools::handlers::McpServerFilter,
+        session_mode: SessionMode,
+        admits: impl Fn(&str) -> bool,
+    ) -> BTreeSet<String> {
+        let winners = plugin_request_winners(self, visibility, &admits);
+        join_canonical_tools(
+            &self.entries,
+            registry,
+            |provider, entry| {
+                if crate::capability::codemode::is_code_only_tool(provider)
+                    && session_mode != SessionMode::Code
+                {
+                    return None;
+                }
+                if matches!(
+                    entry.descriptor.source,
+                    crate::tools::service::ToolSource::Extension { .. }
+                ) {
+                    let identity = entry.plugin_tool.as_deref()?;
+                    let request_name = identity.logical_name.as_str();
+                    return winners
+                        .get(request_name)
+                        .is_some_and(|winner| std::ptr::eq(*winner, identity))
+                        .then(|| request_name.to_owned());
+                }
+                admits(provider).then(|| provider.to_owned())
+            },
+            visible_mcp,
+        )
+    }
+}
+
+/// Choose an owner for each admitted logical name from the same cut as dispatch.
+fn plugin_request_winners<'a>(
+    snapshot: &'a CanonicalToolCut,
+    visibility: &VisibilityCtx,
+    admits: impl Fn(&str) -> bool,
+) -> HashMap<&'a str, &'a PluginToolIdentity> {
+    use std::collections::hash_map::Entry;
+
+    let mut winners = HashMap::<_, &PluginToolIdentity>::new();
+    for entry in snapshot.entries.values() {
+        let Some(identity) = entry.plugin_tool.as_deref() else {
+            continue;
+        };
+        let instance = &identity.instance;
+        let logical_name = identity.logical_name.as_str();
+        if !snapshot
+            .plugin_packages
+            .allows(&instance.scope, &instance.plugin_id, visibility)
+            || !admits(logical_name)
+        {
+            continue;
+        }
+        match winners.entry(logical_name) {
+            Entry::Vacant(winner) => {
+                winner.insert(identity);
+            }
+            Entry::Occupied(mut winner) => {
+                let previous = &winner.get().instance;
+                if plugin_tool_owner_order(
+                    Some(&instance.scope),
+                    &instance.plugin_id,
+                    Some(&previous.scope),
+                    &previous.plugin_id,
+                )
+                .is_lt()
+                {
+                    winner.insert(identity);
+                }
+            }
+        }
+    }
+    winners
+}
+
 /// Project the one canonical capability snapshot into the request's loop
 /// registry. The snapshot pairs each handler and descriptor generation, so the
 /// loop never observes a handler from one generation with metadata from another.
@@ -1957,15 +1930,14 @@ pub(super) fn select_canonical_mcp_projection(
 pub(super) fn join_canonical_tools(
     snapshot: &std::collections::HashMap<String, crate::tools::registry::RegistryEntry>,
     registry: &mut crate::tools::runtime::LoopToolRegistry,
-    request_name: impl Fn(&str, &crate::tools::service::ToolSource) -> Option<String>,
+    request_name: impl Fn(&str, &RegistryEntry) -> Option<String>,
     visible: &crate::tools::handlers::McpServerFilter,
-    allowed_names: &mut std::collections::BTreeSet<String>,
 ) -> std::collections::BTreeSet<String> {
     use crate::tools::service::ToolSource;
 
     let mut mcp_names = std::collections::BTreeSet::new();
     for (name, entry) in snapshot {
-        let Some(request_name) = request_name(name, &entry.descriptor.source) else {
+        let Some(request_name) = request_name(name, entry) else {
             continue;
         };
         if registry.get(&request_name).is_some()
@@ -1981,9 +1953,6 @@ pub(super) fn join_canonical_tools(
             crate::tools::adapters::McpRegistryTool::from_canonical_entry(entry, visible)
                 .with_request_name(request_name.clone()),
         ));
-        if !allowed_names.is_empty() {
-            allowed_names.insert(request_name.clone());
-        }
         if matches!(&entry.descriptor.source, ToolSource::Mcp { .. }) {
             mcp_names.insert(request_name);
         }

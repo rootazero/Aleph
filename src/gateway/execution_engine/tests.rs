@@ -443,7 +443,6 @@ fn test_engine_with_config(
             crate::providers::create_mock_provider(),
         )),
         Arc::new(EmptyToolRegistry),
-        Vec::new(),
     )
 }
 
@@ -2108,7 +2107,6 @@ fn slash_engine<R: crate::executor::ToolRegistry + 'static>(
             crate::providers::create_mock_provider(),
         )),
         registry,
-        Vec::new(),
     )
 }
 

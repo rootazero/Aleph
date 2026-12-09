@@ -301,7 +301,7 @@ pub struct ExtensionManager {
     /// before the registry exists. This is a resource handle, not a mirror
     /// of callable rows and not a second registration authority.
     tool_handler_registry:
-        crate::sync_primitives::RwLock<Option<Arc<crate::tools::ToolHandlerRegistry>>>,
+        Arc<crate::sync_primitives::RwLock<Option<Arc<crate::tools::ToolHandlerRegistry>>>>,
 
     /// File watcher for hot-reloading commands/agents/plugins/hooks.json.
     /// `None` until [`Self::start_watcher`] is called (test/CLI paths skip
@@ -508,7 +508,7 @@ impl ExtensionManager {
             memory_registry: crate::sync_primitives::RwLock::new(None),
             mcp_handle: crate::sync_primitives::RwLock::new(None),
             tool_catalog: crate::sync_primitives::RwLock::new(None),
-            tool_handler_registry: crate::sync_primitives::RwLock::new(None),
+            tool_handler_registry: Arc::new(crate::sync_primitives::RwLock::new(None)),
             watcher: StdMutex::new(None),
             internal_writes: Arc::new(InternalWriteTracker::default()),
             reload_count: AtomicU64::new(0),
@@ -1166,36 +1166,25 @@ impl ExtensionManager {
 struct PluginRuntimeView {
     tools: HashMap<String, ToolRegistration>,
     scope_keys: HashMap<String, visibility::ScopeKey>,
-    project_packages: HashMap<String, HashSet<std::path::PathBuf>>,
+    project_packages: visibility::PluginPackageVisibility,
 }
 
 impl PluginRuntimeView {
     fn package_visible(&self, runtime_key: &str, ctx: &visibility::VisibilityCtx) -> bool {
-        self.scope_keys.get(runtime_key).is_some_and(|scope| {
-            visibility::visible_to(scope, ctx)
-                && (scope != &visibility::ScopeKey::Global
-                    || !ctx.project_root.as_ref().is_some_and(|root| {
-                        self.project_packages
-                            .get(runtime_key)
-                            .is_some_and(|roots| roots.contains(root))
-                    }))
-        })
+        self.scope_keys
+            .get(runtime_key)
+            .is_some_and(|scope| self.project_packages.allows(scope, runtime_key, ctx))
     }
 
     fn tool_order(&self, a: &ToolRegistration, b: &ToolRegistration) -> std::cmp::Ordering {
-        let project = |owner: &str| {
-            matches!(
-                self.scope_keys.get(owner),
-                Some(visibility::ScopeKey::Project(_))
+        a.name.cmp(&b.name).then_with(|| {
+            visibility::plugin_tool_owner_order(
+                self.scope_keys.get(&a.plugin_id),
+                visibility::PluginInstanceKey::runtime_group(&a.plugin_id),
+                self.scope_keys.get(&b.plugin_id),
+                visibility::PluginInstanceKey::runtime_group(&b.plugin_id),
             )
-        };
-        a.name
-            .cmp(&b.name)
-            .then_with(|| project(&b.plugin_id).cmp(&project(&a.plugin_id)))
-            .then_with(|| {
-                visibility::PluginInstanceKey::runtime_group(&a.plugin_id)
-                    .cmp(visibility::PluginInstanceKey::runtime_group(&b.plugin_id))
-            })
+        })
     }
 }
 
@@ -1260,17 +1249,11 @@ impl projection::Views {
     ) -> PluginRuntimeView {
         let mut view = PluginRuntimeView::default();
         for plugin in registry.list_plugins() {
-            if let visibility::ScopeKey::Project(root) = &plugin.scope_key {
-                view.project_packages
-                    .entry(plugin.id.clone())
-                    .or_default()
-                    .insert(root.clone());
-            }
+            let instance = plugin.instance_key();
+            view.project_packages.insert(&instance);
             if plugin.status.is_active() || plugin.status == PluginStatus::Cold {
-                view.scope_keys.insert(
-                    plugin.instance_key().runtime_key(),
-                    plugin.scope_key.clone(),
-                );
+                view.scope_keys
+                    .insert(instance.runtime_key(), plugin.scope_key.clone());
             }
         }
         for tool in registry.list_tools() {
@@ -1319,7 +1302,16 @@ impl projection::Views {
         let cold_tools = self.cold_plugin_tools();
         let view = {
             let registry = self.plugin_registry.read().await;
-            Self::build_plugin_runtime_view(&registry, cold_tools)
+            let view = Self::build_plugin_runtime_view(&registry, cold_tools);
+            if let Some(canonical) = self
+                .tool_handler_registry
+                .read()
+                .unwrap_or_else(|error| error.into_inner())
+                .as_ref()
+            {
+                canonical.publish_plugin_packages(view.project_packages.clone());
+            }
+            view
         };
         *self
             .plugin_runtime_view
@@ -1380,8 +1372,9 @@ impl ExtensionManager {
             .revision()
     }
 
-    /// Global tool metadata, including admitted Cold declarations.
-    pub fn active_plugin_tools_snapshot(&self) -> Vec<ToolRegistration> {
+    /// Test view of global metadata, including admitted Cold declarations.
+    #[cfg(test)]
+    fn active_plugin_tools_snapshot(&self) -> Vec<ToolRegistration> {
         self.active_plugin_tools_visible_to(&visibility::VisibilityCtx::default())
     }
 
@@ -1423,16 +1416,11 @@ impl ExtensionManager {
         snapshot
     }
 
-    /// [`Self::active_plugin_tools_snapshot`] narrowed to the plugins a
-    /// session in `ctx` may see. This is the metadata face; canonical
-    /// dispatch still performs permission admission before any activation.
-    /// the request-build site (`tool_refresh::active_plugin_tools_for_agent`)
-    /// is its only production caller.
-    pub fn active_plugin_tools_visible_to(
+    #[cfg(test)]
+    fn active_plugin_tools_visible_to(
         &self,
         ctx: &visibility::VisibilityCtx,
     ) -> Vec<ToolRegistration> {
-        let native_tools = self.ready_native_tools();
         let view = self
             .plugin_runtime_view
             .read()
@@ -1441,7 +1429,6 @@ impl ExtensionManager {
             .tools
             .values()
             .cloned()
-            .chain(native_tools)
             .filter(|tool| view.package_visible(&tool.plugin_id, ctx))
             .collect();
         visible.sort_by(|a, b| view.tool_order(a, b));
@@ -1451,23 +1438,14 @@ impl ExtensionManager {
     }
 
     /// The visibility key attached to an active or admitted Cold owner.
-    pub fn plugin_scope_key(&self, runtime_key: &str) -> Option<visibility::ScopeKey> {
+    #[cfg(test)]
+    fn plugin_scope_key(&self, runtime_key: &str) -> Option<visibility::ScopeKey> {
         self.plugin_runtime_view
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .scope_keys
             .get(runtime_key)
             .cloned()
-    }
-
-    pub(crate) fn plugin_tool_provider_name(
-        &self,
-        runtime_key: &str,
-        name: &str,
-    ) -> Option<String> {
-        let scope = self.plugin_scope_key(runtime_key)?;
-        let id = visibility::PluginInstanceKey::runtime_group(runtime_key);
-        Some(visibility::PluginInstanceKey::new(scope, id.to_owned()).tool_provider_name(name))
     }
 
     /// Unqualified discovery applies the project package winner even when
@@ -1497,11 +1475,7 @@ impl ExtensionManager {
             let runtime_key = ctx
                 .project_root
                 .as_ref()
-                .filter(|root| {
-                    view.project_packages
-                        .get(owner)
-                        .is_some_and(|roots| roots.contains(*root))
-                })
+                .filter(|root| view.project_packages.has_project(owner, root))
                 .map(|root| {
                     visibility::PluginInstanceKey::new(
                         visibility::ScopeKey::Project(root.clone()),

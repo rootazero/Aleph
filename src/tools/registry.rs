@@ -37,6 +37,7 @@ pub struct RegistryEntry {
     pub handler: Arc<dyn ToolHandler>,
     // Provider views wrap the callable afresh; retain the same published identity.
     pub(crate) published_handler: Option<Weak<dyn ToolHandler>>,
+    pub(crate) plugin_tool: Option<Arc<PluginToolIdentity>>,
     pub descriptor: Arc<ToolCapabilityDescriptor>,
     /// The producer-owned result budget admitted with this handler/descriptor pair.
     pub max_result_tokens: Option<usize>,
@@ -501,6 +502,7 @@ impl RegistryEntry {
                 shared: Arc::downgrade(shared),
             }),
             published_handler: Some(Arc::downgrade(&self.handler)),
+            plugin_tool: self.plugin_tool.clone(),
             descriptor: Arc::clone(&self.descriptor),
             max_result_tokens: self.max_result_tokens,
             ready: self.ready.clone(),
@@ -523,6 +525,7 @@ impl RegistryEntry {
                 descriptor: Arc::clone(&descriptor),
             }),
             published_handler: None,
+            plugin_tool: None,
             descriptor,
             max_result_tokens,
             ready: None,
@@ -541,6 +544,7 @@ impl RegistryEntry {
 #[derive(Clone)]
 pub struct CanonicalPublication {
     entries: Arc<HashMap<String, RegistryEntry>>,
+    pub(crate) plugin_packages: Arc<PluginPackageVisibility>,
     #[cfg(target_os = "linux")]
     registry: Weak<RegistryShared>,
     revision: u64,
@@ -823,6 +827,7 @@ pub(crate) struct PluginBatch {
 
 #[allow(dead_code)] // Constructed by the future B3 owner, never by a resolver.
 pub(crate) struct PluginBatchEntry {
+    pub identity: PluginToolIdentity,
     /// Must be unversioned (revision zero); only this registry assigns identity.
     pub descriptor: ToolCapabilityDescriptor,
     pub handler: Arc<dyn ToolHandler>,
@@ -841,6 +846,7 @@ pub(crate) struct PluginColdBatch {
 
 #[allow(dead_code)]
 pub(crate) struct PluginColdBatchEntry {
+    pub identity: PluginToolIdentity,
     pub descriptor: ToolCapabilityDescriptor,
     pub handler: Arc<dyn ToolHandler>,
     pub max_result_tokens: Option<usize>,
@@ -1013,7 +1019,9 @@ impl PluginBatchRegistration {
 
 use crate::extension::registry::ToolRegistration;
 use crate::extension::runtime::wasm::WasmBinding;
-use crate::extension::visibility::ScopeKey;
+use crate::extension::visibility::{
+    PluginInstanceKey, PluginPackageVisibility, PluginToolIdentity, ScopeKey,
+};
 
 /// A genuine Plugin tool declaration, including those not admitted as callable.
 #[derive(Clone, Debug)]
@@ -1055,6 +1063,16 @@ pub struct PluginDeclarationKey {
     pub name: String,
 }
 
+fn matches_plugin_tool_identity(
+    identity: &PluginToolIdentity,
+    descriptor: &ToolCapabilityDescriptor,
+) -> bool {
+    !identity.logical_name.is_empty()
+        && matches!(&descriptor.source, ToolSource::Extension { plugin_id }
+            if *plugin_id == identity.instance.runtime_key())
+        && descriptor.name == identity.instance.tool_provider_name(&identity.logical_name)
+}
+
 /// Canonical tool state: callable records + plugin declarations, published atomically.
 #[derive(Clone, Default)]
 pub struct CanonicalToolState {
@@ -1064,6 +1082,7 @@ pub struct CanonicalToolState {
     pub plugin_declarations: HashMap<PluginDeclarationKey, PluginToolDeclaration>,
     /// Derived unique callable projection (provider_name → entry)
     pub callable_projection: Arc<HashMap<String, RegistryEntry>>,
+    plugin_packages: Arc<PluginPackageVisibility>,
 }
 
 /// Key for callable records: (source, provider_name).
@@ -1106,6 +1125,7 @@ impl CanonicalToolState {
             records,
             plugin_declarations,
             callable_projection: Arc::new(projection),
+            plugin_packages: Arc::default(),
         })
     }
 
@@ -1127,8 +1147,20 @@ impl CanonicalToolState {
 
     /// Callable-only mutations must retain the catalog in the same generation.
     fn rebuild_records(&self, records: HashMap<CallableRecordKey, RegistryEntry>) -> Self {
-        Self::from_records_with_declarations(records, self.plugin_declarations.clone())
-            .expect("validated callable mutation must preserve canonical key and name invariants")
+        let mut next =
+            Self::from_records_with_declarations(records, self.plugin_declarations.clone()).expect(
+                "validated callable mutation must preserve canonical key and name invariants",
+            );
+        next.plugin_packages = Arc::clone(&self.plugin_packages);
+        next
+    }
+
+    fn remember_plugin_package(&mut self, instance: &PluginInstanceKey) {
+        if let ScopeKey::Project(root) = &instance.scope {
+            if !self.plugin_packages.has_project(&instance.plugin_id, root) {
+                Arc::make_mut(&mut self.plugin_packages).insert(instance);
+            }
+        }
     }
 }
 
@@ -1258,6 +1290,36 @@ impl ToolHandlerRegistry {
         self.provider.generation()
     }
 
+    /// Publish an installed-winner update even when no Tool changed.
+    pub(crate) fn publish_plugin_packages(&self, mut packages: PluginPackageVisibility) {
+        let _ = self
+            .shared
+            .transact::<_, std::convert::Infallible>(|current, revision| {
+                if current.closed || current.value.plugin_packages.as_ref() == &packages {
+                    return Ok(None);
+                }
+                for entry in current.value.records.values() {
+                    if let Some(identity) = &entry.plugin_tool {
+                        packages.insert(&identity.instance);
+                    }
+                }
+                if current.value.plugin_packages.as_ref() == &packages {
+                    return Ok(None);
+                }
+                let mut next = current.value.clone();
+                next.plugin_packages = Arc::new(packages);
+                Ok(Some((
+                    next,
+                    RegistryPublication {
+                        revision,
+                        tool_changes: Vec::new(),
+                        catalog_changed: true,
+                    },
+                    (),
+                )))
+            });
+    }
+
     /// Publish for an already Ready producer; shares the guarded-commit path's
     /// preflight and single transaction. No caller can supply a ReadySnapshot.
     #[allow(dead_code)] // Also exercised by producer contract tests.
@@ -1314,7 +1376,8 @@ impl ToolHandlerRegistry {
             if !descriptor.matches_definition(&entry.handler.definition()) {
                 return Err(invalid("handler/descriptor mismatch".into()));
             }
-            if !matches!(&descriptor.source, ToolSource::Extension { plugin_id } if plugin_id == &batch.plugin_id)
+            if !matches_plugin_tool_identity(&entry.identity, descriptor)
+                || !matches!(&descriptor.source, ToolSource::Extension { plugin_id } if plugin_id == &batch.plugin_id)
             {
                 return Err(invalid("plugin source mismatch".into()));
             }
@@ -1398,6 +1461,7 @@ impl ToolHandlerRegistry {
                     entry_revision: revision,
                 });
                 entry.cold = Some(Arc::clone(&cold));
+                entry.plugin_tool = Some(Arc::new(input.identity.clone()));
                 let name = entry.descriptor.name.clone();
                 changes.push(RegistryChange::Registered {
                     name: name.clone(),
@@ -1414,8 +1478,10 @@ impl ToolHandlerRegistry {
                     PluginPublicationIdentity::Cold(cold),
                 ));
             }
+            let mut next = current.value.rebuild_records(records);
+            next.remember_plugin_package(&batch.entries[0].identity.instance);
             Ok(Some((
-                current.value.rebuild_records(records),
+                next,
                 RegistryPublication {
                     revision,
                     tool_changes: changes,
@@ -1478,7 +1544,8 @@ impl ToolHandlerRegistry {
             if !descriptor.matches_definition(&definition) {
                 return Err(invalid(mismatch_reason(descriptor, &definition)));
             }
-            if !matches!(&descriptor.source, ToolSource::Extension { plugin_id } if plugin_id == &batch.plugin_id)
+            if !matches_plugin_tool_identity(&entry.identity, descriptor)
+                || !matches!(&descriptor.source, ToolSource::Extension { plugin_id } if plugin_id == &batch.plugin_id)
                 || entry.binding.plugin_id() != batch.plugin_id
                 || !entry.binding.matches_mount(&batch.mount)
             {
@@ -1572,6 +1639,7 @@ impl ToolHandlerRegistry {
                         registry: Arc::downgrade(&self.shared),
                     });
                     entry.ready = Some(Arc::clone(&ready));
+                    entry.plugin_tool = Some(Arc::new(input.identity.clone()));
                     let name = entry.descriptor.name.clone();
                     changes.push(RegistryChange::Registered {
                         name: name.clone(), revision, source: entry.descriptor.source.clone(),
@@ -1582,7 +1650,9 @@ impl ToolHandlerRegistry {
                         PluginPublicationIdentity::Ready(ready),
                     ));
                 }
-                Ok(Some((current.value.rebuild_records(records), RegistryPublication {
+                let mut next = current.value.rebuild_records(records);
+                next.remember_plugin_package(&batch.entries[0].identity.instance);
+                Ok(Some((next, RegistryPublication {
                     revision, tool_changes: changes, catalog_changed: false,
                 }, PluginBatchRegistration { entries: receipt })))
             })?;
@@ -1608,7 +1678,7 @@ impl ToolHandlerRegistry {
         handler: Arc<dyn ToolHandler>,
         max_result_tokens: Option<usize>,
     ) -> Result<RegistrationHandle, ToolError> {
-        self.register_placed(descriptor, handler, max_result_tokens, None, None)
+        self.register_placed(descriptor, handler, max_result_tokens, None, None, None)
     }
 
     pub(crate) fn register_domain_adapter(
@@ -1617,7 +1687,7 @@ impl ToolHandlerRegistry {
         handler: Arc<dyn ToolHandler>,
         placement: DomainPolicyPlacement,
     ) -> Result<RegistrationHandle, ToolError> {
-        self.register_placed(descriptor, handler, None, Some(placement), None)
+        self.register_placed(descriptor, handler, None, Some(placement), None, None)
     }
 
     pub(crate) fn register_computer_use(
@@ -1641,6 +1711,7 @@ impl ToolHandlerRegistry {
             max_result_tokens,
             None,
             Some(admission),
+            None,
         )
     }
 
@@ -1651,6 +1722,7 @@ impl ToolHandlerRegistry {
         max_result_tokens: Option<usize>,
         domain_policy: Option<DomainPolicyPlacement>,
         computer_use: Option<Arc<dyn crate::capability::computer_use::ComputerUseAdmission>>,
+        plugin_tool: Option<Arc<PluginToolIdentity>>,
     ) -> Result<RegistrationHandle, ToolError> {
         let name = descriptor.name.clone();
         let definition = handler.definition();
@@ -1689,6 +1761,7 @@ impl ToolHandlerRegistry {
                 let mut entry = RegistryEntry {
                     domain_policy,
                     computer_use: computer_use.clone(),
+                    plugin_tool: plugin_tool.clone(),
                     ..RegistryEntry::admitted(Arc::clone(&handler), normalized, max_result_tokens)
                 };
                 if let Some(factory) = self.observations.get() {
@@ -1698,8 +1771,12 @@ impl ToolHandlerRegistry {
                     observations.push(observation);
                 }
                 records.insert(CallableRecordKey::from_descriptor(&entry.descriptor), entry);
+                let mut next = current.value.rebuild_records(records);
+                if let Some(identity) = &plugin_tool {
+                    next.remember_plugin_package(&identity.instance);
+                }
                 Ok(Some((
-                    current.value.rebuild_records(records),
+                    next,
                     RegistryPublication {
                         revision: assigned,
                         tool_changes: vec![RegistryChange::Registered {
@@ -1743,23 +1820,38 @@ impl ToolHandlerRegistry {
         handler: Arc<dyn ToolHandler>,
         max_result_tokens: Option<usize>,
     ) -> Result<RegistrationHandle, ToolError> {
-        self.replace_guarded(descriptor, handler, max_result_tokens, None)
+        self.replace_guarded(descriptor, handler, max_result_tokens, None, None)
     }
 
-    pub(crate) fn replace_registration(
+    pub(crate) fn publish_native_plugin_tool(
         &self,
-        registration: &RegistrationHandle,
+        identity: PluginToolIdentity,
         descriptor: ToolCapabilityDescriptor,
         handler: Arc<dyn ToolHandler>,
+        incumbent: Option<&RegistrationHandle>,
     ) -> Result<RegistrationHandle, ToolError> {
-        if registration.name != descriptor.name
-            || !registration.shared.ptr_eq(&Arc::downgrade(&self.shared))
-        {
-            return Err(ToolError::NotFound {
+        if !matches_plugin_tool_identity(&identity, &descriptor) {
+            return Err(ToolError::InvalidDescriptor {
                 name: descriptor.name,
+                reason: "native plugin Tool identity disagrees with descriptor".into(),
             });
         }
-        self.replace_guarded(descriptor, handler, None, Some(registration.revision))
+        let identity = Arc::new(identity);
+        if let Some(old) = incumbent.filter(|old| {
+            old.name == descriptor.name && old.shared.ptr_eq(&Arc::downgrade(&self.shared))
+        }) {
+            match self.replace_guarded(
+                descriptor.clone(),
+                handler.clone(),
+                None,
+                Some(old.revision),
+                Some(identity.clone()),
+            ) {
+                Err(ToolError::NotFound { .. }) => {}
+                result => return result,
+            }
+        }
+        self.register_placed(descriptor, handler, None, None, None, Some(identity))
     }
 
     fn replace_guarded(
@@ -1768,6 +1860,7 @@ impl ToolHandlerRegistry {
         handler: Arc<dyn ToolHandler>,
         max_result_tokens: Option<usize>,
         expected_revision: Option<u64>,
+        plugin_tool: Option<Arc<PluginToolIdentity>>,
     ) -> Result<RegistrationHandle, ToolError> {
         let name = descriptor.name.clone();
         let definition = handler.definition();
@@ -1788,6 +1881,7 @@ impl ToolHandlerRegistry {
                 }
                 if incumbent.cold.is_some()
                     || incumbent.ready.is_some()
+                    || incumbent.plugin_tool != plugin_tool
                     || current.value.has_plugin_source(&descriptor.source)
                 {
                     return Err(ToolError::Execution {
@@ -1819,6 +1913,7 @@ impl ToolHandlerRegistry {
                 }
                 let mut entry =
                     RegistryEntry::admitted(Arc::clone(&handler), normalized, max_result_tokens);
+                entry.plugin_tool = plugin_tool.clone();
                 if let Some(factory) = self.observations.get() {
                     let observation = factory.tool(&entry.descriptor);
                     observation.mark_committed();
@@ -2202,6 +2297,7 @@ impl ToolHandlerRegistry {
         );
         CanonicalPublication {
             entries,
+            plugin_packages: Arc::clone(&read.state.value.plugin_packages),
             #[cfg(target_os = "linux")]
             registry: Arc::downgrade(&self.shared),
             revision: read.state.revision,
@@ -2952,6 +3048,10 @@ mod tests {
                             },
                         });
                         PluginBatchEntry {
+                            identity: PluginToolIdentity {
+                                instance: PluginInstanceKey::global("b2-plugin"),
+                                logical_name: (*name).into(),
+                            },
                             descriptor: ToolCapabilityDescriptor::from_definition(
                                 &handler.definition(),
                                 0,
@@ -3796,6 +3896,10 @@ mod tests {
                 plugin_id: "b2-plugin".into(),
                 owner_generation: 1,
                 entries: vec![PluginColdBatchEntry {
+                    identity: PluginToolIdentity {
+                        instance: PluginInstanceKey::global("b2-plugin"),
+                        logical_name: "cold".into(),
+                    },
                     descriptor,
                     handler,
                     max_result_tokens: Some(321),
@@ -3842,6 +3946,10 @@ mod tests {
             owner_generation: 2,
             mount,
             entries: vec![PluginBatchEntry {
+                identity: PluginToolIdentity {
+                    instance: PluginInstanceKey::global("b2-plugin"),
+                    logical_name: ready_handler.definition().name,
+                },
                 descriptor: ToolCapabilityDescriptor::from_definition(
                     &ready_handler.definition(),
                     0,
@@ -3887,6 +3995,10 @@ mod tests {
                 plugin_id: "cold-owner".into(),
                 owner_generation: 1,
                 entries: vec![PluginColdBatchEntry {
+                    identity: PluginToolIdentity {
+                        instance: PluginInstanceKey::global("cold-owner"),
+                        logical_name: "cold".into(),
+                    },
                     descriptor,
                     handler,
                     max_result_tokens: None,
@@ -3955,6 +4067,92 @@ mod tests {
                 },
             }
         }
+    }
+
+    #[test]
+    fn plugin_package_visibility_is_frozen_with_callable_entries() {
+        let registry = ToolHandlerRegistry::new();
+        let project_a = tempfile::tempdir().unwrap();
+        let project_b = tempfile::tempdir().unwrap();
+        let scope_a = ScopeKey::project(project_a.path());
+        let owner = PluginInstanceKey::new(scope_a.clone(), "shared".into());
+        let register = |instance: PluginInstanceKey| {
+            let identity = PluginToolIdentity {
+                instance,
+                logical_name: "shared_tool".into(),
+            };
+            let handler: Arc<dyn ToolHandler> = Arc::new(FakeHandler {
+                name: identity.instance.tool_provider_name(&identity.logical_name),
+                source: ToolSource::Extension {
+                    plugin_id: identity.instance.runtime_key(),
+                },
+                idempotent: false,
+            });
+            registry
+                .publish_native_plugin_tool(
+                    identity,
+                    ToolCapabilityDescriptor::from_definition(&handler.definition(), 0),
+                    handler,
+                    None,
+                )
+                .unwrap()
+        };
+        let _global = register(PluginInstanceKey::global("shared"));
+        let before = registry.snapshot_state();
+        let project = register(owner.clone());
+        let after = registry.snapshot_state();
+        let ctx_a = crate::extension::visibility::VisibilityCtx {
+            project_root: Some(project_a.path().canonicalize().unwrap()),
+        };
+        let ctx_b = crate::extension::visibility::VisibilityCtx {
+            project_root: Some(project_b.path().canonicalize().unwrap()),
+        };
+        let project_name = owner.tool_provider_name("shared_tool");
+        assert!(before.entry(&project_name).is_none());
+        assert!(before
+            .plugin_packages
+            .allows(&ScopeKey::Global, "shared", &ctx_a));
+        assert_eq!(after.revision(), before.revision() + 1);
+        assert_eq!(
+            after
+                .entry(&project_name)
+                .unwrap()
+                .plugin_tool
+                .as_ref()
+                .unwrap()
+                .instance,
+            owner
+        );
+        assert!(!after
+            .plugin_packages
+            .allows(&ScopeKey::Global, "shared", &ctx_a));
+        assert!(after
+            .plugin_packages
+            .allows(&ScopeKey::Global, "shared", &ctx_b));
+        let entry = after.entry(&project_name).unwrap();
+        let rejected = registry.publish_native_plugin_tool(
+            PluginToolIdentity {
+                instance: PluginInstanceKey::global("other"),
+                logical_name: "shared_tool".into(),
+            },
+            ToolCapabilityDescriptor::from_definition(&entry.handler.definition(), 0),
+            entry.handler.clone(),
+            Some(&project),
+        );
+        assert!(matches!(rejected, Err(ToolError::InvalidDescriptor { .. })));
+        assert_eq!(registry.revision(), after.revision());
+        assert!(project.dispose());
+        let retired = registry.snapshot_state();
+        assert!(retired.entry(&project_name).is_none());
+        assert!(!retired
+            .plugin_packages
+            .allows(&ScopeKey::Global, "shared", &ctx_a));
+        registry.publish_plugin_packages(PluginPackageVisibility::default());
+        let removed = registry.snapshot_state();
+        assert!(removed.entry("shared_tool").is_some());
+        assert!(removed
+            .plugin_packages
+            .allows(&ScopeKey::Global, "shared", &ctx_a));
     }
 
     fn seed_catalog(reg: &ToolHandlerRegistry) -> PluginDeclarationKey {
@@ -4085,6 +4283,7 @@ mod tests {
             let entry = RegistryEntry {
                 handler: fake("injected"),
                 published_handler: None,
+                plugin_tool: None,
                 descriptor: Arc::new(desc("injected")),
                 max_result_tokens: Some(1),
                 ready: None,
