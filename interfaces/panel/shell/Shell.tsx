@@ -17,7 +17,6 @@ import { Overview } from "../modules/Overview";
 import { Projects } from "../modules/Projects";
 import { CommunityModule } from "../modules/CommunityModule";
 import { BrowserPanelButton } from "./BrowserPanelButton";
-import { Sessions } from "../modules/Sessions";
 import { Teams } from "../modules/Teams";
 import { Terminal } from "../modules/Terminal";
 import { Voice } from "../modules/Voice";
@@ -78,8 +77,9 @@ function readWebRoute(route: unknown): WebRoute | null {
     }
     return null;
   }
+  if (value?.module === "aleph:sessions" && value.view === undefined) return { section: "sessions" };
   if ((value?.module === "aleph:chat"
-    || value?.module === "aleph:projects" || value?.module === "aleph:sessions"
+    || value?.module === "aleph:projects"
     || value?.module === "aleph:teams" || value?.module === "aleph:terminal") && value.view === undefined) {
     return { module: value.module };
   }
@@ -232,7 +232,7 @@ export function Shell() {
     }
   }
   const webRoute = signal<PanelRoute | null>(null);
-  const dashboardHomeEpoch = signal(0);
+  const dashboardMountEpoch = signal(0);
   const readInitialWebRoute = () => platform.os === "web" && host.available()
     ? host.call("aleph.initialRoute", null).then(readWebRoute, () => null)
     : null;
@@ -270,9 +270,8 @@ export function Shell() {
     const target = "section" in route ? OVERVIEW
       : "community" in route ? community ?? OVERVIEW
       : "canvas" in route ? "aleph:chat"
-      : route.module === "aleph:sessions" && horizontalSizeClass() !== "compact" ? "aleph:chat"
       : route.module;
-    const navigated = access.navigate(target, "section" in route ? route : undefined);
+    const navigated = access.navigate(target, "section" in route ? route : undefined, true);
     if (navigated) webRoute.set(route);
     return navigated;
   }
@@ -409,7 +408,7 @@ export function Shell() {
     rpc,
     generation: () => generation(),
     connection: () => connection(),
-    navigate(key, intent) {
+    navigate(key, intent, fromWebRoute) {
       const current = view();
       if (!current || !storageKey || connection().state !== "connected") return false;
       const stored = PanelModel.select(current.stored, key);
@@ -418,8 +417,11 @@ export function Shell() {
       if (next.layout.active !== key) return false;
       if (intent && !next.slots.some((slot) => slot.key === key && slot.state === "live")) return false;
       const route = webRoute();
-      const openedFromHistory = route && "module" in route && route.module === "aleph:sessions"
-        && current.layout.active === "aleph:sessions" && key === "aleph:chat"
+      const openSessionDirectory = key === OVERVIEW && intent?.section === "sessions" && !fromWebRoute;
+      const sessionDirectoryRoute = { section: "sessions" } as const;
+      const web = platform.os === "web" && host.available();
+      const openedFromSessionDirectory = web && route && "section" in route && route.section === "sessions"
+        && current.layout.active === OVERVIEW && key === CHAT
         && (typeof intent?.session_key === "string" || typeof intent?.team_id === "string");
       if (intent) {
         // A wide agent link keeps the chat target and adds an ephemeral session filter.
@@ -427,16 +429,25 @@ export function Shell() {
           intents.set(CHAT, { ...intents.get(CHAT), ...intent });
         } else if (key === OVERVIEW && current.layout.active === OVERVIEW) {
           // A section intent is consumable only when Overview is actually visible.
-          if (settingsOpen() || !mounted().some((item) => item.slot.key === OVERVIEW)) intents.set(key, intent);
+          if (openSessionDirectory || settingsOpen() || !mounted().some((item) => item.slot.key === OVERVIEW)) {
+            intents.set(key, intent);
+          }
         } else intents.set(key, intent);
         if (key === CHAT) {
           const sessionKey = intents.get(CHAT)?.session_key;
           rememberedChatKey.set(typeof sessionKey === "string" ? sessionKey : null);
         }
       }
-      view.set(next);
+      batch(() => {
+        if (openSessionDirectory) {
+          if (web) webRoute.set(sessionDirectoryRoute);
+          if (current.layout.active === OVERVIEW) dashboardMountEpoch.update((epoch) => epoch + 1);
+        }
+        view.set(next);
+      });
       if (next.stored !== current.stored) saveLayout(storageKey, next.stored);
-      if (openedFromHistory) navigateWeb({ module: "aleph:chat" });
+      if (openSessionDirectory && web) navigateWeb(sessionDirectoryRoute);
+      if (openedFromSessionDirectory) navigateWeb({ module: CHAT });
       return true;
     },
     navigateSection(section, from) {
@@ -453,7 +464,7 @@ export function Shell() {
       if (connection().state !== "connected") return null;
       const intent = intents.get(key) ?? null;
       // Landing intents are consumed once. Chat retains its session target.
-      if (key === OVERVIEW || key === "aleph:sessions" || key === "aleph:projects") intents.delete(key);
+      if (key === OVERVIEW || key === "aleph:projects") intents.delete(key);
       else if (key === CHAT && intent && "filter_agent_id" in intent) {
         // The agent filter is ephemeral; the conversation target stays for the next read.
         const retained = { ...intent };
@@ -726,7 +737,7 @@ export function Shell() {
           webRoute.set(home);
           navigateWeb(home, replaceRoute);
         } else if (reopening && !settingsOpen()) {
-          dashboardHomeEpoch.update((epoch) => epoch + 1);
+          dashboardMountEpoch.update((epoch) => epoch + 1);
         }
         settingsSection.set(null);
         phoneOverlay.set(null);
@@ -890,7 +901,7 @@ export function Shell() {
     if (!current || !slot) return [];
     const declaration = slot.renderer === "dom" ? `#${current.projectGeneration}#${current.revision}` : "";
     const epoch = generation();
-    const dashboard = slot.key === OVERVIEW ? `#${dashboardHomeEpoch()}` : "";
+    const dashboard = slot.key === OVERVIEW ? `#${dashboardMountEpoch()}` : "";
     return [{ slot, generation: epoch, key: `${slot.key}#${slot.renderer}#${epoch}${declaration}${dashboard}` }];
   });
 
@@ -1247,9 +1258,8 @@ function ModuleSlot(props: {
     case OVERVIEW:
       return workspace(<Overview sdk={sdk} chinese={props.chinese} density={props.density} traceAlertCount={props.traceAlertCount}
         clearTraceAlerts={props.clearTraceAlerts} restart={props.localRestart} reconnect={props.reconnect} disconnect={props.disconnect}
-        setSidebarContent={props.setSidebarContent} route={platform.os === "web" && host.available() ? props.route : undefined} />);
-    case "aleph:sessions":
-      return workspace(<Sessions sdk={sdk} chinese={props.chinese} registerFilterFocus={props.registerFilterFocus} />);
+        setSidebarContent={props.setSidebarContent} registerFilterFocus={props.registerFilterFocus}
+        route={platform.os === "web" && host.available() ? props.route : undefined} />);
     case "aleph:chat":
       return <Chat sdk={sdk} chinese={props.chinese} desktop={props.desktopChat} setReaderMode={props.setReaderMode}
         voiceAvailable={voiceAvailable} diffViewMode={props.diffViewMode} typingSpeed={props.typingSpeed} registerFilterFocus={props.registerFilterFocus}

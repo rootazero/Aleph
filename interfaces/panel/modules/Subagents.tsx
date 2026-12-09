@@ -430,7 +430,7 @@ export function Subagents(props: { sdk: PanelSdk; chinese?: () => boolean; compa
         {(message) => <PanelStatus message={message()} error />}
       </If>
       <If when={sessionsHidden()}>
-        <Text class="text-destructive">{t("Sessions is hidden. Show it in Settings to open this conversation.", "会话页已隐藏，请在设置中显示会话页后再打开。")}</Text>
+        <Text class="text-destructive">{t("The Dashboard session directory is unavailable.", "暂时无法打开仪表盘的会话目录。")}</Text>
       </If>
       <PanelListDetail id="subagents" compact={props.compact} selected={() => selectedBranch() !== null}
         detailLabel={t("Subagent details", "子 Agent 详情")} backLabel={t("Back to subagents", "返回子 Agent 列表")}
@@ -445,7 +445,7 @@ export function Subagents(props: { sdk: PanelSdk; chinese?: () => boolean; compa
             {(tree) => <View class={`${PANEL_CARD} gap-2 p-3`}>
               <Button class="justify-start rounded p-1 active:bg-muted"
                 accessibilityLabel={t(`Show ${sessionName(tree().session)} in Sessions`, `在会话中打开 ${sessionName(tree().session)}`)}
-                onPress={() => sessionsHidden.set(!sdk.navigate("aleph:sessions", { session_key: tree().session }))}>
+                onPress={() => sessionsHidden.set(!sdk.navigate("aleph:overview", { section: "sessions", session_key: tree().session }))}>
                 <Text class="font-semibold text-foreground">{sessionName(tree().session)}</Text>
               </Button>
               <SubagentSummary summary={() => tree().summary} t={t} />
