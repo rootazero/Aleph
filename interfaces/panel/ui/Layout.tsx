@@ -1,4 +1,4 @@
-import { cleanup, createAnimatedValue, effect, Scroll, signal, Text, View, type JSX, type ViewRef } from "nsh";
+import { cleanup, createAnimatedValue, effect, Scroll, signal, Text, View, type JSX, type ScrollRef, type ViewRef } from "nsh";
 import { Dialog, Popover, Tab, Tabs, type OpenChangeReason, type PopoverProps } from "nsh/base";
 import { createAsyncAction } from "./asyncAction";
 import { controlSize, PanelAction, type PanelActionTone } from "./Button";
@@ -191,13 +191,37 @@ const scrollOffsets = new Map<string, number>();
  * A page's scroll view that comes back where the user left it after a module
  * switch (scroll position restoration). `restoreKey` names the page; two
  * views with one key share the offset.
+ *
+ * A page often fills in after it mounts, so the saved offset may not exist
+ * yet: the view would clamp to the top and that clamped position would
+ * overwrite the saved one. Until the offset is reached, the user scrolls,
+ * or `RESTORE_WINDOW_MS` passes, each growth of the content scrolls back to
+ * the saved offset, and positions short of it are not recorded.
  */
 export function PanelScroll(props: { restoreKey: string; class?: string; children: JSX.Element }) {
-  return <Scroll class={props.class} scrollbar contentOffset={{ x: 0, y: scrollOffsets.get(props.restoreKey) ?? 0 }}
-    onScroll={({ offset }) => { scrollOffsets.set(props.restoreKey, offset.y); }}>
-    {props.children}
+  const saved = scrollOffsets.get(props.restoreKey) ?? 0;
+  let restoring = saved > 0;
+  let scroller: ScrollRef | undefined;
+  const stopRestoring = () => { restoring = false; };
+  if (restoring) {
+    const timer = setTimeout(stopRestoring, RESTORE_WINDOW_MS);
+    cleanup(() => clearTimeout(timer));
+  }
+  return <Scroll ref={(node: ScrollRef) => { scroller = node; }} class={props.class} scrollbar contentOffset={{ x: 0, y: saved }}
+    onScrollDragStart={stopRestoring}
+    onScroll={({ offset }) => {
+      if (restoring && Math.abs(offset.y - saved) > 1) return;
+      restoring = false;
+      scrollOffsets.set(props.restoreKey, offset.y);
+    }}>
+    <View onLayout={() => { if (restoring) scroller?.scrollTo({ y: saved, animated: false }); }}>
+      {props.children}
+    </View>
   </Scroll>;
 }
+
+/** How long a restored page may keep growing toward its saved offset. */
+const RESTORE_WINDOW_MS = 1_500;
 
 /**
  * A popup at its trigger on the floating surface. It grows out of the
