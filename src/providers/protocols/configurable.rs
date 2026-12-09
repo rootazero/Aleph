@@ -140,6 +140,13 @@ impl ConfigurableProtocol {
 
 #[async_trait]
 impl ProtocolAdapter for ConfigurableProtocol {
+    fn wire_model<'a>(&self, model: &'a str, config: &ProviderConfig) -> std::borrow::Cow<'a, str> {
+        match &self.base_protocol {
+            Some(base) => base.wire_model(model, config),
+            None => std::borrow::Cow::Borrowed(model),
+        }
+    }
+
     // rust-doctor-disable-next-line high-cyclomatic-complexity
     fn build_request(
         &self,

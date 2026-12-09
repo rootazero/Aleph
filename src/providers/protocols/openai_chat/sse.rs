@@ -113,6 +113,7 @@ pub(crate) fn parse_chat_sse_event(
             // the reasoning tokens, so the reasoning is already counted in the
             // output counter and must not be added again.
             reasoning_included_in_output: true,
+            reported_model: v.get("model").and_then(|v| v.as_str()).map(str::to_owned),
         })));
     }
 

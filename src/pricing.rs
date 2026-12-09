@@ -96,19 +96,7 @@ impl CostEstimate {
     }
 }
 
-/// Confidence band attached to every [`CostEstimate`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-#[non_exhaustive]
-pub enum CostStatus {
-    /// All non-zero token components hit a populated rate.
-    Complete,
-    /// Some components (e.g. `cache_creation`) lacked a rate; the figure is a
-    /// lower bound — the unknown components were billed as zero.
-    PartialMissingPrice,
-    /// Provider or model not in the table.
-    Unknown,
-}
+pub use aleph_protocol::provider_usage::CostStatus;
 
 /// Per-million-token USD rates for one model. `None` means "no rate
 /// recorded" — the component is treated as zero by [`apply_rates`] and the
@@ -2003,6 +1991,28 @@ pub fn estimate(provider: &str, model: &str, breakdown: &TokenBreakdown) -> Cost
         model: model.to_string(),
         basis: Some(resolved.basis),
     }
+}
+
+/// Price a concrete attempt. A conflicting response identity needs a rate
+/// directly supported by the dispatch provider before it can replace the route.
+pub(crate) fn estimate_observed(
+    provider: &str,
+    dispatched_model: Option<&str>,
+    reported_model: Option<&str>,
+    breakdown: &TokenBreakdown,
+) -> CostEstimate {
+    let dispatched_model = dispatched_model.unwrap_or_default();
+    if let Some(reported) = reported_model {
+        if canonicalize_model(dispatched_model) != canonicalize_model(reported) {
+            let estimate = estimate(provider, reported, breakdown);
+            return if estimate.basis == Some(RateBasis::Direct) {
+                estimate
+            } else {
+                CostEstimate::unknown(provider, reported)
+            };
+        }
+    }
+    estimate(provider, dispatched_model, breakdown)
 }
 
 #[cfg(test)]

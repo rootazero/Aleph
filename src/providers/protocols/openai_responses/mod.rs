@@ -13,7 +13,7 @@ use crate::providers::protocols::openai_common::provider_policy::build_payload_p
 use crate::providers::protocols::openai_common::response_format::merge_text_format;
 use crate::providers::responses::shared;
 use crate::providers::responses::types::{
-    ContextManagement, ResponsesRequest, StreamEvent, TextConfig,
+    ContextManagement, ResponseResource, ResponsesRequest, StreamEvent, TextConfig,
 };
 use crate::sync_primitives::Arc;
 use async_trait::async_trait;
@@ -287,6 +287,10 @@ impl ProtocolAdapter for OpenAiResponsesProtocol {
     /// calls `normalize_openai_model_id` directly with the configured
     /// `base_url` so the `openai/` slug survives on aggregators (`OpenRouter`,
     /// which ships an `openai-responses` preset).
+    fn wire_model<'a>(&self, model: &'a str, config: &ProviderConfig) -> std::borrow::Cow<'a, str> {
+        super::openai_common::model_id::normalize_openai_model_id(model, config.base_url.as_deref())
+    }
+
     fn normalize_model_id<'a>(&self, model_id: &'a str) -> std::borrow::Cow<'a, str> {
         super::openai_common::model_id::normalize_openai_model_id(model_id, None)
     }
@@ -305,12 +309,7 @@ impl ProtocolAdapter for OpenAiResponsesProtocol {
             .model
             .as_deref()
             .unwrap_or_else(|| config.default_model());
-        // Endpoint-aware: keep the `openai/` slug on aggregators (OpenRouter),
-        // strip it on the first-party OpenAI Responses API. See `model_id`.
-        let actual_model = super::openai_common::model_id::normalize_openai_model_id(
-            raw_model,
-            config.base_url.as_deref(),
-        );
+        let actual_model = self.wire_model(raw_model, config);
         let request = Self::build_responses_request(payload, &actual_model, &self.variant, config);
 
         let api_key = config
@@ -572,6 +571,24 @@ impl ProtocolAdapter for OpenAiResponsesProtocol {
     }
 }
 
+fn response_usage(response: &mut ResponseResource) -> Option<Result<ProviderDelta>> {
+    let usage = response.usage.take()?;
+    Some(Ok(ProviderDelta::UsageUpdate(UsageUpdate {
+        input_tokens: usage.input_tokens,
+        input_includes_cache_read: true,
+        output_tokens: usage.output_tokens,
+        cache_read_tokens: usage
+            .input_tokens_details
+            .and_then(|details| details.cached_tokens),
+        cache_creation_tokens: None,
+        thinking_tokens: usage
+            .output_tokens_details
+            .and_then(|details| details.reasoning_tokens),
+        reasoning_included_in_output: true,
+        reported_model: Some(std::mem::take(&mut response.model)),
+    })))
+}
+
 /// Parse one SSE data string and push zero or more `ProviderDeltas` into `out`.
 ///
 /// Uses a `VecDeque` to handle the `Completed` event which produces two deltas
@@ -679,7 +696,7 @@ fn parse_sse_event_multi(
             }
         }
 
-        StreamEvent::Completed { response } => {
+        StreamEvent::Completed { mut response } => {
             let is_incomplete = response.status == "incomplete";
             if is_incomplete {
                 warn!(
@@ -710,34 +727,12 @@ fn parse_sse_event_multi(
                 }
             };
 
-            // Emit Usage before Done so consumers can record it
-            if let Some(u) = response.usage {
-                let cache_read_tokens = u
-                    .input_tokens_details
-                    .as_ref()
-                    .and_then(|d| d.cached_tokens);
-                let thinking_tokens = u
-                    .output_tokens_details
-                    .as_ref()
-                    .and_then(|d| d.reasoning_tokens);
-
-                out.push_back(Ok(ProviderDelta::UsageUpdate(UsageUpdate {
-                    input_tokens: u.input_tokens,
-                    input_includes_cache_read: true,
-                    output_tokens: u.output_tokens,
-                    cache_read_tokens,
-                    cache_creation_tokens: None, // Responses API does not surface cache-write
-                    thinking_tokens,
-                    // OpenAI reports `output_tokens` *including* the reasoning
-                    // tokens, so the reasoning is already counted in the output
-                    // counter and must not be added again.
-                    reasoning_included_in_output: true,
-                })));
-            }
+            out.extend(response_usage(&mut response));
             out.push_back(Ok(ProviderDelta::Done(stop_reason)));
         }
 
-        StreamEvent::Failed { response } => {
+        StreamEvent::Failed { mut response } => {
+            out.extend(response_usage(&mut response));
             let msg = response.error.map_or_else(
                 || "Unknown error".to_string(),
                 |e| format!("{}: {}", e.code, e.message),

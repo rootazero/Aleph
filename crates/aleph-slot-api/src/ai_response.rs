@@ -316,9 +316,21 @@ pub struct UsageUpdate {
     /// reasoning tokens (OpenAI, Anthropic, DeepSeek); `false` when the
     /// reasoning counter is disjoint from it (Gemini).
     pub reasoning_included_in_output: bool,
+    /// Model identifier reported by the provider for this response.
+    pub reported_model: Option<String>,
 }
 
 impl UsageUpdate {
+    /// Whether this frame reports any count, including an explicit zero.
+    #[must_use]
+    pub fn has_token_counts(&self) -> bool {
+        self.input_tokens.is_some()
+            || self.output_tokens.is_some()
+            || self.cache_read_tokens.is_some()
+            || self.cache_creation_tokens.is_some()
+            || self.thinking_tokens.is_some()
+    }
+
     /// Fold a later observation into this one, field by field.
     ///
     /// A field the later observation actually reported replaces the earlier
@@ -347,6 +359,9 @@ impl UsageUpdate {
         }
         if next.output_tokens.is_some() || next.thinking_tokens.is_some() {
             self.reasoning_included_in_output = next.reasoning_included_in_output;
+        }
+        if next.reported_model.is_some() {
+            self.reported_model = next.reported_model;
         }
     }
 
@@ -395,6 +410,7 @@ impl UsageUpdate {
             cache_creation_tokens: usage.cache_creation_tokens,
             thinking_tokens: usage.thinking_tokens,
             reasoning_included_in_output: true,
+            reported_model: None,
         }
     }
 }
@@ -686,6 +702,7 @@ mod tests {
             cache_creation_tokens: None,
             thinking_tokens: Some(80),
             reasoning_included_in_output: false,
+            reported_model: None,
         };
         let usage = update.token_usage();
         assert_eq!(
@@ -708,6 +725,7 @@ mod tests {
             cache_creation_tokens: None,
             thinking_tokens: Some(80),
             reasoning_included_in_output: true,
+            reported_model: None,
         };
         let usage = update.token_usage();
         assert_eq!(
@@ -730,6 +748,7 @@ mod tests {
             cache_creation_tokens: None,
             thinking_tokens: None,
             reasoning_included_in_output: false,
+            reported_model: None,
         };
         acc.merge(UsageUpdate {
             input_tokens: None,
@@ -786,6 +805,7 @@ mod tests {
             cache_creation_tokens: None,
             thinking_tokens: None,
             reasoning_included_in_output: true,
+            reported_model: None,
         };
         acc.merge(UsageUpdate {
             cache_read_tokens: Some(5),
@@ -818,6 +838,7 @@ mod tests {
             cache_creation_tokens: None,
             thinking_tokens: Some(u32::MAX),
             reasoning_included_in_output: false,
+            reported_model: None,
         };
         let usage = huge.token_usage();
         assert_eq!(usage.output_tokens, u32::MAX, "saturating, never wrapping");

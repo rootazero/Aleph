@@ -571,6 +571,8 @@ pub enum AgentTraceEvent {
         cache_read_tokens: Option<u32>,
         cache_creation_tokens: Option<u32>,
         thinking_tokens: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        facts: Option<crate::provider_usage::ProviderUsageFacts>,
     },
     /// Reactive-compaction rescue fired in response to a provider
     /// `prompt_too_long` / 413 error. `token_gap` is the reported overflow

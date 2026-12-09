@@ -707,6 +707,7 @@ mod tests {
                 cache_read_tokens: cache_read,
                 cache_creation_tokens: cache_creation,
                 thinking_tokens: thinking,
+                facts: None,
             },
             timestamp: ts,
         };
