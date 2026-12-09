@@ -38,8 +38,13 @@ const RULES: &[(&str, &str)] = &[
     ("raw-control", r"<(Switch|Checkbox|Slider|Input)\b"),
 ];
 
+/// The checkout being tested. Read at run time: every worktree shares one
+/// cargo target dir (`.cargo/config.toml`), so a binary built in another
+/// worktree must still scan the sources of the checkout running it.
 fn panel_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    std::env::var_os("CARGO_MANIFEST_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")))
 }
 
 /// Production page sources: `App.tsx`, `shell/` and `modules/`, without tests.
