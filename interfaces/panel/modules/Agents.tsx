@@ -1,9 +1,9 @@
-import { batch, cleanup, effect, horizontalSizeClass, List, Scroll, signal, Text, untracked, View, type JSX } from "nsh";
-import { Button } from "nsh/base";
-import { PaneFrame, NavigationRow, PANEL_NAVIGATION } from "../ui";
+import { batch, cleanup, effect, horizontalSizeClass, List, signal, Text, untracked, View, type JSX } from "nsh";
+import {
+  NavigationRow, PaneFrame, PANEL_NAVIGATION, PANEL_PAGE_BODY, PanelAction, PanelEmpty, PanelSegmented, PanelSelect,
+  PanelStatus, PanelTabs, type SegmentChoice,
+} from "../ui";
 import type { SetWorkbenchSidebarContent } from "../shell/Shell";
-import { PANEL_PAGE_BODY, PanelAction, PanelTabs } from "../shell/panelLook";
-import { SettingsSelect } from "../shell/SettingsSelect";
 import { SettingsBadge } from "../shell/SettingsRows";
 import { type AgentRoute, type AgentTab, type PanelSdk, RpcError } from "../shell/sdk";
 import { AgentFiles } from "./AgentFiles";
@@ -16,6 +16,11 @@ type AgentSummary = { id: string; name: string | null; emoji?: string | null; de
 type Roster = { agents: AgentSummary[] };
 const CATEGORIES = ["All", "Channel", "Standalone"] as const;
 type Category = (typeof CATEGORIES)[number];
+const CATEGORY_CHOICES: SegmentChoice<Category>[] = [
+  { value: "All", label: "All", chinese: "全部" },
+  { value: "Channel", label: "Channel", chinese: "通道" },
+  { value: "Standalone", label: "Standalone", chinese: "独立" },
+];
 type AgentDetail = { definition: AgentDefinition; file_count: number };
 
 function modelLabel(model: AgentDetail["definition"]["model"]) {
@@ -350,21 +355,15 @@ export function Agents(props: {
   const directory = (workbench: boolean) => <View role="navigation" accessibilityLabel={label("智能体目录", "Agent directory")}
     class={`min-w-0 min-h-0 flex flex-col gap-2 p-3 ${workbench ? "flex-1" : `${PANEL_NAVIGATION} ${wide() ? "w-72" : "w-full flex-1"}`}`}>
     <View class="flex-row items-center justify-between gap-2">
-      <Text class="font-semibold text-foreground">{label("智能体", "Agents")}</Text>
-      <PanelAction onPress={() => void refresh()} disabled={controlsLocked()}
-        accessibilityLabel={label("刷新智能体", "Refresh agents")}>
-        <Text>{label("刷新", "Refresh")}</Text>
-      </PanelAction>
+      <Text class="text-sm font-semibold text-foreground">{label("智能体", "Agents")}</Text>
+      <PanelAction tone="quiet" onPress={() => void refresh()} disabled={controlsLocked()}
+        accessibilityLabel={label("刷新智能体", "Refresh agents")} label={label("刷新", "Refresh")} />
     </View>
     <AgentManage action="create" chinese={props.chinese} pending={writesLocked} mutate={mutate} />
     <If when={agents() !== null && bindings() !== null}>
-      <If when={wide()} else={<Scroll horizontal class="shrink-0">
-        <View class="flex-row gap-2">{CATEGORIES.map((kind) => <PanelAction selected={category() === kind}
-          accessibilityState={{ selected: category() === kind }} onPress={() => category.set(kind)}>
-          <Text>{categoryLabel(kind)}</Text>
-        </PanelAction>)}</View>
-      </Scroll>}>
-        <SettingsSelect label={label("智能体分类", "Agent category")} value={category()}
+      <If when={wide()} else={<PanelSegmented label="Agent category" chineseLabel="智能体分类" chinese={props.chinese()}
+        choices={CATEGORY_CHOICES} selected={category()} change={(kind) => category.set(kind)} />}>
+        <PanelSelect label={label("智能体分类", "Agent category")} value={category()}
           items={CATEGORIES.map((kind) => ({ value: kind, title: categoryLabel(kind) }))}
           disabled={false} onChange={(value) => {
             const next = CATEGORIES.find((kind) => kind === value);
@@ -372,24 +371,24 @@ export function Agents(props: {
           }} />
       </If>
     </If>
-    <If when={failed()}><Text class="text-destructive">{label("无法加载智能体目录。", "Agent directory is unavailable.")}</Text></If>
-    <If when={missingAgent()}><Text class="text-muted-foreground">{label("找不到链接中的智能体。", "The linked agent is unavailable.")}</Text></If>
-    <If when={loading() && agents() === null}><Text class="text-muted-foreground">{label("正在加载智能体…", "Loading agents…")}</Text></If>
+    <If when={failed()}><PanelStatus error message={label("无法加载智能体目录。", "Agent directory is unavailable.")} /></If>
+    <If when={missingAgent()}><PanelStatus message={label("找不到链接中的智能体。", "The linked agent is unavailable.")} /></If>
+    <If when={loading() && agents() === null}><PanelStatus message={label("正在加载智能体…", "Loading agents…")} /></If>
     <If when={agents()}>{(rows) => <List each={directoryRows(rows())} keyExtractor={(agent) => agent.id}
-      empty={<Text class="text-muted-foreground">{rows().length ? label("此分类没有智能体", "No agents in this category") : label("没有智能体", "No agents")}</Text>} class="flex-1">
+      empty={<PanelEmpty text={rows().length ? label("此分类没有智能体", "No agents in this category") : label("没有智能体", "No agents")} />} class="flex-1">
       {(agent) => <NavigationRow label={label(`打开智能体 ${agent().name || agent().id}`, `Open agent ${agent().name || agent().id}`)}
         selected={selected()?.id === agent().id} onPress={() => select(agent(), selected()?.id === agent().id ? page() : "overview")}>
-        <If when={agent().emoji}><Text class="shrink-0">{agent().emoji}</Text></If>
-        <Text class="min-w-0 flex-1 truncate text-foreground">{agent().name || agent().id}</Text>
+        <If when={agent().emoji}><Text class="shrink-0 text-sm">{agent().emoji}</Text></If>
+        <Text class="min-w-0 flex-1 truncate text-sm text-foreground">{agent().name || agent().id}</Text>
         <If when={bindings()?.get(agent().id)?.length}><Text class="max-w-20 truncate rounded-(--radius) bg-muted px-1 text-xs text-muted-foreground"
           accessibilityLabel={bindings()?.get(agent().id)?.join(" · ")}>{bindings()?.get(agent().id)?.join(" · ")}</Text></If>
-        <If when={agent().is_default}><Text class="text-amber-500" accessibilityLabel={label("默认智能体", "Default agent")}>★</Text></If>
-        <If when={!wide()}><Text class="text-muted-foreground" accessibilityElementsHidden>›</Text></If>
+        <If when={agent().is_default}><Text class="text-sm text-amber-500" accessibilityLabel={label("默认智能体", "Default agent")}>★</Text></If>
+        <If when={!wide()}><Text class="text-sm text-muted-foreground" accessibilityElementsHidden>›</Text></If>
       </NavigationRow>}
     </List>}</If>
     <If when={agents()}>{(roster) => <View class="mt-auto gap-1 border-t border-border pt-2">
       <Text class="text-sm text-muted-foreground">{label("默认智能体", "Default agent")}</Text>
-      <SettingsSelect label={label("更改默认智能体", "Change default agent")} value={defaultAgent()}
+      <PanelSelect label={label("更改默认智能体", "Change default agent")} value={defaultAgent()}
         placeholder={label("选择", "Choose")} disabled={controlsLocked() || roster().length === 0}
         items={roster().map((item) => ({ value: item.id, title: item.name || item.id }))}
         onChange={(id) => { if (id && id !== defaultAgent()) void mutate({ action: "default", id }); }} />
@@ -403,21 +402,20 @@ export function Agents(props: {
   });
 
   return <View class={PANEL_PAGE_BODY}>
-    <If when={managementError()}><Text class="text-destructive">{managementError()}</Text></If>
+    <If when={managementError()}>{(message) => <PanelStatus error message={message()} />}</If>
     <View class="flex-1 min-h-0 flex-row">
     <If when={!publishedSidebar() && (wide() || !compactDetail())}>{() => directory(false)}</If>
     <Each of={selected() ? [selected()!] : []} key={(agent) => agent.id}>{(agent) => <If when={wide() || compactDetail()}><PaneFrame role="detail" label={label("智能体详情", "Agent details")} testID="agent-detail-pane" class="flex-1 gap-3 p-4">
       <View class="flex-row items-center gap-3">
-        <If when={!wide()}><Button onPress={() => select(null)}><Text>{label("返回目录", "All agents")}</Text></Button></If>
+        <If when={!wide()}><PanelAction tone="quiet" onPress={() => select(null)} label={label("返回目录", "All agents")} /></If>
         <If when={detail()?.definition.identity?.emoji || agent().emoji}>
           <Text class="text-xl">{detail()?.definition.identity?.emoji || agent().emoji}</Text>
         </If>
         <Text class="min-w-0 flex-1 truncate text-lg font-semibold text-foreground">{detail()?.definition.name || agent().name || agent().id}</Text>
         <If when={agent().is_default}><SettingsBadge label={label("★ 默认", "★ Default")} tone="positive" /></If>
         <If when={!wide() && !agent().is_default}>
-          <PanelAction disabled={controlsLocked()} onPress={() => void mutate({ action: "default", id: agent().id })}>
-            <Text>{label("设为默认", "Set default")}</Text>
-          </PanelAction>
+          <PanelAction disabled={controlsLocked()} onPress={() => void mutate({ action: "default", id: agent().id })}
+            label={label("设为默认", "Set default")} />
         </If>
       </View>
       <If when={!agent().is_default}><AgentManage agent={agent()} action="delete" chinese={props.chinese}
@@ -432,24 +430,24 @@ export function Agents(props: {
       <If when={page() === "overview"}>
         <View class="flex-1 min-h-0 gap-2">
           <View class="flex-row flex-wrap gap-2">
-            <Button onPress={() => openSessions(agent())}><Text>{label("智能体会话", "Agent sessions")}</Text></Button>
-            <Button onPress={() => openDashboard(agent(), "jobs")}><Text>{label("智能体计划任务", "Agent scheduled jobs")}</Text></Button>
-            <Button onPress={() => openDashboard(agent(), "trace")}><Text>{label("智能体追踪", "Agent trace")}</Text></Button>
+            <PanelAction onPress={() => openSessions(agent())} label={label("智能体会话", "Agent sessions")} />
+            <PanelAction onPress={() => openDashboard(agent(), "jobs")} label={label("智能体计划任务", "Agent scheduled jobs")} />
+            <PanelAction onPress={() => openDashboard(agent(), "trace")} label={label("智能体追踪", "Agent trace")} />
           </View>
-          <If when={linkError()}>{(message) => <Text class="text-destructive">{message()}</Text>}</If>
+          <If when={linkError()}>{(message) => <PanelStatus error message={message()} />}</If>
           <If when={detail()}>{(record) => <View>
-            <Text class="text-muted-foreground">{record().definition.id}</Text>
-            <Text class="text-muted-foreground">{label(`工作区文件 · ${record().file_count}`, `Workspace files · ${record().file_count}`)}</Text>
+            <Text class="text-sm text-muted-foreground">{record().definition.id}</Text>
+            <Text class="text-sm tabular-nums text-muted-foreground">{label(`工作区文件 · ${record().file_count}`, `Workspace files · ${record().file_count}`)}</Text>
             <If when={record().definition.model}>
-              <Text class="text-muted-foreground">{modelLabel(record().definition.model)}</Text>
+              <Text class="text-sm text-muted-foreground">{modelLabel(record().definition.model)}</Text>
             </If>
           </View>}</If>
           <If when={detailFailed()}>
-            <Text class="text-destructive">{label("无法加载智能体详情。", "Agent details are unavailable.")}</Text>
-            <PanelAction onPress={() => void open(agent())}><Text>{label("重试详情", "Retry details")}</Text></PanelAction>
+            <PanelStatus error message={label("无法加载智能体详情。", "Agent details are unavailable.")} />
+            <PanelAction class="self-start" onPress={() => void open(agent())} label={label("重试详情", "Retry details")} />
           </If>
           <If when={detail() === null && !detailFailed()}>
-            <Text class="text-muted-foreground">{label("正在加载智能体详情…", "Loading agent details…")}</Text>
+            <PanelStatus message={label("正在加载智能体详情…", "Loading agent details…")} />
           </If>
           <Each of={detail()?.definition.id === agent().id ? [detail()!.definition] : []} key={(definition) => definition.id}>
             {(definition) => <View class="flex-1 min-h-0">

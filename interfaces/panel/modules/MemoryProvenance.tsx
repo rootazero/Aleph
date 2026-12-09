@@ -1,6 +1,6 @@
 import { cleanup, signal, Text, View } from "nsh";
-import { Button } from "nsh/base";
 import type { PanelSdk } from "../shell/sdk";
+import { PanelAction, PanelStatus } from "../ui";
 
 type TraceKind = "note" | "raw";
 type Trace = {
@@ -60,34 +60,35 @@ export function MemoryProvenance(props: { sdk: PanelSdk; agentId: string; target
   }
 
   return <View class="gap-2">
-    <Button class="self-start" onPress={toggle}><Text>{open() ? `Hide ${noun()}` : `Show ${noun()}`}</Text></Button>
+    <PanelAction tone="quiet" class="self-start" onPress={toggle} expanded={open()}
+      label={open() ? `Hide ${noun()}` : `Show ${noun()}`} />
     <If when={open()}>
-      <If when={busy()}><Text class="text-muted-foreground">Loading {noun()}…</Text></If>
-      <If when={failed()}><Text class="text-destructive">Unable to read {noun()}.</Text></If>
+      <If when={busy()}><PanelStatus message={`Loading ${noun()}…`} /></If>
+      <If when={failed()}><PanelStatus error message={`Unable to read ${noun()}.`} /></If>
       <If when={trace()}>{(data) => <View class="gap-2">
         <If when={props.kind === "raw" && data().notes.length > 0}>
-          <Text class="text-muted-foreground">Citing notes</Text>
-          <Each of={data().notes} key={(note) => note}>{(note) => <Text class="text-foreground">{note()}</Text>}</Each>
+          <Text class="text-xs text-muted-foreground">Citing notes</Text>
+          <Each of={data().notes} key={(note) => note}>{(note) => <Text class="text-sm text-foreground">{note()}</Text>}</Each>
         </If>
         <If when={(props.kind === "note" || !data().notes.length) && !data().note_sources?.length && !data().facts?.length && !data().evidence.length && !data().truncated && !data().incomplete}>
-          <Text class="text-muted-foreground">No recorded sources.</Text>
+          <PanelStatus message="No recorded sources." />
         </If>
         <Each of={data().note_sources ?? []} key={(row) => JSON.stringify([row.note_path, row.source_path])}>{(row) => <View>
-          <Text class="text-foreground">{row().source_path}</Text>
-          <Text class="text-muted-foreground">{row().note_path} · {sourceStatus[row().status]}</Text>
+          <Text class="text-sm text-foreground">{row().source_path}</Text>
+          <Text class="text-xs text-muted-foreground">{row().note_path} · {sourceStatus[row().status]}</Text>
         </View>}</Each>
         <Each of={data().facts ?? []} key={(row) => JSON.stringify([row.note_path, row.fact_idx])}>{(row) => <View>
-          <Text class="text-foreground">{row().text}</Text>
-          <Text class="text-muted-foreground">{row().origin.replaceAll("_", " ")}{row().inferred && row().origin !== "inferred" ? " · inferred" : ""}</Text>
-          <If when={row().source_id}><Text class="text-muted-foreground">{row().source_id}</Text></If>
+          <Text class="text-sm text-foreground">{row().text}</Text>
+          <Text class="text-xs text-muted-foreground">{row().origin.replaceAll("_", " ")}{row().inferred && row().origin !== "inferred" ? " · inferred" : ""}</Text>
+          <If when={row().source_id}><Text class="text-xs text-muted-foreground">{row().source_id}</Text></If>
         </View>}</Each>
         <Each of={data().evidence} key={(row) => JSON.stringify([row.raw_id, row.via_note, row.via_session])}>{(row) => <View>
-          <Text class="text-muted-foreground">{row().raw_id}</Text>
-          <If when={row().via_note ?? row().via_session}><Text class="text-muted-foreground">{row().via_note ?? row().via_session}</Text></If>
-          <Text class="text-foreground">{row().pruned ? "Evidence was pruned." : row().content ?? "Evidence is unavailable."}</Text>
+          <Text class="text-xs text-muted-foreground">{row().raw_id}</Text>
+          <If when={row().via_note ?? row().via_session}><Text class="text-xs text-muted-foreground">{row().via_note ?? row().via_session}</Text></If>
+          <Text class="text-sm text-foreground">{row().pruned ? "Evidence was pruned." : row().content ?? "Evidence is unavailable."}</Text>
         </View>}</Each>
-        <If when={data().truncated}><Text class="text-muted-foreground">Trace limit reached.</Text></If>
-        <If when={data().incomplete}><Text class="text-muted-foreground">Some recorded sources are unavailable.</Text></If>
+        <If when={data().truncated}><PanelStatus message="Trace limit reached." /></If>
+        <If when={data().incomplete}><PanelStatus message="Some recorded sources are unavailable." /></If>
       </View>}</If>
     </If>
   </View>;
