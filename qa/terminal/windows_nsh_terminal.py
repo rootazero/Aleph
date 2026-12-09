@@ -46,8 +46,8 @@ def replay(shell, root, env, port, operator, observer, out):
             window = until(lambda: next((candidate for candidate in desktop.windows(process=child.pid)
                                          if candidate.window_text() == 'Aleph'), None),
                            'Win32 NSH shell', timeout=45)
-            labels = {'Open Terminal': '打开终端', 'Close workspace': '关闭工作区', 'Open workspace': '打开工作区',
-                      'Artifacts': '制品', 'No recent conversation files.': '没有最近的对话文件。'}
+            labels = {'Open Terminal': '打开终端', 'New terminal': '新建终端', 'Terminal input': '终端输入',
+                      'Close workspace': '关闭工作区', 'Open workspace': '打开工作区'}
 
             def find(name, control_type=None):
                 candidates = {name, labels.get(name, name)}
@@ -67,6 +67,8 @@ def replay(shell, root, env, port, operator, observer, out):
             settings['pair_desktop'](window, operator, wait, click, find)
             click('Aleph Hub')
             click('Open Terminal')
+            terminal_tab = wait('Open Terminal').rectangle()
+            new_terminal = wait('New terminal').rectangle()
             click('New terminal')
 
             def ready_input():
@@ -74,6 +76,8 @@ def replay(shell, root, env, port, operator, observer, out):
                 return edit if edit and edit.is_enabled() else None
 
             editor = until(ready_input, 'enabled native Terminal input')
+            assert new_terminal.top >= terminal_tab.bottom and new_terminal.right <= editor.rectangle().left
+            assert not find('Close workspace') and not find('Open workspace')
             point = editor.rectangle().mid_point()
             handles = []
             win32gui.EnumChildWindows(window.handle, lambda handle, _: handles.append(handle) or True, None)
@@ -99,12 +103,8 @@ def replay(shell, root, env, port, operator, observer, out):
             win32gui.PostMessage(panel, win32con.WM_KEYUP, win32con.VK_RETURN, 0xC01C0001)
             until(lambda: editor.iface_value.CurrentValue == '', 'native Terminal command submitted')
             asyncio.run(observe_output(port, observer))
-            if not find('Close workspace'):
-                click('Open workspace')
-            click('Artifacts')
-            wait('No recent conversation files.')
             (out / 'desktop.json').write_text(json.dumps({
-                'host': 'win32-nsh', 'transport': 'paired-loopback', 'terminal_input': True, 'workspace': True,
+                'host': 'win32-nsh', 'transport': 'paired-loopback', 'terminal_input': True, 'terminal_layout': 'sidebar',
             }), encoding='utf-8')
         finally:
             settings['stop'](child)

@@ -9,7 +9,6 @@ import { Agents } from "../modules/Agents";
 import { Capabilities } from "../modules/Capabilities";
 import type { DraftFile } from "../modules/chat/draftAttachments";
 import { Chat } from "../modules/Chat";
-import type { TeamConversation } from "../modules/chat/TeamConversation";
 import { createExecutionApprovals } from "../modules/chat/ExecutionApprovals";
 import { MemoryNebula } from "../modules/MemoryNebula";
 import { createMemoryBatchScopes } from "../modules/MemoryVault";
@@ -37,7 +36,6 @@ import { SettingsSidebar } from "./SettingsSidebar";
 import type { FilterFocusRegistration } from "./ListFilter";
 import { isSettingsSection, type SettingsSection } from "./settingsSections";
 import { ChatSidebar, type ChatSidebarContent } from "./ChatSidebar";
-import { PanelRightWorkspace } from "./PanelRightWorkspace";
 import { createLocalRestart, type LocalRestart, LocalRestartNotice } from "./localRestart";
 import { Sidebar, SidebarModules } from "./Sidebar";
 import { MoreDrawer } from "./MoreDrawer";
@@ -48,6 +46,7 @@ import { localizedTabLabel, tabLabel, type LayoutSave, type PanelTab, type Panel
 const INITIAL: ConnectionState = { state: "connecting", endpoint: "", subject: null, pairing: false };
 const OVERVIEW = "aleph:overview";
 const CHAT = "aleph:chat";
+const TERMINAL = "aleph:terminal";
 const NATIVE_DESKTOP = platform.os === "macos" || platform.os === "windows" || platform.os === "linux";
 
 export type SetWorkbenchSidebarContent = (render: (() => JSX.Element) | null) => void;
@@ -163,8 +162,6 @@ export function Shell() {
   const eventListeners = new Set<(event: PanelEvent) => void>();
   // Keep only the last confirmed identity, never a cache of previous identities.
   const intents = new Map<string, Intent>();
-  const rememberedChatKey = signal<string | null>(null);
-  const rememberedTeam = signal<TeamConversation | null>(null);
   let identity: { endpoint: string; subject: string } | null = null;
   let workspaceEditor = createWorkspaceEditor();
   let generationRecovery: GenerationDraftRecovery = { current: null };
@@ -181,8 +178,6 @@ export function Shell() {
   const clearContinuity = () => {
     reembed.clear();
     intents.clear();
-    rememberedChatKey.set(null);
-    rememberedTeam.set(null);
     observationPositions.clear();
     chatComposers.clear();
     composerSettlements.clear();
@@ -428,10 +423,6 @@ export function Shell() {
           // A section intent is consumable only when Overview is actually visible.
           if (settingsOpen() || !mounted().some((item) => item.slot.key === OVERVIEW)) intents.set(key, intent);
         } else intents.set(key, intent);
-        if (key === CHAT) {
-          const sessionKey = intents.get(CHAT)?.session_key;
-          rememberedChatKey.set(typeof sessionKey === "string" ? sessionKey : null);
-        }
       }
       view.set(next);
       if (next.stored !== current.stored) saveLayout(storageKey, next.stored);
@@ -464,7 +455,6 @@ export function Shell() {
     },
     rememberChat(sessionKey) {
       if (connection().state !== "connected") return false;
-      rememberedChatKey.set(sessionKey);
       if (sessionKey === null) intents.delete("aleph:chat");
       else if (intents.get("aleph:chat")?.session_key !== sessionKey) {
         intents.set("aleph:chat", { session_key: sessionKey });
@@ -668,12 +658,6 @@ export function Shell() {
     const current = prefs();
     if (!current || current.workspaceWidth === width) return;
     keepPrefs(PanelModel.setWorkspaceWidth(current.stored, width));
-  };
-  const changeRightWorkspaceSlot = (slot: string) => {
-    const current = prefs();
-    if (!current || current.rightWorkspaceSlot === slot) return;
-    const stored = PanelModel.setRightWorkspaceSlot(current.stored, slot);
-    if (stored) keepPrefs(stored);
   };
   const changeTypingSpeed = (speed: number) => {
     const current = prefs();
@@ -986,6 +970,8 @@ export function Shell() {
     const content = workbenchSidebarContent();
     return content?.mountKey === mounted()[0]?.key ? content : null;
   };
+  const terminalSelected = () => !settingsOpen() && view()?.layout.active === TERMINAL;
+  const terminalSidebar = () => terminalSelected() ? activeModuleSidebar()?.render ?? null : null;
   const desktopChatControls = {
     chinese,
     showSidebar: chatSidebarOpen,
@@ -1028,10 +1014,11 @@ export function Shell() {
               openAlerts={() => showPhoneOverlay("alerts")} pendingApprovals={phoneApprovalCount} alertCount={() => alerts().length}
               runningSessions={runningSessions()} connected={connection().state === "connected"}>
               <If when={settingsOpen()} else={
-                <If when={activeModuleSidebar()} else={
+                <If when={terminalSelected() ? null : activeModuleSidebar()} else={
                   <If when={!dashboardSelected()}>
                     <SidebarModules view={view} settingsOpen={settingsOpen} compact={() => false}
-                      density={() => current().density} chinese={chinese} onOpen={openModule} registerFilterFocus={navigationFilter} />
+                      density={() => current().density} chinese={chinese} onOpen={openModule} registerFilterFocus={navigationFilter}
+                      activeChildren={terminalSidebar} />
                   </If>
                 }>
                   {(content) => content().render()}
@@ -1049,6 +1036,7 @@ export function Shell() {
               settingsOpen={settingsOpen}
               compact={() => horizontalSizeClass() === "compact"}
               hideModules={dashboardSelected}
+              activeChildren={terminalSidebar}
               density={() => current().density}
               chinese={chinese}
               onOpen={openModule}
@@ -1090,7 +1078,6 @@ export function Shell() {
                           clearTraceAlerts={() => traceWarnings.set([])}
                           appearance={() => prefs()?.appearance} diffViewMode={() => prefs()?.diffViewMode ?? "auto"}
                           workspaceWidth={() => prefs()?.workspaceWidth ?? null} changeWorkspaceWidth={changeWorkspaceWidth}
-                          rightWorkspaceSlot={() => prefs()?.rightWorkspaceSlot ?? null} changeRightWorkspaceSlot={changeRightWorkspaceSlot}
                           typingSpeed={typingSpeed} registerFilterFocus={moduleFilter}
                           fontFactor={() => prefs()?.fontFactor ?? 1} route={webRoute} setReaderMode={(active) => readerMode.set(active)}
                           navigateAgent={platform.os === "web" && host.available() ? navigateWeb : undefined}
@@ -1101,11 +1088,9 @@ export function Shell() {
                           }}
                           createRoomSdk={(room) => createSdk("aleph:chat", item().generation, access, room)}
                           memoryBatchScopes={identity ? memoryBatchScopes : createMemoryBatchScopes()}
-                          setSidebarContent={NATIVE_DESKTOP || item().slot.key === OVERVIEW ? setSidebarContent : undefined}
+                          setSidebarContent={NATIVE_DESKTOP || item().slot.key === OVERVIEW || item().slot.key === TERMINAL ? setSidebarContent : undefined}
                           openMemorySettings={() => selectSettingsSection("memory")}
                           localRestart={localRestart} reconnect={reconnect} disconnect={disconnect}
-                          conversationKey={() => rememberedChatKey()} clearConversationKey={() => access.rememberChat(null)}
-                          team={() => rememberedTeam()} rememberTeam={rememberedTeam.set}
                           canvasIntent={() => {
                             const intent = intents.get(CHAT);
                             return typeof intent?.canvas_id === "string" ? intent.canvas_id : null;
@@ -1204,8 +1189,6 @@ function ModuleSlot(props: {
   appearance: () => Prefs["appearance"] | undefined;
   diffViewMode: () => Prefs["diffViewMode"];
   workspaceWidth: () => number | null;
-  rightWorkspaceSlot: () => string | null;
-  changeRightWorkspaceSlot: (slot: string) => void;
   changeWorkspaceWidth: (width: number | null) => void;
   typingSpeed: () => number;
   fontFactor: () => number;
@@ -1215,10 +1198,6 @@ function ModuleSlot(props: {
   desktopChat?: Parameters<typeof Chat>[0]["desktop"];
   chatAvailable: () => boolean;
   createRoomSdk: (room: ProjectRoom) => PanelSdk;
-  conversationKey: () => string | null;
-  clearConversationKey: () => void;
-  team: () => TeamConversation | null;
-  rememberTeam: (team: TeamConversation | null) => void;
   canvasIntent: () => string | null;
   localRestart: LocalRestart;
   reconnect: () => void;
@@ -1256,7 +1235,7 @@ function ModuleSlot(props: {
       return <Chat sdk={sdk} chinese={props.chinese} desktop={props.desktopChat} setReaderMode={props.setReaderMode}
         voiceAvailable={voiceAvailable} diffViewMode={props.diffViewMode} typingSpeed={props.typingSpeed} registerFilterFocus={props.registerFilterFocus}
         workspaceWidth={props.workspaceWidth} changeWorkspaceWidth={props.changeWorkspaceWidth}
-        fontFactor={props.fontFactor} rememberTeam={props.rememberTeam} canvasRoute={() => {
+        fontFactor={props.fontFactor} canvasRoute={() => {
         const route = props.route();
         return route && "canvas" in route ? route.canvas : props.canvasIntent();
       }} showPixelCompanion={() => props.appearance()?.pixelCompanion !== "off"} />;
@@ -1279,15 +1258,8 @@ function ModuleSlot(props: {
             workspaceWidth={props.workspaceWidth} changeWorkspaceWidth={props.changeWorkspaceWidth}
             fontFactor={props.fontFactor} showPixelCompanion={() => props.appearance()?.pixelCompanion !== "off"} />;
         }} />);
-    case "aleph:terminal":
-      return <PanelRightWorkspace sdk={sdk} chinese={props.chinese}
-        conversationKey={props.conversationKey} team={props.team} clearConversationKey={props.clearConversationKey}
-        clearTeam={() => props.rememberTeam(null)}
-        width={props.workspaceWidth} changeWidth={props.changeWorkspaceWidth}
-        preferredSlot={props.rightWorkspaceSlot} changeSlot={props.changeRightWorkspaceSlot}
-        tabs={() => props.tabs}>
-        {workspace(<Terminal sdk={sdk} chinese={props.chinese} />)}
-      </PanelRightWorkspace>;
+    case TERMINAL:
+      return workspace(<Terminal sdk={sdk} chinese={props.chinese} setSidebarContent={props.setSidebarContent} />);
     case "aleph:voice":
       return <Voice sdk={sdk} />;
     case "aleph:capabilities":

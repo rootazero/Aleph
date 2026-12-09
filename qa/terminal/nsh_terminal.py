@@ -31,7 +31,8 @@ def main():
     parser.add_argument('--bookmark', action='store_true')
     parser.add_argument('--bundled', action='store_true', help='Serve assets embedded in the packaged Core')
     parser.add_argument('--benchmark', action='store_true', help='Measure repeated input and a 160-line PTY burst')
-    parser.add_argument('--workspace', action='store_true', help='Replay the restored right workspace')
+    parser.add_argument('--extended-input', '--workspace', dest='extended_input', action='store_true',
+                        help='Replay clipboard paste and rapid input edits')
     parser.add_argument('--windows-shell', type=Path, help='Replay the native Win32 NSH app through paired loopback')
     parser.add_argument('--font-size', type=int, choices=range(6, 97), metavar='6–96',
                         help='Verify the Core font setting in the live terminal')
@@ -71,7 +72,7 @@ def main():
             gateway = Gateway(server, root, env, port, gateway_log)
             proxy = None
             fixture = {'origin': f'http://127.0.0.1:{port}', 'width': args.width,
-                       'bookmark': args.bookmark, 'benchmark': args.benchmark, 'workspace': args.workspace,
+                       'bookmark': args.bookmark, 'benchmark': args.benchmark, 'extendedInput': args.extended_input,
                        'fontSize': args.font_size}
             if args.bundled:
                 wasm, = web.glob('nsh.*.wasm')
