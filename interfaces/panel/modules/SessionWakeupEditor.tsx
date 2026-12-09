@@ -5,8 +5,9 @@
 // decides whether a trigger is legal. A refused request is reported as such
 // instead of being retried with a different guess.
 import { cleanup, computed, Scroll, signal, Text, View } from "nsh";
-import { Button, Input, Radio, RadioGroup } from "nsh/base";
+import { Radio, RadioGroup } from "nsh/base";
 import { type PanelSdk, RpcError } from "../shell/sdk";
+import { PanelAction, PanelField, PanelHeading, PanelInput, PanelStatus } from "../ui";
 import { newIdempotencyKey } from "./chatIdempotency";
 import {
   durationInput,
@@ -157,76 +158,83 @@ export function SessionWakeupEditor(props: {
   const sessionLabel = (entry: WakeupSession) => sessionLabels().get(entry.key) ?? entry.key;
 
   return <View class="flex-1 gap-3 p-4">
-    <Text class="font-semibold text-foreground">{existing ? "Edit session wakeup" : "New session wakeup"}</Text>
+    <PanelHeading level={2}>{existing ? "Edit session wakeup" : "New session wakeup"}</PanelHeading>
     <Scroll class="flex-1" scrollbar>
       <View class="gap-3">
-        <Text class="text-foreground">Target session</Text>
+        <Text class="text-sm font-medium text-foreground">Target session</Text>
         <If when={!existing}>
           <If when={props.sessions.length === 0}>
-            <Text class="text-muted-foreground">No sessions are available for a wakeup.</Text>
+            <PanelStatus message="No sessions are available for a wakeup." />
           </If>
           <RadioGroup accessibilityLabel="Wakeup session" class="flex-row flex-wrap gap-2">
             <Each of={props.sessions} key={(entry) => entry.key}>
               {(entry) => <Radio accessibilityLabel={`Wakeup session ${sessionLabel(entry())}`}
                 checked={session() === entry().key} disabled={locked()}
                 onChange={({ checked }) => { if (checked) session.set(entry().key); }}>
-                <Text>{sessionLabel(entry())}</Text>
+                <Text class="text-sm text-foreground">{sessionLabel(entry())}</Text>
               </Radio>}
             </Each>
           </RadioGroup>
         </If>
         <If when={existing}>
-          <Text class="text-foreground">{sessionIdOf(existing) || "unknown session"}</Text>
+          <Text class="text-sm text-foreground">{sessionIdOf(existing) || "unknown session"}</Text>
         </If>
-        <Text class="text-foreground">Prompt</Text>
-        <Input accessibilityLabel="Session wakeup prompt" multiline value={prompt()} disabled={locked()}
-          onChange={({ value }) => prompt.set(value)} />
-        <Text class="text-foreground">Trigger</Text>
-        <If when={linkedTrigger}><Text class="text-foreground">{triggerLabel(trigger)}</Text></If>
+        <PanelField label="Prompt">
+          <PanelInput accessibilityLabel="Session wakeup prompt" multiline value={prompt()} disabled={locked()}
+            onChange={({ value }) => prompt.set(value)} />
+        </PanelField>
+        <Text class="text-sm font-medium text-foreground">Trigger</Text>
+        <If when={linkedTrigger}><Text class="text-sm text-foreground">{triggerLabel(trigger)}</Text></If>
         <If when={!linkedTrigger}>
         <RadioGroup accessibilityLabel="Wakeup trigger kind" class="flex-row flex-wrap gap-2">
           <Each of={TRIGGERS} key={(option) => option.kind}>
             {(option) => <Radio accessibilityLabel={option().label} checked={kind() === option().kind} disabled={locked()}
               onChange={({ checked }) => { if (checked) kind.set(option().kind); }}>
-              <Text>{option().label}</Text>
+              <Text class="text-sm text-foreground">{option().label}</Text>
             </Radio>}
           </Each>
         </RadioGroup>
         <If when={kind() === "fixed"}>
-          <Text class="text-muted-foreground">Interval such as 30s, 5m, or 2h</Text>
-          <Input accessibilityLabel="Wakeup interval" value={interval()} disabled={locked()}
-            onChange={({ value }) => interval.set(value)} />
+          <PanelField label="Interval" help="Interval such as 30s, 5m, or 2h">
+            <PanelInput accessibilityLabel="Wakeup interval" value={interval()} disabled={locked()}
+              onChange={({ value }) => interval.set(value)} />
+          </PanelField>
         </If>
         <If when={kind() === "calendar"}>
-          <Text class="text-muted-foreground">Calendar expression</Text>
-          <Input accessibilityLabel="Wakeup calendar expression" value={cron()} disabled={locked()}
-            onChange={({ value }) => cron.set(value)} />
-          <Text class="text-muted-foreground">Time zone, such as Europe/Berlin</Text>
-          <Input accessibilityLabel="Wakeup calendar time zone" value={timezone()} disabled={locked()}
-            onChange={({ value }) => timezone.set(value)} />
+          <PanelField label="Calendar expression">
+            <PanelInput accessibilityLabel="Wakeup calendar expression" value={cron()} disabled={locked()}
+              onChange={({ value }) => cron.set(value)} />
+          </PanelField>
+          <PanelField label="Time zone" help="Time zone, such as Europe/Berlin">
+            <PanelInput accessibilityLabel="Wakeup calendar time zone" value={timezone()} disabled={locked()}
+              onChange={({ value }) => timezone.set(value)} />
+          </PanelField>
         </If>
         <If when={kind() === "event"}>
-          <Text class="text-muted-foreground">Wake when a coordination task settles</Text>
-          <Text class="text-muted-foreground">Coordination task ID</Text>
-          <Input accessibilityLabel="Wakeup event id" value={eventId()} disabled={locked()}
-            onChange={({ value }) => eventId.set(value)} />
+          <PanelField label="Coordination task ID" help="Wake when a coordination task settles">
+            <PanelInput accessibilityLabel="Wakeup event id" value={eventId()} disabled={locked()}
+              onChange={({ value }) => eventId.set(value)} />
+          </PanelField>
         </If>
         </If>
-        <Text class="text-foreground">Timeout in minutes</Text>
-        <Input accessibilityLabel="Wakeup timeout minutes" value={timeoutMinutes()} disabled={locked()}
-          onChange={({ value }) => timeoutMinutes.set(value)} />
-        <Text class="text-foreground">Iteration limit</Text>
-        <Input accessibilityLabel="Wakeup iteration limit" value={maxIterations()} disabled={locked()}
-          onChange={({ value }) => maxIterations.set(value)} />
-        <Text class="text-foreground">Token budget</Text>
-        <Input accessibilityLabel="Wakeup token budget" value={tokenBudget()} disabled={locked()}
-          onChange={({ value }) => tokenBudget.set(value)} />
-        <If when={error()}><Text class="text-destructive">{error()}</Text></If>
+        <PanelField label="Timeout in minutes">
+          <PanelInput accessibilityLabel="Wakeup timeout minutes" value={timeoutMinutes()} disabled={locked()}
+            onChange={({ value }) => timeoutMinutes.set(value)} />
+        </PanelField>
+        <PanelField label="Iteration limit">
+          <PanelInput accessibilityLabel="Wakeup iteration limit" value={maxIterations()} disabled={locked()}
+            onChange={({ value }) => maxIterations.set(value)} />
+        </PanelField>
+        <PanelField label="Token budget">
+          <PanelInput accessibilityLabel="Wakeup token budget" value={tokenBudget()} disabled={locked()}
+            onChange={({ value }) => tokenBudget.set(value)} />
+        </PanelField>
+        <If when={error()}>{(message) => <PanelStatus error message={message()} />}</If>
         <View class="flex-row flex-wrap gap-2">
-          <Button onPress={() => props.onCancel(uncertain())} disabled={saving()}><Text>Return to session wakeups</Text></Button>
-          <Button onPress={() => void save()} disabled={locked()}>
-            <Text>{existing ? "Save session wakeup" : "Create session wakeup"}</Text>
-          </Button>
+          <PanelAction tone="quiet" label="Return to session wakeups"
+            onPress={() => props.onCancel(uncertain())} disabled={saving()} />
+          <PanelAction tone="primary" label={existing ? "Save session wakeup" : "Create session wakeup"}
+            busy={saving()} onPress={() => void save()} disabled={locked()} />
         </View>
       </View>
     </Scroll>

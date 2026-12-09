@@ -1,20 +1,16 @@
 # What is left to migrate to interfaces/panel/ui: `rule path count`, exact (tests/style_guard.rs).
 # Lower a count when a page moves to the kit; never raise one.
 arbitrary-text modules/BrowserViewer.tsx 1
-bordered-box modules/AgentTrace.tsx 1
 bordered-box modules/Chat.tsx 3
-bordered-box modules/CuratedMemory.tsx 1
 bordered-box modules/Extensions.tsx 1
 bordered-box modules/Heartbeat.tsx 2
 bordered-box modules/HeartbeatEditor.tsx 1
-bordered-box modules/MemoryNebula.tsx 6
-bordered-box modules/MemoryWriteLedger.tsx 1
-bordered-box modules/NebulaCanvas.tsx 1
+bordered-box modules/MemoryNebula.tsx 3
 bordered-box modules/ProjectBoard.tsx 1
 bordered-box modules/ProjectChannels.tsx 2
 bordered-box modules/ScheduledJobEditor.tsx 3
 bordered-box modules/ScheduledJobs.tsx 3
-bordered-box modules/Sessions.tsx 3
+bordered-box modules/Sessions.tsx 2
 bordered-box modules/TeamHistory.tsx 1
 bordered-box modules/Terminal.tsx 1
 bordered-box modules/Voice.tsx 4
@@ -53,10 +49,6 @@ bordered-box shell/SettingsAppearance.tsx 1
 bordered-box shell/TelecomApprovals.tsx 1
 bordered-box shell/panelLook.tsx 1
 legacy-constant modules/AgentFiles.tsx 4
-legacy-constant modules/AgentLinks.tsx 9
-legacy-constant modules/AgentManage.tsx 6
-legacy-constant modules/AgentSettings.tsx 10
-legacy-constant modules/Agents.tsx 4
 legacy-constant modules/Capabilities.tsx 2
 legacy-constant modules/Chat.tsx 13
 legacy-constant modules/DashboardActivity.tsx 5
@@ -64,8 +56,6 @@ legacy-constant modules/DashboardMetrics.tsx 4
 legacy-constant modules/DashboardScheduledActivity.tsx 4
 legacy-constant modules/GatewayLogs.tsx 6
 legacy-constant modules/Heartbeat.tsx 3
-legacy-constant modules/MemoryExport.tsx 2
-legacy-constant modules/MemoryNebula.tsx 3
 legacy-constant modules/Overview.tsx 7
 legacy-constant modules/ProjectWorkspace.tsx 3
 legacy-constant modules/Projects.tsx 3
@@ -73,9 +63,6 @@ legacy-constant modules/Runtimes.tsx 2
 legacy-constant modules/ScheduledJobEditor.tsx 3
 legacy-constant modules/ScheduledJobs.tsx 5
 legacy-constant modules/ScheduledTaskWorkspace.tsx 2
-legacy-constant modules/SessionWakeups.tsx 3
-legacy-constant modules/Sessions.tsx 4
-legacy-constant modules/Subagents.tsx 2
 legacy-constant modules/TeamBoard.tsx 6
 legacy-constant modules/TeamDetails.tsx 4
 legacy-constant modules/TeamDirectory.tsx 9
@@ -123,9 +110,6 @@ legacy-constant shell/SettingsSelect.tsx 1
 legacy-constant shell/TerminalSettings.tsx 7
 legacy-constant shell/localRestart.tsx 7
 legacy-constant shell/panelLook.tsx 2
-raw-button-style modules/MemoryNebula.tsx 1
-raw-button-style modules/Sessions.tsx 3
-raw-button-style modules/Subagents.tsx 1
 raw-button-style modules/TeamHistory.tsx 1
 raw-button-style modules/UsageMetrics.tsx 1
 raw-button-style modules/Voice.tsx 5
@@ -138,19 +122,12 @@ raw-button-style modules/chat/TranscriptList.tsx 3
 raw-button-style shell/GatewayChannels.tsx 1
 raw-button-style shell/GatewayMcp.tsx 1
 raw-button-style shell/GatewaySkills.tsx 1
-raw-button-style shell/MemoryDiagnostics.tsx 1
-raw-control modules/AgentSettings.tsx 1
 raw-control modules/AgentSkills.tsx 1
-raw-control modules/AgentTrace.tsx 1
 raw-control modules/Chat.tsx 1
-raw-control modules/CuratedMemory.tsx 1
 raw-control modules/Extensions.tsx 2
-raw-control modules/MemoryNebula.tsx 1
 raw-control modules/ProjectChannels.tsx 3
 raw-control modules/ProjectWorkspaceSettings.tsx 1
 raw-control modules/ScheduledJobEditor.tsx 3
-raw-control modules/SessionWakeupEditor.tsx 8
-raw-control modules/Sessions.tsx 1
 raw-control modules/TeamTaskActivity.tsx 1
 raw-control modules/Terminal.tsx 1
 raw-control modules/chat/BrowserWorkspace.tsx 1
@@ -179,7 +156,6 @@ raw-control shell/GatewaySearch.tsx 2
 raw-control shell/GatewaySkills.tsx 2
 raw-control shell/GenerationSettingsControls.tsx 2
 raw-control shell/ListFilter.tsx 1
-raw-control shell/MemoryDiagnostics.tsx 2
 raw-control shell/PairingForm.tsx 2
 raw-control shell/ProviderModelOverrides.tsx 3
 raw-control shell/SessionArchive.tsx 4
