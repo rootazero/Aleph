@@ -246,14 +246,16 @@ impl HarnessRunner for AgentHarnessRunner {
         };
         let snapshot_model = snapshot_model_pair(binding.directive, recovery_hint);
 
-        // Stage J-pre: wrap the root provider with MeteringProvider so every
-        // LLM call emits a LoopTraceEvent::ProviderUsage event labelled with
-        // the agent that actually spent the tokens.
+        let usage_sink = Arc::new(super::run_usage::RunUsageSink {
+            usage: Default::default(),
+            next: trace_sink.clone(),
+        });
+        // Root settlements feed both the existing trace and the run outcome.
         let llm: Arc<dyn crate::providers::AiProvider> = Arc::new(
             // rust-doctor-disable-next-line excessive-clone
             crate::providers::MeteringProvider::new(
                 binding.transport,
-                trace_sink.clone(),
+                Some(usage_sink.clone()),
                 spec.agent.clone(),
             ),
         );
@@ -496,7 +498,7 @@ impl HarnessRunner for AgentHarnessRunner {
                         Arc::new(crate::providers::MeteringProvider::new(
                             cheap,
                             // rust-doctor-disable-next-line excessive-clone
-                            trace_sink.clone(),
+                            Some(usage_sink.clone()),
                             format!("compactor:{}", spec.agent),
                         ));
                     compactor_inner = compactor_inner.with_cheap_provider(Some(metered_cheap));
@@ -1020,24 +1022,31 @@ impl HarnessRunner for AgentHarnessRunner {
                 Some(final_text.as_str())
             },
         );
-        let token_breakdown = harness.token_breakdown();
-        // Cost task: best-effort estimate against the static price table.
-        // `None` when the run produced no tokens (no LLM call observed) —
-        // the renderer treats `None` and `Unknown` differently (None ==
-        // "did not attempt"; Unknown == "attempted, no rate").
-        // Cost + gauge both key off `gauge_model` / `context_window`, resolved
-        // once pre-loop (see the Step 3 block above) so per-turn gauge events
-        // and this terminal outcome carry the same denominator.
-        let estimated_cost =
-            if token_breakdown == crate::orchestrator::dispatch::TokenBreakdown::default() {
-                None
+        let (token_breakdown, estimated_cost, cost_coverage, serving_provider, serving_model) = {
+            let usage = usage_sink
+                .usage
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let estimate = usage.estimate();
+            if estimate.is_some() {
+                (
+                    usage.tokens.clone(),
+                    estimate,
+                    Some(usage.cost.clone()),
+                    usage.provider.clone(),
+                    usage.model.clone().unwrap_or(gauge_model),
+                )
             } else {
-                Some(crate::pricing::estimate(
-                    &cost_provider,
-                    &gauge_model,
-                    &token_breakdown,
-                ))
-            };
+                (
+                    harness.token_breakdown(),
+                    None,
+                    None,
+                    cost_provider,
+                    gauge_model,
+                )
+            }
+        };
+        let context_window = self.bound_context_window(&serving_model, &serving_provider);
         // Gauge numerator: the current occupancy snapshot from the harness's
         // last LLM call. `context_tokens` is 0 when no call ran, so the panel
         // self-hides the gauge.
@@ -1046,19 +1055,18 @@ impl HarnessRunner for AgentHarnessRunner {
             final_text,
             iterations,
             tool_calls_made,
-            total_tokens: u32::try_from(harness.total_tokens()).unwrap_or(u32::MAX),
+            total_tokens: u32::try_from(token_breakdown.total()).unwrap_or(u32::MAX),
             hit_limit: terminate_reason.is_hit_limit(),
             terminate_reason,
             duration_ms: harness.duration_ms(),
             token_breakdown,
             tool_timeline: harness.tool_timeline(),
             estimated_cost,
+            cost_coverage,
             context_tokens,
             context_window,
-            // Same pair the cost estimate above is keyed on — resolved once
-            // pre-loop, never the FailoverProvider wrapper name.
-            serving_model: Some(gauge_model),
-            serving_provider: Some(cost_provider),
+            serving_model: Some(serving_model),
+            serving_provider: Some(serving_provider),
             // Owner runs never offer `request_private_lookup`.
             private_lookup: None,
         };

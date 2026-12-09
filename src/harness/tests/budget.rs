@@ -820,7 +820,8 @@ const BUDGETED: [&str; 12] = [
 /// metrics and shares the two Act cancellation messages. The same 12 files
 /// now measure 5085 lines.
 /// Stage 5 removes concrete backend references from protected input handling.
-const CEILING: usize = 5083;
+/// Model usage reuses the typed accumulator and adds the settled attempt facts.
+const CEILING: usize = 5081;
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))

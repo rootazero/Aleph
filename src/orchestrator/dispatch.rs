@@ -146,6 +146,8 @@ pub struct FlowOutcome {
     /// could not resolve the provider/model — pricing is non-load-bearing
     /// (see [`crate::pricing`]).
     pub estimated_cost: Option<crate::pricing::CostEstimate>,
+    /// Coverage of the saved subtotal across the run's observed requests.
+    pub cost_coverage: Option<aleph_protocol::team_usage::UsageCostTotal>,
     /// Tokens occupying the model's context window as of the run's most recent
     /// LLM call (last prompt sent + that call's output). Gauge numerator —
     /// distinct from cumulative `total_tokens`. `0` when no LLM call ran.

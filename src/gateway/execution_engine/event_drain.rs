@@ -415,24 +415,19 @@ pub(crate) fn build_run_summary(
         })
         .collect();
 
-    let token_breakdown =
-        if outcome.token_breakdown == crate::orchestrator::dispatch::TokenBreakdown::default() {
-            // No usage observed (test fixtures, providers that don't report) —
-            // skip the field instead of serializing all-zeros.
-            None
-        } else {
-            Some(TokenBreakdownView {
-                input: outcome.token_breakdown.input,
-                output: outcome.token_breakdown.output,
-                cache_read: outcome.token_breakdown.cache_read,
-                cache_creation: outcome.token_breakdown.cache_creation,
-                reasoning: outcome.token_breakdown.reasoning,
-            })
-        };
+    let token_breakdown = (outcome.cost_coverage.is_some()
+        || outcome.token_breakdown != crate::orchestrator::dispatch::TokenBreakdown::default())
+    .then(|| TokenBreakdownView {
+        input: outcome.token_breakdown.input,
+        output: outcome.token_breakdown.output,
+        cache_read: outcome.token_breakdown.cache_read,
+        cache_creation: outcome.token_breakdown.cache_creation,
+        reasoning: outcome.token_breakdown.reasoning,
+    });
 
     let (estimated_cost_usd, cost_status) = match outcome.estimated_cost.as_ref() {
         Some(c) => (
-            Some(c.usd),
+            (c.status != crate::pricing::CostStatus::Unknown).then_some(c.usd),
             Some(
                 match c.status {
                     crate::pricing::CostStatus::Complete => "complete",
@@ -1361,6 +1356,7 @@ mod tests {
                 },
             ],
             estimated_cost: None,
+            cost_coverage: None,
             context_tokens: 1234,
             context_window: 200_000,
             serving_model: None,
