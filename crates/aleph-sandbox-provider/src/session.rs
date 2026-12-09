@@ -3,8 +3,9 @@ use std::{collections::HashMap, fs::File, io, sync::Arc, time::Duration};
 use aleph_sandbox_provider_ipc::{
     queue::{outbound, Outbound},
     read_frame, write_frame, Completion, ExecutionFailure, ExecutionId, ExecutionMode,
-    ExecutionPlan, OutputStream, SandboxEvent, SandboxRequest, Sequence, StdinMode, StreamChunk,
-    MAX_STREAM_BYTES, PROTOCOL_VERSION, PROVIDER_ID,
+    ExecutionPlan, ModePreflight, NativePreflight, ObservationVersion, OutputStream, SandboxEvent,
+    SandboxRequest, Sequence, StdinMode, StreamChunk, MAX_STREAM_BYTES, OBSERVATIONS_ENV,
+    PROTOCOL_VERSION, PROVIDER_ID,
 };
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
@@ -37,6 +38,9 @@ where
     W: AsyncWrite + Send + Unpin + 'static,
 {
     let modes = aleph_sandbox_provider_ipc::execution_modes();
+    let observations = (std::env::var(OBSERVATIONS_ENV).as_deref()
+        == Ok(ObservationVersion::V1_ENV_VALUE))
+    .then_some(ObservationVersion::V1);
     write_frame(
         &mut writer,
         &SandboxEvent::Hello {
@@ -44,6 +48,7 @@ where
             protocol: PROTOCOL_VERSION,
             generation,
             modes: modes.to_vec(),
+            observations,
         },
     )
     .await?;
@@ -58,7 +63,21 @@ where
         return Err(invalid("configuration generation mismatch"));
     }
     let driver = create_platform_driver(&config);
-    write_frame(&mut writer, &SandboxEvent::Configured { generation }).await?;
+    let native = observations.map(|_| NativePreflight {
+        platform: driver.platform().into(),
+        modes: modes
+            .iter()
+            .map(|&mode| ModePreflight {
+                mode,
+                outcome: driver.mode_preflight(mode),
+            })
+            .collect(),
+    });
+    write_frame(
+        &mut writer,
+        &SandboxEvent::Configured { generation, native },
+    )
+    .await?;
 
     let disconnected = CancellationToken::new();
     let (out, frames) = outbound();
@@ -150,6 +169,7 @@ where
                 let control = Arc::new(ShellLifecycle::reporting(Reports {
                     id,
                     deadline,
+                    observe_native: observations.is_some(),
                     out: out.clone(),
                     disconnected: disconnected.clone(),
                     #[cfg(target_os = "linux")]
@@ -662,6 +682,7 @@ fn completion(
         stopped: control.stopped(),
         spawned: control.was_spawned(),
         reaped: control.was_reaped(),
+        native: control.native_evidence(),
         ..Default::default()
     };
     match result {
