@@ -1,8 +1,8 @@
 import { cleanup, computed, Scroll, signal, Text, View } from "nsh";
-import { Button, Checkbox, Dialog, Input } from "nsh/base";
+import { Dialog } from "nsh/base";
 import { newIdempotencyKey } from "../modules/chatIdempotency";
 import { CapabilityStatus, CapabilityToggle, type CapabilitySettingsModel } from "./CapabilityActivation";
-import { SettingsGroup, SettingsRow } from "./SettingsControls";
+import { PanelAction, PanelCheck, PanelEmpty, PanelField, PanelInput, PanelRow, PanelSection, PanelStatus } from "../ui";
 import { HOST_UNAVAILABLE, RpcError, type PanelSdk } from "./sdk";
 
 type McpServer = {
@@ -208,50 +208,47 @@ export function GatewayMcp(props: {
   return (
     <View class="gap-3">
       <Text class="text-muted-foreground">{l("Manage Model Context Protocol servers and choose which servers agents can use.", "管理 Model Context Protocol 服务，并选择智能体可以使用的服务。")}</Text>
-      <SettingsRow>
-        <Button disabled={busy()} onPress={refresh}><Text>{l("Refresh MCP servers", "刷新 MCP 服务")}</Text></Button>
-        <Button class="rounded-(--radius) bg-primary px-3 py-2" disabled={disabled() || servers() === null || !!readError()} onPress={() => edit(null)}>
-          <Text class="text-primary-foreground">{l("New MCP server", "新增 MCP 服务")}</Text>
-        </Button>
-      </SettingsRow>
-      <If when={readError()}>{message => <Text class="text-destructive">{message()}</Text>}</If>
-      <If when={actionError() && !openDialog()}><Text class="text-destructive">{actionError()}</Text></If>
-      <If when={servers() === null && busy() && !readError()}><Text class="text-muted-foreground">{l("Loading MCP servers…", "正在加载 MCP 服务…")}</Text></If>
+      <PanelRow>
+        <PanelAction label={l("Refresh MCP servers", "刷新 MCP 服务")} disabled={busy()} onPress={refresh} />
+        <PanelAction tone="primary" label={l("New MCP server", "新增 MCP 服务")}
+          disabled={disabled() || servers() === null || !!readError()} onPress={() => edit(null)} />
+      </PanelRow>
+      <If when={readError()}>{message => <PanelStatus error message={message()} />}</If>
+      <If when={actionError() && !openDialog()}><PanelStatus error message={actionError()} /></If>
+      <If when={servers() === null && busy() && !readError()}><PanelStatus message={l("Loading MCP servers…", "正在加载 MCP 服务…")} /></If>
       <If when={servers()?.length === 0 && !readError()}>
-        <SettingsGroup><Text class="text-muted-foreground">{l("No MCP servers.", "暂无 MCP 服务。")}</Text></SettingsGroup>
+        <PanelEmpty text={l("No MCP servers.", "暂无 MCP 服务。")} />
       </If>
       <If when={props.capabilities}>{model => <CapabilityStatus model={model()} chinese={props.chinese()} />}</If>
       <Each of={servers() ?? []} key={server => server.id}>
         {server => (
-          <SettingsGroup title={server().name}>
-            <Text class="text-muted-foreground">{server().command ? [server().command, ...(server().args ?? [])].join(" ") : l("Remote connection", "远程连接")}</Text>
-            <SettingsRow>
-              <Text class="text-muted-foreground">{server().enabled ? l("Automatic discovery", "自动发现") : l("On-demand discovery", "按需发现")}</Text>
-              <Text class="rounded-(--radius) bg-muted px-2 py-1 text-muted-foreground">{usageLabel(server().usage, props.chinese())}</Text>
-            </SettingsRow>
+          <PanelSection title={server().name}>
+            <Text class="text-sm text-muted-foreground">{server().command ? [server().command, ...(server().args ?? [])].join(" ") : l("Remote connection", "远程连接")}</Text>
+            <PanelRow>
+              <Text class="text-sm text-muted-foreground">{server().enabled ? l("Automatic discovery", "自动发现") : l("On-demand discovery", "按需发现")}</Text>
+              <Text class="rounded-(--radius) bg-muted px-2 py-1 text-xs text-muted-foreground">{usageLabel(server().usage, props.chinese())}</Text>
+            </PanelRow>
             <If when={props.capabilities}>{model => (
               <If when={availability().get(`mcp:${server().id}`)}>{item => (
                 <CapabilityToggle model={model()} item={item()} label={availableLabel(item().label)} chinese={props.chinese()} />
               )}</If>
             )}</If>
-            <SettingsRow>
-              <Button accessibilityLabel={l(`Open MCP server ${server().id}`, `打开 MCP 服务 ${server().id}`)} disabled={disabled()} onPress={() => open(server().id)}>
-                <Text>{l("Edit", "编辑")}</Text>
-              </Button>
-              <Button accessibilityLabel={l(`Remove MCP server ${server().id}`, `移除 MCP 服务 ${server().id}`)} disabled={disabled()} onPress={() => { actionError.set(""); removing.set(server()); }}>
-                <Text class="text-destructive">{l("Remove", "移除")}</Text>
-              </Button>
-            </SettingsRow>
-          </SettingsGroup>
+            <PanelRow>
+              <PanelAction accessibilityLabel={l(`Open MCP server ${server().id}`, `打开 MCP 服务 ${server().id}`)} label={l("Edit", "编辑")}
+                disabled={disabled()} onPress={() => open(server().id)} />
+              <PanelAction tone="danger" accessibilityLabel={l(`Remove MCP server ${server().id}`, `移除 MCP 服务 ${server().id}`)} label={l("Remove", "移除")}
+                disabled={disabled()} onPress={() => { actionError.set(""); removing.set(server()); }} />
+            </PanelRow>
+          </PanelSection>
         )}
       </Each>
       <If when={props.capabilities}>{model => (
         <If when={extra().length > 0}>
-          <SettingsGroup title={l("Other MCP servers", "其他 MCP 服务")}>
+          <PanelSection title={l("Other MCP servers", "其他 MCP 服务")}>
             <Each of={extra()} key={item => item.id}>
               {item => <CapabilityToggle model={model()} item={item()} chinese={props.chinese()} />}
             </Each>
-          </SettingsGroup>
+          </PanelSection>
         </If>
       )}</If>
       <If when={openDialog()}>{() => (
@@ -260,64 +257,65 @@ export function GatewayMcp(props: {
           backdropClass="bg-background/75" class="h-full w-full">
           <View class="flex-1 items-center justify-center px-4 py-4">
             <Scroll class="max-h-full w-full max-w-2xl" scrollbar>
-              <SettingsGroup gap="gap-3">
+              <PanelSection gap="gap-3">
                 <Text class="text-lg font-medium text-foreground">{dialogTitle()}</Text>
-                <If when={actionError()}>{message => <Text class="text-destructive">{message()}</Text>}</If>
+                <If when={actionError()}>{message => <PanelStatus error message={message()} />}</If>
                 <If when={needsRefresh()}>
-                  <Button disabled={busy()} onPress={refresh}><Text>{l("Refresh MCP servers", "刷新 MCP 服务")}</Text></Button>
-                  <If when={readError()}>{message => <Text class="text-destructive">{message()}</Text>}</If>
+                  <PanelAction class="self-start" label={l("Refresh MCP servers", "刷新 MCP 服务")} disabled={busy()} onPress={refresh} />
+                  <If when={readError()}>{message => <PanelStatus error message={message()} />}</If>
                 </If>
                 <If when={removing()}>{server => (
                   <>
-                    <Text class="text-muted-foreground">{l("This removes the saved MCP server definition and its usage history.", "此操作会移除已保存的 MCP 服务定义及其用量记录。")}</Text>
-                    <SettingsRow>
-                      <Button disabled={disabled()} onPress={() => mutate("mcp_config.delete", { id: server().id })}><Text class="text-destructive">{l("Confirm removal", "确认移除")}</Text></Button>
-                      <Button disabled={busy()} onPress={cancelRemoval}><Text>{l("Cancel removal", "取消移除")}</Text></Button>
-                    </SettingsRow>
+                    <Text class="text-sm text-muted-foreground">{l("This removes the saved MCP server definition and its usage history.", "此操作会移除已保存的 MCP 服务定义及其用量记录。")}</Text>
+                    <PanelRow>
+                      <PanelAction tone="danger" label={l("Confirm removal", "确认移除")} disabled={disabled()}
+                        onPress={() => mutate("mcp_config.delete", { id: server().id })} />
+                      <PanelAction tone="quiet" label={l("Cancel removal", "取消移除")} disabled={busy()} onPress={cancelRemoval} />
+                    </PanelRow>
                   </>
                 )}</If>
                 <If when={editing() && !removing()}>{() => (
                   <>
                     <If when={!draft().server}>
-                      <View class="gap-1">
-                        <Text>{l("Server name", "服务名称")}</Text>
-                        <Input accessibilityLabel={l("Server name", "服务名称")} value={draft().name} disabled={disabled()} onChange={({ value }) => patch({ name: value })} />
-                      </View>
-                      <Checkbox accessibilityLabel={l("Discover automatically", "自动发现")} checked={draft().enabled} disabled={disabled()} onChange={({ checked }) => patch({ enabled: checked })}>
-                        <Text>{l("Discover automatically", "自动发现")}</Text>
-                      </Checkbox>
+                      <PanelField label={l("Server name", "服务名称")}>
+                        <PanelInput accessibilityLabel={l("Server name", "服务名称")} value={draft().name} disabled={disabled()} onChange={({ value }) => patch({ name: value })} />
+                      </PanelField>
+                      <PanelCheck label={l("Discover automatically", "自动发现")} checked={draft().enabled} disabled={disabled()}
+                        change={(checked) => patch({ enabled: checked })} />
                     </If>
                     <If when={draft().server?.command !== ""}>
-                      <View class="gap-1">
-                        <Text>{l("Command", "命令")}</Text>
-                        <Input accessibilityLabel={l("Command", "命令")} value={draft().command} autoCorrect={false} disabled={disabled()} onChange={({ value }) => patch({ command: value })} />
-                      </View>
-                      <View class="gap-1">
-                        <Text>{l("Arguments", "参数")}</Text>
-                        <Input accessibilityLabel={l("Arguments", "参数")} placeholder={l("One argument per line", "每行一个参数")} value={draft().args} multiline disabled={disabled()} onChange={({ value }) => patch({ args: value })} />
-                      </View>
+                      <PanelField label={l("Command", "命令")}>
+                        <PanelInput accessibilityLabel={l("Command", "命令")} value={draft().command} autoCorrect={false} disabled={disabled()} onChange={({ value }) => patch({ command: value })} />
+                      </PanelField>
+                      <PanelField label={l("Arguments", "参数")}>
+                        <PanelInput accessibilityLabel={l("Arguments", "参数")} placeholder={l("One argument per line", "每行一个参数")} value={draft().args} multiline disabled={disabled()} onChange={({ value }) => patch({ args: value })} />
+                      </PanelField>
                     </If>
-                    <Text>{l("Environment variables", "环境变量")}</Text>
+                    <Text class="text-sm font-medium text-foreground">{l("Environment variables", "环境变量")}</Text>
                     <Each of={draft().env} key={field => field.id}>
                       {(field, index) => (
                         <View class="gap-1">
-                          <Input accessibilityLabel={l(`Environment key ${index() + 1}`, `环境变量名称 ${index() + 1}`)} placeholder={l("Variable name", "变量名称")} value={field().key} autoCorrect={false} disabled={disabled()} onChange={({ value }) => changeEnv(field().id, { key: value })} />
-                          <Input accessibilityLabel={l(`Environment value ${index() + 1}`, `环境变量值 ${index() + 1}`)} placeholder={draft().server && secretField(field().key) ? l("Leave blank to keep the saved value", "留空以保留已保存的值") : l("Value", "值")} value={field().value} masked={secretField(field().key)} autoComplete="off" disabled={disabled()} onChange={({ value }) => changeEnv(field().id, { value })} />
-                          <Button disabled={disabled()} onPress={() => patch({ env: draft().env.filter(entry => entry.id !== field().id) })}><Text>{l("Remove variable", "移除变量")}</Text></Button>
+                          <PanelInput accessibilityLabel={l(`Environment key ${index() + 1}`, `环境变量名称 ${index() + 1}`)} placeholder={l("Variable name", "变量名称")} value={field().key} autoCorrect={false} disabled={disabled()} onChange={({ value }) => changeEnv(field().id, { key: value })} />
+                          <PanelInput accessibilityLabel={l(`Environment value ${index() + 1}`, `环境变量值 ${index() + 1}`)} placeholder={draft().server && secretField(field().key) ? l("Leave blank to keep the saved value", "留空以保留已保存的值") : l("Value", "值")} value={field().value} masked={secretField(field().key)} autoComplete="off" disabled={disabled()} onChange={({ value }) => changeEnv(field().id, { value })} />
+                          <PanelAction tone="quiet" class="self-start" label={l("Remove variable", "移除变量")} disabled={disabled()}
+                            onPress={() => patch({ env: draft().env.filter(entry => entry.id !== field().id) })} />
                         </View>
                       )}
                     </Each>
-                    <Button disabled={disabled()} onPress={() => patch({ env: [...draft().env, { id: ++fieldId, key: "", value: "" }] })}><Text>{l("Add environment variable", "添加环境变量")}</Text></Button>
-                    <SettingsRow>
-                      <Button disabled={disabled() || !draft().name.trim() || (!draft().command.trim() && draft().server?.command !== "")} onPress={() => save(draft())}><Text>{l("Save MCP server", "保存 MCP 服务")}</Text></Button>
+                    <PanelAction class="self-start" label={l("Add environment variable", "添加环境变量")} disabled={disabled()}
+                      onPress={() => patch({ env: [...draft().env, { id: ++fieldId, key: "", value: "" }] })} />
+                    <PanelRow>
+                      <PanelAction tone="primary" label={l("Save MCP server", "保存 MCP 服务")}
+                        disabled={disabled() || !draft().name.trim() || (!draft().command.trim() && draft().server?.command !== "")} onPress={() => save(draft())} />
                       <If when={draft().server}>{server => (
-                        <Button disabled={disabled()} onPress={() => { actionError.set(""); removing.set(server()); }}><Text class="text-destructive">{l("Remove MCP server", "移除 MCP 服务")}</Text></Button>
+                        <PanelAction tone="danger" label={l("Remove MCP server", "移除 MCP 服务")} disabled={disabled()}
+                          onPress={() => { actionError.set(""); removing.set(server()); }} />
                       )}</If>
-                      <Button disabled={busy()} onPress={close}><Text>{l("Close editor", "关闭编辑器")}</Text></Button>
-                    </SettingsRow>
+                      <PanelAction tone="quiet" label={l("Close editor", "关闭编辑器")} disabled={busy()} onPress={close} />
+                    </PanelRow>
                   </>
                 )}</If>
-              </SettingsGroup>
+              </PanelSection>
             </Scroll>
           </View>
         </Dialog>

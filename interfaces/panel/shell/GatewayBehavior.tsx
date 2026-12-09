@@ -1,8 +1,7 @@
-import { cleanup, signal, Text, View } from "nsh";
-import { Button } from "nsh/base";
+import { cleanup, signal, View } from "nsh";
 import { newIdempotencyKey } from "../modules/chatIdempotency";
 import { RpcError, type PanelSdk } from "./sdk";
-import { SettingsGroup, SettingsRow } from "./SettingsControls";
+import { PanelAction, PanelRow, PanelSection, PanelStatus } from "../ui";
 
 type OutputMode = "typewriter" | "instant";
 
@@ -63,30 +62,28 @@ export function GatewayBehavior(props: { sdk: PanelSdk; chinese: () => boolean }
   }
 
   return (
-    <SettingsGroup title={t("Gateway reply delivery", "Gateway 回复方式")}>
+    <PanelSection title={t("Gateway reply delivery", "Gateway 回复方式")}>
       <If when={!opened()} else={
         <View class="gap-2">
           <If when={mode()}>
-            <Text class="text-muted-foreground">
-              {mode() === "instant" ? t("Current mode: Complete reply", "当前方式：一次显示")
-                : t("Current mode: Progressive", "当前方式：逐步显示")}
-            </Text>
-            <SettingsRow>
+            <PanelStatus message={mode() === "instant" ? t("Current mode: Complete reply", "当前方式：一次显示")
+              : t("Current mode: Progressive", "当前方式：逐步显示")} />
+            <PanelRow>
               <Each of={modes} key={(choice) => choice.value}>
                 {(choice) => (
-                  <Button disabled={busy() || mode() === choice().value} onPress={() => void configure(choice().value)}>
-                    <Text>{t(choice().label, choice().chinese)}</Text>
-                  </Button>
+                  <PanelAction label={t(choice().label, choice().chinese)} selected={mode() === choice().value}
+                    disabled={busy() || mode() === choice().value} onPress={() => void configure(choice().value)} />
                 )}
               </Each>
-            </SettingsRow>
+            </PanelRow>
           </If>
-          <If when={status()}><Text>{status()}</Text></If>
-          <Button disabled={busy()} onPress={() => void configure()}><Text>{t("Refresh reply delivery", "刷新回复方式")}</Text></Button>
+          <If when={status()}>{(message) => <PanelStatus message={message()} />}</If>
+          <PanelAction tone="quiet" class="self-start" label={t("Refresh reply delivery", "刷新回复方式")}
+            disabled={busy()} onPress={() => void configure()} />
         </View>
       }>
-        <Button onPress={() => void configure()}><Text>{t("Configure reply delivery", "设置回复方式")}</Text></Button>
+        <PanelAction class="self-start" label={t("Configure reply delivery", "设置回复方式")} onPress={() => void configure()} />
       </If>
-    </SettingsGroup>
+    </PanelSection>
   );
 }
