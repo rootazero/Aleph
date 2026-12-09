@@ -1,11 +1,9 @@
 import { effect, horizontalSizeClass, platform, Scroll, signal, Text, View, type JSX } from "nsh";
-import { Button } from "nsh/base";
-import { NavigationRow, PANEL_NAVIGATION, PaneFrame } from "../shell/PanelChrome";
+import { NavigationRow, PANEL_DIVIDER, PANEL_NAVIGATION, PANEL_PAGE_BODY, PaneFrame, PanelAction, PanelTabs } from "../ui";
 import { ConnectionBadge } from "../shell/Sidebar";
 import { WorkbenchIcon } from "../shell/WorkbenchIcon";
 import type { SetWorkbenchSidebarContent } from "../shell/Shell";
 import { LocalRestartButton, type LocalRestart } from "../shell/localRestart";
-import { PANEL_CARD, PANEL_CONTROL, PANEL_DIVIDER, PANEL_PAGE_BODY, PanelTabs } from "../shell/panelLook";
 import type { Density } from "../shell/prefs";
 import { readDashboardSection, type DashboardSection, type PanelRoute, type PanelSdk } from "../shell/sdk";
 import { AgentTrace } from "./AgentTrace";
@@ -79,15 +77,15 @@ function OverviewHome(props: {
         <DashboardActivity sdk={props.sdk} chinese={props.chinese} openLogs={() => props.open("logs")} />
         <View class="flex-row flex-wrap items-start gap-2">
           <If when={platform.os === "web"}>
-            <Button class={PANEL_CONTROL} onPress={props.reconnect}><Text>{t("Reconnect Gateway", "重新连接 Gateway")}</Text></Button>
+            <PanelAction onPress={props.reconnect} label={t("Reconnect Gateway", "重新连接 Gateway")} />
           </If>
           <If when={props.sdk.connection().can_disconnect === true}>
-            <Button class={PANEL_CONTROL} onPress={() => void props.disconnect()}><Text>{t("Disconnect from Gateway", "断开 Gateway 连接")}</Text></Button>
+            <PanelAction onPress={() => void props.disconnect()} label={t("Disconnect from Gateway", "断开 Gateway 连接")} />
           </If>
           <LocalRestartButton restart={props.restart} chinese={props.chinese} />
           <MemoryExport sdk={props.sdk} chinese={props.chinese} />
-          <Button class={PANEL_CONTROL} onPress={() => props.open("heartbeat")}><Text>{t("Open Heartbeat", "打开 Heartbeat")}</Text></Button>
-          <Button class={PANEL_CONTROL} onPress={() => props.open("extensions")}><Text>{t("Open Extensions", "打开扩展")}</Text></Button>
+          <PanelAction onPress={() => props.open("heartbeat")} label={t("Open Heartbeat", "打开 Heartbeat")} />
+          <PanelAction onPress={() => props.open("extensions")} label={t("Open Extensions", "打开扩展")} />
         </View>
       </View>
     </Scroll>
@@ -189,11 +187,10 @@ export function Overview(props: {
         <PaneFrame role="page">
           <If when={compact()}>
             <View class={`shrink-0 border-b ${PANEL_DIVIDER} px-3 py-1`}>
-              <Button class={PANEL_CONTROL} onPress={() => open("dashboard")}>
-                <Text>{page() === "overview"
+              <PanelAction tone="quiet" class="self-start" onPress={() => open("dashboard")}
+                label={page() === "overview"
                   ? (props.chinese() ? "仪表盘菜单" : "Dashboard menu")
-                  : (props.chinese() ? "返回仪表盘菜单" : "Back to Dashboard menu")}</Text>
-              </Button>
+                  : (props.chinese() ? "返回仪表盘菜单" : "Back to Dashboard menu")} />
             </View>
           </If>
           <If when={page() === "overview"}><OverviewHome sdk={sdk} chinese={props.chinese} open={open}

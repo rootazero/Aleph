@@ -13,7 +13,9 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use appearance::{Accent, Appearance, Density, FontScale, Roundness, ThemeMode};
+use appearance::{
+    Appearance, DarkAltitude, Density, FontScale, LightAltitude, Roundness, Scheme, Translucency,
+};
 
 use crate::transcript::DiffViewMode;
 
@@ -41,7 +43,9 @@ pub enum Binding {
 #[serde(default)]
 pub struct PanelPrefs {
     pub version: u32,
+    #[serde(deserialize_with = "restore_appearance")]
     pub appearance: Appearance,
+    #[serde(deserialize_with = "restore_keybindings")]
     pub keybindings: BTreeMap<String, Binding>,
     #[serde(rename = "diffViewMode", deserialize_with = "restore_diff_mode")]
     pub diff_view_mode: DiffViewMode,
@@ -50,10 +54,7 @@ pub struct PanelPrefs {
         deserialize_with = "restore_workspace_width"
     )]
     pub workspace_width: Option<u32>,
-    #[serde(
-        rename = "rightWorkspaceSlot",
-        deserialize_with = "restore_right_workspace_slot"
-    )]
+    #[serde(rename = "rightWorkspaceSlot", deserialize_with = "lenient")]
     pub right_workspace_slot: Option<RightWorkspaceSlot>,
     #[serde(rename = "typingSpeed", deserialize_with = "restore_typing_speed")]
     pub typing_speed: u16,
@@ -71,11 +72,35 @@ pub enum RightWorkspaceSlot {
     Approvals,
 }
 
-fn restore_right_workspace_slot<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<RightWorkspaceSlot>, D::Error> {
+/// Read one stored field, turning a value this build does not know (written
+/// by a newer build, or damaged) into `None` instead of failing the whole
+/// preference object. Every field restores this way, so one bad value never
+/// costs the user their other preferences.
+pub(crate) fn lenient<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
     let value = serde_json::Value::deserialize(deserializer)?;
     Ok(serde_json::from_value(value).ok())
+}
+
+fn restore_appearance<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Appearance, D::Error> {
+    Ok(lenient(deserializer)?.unwrap_or_default())
+}
+
+/// Keeps every binding this build can read and drops the others.
+fn restore_keybindings<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<String, Binding>, D::Error> {
+    let entries: Option<BTreeMap<String, serde_json::Value>> = lenient(deserializer)?;
+    Ok(entries
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|(command, binding)| Some((command, serde_json::from_value(binding).ok()?)))
+        .collect())
 }
 
 /// A stored width can survive a change in the available window size.
@@ -196,7 +221,7 @@ pub fn reset_appearance(prefs: &mut PanelPrefs) {
 }
 
 /// Set one appearance axis from its serialised name and value, e.g.
-/// `("accent", "ocean")`. Returns false and changes nothing when the axis or
+/// `("dark", "pleiades")`. Returns false and changes nothing when the axis or
 /// value is unknown.
 pub fn set_appearance(prefs: &mut PanelPrefs, axis: &str, value: &str) -> bool {
     fn parse<T: serde::de::DeserializeOwned>(value: &str) -> Option<T> {
@@ -204,10 +229,10 @@ pub fn set_appearance(prefs: &mut PanelPrefs, axis: &str, value: &str) -> bool {
     }
     let appearance = &mut prefs.appearance;
     let applied = match axis {
-        "mode" => parse::<ThemeMode>(value).map(|v| appearance.mode = v),
-        "material" if value == "default" => Some(appearance.material = None),
-        "material" => parse::<appearance::Material>(value).map(|v| appearance.material = Some(v)),
-        "accent" => parse::<Accent>(value).map(|v| appearance.accent = v),
+        "scheme" => parse::<Scheme>(value).map(|v| appearance.scheme = v),
+        "light" => parse::<LightAltitude>(value).map(|v| appearance.light = v),
+        "dark" => parse::<DarkAltitude>(value).map(|v| appearance.dark = v),
+        "translucency" => parse::<Translucency>(value).map(|v| appearance.translucency = v),
         "fontScale" => parse::<FontScale>(value).map(|v| appearance.font_scale = v),
         "roundness" => parse::<Roundness>(value).map(|v| appearance.roundness = v),
         "density" => parse::<Density>(value).map(|v| appearance.density = v),
@@ -257,14 +282,14 @@ mod tests {
             (r#", "workspaceWidth": "wide""#, None),
         ] {
             let stored = format!(
-                r#"{{"version":1,"appearance":{{"mode":"dark"}},"keybindings":{{"chat.new":"cleared"}}{field}}}"#
+                r#"{{"version":1,"appearance":{{"scheme":"dark"}},"keybindings":{{"chat.new":"cleared"}}{field}}}"#
             );
             let restored = restore(Some(&stored));
             assert_eq!(restored.repair, None);
             assert_eq!(restored.prefs.workspace_width, expected);
             let encoded: serde_json::Value =
                 serde_json::from_str(&restored.prefs.to_json()).unwrap();
-            assert_eq!(encoded["appearance"]["mode"], "dark");
+            assert_eq!(encoded["appearance"]["scheme"], "dark");
             assert_eq!(encoded["keybindings"]["chat.new"], "cleared");
         }
     }
@@ -272,15 +297,15 @@ mod tests {
     #[test]
     fn workspace_width_roundtrip_and_reset_preserves_other_preferences() {
         let mut prefs = PanelPrefs::default();
-        prefs.appearance.mode = ThemeMode::Dark;
+        prefs.appearance.scheme = Scheme::Dark;
         prefs.workspace_width = Some(420);
         let restored = restore(Some(&prefs.to_json())).prefs;
         assert_eq!(restored.workspace_width, Some(420));
         let mut reset = restored;
         reset.workspace_width = None;
         assert_eq!(
-            restore(Some(&reset.to_json())).prefs.appearance.mode,
-            ThemeMode::Dark
+            restore(Some(&reset.to_json())).prefs.appearance.scheme,
+            Scheme::Dark
         );
         assert_eq!(restore(Some(&reset.to_json())).prefs.workspace_width, None);
     }
@@ -317,13 +342,13 @@ mod tests {
             (r#", "diffViewMode":false"#, "auto"),
         ] {
             let stored = format!(
-                r#"{{"version":1,"appearance":{{"mode":"dark"}},"keybindings":{{"chat.new":"cleared"}}{field}}}"#
+                r#"{{"version":1,"appearance":{{"scheme":"dark"}},"keybindings":{{"chat.new":"cleared"}}{field}}}"#
             );
             let restored = restore(Some(&stored));
             assert_eq!(restored.repair, None);
             let encoded: serde_json::Value =
                 serde_json::from_str(&restored.prefs.to_json()).unwrap();
-            assert_eq!(encoded["appearance"]["mode"], "dark");
+            assert_eq!(encoded["appearance"]["scheme"], "dark");
             assert_eq!(encoded["keybindings"]["chat.new"], "cleared");
             assert_eq!(encoded["diffViewMode"], expected);
         }
@@ -338,16 +363,43 @@ mod tests {
 
     #[test]
     fn restore_corrupt_reports_corrupt() {
-        for text in [
-            "{",
-            "[]",
-            "{}",
-            r#"{"version":1,"appearance":{"accent":"plaid"}}"#,
-        ] {
+        for text in ["{", "[]", "{}"] {
             let restored = restore(Some(text));
             assert_eq!(restored.prefs, PanelPrefs::default(), "{text}");
             assert_eq!(restored.repair, Some(PrefsRepair::Corrupt), "{text}");
         }
+    }
+
+    #[test]
+    fn unknown_values_cost_only_their_own_field() {
+        // A newer build may add an altitude or a binding form; opening an
+        // older build must not wipe (and write back) everything else.
+        let restored = restore(Some(
+            r#"{"version":1,
+                "appearance":{"dark":"plaid","light":"sunrise","density":7,"scheme":"dark"},
+                "keybindings":{"palette":{"key":"mod+p"},"future":{"chord":[1]}},
+                "typingSpeed":140}"#,
+        ));
+        assert_eq!(restored.repair, None);
+        let prefs = restored.prefs;
+        assert_eq!(prefs.appearance.dark, DarkAltitude::default());
+        assert_eq!(prefs.appearance.light, LightAltitude::Sunrise);
+        assert_eq!(prefs.appearance.density, Density::default());
+        assert_eq!(prefs.appearance.scheme, Scheme::Dark);
+        assert_eq!(
+            prefs.keybindings.get("palette"),
+            Some(&Binding::Key("mod+p".into()))
+        );
+        assert!(!prefs.keybindings.contains_key("future"));
+        assert_eq!(prefs.typing_speed, 140);
+
+        let wrong_shapes = restore(Some(
+            r#"{"version":1,"appearance":5,"keybindings":[],"typingSpeed":140}"#,
+        ));
+        assert_eq!(wrong_shapes.repair, None);
+        assert_eq!(wrong_shapes.prefs.appearance, Appearance::default());
+        assert!(wrong_shapes.prefs.keybindings.is_empty());
+        assert_eq!(wrong_shapes.prefs.typing_speed, 140);
     }
 
     #[test]
@@ -360,11 +412,11 @@ mod tests {
     #[test]
     fn restore_ignores_unknown_fields() {
         let restored = restore(Some(
-            r#"{"version":1,"future":true,"appearance":{"accent":"rose","glow":3}}"#,
+            r#"{"version":1,"future":true,"appearance":{"light":"sunrise","glow":3}}"#,
         ));
         assert_eq!(restored.repair, None);
-        assert_eq!(restored.prefs.appearance.accent, Accent::Rose);
-        assert_eq!(restored.prefs.appearance.mode, ThemeMode::System);
+        assert_eq!(restored.prefs.appearance.light, LightAltitude::Sunrise);
+        assert_eq!(restored.prefs.appearance.scheme, Scheme::System);
     }
 
     #[test]
@@ -407,10 +459,10 @@ mod tests {
             (r#", "typingSpeed": 100"#, 100),
             (r#", "typingSpeed": 400"#, 400),
         ] {
-            let stored = format!(r#"{{"version":1,"appearance":{{"accent":"ocean"}}{speed}}}"#);
+            let stored = format!(r#"{{"version":1,"appearance":{{"dark":"pleiades"}}{speed}}}"#);
             let restored = restore(Some(&stored));
             let saved: serde_json::Value = serde_json::from_str(&restored.prefs.to_json()).unwrap();
-            assert_eq!(saved["appearance"]["accent"], "ocean");
+            assert_eq!(saved["appearance"]["dark"], "pleiades");
             assert_eq!(saved["typingSpeed"], expected, "{stored}");
         }
     }
@@ -418,16 +470,116 @@ mod tests {
     #[test]
     fn set_appearance_accepts_known_axes_only() {
         let mut prefs = PanelPrefs::default();
-        assert!(set_appearance(&mut prefs, "accent", "ocean"));
+        assert!(set_appearance(&mut prefs, "scheme", "dark"));
+        assert!(set_appearance(&mut prefs, "light", "sunrise"));
+        assert!(set_appearance(&mut prefs, "dark", "edgeOfLight"));
+        assert!(set_appearance(&mut prefs, "translucency", "clear"));
         assert!(set_appearance(&mut prefs, "fontScale", "large"));
-        assert!(set_appearance(&mut prefs, "mode", "dark"));
-        assert!(set_appearance(&mut prefs, "material", "liquid"));
-        assert_eq!(prefs.appearance.accent, Accent::Ocean);
+        assert!(set_appearance(&mut prefs, "pixelCompanion", "off"));
+        assert_eq!(prefs.appearance.scheme, Scheme::Dark);
+        assert_eq!(prefs.appearance.light, LightAltitude::Sunrise);
+        assert_eq!(prefs.appearance.dark, DarkAltitude::EdgeOfLight);
+        assert_eq!(prefs.appearance.translucency, Translucency::Clear);
         assert_eq!(prefs.appearance.font_scale, FontScale::Large);
-        assert_eq!(prefs.appearance.mode, ThemeMode::Dark);
         let before = prefs.clone();
-        assert!(!set_appearance(&mut prefs, "material", "unknown"));
-        assert!(!set_appearance(&mut prefs, "accent", "plaid"));
+        // A dark altitude cannot fill the light slot, and the old axes are gone.
+        assert!(!set_appearance(&mut prefs, "light", "andromeda"));
+        assert!(!set_appearance(&mut prefs, "accent", "ocean"));
+        assert!(!set_appearance(&mut prefs, "mode", "dark"));
+        assert!(!set_appearance(&mut prefs, "material", "liquid"));
         assert_eq!(prefs, before);
+    }
+
+    #[test]
+    fn v1_prefs_migrate_every_legacy_value() {
+        let read = |appearance: &str| {
+            let restored = restore(Some(&format!(
+                r#"{{"version":1,"appearance":{appearance}}}"#
+            )));
+            assert_eq!(restored.repair, None, "{appearance}");
+            restored.prefs.appearance
+        };
+        for (legacy, scheme, dark, translucency) in [
+            (
+                r#"{"mode":"system"}"#,
+                Scheme::System,
+                DarkAltitude::Andromeda,
+                Translucency::Frosted,
+            ),
+            (
+                r#"{"mode":"light"}"#,
+                Scheme::Light,
+                DarkAltitude::Andromeda,
+                Translucency::Frosted,
+            ),
+            (
+                r#"{"mode":"dark"}"#,
+                Scheme::Dark,
+                DarkAltitude::Andromeda,
+                Translucency::Frosted,
+            ),
+            (
+                r#"{"mode":"glass"}"#,
+                Scheme::Dark,
+                DarkAltitude::Pleiades,
+                Translucency::Clear,
+            ),
+            (
+                r#"{"mode":"translucent"}"#,
+                Scheme::Dark,
+                DarkAltitude::Pleiades,
+                Translucency::Clear,
+            ),
+            (
+                r#"{"mode":"dark","material":"luxe"}"#,
+                Scheme::Dark,
+                DarkAltitude::Andromeda,
+                Translucency::Frosted,
+            ),
+            (
+                r#"{"mode":"light","material":"liquid"}"#,
+                Scheme::Light,
+                DarkAltitude::Andromeda,
+                Translucency::Clear,
+            ),
+            (
+                r#"{"material":"aurora","accent":"rose"}"#,
+                Scheme::System,
+                DarkAltitude::Andromeda,
+                Translucency::Clear,
+            ),
+            (
+                r#"{"mode":"neon","material":7}"#,
+                Scheme::System,
+                DarkAltitude::Andromeda,
+                Translucency::Frosted,
+            ),
+        ] {
+            let appearance = read(legacy);
+            assert_eq!(appearance.scheme, scheme, "{legacy}");
+            assert_eq!(appearance.light, LightAltitude::CloudLine, "{legacy}");
+            assert_eq!(appearance.dark, dark, "{legacy}");
+            assert_eq!(appearance.translucency, translucency, "{legacy}");
+        }
+        // The new shape wins over legacy fields written alongside it.
+        let both =
+            read(r#"{"mode":"glass","scheme":"light","dark":"karmanLine","translucency":"solid"}"#);
+        assert_eq!(
+            (both.scheme, both.dark, both.translucency),
+            (Scheme::Light, DarkAltitude::KarmanLine, Translucency::Solid)
+        );
+        // Migrated preferences are written back in the new shape only.
+        let saved: serde_json::Value = serde_json::from_str(
+            &restore(Some(
+                r#"{"version":1,"appearance":{"mode":"glass","accent":"ocean"}}"#,
+            ))
+            .prefs
+            .to_json(),
+        )
+        .unwrap();
+        for legacy in ["mode", "material", "accent"] {
+            assert!(saved["appearance"].get(legacy).is_none(), "{legacy}");
+        }
+        assert_eq!(saved["appearance"]["dark"], "pleiades");
     }
 }

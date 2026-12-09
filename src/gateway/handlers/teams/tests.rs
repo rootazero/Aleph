@@ -1234,6 +1234,7 @@ mod usage_handler_tests {
                                 CostStatus::Unknown
                             },
                             source: cost.map(|_| CostSource::CoreEstimate),
+                            rate_basis: cost.map(|_| crate::pricing::RateBasis::Configured),
                         },
                     }),
                 },

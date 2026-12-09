@@ -1,6 +1,5 @@
 import { cleanup, signal, Text, View } from "nsh";
-import { Button } from "nsh/base";
-import { PANEL_CARD, PANEL_CONTROL, PANEL_DIVIDER } from "../shell/panelLook";
+import { PANEL_DIVIDER, PanelAction, PanelEmpty, PanelMeta, PanelSection } from "../ui";
 import type { PanelSdk } from "../shell/sdk";
 
 const CAPACITY = 30;
@@ -35,23 +34,22 @@ export function DashboardActivity(props: { sdk: PanelSdk; chinese: () => boolean
   }
   const time = (value: number) => new Date(value).toLocaleTimeString(props.chinese() ? "zh-CN" : "en-US");
 
-  return <View class={`${PANEL_CARD} gap-2 p-3`}>
+  return <PanelSection>
     <View class="flex-row flex-wrap items-center justify-between gap-2">
-      <Text class="font-semibold text-foreground">{t("Recent activity", "近期活动")}</Text>
+      <Text class="text-sm font-semibold text-foreground">{t("Recent activity", "近期活动")}</Text>
       <View class="flex-row flex-wrap gap-2">
-        <Button class={PANEL_CONTROL} onPress={() => rows.set([])} disabled={rows().length === 0}>
-          <Text>{t("Clear activity", "清除活动")}</Text>
-        </Button>
-        <Button class={PANEL_CONTROL} onPress={props.openLogs}><Text>{t("View all logs", "查看全部日志")}</Text></Button>
+        <PanelAction tone="quiet" onPress={() => rows.set([])} disabled={rows().length === 0}
+          label={t("Clear activity", "清除活动")} />
+        <PanelAction onPress={props.openLogs} label={t("View all logs", "查看全部日志")} />
       </View>
     </View>
-    <If when={rows().length > 0} else={<Text class="text-muted-foreground">{t("No recent activity", "暂无近期活动")}</Text>}>
+    <If when={rows().length > 0} else={<PanelEmpty text={t("No recent activity", "暂无近期活动")} />}>
       <Each of={rows()} key={(row) => row.id}>
         {(row) => <View class={`flex-row items-center justify-between gap-2 border-t ${PANEL_DIVIDER} py-1.5`}>
           <Text class="min-w-0 flex-1 text-sm text-foreground">{row().title[props.chinese() ? 1 : 0]}</Text>
-          <Text class="text-xs text-muted-foreground">{time(row().time)}</Text>
+          <PanelMeta numeric>{time(row().time)}</PanelMeta>
         </View>}
       </Each>
     </If>
-  </View>;
+  </PanelSection>;
 }

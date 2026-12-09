@@ -1,5 +1,5 @@
 import { Text, View } from "nsh";
-import { Button } from "nsh/base";
+import { PanelAction, PanelHeading } from "../../ui";
 
 const STARTERS = [
   {
@@ -35,9 +35,7 @@ export function ChatHero(props: { chinese: () => boolean; seed: (prompt: string)
         }} accessibilityElementsHidden>
         <Text class="text-2xl text-primary-foreground">א</Text>
       </View>
-      <Text role="header" accessibilityLevel={1} class="text-3xl font-semibold text-foreground">
-        {props.chinese() ? "我们从哪里开始？" : "Where shall we start?"}
-      </Text>
+      <PanelHeading level={1}>{props.chinese() ? "我们从哪里开始？" : "Where shall we start?"}</PanelHeading>
       <Text class="text-sm text-muted-foreground">
         {props.chinese() ? "直接输入消息，或输入 / 调用命令与技能。" : "Type a message, or use / to invoke commands and skills."}
       </Text>
@@ -45,11 +43,10 @@ export function ChatHero(props: { chinese: () => boolean; seed: (prompt: string)
         <Each of={STARTERS} key={(starter) => starter.icon}>
           {(starter) => {
             const copy = () => props.chinese() ? starter().zh : starter().en;
-            return <Button class="flex-row items-center gap-1.5 rounded-full border border-border bg-muted px-2.5 py-1 focus-visible:border-primary hover:bg-sidebar-accent"
-              onPress={() => props.seed(copy()[1])}>
+            return <PanelAction class="flex-row gap-1.5" onPress={() => props.seed(copy()[1])}>
               <Text class="text-xs" accessibilityElementsHidden>{starter().icon}</Text>
               <Text class="text-xs text-foreground">{copy()[0]}</Text>
-            </Button>;
+            </PanelAction>;
           }}
         </Each>
       </View>

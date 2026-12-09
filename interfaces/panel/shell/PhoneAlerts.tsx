@@ -1,5 +1,5 @@
 import { Overlay, Scroll, Text, View } from "nsh";
-import { Button } from "nsh/base";
+import { PanelAction, PanelEmpty, PanelFloat, PanelHeading, PanelMeta } from "../ui";
 import { type createExecutionApprovals, ExecutionApprovalList } from "../modules/chat/ExecutionApprovals";
 import type { PanelSdk } from "./sdk";
 import { TelecomApprovals } from "./TelecomApprovals";
@@ -17,30 +17,32 @@ export function PhoneAlerts(props: {
 }) {
   return (
     <Overlay class="inset-0 items-center justify-center bg-black/30 p-4" onPressOutside={props.close} onCancel={props.close}>
-      <View class="w-full max-w-sm gap-3 rounded-xl border border-border bg-card p-5 shadow-xl">
+      <PanelFloat class="w-full max-w-sm gap-3 p-4">
         <View class="flex-row items-center justify-between gap-2">
           <If when={props.back}>
-            {(back) => <Button accessibilityLabel="Back to more" onPress={back()}><Text>‹</Text></Button>}
+            {(back) => <PanelAction tone="quiet" icon accessibilityLabel="Back to more" onPress={back()}><Text>‹</Text></PanelAction>}
           </If>
-          <Text class="text-lg font-semibold">Alerts</Text>
-          <Button accessibilityLabel="Close alerts" onPress={props.close}><Text>×</Text></Button>
+          <Text role="header" class="text-lg font-semibold text-foreground">Alerts</Text>
+          <PanelAction tone="quiet" icon accessibilityLabel="Close alerts" onPress={props.close}><Text class="text-foreground">×</Text></PanelAction>
         </View>
         <Scroll class="max-h-80" scrollbar>
           <View class="gap-2 pb-3" accessibilityLabel="System alerts">
-            <Text class="font-semibold">System alerts</Text>
-            <If when={props.alerts().length === 0}><Text>No active system alerts.</Text></If>
+            <PanelHeading level={2}>System alerts</PanelHeading>
+            <If when={props.alerts().length === 0}><PanelEmpty text="No active system alerts." /></If>
             <Each of={props.alerts()} key={(alert) => alert.key}>{(alert) => (
               <View class="flex-row items-center justify-between gap-2 py-1">
                 <View class="flex-1">
-                  <Text class="font-semibold">{alert().level} · {alert().key}</Text>
-                  <If when={alert().message !== null}><Text>{alert().message}</Text></If>
-                  <If when={alert().count !== null}><Text>Count: {alert().count}</Text></If>
+                  <Text class="text-sm font-medium text-foreground">{alert().level} · {alert().key}</Text>
+                  <If when={alert().message !== null}><Text class="text-sm text-muted-foreground">{alert().message}</Text></If>
+                  <If when={alert().count !== null}><PanelMeta numeric>{() => `Count: ${alert().count}`}</PanelMeta></If>
                 </View>
-                <Button accessibilityLabel={`Dismiss ${alert().key}`} onPress={() => props.dismiss(alert().key)}><Text>Dismiss</Text></Button>
+                <PanelAction tone="quiet" accessibilityLabel={`Dismiss ${alert().key}`} onPress={() => props.dismiss(alert().key)}>
+                  <Text class="text-sm text-foreground">Dismiss</Text>
+                </PanelAction>
               </View>
             )}</Each>
             <If when={props.alerts().length > 1}>
-              <Button onPress={props.dismissAll}><Text>Dismiss all system alerts</Text></Button>
+              <PanelAction class="self-start" label="Dismiss all system alerts" onPress={props.dismissAll} />
             </If>
           </View>
           <View accessibilityLabel="Phone execution approvals">
@@ -48,7 +50,7 @@ export function PhoneAlerts(props: {
           </View>
           <TelecomApprovals sdk={props.sdk} />
         </Scroll>
-      </View>
+      </PanelFloat>
     </Overlay>
   );
 }

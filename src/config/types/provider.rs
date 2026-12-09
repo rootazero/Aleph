@@ -114,7 +114,7 @@ pub struct ModelInput {
 /// Tiered pricing: applies when input token count exceeds `input_tokens_above`.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
 pub struct CostTier {
-    /// Lower bound (inclusive) in input tokens for this tier.
+    /// Exclusive lower bound on total prompt tokens, including cached input.
     pub input_tokens_above: u64,
     /// Input cost in USD per million tokens (this tier).
     #[serde(default)]

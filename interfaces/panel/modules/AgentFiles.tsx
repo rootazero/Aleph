@@ -1,5 +1,5 @@
 import { cleanup, horizontalSizeClass, List, signal, Text, View } from "nsh";
-import { PANEL_CARD, PanelAction, PanelInput } from "../shell/panelLook";
+import { PanelAction, panelCard, PanelEmpty, PanelInput, PanelStatus } from "../ui";
 import { type PanelSdk, RpcError } from "../shell/sdk";
 
 type WorkspaceFile = { filename: string; size_bytes: number | null };
@@ -145,69 +145,63 @@ export function AgentFiles(props: { sdk: PanelSdk; agentId: string; chinese: () 
   void list();
   return <View class={`flex-1 min-h-0 gap-3 ${compact() ? "" : "flex-row"}`}>
     <If when={!compact() || !selected()}>
-      <View class={`${PANEL_CARD} min-h-0 gap-2 p-3 ${compact() ? "flex-1" : "w-64 shrink-0"}`}>
-        <Text class="font-semibold text-foreground">{label("工作区文件", "Workspace files")}</Text>
+      <View class={`${panelCard()} min-h-0 gap-2 p-3 ${compact() ? "flex-1" : "w-64 shrink-0"}`}>
+        <Text class="text-sm font-semibold text-foreground">{label("工作区文件", "Workspace files")}</Text>
         <List each={files() ?? []} class="flex-1" keyExtractor={(file) => file.filename} empty={
-          <If when={listError()} else={<Text class="text-muted-foreground">{label("正在加载工作区文件…", "Loading workspace files…")}</Text>}>
+          <If when={listError()} else={<PanelStatus message={label("正在加载工作区文件…", "Loading workspace files…")} />}>
             {(failure) => <View class="gap-2">
-              <Text class="text-destructive">{failure()}</Text>
-              <PanelAction disabled={writing() || dirty() || acknowledged()} onPress={() => void list()}>
-                <Text>{label("重试加载工作区文件", "Retry workspace files")}</Text>
-              </PanelAction>
+              <PanelStatus error message={failure()} />
+              <PanelAction class="self-start" disabled={writing() || dirty() || acknowledged()} onPress={() => void list()}
+                label={label("重试加载工作区文件", "Retry workspace files")} />
             </View>}
           </If>
         }>{(file) => <View class="mb-1 gap-1">
-          <PanelAction class="w-full justify-between" selected={selected() === file().filename}
+          <PanelAction tone="quiet" class="w-full justify-between selected:bg-muted" selected={selected() === file().filename}
             disabled={writing() || dirty() || acknowledged()}
             accessibilityLabel={file().size_bytes === null ? label(`创建 ${file().filename}`, `Create ${file().filename}`)
               : label(`打开文件 ${file().filename}`, `Open file ${file().filename}`)}
             onPress={() => void open(file().filename, file().size_bytes === null)}>
-            <Text class="min-w-0 flex-1 truncate">{file().filename}</Text>
-            <Text class="shrink-0 text-xs text-muted-foreground">{file().size_bytes === null ? label("创建", "Create") : label(`${file().size_bytes} 字节`, `${file().size_bytes} bytes`)}</Text>
+            <Text class="min-w-0 flex-1 truncate text-sm text-foreground">{file().filename}</Text>
+            <Text class="shrink-0 text-xs tabular-nums text-muted-foreground">{file().size_bytes === null ? label("创建", "Create") : label(`${file().size_bytes} 字节`, `${file().size_bytes} bytes`)}</Text>
           </PanelAction>
         </View>}</List>
       </View>
     </If>
     <If when={selected()} else={<If when={!compact()}>
-      <View class={`${PANEL_CARD} flex-1 items-center justify-center p-3`}>
-        <Text class="text-muted-foreground">{label("选择一个文件以查看或编辑。", "Select a file to view or edit.")}</Text>
+      <View class={`${panelCard()} flex-1 items-center justify-center p-3`}>
+        <PanelEmpty text={label("选择一个文件以查看或编辑。", "Select a file to view or edit.")} />
       </View>
     </If>}>
-      {(filename) => <View class={`${PANEL_CARD} min-w-0 min-h-0 flex-1 gap-2 p-3`}>
+      {(filename) => <View class={`${panelCard()} min-w-0 min-h-0 flex-1 gap-2 p-3`}>
         <View class="flex-row items-center gap-2">
           <If when={compact()}>
-            <PanelAction disabled={writing() || dirty() || acknowledged()} onPress={() => { operation++; clearEditor(); }}>
-              <Text>{label("全部文件", "All files")}</Text>
-            </PanelAction>
+            <PanelAction tone="quiet" disabled={writing() || dirty() || acknowledged()} onPress={() => { operation++; clearEditor(); }}
+              label={label("全部文件", "All files")} />
           </If>
-          <Text class="flex-1 font-mono font-semibold text-foreground">{filename()}</Text>
+          <Text class="flex-1 font-mono text-sm font-semibold text-foreground">{filename()}</Text>
         </View>
-        <If when={reading()}><Text class="text-muted-foreground">{label("正在读取文件…", "Loading file…")}</Text></If>
-        <If when={fileError()} else={<If when={saved()}><Text class="text-primary">{label("已保存文件。", "File saved.")}</Text></If>}>
-          {(failure) => <Text class="text-destructive">{failure()}</Text>}
+        <If when={reading()}><PanelStatus message={label("正在读取文件…", "Loading file…")} /></If>
+        <If when={fileError()} else={<If when={saved()}><PanelStatus message={label("已保存文件。", "File saved.")} /></If>}>
+          {(failure) => <PanelStatus error message={failure()} />}
         </If>
         <If when={content() !== null}>
           <PanelInput value={draft() ?? content() ?? ""} onChange={({ value }) => { draft.set(value); saved.set(false); }}
             readonly={writing() || acknowledged()} multiline submitBehavior="newline" autoCorrect={false} autoCapitalize="none"
             accessibilityLabel={label("工作区文件内容", "Workspace file contents")} class="flex-1 font-mono" />
           <View class="flex-row justify-end gap-2">
-            <PanelAction disabled={writing() || acknowledged() || !dirty()} onPress={() => { draft.set(null); fileError.set(null); }}>
-              <Text>{label("取消", "Cancel")}</Text>
-            </PanelAction>
-            <PanelAction tone="primary" busy={writing()} disabled={writing() || acknowledged() || !dirty()} onPress={() => void save(filename())}>
-              <Text class="text-primary-foreground">{writing() ? label("正在保存…", "Saving…") : label("保存", "Save")}</Text>
-            </PanelAction>
+            <PanelAction tone="quiet" disabled={writing() || acknowledged() || !dirty()} onPress={() => { draft.set(null); fileError.set(null); }}
+              label={label("取消", "Cancel")} />
+            <PanelAction tone="primary" busy={writing()} disabled={writing() || acknowledged() || !dirty()} onPress={() => void save(filename())}
+              label={writing() ? label("正在保存…", "Saving…") : label("保存", "Save")} />
           </View>
         </If>
         <If when={fileError() && (content() === null || acknowledged())}>
-          <PanelAction disabled={writing() || reading()} onPress={() => void (acknowledged() ? save(filename(), true) : open(filename()))}>
-            <Text>{label("重试读取文件", "Retry reading file")}</Text>
-          </PanelAction>
+          <PanelAction class="self-start" disabled={writing() || reading()} onPress={() => void (acknowledged() ? save(filename(), true) : open(filename()))}
+            label={label("重试读取文件", "Retry reading file")} />
         </If>
         <If when={fileError() && acknowledged()}>
-          <PanelAction disabled={writing()} onPress={() => void list()}>
-            <Text>{label("返回文件列表", "Return to file list")}</Text>
-          </PanelAction>
+          <PanelAction class="self-start" disabled={writing()} onPress={() => void list()}
+            label={label("返回文件列表", "Return to file list")} />
         </If>
       </View>}
     </If>

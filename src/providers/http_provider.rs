@@ -25,6 +25,7 @@ struct AttemptCollector<'a> {
     collector: DeltaCollector,
     observer: Option<Arc<AttemptUsageObserver>>,
     provider: &'a str,
+    config: &'a ProviderConfig,
     model: Option<String>,
 }
 
@@ -36,14 +37,23 @@ impl AttemptCollector<'_> {
         let Some(usage) = self.collector.usage_snapshot() else {
             return;
         };
+        let reported_model = self.collector.reported_model();
+        let estimate = crate::pricing::estimate_configured_attempt(
+            self.provider,
+            self.config,
+            self.model.as_deref(),
+            reported_model,
+            &crate::orchestrator::dispatch::TokenBreakdown::from(&usage),
+        );
         observer(&AttemptUsage {
             attempt_id: uuid::Uuid::new_v4(),
             route: AttemptRoute {
                 provider: self.provider.to_owned(),
                 model: self.model.take(),
             },
-            reported_model: self.collector.reported_model().map(str::to_owned),
+            reported_model: reported_model.map(str::to_owned),
             usage,
+            estimate: Some(estimate),
         });
     }
 
@@ -629,6 +639,7 @@ impl HttpProvider {
             collector: DeltaCollector::new(),
             observer,
             provider: &self.name,
+            config: &self.config,
             model,
         };
         // Read the stream's terminal frames on the way past — the collector
@@ -1417,9 +1428,11 @@ mod tests {
         let observer: Arc<AttemptUsageObserver> = Arc::new(move |usage: &AttemptUsage| {
             captured.lock().unwrap().push(usage.clone());
         });
+        let config = crate::config::ProviderConfig::test_config("gpt-5");
         let mut attempt = AttemptCollector {
             collector: DeltaCollector::new(),
             provider: "openai",
+            config: &config,
             model: Some("gpt-5".to_owned()),
             observer: Some(observer.clone()),
         };
@@ -1443,6 +1456,7 @@ mod tests {
         drop(AttemptCollector {
             collector: DeltaCollector::new(),
             provider: "openai",
+            config: &config,
             model: Some("gpt-5".to_owned()),
             observer: Some(observer),
         });

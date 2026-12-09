@@ -1,5 +1,5 @@
 import { batch, Canvas, cleanup, computed, List, Scroll, signal, Text, token, View, type JSX } from "nsh";
-import { Button } from "nsh/base";
+import { NavigationRow, PanelAction, PanelEmpty, PanelSection, PanelStatus } from "../ui";
 import { RESOURCE_NOT_FOUND, RpcError, type PanelSdk } from "../shell/sdk";
 import { TeamTaskActivity, TeamTaskJournalView } from "./TeamTaskActivity";
 import { formatTeamTaskTimestamp, taskStatusColor, taskStatusLabel, teamTaskTimestamp, type TeamTask, type TeamTaskJournal } from "./teamTasks";
@@ -202,14 +202,15 @@ export function TeamHistory(props: {
   const dependencyName = (id: string) => graph().byId.get(id)?.subject ?? t(`Missing task ${id}`, `缺失任务 ${id}`);
   const replayTaskStatus = (task: Task) => `${taskStatusLabel(task.status, props.chinese())} · ${task.owner || t("Unassigned", "未分配")}`;
   const planNode = (task: () => Task) => <View class="gap-1">
-    <Button class="items-start bg-background" style={{ height: 52 }}
+    {/* A fixed height: the plan graph lays its edges out from the node size. */}
+    <PanelAction class="h-[52px] flex-col items-start justify-start bg-background"
       accessibilityLabel={t(`Open plan task ${task().subject}`, `打开计划任务 ${task().subject}`)} onPress={() => void select(task())}>
-      <Text class="truncate">{task().subject}</Text>
+      <Text class="truncate text-sm text-foreground">{task().subject}</Text>
       <View class="flex-row items-center gap-2">
         <View class={`h-2 w-2 shrink-0 rounded-full ${taskStatusColor(task().status)}`} />
-        <Text class="truncate text-muted-foreground">{taskStatusLabel(task().status, props.chinese())}</Text>
+        <Text class="truncate text-sm text-muted-foreground">{taskStatusLabel(task().status, props.chinese())}</Text>
       </View>
-    </Button>
+    </PanelAction>
     <If when={task().dependencies?.length}>
       <Text class="truncate text-xs text-muted-foreground">{task().dependencies?.map((id) =>
         `${dependencyName(id)} → ${task().subject}`).join(" · ")}</Text>
@@ -217,25 +218,24 @@ export function TeamHistory(props: {
   </View>;
 
   return <View class="flex-1 min-h-0 gap-2">
-    <Button class="self-start" disabled={refreshing()} onPress={() => { props.invalidate(); void refresh(); }}>
-      <Text>{replay ? t("Refresh replay", "刷新回放") : t("Refresh plan", "刷新计划")}</Text>
-    </Button>
-    <If when={refreshing() && tasks() !== null}><Text accessibilityLiveRegion="polite" class="text-sm text-muted-foreground">
-      {replay ? t("Refreshing replay…", "正在刷新回放…") : t("Refreshing plan…", "正在刷新计划…")}
-    </Text></If>
-    <If when={boardError()}><Text accessibilityLiveRegion="polite">{boardError()}</Text></If>
-    <If when={tasks() === null && !boardError()}><Text>{replay ? t("Loading replay…", "正在加载回放…") : t("Loading plan…", "正在加载计划…")}</Text></If>
-    <If when={tasks()?.length === 0}><Text>{t("No tasks", "暂无任务")}</Text></If>
+    <PanelAction class="self-start" disabled={refreshing()} onPress={() => { props.invalidate(); void refresh(); }}
+      label={replay ? t("Refresh replay", "刷新回放") : t("Refresh plan", "刷新计划")} />
+    <If when={refreshing() && tasks() !== null}>
+      <PanelStatus message={replay ? t("Refreshing replay…", "正在刷新回放…") : t("Refreshing plan…", "正在刷新计划…")} />
+    </If>
+    <If when={boardError()}>{(message) => <PanelStatus error message={message()} />}</If>
+    <If when={tasks() === null && !boardError()}><PanelStatus message={replay ? t("Loading replay…", "正在加载回放…") : t("Loading plan…", "正在加载计划…")} /></If>
+    <If when={tasks()?.length === 0}><PanelEmpty text={t("No tasks", "暂无任务")} /></If>
     <If when={replay} else={<If when={selected()} else={<Scroll class="flex-1 min-h-0" scrollbar>
       <If when={graph().layers.length}><PlanGraph layers={graph().layers} chinese={props.chinese} renderNode={planNode} /></If>
-      <If when={graph().unresolved.length}><View class="gap-2 rounded-(--radius) border border-border p-2">
-        <Text class="font-semibold text-amber-600">{t("Dependency cycle or blocked by a cycle", "存在循环依赖或受循环依赖阻塞")}</Text>
+      <If when={graph().unresolved.length}><PanelSection>
+        <Text class="text-sm font-semibold text-amber-600">{t("Dependency cycle or blocked by a cycle", "存在循环依赖或受循环依赖阻塞")}</Text>
         <Each of={graph().unresolved} key={(task) => task.id}>{planNode}</Each>
-      </View></If>
+      </PanelSection></If>
     </Scroll>}>
       {(task) => <View class="flex-1 min-h-0 gap-2">
-        <Button onPress={() => void select(null)}><Text>{t("Back to plan", "返回计划")}</Text></Button>
-        <Text class="font-semibold">{task().subject}</Text>
+        <PanelAction class="self-start" onPress={() => void select(null)} label={t("Back to plan", "返回计划")} />
+        <Text class="text-sm font-semibold text-foreground">{task().subject}</Text>
         <TeamTaskActivity sdk={sdk} chinese={props.chinese} teamId={teamId} taskId={task().id}
           header={<If when={task().dependencies?.length}>
             <View class="gap-1 border-b border-border pb-2">
@@ -256,30 +256,32 @@ export function TeamHistory(props: {
         <If when={props.wide() || !selected()}>
           <List each={tasks() ?? []} keyExtractor={(task) => task.id}
             class={props.wide() ? "w-56 min-h-0 border-r border-border pr-2" : "flex-1 min-h-0"}>
-            {(task) => <Button class="items-start" selected={selected()?.id === task().id} accessibilityLabel={t(`Replay task ${task().subject}`, `回放任务 ${task().subject}`)}
+            {(task) => <NavigationRow selected={selected()?.id === task().id} label={t(`Replay task ${task().subject}`, `回放任务 ${task().subject}`)}
               accessibilityDescription={replayTaskStatus(task())}
               onPress={() => void select(task())}>
-              <Text>{task().subject}</Text>
-              <Text class="text-sm text-muted-foreground">{replayTaskStatus(task())}</Text>
-              <If when={journalIds().has(task().id)}><Text class="text-sm text-muted-foreground">{t("Journal recorded", "已有退出日志")}</Text></If>
-            </Button>}
+              <View class="min-w-0 flex-1 gap-0.5">
+                <Text class="text-sm text-foreground">{task().subject}</Text>
+                <Text class="text-sm text-muted-foreground">{replayTaskStatus(task())}</Text>
+                <If when={journalIds().has(task().id)}><Text class="text-sm text-muted-foreground">{t("Journal recorded", "已有退出日志")}</Text></If>
+              </View>
+            </NavigationRow>}
           </List>
         </If>
         <If when={selected()}>{(task) => <View class="flex-1 min-w-0 min-h-0 gap-2">
           <If when={!props.wide()}>
-            <Button class="self-start" onPress={() => void select(null)}><Text>{t("Back to replay tasks", "返回回放任务")}</Text></Button>
+            <PanelAction class="self-start" onPress={() => void select(null)} label={t("Back to replay tasks", "返回回放任务")} />
           </If>
           <List each={trace()?.rows ?? []} keyExtractor={(row) => row.key} class="flex-1 min-h-0"
             header={<View class="gap-2 pb-2">
-              <Text class="font-semibold">{task().subject}</Text>
+              <Text class="text-sm font-semibold text-foreground">{task().subject}</Text>
               <Text testID="replay-task-status" class="text-sm text-muted-foreground">{replayTaskStatus(task())}</Text>
               <If when={trace()?.journal}>{(entry) => <TeamTaskJournalView journal={entry()} chinese={props.chinese} />}</If>
               <If when={traceError()}>
-                <Text accessibilityLiveRegion="polite">{traceError()}</Text>
-                <Button onPress={() => void select(task())}><Text>{t("Retry task replay", "重试任务回放")}</Text></Button>
+                <PanelStatus error message={traceError()} />
+                <PanelAction class="self-start" onPress={() => void select(task())} label={t("Retry task replay", "重试任务回放")} />
               </If>
-              <If when={trace() === null && !traceError()}><Text>{t("Loading task replay…", "正在加载任务回放…")}</Text></If>
-              <If when={trace()?.rows.length === 0}><Text>{t("No recorded activity", "暂无活动记录")}</Text></If>
+              <If when={trace() === null && !traceError()}><PanelStatus message={t("Loading task replay…", "正在加载任务回放…")} /></If>
+              <If when={trace()?.rows.length === 0}><PanelEmpty text={t("No recorded activity", "暂无活动记录")} /></If>
             </View>}>
             {(row) => <View class="gap-1 border-b border-border p-2">
               <Text class="text-muted-foreground">{[row().label, formatTeamTaskTimestamp(row().time, props.chinese())].filter(Boolean).join(" · ")}</Text>

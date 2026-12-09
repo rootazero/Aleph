@@ -3,6 +3,8 @@
 // `context_vial/water.rs`. The level it shows always comes from the measured
 // context window, never from a capacity baked into the panel.
 
+import { SPRINGS } from "../../ui/motion";
+
 export const VIAL_SURFACE_POINTS = 16;
 export const VIAL_SUBSTEP = 1 / 120;
 const MAX_STEPS = 6;
@@ -85,9 +87,25 @@ type FrameClock = {
   cancel(frame: number): void;
 };
 
-export function createVialMotion(publish: (offsets: number[] | null) => void, clock: FrameClock) {
+/** What the vial draws while it moves: the level on its way and the surface on it. */
+export type VialFrame = { level: number; offsets: number[] };
+
+const LEVEL_SETTLED = 0.0005;
+
+/**
+ * The vial's motion after a level change: the shown level rises or falls on
+ * the `settle` spring while the surface sloshes, both stopping within two
+ * seconds. A change during the motion retargets the spring from where the
+ * liquid is, keeping its velocity, so the liquid never jumps. `publish(null)`
+ * means "at rest: draw the measured level flat".
+ */
+export function createVialMotion(publish: (frame: VialFrame | null) => void, clock: FrameClock) {
   const surface = createVialSurface();
+  const { stiffness, damping } = SPRINGS.settle;
   let previous: number | null = null;
+  // The level the liquid shows while it moves; null at rest (it shows `previous`).
+  let shown: number | null = null;
+  let velocity = 0;
   let frame: number | undefined;
   let generation = 0;
 
@@ -97,18 +115,36 @@ export function createVialMotion(publish: (offsets: number[] | null) => void, cl
     frame = undefined;
   };
 
+  const rest = () => {
+    shown = null;
+    velocity = 0;
+    publish(null);
+  };
+
+  const advanceLevel = (target: number, seconds: number) => {
+    let remaining = Math.min(seconds, VIAL_SUBSTEP * MAX_STEPS);
+    while (remaining > 0 && shown !== null) {
+      const step = Math.min(remaining, VIAL_SUBSTEP);
+      velocity += (stiffness * (target - shown) - damping * velocity) * step;
+      shown += velocity * step;
+      remaining -= step;
+    }
+  };
+
   const update = (level: number | null, reducedMotion: boolean) => {
     const before = previous;
     previous = level;
     if (before === level && !reducedMotion) return;
+    const from = shown ?? before;
     stop();
     surface.reset();
-    publish(null);
-    if (reducedMotion || level === null || before === null) return;
+    if (reducedMotion || level === null || before === null || from === null) return rest();
     const delta = level - before;
-    if (Math.abs(delta) < SLOSH_THRESHOLD) return;
+    if (Math.abs(delta) < SLOSH_THRESHOLD && Math.abs(level - from) < SLOSH_THRESHOLD) return rest();
 
-    surface.disturb(delta * 5);
+    shown = from;
+    if (Math.abs(delta) >= SLOSH_THRESHOLD) surface.disturb(delta * 5);
+    publish({ level: from, offsets: surface.offsets() });
     const started = clock.now();
     let lastFrame = started;
     const current = generation;
@@ -116,17 +152,14 @@ export function createVialMotion(publish: (offsets: number[] | null) => void, cl
       if (generation !== current) return;
       frame = undefined;
       const now = clock.now();
-      if (now - started >= SLOSH_MS) {
-        publish(null);
-        return;
-      }
-      surface.advance((now - lastFrame) / 1_000);
+      if (now - started >= SLOSH_MS) return rest();
+      const seconds = (now - lastFrame) / 1_000;
       lastFrame = now;
-      if (surface.isSettled()) {
-        publish(null);
-        return;
-      }
-      publish(surface.offsets());
+      surface.advance(seconds);
+      advanceLevel(level, seconds);
+      const levelSettled = Math.abs(level - (shown ?? level)) < LEVEL_SETTLED && Math.abs(velocity) < LEVEL_SETTLED;
+      if (surface.isSettled() && levelSettled) return rest();
+      publish({ level: shown ?? level, offsets: surface.offsets() });
       frame = clock.request(tick);
     };
     frame = clock.request(tick);

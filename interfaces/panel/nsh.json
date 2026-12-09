@@ -4,6 +4,7 @@
   "version": "0.1.0",
   "build": 1,
   "rust": ".",
+  "theme": "theme.json",
   "capabilities": {
     "clipboard": true,
     "picker": true,
@@ -22,6 +23,17 @@
       "aleph.voice.vadReply", "aleph.voice.play", "aleph.voice.stop"
     ],
     "openUrl": { "schemes": ["https", "http"] }
+  },
+  "tailwind": {
+    "fontSize": {
+      "2xs": [10, 1.3],
+      "xs": [11, 1.2727],
+      "sm": [12, 1.3333],
+      "base": [13, 1.3846],
+      "lg": [15, 1.3333],
+      "xl": [17, 1.2941],
+      "2xl": [20, 1.3]
+    }
   },
   "web": {
     "host": "./web/host.js"

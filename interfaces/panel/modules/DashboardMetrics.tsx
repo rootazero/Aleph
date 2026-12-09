@@ -1,6 +1,6 @@
 import { cleanup, signal, Text, View, type JSX } from "nsh";
-import { Button, Progress } from "nsh/base";
-import { PANEL_CARD } from "../shell/panelLook";
+import { Progress } from "nsh/base";
+import { PanelAction, PanelSection, PanelStatus } from "../ui";
 import { RpcError, type PanelSdk } from "../shell/sdk";
 
 type SystemInfo = {
@@ -41,9 +41,11 @@ function uptime(seconds: number) {
 }
 
 function Metric(props: { label: string; value: string }) {
-  return <View class={`${PANEL_CARD} min-w-32 flex-1 gap-1 p-3`}>
-    <Text class="text-sm text-muted-foreground">{props.label}</Text>
-    <Text class="text-lg font-semibold text-foreground">{props.value}</Text>
+  return <View class="min-w-32 flex-1">
+    <PanelSection gap="gap-1">
+      <Text class="text-sm text-muted-foreground">{props.label}</Text>
+      <Text class="text-lg font-semibold tabular-nums text-foreground">{props.value}</Text>
+    </PanelSection>
   </View>;
 }
 
@@ -51,7 +53,7 @@ function Resource(props: { label: string; value: string; percent: number | null 
   return <View class="gap-1">
     <View class="flex-row items-center justify-between gap-2">
       <Text class="text-sm text-foreground">{props.label}</Text>
-      <Text class="text-sm text-muted-foreground">{props.value}</Text>
+      <Text class="text-sm tabular-nums text-muted-foreground">{props.value}</Text>
     </View>
     <If when={props.percent !== null}>
       <Progress value={Math.min(100, Math.max(0, props.percent ?? 0))} accessibilityLabel={props.label} />
@@ -143,24 +145,25 @@ export function DashboardMetrics(props: { sdk: PanelSdk; chinese: () => boolean;
       <Metric label="Memory Vault" value={display(memory(), memoryLabel)} />
       <Metric label={t("Gateway round trip", "Gateway 往返")} value={display(health(), (value) => `${value.latency} ms`)} />
     </View>
-    <Button onPress={() => void refresh()} disabled={pending()}><Text>{t("Refresh system overview", "刷新系统概览")}</Text></Button>
+    <PanelAction class="self-start" onPress={() => void refresh()} disabled={pending()}
+      label={t("Refresh system overview", "刷新系统概览")} />
     <View class="flex-row flex-wrap gap-2">
-      <View class={`${PANEL_CARD} min-w-52 flex-1 gap-2 p-3`}>
-        <Text class="font-semibold text-foreground">{t("Gateway services", "Gateway 服务")}</Text>
+      <View class="min-w-52 flex-1"><PanelSection>
+        <Text class="text-sm font-semibold text-foreground">{t("Gateway services", "Gateway 服务")}</Text>
         <Text class="text-foreground">{t(`Gateway: ${service()}`, `Gateway 状态：${service()}`)}</Text>
         <Text class="text-muted-foreground">{sdk.connection().endpoint}</Text>
-        <Text class="font-semibold text-foreground">{t("Gateway system", "网关系统")}</Text>
-        <If when={info()} else={<Text class="text-muted-foreground">{display(system(), String)}</Text>}>
+        <Text class="text-sm font-semibold text-foreground">{t("Gateway system", "网关系统")}</Text>
+        <If when={info()} else={<PanelStatus message={display(system(), String)} />}>
           {(value) => <View class="gap-1">
             <Text class="text-foreground">{t("Version", "版本")} · {value().version}</Text>
             <Text class="text-foreground">{t("Platform", "平台")} · {value().platform}</Text>
             <Text class="text-foreground">{t("Uptime", "运行时间")} · {uptime(value().uptime_secs)}</Text>
           </View>}
         </If>
-      </View>
-      <View class={`${PANEL_CARD} min-w-52 flex-1 gap-2 p-3`}>
-        <Text class="font-semibold text-foreground">{t("Resource utilization", "资源利用率")}</Text>
-        <If when={info()} else={<Text class="text-muted-foreground">{display(system(), String)}</Text>}>
+      </PanelSection></View>
+      <View class="min-w-52 flex-1"><PanelSection>
+        <Text class="text-sm font-semibold text-foreground">{t("Resource utilization", "资源利用率")}</Text>
+        <If when={info()} else={<PanelStatus message={display(system(), String)} />}>
           {(value) => <View class="gap-2">
             <Resource label="CPU" value={t(`${value().cpu_usage_percent.toFixed(1)}% · ${value().cpu_count} logical cores`,
               `${value().cpu_usage_percent.toFixed(1)}% · ${value().cpu_count} 个逻辑核心`)} percent={value().cpu_usage_percent} />
@@ -172,7 +175,7 @@ export function DashboardMetrics(props: { sdk: PanelSdk; chinese: () => boolean;
               percent={value().disk_total_bytes > 0 ? 100 * value().disk_used_bytes / value().disk_total_bytes : null} />
           </View>}
         </If>
-      </View>
+      </PanelSection></View>
     </View>
     <If when={initialReadComplete()}>{() => props.afterInitialRead()}</If>
   </View>;

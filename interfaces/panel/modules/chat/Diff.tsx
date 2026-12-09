@@ -1,5 +1,5 @@
 import { computed, effect, signal, Text, token, View } from "nsh";
-import { Button } from "nsh/base";
+import { PanelAction, PanelSection } from "../../ui";
 
 type Span = { text: string; emphasis: boolean };
 type Line = { old_no: number | null; new_no: number | null; tag: "add" | "del" | "ctx"; spans: Span[] };
@@ -52,10 +52,10 @@ export function Diff(props: { source: DiffSource; callKey: () => string }) {
   effect(() => split.set(props.source.splitAt(width())));
   const changes = computed(() => props.source.read(props.callKey(), full(), split()));
   return (
-    <View class="gap-2" selectable onLayout={({ bounds }) => width.set(Math.floor(bounds.size.width) - 18)}>
+    <View class="gap-2" selectable onLayout={({ bounds }) => width.set(Math.floor(bounds.size.width) - 26)}>
       <Each of={changes()}>
         {(change) => (
-          <View class="gap-1 rounded-(--radius) border border-border p-2">
+          <PanelSection gap="gap-1">
             <Text class="font-mono text-sm">{change().path}{change().label && ` · ${change().label}`}</Text>
             <If when={change().unavailable}>
               <Text class="text-muted-foreground">{change().unavailable}</Text>
@@ -85,13 +85,11 @@ export function Diff(props: { source: DiffSource; callKey: () => string }) {
                 {change().hidden} more lines{change().hiddenHunks ? ` · ${change().hiddenHunks} hidden hunks` : ""}
               </Text>
             </If>
-          </View>
+          </PanelSection>
         )}
       </Each>
       <If when={full() || changes().some((change) => change.hidden > 0)}>
-        <Button onPress={() => full.update((value) => !value)} class="self-start rounded px-2 py-1 hover:bg-muted">
-          <Text>{full() ? "Show less diff" : "Show full diff"}</Text>
-        </Button>
+        <PanelAction onPress={() => full.update((value) => !value)} tone="quiet" class="self-start" label={full() ? "Show less diff" : "Show full diff"} />
       </If>
     </View>
   );

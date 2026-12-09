@@ -1,7 +1,5 @@
 import { cleanup, signal, Text, View } from "nsh";
-import { Checkbox } from "nsh/base";
-import { modelSettingsCheck, modelSettingsIndicator } from "./ModelSettingsLayout";
-import { SettingsButton } from "./SettingsControls";
+import { PanelAction, PanelCheck, PanelHeading, PanelStatus } from "../ui";
 import { HOST_UNAVAILABLE, RpcError, type PanelSdk } from "./sdk";
 import {
   capabilityReceiptMessage, capabilityRevisionConflict, capabilitySettings, setCapabilitySetting,
@@ -103,12 +101,12 @@ export function CapabilityStatus(props: { model: CapabilitySettingsModel; chines
   return (
     <>
       <If when={props.model.loading()}>
-        <Text class="text-muted-foreground">{props.chinese ? "正在加载能力设置…" : "Loading capability settings…"}</Text>
+        <PanelStatus message={props.chinese ? "正在加载能力设置…" : "Loading capability settings…"} />
       </If>
       <If when={props.model.loadError() && !props.model.unsupported()}>
-        <View class="gap-1">
-          <Text class="text-destructive">{props.model.loadError()}</Text>
-          <SettingsButton onPress={() => void props.model.refresh()} label={props.chinese ? "重试能力设置" : "Retry capability settings"} />
+        <View class="items-start gap-1">
+          <PanelStatus error message={props.model.loadError()} />
+          <PanelAction onPress={() => void props.model.refresh()} label={props.chinese ? "重试能力设置" : "Retry capability settings"} />
         </View>
       </If>
     </>
@@ -140,17 +138,14 @@ export function CapabilityToggle(props: {
   };
   return (
     <View class="gap-1">
-      <Checkbox class={modelSettingsCheck} indicatorClass={modelSettingsIndicator}
-        accessibilityLabel={label()} checked={props.item.configured_enabled}
+      <PanelCheck label={label()} checked={props.item.configured_enabled}
         disabled={props.disabled || !props.item.editable || props.model.loading() || props.model.writing() !== null || !!props.model.loadError()}
-        onChange={({ checked }) => void props.model.set(props.item, checked).then((result) => {
+        change={(checked) => props.model.set(props.item, checked).then((result) => {
           if (result.kind === "confirmed") props.onApplied?.();
-        })}>
-        <Text>{label()}</Text>
-      </Checkbox>
-      <Text class="text-muted-foreground">{state()}</Text>
+        })} />
+      <Text class="text-xs text-muted-foreground">{state()}</Text>
       <If when={props.model.notice()?.id === props.item.id}>
-        <Text class="text-muted-foreground" accessibilityLiveRegion="polite">{props.model.notice()?.text(props.chinese)}</Text>
+        <PanelStatus error={props.model.notice()?.failed} message={props.model.notice()?.text(props.chinese) ?? ""} />
       </If>
     </View>
   );
@@ -168,12 +163,10 @@ export function CapabilityActivation(props: {
   const selected = () => props.model.items().filter((item) => props.kinds.includes(item.kind) && (props.filter?.(item) ?? true));
   return (
     <View class="gap-2">
-      <If when={props.title}><Text class="text-lg text-foreground">{props.title}</Text></If>
+      <If when={props.title}><PanelHeading level={2}>{props.title ?? ""}</PanelHeading></If>
       <CapabilityStatus model={props.model} chinese={props.chinese?.()} />
       <If when={props.model.unsupported() && props.kinds.includes("memory")}>
-        <Text class="text-muted-foreground">
-          {props.chinese?.() ? "此网关未提供能力设置。" : "This Gateway does not expose capability settings."}
-        </Text>
+        <PanelStatus message={props.chinese?.() ? "此网关未提供能力设置。" : "This Gateway does not expose capability settings."} />
       </If>
       <Each of={selected()} key={(item) => item.id}>
         {(item) => <CapabilityToggle model={props.model} item={item()} chinese={props.chinese?.()}

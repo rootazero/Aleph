@@ -1,5 +1,5 @@
 import { Canvas, cleanup, effect, keymap, lifecycle, reduceMotion, type GestureResponderEvent, signal, Text, View } from "nsh";
-import { Button } from "nsh/base";
+import { PanelAction } from "../ui";
 
 import {
   beginDrag,
@@ -33,7 +33,8 @@ const AMBIENT_CYCLE_TICKS = 48;
 const INTERACTION_SETTLE_MS = 200;
 const MAX_CURVE_BEND = 18;
 const NEIGHBOR_HALO_LIMIT = 24;
-const CONTROLS = "rounded-(--radius) border border-border bg-background px-2 py-1";
+// The view controls float over the canvas, so they need their own fill.
+const CONTROLS = "bg-background";
 
 export function NebulaCanvas(props: {
   scene: Scene;
@@ -378,11 +379,15 @@ export function NebulaCanvas(props: {
       />
       </View>
       <View class={`absolute bottom-2 left-2 flex-row flex-wrap items-center gap-1 ${props.hasOverlay() ? "right-[62%]" : "right-2"}`}>
-        <Button class={CONTROLS} accessibilityLabel="Zoom out" onPress={() => zoom(1 / ZOOM)}><Text>−</Text></Button>
-        <Button class={CONTROLS} accessibilityLabel="Zoom in" onPress={() => zoom(ZOOM)}><Text>+</Text></Button>
-        <Button class={CONTROLS} accessibilityLabel="Fit graph" onPress={() => fit()}><Text>Fit graph</Text></Button>
-        <Button class={CONTROLS} onPress={() => fit(true)}><Text>Reset view</Text></Button>
-        <Button class={CONTROLS} disabled={props.selected() < 0} onPress={() => focus(props.selected())}><Text>Focus note</Text></Button>
+        <PanelAction icon class={CONTROLS} accessibilityLabel="Zoom out" onPress={() => zoom(1 / ZOOM)}>
+          <Text class="text-sm text-foreground">−</Text>
+        </PanelAction>
+        <PanelAction icon class={CONTROLS} accessibilityLabel="Zoom in" onPress={() => zoom(ZOOM)}>
+          <Text class="text-sm text-foreground">+</Text>
+        </PanelAction>
+        <PanelAction class={CONTROLS} label="Fit graph" onPress={() => fit()} />
+        <PanelAction class={CONTROLS} label="Reset view" onPress={() => fit(true)} />
+        <PanelAction class={CONTROLS} label="Focus note" disabled={props.selected() < 0} onPress={() => focus(props.selected())} />
       </View>
     </View>
   );

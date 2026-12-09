@@ -830,6 +830,14 @@ fn fully_populated_catalog_entry() -> CatalogEntry {
 /// "the roster is a nested array" is exactly the kind of reason a check gets
 /// skipped once and then relied on forever.
 fn fully_populated_roster_model() -> RosterModel {
+    let rates = crate::pricing::RateCard {
+        input_per_mtok: Some(1.0),
+        output_per_mtok: Some(1.0),
+        cache_read_per_mtok: Some(1.0),
+        cache_creation_per_mtok: Some(1.0),
+        reasoning_per_mtok: Some(1.0),
+        basis: crate::pricing::RateBasis::Direct,
+    };
     RosterModel {
         id: "gpt-5.6".into(),
         source: crate::providers::model_catalog::ModelSource::PresetDefault,
@@ -841,14 +849,11 @@ fn fully_populated_roster_model() -> RosterModel {
             supports_tools: true,
             supports_reasoning: true,
         }),
-        cost: Some(crate::pricing::RateCard {
-            input_per_mtok: Some(1.0),
-            output_per_mtok: Some(1.0),
-            cache_read_per_mtok: Some(1.0),
-            cache_creation_per_mtok: Some(1.0),
-            reasoning_per_mtok: Some(1.0),
-            basis: crate::pricing::RateBasis::Direct,
-        }),
+        cost: Some(rates),
+        cost_tiers: vec![aleph_protocol::providers::catalog::RateTier {
+            min_input_tokens: 272_001,
+            rates,
+        }],
     }
 }
 

@@ -16,6 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 TRACE = Path("src/resilience/database/traces.rs")
 BASE = "e8e2aafcc3"
+TEAM_BASE = "a4e8abd9b3"
 SEED = 20261209
 
 
@@ -63,12 +64,18 @@ def usage_rows(size):
         usage_data = {"agent_id": agent_id, "input_tokens": 100, "output_tokens": 29,
                       "cache_read_tokens": (None, 0, 55)[index % 3], "cache_creation_tokens": 5,
                       "thinking_tokens": 9, "facts": {"provider": "fixture", "dispatched_model": f"model-{index % 2}",
-                      "cost": {"status": status, "usd": amount}}}
+                      "cost": {"status": status, "usd": amount,
+                               **({"rate_basis": ("direct", "configured", "vendor_inferred")[index % 3]}
+                                  if amount is not None and index % 11 else {})}}}
         payload = usage_data if usage else {"turn": index, "name": "text", "content": "fixture " * 20}
         yield ("fixture", index, "provider_usage" if usage else "text_delta", json.dumps(payload), index)
 
 
-def run(size, repeats, directory, base, current, migration):
+def team_query(source):
+    return re.search(r'r#"\s*(WITH visible AS \(.*?FROM facts GROUP BY agent_id, provider, dispatched_model, reported_model)\s*"#', source, re.S)[1]
+
+
+def run(size, repeats, directory, base, current, migration, previous_team):
     path = directory / f"usage-{size}.sqlite"
     rows = list(usage_rows(size + repeats))
     with connect(path) as db:
@@ -139,16 +146,29 @@ def run(size, repeats, directory, base, current, migration):
                       usage_team_id = 'fixture-team', usage_session_key = 'session-' || (step_index % 2)
                       WHERE event_kind = 'provider_usage' AND step_index % 10 = 0""")
         db.commit()
-        sql = re.search(r'r#"\s*(WITH visible AS \(.*?FROM facts GROUP BY agent_id, provider, dispatched_model, reported_model)\s*"#', current, re.S)[1]
+        sql = team_query(current)
+        old_sql = team_query(previous_team)
         arguments = ("fixture-team", 0, size, scopes)
         aggregates = db.execute(sql, arguments).fetchall()
+        previous = db.execute(old_sql, arguments).fetchall()
+        assert sorted(row[:15] for row in aggregates) == sorted(previous)
+        assert all(sum(row[15:18]) <= row[13] + row[14] for row in aggregates)
+        assert sum(sum(row[15:18]) for row in aggregates) > 0
         assert sum(row[4] for row in aggregates) == db.execute(
             "SELECT count(*) FROM task_traces WHERE usage_team_id = ?", ("fixture-team",)
         ).fetchone()[0]
         assert any(row[12] == 0.0 for row in aggregates)
         assert any(row[12] is None for row in aggregates)
         assert sum(row[14] for row in aggregates) > 0
-        team = {"warm": measure(lambda: db.execute(sql, arguments).fetchall(), repeats),
+        samples = {"baseline": [], "candidate": []}
+        queries = [("baseline", old_sql), ("candidate", sql)]
+        for iteration in range(repeats):
+            for key, statement in queries[::1 if iteration % 2 == 0 else -1]:
+                samples[key].append(measure(lambda: db.execute(statement, arguments).fetchall(), 1)["p50_ms"])
+        timings = {key: {"p50_ms": statistics.median(values),
+                         "p95_ms": sorted(values)[math.ceil(repeats * 0.95) - 1]}
+                   for key, values in samples.items()}
+        team = {"warm": timings["candidate"], "baseline_warm": timings["baseline"], "baseline_ref": TEAM_BASE,
                 "plan": db.execute("EXPLAIN QUERY PLAN " + sql, arguments).fetchall(),
                 "attempts": sum(row[4] for row in aggregates)}
     return {"rows": size, "usage_rows": sum(row[2] == "provider_usage" for row in rows[:size]),
@@ -166,8 +186,9 @@ def main():
     baseline = subprocess.check_output(["git", "show", f"{BASE}:{TRACE}"], cwd=ROOT, text=True)
     current = (ROOT / TRACE).read_text()
     migration = (ROOT / "src/resilience/database/migration.rs").read_text().split("pub fn migrate_task_trace_usage", 1)[1].split("fn task_traces_table_exists", 1)[0]
+    previous_team = subprocess.check_output(["git", "show", f"{TEAM_BASE}:{TRACE}"], cwd=ROOT, text=True)
     with tempfile.TemporaryDirectory(prefix="aleph-usage-bench-") as root:
-        datasets = [run(size, args.repeats, Path(root), baseline, current, migration) for size in args.sizes]
+        datasets = [run(size, args.repeats, Path(root), baseline, current, migration, previous_team) for size in args.sizes]
     print(json.dumps({"seed": SEED, "base": BASE, "platform": platform.platform(),
                       "sqlite": sqlite3.sqlite_version, "repeats": args.repeats, "datasets": datasets}, indent=2))
 

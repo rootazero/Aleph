@@ -62,8 +62,10 @@
 use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
 
+use crate::config::types::provider::ModelDef;
 use crate::orchestrator::dispatch::TokenBreakdown;
 use crate::providers::model_catalog::prefix_matches;
+use aleph_protocol::providers::catalog::RateTier;
 
 /// Estimated USD cost for a single agent run.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -1859,102 +1861,284 @@ fn lookup_rates(provider: &str, model: &str) -> Option<ResolvedRates> {
     })
 }
 
-/// Resolve the [`PriceTier`] slice for an already-canonicalised
-/// `(provider_key, model)` pair, or `None` when the model is flat-priced
-/// (the common case). Same prefix-match semantics as [`lookup_rates`].
-fn lookup_tiers(provider_key: &str, canonical_model: &str) -> Option<Vec<PriceTier>> {
-    if provider_key.is_empty() {
-        return None;
-    }
+fn lookup_tiers(provider: &str, model: &str) -> Option<&'static [PriceTier]> {
     TIER_TABLE
         .iter()
-        .find(|(p, prefix, _)| *p == provider_key && prefix_matches(canonical_model, prefix))
-        .map(|(_, _, tiers)| tiers.clone())
+        .find(|(vendor, prefix, _)| *vendor == provider && prefix_matches(model, prefix))
+        .map(|(_, _, tiers)| tiers.as_slice())
 }
 
-/// Return the rates in effect for a prompt of `prompt_tokens` input tokens:
-/// the flat `base` rates with any crossed [`PriceTier`] applied on top.
-///
-/// Flat-priced models (no [`TIER_TABLE`] entry) and prompts below the first
-/// threshold return `*base` unchanged, keeping their estimates byte-identical
-/// to the pre-tier behaviour. A crossed tier overrides each component it
-/// specifies; `None` components fall back to the base rate via `.or`, so a
-/// tier can never downgrade a priced component to "missing".
-fn effective_rates(
-    provider_key: &str,
-    canonical_model: &str,
-    base: &Rates,
-    prompt_tokens: u32,
-) -> Rates {
-    let Some(tiers) = lookup_tiers(provider_key, canonical_model) else {
-        return *base;
-    };
-    let crossed = tiers
-        .iter()
-        .filter(|t| prompt_tokens >= t.min_input_tokens)
-        .max_by_key(|t| t.min_input_tokens);
-    match crossed {
-        Some(t) => Rates {
-            model_prefix: base.model_prefix,
-            input_per_mtok: t.input_per_mtok.or(base.input_per_mtok),
-            output_per_mtok: t.output_per_mtok.or(base.output_per_mtok),
-            cache_read_per_mtok: t.cache_read_per_mtok.or(base.cache_read_per_mtok),
-            cache_creation_per_mtok: t.cache_creation_per_mtok.or(base.cache_creation_per_mtok),
-            reasoning_per_mtok: t.reasoning_per_mtok.or(base.reasoning_per_mtok),
-        },
-        None => *base,
+#[derive(Debug)]
+pub(crate) struct ResolvedTariff {
+    pub(crate) base: RateCard,
+    pub(crate) tiers: Vec<RateTier>,
+}
+
+impl ResolvedTariff {
+    fn reference(provider: &str, model: &str) -> Option<Self> {
+        let resolved = lookup_rates(provider, model)?;
+        let base = resolved.card();
+        let canonical_model = canonicalize_model(model);
+        let tiers = lookup_tiers(resolved.vendor_key, &canonical_model)
+            .map(|tiers| {
+                tiers
+                    .iter()
+                    .map(|tier| RateTier {
+                        min_input_tokens: u64::from(tier.min_input_tokens),
+                        rates: RateCard {
+                            input_per_mtok: tier.input_per_mtok,
+                            output_per_mtok: tier.output_per_mtok,
+                            cache_read_per_mtok: tier.cache_read_per_mtok,
+                            cache_creation_per_mtok: tier.cache_creation_per_mtok,
+                            reasoning_per_mtok: tier.reasoning_per_mtok,
+                            basis: base.basis,
+                        },
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Some(Self { base, tiers })
+    }
+
+    pub(crate) fn resolve(
+        provider: &str,
+        model: &str,
+        base_url: Option<&str>,
+        protocol: Option<&str>,
+        model_def: Option<&ModelDef>,
+    ) -> Option<Self> {
+        Self::resolve_for_connection(provider, model, base_url, protocol, model_def, false)
+    }
+
+    fn resolve_for_connection(
+        provider: &str,
+        model: &str,
+        base_url: Option<&str>,
+        protocol: Option<&str>,
+        model_def: Option<&ModelDef>,
+        require_connection_evidence: bool,
+    ) -> Option<Self> {
+        let facts = crate::providers::model_catalog::record::direct_model_facts(
+            provider, base_url, protocol, model,
+        );
+        let mut tariff = match facts {
+            Some((_, cost)) => cost.map(|base| Self {
+                base,
+                tiers: Vec::new(),
+            }),
+            None => Self::reference(provider, model),
+        };
+        let official = crate::providers::model_catalog::record::is_preset_endpoint(
+            provider, base_url, protocol,
+        );
+        if !official {
+            if let Some(tariff) = &mut tariff {
+                tariff.base.basis = RateBasis::VendorInferred;
+                for tier in &mut tariff.tiers {
+                    tier.rates.basis = RateBasis::VendorInferred;
+                }
+            }
+        }
+        if require_connection_evidence
+            && tariff
+                .as_ref()
+                .is_some_and(|tariff| tariff.base.basis == RateBasis::VendorInferred)
+        {
+            tariff = None;
+        }
+        let Some(cost) = model_def.and_then(|def| def.cost.as_ref()) else {
+            return tariff;
+        };
+        let has_configured_tiers = !cost.tiers.is_empty();
+        let configured = tariff.get_or_insert_with(|| Self {
+            base: empty_configured_card(),
+            tiers: Vec::new(),
+        });
+        let base = configured_card([
+            cost.input,
+            cost.output,
+            cost.cache_read,
+            cost.cache_write,
+            cost.reasoning,
+        ]);
+        if has_price(base) {
+            configured.base = overlay_rates(configured.base, base);
+        }
+        let mut tiers = Vec::new();
+        for tier in &cost.tiers {
+            let Some(min_input_tokens) = tier.input_tokens_above.checked_add(1) else {
+                continue;
+            };
+            if cost
+                .tiers
+                .iter()
+                .filter(|row| row.input_tokens_above == tier.input_tokens_above)
+                .count()
+                != 1
+            {
+                tracing::warn!(
+                    provider,
+                    model,
+                    threshold = tier.input_tokens_above,
+                    "Ignoring duplicate configured rate tier"
+                );
+                continue;
+            }
+            let rates = configured_card([
+                tier.input,
+                tier.output,
+                tier.cache_read,
+                tier.cache_write,
+                None,
+            ]);
+            if has_price(rates) {
+                tiers.push(RateTier {
+                    min_input_tokens,
+                    rates,
+                });
+            }
+        }
+        if has_configured_tiers && !tiers.is_empty() {
+            tiers.sort_unstable_by_key(|tier| tier.min_input_tokens);
+            configured.tiers = tiers;
+        } else if has_price(base) {
+            // A configured base component wins over the inherited tariff at any size.
+            for tier in &mut configured.tiers {
+                tier.rates = overlay_rates(tier.rates, base);
+            }
+        }
+        tariff.filter(|tariff| has_price(tariff.base) || !tariff.tiers.is_empty())
+    }
+
+    fn settle(&self, provider: &str, model: &str, breakdown: &TokenBreakdown) -> CostEstimate {
+        let prompt_tokens = u64::from(breakdown.input)
+            + u64::from(breakdown.cache_read)
+            + u64::from(breakdown.cache_creation);
+        let rates = self
+            .tiers
+            .iter()
+            .filter(|tier| prompt_tokens >= tier.min_input_tokens)
+            .max_by_key(|tier| tier.min_input_tokens)
+            .map_or(self.base, |tier| overlay_rates(self.base, tier.rates));
+        let (usd, status) = apply_rates(breakdown, &rates);
+        if status == CostStatus::Unknown {
+            return CostEstimate::unknown(provider, model);
+        }
+        CostEstimate {
+            usd,
+            status,
+            provider: provider.to_owned(),
+            model: model.to_owned(),
+            basis: Some(rates.basis),
+        }
     }
 }
 
-/// Return the per-million-token [`RateCard`] for a `(provider, model)` pair,
-/// or `None` when the model is not priced. Powers the model picker's
-/// cost-at-a-glance column (`providers.catalog`).
-#[must_use]
-pub fn rate_card(provider: &str, model: &str) -> Option<RateCard> {
-    lookup_rates(provider, model).map(|resolved| {
-        let r = resolved.rates;
+impl ResolvedRates {
+    fn card(&self) -> RateCard {
+        let rates = self.rates;
         RateCard {
-            input_per_mtok: r.input_per_mtok,
-            output_per_mtok: r.output_per_mtok,
-            cache_read_per_mtok: r.cache_read_per_mtok,
-            cache_creation_per_mtok: r.cache_creation_per_mtok,
-            reasoning_per_mtok: r.reasoning_per_mtok,
-            basis: resolved.basis,
+            input_per_mtok: rates.input_per_mtok,
+            output_per_mtok: rates.output_per_mtok,
+            cache_read_per_mtok: rates.cache_read_per_mtok,
+            cache_creation_per_mtok: rates.cache_creation_per_mtok,
+            reasoning_per_mtok: rates.reasoning_per_mtok,
+            basis: self.basis,
         }
-    })
+    }
 }
 
-/// Apply rates to one [`TokenBreakdown`] and return the per-component cost
-/// in USD along with a [`CostStatus`].
-fn apply_rates(b: &TokenBreakdown, r: &Rates) -> (f64, CostStatus) {
+fn empty_configured_card() -> RateCard {
+    configured_card([None; 5])
+}
+
+fn configured_card([input, output, read, write, reasoning]: [Option<f64>; 5]) -> RateCard {
+    let validate = |rate: Option<f64>| {
+        rate.filter(|value| {
+            let valid = value.is_finite() && *value >= 0.0;
+            if !valid {
+                tracing::warn!(value, "Ignoring invalid configured token rate");
+            }
+            valid
+        })
+    };
+    RateCard {
+        input_per_mtok: validate(input),
+        output_per_mtok: validate(output),
+        cache_read_per_mtok: validate(read),
+        cache_creation_per_mtok: validate(write),
+        reasoning_per_mtok: validate(reasoning),
+        basis: RateBasis::Configured,
+    }
+}
+
+fn has_price(card: RateCard) -> bool {
+    [
+        card.input_per_mtok,
+        card.output_per_mtok,
+        card.cache_read_per_mtok,
+        card.cache_creation_per_mtok,
+        card.reasoning_per_mtok,
+    ]
+    .into_iter()
+    .any(|rate| rate.is_some())
+}
+
+fn overlay_rates(base: RateCard, overrides: RateCard) -> RateCard {
+    RateCard {
+        input_per_mtok: overrides.input_per_mtok.or(base.input_per_mtok),
+        output_per_mtok: overrides.output_per_mtok.or(base.output_per_mtok),
+        cache_read_per_mtok: overrides.cache_read_per_mtok.or(base.cache_read_per_mtok),
+        cache_creation_per_mtok: overrides
+            .cache_creation_per_mtok
+            .or(base.cache_creation_per_mtok),
+        reasoning_per_mtok: overrides.reasoning_per_mtok.or(base.reasoning_per_mtok),
+        basis: overrides.basis,
+    }
+}
+
+/// Return the reference per-million-token rate summary.
+#[must_use]
+pub fn rate_card(provider: &str, model: &str) -> Option<RateCard> {
+    lookup_rates(provider, model).map(|resolved| resolved.card())
+}
+
+fn apply_rates(b: &TokenBreakdown, rates: &RateCard) -> (f64, CostStatus) {
+    let (output, reasoning) = if b.output_includes_reasoning {
+        let reasoning = rates
+            .reasoning_per_mtok
+            .map_or(0, |_| b.reasoning.min(b.output));
+        (b.output - reasoning, reasoning)
+    } else {
+        (b.output, b.reasoning)
+    };
     let mut usd = 0.0;
+    let mut priced = false;
     let mut missing = false;
-    let mut bill = |tokens: u32, rate: Option<f64>| match rate {
-        Some(per_mtok) if tokens > 0 => {
-            usd += (f64::from(tokens) / 1_000_000.0) * per_mtok;
+    for (tokens, rate) in [
+        (b.input, rates.input_per_mtok),
+        (output, rates.output_per_mtok),
+        (b.cache_read, rates.cache_read_per_mtok),
+        (b.cache_creation, rates.cache_creation_per_mtok),
+        (reasoning, rates.reasoning_per_mtok),
+    ] {
+        if tokens == 0 {
+            continue;
         }
-        None if tokens > 0 => missing = true,
-        _ => {}
-    };
-    // `output` is the total generated count and therefore already contains the
-    // reasoning tokens when the breakdown says so. A tariff that prices
-    // reasoning separately bills that portion at the reasoning rate, so the
-    // output rate must apply to the remainder only — otherwise those tokens
-    // are billed twice.
-    let output_tokens = if b.output_includes_reasoning && r.reasoning_per_mtok.is_some() {
-        b.output.saturating_sub(b.reasoning)
-    } else {
-        b.output
-    };
-    bill(b.input, r.input_per_mtok);
-    bill(output_tokens, r.output_per_mtok);
-    bill(b.cache_read, r.cache_read_per_mtok);
-    bill(b.cache_creation, r.cache_creation_per_mtok);
-    bill(b.reasoning, r.reasoning_per_mtok);
-    let status = if missing {
-        CostStatus::PartialMissingPrice
-    } else {
-        CostStatus::Complete
+        if let Some(rate) = rate {
+            priced = true;
+            usd += (f64::from(tokens) / 1_000_000.0) * rate;
+        } else {
+            missing = true;
+        }
+    }
+    if !usd.is_finite() {
+        return (0.0, CostStatus::Unknown);
+    }
+    let status = match (priced, missing) {
+        (false, true) => CostStatus::Unknown,
+        (true, true) => CostStatus::PartialMissingPrice,
+        (_, false) => CostStatus::Complete,
     };
     (usd, status)
 }
@@ -1965,35 +2149,39 @@ fn apply_rates(b: &TokenBreakdown, r: &Rates) -> (f64, CostStatus) {
 /// the table — callers should treat that as "no estimate available".
 #[must_use]
 pub fn estimate(provider: &str, model: &str, breakdown: &TokenBreakdown) -> CostEstimate {
-    let resolved = match lookup_rates(provider, model) {
-        Some(r) => r,
-        None => return CostEstimate::unknown(provider, model),
-    };
-    // Select the long-context tier (if any) from the prompt's input size —
-    // the cached portions of the prompt count toward the threshold. Tiers are
-    // keyed by the vendor section the rates actually came from, so a
-    // vendor-inferred hit picks up that vendor's long-context premium too.
-    let prompt_tokens = breakdown
-        .input
-        .saturating_add(breakdown.cache_read)
-        .saturating_add(breakdown.cache_creation);
-    let effective = effective_rates(
-        resolved.vendor_key,
-        &canonicalize_model(model),
-        &resolved.rates,
-        prompt_tokens,
-    );
-    let (usd, status) = apply_rates(breakdown, &effective);
-    CostEstimate {
-        usd,
-        status,
-        provider: provider.to_string(),
-        model: model.to_string(),
-        basis: Some(resolved.basis),
-    }
+    ResolvedTariff::reference(provider, model).map_or_else(
+        || CostEstimate::unknown(provider, model),
+        |tariff| tariff.settle(provider, model, breakdown),
+    )
 }
 
-/// Price a concrete attempt. A conflicting response identity needs a rate
+pub(crate) fn estimate_configured_attempt(
+    provider: &str,
+    config: &crate::config::ProviderConfig,
+    dispatched: Option<&str>,
+    reported: Option<&str>,
+    breakdown: &TokenBreakdown,
+) -> CostEstimate {
+    let dispatched = dispatched.unwrap_or_default();
+    let changed =
+        reported.filter(|reported| canonicalize_model(dispatched) != canonicalize_model(reported));
+    let model = changed.unwrap_or(dispatched);
+    let def = config.model_defs.iter().find(|def| def.id == model);
+    ResolvedTariff::resolve_for_connection(
+        provider,
+        model,
+        config.base_url.as_deref(),
+        config.protocol.as_deref(),
+        def,
+        changed.is_some(),
+    )
+    .map_or_else(
+        || CostEstimate::unknown(provider, model),
+        |tariff| tariff.settle(provider, model, breakdown),
+    )
+}
+
+/// Price a legacy observation without connection configuration. A conflicting response identity needs a rate
 /// directly supported by the dispatch provider before it can replace the route.
 pub(crate) fn estimate_observed(
     provider: &str,
@@ -2018,6 +2206,98 @@ pub(crate) fn estimate_observed(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inclusive_reasoning_without_a_separate_tariff_has_complete_coverage() {
+        let usage = TokenBreakdown {
+            input: 100_000,
+            output: 10_000,
+            reasoning: 2_500,
+            output_includes_reasoning: true,
+            ..Default::default()
+        };
+        let bill = estimate("anthropic", "claude-sonnet-4-5", &usage);
+        assert!((bill.usd - 0.45).abs() < 1e-12);
+        assert_eq!(bill.status, CostStatus::Complete);
+    }
+
+    #[test]
+    fn exact_endpoint_rates_and_configured_thresholds_settle_from_the_catalog() {
+        let usage = TokenBreakdown {
+            input: 100_000,
+            output: 10_000,
+            ..Default::default()
+        };
+        for (model, expected) in [("claude-opus-5-5", 0.60), ("claude-sonnet-5-5", 0.30)] {
+            let tariff = ResolvedTariff::resolve(
+                "anthropic",
+                model,
+                Some("https://api.anthropic.com"),
+                None,
+                None,
+            )
+            .unwrap();
+            assert!((tariff.settle("anthropic", model, &usage).usd - expected).abs() < 1e-12);
+        }
+        let mirror = ResolvedTariff::resolve(
+            "anthropic",
+            "claude-opus-5-5",
+            Some("https://relay.invalid"),
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(mirror.base.basis, RateBasis::VendorInferred);
+        assert!((mirror.settle("anthropic", "claude-opus-5-5", &usage).usd - 0.75).abs() < 1e-12);
+
+        let def: ModelDef = serde_json::from_value(serde_json::json!({
+            "id": "custom", "cost": { "input": 0.0, "output": 2.0,
+                "cache_read": 0.0, "tiers": [{"input_tokens_above": 100_000, "output": 4.0}] }
+        }))
+        .unwrap();
+        let tariff = ResolvedTariff::resolve("fixture", "custom", None, None, Some(&def)).unwrap();
+        assert_eq!(tariff.base.input_per_mtok, Some(0.0));
+        assert!((tariff.settle("fixture", "custom", &usage).usd - 0.02).abs() < 1e-12);
+        let crossed = TokenBreakdown {
+            cache_read: 1,
+            ..usage
+        };
+        assert!((tariff.settle("fixture", "custom", &crossed).usd - 0.04).abs() < 1e-12);
+        let unpriced = TokenBreakdown {
+            cache_creation: 1,
+            ..Default::default()
+        };
+        assert_eq!(
+            tariff.settle("fixture", "custom", &unpriced).status,
+            CostStatus::Unknown
+        );
+    }
+
+    #[test]
+    fn reported_model_configuration_does_not_promote_inferred_components() {
+        let mut config = crate::config::ProviderConfig::test_config("relay-alias");
+        config.base_url = Some("https://relay.invalid".into());
+        config.model_defs.push(
+            serde_json::from_value(serde_json::json!({
+                "id": "claude-opus-5-5", "cost": { "input": 2.0 }
+            }))
+            .unwrap(),
+        );
+        let bill = estimate_configured_attempt(
+            "anthropic",
+            &config,
+            Some("relay-alias"),
+            Some("claude-opus-5-5"),
+            &TokenBreakdown {
+                input: 100_000,
+                output: 10_000,
+                ..Default::default()
+            },
+        );
+        assert_eq!(bill.status, CostStatus::PartialMissingPrice);
+        assert_eq!(bill.basis, Some(RateBasis::Configured));
+        assert!((bill.usd - 0.20).abs() < 1e-12);
+    }
 
     /// Anti-drift guard: every vendor key in [`PRICE_TABLE`] / [`TIER_TABLE`]
     /// must be reachable through [`canonical_provider`]. A price section whose
@@ -2103,7 +2383,7 @@ mod tests {
         assert!(
             matches!(
                 (dashed, dotted),
-                (Some(a), Some(b)) if a.as_slice() == b.as_slice()
+                (Some(a), Some(b)) if a == b
             ),
             "gemini-2-5-pro missed the long-context tier its dotted twin gets"
         );

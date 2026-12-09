@@ -83,7 +83,7 @@ def wait_for_report(call, team):
     raise RuntimeError(f'No settled usage for team {team}')
 
 
-def run_team(call, name):
+def run_team(call, name, tariff=None):
     team = call('teams.create_from_roster', {'team_name': name, 'leader_id': 'main',
                 'member_ids': ['qa-reviewer'], 'idempotency_key': str(uuid.uuid4())})['team_id']
     call('teams.chat.send', {'team_id': team, 'message': 'Measure team model usage',
@@ -94,8 +94,14 @@ def run_team(call, name):
     assert counts['context_tokens'] == 112 * calls, report
     assert counts['input_tokens'] == 100 * calls, report
     assert counts['output_tokens'] == 12 * calls, report
-    assert counts['cost']['unpriced_calls'] == calls, report
-    assert counts['cost'].get('usd') is None, report
+    coverage = counts['cost']
+    if tariff is None:
+        assert coverage['unpriced_calls'] == calls, report
+        assert coverage.get('usd') is None, report
+    else:
+        assert coverage['complete_calls'] == calls, report
+        assert coverage['rate_basis'] == {'configured': calls, 'direct': 0, 'vendor_inferred': 0}, report
+        assert abs(coverage['usd'] - calls * tariff) < 1e-12, report
     assert all(row['provider'] == 'qa-s3' and row['dispatched_model'] == 'qa-s3-model' and
                row['reported_model'] == 'qa-s3-model' for row in report['by_model']), report
     return team, report
@@ -113,7 +119,7 @@ def measure_report(call, query, expected, repeats=25):
     return {'samples': repeats, 'p50_ms': statistics.median(samples), 'p95_ms': p95}
 
 
-def run(server, output):
+def run(server, output, configure_tariff=False):
     output.mkdir(parents=True, exist_ok=False)
     with tempfile.TemporaryDirectory(prefix='aleph-usage-', dir='/tmp') as directory:
         root = Path(directory)
@@ -140,6 +146,26 @@ def run(server, output):
                     print(f'Desktop IPC provider → team report: {calls} attempt(s), {112 * calls} tokens', flush=True)
                     usage_query = {'team_id': team, 'mode': 'team_runs'}
                     desktop_timing = measure_report(call, usage_query, report)
+                    revisions = []
+                    if configure_tariff:
+                        connection = {'enabled': True, 'protocol': 'anthropic', 'models': ['qa-s3-model'],
+                                      'base_url': f'http://127.0.0.1:{provider.server_port}'}
+                        for output_rate in (5, 10):
+                            defs = [{'id': 'qa-s3-model', 'cost': {'input': 2, 'output': 1, 'tiers': [
+                                {'input_tokens_above': 99, 'output': output_rate},
+                                {'input_tokens_above': 100, 'output': 100},
+                            ]}}]
+                            call('providers.update', {'name': 'qa-s3', 'config': {**connection, 'model_defs': defs}})
+                            roster = call('providers.catalog', {'view': 'all'})['items']
+                            row = next(row for entry in roster if entry['id'] == 'qa-s3'
+                                       for row in entry['roster'] if row['id'] == 'qa-s3-model')
+                            assert row['cost']['basis'] == 'configured', row
+                            assert [tier['min_input_tokens'] for tier in row['cost_tiers']] == [100, 101], row
+                            revision_team, revision = run_team(call, f'Tariff revision {output_rate}',
+                                                               tariff=(100 * 2 + 12 * output_rate) / 1_000_000)
+                            revisions.append((revision_team, revision))
+                            assert call('teams.usage', usage_query) == report
+                        call('providers.update', {'name': 'qa-s3', 'config': {**connection, 'model_defs': []}})
                 member = 'u-usage-member'
                 with closing(sqlite3.connect(aleph / 'data' / 'security.db')) as db, db:
                     db.execute("INSERT INTO users (user_id, display_name, role, status, created_at) "
@@ -172,6 +198,9 @@ def run(server, output):
                 with desktop_rpc(gateway.endpoint, name='team-usage-replay-qa') as call:
                     replay = call('teams.usage', usage_query)
                     assert replay == report, (report, replay)
+                    for revision_team, revision in revisions:
+                        replay_revision = call('teams.usage', {'team_id': revision_team, 'mode': 'team_runs'})
+                        assert replay_revision == revision, (revision, replay_revision)
                 with closing(sqlite3.connect(aleph / 'data' / 'state.db')) as db:
                     replay_rows = db.execute('''SELECT usage_attempt_id, event_json FROM task_traces
                                                WHERE event_kind = 'provider_usage' AND usage_team_id = ?
@@ -181,6 +210,7 @@ def run(server, output):
                 (output / 'report.json').write_text(json.dumps({'desktop': report, 'web_member': member_report,
                     'desktop_report_timing': desktop_timing, 'web_report_timing': web_timing,
                     'denied_cross_team': True,
+                    'tariff_revisions': [revision for _, revision in revisions],
                     'durable_attempts': len(rows), 'replay_matches': True}, indent=2) + '\n')
             finally:
                 if gateway.child is not None:
@@ -193,8 +223,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--server', type=Path, required=True)
     parser.add_argument('--out', type=Path, required=True)
+    parser.add_argument('--configure-tariff', action='store_true')
     args = parser.parse_args()
-    run(args.server.resolve(strict=True), args.out.resolve())
+    run(args.server.resolve(strict=True), args.out.resolve(), args.configure_tariff)
 
 
 if __name__ == '__main__':

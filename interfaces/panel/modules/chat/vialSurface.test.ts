@@ -36,7 +36,8 @@ function motionFixture() {
   let nextFrame = 0;
   let now = 0;
   let offsets: number[] | null = null;
-  const motion = createVialMotion((value) => { offsets = value; }, {
+  let level: number | null = null;
+  const motion = createVialMotion((value) => { offsets = value?.offsets ?? null; level = value?.level ?? null; }, {
     now: () => now,
     request(callback) {
       const frame = ++nextFrame;
@@ -49,6 +50,7 @@ function motionFixture() {
     motion,
     frames,
     offsets: () => offsets,
+    level: () => level,
     advanceTo(time: number) {
       now = time;
       const callbacks = [...frames.values()];
@@ -73,7 +75,8 @@ test("Context vial replaces the pending frame when occupancy rapidly reverses", 
   expect(frames.size).toBe(1);
   staleFrame();
   expect(frames.size).toBe(1);
-  expect(offsets()).toBe(null);
+  // The new motion starts flat from where the liquid was; the stale frame drew nothing.
+  expect(offsets()!.every((height) => height === 0)).toBe(true);
   advanceTo(32);
   expect(offsets()![0]).toBeGreaterThan(0);
 
@@ -119,6 +122,32 @@ test("Context vial cancels animation on disposal even when a frame was already q
   motion.stop();
   expect(frames.size).toBe(0);
   staleFrame();
-  expect(offsets()).toBe(null);
+  expect(offsets()!.every((height) => height === 0)).toBe(true);
   expect(frames.size).toBe(0);
+});
+
+test("Context vial liquid rises on the settle spring instead of jumping", () => {
+  const { motion, level, advanceTo } = motionFixture();
+  motion.update(0.25, false);
+  motion.update(0.75, false);
+  expect(level()).toBe(0.25);
+  advanceTo(16);
+  expect(level()!).toBeGreaterThan(0.25);
+  expect(level()!).toBeLessThan(0.75);
+  for (let time = 32; time <= 1_200; time += 16) advanceTo(time);
+  expect(level() === null || Math.abs(level()! - 0.75) < 0.01).toBe(true);
+});
+
+test("Context vial retargets from where the liquid is, keeping its velocity", () => {
+  const { motion, level, advanceTo } = motionFixture();
+  motion.update(0, false);
+  motion.update(0.5, false);
+  for (let time = 16; time <= 96; time += 16) advanceTo(time);
+  const midway = level()!;
+  expect(midway).toBeGreaterThan(0);
+  expect(midway).toBeLessThan(0.5);
+  motion.update(1, false);
+  expect(level()).toBe(midway);
+  advanceTo(112);
+  expect(level()!).toBeGreaterThan(midway);
 });

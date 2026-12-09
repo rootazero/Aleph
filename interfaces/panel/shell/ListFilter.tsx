@@ -1,5 +1,5 @@
 import { cleanup, computed, effect, keymap, platform, signal, type InputRef } from "nsh";
-import { Input } from "nsh/base";
+import { PanelInput } from "../ui";
 
 export type FilterFocusRegistration = (focus: () => boolean) => () => void;
 
@@ -63,10 +63,10 @@ export function ListFilter(props: {
         break;
     }
   };
-  return <Input
+  return <PanelInput
     ref={(node) => { input = node; props.inputRef?.(node); }}
     onLayout={({ bounds }) => { laidOut = bounds.size.width > 0 && bounds.size.height > 0; }}
-    class={props.class ?? "rounded-(--radius) border border-sidebar-border bg-background px-2 py-1.5 text-sm text-foreground"}
+    class={props.class}
     accessibilityLabel={props.label} placeholder={props.label}
     value={props.value()} onChange={({ value }) => change(value)}
     onFocus={() => focused.set(true)}

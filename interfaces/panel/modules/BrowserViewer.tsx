@@ -75,7 +75,7 @@ export function BrowserViewer() {
   return <View testID="browser-live-viewer" class="flex-1 gap-3 p-4" style={{ backgroundColor: "#17191d" }}>
     <View focusable role="header" accessibilityLevel={1} accessibilityLabel="Browser Viewer"
       ref={(ref) => { if (ref) requestAnimationFrame(() => { if (!disposed) ref.focus(); }); }}>
-      <Text style={{ color: "#f2f3f4", fontSize: 20 }}>Browser Viewer</Text>
+      <Text class="text-2xl" style={{ color: "#f2f3f4" }}>Browser Viewer</Text>
     </View>
     <If when={!image()}>
       <Text testID="browser-live-status" accessibilityLiveRegion="polite" style={{ color: "#d1d7df" }}>{notices[state()]}</Text>

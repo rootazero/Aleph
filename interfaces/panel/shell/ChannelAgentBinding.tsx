@@ -1,6 +1,5 @@
-import { SettingsButton } from "./SettingsControls";
-import { cleanup, signal, Text, View } from "nsh";
-import { SettingsSelect } from "./SettingsSelect";
+import { cleanup, signal, View } from "nsh";
+import { PanelAction, PanelHeading, PanelSelect, PanelStatus } from "../ui";
 import { newIdempotencyKey } from "../modules/chatIdempotency";
 import type { PanelSdk } from "./sdk";
 
@@ -12,6 +11,7 @@ export function ChannelAgentBinding(props: { sdk: PanelSdk; channelId: string; c
   const current = signal<string | null>(null);
   const busy = signal(false);
   const message = signal("");
+  const failed = signal(false);
   let alive = true;
   cleanup(() => { alive = false; });
   const none = "__use_default__";
@@ -37,6 +37,7 @@ export function ChannelAgentBinding(props: { sdk: PanelSdk; channelId: string; c
     if (busy() || !alive) return;
     busy.set(true);
     message.set("");
+    failed.set(false);
     try {
       if (next === undefined) await Promise.all([refresh(), readBinding()]);
       else {
@@ -47,20 +48,25 @@ export function ChannelAgentBinding(props: { sdk: PanelSdk; channelId: string; c
         await readBinding();
         if (alive) message.set(t("Channel agent confirmed.", "频道代理已确认。"));
       }
-    } catch (error) { if (alive) message.set(String(error)); }
+    } catch (error) {
+      if (alive) {
+        message.set(String(error));
+        failed.set(true);
+      }
+    }
     finally { if (alive) busy.set(false); }
   }
 
   return <View class="gap-2">
-    <Text class="font-semibold text-foreground">{label()}</Text>
+    <PanelHeading level={2}>{label()}</PanelHeading>
     <If when={agents() === null || current() === null}>
-      <SettingsButton class="self-start" disabled={busy()} onPress={() => void run()} label={t("Load channel agents", "加载频道代理")} />
+      <PanelAction class="self-start" disabled={busy()} onPress={() => void run()} label={t("Load channel agents", "加载频道代理")} />
     </If>
     <If when={agents() !== null && current() !== null}>
-      <SettingsSelect label={label()} disabled={busy()} value={current()} items={choices()} onChange={value => {
+      <PanelSelect label={label()} disabled={busy()} value={current()} items={choices()} onChange={value => {
         if (value && value !== current()) void run(value);
       }} />
     </If>
-    <If when={message()}><Text accessibilityLiveRegion="polite" class="text-muted-foreground">{message()}</Text></If>
+    <If when={message()}><PanelStatus message={message()} error={failed()} /></If>
   </View>;
 }

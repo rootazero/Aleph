@@ -28,13 +28,14 @@ Aleph 的模型参考数据是**编译期静态表**：升级二进制才更新�
 | Pricing | `src/pricing.rs` | USD/Mtok（含长上下文 tier） | `CostStatus::Unknown`；成本只用于诊断与账务投影，不选择 live provider/model |
 | Lifecycle | `src/providers/model_catalog/lifecycle.rs` | 厂商还在不在服务这个 id | 模型被推荐一个已下线 id ⇒ 下一轮不透明 400 |
 
-**唯一 join 点：`src/providers/model_catalog/record.rs::ModelRecord::resolve(provider, model, base_url, source)`**
+**目录记录由 `src/providers/model_catalog/record.rs::ModelRecord::resolve` 组装。目录和 HTTP 请求结算都使用 `src/pricing.rs::ResolvedTariff`。** / `ModelRecord::resolve` assembles the catalog record. The catalog and HTTP attempt settlement share `ResolvedTariff`.
 
 ```
 ModelRecord {
     provider, model,
     capabilities: Option<ModelCapabilities>,   // None = 未记录，不是零
-    cost:         Option<RateCard>,            // None = 未记录，不是免费
+    cost:         Option<RateCard>,            // Base rates and their provenance
+    cost_tiers:   Vec<RateTier>,               // Optional conditional rate overrides
     endpoint:     EndpointKind,                // Local | Cloud
     lifecycle:    ModelLifecycle,              // 永不为 None（Active 是默认答案）
     source:       ModelSource,                 // 调用方提供的来源标注
@@ -569,15 +570,18 @@ RouteLLM 可提炼的三条资产——score→threshold 决策契约、"阈值=
 
 ### 请求用量与计价 / Request usage and pricing
 
-协议适配器将模型输出归一成包含推理的生成量，缓存读取和写入仍保留单独计数。按尝试保存提供方、发出的模型、提供方报告的模型和当时的 USD 估算。分别计费的费率从生成量拆出推理，其他费率按原生成量计费。缺少适用费率的请求保留未知状态。 / Protocol adapters normalize generated tokens to include reasoning and preserve separate cache read and write counts. Each settled attempt records the provider, dispatched model, provider-reported model, and its USD estimate at the time of the call. Tariffs that bill reasoning separately split it out of generated tokens. Calls without applicable rates keep their unknown cost status. [协议契约 / Usage contract](../../crates/aleph-slot-api/src/ai_response.rs) · [计量 / Metering](../../src/providers/metering.rs) · [定价 / Pricing](../../src/pricing.rs)
+协议适配器将模型输出归一成包含推理的生成量，并保留独立的缓存读写计数。`HttpProvider` 按实际出站连接与协议结算每次有用量的尝试，同时保留派发和上游报告的模型 ID。上游报告不同模型时，使用该连接的明确配置或它所支持的直接费率。`MeteringProvider` 将同一估算写入用量记录和支出账本。历史记录保留原金额与覆盖状态。 / Adapters normalize output to include reasoning and preserve cache read and write counts. `HttpProvider` settles each observed attempt against the actual connection and protocol and retains the dispatched and reported model IDs. A different reported model requires configured or direct rates supported by that connection. `MeteringProvider` sends the same estimate to the trace and spend ledger. Historical amounts and coverage remain readable. [协议契约 / Usage contract](../../crates/aleph-slot-api/src/ai_response.rs) · [计量 / Metering](../../src/providers/metering.rs) · [定价 / Pricing](../../src/pricing.rs)
 
+配置中的价格覆盖对应字段，余下字段沿用适用的官方精确费率或参考费率。`input_tokens_above` 与未缓存输入、缓存读取和写入的总和做严格大于比较，只应用最高的匹配档位，省略项沿用有效基础费率。目录 `cost_tiers[].min_input_tokens` 表示包含下界，`cost` 和档位给出 USD／百万 Token 及其来源。 / Configured prices override the specified components and inherit eligible exact endpoint or reference rates for the rest. Configured tiers compare total uncached, cache-read, and cache-write input against `input_tokens_above`. The highest qualifying tier supplies its stated overrides. Catalog `cost_tiers[].min_input_tokens` is inclusive. Base and tier rates are in USD per million tokens and carry provenance.
+
+只有费率单列推理价格时才从已有生成量拆出推理。缺少部分费率时保留可计价小计，所有非零收费项均缺价时，记录未知且金额为空。团队报表分别汇总配置价、直接价和厂商参考价，并兼容缺少来源的历史数据。 / A separate reasoning rate splits its tokens out of generated output. Partial coverage retains the priced subtotal. Usage with no applicable rate has an unknown status and an absent amount. Team reports count configured, direct, and vendor-inferred estimates and accept historical rows without provenance. [验证记录 / Verification](../superpowers/runs/2026-12-09-model-catalog-settlement-verification.md)
 
 | 想做的事 | 改哪儿 |
 |---------|--------|
 | 加/改预设别名 | `presets/registry.rs`（别名是**解析键不是展示行**：枚举面只迭代 `canonical_profiles()`；别名→canonical 归一走 `canonical_preset_id()`，别再在 handler 里硬编码特例） |
 | 某模型支不支持 vision/tool-use | `src/providers/model_catalog/capabilities.rs` + `capability_gate.rs` |
 | 本地还是云端 | `src/providers/model_catalog/endpoint.rs` |
-| 成本 | `pricing.rs`（`RateCard` = picker 的费率投影） |
+| 成本 / Cost | `src/pricing.rs::ResolvedTariff` 供模型目录与 HTTP 请求结算共用，第一方精确模型资料见 `src/providers/model_catalog/record.rs`。 / The model catalog and HTTP settlement share `ResolvedTariff`. Exact first-party facts live in `record.rs`. |
 | 按失败后的 provider/model fallback ladder | provider 的 `models` / `model_ladder` 与 `src/providers/failover/`；只在当前尝试失败后按配置顺序 retry/fallback，并受 cooldown/circuit 状态约束 |
 
 | 单 provider 内的 failover 游走梯 / picker roster | preset `fallback_models` 即游走梯；**唯一合并点 `presets::model_roster`**（operator `models` → curated rungs → discovered ids，带 `source` 与 `lifecycle`；operator 改过 `base_url` 则不合 curated rungs，**但仍合 discovered**——那些 id 正是从那个端点拿回来的）。`model_ladder` 是它把出处投影掉的那个投影，failover 用它，传空 `discovered` 逐字节复现旧梯。前端 picker 纯渲染不再自算 |

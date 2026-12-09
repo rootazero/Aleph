@@ -1,7 +1,7 @@
 // Web exchanges a credential for a same-origin session. Desktop Remote
 // persists validated tokens in NSH Storage.
 import { host, Overlay, signal, Text, View } from "nsh";
-import { Button, Input } from "nsh/base";
+import { PanelAction, PanelFloat, PanelHeading, PanelInput, PanelStatus } from "../ui";
 import {
   clearRejectedCredentials,
   connectRemote,
@@ -60,31 +60,27 @@ function DesktopTokenWall(props: { skipStored?: () => boolean }) {
 
   return (
     <Overlay class="inset-0 items-center justify-center bg-background/95 p-6">
-      <View class="w-[28rem] max-w-full gap-4 rounded-2xl border border-border bg-card p-8 shadow-xl">
+      <PanelFloat class="w-[28rem] max-w-full gap-4 p-8">
         <View class="gap-2">
-          <Text class="text-2xl font-bold text-foreground">Authorize this device</Text>
+          <PanelHeading level={1}>Authorize this device</PanelHeading>
           <Text class="text-sm text-muted-foreground">{rejected() ? TOKEN_WALL_REJECTED : TOKEN_WALL_INSTRUCTION}</Text>
         </View>
-        <Input
+        <PanelInput
           value={credential()}
           onChange={({ value }) => credential.set(value)}
           onSubmit={() => void authorize()}
           placeholder="aleph-bt-… or aleph-…"
           masked
           autoFocus
-          class="w-full rounded-xl border border-input bg-background px-4 py-3 font-mono text-sm text-foreground"
+          class="w-full font-mono"
         />
-        <Button
+        <PanelAction tone="primary" class="w-full" label="Authorize"
           disabled={busy() || !credential().trim()}
-          onPress={() => void authorize()}
-          class="w-full rounded-xl bg-primary py-3 disabled:opacity-50"
-        >
-          <Text class="font-semibold text-primary-foreground">Authorize</Text>
-        </Button>
+          onPress={() => void authorize()} />
         <If when={error()}>
-          <Text class="text-sm text-destructive">{error()}</Text>
+          <PanelStatus error message={error() ?? ""} />
         </If>
-      </View>
+      </PanelFloat>
     </Overlay>
   );
 }
@@ -116,23 +112,19 @@ export function PairingForm(props: { remote: boolean; skipStored?: () => boolean
   return (
     <View class="flex-1 items-center justify-center gap-3 p-6">
       <Text class="text-foreground">Pair this browser with Aleph</Text>
-      <Input
+      <PanelInput
         value={credential()}
         onChange={({ value }) => credential.set(value)}
         placeholder="Pairing ticket or device token"
         masked
-        class="w-80 rounded-(--radius) border border-input px-3 py-2 text-foreground"
+        class="w-80"
       />
       <View class="flex-row gap-2">
-        <Button disabled={blank()} onPress={() => void pairBrowser("bootstrap_ticket")} class="rounded-(--radius) bg-primary px-4 py-2 disabled:opacity-40">
-          <Text class="text-primary-foreground">Pair with ticket</Text>
-        </Button>
-        <Button disabled={blank()} onPress={() => void pairBrowser("device_token")} class="rounded-(--radius) border border-input px-4 py-2 disabled:opacity-40">
-          <Text class="text-foreground">Use device token</Text>
-        </Button>
+        <PanelAction tone="primary" label="Pair with ticket" disabled={blank()} onPress={() => void pairBrowser("bootstrap_ticket")} />
+        <PanelAction label="Use device token" disabled={blank()} onPress={() => void pairBrowser("device_token")} />
       </View>
       <If when={error()}>
-        <Text class="text-destructive">{error()}</Text>
+        <PanelStatus error message={error() ?? ""} />
       </If>
     </View>
   );

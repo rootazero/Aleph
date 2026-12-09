@@ -1,8 +1,7 @@
 import { cleanup, computed, host, Image, platform, signal, Text, View } from "nsh";
-import { Button, Tab, Tabs } from "nsh/base";
 import { PanelModel } from "aleph/panel";
 import { archiveImageSource, archiveImageSupported, archiveRecords, archiveToolFields } from "./SessionArchiveFormat";
-import { PANEL_CONTROL } from "./panelLook";
+import { PanelAction, PanelEmpty, PanelSection, PanelStatus, PanelTabs } from "../ui";
 import type { PanelSdk } from "./sdk";
 
 type Preview = { session_id: string; text: string; truncated: boolean };
@@ -126,38 +125,38 @@ export function SessionArchivePreview(props: {
   return (
     <View class="gap-2">
       <View class="flex-row flex-wrap gap-2">
-        <If when={props.onClose}><Button onPress={() => props.onClose?.()}><Text>{t("Back to session history", "返回会话历史")}</Text></Button></If>
-        <Button onPress={openChat} disabled={!result() && !attachments()}><Text>{t("Open in Chat", "在聊天中打开")}</Text></Button>
+        <If when={props.onClose}>
+          <PanelAction tone="quiet" onPress={() => props.onClose?.()} label={t("Back to session history", "返回会话历史")} />
+        </If>
+        <PanelAction onPress={openChat} disabled={!result() && !attachments()} label={t("Open in Chat", "在聊天中打开")} />
       </View>
-      <If when={navigationFailed()}><Text>{t("Chat is unavailable.", "无法打开聊天。")}</Text></If>
-      <Tabs orientation="horizontal" accessibilityLabel={t("Archive details", "归档详情")} class="flex-row flex-wrap gap-2">
-        <Each of={[["transcript", "Transcript", "对话记录"], ["tool_outputs", "Tool outputs", "工具输出"], ["attachments", "Archived attachments", "归档附件"]] as const} key={(tab) => tab[0]}>
-          {(tab) => <Tab selected={section() === tab()[0]} class={`${PANEL_CONTROL} selected:bg-accent`}
-            onPress={() => { if (section() !== tab()[0]) void read(tab()[0]); }}>
-            <Text>{t(tab()[1], tab()[2])}</Text>
-          </Tab>}
-        </Each>
-      </Tabs>
+      <If when={navigationFailed()}><PanelStatus error message={t("Chat is unavailable.", "无法打开聊天。")} /></If>
+      <PanelTabs label={t("Archive details", "归档详情")} selected={section()}
+        select={(next: Section) => { if (section() !== next) void read(next); }}
+        items={[
+          { key: "transcript", label: t("Transcript", "对话记录") },
+          { key: "tool_outputs", label: t("Tool outputs", "工具输出") },
+          { key: "attachments", label: t("Archived attachments", "归档附件") },
+        ]} />
       <Text class="text-lg text-foreground">{section() === "transcript" ? t("Archived transcript", "归档对话记录") : section() === "tool_outputs" ? t("Archived tool outputs", "归档工具输出") : t("Attachments", "附件")}</Text>
       <Text class="text-sm text-muted-foreground">{props.sessionId}</Text>
-      <If when={busy()}><Text>{t("Loading archive preview…", "正在加载会话归档预览…")}</Text></If>
+      <If when={busy()}><PanelStatus message={t("Loading archive preview…", "正在加载会话归档预览…")} /></If>
       <If when={error()}>
-        <Text>{t("Archive preview is unavailable.", "无法读取会话归档预览。")}</Text>
-        <Button onPress={() => void read()}><Text>{t("Retry archive preview", "重试读取归档预览")}</Text></Button>
+        <PanelStatus error message={t("Archive preview is unavailable.", "无法读取会话归档预览。")} />
+        <PanelAction class="self-start" onPress={() => void read()} label={t("Retry archive preview", "重试读取归档预览")} />
       </If>
-      <If when={attachments()?.length === 0}><Text>{t("No attachments were recorded.", "没有保存附件。")}</Text></If>
+      <If when={attachments()?.length === 0}><PanelEmpty text={t("No attachments were recorded.", "没有保存附件。")} /></If>
       <If when={section() === "attachments" && downloadFailed()}>
-        <Text class="text-destructive">{t("Could not download this attachment.", "无法下载此附件。")}</Text>
+        <PanelStatus error message={t("Could not download this attachment.", "无法下载此附件。")} />
       </If>
       <Each of={attachments() ?? []} key={(item) => item.attachment_id}>
-        {(item) => <View class="gap-1 rounded-md border border-border p-2">
-          <Text>{item().filename}</Text>
-          <Text class="text-sm text-muted-foreground">{`${item().mime_type} · ${item().size_bytes} B`}</Text>
-          <If when={archiveImageSupported(item().mime_type, item().size_bytes)} else={<Text class="text-muted-foreground">{t("Inline preview unavailable.", "无法在此处预览。")}</Text>}>
-            <Button accessibilityLabel={t(`Preview ${item().filename}`, `预览${item().filename}`)}
-              disabled={image()?.id === item().attachment_id && !image()?.failed} onPress={() => void showImage(item())}>
-              <Text>{t("Preview image", "预览图片")}</Text>
-            </Button>
+        {(item) => <PanelSection gap="gap-1">
+          <Text class="text-sm text-foreground">{item().filename}</Text>
+          <Text class="text-xs tabular-nums text-muted-foreground">{`${item().mime_type} · ${item().size_bytes} B`}</Text>
+          <If when={archiveImageSupported(item().mime_type, item().size_bytes)} else={<Text class="text-sm text-muted-foreground">{t("Inline preview unavailable.", "无法在此处预览。")}</Text>}>
+            <PanelAction class="self-start" accessibilityLabel={t(`Preview ${item().filename}`, `预览${item().filename}`)}
+              disabled={image()?.id === item().attachment_id && !image()?.failed} onPress={() => void showImage(item())}
+              label={t("Preview image", "预览图片")} />
             <If when={image()?.id === item().attachment_id}>
               <If when={image()?.src}>
                 <Image class="w-full h-48" style={{ objectFit: "contain" }} src={image()?.src} accessibilityLabel={item().filename}
@@ -166,22 +165,22 @@ export function SessionArchivePreview(props: {
                     if (current?.id === item().attachment_id && current.src) image.set({ id: current.id, failed: true });
                   }} />
               </If>
-              <If when={!image()?.src && !image()?.failed}><Text>{t("Loading image preview…", "正在加载图片预览…")}</Text></If>
-              <If when={image()?.failed}><Text class="text-destructive">{t("Could not read this archived image.", "无法读取归档图片。")}</Text></If>
+              <If when={!image()?.src && !image()?.failed}><PanelStatus message={t("Loading image preview…", "正在加载图片预览…")} /></If>
+              <If when={image()?.failed}><PanelStatus error message={t("Could not read this archived image.", "无法读取归档图片。")} /></If>
             </If>
           </If>
           <If when={nativeSave || platform.os === "web"}>
-            <Button accessibilityLabel={t(`Download ${item().filename}`, `下载${item().filename}`)} disabled={downloading()}
-              onPress={() => void download(item())}><Text>{nativeSave ? t("Save as…", "另存为…") : t("Download", "下载")}</Text></Button>
+            <PanelAction class="self-start" accessibilityLabel={t(`Download ${item().filename}`, `下载${item().filename}`)} disabled={downloading()}
+              onPress={() => void download(item())} label={nativeSave ? t("Save as…", "另存为…") : t("Download", "下载")} />
           </If>
-        </View>}
+        </PanelSection>}
       </Each>
       <If when={result()}>
         <If when={records().length > 0} else={
           <Text class="text-sm text-foreground">{result()?.text || (section() === "transcript" ? t("This archived transcript is empty.", "此归档对话记录为空。") : t("No tool outputs were recorded.", "没有保存工具输出。"))}</Text>
         }>
           <Each of={records()}>
-            {(record) => <View class="gap-1 rounded-md border border-border p-2">
+            {(record) => <PanelSection gap="gap-1">
               <Text class={section() === "transcript" ? roleClass[record().title.toLowerCase()] ?? roleClass.assistant : roleClass.assistant}>{record().title}</Text>
               <If when={record().timestamp}><Text class="text-sm text-muted-foreground">{record().timestamp}</Text></If>
               <If when={record().fields.length > 0} else={
@@ -194,7 +193,7 @@ export function SessionArchivePreview(props: {
                   </View>}
                 </Each>
               </If>
-            </View>}
+            </PanelSection>}
           </Each>
         </If>
         <If when={result()?.truncated}>
