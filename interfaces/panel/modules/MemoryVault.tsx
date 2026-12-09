@@ -2,18 +2,26 @@ import { cleanup, effect, List, Scroll, signal, Text, untracked, View } from "ns
 import { Button } from "nsh/base";
 import { RpcError, type PanelSdk } from "../shell/sdk";
 import { newIdempotencyKey } from "./chatIdempotency";
-import { saveMemoryExport } from "./MemoryExport";
+import { memoryExportStatus, saveMemoryExport } from "./MemoryExport";
 import type { NoteRow } from "./MemoryNebula";
 import { MemoryProvenance } from "./MemoryProvenance";
 
 const PAGE_SIZE = 30;
 const MARKDOWN_EXPORT_MAX = 50;
-type Fact = { id: string; agent_id?: string; content: string; category: string };
-type Page = { facts: Fact[]; total: number };
-type RawRecord = { id: string; agent_id: string; content: string; timestamp?: number; session_id?: string };
-type RawPage = { memories: RawRecord[]; total: number };
+type Entry = {
+  id: string;
+  agent_id?: string;
+  content: string;
+  category?: string;
+  updated_at?: number;
+  tags?: string[];
+  timestamp?: number;
+  session_id?: string;
+};
+type Page = { key: string; rows: Entry[]; total: number };
+type ListScope = { id: string; readingRaw: boolean; term: string; filter: VaultFacet; key: string };
 type NoteAddress = { agent_id: string; node_id: string };
-type BatchRow = RawRecord & { key: string; revision?: string };
+type BatchRow = Entry & { agent_id: string; key: string; revision?: string };
 type BatchFailure = { row: BatchRow; message: string; retry: boolean };
 
 function newBatch() {
@@ -45,23 +53,15 @@ const FACETS: { id: VaultFacet; label: string }[] = [
   { id: "lessons", label: "Lessons" },
 ];
 
-function noteFacet(note: Fact): VaultFacet {
-  if (note.category === "feedback") return "feedback";
-  if (note.category === "goal-lessons") return "lessons";
-  return "facts";
-}
-
 export function MemoryVault(props: {
   sdk: PanelSdk;
   chinese: () => boolean;
   refreshGeneration: () => number;
   editing: () => boolean;
   agentId: () => string | null;
-  query: () => string;
-  rawQuery: () => { term: string; generation: number } | null;
+  appliedQuery: () => { term: string; generation: number } | null;
   raw: () => boolean;
-  searchHits: () => NoteRow[] | null;
-  onClearSearch: () => void;
+  compact: () => boolean;
   onChangeCollection: (raw: boolean) => void;
   onSelect: (address: NoteAddress, name: string) => void;
   canDeleteNote: () => boolean;
@@ -71,11 +71,10 @@ export function MemoryVault(props: {
 }) {
   const label = (zh: string, en: string) => props.chinese() ? zh : en;
   const agentId = () => props.agentId();
-  const page = signal<Page | RawPage | null>(null);
+  const page = signal<Page | null>(null);
   const facet = signal<VaultFacet>("all");
-  const stats = signal<MemoryStats | null>(null);
-  const hitOffset = signal(0);
-  const rawRecord = signal<RawRecord | null>(null);
+  const stats = signal<(MemoryStats & { id: string }) | null>(null);
+  const rawRecord = signal<Entry | null>(null);
   const offset = signal(0);
   const loading = signal(false);
   const error = signal<string | null>(null);
@@ -84,7 +83,7 @@ export function MemoryVault(props: {
   let request = 0;
   let statsRequest = 0;
   cleanup(() => { request += 1; statsRequest += 1; batchScope += 1; });
-  const current = (generation: number) => props.sdk.active() && request === generation;
+  const current = (generation: number) => props.sdk.active() && connected() && request === generation;
 
   const raw = () => props.raw();
   const canDelete = () => raw() ? props.canDeleteRaw() : props.canDeleteNote();
@@ -118,12 +117,12 @@ export function MemoryVault(props: {
     confirming.set(false);
   });
 
-  function isSelected(row: Fact | RawRecord) {
+  function isSelected(row: Entry) {
     const key = rowKey(row);
     return selection().some((item) => rowKey(item) === key);
   }
 
-  function toggleRow(row: Fact | RawRecord) {
+  function toggleRow(row: Entry) {
     if (!row.agent_id || busy() || confirming()) return;
     const { id, agent_id, content } = row;
     const existing = selection().find((item) => item.id === id && item.agent_id === agent_id);
@@ -174,7 +173,7 @@ export function MemoryVault(props: {
           if (action !== "delete") {
             const detail = isRaw ? null : await readSelectedNote(row);
             const content = isRaw ? row.content : detail?.content;
-            if (typeof content !== "string" || (action === "export" && !isRaw && !detail?.revision)) {
+            if (typeof content !== "string" || (!isRaw && !detail?.revision)) {
               throw new Error("Exact note unavailable.");
             }
             if (action === "markdown") {
@@ -215,7 +214,6 @@ export function MemoryVault(props: {
           }
           completed.push(row);
         } catch (cause) {
-          if (action === "markdown") throw cause;
           const message = cause instanceof Error ? cause.message : String(cause);
           const rpc = cause instanceof RpcError ? cause : null;
           const data = rpc?.data as { reconciliation_required?: boolean; address?: NoteAddress } | undefined;
@@ -236,16 +234,18 @@ export function MemoryVault(props: {
         state.refresh.update((revision) => revision + 1);
         if (deleted.length) props.onDeleteSettled(agent, deleted);
       } else if (live()) {
-        if (action === "markdown") {
-          const saved = await saveMemoryExport(`${markdown.join("\n\n").trimEnd()}\n`, "markdown");
-          if (live()) message.set(saved
-            ? label(`已导出 ${rows.length} 条。`, `Exported ${rows.length} entries.`)
-            : label("已取消导出。", "Export canceled."));
-        } else if (exported.length) {
-          const content = JSON.stringify({ export_type: isRaw ? "raw_records" : "knowledge_notes", items: exported }, null, 2);
-          if (await saveMemoryExport(content) && live()) message.set(`${exported.length} exported · ${failed.length} unavailable`);
+        const isMarkdown = action === "markdown";
+        const prepared = isMarkdown ? markdown.length : exported.length;
+        if (prepared) {
+          const content = isMarkdown ? `${markdown.join("\n\n").trimEnd()}\n` : JSON.stringify({
+            export_type: isRaw ? "raw_records" : "knowledge_notes", items: exported,
+          }, null, 2);
+          const outcome = await saveMemoryExport(content, isMarkdown ? "markdown" : "json");
+          if (live()) message.set(memoryExportStatus(outcome, props.chinese(),
+            label(`已准备 ${prepared} 条 · ${failed.length} 条不可用`, `${prepared} prepared · ${failed.length} unavailable`)));
         } else {
-          message.set("Selected items are unavailable for export.");
+          message.set(label(`所选条目无法导出 · ${failed.length} 条不可用`,
+            `Selected items are unavailable for export · ${failed.length} unavailable`));
         }
       }
     } catch {
@@ -254,92 +254,109 @@ export function MemoryVault(props: {
       state.busy.set(false);
     }
   }
+  let scope: ListScope | undefined;
+  const matches = () => !raw() && !!props.appliedQuery()?.term;
   const pageLimit = () => raw() ? 20 : PAGE_SIZE;
-  const records = () => {
-    const result = page();
-    return result && "memories" in result ? result.memories : [];
-  };
-  const notes = () => {
-    const result = page();
-    return result && "facts" in result ? result.facts : [];
-  };
-
-  const searchHits = () => !raw() ? props.searchHits() : null;
-  effect(() => { searchHits(); hitOffset.set(0); });
-  const visibleNotes = (): Fact[] => {
-    const hits = searchHits();
-    if (hits) return hits.slice(hitOffset(), hitOffset() + PAGE_SIZE)
-      .map((note) => ({ ...note, content: note.name }));
-    const term = props.query().trim().toLowerCase();
-    const filter = facet();
-    return notes().filter((note) => (filter === "all" || noteFacet(note) === filter) &&
-      (!term || note.content.toLowerCase().includes(term)));
-  };
+  const rows = () => page()?.rows ?? [];
+  const total = () => page()?.total ?? 0;
+  const collection = () => matches() ? "matches" : raw() ? "records" : "notes";
 
   async function loadStats(id: string) {
     const generation = ++statsRequest;
-    stats.set(null);
+    if (stats()?.id !== id) stats.set(null);
     try {
-      const result = await props.sdk.invoke("memory.stats", { agent_id: id }) as MemoryStats;
-      if (generation !== statsRequest || !props.sdk.active()) return;
-      if (Number.isSafeInteger(result.totalFacts) && Number.isSafeInteger(result.totalMemories)) {
-        stats.set(result);
+      const result = await props.sdk.invoke("memory.stats", { agent_id: id, skip_graph: true }) as MemoryStats;
+      if (generation === statsRequest && connected() && props.sdk.active() &&
+          Number.isSafeInteger(result?.totalFacts) && Number.isSafeInteger(result?.totalMemories)) {
+        stats.set({ id, ...result });
       }
     } catch {
-      // The server pager remains available when scoped statistics cannot be read.
+      // Scoped statistics are independent of the list.
     }
   }
 
   effect(() => {
     const id = agentId();
+    const online = connected();
     props.refreshGeneration();
     batchState().refresh();
-    if (id) untracked(() => void loadStats(id));
+    if (id && online) untracked(() => void loadStats(id));
+    else { statsRequest += 1; stats.set(null); }
   });
 
-  async function loadPage(id: string, start: number) {
+  async function loadPage(start: number) {
+    if (!scope || !connected()) return;
+    const { id, readingRaw, term, filter, key } = scope;
     const generation = ++request;
-    const readingRaw = raw();
-    const limit = pageLimit();
+    const showingMatches = !readingRaw && !!term;
+    const limit = readingRaw ? 20 : PAGE_SIZE;
+    const previous = page();
+    if (previous?.key !== key || (!showingMatches && offset() !== start)) page.set(null);
     loading.set(true);
     error.set(null);
-    page.set(null);
-    rawRecord.set(null);
     offset.set(start);
     try {
+      const filtered = filter === "all" ? {} : { facet: filter };
       const params = { agent_id: id, offset: start, limit };
-      const reply = (readingRaw
-        ? await props.sdk.invoke("memory.search", { ...params, query: props.rawQuery()?.term ?? "" })
-        : await props.sdk.invoke("memory.listFacts", params)) as Page | RawPage;
-      if (!current(generation)) return;
-      const rows = readingRaw ? (reply as RawPage)?.memories : (reply as Page)?.facts;
-      if (!Array.isArray(rows) || !Number.isSafeInteger(reply.total) || reply.total < 0) {
+      const data = readingRaw
+        ? await props.sdk.invoke("memory.search", { ...params, query: term }) as { memories: Entry[]; total: number }
+        : showingMatches
+          ? await props.sdk.invoke("graph.search", { query: term, agent_id: id, ...filtered }) as { results: NoteRow[] }
+          : await props.sdk.invoke("memory.listFacts", { ...params, ...filtered }) as { facts: Entry[]; total: number };
+      if (!current(generation) || scope?.key !== key) return;
+      const entries = data && ("memories" in data ? data.memories : "facts" in data ? data.facts
+        : data.results?.map((note) => ({ ...note, content: note.name })));
+      const count = data && ("total" in data ? data.total : entries?.length);
+      if (!Array.isArray(entries) || count === undefined || !Number.isSafeInteger(count) || count < 0) {
         throw new Error("Invalid memory list response.");
       }
-      if (start > 0 && start >= reply.total) {
-        await loadPage(id, Math.max(0, Math.floor((reply.total - 1) / limit) * limit));
+      if (showingMatches) offset.set(Math.min(start, Math.max(0, Math.floor((count - 1) / limit) * limit)));
+      else if (start > 0 && start >= count) {
+        await loadPage(Math.max(0, Math.floor((count - 1) / limit) * limit));
         return;
       }
-      page.set(reply);
+      if (readingRaw && rawRecord()) {
+        const selected = rawRecord();
+        rawRecord.set(entries.find((entry) => selected && rowKey(entry) === rowKey(selected)) ?? null);
+      }
+      page.set({ key, rows: entries, total: count });
     } catch {
-      if (current(generation)) error.set(readingRaw ? "Unable to read raw records." : "Unable to read notes.");
+      if (current(generation)) error.set(showingMatches ? "Unable to search notes."
+        : readingRaw ? "Unable to read raw records." : "Unable to read notes.");
     } finally {
       if (current(generation)) loading.set(false);
     }
   }
 
-  let previous: { id: string; raw: boolean; submission: number | undefined } | undefined;
   effect(() => {
     const id = agentId();
+    const online = connected();
     const readingRaw = raw();
-    const submission = readingRaw ? props.rawQuery()?.generation : undefined;
+    const filter = readingRaw ? "all" : facet();
+    const term = props.appliedQuery()?.term ?? "";
     props.refreshGeneration();
     batchState().refresh();
-    if (!id) return;
-    const samePage = previous?.id === id && previous.raw === readingRaw && previous.submission === submission;
-    previous = { id, raw: readingRaw, submission };
-    untracked(() => void loadPage(id, samePage ? offset() : 0));
+    const key = JSON.stringify([id, readingRaw, filter, term]);
+    const samePage = scope?.key === key;
+    if (!samePage || !online) rawRecord.set(null);
+    if (!id || !online) {
+      scope = undefined;
+      request += 1;
+      page.set(null);
+      error.set(null);
+      loading.set(false);
+      return;
+    }
+    scope = { id, readingRaw, filter, term, key };
+    untracked(() => void loadPage(samePage ? offset() : 0));
   });
+
+  const visibleRows = () => matches() ? rows().slice(offset(), offset() + PAGE_SIZE) : rows();
+  function movePage(amount: number) {
+    const start = offset() + amount * pageLimit();
+    if (matches()) offset.set(start);
+    else void loadPage(start);
+  }
 
   return <View class="flex-1 min-h-0 gap-2">
     <If when={stats()}>{(totals) => <Text class="text-muted-foreground">
@@ -349,7 +366,7 @@ export function MemoryVault(props: {
       <Button disabled={!agentId() || loading() || props.editing()} onPress={() => {
         const id = agentId();
         if (id) {
-          void loadPage(id, offset());
+          void loadPage(offset());
           void loadStats(id);
         }
       }}><Text>{raw() ? "Refresh records" : "Refresh notes"}</Text></Button>
@@ -357,15 +374,19 @@ export function MemoryVault(props: {
         <Text>{raw() ? "Knowledge notes" : "Raw records"}</Text>
       </Button>
       <Button disabled={!agentId() || props.editing() || busy() || confirming()} onPress={() => {
-        if (selecting()) clearBatch();
-        else batchState().selecting.set(true);
+        if (selecting()) {
+          clearBatch();
+        } else {
+          if (props.compact()) rawRecord.set(null);
+          batchState().selecting.set(true);
+        }
       }}><Text>{selecting() ? "Done selecting" : "Select items"}</Text></Button>
     </View>
     <If when={selecting()}>
       <View class="flex-row flex-wrap items-center gap-2">
         <Text>{label(`已选择 ${selection().length} 条`, `${selection().length} selected`)}</Text>
         <Button disabled={loading() || busy() || confirming()} onPress={() => {
-          const visible = (raw() ? records() : visibleNotes()).filter((row) => row.agent_id && !isSelected(row));
+          const visible = visibleRows().filter((row) => row.agent_id && !isSelected(row));
           for (const row of visible) toggleRow(row);
         }}><Text>{label("选择当前页条目", "Select visible entries")}</Text></Button>
         <Button disabled={!selection().length || !connected() || busy() || confirming() || selection().length > MARKDOWN_EXPORT_MAX}
@@ -406,73 +427,71 @@ export function MemoryVault(props: {
     <If when={!raw()}>
       <View class="flex-row flex-wrap gap-1">
         <Each of={FACETS} key={(item) => item.id}>{(item) => <Button accessibilityLabel={item().label}
-          selected={!searchHits() && facet() === item().id} disabled={props.editing()} onPress={() => {
-            facet.set(item().id);
-            props.onClearSearch();
-          }}><Text>{item().label}</Text></Button>}</Each>
+          class="px-2 py-1" selected={facet() === item().id} disabled={props.editing()}
+          onPress={() => facet.set(item().id)}><Text>{item().label}</Text></Button>}</Each>
       </View>
     </If>
-      <View class="flex-1 min-h-0 gap-2">
-        <If when={raw()} else={<List each={visibleNotes()} keyExtractor={rowKey} class="flex-1"
-          empty={<Text class="text-muted-foreground">{searchHits() ? "No matching notes" : error() ?? (loading() ? "Loading notes…" : "No notes")}</Text>}>
-          {(note) => <If when={note().agent_id} else={<Text class="py-2 text-muted-foreground">{note().content}</Text>}>
-            {(owner) => <Button class="items-start" disabled={props.editing() || busy() || confirming()}
-              selected={selecting() && isSelected(note())}
-              accessibilityLabel={selecting() ? `Select ${note().content}` : undefined} onPress={() => {
-                if (selecting()) toggleRow(note());
-                else props.onSelect({ agent_id: owner(), node_id: note().id }, note().content);
+    <If when={error()}>{(message) => <View class="flex-row items-center gap-2">
+      <Text class="flex-1 text-destructive" accessibilityLiveRegion="polite">{message()}</Text>
+      <Button disabled={!connected() || loading()} onPress={() => void loadPage(offset())}>
+        <Text>{matches() ? "Retry search" : `Retry ${collection()}`}</Text>
+      </Button>
+    </View>}</If>
+    <If when={loading()}><Text class="text-muted-foreground" accessibilityLiveRegion="polite">
+      {page() ? `Refreshing ${collection()}…` : matches() ? "Searching…" : raw() ? "Loading records…" : "Loading notes…"}
+    </Text></If>
+    <If when={!rawRecord() || !props.compact()}>
+      <List testID="memory-vault-list" each={visibleRows()} keyExtractor={rowKey} class="flex-1 min-h-0"
+        empty={<If when={page() && !loading() && !error()}><Text class="text-muted-foreground">
+          {matches() ? "No matching notes" : raw() ? "No records" : "No notes"}
+        </Text></If>}>
+        {(row) => {
+          const title = () => raw() ? row().content.slice(0, 120) : row().content;
+          const metadata = () => {
+            const { agent_id, category, updated_at, tags } = row();
+            if (raw()) return agent_id;
+            const updated = new Date((updated_at ?? NaN) * 1000);
+            const date = Number.isFinite(updated.getTime()) ? updated.toISOString().slice(0, 10) : "";
+            return [agent_id, category, date, tags?.join(", ")].filter(Boolean).join(" · ");
+          };
+          return <If when={row().agent_id} else={<Text class="py-2 text-muted-foreground">{title()}</Text>}>
+            {(owner) => <Button class="items-start px-2 py-1" disabled={props.editing() || busy() || confirming()}
+              selected={selecting() && isSelected(row())}
+              accessibilityLabel={selecting() ? `Select ${title()}` : undefined} onPress={() => {
+                if (selecting()) toggleRow(row());
+                else if (raw()) rawRecord.set(row());
+                else props.onSelect({ agent_id: owner(), node_id: row().id }, title());
               }}>
-              <Text class="text-foreground">{note().content}</Text>
-              <Text class="text-muted-foreground">{owner()} · {note().category}</Text>
+              <Text class="text-foreground">{title()}</Text>
+              <Text class="text-xs text-muted-foreground">{metadata()}</Text>
             </Button>}
-          </If>}
-        </List>}>
-          <View class="flex-1 min-h-0 gap-2">
-            <List each={records()} keyExtractor={(record) => record.id} class="flex-1"
-              empty={<Text class="text-muted-foreground">{error() ?? (loading() ? "Loading records…" : "No records")}</Text>}>
-              {(record) => <Button class="items-start" disabled={busy() || confirming()}
-                selected={selecting() && isSelected(record())}
-                accessibilityLabel={selecting() ? `Select ${record().content.slice(0, 120)}` : undefined}
-                onPress={() => selecting() ? toggleRow(record()) : rawRecord.set(record())}>
-                <Text class="text-foreground">{record().content.slice(0, 120)}</Text>
-                <Text class="text-muted-foreground">{record().agent_id}</Text>
-              </Button>}
-            </List>
-            <If when={rawRecord()}>{(record) => <Scroll class="flex-1">
-              <Text class="text-foreground">{record().content}</Text>
-              <Each of={[record()]} key={(row) => JSON.stringify([row.agent_id, row.id])}>
-                {(row) => <MemoryProvenance sdk={props.sdk} kind="raw" agentId={row().agent_id} target={row().id} />}
-              </Each>
-            </Scroll>}</If>
-          </View>
-        </If>
-        <If when={searchHits()} else={<If when={page()}>{(data) => <View class="flex-row flex-wrap items-center gap-2">
-          <Button disabled={offset() === 0 || props.editing()} onPress={() => void loadPage(agentId()!, offset() - pageLimit())}>
-            <Text>{raw() ? "Previous records" : "Previous notes"}</Text>
+          </If>;
+        }}
+      </List>
+      <If when={page()}><View class="flex-row flex-wrap items-center gap-2">
+        <If when={!matches() || total() > PAGE_SIZE}>
+          <Button disabled={!offset() || loading() || props.editing()} onPress={() => movePage(-1)}>
+            <Text>Previous {collection()}</Text>
           </Button>
-          <Text class="text-muted-foreground">{data().total
-            ? `${offset() + 1}–${offset() + (raw() ? records().length : notes().length)} of ${data().total}`
-            : raw() ? "0 records" : "0 notes"}</Text>
-          <Button disabled={offset() + pageLimit() >= data().total || props.editing()}
-            onPress={() => void loadPage(agentId()!, offset() + pageLimit())}>
-            <Text>{raw() ? "Next records" : "Next notes"}</Text>
-          </Button>
-        </View>}</If>}>
-          {(results) => <View class="flex-row flex-wrap items-center gap-2">
-            <If when={results().length > PAGE_SIZE}>
-              <Button disabled={hitOffset() === 0 || props.editing()} onPress={() => hitOffset.update((start) => start - PAGE_SIZE)}>
-                <Text>Previous matches</Text>
-              </Button>
-            </If>
-            <Text class="text-muted-foreground">{results().length > PAGE_SIZE
-              ? `${hitOffset() + 1}–${Math.min(hitOffset() + PAGE_SIZE, results().length)} of ${results().length} matches`
-              : `${results().length} matches`}</Text>
-            <If when={results().length > PAGE_SIZE}>
-              <Button disabled={hitOffset() + PAGE_SIZE >= results().length || props.editing()}
-                onPress={() => hitOffset.update((start) => start + PAGE_SIZE)}><Text>Next matches</Text></Button>
-            </If>
-          </View>}
         </If>
-      </View>
+        <Text class="text-muted-foreground">{total()
+          ? `${offset() + 1}–${offset() + visibleRows().length} of ${total()}${matches() ? " returned matches" : ""}`
+          : `0 ${collection()}`}</Text>
+        <If when={!matches() || total() > PAGE_SIZE}>
+          <Button disabled={offset() + pageLimit() >= total() || loading() || props.editing()} onPress={() => movePage(1)}>
+            <Text>Next {collection()}</Text>
+          </Button>
+        </If>
+      </View></If>
+    </If>
+    <If when={rawRecord()}>{(record) => <View class="flex-1 min-h-0 gap-2">
+      <Button class="self-start" onPress={() => rawRecord.set(null)}><Text>Back to records</Text></Button>
+      <Scroll scrollbar class="flex-1 min-h-0">
+        <Text class="text-foreground">{record().content}</Text>
+        <Each of={record().agent_id ? [record()] : []} key={rowKey}>
+          {(row) => <MemoryProvenance sdk={props.sdk} kind="raw" agentId={row().agent_id!} target={row().id} />}
+        </Each>
+      </Scroll>
+    </View>}</If>
   </View>;
 }

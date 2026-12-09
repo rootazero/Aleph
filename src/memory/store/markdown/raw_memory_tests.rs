@@ -88,6 +88,141 @@ async fn deletion_paths(
 }
 
 #[tokio::test]
+async fn raw_dashboard_page_returns_page_and_count_from_one_snapshot() {
+    static READER_BLOCKED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+    let dir = tempfile::tempdir().unwrap();
+    let reader = MarkdownSessionStore::new(dir.path()).await.unwrap();
+    let writer = MarkdownSessionStore::new(dir.path()).await.unwrap();
+    let owner = vec!["owner".to_string()];
+    let first = raw("first", 2, "owner", "first");
+    let second = raw("second", 2, "owner", "second");
+    let mut old = raw("old", 1, "owner", "old");
+    old.content = "different content".into();
+    let other = raw("other", 3, "other", "other");
+    let mut telemetry = raw("telemetry", 4, "owner", "telemetry");
+    telemetry.source = RawMemorySource::ToolInvocation {
+        tool_name: "example".into(),
+        success: true,
+        duration_ms: 1,
+    };
+    for record in [&first, &second, &old, &other, &telemetry] {
+        writer.insert_raw_memory(record).await.unwrap();
+    }
+
+    let before = reader
+        .raw_dashboard_page(Some(&owner), None, 2, 0)
+        .await
+        .unwrap();
+    assert_eq!(
+        (ids(&before.memories), before.total),
+        (vec!["first", "second"], 3)
+    );
+    let matches = reader
+        .raw_dashboard_page(Some(&owner), Some(" hELLo "), 1, 1)
+        .await
+        .unwrap();
+    assert_eq!((ids(&matches.memories), matches.total), (vec!["second"], 2));
+    let all_matches = reader
+        .raw_dashboard_page(None, Some("hello"), 1, 0)
+        .await
+        .unwrap();
+    assert_eq!(
+        (ids(&all_matches.memories), all_matches.total),
+        (vec!["other"], 3)
+    );
+    let empty_scope = reader
+        .raw_dashboard_page(Some(&[]), None, 10, 0)
+        .await
+        .unwrap();
+    assert!(empty_scope.memories.is_empty());
+    assert_eq!(empty_scope.total, 0);
+    for (limit, offset) in [(0, 0), (1, 3), (1, usize::MAX)] {
+        let browse = reader
+            .raw_dashboard_page(Some(&owner), Some("  "), limit, offset)
+            .await
+            .unwrap();
+        assert!(browse.memories.is_empty());
+        assert_eq!(browse.total, 3);
+        let search = reader
+            .raw_dashboard_page(Some(&owner), Some("HELLO"), limit, offset)
+            .await
+            .unwrap();
+        assert!(search.memories.is_empty());
+        assert_eq!(search.total, 2);
+    }
+
+    reader
+        .db
+        .lock()
+        .await
+        .busy_handler(Some(|_| {
+            READER_BLOCKED.notify_one();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            true
+        }))
+        .unwrap();
+    let (body, tombstone) = deletion_paths(&writer, &first.id).await;
+    std::fs::create_dir_all(tombstone.parent().unwrap()).unwrap();
+    let mut writer_db = writer.db.lock().await;
+    let deletion = writer_db
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    assert_eq!(
+        deletion
+            .execute("DELETE FROM raw_memory_index WHERE id = ?1", [&first.id])
+            .unwrap(),
+        1
+    );
+    // The index still exposes the old row to a deferred reader, but its body
+    // has already moved as it would during remove_raw before commit.
+    std::fs::rename(body, tombstone).unwrap();
+    let read = reader.raw_dashboard_page(Some(&owner), None, 2, 0);
+    tokio::pin!(read);
+    let completed_while_deleting = tokio::select! {
+        () = READER_BLOCKED.notified() => None,
+        result = &mut read => Some(result),
+        () = tokio::time::sleep(std::time::Duration::from_secs(5)) => {
+            panic!("the page read did not reach the pending deletion");
+        }
+    };
+    deletion.commit().unwrap();
+    let during_deletion = match completed_while_deleting {
+        Some(result) => result,
+        None => read.await,
+    }
+    .unwrap();
+    let observed = (ids(&during_deletion.memories), during_deletion.total);
+    assert!(
+        observed == (vec!["first", "second"], 3) || observed == (vec!["second", "old"], 2),
+        "page and count disagree during deletion: {observed:?}"
+    );
+}
+
+#[tokio::test]
+async fn raw_dashboard_page_browse_reads_only_requested_bodies() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = MarkdownSessionStore::new(dir.path()).await.unwrap();
+    let skipped = raw("skipped", 2, "owner", "skipped");
+    let retained = raw("retained", 1, "owner", "retained");
+    store.insert_raw_memory(&skipped).await.unwrap();
+    store.insert_raw_memory(&retained).await.unwrap();
+    let (body, _) = deletion_paths(&store, &skipped.id).await;
+    std::fs::remove_file(body).unwrap();
+
+    let page = store
+        .raw_dashboard_page(None, None, usize::MAX, 1)
+        .await
+        .unwrap();
+    assert_eq!((ids(&page.memories), page.total), (vec!["retained"], 2));
+    assert!(store.raw_dashboard_page(None, None, 1, 0).await.is_err());
+    assert!(store
+        .raw_dashboard_page(None, Some("hello"), 1, 0)
+        .await
+        .is_err());
+}
+
+#[tokio::test]
 async fn raw_memory_path_uniqueness_is_installed_on_existing_metadata_db() {
     let dir = tempfile::tempdir().unwrap();
     let store = MarkdownSessionStore::new(dir.path()).await.unwrap();
