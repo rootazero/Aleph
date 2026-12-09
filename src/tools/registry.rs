@@ -44,12 +44,39 @@ pub struct RegistryEntry {
     /// Constructed only by the crate-private atomic plugin producer.
     /// `None` preserves legacy registrations; it never certifies plugin Ready.
     pub(crate) ready: Option<Arc<ReadySnapshot>>,
+    pub(crate) native_admission: Option<NativeToolAdmission>,
     /// Constructed only by the crate-private Cold declaration producer.
     /// A Cold marker is callable metadata, never a Ready proof.
     pub(crate) cold: Option<Arc<ColdSnapshot>>,
     pub(crate) observation: Option<Arc<crate::capability::events::SourceObservation>>,
     pub(crate) domain_policy: Option<DomainPolicyPlacement>,
     pub(crate) computer_use: Option<Arc<dyn crate::capability::computer_use::ComputerUseAdmission>>,
+}
+
+/// The native command registration captures its process admission generation.
+#[derive(Clone)]
+pub(crate) struct NativeToolAdmission {
+    provider: ProviderHandle,
+    generation: u64,
+}
+
+impl NativeToolAdmission {
+    pub(crate) fn new(provider: ProviderHandle, generation: u64) -> Self {
+        Self {
+            provider,
+            generation,
+        }
+    }
+
+    fn is_current(&self) -> bool {
+        self.provider.acquire_call(self.generation).is_ok()
+    }
+}
+
+#[derive(Clone)]
+struct NativeToolRegistration {
+    identity: Arc<PluginToolIdentity>,
+    admission: NativeToolAdmission,
 }
 
 /// Core-owned placement, never decoded from a Tool descriptor or client input.
@@ -114,6 +141,14 @@ impl ColdSnapshot {
             && self.owner_generation == other.owner_generation
             && self.canonical_name == other.canonical_name
             && self.entry_revision == other.entry_revision
+    }
+
+    pub(crate) fn promoted_to(&self, entry: &RegistryEntry) -> bool {
+        entry.ready.as_ref().is_some_and(|ready| {
+            self.canonical_name == ready.canonical_name
+                && self.plugin_id == ready.plugin_id
+                && self.owner_generation == ready.owner_generation
+        })
     }
 }
 
@@ -240,7 +275,7 @@ impl CanonicalEntryLease {
     }
 
     pub(crate) fn is_plugin_publication(&self) -> bool {
-        self.entry.ready.is_some()
+        self.entry.ready.is_some() || self.entry.native_admission.is_some()
     }
 
     pub(crate) fn is_cold_declaration(&self) -> bool {
@@ -285,7 +320,7 @@ impl CanonicalEntryLease {
         let Some(entry) = current.entry(&self.entry.descriptor.name) else {
             return false;
         };
-        if self.entry.descriptor != entry.descriptor {
+        if self.entry.descriptor != entry.descriptor || !entry.native_is_current() {
             return false;
         }
         match (
@@ -306,10 +341,10 @@ impl CanonicalEntryLease {
     /// Both captures must come from registry-owned immutable read boundaries.
     /// Unrelated registry mutations do not invalidate an unchanged entry; the
     /// actual plugin provider must still admit its captured generation now.
-    #[cfg(test)]
     pub(crate) fn validate_capture(&self, current: &Self) -> bool {
         if self.provider_generation != current.provider_generation
             || self.entry.descriptor != current.entry.descriptor
+            || !current.entry.native_is_current()
         {
             return false;
         }
@@ -476,6 +511,12 @@ impl ToolHandler for ProviderCallHandler {
 }
 
 impl RegistryEntry {
+    fn native_is_current(&self) -> bool {
+        self.native_admission
+            .as_ref()
+            .is_none_or(NativeToolAdmission::is_current)
+    }
+
     pub(crate) fn same_published_handler(&self, other: &Self) -> bool {
         match (&self.published_handler, &other.published_handler) {
             (Some(left), Some(right)) => Weak::ptr_eq(left, right),
@@ -506,6 +547,7 @@ impl RegistryEntry {
             descriptor: Arc::clone(&self.descriptor),
             max_result_tokens: self.max_result_tokens,
             ready: self.ready.clone(),
+            native_admission: self.native_admission.clone(),
             cold: self.cold.clone(),
             observation: self.observation.clone(),
             domain_policy: self.domain_policy,
@@ -529,6 +571,7 @@ impl RegistryEntry {
             descriptor,
             max_result_tokens,
             ready: None,
+            native_admission: None,
             cold: None,
             observation: None,
             domain_policy: None,
@@ -568,6 +611,7 @@ impl CanonicalRead {
         entry: &RegistryEntry,
     ) -> Option<RegistryEntry> {
         if self.provider_state != ProviderState::Ready
+            || !entry.native_is_current()
             || entry.ready.as_ref().is_some_and(|ready| {
                 self.state.closed
                     || !ready.matches_entry(entry, self.state.revision)
@@ -596,10 +640,11 @@ impl CanonicalPublication {
         }
         let entry = self.entry(name)?.clone();
         // Legacy entries carry no producer proof; do not infer one from source.
-        if entry
-            .ready
-            .as_ref()
-            .is_some_and(|ready| !ready.provider_is_current_ready())
+        if !entry.native_is_current()
+            || entry
+                .ready
+                .as_ref()
+                .is_some_and(|ready| !ready.provider_is_current_ready())
         {
             return None;
         }
@@ -765,6 +810,7 @@ impl RegistrationHandle {
         let Some(shared) = self.shared.upgrade() else {
             return false;
         };
+        let mut staged = false;
         let outcome: Result<
             Option<Option<Arc<crate::capability::events::SourceObservation>>>,
             std::convert::Infallible,
@@ -779,6 +825,10 @@ impl RegistrationHandle {
             {
                 // Producer handles are private inside a batch receipt; even
                 // an internal misuse cannot partially withdraw that scope.
+                return Ok(None);
+            }
+            if let Some(first_attempt) = current.value.stage_plugin_withdrawal(entry) {
+                staged = first_attempt;
                 return Ok(None);
             }
             let mut records = current.value.records.clone();
@@ -805,7 +855,7 @@ impl RegistrationHandle {
                 if let Some(Some(observation)) = &result {
                     observation.flush();
                 }
-                result.is_some()
+                staged || result.is_some()
             }
             Err(never) => match never {},
         }
@@ -979,8 +1029,21 @@ impl PluginBatchRegistration {
             .shared
             .upgrade()
             .ok_or(PluginPublicationError::RegistryGone)?;
+        let mut staged_revision = None;
         let result = shared.transact(|current, revision| -> Result<_, PluginPublicationError> {
             self.validate_current(&shared, current)?;
+            for (handle, _) in &self.entries {
+                let entry = current
+                    .value
+                    .entry(&handle.name)
+                    .expect("validated receipt");
+                if current.value.stage_plugin_withdrawal(entry).is_some() {
+                    staged_revision = Some(current.revision);
+                }
+            }
+            if staged_revision.is_some() {
+                return Ok(None);
+            }
             let mut records = current.value.records.clone();
             let mut changes = Vec::with_capacity(self.entries.len());
             for (handle, identity) in &self.entries {
@@ -1008,8 +1071,9 @@ impl PluginBatchRegistration {
                 revision,
             )))
         })?;
-        let revision = result.ok_or(PluginPublicationError::Closed)?;
-        Ok(revision)
+        staged_revision
+            .or(result)
+            .ok_or(PluginPublicationError::Closed)
     }
 }
 
@@ -1083,6 +1147,95 @@ pub struct CanonicalToolState {
     /// Derived unique callable projection (provider_name → entry)
     pub callable_projection: Arc<HashMap<String, RegistryEntry>>,
     plugin_packages: Arc<PluginPackageVisibility>,
+    // Writer-only staging. Every access is inside the registry mutation lock.
+    plugin_uninstalls: Arc<std::sync::Mutex<PendingPluginUninstalls>>,
+}
+
+type PendingPluginUninstalls = HashMap<PluginInstanceKey, HashMap<CallableRecordKey, u64>>;
+
+/// Retain the old publication until a project uninstall has a package outcome.
+/// On failure, withdraw the stopped Tools and retain the installed placement.
+pub(crate) struct PluginUninstall {
+    shared: Arc<RegistryShared>,
+    instance: PluginInstanceKey,
+    active: bool,
+}
+
+impl PluginUninstall {
+    pub(crate) fn finish(mut self, remove_package: bool) {
+        self.commit(remove_package);
+    }
+
+    fn commit(&mut self, remove_package: bool) {
+        self.active = false;
+        let observations = self
+            .shared
+            .transact::<_, std::convert::Infallible>(|current, revision| {
+                let staged = current
+                    .value
+                    .plugin_uninstalls
+                    .lock()
+                    .unwrap()
+                    .remove(&self.instance)
+                    .expect("uninstall owns its staging entry");
+                let mut records = current.value.records.clone();
+                let mut changes = Vec::new();
+                let mut observations = Vec::new();
+                for (key, expected_revision) in staged {
+                    if records
+                        .get(&key)
+                        .is_some_and(|entry| entry.descriptor.revision == expected_revision)
+                    {
+                        if let Some(observation) =
+                            records.remove(&key).and_then(|entry| entry.observation)
+                        {
+                            observation.mark_withdrawn();
+                            observations.push(observation);
+                        }
+                        changes.push(RegistryChange::Unregistered {
+                            name: key.provider_name,
+                            revision,
+                            source: key.source,
+                        });
+                    }
+                }
+                let mut packages = Arc::clone(&current.value.plugin_packages);
+                let removes_placement = remove_package
+                    && !records.values().any(|entry| {
+                        entry
+                            .plugin_tool
+                            .as_ref()
+                            .is_some_and(|identity| identity.instance == self.instance)
+                    })
+                    && Arc::make_mut(&mut packages).remove(&self.instance);
+                if changes.is_empty() && !removes_placement {
+                    return Ok(None);
+                }
+                let mut next = current.value.rebuild_records(records);
+                next.plugin_packages = packages;
+                Ok(Some((
+                    next,
+                    RegistryPublication {
+                        revision,
+                        tool_changes: changes,
+                        catalog_changed: removes_placement,
+                    },
+                    observations,
+                )))
+            })
+            .expect("uninstall commit is infallible");
+        for observation in observations.into_iter().flatten() {
+            observation.flush();
+        }
+    }
+}
+
+impl Drop for PluginUninstall {
+    fn drop(&mut self) {
+        if self.active {
+            self.commit(false);
+        }
+    }
 }
 
 /// Key for callable records: (source, provider_name).
@@ -1126,6 +1279,7 @@ impl CanonicalToolState {
             plugin_declarations,
             callable_projection: Arc::new(projection),
             plugin_packages: Arc::default(),
+            plugin_uninstalls: Arc::default(),
         })
     }
 
@@ -1152,7 +1306,19 @@ impl CanonicalToolState {
                 "validated callable mutation must preserve canonical key and name invariants",
             );
         next.plugin_packages = Arc::clone(&self.plugin_packages);
+        next.plugin_uninstalls = Arc::clone(&self.plugin_uninstalls);
         next
+    }
+
+    fn stage_plugin_withdrawal(&self, entry: &RegistryEntry) -> Option<bool> {
+        let identity = entry.plugin_tool.as_ref()?;
+        let mut uninstalls = self.plugin_uninstalls.lock().unwrap();
+        let staged = uninstalls.get_mut(&identity.instance)?;
+        let previous = staged.insert(
+            CallableRecordKey::from_descriptor(&entry.descriptor),
+            entry.descriptor.revision,
+        );
+        Some(previous != Some(entry.descriptor.revision))
     }
 
     fn remember_plugin_package(&mut self, instance: &PluginInstanceKey) {
@@ -1288,6 +1454,29 @@ impl ToolHandlerRegistry {
     #[must_use]
     pub fn provider_generation(&self) -> u64 {
         self.provider.generation()
+    }
+
+    pub(crate) fn begin_plugin_uninstall(&self, instance: &PluginInstanceKey) -> PluginUninstall {
+        let _ = self
+            .shared
+            .transact::<(), std::convert::Infallible>(|current, _| {
+                let previous = current
+                    .value
+                    .plugin_uninstalls
+                    .lock()
+                    .unwrap()
+                    .insert(instance.clone(), HashMap::new());
+                assert!(
+                    previous.is_none(),
+                    "plugin uninstall requires exclusive lifecycle control"
+                );
+                Ok(None)
+            });
+        PluginUninstall {
+            shared: Arc::clone(&self.shared),
+            instance: instance.clone(),
+            active: true,
+        }
     }
 
     /// Publish an installed-winner update even when no Tool changed.
@@ -1722,7 +1911,7 @@ impl ToolHandlerRegistry {
         max_result_tokens: Option<usize>,
         domain_policy: Option<DomainPolicyPlacement>,
         computer_use: Option<Arc<dyn crate::capability::computer_use::ComputerUseAdmission>>,
-        plugin_tool: Option<Arc<PluginToolIdentity>>,
+        native: Option<NativeToolRegistration>,
     ) -> Result<RegistrationHandle, ToolError> {
         let name = descriptor.name.clone();
         let definition = handler.definition();
@@ -1761,7 +1950,8 @@ impl ToolHandlerRegistry {
                 let mut entry = RegistryEntry {
                     domain_policy,
                     computer_use: computer_use.clone(),
-                    plugin_tool: plugin_tool.clone(),
+                    plugin_tool: native.as_ref().map(|tool| tool.identity.clone()),
+                    native_admission: native.as_ref().map(|tool| tool.admission.clone()),
                     ..RegistryEntry::admitted(Arc::clone(&handler), normalized, max_result_tokens)
                 };
                 if let Some(factory) = self.observations.get() {
@@ -1772,8 +1962,8 @@ impl ToolHandlerRegistry {
                 }
                 records.insert(CallableRecordKey::from_descriptor(&entry.descriptor), entry);
                 let mut next = current.value.rebuild_records(records);
-                if let Some(identity) = &plugin_tool {
-                    next.remember_plugin_package(&identity.instance);
+                if let Some(tool) = &native {
+                    next.remember_plugin_package(&tool.identity.instance);
                 }
                 Ok(Some((
                     next,
@@ -1829,6 +2019,7 @@ impl ToolHandlerRegistry {
         descriptor: ToolCapabilityDescriptor,
         handler: Arc<dyn ToolHandler>,
         incumbent: Option<&RegistrationHandle>,
+        admission: NativeToolAdmission,
     ) -> Result<RegistrationHandle, ToolError> {
         if !matches_plugin_tool_identity(&identity, &descriptor) {
             return Err(ToolError::InvalidDescriptor {
@@ -1836,7 +2027,10 @@ impl ToolHandlerRegistry {
                 reason: "native plugin Tool identity disagrees with descriptor".into(),
             });
         }
-        let identity = Arc::new(identity);
+        let native = NativeToolRegistration {
+            identity: Arc::new(identity),
+            admission,
+        };
         if let Some(old) = incumbent.filter(|old| {
             old.name == descriptor.name && old.shared.ptr_eq(&Arc::downgrade(&self.shared))
         }) {
@@ -1845,13 +2039,13 @@ impl ToolHandlerRegistry {
                 handler.clone(),
                 None,
                 Some(old.revision),
-                Some(identity.clone()),
+                Some(native.clone()),
             ) {
                 Err(ToolError::NotFound { .. }) => {}
                 result => return result,
             }
         }
-        self.register_placed(descriptor, handler, None, None, None, Some(identity))
+        self.register_placed(descriptor, handler, None, None, None, Some(native))
     }
 
     fn replace_guarded(
@@ -1860,7 +2054,7 @@ impl ToolHandlerRegistry {
         handler: Arc<dyn ToolHandler>,
         max_result_tokens: Option<usize>,
         expected_revision: Option<u64>,
-        plugin_tool: Option<Arc<PluginToolIdentity>>,
+        native: Option<NativeToolRegistration>,
     ) -> Result<RegistrationHandle, ToolError> {
         let name = descriptor.name.clone();
         let definition = handler.definition();
@@ -1881,7 +2075,7 @@ impl ToolHandlerRegistry {
                 }
                 if incumbent.cold.is_some()
                     || incumbent.ready.is_some()
-                    || incumbent.plugin_tool != plugin_tool
+                    || incumbent.plugin_tool.as_ref() != native.as_ref().map(|tool| &tool.identity)
                     || current.value.has_plugin_source(&descriptor.source)
                 {
                     return Err(ToolError::Execution {
@@ -1913,7 +2107,8 @@ impl ToolHandlerRegistry {
                 }
                 let mut entry =
                     RegistryEntry::admitted(Arc::clone(&handler), normalized, max_result_tokens);
-                entry.plugin_tool = plugin_tool.clone();
+                entry.plugin_tool = native.as_ref().map(|tool| tool.identity.clone());
+                entry.native_admission = native.as_ref().map(|tool| tool.admission.clone());
                 if let Some(factory) = self.observations.get() {
                     let observation = factory.tool(&entry.descriptor);
                     observation.mark_committed();
@@ -2240,6 +2435,17 @@ impl ToolHandlerRegistry {
     #[must_use]
     pub fn canonical_publication(&self) -> CanonicalPublication {
         self.canonical_publication_inner(
+            false,
+            #[cfg(test)]
+            None,
+        )
+    }
+
+    /// The request catalog retains published plugin records until their registry
+    /// commit. Live invocation still requires a current producer lease.
+    pub(crate) fn published_request_projection(&self) -> CanonicalPublication {
+        self.canonical_publication_inner(
+            true,
             #[cfg(test)]
             None,
         )
@@ -2247,6 +2453,7 @@ impl ToolHandlerRegistry {
 
     fn canonical_publication_inner(
         &self,
+        published_plugin_catalog: bool,
         #[cfg(test)] after_producer_verdict: Option<&dyn Fn()>,
     ) -> CanonicalPublication {
         let read = self.canonical_read();
@@ -2255,6 +2462,9 @@ impl ToolHandlerRegistry {
         // local values for this immutable cut, not a second provider authority.
         let mut producers: Vec<(ProviderHandle, (ProviderState, u64))> = Vec::new();
         for entry in read.state.value.callable_projection.values() {
+            if published_plugin_catalog && entry.plugin_tool.is_some() {
+                continue;
+            }
             if let Some(ready) = &entry.ready {
                 if !producers
                     .iter()
@@ -2277,15 +2487,21 @@ impl ToolHandlerRegistry {
                     if read.provider_state != ProviderState::Ready {
                         return None;
                     }
+                    let retained = published_plugin_catalog && entry.plugin_tool.is_some();
+                    if !retained && !entry.native_is_current() {
+                        return None;
+                    }
                     if let Some(ready) = &entry.ready {
-                        let (_, verdict) = producers
-                            .iter()
-                            .find(|(provider, _)| provider.same_instance(&ready.provider))?;
-                        if read.state.closed
-                            || *verdict != (ProviderState::Ready, ready.provider_generation)
-                            || !ready.matches_entry(entry, read.state.revision)
-                        {
+                        if read.state.closed || !ready.matches_entry(entry, read.state.revision) {
                             return None;
+                        }
+                        if !retained {
+                            let (_, verdict) = producers
+                                .iter()
+                                .find(|(provider, _)| provider.same_instance(&ready.provider))?;
+                            if *verdict != (ProviderState::Ready, ready.provider_generation) {
+                                return None;
+                            }
                         }
                     }
                     Some((
@@ -3609,14 +3825,17 @@ mod tests {
                 .publish_plugin_batch(fixture.batch(1, &["first", "second"]), None)
                 .unwrap();
             let verdicts = std::cell::Cell::new(0);
-            let cut = registry.canonical_publication_inner(Some(&|| {
-                verdicts.set(verdicts.get() + 1);
-                // Stop after the captured verdict, before any entry is projected.
-                fixture
-                    .provider
-                    .transition(ProviderState::Stopping)
-                    .unwrap();
-            }));
+            let cut = registry.canonical_publication_inner(
+                false,
+                Some(&|| {
+                    verdicts.set(verdicts.get() + 1);
+                    // Stop after the captured verdict, before any entry is projected.
+                    fixture
+                        .provider
+                        .transition(ProviderState::Stopping)
+                        .unwrap();
+                }),
+            );
             assert_eq!(verdicts.get(), 1);
             assert_eq!(cut.revision(), 1);
             assert_eq!(
@@ -4076,7 +4295,7 @@ mod tests {
         let project_b = tempfile::tempdir().unwrap();
         let scope_a = ScopeKey::project(project_a.path());
         let owner = PluginInstanceKey::new(scope_a.clone(), "shared".into());
-        let register = |instance: PluginInstanceKey| {
+        let register = |instance: PluginInstanceKey, provider: ProviderHandle| {
             let identity = PluginToolIdentity {
                 instance,
                 logical_name: "shared_tool".into(),
@@ -4094,12 +4313,13 @@ mod tests {
                     ToolCapabilityDescriptor::from_definition(&handler.definition(), 0),
                     handler,
                     None,
+                    NativeToolAdmission::new(provider.clone(), provider.generation()),
                 )
                 .unwrap()
         };
-        let _global = register(PluginInstanceKey::global("shared"));
+        let _global = register(PluginInstanceKey::global("shared"), registry.provider());
         let before = registry.snapshot_state();
-        let project = register(owner.clone());
+        let project = register(owner.clone(), registry.provider());
         let after = registry.snapshot_state();
         let ctx_a = crate::extension::visibility::VisibilityCtx {
             project_root: Some(project_a.path().canonicalize().unwrap()),
@@ -4138,6 +4358,7 @@ mod tests {
             ToolCapabilityDescriptor::from_definition(&entry.handler.definition(), 0),
             entry.handler.clone(),
             Some(&project),
+            NativeToolAdmission::new(registry.provider(), registry.provider().generation()),
         );
         assert!(matches!(rejected, Err(ToolError::InvalidDescriptor { .. })));
         assert_eq!(registry.revision(), after.revision());
@@ -4151,6 +4372,51 @@ mod tests {
         let removed = registry.snapshot_state();
         assert!(removed.entry("shared_tool").is_some());
         assert!(removed
+            .plugin_packages
+            .allows(&ScopeKey::Global, "shared", &ctx_a));
+
+        let process_provider = || {
+            ProviderHandle::new(ProviderLifecycle::ready(
+                ProviderId::new("native-plugin:test").unwrap(),
+                ProviderTransport::Bridge,
+            ))
+        };
+        let provider = process_provider();
+        let project = register(owner.clone(), provider.clone());
+        let installed = registry.revision();
+        let old_projection = registry.published_request_projection();
+        let old_lease = old_projection.capture_entry(&project_name).unwrap();
+        let cancelled = registry.begin_plugin_uninstall(&owner);
+        assert!(project.dispose());
+        assert!(!project.dispose());
+        provider.transition(ProviderState::Stopping).unwrap();
+        assert_eq!(registry.revision(), installed);
+        let stopped = registry.published_request_projection();
+        assert!(stopped.entry(&project_name).is_some());
+        assert!(stopped.capture_entry(&project_name).is_none());
+        assert!(registry.capture_entry(&project_name).is_none());
+        assert!(!old_lease.validate(&old_projection));
+        drop(cancelled);
+        let failed = registry.snapshot_state();
+        assert_eq!(failed.revision(), installed + 1);
+        assert!(failed.entry(&project_name).is_none());
+        assert!(!failed
+            .plugin_packages
+            .allows(&ScopeKey::Global, "shared", &ctx_a));
+
+        let provider = process_provider();
+        let project = register(owner.clone(), provider.clone());
+        let installed = registry.revision();
+        let uninstall = registry.begin_plugin_uninstall(&owner);
+        assert!(project.dispose());
+        provider.transition(ProviderState::Stopping).unwrap();
+        assert_eq!(registry.revision(), installed);
+        assert!(registry.capture_entry(&project_name).is_none());
+        uninstall.finish(true);
+        let completed = registry.snapshot_state();
+        assert_eq!(completed.revision(), installed + 1);
+        assert!(completed.entry(&project_name).is_none());
+        assert!(completed
             .plugin_packages
             .allows(&ScopeKey::Global, "shared", &ctx_a));
     }
@@ -4284,6 +4550,7 @@ mod tests {
                 handler: fake("injected"),
                 published_handler: None,
                 plugin_tool: None,
+                native_admission: None,
                 descriptor: Arc::new(desc("injected")),
                 max_result_tokens: Some(1),
                 ready: None,

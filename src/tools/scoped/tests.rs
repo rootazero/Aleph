@@ -7107,7 +7107,7 @@ mod r1a {
 
     fn service(
         registry: &StdArc<ToolHandlerRegistry>,
-        projection: Projection,
+        projection: impl LoopTool + 'static,
     ) -> ScopedToolService {
         let mut inner = LoopToolRegistry::new();
         let visible: crate::tools::handlers::McpServerFilter = StdArc::new(|_| true);
@@ -7494,6 +7494,85 @@ mod r1a {
         assert_eq!(calls_b.load(Ordering::SeqCst), 1);
         assert_eq!(projection_calls.load(Ordering::SeqCst), 0);
         assert_eq!(snapshot().get("plugin:REAL").map(|r| r.call_count), Some(1));
+    }
+
+    #[tokio::test]
+    async fn typed_plugin_projection_rejects_replacement_of_its_contract() {
+        use crate::extension::visibility::{PluginInstanceKey, PluginToolIdentity};
+        use crate::tools::adapters::McpRegistryTool;
+
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
+        let registry = StdArc::new(ToolHandlerRegistry::new());
+        let instance = PluginInstanceKey::global("pinned-plugin");
+        let logical_name = "pinned_tool";
+        let name = instance.tool_provider_name(logical_name);
+        let source = ToolSource::Extension {
+            plugin_id: instance.runtime_key(),
+        };
+        let identity = PluginToolIdentity {
+            instance,
+            logical_name: logical_name.into(),
+        };
+        let publish = |definition: ToolDefinition, calls, incumbent| {
+            registry
+                .publish_native_plugin_tool(
+                    identity.clone(),
+                    ToolCapabilityDescriptor::from_definition(&definition, 0),
+                    StdArc::new(CountingHandler {
+                        definition,
+                        calls,
+                        fails: false,
+                        shared: true,
+                    }),
+                    incumbent,
+                    crate::tools::registry::NativeToolAdmission::new(
+                        registry.provider(),
+                        registry.provider().generation(),
+                    ),
+                )
+                .unwrap()
+        };
+        let visible: crate::tools::handlers::McpServerFilter = StdArc::new(|_| true);
+        let request = || {
+            let entry = registry.resolve_entry(&name).unwrap();
+            service(
+                &registry,
+                McpRegistryTool::from_canonical_entry(&entry, &visible)
+                    .with_request_name(logical_name.into()),
+            )
+        };
+        let calls_a = StdArc::new(AtomicUsize::new(0));
+        let initial = definition(&name, source.clone(), true);
+        let first = publish(initial, StdArc::clone(&calls_a), None);
+        let old_request = request();
+        assert!(with_call_identity(
+            Some(self::identity("pinned-initial")),
+            old_request.execute(logical_name, json!({})),
+        )
+        .await
+        .is_ok());
+        let calls_b = StdArc::new(AtomicUsize::new(0));
+        let mut replacement = definition(&name, source, true);
+        replacement.input_schema =
+            json!({"type": "object", "properties": {"version": {"type": "integer"}}});
+        let _current = publish(replacement, StdArc::clone(&calls_b), Some(&first));
+        let stale = with_call_identity(
+            Some(self::identity("pinned-stale")),
+            old_request.execute(logical_name, json!({})),
+        )
+        .await;
+        assert!(
+            matches!(stale, Err(ToolError::PermissionDenied { reason, .. }) if reason.contains("generation changed"))
+        );
+        assert_eq!(calls_a.load(Ordering::SeqCst), 1);
+        assert_eq!(calls_b.load(Ordering::SeqCst), 0);
+        assert!(with_call_identity(
+            Some(self::identity("pinned-current")),
+            request().execute(logical_name, json!({"version": 2})),
+        )
+        .await
+        .is_ok());
+        assert_eq!(calls_b.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

@@ -764,6 +764,13 @@ impl ScopedToolService {
                                 .into(),
                     });
                 }
+                if resolved.is_some_and(|tool| !tool.admits_canonical_entry(&entry)) {
+                    return Err(ToolError::PermissionDenied {
+                        name: name.into(),
+                        reason: "plugin Tool generation changed; rebuild the request projection"
+                            .into(),
+                    });
+                }
                 if let Some(visible) = &self.visible_mcp_servers {
                     if matches!(&entry.descriptor.source, crate::tools::service::ToolSource::Mcp { server_id } if !visible(server_id))
                     {
@@ -2243,7 +2250,9 @@ impl ScopedToolService {
         lease: &CanonicalEntryLease,
     ) -> Result<(), ToolError> {
         if (lease.is_plugin_publication() || lease.entry().computer_use.is_some())
-            && !registry.is_some_and(|registry| lease.validate(&registry.canonical_publication()))
+            && !registry
+                .and_then(|registry| registry.capture_entry(&lease.entry().descriptor.name))
+                .is_some_and(|current| lease.validate_capture(&current))
         {
             return Err(ToolError::PermissionDenied {
                 name: lease.entry().descriptor.name.clone(),

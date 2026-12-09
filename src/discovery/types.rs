@@ -1,7 +1,7 @@
 //! Type definitions for the discovery system
 
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Source of a discovered component
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
@@ -102,6 +102,15 @@ pub struct ProjectPluginParent {
     pub project_root: PathBuf,
     /// `<project_root>/.aleph/plugins` or `<project_root>/.aleph/plugins.local`.
     pub dir: PathBuf,
+}
+
+impl ProjectPluginParent {
+    pub(crate) fn aleph_managed(root: &Path) -> [Self; 2] {
+        [".aleph/plugins", ".aleph/plugins.local"].map(|path| Self {
+            project_root: root.to_owned(),
+            dir: root.join(path),
+        })
+    }
 }
 
 /// One plugin-discovery pass: the plugin roots it found, and the sources it

@@ -94,16 +94,22 @@ impl PiMount {
         self.process.require_ready()
     }
 
-    pub(crate) fn publish_ready(&self, commit: impl FnOnce() -> Result<()>) -> Result<()> {
-        self.process.publish_ready(commit)
+    pub(crate) fn command_admission(&self) -> crate::tools::registry::NativeToolAdmission {
+        crate::tools::registry::NativeToolAdmission::new(
+            self.process.provider.clone(),
+            self.process.generation,
+        )
+    }
+
+    pub(crate) fn publish_with_withdrawal<T, F: FnOnce() + Send + 'static>(
+        &self,
+        commit: impl FnOnce() -> Result<(T, F)>,
+    ) -> Result<T> {
+        self.process.publish_with_withdrawal(commit)
     }
 
     pub(crate) fn cancel(&self) {
         self.process.cancel();
-    }
-
-    pub(crate) fn cancellation(&self) -> tokio_util::sync::CancellationToken {
-        self.process.cancellation().clone()
     }
 
     pub(crate) async fn stop(&self) -> Result<()> {

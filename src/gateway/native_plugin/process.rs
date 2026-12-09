@@ -1,5 +1,6 @@
 use std::path::Path;
 use std::process::Stdio;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
@@ -20,6 +21,20 @@ const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 const EXIT_POLL: Duration = Duration::from_millis(100);
 
 type StopResult = std::result::Result<(), String>;
+type Withdrawal = Mutex<Option<Box<dyn FnOnce() + Send>>>;
+
+fn stop_admission(
+    provider: &ProviderHandle,
+    cancellation: &CancellationToken,
+    withdrawal: &Withdrawal,
+) {
+    let mut withdrawal = withdrawal.lock().unwrap();
+    if let Some(withdraw) = withdrawal.take() {
+        withdraw();
+    }
+    let _ = provider.transition(ProviderState::Stopping);
+    cancellation.cancel();
+}
 
 #[cfg(test)]
 mod tests;
@@ -29,6 +44,7 @@ pub(super) struct NativeProcess {
     pub(super) generation: u64,
     pub(super) pid: u32,
     cancelled: CancellationToken,
+    withdrawal: Arc<Withdrawal>,
     settled: watch::Receiver<Option<StopResult>>,
 }
 
@@ -73,9 +89,11 @@ impl NativeProcess {
             generation,
             pid,
             cancelled: CancellationToken::new(),
+            withdrawal: Arc::default(),
             settled,
         };
         let cancellation = native.cancelled.clone();
+        let withdrawal = Arc::clone(&native.withdrawal);
         let worker_provider = native.provider.clone();
         tokio::spawn(async move {
             let assignment = async {
@@ -101,8 +119,7 @@ impl NativeProcess {
                     }
                 }
             }
-            let _ = worker_provider.transition(ProviderState::Stopping);
-            cancellation.cancel();
+            stop_admission(&worker_provider, &cancellation, &withdrawal);
             if let Err(error) = process.stop(Instant::now() + STOP_TIMEOUT).await {
                 let snapshot = package.retain();
                 let state = launch_dir.keep();
@@ -161,9 +178,26 @@ impl NativeProcess {
             .with_ready_commit(self.generation, |_| commit())
     }
 
+    pub(super) fn publish_with_withdrawal<T, F: FnOnce() + Send + 'static>(
+        &self,
+        commit: impl FnOnce() -> Result<(T, F)>,
+    ) -> Result<T> {
+        // Serialize publication with shutdown so the exit path owns the receipt
+        // before it can report Stopping.
+        let mut withdrawal = self.withdrawal.lock().unwrap();
+        anyhow::ensure!(
+            withdrawal.is_none(),
+            "native host already published a withdrawal"
+        );
+        let (value, dispose) = self
+            .provider
+            .with_ready_commit(self.generation, |_| commit())?;
+        *withdrawal = Some(Box::new(dispose));
+        Ok(value)
+    }
+
     pub(super) fn cancel(&self) {
-        let _ = self.provider.transition(ProviderState::Stopping);
-        self.cancelled.cancel();
+        stop_admission(&self.provider, &self.cancelled, &self.withdrawal);
     }
 
     pub(super) fn cancellation(&self) -> &CancellationToken {

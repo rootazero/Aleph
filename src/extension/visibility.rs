@@ -122,6 +122,22 @@ impl PluginPackageVisibility {
             .is_some_and(|roots| roots.contains(root))
     }
 
+    pub(crate) fn remove(&mut self, instance: &PluginInstanceKey) -> bool {
+        let ScopeKey::Project(root) = &instance.scope else {
+            return false;
+        };
+        let std::collections::hash_map::Entry::Occupied(mut package) =
+            self.projects_by_package.entry(instance.plugin_id.clone())
+        else {
+            return false;
+        };
+        let removed = package.get_mut().remove(root);
+        if package.get().is_empty() {
+            package.remove();
+        }
+        removed
+    }
+
     pub(crate) fn allows(&self, scope: &ScopeKey, plugin_id: &str, ctx: &VisibilityCtx) -> bool {
         visible_to(scope, ctx)
             && (scope != &ScopeKey::Global

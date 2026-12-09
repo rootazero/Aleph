@@ -45,12 +45,7 @@ impl NativeRuntime {
 
     fn cancel(&self) {
         match self {
-            Self::Pi {
-                host, registration, ..
-            } => {
-                host.cancel();
-                let _ = registration.dispose();
-            }
+            Self::Pi { host, .. } => host.cancel(),
             Self::Dsh { host, registration } => {
                 host.cancel();
                 registration.dispose();
@@ -164,8 +159,7 @@ impl ExtensionManager {
         });
         let definition = handler.definition();
         let descriptor = ToolCapabilityDescriptor::from_definition(&definition, 0);
-        let mut published = None;
-        let publication = host.publish_ready(|| {
+        let publication = host.publish_with_withdrawal(|| {
             let registration = registry.publish_native_plugin_tool(
                 super::visibility::PluginToolIdentity {
                     instance: instance.clone(),
@@ -174,22 +168,20 @@ impl ExtensionManager {
                 descriptor,
                 handler,
                 incumbent,
+                host.command_admission(),
             )?;
-            published = Some(registration);
-            Ok(())
+            let on_exit = registration.clone();
+            Ok((registration, move || {
+                let _ = on_exit.dispose();
+            }))
         });
-        if let Err(error) = publication {
-            host.stop().await?;
-            return Err(error);
+        match publication {
+            Ok(registration) => Ok(NativeRuntime::Pi { host, registration }),
+            Err(error) => {
+                host.stop().await?;
+                Err(error)
+            }
         }
-        let registration = published.expect("native capability was published");
-        let cancellation = host.cancellation();
-        let on_exit = registration.clone();
-        tokio::spawn(async move {
-            cancellation.cancelled().await;
-            let _ = on_exit.dispose();
-        });
-        Ok(NativeRuntime::Pi { host, registration })
     }
 
     async fn start_native_dsh(

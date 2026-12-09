@@ -106,7 +106,7 @@ pub async fn handle_uninstall(request: JsonRpcRequest) -> JsonRpcResponse {
         Err(error) => return error.with_id(request.id),
     };
     uninstall_via_registry(
-        &manager,
+        manager,
         request.id,
         PluginTarget::from_fields(params.name, params.selector),
     )
@@ -114,7 +114,7 @@ pub async fn handle_uninstall(request: JsonRpcRequest) -> JsonRpcResponse {
 }
 
 pub(crate) async fn uninstall_via_registry(
-    manager: &crate::extension::ExtensionManager,
+    manager: &crate::sync_primitives::Arc<crate::extension::ExtensionManager>,
     id: Option<serde_json::Value>,
     target: PluginTarget,
 ) -> JsonRpcResponse {

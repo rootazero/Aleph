@@ -52,10 +52,21 @@ async fn revocation_during_ready_prevents_publish() {
 #[tokio::test]
 async fn disable_reclaims_process_and_rejects_late_result() {
     let (process, launch, package) = process_fixture().await;
-    process.publish_ready(|| Ok(())).unwrap();
+    let withdrawals = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let recorded = Arc::clone(&withdrawals);
+    let provider = process.provider.clone();
+    process
+        .publish_with_withdrawal(|| {
+            Ok(((), move || {
+                assert_eq!(provider.state(), ProviderState::Ready);
+                recorded.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }))
+        })
+        .unwrap();
     process.require_ready().unwrap();
     process.cancel();
     assert!(process.require_ready().is_err());
     process.stop().await.unwrap();
+    assert_eq!(withdrawals.load(std::sync::atomic::Ordering::SeqCst), 1);
     assert!(!launch.exists() && !package.exists());
 }

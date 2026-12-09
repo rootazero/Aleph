@@ -1650,7 +1650,7 @@ fn build_snapshot_from_cut(
 
 /// Capture one registry cut and derive a snapshot from it.
 fn build_snapshot(inner: &HostInner, scope: &Scope) -> HostSnapshot {
-    let registry_cut = inner.registry.snapshot_state();
+    let registry_cut = inner.registry.published_request_projection();
     build_snapshot_from_cut(inner, scope, &registry_cut)
 }
 
@@ -1816,7 +1816,7 @@ fn process_registry_publication(inner: &HostInner, publication: RegistryPublicat
 
     // Never label a publication against a later registry cut. Recover with a
     // single truthful cut, shared by every scope derived below.
-    let registry_cut = inner.registry.snapshot_state();
+    let registry_cut = inner.registry.published_request_projection();
     if registry_cut.revision() > cursor.0 {
         invalidate_all_from_cut(inner, &registry_cut);
         return;
@@ -1863,7 +1863,7 @@ fn invalidate_matching(inner: &HostInner, includes: impl Fn(&Scope) -> bool) {
     if inner.closed.load(Ordering::SeqCst) {
         return;
     }
-    let registry_cut = inner.registry.snapshot_state();
+    let registry_cut = inner.registry.published_request_projection();
     invalidate_matching_from_cut(inner, &registry_cut, includes);
 }
 
@@ -1905,7 +1905,7 @@ fn deliver_close(inner: &HostInner) {
     if inner.closed.swap(true, Ordering::SeqCst) {
         return;
     }
-    let registry_cut = inner.registry.snapshot_state();
+    let registry_cut = inner.registry.published_request_projection();
 
     if !inner.default_consumer.is_closed() {
         let snapshot = build_snapshot_from_cut(inner, &inner.default_consumer.scope, &registry_cut);

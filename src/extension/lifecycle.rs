@@ -377,7 +377,7 @@ impl ExtensionManager {
                 .await
                 .ok_or_else(|| "Plugin installation was cancelled".to_owned())??;
         if let Err(error) = self
-            .discover_selected(DiscoveryMode::Activation, Some(instances))
+            .discover_selected(DiscoveryMode::Activation, Some(instances), None)
             .await
         {
             tracing::warn!(%error, "Failed to discover new plugin installations");
@@ -387,14 +387,21 @@ impl ExtensionManager {
     }
 
     pub(crate) async fn uninstall_plugin_target(
-        &self,
+        self: &Arc<Self>,
         target: &super::plugin_target::PluginTarget,
         access: &super::plugin_target::PluginAccess,
     ) -> Result<(PluginInstanceKey, anyhow::Result<()>), super::plugin_target::PluginTargetError>
     {
-        let _guard = self.load_guard.lock().await;
+        let guard = Arc::clone(&self.load_guard).lock_owned().await;
         let instance = self.resolve_plugin_target(target, access).await?;
-        let result = self.uninstall_plugin_instance_locked(&instance).await;
+        let manager = Arc::clone(self);
+        let retiring = instance.clone();
+        let result = tokio::spawn(async move {
+            let _guard = guard;
+            manager.uninstall_plugin_instance_locked(&retiring).await
+        })
+        .await
+        .unwrap_or_else(|error| Err(error.into()));
         Ok((instance, result))
     }
 
@@ -411,10 +418,10 @@ impl ExtensionManager {
             .ok_or_else(|| anyhow::anyhow!("Plugin is no longer discovered"))?;
         let install_roots = match &instance.scope {
             ScopeKey::Global => vec![crate::extension::default_plugins_dir()],
-            ScopeKey::Project(root) => vec![
-                root.join(".aleph/plugins"),
-                root.join(".aleph/plugins.local"),
-            ],
+            ScopeKey::Project(root) => crate::discovery::ProjectPluginParent::aleph_managed(root)
+                .into_iter()
+                .map(|parent| parent.dir)
+                .collect(),
         };
         let install_root = install_roots
             .iter()
@@ -441,6 +448,15 @@ impl ExtensionManager {
                 "Install directory leaves its project"
             );
         }
+        let uninstall = if matches!(instance.scope, ScopeKey::Project(_)) {
+            self.tool_handler_registry
+                .read()
+                .unwrap_or_else(|error| error.into_inner())
+                .as_ref()
+                .map(|canonical| canonical.begin_plugin_uninstall(instance))
+        } else {
+            None
+        };
         self.retire_native_locked(instance).await?;
         match self.unmount_inner(instance).await {
             Ok(report) => {
@@ -451,22 +467,48 @@ impl ExtensionManager {
             Err(error) => return Err(error.into()),
         }
         tokio::fs::remove_dir_all(path).await?;
-        self.plugin_registry
-            .write()
-            .await
-            .unregister_plugin_instance(instance);
+        let plan = self.scan_plugin_sources(Some(&instance.scope)).await;
+        let retains_placement = match &instance.scope {
+            ScopeKey::Global => false,
+            ScopeKey::Project(root) => plan.as_ref().map_or(true, |plan| {
+                plan.unreadable.iter().any(|path| path.starts_with(root))
+                    || plan.dirs.iter().any(|dir| {
+                        dir.found.scope_key == instance.scope
+                            && match &dir.identified {
+                                Identified::Parsed(output) => {
+                                    output.plugin_id == instance.plugin_id
+                                }
+                                Identified::Unparsed { id, .. } => id == &instance.plugin_id,
+                            }
+                    })
+            }),
+        };
+        {
+            let mut registry = self.plugin_registry.write().await;
+            if !retains_placement {
+                registry.unregister_plugin_instance(instance);
+            }
+            if let Some(uninstall) = uninstall {
+                uninstall.finish(!retains_placement);
+            }
+        }
         self.forget_plugin_instance_preference_locked(instance)
             .await;
         if matches!(instance.scope, ScopeKey::Global) {
             crate::tools::usage::forget_plugin(&instance.plugin_id);
         }
-        if let Err(error) = self
-            .discover_selected(
-                DiscoveryMode::Activation,
-                Some(std::slice::from_ref(instance)),
-            )
-            .await
-        {
+        let discovered = match plan {
+            Ok(plan) => {
+                self.discover_selected(
+                    DiscoveryMode::Activation,
+                    Some(std::slice::from_ref(instance)),
+                    Some(plan),
+                )
+                .await
+            }
+            Err(error) => Err(error),
+        };
+        if let Err(error) = discovered {
             tracing::warn!(plugin = %instance.plugin_id, %error, "failed to discover remaining plugin sources after removal");
         }
         self.publish_runtime_transition_views().await;
@@ -698,13 +740,35 @@ impl ExtensionManager {
         &self,
         mode: DiscoveryMode,
     ) -> ExtensionResult<LoadOutcome> {
-        self.discover_selected(mode, None).await
+        self.discover_selected(mode, None, None).await
+    }
+
+    async fn scan_plugin_sources(
+        &self,
+        required_scope: Option<&ScopeKey>,
+    ) -> ExtensionResult<ScanPlan> {
+        let discovery = Arc::clone(&self.discovery);
+        let adapters = Arc::clone(&self.adapter_registry);
+        let mut extra_parents = self.extra_plugin_scan_parents();
+        if let Some(ScopeKey::Project(root)) = required_scope {
+            extra_parents.extend(crate::discovery::ProjectPluginParent::aleph_managed(root));
+        }
+        crate::skill::run_blocking_fs("ExtensionManager::scan_plugins_blocking", move || {
+            Self::scan_plugins_blocking(&discovery, &adapters, extra_parents)
+        })
+        .await
+        .ok_or_else(|| {
+            super::error::ExtensionError::Runtime(
+                "extension discovery was cancelled (runtime shutting down)".to_string(),
+            )
+        })?
     }
 
     async fn discover_selected(
         &self,
         mode: DiscoveryMode,
         selected: Option<&[PluginInstanceKey]>,
+        plan: Option<ScanPlan>,
     ) -> ExtensionResult<LoadOutcome> {
         let mut summary = LoadSummary::default();
         let mut mounted: Vec<String> = Vec::new();
@@ -721,19 +785,9 @@ impl ExtensionManager {
         // A join cancellation (runtime shutdown) takes the same early-return
         // path a discovery error always took: before the registry is
         // cleared, `loaded` stays false, no `after_transition`.
-        let plan = {
-            let discovery = Arc::clone(&self.discovery);
-            let adapters = Arc::clone(&self.adapter_registry);
-            let extra_parents = self.extra_plugin_scan_parents();
-            crate::skill::run_blocking_fs("ExtensionManager::scan_plugins_blocking", move || {
-                Self::scan_plugins_blocking(&discovery, &adapters, extra_parents)
-            })
-            .await
-            .ok_or_else(|| {
-                super::error::ExtensionError::Runtime(
-                    "extension discovery was cancelled (runtime shutting down)".to_string(),
-                )
-            })??
+        let plan = match plan {
+            Some(plan) => plan,
+            None => self.scan_plugin_sources(None).await?,
         };
         {
             // The sources this pass could not read are stored WITH its rows:
@@ -3396,18 +3450,12 @@ handler = "handler"
             .call_bound(&binding, serde_json::json!({}))
             .is_err());
         let stale = b4_execute_canonical(&service, "stage-g-stale").await;
-        // The stale facade is fenced from the OLD incarnation, but the live
-        // canonical registry now resolves the name to the REPLACEMENT's cold
-        // declaration, whose cold handler activates the replacement and
-        // answers with the new payload. The old guest (payload A) must never
-        // answer, so the VALUE proves the fence without pinning the old
-        // dispatch-level NotFound shape.
-        let stale_value = stale.as_ref().ok().map(|output| output.value.clone());
-        assert_eq!(
-            stale_value,
-            Some(serde_json::json!("B")),
-            "the fenced old incarnation must not answer: {stale:?}"
-        );
+        assert!(matches!(
+            stale,
+            Err(crate::tools::service::ToolError::PermissionDenied { reason, .. })
+                if reason.contains("generation changed")
+        ));
+        assert_eq!(probe.guest_instance_created(), 1);
 
         drop(service);
         drop(old_facade);
@@ -3418,12 +3466,9 @@ handler = "handler"
         assert_eq!(probe.guest_instance_dropped(), 1);
 
         let replacement_outcome = b3_enable_cold_owner(&manager, "lazy-wasm").await;
-        // The stale call above already activated the replacement through its
-        // cold declaration, so this enable finds a Ready owner: the control
-        // reconcile reports NoChange instead of mounting a second time.
         assert_eq!(
             replacement_outcome.runtime_outcome,
-            PluginRuntimeOutcome::NoChange
+            PluginRuntimeOutcome::Mounted
         );
         let replacement = manager.runtime_owner("lazy-wasm").unwrap();
         assert_eq!(
@@ -4038,11 +4083,15 @@ handler = "handler"
         assert!(!Arc::ptr_eq(&owner, &replacement));
         manager.activate_owner(replacement).await.unwrap();
         assert!(!old.validate(&canonical.canonical_publication()));
-        // Keep the same request projection: only the next canonical capture
-        // may obtain B's freshly published owner/mount/binding authority.
+        let stale = b4_execute_canonical(&service, "b4-stale-request").await;
+        assert!(matches!(
+            stale,
+            Err(ToolError::PermissionDenied { reason, .. }) if reason.contains("generation changed")
+        ));
+        let replacement_service = b4_canonical_service(canonical.clone());
         let output = tokio::time::timeout(
             std::time::Duration::from_secs(5),
-            b4_execute_canonical(&service, "b4-replacement-b"),
+            b4_execute_canonical(&replacement_service, "b4-replacement-b"),
         )
         .await
         .expect("replacement route must complete")
@@ -5616,6 +5665,142 @@ handler = "handler"
             "---\nname: helper\ndescription: helps\n---\nYou help.\n",
         )
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn project_uninstall_commits_tool_withdrawal_and_global_fallback_together() {
+        use crate::capability::provider::ProviderState;
+        use crate::discovery::ProjectPluginParent;
+        use crate::extension::plugin_target::{PluginAccess, PluginTarget};
+        use crate::extension::visibility::VisibilityCtx;
+
+        let temp = tempfile::tempdir().unwrap();
+        let _home = isolated_home(temp.path());
+        let project = temp.path().canonicalize().unwrap().join("project");
+        let project_install = project.join(".aleph");
+        write_cold_tool_wasm_fixture(&project_install);
+        write_cold_tool_wasm_fixture(&temp.path().join("aleph-state"));
+        let (mut manager, _) = isolated_manager(temp.path()).await;
+        manager.extra_plugin_parents = vec![ProjectPluginParent {
+            project_root: project.clone(),
+            dir: project_install.join("plugins"),
+        }];
+        let manager = ExtensionManager::attach_activation_manager(Arc::new(manager));
+        let canonical = Arc::new(crate::tools::ToolHandlerRegistry::new());
+        manager
+            .set_tool_handler_registry(canonical.clone())
+            .await
+            .unwrap();
+        manager.load_all().await.unwrap();
+        let instance = project_instance(&project, "lazy-wasm");
+        let exact_name = instance.tool_provider_name("lazy_tool");
+        let owner = manager.runtime_owner_for(&instance).unwrap();
+        manager.activate_owner(Arc::clone(&owner)).await.unwrap();
+        let hold_call = owner.admission.clone().acquire_owned().await.unwrap();
+        let mut transitions = owner.provider.subscribe_changes();
+        let visibility = VisibilityCtx::from_project_root(Some(project));
+        let before = canonical.published_request_projection();
+        assert!(before.capture_entry(&exact_name).is_some());
+        assert!(before.entry("lazy_tool").is_some());
+        assert!(!before
+            .plugin_packages
+            .allows(&ScopeKey::Global, "lazy-wasm", &visibility));
+
+        let mut publications = canonical.subscribe_publications();
+        let uninstall = {
+            let manager = Arc::clone(&manager);
+            let target = PluginTarget::Exact(instance.selector());
+            let access = PluginAccess::Scoped(visibility.clone());
+            tokio::spawn(async move { manager.uninstall_plugin_target(&target, &access).await })
+        };
+        let stopping = tokio::time::timeout(std::time::Duration::from_secs(5), transitions.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stopping.to, ProviderState::Stopping);
+        let during = canonical.published_request_projection();
+        assert_eq!(during.revision(), before.revision());
+        assert!(during.entry(&exact_name).is_some());
+        assert!(during.capture_entry(&exact_name).is_none());
+        assert!(canonical.capture_entry(&exact_name).is_none());
+        assert!(!during
+            .plugin_packages
+            .allows(&ScopeKey::Global, "lazy-wasm", &visibility));
+        drop(hold_call);
+        let (_, result) = uninstall.await.unwrap().unwrap();
+        result.unwrap();
+        let publication = publications.try_recv().unwrap();
+        assert!(publication.catalog_changed);
+        assert!(
+            matches!(publication.tool_changes.as_slice(), [crate::tools::registry::RegistryChange::Unregistered { name, .. }] if name == &exact_name)
+        );
+        assert!(publications.try_recv().is_err());
+        let after = canonical.snapshot_state();
+        assert_eq!(after.revision(), before.revision() + 1);
+        assert!(after.entry(&exact_name).is_none());
+        assert!(after.entry("lazy_tool").is_some());
+        assert!(after
+            .plugin_packages
+            .allows(&ScopeKey::Global, "lazy-wasm", &visibility));
+        assert!(before.entry(&exact_name).is_some());
+    }
+
+    #[tokio::test]
+    async fn project_uninstall_preserves_local_fallback_without_project_index_entry() {
+        use crate::discovery::ProjectPluginParent;
+        use crate::extension::plugin_target::{PluginAccess, PluginTarget};
+        use crate::extension::visibility::VisibilityCtx;
+
+        let temp = tempfile::tempdir().unwrap();
+        let _home = isolated_home(temp.path());
+        let project = temp.path().canonicalize().unwrap().join("project");
+        let install = project.join(".aleph");
+        write_cold_tool_wasm_fixture(&install);
+        write_cold_tool_wasm_fixture(&temp.path().join("aleph-state"));
+        let (mut manager, _) = isolated_manager(temp.path()).await;
+        manager.extra_plugin_parents = vec![ProjectPluginParent {
+            project_root: project.clone(),
+            dir: install.join("plugins"),
+        }];
+        let manager = ExtensionManager::attach_activation_manager(Arc::new(manager));
+        let canonical = Arc::new(crate::tools::ToolHandlerRegistry::new());
+        manager
+            .set_tool_handler_registry(canonical.clone())
+            .await
+            .unwrap();
+        manager.load_all().await.unwrap();
+
+        let staging = temp.path().join("local-copy");
+        write_cold_tool_wasm_fixture(&staging);
+        let local_parent = install.join("plugins.local");
+        std::fs::rename(staging.join("plugins"), &local_parent).unwrap();
+        let instance = project_instance(&project, "lazy-wasm");
+        let visibility = VisibilityCtx::from_project_root(Some(project));
+        let mut publications = canonical.subscribe_publications();
+        let (_, result) = manager
+            .uninstall_plugin_target(
+                &PluginTarget::Exact(instance.selector()),
+                &PluginAccess::Scoped(visibility.clone()),
+            )
+            .await
+            .unwrap();
+        result.unwrap();
+
+        assert!(!publications.try_recv().unwrap().catalog_changed);
+        assert!(!canonical
+            .published_request_projection()
+            .plugin_packages
+            .allows(&ScopeKey::Global, "lazy-wasm", &visibility));
+        assert_eq!(
+            manager
+                .plugin_registry
+                .read()
+                .await
+                .get_plugin_instance(&instance)
+                .unwrap()
+                .root_dir,
+            local_parent.join("lazy-wasm"),
+        );
     }
 
     #[tokio::test]

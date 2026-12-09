@@ -1108,16 +1108,7 @@ impl ExtensionManager {
                         .into_iter()
                         .filter_map(|p| p.workspace_path)
                         .flat_map(|root| {
-                            [
-                                crate::discovery::ProjectPluginParent {
-                                    project_root: root.clone(),
-                                    dir: root.join(".aleph/plugins"),
-                                },
-                                crate::discovery::ProjectPluginParent {
-                                    project_root: root.clone(),
-                                    dir: root.join(".aleph/plugins.local"),
-                                },
-                            ]
+                            crate::discovery::ProjectPluginParent::aleph_managed(&root)
                         })
                         .collect()
                 })
@@ -1438,8 +1429,7 @@ impl ExtensionManager {
     }
 
     /// The visibility key attached to an active or admitted Cold owner.
-    #[cfg(test)]
-    fn plugin_scope_key(&self, runtime_key: &str) -> Option<visibility::ScopeKey> {
+    pub fn plugin_scope_key(&self, runtime_key: &str) -> Option<visibility::ScopeKey> {
         self.plugin_runtime_view
             .read()
             .unwrap_or_else(|e| e.into_inner())

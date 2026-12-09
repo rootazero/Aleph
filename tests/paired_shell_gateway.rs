@@ -587,7 +587,6 @@ async fn exercise_paired_shell(mutation: Option<Revocation>, revoke_eof: bool) {
                     .await
                     .unwrap(),
             ),
-            Vec::new(),
         )
         .with_app_config(config.clone())
         .with_session_topic_support(store.clone(), bus.clone()),
