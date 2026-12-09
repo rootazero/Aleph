@@ -16,7 +16,9 @@
 //! - `Result::Err` wrapping a delta — infrastructure failure (HTTP disconnect, invalid SSE).
 //!   The stream is broken and no further deltas should be expected.
 
-use crate::providers::adapter::{NativeToolCall, ProviderResponse, StopReason, TokenUsage};
+use crate::providers::adapter::{
+    NativeToolCall, ProviderResponse, StopReason, TokenCost, TokenUsage, UsageUpdate,
+};
 use futures::stream::{self, BoxStream};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -74,34 +76,14 @@ pub struct DeltaCollector {
     thinking: String,
     thinking_signature: String,
     tool_calls: Vec<PendingToolCall>,
-    usage: Option<TokenUsage>,
+    /// Accumulated usage observations. Presence-aware: each field keeps the
+    /// last *reported* value (an explicit zero included) and an unreported
+    /// field leaves the previous observation alone.
+    usage: Option<UsageUpdate>,
+    reported_model: Option<String>,
+    /// Cost carried by a legacy usage observation, if any.
+    usage_cost: Option<TokenCost>,
     stop_reason: StopReason,
-}
-
-/// Merge a newly-arrived [`TokenUsage`] into the accumulated one.
-///
-/// A provider may stream usage across multiple events, and each event only
-/// populates the fields it knows about (Anthropic: `input_tokens` + cache
-/// counts first, `output_tokens` last). A plain overwrite would drop the
-/// earlier figures, so each field keeps the incoming value when it is
-/// non-zero / `Some` and otherwise retains the accumulated one.
-pub(crate) fn merge_usage(prev: TokenUsage, next: TokenUsage) -> TokenUsage {
-    TokenUsage {
-        input_tokens: if next.input_tokens != 0 {
-            next.input_tokens
-        } else {
-            prev.input_tokens
-        },
-        output_tokens: if next.output_tokens != 0 {
-            next.output_tokens
-        } else {
-            prev.output_tokens
-        },
-        cache_read_tokens: next.cache_read_tokens.or(prev.cache_read_tokens),
-        cache_creation_tokens: next.cache_creation_tokens.or(prev.cache_creation_tokens),
-        thinking_tokens: next.thinking_tokens.or(prev.thinking_tokens),
-        cost: next.cost.or(prev.cost),
-    }
 }
 
 impl DeltaCollector {
@@ -152,14 +134,26 @@ impl DeltaCollector {
                 // No state change needed; presence in tool_calls list is sufficient
             }
             ProviderDelta::Usage(u) => {
-                // Usage may arrive in several events: Anthropic streams
-                // `input_tokens` + cache counts in `message_start` and the
-                // final `output_tokens` in `message_delta`. Merge rather than
-                // overwrite so the earlier figures are not lost.
-                self.usage = Some(match self.usage.take() {
-                    Some(prev) => merge_usage(prev, u),
-                    None => u,
-                });
+                // Legacy, already-normalized observation: fold it in through the
+                // presence-aware merge, which reproduces the legacy merge for
+                // legacy shapes.
+                self.merge_usage_update(UsageUpdate::from_legacy(&u));
+                let cost = u.cost;
+                if cost.is_some() {
+                    self.usage_cost = cost;
+                }
+            }
+            ProviderDelta::UsageUpdate(mut update) => {
+                if let Some(model) = update
+                    .reported_model
+                    .take()
+                    .filter(|model| !model.trim().is_empty())
+                {
+                    self.reported_model = Some(model);
+                }
+                if update.has_token_counts() {
+                    self.merge_usage_update(update);
+                }
             }
             ProviderDelta::Done(reason) => self.stop_reason = reason,
             ProviderDelta::Error(_) => {
@@ -175,6 +169,25 @@ impl DeltaCollector {
         }
     }
 
+    /// Fold one usage observation into the accumulator.
+    fn merge_usage_update(&mut self, next: UsageUpdate) {
+        match self.usage.as_mut() {
+            Some(acc) => acc.merge(next),
+            None => self.usage = Some(next),
+        }
+    }
+
+    /// Model identifier observed on this response's usage frames.
+    pub(crate) fn reported_model(&self) -> Option<&str> {
+        self.reported_model.as_deref()
+    }
+
+    pub(crate) fn usage_snapshot(&self) -> Option<TokenUsage> {
+        let mut usage = self.usage.as_ref()?.token_usage();
+        usage.cost = self.usage_cost.clone();
+        Some(usage)
+    }
+
     /// Consume the collector and produce a [`ProviderResponse`].
     ///
     /// Malformed tool arguments are handled gracefully: if `serde_json::from_str`
@@ -188,6 +201,7 @@ impl DeltaCollector {
     /// consumer promotes the turn to a retryable transient error.
     #[must_use]
     pub fn finish(mut self) -> ProviderResponse {
+        let usage_cost = self.usage_cost.take();
         // First non-empty-but-unparseable tool call: the signature of a stream
         // truncated mid-arguments (a complete tool call is always well-formed
         // JSON). Surfaced on the response so the consumer can promote it to a
@@ -272,7 +286,11 @@ impl DeltaCollector {
                 Some(self.thinking_signature)
             },
             tool_calls,
-            usage: self.usage,
+            usage: self.usage.map(|acc| {
+                let mut usage = acc.token_usage();
+                usage.cost = usage_cost;
+                usage
+            }),
             stop_reason: self.stop_reason,
             truncated_tool_call,
             // The collector drops `ProviderDelta::Error` (see `push`); the

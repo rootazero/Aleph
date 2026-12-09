@@ -64,6 +64,7 @@ async fn test_markdown_session_lifecycle() {
     let run_started = make_record(
         seq,
         SessionEvent::RunStarted {
+            workspace_evidence: None,
             run_id: run_id.clone(),
             at: chrono::Utc::now().timestamp(),
             project_root: Some("/tmp/test_project".to_string()),

@@ -327,6 +327,9 @@ pub struct SessionMetadata {
     /// Estimated cost in USD (updated on session close / usage update).
     #[serde(default)]
     pub estimated_cost_usd: f64,
+    /// Coverage available for usage captured by request settlement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage_cost_coverage: Option<aleph_protocol::team_usage::UsageCostTotal>,
     /// List of compaction checkpoints (file backend only).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub checkpoints: Vec<CheckpointSummary>,

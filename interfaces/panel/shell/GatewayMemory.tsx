@@ -1,14 +1,12 @@
 import { cleanup, signal, Text, View } from "nsh";
-import { Button, Checkbox, Input } from "nsh/base";
+import { PanelAction, PanelCheck, PanelInput, PanelSection, PanelStatus } from "../ui";
 import { CapabilityActivation, type CapabilitySettingsModel } from "./CapabilityActivation";
 import { MemoryDiagnostics } from "./MemoryDiagnostics";
-import { modelSettingsButton, modelSettingsCheck, modelSettingsIndicator, modelSettingsInput, modelSettingsSave } from "./ModelSettingsLayout";
 import {
   formatMemoryValue, matchesMemoryValues, memoryPatch, memorySections, readMemoryValues,
   type MemoryDraft, type MemoryField, type MemoryValues,
 } from "./memorySettings";
 import { RpcError, type PanelSdk } from "./sdk";
-import { SettingsGroup } from "./SettingsControls";
 
 const sections = memorySections.map((section) => ({
   ...section,
@@ -140,14 +138,12 @@ export function GatewayMemory(props: {
     return (
       <View class="min-w-0 flex-1 gap-1">
         {field.kind === "boolean" ? (
-          <Checkbox class={modelSettingsCheck} indicatorClass={modelSettingsIndicator} accessibilityLabel={label()}
-            checked={value(field) === true} disabled={disabled()} onChange={({ checked }) => edit(field, checked)}>
-            <Text>{label()}</Text>
-          </Checkbox>
+          <PanelCheck label={label()} checked={value(field) === true} disabled={disabled()}
+            change={(checked) => edit(field, checked)} />
         ) : (
           <>
-            <Text class="text-foreground">{label()}</Text>
-            <Input class={modelSettingsInput} accessibilityLabel={label()} value={String(value(field))} disabled={disabled()}
+            <Text class="text-sm text-foreground">{label()}</Text>
+            <PanelInput accessibilityLabel={label()} value={String(value(field))} disabled={disabled()}
               onChange={({ value }) => edit(field, value)} />
           </>
         )}
@@ -157,7 +153,7 @@ export function GatewayMemory(props: {
 
   return (
     <View class="gap-4" onLayout={({ bounds }) => width.set(bounds.size.width)}>
-      <SettingsGroup title={text("Basic Settings", "基础设置")} gap="gap-3">
+      <PanelSection title={text("Basic Settings", "基础设置")} gap="gap-3">
         <If when={props.capabilityModel}>
           {(model) => <>
             <CapabilityActivation model={model()} kinds={["memory"]} chinese={props.chinese} />
@@ -171,13 +167,13 @@ export function GatewayMemory(props: {
           <Text class="text-muted-foreground">{text("Storage backend", "存储后端")}</Text>
           <Text class="text-foreground">sqlite-vec</Text>
         </View>
-      </SettingsGroup>
+      </PanelSection>
       <If when={saved() !== null} else={
-        <If when={busy()}><Text accessibilityLiveRegion="polite">{text("Loading memory settings…", "正在加载记忆设置…")}</Text></If>
+        <If when={busy()}><PanelStatus message={text("Loading memory settings…", "正在加载记忆设置…")} /></If>
       }>
         <Each of={sections} key={(section) => section.title[0]}>
           {(section) => (
-            <SettingsGroup title={section().title[language()]} gap="gap-3">
+            <PanelSection title={section().title[language()]} gap="gap-3">
               <Text class="text-muted-foreground">{section().description[language()]}</Text>
               <Each of={section().rows} key={(row) => row[0].path}>
                 {(row) => (
@@ -189,31 +185,29 @@ export function GatewayMemory(props: {
                   </View>
                 )}
               </Each>
-            </SettingsGroup>
+            </PanelSection>
           )}
         </Each>
         <View class="gap-2">
           <Text class="text-muted-foreground">{text("Restart the Gateway to apply saved settings that are read at startup.", "部分设置在启动时读取，保存后需重启网关才能生效。")}</Text>
           <If when={verifying()} else={
-            <Button class={`${modelSettingsSave} self-start`} disabled={busy() || !dirty()} onPress={() => void run(save)}>
-              <Text class="text-primary-foreground">{text("Save memory settings", "保存记忆设置")}</Text>
-            </Button>
+            <PanelAction tone="primary" class="self-start" label={text("Save memory settings", "保存记忆设置")}
+              disabled={busy() || !dirty()} onPress={() => void run(save)} />
           }>
-            {(changed) => <Button class={`${modelSettingsButton} self-start`} disabled={busy()} onPress={() => void run(() => verify(changed()))}>
-              <Text>{text("Retry saved settings readback", "重试读回已保存设置")}</Text>
-            </Button>}
+            {(changed) => <PanelAction class="self-start" label={text("Retry saved settings readback", "重试读回已保存设置")}
+              disabled={busy()} onPress={() => void run(() => verify(changed()))} />}
           </If>
         </View>
       </If>
       <If when={failure()}>
         <View class="gap-2">
-          <Text class="text-destructive" accessibilityLiveRegion="polite">{failure()}</Text>
+          <PanelStatus error message={failure() ?? ""} />
           <If when={!saved()}>
-            <Button disabled={busy()} onPress={() => void refresh()}><Text>{text("Retry memory settings", "重试加载记忆设置")}</Text></Button>
+            <PanelAction class="self-start" label={text("Retry memory settings", "重试加载记忆设置")} disabled={busy()} onPress={() => void refresh()} />
           </If>
         </View>
       </If>
-      <If when={message()}><Text accessibilityLiveRegion="polite">{message()}</Text></If>
+      <If when={message()}>{(shown) => <PanelStatus message={shown()} />}</If>
       <MemoryDiagnostics sdk={props.sdk} chinese={props.chinese} />
     </View>
   );

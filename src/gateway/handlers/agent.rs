@@ -1087,12 +1087,18 @@ async fn resolve_attribution(
 /// a degraded catalogue into a dead chat room.
 fn bound_workspace_of(
     attribution: Option<&crate::scope::ScopeAttribution>,
-) -> Option<std::path::PathBuf> {
+) -> Option<crate::sandbox::context::ExecWorkspace> {
     let crate::scope::ScopeId::Project(project_id) = &attribution?.scope else {
         return None;
     };
-    match crate::projects::ProjectStore::shared().get(project_id) {
-        Ok(project) => project?.workspace_path,
+    match crate::projects::ProjectStore::shared().workspace_binding(project_id) {
+        Ok(binding) => binding.map(|(path, verified)| {
+            if !verified && path.to_str().is_some_and(|p| p.contains('\u{fffd}')) {
+                crate::sandbox::context::ExecWorkspace::UnverifiedDirectory(path)
+            } else {
+                crate::sandbox::context::ExecWorkspace::Directory(path)
+            }
+        }),
         Err(e) => {
             tracing::warn!(
                 project_id = %project_id,
@@ -1304,10 +1310,11 @@ pub async fn build_run_request(
                 return Err(format!("project_root is not a directory: {raw}").into());
             }
             metadata.insert("project_root".to_string(), path.display().to_string());
-            Some(path)
+            Some(crate::sandbox::context::ExecWorkspace::Directory(path))
         }
         None => bound_workspace_of(attribution.as_ref())
-            .map(|path| {
+            .map(|binding| {
+                let path = binding.root();
                 // Fail loud rather than falling back to the agent's default
                 // workspace. A room whose folder was unmounted or deleted
                 // would otherwise keep answering — with every file tool
@@ -1338,7 +1345,7 @@ pub async fn build_run_request(
                 // `SessionListRow.project_root` — and the `\\?\` prefix is kept
                 // off it at the boundary that serves it.
                 metadata.insert("project_root".to_string(), path.display().to_string());
-                Ok(path)
+                Ok(binding)
             })
             .transpose()?,
     };
@@ -1445,8 +1452,7 @@ pub async fn build_run_request(
         metadata,
         attachments,
         pending_media: Arc::new(tokio::sync::Mutex::new(Vec::new())),
-        workspace_override: workspace_override
-            .map(crate::sandbox::context::ExecWorkspace::Directory),
+        workspace_override,
         max_iterations_override: None,
         model_override,
         telecom_public: None,

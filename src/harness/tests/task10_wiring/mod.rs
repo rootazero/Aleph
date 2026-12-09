@@ -280,6 +280,7 @@ fn turn_started_event() -> SessionEvent {
 /// it.
 fn run_started_event() -> SessionEvent {
     SessionEvent::RunStarted {
+        workspace_evidence: None,
         run_id: "run-task10".to_string(),
         at: now_ms(),
         project_root: None,

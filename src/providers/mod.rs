@@ -58,6 +58,7 @@ use std::pin::Pin;
 // Sub-modules
 pub mod adapter;
 pub mod anthropic;
+mod attempt_usage;
 pub mod capability_gate;
 pub mod catalog;
 pub mod codex;

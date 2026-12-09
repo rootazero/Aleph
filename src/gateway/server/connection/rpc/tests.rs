@@ -791,6 +791,86 @@ async fn exercise_desktop_cli_gateway() {
         .await
         .expect("revoked provider attempts final authorization");
     assert_eq!(fixture.native_actions(), 1);
+
+    let action = json!({"element":element,"mutation":{"kind":"set_value","value":SECRET}});
+    let mut batch = json!({"session_id":session,"request_id":"paired-batch","plan":{
+        "actions":[action, action],
+        "observe":{"kind":"verify","pid":pid,"window_id":window_id,"timeout_ms":50,
+            "expect":[{"assert":"exists","title":"Saved"}]},
+    }});
+    let mut oversized = batch.clone();
+    oversized["plan"]["actions"][0]["mutation"]["extra"] = json!("x".repeat(wire::MAX_BATCH_BYTES));
+    let rejected: Value = panel_socket
+        .call(wire::BATCH, Some(oversized))
+        .await
+        .unwrap();
+    assert_eq!(rejected["error"]["code"], "invalid_input", "{rejected}");
+    assert_eq!(fixture.native_actions(), 1);
+
+    batch["plan"]["actions"][1]["element"] = json!("a stale reference");
+    let rejected: Value = panel_socket
+        .call(wire::BATCH, Some(batch.clone()))
+        .await
+        .unwrap();
+    assert_eq!(rejected["error"]["code"], "stale_reference", "{rejected}");
+    assert_eq!(fixture.native_actions(), 1);
+    batch["plan"]["actions"][1]["element"] = json!(element);
+    let query = json!({"session_id":session,"request_id":"paired-batch"});
+    let mut task = {
+        let executor = executor.clone();
+        let reconnect = peer("reconnect");
+        let request = request(wire::BATCH, batch.clone());
+        tokio::spawn(async move { invoke(&executor, &reconnect, request).await })
+    };
+    for step in 0..2 {
+        let approval = loop {
+            let event = tokio::select! {
+                event = events.recv() => event.unwrap(),
+                result = &mut task => panic!("batch returned before step {step} approval: {result:?}"),
+            };
+            if let GatewayEventFrame::ApprovalRequested { approval_id, .. } = event {
+                break approval_id;
+            }
+        };
+        let replay: Value = panel_socket
+            .call(wire::BATCH, Some(batch.clone()))
+            .await
+            .unwrap();
+        assert_eq!(replay["data"]["state"], "pending", "{replay}");
+        assert_eq!(replay["data"]["delivered_count"], step);
+        let resolved: Value = panel_socket
+            .call(
+                "exec.approval.resolve",
+                Some(json!({
+                    "id":approval,"decision":"allow-once","idempotency_key":uuid::Uuid::new_v4(),
+                })),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resolved["ok"], true, "{resolved}");
+        tokio::time::timeout(Duration::from_secs(2), fixture.wait_for_native_preflight())
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(2), fixture.release_native_preflight())
+            .await
+            .unwrap();
+    }
+    let batch_result = tokio::time::timeout(Duration::from_secs(2), task)
+        .await
+        .unwrap()
+        .unwrap();
+    let receipt: Value = panel_socket.call(wire::STATUS, Some(query)).await.unwrap();
+    assert_eq!(batch_result["result"]["data"], receipt["data"]);
+    assert_eq!(receipt["data"]["delivered_count"], 2, "{receipt}");
+    assert_eq!(
+        receipt["data"]["results"][1]["state"], "completed",
+        "{receipt}"
+    );
+    assert_eq!(
+        receipt["data"]["observation"]["error"]["code"], "window_scope_unsupported",
+        "{receipt}"
+    );
+    assert_eq!(fixture.native_actions(), 3);
     panel_socket.close().await.unwrap();
     let _ = stop.send(());
     server.await.unwrap();
@@ -1334,8 +1414,10 @@ async fn project_select_executes_again_after_intervening_selection() {
     let a = projects
         .create("A", Some("alice"), Some(root.path()))
         .unwrap();
+    let workspace_b = root.path().join("B");
+    std::fs::create_dir(&workspace_b).unwrap();
     let b = projects
-        .create("B", Some("alice"), Some(&root.path().join("B")))
+        .create("B", Some("alice"), Some(&workspace_b))
         .unwrap();
     let security = Arc::new(SecurityStore::in_memory().unwrap());
     security

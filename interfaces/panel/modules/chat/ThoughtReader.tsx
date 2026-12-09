@@ -1,6 +1,5 @@
 import { cleanup, effect, horizontalSizeClass, Scroll, signal, Text, View } from "nsh";
-import { Button } from "nsh/base";
-import { PANEL_CARD, PANEL_CONTROL, PANEL_PAGE_BODY, PanelTabs } from "../../shell/panelLook";
+import { PANEL_PAGE_BODY, PanelAction, PanelEmpty, PanelSection, PanelSegmented, PanelStatus, PanelTabs } from "../../ui";
 import type { PanelSdk } from "../../shell/sdk";
 import { newIdempotencyKey } from "../chatIdempotency";
 
@@ -123,20 +122,19 @@ export function ThoughtReader(props: { sdk: PanelSdk; target: Target; chinese: (
   return <View class={PANEL_PAGE_BODY}>
     <View class="flex-row items-center justify-between gap-2">
       <Text class="text-lg font-semibold text-foreground">{label("思考片段", "Thought blocks")}</Text>
-      <Button class={PANEL_CONTROL} onPress={props.close}><Text>{label("返回对话", "Back to conversation")}</Text></Button>
+      <PanelAction onPress={props.close} label={label("返回对话", "Back to conversation")} />
     </View>
-    <If when={failure()}><Text class="text-destructive">{label("无法读取思考片段。", "Thought blocks could not be read.")}</Text></If>
-    <If when={!failure() && blocks() === null}><Text>{label("正在读取思考片段…", "Loading thought blocks…")}</Text></If>
-    <If when={blocks()?.length === 0}><Text>{label("本轮没有已完成的思考片段。", "No settled thought blocks for this turn.")}</Text></If>
+    <If when={failure()}><PanelStatus error message={label("无法读取思考片段。", "Thought blocks could not be read.")} /></If>
+    <If when={!failure() && blocks() === null}><PanelStatus message={label("正在读取思考片段…", "Loading thought blocks…")} /></If>
+    <If when={blocks()?.length === 0}><PanelEmpty text={label("本轮没有已完成的思考片段。", "No settled thought blocks for this turn.")} /></If>
     <If when={destinations().machine || destinations().ai}>
       <View class="flex-row flex-wrap items-center gap-2">
         <Text class="text-sm text-muted-foreground">{label("翻译为", "Translate to")}</Text>
-        <Button class={PANEL_CONTROL} selected={language() === "en"} onPress={() => languageChoice.set("en")}>
-          <Text>English</Text>
-        </Button>
-        <Button class={PANEL_CONTROL} selected={language() === "zh"} onPress={() => languageChoice.set("zh")}>
-          <Text>中文</Text>
-        </Button>
+        <PanelSegmented label="Translate to" chineseLabel="翻译为" chinese={props.chinese()}
+          selected={language()} change={(value) => languageChoice.set(value)} choices={[
+            { value: "en", label: "English", chinese: "English" },
+            { value: "zh", label: "中文", chinese: "中文" },
+          ]} />
       </View>
     </If>
     <If when={translation()?.state === "pending" || translation()?.state === "ready"}>
@@ -153,36 +151,35 @@ export function ThoughtReader(props: { sdk: PanelSdk; target: Target; chinese: (
           const attempt = () => translation()?.blockId === row().thought_block_ref.block_id ? translation() : null;
           const showTranslation = () => reading() !== "original" && !!attempt()?.text;
           const showOriginal = () => reading() !== "translation" || !showTranslation();
-          return <View class={`${PANEL_CARD} gap-3 p-3`}>
+          return <PanelSection gap="gap-3">
             <View selectable class={reading() === "bilingual" && showTranslation() && horizontalSizeClass() !== "compact"
               ? "flex-row gap-4" : "gap-3"}>
               <If when={showOriginal()}>
-                <Text class="min-w-0 flex-1 text-foreground">{row().text}</Text>
+                <Text class="min-w-0 flex-1 text-base text-foreground">{row().text}</Text>
               </If>
               <If when={showTranslation()}>
-                <Text class="min-w-0 flex-1 text-foreground">{attempt()?.text}</Text>
+                <Text class="min-w-0 flex-1 text-base text-foreground">{attempt()?.text}</Text>
               </If>
             </View>
             <View class="flex-row flex-wrap items-center gap-2">
               <Each of={["machine", "ai"] as Engine[]} key={(engine) => engine}>
                 {(engine) => <If when={destinations()[engine()]}>
-                  {(destination) => <Button class={PANEL_CONTROL} disabled={translating()}
-                    onPress={() => void translate(row(), engine(), destination())}>
-                    <Text>{label(`使用 ${destination().label} 翻译`, `Translate with ${destination().label}`)}</Text>
-                  </Button>}
+                  {(destination) => <PanelAction disabled={translating()}
+                    onPress={() => void translate(row(), engine(), destination())}
+                    label={label(`使用 ${destination().label} 翻译`, `Translate with ${destination().label}`)} />}
                 </If>}
               </Each>
               <If when={attempt()?.state === "cancelling"}>
-                <Text class="text-muted-foreground">{label("正在取消翻译…", "Cancelling translation…")}</Text>
+                <PanelStatus message={label("正在取消翻译…", "Cancelling translation…")} />
               </If>
               <If when={attempt()?.state === "pending"}>
-                <Button class={PANEL_CONTROL} onPress={cancel}><Text>{label("取消翻译", "Cancel translation")}</Text></Button>
+                <PanelAction onPress={cancel} label={label("取消翻译", "Cancel translation")} />
               </If>
             </View>
             <If when={attempt()?.state === "failed"}>
-              <Text class="text-destructive">{label("翻译未能完成。", "Translation could not be completed.")}</Text>
+              <PanelStatus error message={label("翻译未能完成。", "Translation could not be completed.")} />
             </If>
-          </View>;
+          </PanelSection>;
         }}
       </Each>
       </View>

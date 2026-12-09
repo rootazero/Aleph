@@ -1,8 +1,8 @@
 import { cleanup, Scroll, signal, Text, View } from "nsh";
-import { Button } from "nsh/base";
 import type { PanelSdk } from "../../shell/sdk";
 import { WorkbenchIcon } from "../../shell/WorkbenchIcon";
-import { ComposerChoice, ComposerPopover, composerActionClass } from "./ComposerPopover";
+import { PanelAction } from "../../ui";
+import { ComposerChoice, ComposerPopover } from "./ComposerPopover";
 import { modeLabel, readModeCatalog } from "./modeCommands";
 
 const LABELS: Record<string, [string, string]> = {
@@ -97,10 +97,10 @@ export function ChatSessionOptions(props: {
   return (
     <ComposerPopover open={opened()} change={(next) => { if (next && !props.disabled && !props.fixed) void open(); else close(); }}
       trigger={
-        <Button class={`${composerActionClass} flex-row items-center gap-1`} disabled={props.disabled || props.fixed}>
+        <PanelAction class="self-start flex-row gap-1" disabled={props.disabled || props.fixed}>
           <Text class="text-xs text-foreground">{title()} · {name(props.value)}{props.fixed ? (props.chinese ? "（固定）" : " (fixed)") : ""}</Text>
           <If when={!props.fixed}><WorkbenchIcon name={opened() ? "expand" : "collapse"} color="muted-foreground" /></If>
-        </Button>
+        </PanelAction>
       }>
         <View class="gap-1">
           <Text class="px-2 pt-1 text-xs font-semibold text-foreground">{title()}</Text>
@@ -122,9 +122,9 @@ export function ChatSessionOptions(props: {
             </If>
           </Scroll>
           <Text class="border-t border-border px-2 pt-2 text-xs text-muted-foreground">{NOTES[props.kind][language()]}</Text>
-          <Button class="self-end rounded-md px-2 py-1 hover:bg-muted focus-visible:bg-muted" onPress={close}>
+          <PanelAction tone="quiet" class="self-end" onPress={close}>
             <Text class="text-xs text-foreground">{props.chinese ? "关闭" : "Close"}</Text>
-          </Button>
+          </PanelAction>
         </View>
     </ComposerPopover>
   );

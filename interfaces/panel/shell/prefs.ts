@@ -1,51 +1,78 @@
 // Personal preferences: read and write them, and apply appearance to the
 // running app. The rules (defaults, repair, the theme tokens) live in Rust
 // (`PanelModel.prefs`, `shared_ui_logic::prefs`); this file only wires them.
-import { host, platform, setColorScheme, setTheme, Storage, type Theme } from "nsh";
+import { host, platform, setColorScheme, setTheme, signal, Storage, type Theme } from "nsh";
 import { PanelModel } from "aleph/panel";
 
 // One per device, not per Gateway: same as `shared_ui_logic::prefs::PREFS_STORAGE_KEY`.
 export const PREFS_KEY = "aleph.panel.prefs.v1";
 
-export type ThemeMode = "system" | "light" | "dark" | "glass";
+export type Scheme = "system" | "light" | "dark";
+export type LightAltitude = "sunrise" | "cloudLine" | "cruising";
+export type DarkAltitude =
+  | "stratosphere" | "karmanLine" | "lowOrbit" | "pleiades" | "orionNebula" | "andromeda" | "edgeOfLight";
+export type Translucency = "solid" | "frosted" | "clear";
 
-export const THEME_MODES = [
+export const SCHEMES = [
   { value: "system", label: "System", chinese: "跟随系统" },
   { value: "light", label: "Light", chinese: "浅色" },
   { value: "dark", label: "Dark", chinese: "深色" },
-  { value: "glass", label: "Glass", chinese: "玻璃" },
 ] as const;
 
-export const MATERIALS = [
-  { value: "default", label: "Default", chinese: "默认" },
-  { value: "luxe", label: "Luxe Frost", chinese: "奢华磨砂" },
-  { value: "liquid", label: "Liquid Glass", chinese: "液态玻璃" },
-  { value: "aurora", label: "Aurora Haze", chinese: "极光浓雾" },
+export const TRANSLUCENCIES = [
+  { value: "solid", label: "Solid", chinese: "实色" },
+  { value: "frosted", label: "Frosted", chinese: "磨砂" },
+  { value: "clear", label: "Clear", chinese: "通透" },
 ] as const;
 
-export function glassChrome(mode: ThemeMode, material?: Appearance["material"]) {
-  if (mode !== "glass" || material) return;
-  const chrome = {
-    backgroundColor: "rgba(32, 33, 59, 0.72)",
-    backdropFilter: "blur(23px) saturate(1.6)",
-  };
-  // NSH 0.8's macOS Liquid Glass backdrop can collapse the live workbench.
-  if (platform.os === "macos") return chrome;
-  return {
-    ...chrome,
-    glassEffect: "regular" as const,
-    glassTintColor: "rgba(32, 33, 59, 0.35)",
-  };
+/** One entry of `PanelModel.altitudes()`: a gradient the Panel can stand on. */
+export type Altitude = {
+  id: LightAltitude | DarkAltitude;
+  name: string;
+  height: string;
+  scheme: "light" | "dark";
+  stops: [string, string, string, string];
+};
+
+// Chinese names; the English name and height come from the Rust table.
+export const ALTITUDE_CHINESE: Record<LightAltitude | DarkAltitude, string> = {
+  sunrise: "日出",
+  cloudLine: "云线",
+  cruising: "巡航高度",
+  stratosphere: "平流层",
+  karmanLine: "卡门线",
+  lowOrbit: "近地轨道",
+  pleiades: "昴星团",
+  orionNebula: "猎户座星云",
+  andromeda: "仙女座",
+  edgeOfLight: "光之边缘",
+};
+
+/**
+ * Whether this renderer draws `backdropFilter`. Linux does not, so its panes
+ * are made more opaque by the theme rather than showing a sharp gradient.
+ */
+export function backdropBlurred(): boolean {
+  return platform.os !== "linux";
 }
-export type Accent = "mauve" | "ocean" | "forest" | "sunset" | "rose";
+
+// Measured in the altitude run (docs/superpowers/runs): 24 px keeps chat
+// scrolling free of hitches on the Mac mini M4.
+const PANE_BLUR = "blur(24px) saturate(1.5)";
+const backdrop = signal<string | null>(null);
+
+/** The backdrop filter of structural panes; `null` when panes are solid or nothing is blurred. */
+export const paneBackdrop = () => backdrop();
+
 export type FontScale = "compact" | "default" | "cozy" | "large" | "largest";
 export type Roundness = "sharp" | "slight" | "default" | "round" | "extra";
 export type Density = "compact" | "cozy" | "spacious";
 
 export type Appearance = {
-  mode: ThemeMode;
-  material?: Exclude<(typeof MATERIALS)[number]["value"], "default">;
-  accent: Accent;
+  scheme: Scheme;
+  light: LightAltitude;
+  dark: DarkAltitude;
+  translucency: Translucency;
   fontScale: FontScale;
   roundness: Roundness;
   density: Density;
@@ -101,7 +128,7 @@ export async function loadStored(): Promise<string | null> {
 
 /** The preferences a stored text (or none) gives, repaired if needed. */
 export function readPrefs(stored: string | null): Prefs {
-  return PanelModel.prefs(stored) as Prefs;
+  return PanelModel.prefs(stored, backdropBlurred()) as Prefs;
 }
 
 // Writes run one after another, so the last edit is the one that stays
@@ -128,7 +155,8 @@ export function persistPrefs(stored: string): Promise<boolean> {
  */
 export async function applyPrefs(prefs: Prefs): Promise<{ fontScale: "applied" | "unsupported" }> {
   setTheme(prefs.theme);
-  setColorScheme(prefs.appearance.mode === "glass" ? "dark" : prefs.appearance.mode);
+  setColorScheme(prefs.appearance.scheme);
+  backdrop.set(prefs.appearance.translucency !== "solid" && backdropBlurred() ? PANE_BLUR : null);
   if (!host.available()) return { fontScale: "unsupported" };
   try {
     await host.call("aleph.fontScale", prefs.fontFactor);

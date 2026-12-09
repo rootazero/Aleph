@@ -212,6 +212,7 @@ mod tests {
                 cache_creation_tokens: creation
                     .map(|count| u32::try_from(count).expect("cache creation count fits protocol")),
                 thinking_tokens: None,
+                facts: None,
             })
             .expect("serialize provider usage event");
             conn.execute(

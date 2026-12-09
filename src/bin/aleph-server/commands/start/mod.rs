@@ -2795,6 +2795,7 @@ async fn start_server_body(
             agent_result.event_store.as_ref(),
             agent_result.snapshot_store.as_ref(),
             agent_result.state_db.as_ref(),
+            &session_store,
             agent_result.artifact_store.as_ref(),
             agent_result.message_store.clone(),
             Some(Arc::clone(&agent_manager)),

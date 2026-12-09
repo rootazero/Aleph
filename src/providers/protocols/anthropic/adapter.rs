@@ -282,16 +282,9 @@ impl ProtocolAdapter for AnthropicProtocol {
             .model
             .as_deref()
             .unwrap_or_else(|| config.default_model());
-        let normalized_model = self.normalize_model_id(raw_model);
-        let mut actual_model = normalized_model.as_ref();
-        // The Kimi Coding endpoint has its own model-id namespace (`k3`,
-        // `k3-256k`, `kimi-for-coding`, `kimi-for-coding-highspeed`);
-        // open-platform ids (`kimi-k3`), display-style ids (`Kimi-K2.7`) and
-        // legacy aliases (`kimi-code`, `k2p5`) must be mapped into it.
+        let wire_model = self.wire_model(raw_model, config);
+        let actual_model = wire_model.as_ref();
         let is_kimi = is_kimi_anthropic_base_url(config.base_url.as_deref());
-        if is_kimi {
-            actual_model = normalize_kimi_coding_model_id(actual_model);
-        }
         let endpoint = Self::build_endpoint(config);
         let messages = Self::convert_messages(payload.messages, &policy.capabilities);
 
@@ -977,6 +970,15 @@ impl ProtocolAdapter for AnthropicProtocol {
     /// Users commonly write `claude-3.5-sonnet` (matching the marketing name)
     /// but the API expects `claude-3-5-sonnet`. Only the segment after
     /// `claude-` is rewritten so dates/families with legit dots are untouched.
+    fn wire_model<'a>(&self, model: &'a str, config: &ProviderConfig) -> std::borrow::Cow<'a, str> {
+        let normalized = self.normalize_model_id(model);
+        if is_kimi_anthropic_base_url(config.base_url.as_deref()) {
+            // Kimi Coding has a separate model namespace from the open platform.
+            return std::borrow::Cow::Owned(normalize_kimi_coding_model_id(&normalized).to_owned());
+        }
+        normalized
+    }
+
     fn normalize_model_id<'a>(&self, model_id: &'a str) -> std::borrow::Cow<'a, str> {
         let trimmed = model_id.trim();
         let core = trimmed.strip_prefix("anthropic/").unwrap_or(trimmed);

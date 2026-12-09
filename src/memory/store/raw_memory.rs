@@ -264,26 +264,34 @@ pub enum CorrectionStatusCursor {
     Legacy(Option<i64>),
 }
 
+/// A page of raw records and its filtered total from the same snapshot.
+#[derive(Debug)]
+pub struct RawDashboardPage {
+    pub memories: Vec<RawMemory>,
+    pub total: i64,
+}
+
 /// Storage trait for raw memory records.
 #[async_trait]
 pub trait RawMemoryStore: Send + Sync {
-    /// User-facing raw records, newest first (`created_at DESC`). Excludes
-    /// tool-invocation telemetry. `None` selects all partitions; `Some(&[])`
-    /// selects none. A trimmed, nonempty query matches a literal substring of
-    /// the Markdown body, folding ASCII case only. Offset applies AFTER search.
-    async fn raw_dashboard(
+    /// Read user-facing raw records, newest first, and count the same matches.
+    /// Tool invocations are excluded. `None` selects all partitions and
+    /// `Some(&[])` selects none. A trimmed, nonempty query matches a literal
+    /// substring of the Markdown body, folding ASCII case only. Pagination
+    /// applies after filtering, and a zero limit still returns the count.
+    async fn raw_dashboard_page(
         &self,
         _agent_ids: Option<&[String]>,
         _query: Option<&str>,
         _limit: usize,
         _offset: usize,
-    ) -> Result<Vec<RawMemory>, AlephError> {
+    ) -> Result<RawDashboardPage, AlephError> {
         Err(AlephError::other(
-            "Raw dashboard is not supported by this store",
+            "Raw dashboard page is not supported by this store",
         ))
     }
 
-    /// Count the same filtered records as `raw_dashboard`, without pagination.
+    /// Count matching user-facing raw records without pagination.
     async fn raw_dashboard_count(
         &self,
         _agent_ids: Option<&[String]>,

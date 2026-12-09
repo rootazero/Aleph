@@ -98,6 +98,7 @@ fn broadcast_callback_on_complete_with_outcome_emits_terminal_event() {
         },
         tool_timeline: Vec::new(),
         estimated_cost: None,
+        cost_coverage: None,
         context_tokens: 0,
         context_window: 0,
         serving_model: None,
@@ -251,6 +252,7 @@ fn blocked_run_log(turn: uuid::Uuid) -> Vec<SessionEventRecord> {
         ev(
             3,
             SessionEvent::RunStarted {
+                workspace_evidence: None,
                 run_id: "r1".into(),
                 at: 0,
                 project_root: None,
@@ -2270,4 +2272,81 @@ pub(super) async fn owner_event_count(runner: &AgentHarnessRunner, owner: &Sessi
         .await
         .map(|v| v.len())
         .unwrap_or(0)
+}
+
+#[tokio::test]
+async fn workspace_evidence_runner_preserves_native_identity_and_provenance() {
+    use crate::sandbox::context::{with_exec_workspace_binding, ExecWorkspace};
+    use crate::session::events::WorkspaceEvidence;
+    let mut cases = vec![
+        None,
+        Some(ExecWorkspace::Directory("ordinary".into())),
+        Some(ExecWorkspace::Directory("literal-\u{fffd}".into())),
+        Some(ExecWorkspace::UnverifiedDirectory("legacy-\u{fffd}".into())),
+    ];
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStringExt;
+        cases.push(Some(ExecWorkspace::Directory(
+            std::ffi::OsString::from_wide(&[0xd800]).into(),
+        )));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        cases.push(Some(ExecWorkspace::Directory(
+            std::ffi::OsString::from_vec(vec![0xff]).into(),
+        )));
+    }
+    for binding in cases {
+        let service = fresh_service();
+        let runner = runner_with_failing_provider(service.clone(), "workspace-probe");
+        let (tx, _rx) = broadcast::channel::<FlowStreamEvent>(256);
+        let key = SessionKey::ephemeral("workspace-probe");
+        let path = binding.as_ref().map(|b| b.root().to_path_buf());
+        let expected = binding.as_ref().map_or(
+            WorkspaceEvidence::NoWorkspace,
+            ExecWorkspace::workspace_evidence,
+        );
+        let _ = with_exec_workspace_binding(
+            binding,
+            runner.run(
+                key.to_key_string(),
+                probe_spec("workspace-probe"),
+                FlowInput::Prompt("x".into()),
+                std::sync::Arc::new(crate::sandbox::factory::NoopSandbox),
+                tx,
+                CancellationToken::new(),
+                None,
+                None,
+                None,
+                path.clone(),
+                None,
+                None,
+                None,
+                crate::thinker::TurnEnvelope::default(),
+                None,
+                "workspace-run".into(),
+                None,
+            ),
+        )
+        .await;
+        let markers = service.get_events(&key, None, None).await.unwrap();
+        let (root, evidence) = markers
+            .into_iter()
+            .find_map(|r| match r.event {
+                SessionEvent::RunStarted {
+                    project_root,
+                    workspace_evidence,
+                    ..
+                } => Some((project_root, workspace_evidence)),
+                _ => None,
+            })
+            .expect("runner emitted its marker");
+        assert_eq!(evidence, Some(expected));
+        assert_eq!(
+            root.as_deref(),
+            path.as_deref().and_then(std::path::Path::to_str)
+        );
+    }
 }

@@ -1297,6 +1297,70 @@ test("Dashboard team usage follows the selected team and clears withdrawn rows",
   expect(rpcParams(app, "teams.usage").map((params) => params.team_id)).toEqual(["one", "two"]);
 });
 
+test("Dashboard team runs uses Core totals and ignores an out-of-order time filter", async () => {
+  const counts = { call_count: 2, input_tokens: 50, output_tokens: 30, cache_read_tokens: 20,
+    cache_creation_tokens: 0, reasoning_tokens: 15, cache_hit_ratio: 0 };
+  const report = (team_id: string, tag: string) => ({ team_id, mode: "team_runs", member_count: 1,
+    total: { ...counts, context_tokens: 100, cache_reported_calls: 1,
+      cost: { usd: 0, complete_calls: 1, partial_calls: 0, unpriced_calls: 1,
+        rate_basis: { configured: 1, direct: 0, vendor_inferred: 0 } } },
+    per_agent: [{ ...counts, agent_id: tag }],
+    by_model: [{ provider: "openai", dispatched_model: "gpt-4o", reported_model: "gpt-4o-2024-08-06",
+      totals: { ...counts, context_tokens: 100, cost: { complete_calls: 0, partial_calls: 0, unpriced_calls: 1 } } }],
+  });
+  let releaseSeven: (() => void) | undefined;
+  const app = await openPanel({ platform: "web", width: 390, host: { handlers: {
+    ...gateway({
+      "teams.list": () => ({ teams: [{ id: "ops", name: "Operations" }] }),
+      "teams.usage": async (params) => {
+        const { team_id, mode, since, until } = params as { team_id: string; mode?: string; since?: number; until?: number };
+        if (!mode) return { team_id, total: counts, member_count: 1, per_agent: [{ ...counts, agent_id: "roster" }] };
+        if (since === undefined || until === undefined) return report(team_id, "all-runs");
+        if (until - since === 7 * 86400) {
+          await new Promise<void>(resolve => { releaseSeven = resolve; });
+          return report(team_id, "seven-day-runs");
+        }
+        return report(team_id, "thirty-day-runs");
+      },
+    }),
+    "aleph.initialRoute": () => ({ section: "dashboard" }),
+  } } });
+  await app.press("label:Open usage");
+  await app.waitFor("roster");
+  await app.press("label:Usage scope");
+  await app.press("Team runs");
+  await app.waitFor("all-runs");
+  expect(rpcParams(app, "teams.usage").at(-1)).toEqual({ team_id: "ops", mode: "team_runs" });
+  expect(app.shows("≥ $0.00")).toBe(true);
+  expect(app.shows("Estimated cost · —")).toBe(true);
+  expect(app.shows("configured tariff 1")).toBe(true);
+  expect(app.shows("vendor reference 0")).toBe(false);
+  expect(app.shows("Reasoning within output · 15")).toBe(true);
+  expect(app.shows("Output · 30 (30%)")).toBe(true);
+  expect(app.shows("openai · gpt-4o-2024-08-06")).toBe(true);
+  expect(app.shows("Reported model")).toBe(true);
+  expect(app.shows("Dispatched model · gpt-4o")).toBe(true);
+  const slotReads = rpcCalls(app, "gateway.metrics.run_concurrency");
+  await app.press("label:Time range");
+  const actions = [app.press("Last 7 days")];
+  try {
+    await app.waitUntil(() => releaseSeven !== undefined);
+    actions.push(app.press("label:Time range"));
+    await app.waitFor("Last 30 days");
+    actions.push(app.press("Last 30 days"));
+    await app.waitFor("thirty-day-runs");
+    releaseSeven?.();
+    await Promise.all(actions);
+    expect(app.shows("seven-day-runs")).toBe(false);
+    expect(rpcCalls(app, "gateway.metrics.run_concurrency")).toBe(slotReads);
+    const ranges = rpcParams(app, "teams.usage").slice(-2);
+    expect(ranges.map(({ since, until }) => Number(until) - Number(since))).toEqual([7 * 86400, 30 * 86400]);
+  } finally {
+    releaseSeven?.();
+    await Promise.allSettled(actions);
+  }
+});
+
 test("Dashboard usage restores lane, slot and team details in historical order", async () => {
   const totals = { call_count: 12, input_tokens: 400, output_tokens: 200, cache_read_tokens: 100,
     cache_creation_tokens: 50, reasoning_tokens: 250, cache_hit_ratio: 0.2 };
@@ -1786,6 +1850,21 @@ test("desktop Teams uses the workbench sidebar and keeps the compact page menu",
   await app.waitFor("label:Chat tools and pages");
   await openModuleTab(app, "Chat");
   await app.waitFor(navigation, { state: "gone" });
+});
+
+test("text without its own colour follows the theme foreground in both schemes", async () => {
+  const app = await openPanel({ colorScheme: "dark", host: { handlers: gateway({ "general_config.get": () => ({ language: "en" }) }) } });
+  await openModuleTab(app, "Chat");
+  await app.press("label:Chat tools and pages");
+  await app.press("label:More: Settings");
+  await app.waitFor("Documentation");
+  // The heading sets `text-foreground` itself; the help link sets nothing.
+  const color = (text: string) => app.spanStyle(text).color.toUpperCase();
+  await app.waitUntil(() => color("Documentation") === color("Settings overview"));
+  const dark = color("Documentation");
+  await app.setColorScheme("light");
+  await app.waitUntil(() => color("Documentation") !== dark);
+  expect(color("Documentation")).toBe(color("Settings overview"));
 });
 
 test("settings opens the overview and mounts only the selected form", async () => {
@@ -2410,7 +2489,7 @@ test("Gateway Search creates and removes a custom service in Chinese", async () 
   await app.press("label:Chinese");
   await app.press("label:设置页：搜索");
   await app.press("label:添加自定义搜索服务");
-  await app.press("label:服务类型 SearXNG");
+  await app.press("id:Provider type searxng");
   await app.type("label:服务名称", "office");
   await app.clear("label:Base URL");
   await app.type("label:Base URL", "https://office.example.org");
@@ -2665,15 +2744,15 @@ test("desktop Settings routes within its own sidebar", async () => {
   await app.press("label:More: Settings");
   await app.waitFor("label:Search settings");
   expect(app.shows("label:Open Dashboard")).toBe(false);
-  expect(app.shows("label:Mode light")).toBe(false);
+  expect(app.shows("id:Scheme light")).toBe(false);
   expect(rpcCalls(app, "security_config.get")).toBe(0);
   await app.press("label:Settings page: Appearance");
-  await app.waitFor("label:Mode light");
+  await app.waitFor("id:Scheme light");
   await app.type("label:Search settings", "secur");
   expect(app.shows("label:Settings page: Appearance")).toBe(false);
   await app.press("label:Settings page: Security");
   await app.waitFor("Refresh security settings");
-  expect(app.shows("label:Mode light")).toBe(false);
+  expect(app.shows("id:Scheme light")).toBe(false);
   await app.press(switcher);
   await app.press("label:More: Chat");
   await app.waitFor("Open Canvas library");
@@ -2763,47 +2842,75 @@ test("settings general renders native autostart receipts independently of Gatewa
   expect(web.host.calls().filter((call) => call.name.startsWith("aleph.autostart."))).toEqual([]);
 });
 
-test("settings appearance keeps Glass and material independent", async () => {
-  const original = JSON.stringify({ version: 1, appearance: { mode: "glass" } });
+test("legacy glass prefs open as Pleiades", async () => {
+  const original = JSON.stringify({ version: 1, appearance: { mode: "glass", material: "aurora", accent: "rose" } });
   const app = await openPanel({ host: { handlers: gateway() }, storage: { [LAYOUT_KEY]: OVERVIEW_LAYOUT, [PREFS_KEY]: original } });
   await app.press("label:Settings");
   await app.press("label:Settings page: Appearance");
-  await app.waitFor("Glass ✓");
-  expect(JSON.parse((await app.storage())[PREFS_KEY]).appearance.material).toBe(undefined);
-  await app.press("label:Material liquid");
-  await app.waitFor("Liquid Glass ✓");
-  const saved = (await app.storage())[PREFS_KEY];
-  expect(JSON.parse(saved).appearance).toMatchObject({ mode: "glass", material: "liquid" });
+  await app.waitFor("Pleiades ✓");
+  expect(app.shows("Dark ✓")).toBe(true);
+  expect(app.shows("Clear ✓")).toBe(true);
+  expect(app.shows("Cloud Line ✓")).toBe(true);
+  await app.press("id:Light theme sunrise");
+  await app.waitFor("Sunrise ✓");
+  const saved = JSON.parse((await app.storage())[PREFS_KEY]).appearance;
+  expect(saved).toMatchObject({ scheme: "dark", light: "sunrise", dark: "pleiades", translucency: "clear" });
+  expect(saved.mode).toBe(undefined);
+  expect(saved.accent).toBe(undefined);
+  expect(saved.material).toBe(undefined);
 
-  const web = await openPanel({ platform: "web", width: 390, host: { handlers: gateway() }, storage: { [PREFS_KEY]: saved } });
+  const web = await openPanel({ platform: "web", width: 390, host: { handlers: gateway() }, storage: { [PREFS_KEY]: JSON.stringify({ version: 1, appearance: saved }) } });
   await web.host.send("aleph.route.changed", { settings: "appearance" });
-  await web.waitFor("Liquid Glass ✓");
-  await web.waitFor("Glass ✓");
-  await web.press("label:Mode light");
-  await web.press("label:Material aurora");
-  await web.waitFor("Light ✓");
-  expect(JSON.parse((await web.storage())[PREFS_KEY]).appearance).toMatchObject({ mode: "light", material: "aurora" });
+  await web.waitFor("Pleiades ✓");
+  await web.press("id:Scheme light");
+  await web.press("id:Translucency solid");
+  await web.waitFor("Solid ✓");
+  expect(JSON.parse((await web.storage())[PREFS_KEY]).appearance).toMatchObject({ scheme: "light", translucency: "solid" });
   await web.waitFor("Live preview");
-  await web.press("label:Chat diff layout unified");
+  await web.press("id:Chat diff layout unified");
   await web.press("Reset appearance");
   await web.waitFor("System ✓");
   const reset = JSON.parse((await web.storage())[PREFS_KEY]);
-  expect(reset.appearance?.material).toBe(undefined);
+  expect(reset.appearance).toMatchObject({ scheme: "system", light: "cloudLine", dark: "andromeda", translucency: "frosted" });
   expect(reset.diffViewMode).toBe("unified");
 });
 
-test("theme picker and Appearance apply one Panel theme", async () => {
+test("system scheme follows the system appearance without rewriting prefs", async () => {
+  const app = await openPanel({ colorScheme: "light", host: { handlers: gateway() } });
+  await openModuleTab(app, "Chat");
+  const pane = () => app.viewStyle("id:panel-main-pane")?.backgroundColor?.toUpperCase();
+  await app.waitUntil(() => pane() === "#FFFFFFC7");
+  const before = (await app.storage())[PREFS_KEY];
+  await app.setColorScheme("dark");
+  await app.waitUntil(() => pane() === "#050B22C7");
+  expect((await app.storage())[PREFS_KEY]).toBe(before);
+});
+
+test("the sidebar lies flush on the ground and the main pane floats 6 px off it", async () => {
+  const app = await openPanel({ colorScheme: "light", host: { handlers: gateway() } });
+  await openModuleTab(app, "Chat");
+  await app.waitFor("label:Chat tools and pages");
+  const sidebar = app.layout("id:desktop-chat-sidebar")!;
+  const main = app.layout("id:panel-main-pane")!;
+  expect([sidebar.x, sidebar.y, sidebar.height]).toEqual([0, 0, 768]);
+  expect(app.viewStyle("id:desktop-chat-sidebar")?.backgroundColor).toBeUndefined();
+  expect(main.x).toBe(sidebar.x + sidebar.width);
+  expect([main.y, 1024 - (main.x + main.width), 768 - (main.y + main.height)]).toEqual([6, 6, 6]);
+});
+
+test("theme quick toggle cycles system, light and dark", async () => {
   const app = await openPanel({ host: { handlers: gateway() } });
   await openModuleTab(app, "Chat");
   await app.press("label:Panel theme");
-  await app.press("label:Panel theme Glass");
+  expect(app.shows("id:Panel theme glass")).toBe(false);
+  await app.press("id:Panel theme dark");
   await app.press("label:Settings");
   await app.press("label:Settings page: Appearance");
-  await app.waitFor("text:Glass ✓");
-  for (const [id, title] of [["system", "System"], ["light", "Light"], ["dark", "Dark"], ["glass", "Glass"]]) {
-    await app.press(`label:Mode ${id}`);
+  await app.waitFor("text:Dark ✓");
+  for (const [id, title] of [["system", "System"], ["light", "Light"], ["dark", "Dark"]]) {
+    await app.press(`id:Scheme ${id}`);
     await app.press("label:Panel theme");
-    await app.waitFor(`label:Panel theme ${title}`);
+    await app.waitFor(`id:Panel theme ${id}`);
     expect(app.shows(`text:${title} ✓`)).toBe(true);
     await app.keyboard.press("Escape");
   }
@@ -2915,7 +3022,9 @@ test("settings providers confirms CRUD and preserves a masked secret", async () 
     "providers.list": () => ({ providers: [...current.values()] }),
     "providers.get": (params) => ({ provider: current.get((params as { name: string }).name) }),
     "providers.catalog": () => ({ items: [{ id: "custom", display_name: "Fixture preset", default_model: "model-v1",
-      protocol: "openai", base_url: "https://models.invalid/v1", aliases: ["source-alias"] }] }),
+      protocol: current.get("custom")?.provider_type ?? "openai", base_url: "https://models.invalid/v1", aliases: ["source-alias"],
+      roster: [{ id: "model-v1", cost: { basis: "configured", input_per_mtok: 2, output_per_mtok: 4 },
+        cost_tiers: [{ min_input_tokens: 100, rates: { basis: "configured", output_per_mtok: current.size ? 9 : 8 } }] }] }] }),
     "providers.create": (params) => {
       calls.push({ method: "providers.create", params });
       const { name, config } = params as { name: string; config: { protocol: string; base_url?: string; models: string[]; enabled: boolean; api_key?: string } };
@@ -2953,6 +3062,7 @@ test("settings providers confirms CRUD and preserves a masked secret", async () 
   await app.type("label:Filter provider presets", "source-alias");
   await app.keyboard.press("Enter");
   await app.waitFor("Setup Fixture preset");
+  await app.waitFor("From 100 prompt tokens · Configured tariff · input $2 · output $8");
   expect(rpcCalls(app, "providers.create")).toBe(0);
   expect(rpcParams(app, "providers.catalog")).toEqual([{ view: "all" }]);
   await app.press("label:Choose provider protocol");
@@ -2960,6 +3070,7 @@ test("settings providers confirms CRUD and preserves a masked secret", async () 
   await app.type("label:Provider API key", "secret-one");
   await app.press("Save model provider");
   await app.waitFor("Model provider saved.");
+  await app.waitFor("From 100 prompt tokens · Configured tariff · input $2 · output $9");
   expect(current.get("custom")?.has_api_key).toBe(true);
   expect(current.get("custom")?.provider_type).toBe("openai-responses");
   expect(app.value("label:Provider API key")).toBe("");
@@ -4982,6 +5093,55 @@ test("Plugin Settings capability uses exact selectors and Core revisions", async
   expect(rpcCalls(app, "plugins.list")).toBe(3);
 });
 
+test("a capability switch shows its new value at once and rolls back when the write is refused", async () => {
+  const project = { ...settingsPlugin, selector: "p:fixture:manifest-id", scope_kind: "project" };
+  const item = {
+    id: `plugin:${project.selector}`, kind: "plugin", category: "plugins", label: "Fixture optimistic plugin",
+    origin: "test", aliases: [], configured_enabled: true, effective_enabled: true,
+    runtime_state: "available", editable: true, revision: "optimistic-1",
+  };
+  let refuse: (() => void) | undefined;
+  const host = gateway({
+    "plugins.list": () => ({ plugins: [settingsPlugin, project] }),
+    "capabilities.settings.list": () => ({ items: [item] }),
+  });
+  const app = await openPluginSettings({}, (call) => {
+    if (call.method !== "capabilities.settings.set") return host["aleph.rpc"](call);
+    return new Promise((resolve) => {
+      refuse = () => resolve({ error: { code: -32000, message: "Fixture write refused" } });
+    });
+  });
+  const control = "label:Fixture optimistic plugin";
+  await app.waitFor(control);
+  expect(app.accessibility(control)?.checked).toBe("true");
+  // The press settles only once the write answers, so it is not awaited here.
+  const pressing = app.press(control);
+  await app.waitUntil(() => refuse !== undefined);
+  expect(app.accessibility(control)?.checked).toBe("false");
+  refuse!();
+  await pressing;
+  await app.waitFor("Fixture write refused");
+  // The refusal is reported first; the switch returns once the owner has re-read.
+  await app.waitUntil(() => app.accessibility(control)?.checked === "true");
+});
+
+test("a settings page keeps its scroll offset across a module switch", async () => {
+  const app = await openPanel({ host: { handlers: gateway() }, storage: { [LAYOUT_KEY]: OVERVIEW_LAYOUT } });
+  await app.waitFor("Gateway: healthy");
+  await app.press("label:Settings");
+  const row = "label:Settings page: Policies";
+  await app.waitFor(row);
+  const before = app.layout(row)!.y;
+  await app.scroll(row, 240);
+  const scrolled = app.layout(row)!.y;
+  expect(scrolled).toBeLessThan(before);
+  await openModuleTab(app, "Dashboard");
+  await app.waitFor("Gateway: healthy");
+  await app.press("label:Settings");
+  await app.waitFor(row);
+  expect(Math.abs(app.layout(row)!.y - scrolled)).toBeLessThan(2);
+});
+
 test("Plugin Settings capability read failure is shared and never enables legacy writes", async () => {
   const app = await openPluginSettings({
     "plugins.list": () => ({ plugins: [settingsPlugin, { ...settingsPlugin, name: "another", selector: "g:another" }] }),
@@ -5405,9 +5565,9 @@ test("open appearance settings keep working after the gateway disconnects", asyn
   });
   await app.waitFor("Gateway disconnected");
   await app.press("label:Settings page: Appearance");
-  await app.press("label:Mode light");
+  await app.press("id:Scheme light");
   await app.waitFor("Light ✓");
-  expect(JSON.parse((await app.storage())[PREFS_KEY]).appearance.mode).toBe("light");
+  expect(JSON.parse((await app.storage())[PREFS_KEY]).appearance.scheme).toBe("light");
 });
 
 test("settings open while disconnected", async () => {
@@ -5419,12 +5579,12 @@ test("settings open while disconnected", async () => {
   await app.waitFor("Disconnected from Aleph");
   await app.press("label:Settings");
   await app.press("label:Settings page: Appearance");
-  await app.press("label:Accent ocean");
-  await app.waitFor("Ocean ✓");
-  await app.press("label:Corners sharp");
+  await app.press("id:Dark theme orionNebula");
+  await app.waitFor("Orion Nebula ✓");
+  await app.press("id:Corners sharp");
   await app.waitFor("Sharp ✓");
   const stored = JSON.parse((await app.storage())[PREFS_KEY]);
-  expect([stored.appearance.accent, stored.appearance.roundness]).toEqual(["ocean", "sharp"]);
+  expect([stored.appearance.dark, stored.appearance.roundness]).toEqual(["orionNebula", "sharp"]);
   await app.press("label:Back to Settings");
   await app.press("label:Settings page: Tab layout");
   await app.waitFor("Connect to Aleph to arrange the menu.");
@@ -5437,7 +5597,7 @@ test("Settings changes and restores the typing speed while disconnected", async 
   };
   const app = await openPanel({ host: { handlers }, storage: {
     [LAYOUT_KEY]: OVERVIEW_LAYOUT,
-    [PREFS_KEY]: JSON.stringify({ version: 1, appearance: { accent: "ocean" } }),
+    [PREFS_KEY]: JSON.stringify({ version: 1, appearance: { dark: "karmanLine" } }),
   } });
   await app.press("label:Settings");
   await app.press("label:Settings page: Behavior");
@@ -5448,7 +5608,7 @@ test("Settings changes and restores the typing speed while disconnected", async 
   await app.waitFor("400 characters/s");
   await app.waitUntil(() => JSON.parse(app.storage()[PREFS_KEY]).typingSpeed === 400);
   const stored = app.storage()[PREFS_KEY];
-  expect(JSON.parse(stored).appearance.accent).toBe("ocean");
+  expect(JSON.parse(stored).appearance.dark).toBe("karmanLine");
   expect(rpcCalls(app, "behavior_config.update")).toBe(0);
 
   const restarted = await openPanel({ host: { handlers }, storage: {
@@ -5461,36 +5621,62 @@ test("Settings changes and restores the typing speed while disconnected", async 
 });
 
 test("appearance survives a restart", async () => {
-  const stored = JSON.stringify({ version: 1, appearance: { mode: "dark", accent: "rose" } });
+  const stored = JSON.stringify({ version: 1, appearance: { scheme: "dark", dark: "lowOrbit", translucency: "clear" } });
   const app = await openPanel({ host: { handlers: gateway() }, storage: { [LAYOUT_KEY]: OVERVIEW_LAYOUT, [PREFS_KEY]: stored } });
   await app.waitFor("Gateway: healthy");
   await app.press("label:Settings");
   await app.press("label:Settings page: Appearance");
-  await app.waitFor("Rose ✓");
+  await app.waitFor("Low Orbit ✓");
   await app.waitFor("Dark ✓");
-  expect(app.shows("Mauve ✓")).toBe(false);
+  await app.waitFor("Clear ✓");
+  expect(app.shows("Andromeda ✓")).toBe(false);
 });
 
-test("appearance exposes a live preview and resets the six appearance axes together", async () => {
+test("appearance offers three light and seven dark altitude cards, and a chosen card repaints the ground", async () => {
+  const stored = JSON.stringify({ version: 1, appearance: { scheme: "dark" } });
+  const handlers = { ...gateway(), "aleph.windowTop": () => null };
+  const app = await openPanel({ host: { handlers }, storage: { [LAYOUT_KEY]: OVERVIEW_LAYOUT, [PREFS_KEY]: stored } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Appearance");
+  await app.waitFor("Andromeda ✓");
+  for (const id of ["sunrise", "cloudLine", "cruising"]) expect(app.shows(`id:Light theme ${id}`)).toBe(true);
+  for (const id of ["stratosphere", "karmanLine", "lowOrbit", "pleiades", "orionNebula", "andromeda", "edgeOfLight"]) {
+    expect(app.shows(`id:Dark theme ${id}`)).toBe(true);
+  }
+  expect(app.shows("id:Light theme stratosphere")).toBe(false);
+  expect(app.shows("1,344 ly")).toBe(true);
+  const ground = () => app.host.calls().filter((call) => call.name === "aleph.windowTop")
+    .map((call) => (call.data as { ground: number }).ground).at(-1);
+  await app.waitUntil(() => ground() !== undefined);
+  const andromeda = ground();
+  await app.press("id:Dark theme orionNebula");
+  await app.waitFor("Orion Nebula ✓");
+  await app.waitUntil(() => ground() !== andromeda);
+  expect(JSON.parse((await app.storage())[PREFS_KEY]).appearance.dark).toBe("orionNebula");
+});
+
+test("appearance exposes a live preview and resets every appearance axis together", async () => {
   const initial = { version: 1, appearance: {
-    mode: "dark", material: "liquid", accent: "rose", fontScale: "large", roundness: "round",
+    scheme: "dark", light: "sunrise", dark: "edgeOfLight", translucency: "clear", fontScale: "large", roundness: "round",
     density: "spacious", pixelCompanion: "off",
   }, typingSpeed: 400, diffViewMode: "split", keybindings: { "shell.quickOpen": "cleared" } };
   const options = { host: { handlers: gateway() }, storage: { [LAYOUT_KEY]: OVERVIEW_LAYOUT, [PREFS_KEY]: JSON.stringify(initial) } };
   const app = await openPanel(options);
   await app.press("label:Settings");
   await app.press("label:Settings page: Appearance");
-  await app.waitFor("id:swatch-liquid");
-  await app.waitFor("id:swatch-rose");
+  await app.waitFor("id:swatch-sunrise");
+  await app.waitFor("id:swatch-edgeOfLight");
+  await app.waitFor("Edge of Light ✓");
   await app.type("label:Sample input", "Hello");
   await app.press("label:Sample primary action");
   await app.waitFor("Sample saved");
   await app.press("label:Reset appearance");
-  await app.waitFor("Mauve ✓");
+  await app.waitFor("Andromeda ✓");
   const stored = (await app.storage())[PREFS_KEY];
   const result = JSON.parse(stored);
   expect(result.appearance).toEqual({
-    mode: "system", accent: "mauve", fontScale: "default", roundness: "default", density: "compact", pixelCompanion: "off",
+    scheme: "system", light: "cloudLine", dark: "andromeda", translucency: "frosted",
+    fontScale: "default", roundness: "default", density: "compact", pixelCompanion: "off",
   });
   expect(result.typingSpeed).toBe(400);
   expect(result.diffViewMode).toBe("split");
@@ -5498,7 +5684,7 @@ test("appearance exposes a live preview and resets the six appearance axes toget
   const restarted = await openPanel({ ...options, storage: { ...options.storage, [PREFS_KEY]: stored } });
   await restarted.press("label:Settings");
   await restarted.press("label:Settings page: Appearance");
-  await restarted.waitFor("Mauve ✓");
+  await restarted.waitFor("Andromeda ✓");
   await restarted.waitFor("Hide ✓");
   await restarted.waitFor("Split ✓");
 });
@@ -5508,7 +5694,7 @@ test("corrupt prefs are repaired on open", async () => {
   await app.waitFor("Gateway: healthy");
   const repaired = JSON.parse((await app.storage())[PREFS_KEY]);
   expect(repaired.version).toBe(1);
-  expect(repaired.appearance.accent).toBe("mauve");
+  expect(repaired.appearance).toMatchObject({ scheme: "system", light: "cloudLine", dark: "andromeda", translucency: "frosted" });
 });
 
 test("font size reaches the host", async () => {
@@ -5517,7 +5703,7 @@ test("font size reaches the host", async () => {
   await app.waitFor("Gateway: healthy");
   await app.press("label:Settings");
   await app.press("label:Settings page: Appearance");
-  await app.press("label:Text size large");
+  await app.press("id:Text size large");
   const fontCalls = () => app.host.calls().filter((call) => call.name === "aleph.fontScale");
   await app.waitUntil(() => fontCalls().at(-1)?.data === 1.25);
   expect(app.shows("Not supported here")).toBe(false);
@@ -5593,7 +5779,7 @@ test("Network settings show live nodes and enrollment on a narrow viewport", asy
   expect(app.enabled("label:Copy join command")).toBe(false);
   await app.type("label:Cluster center address", "wss://worker.example.test/cluster");
   await app.waitFor("aleph-server node --center='wss://worker.example.test/cluster' --name='GPU '\\''研发'\\'''" );
-  await app.press("label:Command format powershell");
+  await app.press("id:Command format powershell");
   await app.waitFor("aleph-server node --center='wss://worker.example.test/cluster' --name='GPU ''研发'''" );
   node = { ...node, status: "online", last_seen_at: Math.floor(Date.now() / 1000) };
   await app.host.send("aleph.event", { topic: "node.connected", data: {} });
@@ -6385,7 +6571,9 @@ test("Web Memory and Project routes reuse modules and clear stale fragments", as
     "aleph.initialRoute": () => ({ module: "aleph:memory-nebula", view: "table" }),
   } } });
   await app.waitFor("Vault note");
-  expect(rpcCalls(app, "graph.query")).toBe(1);
+  expect(rpcCalls(app, "graph.query")).toBe(0);
+  await app.press("Galaxy");
+  await app.waitUntil(() => rpcCalls(app, "graph.query") === 1);
   await app.host.send("aleph.route.changed", { module: "aleph:projects" });
   await app.waitFor("label:Open project Release project");
   await openModuleTab(app, "Sessions");
@@ -8723,6 +8911,71 @@ test("Teams writes a rejection reason only after confirmation and retains it on 
   expect(calls[1]).toEqual(calls[0]);
 });
 
+test("dialog footer: Escape cancels, Enter confirms once, and Enter in a comment types a newline", async () => {
+  const tasks = [
+    { id: "task-1", subject: "Ship notes", status: "pending" },
+    { id: "task-2", subject: "Review notes", status: "waiting_review" },
+  ];
+  const handlers = gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([TEAMS_TAB]),
+    "teams.list": () => ({ teams: [{ id: "team-1", name: "Release" }] }),
+    "teams.list_tasks": () => ({ observation: { status: "snapshot", cursor: "cut", truncated: false, tasks } }),
+    "teams.update_task": (params) => {
+      tasks[0].status = String((params as { status: string }).status);
+      return { status: tasks[0].status };
+    },
+    "teams.workflow.reject_step": () => ({ status: "failed" }),
+  });
+  const app = await openPanel({ width: 390, host: { handlers } });
+  await openModuleTab(app, "Teams");
+  await app.press("label:Open team Release");
+  await app.waitFor("label:Open task Ship notes");
+  await app.press("label:Open task Ship notes");
+
+  await app.press("Cancel task");
+  await app.waitFor("Keep task status");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("Keep task status"));
+  expect(rpcCalls(app, "teams.update_task")).toBe(0);
+
+  await app.press("Cancel task");
+  await app.waitFor("Keep task status");
+  await app.keyboard.press("enter");
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => rpcCalls(app, "teams.update_task") > 0);
+  await app.waitUntil(() => !app.shows("Keep task status"));
+  const updates = rpcParams(app, "teams.update_task");
+  expect(updates).toHaveLength(1);
+  expect(updates[0]).toMatchObject({ task_id: "task-1", status: "cancelled" });
+
+  await app.press("Back to tasks");
+  await app.press("label:Open task Review notes");
+  await app.press("Reject task");
+  await app.type("label:Review comment", "Missing revision");
+  await app.keyboard.press("enter");
+  expect(app.shows("Keep task status")).toBe(true);
+  expect(rpcCalls(app, "teams.workflow.reject_step")).toBe(0);
+});
+
+test("a danger dialog focuses Cancel, so Enter keeps the current state", async () => {
+  const tasks = [{ id: "task-2", subject: "Review notes", status: "waiting_review" }];
+  const handlers = gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([TEAMS_TAB]),
+    "teams.list": () => ({ teams: [{ id: "team-1", name: "Release" }] }),
+    "teams.list_tasks": () => ({ observation: { status: "snapshot", cursor: "cut", truncated: false, tasks } }),
+    "teams.workflow.reject_step": () => ({ status: "failed" }),
+  });
+  const app = await openPanel({ width: 390, host: { handlers } });
+  await openModuleTab(app, "Teams");
+  await app.press("label:Open team Release");
+  await app.press("label:Open task Review notes");
+  await app.press("Reject task");
+  await app.waitFor("Keep task status");
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => !app.shows("Keep task status"));
+  expect(rpcCalls(app, "teams.workflow.reject_step")).toBe(0);
+});
+
 test("Teams renames the selected team and reads back the canonical name", async () => {
   let name = "Release";
   let loseReply = true;
@@ -9148,7 +9401,82 @@ test("Memory sidebar submits search once and fences an old Agent result", async 
   expect(rpcParams(app, "graph.query")).toEqual([{ limit: 100, agent_id: "main" }, { limit: 100, agent_id: "other" }]);
 });
 
-test("Vault filters the loaded notes and opens exact shared paths", async () => {
+test("Memory keeps the selected note when a Galaxy search resolves after detail navigation", async () => {
+  const root = { id: "concept/root", path: "concept/root", tags: [], agent_id: "main", name: "Selected note", category: "concept", link_count: 0 };
+  const late = { ...root, id: "concept/late", path: "concept/late", name: "Late search hit" };
+  const address = { agent_id: root.agent_id, node_id: root.id };
+  let finishSearch!: (result: { results: typeof root[] }) => void;
+  const pendingSearch = new Promise<{ results: typeof root[] }>((resolve) => { finishSearch = resolve; });
+  const app = await openPanel({ platform: "web", width: 1280, host: { handlers: {
+    ...gateway({
+      "panel.capabilities.snapshot": () => nebulaSnapshot([NEBULA_TAB]),
+      "memory.listFacts": () => ({ facts: [{ ...root, content: root.name }], total: 1 }),
+      "graph.query": (params) => ({ nodes: [root], edges: [], focus: (params as { focus?: unknown }).focus }),
+      "graph.node_detail": (params) => (params as typeof address).node_id === root.id
+        ? { node: root, content: "Selected note body", backlinks: [] }
+        : { node: late, content: "Late search body", backlinks: [] },
+      "graph.search": () => pendingSearch,
+    }),
+    "aleph.initialRoute": () => ({ module: "aleph:memory-nebula" }),
+  } } });
+  await app.press("label:Graph notes");
+  await app.press(root.name);
+  await app.waitFor("Selected note body");
+  const filter = "label:Search notes";
+  await app.type(filter, "delayed");
+  const submit = app.submit(filter);
+  try {
+    await app.waitUntil(() => rpcCalls(app, "graph.search") === 1);
+    await app.waitFor("Searching…");
+    await app.press("View in list");
+    await app.press("Show neighborhood");
+    await app.waitFor("1 notes in this neighborhood");
+  } finally {
+    finishSearch({ results: [late] });
+    await submit;
+  }
+  await app.waitUntil(() => !app.shows("Searching…"));
+  expect(rpcParams(app, "graph.node_detail")).toEqual([address]);
+  expect(app.shows("Selected note body")).toBe(true);
+});
+
+test("Vault applies its facet across the entire authorized list", async () => {
+  const notes = Array.from({ length: 30 }, (_, index) => ({
+    id: `reference/note-${index}`, agent_id: "main", content: `Ordinary note ${index}`, category: "reference",
+  }));
+  const feedback = { id: "feedback/late", agent_id: "main", content: "Feedback on a later page", category: "feedback" };
+  const app = await openPanel({ platform: "web", width: 390, host: { handlers: {
+    ...gateway({
+      "panel.capabilities.snapshot": () => nebulaSnapshot([NEBULA_TAB]),
+      "agents.list": () => ({ agents: [{ id: "main", name: "Main", is_default: true }] }),
+      "memory.stats": () => ({ totalFacts: 31, totalMemories: 0 }),
+      "memory.listFacts": (params) => (params as { facet?: string }).facet === "feedback"
+        ? { facts: [feedback], total: 1 } : { facts: notes, total: 31 },
+      "graph.search": (params) => (params as { facet?: string }).facet === "feedback"
+        ? { results: [{ ...feedback, name: feedback.content }] } : { results: [] },
+    }),
+    "aleph.initialRoute": () => ({ module: "aleph:memory-nebula", view: "table" }),
+  } } });
+  await app.waitFor("Ordinary note 0");
+  await app.press("label:Feedback");
+  expect(rpcParams(app, "memory.listFacts").at(-1)).toEqual({ agent_id: "main", limit: 30, offset: 0, facet: "feedback" });
+  await app.waitFor("Feedback on a later page");
+  await app.waitFor("1–1 of 1");
+  expect(app.shows("Ordinary note 0")).toBe(false);
+  await app.type("label:Search notes", "later");
+  expect(rpcCalls(app, "graph.search")).toBe(0);
+  expect(app.shows("Feedback on a later page")).toBe(true);
+  await app.submit("label:Search notes");
+  await app.waitFor("1–1 of 1 returned matches");
+  expect(rpcParams(app, "graph.search")).toEqual([{ query: "later", agent_id: "main", facet: "feedback" }]);
+  await app.clear("label:Search notes");
+  expect(app.shows("1–1 of 1 returned matches")).toBe(true);
+  await app.submit("label:Search notes");
+  await app.waitFor("1–1 of 1");
+  expect(app.shows("1–1 of 1 returned matches")).toBe(false);
+});
+
+test("Vault browses scoped categories and opens exact shared paths", async () => {
   const rows = [
     { id: "reference/shared", agent_id: "org", content: "Shared manual", category: "custom" },
     { id: "feedback/one", agent_id: "other__u-owner", content: "Feedback entry", category: "feedback" },
@@ -9164,7 +9492,12 @@ test("Vault filters the loaded notes and opens exact shared paths", async () => 
       "panel.capabilities.snapshot": () => nebulaSnapshot([NEBULA_TAB]),
       "agents.list": () => ({ agents: [{ id: "other", name: "Other Agent", is_default: true }] }),
       "memory.stats": () => ({ totalFacts: 3, totalMemories: 7 }),
-      "memory.listFacts": () => ({ facts: rows, total: rows.length }),
+      "memory.listFacts": (params) => {
+        const { facet } = params as { facet?: string };
+        const facts = !facet ? rows : rows.filter((row) => row.category ===
+          (facet === "facts" ? "custom" : facet === "lessons" ? "goal-lessons" : "feedback"));
+        return { facts, total: facts.length };
+      },
       "graph.query": () => ({ nodes: [], edges: [] }),
       "graph.search": () => ({ results: [...hits, ...Array.from({ length: 29 }, (_, i) => ({
         id: `reference/match-${i}`, agent_id: "org", name: `Shared match ${i}`, category: "reference",
@@ -9177,7 +9510,7 @@ test("Vault filters the loaded notes and opens exact shared paths", async () => 
     "aleph.saveMemoryExport": () => ({ ok: true }),
   } } });
   await app.waitFor("3 notes · 7 raw records");
-  expect(rpcParams(app, "memory.stats")).toEqual([{ agent_id: "other" }]);
+  expect(rpcParams(app, "memory.stats")).toEqual([{ agent_id: "other", skip_graph: true }]);
   await app.press("label:Facts");
   await app.waitFor("Shared manual");
   expect(app.shows("Feedback entry")).toBe(false);
@@ -9187,15 +9520,16 @@ test("Vault filters the loaded notes and opens exact shared paths", async () => 
   await app.press("label:Lessons");
   await app.waitFor("Lesson entry");
   await app.press("Export memory facts");
-  await app.waitFor("Exported 3 memory facts.");
+  await app.waitFor("Download started · 3 memory facts");
   expect(rpcParams(app, "memory.listFacts").at(-1)).toEqual({ agent_id: "other", limit: 1000, offset: 0 });
+  await app.press("label:All notes");
   await app.type("label:Search notes", "shared");
   await app.submit("label:Search notes");
   await app.waitFor("Shared org");
   await app.waitFor("Shared legacy");
   expect(rpcCalls(app, "graph.node_detail")).toBe(0);
   await app.press("Next matches");
-  await app.waitFor("31–32 of 32 matches");
+  await app.waitFor("31–32 of 32 returned matches");
   expect(rpcCalls(app, "graph.search")).toBe(1);
   await app.press("Previous matches");
   await app.press("Shared org");
@@ -9214,6 +9548,95 @@ test("Vault filters the loaded notes and opens exact shared paths", async () => 
   await app.press("Back to notes");
   await app.waitFor("Shared legacy");
   expect(rpcCalls(app, "graph.search")).toBe(1);
+});
+
+test("Vault retries a submitted search and recovers a page invalidated by writes", async () => {
+  const row = { id: "reference/first", agent_id: "main", category: "reference", content: "First remaining note" };
+  let total = 31;
+  let searches = 0;
+  const app = await openPanel({ platform: "web", host: { handlers: {
+    ...gateway({
+      "panel.capabilities.snapshot": () => nebulaSnapshot([NEBULA_TAB]),
+      "agents.list": () => ({ agents: [{ id: "main", name: "Primary Agent", is_default: true }] }),
+      "graph.query": () => ({ nodes: [], edges: [] }),
+      "memory.listFacts": (params) => {
+        const { offset } = params as { offset: number };
+        const facts = Array.from({ length: Math.max(0, Math.min(30, total - offset)) }, (_, i) => ({
+          ...row, id: `reference/note-${offset + i}`, content: `Note ${offset + i + 1}`,
+        }));
+        return { facts, total };
+      },
+      "graph.search": () => {
+        if (++searches === 1) throw new Error("Search temporarily unavailable");
+        return { results: [{ ...row, name: "Recovered search match" }] };
+      },
+    }),
+    "aleph.initialRoute": () => ({ module: "aleph:memory-nebula", view: "table" }),
+  } } });
+  await app.waitFor("1–30 of 31");
+  expect(rpcCalls(app, "graph.query")).toBe(0);
+  await app.press("Next notes");
+  await app.waitFor("31–31 of 31");
+  total = 1;
+  await app.press("Refresh notes");
+  await app.waitFor("1–1 of 1");
+  expect(rpcParams(app, "memory.listFacts")).toEqual([0, 30, 30, 0].map((offset) => ({ agent_id: "main", limit: 30, offset })));
+
+  const input = "label:Search notes";
+  await app.type(input, "recover");
+  await app.submit(input);
+  await app.waitFor("Unable to search notes.");
+  await app.type(input, " draft");
+  await app.press("Retry search");
+  await app.waitFor("Recovered search match");
+  expect(rpcParams(app, "graph.search")).toEqual(Array.from({ length: 2 }, () => ({ agent_id: "main", query: "recover" })));
+});
+
+test("Vault retains the last page on refresh failure and fences an old Agent reply", async () => {
+  const row = { id: "reference/current", agent_id: "main", category: "reference", content: "Current note",
+    updated_at: 1700000000, tags: ["project", "team"] };
+  const other = { ...row, agent_id: "other", content: "Other Agent note" };
+  let finishOldPage!: (result: { facts: typeof row[]; total: number }) => void;
+  const oldPage = new Promise<{ facts: typeof row[]; total: number }>((resolve) => { finishOldPage = resolve; });
+  let loads = 0;
+  const app = await openPanel({ platform: "web", host: { handlers: {
+    ...gateway({
+      "panel.capabilities.snapshot": () => nebulaSnapshot([NEBULA_TAB]),
+      "agents.list": () => ({ agents: [
+        { id: "main", name: "Primary Agent", is_default: true },
+        { id: "other", name: "Other Agent", is_default: false },
+      ] }),
+      "memory.listFacts": (params) => {
+        if ((params as { agent_id: string }).agent_id === "other") return { facts: [other], total: 1 };
+        loads += 1;
+        if (loads === 2) throw new Error("List temporarily unavailable");
+        if (loads === 3) return oldPage;
+        return { facts: [row], total: 1 };
+      },
+    }),
+    "aleph.initialRoute": () => ({ module: "aleph:memory-nebula", view: "table" }),
+  } } });
+  await app.waitFor("Current note");
+  expect(app.texts().some((text) => text.includes("2023-11-14") && text.includes("project") && text.includes("team"))).toBe(true);
+  await app.press("Refresh notes");
+  await app.waitFor("Unable to read notes.");
+  expect(app.shows("Current note")).toBe(true);
+
+  const retry = app.press("Retry notes");
+  try {
+    await app.waitUntil(() => loads === 3);
+    await app.waitFor("Refreshing notes…");
+    expect(app.shows("Current note")).toBe(true);
+    await app.press("Primary Agent");
+    await app.press("label:Other Agent");
+    await app.waitFor("Other Agent note");
+    expect(app.shows("Current note")).toBe(false);
+  } finally {
+    finishOldPage({ facts: [{ ...row, content: "Late Primary Agent note" }], total: 1 });
+    await retry;
+  }
+  expect(app.shows("Other Agent note")).toBe(true);
+  expect(app.shows("Late Primary Agent note")).toBe(false);
 });
 
 test("Vault pages by Agent and opens the exact partition returned by Core", async () => {
@@ -9314,7 +9737,7 @@ test("Vault batch delete retains only retryable failures", async () => {
   await app.waitFor("1 deleted · 1 failed");
   await app.waitFor("Second record · Storage unavailable");
   await app.press("Export selected");
-  await app.waitFor("1 exported · 0 unavailable");
+  await app.waitFor("Download started · 1 prepared · 0 unavailable");
   await app.waitFor("First record · Deleted");
   await app.waitFor("Second record · Storage unavailable");
   await app.press("Retry failed deletes");
@@ -9438,7 +9861,9 @@ test("Vault exports only the selected Vault scope across pages", async () => {
       "memory.search": () => ({ memories: [{ id: "raw", agent_id: "main__u-owner", content: "Raw only" }], total: 1 }),
       "graph.node_detail": (params) => {
         const { agent_id, node_id } = params as { agent_id: string; node_id: string };
-        return { node: { id: node_id, agent_id, name: `Title ${node_id}` }, content: `Body ${node_id}` };
+        if (node_id === "notes/note-1") return { node: { id: node_id, agent_id, name: `Title ${node_id}` }, content: "", revision: "empty-note" };
+        if (node_id === "notes/note-2") return { node: { id: node_id, agent_id, name: `Title ${node_id}` }, content: "" };
+        return { node: { id: node_id, agent_id, name: `Title ${node_id}` }, content: `Body ${node_id}`, revision: node_id };
       },
     }),
     "aleph.saveMemoryExport": () => ({ ok: true }),
@@ -9453,6 +9878,7 @@ test("Vault exports only the selected Vault scope across pages", async () => {
   await app.waitFor("Select 50 entries or fewer to export.");
   expect(app.host.calls().filter(({ name }) => name === "aleph.saveMemoryExport")).toHaveLength(0);
   expect(rpcCalls(app, "graph.node_detail")).toBe(0);
+  await app.scroll("id:memory-vault-list", 750);
   await app.press("label:Select Note 51");
   await app.waitFor("50 selected");
   await app.press("Primary Agent");
@@ -9469,10 +9895,11 @@ test("Vault exports only the selected Vault scope across pages", async () => {
   await app.press("Knowledge notes");
   await app.waitFor("50 selected");
   await app.press("Export Markdown");
-  await app.waitFor("Exported 50 entries.");
+  await app.waitFor("Download started · 49 prepared · 1 unavailable");
   const save = app.host.calls().find(({ name }) => name === "aleph.saveMemoryExport")?.data as { content: string; format: string };
   expect(save.format).toBe("markdown");
-  expect(save.content).toContain("# Title notes/note-1\n\n`notes/note-1`\n\nBody notes/note-1");
+  expect(save.content).toContain("# Title notes/note-1\n\n`notes/note-1`\n\n");
+  expect(save.content).not.toContain("`notes/note-2`");
   expect(save.content).toContain("Body notes/note-50\n");
   expect(save.content).not.toContain("notes/note-51");
   expect(save.content).not.toContain("Raw only");
@@ -9522,7 +9949,7 @@ test("Dashboard exports the authorized memory snapshot and reports a truncated r
     "aleph.saveMemoryExport": () => ({ ok: true }),
   } } });
   await app.press("Export memory facts");
-  await app.waitFor("Exported 1 of 1001 available memory facts.");
+  await app.waitFor("Download started · 1 of 1001 available memory facts");
   expect(rpcParams(app, "memory.listFacts")).toEqual([{ agent_id: "main", limit: 1000, offset: 0 }]);
   const save = app.host.calls().find(({ name }) => name === "aleph.saveMemoryExport");
   const { exported_at, ...content } = JSON.parse((save?.data as { content: string }).content);
@@ -12952,6 +13379,17 @@ test("desktop composer exports and confirms clearing history without losing its 
   expect(rpcParams(app, "chat.clear")).toEqual([{ session_key: "s-1" }]);
   await app.press("Send");
   expect(rpcParams(app, "chat.send")[0]).toMatchObject({ session_key: "s-1", message: "Keep this draft" });
+});
+
+test("panel actions are 28 px tall on the desktop and 44 px under touch layout", async () => {
+  for (const [options, height] of [[{}, 28], [{ platform: "web", width: 390 }, 44]] as const) {
+    const app = await openChat(chatGateway().handlers, options);
+    await app.press("label:Conversation actions");
+    await app.press("label:Clear conversation history");
+    await app.waitFor("Confirm clear");
+    expect(app.layout("id:clear-conversation-confirm")?.height).toBe(height);
+    expect(app.layout("id:clear-conversation-cancel")?.height).toBe(height);
+  }
 });
 
 test("desktop composer opens projects from the single working-directory control", async () => {

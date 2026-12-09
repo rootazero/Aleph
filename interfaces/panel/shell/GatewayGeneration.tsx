@@ -1,8 +1,7 @@
 import { cleanup, openUrl, signal, Text, View } from "nsh";
-import { Button, Checkbox, Input } from "nsh/base";
-import { AddProviderRow, ModelSettingsField, ModelSettingsLayout, ProviderDetailEmpty, ProviderDirectoryRow, ProviderSectionTitle, type ModelSettingsPresentation, modelSettingsButton, modelSettingsCheck, modelSettingsIndicator, modelSettingsInput, modelSettingsSave } from "./ModelSettingsLayout";
+import { PanelAction, PanelCheck, PanelDialog, PanelEmpty, PanelInput, PanelSection, PanelSelect, PanelStatus } from "../ui";
+import { AddProviderRow, ModelSettingsField, ModelSettingsLayout, ProviderDetailEmpty, ProviderDirectoryRow, ProviderSectionTitle, type ModelSettingsPresentation } from "./ModelSettingsLayout";
 import { GenerationRange } from "./GenerationSettingsControls";
-import { SettingsSelect } from "./SettingsSelect";
 import type { PanelSdk } from "./sdk";
 
 const modalities = {
@@ -454,11 +453,12 @@ export function GatewayGeneration(props: ModelSettingsPresentation & { sdk: Pane
   const list = () => <View class="gap-4">
     <View class="flex-row flex-wrap gap-1 border-b border-border pb-3">
       <Each of={Object.keys(modalities) as Modality[]} key={(key) => key}>{(key) =>
-        <Button disabled={locked()} accessibilityLabel={t(modalities[key()])} accessibilityState={{ selected: key() === modality() }}
-          class={`rounded-(--radius) border px-2 py-1 ${key() === modality() ? "border-primary bg-sidebar-accent" : "border-border bg-card"}`}
+        <PanelAction tone="quiet" disabled={locked()} accessibilityLabel={t(modalities[key()])}
+          selected={key() === modality()} accessibilityState={{ selected: key() === modality() }}
+          class="border-border selected:border-primary selected:bg-sidebar-accent"
           onPress={() => navigate(() => selectModality(key()))}>
-          <View class="flex-row items-center gap-1"><Text>{modalityMarks[key()]}</Text><Text class="text-sm">{t(modalities[key()])}</Text></View>
-        </Button>}
+          <View class="flex-row items-center gap-1"><Text class="text-sm">{modalityMarks[key()]}</Text><Text class="text-sm">{t(modalities[key()])}</Text></View>
+        </PanelAction>}
       </Each>
     </View>
     <View class="gap-2">
@@ -468,7 +468,7 @@ export function GatewayGeneration(props: ModelSettingsPresentation & { sdk: Pane
     </View>
     <View class="gap-2">
       <ProviderSectionTitle>{t(["Configured providers", "已配置服务商"])}</ProviderSectionTitle>
-      <If when={rows() && !visibleRows().length}><Text class="text-sm text-muted-foreground">{t(["No providers for this modality.", "此模态暂无服务商。"])}</Text></If>
+      <If when={rows() && !visibleRows().length}><PanelEmpty text={t(["No providers for this modality.", "此模态暂无服务商。"])} /></If>
       <If when={visibleRows().some(isPreset)}>
         <ProviderSectionTitle>{t(["Configured presets", "已配置预设"])}</ProviderSectionTitle>
         {() => providerRows(visibleRows().filter(isPreset))}
@@ -480,34 +480,33 @@ export function GatewayGeneration(props: ModelSettingsPresentation & { sdk: Pane
     </View>
     <AddProviderRow label={t(["Add custom generation provider", "添加自定义生成服务商"])} disabled={locked() || !rows()} onPress={() => openProvider()} />
     <View class="border-t border-border pt-4">
-      <Button class={`${modelSettingsButton} justify-start`} disabled={locked()} onPress={() => navigate(() => {
+      <PanelAction class="justify-start" disabled={locked()} onPress={() => navigate(() => {
         page.set({ kind: "media" });
         applyDraft(null);
         void run(refreshMedia);
       })}>
-        <Text class="text-lg font-semibold">{t(["Generated media settings", "生成媒体设置"])}</Text>
-      </Button>
-      <Button class={`${modelSettingsButton} self-start`} disabled={locked()} onPress={() => navigate(() => void run(loadPage))}>
-        <Text>{t(["Refresh generation settings", "刷新生成设置"])}</Text>
-      </Button>
+        <Text class="text-lg font-semibold text-foreground">{t(["Generated media settings", "生成媒体设置"])}</Text>
+      </PanelAction>
+      <PanelAction class="self-start" disabled={locked()} onPress={() => navigate(() => void run(loadPage))}
+        label={t(["Refresh generation settings", "刷新生成设置"])} />
     </View>
   </View>;
 
   const detail = () => <View class="gap-3">
-    <If when={discard()}><View class="gap-2 rounded-(--radius) border border-border bg-card p-3">
-      <Text>{t(["Discard unsaved changes?", "丢弃未保存的更改？"])}</Text>
+    <If when={discard()}><PanelSection>
+      <Text class="text-sm text-foreground">{t(["Discard unsaved changes?", "丢弃未保存的更改？"])}</Text>
       <View class="flex-row gap-2">
-        <Button class={modelSettingsButton} onPress={() => discard.set(null)}><Text>{t(["Keep editing", "继续编辑"])}</Text></Button>
-        <Button class={modelSettingsButton} onPress={discardChanges}><Text>{t(["Discard changes", "丢弃更改"])}</Text></Button>
+        <PanelAction onPress={() => discard.set(null)} label={t(["Keep editing", "继续编辑"])} />
+        <PanelAction tone="danger" onPress={discardChanges} label={t(["Discard changes", "丢弃更改"])} />
       </View>
-    </View></If>
-    <If when={page().kind === "picker"}><View class="gap-3 rounded-(--radius) border border-border bg-card p-4">
+    </PanelSection></If>
+    <If when={page().kind === "picker"}><PanelSection gap="gap-3">
       <ProviderSectionTitle>{t(["Generation provider presets", "生成服务商预设"])}</ProviderSectionTitle>
-      <Input class={modelSettingsInput} accessibilityLabel={t(["Search generation presets", "搜索生成服务商预设"])}
+      <PanelInput accessibilityLabel={t(["Search generation presets", "搜索生成服务商预设"])}
         placeholder={t(["Search name or model…", "搜索名称或模型…"])} value={catalogueQuery()}
         onChange={({ value }) => catalogueQuery.set(value)} />
       <If when={catalogue().length === 0}>
-        <Text class="text-sm text-muted-foreground">{t(["No matching presets for this modality.", "此模态没有匹配的预设。"])}</Text>
+        <PanelEmpty text={t(["No matching presets for this modality.", "此模态没有匹配的预设。"])} />
       </If>
       <Each of={catalogue()} key={(entry) => entry.id}>{(entry) => <ProviderDirectoryRow title={entry().display_name} subtitle={entry().default_model}
         badge={configuredPreset(entry().id) ? t(["Configured", "已配置"]) : undefined}
@@ -517,13 +516,13 @@ export function GatewayGeneration(props: ModelSettingsPresentation & { sdk: Pane
           if (provider) openProvider(provider);
           else openProvider(undefined, entry());
         }} />}</Each>
-    </View></If>
-    <If when={page().kind === "media" && !media()}><View class="gap-3 rounded-(--radius) border border-border bg-card p-4">
+    </PanelSection></If>
+    <If when={page().kind === "media" && !media()}><PanelSection gap="gap-3">
       <Text class="text-lg font-semibold text-foreground">{t(["Generated media", "生成媒体"])}</Text>
-      <Button class={`${modelSettingsButton} self-start`} disabled={locked()}
-        onPress={() => void run(refreshMedia)}><Text>{t(["Retry generated media settings", "重试生成媒体设置"])}</Text></Button>
-    </View></If>
-    <If when={page().kind === "media" ? media() : null}>{(value) => <View class="gap-3 rounded-(--radius) border border-border bg-card p-4">
+      <PanelAction class="self-start" disabled={locked()}
+        onPress={() => void run(refreshMedia)} label={t(["Retry generated media settings", "重试生成媒体设置"])} />
+    </PanelSection></If>
+    <If when={page().kind === "media" ? media() : null}>{(value) => <PanelSection gap="gap-3">
       <Text class="text-lg font-semibold text-foreground">{t(["Generated media", "生成媒体"])}</Text>
       <Text class="text-sm text-muted-foreground">{t(["Aleph saves these preferences for future use.", "Aleph 保存这些偏好供后续使用。"])}</Text>
       {field(["Generation output directory", "生成文件输出目录"], () => value().output, (output) => media.set({ ...value(), output }))}
@@ -537,19 +536,20 @@ export function GatewayGeneration(props: ModelSettingsPresentation & { sdk: Pane
         hint={t(["Time before generation moves to the background, in seconds.", "生成任务转入后台前的等待时间，单位为秒。"])}
         value={value().background} min={5} max={300} step={5} fallback={30} disabled={locked()}
         onChange={(background) => media.set({ ...value(), background })} />
-      <Button class={modelSettingsSave} disabled={locked()} onPress={() => saveMedia(value())}><Text class="text-primary-foreground">{t(["Save generated media settings", "保存生成媒体设置"])}</Text></Button>
-    </View>}</If>
+      <PanelAction tone="primary" class="self-start" disabled={locked()} onPress={() => saveMedia(value())}
+        label={t(["Save generated media settings", "保存生成媒体设置"])} />
+    </PanelSection>}</If>
     <If when={page().kind === "empty"}><ProviderDetailEmpty title={t(["Select a provider to view details", "选择提供商以查看详情"])} /></If>
-    <If when={page().kind === "existing" || page().kind === "preset" || page().kind === "custom" ? draft() : null}>{(value) => <View class="gap-3 rounded-(--radius) border border-border bg-card p-4">
+    <If when={page().kind === "existing" || page().kind === "preset" || page().kind === "custom" ? draft() : null}>{(value) => <PanelSection gap="gap-3">
       <Text class="text-lg font-semibold text-foreground">{value().row?.name ?? (selectedPreset()
         ? t([`Set up ${selectedPreset()?.display_name}`, `接入 ${selectedPreset()?.display_name}`])
         : t(["New generation provider", "新增生成服务商"]))}</Text>
       <If when={selectedPreset()}>{(preset) => <View class="gap-2">
         <If when={preset().notes}><Text class="text-sm text-muted-foreground">{preset().notes}</Text></If>
-        <If when={preset().homepage}><Button class={`${modelSettingsButton} self-start`} onPress={() => openPresetLink(preset().homepage!)}>
-          <Text>{t(["Open provider homepage", "打开服务商主页"])}</Text></Button></If>
-        <If when={preset().signup_url}><Button class={`${modelSettingsButton} self-start`} onPress={() => openPresetLink(preset().signup_url!)}>
-          <Text>{t(["Open signup page", "打开注册页面"])}</Text></Button></If>
+        <If when={preset().homepage}><PanelAction class="self-start" onPress={() => openPresetLink(preset().homepage!)}
+          label={t(["Open provider homepage", "打开服务商主页"])} /></If>
+        <If when={preset().signup_url}><PanelAction class="self-start" onPress={() => openPresetLink(preset().signup_url!)}
+          label={t(["Open signup page", "打开注册页面"])} /></If>
       </View>}</If>
       {field(["Generation provider name", "生成服务商名称"], () => value().name, (name) => patch({ name }), () => !!value().row || !!selectedPreset())}
       <If when={page().kind === "custom"}>
@@ -569,10 +569,8 @@ export function GatewayGeneration(props: ModelSettingsPresentation & { sdk: Pane
       </If>
       {field(["Generation models", "生成模型"], () => value().models, (models) => patch({ models }))}
       <Text class="text-xs text-muted-foreground">{t(["Separate model IDs with commas.", "用逗号分隔模型 ID。"])}</Text>
-      <Checkbox class={modelSettingsCheck} indicatorClass={modelSettingsIndicator} disabled={locked()}
-        checked={value().automaticTimeout} onChange={({ checked }) => patch({ automaticTimeout: checked })}>
-        <Text>{t(["Automatic generation timeout", "自动生成超时"])}</Text>
-      </Checkbox>
+      <PanelCheck label={t(["Automatic generation timeout", "自动生成超时"])} disabled={locked()}
+        checked={value().automaticTimeout} change={(checked) => patch({ automaticTimeout: checked })} />
       <If when={value().automaticTimeout}>
         <Text class="text-xs text-muted-foreground">{t(["Use the configured or provider default timeout.", "使用部署配置或服务商的默认超时。"])}</Text>
       </If>
@@ -582,15 +580,14 @@ export function GatewayGeneration(props: ModelSettingsPresentation & { sdk: Pane
         onChange={(timeout) => patch({ timeout })} />
       {field(["Generation API key", "生成 API 密钥"], () => value().key, (key) => patch({ key }), () => false, true)}
       <If when={value().row?.has_api_key}><Text class="text-sm text-muted-foreground">{t(["An API key is stored. Leave blank to keep it.", "已有保存的 API 密钥。留空可保留原密钥。"])}</Text></If>
-      <Checkbox class={modelSettingsCheck} indicatorClass={modelSettingsIndicator} disabled={locked()} checked={value().enabled} onChange={({ checked }) => patch({ enabled: checked })}>
-        <Text>{t(["Enable generation provider", "启用生成服务商"])}</Text>
-      </Checkbox>
+      <PanelCheck label={t(["Enable generation provider", "启用生成服务商"])} disabled={locked()}
+        checked={value().enabled} change={(checked) => patch({ enabled: checked })} />
       <If when={modality() === "speech" || modality() === "transcription"}>
         {field(["Generation language", "生成语言"], () => value().language, (language) => patch({ language }))}
       </If>
       <If when={modality() === "speech"}>
         <If when={voiceState() === "ready"}>
-          <SettingsSelect label={t(["Available voices", "可用音色"])} value={value().voice || null}
+          <PanelSelect label={t(["Available voices", "可用音色"])} value={value().voice || null}
             items={voices().map((voice) => ({ value: voice.id, title: voice.name }))} disabled={locked()}
             onChange={(voice) => { if (voice) patch({ voice }); }} />
         </If>
@@ -598,7 +595,7 @@ export function GatewayGeneration(props: ModelSettingsPresentation & { sdk: Pane
         <GenerationRange label={t(["Voice speed", "语速"])} sliderLabel={t(["Voice speed slider", "语速滑块"])}
           value={value().speed} min={0.25} max={4} step={0.25} fallback={1} disabled={locked()}
           onChange={(speed) => patch({ speed })} />
-        <SettingsSelect label={t(["Speech output format", "语音输出格式"])} value={value().format}
+        <PanelSelect label={t(["Speech output format", "语音输出格式"])} value={value().format}
           items={[{ value: "", title: t(["Provider default", "服务商默认"]) }, ...speechFormats,
             ...(value().format && !speechFormats.some((format) => format.value === value().format)
               ? [{ value: value().format, title: value().format }] : [])]}
@@ -610,8 +607,8 @@ export function GatewayGeneration(props: ModelSettingsPresentation & { sdk: Pane
           <Text class="text-xs text-muted-foreground">{endpoint()}</Text>
         </View>}</If>
         <If when={hasStoredVoiceSource(value())}>
-          <Button class={modelSettingsButton} disabled={locked() || voiceState() === "loading"}
-            onPress={() => void loadVoices(value())}><Text>{t(["Load available voices", "加载可用音色"])}</Text></Button>
+          <PanelAction class="self-start" disabled={locked() || voiceState() === "loading"}
+            onPress={() => void loadVoices(value())} label={t(["Load available voices", "加载可用音色"])} />
         </If>
         <If when={voiceState() === "loading"}>
           <Text class="text-xs text-muted-foreground">{t(["Loading voice catalogue…", "正在加载音色目录…"])}</Text>
@@ -621,26 +618,25 @@ export function GatewayGeneration(props: ModelSettingsPresentation & { sdk: Pane
         </If>
       </If>
       <View class="flex-row flex-wrap gap-2">
-        <Button class={modelSettingsSave} disabled={locked() || deleting()} onPress={() => saveProvider(value())}><Text class="text-primary-foreground">{t(["Save generation provider", "保存生成服务商"])}</Text></Button>
-        <Button class={modelSettingsButton} disabled={locked() || deleting() || !value().type.trim()} onPress={() => probe(value())}>
-          <Text>{t(["Test generation connection", "测试生成连接"])}</Text>
-        </Button>
+        <PanelAction tone="primary" disabled={locked() || deleting()} onPress={() => saveProvider(value())}
+          label={t(["Save generation provider", "保存生成服务商"])} />
+        <PanelAction disabled={locked() || deleting() || !value().type.trim()} onPress={() => probe(value())}
+          label={t(["Test generation connection", "测试生成连接"])} />
         <If when={value().row}>{(row) => <>
-          <Text>{row().config.verified ? t(["Verified", "已验证"]) : t(["Unverified", "未验证"])}</Text>
-          <Button class={modelSettingsButton} disabled={locked() || deleting() || value() !== original ||
+          <Text class="text-sm text-muted-foreground">{row().config.verified ? t(["Verified", "已验证"]) : t(["Unverified", "未验证"])}</Text>
+          <PanelAction disabled={locked() || deleting() || value() !== original ||
             !row().config.verified || !row().config.enabled || row().is_default_for.includes(modality())}
-            onPress={() => changeProvider(row(), false)}><Text>{t(["Set default generation provider", "设为默认生成服务商"])}</Text></Button>
-          <Button class={modelSettingsButton} disabled={locked() || deleting()} onPress={() => deleting.set(true)}><Text>{t(["Remove generation provider", "删除生成服务商"])}</Text></Button>
+            onPress={() => changeProvider(row(), false)} label={t(["Set default generation provider", "设为默认生成服务商"])} />
+          <PanelAction tone="danger" disabled={locked() || deleting()} onPress={() => deleting.set(true)}
+            label={t(["Remove generation provider", "删除生成服务商"])} />
         </>}</If>
       </View>
-      <If when={deleting() && value().row ? value().row : null}>{(row) => <View class="gap-2">
-        <Text>{t([`Remove ${row().name}?`, `删除 ${row().name}？`])}</Text>
-        <View class="flex-row flex-wrap gap-2">
-          <Button class={modelSettingsButton} disabled={locked()} onPress={() => changeProvider(row(), true)}><Text>{t(["Confirm generation provider removal", "确认删除生成服务商"])}</Text></Button>
-          <Button class={modelSettingsButton} disabled={pending()} onPress={() => deleting.set(false)}><Text>{t(["Cancel removal", "取消删除"])}</Text></Button>
-        </View>
-      </View>}</If>
-    </View>}</If>
+      <If when={deleting() && value().row ? value().row : null}>{(row) =>
+        <PanelDialog title={t([`Remove ${row().name}?`, `删除 ${row().name}？`])}
+          cancel={{ label: t(["Cancel removal", "取消删除"]), run: () => { if (!pending()) deleting.set(false); } }}
+          confirm={{ label: t(["Confirm generation provider removal", "确认删除生成服务商"]), tone: "danger", disabled: locked(),
+            run: () => changeProvider(row(), true) }} />}</If>
+    </PanelSection>}</If>
   </View>;
 
   void run(loadPage);
@@ -648,10 +644,10 @@ export function GatewayGeneration(props: ModelSettingsPresentation & { sdk: Pane
     <ModelSettingsLayout page="generation" chinese={props.chinese} wide={props.wide} detailOpen={() => page().kind !== "empty"} backDisabled={locked}
       backLabel={() => t(["Back to generation providers", "返回生成服务商"])}
       onBack={() => navigate(() => { page.set({ kind: "empty" }); applyDraft(null); })} list={list} detail={detail} />
-    <If when={status()}>{(message) => <Text accessibilityLiveRegion="polite">{(() => {
+    <If when={status()}>{(message) => <PanelStatus message={(() => {
       const value = message();
       return typeof value === "string" ? value : t(value);
-    })()}</Text>}</If>
+    })()} />}</If>
   </View>;
 }
 

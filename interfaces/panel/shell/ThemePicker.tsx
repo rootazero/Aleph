@@ -1,37 +1,27 @@
-import { signal, Text, View } from "nsh";
-import { Button, Popover } from "nsh/base";
-import { PANEL_POPOVER } from "./panelLook";
-import { glassChrome, THEME_MODES, type Appearance, type ThemeMode } from "./prefs";
+import { signal, Text, type ViewRef } from "nsh";
+import { PanelAction, PanelPopover, PanelSegmented } from "../ui";
+import { SCHEMES, type Scheme } from "./prefs";
 
 export type ThemePickerProps = {
-  mode: () => ThemeMode;
-  material: () => Appearance["material"];
+  scheme: () => Scheme;
   chinese: () => boolean;
-  select: (mode: ThemeMode) => void;
+  select: (scheme: Scheme) => void;
 };
 
+/** The sidebar's quick scheme switch: the three schemes side by side in a popover. */
 export function ThemePicker(props: ThemePickerProps & { placement?: "top" | "bottom" }) {
   const open = signal(false);
+  let trigger: ViewRef | undefined;
   const title = () => props.chinese() ? "Panel 主题" : "Panel theme";
-  return <Popover open={open()} onOpenChange={({ open: next }) => open.set(next)}
-    placement={props.placement ?? "bottom"} align="start" offset={4}
-    popupClass={`${PANEL_POPOVER} w-40 p-1`}
-    popupStyle={glassChrome(props.mode(), props.material())}
-    trigger={<Button accessibilityLabel={title()} class="rounded-md p-1 hover:bg-muted focus-visible:bg-muted">
-      <Text class="text-base text-sidebar-foreground" accessibilityElementsHidden>◐</Text>
-    </Button>}>
-    <View class="gap-0.5">
-      <Each of={THEME_MODES} key={(option) => option.value}>
-        {(option) => {
-          const label = () => props.chinese() ? option().chinese : option().label;
-          const selected = () => option().value === props.mode();
-          return <Button accessibilityLabel={`${title()} ${label()}`} accessibilityState={{ selected: selected() }}
-            class={`w-full justify-start ${selected() ? "bg-muted" : "hover:bg-muted focus-visible:bg-muted"}`}
-            onPress={() => { props.select(option().value); open.set(false); }}>
-            <Text class="text-popover-foreground">{label()}{selected() ? " ✓" : ""}</Text>
-          </Button>;
-        }}
-      </Each>
-    </View>
-  </Popover>;
+  return (
+    <PanelPopover open={open()} setOpen={(next) => open.set(next)} placement={props.placement} returnFocus={() => trigger}
+      trigger={
+        <PanelAction tone="quiet" icon accessibilityLabel={title()} expanded={open()} ref={(node: ViewRef) => { trigger = node; }}>
+          <Text class="text-sm text-sidebar-foreground" accessibilityElementsHidden>◐</Text>
+        </PanelAction>
+      }>
+      <PanelSegmented label="Panel theme" chineseLabel="Panel 主题" chinese={props.chinese()} choices={SCHEMES}
+        selected={props.scheme()} change={(scheme) => { props.select(scheme); open.set(false); }} />
+    </PanelPopover>
+  );
 }

@@ -1,5 +1,5 @@
-import { cleanup, signal, Text, View } from "nsh";
-import { SettingsButton, SettingsGroup, SettingsInput, SettingsRow } from "./SettingsControls";
+import { cleanup, signal } from "nsh";
+import { PanelAction, PanelField, PanelInput, PanelRow, PanelSection, PanelStatus } from "../ui";
 import { RpcError, type PanelSdk } from "./sdk";
 
 type Execution = { default_timeout_secs: number; max_iterations: number };
@@ -100,38 +100,32 @@ export function GatewayExecution(props: { sdk: PanelSdk; chinese: () => boolean 
 
   void apply();
   return (
-    <SettingsGroup title={t("Execution limits", "执行限制")}>
+    <PanelSection title={t("Execution limits", "执行限制")}>
       <If when={baseline()}>
-        <View class="gap-1">
-          <Text>{t("Default timeout in seconds (60–604800)", "默认超时秒数（60–604800）")}</Text>
-          <SettingsInput accessibilityLabel={t("Timeout in seconds", "超时秒数")} value={timeout()}
+        <PanelField label={t("Default timeout in seconds (60–604800)", "默认超时秒数（60–604800）")}
+          help={timeoutValue() !== null ? duration(timeoutValue() ?? 0, props.chinese()) : undefined}
+          error={submitted() && timeoutValue() === null
+            ? t("Enter a whole number from 60 to 604800 seconds.", "请输入 60 至 604800 之间的整数秒数。") : null}>
+          <PanelInput accessibilityLabel={t("Timeout in seconds", "超时秒数")} value={timeout()}
             onChange={({ value }) => timeout.set(value)} disabled={busy()} />
-          <If when={timeoutValue() !== null}>
-            <Text class="text-muted-foreground">{duration(timeoutValue() ?? 0, props.chinese())}</Text>
-          </If>
-          <If when={submitted() && timeoutValue() === null}>
-            <Text class="text-destructive" accessibilityLiveRegion="polite">{t("Enter a whole number from 60 to 604800 seconds.", "请输入 60 至 604800 之间的整数秒数。")}</Text>
-          </If>
-        </View>
-        <View class="gap-1">
-          <Text>{t("Maximum iterations (5–10000)", "最大迭代次数（5–10000）")}</Text>
-          <SettingsInput accessibilityLabel={t("Maximum iterations", "最大迭代次数")} value={iterations()}
+        </PanelField>
+        <PanelField label={t("Maximum iterations (5–10000)", "最大迭代次数（5–10000）")}
+          error={submitted() && iterationValue() === null
+            ? t("Enter a whole number from 5 to 10000.", "请输入 5 至 10000 之间的整数。") : null}>
+          <PanelInput accessibilityLabel={t("Maximum iterations", "最大迭代次数")} value={iterations()}
             onChange={({ value }) => iterations.set(value)} disabled={busy()} />
-          <If when={submitted() && iterationValue() === null}>
-            <Text class="text-destructive" accessibilityLiveRegion="polite">{t("Enter a whole number from 5 to 10000.", "请输入 5 至 10000 之间的整数。")}</Text>
-          </If>
-        </View>
+        </PanelField>
       </If>
-      <If when={busy() && !baseline()}><Text>{t("Loading execution limits…", "正在读取执行限制…")}</Text></If>
+      <If when={busy() && !baseline()}><PanelStatus message={t("Loading execution limits…", "正在读取执行限制…")} /></If>
       <If when={baseline() || !busy()}>
-        <SettingsRow>
+        <PanelRow>
           <If when={baseline()}>
-            <SettingsButton label={t("Save execution limits", "保存执行限制")} tone="primary" onPress={save} disabled={busy()} />
+            <PanelAction label={t("Save execution limits", "保存执行限制")} tone="primary" onPress={save} disabled={busy()} />
           </If>
-          <SettingsButton label={t("Reload execution limits", "重新读取执行限制")} onPress={() => void apply()} disabled={busy()} />
-        </SettingsRow>
+          <PanelAction label={t("Reload execution limits", "重新读取执行限制")} onPress={() => void apply()} disabled={busy()} />
+        </PanelRow>
       </If>
-      <If when={status()}><Text accessibilityLiveRegion="polite">{status()}</Text></If>
-    </SettingsGroup>
+      <If when={status()}>{(message) => <PanelStatus message={message()} />}</If>
+    </PanelSection>
   );
 }

@@ -985,6 +985,7 @@ mod tests {
                 context_window: 20,
                 total_tokens: 30,
                 cost_usd: None,
+                cost_coverage: None,
                 model: None,
                 model_provider: None,
             }),

@@ -1,10 +1,11 @@
-import { cleanup, colorScheme, effect, signal, Text, token, View, WebView, type WebViewRef } from "nsh";
+import { cleanup, colorScheme, effect, signal, token, View, WebView, type WebViewRef } from "nsh";
 import { PanelModel } from "aleph/panel";
 import { newIdempotencyKey } from "./chatIdempotency";
 import { communityDocument } from "./communityDocument";
 import type { Appearance } from "../shell/prefs";
 import type { PanelSdk } from "../shell/sdk";
 import type { PanelTab } from "../shell/view";
+import { PanelStatus } from "../ui";
 
 type ModuleChunk = { bytes_base64: string; offset: number; next_offset: number; size: number };
 
@@ -35,8 +36,9 @@ export function CommunityModule(props: {
   const current = () => !disposed && sdk.active() && sdk.connection().state === "connected";
   const send = (value: object) => frame?.postMessage(JSON.stringify(value));
   const theme = () => ({
-    mode: props.appearance()?.mode ?? "system",
-    accent: props.appearance()?.accent ?? "mauve",
+    mode: props.appearance()?.scheme ?? "system",
+    // The altitude theme on screen now; it replaces the retired accent.
+    altitude: colorScheme() === "dark" ? props.appearance()?.dark ?? "andromeda" : props.appearance()?.light ?? "cloudLine",
     scheme: colorScheme(),
     fontScale: props.fontFactor(),
     palette: {
@@ -178,8 +180,8 @@ export function CommunityModule(props: {
 
   return (
     <View class="flex-1">
-      <If when={status() === "loading"}><Text accessibilityLiveRegion="polite">Loading {tab.label}…</Text></If>
-      <If when={status() === "failed"}><Text accessibilityLiveRegion="polite">{tab.label} could not be opened.</Text></If>
+      <If when={status() === "loading"}><PanelStatus message={`Loading ${tab.label}…`} /></If>
+      <If when={status() === "failed"}><PanelStatus error message={`${tab.label} could not be opened.`} /></If>
       <If when={status() !== "failed"}>
         <WebView html={communityDocument} incognito class="flex-1" accessibilityLabel={tab.label}
           ref={(value) => { frame = value; }} onMessage={receive} onError={fail} />

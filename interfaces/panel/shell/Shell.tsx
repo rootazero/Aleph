@@ -39,10 +39,9 @@ import { isSettingsSection, type SettingsSection } from "./settingsSections";
 import { ChatSidebar, type ChatSidebarContent } from "./ChatSidebar";
 import { PanelRightWorkspace } from "./PanelRightWorkspace";
 import { createLocalRestart, type LocalRestart, LocalRestartNotice } from "./localRestart";
-import { PanelWorkspace, windowTopColors } from "./panelLook";
 import { Sidebar, SidebarModules } from "./Sidebar";
 import { MoreDrawer } from "./MoreDrawer";
-import { PaneFrame } from "./PanelChrome";
+import { groundGradient, groundTop, PaneFrame, PanelWorkspace, touchLayout } from "../ui";
 import { PhoneAlerts, type SystemAlert } from "./PhoneAlerts";
 import { localizedTabLabel, tabLabel, type LayoutSave, type PanelTab, type PanelView, type Slot } from "./view";
 
@@ -653,10 +652,9 @@ export function Shell() {
   };
 
   const themePicker = {
-    mode: () => prefs()?.appearance.mode ?? "system" as const,
-    material: () => prefs()?.appearance.material,
+    scheme: () => prefs()?.appearance.scheme ?? "system" as const,
     chinese,
-    select: (mode: Prefs["appearance"]["mode"]) => changeAppearance("mode", mode),
+    select: (scheme: Prefs["appearance"]["scheme"]) => changeAppearance("scheme", scheme),
   };
 
   const changeDiffViewMode = (mode: Prefs["diffViewMode"]) => {
@@ -828,7 +826,7 @@ export function Shell() {
       {
         focusFilter,
         settings: toggleSettings,
-        toggleScheme: () => void changeAppearance("mode", colorScheme() === "dark" ? "light" : "dark"),
+        toggleScheme: () => void changeAppearance("scheme", colorScheme() === "dark" ? "light" : "dark"),
         reconnect,
         openSlot: (index) => {
           const live = (view()?.slots ?? []).filter((slot) => slot.state === "live");
@@ -967,12 +965,15 @@ export function Shell() {
 
   // Nothing until preferences are read, so the first frame has the user's
   // colours and density.
-  const sidebarWidth = signal(0);
   const dashboardSelected = () => !settingsOpen() && view()?.layout.active === OVERVIEW;
   const wideWorkbench = () => (NATIVE_DESKTOP || dashboardSelected())
     && horizontalSizeClass() !== "compact" && connection().state === "connected";
   const chatSelected = () => !settingsOpen() && view()?.layout.active === CHAT;
   const showWorkbenchSidebar = () => wideWorkbench() && !readerMode() && (!chatSelected() || chatSidebarOpen());
+  const sidebarShown = () => showWorkbenchSidebar() || (!readerMode() && !wideWorkbench());
+  // The main pane floats 6 px off the ground; its left edge meets the flush
+  // sidebar when one shows. Phones keep the full width.
+  const mainInset = () => touchLayout() ? "" : sidebarShown() ? "my-1.5 mr-1.5" : "m-1.5";
   effect(() => {
     if (showWorkbenchSidebar() && chatSelected() && runningNeedsRead()) {
       runningNeedsRead.set(false);
@@ -999,11 +1000,11 @@ export function Shell() {
     return active && active !== CHAT ? tabLabel(view(), active, chinese()) : undefined;
   };
   if (platform.os !== "web" && host.available()) {
+    // The title bar is the host's; it paints the top of the ground so the
+    // window reads as one surface.
     effect(() => {
-      const width = prefs() && !readerMode() && (!wideWorkbench() || showWorkbenchSidebar()) ? sidebarWidth() : 0;
-      const dark = colorScheme() === "dark";
-      const colors = windowTopColors(prefs()?.theme, dark);
-      void host.call("aleph.windowTop", { sidebarWidth: width, dark, colors }).catch(() => {});
+      const ground = prefs() ? groundTop() : undefined;
+      if (ground !== undefined) void host.call("aleph.windowTop", { ground }).catch(() => {});
     });
   }
   return (
@@ -1013,7 +1014,10 @@ export function Shell() {
           ref={(node) => (root = node)}
           focusable
           onLayout={({ bounds }) => takeFocus(bounds)}
-          class="flex-1 flex-row bg-background"
+          // Text colour inherits: a text that names none reads as body text in
+          // either scheme, so no page can leave black text on a dark pane.
+          class="flex-1 flex-row text-foreground"
+          style={{ backgroundImage: groundGradient() }}
         >
           <If when={showWorkbenchSidebar()}>
             <ChatSidebar view={view} chinese={chinese} density={() => current().density}
@@ -1022,8 +1026,7 @@ export function Shell() {
               openHub={() => access.navigateSection("extensions")} openSettings={() => setSettingsOpen(true)}
               toggleSettings={toggleSettings} settingsOpen={settingsOpen} theme={themePicker}
               openAlerts={() => showPhoneOverlay("alerts")} pendingApprovals={phoneApprovalCount} alertCount={() => alerts().length}
-              runningSessions={runningSessions()} connected={connection().state === "connected"}
-              onWidth={(width) => sidebarWidth.set(width)}>
+              runningSessions={runningSessions()} connected={connection().state === "connected"}>
               <If when={settingsOpen()} else={
                 <If when={activeModuleSidebar()} else={
                   <If when={!dashboardSelected()}>
@@ -1056,10 +1059,9 @@ export function Shell() {
               moreOpen={() => phoneOverlay() === "more"}
               moreTriggerRef={(ref) => { moreTrigger = ref; }}
               pendingApprovals={phoneApprovalCount}
-              onWidth={(width) => sidebarWidth.set(width)}
             />
           </If>
-          <PaneFrame role="main" testID="panel-main-pane">
+          <PaneFrame role="main" column testID="panel-main-pane" class={mainInset()}>
             <LocalRestartNotice restart={localRestart} chinese={chinese} reconnect={reconnect} />
             <If when={!readerMode() && notice()}>
               <Text class="px-3 py-2 text-destructive">{notice()}</Text>

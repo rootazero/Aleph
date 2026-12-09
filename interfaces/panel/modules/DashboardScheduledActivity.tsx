@@ -1,6 +1,5 @@
 import { cleanup, signal, Text, View } from "nsh";
-import { Button } from "nsh/base";
-import { PANEL_CARD, PANEL_CONTROL, PANEL_DIVIDER } from "../shell/panelLook";
+import { PANEL_DIVIDER, PanelAction, PanelEmpty, PanelMeta, PanelSection, PanelStatus } from "../ui";
 import type { PanelSdk } from "../shell/sdk";
 import { type Job, readScheduledJobs, readScheduledRuns, runMarker, type ScheduledRun, scheduledJobError } from "./ScheduledJobs";
 
@@ -43,15 +42,14 @@ export function DashboardScheduledActivity(props: { sdk: PanelSdk; chinese: () =
   }
 
   void load();
-  return <View class={`${PANEL_CARD} gap-2 p-3`}>
-    <Text class="font-semibold text-foreground">{t("Scheduled activity", "定时任务活动")}</Text>
-    <If when={failure()}>{(problem) => <Text class="text-destructive">
-      {failureLabel(problem().error, "Could not load scheduled activity.", "无法加载定时任务活动。")}
-    </Text>}</If>
+  return <PanelSection>
+    <Text class="text-sm font-semibold text-foreground">{t("Scheduled activity", "定时任务活动")}</Text>
+    <If when={failure()}>{(problem) => <PanelStatus error
+      message={failureLabel(problem().error, "Could not load scheduled activity.", "无法加载定时任务活动。")} />}</If>
     <If when={!failure() && rows() === null}>
-      <Text class="text-muted-foreground">{t("Loading scheduled activity…", "正在加载定时任务活动…")}</Text>
+      <PanelStatus message={t("Loading scheduled activity…", "正在加载定时任务活动…")} />
     </If>
-    <If when={rows()?.length === 0}><Text class="text-muted-foreground">{t("No scheduled jobs.", "没有定时任务。")}</Text></If>
+    <If when={rows()?.length === 0}><PanelEmpty text={t("No scheduled jobs.", "没有定时任务。")} /></If>
     <Each of={rows() ?? []} key={(row) => row.job.id}>{(row) => {
       const title = () => {
         const { name, enabled, parked } = row().job;
@@ -83,7 +81,7 @@ export function DashboardScheduledActivity(props: { sdk: PanelSdk; chinese: () =
               <Text class="text-xs text-destructive">{t(`${failures()} consecutive ${failures() === 1 ? "failure" : "failures"}`, `连续失败 ${failures()} 次`)}</Text>
             </If>
           </View>
-          <If when={historyNotice()} else={<Button class={PANEL_CONTROL} accessibilityLabel={trendLabel()}
+          <If when={historyNotice()} else={<PanelAction tone="quiet" accessibilityLabel={trendLabel()}
             onPress={() => expanded.set(expanded() === row().job.id ? null : row().job.id)}>
             <View class="flex-row items-center gap-0.5" accessibilityElementsHidden>
               <Each of={CELLS} key={(cell) => cell}>{(cell) => {
@@ -95,17 +93,17 @@ export function DashboardScheduledActivity(props: { sdk: PanelSdk; chinese: () =
                 return <View class={`h-3 w-1.5 rounded-sm ${background()}`} />;
               }}</Each>
             </View>
-          </Button>}>{(message) => <Text class="text-sm text-muted-foreground">{message()}</Text>}</If>
+          </PanelAction>}>{(message) => <PanelStatus message={message()} />}</If>
         </View>
         <If when={expanded() === row().job.id}>
           <Each of={runs()} key={(run) => run.id}>{(run) => <View class="flex-row flex-wrap items-baseline gap-2 px-1">
             <Text class={`text-sm ${runMarker(run().status).color}`}>{statusLabel(run())}</Text>
-            <Text class="text-sm text-muted-foreground">{new Date(run().started_at).toLocaleString(props.chinese() ? "zh-CN" : "en-US")}</Text>
-            <If when={run().duration_ms != null}><Text class="text-sm text-muted-foreground">{run().duration_ms} ms</Text></If>
+            <PanelMeta numeric>{new Date(run().started_at).toLocaleString(props.chinese() ? "zh-CN" : "en-US")}</PanelMeta>
+            <If when={run().duration_ms != null}><Text class="text-sm tabular-nums text-muted-foreground">{run().duration_ms} ms</Text></If>
             <If when={run().error}><Text class="text-sm text-destructive">{run().error}</Text></If>
           </View>}</Each>
         </If>
       </View>;
     }}</Each>
-  </View>;
+  </PanelSection>;
 }

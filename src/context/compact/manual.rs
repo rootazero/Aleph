@@ -862,6 +862,7 @@ mod tests {
             rec(
                 3,
                 SessionEvent::RunStarted {
+                    workspace_evidence: None,
                     run_id: run.clone(),
                     at: now_ms(),
                     project_root: None,
@@ -952,6 +953,7 @@ mod tests {
             rec(
                 1,
                 SessionEvent::RunStarted {
+                    workspace_evidence: None,
                     run_id: run.clone(),
                     at: now_ms(),
                     project_root: None,
@@ -972,6 +974,7 @@ mod tests {
             rec(
                 4,
                 SessionEvent::RunStarted {
+                    workspace_evidence: None,
                     run_id: run.clone(),
                     at: now_ms(),
                     project_root: None,
@@ -1008,6 +1011,7 @@ mod tests {
             rec(
                 1,
                 SessionEvent::RunStarted {
+                    workspace_evidence: None,
                     run_id: run.clone(),
                     at: now_ms(),
                     project_root: None,

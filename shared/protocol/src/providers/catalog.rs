@@ -49,7 +49,7 @@ pub struct ModelCapabilities {
 }
 
 /// How a [`RateCard`]'s numbers were resolved.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum RateBasis {
     /// The provider id itself resolves to a vendor that prices this model —
@@ -59,6 +59,15 @@ pub enum RateBasis {
     /// named by the *model* id. Reseller margin is not modelled, so treat the
     /// figure as a floor rather than a quote.
     VendorInferred,
+    /// Explicit rates from the operator's configuration for this connection.
+    Configured,
+}
+
+/// A conditional per-million-token rate for the full prompt size.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct RateTier {
+    pub min_input_tokens: u64,
+    pub rates: RateCard,
 }
 
 /// Per-million-token rate summary for the picker / catalog UI.
@@ -128,7 +137,7 @@ impl RateCard {
         }
         let cell = |v: Option<f64>| v.map_or_else(|| "\u{2014}".to_string(), format_usd);
         let prefix = match self.basis {
-            RateBasis::Direct => "",
+            RateBasis::Direct | RateBasis::Configured => "",
             RateBasis::VendorInferred => "~",
         };
         Some(format!(
@@ -312,6 +321,8 @@ pub struct RosterModel {
     /// not the same as free.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost: Option<RateCard>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cost_tiers: Vec<RateTier>,
 }
 
 impl RosterModel {
@@ -325,6 +336,7 @@ impl RosterModel {
             lifecycle: ModelLifecycle::ACTIVE,
             capabilities: None,
             cost: None,
+            cost_tiers: Vec::new(),
         }
     }
 }

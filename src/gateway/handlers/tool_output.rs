@@ -518,6 +518,7 @@ mod tests {
                 key,
                 seq,
                 &crate::session::events::SessionEvent::RunStarted {
+                    workspace_evidence: None,
                     run_id: run_id.into(),
                     at: seq as i64,
                     project_root: None,

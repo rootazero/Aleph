@@ -1352,6 +1352,7 @@ mod tests {
                 seqed(
                     1,
                     SessionEvent::RunStarted {
+                        workspace_evidence: None,
                         run_id: "r1".into(),
                         at: 1,
                         project_root: None,
@@ -1479,6 +1480,7 @@ mod tests {
             .emit_event(
                 &child_id,
                 SessionEvent::RunStarted {
+                    workspace_evidence: None,
                     run_id: "child-run".into(),
                     at: 3,
                     project_root: None,

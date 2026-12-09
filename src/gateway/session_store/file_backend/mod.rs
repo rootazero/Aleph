@@ -628,6 +628,11 @@ fn add_bill(meta: &mut SessionMetadata, bill: &RunBill) {
     // The file backend serializes the whole struct, so unlike SQLite it
     // always HAD somewhere to put this — it just never had a writer.
     meta.estimated_cost_usd += bill.cost_usd;
+    if let Some(coverage) = &bill.cost_coverage {
+        meta.usage_cost_coverage
+            .get_or_insert_with(Default::default)
+            .merge(coverage);
+    }
     if let Some(m) = &bill.model {
         meta.model = Some(m.clone());
     }
@@ -1878,7 +1883,7 @@ impl SessionStore for FileSessionStore {
     /// `metadata.json` (see `utils::atomic_write`).
     ///
     /// The idempotence guard is the SQLite twin's, asked in the same order
-    /// under the lock and before any write: `run_stamped_in_range` over every
+    /// under the lock and before any write: `matching_run_stamp` over every
     /// row in range, then `already_stamped_by` on the target.
     ///
     /// When a bill rides along, it is applied to `metadata.json` under the
@@ -1933,28 +1938,44 @@ impl SessionStore for FileSessionStore {
         };
         // Every row in range, not only the target — see the shared predicate
         // for the back-filled row that moves the target (I1).
-        let range_metadata: Vec<Option<String>> = messages
+        use super::sqlite_backend::{already_stamped_by, matching_run_stamp};
+        let range_metadata = messages
             .iter()
-            .filter(|&m| in_range(m))
-            .map(|m| m.metadata.as_ref().map(serde_json::Value::to_string))
-            .collect();
-        if crate::gateway::session_store::sqlite_backend::run_stamped_in_range(
-            range_metadata.iter().map(Option::as_deref),
+            .enumerate()
+            .filter(|(_, message)| in_range(message))
+            .map(|(index, message)| {
+                (
+                    index,
+                    message.metadata.as_ref().map(serde_json::Value::to_string),
+                )
+            })
+            .collect::<Vec<_>>();
+        let pending;
+        let (idx, bill) = match matching_run_stamp(
+            range_metadata
+                .iter()
+                .map(|(index, meta)| (*index, meta.as_deref())),
             run_id,
         ) {
-            return Ok(StampOutcome::AlreadyStamped);
-        }
-        let existing = messages[idx]
-            .metadata
-            .as_ref()
-            .map(serde_json::Value::to_string)
-            .filter(|s| s != "null");
-        if crate::gateway::session_store::sqlite_backend::already_stamped_by(
-            existing.as_deref(),
-            run_id,
-        ) {
-            return Ok(StampOutcome::AlreadyStamped);
-        }
+            Some((index, stamp)) => {
+                pending = super::late_run_cost(&stamp, bill);
+                if pending.is_none() {
+                    return Ok(StampOutcome::AlreadyStamped);
+                }
+                (index, pending.as_ref())
+            }
+            None => {
+                let existing = messages[idx]
+                    .metadata
+                    .as_ref()
+                    .map(serde_json::Value::to_string)
+                    .filter(|value| value != "null");
+                if already_stamped_by(existing.as_deref(), run_id) {
+                    return Ok(StampOutcome::AlreadyStamped);
+                }
+                (idx, bill)
+            }
+        };
         if bill.is_some() && guard.existing_mut().is_none() {
             // Nothing to bill onto. Refuse before any write — nothing has
             // been written yet, so this leaves the row exactly as it was
@@ -2453,6 +2474,12 @@ mod default_backend_parity_guards {
             input_tokens: 45,
             output_tokens: 25,
             cost_usd: 0.12,
+            cost_coverage: Some(aleph_protocol::team_usage::UsageCostTotal {
+                usd: Some(0.12),
+                complete_calls: 1,
+                unpriced_calls: 1,
+                ..Default::default()
+            }),
             model: Some("claude".into()),
             model_provider: None,
         }
@@ -2515,6 +2542,7 @@ mod default_backend_parity_guards {
             let m = store.get_metadata(&key).await.unwrap().unwrap();
             assert_eq!((m.input_tokens, m.output_tokens), (45, 25), "pass {pass}");
             assert_eq!(m.estimated_cost_usd, 0.12, "pass {pass}");
+            assert_eq!(m.usage_cost_coverage, bill.cost_coverage, "pass {pass}");
             assert_eq!(m.model.as_deref(), Some("claude"), "pass {pass}");
         }
         assert_eq!(stamped_id(&store, key_str).await.as_deref(), Some("r"));

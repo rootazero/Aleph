@@ -1,9 +1,7 @@
 import { cleanup, Clipboard, Image, signal, Text, View } from "nsh";
-import { Button, Input } from "nsh/base";
 import { PanelModel } from "aleph/panel";
 import { newIdempotencyKey } from "../modules/chatIdempotency";
-import { SettingsButton, SettingsGroup, SettingsRow } from "./SettingsControls";
-import { SettingsSelect } from "./SettingsSelect";
+import { PanelAction, PanelDialog, PanelEmpty, PanelHeading, PanelInput, PanelRow, PanelSection, PanelSelect, PanelStatus } from "../ui";
 import { HOST_UNAVAILABLE, RpcError, type PanelSdk } from "./sdk";
 
 type Device = {
@@ -151,29 +149,31 @@ export function GatewayCredentials(props: { sdk: PanelSdk }) {
 
   void run();
   return <View class="gap-4">
-    <Text role="header">Gateway credentials</Text>
-    <Button disabled={pending()} onPress={() => void run()}><Text>Refresh paired devices</Text></Button>
-    <If when={!!status()}>{() => <Text accessibilityLiveRegion="polite">{status()}</Text>}</If>
+    <PanelHeading level={2}>Gateway credentials</PanelHeading>
+    <PanelAction class="self-start" label="Refresh paired devices" disabled={pending()} onPress={() => void run()} />
+    <If when={!!status()}>{() => <PanelStatus message={status() ?? ""} />}</If>
     <If when={devices() !== null}>{() => <View class="gap-4">
       <If when={token() === null}>
-        <Button disabled={blocked()} onPress={reveal}><Text>Show Gateway token</Text></Button>
+        <PanelAction class="self-start" label="Show Gateway token" disabled={blocked()} onPress={reveal} />
       </If>
       <If when={token() !== null}>{() => <View class="gap-2">
-        <Text>{token()}</Text>
-        <Button onPress={() => copy(token() ?? "")}><Text>Copy Gateway token</Text></Button>
-        <Button onPress={() => token.set(null)}><Text>Hide Gateway token</Text></Button>
+        <Text class="font-mono text-sm text-foreground">{token()}</Text>
+        <PanelRow>
+          <PanelAction label="Copy Gateway token" onPress={() => copy(token() ?? "")} />
+          <PanelAction tone="quiet" label="Hide Gateway token" onPress={() => token.set(null)} />
+        </PanelRow>
       </View>}</If>
-      <SettingsRow><SettingsButton disabled={blocked()} label="Rotate Gateway token"
-        onPress={() => confirmation.set({ type: "rotate" })} /></SettingsRow>
-      <Text>Pair a device for a user</Text>
-      <Input accessibilityLabel="Pairing user ID" value={principal()} disabled={blocked()}
+      <PanelRow><PanelAction tone="danger" disabled={blocked()} label="Rotate Gateway token"
+        onPress={() => confirmation.set({ type: "rotate" })} /></PanelRow>
+      <Text class="text-sm text-foreground">Pair a device for a user</Text>
+      <PanelInput accessibilityLabel="Pairing user ID" value={principal()} disabled={blocked()}
         onChange={({ value }) => principal.set(value)} />
-      <SettingsRow><SettingsButton disabled={blocked() || !principal().trim()} label="Create pairing ticket" onPress={pair} /></SettingsRow>
-      <If when={pairing() !== null}>{() => <SettingsGroup title="Pairing ticket">
-        <Text>{pairing()?.ticket.ticket}</Text>
-        <Text>Expires {new Date(pairing()?.ticket.expires_at ?? 0).toLocaleTimeString()}.</Text>
+      <PanelRow><PanelAction disabled={blocked() || !principal().trim()} label="Create pairing ticket" onPress={pair} /></PanelRow>
+      <If when={pairing() !== null}>{() => <PanelSection title="Pairing ticket">
+        <Text class="font-mono text-sm text-foreground">{pairing()?.ticket.ticket ?? ""}</Text>
+        <Text class="text-sm text-muted-foreground">Expires {new Date(pairing()?.ticket.expires_at ?? 0).toLocaleTimeString()}.</Text>
         <If when={(pairing()?.ticket.urls.length ?? 0) > 1}>
-          <SettingsSelect label="Pairing link" value={String(pairing()?.selection ?? 0)}
+          <PanelSelect label="Pairing link" value={String(pairing()?.selection ?? 0)}
             items={pairing()?.ticket.urls.map((url, index) => ({ value: String(index), title: linkTitle(url, index) })) ?? []}
             disabled={false} onChange={value => {
               const current = currentPairing();
@@ -181,45 +181,43 @@ export function GatewayCredentials(props: { sdk: PanelSdk }) {
             }} />
         </If>
         <If when={!!pairing()?.ticket.urls.length}>
-          <If when={pairing()?.image} else={<Text>QR code unavailable for this link.</Text>}>
+          <If when={pairing()?.image} else={<PanelStatus message="QR code unavailable for this link." />}>
             {image => <Image accessibilityLabel="Pairing QR code" src={image()} style={{ width: 184, height: 184 }} />}
           </If>
         </If>
-        <SettingsRow>
-          <SettingsButton label="Copy pairing code" onPress={() => {
+        <PanelRow>
+          <PanelAction label="Copy pairing code" onPress={() => {
             const current = currentPairing();
             if (current) copy(current.ticket.ticket);
           }} />
-          <If when={!!pairing()?.ticket.urls.length}><SettingsButton label="Copy pairing link" onPress={() => {
+          <If when={!!pairing()?.ticket.urls.length}><PanelAction label="Copy pairing link" onPress={() => {
             const current = currentPairing();
             const url = current?.ticket.urls[current.selection];
             if (url) copy(url);
           }} /></If>
-          <SettingsButton label="Hide pairing ticket" onPress={clearPairing} />
-        </SettingsRow>
-      </SettingsGroup>}</If>
-      <Text role="header">Paired devices</Text>
-      <If when={devices()?.length === 0}><Text>No paired devices.</Text></If>
-      <Each of={devices() ?? []}>{device => <View class="gap-2">
-        <Text>{device().device_name} {device().connected ? "(connected)" : "(offline)"}</Text>
-        <Text>{device().device_id} {device().owner ?? ""}</Text>
+          <PanelAction tone="quiet" label="Hide pairing ticket" onPress={clearPairing} />
+        </PanelRow>
+      </PanelSection>}</If>
+      <PanelHeading level={2}>Paired devices</PanelHeading>
+      <If when={devices()?.length === 0}><PanelEmpty text="No paired devices." /></If>
+      <Each of={devices() ?? []}>{device => <PanelSection>
+        <Text class="text-sm text-foreground">{device().device_name} {device().connected ? "(connected)" : "(offline)"}</Text>
+        <Text class="text-xs text-muted-foreground">{device().device_id} {device().owner ?? ""}</Text>
         <If when={device().last_seen_at !== undefined && device().last_seen_at !== null}>{() =>
-          <Text>Last seen {new Date(device().last_seen_at!).toLocaleString()}</Text>}</If>
+          <Text class="text-xs text-muted-foreground">Last seen {new Date(device().last_seen_at!).toLocaleString()}</Text>}</If>
         <If when={device().connected_since !== undefined && device().connected_since !== null}>{() =>
-          <Text>Connected since {new Date(device().connected_since!).toLocaleString()}</Text>}</If>
-        <Button disabled={blocked()} onPress={() => confirmation.set({ type: "revoke", device: device() })}>
-          <Text>Revoke device {device().device_name}</Text>
-        </Button>
-      </View>}</Each>
-      <If when={confirmation() !== null}>{() => <View class="gap-2">
-        <Text>{confirmation()?.type === "rotate"
-          ? "Rotation disconnects every paired device, including this one if it is paired."
-          : "This device must pair again to reconnect."}</Text>
-        <SettingsRow>
-          <SettingsButton label="Cancel credential change" onPress={() => confirmation.set(null)} />
-          <SettingsButton label="Confirm credential change" tone="danger" disabled={blocked()} onPress={apply} />
-        </SettingsRow>
-      </View>}</If>
+          <Text class="text-xs text-muted-foreground">Connected since {new Date(device().connected_since!).toLocaleString()}</Text>}</If>
+        <PanelAction tone="danger" class="self-start" label={`Revoke device ${device().device_name}`} disabled={blocked()}
+          onPress={() => confirmation.set({ type: "revoke", device: device() })} />
+      </PanelSection>}</Each>
+      <If when={confirmation() !== null}>{() =>
+        <PanelDialog title={confirmation()?.type === "rotate" ? "Rotate Gateway token" : "Revoke device"}
+          cancel={{ label: "Cancel credential change", run: () => confirmation.set(null) }}
+          confirm={{ label: "Confirm credential change", tone: "danger", disabled: blocked(), run: apply }}>
+          <Text class="text-sm text-muted-foreground">{confirmation()?.type === "rotate"
+            ? "Rotation disconnects every paired device, including this one if it is paired."
+            : "This device must pair again to reconnect."}</Text>
+        </PanelDialog>}</If>
     </View>}</If>
   </View>;
 }

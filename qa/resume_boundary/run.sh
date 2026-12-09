@@ -20,6 +20,7 @@
 #   ./qa/resume_boundary/run.sh replay-original # attested admission, before original handler
 #   ./qa/resume_boundary/run.sh replay-claim    # after durable claim, before replay handler
 #   ./qa/resume_boundary/run.sh replay-entry    # after replay handler, before durable outcome
+#   ./qa/resume_boundary/run.sh replay-workspace # legacy workspace alias exists, so recovery must stop
 #
 # Why a real machine. `resume_coordinator.rs`'s unit tests and
 # `tests/resume_coordinator_integration.rs` both assert on the bytes
@@ -62,9 +63,17 @@ KEEP="${KEEP:-0}"
 
 GATEWAY_PORT="${GATEWAY_PORT:-18831}"
 MOCK_PORT="${MOCK_PORT:-18832}"
+# A fresh native Windows startup may still be initializing at 25 seconds.
+# Keep the polling deadline and the bootstrap process timeout in sync.
+READY_TIMEOUT_SECONDS="${QA_READY_TIMEOUT_SECONDS:-45}"
+if ! [[ "$READY_TIMEOUT_SECONDS" =~ ^[1-9][0-9]*$ ]]; then
+  echo 'QA_READY_TIMEOUT_SECONDS must be a positive integer' >&2
+  exit 64
+fi
+READY_POLLS=$((READY_TIMEOUT_SECONDS * 2))
 
 case "$STAGE" in
-  claims|denied|rewind|knobs|holes|parked|unanswered|ratchet|parallel|undecodable|attribute|tombstone|durable-receipt|replay-original|replay-claim|replay-entry|replay-denied|replay-withheld|replay-identity) ;;
+  claims|denied|rewind|knobs|holes|parked|unanswered|ratchet|parallel|undecodable|attribute|tombstone|durable-receipt|replay-original|replay-claim|replay-entry|replay-denied|replay-withheld|replay-identity|replay-workspace) ;;
   *) echo "unknown resume stage: $STAGE" >&2; exit 64 ;;
 esac
 
@@ -90,10 +99,10 @@ SERVER_PID=""
 say() { printf '\n=== %s ===\n' "$*"; }
 
 start_server() {
-  local replay_pause="${1:-}"
+  local replay_pause="${1:-}" attempt
   ALEPH_QA_REPLAY_PAUSE="$replay_pause" "$BIN" start >>"$QA_ROOT/server.log" 2>&1 &
   SERVER_PID=$!
-  for _ in $(seq 1 90); do
+  for ((attempt = 0; attempt < READY_POLLS; attempt++)); do
     curl -sf -o /dev/null "http://127.0.0.1:$GATEWAY_PORT/ready" 2>/dev/null && return 0
     kill -0 "$SERVER_PID" 2>/dev/null || { echo "server died on boot" >&2; tail -40 "$QA_ROOT/server.log" >&2; return 1; }
     sleep 0.5
@@ -215,12 +224,12 @@ say "generate a baseline config"
 # `no config generated at …`, which reads like a permissions or path problem;
 # the cause is one line further up the log. Binding the port this run already
 # owns makes the generation boot as isolated as the real one.
-timeout 25 "$BIN" --port "$GATEWAY_PORT" start >"$QA_ROOT/gen.log" 2>&1 &
+timeout "$READY_TIMEOUT_SECONDS" "$BIN" --port "$GATEWAY_PORT" start >"$QA_ROOT/gen.log" 2>&1 &
 GEN_PID=$!
 # Wait for the bootstrap server to finish initializing its databases before
 # stopping it. The config file is written before the security migration runs.
 gen_ready=0
-for _ in $(seq 1 50); do
+for ((attempt = 0; attempt < READY_POLLS; attempt++)); do
   if [ -f "$CONFIG" ] && curl -sf -o /dev/null "http://127.0.0.1:$GATEWAY_PORT/ready" 2>/dev/null; then
     gen_ready=1
     break
@@ -314,6 +323,7 @@ case "$STAGE" in
   tombstone)   FLOOR=32 ;;  # measured 2026-09-18 fix round 1 (7 bg, 1 bg-alive, 8 tomb still, 5 kill-tomb, 1 kill-sleep, 10 tomb exited)
   replay-original|replay-denied) FLOOR=25 ;;
   replay-withheld|replay-identity) FLOOR=26 ;;
+  replay-workspace) FLOOR=23 ;;
   replay-claim|replay-entry) FLOOR=34 ;;
   *)      FLOOR=0 ;;
 esac
@@ -334,6 +344,10 @@ case "$STAGE" in
       replay-withheld|replay-identity)
         drive replay change-admission "${STAGE#replay-}" || exit 1
         ;;
+      replay-workspace)
+        drive replay change-workspace || exit 1
+        node "$HERE/patch_r2.mjs" "$CONFIG" "$GATEWAY_PORT" "$MOCK_PORT" true "$BASH_POLICY" replay-allow || exit 1
+        ;;
       replay-claim|replay-entry)
         start_server "$STAGE" || exit 1
         "$BIN" resume --json "$(tr -d '\r' < "$SESSION_FILE")" >"$RECEIPT" 2>"$QA_ROOT/resume-held.err" &
@@ -350,9 +364,14 @@ case "$STAGE" in
     case "$STAGE" in replay-claim|replay-entry) expected="$STAGE" ;; esac
     for restart in 1 2; do
       start_server || exit 1
-      "$BIN" resume --json "$(tr -d '\r' < "$SESSION_FILE")" >"$RECEIPT" 2>"$QA_ROOT/resume-$restart.err"
+      if [ "$STAGE" != replay-workspace ] || [ "$restart" = 2 ]; then
+        "$BIN" resume --json "$(tr -d '\r' < "$SESSION_FILE")" >"$RECEIPT" 2>"$QA_ROOT/resume-$restart.err"
+      fi
       drive replay final "$expected" || RC=1
       hard_kill_server
+      if [ "$STAGE" = replay-workspace ] && [ "$restart" = 1 ]; then
+        node "$HERE/patch_r2.mjs" "$CONFIG" "$GATEWAY_PORT" "$MOCK_PORT" false "$BASH_POLICY" replay-allow || exit 1
+      fi
     done
     ;;
   claims)
