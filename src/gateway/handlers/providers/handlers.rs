@@ -1227,6 +1227,13 @@ pub async fn handle_catalog(
             None,
         );
 
+        let effective = chat_presets::get_merged_preset(entry.name, &preset_overrides);
+        let base_url = cfg
+            .and_then(|c| c.base_url.as_deref())
+            .or_else(|| effective.as_ref().map(|p| p.base_url.as_str()));
+        let protocol = cfg
+            .and_then(|c| c.protocol.as_deref())
+            .or_else(|| effective.as_ref().map(|p| p.protocol.as_str()));
         let mut roster = chat_presets::model_roster(
             entry.name,
             if models.is_empty() {
@@ -1248,18 +1255,12 @@ pub async fn handle_catalog(
                 .get(cfg_name)
                 .map(Vec::as_slice)
                 .unwrap_or_default(),
-            cfg.and_then(|c| c.base_url.as_deref()),
+            base_url,
+            protocol,
             cfg.map_or(&[], |c| c.model_defs.as_slice()),
         );
-        if let Some(effective) = chat_presets::get_merged_preset(entry.name, &preset_overrides) {
-            chat_presets::append_catalog_models(
-                &mut roster,
-                entry.name,
-                cfg.and_then(|c| c.base_url.as_deref())
-                    .or(Some(&effective.base_url)),
-                cfg.and_then(|c| c.protocol.as_deref())
-                    .or(Some(&effective.protocol)),
-            );
+        if effective.is_some() {
+            chat_presets::append_catalog_models(&mut roster, entry.name, base_url, protocol);
         }
 
         items.push(CatalogEntry {
@@ -1357,6 +1358,7 @@ pub async fn handle_catalog(
                 ModelSource::Configured,
                 discovered.get(name).map(Vec::as_slice).unwrap_or_default(),
                 cfg.base_url.as_deref(),
+                cfg.protocol.as_deref(),
                 &cfg.model_defs,
             ),
         });

@@ -339,6 +339,7 @@ pub fn model_ladder(name: &str, base: Vec<String>, operator_base_url: Option<&st
         ModelSource::Configured,
         &[],
         operator_base_url,
+        None,
         &[],
     )
     .into_iter()
@@ -375,11 +376,20 @@ pub fn model_roster(
     base_source: ModelSource,
     discovered: &[String],
     operator_base_url: Option<&str>,
+    protocol: Option<&str>,
     model_defs: &[crate::config::types::ModelDef],
 ) -> Vec<RosterModel> {
     let mut out: Vec<RosterModel> = Vec::with_capacity(base.len() + discovered.len() + 4);
     let push = |id, source, out: &mut Vec<RosterModel>| {
-        push_roster_model(out, name, id, source, operator_base_url, model_defs);
+        push_roster_model(
+            out,
+            name,
+            id,
+            source,
+            operator_base_url,
+            protocol,
+            model_defs,
+        );
     };
 
     for id in base {
@@ -419,6 +429,7 @@ pub(crate) fn append_catalog_models(
             model.to_owned(),
             ModelSource::PresetCatalog,
             base_url,
+            protocol,
             &[],
         );
     }
@@ -430,6 +441,7 @@ fn push_roster_model(
     id: String,
     source: ModelSource,
     base_url: Option<&str>,
+    protocol: Option<&str>,
     model_defs: &[crate::config::types::ModelDef],
 ) {
     if id.is_empty()
@@ -439,10 +451,11 @@ fn push_roster_model(
     {
         return;
     }
-    let record = crate::providers::model_catalog::ModelRecord::resolve(
+    let record = crate::providers::model_catalog::ModelRecord::resolve_with_protocol(
         provider,
         &id,
         base_url,
+        protocol,
         source,
         model_defs.iter().find(|def| def.id == id),
     );
@@ -452,6 +465,7 @@ fn push_roster_model(
         lifecycle: record.lifecycle,
         capabilities: record.capabilities,
         cost: record.cost,
+        cost_tiers: record.cost_tiers,
     });
 }
 
@@ -583,6 +597,7 @@ fn configured_model_def_reaches_preset_and_custom_rosters() {
             vec!["first-model".to_owned()],
             ModelSource::Configured,
             &["discovered-only-model".to_owned()],
+            None,
             None,
             std::slice::from_ref(&def),
         );
