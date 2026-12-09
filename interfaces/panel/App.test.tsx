@@ -10768,6 +10768,10 @@ test("Chat Design captures stay in the originating draft and send through image 
   const held = new Promise<void>((resolve) => { releaseCapture = resolve; });
   let attempts = 0;
   let canStartManaged = false;
+  let runtimeAvailable = false;
+  let redaction: "safe" | "pending" | null = "safe";
+  let viewerCount = 0;
+  let expireViewer = false;
   const { handlers } = chatGateway({
     "commands.list": () => ({ commands: [
       { name: "design", mode_action: { kind: "set", id: "design" } },
@@ -10788,10 +10792,20 @@ test("Chat Design captures stay in the originating draft and send through image 
       switch (operation.action) {
         case "list": return {
           managed_launch_supported: canStartManaged,
-          resources: canStartManaged ? [{ resource_id: "prototype", redaction: "safe", revision: 1 }] : [],
+          runtime_available: runtimeAvailable,
+          resources: runtimeAvailable && redaction ? [{ resource_id: "prototype", redaction, revision: 1 }] : [],
         };
-        case "open": return { viewer_id: "viewer" };
-        case "frame": return { frame: encoded };
+        case "decide":
+          expect(operation.request).toEqual({ resource_id: "prototype", expected_revision: 1, decision: "safe" });
+          redaction = "safe";
+          return { updated: true };
+        case "open": return { viewer_id: `viewer-${++viewerCount}` };
+        case "frame":
+          if (expireViewer) {
+            expireViewer = false;
+            return new FixtureRefusal("Preview changed", -32033);
+          }
+          return { frame: encoded };
         case "close": return { closed: true };
         case "capture":
           expect(operation.request).toMatchObject({ resource_id: "prototype", frame: tuple });
@@ -10818,9 +10832,35 @@ test("Chat Design captures stay in the originating draft and send through image 
   };
   await app.press("Prototype preview");
   await app.waitFor("This platform cannot start managed prototypes.");
-  await app.press("Close preview");
   canStartManaged = true;
+  await app.press("Refresh preview");
+  await app.waitFor("The prototype preview runtime is unavailable.");
+  runtimeAvailable = true;
+  await app.press("Close preview");
   await openPreview();
+  expireViewer = true;
+  const opened = viewerCount;
+  await app.press("Refresh preview");
+  await app.waitFor("id:design-preview-frame");
+  expect(viewerCount).toBe(opened + 1);
+  redaction = "pending";
+  await app.press("Refresh preview");
+  await app.waitFor("Confirm preview is safe to display");
+  expect(app.shows("id:design-preview-frame")).toBe(false);
+  expect(viewerCount).toBe(opened + 1);
+  await app.press("Confirm preview is safe to display");
+  await app.waitFor("Open preview 1");
+  await app.press("Open preview 1");
+  await app.waitFor("id:design-preview-frame");
+  redaction = null;
+  await app.press("Refresh preview");
+  await app.waitFor("This conversation has no managed prototype preview.");
+  expect(app.shows("id:design-preview-frame")).toBe(false);
+  redaction = "safe";
+  await app.press("Refresh preview");
+  await app.waitFor("Open preview 1");
+  await app.press("Open preview 1");
+  await app.waitFor("id:design-preview-frame");
   const firstPick = app.press("id:design-preview-frame");
   try {
     await started;
