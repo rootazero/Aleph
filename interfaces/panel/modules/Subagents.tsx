@@ -2,9 +2,12 @@
 // Sessions list names it. A group's session opens in Sessions with that
 // conversation selected.
 import { cleanup, computed, effect, Scroll, signal, Text, token, View, type ViewRef } from "nsh";
-import { Button, Progress, Radio, RadioGroup } from "nsh/base";
+import { Progress } from "nsh/base";
 import { PanelModel } from "aleph/panel";
-import { PANEL_CARD, PANEL_PAGE_BODY, NavigationRow, PanelAction, PanelHeader, PanelListDetail, PanelStatus } from "../shell/panelLook";
+import {
+  PANEL_PAGE_BODY, NavigationRow, PanelAction, PanelEmpty, PanelHeader, PanelListDetail, PanelRadio, PanelRadioGroup,
+  PanelSection, PanelStatus
+} from "../ui";
 import { type PanelSdk, RpcError } from "../shell/sdk";
 import { type SessionRow, title } from "./Sessions";
 
@@ -410,27 +413,27 @@ export function Subagents(props: { sdk: PanelSdk; chinese?: () => boolean; compa
   return (
     <View class={PANEL_PAGE_BODY}>
       <PanelHeader title={t("Subagents", "子 Agent")}>
-        <PanelAction onPress={() => void refresh()}><Text>{t("Refresh subagents", "刷新子 Agent")}</Text></PanelAction>
+        <PanelAction onPress={() => void refresh()} label={t("Refresh subagents", "刷新子 Agent")} />
       </PanelHeader>
       <Text class="text-sm text-muted-foreground">{t("Counts cover all visible agents in each session.", "统计涵盖每个会话中所有有权查看的 Agent。")}</Text>
-      <RadioGroup accessibilityLabel={t("Filter subagents", "筛选子 Agent")} class="flex-row flex-wrap gap-2">
+      <PanelRadioGroup label={t("Filter subagents", "筛选子 Agent")} axis="horizontal">
         <Each of={filters} key={(option) => option.value}>
-          {(option) => <Radio checked={filter() === option().value} accessibilityLabel={t(option().label, option().zh)}
-            onChange={({ checked }) => { if (checked) filter.set(option().value); }}><Text>{t(option().label, option().zh)}</Text></Radio>}
+          {(option) => <PanelRadio label={t(option().label, option().zh)} checked={filter() === option().value}
+            choose={() => filter.set(option().value)} />}
         </Each>
-      </RadioGroup>
-      <RadioGroup accessibilityLabel={t("Sort subagents", "排序子 Agent")} class="flex-row flex-wrap gap-2">
+      </PanelRadioGroup>
+      <PanelRadioGroup label={t("Sort subagents", "排序子 Agent")} axis="horizontal">
         <Each of={sorts} key={(option) => option.value}>
-          {(option) => <Radio checked={sort() === option().value} accessibilityLabel={t(option().label, option().zh)}
-            onChange={({ checked }) => { if (checked) sort.set(option().value); }}><Text>{t(option().label, option().zh)}</Text></Radio>}
+          {(option) => <PanelRadio label={t(option().label, option().zh)} checked={sort() === option().value}
+            choose={() => sort.set(option().value)} />}
         </Each>
-      </RadioGroup>
+      </PanelRadioGroup>
       <If when={loading()}><PanelStatus message={t("Loading subagents…", "正在加载子 Agent…")} /></If>
       <If when={error() ?? (nodes() !== null && snapshot() === null ? t("Subagents could not be loaded.", "无法加载子 Agent。") : null)}>
         {(message) => <PanelStatus message={message()} error />}
       </If>
       <If when={sessionsHidden()}>
-        <Text class="text-destructive">{t("The Dashboard session directory is unavailable.", "暂时无法打开仪表盘的会话目录。")}</Text>
+        <PanelStatus error message={t("The Dashboard session directory is unavailable.", "暂时无法打开仪表盘的会话目录。")} />
       </If>
       <PanelListDetail id="subagents" compact={props.compact} selected={() => selectedBranch() !== null}
         detailLabel={t("Subagent details", "子 Agent 详情")} backLabel={t("Back to subagents", "返回子 Agent 列表")}
@@ -438,21 +441,21 @@ export function Subagents(props: { sdk: PanelSdk; chinese?: () => boolean; compa
         list={() => <Scroll class="min-h-0 flex-1" scrollbar>
         <View class="gap-3">
           <If when={allSessions()}>{(summary) => <SubagentSummary summary={summary} t={t} allSessions />}</If>
-          <If when={snapshot()?.length === 0}><Text class="text-muted-foreground">
-            {filter() === "all" ? t("No subagents in visible sessions.", "可见会话中没有子 Agent。") : t("No subagents match this filter.", "没有符合筛选条件的子 Agent。")}
-          </Text></If>
+          <If when={snapshot()?.length === 0}>
+            <PanelEmpty text={filter() === "all" ? t("No subagents in visible sessions.", "可见会话中没有子 Agent。") : t("No subagents match this filter.", "没有符合筛选条件的子 Agent。")} />
+          </If>
           <Each of={snapshot() ?? []} key={(tree) => tree.session}>
-            {(tree) => <View class={`${PANEL_CARD} gap-2 p-3`}>
-              <Button class="justify-start rounded p-1 active:bg-muted"
+            {(tree) => <PanelSection>
+              <PanelAction tone="quiet" class="justify-start self-start"
                 accessibilityLabel={t(`Show ${sessionName(tree().session)} in Sessions`, `在会话中打开 ${sessionName(tree().session)}`)}
                 onPress={() => sessionsHidden.set(!sdk.navigate("aleph:overview", { section: "sessions", session_key: tree().session }))}>
-                <Text class="font-semibold text-foreground">{sessionName(tree().session)}</Text>
-              </Button>
+                <Text class="text-sm font-semibold text-foreground">{sessionName(tree().session)}</Text>
+              </PanelAction>
               <SubagentSummary summary={() => tree().summary} t={t} />
               <Each of={tree().roots} key={(root) => root.node.node_id}>
                 {(root) => <SubagentBranch branch={root} session={tree().session} controls={controls} />}
               </Each>
-            </View>}
+            </PanelSection>}
           </Each>
         </View>
       </Scroll>}

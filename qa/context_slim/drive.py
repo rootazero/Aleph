@@ -15,8 +15,11 @@ so the phase first proves the reasoning is there.
 Usage:  drive.py WS_URL DB PHASE REQUEST_LOG [ARM] [SERVER_LOG_DIR]
 """
 import asyncio
+import hashlib
 import json
 import os
+from pathlib import Path
+import sqlite3
 import sys
 import time
 
@@ -41,6 +44,28 @@ def server_log_line(needle):
                     return line
     return ""
 NEEDLE = "QA_NEEDLE_LINE"
+
+
+async def read_saved_tail(ws, call_id, key, offset, request_id):
+    reply, _ = await call(ws, request_id, "trace.tool_output", {
+        "session_key": key,
+        "tool_call_id": call_id,
+        "offset": offset,
+        "limit": 512,
+    })
+    page = reply.get("result") or {}
+    return page.get("source") == "persisted" and NEEDLE in page.get("text", ""), reply
+
+
+async def overflow_restart():
+    saved = json.loads(Path(LOG).with_name("trace-recovery.json").read_text())
+    async with websockets.connect(URL, max_size=None) as ws:
+        await connect(ws, "qa-context-slim")
+        ok, reply = await read_saved_tail(ws, saved["call_id"], saved["key"], saved["offset"], 2)
+        check(ok, "the authenticated trace reader retrieved the saved tail after restart",
+              json.dumps(reply.get("error")))
+
+
 WARNING = "server_context_editing is enabled but"
 CHANNEL = "gui:qa-context-slim"
 rc = 0
@@ -79,10 +104,12 @@ async def connect(ws, name):
     return reply
 
 
-async def send(ws, rid, message, session_key=None):
+async def send(ws, rid, message, session_key=None, *, attachments=None):
     params = {"message": message, "channel": CHANNEL}
     if session_key:
         params["session_key"] = session_key
+    if attachments:
+        params["attachments"] = attachments
     reply, frames = await call(ws, rid, "chat.send", params)
     if "error" in reply:
         print(f"  chat.send rejected: {json.dumps(reply['error'])[:300]}")
@@ -211,7 +238,7 @@ async def carve():
           f"{carved.count('stream.reasoning')} reasoning frame(s)")
 
 
-async def ingress(breakdown):
+async def ingress(breakdown, overflow=False):
     async with websockets.connect(URL, max_size=None) as ws:
         await connect(ws, "qa-context-slim")
         key, _ = await send(ws, 2, "QA ingress: run the big command")
@@ -229,13 +256,49 @@ async def ingress(breakdown):
         if not check(bash is not None, "a bash tool_result reached the model"):
             return
         first, text = bash
+        if overflow:
+            check("[Full output persisted: " in text,
+                  "the trace reader still has the saved output marker")
+            check("no tool recovery route" in text, "the model sees why recovery is unavailable")
+            check("file_read" not in text and "ctx_search" not in text,
+                  "the result advertises no unavailable tools")
+            root = Path(os.environ["ALEPH_HOME"]) / "data" / "tool_results"
+            blobs = list(root.rglob("*_bash.txt"))
+            if not check(len(blobs) == 1, "one original is in the result store"):
+                return
+            offset = blobs[0].read_bytes().find(NEEDLE.encode())
+            if not check(offset >= 0, "the saved original contains the needle"):
+                return
+            tool_call_id = blobs[0].name.removesuffix("_bash.txt")
+            ok, reply = await read_saved_tail(ws, tool_call_id, key, offset, 9)
+            check(ok, "the authenticated trace reader retrieved the saved tail",
+                  json.dumps(reply.get("error")))
+            if ok:
+                Path(LOG).with_name("trace-recovery.json").write_text(json.dumps({
+                    "call_id": tool_call_id, "key": key, "offset": offset,
+                }))
+            created, _ = await call(ws, 10, "session.create", {"name": "main"})
+            foreign_key = (created.get("result") or {}).get("session_key")
+            if not check(foreign_key and foreign_key != key, "a distinct session was created"):
+                return
+            foreign, _ = await call(ws, 11, "trace.tool_output", {
+                "session_key": foreign_key,
+                "tool_call_id": tool_call_id,
+                "offset": offset,
+                "limit": 512,
+            })
+            check("error" in foreign and NEEDLE not in json.dumps(foreign),
+                  "trace cannot retrieve the call through another session", str(foreign))
+            return
         check("[Full output persisted: " in text, "the model-facing result is the persist marker",
               text[:160].replace("\n", " | "))
         check(NEEDLE not in text and "59999" not in text,
               "the body stayed on disk (no needle, no tail of the seq output)")
         named = [t for t in ("ctx_search", "file_read") if t in text]
         callable_ = tool_names(first["body"])
-        check(bool(named), "the footer names a retrieval tool", f"{named}")
+        expected_tool = "ctx_search"
+        check(expected_tool in named,
+              "the footer names retrieval supported for this source", str(named))
         check(all(t in callable_ for t in named),
               "every tool the footer names is in this request's tool list",
               f"named {named}; tools include ctx_search={('ctx_search' in callable_)}, "
@@ -247,12 +310,12 @@ async def ingress(breakdown):
               "no later request carries the offloaded body", f"{len(later)} later request(s)")
         hit = next(
             (t for r in reqs for (name, t) in anthropic_tool_results(r["body"])
-             if name == "ctx_search"),
+             if name == expected_tool),
             None,
         )
-        check(hit is not None, "ctx_search ran")
+        check(hit is not None, f"{expected_tool} ran")
         check(hit is not None and NEEDLE in hit,
-              "ctx_search returned a section BODY from the persisted original",
+              f"{expected_tool} returned the needle from the persisted original",
               (hit or "")[:200].replace("\n", " | "))
 
         if breakdown:
@@ -376,6 +439,217 @@ async def firstparty():
               said.strip()[:200])
 
 
+def seed_footprint():
+    with sqlite3.connect(f"file:{DB}?mode=ro", uri=True) as conn:
+        return conn.execute(
+            "select count(*), coalesce(sum(length(cast(payload_json as blob))), 0) "
+            "from session_events"
+        ).fetchone()
+
+
+def gateway_peak_rss_kib():
+    pid = os.environ.get("QA_SERVER_PID")
+    if pid:
+        status = Path(f"/proc/{pid}/status")
+        if status.exists():
+            for line in status.read_text().splitlines():
+                if line.startswith("VmHWM:"):
+                    return int(line.split()[1])
+    return None
+
+
+async def history():
+    """Measure receipt of a real model request after a deterministic replay."""
+    payload = ("上下文重放. Rust `const ITEMS: [usize; 3] = [1, 2, 3];`\n" * 60).rstrip()
+    turns = int(os.environ.get("QA_HISTORY_TURNS", "12"))
+    assert turns > 0
+    image = None
+    if os.environ.get("QA_HISTORY_IMAGE") == "1":
+        image = {"name": "pixel.png", "mime_type": "image/png", "data": (
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jvlkAAAAASUVORK5CYII="
+        )}
+    started = []
+    async with websockets.connect(URL, max_size=None) as ws:
+        await connect(ws, "qa-context-history")
+        key = None
+        for turn in range(turns + 1):
+            marker = f"QA history turn {turn:03d}:"
+            if turn == turns:
+                seed_rows, seed_payload_bytes = seed_footprint()
+            started.append(time.monotonic_ns())
+            key, _ = await send(ws, 2 + turn, f"{marker}\n{payload}", key,
+                                attachments=[image] if image and turn == 1 else None)
+            if not check(key, f"history turn {turn} accepted"):
+                return
+            ok, runs = await wait_runs(turn + 1)
+            if not check(ok, f"history turn {turn} completed", str(len(runs))):
+                return
+    all_requests = requests()
+    payloads = [r for r in all_requests if r["body"].get("tools")]
+    matching = [r for r in payloads if marker in json.dumps(r["body"]["messages"], ensure_ascii=False)]
+    if not check(len(payloads) == turns + 1 and len(matching) == 1,
+                 "exactly one model request per user turn", str(len(payloads))):
+        return
+    req = matching[0]
+    messages = json.dumps(req["body"]["messages"], ensure_ascii=False, sort_keys=True)
+    if not check(all(f"QA history turn {i:03d}:" in messages for i in range(turns + 1)),
+                 "provider received all history markers"):
+        return
+    if image:
+        image_sources = [block.get("source") for message in req["body"]["messages"]
+                         for block in message["content"] if isinstance(block, dict)
+                         and block.get("type") == "image"]
+        check(image_sources == [{"type": "base64", "media_type": "image/png", "data": image["data"]}],
+              "provider replay contains the exact image bytes once")
+    summarizer_system = "You are a precise summarizer."
+    summaries = [r["body"]["messages"] for r in all_requests
+                 if summarizer_system in json.dumps(r["body"].get("system"))]
+    if os.environ.get("QA_HISTORY_MEMORY") == "off":
+        check(not summaries, "no background summarizer calls in the isolated arm", str(len(summaries)))
+    escaped_home = json.dumps(os.environ["ALEPH_HOME"], ensure_ascii=False)[1:-1]
+
+    def request_digest(body, *, normalize_home):
+        serialized = json.dumps(body, ensure_ascii=False, sort_keys=True)
+        if normalize_home:
+            serialized = serialized.replace(escaped_home, "<QA_ALEPH_HOME>")
+        return hashlib.sha256(serialized.encode()).hexdigest()
+
+    sample = {
+        "history_turns": turns,
+        "request_ms": (req["received_ns"] - started[-1]) / 1e6,
+        "cold_request_ms": (payloads[0]["received_ns"] - started[0]) / 1e6,
+        "request_windows_ns": list(zip(started, [item["received_ns"] for item in payloads])),
+        "request_bytes": req["body_bytes"],
+        "message_bytes": len(messages.encode()),
+        "message_sha256": hashlib.sha256(messages.encode()).hexdigest(),
+        "raw_request_sha256": request_digest(req["body"], normalize_home=False),
+        "request_sha256": request_digest(req["body"], normalize_home=True),
+        "request_digests": [request_digest(item["body"], normalize_home=True) for item in payloads],
+        "auxiliary_requests": len(all_requests) - len(payloads),
+        "summarizer_requests": len(summaries),
+        "unique_summarizer_prompts": len({json.dumps(msgs, sort_keys=True) for msgs in summaries}),
+        "seed_rows": seed_rows,
+        "seed_payload_bytes": seed_payload_bytes,
+        "gateway_peak_rss_kib": gateway_peak_rss_kib(),
+    }
+    print("QA_HISTORY_SAMPLE", json.dumps(sample, sort_keys=True))
+
+
+async def fold():
+    """Fold two live spans, leaving the second tail available for a restart."""
+    payload = ("Context fold fixture. Rust `const ITEMS: [usize; 3] = [1, 2, 3];`\n" * 80).rstrip()
+    results = []
+    async with websockets.connect(URL, max_size=None) as ws:
+        await connect(ws, "qa-context-fold")
+        key = None
+        for turn in range(12):
+            key, _ = await send(ws, 10 + turn, f"QA history turn {turn:03d}:\n{payload}", key)
+            if not check(key, f"fold seed turn {turn} accepted"):
+                return
+            ok, _ = await wait_runs(turn + 1)
+            if not check(ok, f"fold seed turn {turn} completed"):
+                return
+            if turn in (5, 11):
+                reply, _ = await call(ws, 30 + turn, "session.compact", {"session_key": key})
+                result = reply.get("result", {})
+                if not check(result.get("compacted", 0) > 0 and result.get("tokens_saved", 0) > 0,
+                             f"manual fold after turn {turn} committed and removed tokens", str(reply)[:700]):
+                    return
+                results.append(result)
+        reply, _ = await call(ws, 50, "diagnostics.run", {"only": ["core/fold-economics"]})
+    slog = SessionLog(DB)
+    folds = slog.payloads("fold_recorded")
+    check(len(slog.sessions()) == 1 and len(folds) == 2
+          and len(slog.rows("compaction_performed")) == 2,
+          "both fold records and checkpoints are committed", str(folds))
+    finding = next(iter(reply.get("result", {}).get("findings", [])), {})
+    check(finding.get("check_id") == "core/fold-economics"
+          and "No folds to judge" not in finding.get("title", ""),
+          "fold diagnostics recognize committed folds", str(finding)[:600])
+    requests_with_tools = [r["body"]["messages"] for r in requests() if r["body"].get("tools")]
+    check(len(requests_with_tools) == 12 and all(
+        "QA history turn 000:" not in json.dumps(messages, ensure_ascii=False)
+        for messages in requests_with_tools[6:]
+    ), "retired transcript stays out of all six requests after the first fold")
+    seeded_texts = [row.get("content", {}).get("text", "") for row in slog.payloads("user_message")]
+    seed_count = sum(text.startswith("QA history turn ") for text in seeded_texts)
+    check(seed_count == 12, "each user turn was durably imported exactly once", str(seed_count))
+    Path(LOG).with_name("fold-evidence.json").write_text(json.dumps({
+        "session_key": key, "folds": folds, "results": results, "diagnostics": finding,
+        "model_message_counts": [len(messages) for messages in requests_with_tools],
+        "seed_count": seed_count,
+    }, indent=2) + "\n")
+
+
+async def fold_restart():
+    evidence = json.loads(Path(LOG).with_name("fold-evidence.json").read_text())
+    key = evidence["session_key"]
+    marker = "QA history turn 012:"
+    async with websockets.connect(URL, max_size=None) as ws:
+        await connect(ws, "qa-context-fold-restart")
+        resumed, _ = await send(ws, 2, f"{marker} Reopen the folded session.", key)
+        if not check(resumed == key, "reopened the original session"):
+            return
+        ok, _ = await wait_runs(13)
+        if not check(ok, "the reopened run completed"):
+            return
+    payloads = [r["body"] for r in requests() if r["body"].get("tools")]
+    messages = json.dumps(payloads[-1]["messages"], ensure_ascii=False, sort_keys=True)
+    check(marker in messages and "QA reply 011." in messages
+          and "QA history turn 000:" not in messages,
+          "provider receives the new task and protected tail, with the old span folded")
+    check(evidence["results"][-1]["summary"] in messages,
+          "provider receives the latest committed summary")
+    evidence["reopened_request_message_sha256"] = hashlib.sha256(messages.encode()).hexdigest()
+    Path(LOG).with_name("fold-evidence.json").write_text(json.dumps(evidence, indent=2) + "\n")
+
+
+async def usage():
+    """Verify provider cache fields from SSE through durable traces and doctor."""
+    zeros = os.environ.get("QA_USAGE_ZERO_READS") == "1"
+    read_case, read_count = ("zero", 10) if zeros else ("read", 6)
+    cases = [read_case] * read_count + ["creation"] * 5 + ["unreported"]
+    async with websockets.connect(URL, max_size=None) as ws:
+        await connect(ws, "qa-context-usage")
+        key = None
+        for turn, case in enumerate(cases, 1):
+            key, _ = await send(ws, turn + 1, f"QA usage {case}: case {turn}.", key)
+            if not check(key, f"usage case {turn} accepted"):
+                return
+            ok, _ = await wait_runs(turn)
+            if not check(ok, f"usage case {turn} settled"):
+                return
+        reply, _ = await call(ws, 20, "diagnostics.run", {
+            "only": ["core/cache-hit-rate", "core/fold-economics"],
+        })
+    findings = {item["check_id"]: item for item in reply.get("result", {}).get("findings", [])}
+    trace_db = Path(DB).with_name("state.db")
+    with sqlite3.connect(f"file:{trace_db}?mode=ro", uri=True) as conn:
+        observed = [json.loads(row[0]) for row in conn.execute(
+            "select event_json from task_traces where event_kind = 'provider_usage' order by id"
+        )]
+    totals = [(r["input_tokens"], r["output_tokens"], r["cache_read_tokens"],
+               r["cache_creation_tokens"]) for r in observed]
+    read_tokens = 0 if zeros else 150
+    check(totals == [(50, 12, read_tokens, None)] * read_count + [(50, 12, None, 150)] * 5,
+          "durable usage preserves cache writes, observed reads, and absent usage", str(totals))
+    cache = findings.get("core/cache-hit-rate", {})
+    if zeros:
+        check(cache.get("severity") == "warning" and "0%" in cache.get("title", "")
+              and cache.get("detail", "").startswith("across 10 cache-reporting calls"),
+              "cache diagnostics include explicit zero without a write count", str(cache))
+    else:
+        check(cache.get("title") == "Not enough cache-active calls"
+              and cache.get("detail", "").startswith("6 cache-reporting call(s)"),
+              "cache diagnostics count only observed reads in the measured rate", str(cache))
+    folds = findings.get("core/fold-economics", {})
+    check(folds.get("title") == "No folds to judge in the last 24h",
+          "fold diagnostics find no measured folds in this fixture", str(folds))
+    Path(LOG).with_name("usage-evidence.json").write_text(json.dumps({
+        "traces": observed, "diagnostics": reply,
+    }, indent=2) + "\n")
+
+
 def main():
     if PHASE == "replay":
         asyncio.run(replay())
@@ -383,6 +657,10 @@ def main():
         asyncio.run(carve())
     elif PHASE == "ingress":
         asyncio.run(ingress(None))
+    elif PHASE == "overflow":
+        asyncio.run(ingress(None, overflow=True))
+    elif PHASE == "overflow-restart":
+        asyncio.run(overflow_restart())
     elif PHASE == "breakdown":
         asyncio.run(ingress("present"))
     elif PHASE == "optout":
@@ -391,6 +669,14 @@ def main():
         asyncio.run(gate())
     elif PHASE == "firstparty":
         asyncio.run(firstparty())
+    elif PHASE == "history":
+        asyncio.run(history())
+    elif PHASE == "fold":
+        asyncio.run(fold())
+    elif PHASE == "fold-restart":
+        asyncio.run(fold_restart())
+    elif PHASE == "usage":
+        asyncio.run(usage())
     print(f"\n{PHASE}{'/' + ARM if ARM else ''}: {'PASS' if rc == 0 else 'FAIL'}")
     sys.exit(rc)
 

@@ -60,6 +60,8 @@ pub enum ContextOwner {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreflightOutcome {
+    /// True when no stage was allowed to rewrite the prompt.
+    pub(crate) prompt_unchanged: bool,
     pub tokens_freed: usize,
     pub owner: ContextOwner,
     pub degraded: Option<DegradedReason>,
@@ -272,14 +274,18 @@ impl ContextFabric {
             .filter(|(_, _, mode)| *mode == ContextCapabilityMode::Observer)
             .map(|(key, _, _)| key.clone())
             .collect::<Vec<_>>();
-        if self.preflight.external_cut(messages, pressure, fresh_tail) == 0 {
-            let original = messages.clone();
+        let prompt_unchanged = self.preflight.below_preventive_band(pressure);
+        if prompt_unchanged || self.preflight.external_cut(messages, pressure, fresh_tail) == 0 {
+            let original = (!prompt_unchanged).then(|| messages.clone());
             self.run_native(cancel, self.preflight.run(messages, pressure, fresh_tail))
                 .await?;
-            let tokens_freed = freed_tokens(&original, messages);
+            let tokens_freed = original
+                .as_ref()
+                .map_or(0, |before| freed_tokens(before, messages));
             self.notify_lifecycle(ContextLifecycleEvent::AfterPreflight, caller, cancel)
                 .await;
             return Ok(PreflightOutcome {
+                prompt_unchanged,
                 tokens_freed,
                 owner: ContextOwner::Builtin,
                 degraded: None,
@@ -384,6 +390,7 @@ impl ContextFabric {
         self.notify_lifecycle(ContextLifecycleEvent::AfterPreflight, caller, cancel)
             .await;
         Ok(PreflightOutcome {
+            prompt_unchanged: false,
             tokens_freed,
             owner,
             degraded,

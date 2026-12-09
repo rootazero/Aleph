@@ -1,6 +1,6 @@
 import { cleanup, Scroll, signal, Text, View } from "nsh";
 import { Progress } from "nsh/base";
-import { PANEL_CARD, PANEL_PAGE_BODY, PanelAction, PanelHeader } from "../shell/panelLook";
+import { PANEL_PAGE_BODY, PanelAction, PanelEmpty, PanelHeader, PanelSection, PanelStatus } from "../ui";
 import { type PanelSdk, RpcError } from "../shell/sdk";
 
 const STATUS = {
@@ -142,15 +142,15 @@ export function Runtimes(props: { sdk: PanelSdk; chinese?: () => boolean }) {
 
   return <>
     <PanelHeader title={t("Runtimes", "运行时")}>
-      <PanelAction onPress={() => void load("runtimes.refresh")} disabled={pending()}><Text>{t("Rescan runtimes", "重新扫描运行时")}</Text></PanelAction>
+      <PanelAction onPress={() => void load("runtimes.refresh")} disabled={pending()} label={t("Rescan runtimes", "重新扫描运行时")} />
     </PanelHeader>
     <View class={PANEL_PAGE_BODY}>
-      <Text class="text-muted-foreground">{t("View the language runtimes and command-line tools available to Aleph. Install missing components here.", "查看 Aleph 可用的语言运行时和命令行工具，并安装缺失组件。")}</Text>
-      <If when={pending()}><Text class="text-muted-foreground">{t("Checking runtimes…", "正在检查运行时…")}</Text></If>
-      <If when={failure()}><Text class="text-destructive">{failure()}</Text></If>
+      <Text class="text-sm text-muted-foreground">{t("View the language runtimes and command-line tools available to Aleph. Install missing components here.", "查看 Aleph 可用的语言运行时和命令行工具，并安装缺失组件。")}</Text>
+      <If when={pending()}><PanelStatus message={t("Checking runtimes…", "正在检查运行时…")} /></If>
+      <If when={failure()}>{(message) => <PanelStatus error message={message()} />}</If>
       <Scroll class="min-h-0 flex-1" scrollbar>
         <View class="gap-2">
-          <If when={rows()?.length === 0}><Text class="text-muted-foreground">{t("No runtimes listed by the Gateway.", "Gateway 未列出运行时。")}</Text></If>
+          <If when={rows()?.length === 0}><PanelEmpty text={t("No runtimes listed by the Gateway.", "Gateway 未列出运行时。")} /></If>
           <Each of={rows() ?? []} key={(runtime) => runtime.name}>
             {(runtime) => {
               const state = () => installs().get(runtime().name);
@@ -166,7 +166,7 @@ export function Runtimes(props: { sdk: PanelSdk; chinese?: () => boolean }) {
                 const operation = state();
                 return operation && "detail" in operation ? operation.detail : undefined;
               };
-              return <View class={`${PANEL_CARD} gap-2 p-3`}>
+              return <PanelSection>
                 <View class="flex-row flex-wrap items-start justify-between gap-2">
                   <View class="min-w-0 flex-1 flex-row items-start gap-2">
                     <View accessibilityElementsHidden={true}>
@@ -174,8 +174,8 @@ export function Runtimes(props: { sdk: PanelSdk; chinese?: () => boolean }) {
                     </View>
                     <View class="min-w-0 flex-1 gap-1">
                       <View class="flex-row flex-wrap items-baseline gap-2">
-                        <Text class="font-semibold text-foreground">{runtime().name}</Text>
-                        <If when={runtime().version}>{(version) => <Text class="text-xs text-muted-foreground">{version()}</Text>}</If>
+                        <Text class="text-sm font-semibold text-foreground">{runtime().name}</Text>
+                        <If when={runtime().version}>{(version) => <Text class="text-xs tabular-nums text-muted-foreground">{version()}</Text>}</If>
                       </View>
                       <Text class={`text-sm ${status()?.color ?? "text-foreground"}`}>{t(status()?.en ?? runtime().status, status()?.zh ?? runtime().status)}</Text>
                       <If when={runtime().bin_path}>{(path) => <Text class="font-mono text-xs text-muted-foreground">{path()}</Text>}</If>
@@ -184,19 +184,18 @@ export function Runtimes(props: { sdk: PanelSdk; chinese?: () => boolean }) {
                     </View>
                   </View>
                   <If when={runtime().status === "missing" && runtime().supported_on_current_os}>
-                    <PanelAction disabled={installing() || pending()} onPress={() => void install(runtime().name)}>
-                      <Text>{installing() ? installationLabel() : t(`Install ${runtime().name}`, `安装 ${runtime().name}`)}</Text>
-                    </PanelAction>
+                    <PanelAction tone="primary" disabled={installing() || pending()} onPress={() => void install(runtime().name)}
+                      label={installing() ? installationLabel() : t(`Install ${runtime().name}`, `安装 ${runtime().name}`)} />
                   </If>
                 </View>
                 <If when={runtime().status === "missing" && !runtime().supported_on_current_os}>
-                  <Text class="text-muted-foreground">{t("Manual installation required. Automatic installation is unavailable on this Gateway.", "需要手动安装。此 Gateway 不支持自动安装。")}</Text>
+                  <Text class="text-sm text-muted-foreground">{t("Manual installation required. Automatic installation is unavailable on this Gateway.", "需要手动安装。此 Gateway 不支持自动安装。")}</Text>
                 </If>
                 <If when={installing() && runtime().supported_on_current_os}>
                   <Progress value={0} indeterminate accessibilityLabel={installationLabel()} />
                 </If>
-                <If when={detail()}>{(message) => <Text class="text-destructive">{message()}</Text>}</If>
-              </View>;
+                <If when={detail()}>{(message) => <PanelStatus error message={message()} />}</If>
+              </PanelSection>;
             }}
           </Each>
         </View>

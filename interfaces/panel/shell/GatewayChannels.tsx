@@ -1,6 +1,4 @@
-import { SettingsButton, SettingsInput } from "./SettingsControls";
 import { cleanup, Image, openUrl, signal, Text, View, windowSize } from "nsh";
-import { AlertDialog, Button, Switch } from "nsh/base";
 import { PanelModel } from "aleph/panel";
 import { newIdempotencyKey } from "../modules/chatIdempotency";
 import { CapabilityActivation, type CapabilitySettingsModel } from "./CapabilityActivation";
@@ -9,10 +7,12 @@ import { channelFieldHelp } from "./channelFieldHelp";
 import { ChannelAgentBinding } from "./ChannelAgentBinding";
 import { ChannelPairingSettings } from "./ChannelPairingSettings";
 import { DiscordChannelSettings } from "./DiscordChannelSettings";
-import { PANEL_CARD, PANEL_CONTENT, PANEL_HEADING, PANEL_NAVIGATION, SidebarAction, SidebarLabel } from "./panelLook";
-import { SettingsSelect } from "./SettingsSelect";
 import type { SettingsSection } from "./settingsSections";
 import { HOST_UNAVAILABLE, RpcError, type PanelSdk } from "./sdk";
+import {
+  NavigationRow, PANEL_CONTENT, PANEL_NAVIGATION, PanelAction, PanelDialog, PanelEmpty, PanelHeading, PanelInput, PanelMeta,
+  PanelSection, PanelSelect, PanelStatus, PanelSwitch,
+} from "../ui";
 
 type Field = {
   key: string;
@@ -31,7 +31,6 @@ type Channel = { id: string; name: string; channel_type: string; status: string;
 type Config = Record<string, unknown>;
 type Draft = Record<string, string>;
 
-const card = `gap-3 p-4 ${PANEL_CARD}`;
 const splitTags = (value: string) => value.split(/[\n,]/).map(item => item.trim()).filter(Boolean);
 
 function PlatformIcon(props: { platform: Platform }) {
@@ -72,6 +71,8 @@ export function GatewayChannels(props: {
   const status = signal("");
   const listError = signal("");
   const configError = signal("");
+  // The channel awaiting the delete confirmation, if any.
+  const deleting = signal<string | null>(null);
   let active = true;
   cleanup(() => { active = false; });
   const rowsFor = (type: string) => (rows() ?? []).filter(row => row.channel_type === type);
@@ -202,17 +203,11 @@ export function GatewayChannels(props: {
     void mutate("config.patch", { path: "channels", channel_id: id, patch }, readConfigs, () => clearDraft(id));
   }
 
+  // Runs from the confirm dialog, which stays open (busy) until Core answers.
   async function remove(id: string) {
-    try {
-      const choice = await AlertDialog.show({
-        title: t("Delete channel", "删除频道"),
-        description: t(`Remove ${id} and its channel configuration?`, `删除 ${id} 及其频道配置？`),
-        actions: [{ id: "cancel", label: t("Cancel", "取消"), role: "cancel" }, { id: "delete", label: t("Delete", "删除"), role: "destructive" }],
-        closeOnEscape: true,
-      });
-      if (choice.action === "delete" && selection() === id) await mutate("channel.delete", { id },
-        () => Promise.all([readList(), readConfigs(), props.capabilities?.refresh()]), () => clearDraft(id));
-    } catch (error) { if (active) status.set(String(error)); }
+    if (selection() === id) await mutate("channel.delete", { id },
+      () => Promise.all([readList(), readConfigs(), props.capabilities?.refresh()]), () => clearDraft(id));
+    if (active) deleting.set(null);
   }
 
   function showDocs(url: string) {
@@ -222,36 +217,38 @@ export function GatewayChannels(props: {
   }
 
   return <View class="gap-3">
-    <If when={!overview}><SettingsButton class="self-start" onPress={() => props.onNavigate("channels")} label={t("Back to channels", "返回频道管理")} /></If>
+    <If when={!overview}><PanelAction class="self-start" onPress={() => props.onNavigate("channels")} label={t("Back to channels", "返回频道管理")} /></If>
     <If when={overview}>
-      <Text role="header" class={PANEL_HEADING}>{t("Channels", "频道管理")}</Text>
+      <PanelHeading level={1}>{t("Channels", "频道管理")}</PanelHeading>
       <Text class="text-muted-foreground">{t("Connect Aleph to a messaging platform and manage its configured instances.", "连接消息平台并管理已配置的频道实例。")}</Text>
     </If>
-    <If when={!overview && !platform}><Text role="header" class={PANEL_HEADING}>{t("Channel platform unavailable", "频道平台不可用")}</Text></If>
+    <If when={!overview && !platform}><PanelHeading level={1}>{t("Channel platform unavailable", "频道平台不可用")}</PanelHeading></If>
     <If when={platform}>{entry => <View class="gap-2">
-      <View class="flex-row items-center gap-2"><PlatformIcon platform={entry()} /><Text role="header" class={PANEL_HEADING}>{entry().name}</Text></View>
+      <View class="flex-row items-center gap-2"><PlatformIcon platform={entry()} /><PanelHeading level={1}>{entry().name}</PanelHeading></View>
       <Text class="text-muted-foreground">{describe(entry())}</Text>
-      <If when={entry().docs_url}><SettingsButton class="self-start" onPress={() => showDocs(entry().docs_url)} label={t("Open setup guide", "打开配置指南")} /></If>
+      <If when={entry().docs_url}><PanelAction class="self-start" onPress={() => showDocs(entry().docs_url)} label={t("Open setup guide", "打开配置指南")} /></If>
     </View>}</If>
     <If when={overview || platform}>
-      <SettingsButton class="self-start" disabled={busy()} onPress={() => void reload()} label={t("Refresh channels", "刷新频道")} />
-      <If when={rows() === null && busy()}><Text class="text-muted-foreground">{t("Loading channels…", "正在加载频道…")}</Text></If>
+      <PanelAction class="self-start" disabled={busy()} onPress={() => void reload()} label={t("Refresh channels", "刷新频道")} />
+      <If when={rows() === null && busy()}><PanelStatus message={t("Loading channels…", "正在加载频道…")} /></If>
     </If>
     <Each of={[listError(), configError(), status()].filter(Boolean)} key={message => message}>{message =>
-      <Text accessibilityLiveRegion="polite" class="text-muted-foreground">{message()}</Text>
+      <PanelStatus message={message()} />
     }</Each>
     <If when={overview}>
       <Each of={platformRows()} key={row => row[0].id}>{row => <View class="flex-row gap-3">
         <Each of={row()} key={entry => entry.id}>{entry => {
           const instances = () => rowsFor(entry().id);
           const online = () => instances().filter(channel => isChannelOnline(channel.status)).length;
-          return <Button class={`min-w-0 flex-1 items-start p-4 hover:bg-accent focus-visible:border-ring ${PANEL_CARD}`} accessibilityLabel={entry().name} onPress={() => props.onNavigate(`channels/${entry().id}`)}>
+          // A platform card: the whole card is the press target.
+          return <PanelAction class="min-w-0 flex-1 items-start justify-start bg-(--pane-raised) p-4" accessibilityLabel={entry().name}
+            onPress={() => props.onNavigate(`channels/${entry().id}`)}>
             <View class="gap-2">
               <View class="flex-row items-center gap-2"><PlatformIcon platform={entry()} /><Text class="font-semibold text-foreground">{entry().name}</Text></View>
-              <Text class="text-muted-foreground">{describe(entry())}</Text>
-              <If when={rows() !== null}><Text class="text-muted-foreground">{t(`${instances().length} configured · ${online()} online`, `已配置 ${instances().length} 个 · ${online()} 个在线`)}</Text></If>
+              <Text class="text-sm text-muted-foreground">{describe(entry())}</Text>
+              <If when={rows() !== null}><PanelMeta numeric>{t(`${instances().length} configured · ${online()} online`, `已配置 ${instances().length} 个 · ${online()} 个在线`)}</PanelMeta></If>
             </View>
-          </Button>;
+          </PanelAction>;
         }}</Each>
         <Each of={Array.from({ length: columns() - row().length }, (_, index) => index)} key={index => index}>{() => <View class="flex-1" />}</Each>
       </View>}</Each>
@@ -259,43 +256,43 @@ export function GatewayChannels(props: {
     <If when={platform && rows() !== null}><View class={bodyWidth() >= 640 ? "flex-row items-start gap-4" : "gap-4"}>
       <View class={`gap-3 p-4 ${PANEL_NAVIGATION} ${bodyWidth() >= 640 ? "w-56" : ""}`}>
         <Text role="header" class="font-semibold text-sidebar-foreground">{t("Instances", "实例")}</Text>
-        <If when={rowsFor(platform?.id ?? "").length === 0}><Text class="text-muted-foreground">{t("No configured instances.", "暂无已配置的实例。")}</Text></If>
+        <If when={rowsFor(platform?.id ?? "").length === 0}><PanelEmpty text={t("No configured instances.", "暂无已配置的实例。")} /></If>
         <Each of={rowsFor(platform?.id ?? "")} key={row => row.id}>{row => {
           const label = () => `${row().id} · ${channelStatus(row().status, props.chinese())}`;
-          return <SidebarAction label={label()} selected={selection() === row().id}
+          return <NavigationRow label={label()} selected={selection() === row().id}
             disabled={busy()} onPress={() => { selection.set(row().id); status.set(""); }}>
             <View class="flex-row items-center gap-2">
               <View class={isChannelOnline(row().status) ? "h-2 w-2 rounded-full bg-primary" : "h-2 w-2 rounded-full bg-muted-foreground"} />
-              <SidebarLabel>{label()}</SidebarLabel>
+              <Text class="text-sm text-sidebar-foreground">{label()}</Text>
             </View>
-          </SidebarAction>;
+          </NavigationRow>;
         }}</Each>
-        <If when={!creating()}><SettingsButton disabled={disabled()} onPress={() => creating.set(true)} label={t("Add instance", "添加实例")} /></If>
+        <If when={!creating()}><PanelAction disabled={disabled()} onPress={() => creating.set(true)} label={t("Add instance", "添加实例")} /></If>
         <If when={creating()}>
-          <SettingsInput accessibilityLabel={t("Channel ID", "频道 ID")} placeholder={t("Channel ID", "频道 ID")} value={newId()} disabled={disabled()} onChange={({ value }) => newId.set(value)} />
+          <PanelInput accessibilityLabel={t("Channel ID", "频道 ID")} placeholder={t("Channel ID", "频道 ID")} value={newId()} disabled={disabled()} onChange={({ value }) => newId.set(value)} />
           <View class="flex-row flex-wrap gap-2">
-            <SettingsButton disabled={disabled() || !newId().trim()} onPress={create} tone="primary" label={t("Create channel", "创建频道")} />
-            <SettingsButton disabled={busy()} onPress={() => { creating.set(false); newId.set(""); }} label={t("Cancel", "取消")} />
+            <PanelAction disabled={disabled() || !newId().trim()} onPress={create} tone="primary" label={t("Create channel", "创建频道")} />
+            <PanelAction disabled={busy()} onPress={() => { creating.set(false); newId.set(""); }} label={t("Cancel", "取消")} />
           </View>
         </If>
       </View>
       <View class={`gap-3 ${PANEL_CONTENT}`}>
         <Each of={instance() ? [instance()!] : []} key={row => row.id}>{row => <View class="gap-3">
-          <View class={card}>
+          <PanelSection gap="gap-3">
             <Text role="header" class="text-lg font-semibold text-foreground">{row().name || row().id}</Text>
-            <Text class="text-muted-foreground">{channelStatus(row().status, props.chinese())}</Text>
-            <If when={row().error}><Text class="text-destructive">{row().error}</Text></If>
+            <Text class="text-sm text-muted-foreground">{channelStatus(row().status, props.chinese())}</Text>
+            <If when={row().error}>{error => <PanelStatus error message={error()} />}</If>
             <If when={props.capabilities}>{model => <CapabilityActivation model={model()} kinds={["channel"]}
               filter={item => item.id === `channel:${row().id}`} chinese={props.chinese}
               disabled={() => busy() || uncertain()} onApplied={() => { if (active) void reload(); }} />}</If>
             <ChannelAgentBinding sdk={props.sdk} channelId={row().id} chinese={props.chinese} />
             <View class="flex-row flex-wrap gap-2">
-              <SettingsButton disabled={disabled() || !canStart(row())} onPress={() => void mutate("channel.start", { channel_id: row().id }, readList)} label={t("Start channel", "启动频道")} />
-              <SettingsButton disabled={disabled() || row().status === "stopped" || row().status === "disabled" || row().status === "pending_config"} onPress={() => void mutate("channel.stop", { channel_id: row().id }, readList)} label={t("Stop channel", "停止频道")} />
-              <SettingsButton disabled={disabled()} onPress={() => void remove(row().id)} tone="danger" label={t("Delete channel", "删除频道")} />
+              <PanelAction disabled={disabled() || !canStart(row())} onPress={() => void mutate("channel.start", { channel_id: row().id }, readList)} label={t("Start channel", "启动频道")} />
+              <PanelAction disabled={disabled() || row().status === "stopped" || row().status === "disabled" || row().status === "pending_config"} onPress={() => void mutate("channel.stop", { channel_id: row().id }, readList)} label={t("Stop channel", "停止频道")} />
+              <PanelAction disabled={disabled()} onPress={() => deleting.set(row().id)} tone="danger" label={t("Delete channel", "删除频道")} />
             </View>
-          </View>
-          <View class={card}>
+          </PanelSection>
+          <PanelSection gap="gap-3">
             <Text role="header" class="text-lg font-semibold text-foreground">{t("Configuration", "配置")}</Text>
             <Each of={(platform?.fields ?? []).filter(field => field.key !== "enabled")} key={field => field.key}>{field => {
               const label = () => channelFieldLabel(field().label, props.chinese());
@@ -306,18 +303,16 @@ export function GatewayChannels(props: {
                 return value() && !choices.some(option => option.value === value()) ? [{ value: value(), title: value() }, ...choices] : choices;
               };
               return <View class="gap-1">
-                <Text class="font-medium text-foreground">{field().required ? `${label()} *` : label()}</Text>
-                <If when={field().kind === "toggle"}><Switch accessibilityLabel={label()} checked={value() === "true"} disabled={editorDisabled()} onChange={({ checked }) => change(String(checked))}
-                  class="self-start rounded-full focus-visible:outline focus-visible:outline-ring disabled:opacity-50"
-                  trackClass="h-5 w-9 rounded-full bg-muted p-0.5 checked:bg-primary"
-                  thumbClass="size-4 rounded-full bg-background transition-transform checked:translate-x-4" /></If>
-                <If when={field().kind === "select"}><SettingsSelect label={label()} value={value() || null} items={options()} disabled={editorDisabled()} onChange={value => change(value ?? "")} /></If>
+                <Text class="text-sm font-medium text-foreground">{field().required ? `${label()} *` : label()}</Text>
+                <If when={field().kind === "toggle"}><PanelSwitch bare class="self-start" label={label()} checked={value() === "true"} disabled={editorDisabled()}
+                  change={checked => change(String(checked))} /></If>
+                <If when={field().kind === "select"}><PanelSelect label={label()} value={value() || null} items={options()} disabled={editorDisabled()} onChange={value => change(value ?? "")} /></If>
                 <If when={field().kind !== "select" && field().kind !== "toggle"}>
-                  <SettingsInput accessibilityLabel={label()} masked={field().kind === "secret"} autoComplete={field().kind === "secret" ? "off" : undefined} placeholder={props.chinese() ? label() : field().placeholder} disabled={editorDisabled()} value={value()} onChange={({ value }) => change(value)} />
+                  <PanelInput accessibilityLabel={label()} masked={field().kind === "secret"} autoComplete={field().kind === "secret" ? "off" : undefined} placeholder={props.chinese() ? label() : field().placeholder} disabled={editorDisabled()} value={value()} onChange={({ value }) => change(value)} />
                 </If>
-                <If when={field().kind === "secret" && observed(row().id)?.[`has_${field().key}`] === true}><Text class="text-muted-foreground">{t("Credential stored. Leave blank to keep it.", "凭据已保存。留空可保留现有凭据。")}</Text></If>
-                <If when={field().kind === "tags"}><Text class="text-muted-foreground">{t("Separate values with commas.", "请用逗号分隔多个值。")}</Text></If>
-                <If when={field().help}><Text class="text-muted-foreground">{channelFieldHelp(platform?.id ?? "", field().key, field().help, props.chinese())}</Text></If>
+                <If when={field().kind === "secret" && observed(row().id)?.[`has_${field().key}`] === true}><Text class="text-xs text-muted-foreground">{t("Credential stored. Leave blank to keep it.", "凭据已保存。留空可保留现有凭据。")}</Text></If>
+                <If when={field().kind === "tags"}><Text class="text-xs text-muted-foreground">{t("Separate values with commas.", "请用逗号分隔多个值。")}</Text></If>
+                <If when={field().help}><Text class="text-xs text-muted-foreground">{channelFieldHelp(platform?.id ?? "", field().key, field().help, props.chinese())}</Text></If>
               </View>;
             }}</Each>
             <If when={platform?.id === "discord"}>
@@ -327,11 +322,17 @@ export function GatewayChannels(props: {
                 onAllowedChannelsChange={ids => setDraft(row().id, "allowed_channels", ids.join(","))}
                 disabled={editorDisabled} />
             </If>
-            <SettingsButton class="self-start" disabled={editorDisabled()} onPress={() => save(row().id)} tone="primary" label={t("Save channel settings", "保存频道配置")} />
-          </View>
+            <PanelAction class="self-start" disabled={editorDisabled()} onPress={() => save(row().id)} tone="primary" label={t("Save channel settings", "保存频道配置")} />
+          </PanelSection>
           <ChannelPairingSettings sdk={props.sdk} channelId={row().id} chinese={props.chinese} />
         </View>}</Each>
       </View>
     </View></If>
+    <If when={deleting()}>{id =>
+      <PanelDialog title={t("Delete channel", "删除频道")}
+        cancel={{ label: t("Cancel", "取消"), run: () => deleting.set(null) }}
+        confirm={{ label: t("Delete", "删除"), tone: "danger", run: () => remove(id()) }}>
+        <Text class="text-sm text-muted-foreground">{t(`Remove ${id()} and its channel configuration?`, `删除 ${id()} 及其频道配置？`)}</Text>
+      </PanelDialog>}</If>
   </View>;
 }

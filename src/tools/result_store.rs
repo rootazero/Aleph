@@ -882,7 +882,15 @@ pub fn extract_persisted_ref(text: &str) -> Option<&str> {
 /// other.
 #[must_use]
 pub fn extract_persisted_path(text: &str) -> Option<&str> {
-    let rest = extract_persisted_ref(text)?.strip_prefix(PERSISTED_REF_PREFIX)?;
+    extract_persisted_ref(text).and_then(persisted_path_from_line)
+}
+
+pub(crate) fn persisted_paths(text: &str) -> impl Iterator<Item = &str> {
+    text.lines().filter_map(persisted_path_from_line)
+}
+
+fn persisted_path_from_line(line: &str) -> Option<&str> {
+    let rest = line.strip_prefix(PERSISTED_REF_PREFIX)?;
     let end = rest.rfind(" (")?;
     rest.get(..end)
 }

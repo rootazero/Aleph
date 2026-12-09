@@ -1,9 +1,6 @@
 import { batch, cleanup, effect, horizontalSizeClass, signal, Text, View } from "nsh";
 import type { SetWorkbenchSidebarContent } from "../shell/Shell";
-import { Dialog } from "nsh/base";
-import { PaneFrame } from "../shell/PanelChrome";
-import { PanelAction, PanelInput, PANEL_DIALOG_BODY, PANEL_DIALOG_FRAME, PANEL_PAGE_BODY } from "../shell/panelLook";
-import { SettingsSelect } from "../shell/SettingsSelect";
+import { PaneFrame, PanelAction, PanelDialog, PanelInput, PanelSelect, PanelStatus, PANEL_PAGE_BODY } from "../ui";
 import { RESOURCE_NOT_FOUND, RpcError, type ObservationPosition, type PanelSdk } from "../shell/sdk";
 import { TeamBoard } from "./TeamBoard";
 import { TeamDetails } from "./TeamDetails";
@@ -407,9 +404,9 @@ export function Teams(props: {
         </If>
         <If when={page() === "workers"}><TeamWorkers sdk={sdk} chinese={props.chinese} /></If>
         <If when={page() !== "workers" && (page() !== "overview" || !!props.scopedTeam)}>
-          <If when={selected()} else={<Text class="text-muted-foreground">{boardError() ?? directoryError() ??
-            (directoryLoading() ? t("Loading teams…", "正在加载团队…") : teams()?.length === 0
-              ? t("There are no teams to open.", "暂无可打开的团队。") : t("Choose a team to continue.", "请选择团队。"))}</Text>}>
+          <If when={selected()} else={<PanelStatus error={!!(boardError() ?? directoryError())}
+            message={boardError() ?? directoryError() ?? (directoryLoading() ? t("Loading teams…", "正在加载团队…")
+              : teams()?.length === 0 ? t("There are no teams to open.", "暂无可打开的团队。") : t("Choose a team to continue.", "请选择团队。"))} />}>
             {(team) => <Each of={[team()]} key={(row) => row.id}>{(row) => <View class="min-h-0 flex-1 gap-3">
               <If when={page() === "overview"}>
                 <TeamDetails sdk={sdk} teamId={row().id} chinese={props.chinese} onUnavailable={() => unavailable(row().id)}
@@ -431,9 +428,9 @@ export function Teams(props: {
                       <PanelAction onPress={() => { creatingTask.set(true); activeTaskId.set(null); }}><Text>{t("New task", "新建任务")}</Text></PanelAction>
                     </If>
                   </View>
-                  <If when={busy() ? taskWrite() : null}>{(pending) => <Text accessibilityLiveRegion="polite" class="text-sm text-muted-foreground">
-                    {t(`Updating task status · ${pending().task.subject}`, `正在更新任务状态 · ${pending().task.subject}`)}
-                  </Text>}</If>
+                  <If when={busy() ? taskWrite() : null}>{(pending) => <PanelStatus
+                    message={t(`Updating task status · ${pending().task.subject}`, `正在更新任务状态 · ${pending().task.subject}`)} />
+                  }</If>
                   <If when={taskFailure()}>{(failed) => <View class="flex-row flex-wrap items-center gap-2">
                     <Text class="text-destructive">{t("Task status change could not be confirmed.", "无法确认任务状态已变更。")}</Text>
                     <PanelAction onPress={() => void writeTask(failed())}><Text>{t("Retry task change", "重试任务变更")}</Text></PanelAction>
@@ -477,39 +474,33 @@ export function Teams(props: {
         </If>
       </PaneFrame>
     </If>
-    <If when={taskConfirmation()}>{(request) => <Dialog open role="alertdialog" animation="none" class={PANEL_DIALOG_FRAME}
-      backdropClass="bg-black/40" closeOnBackdropPress={false} accessibilityLabel={actionLabel(request().action)}
-      onCancel={() => taskWrite.set(null)} onOpenChange={({ open }) => { if (!open && taskWrite()?.phase === "confirm") taskWrite.set(null); }}>
-      <View class={PANEL_DIALOG_BODY}>
-        <Text class="text-lg font-semibold text-foreground">{actionLabel(request().action)}</Text>
-        <Text class="text-foreground">{request().task.subject}</Text>
-        <If when={request().action === "reject" || request().action === "approve"}>
-          <PanelInput accessibilityLabel={t("Review comment", "审核意见")} value={request().comment}
-            placeholder={t("Comment (optional)", "意见（可选）")} onChange={({ value }) => taskWrite.set({ ...request(), comment: value })} multiline />
-        </If>
-        <If when={request().grounding}>{(evidence) => <View class="gap-2">
-          <Text>{t("Approval requires a measured result.", "批准前需填写实测结果。")}</Text>
-          <SettingsSelect label={t("Evidence type", "证据类型")} placeholder={t("Select evidence type", "选择证据类型")}
-            value={evidence().kind || null} disabled={false} items={[
-              { value: "exit_code", title: t("Exit code", "退出码") },
-              { value: "numeric", title: t("Numeric measurement", "数值测量") },
-              { value: "line_count", title: t("Line count", "行数") },
-            ]} onChange={(kind) => taskWrite.set({ ...request(), grounding: { ...evidence(), kind: kind ?? "" } })} />
-          <PanelInput accessibilityLabel={t("Evidence source", "证据来源")} placeholder={t("Command or data source", "命令或数据来源")}
-            value={evidence().source} onChange={({ value }) => taskWrite.set({ ...request(), grounding: { ...evidence(), source: value } })} />
-          <PanelInput accessibilityLabel={t("Measured result", "实测结果")} placeholder={t("Measured result", "实测结果")}
-            value={evidence().value} onChange={({ value }) => taskWrite.set({ ...request(), grounding: { ...evidence(), value } })} />
-        </View>}</If>
-        <View class="flex-row flex-wrap justify-end gap-2">
-          <PanelAction tone="quiet" onPress={() => taskWrite.set(null)}><Text>{t("Keep task status", "保留任务状态")}</Text></PanelAction>
-          <PanelAction testID="confirm-task-action" tone={request().action === "reject" ? "danger" : "primary"}
-            disabled={!!request().grounding &&
-              !(request().grounding?.kind && request().grounding?.source.trim() && request().grounding?.value.trim())}
-            onPress={() => void writeTask(request())}>
-            <Text class={request().action === "reject" ? "text-destructive" : undefined}>{actionLabel(request().action)}</Text>
-          </PanelAction>
-        </View>
-      </View>
-    </Dialog>}</If>
+    <If when={taskConfirmation()}>{(request) => <PanelDialog title={actionLabel(request().action)}
+      cancel={{ label: t("Keep task status", "保留任务状态"), run: () => { if (taskWrite()?.phase === "confirm") taskWrite.set(null); } }}
+      confirm={{
+        label: actionLabel(request().action), testID: "confirm-task-action",
+        tone: request().action === "reject" ? "danger" : "primary",
+        disabled: !!request().grounding &&
+          !(request().grounding?.kind && request().grounding?.source.trim() && request().grounding?.value.trim()),
+        run: () => writeTask(request()),
+      }}>
+      <Text class="text-foreground">{request().task.subject}</Text>
+      <If when={request().action === "reject" || request().action === "approve"}>
+        <PanelInput accessibilityLabel={t("Review comment", "审核意见")} value={request().comment}
+          placeholder={t("Comment (optional)", "意见（可选）")} onChange={({ value }) => taskWrite.set({ ...request(), comment: value })} multiline />
+      </If>
+      <If when={request().grounding}>{(evidence) => <View class="gap-2">
+        <Text>{t("Approval requires a measured result.", "批准前需填写实测结果。")}</Text>
+        <PanelSelect label={t("Evidence type", "证据类型")} placeholder={t("Select evidence type", "选择证据类型")}
+          value={evidence().kind || null} disabled={false} items={[
+            { value: "exit_code", title: t("Exit code", "退出码") },
+            { value: "numeric", title: t("Numeric measurement", "数值测量") },
+            { value: "line_count", title: t("Line count", "行数") },
+          ]} onChange={(kind) => taskWrite.set({ ...request(), grounding: { ...evidence(), kind: kind ?? "" } })} />
+        <PanelInput accessibilityLabel={t("Evidence source", "证据来源")} placeholder={t("Command or data source", "命令或数据来源")}
+          value={evidence().source} onChange={({ value }) => taskWrite.set({ ...request(), grounding: { ...evidence(), source: value } })} />
+        <PanelInput accessibilityLabel={t("Measured result", "实测结果")} placeholder={t("Measured result", "实测结果")}
+          value={evidence().value} onChange={({ value }) => taskWrite.set({ ...request(), grounding: { ...evidence(), value } })} />
+      </View>}</If>
+    </PanelDialog>}</If>
   </View></If>;
 }

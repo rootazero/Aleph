@@ -821,7 +821,8 @@ const BUDGETED: [&str; 12] = [
 /// now measure 5085 lines.
 /// Stage 5 removes concrete backend references from protected input handling.
 /// Model usage reuses the typed accumulator and adds the settled attempt facts.
-const CEILING: usize = 5081;
+/// With prompt measurement reused across Think phases, the combined surface is 5077 lines.
+const CEILING: usize = 5077;
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))

@@ -1,8 +1,7 @@
 import { cleanup, keymap, signal, Text, View, type KeyEvent, type ViewRef } from "nsh";
-import { Button, Input } from "nsh/base";
 import { APPLE, recordedChord, type BindingProblem, type ResolvedKey } from "./commands";
 import type { Binding } from "./prefs";
-import { SettingsGroup, SettingsRow } from "./SettingsControls";
+import { PanelAction, PanelInput, panelInputClass, PanelKey, PanelRow, PanelSection, PanelStatus } from "../ui";
 
 export type ShortcutRow = {
   id: string;
@@ -78,37 +77,31 @@ export function ShortcutEditor(props: {
     feedback.set(props.onBinding(props.row().id, binding));
   };
   return (
-    <SettingsGroup>
-      <SettingsRow>
-        <Text class="min-w-32 flex-1 text-foreground">{title()}</Text>
-        <Text class="text-muted-foreground">{current()}</Text>
-        <Button ref={(node) => { recordButton = node; }}
+    <PanelSection gap="gap-1.5">
+      <PanelRow>
+        <Text class="min-w-32 flex-1 truncate text-sm text-foreground">{title()}</Text>
+        <PanelKey>{current()}</PanelKey>
+        <PanelAction tone="quiet" ref={(node: ViewRef) => { recordButton = node; }}
           accessibilityLabel={t(`Record shortcut for ${title()}`, `录入 ${title()} 的快捷键`)}
+          label={t("Record shortcut", "录入快捷键")}
           onPress={() => {
             captureFocused = false;
             captured.set("");
             feedback.set(null);
             props.onRecord(props.row().id);
-          }}>
-          <Text>{t("Record shortcut", "录入快捷键")}</Text>
-        </Button>
-        <Input value={draft()} onChange={({ value }) => { draft.set(value); feedback.set(null); }}
+          }} />
+        <PanelInput value={draft()} onChange={({ value }) => { draft.set(value); feedback.set(null); }}
           onSubmit={() => submit(draft())} placeholder={t("New shortcut", "新快捷键")}
-          accessibilityLabel={t(`Shortcut for ${title()}`, `${title()} 的快捷键`)}
-          class="w-32 rounded-(--radius) border border-input px-2 py-1 text-foreground" />
-        <Button accessibilityLabel={t(`Clear shortcut for ${title()}`, `清除 ${title()} 的快捷键`)}
-          onPress={() => setBinding("cleared")} class="px-2">
-          <Text class="text-foreground">{t("Clear", "清除")}</Text>
-        </Button>
+          accessibilityLabel={t(`Shortcut for ${title()}`, `${title()} 的快捷键`)} class="w-32 font-mono" />
+        <PanelAction tone="quiet" accessibilityLabel={t(`Clear shortcut for ${title()}`, `清除 ${title()} 的快捷键`)}
+          onPress={() => setBinding("cleared")} label={t("Clear", "清除")} />
         <If when={props.row().resolved.source !== "default"}>
-          <Button accessibilityLabel={t(`Reset shortcut for ${title()}`, `恢复 ${title()} 的默认快捷键`)}
-            onPress={() => setBinding(null)} class="px-2">
-            <Text class="text-foreground">{t("Reset", "恢复默认")}</Text>
-          </Button>
+          <PanelAction tone="quiet" accessibilityLabel={t(`Reset shortcut for ${title()}`, `恢复 ${title()} 的默认快捷键`)}
+            onPress={() => setBinding(null)} label={t("Reset", "恢复默认")} />
         </If>
-      </SettingsRow>
+      </PanelRow>
       <If when={recording()}>
-        <SettingsRow>
+        <PanelRow>
           <View focusable captureKeys="all" onKeyDown={onKeyDown}
             ref={(node) => { captureTarget = node; }}
             onLayout={({ bounds }) => {
@@ -117,22 +110,22 @@ export function ShortcutEditor(props: {
               captureTarget.focus();
             }}
             accessibilityLabel={t(`Shortcut recording for ${title()}`, `正在录入 ${title()} 的快捷键`)}
-            class="rounded-(--radius) border border-input bg-background px-2 py-1 focus:border-primary">
-            <Text class="text-foreground">{captured() ? keymap.label(captured()) : t("Press the keys to record", "按下要录入的按键")}</Text>
+            class={`${panelInputClass()} min-w-40 flex-1 justify-center focus:border-primary`}>
+            <Text class={captured() ? "font-mono text-sm text-foreground" : "text-sm text-muted-foreground"}>
+              {captured() ? keymap.label(captured()) : t("Press the keys to record", "按下要录入的按键")}
+            </Text>
           </View>
-          <Button ref={(node) => { saveButton = node; }} disabled={!captured()}
-            onPress={() => submit(captured())} accessibilityLabel={t(`Save shortcut for ${title()}`, `保存 ${title()} 的快捷键`)}>
-            <Text>{t("Save shortcut", "保存快捷键")}</Text>
-          </Button>
-          <Button ref={(node) => { cancelButton = node; }} onPress={cancel}
-            accessibilityLabel={t(`Cancel shortcut recording for ${title()}`, `取消录入 ${title()} 的快捷键`)}>
-            <Text>{t("Cancel", "取消")}</Text>
-          </Button>
-        </SettingsRow>
+          <PanelAction tone="primary" ref={(node: ViewRef) => { saveButton = node; }} disabled={!captured()}
+            onPress={() => submit(captured())} accessibilityLabel={t(`Save shortcut for ${title()}`, `保存 ${title()} 的快捷键`)}
+            label={t("Save shortcut", "保存快捷键")} />
+          <PanelAction tone="neutral" ref={(node: ViewRef) => { cancelButton = node; }} onPress={cancel}
+            accessibilityLabel={t(`Cancel shortcut recording for ${title()}`, `取消录入 ${title()} 的快捷键`)}
+            label={t("Cancel", "取消")} />
+        </PanelRow>
       </If>
       <If when={message()}>
-        {(text) => <Text class="text-destructive" accessibilityLiveRegion="polite">{text()}</Text>}
+        {(text) => <PanelStatus error message={text()} />}
       </If>
-    </SettingsGroup>
+    </PanelSection>
   );
 }

@@ -1,5 +1,5 @@
 import { cleanup, openUrl, signal, Text, View } from "nsh";
-import { Button } from "nsh/base";
+import { PanelAction, PanelHeading, PanelSection } from "../ui";
 import type { PanelSdk } from "./sdk";
 import type { SettingsSection } from "./settingsSections";
 
@@ -52,6 +52,15 @@ const STATUS_TEXT: Record<Status, readonly [string, string]> = {
   unavailable: ["Status unavailable", "无法读取状态"],
   offline: ["Gateway disconnected", "Gateway 未连接"],
 };
+// One glance answers "is Aleph ready?": green done, amber waiting on the
+// user, grey unknown. The words beside the dot say the same for screen readers.
+const STATUS_DOT: Record<Status, string> = {
+  loading: "bg-muted-foreground/40",
+  ready: "bg-emerald-500",
+  setup: "bg-amber-500",
+  unavailable: "bg-muted-foreground/40",
+  offline: "bg-muted-foreground/40",
+};
 
 export function SettingsOverview(props: {
   sdk: PanelSdk | null;
@@ -82,33 +91,34 @@ export function SettingsOverview(props: {
     if (mounted) linkFailed.set(!opened);
   }
 
-  return <View class="gap-4">
-    <Text accessibilityLabel={props.chinese() ? "设置概览" : "Settings overview"} class="text-2xl font-bold text-foreground">
-      {props.chinese() ? "设置概览" : "Settings overview"}
-    </Text>
-    <Each of={CHECKS} key={(check) => check.section}>
-      {(check) => <View class="flex-row flex-wrap items-center justify-between gap-2 rounded-(--radius) border border-border bg-card p-4">
-        <View class="gap-1">
-          <Text class="font-semibold text-foreground">{check().title[language()]}</Text>
-          <Text class="text-sm text-muted-foreground">
-            {STATUS_TEXT[statuses()[check().section] ?? (sdk ? "loading" : "offline")][language()]}
-          </Text>
-        </View>
-        <Button accessibilityLabel={check().action[language()]} onPress={() => props.openSection(check().section)}>
-          <Text>{check().action[language()]}</Text>
-        </Button>
-      </View>}
-    </Each>
-    <View class="gap-2 rounded-(--radius) border border-border bg-card p-4">
-      <Text class="font-semibold text-foreground">{props.chinese() ? "帮助" : "Help"}</Text>
-      <View class="flex-row flex-wrap gap-2">
-        <Each of={HELP} key={(item) => item.url}>
-          {(item) => <Button onPress={() => void openHelp(item().url)}><Text>{item().label[language()]}</Text></Button>}
-        </Each>
-      </View>
-      <If when={linkFailed()}>
-        <Text class="text-destructive">{props.chinese() ? "无法打开链接。" : "Could not open the link."}</Text>
-      </If>
+  const status = (section: SettingsSection): Status => statuses()[section] ?? (sdk ? "loading" : "offline");
+  return <View class="gap-3">
+    <View accessible accessibilityLabel={props.chinese() ? "设置概览" : "Settings overview"}>
+      <PanelHeading level={1}>{props.chinese() ? "设置概览" : "Settings overview"}</PanelHeading>
     </View>
+    <PanelSection gap="gap-0">
+      <Each of={CHECKS} key={(check) => check.section}>
+        {(check) => <View class={`min-h-10 flex-row items-center gap-2.5 ${check().section === CHECKS[0].section ? "" : "border-t border-border"}`}>
+          <View accessibilityElementsHidden class={`size-1.5 shrink-0 rounded-full ${STATUS_DOT[status(check().section)]}`} />
+          <Text class="min-w-0 flex-1 truncate text-sm font-medium text-foreground">{check().title[language()]}</Text>
+          <Text class="text-xs text-muted-foreground">{STATUS_TEXT[status(check().section)][language()]}</Text>
+          <PanelAction tone="quiet" accessibilityLabel={check().action[language()]} onPress={() => props.openSection(check().section)}
+            class="-mr-1.5">
+            <Text class="text-xs text-primary">{props.chinese() ? "设置 ›" : "Set up ›"}</Text>
+          </PanelAction>
+        </View>}
+      </Each>
+    </PanelSection>
+    <View class="flex-row flex-wrap items-center gap-x-1 gap-y-1">
+      <Text class="mr-1 text-xs text-muted-foreground">{props.chinese() ? "帮助" : "Help"}</Text>
+      <Each of={HELP} key={(item) => item.url}>
+        {(item) => <PanelAction tone="quiet" accessibilityLabel={item().label[language()]} onPress={() => void openHelp(item().url)}>
+          <Text class="text-xs">{item().label[language()]}</Text>
+        </PanelAction>}
+      </Each>
+    </View>
+    <If when={linkFailed()}>
+      <Text accessibilityLiveRegion="polite" class="text-xs text-destructive">{props.chinese() ? "无法打开链接。" : "Could not open the link."}</Text>
+    </If>
   </View>;
 }

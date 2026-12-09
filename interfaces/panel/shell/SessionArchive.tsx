@@ -1,6 +1,5 @@
 import { cleanup, horizontalSizeClass, signal, Text, View } from "nsh";
-import { Button, DatePicker, Input } from "nsh/base";
-import { PANEL_CONTROL, PANEL_FIELD } from "./panelLook";
+import { PanelAction, PanelDatePicker, PanelEmpty, PanelInput, PanelMeta, PanelSection, PanelSegmented, PanelStatus, type SegmentChoice } from "../ui";
 import { archiveDate } from "./SessionArchiveFormat";
 import { SessionArchivePreview } from "./SessionArchivePreview";
 import { SessionArchiveSearch } from "./SessionArchiveSearch";
@@ -26,7 +25,12 @@ type Filters = {
 };
 type Page = { sessions: SessionRow[]; has_more: boolean; total: number };
 const pageSize = 20;
-const statusChoices = ["All", "Pending", "Compressed", "Archived"];
+const statusChoices: readonly SegmentChoice<string>[] = [
+  { value: "All", label: "All", chinese: "全部" },
+  { value: "Pending", label: "Pending", chinese: "待压缩" },
+  { value: "Compressed", label: "Compressed", chinese: "已压缩" },
+  { value: "Archived", label: "Archived", chinese: "已归档" },
+];
 
 function utcDate(value: string): number | null {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
@@ -130,45 +134,38 @@ export function SessionArchive(props: { sdk: PanelSdk; onChatOpened: () => void;
             <SessionArchiveSearch sdk={props.sdk} agentId={filters().agent_id ?? ""} onClose={() => search.set(false)}
               onSelect={select} chinese={props.chinese} />
           }>
-            <Button class={PANEL_CONTROL} onPress={() => search.set(true)}><Text>{t("Search session history", "搜索会话历史")}</Text></Button>
-            <Input class={PANEL_FIELD} accessibilityLabel={t("Session history agent", "会话历史代理")} placeholder={t("Agent ID", "代理 ID")} value={agent()} onChange={({ value }) => agent.set(value)} />
-            <Input class={PANEL_FIELD} accessibilityLabel={t("Session history workspace", "会话历史工作区")} placeholder={t("Workspace ID", "工作区 ID")} value={workspace()} onChange={({ value }) => workspace.set(value)} />
+            <PanelAction class="self-start" onPress={() => search.set(true)} label={t("Search session history", "搜索会话历史")} />
+            <PanelInput accessibilityLabel={t("Session history agent", "会话历史代理")} placeholder={t("Agent ID", "代理 ID")} value={agent()} onChange={({ value }) => agent.set(value)} />
+            <PanelInput accessibilityLabel={t("Session history workspace", "会话历史工作区")} placeholder={t("Workspace ID", "工作区 ID")} value={workspace()} onChange={({ value }) => workspace.set(value)} />
             <View class="flex-row items-center gap-2">
-              <Input class={`flex-1 ${PANEL_FIELD}`} accessibilityLabel={t("Session history start date", "会话历史起始日期")}
+              <PanelInput class="flex-1" accessibilityLabel={t("Session history start date", "会话历史起始日期")}
                 placeholder={t("From YYYY-MM-DD (UTC)", "起始日期 YYYY-MM-DD（UTC）")} value={startDate()} onChange={({ value }) => startDate.set(value)} />
-              <DatePicker accessibilityLabel={t("Choose start date", "选择起始日期")} value={utcDate(startDate()) === null ? null : startDate()}
-                onChange={({ value }) => { if (typeof value === "string") startDate.set(value); }}
-                popupClass="rounded-md border border-border bg-background p-2" itemClass="rounded p-1 text-foreground selected:bg-accent"
-                trigger={<View class={PANEL_CONTROL}><Text>{t("Calendar", "日历")}</Text></View>} />
+              <PanelDatePicker accessibilityLabel={t("Choose start date", "选择起始日期")} value={utcDate(startDate()) === null ? null : startDate()}
+                onChange={({ value }) => { if (typeof value === "string") startDate.set(value); }} caption={t("Calendar", "日历")} />
             </View>
             <View class="flex-row items-center gap-2">
-              <Input class={`flex-1 ${PANEL_FIELD}`} accessibilityLabel={t("Session history end date", "会话历史截止日期")}
+              <PanelInput class="flex-1" accessibilityLabel={t("Session history end date", "会话历史截止日期")}
                 placeholder={t("Through YYYY-MM-DD (UTC)", "截止日期 YYYY-MM-DD（UTC）")} value={endDate()} onChange={({ value }) => endDate.set(value)} />
-              <DatePicker accessibilityLabel={t("Choose end date", "选择截止日期")} value={utcDate(endDate()) === null ? null : endDate()}
-                onChange={({ value }) => { if (typeof value === "string") endDate.set(value); }}
-                popupClass="rounded-md border border-border bg-background p-2" itemClass="rounded p-1 text-foreground selected:bg-accent"
-                trigger={<View class={PANEL_CONTROL}><Text>{t("Calendar", "日历")}</Text></View>} />
+              <PanelDatePicker accessibilityLabel={t("Choose end date", "选择截止日期")} value={utcDate(endDate()) === null ? null : endDate()}
+                onChange={({ value }) => { if (typeof value === "string") endDate.set(value); }} caption={t("Calendar", "日历")} />
             </View>
-            <If when={invalidDates()}><Text>{t("Enter valid dates in YYYY-MM-DD order.", "请输入有效日期（YYYY-MM-DD），起始日期须早于或等于截止日期。")}</Text></If>
+            <If when={invalidDates()}><PanelStatus error message={t("Enter valid dates in YYYY-MM-DD order.", "请输入有效日期（YYYY-MM-DD），起始日期须早于或等于截止日期。")} /></If>
+            <PanelSegmented label="Session status" chineseLabel="会话状态" chinese={props.chinese?.() ?? false}
+              choices={statusChoices} selected={status()} change={(value) => status.set(value)} />
             <View class="flex-row flex-wrap gap-2">
-              <Each of={statusChoices}>
-                {(choice) => <Button class={PANEL_CONTROL} onPress={() => status.set(choice())}><Text>{status() === choice() ? `${statusLabel(choice())} ✓` : statusLabel(choice())}</Text></Button>}
-              </Each>
+              <PanelAction tone="primary" onPress={submit} disabled={busy()} label={t("Filter session history", "筛选会话历史")} />
+              <PanelAction onPress={clear} disabled={busy()} label={t("Clear session history filters", "清除会话历史筛选条件")} />
             </View>
-            <View class="flex-row flex-wrap gap-2">
-              <Button class={PANEL_CONTROL} onPress={submit} disabled={busy()}><Text>{t("Filter session history", "筛选会话历史")}</Text></Button>
-              <Button class={PANEL_CONTROL} onPress={clear} disabled={busy()}><Text>{t("Clear session history filters", "清除会话历史筛选条件")}</Text></Button>
-            </View>
-            <If when={busy()}><Text>{t("Loading session history…", "正在加载会话历史…")}</Text></If>
+            <If when={busy()}><PanelStatus message={t("Loading session history…", "正在加载会话历史…")} /></If>
             <If when={error()}>
-              <Text>{t("Session history is unavailable.", "无法读取会话历史。")}</Text>
-              <Button class={PANEL_CONTROL} onPress={() => void load(offset())}><Text>{t("Retry session history", "重试读取会话历史")}</Text></Button>
+              <PanelStatus error message={t("Session history is unavailable.", "无法读取会话历史。")} />
+              <PanelAction class="self-start" onPress={() => void load(offset())} label={t("Retry session history", "重试读取会话历史")} />
             </If>
             <If when={result()}>
-              <Text>{`${result()?.total} ${t(result()?.total === 1 ? "session" : "sessions", "个会话")}`}</Text>
-              <If when={result()?.sessions.length === 0}><Text>{t("No sessions match these filters.", "没有符合筛选条件的会话。")}</Text></If>
+              <PanelMeta numeric>{`${result()?.total} ${t(result()?.total === 1 ? "session" : "sessions", "个会话")}`}</PanelMeta>
+              <If when={result()?.sessions.length === 0}><PanelEmpty text={t("No sessions match these filters.", "没有符合筛选条件的会话。")} /></If>
               <Each of={result()?.sessions ?? []} key={(row) => row.session_id}>
-                {(row) => <View class="gap-1 rounded-(--radius) border border-border bg-card p-2">
+                {(row) => <PanelSection gap="gap-1">
                   <Text class={preview() === row().session_id ? "text-primary" : "text-foreground"}>{row().session_id}</Text>
                   <Text class="text-sm text-muted-foreground">{archiveDate(row().started_at, props.chinese?.() ?? false)}</Text>
                   <Text class="text-sm text-muted-foreground">{`${row().agent_id} · ${statusLabel(row().compression_status)}`}</Text>
@@ -180,22 +177,23 @@ export function SessionArchive(props: { sdk: PanelSdk; onChatOpened: () => void;
                     <Text class="text-sm text-muted-foreground">{`${row().duration_seconds} ${t("seconds", "秒")}`}</Text>
                   </If>
                   {row().workspace_id && <Text class="text-sm text-muted-foreground">{row().workspace_id}</Text>}
-                  <Button class={PANEL_CONTROL} accessibilityLabel={t(`Preview archived session ${row().session_id}`, `预览归档会话 ${row().session_id}`)} onPress={() => select(row().session_id)}>
-                    <Text>{t("Preview transcript", "预览对话记录")}</Text>
-                  </Button>
-                </View>}
+                  <PanelAction class="self-start" accessibilityLabel={t(`Preview archived session ${row().session_id}`, `预览归档会话 ${row().session_id}`)}
+                    onPress={() => select(row().session_id)} label={t("Preview transcript", "预览对话记录")} />
+                </PanelSection>}
               </Each>
               <View class="flex-row flex-wrap items-center gap-2">
-                <Button class={PANEL_CONTROL} onPress={() => void load(offset() - pageSize)} disabled={offset() === 0}><Text>{t("Previous session history page", "上一页会话历史")}</Text></Button>
+                <PanelAction onPress={() => void load(offset() - pageSize)} disabled={offset() === 0}
+                  label={t("Previous session history page", "上一页会话历史")} />
                 <Text class="text-sm text-muted-foreground">{t(`Page ${offset() / pageSize + 1}`, `第 ${offset() / pageSize + 1} 页`)}</Text>
-                <Button class={PANEL_CONTROL} onPress={() => void load(offset() + pageSize)} disabled={!result()?.has_more}><Text>{t("Next session history page", "下一页会话历史")}</Text></Button>
+                <PanelAction onPress={() => void load(offset() + pageSize)} disabled={!result()?.has_more}
+                  label={t("Next session history page", "下一页会话历史")} />
               </View>
             </If>
           </If>
         </View>
         <If when={wide() || detailOpen()}>
           <View class={wide() ? "flex-1 min-w-0 gap-2" : "gap-2"}>
-            <If when={wide() && !preview()}><Text>{t("Select a session to view details", "选择会话以查看详情")}</Text></If>
+            <If when={wide() && !preview()}><PanelEmpty text={t("Select a session to view details", "选择会话以查看详情")} /></If>
             <Each of={preview() ? [preview() as string] : []} key={(id) => id}>
               {(id) => <SessionArchivePreview sdk={props.sdk} sessionId={id()} chinese={props.chinese}
                 onClose={wide() ? undefined : () => detailOpen.set(false)} onChatOpened={props.onChatOpened} />}

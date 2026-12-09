@@ -1,7 +1,6 @@
-import { cleanup, host, signal, Text, View } from "nsh";
-import { Button } from "nsh/base";
+import { cleanup, host, signal, View, type JSX } from "nsh";
 import { PanelModel } from "aleph/panel";
-import { PANEL_CONTROL } from "../shell/panelLook";
+import { PanelAction, PanelStatus } from "../ui";
 import type { PanelSdk } from "../shell/sdk";
 
 const FACT_LIMIT = 1000;
@@ -24,7 +23,12 @@ export function memoryExportStatus(outcome: ExportOutcome, chinese: boolean, det
   return details ? `${label} · ${details}` : `${label}.`;
 }
 
-export function MemoryExport(props: { sdk: PanelSdk; chinese: () => boolean; agentId?: () => string }) {
+export function MemoryExport(props: {
+  sdk: PanelSdk;
+  chinese: () => boolean;
+  agentId?: () => string;
+  toolbar?: (action: JSX.Element) => JSX.Element;
+}) {
   const label = (zh: string, en: string) => props.chinese() ? zh : en;
   const saving = signal(false);
   const status = signal("");
@@ -69,10 +73,9 @@ export function MemoryExport(props: { sdk: PanelSdk; chinese: () => boolean; age
     }
   }
 
-  return <View class="gap-1">
-    <Button class={PANEL_CONTROL} disabled={saving()} onPress={() => void save()}>
-      <Text>{saving() ? label("正在准备导出…", "Preparing export…") : label("导出记忆事实", "Export memory facts")}</Text>
-    </Button>
-    <If when={status()}><Text accessibilityLiveRegion="polite">{status()}</Text></If>
-  </View>;
+  const action = <PanelAction class="self-start" disabled={saving()} onPress={() => void save()}
+    label={saving() ? label("正在准备导出…", "Preparing export…") : label("导出记忆事实", "Export memory facts")} />;
+  const feedback = <If when={status()}>{(message) => <PanelStatus message={message()} />}</If>;
+  if (props.toolbar) return <>{props.toolbar(action)}{feedback}</>;
+  return <View class="gap-1">{action}{feedback}</View>;
 }

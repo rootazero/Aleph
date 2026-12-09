@@ -18,6 +18,21 @@ fi
 nsh check "$panel"
 # Seed NSH's generated workspace with the same wasm-bindgen resolution as Core.
 cp Cargo.lock "$panel/.nsh/rust/Cargo.lock"
+# Core's lock carries only the NSH crates Core links. The rest (for example
+# `nsh-dev`) would float to the newest release, which the installed CLI refuses
+# ("nsh-dev 0.8.1 requires nsh-core ^0.8.1"). Resolve them, then pin every
+# registry `nsh-*` crate to the CLI's own version.
+nsh_version=$(nsh --version | awk '{print $2}')
+generated_manifest="$panel/.nsh/rust/Cargo.toml"
+cargo metadata --format-version 1 --manifest-path "$generated_manifest" >/dev/null
+while read -r drifted; do
+    cargo update --quiet --manifest-path "$generated_manifest" -p "$drifted" --precise "$nsh_version"
+done < <(awk -v want="$nsh_version" '
+    /^\[\[package\]\]/ { name = ""; version = "" }
+    /^name = /         { name = $3; gsub(/"/, "", name) }
+    /^version = /      { version = $3; gsub(/"/, "", version) }
+    /^source = "registry\+/ { if (name ~ /^nsh-/ && version != want) print name "@" version }
+' "$panel/.nsh/rust/Cargo.lock")
 llvm_ar="$(rustc --print sysroot)/lib/rustlib/$host/bin/llvm-ar"
 if [[ -x "$llvm_ar" ]]; then
     export AR_wasm32_unknown_unknown="${AR_wasm32_unknown_unknown:-$llvm_ar}"

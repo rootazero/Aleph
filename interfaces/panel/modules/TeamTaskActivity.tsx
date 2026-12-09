@@ -1,5 +1,5 @@
 import { cleanup, Scroll, signal, Text, View, type JSX } from "nsh";
-import { Button, Input } from "nsh/base";
+import { PanelAction, PanelInput, PanelStatus } from "../ui";
 import { RESOURCE_NOT_FOUND, RpcError, type PanelSdk } from "../shell/sdk";
 import { newIdempotencyKey } from "./chatIdempotency";
 import { formatTeamTaskTime, teamTaskTimestamp, type TeamTaskJournal } from "./teamTasks";
@@ -180,9 +180,9 @@ export function TeamTaskActivity(props: { sdk: PanelSdk; teamId: string; taskId:
   return <Scroll class="flex-1" style={{ minHeight: 0 }}>
     <View class="gap-3 p-2">
       {props.header}
-      <Button class="self-start" disabled={loading() || posting()} onPress={() => void load()}><Text>{t("Refresh task activity", "刷新任务活动")}</Text></Button>
-      <If when={loading()}><Text class="text-muted-foreground">{t("Loading task activity…", "正在加载任务活动…")}</Text></If>
-      <If when={error()}>{(message) => <Text class="text-destructive">{message()}</Text>}</If>
+      <PanelAction class="self-start" disabled={loading() || posting()} onPress={() => void load()} label={t("Refresh task activity", "刷新任务活动")} />
+      <If when={loading()}><PanelStatus message={t("Loading task activity…", "正在加载任务活动…")} /></If>
+      <If when={error()}>{(message) => <PanelStatus error message={message()} />}</If>
       <If when={activity()}>{(data) => <View class="gap-3">
         <If when={data().task}>{(task) => <View class="gap-1 border-b border-border pb-2">
           <If when={task().description}><Text class="text-foreground">{task().description}</Text></If>
@@ -215,12 +215,11 @@ export function TeamTaskActivity(props: { sdk: PanelSdk; teamId: string; taskId:
           <If when={formatTaskTime(row().created_at)}>{(time) => <Text class="text-muted-foreground">{t("Posted", "发布时间")} · {time()}</Text>}</If>
           <Text class="text-foreground">{row().body}</Text>
         </View>}</Each>
-        <Input accessibilityLabel={t("Task comment", "任务评论")} placeholder={t("Write a comment", "撰写评论")} multiline
+        <PanelInput accessibilityLabel={t("Task comment", "任务评论")} placeholder={t("Write a comment", "撰写评论")} multiline
           value={draft()} onChange={({ value }) => draft.set(value)} disabled={posting()} />
-        <Button class="self-start" disabled={posting() || postError() || !draft().trim()} onPress={() => void postComment()}>
-          <Text>{posting() ? t("Posting…", "正在发布…") : t("Post comment", "发布评论")}</Text>
-        </Button>
-        <If when={postError()}><Text class="text-destructive">{t("Unable to confirm the comment. Refresh task activity before posting again.", "无法确认评论已发布。请刷新任务活动后再试。")}</Text></If>
+        <PanelAction tone="primary" class="self-start" disabled={posting() || postError() || !draft().trim()} onPress={() => void postComment()}
+          label={posting() ? t("Posting…", "正在发布…") : t("Post comment", "发布评论")} />
+        <If when={postError()}><PanelStatus error message={t("Unable to confirm the comment. Refresh task activity before posting again.", "无法确认评论已发布。请刷新任务活动后再试。")} /></If>
         <Text class="font-semibold text-foreground">{t("Recent events", "最近事件")}</Text>
         <If when={data().events.length === 0}><Text class="text-muted-foreground">{t("No events.", "暂无事件。")}</Text></If>
         <Each of={data().events} key={(event) => event.id}>{(row) => <View class="gap-1 border-b border-border pb-2">

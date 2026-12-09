@@ -609,6 +609,138 @@ async fn history_input_does_not_reseed_when_log_nonempty() {
 }
 
 #[tokio::test]
+async fn history_input_rejects_an_undecodable_first_live_event_before_writing() {
+    use crate::gateway::telecom::persisted_marker::PersistedTelecomMarker;
+
+    let conn = rusqlite::Connection::open_in_memory().expect("open event store");
+    migrate_add_session_events(&conn).expect("migrate event store");
+    let store = std::sync::Arc::new(SqliteEventStore::new(conn));
+    let sid = SessionKey::ephemeral("seed-bad-first-event");
+    store
+        .insert_raw_row_for_test(&sid, 1, "from_the_future", r#"{"type":"from_the_future"}"#)
+        .await;
+    let service = InProcessActorSessionService::new(store.clone());
+    let history = || FlowInput::History {
+        turns: vec![FlowHistoryTurn::User(MessageContent {
+            text: "retired user turn".into(),
+            blocks: Vec::new(),
+            thinking: None,
+            thinking_signature: None,
+        })],
+        prompt: "new user turn".into(),
+    };
+    let error = seed_session(
+        &service,
+        &sid,
+        history(),
+        PersistedTelecomMarker::Ordinary,
+        None,
+    )
+    .await
+    .expect_err("refuse to append before validating the live event");
+    assert!(error.to_string().contains("session seed: log read failed"));
+    assert_eq!(
+        store.load_head_seq(&sid).await.expect("read durable head"),
+        1
+    );
+
+    assert!(store
+        .retire_record(&sid, 1)
+        .await
+        .expect("retire invalid row"));
+    seed_session(
+        &service,
+        &sid,
+        history(),
+        PersistedTelecomMarker::Ordinary,
+        None,
+    )
+    .await
+    .expect("resume using the durable head after retirement");
+    let events = service
+        .get_events(&sid, None, None)
+        .await
+        .expect("read continuation");
+    let user_texts: Vec<_> = events
+        .iter()
+        .filter_map(|row| match &row.event {
+            SessionEvent::UserMessage { content, .. } => Some(content.text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(user_texts, ["new user turn"]);
+}
+
+#[tokio::test]
+async fn history_input_does_not_restore_a_retired_prefix() {
+    use crate::gateway::telecom::persisted_marker::PersistedTelecomMarker;
+    use crate::session::events::Retire;
+
+    let service = fresh_service();
+    let sid = SessionKey::ephemeral("seed-retired-prefix");
+    seed_session(
+        service.as_ref(),
+        &sid,
+        FlowInput::Prompt("retired user turn".into()),
+        PersistedTelecomMarker::Ordinary,
+        None,
+    )
+    .await
+    .expect("seed original turn");
+    let events = service
+        .get_events(&sid, None, None)
+        .await
+        .expect("read seed");
+    service
+        .emit_batch(
+            &sid,
+            Vec::new(),
+            Some(Retire::Through {
+                through: events.last().expect("initial events").seq,
+                live: events.len(),
+            }),
+        )
+        .await
+        .expect("retire seeded events");
+    assert!(service
+        .get_events(&sid, None, None)
+        .await
+        .expect("read retired log")
+        .is_empty());
+
+    seed_session(
+        service.as_ref(),
+        &sid,
+        FlowInput::History {
+            turns: vec![FlowHistoryTurn::User(MessageContent {
+                text: "retired user turn".into(),
+                blocks: Vec::new(),
+                thinking: None,
+                thinking_signature: None,
+            })],
+            prompt: "new user turn".into(),
+        },
+        PersistedTelecomMarker::Ordinary,
+        None,
+    )
+    .await
+    .expect("seed continuation");
+
+    let events = service
+        .get_events(&sid, None, None)
+        .await
+        .expect("read continuation");
+    let user_texts: Vec<_> = events
+        .iter()
+        .filter_map(|record| match &record.event {
+            SessionEvent::UserMessage { content, .. } => Some(content.text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(user_texts, ["new user turn"]);
+}
+
+#[tokio::test]
 async fn seed_session_multimodal_emits_one_user_per_entry() {
     let service = fresh_service();
     let sid = SessionKey::ephemeral("seed-multimodal");

@@ -1,7 +1,7 @@
 import { cleanup, Scroll, signal, Text } from "nsh";
-import { Button } from "nsh/base";
 import type { PanelSdk } from "../../shell/sdk";
-import { ComposerChoice, ComposerPopover, composerActionClass } from "./ComposerPopover";
+import { PanelAction, PanelStatus } from "../../ui";
+import { ComposerChoice, ComposerPopover } from "./ComposerPopover";
 
 const LABELS: Record<string, string> = {
   off: "Off", minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "Extra high",
@@ -65,10 +65,10 @@ export function ReasoningPicker(props: {
   return (
     <ComposerPopover open={opened()} change={(next) => { if (next && !props.disabled) void open(); else close(); }}
       placement={props.compact ? "top" : "bottom"} trigger={
-        <Button accessibilityLabel={props.chinese ? "选择推理深度" : "Choose reasoning depth"} disabled={props.disabled}
-          class={props.compact ? composerActionClass : "self-start"}>
-          <Text class={props.compact ? "text-xs text-foreground" : undefined}>{title()} · {label(props.level)}</Text>
-        </Button>
+        <PanelAction tone={props.compact ? "neutral" : "quiet"} class="self-start"
+          accessibilityLabel={props.chinese ? "选择推理深度" : "Choose reasoning depth"} disabled={props.disabled}>
+          <Text class={props.compact ? "text-xs text-foreground" : "text-sm text-foreground"}>{title()} · {label(props.level)}</Text>
+        </PanelAction>
       }>
         <Scroll class="max-h-48" scrollbar>
           <ComposerChoice disabled={props.disabled} onPress={() => void pick(null)} selected={props.level === null}
@@ -79,13 +79,15 @@ export function ReasoningPicker(props: {
               onPress={() => void pick(level().id)} />}
           </Each>
           <If when={failed()}>
-            <Text>{props.chinese ? "推理选项暂不可用。" : "Reasoning options are unavailable."}</Text>
-            <Button onPress={() => void open()}><Text>{props.chinese ? "重试读取推理选项" : "Retry reasoning options"}</Text></Button>
+            <PanelStatus error message={props.chinese ? "推理选项暂不可用。" : "Reasoning options are unavailable."} />
+            <PanelAction class="self-start" onPress={() => void open()}
+              label={props.chinese ? "重试读取推理选项" : "Retry reasoning options"} />
           </If>
           <If when={!failed() && levels() === null}>
-            <Text>{props.chinese ? "正在读取推理选项…" : "Loading reasoning options…"}</Text>
+            <PanelStatus message={props.chinese ? "正在读取推理选项…" : "Loading reasoning options…"} />
           </If>
-          <Button onPress={close}><Text>{props.chinese ? "关闭推理选择" : "Close reasoning picker"}</Text></Button>
+          <PanelAction tone="quiet" class="self-end" onPress={close}
+            label={props.chinese ? "关闭推理选择" : "Close reasoning picker"} />
         </Scroll>
     </ComposerPopover>
   );

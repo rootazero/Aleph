@@ -130,38 +130,23 @@ async fn seed_history(
     prompt: String,
     origin: PersistedTelecomMarker,
 ) -> Result<(), FlowError> {
-    // Only seed prior turns into a fresh (empty) log. For a continuation
-    // (log already non-empty) the turns are already persisted — re-seeding
-    // would duplicate the whole history. The new user turn below always runs.
-    //
-    // `get_events(id, from, to)` takes a seq RANGE, not a limit: the store
-    // selects `seq >= from AND seq < to`, so `to` is EXCLUSIVE. Seq allocation
-    // starts at 1 (`load_head_seq` answers 0 for an empty log, and the actor
-    // hands out `head_seq + 1`), so the cheapest "is there anything at all"
-    // probe asks for `seq < 2`.
-    //
-    // Naming it, because the literal is a trap: `Some(2)` reads like "two
-    // events" to anyone who assumes a limit, and a review pass lowered it to
-    // `Some(1)` on exactly that reading. `seq < 1` matches nothing on any log,
-    // so the guard answered "empty" every time and every continuation re-seeded
-    // its whole history — the duplication this guard exists to prevent, caused
-    // by the edit that claimed to fix it.
-    // Regression covered by `tests::history_input_does_not_reseed_when_log_nonempty`.
-    //
-    // A READ FAILURE is not evidence that the log is empty, so it must not be
-    // read as "empty": the guard used to log a warning and answer "empty",
-    // which re-seeded the ENTIRE prior history into a log that may well have
-    // held it — the same duplication the guard exists to prevent, triggered by
-    // a transient read error instead of by the literal trap above. Fail
-    // CLOSED: the read is the only thing that can answer "is this a
-    // continuation?", so when it cannot answer, the seed refuses rather than
-    // guess.
+    // Decode the first live row before writing anything. A fold can retire
+    // seq 1, so a missing row still requires checking the durable head before
+    // importing history. Range upper bounds are exclusive and seq starts at 1.
     const FIRST_EVENT_EXCLUSIVE_END: crate::session::events::EventSeq = 2;
-    let existing = service
+    let log_read_error =
+        |error| FlowError::Internal(format!("session seed: log read failed: {error}"));
+    let first = service
         .get_events(session_id, None, Some(FIRST_EVENT_EXCLUSIVE_END))
         .await
-        .map(|e| !e.is_empty())
-        .map_err(|e| FlowError::Internal(format!("session seed: log read failed: {e}")))?;
+        .map_err(log_read_error)?;
+    let existing = !first.is_empty()
+        || service
+            .attach(session_id.clone())
+            .await
+            .map_err(log_read_error)?
+            .head_seq
+            != 0;
     if !existing {
         for turn in turns {
             match turn {

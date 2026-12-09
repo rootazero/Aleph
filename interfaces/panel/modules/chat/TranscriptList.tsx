@@ -1,5 +1,5 @@
 import { cleanup, Clipboard, effect, keymap, List, reduceMotion, signal, Text, untracked, View, type ListRef, type ScrollEvent, type Signal, type ViewRef } from "nsh";
-import { Button } from "nsh/base";
+import { PanelAction, PanelEmpty, PanelStatus } from "../../ui";
 import type { ChatRow, Scrollback, ToolRow } from "../Chat";
 import type { PanelSdk } from "../../shell/sdk";
 import type { DiffSource } from "./Diff";
@@ -46,15 +46,13 @@ function TranscriptItem(props: {
       <If when={body()?.role === "notice"} else={
           <View class="gap-1 py-2">
             <View class="flex-row items-center justify-between">
-              <Text class="text-muted-foreground">{body()?.role === "user" ? "You" : "Aleph"}</Text>
+              <Text class="text-xs text-muted-foreground">{body()?.role === "user" ? "You" : "Aleph"}</Text>
               <View class="flex-row items-center gap-2">
-                <Button class="rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted" accessibilityLabel="Copy message"
-                  onPress={() => { const text = body()?.text ?? ""; void Clipboard.writeText(text).then(result => copyStatus.set(result === "written" ? "Copied." : "Check the system clipboard prompt."), () => copyStatus.set("Unable to copy.")); }}>
-                  <Text>Copy</Text>
-                </Button>
+                <PanelAction tone="quiet" accessibilityLabel="Copy message" label="Copy"
+                  onPress={() => { const text = body()?.text ?? ""; void Clipboard.writeText(text).then(result => copyStatus.set(result === "written" ? "Copied." : "Check the system clipboard prompt."), () => copyStatus.set("Unable to copy.")); }} />
                 <If when={body()?.role === "assistant" && !body()?.streaming && props.canRetryLastPrompt && props.retryLastPrompt}>
-                  <Button class="rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted" accessibilityLabel="Retry last prompt"
-                    onPress={() => props.retryLastPrompt?.()}><Text>Retry last prompt</Text></Button>
+                  <PanelAction tone="quiet" accessibilityLabel="Retry last prompt" label="Retry last prompt"
+                    onPress={() => props.retryLastPrompt?.()} />
                 </If>
               </View>
             </View>
@@ -63,8 +61,8 @@ function TranscriptItem(props: {
             <MessageBody text={body()?.text ?? ""} streaming={body()?.streaming ?? false} reveal={props.reveal()}
               typingSpeed={props.typingSpeed} onRevealPending={props.onRevealPending} layout={props.diagram} />
             <If when={body()?.settled_run_id}>
-              {(run) => <Button class="self-start rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted"
-                onPress={() => props.onThoughts(run())}><Text>Thought blocks</Text></Button>}
+              {(run) => <PanelAction tone="quiet" class="self-start"
+                onPress={() => props.onThoughts(run())} label="Thought blocks" />}
             </If>
           </If>
         </View>
@@ -312,39 +310,33 @@ export function TranscriptList(props: {
   return (
     <View class="flex-1 gap-2">
       <If when={props.fullscreen()}>
-        <Button onPress={leaveFullscreen} class="self-start rounded border border-border px-2 py-1 hover:bg-muted focus-visible:bg-muted">
-          <Text>Close reader</Text>
-        </Button>
+        <PanelAction onPress={leaveFullscreen} class="self-start" label="Close reader" />
       </If>
       <If when={!props.fullscreen() && props.scrollback().scrollbackSupported}>
         <View class="h-10 flex-row items-center gap-2" testID="chat-scrollback">
           <If when={props.scrollback().needsLatest} else={
             <If when={props.scrollback().nextBefore} else={
-              <Text class="text-muted-foreground">{props.scrollback().continuationUnavailable
+              <PanelStatus message={props.scrollback().continuationUnavailable
                 ? "More history exists, but Aleph cannot provide the next page."
-                : "No earlier messages"}</Text>
+                : "No earlier messages"} />
             }>
-              <Button onPress={props.loadOlder} disabled={props.loadingOlder() || !props.canLoadOlder()}
-                class="rounded border border-border px-2 py-1 hover:bg-muted focus-visible:bg-muted disabled:opacity-40">
-                <Text>{props.loadingOlder() ? "Loading older messages…" : props.olderFailed() ? "Retry older messages" : "Load older messages"}</Text>
-              </Button>
-              <If when={props.olderFailed()}><Text class="text-destructive">Older messages could not be loaded.</Text></If>
+              <PanelAction onPress={props.loadOlder} disabled={props.loadingOlder() || !props.canLoadOlder()}
+                label={props.loadingOlder() ? "Loading older messages…" : props.olderFailed() ? "Retry older messages" : "Load older messages"} />
+              <If when={props.olderFailed()}><PanelStatus error message="Older messages could not be loaded." /></If>
             </If>
           }>
-            <Text class="text-muted-foreground">History changed. Reload the latest messages to continue.</Text>
-            <Button onPress={props.reloadLatest} class="rounded border border-border px-2 py-1 hover:bg-muted focus-visible:bg-muted">
-              <Text>Reload latest messages</Text>
-            </Button>
+            <PanelStatus message="History changed. Reload the latest messages to continue." />
+            <PanelAction onPress={props.reloadLatest} label="Reload latest messages" />
           </If>
           <If when={props.scrollback().scrollbackReset && !props.scrollback().needsLatest}>
-            <Text class="text-muted-foreground">History changed. Showing the latest messages.</Text>
+            <PanelStatus message="History changed. Showing the latest messages." />
           </If>
         </View>
       </If>
       {/* NSH only pins the oldest visible row at offset zero when start-loading
           is enabled. Keep network reads explicit: only the button fetches. */}
       <List testID="chat-transcript" ref={(ref) => { list = ref; }} each={props.keys()} keyExtractor={(key) => key}
-        empty={<Text class="text-muted-foreground">No messages yet</Text>}
+        empty={<PanelEmpty text="No messages yet" />}
         onLoadMoreAtStart={() => undefined}
         initialScrollAtEnd maintainVisibleContentPosition={{}}
         onScroll={observe}
@@ -360,13 +352,13 @@ export function TranscriptList(props: {
           return <View ref={(node) => { ref = node; }} onLayout={() => tailLayout(item(), ref)}>
             <If when={props.group(item())} else={renderItem(item)}>
               {(members) => <View class="gap-1 py-1">
-                <Button ref={(node) => bindLauncher(`group/${item()}`, node)}
+                <PanelAction tone="quiet" ref={(node) => bindLauncher(`group/${item()}`, node)}
                   testID={`chat-tool-group-${item()}`}
                   onPress={() => toggleGroup(members())}
-                  class="self-start rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted">
-                  <Text>{groupOpen(members()) ? "▾" : "▸"} Explored {members().length} calls</Text>
-                  <If when={groupStatus(members())}>{(status) => <Text class="text-muted-foreground">{status()}</Text>}</If>
-                </Button>
+                  class="self-start items-start">
+                  <Text class="text-sm text-foreground">{groupOpen(members()) ? "▾" : "▸"} Explored {members().length} calls</Text>
+                  <If when={groupStatus(members())}>{(status) => <Text class="text-xs text-muted-foreground">{status()}</Text>}</If>
+                </PanelAction>
                 <If when={groupOpen(members()) || members().includes(props.fullscreen() ?? "")}>
                   <Each of={members()} key={(key) => key}>{renderItem}</Each>
                 </If>
@@ -376,12 +368,11 @@ export function TranscriptList(props: {
         }}
       </List>
       <If when={!following() && props.canJump()}>
-        <Button onPress={jump}
-          class="self-end flex-row items-center gap-2 rounded border border-border px-2 py-1 hover:bg-muted focus-visible:bg-muted">
-          <Text>Jump to bottom</Text>
-          <If when={newRows() > 0}><Text accessibilityLiveRegion="polite">{newRows()} new</Text></If>
-          <Text class="text-muted-foreground">{keymap.label("ctrl+end")}</Text>
-        </Button>
+        <PanelAction onPress={jump} class="self-end flex-row items-center gap-2">
+          <Text class="text-sm text-foreground">Jump to bottom</Text>
+          <If when={newRows() > 0}><Text class="text-xs tabular-nums text-foreground" accessibilityLiveRegion="polite">{newRows()} new</Text></If>
+          <Text class="text-xs text-muted-foreground">{keymap.label("ctrl+end")}</Text>
+        </PanelAction>
       </If>
     </View>
   );

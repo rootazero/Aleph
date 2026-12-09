@@ -1,5 +1,5 @@
 import { cleanup, signal, Text, View } from "nsh";
-import { Button } from "nsh/base";
+import { PanelAction, PanelRow, PanelSection, PanelStatus } from "../ui";
 import { type PanelSdk, RpcError } from "./sdk";
 
 type Approval = {
@@ -57,7 +57,7 @@ export function TelecomApprovals(props: { sdk: PanelSdk }) {
 
   return (
     <View class="gap-2">
-      <If when={failed()}><Text class="text-destructive">Could not load Telecom approvals.</Text></If>
+      <If when={failed()}><PanelStatus error message="Could not load Telecom approvals." /></If>
       <Each of={rows()} key={(row) => `${row.id}:${row.stage}:${row.expires_at_ms}`}>
         {(row) => <TelecomApproval approval={row()} sdk={props.sdk} onResolved={() => remove(row().id)} />}
       </Each>
@@ -121,27 +121,26 @@ function TelecomApproval(props: { approval: Approval; sdk: PanelSdk; onResolved:
   }
 
   return (
-    <View class="gap-2 rounded-lg border border-border p-3">
-      <Text class="font-medium">Telecom approval</Text>
-      <Text>{props.approval.stage === "private_read" ? "Private read" : "Disclosure"} · {props.approval.channel === "sms" ? "SMS" : "Voice"}</Text>
-      <If when={review()} else={<Text>{props.approval.preview}{props.approval.truncated ? "…" : ""}</Text>}>
+    <PanelSection title="Telecom approval">
+      <Text class="text-sm text-foreground">{props.approval.stage === "private_read" ? "Private read" : "Disclosure"} · {props.approval.channel === "sms" ? "SMS" : "Voice"}</Text>
+      <If when={review()} else={<Text class="text-sm text-foreground">{props.approval.preview}{props.approval.truncated ? "…" : ""}</Text>}>
         {(value) => (
           <View class="gap-1">
-            <Text>Binding {value().binding_ref}</Text>
-            <Text>Connection {value().connection_generation}</Text>
-            <Text>Caller {value().caller_digest}</Text>
-            <Text>Turn {value().turn_id}</Text>
-            <Text>Session epoch {value().session_epoch}</Text>
-            <Text class="font-mono">{value().body}</Text>
+            <Text class="text-xs text-muted-foreground">Binding {value().binding_ref}</Text>
+            <Text class="text-xs tabular-nums text-muted-foreground">Connection {value().connection_generation}</Text>
+            <Text class="text-xs text-muted-foreground">Caller {value().caller_digest}</Text>
+            <Text class="text-xs text-muted-foreground">Turn {value().turn_id}</Text>
+            <Text class="text-xs tabular-nums text-muted-foreground">Session epoch {value().session_epoch}</Text>
+            <Text class="font-mono text-sm text-foreground">{value().body}</Text>
           </View>
         )}
       </If>
-      <If when={failure()}>{(message) => <Text class="text-destructive">{message()}</Text>}</If>
-      <View class="flex-row flex-wrap gap-2">
-        <Button disabled={busy()} onPress={() => void read()}><Text>Review full request</Text></Button>
-        <Button disabled={busy() || !review()} onPress={() => void decide(true)}><Text>Approve</Text></Button>
-        <Button disabled={busy() || !review()} onPress={() => void decide(false)}><Text>Deny</Text></Button>
-      </View>
-    </View>
+      <If when={failure()}>{(message) => <PanelStatus error message={message()} />}</If>
+      <PanelRow>
+        <PanelAction label="Review full request" disabled={busy()} onPress={() => void read()} />
+        <PanelAction tone="primary" label="Approve" disabled={busy() || !review()} onPress={() => void decide(true)} />
+        <PanelAction label="Deny" disabled={busy() || !review()} onPress={() => void decide(false)} />
+      </PanelRow>
+    </PanelSection>
   );
 }

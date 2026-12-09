@@ -21,7 +21,8 @@ use shared_ui_logic::panel::layout::{
 use shared_ui_logic::panel::projection::PanelProjection;
 use shared_ui_logic::panel::registry::BUILTIN_NAMESPACE;
 use shared_ui_logic::prefs::appearance::{
-    theme_tokens, Accent, Appearance, Density, FontScale, Material, Roundness, ThemeMode,
+    theme_tokens, AltitudeColors, Appearance, Backdrop, DarkAltitude, Density, FontScale,
+    LightAltitude, Roundness,
 };
 use shared_ui_logic::prefs::commands::{resolve_bindings, CommandKey, KeyProblem, KeySource};
 use shared_ui_logic::prefs::{self, Binding, PanelPrefs, PrefsRepair};
@@ -503,8 +504,7 @@ fn text_field<'a>(value: &'a JsonValue, name: &str) -> &'a str {
         .unwrap_or_default()
 }
 
-type FileSaveFuture =
-    std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool, String>>>>;
+type FileSaveFuture = std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool, String>>>>;
 use aleph_protocol::artifact::ArtifactSource;
 
 type ArtifactSaver = fn(String, String, ArtifactSource) -> FileSaveFuture;
@@ -536,7 +536,9 @@ async fn save_panel_export(kind: PanelExport, bytes: Vec<u8>) -> Result<bool, St
     if bytes.len() > MAX_PANEL_EXPORT_BYTES {
         return Err("Panel export is too large".into());
     }
-    let saver = PANEL_EXPORT_SAVER.get().ok_or("Native file saving is unavailable")?;
+    let saver = PANEL_EXPORT_SAVER
+        .get()
+        .ok_or("Native file saving is unavailable")?;
     saver(kind, bytes).await
 }
 
@@ -570,7 +572,10 @@ impl PanelModel {
     pub fn provider_model_refresh(result: JsonValue, provider: String) -> Option<JsonValue> {
         use aleph_protocol::providers::{ModelsRefreshResult, RefreshOutcome};
         let result = serde_json::from_value::<ModelsRefreshResult>(result).ok()?;
-        let row = result.providers.into_iter().find(|row| row.provider == provider)?;
+        let row = result
+            .providers
+            .into_iter()
+            .find(|row| row.provider == provider)?;
         let outcome = match row.outcome() {
             RefreshOutcome::Live => "live",
             RefreshOutcome::Stale => "stale",
@@ -763,7 +768,10 @@ impl PanelModel {
         save_panel_export(kind, content.into_bytes()).await
     }
 
-    pub async fn save_native_canvas_export(format: String, content: String) -> Result<bool, String> {
+    pub async fn save_native_canvas_export(
+        format: String,
+        content: String,
+    ) -> Result<bool, String> {
         use base64::Engine;
         match format.as_str() {
             "svg" => save_panel_export(PanelExport::CanvasSvg, content.into_bytes()).await,
@@ -1013,10 +1021,17 @@ impl PanelModel {
     /// `{ appearance, keybindings, diffViewMode, workspaceWidth, rightWorkspaceSlot, typingSpeed, stored, repair, theme, fontFactor, density }`.
     /// `stored` is what the shell writes back; `theme` is the `setTheme`
     /// payload and `fontFactor` the host text-size multiplier (`null` for
-    /// the default size, which follows the system setting).
-    pub fn prefs(stored: Option<String>) -> JsonValue {
+    /// the default size, which follows the system setting). `blurred` says
+    /// whether this renderer draws backdrop blur; without it panes turn more
+    /// opaque so text keeps its contrast over the gradient.
+    pub fn prefs(stored: Option<String>, blurred: bool) -> JsonValue {
         let restored = prefs::restore(stored.as_deref());
         let prefs = &restored.prefs;
+        let backdrop = if blurred {
+            Backdrop::Blurred
+        } else {
+            Backdrop::Unblurred
+        };
         // The default text size follows the system setting, so it sends no
         // factor rather than 1.0 (which would override that setting).
         let font_scale = prefs.appearance.font_scale;
@@ -1034,23 +1049,24 @@ impl PanelModel {
             "typingSpeed": prefs.typing_speed,
             "stored": prefs.to_json(),
             "repair": repair,
-            "theme": theme_tokens(&prefs.appearance),
+            "theme": theme_tokens(&prefs.appearance, backdrop),
             "fontFactor": font_factor,
             "density": prefs.appearance.density,
         })
     }
 
-    /// Import the existing browser Panel's appearance preferences.
+    /// Import the existing browser Panel's appearance preferences. Its theme
+    /// `mode` and `material` take the same migration as stored round-two
+    /// preferences; its sizes are stored as CSS multipliers.
     pub fn legacy_browser_prefs(legacy: JsonValue) -> String {
         let read = |key: &str| legacy.get(key).and_then(JsonValue::as_str);
+        let theme: Appearance = serde_json::from_value(json!({
+            "mode": legacy.get("mode"),
+            "material": legacy.get("material"),
+        }))
+        .unwrap_or_default();
         PanelPrefs {
             appearance: Appearance {
-                mode: ThemeMode::from_storage(read("mode")),
-                material: legacy
-                    .get("material")
-                    .cloned()
-                    .and_then(|value| serde_json::from_value(value).ok()),
-                accent: Accent::from_storage(read("accent")),
                 font_scale: FontScale::from_storage(read("fontScale")),
                 roundness: Roundness::from_storage(read("roundness")),
                 density: Density::from_storage(read("density")),
@@ -1058,6 +1074,7 @@ impl PanelModel {
                     Some("off") => prefs::appearance::PixelCompanion::Off,
                     _ => prefs::appearance::PixelCompanion::On,
                 },
+                ..theme
             },
             workspace_width: read("workspaceWidth")
                 .and_then(|width| width.parse().ok())
@@ -1067,8 +1084,8 @@ impl PanelModel {
         .to_json()
     }
 
-    /// Set one appearance axis (`mode`, `accent`, `fontScale`, `roundness`,
-    /// `density`). Returns the new stored form, or `None` for an unknown axis
+    /// Set one appearance axis (`scheme`, `light`, `dark`, `translucency`,
+    /// `fontScale`, `roundness`, `density`, `pixelCompanion`). Returns the new stored form, or `None` for an unknown axis
     /// or value.
     pub fn set_appearance(stored: String, axis: String, value: String) -> Option<String> {
         let mut prefs = stored_prefs(&stored);
@@ -1082,27 +1099,23 @@ impl PanelModel {
         prefs.to_json()
     }
 
-    /// Representative colors from the same palettes used by the running Panel.
-    pub fn appearance_swatches() -> JsonValue {
-        let accent = Accent::ALL.map(|accent| (accent.id(), accent.swatch()));
-        let material = [
-            ("default", None),
-            ("luxe", Some(Material::Luxe)),
-            ("liquid", Some(Material::Liquid)),
-            ("aurora", Some(Material::Aurora)),
-        ]
-        .map(|(id, material)| {
-            let theme = theme_tokens(&Appearance {
-                material,
-                ..Appearance::default()
-            });
-            let schemes = &theme["cssVars"];
-            (id, json!([schemes["light"]["sidebar"], schemes["dark"]["sidebar"]]))
-        });
-        json!({
-            "accent": accent.into_iter().collect::<std::collections::BTreeMap<_, _>>(),
-            "material": material.into_iter().collect::<std::collections::BTreeMap<_, _>>(),
-        })
+    /// The ten altitudes the theme picker offers, light ones first:
+    /// `[{ id, name, height, scheme, stops }]`, `stops` top to bottom.
+    pub fn altitudes() -> JsonValue {
+        let entry = |id: JsonValue, scheme: &str, colors: &AltitudeColors| {
+            json!({
+                "id": id,
+                "name": colors.name,
+                "height": colors.height,
+                "scheme": scheme,
+                "stops": colors.stops,
+            })
+        };
+        let light =
+            LightAltitude::ALL.map(|altitude| entry(json!(altitude), "light", altitude.colors()));
+        let dark =
+            DarkAltitude::ALL.map(|altitude| entry(json!(altitude), "dark", altitude.colors()));
+        light.into_iter().chain(dark).collect()
     }
 
     /// Set the local Chat diff layout. An unknown layout leaves storage untouched.
@@ -1278,6 +1291,38 @@ impl NebulaModel {
 mod tests {
     use super::*;
 
+    /// `theme.json` declares the Panel's own tokens so classes and `token()`
+    /// type-check and show before prefs load; its values must be what the
+    /// default appearance produces, or the first frame flashes another theme.
+    #[test]
+    fn theme_file_matches_the_default_appearance() {
+        const APP_TOKENS: [&str; 10] = [
+            "ground-1",
+            "ground-2",
+            "ground-3",
+            "ground-4",
+            "pane",
+            "pane-raised",
+            "float",
+            "edge",
+            "shade",
+            "background",
+        ];
+        let file: serde_json::Value = serde_json::from_str(include_str!("../theme.json")).unwrap();
+        let tokens = theme_tokens(&Appearance::default(), Backdrop::Blurred);
+        let mut expected = json!({ "light": {}, "dark": {} });
+        for scheme in ["light", "dark"] {
+            for name in APP_TOKENS {
+                expected[scheme][name] = tokens["cssVars"][scheme][name].clone();
+            }
+        }
+        assert_eq!(
+            file["cssVars"]["light"], expected["light"],
+            "interfaces/panel/theme.json light tokens; expected:\n{expected:#}"
+        );
+        assert_eq!(file["cssVars"]["dark"], expected["dark"]);
+    }
+
     #[test]
     fn browser_capture_vad_returns_only_the_rust_sample_range() {
         let mut vad = BrowserCaptureVad::new();
@@ -1321,7 +1366,9 @@ mod tests {
         for point in points {
             let position = point.as_array().unwrap();
             assert_eq!(position.len(), 3);
-            assert!(position.iter().all(|value| value.as_f64().is_some_and(f64::is_finite)));
+            assert!(position
+                .iter()
+                .all(|value| value.as_f64().is_some_and(f64::is_finite)));
         }
         assert_eq!(scene["communities"], json!([12, null]));
         assert_eq!(scene["bridges"], json!([true, false]));
@@ -1557,15 +1604,24 @@ mod tests {
 
     #[test]
     fn prefs_of_nothing_is_default() {
-        let prefs = PanelModel::prefs(None);
+        let prefs = PanelModel::prefs(None, true);
         assert_eq!(prefs["repair"], JsonValue::Null);
         assert_eq!(prefs["stored"], default_stored());
-        assert_eq!(prefs["appearance"]["accent"], "mauve");
+        assert_eq!(prefs["appearance"]["scheme"], "system");
+        assert_eq!(prefs["appearance"]["light"], "cloudLine");
+        assert_eq!(prefs["appearance"]["dark"], "andromeda");
         assert_eq!(prefs["fontFactor"], JsonValue::Null);
         assert_eq!(prefs["density"], "compact");
         assert!(prefs["theme"]["cssVars"]["dark"]["primary"].is_string());
+        // Without backdrop blur the same preferences give more opaque panes.
+        let unblurred = PanelModel::prefs(None, false);
+        assert_eq!(unblurred["stored"], prefs["stored"]);
+        assert_ne!(
+            unblurred["theme"]["cssVars"]["dark"]["pane"],
+            prefs["theme"]["cssVars"]["dark"]["pane"]
+        );
 
-        let corrupt = PanelModel::prefs(Some("{".into()));
+        let corrupt = PanelModel::prefs(Some("{".into()), true);
         assert_eq!(corrupt["repair"], "corrupt");
         assert_eq!(corrupt["stored"], default_stored());
     }
@@ -1580,9 +1636,10 @@ mod tests {
             "density": "1.25",
             "workspaceWidth": "380",
         }));
-        let imported = PanelModel::prefs(Some(stored));
-        assert_eq!(imported["appearance"]["mode"], "glass");
-        assert_eq!(imported["appearance"]["accent"], "ocean");
+        let imported = PanelModel::prefs(Some(stored), true);
+        assert_eq!(imported["appearance"]["scheme"], "dark");
+        assert_eq!(imported["appearance"]["dark"], "pleiades");
+        assert_eq!(imported["appearance"]["translucency"], "clear");
         assert_eq!(imported["appearance"]["roundness"], "sharp");
         assert_eq!(imported["density"], "spacious");
         assert_eq!(imported["fontFactor"], 1.25);
@@ -1596,45 +1653,49 @@ mod tests {
 
     #[test]
     fn set_appearance_rejects_unknown_axis() {
-        let stored = PanelModel::set_appearance(default_stored(), "accent".into(), "ocean".into())
-            .expect("known axis");
-        assert_eq!(
-            PanelModel::prefs(Some(stored.clone()))["appearance"]["accent"],
-            "ocean"
-        );
-        assert_eq!(
-            PanelModel::set_appearance(stored.clone(), "material".into(), "unknown".into()),
-            None
-        );
-        assert_eq!(
-            PanelModel::set_appearance(stored, "fontScale".into(), "huge".into()),
-            None
-        );
+        let stored =
+            PanelModel::set_appearance(default_stored(), "dark".into(), "orionNebula".into())
+                .expect("known axis");
+        let view = PanelModel::prefs(Some(stored.clone()), true);
+        assert_eq!(view["appearance"]["dark"], "orionNebula");
+        let orion = Appearance {
+            dark: DarkAltitude::OrionNebula,
+            ..Appearance::default()
+        };
+        assert_eq!(view["theme"], theme_tokens(&orion, Backdrop::Blurred));
+        for (axis, value) in [
+            ("accent", "ocean"),
+            ("light", "andromeda"),
+            ("fontScale", "huge"),
+        ] {
+            assert_eq!(
+                PanelModel::set_appearance(stored.clone(), axis.into(), value.into()),
+                None,
+                "{axis}={value}"
+            );
+        }
     }
 
     #[test]
-    fn explicit_material_changes_surface_tokens_and_restores_the_legacy_glass_default() {
-        let glass = PanelModel::set_appearance(default_stored(), "mode".into(), "glass".into())
-            .expect("known mode");
-        let original = PanelModel::prefs(Some(glass.clone()));
-        let mut backgrounds = std::collections::HashSet::new();
-        for material in ["luxe", "liquid", "aurora"] {
-            let stored =
-                PanelModel::set_appearance(glass.clone(), "material".into(), material.into())
-                    .expect("known material");
-            let view = PanelModel::prefs(Some(stored.clone()));
-            assert_eq!(view["appearance"]["mode"], "glass");
-            assert_eq!(view["appearance"]["material"], material);
-            let colors = &view["theme"]["cssVars"]["dark"];
-            let background = colors["background"].as_str().expect("background color");
-            assert!(backgrounds.insert(background.to_owned()));
-            assert_ne!(
-                colors["background"],
-                original["theme"]["cssVars"]["dark"]["background"]
-            );
-            let reset = PanelModel::set_appearance(stored, "material".into(), "default".into())
-                .expect("clear material");
-            assert_eq!(PanelModel::prefs(Some(reset)), original);
+    fn altitudes_list_three_light_then_seven_dark() {
+        let altitudes = PanelModel::altitudes();
+        let list = altitudes.as_array().expect("a list");
+        let schemes: Vec<_> = list
+            .iter()
+            .map(|entry| entry["scheme"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            schemes,
+            [["light"; 3].as_slice(), ["dark"; 7].as_slice()].concat()
+        );
+        assert_eq!(list[0]["id"], "sunrise");
+        assert_eq!(list[9]["id"], "edgeOfLight");
+        assert_eq!(list[9]["stops"][3], "#000B29");
+        // Every id is accepted back by the matching axis.
+        for entry in list {
+            let axis = entry["scheme"].as_str().unwrap();
+            let id = entry["id"].as_str().unwrap();
+            assert!(PanelModel::set_appearance(default_stored(), axis.into(), id.into()).is_some());
         }
     }
 
@@ -1648,7 +1709,7 @@ mod tests {
             PanelModel::set_binding(cleared, "shell.palette".into(), json!({ "key": "mod+j" }))
                 .expect("a key is a binding");
         assert_eq!(
-            PanelModel::prefs(Some(keyed.clone()))["keybindings"]["shell.palette"]["key"],
+            PanelModel::prefs(Some(keyed.clone()), true)["keybindings"]["shell.palette"]["key"],
             "mod+j"
         );
         let restored =

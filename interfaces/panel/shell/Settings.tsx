@@ -1,7 +1,6 @@
 // The Settings page in the right column: appearance, shortcuts and the menu.
 // Device preferences are stored by the shell; Gateway settings use its scoped SDK.
-import { cleanup, Scroll, signal, Text, View } from "nsh";
-import { Slider } from "nsh/base";
+import { cleanup, signal, Text, View } from "nsh";
 import type { BindingProblem } from "./commands";
 import { ShortcutEditor, type ShortcutRow } from "./ShortcutEditor";
 import { BuiltinCommandsSettings } from "./BuiltinCommandsSettings";
@@ -29,7 +28,7 @@ import { SessionArchive } from "./SessionArchive";
 import { GatewayProviders } from "./GatewayProviders";
 import { GatewayEmbeddingProviders } from "./GatewayEmbeddingProviders";
 import { LayoutEditor } from "./LayoutEditor";
-import { SettingsButton, SettingsGroup } from "./SettingsControls";
+import { PanelAction, PanelHeading, PanelScroll, PanelSection, PanelSlider } from "../ui";
 import type { ReembedJob } from "./reembedJob";
 import type { ConnectionState, PanelSdk } from "./sdk";
 import { type Binding, DENSITY_CLASSES, type DiffViewMode, type Prefs } from "./prefs";
@@ -38,7 +37,6 @@ import type { LayoutSave, PanelView } from "./view";
 
 import { settingsPage, type SettingsSection } from "./settingsSections";
 import { SettingsOverview } from "./SettingsOverview";
-import { PANEL_HEADING } from "./panelLook";
 import { SettingsSidebar } from "./SettingsSidebar";
 import type { FilterFocusRegistration } from "./ListFilter";
 
@@ -104,8 +102,7 @@ export function Settings(props: {
     const presentation = { sdk, chinese: props.chinese, wide: modelWide };
     return <View class="min-h-0 flex-1" onLayout={({ bounds }) => modelWidth.set(bounds.size.width)}>
       <If when={!props.sidebarVisible()}>
-        <SettingsButton class="ml-6 mt-3 self-start" label={props.chinese() ? "返回设置" : "Back to Settings"}
-          onPress={() => props.openSection("all")} />
+        <BackToSettings class="ml-6 mt-3" chinese={props.chinese()} onPress={() => props.openSection("all")} />
       </If>
       {section === "search" ? <GatewaySearch {...presentation} />
         : section === "acp" ? <GatewayAcp {...presentation} capabilitySettings={capabilities} />
@@ -116,7 +113,7 @@ export function Settings(props: {
     </View>;
   }
   return (
-    <Scroll class="flex-1" scrollbar>
+    <PanelScroll restoreKey={`settings:${props.section()}`} class="flex-1">
       <View class={`w-full max-w-4xl self-center px-5 py-6 ${gap()}`}>
         <If when={!directPage}>
           {() => <SettingsOverview sdk={sdk} chinese={props.chinese} openSection={props.openSection} />}
@@ -126,13 +123,10 @@ export function Settings(props: {
           </If>
         </If>
         <If when={directPage && !props.sidebarVisible()}>
-          <SettingsButton class="self-start"
-            onPress={() => props.openSection("all")} label={props.chinese() ? "返回设置" : "Back to Settings"} />
+          <BackToSettings chinese={props.chinese()} onPress={() => props.openSection("all")} />
         </If>
         <If when={page && !(sdk && (showsChannels() || shows("skills")))}>
-          <Text class={`mb-2 ${PANEL_HEADING}`}>
-            {page?.[props.chinese() ? 2 : 1]}
-          </Text>
+          <PanelHeading level={1}>{page?.[props.chinese() ? 2 : 1] ?? ""}</PanelHeading>
         </If>
         <If when={!sdk && directPage && !["appearance", "shortcuts", "menu", "behavior", "network"].includes(props.section())}>
           <Text class="text-muted-foreground">{props.chinese() ? "连接 Aleph 后可查看此设置。" : "Connect to Aleph to open this settings page."}</Text>
@@ -207,20 +201,14 @@ export function Settings(props: {
           <If when={sdk} else={<Text class="text-muted-foreground">
             {props.chinese() ? "连接 Aleph 后可设置 Gateway 回复方式。" : "Connect to Aleph to configure Gateway reply delivery."}
           </Text>}>{() => sdk && <GatewayBehavior sdk={sdk} chinese={props.chinese} />}</If>
-          <SettingsGroup title={props.chinese() ? "打字速度" : "Typing speed"} gap={gap()}>
-            <Text class="text-muted-foreground">
+          <PanelSection title={props.chinese() ? "打字速度" : "Typing speed"} gap={gap()}>
+            <Text class="text-xs text-muted-foreground">
               {props.chinese() ? "控制聊天中逐步显示回复的速度。" : "Control how fast progressive replies appear in Chat."}
             </Text>
-            <Slider accessibilityLabel={props.chinese() ? "打字速度" : "Typing speed"}
-              min={50} max={400} step={10} value={props.typingSpeed()}
-              trackClass="h-6 justify-center" indicatorClass="h-1.5 rounded-full bg-muted"
-              rangeClass="rounded-full bg-primary" thumbClass="size-4 rounded-full border border-border bg-background"
-              onChange={({ value }) => { if (typeof value === "number") props.previewTypingSpeed(value); }}
-              onChangeEnd={({ value }) => { if (typeof value === "number") props.onTypingSpeed(value); }} />
-            <Text class="text-foreground">
-              {props.chinese() ? `${props.typingSpeed()} 字符/秒` : `${props.typingSpeed()} characters/s`}
-            </Text>
-          </SettingsGroup>
+            <PanelSlider label={props.chinese() ? "打字速度" : "Typing speed"} min={50} max={400} step={10}
+              value={props.typingSpeed()} change={props.previewTypingSpeed} commit={props.onTypingSpeed}
+              format={(speed) => props.chinese() ? `${speed} 字符/秒` : `${speed} characters/s`} />
+          </PanelSection>
         </If>
         <If when={sdk && shows("execution")}>{() => sdk && <GatewayExecution sdk={sdk} chinese={props.chinese} />}</If>
         <If when={sdk && shows("sessions")}>{() => sdk && <SessionArchive sdk={sdk} chinese={props.chinese} onChatOpened={props.onArchiveChatOpened} />}</If>
@@ -233,6 +221,14 @@ export function Settings(props: {
             capabilityModel={capabilities || null} />}
         </If>
       </View>
-    </Scroll>
+    </PanelScroll>
   );
+}
+
+/** Back from a settings page to the list, where the list is not beside it. */
+function BackToSettings(props: { chinese: boolean; class?: string; onPress: () => void }) {
+  const label = props.chinese ? "返回设置" : "Back to Settings";
+  return <PanelAction tone="quiet" accessibilityLabel={label} onPress={props.onPress} class={`-ml-2 self-start gap-1 ${props.class ?? ""}`}>
+    <Text class="text-sm text-muted-foreground">{`‹ ${label}`}</Text>
+  </PanelAction>;
 }
