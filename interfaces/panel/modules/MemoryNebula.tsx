@@ -77,7 +77,7 @@ export function MemoryNebula(props: {
   const graphNotesOpen = signal(false);
   const vault = () => view() === "vault";
   const raw = signal(false);
-  const rawQuery = signal<{ term: string; generation: number } | null>(null);
+  const appliedQuery = signal<{ term: string; generation: number } | null>(null);
   const agents = signal<Agent[]>([]);
   const choosingAgent = signal(false);
   const agentError = signal(false);
@@ -88,12 +88,19 @@ export function MemoryNebula(props: {
   const memoryOverlay = signal<"curated" | "ledger" | "diagnostics" | null>(null);
   const label = (zh: string, en: string) => props.chinese() ? zh : en;
 
+  function showView(next: MemoryView) {
+    resetSearch();
+    appliedQuery.set(null);
+    query.set("");
+    raw.set(false);
+    view.set(next);
+  }
+
   function changeView(next: MemoryView) {
     if (view() === next || draft() || saving()) return;
     clearSelection();
-    resetSearch();
-    raw.set(false);
-    view.set(next);
+    showView(next);
+    if (next === "galaxy" && !graph() && !graphLoading()) void loadGraph();
   }
 
   function changePartition(id: string) {
@@ -104,11 +111,14 @@ export function MemoryNebula(props: {
     recentNotes.set([]);
     clearSelection();
     resetSearch();
-    rawQuery.set(null);
+    appliedQuery.set(null);
     query.set("");
+    graphRequest += 1;
     graph.set(null);
+    graphLoading.set(false);
+    graphError.set(null);
     partition.set(id);
-    void loadGraph();
+    if (!vault()) void loadGraph();
   }
 
   const vaultRevision = signal(0);
@@ -211,15 +221,14 @@ export function MemoryNebula(props: {
     }
   }
 
-  async function search() {
-    const term = query().trim();
+  async function search(term = query().trim()) {
     const agentId = partition();
     resetSearch();
     if (!agentId || !current()) return;
     const request = searchRequest;
     const selectionAtSubmit = detailRequest;
-    if (raw()) {
-      rawQuery.set({ term, generation: request });
+    if (vault()) {
+      appliedQuery.set(term || appliedQuery()?.term ? { term, generation: request } : null);
       return;
     }
     if (!term) return;
@@ -227,14 +236,13 @@ export function MemoryNebula(props: {
     const isCurrent = () => current() && request === searchRequest && agentId === partition();
     try {
       const response = await props.sdk.invoke("graph.search", { query: term, agent_id: agentId }) as { results: NoteRow[] };
-      if (isCurrent()) {
+      if (!Array.isArray(response?.results)) throw new Error("Invalid note search response.");
+      if (isCurrent() && !vault()) {
         hits.set(response.results);
-        if (!vault()) {
-          graphNotesOpen.set(true);
-          const first = response.results.find((note) => address(note) !== null);
-          const target = first && address(first);
-          if (first && target && detailRequest === selectionAtSubmit) navigateNote(target, first.name, true);
-        }
+        graphNotesOpen.set(true);
+        const first = response.results.find((note) => address(note) !== null);
+        const target = first && address(first);
+        if (first && target && detailRequest === selectionAtSubmit) navigateNote(target, first.name, true);
       }
     } catch (error) {
       if (isCurrent()) searchError.set(errorMessage(error));
@@ -521,8 +529,7 @@ export function MemoryNebula(props: {
       value={query} registerFocus={props.registerFilterFocus} onSubmit={() => void search()}
       onChange={(value) => {
         query.set(value);
-        resetSearch();
-        if (!value.trim()) rawQuery.set(null);
+        if (!vault()) resetSearch();
       }} />
     <If when={query().trim() && partition()}>
       <Text class="px-2 text-xs text-muted-foreground">{label("搜索范围：", "Search scoped to ")}{agentName()}{label("。", ".")}</Text>
@@ -579,7 +586,10 @@ export function MemoryNebula(props: {
           <MemoryDiagnostics sdk={props.sdk} agentId={activePartition()} />
         </Scroll>
       </If>
-      <If when={searchError()}><Text class="text-destructive">{searchError()}</Text></If>
+      <If when={searchError()}><View class="flex-row items-center gap-2">
+        <Text class="flex-1 text-destructive" accessibilityLiveRegion="polite">{searchError()}</Text>
+        <Button disabled={!connected() || !!draft()} onPress={() => void search()}><Text>Retry search</Text></Button>
+      </View></If>
       <If when={searching()}><Text class="text-muted-foreground">Searching…</Text></If>
       <View class={vault() ? "flex-1 min-h-0 flex-col gap-3" : "flex-1 min-h-0 relative"}
         onLayout={({ bounds }) => galaxyWidth.set(bounds.size.width)}>
@@ -666,12 +676,12 @@ export function MemoryNebula(props: {
               {(id) => <MemoryExport sdk={props.sdk} chinese={props.chinese} agentId={id} />}
             </Each>
             <MemoryVault sdk={props.sdk} chinese={props.chinese} refreshGeneration={vaultRevision} editing={() => !!draft()} batchScope={props.batchScope}
-              agentId={partition} query={query} rawQuery={rawQuery} raw={raw} searchHits={hits} onClearSearch={resetSearch}
+              agentId={partition} appliedQuery={appliedQuery} raw={raw} compact={compact}
               canDeleteNote={props.canMutate} canDeleteRaw={props.canDeleteRaw} onDeleteSettled={refreshBatch}
               onChangeCollection={(next) => {
                 clearSelection();
                 resetSearch();
-                rawQuery.set(null);
+                appliedQuery.set(null);
                 query.set("");
                 raw.set(next);
               }}
@@ -700,11 +710,9 @@ export function MemoryNebula(props: {
               class={galaxyOverlay() ? "absolute bottom-2 right-2 z-10 h-96 max-h-[65%] w-72 max-w-[60%] rounded-(--radius) border" : "flex-1"}>
               <Scroll scrollbar class="flex-1 min-h-0" contentClass="gap-2 p-3">
                 <View class="flex-row flex-wrap items-center gap-2">
-                  <If when={detailOnly() || !vault()}>
-                    <Button class={PANEL_CONTROL} onPress={clearSelection} disabled={saving() || !!draft()}>
-                      <Text>{detailOnly() ? label("返回笔记", "Back to notes") : label("关闭详情", "Close note")}</Text>
-                    </Button>
-                  </If>
+                  <Button class={PANEL_CONTROL} onPress={clearSelection} disabled={saving() || !!draft()}>
+                    <Text>{detailOnly() ? label("返回笔记", "Back to notes") : label("关闭详情", "Close note")}</Text>
+                  </Button>
                   <Text class="flex-1 text-foreground">{note().name}</Text>
                   <If when={!vault() && selectedIndex() >= 0}>
                     <Button class={PANEL_CONTROL} onPress={() => {
@@ -713,7 +721,7 @@ export function MemoryNebula(props: {
                     }} disabled={!connected() || graphLoading() || !!draft()}><Text>Center note</Text></Button>
                   </If>
                   <If when={!vault()}>
-                    <Button onPress={() => { raw.set(false); view.set("vault"); }} disabled={!!draft()}>
+                    <Button onPress={() => showView("vault")} disabled={!!draft()}>
                       <Text>{label("在列表中查看", "View in list")}</Text>
                     </Button>
                   </If>
@@ -721,7 +729,7 @@ export function MemoryNebula(props: {
                     <Button onPress={() => {
                       const target = note().address;
                       const hideDetail = detailOnly();
-                      view.set("galaxy");
+                      showView("galaxy");
                       if (hideDetail) clearSelection();
                       void loadGraph(target, true);
                     }} disabled={!connected() || graphLoading() || !!draft()}>

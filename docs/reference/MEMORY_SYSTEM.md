@@ -491,7 +491,7 @@ Both are materialized into SQLite tables `notes_sources` and `notes_provenance` 
 
 正向遍历从同一份 Markdown 取来源和事实标注；普通 wikilink 不当证据。可解析文件不与索引旧引用混读；已索引文件不可用时才降级读取 `sources_of`。`inferred` 是标注，不是对用户历史发言的判断。
 
-**Address and presentation / 分区与呈现.** The [shared wire contract](../../shared/protocol/src/memory_trace.rs) serves the existing tool, `memory.trace` RPC, and [Panel drawer](../../interfaces/webchat/src/platform/wide/views/memory/provenance.rs). The Gateway checks visibility before storage access. A composed ID or `exact_partition: true` with `agent_id` selects the literal partition; the flag grants no additional access. Older bare-ID requests still resolve the current scoped partition, including the curated write ledger. Panel sends the note/raw row's actual address. Note/profile files are confined to the named partition. / Panel 按行的存储地址精确读取；老请求含精选写入账本仍用原 scope。精确寻址不扩大权限，不跨分区补查。
+**Address and presentation / 分区与呈现.** The [shared wire contract](../../shared/protocol/src/memory_trace.rs) serves the existing tool, `memory.trace` RPC, and [Panel drawer](../../interfaces/panel/modules/MemoryProvenance.tsx). The Gateway checks visibility before storage access. A composed ID or `exact_partition: true` with `agent_id` selects the literal partition; the flag grants no additional access. Older bare-ID requests still resolve the current scoped partition, including the curated write ledger. Panel sends the note/raw row's actual address. Note/profile files are confined to the named partition. / Panel 按行的存储地址精确读取；老请求含精选写入账本仍用原 scope。精确寻址不扩大权限，不跨分区补查。
 
 **Limits and status / 上限与状态.** The walk follows authorized sources breadth-first (at most 64 note expansions and 500 source/reverse candidates); raw traces put the requested raw first, and profile traces start from the section's recorded sessions. Note and profile reads are limited to 4 MiB per file. The response shows at most 500 evidence rows and 100 root facts, with an 800-character cap on each fact text or raw excerpt. `max_results` limits evidence or ledger rows only, including zero. `truncated` means a budget omitted work or output; `incomplete` means a recorded source could not be resolved or read. A missing raw is `pruned`; `note_sources` distinguishes `available`, `unavailable`, and `not_visited`. / 预算截断与缺失不可混用；未展开的笔记不标成不可用。
 
@@ -664,18 +664,18 @@ are derived and rebuildable — the same shape as Aleph).
 | Recall credit weighted by channel/outcome | — | `stable_no_error → inert` | — | all channels equal | **Deferred** — genuinely attractive (breaks the circular "retrieved ⇒ proven" loop in `evidence::recall_support`) and R7/R10-legal, but no confirmed defect. Wants its own change with its own evidence |
 | Memory index drift doctor check | — | `recallVerifier` | `verify_business_schemas` | none in `src/diagnostics/checks/` | **Deferred** — real gap, R7/R10-clean, but no confirmed defect. If done: do **not** port evolver's content-hash recompute — Aleph notes are user-editable markdown, so hash mismatch is normal; only presence/count drift is meaningful |
 
-## Panel 呈现面与 RPC 形状
+## Panel 呈现面与 RPC 形状 / Panel surfaces and RPC contracts
 
-The desktop Panel's Memory Vault tab (`interfaces/webchat/src/platform/wide/views/memory/`, see [FEATURE_LOCATOR.md §6.7](FEATURE_LOCATOR.md)) is a pure-I/O consumer (R4) of these gateway RPCs. Each one has exactly **one shape** — the 2026-07-26 refactor's core fix was that `memory.search` used to also answer queries with note rows, which the desktop view rendered into the Raw table (wrong data, undeletable rows, no error surfaced).
+共享 NSH Panel 通过 Gateway RPC 展示 Galaxy 和 Vault（R4）。Core 解析授权范围，跨页排序，并返回详情、溯源和写入使用的精确分区地址。旧 WebChat 的 `Loadable` 和累载方式见功能定位的历史说明。 / The shared NSH Panel renders Galaxy and Vault through Gateway RPCs (R4). Core resolves authorized scope, orders entries across pages, and returns exact partition addresses for detail, provenance, and writes. See the feature locator for the historical WebChat loading implementation. [FEATURE_LOCATOR.md §6.7](FEATURE_LOCATOR.md#67-记忆-vault-面板-memory-vault-panel-)
 
 | RPC | 返回什么 | 谁消费 |
 |---|---|---|
-| `memory.listFacts` | 笔记页 + `total`（含 tags / link_count / updated_at）。`offset` 由 Panel 的累载按钮驱动 —— 在 2026-08-21 之前每个调用者都写死 `0` | Panel 笔记层、phone Vault |
-| `memory.search` | **只有**原始对话行（`query` 做 content LIKE 过滤）。一行一个 `content`，**没有** `ai_output`/`window_title`——那两个字段在这条 wire 上活了很久，每一行都是 `""` | Panel Raw 层、CLI `memory search` |
-| `graph.search` | **只有**笔记 FTS 命中（完整索引行，`SearchResultDto` 9 字段，含 `match_field`） | Panel SearchHits 层、星系高亮、抽屉 wikilink 解析 |
-| `memory.stats` | 单一 scope 的三项计数 + `scope` 字段（`validFacts` 已 CUT：它与 `totalFacts` 恒等） | Panel 统计卡、CLI `memory stats` |
+| `memory.listFacts` | 笔记页和 `total` 来自同一 SQLite 快照。可选 `facet` 为 `all`（默认）、`facts`、`feedback` 或 `lessons`。授权和类型均先于分页。 / One SQLite snapshot provides the note page and `total`. The optional facet defaults to `all`. Scope and facet are applied before paging. | Vault 笔记层、导出 / Vault notes, export |
+| `memory.search` | 分页原始对话和精确 `total`。可选 `query` 对 Markdown 正文做 ASCII 不区分大小写的字面匹配。列表只读该页正文，搜索在同次扫描中计数。 / Paged raw records and exact `total`. `query` is an ASCII case-insensitive literal body match. Browsing reads only bodies on the requested page. Searches match and count in one pass. | Vault 原始记录、CLI / Vault raw records, CLI |
+| `graph.search` | 笔记 FTS 命中含 `match_field` 与精确分区。可选 `facet` 同笔记列表，匹配类型后应用命中上限。 / Ranked note hits include `match_field` and the exact partition. The optional note facet applies before the hit cap. | Vault 搜索、Galaxy 导航、Wiki 链接 / Vault search, Galaxy navigation, wiki links |
+| `memory.stats` | 返回同一 `scope` 下的笔记、原始记录及图谱计数。Vault 设置 `skip_graph: true`，图谱两项返回 `null`。 / Counts notes, raw records, and graph elements within one `scope`. Vault sends `skip_graph: true` and receives `null` for both graph counts. | Panel 统计卡、CLI `memory stats` / Panel counters, CLI `memory stats` |
 | `memory.trace` | 证据链（notes + evidence，含 `pruned`）；`kind: "write_decision"` 时改为写入台账，空 `target` = 不加主题过滤。**wire 上的 `agent_id` 是 base id，分区由服务端经 `resolve_storage_id` 组合**（与 `get_or_load_curated_store` 同一个推导）—— 台账行由 `caller_memory_partition` 写在合成分区，直查 base 会在**每一个**有内容的装机上答「没有记录」，2026-08-21 真机 QA 抓到 | `memory_trace` 工具、Panel 抽屉溯源区（`provenance.rs`）、Panel 热区 ledger（`curated.rs`） |
-| `memory.list_corrections` | 用户修正行 + 蒸馏状态（由 FeedbackDistill 水位线推导，不是行上的标志位） | Panel Feedback facet 顶部的修正队列（`corrections.rs`，2026-08-21 前零消费者） |
+| `memory.list_corrections` | 用户修正和由 FeedbackDistill 水位线推导的蒸馏状态 / User corrections with distillation status derived from the FeedbackDistill watermark | [Memory Diagnostics](../../interfaces/panel/shell/MemoryDiagnostics.tsx) · [Memory handler](../../src/gateway/handlers/memory/mod.rs) |
 | `memory.curated.list` | 热区条目 + 预算用量（chars，不是 bytes） | Panel Curated facet |
 | `memory.curated.replace` / `.remove` | 写后的**整份**快照（Panel 因此不需要第二次取数，也就没有「列表与刚写下的文件不一致」的窗口） | Panel Curated facet |
 
