@@ -72,6 +72,22 @@ pub struct UsageCostTotal {
     pub complete_calls: u64,
     pub partial_calls: u64,
     pub unpriced_calls: u64,
+    #[serde(default, skip_serializing_if = "RateBasisCounts::is_empty")]
+    pub rate_basis: RateBasisCounts,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct RateBasisCounts {
+    pub direct: u64,
+    pub configured: u64,
+    pub vendor_inferred: u64,
+}
+
+impl RateBasisCounts {
+    fn is_empty(&self) -> bool {
+        self.direct == 0 && self.configured == 0 && self.vendor_inferred == 0
+    }
 }
 
 impl UsageCostTotal {
@@ -82,6 +98,18 @@ impl UsageCostTotal {
         self.complete_calls = self.complete_calls.saturating_add(other.complete_calls);
         self.partial_calls = self.partial_calls.saturating_add(other.partial_calls);
         self.unpriced_calls = self.unpriced_calls.saturating_add(other.unpriced_calls);
+        self.rate_basis.direct = self
+            .rate_basis
+            .direct
+            .saturating_add(other.rate_basis.direct);
+        self.rate_basis.configured = self
+            .rate_basis
+            .configured
+            .saturating_add(other.rate_basis.configured);
+        self.rate_basis.vendor_inferred = self
+            .rate_basis
+            .vendor_inferred
+            .saturating_add(other.rate_basis.vendor_inferred);
     }
 }
 

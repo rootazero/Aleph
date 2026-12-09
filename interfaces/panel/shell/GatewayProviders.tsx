@@ -37,9 +37,22 @@ type Draft = {
   name: string; protocol: string; models: string[]; baseUrl: string; apiKey: string; enabled: boolean;
   advanced: Partial<Record<AdvancedKey, string>>; overrides?: ModelOverride[];
 };
+type RateCard = {
+  input_per_mtok?: number;
+  output_per_mtok?: number;
+  cache_read_per_mtok?: number;
+  cache_creation_per_mtok?: number;
+  reasoning_per_mtok?: number;
+  basis: "direct" | "configured" | "vendor_inferred";
+};
+type RosterModel = {
+  id: string;
+  cost?: RateCard;
+  cost_tiers?: { min_input_tokens: number; rates: RateCard }[];
+};
 type Preset = {
   id: string; display_name: string; default_model: string; base_url: string; protocol: string;
-  color?: string; aliases?: string[]; models?: string[]; roster?: { id: string }[];
+  color?: string; aliases?: string[]; models?: string[]; roster?: RosterModel[];
   homepage?: string; signup_url?: string; notes?: string; endpoint?: string; discoverable?: boolean;
   auth_kind?: "api_key" | "oauth";
 };
@@ -206,14 +219,20 @@ export function GatewayProviders(props: ModelSettingsPresentation & { sdk: Panel
     }));
   }
 
+  async function readCatalog() {
+    try {
+      const response = await sdk.invoke("providers.catalog", { view: "all" });
+      const items = (response as { items?: Preset[] } | null)?.items;
+      if (!Array.isArray(items)) throw new Error("Invalid provider catalog");
+      if (active()) { presets.set(items); catalogUnavailable.set(false); }
+    } catch {
+      if (active()) catalogUnavailable.set(true);
+    }
+  }
+
   function list() {
     return request("read", async () => {
-      const catalogue = sdk.invoke("providers.catalog", { view: "all" }).then((response) => {
-        const items = (response as { items?: Preset[] } | null)?.items;
-        if (!Array.isArray(items)) throw new Error("Invalid provider catalog");
-        if (active()) { presets.set(items); catalogUnavailable.set(false); }
-      }).catch(() => { if (active()) catalogUnavailable.set(true); });
-      const [rows] = await Promise.all([readList(), catalogue]);
+      const [rows] = await Promise.all([readList(), readCatalog()]);
       if (!active()) return;
       providers.set(rows);
       if (!loaded && !rows.length) browse.set(true);
@@ -285,7 +304,7 @@ export function GatewayProviders(props: ModelSettingsPresentation & { sdk: Panel
       const config = buildConfig(value, editing);
       const receipt = await sdk.invoke(editing ? "providers.update" : "providers.create", { name, config }) as { ok?: boolean } | null;
       if (receipt?.ok !== true) throw new Error(t("Provider write unconfirmed", "提供商保存尚未确认"));
-      const [rows, row] = await Promise.all([readList(), readProvider(name)]);
+      const [rows, row] = await Promise.all([readList(), readProvider(name), readCatalog()]);
       if (!active()) return;
       providers.set(rows);
       selected.set(row);
@@ -478,18 +497,49 @@ export function GatewayProviders(props: ModelSettingsPresentation & { sdk: Panel
     patch({ models: next });
   }
 
+  function tariff(model: string, value: Draft) {
+    if (catalogUnavailable() || value.baseUrl !== original?.baseUrl || value.protocol !== original?.protocol ||
+      value.overrides !== original?.overrides) return null;
+    const row = presetInfo()?.roster?.find((entry) => entry.id === model);
+    if (!row?.cost && !row?.cost_tiers?.length) return null;
+    const format = (rates: RateCard, base?: RateCard) => {
+      const components = [
+        [rates.input_per_mtok ?? base?.input_per_mtok, t("input", "输入")],
+        [rates.output_per_mtok ?? base?.output_per_mtok, t("output", "输出")],
+        [rates.cache_read_per_mtok ?? base?.cache_read_per_mtok, t("cache read", "缓存读取")],
+        [rates.cache_creation_per_mtok ?? base?.cache_creation_per_mtok, t("cache write", "缓存写入")],
+        [rates.reasoning_per_mtok ?? base?.reasoning_per_mtok, t("reasoning", "推理")],
+      ] as const;
+      return components.filter(([number]) => number != null).map(([number, label]) => `${label} $${number}`).join(" · ");
+    };
+    const basis = (rates: RateCard) => rates.basis === "vendor_inferred" ? t("Vendor reference", "厂商参考费率")
+      : rates.basis === "configured" ? t("Configured tariff", "配置费率") : t("Provider tariff", "供应商费率");
+    return <View class="gap-1">
+      <Text class="text-xs text-muted-foreground">{t("USD per million tokens", "美元／百万 Token")}</Text>
+      <If when={row.cost && format(row.cost)}><Text class="text-xs text-muted-foreground">
+        {row.cost && `${basis(row.cost)} · ${format(row.cost)}`}</Text></If>
+      <Each of={row.cost_tiers ?? []} key={(tier) => tier.min_input_tokens}>{(tier) => <Text class="text-xs text-muted-foreground">{
+        t(`From ${tier().min_input_tokens.toLocaleString("en-US")} prompt tokens`, `提示词达到 ${tier().min_input_tokens.toLocaleString("zh-CN")} Token`) +
+        ` · ${basis(tier().rates)} · ${format(tier().rates, row.cost)}`
+      }</Text>}</Each>
+    </View>;
+  }
+
   const modelsEditor = (value: () => Draft) => <View class="gap-2">
     <Text class="text-sm text-foreground">{t("Models", "模型")}</Text>
-    <Each of={value().models} key={(model) => model}>{(model, index) => <View class="flex-row items-center justify-between gap-2">
-      <Text class="min-w-0 flex-1 truncate text-sm text-foreground">{model()}</Text>
-      <If when={value().models.length > 1}>
-        <SettingsButton label="↑" accessibilityLabel={t(`Move ${model()} up`, `上移 ${model()}`)}
-          disabled={locked() || index() === 0} onPress={() => moveModel(value().models, index(), -1)} />
-        <SettingsButton label="↓" accessibilityLabel={t(`Move ${model()} down`, `下移 ${model()}`)}
-          disabled={locked() || index() === value().models.length - 1} onPress={() => moveModel(value().models, index(), 1)} />
-      </If>
-      <SettingsButton label={t("Remove", "移除")} accessibilityLabel={`${t("Remove", "移除")} ${model()}`}
-        disabled={locked()} onPress={() => patch({ models: value().models.filter((id) => id !== model()) })} />
+    <Each of={value().models} key={(model) => model}>{(model, index) => <View class="gap-1">
+      <View class="flex-row items-center justify-between gap-2">
+        <Text class="min-w-0 flex-1 truncate text-sm text-foreground">{model()}</Text>
+        <If when={value().models.length > 1}>
+          <SettingsButton label="↑" accessibilityLabel={t(`Move ${model()} up`, `上移 ${model()}`)}
+            disabled={locked() || index() === 0} onPress={() => moveModel(value().models, index(), -1)} />
+          <SettingsButton label="↓" accessibilityLabel={t(`Move ${model()} down`, `下移 ${model()}`)}
+            disabled={locked() || index() === value().models.length - 1} onPress={() => moveModel(value().models, index(), 1)} />
+        </If>
+        <SettingsButton label={t("Remove", "移除")} accessibilityLabel={`${t("Remove", "移除")} ${model()}`}
+          disabled={locked()} onPress={() => patch({ models: value().models.filter((id) => id !== model()) })} />
+      </View>
+      {() => tariff(model(), value())}
     </View>}</Each>
     <SettingsInput accessibilityLabel={t("Provider models", "提供商模型")} disabled={locked()}
       placeholder={t("Any model id - it does not have to be listed above", "任意模型 ID，不限于上面列出的")}

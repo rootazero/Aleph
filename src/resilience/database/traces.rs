@@ -247,7 +247,8 @@ impl StateDatabase {
                            json_extract(event_json, '$.cache_creation_tokens') AS cache_creation,
                            json_extract(event_json, '$.thinking_tokens') AS reasoning,
                            json_extract(event_json, '$.facts.cost.usd') AS cost_usd,
-                           json_extract(event_json, '$.facts.cost.status') AS cost_status
+                           json_extract(event_json, '$.facts.cost.status') AS cost_status,
+                           json_extract(event_json, '$.facts.cost.rate_basis') AS rate_basis
                     FROM task_traces WHERE usage_team_id = ?1 AND timestamp BETWEEN ?2 AND ?3
                       AND event_kind = 'provider_usage' AND usage_attempt_id IS NOT NULL
                       AND (usage_session_key, COALESCE(usage_coord_task_id, '')) IN
@@ -260,7 +261,10 @@ impl StateDatabase {
                        SUM(CASE WHEN cache_read IS NOT NULL THEN fresh_input ELSE 0 END),
                        SUM(CASE WHEN cost_status IN ('complete', 'partial_missing_price') THEN cost_usd END),
                        COUNT(CASE WHEN cost_status = 'complete' AND cost_usd IS NOT NULL THEN 1 END),
-                       COUNT(CASE WHEN cost_status = 'partial_missing_price' AND cost_usd IS NOT NULL THEN 1 END)
+                       COUNT(CASE WHEN cost_status = 'partial_missing_price' AND cost_usd IS NOT NULL THEN 1 END),
+                       COUNT(CASE WHEN cost_usd IS NOT NULL AND rate_basis = 'direct' THEN 1 END),
+                       COUNT(CASE WHEN cost_usd IS NOT NULL AND rate_basis = 'configured' THEN 1 END),
+                       COUNT(CASE WHEN cost_usd IS NOT NULL AND rate_basis = 'vendor_inferred' THEN 1 END)
                 FROM facts GROUP BY agent_id, provider, dispatched_model, reported_model
             "#).map_err(usage_query_error)?;
             let rows = statement.query_map(params![team_id, since, until, scopes], |row| {
@@ -278,6 +282,9 @@ impl StateDatabase {
                     cost: aleph_protocol::team_usage::UsageCostTotal {
                         usd: row.get(12)?, complete_calls, partial_calls,
                         unpriced_calls: call_count - complete_calls - partial_calls,
+                        rate_basis: aleph_protocol::team_usage::RateBasisCounts {
+                            direct: row.get(15)?, configured: row.get(16)?, vendor_inferred: row.get(17)?,
+                        },
                     },
                 })
             }).map_err(usage_query_error)?;
