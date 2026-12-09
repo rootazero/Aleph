@@ -2435,6 +2435,7 @@ fn canonical_test_entry(name: &str, server: &'static str) -> crate::tools::regis
         computer_use: None,
         published_handler: None,
         plugin_tool: None,
+        native_admission: None,
     }
 }
 
@@ -2494,6 +2495,7 @@ fn invoking_canonical_test_entry(
         computer_use: None,
         published_handler: None,
         plugin_tool: None,
+        native_admission: None,
     }
 }
 

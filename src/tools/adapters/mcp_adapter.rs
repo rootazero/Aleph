@@ -43,6 +43,12 @@ pub struct McpRegistryTool {
     max_result_tokens: Option<usize>,
     handler: Arc<dyn ToolHandler>,
     descriptor: Arc<crate::tools::descriptor::ToolCapabilityDescriptor>,
+    plugin_projection: Option<PluginProjection>,
+}
+
+enum PluginProjection {
+    Exact,
+    Cold(Arc<crate::tools::registry::ColdSnapshot>),
 }
 
 impl McpRegistryTool {
@@ -61,6 +67,10 @@ impl McpRegistryTool {
             max_result_tokens: entry.max_result_tokens,
             handler,
             descriptor: Arc::clone(&entry.descriptor),
+            plugin_projection: entry.plugin_tool.as_ref().map(|_| match &entry.cold {
+                Some(cold) => PluginProjection::Cold(Arc::clone(cold)),
+                None => PluginProjection::Exact,
+            }),
         }
     }
 
@@ -89,6 +99,7 @@ impl McpRegistryTool {
             max_result_tokens,
             handler,
             descriptor: Arc::new(descriptor.clone()),
+            plugin_projection: None,
         }
     }
 }
@@ -152,6 +163,16 @@ impl LoopTool for McpRegistryTool {
 
     fn capability_descriptor(&self) -> Option<&crate::tools::descriptor::ToolCapabilityDescriptor> {
         Some(&self.descriptor)
+    }
+
+    fn admits_canonical_entry(&self, entry: &crate::tools::registry::RegistryEntry) -> bool {
+        match &self.plugin_projection {
+            None => true,
+            Some(PluginProjection::Exact) => Arc::ptr_eq(&self.descriptor, &entry.descriptor),
+            Some(PluginProjection::Cold(cold)) => {
+                Arc::ptr_eq(&self.descriptor, &entry.descriptor) || cold.promoted_to(entry)
+            }
+        }
     }
 
     fn usage_origin(&self) -> Option<crate::tools::usage::UsageOrigin<'_>> {

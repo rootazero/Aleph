@@ -109,6 +109,10 @@ async fn plugin_request_projection_probe() {
                             ToolCapabilityDescriptor::from_definition(&definition, 0),
                             Arc::new(ProbeTool(definition)),
                             None,
+                            crate::tools::registry::NativeToolAdmission::new(
+                                canonical.provider(),
+                                canonical.provider().generation(),
+                            ),
                         )
                         .unwrap(),
                 );

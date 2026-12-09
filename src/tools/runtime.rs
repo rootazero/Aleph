@@ -214,6 +214,11 @@ pub trait LoopTool: Send + Sync {
         None
     }
 
+    /// Check that the current entry can serve this projected contract.
+    fn admits_canonical_entry(&self, _entry: &crate::tools::registry::RegistryEntry) -> bool {
+        true
+    }
+
     /// Which uninstallable thing this tool belongs to, for usage accounting.
     ///
     /// `None` (the default) means "nothing to account" — that is the honest

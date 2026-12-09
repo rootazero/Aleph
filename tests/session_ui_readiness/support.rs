@@ -432,7 +432,6 @@ impl ReadinessRig {
                 },
                 providers.clone(),
                 Arc::new(EmptyTools(effects.clone())),
-                vec![],
             )
             .with_app_config(config.clone())
             .with_session_topic_support(store.clone(), events.clone()),
