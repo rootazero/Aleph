@@ -1,11 +1,10 @@
 import { cleanup, computed, signal, Text, View, type JSX } from "nsh";
-import { Checkbox } from "nsh/base";
 import { PanelModel } from "aleph/panel";
 import {
   AddProviderRow, ModelSettingsField, ModelSettingsLayout, ProviderDetailEmpty, ProviderDirectoryRow, ProviderSectionTitle,
-  ProviderStatusBadge, type ModelSettingsPresentation, modelSettingsCheck, modelSettingsIndicator,
+  ProviderStatusBadge, type ModelSettingsPresentation,
 } from "./ModelSettingsLayout";
-import { SettingsButton, SettingsGroup } from "./SettingsControls";
+import { PanelAction, PanelCheck, PanelDialog, PanelSection, PanelStatus } from "../ui";
 import { RpcError, type PanelSdk } from "./sdk";
 
 type Preset = { key: string; name: string; color: string; endpoint: string; model: string };
@@ -276,16 +275,14 @@ export function GatewayReranking(props: ModelSettingsPresentation & { sdk: Panel
     }
   }
 
-  const feedbackView = () => <If when={feedback()}>{notice => <View class={`gap-1 rounded-(--radius) border p-3 ${notice().tone === "error"
-    ? "border-destructive bg-destructive/10" : "border-primary/30 bg-primary/10"}`}>
-    <Text class={notice().tone === "error" ? "text-sm text-destructive" : "text-sm text-foreground"}
-      accessibilityLiveRegion="polite">{notice().message}</Text>
+  const feedbackView = () => <If when={feedback()}>{notice => <View class="gap-1">
+    <PanelStatus error={notice().tone === "error"} message={notice().message} />
     <If when={notice().detail}><Text class="text-sm text-muted-foreground">{notice().detail}</Text></If>
   </View>}</If>;
 
   const list = () => <View class="gap-3">
     <ProviderSectionTitle>{t("Preset Providers", "预设提供商")}</ProviderSectionTitle>
-    <If when={pending() === "load" && !saved()}><Text accessibilityLiveRegion="polite">{t("Loading reranking providers…", "正在加载重排序提供商…")}</Text></If>
+    <If when={pending() === "load" && !saved()}><PanelStatus message={t("Loading reranking providers…", "正在加载重排序提供商…")} /></If>
     <Each of={presets} key={row => row.key}>{row => <ProviderDirectoryRow
       title={row().name} subtitle={row().model} color={row().color}
       defaultBadge={savedTarget()?.kind === "preset" && row().key === saved()?.provider && saved()?.enabled ? activeLabel() : undefined}
@@ -299,7 +296,7 @@ export function GatewayReranking(props: ModelSettingsPresentation & { sdk: Panel
         selected={target()?.kind === "custom" && !adding()} disabled={locked()} onPress={() => select({ kind: "custom", adding: false })} />
     </If>
     <AddProviderRow label={addLabel()} disabled={locked()} onPress={() => select({ kind: "custom", adding: true })} />
-    <SettingsButton class="self-start" label={t("Refresh reranking settings", "刷新重排序设置")}
+    <PanelAction class="self-start" label={t("Refresh reranking settings", "刷新重排序设置")}
       disabled={locked() || dirty()} onPress={() => void run("load", load)} />
     <If when={!props.wide() && !opened()}>{feedbackView()}</If>
   </View>;
@@ -316,7 +313,7 @@ export function GatewayReranking(props: ModelSettingsPresentation & { sdk: Panel
           <ProviderStatusBadge label={matchesTarget(selected(), saved()) && saved()?.enabled ? activeLabel() : undefined} tone="primary" />
           <If when={adding()} else={<ProviderStatusBadge label={verified() ? verifiedLabel() : t("Unverified", "未验证")}
             tone={verified() ? "success" : "neutral"} />}>
-            <SettingsButton label={t("Cancel", "取消")} disabled={locked()} onPress={cancelAdd} />
+            <PanelAction tone="quiet" label={t("Cancel", "取消")} disabled={locked()} onPress={cancelAdd} />
           </If>
         </View>
       </View>
@@ -324,16 +321,13 @@ export function GatewayReranking(props: ModelSettingsPresentation & { sdk: Panel
         ? t("Configure a vLLM-compatible reranking endpoint.", "配置兼容 vLLM 的重排序端点。")
         : t("Cross-encoder reranking provider.", "交叉编码器重排序提供商。")}</Text>
     </View>}</If>
-    <If when={discard()}>{action => <View class="px-6 py-3"><SettingsGroup title={t("Discard unsaved changes?", "丢弃未保存的更改？")}>
-      <View class="flex-row flex-wrap gap-2">
-        <SettingsButton label={t("Keep editing", "继续编辑")} onPress={() => discard.set(null)} />
-        <SettingsButton label={t("Discard changes", "丢弃更改")} tone="danger" onPress={() => {
-          const { proceed } = action();
-          discard.set(null);
-          proceed();
-        }} />
-      </View>
-    </SettingsGroup></View>}</If>
+    <If when={discard()}>{action => <PanelDialog title={t("Discard unsaved changes?", "丢弃未保存的更改？")}
+      cancel={{ label: t("Keep editing", "继续编辑"), run: () => discard.set(null) }}
+      confirm={{ label: t("Discard changes", "丢弃更改"), tone: "danger", run: () => {
+        const { proceed } = action();
+        discard.set(null);
+        proceed();
+      } }} />}</If>
   </>;
 
   const detail = () => <View class="gap-4">
@@ -341,16 +335,16 @@ export function GatewayReranking(props: ModelSettingsPresentation & { sdk: Panel
       description={t("or add a custom reranking provider", "或添加自定义重排序提供商")} /></If>
     <If when={draft()}>{current => <>
       <If when={target()?.kind === "custom"}>
-        <SettingsGroup gap="gap-3">
+        <PanelSection gap="gap-3">
           <ProviderSectionTitle>{t("Provider Information", "提供商信息")}</ProviderSectionTitle>
           <RerankField label={t("Provider name", "提供商名称")} value={current().name} disabled={locked()}
             placeholder={t("My reranking provider (optional)", "我的重排序提供商（可选）")} onChange={name => patch({ name })} />
-        </SettingsGroup>
+        </PanelSection>
       </If>
-      <SettingsGroup gap="gap-3">
+      <PanelSection gap="gap-3">
         <ProviderSectionTitle>{t("Configuration", "配置")}</ProviderSectionTitle>
         <RerankField label={t("Reranking API key", "重排序 API 密钥")} disabled={locked()} value={current().secret} masked={!showKey()}
-          action={() => <SettingsButton label={showKey() ? t("Hide key", "隐藏密钥") : t("Show key", "显示密钥")}
+          action={() => <PanelAction tone="quiet" label={showKey() ? t("Hide key", "隐藏密钥") : t("Show key", "显示密钥")}
             disabled={locked() || !current().secret} onPress={() => showKey.set(!showKey())} />}
           placeholder={t("Enter an API key", "输入 API 密钥")}
           hint={keyStored() ? t("API key stored in Gateway. Leave blank to keep it.", "Gateway 已存储 API 密钥。留空则保留原有密钥。")
@@ -364,15 +358,13 @@ export function GatewayReranking(props: ModelSettingsPresentation & { sdk: Panel
         <RerankField label={t("Reranking endpoint", "重排序服务端点")} disabled={locked()} value={current().endpoint} keyboardType="url"
           placeholder={presetOf(target())?.endpoint ?? customEndpoint}
           onChange={endpoint => patch({ endpoint })} />
-        <If when={!adding()}><Checkbox class={modelSettingsCheck} indicatorClass={modelSettingsIndicator} checked={current().enabled}
-          disabled={locked()} onChange={({ checked }) => patch({ enabled: checked })}>
-          <View class="gap-1">
-            <Text>{t("Enable reranking", "启用重排序")}</Text>
-            <Text class="text-xs text-muted-foreground">{t("Reorder retrieved memory results with this provider.", "使用此提供商对检索到的记忆结果重新排序。")}</Text>
-          </View>
-        </Checkbox></If>
-      </SettingsGroup>
-      <SettingsGroup gap="gap-3">
+        <If when={!adding()}><View class="gap-0.5">
+          <PanelCheck label={t("Enable reranking", "启用重排序")} checked={current().enabled} disabled={locked()}
+            change={enabled => patch({ enabled })} />
+          <Text class="text-xs text-muted-foreground">{t("Reorder retrieved memory results with this provider.", "使用此提供商对检索到的记忆结果重新排序。")}</Text>
+        </View></If>
+      </PanelSection>
+      <PanelSection gap="gap-3">
         <ProviderSectionTitle>{t("Parameters", "参数")}</ProviderSectionTitle>
         <View class={props.wide() ? "flex-row gap-4" : "gap-3"}>
           <View class="min-w-0 flex-1"><RerankField label={t("Reranking timeout", "重排序超时")} disabled={locked()} keyboardType="number-pad"
@@ -381,13 +373,13 @@ export function GatewayReranking(props: ModelSettingsPresentation & { sdk: Panel
             value={current().weight} hint={t("0 uses the original retrieval score. 1 uses the reranking score.", "0 使用原始检索分数，1 使用重排序分数。")}
             onChange={weight => patch({ weight })} /></View>
         </View>
-      </SettingsGroup>
+      </PanelSection>
     </>}</If>
     {feedbackView()}
     <If when={draft()}><View class="flex-row flex-wrap gap-2">
-      <SettingsButton label={pending() === "test" ? t("Testing connection…", "正在测试连接…") : t("Test reranking connection", "测试重排序连接")}
+      <PanelAction label={pending() === "test" ? t("Testing connection…", "正在测试连接…") : t("Test reranking connection", "测试重排序连接")}
         disabled={locked()} onPress={() => void run("test", () => apply("test"))} />
-      <SettingsButton tone="primary" label={pending() === "save" ? t("Saving…", "正在保存…") : adding() ? t("Add Provider", "添加提供商") : t("Save reranking settings", "保存重排序设置")}
+      <PanelAction tone="primary" label={pending() === "save" ? t("Saving…", "正在保存…") : adding() ? t("Add Provider", "添加提供商") : t("Save reranking settings", "保存重排序设置")}
         disabled={locked()} onPress={() => void run("save", () => apply("save"))} />
     </View></If>
   </View>;

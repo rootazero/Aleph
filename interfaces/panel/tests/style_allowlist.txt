@@ -36,10 +36,6 @@ bordered-box shell/GatewayBrowser.tsx 2
 bordered-box shell/GatewayEmbeddingProviders.tsx 4
 bordered-box shell/GatewayGeneral.tsx 3
 bordered-box shell/GatewayGeneration.tsx 6
-bordered-box shell/GatewayNetwork.tsx 1
-bordered-box shell/GatewayPlugins.tsx 2
-bordered-box shell/GatewayPolicies.tsx 1
-bordered-box shell/GatewayReranking.tsx 1
 bordered-box shell/GatewaySearch.tsx 1
 bordered-box shell/GatewaySkills.tsx 3
 bordered-box shell/GenerationSettingsControls.tsx 1
@@ -102,11 +98,6 @@ legacy-constant shell/GatewayGeneral.tsx 3
 legacy-constant shell/GatewayGeneration.tsx 4
 legacy-constant shell/GatewayMcp.tsx 9
 legacy-constant shell/GatewayMemory.tsx 5
-legacy-constant shell/GatewayNetwork.tsx 19
-legacy-constant shell/GatewayPlugins.tsx 22
-legacy-constant shell/GatewayPolicies.tsx 28
-legacy-constant shell/GatewayProviders.tsx 26
-legacy-constant shell/GatewayReranking.tsx 17
 legacy-constant shell/GatewaySearch.tsx 28
 legacy-constant shell/GatewaySecurity.tsx 16
 legacy-constant shell/GatewaySecurityEditors.tsx 24
@@ -172,9 +163,7 @@ raw-control shell/GatewayEmbeddingProviders.tsx 1
 raw-control shell/GatewayGeneration.tsx 3
 raw-control shell/GatewayMcp.tsx 6
 raw-control shell/GatewayMemory.tsx 2
-raw-control shell/GatewayPlugins.tsx 3
-raw-control shell/GatewayProviders.tsx 1
-raw-control shell/GatewayReranking.tsx 1
+raw-control shell/GatewayPlugins.tsx 2
 raw-control shell/GatewaySearch.tsx 2
 raw-control shell/GatewaySkills.tsx 2
 raw-control shell/GenerationSettingsControls.tsx 2
