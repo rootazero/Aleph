@@ -436,7 +436,7 @@ RouteLLM 可提炼的三条资产——score→threshold 决策契约、"阈值=
 | 分层纪律 | 韧性住在 turn runner（checkpoint / resume / transcript） | C 层（链 / 健康 / 节流）与 harness（压缩 / 轮次预算）由 R10 分开 | **Aleph 领先**；唯一漏点是 walk 的睡眠不看调用方的轮次预算——T5/T8 拆掉了两个具体饿死点，原则版（把剩余预算带进 walk）见 FEATURE_LOCATOR §3.6 round-6 未落地 ⑦ |
 | 可安全重试的谓词 | `!outputProduced ‖ resumable` | `EmissionGuard::has_emitted` | **已对齐**（概念早已采纳） |
 | 时钟偏斜守卫 | 不可信的跨时钟时长打标丢弃、绝不夹取（`clock-skew-guard.ts`） | C 层只用单调 `Instant`（`load_stats.rs:32-45`） | **不移植**——没有跨时钟接缝可挂；原则本来就成立 |
-| 用量记账（含 cache） | 五个计数、bigint→safe、饱和合并 | `TokenUsage` + 不相交不变量 + `billed_tokens`（TPM 计 cache） | **Aleph 领先**（超集 + 不变量） |
+| 用量记账（含 cache） / Usage accounting | 五个计数、bigint→safe、饱和合并 / Five counts and saturating merges | `TokenUsage` 的推理为生成输出的子集；`billed_tokens` 计入缓存以供 TPM 计算。 / Reasoning is a subset of generated output. `billed_tokens` includes cache for TPM. | 协议按字段存在性归并，在同一请求尝试结算。 / Protocols merge fields by presence and settle usage within the attempt. |
 | per-provider 终身台账 | `recordInferenceUsage` 落盘（请求数 + 四个 token 计数 + `lastUsedAt`），失败静默不计、有重复计数风险 | 无（只有 60s 加权滑窗 + 每请求 trace 事件） | **不做**（零消费者；理由见 §9 round-6） |
 | 路由配置热重载 | **无**——每会话从磁盘重读（那正是三处重读的由来） | `RouteHandle` ArcSwap + `route_config.update` + `live_apply` | **Aleph 领先**；round-6 前只有专用 RPC 那一面重算 `config_problems` → T2 收敛到执行器一处 |
 | 降级对用户可见 | `"retrying"` UI 状态 + `sand.retry_count` trace 属性 | `RouteWitness` → 四个面的 `ModelResolved{is_fallback}` 横幅 | **Aleph 领先**；witness 锚在**候选计划的头**（`CandidatePlan::anchor`，round-6 T6 修）——断路器 / 限流让位 / pacing 都发生在拨号之前，锚在第一次拨号会让持续故障读成"什么都没偏离" |
@@ -566,6 +566,11 @@ RouteLLM 可提炼的三条资产——score→threshold 决策契约、"阈值=
 ---
 
 ## 10. 常见修改的落点
+
+### 请求用量与计价 / Request usage and pricing
+
+协议适配器将模型输出归一成包含推理的生成量，缓存读取和写入仍保留单独计数。按尝试保存提供方、发出的模型、提供方报告的模型和当时的 USD 估算。分别计费的费率从生成量拆出推理，其他费率按原生成量计费。缺少适用费率的请求保留未知状态。 / Protocol adapters normalize generated tokens to include reasoning and preserve separate cache read and write counts. Each settled attempt records the provider, dispatched model, provider-reported model, and its USD estimate at the time of the call. Tariffs that bill reasoning separately split it out of generated tokens. Calls without applicable rates keep their unknown cost status. [协议契约 / Usage contract](../../crates/aleph-slot-api/src/ai_response.rs) · [计量 / Metering](../../src/providers/metering.rs) · [定价 / Pricing](../../src/pricing.rs)
+
 
 | 想做的事 | 改哪儿 |
 |---------|--------|

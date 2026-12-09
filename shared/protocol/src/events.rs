@@ -438,23 +438,19 @@ impl AgentTraceToolResult {
     }
 }
 
-/// Canonical prompt-cache hit ratio: `cache_read / (input + cache_read)`.
+/// Per-request prompt-cache hit ratio: `cache_read / (input + cache_read)`.
 ///
-/// **Single source for the whole system.** Core's `TokenUsage::cache_hit_ratio`
-/// delegates here, the DB rollup (`AgentUsageTotal::cache_hit_ratio`) applies
-/// the same formula in SQL, and every live UI (TUI status bar, Panel) must
-/// derive its percentage from this function rather than recomputing locally —
-/// the TUI once divided by `input + cache_creation + cache_read`, so cold
-/// starts and prefix rewrites read systematically lower there than in the
-/// Panel Usage view for the very same call.
+/// Core's `TokenUsage::cache_hit_ratio` and live UI consumers use this function.
+/// Team reports aggregate counts in SQL, then derive the ratio in Rust. The
+/// team-run mode uses only calls that reported cache reads and leaves an empty
+/// denominator undefined.
 ///
 /// Relies on the disjoint-counters invariant the protocol adapters guarantee:
 /// `input_tokens` never includes the cached portions, so the full prompt is
 /// `input + cache_read + cache_creation` and the cached share is well-defined.
 ///
-/// Returns `None` when the provider did not report cache reads
-/// (`cache_read_tokens == None`) or when both prompt counters are zero.
-/// `Some(0.0)` is an observed cold miss, distinct from "not reported".
+/// Returns `None` when the provider omitted cache reads. For compatibility,
+/// an explicitly reported zero yields `Some(0.0)`, including an empty prompt.
 #[must_use]
 pub fn cache_hit_ratio(input_tokens: u64, cache_read_tokens: Option<u64>) -> Option<f64> {
     let cache_read = cache_read_tokens?;
@@ -930,7 +926,7 @@ mod tests {
 
     #[test]
     fn cache_hit_ratio_matches_core_rollup_formula() {
-        // read / (input + read) — the same formula `traces.rs` applies in SQL.
+        // read / (input + read) — the same formula Core applies to the SQL totals.
         // 870 read / (100 input + 870 read) ≈ 89.7%, NOT the 87% the TUI's old
         // `input + creation + read` denominator produced for the same call.
         let ratio = cache_hit_ratio(100, Some(870)).expect("reported");
