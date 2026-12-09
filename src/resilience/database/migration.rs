@@ -52,6 +52,37 @@ pub fn migrate_task_traces_to_agent_trace(conn: &Connection) -> Result<(), Aleph
     })
 }
 
+/// Add optional internal attribution to the existing trace lifecycle.
+pub fn migrate_task_trace_usage(conn: &Connection) -> Result<(), AlephError> {
+    with_savepoint(conn, "migration_task_trace_usage", || {
+        for column in [
+            "usage_attempt_id",
+            "usage_team_id",
+            "usage_session_key",
+            "usage_coord_task_id",
+        ] {
+            if !task_traces_has_column(conn, column)? {
+                conn.execute_batch(&format!("ALTER TABLE task_traces ADD COLUMN {column} TEXT"))
+                    .map_err(|error| {
+                        AlephError::config(format!(
+                            "Failed to add trace usage attribution: {error}"
+                        ))
+                    })?;
+            }
+        }
+        conn.execute_batch(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_trace_usage_attempt ON task_traces(usage_attempt_id)
+                 WHERE usage_attempt_id IS NOT NULL;
+             CREATE INDEX IF NOT EXISTS idx_trace_usage_team_time ON task_traces(usage_team_id, timestamp)
+                 WHERE usage_team_id IS NOT NULL;
+             CREATE INDEX IF NOT EXISTS idx_trace_usage_agent_time
+                 ON task_traces(json_extract(event_json, '$.agent_id'), timestamp)
+                 WHERE event_kind = 'provider_usage' AND json_valid(event_json);",
+        ).map_err(|error| AlephError::config(format!("Failed to index trace usage attribution: {error}")))?;
+        Ok(())
+    })
+}
+
 fn task_traces_table_exists(conn: &Connection) -> Result<bool, AlephError> {
     let count: i64 = conn
         .query_row(
@@ -240,17 +271,25 @@ pub fn migrate_task_traces_unique_step_index(conn: &Connection) -> Result<(), Al
             return Ok(());
         }
 
-        let constraint_exists: i64 = conn
+        // SQLite does not store SQL text for indexes created by table constraints.
+        // Discover the unique key by its columns to avoid rebuilding on every boot.
+        let constraint_exists: bool = conn
             .query_row(
-                "SELECT COUNT(*) FROM sqlite_master \
-                 WHERE type='index' AND tbl_name='task_traces' \
-                   AND sql LIKE '%UNIQUE%task_id%step_index%'",
+                "SELECT EXISTS (
+                    SELECT 1 FROM pragma_index_list('task_traces') AS indexes
+                    JOIN pragma_index_info(indexes.name) AS columns
+                    WHERE indexes.[unique] = 1 AND indexes.partial = 0
+                    GROUP BY indexes.name
+                    HAVING COUNT(*) = 2
+                        AND SUM(columns.seqno = 0 AND columns.name = 'task_id') = 1
+                        AND SUM(columns.seqno = 1 AND columns.name = 'step_index') = 1
+                )",
                 [],
                 |row| row.get(0),
             )
             .map_err(|e| AlephError::config(format!("Failed to check UNIQUE constraint: {e}")))?;
 
-        if constraint_exists > 0 {
+        if constraint_exists {
             return Ok(());
         }
 

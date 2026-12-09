@@ -1131,12 +1131,185 @@ mod usage_handler_tests {
     }
 
     #[tokio::test]
+    async fn team_runs_only_sum_reachable_attributed_attempts() {
+        use crate::agents::swarm::tasks::store::SqliteCoordTaskStore;
+        use crate::gateway::session_store::sqlite_backend::{
+            SqliteSessionStore, SqliteSessionStoreConfig,
+        };
+        use crate::gateway::session_store::SessionStore;
+        use crate::routing::session_key::SessionKey;
+        use crate::teams::usage::TeamUsageVisibility;
+        use crate::teams::usage_run::TeamUsageRun;
+        use aleph_protocol::provider_usage::{
+            CostSource, CostStatus, ProviderUsageFacts, UsageCost,
+        };
+
+        let (teams, db, team_id) = setup_team_with_usage().await;
+        teams
+            .add_member(NewTeamMember {
+                team_id: team_id.clone(),
+                agent_id: "main".into(),
+                role: "worker".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let sessions = Arc::new(
+            SqliteSessionStore::new(SqliteSessionStoreConfig {
+                db_path: temp.path().join("sessions.db"),
+                ..Default::default()
+            })
+            .unwrap(),
+        );
+        let tasks = Arc::new(SqliteCoordTaskStore::new(
+            Connection::open_in_memory().unwrap(),
+        ));
+        tasks.migrate().await.unwrap();
+        let visible = SessionKey::task("leader", "team_chat", &team_id);
+        let missing = SessionKey::task("worker", "team_chat", &team_id);
+        sessions.get_or_create(&visible).await.unwrap();
+        let primary = uuid::Uuid::new_v4();
+        for (step, input, cache, cost, scope, attempt_id) in [
+            (
+                1,
+                100,
+                Some(0),
+                Some(0.0),
+                TeamUsageRun::new(&team_id, &visible, None),
+                primary,
+            ),
+            (
+                2,
+                190,
+                None,
+                None,
+                TeamUsageRun::new(&team_id, &visible, None),
+                uuid::Uuid::new_v4(),
+            ),
+            (
+                3,
+                200,
+                Some(10),
+                Some(2.0),
+                TeamUsageRun::new("another-team", &visible, None),
+                uuid::Uuid::new_v4(),
+            ),
+            (
+                4,
+                500,
+                Some(10),
+                Some(3.0),
+                TeamUsageRun::new(&team_id, &missing, None),
+                uuid::Uuid::new_v4(),
+            ),
+            (
+                5,
+                999,
+                Some(20),
+                Some(4.0),
+                TeamUsageRun::new(&team_id, &visible, None),
+                primary,
+            ),
+        ] {
+            let mut trace = TaskTrace::new(
+                "t1",
+                step,
+                AgentTraceEvent::ProviderUsage {
+                    agent_id: "leader".into(),
+                    input_tokens: input,
+                    output_tokens: 20,
+                    cache_read_tokens: cache,
+                    cache_creation_tokens: None,
+                    thinking_tokens: Some(5),
+                    facts: Some(ProviderUsageFacts {
+                        provider: "openai".into(),
+                        dispatched_model: Some("gpt-5".into()),
+                        reported_model: None,
+                        cost: UsageCost {
+                            usd: cost,
+                            status: if cost.is_some() {
+                                CostStatus::Complete
+                            } else {
+                                CostStatus::Unknown
+                            },
+                            source: cost.map(|_| CostSource::CoreEstimate),
+                        },
+                    }),
+                },
+            );
+            trace.timestamp = 1500;
+            db.insert_trace_with_usage(&trace, Some(attempt_id), Some(scope))
+                .await
+                .unwrap();
+        }
+        let visibility = Some(TeamUsageVisibility::new(sessions.clone(), tasks.clone()));
+        let query = json!({"team_id": team_id, "mode": "team_runs", "since": 1500, "until": 1500});
+        let response = handle_usage(
+            req("teams.usage", query.clone()),
+            teams.clone(),
+            db.clone(),
+            visibility.clone(),
+        )
+        .await;
+        assert!(response.error.is_none(), "{:?}", response.error);
+        let result = response.result.unwrap();
+        assert_eq!(result["total"]["call_count"], 2);
+        assert_eq!(result["total"]["context_tokens"], 330);
+        assert_eq!(result["total"]["cache_reported_calls"], 1);
+        assert_eq!(result["total"]["cache_hit_ratio"], 0.0);
+        assert_eq!(result["total"]["cost"]["usd"], 0.0);
+        assert_eq!(result["total"]["cost"]["unpriced_calls"], 1);
+        assert_eq!(result["by_model"][0]["dispatched_model"], "gpt-5");
+
+        use crate::builtin_tools::team::TeamUsageTool;
+        use crate::executor::{BuiltinToolConfig, BuiltinToolRegistry, ToolRegistry};
+        use crate::tools::AlephTool;
+        let registry = BuiltinToolRegistry::with_config(BuiltinToolConfig {
+            team_store: Some(teams.clone()),
+            state_db: Some(db.clone()),
+            session_manager: Some(sessions),
+            coord_task_store: Some(tasks),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        assert!(registry.has_tool("team_usage"));
+        let output = registry
+            .execute_tool("team_usage", query.clone())
+            .await
+            .unwrap();
+        assert_eq!(output, result);
+        let outsider = TeamUsageTool::new(teams.clone(), db.clone(), "outsider")
+            .with_visibility(visibility.clone());
+        assert!(outsider
+            .call(serde_json::from_value(query).unwrap())
+            .await
+            .is_err());
+        let inverted = handle_usage(
+            req(
+                "teams.usage",
+                json!({"team_id": team_id, "mode": "team_runs", "since": 1501, "until": 1500}),
+            ),
+            teams,
+            db,
+            visibility,
+        )
+        .await;
+        assert_eq!(
+            inverted.error.unwrap().code,
+            crate::gateway::protocol::INVALID_PARAMS
+        );
+    }
+
+    #[tokio::test]
     async fn usage_aggregates_members_and_excludes_outsiders() {
         let (teams, db, team_id) = setup_team_with_usage().await;
         let resp = handle_usage(
             req("teams.usage", json!({ "team_id": team_id })),
             teams.clone(),
             db.clone(),
+            None,
         )
         .await;
         assert!(resp.error.is_none(), "usage error: {:?}", resp.error);
@@ -1215,6 +1388,7 @@ mod usage_handler_tests {
             req("teams.usage", json!({ "team_id": team.id })),
             teams_arc,
             db.clone(),
+            None,
         )
         .await;
         assert!(resp.error.is_none(), "{:?}", resp.error);
@@ -1237,6 +1411,7 @@ mod usage_handler_tests {
             ),
             teams.clone(),
             db.clone(),
+            None,
         )
         .await;
         assert!(resp.error.is_none());
@@ -1253,6 +1428,7 @@ mod usage_handler_tests {
             req("teams.usage", json!({ "team_id": "ghost" })),
             teams.clone(),
             db.clone(),
+            None,
         )
         .await;
         assert!(resp.error.is_some());

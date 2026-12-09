@@ -6,6 +6,7 @@ use crate::sync_primitives::{Arc, AtomicU32, Mutex, Ordering};
 pub(super) struct TracePersistence {
     db: Arc<crate::resilience::StateDatabase>,
     task_id: String,
+    usage_run: Option<crate::teams::usage_run::TeamUsageRun>,
     next_step_index: AtomicU32,
     pending_writes: Mutex<Vec<tokio::task::JoinHandle<()>>>,
 }
@@ -15,9 +16,18 @@ impl TracePersistence {
         Self {
             db,
             task_id,
+            usage_run: None,
             next_step_index: AtomicU32::new(0),
             pending_writes: Mutex::new(Vec::new()),
         }
+    }
+
+    pub(super) fn with_usage_run(
+        mut self,
+        usage_run: Option<crate::teams::usage_run::TeamUsageRun>,
+    ) -> Self {
+        self.usage_run = usage_run;
+        self
     }
 
     pub(super) fn record(&self, event: &crate::harness::trace::LoopTraceEvent) {
@@ -28,6 +38,14 @@ impl TracePersistence {
             event,
             crate::harness::trace::LoopTraceEvent::ReasoningEmitted { .. }
         );
+        let (attempt_id, usage_run) = match event {
+            crate::harness::trace::LoopTraceEvent::ProviderUsage {
+                attempt_id,
+                facts: Some(_),
+                ..
+            } => (*attempt_id, self.usage_run.clone()),
+            _ => (None, None),
+        };
         let trace_event: aleph_protocol::AgentTraceEvent = event.clone().into();
 
         let handle = tokio::spawn(async move {
@@ -40,7 +58,10 @@ impl TracePersistence {
                 trace.thought_provenance =
                     Some(crate::resilience::ThoughtProvenance::ProviderResponse);
             }
-            if let Err(error) = db.insert_trace(&trace).await {
+            if let Err(error) = db
+                .insert_trace_with_usage(&trace, attempt_id, usage_run)
+                .await
+            {
                 tracing::warn!(
                     task_id = %task_id,
                     step_index,
