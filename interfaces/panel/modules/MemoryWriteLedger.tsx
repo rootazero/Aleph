@@ -1,6 +1,6 @@
 import { cleanup, Overlay, Scroll, signal, Text, View } from "nsh";
-import { Button } from "nsh/base";
 import type { PanelSdk } from "../shell/sdk";
+import { PanelAction, PanelEmpty, PanelFloat, PanelStatus } from "../ui";
 
 type Decision = { action: string; reason: string; subject: string; created_at: number };
 type Ledger = { rows: Decision[]; truncated: boolean };
@@ -39,24 +39,24 @@ export function MemoryWriteLedger(props: { sdk: PanelSdk; agentId: string; close
   void load();
 
   return <Overlay class="inset-0 items-center justify-center bg-black/30 p-4" onPressOutside={props.close} onCancel={props.close}>
-    <View class="w-full max-w-lg gap-3 rounded-xl border border-border bg-card p-4 shadow-xl">
+    <PanelFloat class="w-full max-w-lg gap-3 p-4">
       <View class="flex-row items-center justify-between gap-2">
-        <Text class="text-lg font-semibold">Recent write decisions</Text>
-        <Button onPress={props.close}><Text>Hide write decisions</Text></Button>
+        <Text role="header" class="text-lg font-semibold text-foreground">Recent write decisions</Text>
+        <PanelAction tone="quiet" onPress={props.close} label="Hide write decisions" />
       </View>
-      <If when={failed()}><Text class="text-destructive">Unable to read write decisions.</Text></If>
-      <If when={!ledger() && !failed()}><Text class="text-muted-foreground">Loading write decisions…</Text></If>
+      <If when={failed()}><PanelStatus error message="Unable to read write decisions." /></If>
+      <If when={!ledger() && !failed()}><PanelStatus message="Loading write decisions…" /></If>
       <If when={ledger()}>{(data) => <Scroll class="max-h-80" scrollbar>
         <View class="gap-2">
-          <If when={!data().rows.length}><Text class="text-muted-foreground">No recorded write decisions.</Text></If>
+          <If when={!data().rows.length}><PanelEmpty text="No recorded write decisions." /></If>
           <Each of={data().rows.map((entry, index) => ({ entry, index }))} key={(row) => row.index}>{(row) => <View>
-            <Text>{row().entry.subject}</Text>
-            <Text class="text-muted-foreground">{`${row().entry.action} · ${row().entry.reason}`}</Text>
-            <Text class="text-muted-foreground">{new Date(row().entry.created_at * 1000).toISOString()}</Text>
+            <Text class="text-sm text-foreground">{row().entry.subject}</Text>
+            <Text class="text-sm text-muted-foreground">{`${row().entry.action} · ${row().entry.reason}`}</Text>
+            <Text class="text-xs tabular-nums text-muted-foreground">{new Date(row().entry.created_at * 1000).toISOString()}</Text>
           </View>}</Each>
-          <If when={data().truncated}><Text class="text-muted-foreground">Older decisions omitted.</Text></If>
+          <If when={data().truncated}><PanelStatus message="Older decisions omitted." /></If>
         </View>
       </Scroll>}</If>
-    </View>
+    </PanelFloat>
   </Overlay>;
 }
