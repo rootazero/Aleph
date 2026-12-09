@@ -6,7 +6,7 @@
 //! dark altitudes into one NSH theme carrying both colour schemes.
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use serde_json::{json, Map, Value};
 
 use crate::transcript::SemanticColor;
 
@@ -392,19 +392,28 @@ pub struct Appearance {
 }
 
 /// Every field an `appearance` object has ever carried. New fields win over
-/// legacy ones; an unknown value of a current field fails the read (the
-/// caller reports corrupt preferences), while legacy fields are lenient.
+/// legacy ones. Every axis is read on its own: a value this build does not
+/// know (say, an altitude a newer build added) falls back to that axis's
+/// default and leaves the other axes and preferences as stored.
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 struct StoredAppearance {
+    #[serde(deserialize_with = "super::lenient")]
     scheme: Option<Scheme>,
+    #[serde(deserialize_with = "super::lenient")]
     light: Option<LightAltitude>,
+    #[serde(deserialize_with = "super::lenient")]
     dark: Option<DarkAltitude>,
+    #[serde(deserialize_with = "super::lenient")]
     translucency: Option<Translucency>,
-    font_scale: FontScale,
-    roundness: Roundness,
-    density: Density,
-    pixel_companion: PixelCompanion,
+    #[serde(deserialize_with = "super::lenient")]
+    font_scale: Option<FontScale>,
+    #[serde(deserialize_with = "super::lenient")]
+    roundness: Option<Roundness>,
+    #[serde(deserialize_with = "super::lenient")]
+    density: Option<Density>,
+    #[serde(deserialize_with = "super::lenient")]
+    pixel_companion: Option<PixelCompanion>,
     /// Round two's `system | light | dark | glass` (`translucent` before it).
     mode: Option<Value>,
     /// Round two's surface finish: `luxe | liquid | aurora`.
@@ -439,10 +448,10 @@ impl From<StoredAppearance> for Appearance {
                 .translucency
                 .or(legacy_translucency)
                 .unwrap_or_default(),
-            font_scale: stored.font_scale,
-            roundness: stored.roundness,
-            density: stored.density,
-            pixel_companion: stored.pixel_companion,
+            font_scale: stored.font_scale.unwrap_or_default(),
+            roundness: stored.roundness.unwrap_or_default(),
+            density: stored.density.unwrap_or_default(),
+            pixel_companion: stored.pixel_companion.unwrap_or_default(),
         }
     }
 }

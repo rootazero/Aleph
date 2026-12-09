@@ -43,7 +43,9 @@ pub enum Binding {
 #[serde(default)]
 pub struct PanelPrefs {
     pub version: u32,
+    #[serde(deserialize_with = "restore_appearance")]
     pub appearance: Appearance,
+    #[serde(deserialize_with = "restore_keybindings")]
     pub keybindings: BTreeMap<String, Binding>,
     #[serde(rename = "diffViewMode", deserialize_with = "restore_diff_mode")]
     pub diff_view_mode: DiffViewMode,
@@ -52,10 +54,7 @@ pub struct PanelPrefs {
         deserialize_with = "restore_workspace_width"
     )]
     pub workspace_width: Option<u32>,
-    #[serde(
-        rename = "rightWorkspaceSlot",
-        deserialize_with = "restore_right_workspace_slot"
-    )]
+    #[serde(rename = "rightWorkspaceSlot", deserialize_with = "lenient")]
     pub right_workspace_slot: Option<RightWorkspaceSlot>,
     #[serde(rename = "typingSpeed", deserialize_with = "restore_typing_speed")]
     pub typing_speed: u16,
@@ -73,11 +72,35 @@ pub enum RightWorkspaceSlot {
     Approvals,
 }
 
-fn restore_right_workspace_slot<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<RightWorkspaceSlot>, D::Error> {
+/// Read one stored field, turning a value this build does not know (written
+/// by a newer build, or damaged) into `None` instead of failing the whole
+/// preference object. Every field restores this way, so one bad value never
+/// costs the user their other preferences.
+pub(crate) fn lenient<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
     let value = serde_json::Value::deserialize(deserializer)?;
     Ok(serde_json::from_value(value).ok())
+}
+
+fn restore_appearance<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Appearance, D::Error> {
+    Ok(lenient(deserializer)?.unwrap_or_default())
+}
+
+/// Keeps every binding this build can read and drops the others.
+fn restore_keybindings<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<String, Binding>, D::Error> {
+    let entries: Option<BTreeMap<String, serde_json::Value>> = lenient(deserializer)?;
+    Ok(entries
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|(command, binding)| Some((command, serde_json::from_value(binding).ok()?)))
+        .collect())
 }
 
 /// A stored width can survive a change in the available window size.
@@ -340,16 +363,43 @@ mod tests {
 
     #[test]
     fn restore_corrupt_reports_corrupt() {
-        for text in [
-            "{",
-            "[]",
-            "{}",
-            r#"{"version":1,"appearance":{"dark":"plaid"}}"#,
-        ] {
+        for text in ["{", "[]", "{}"] {
             let restored = restore(Some(text));
             assert_eq!(restored.prefs, PanelPrefs::default(), "{text}");
             assert_eq!(restored.repair, Some(PrefsRepair::Corrupt), "{text}");
         }
+    }
+
+    #[test]
+    fn unknown_values_cost_only_their_own_field() {
+        // A newer build may add an altitude or a binding form; opening an
+        // older build must not wipe (and write back) everything else.
+        let restored = restore(Some(
+            r#"{"version":1,
+                "appearance":{"dark":"plaid","light":"sunrise","density":7,"scheme":"dark"},
+                "keybindings":{"palette":{"key":"mod+p"},"future":{"chord":[1]}},
+                "typingSpeed":140}"#,
+        ));
+        assert_eq!(restored.repair, None);
+        let prefs = restored.prefs;
+        assert_eq!(prefs.appearance.dark, DarkAltitude::default());
+        assert_eq!(prefs.appearance.light, LightAltitude::Sunrise);
+        assert_eq!(prefs.appearance.density, Density::default());
+        assert_eq!(prefs.appearance.scheme, Scheme::Dark);
+        assert_eq!(
+            prefs.keybindings.get("palette"),
+            Some(&Binding::Key("mod+p".into()))
+        );
+        assert!(!prefs.keybindings.contains_key("future"));
+        assert_eq!(prefs.typing_speed, 140);
+
+        let wrong_shapes = restore(Some(
+            r#"{"version":1,"appearance":5,"keybindings":[],"typingSpeed":140}"#,
+        ));
+        assert_eq!(wrong_shapes.repair, None);
+        assert_eq!(wrong_shapes.prefs.appearance, Appearance::default());
+        assert!(wrong_shapes.prefs.keybindings.is_empty());
+        assert_eq!(wrong_shapes.prefs.typing_speed, 140);
     }
 
     #[test]
