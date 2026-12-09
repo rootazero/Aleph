@@ -10776,7 +10776,7 @@ test("Chat Design captures stay in the originating draft and send through image 
   let runtimeAvailable = false;
   let redaction: "safe" | "pending" | null = "safe";
   let viewerCount = 0;
-  let expireViewer = false;
+  let frameError: number | null = null;
   const { handlers } = chatGateway({
     "commands.list": () => ({ commands: [
       { name: "design", mode_action: { kind: "set", id: "design" } },
@@ -10806,9 +10806,10 @@ test("Chat Design captures stay in the originating draft and send through image 
           return { updated: true };
         case "open": return { viewer_id: `viewer-${++viewerCount}` };
         case "frame":
-          if (expireViewer) {
-            expireViewer = false;
-            return new FixtureRefusal("Preview changed", -32033);
+          if (frameError !== null) {
+            const code = frameError;
+            frameError = null;
+            return new FixtureRefusal("Fixture preview failure", code);
           }
           return { frame: encoded };
         case "close": return { closed: true };
@@ -10843,16 +10844,25 @@ test("Chat Design captures stay in the originating draft and send through image 
   runtimeAvailable = true;
   await app.press("Close preview");
   await openPreview();
-  expireViewer = true;
+  frameError = -32033;
   const opened = viewerCount;
   await app.press("Refresh preview");
   await app.waitFor("id:design-preview-frame");
   expect(viewerCount).toBe(opened + 1);
+  // Core deliberately uses the same refusal for a removed grant and an unknown ID.
+  frameError = -32008;
+  await app.press("Refresh preview");
+  await app.waitFor("id:design-preview-frame");
+  expect(viewerCount).toBe(opened + 2);
+  frameError = -32603;
+  await app.press("Refresh preview");
+  await app.waitFor("Fixture preview failure");
+  expect(viewerCount).toBe(opened + 2);
   redaction = "pending";
   await app.press("Refresh preview");
   await app.waitFor("Confirm preview is safe to display");
   expect(app.shows("id:design-preview-frame")).toBe(false);
-  expect(viewerCount).toBe(opened + 1);
+  expect(viewerCount).toBe(opened + 2);
   await app.press("Confirm preview is safe to display");
   await app.waitFor("Open preview 1");
   await app.press("Open preview 1");
