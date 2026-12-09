@@ -10738,7 +10738,7 @@ test("Chat Design mode aliases persist and reset without sending a model turn", 
   expect(rpcParams(app, "sessions.patch")).toHaveLength(2);
 });
 
-test("Chat Design captures stay in the originating draft and send through image attachments", async () => {
+function designSelectionFixture() {
   const tuple = { connection_epoch: 4, stream_epoch: 8, seq: 12 };
   const header = new TextEncoder().encode(JSON.stringify({
     version: 1, resource_id: "prototype", ...tuple, captured_at_ms: 7,
@@ -10762,6 +10762,11 @@ test("Chat Design captures stay in the originating draft and send through image 
     bounds: { x: 10, y: 20, width: 100, height: 40 },
     screenshot: { status: "image", jpeg_base64: screenshot },
   };
+  return { tuple, encoded, screenshot, capture };
+}
+
+test("Chat Design captures stay in the originating draft and send through image attachments", async () => {
+  const { tuple, encoded, screenshot, capture } = designSelectionFixture();
   let captureStarted!: () => void;
   let releaseCapture!: () => void;
   const started = new Promise<void>((resolve) => { captureStarted = resolve; });
@@ -10904,6 +10909,63 @@ test("Chat Design captures stay in the originating draft and send through image 
   expect(sent.message).toContain(capture.locator);
   expect(sent.attachments).toEqual([{ name: "design-element-2.jpg", mime_type: "image/jpeg", data: screenshot }]);
 });
+
+for (const hasScreenshot of [true, false]) {
+  test(`Chat Design sends ${hasScreenshot ? "an image selection" : "confirmed element details"} without a comment`, async () => {
+    const { encoded, capture, screenshot } = designSelectionFixture();
+    const { handlers } = chatGateway({
+      "chat.history": () => ({ session_key: "s-1", messages: [{ role: "assistant", content: "Earlier answer" }],
+        session: { mode: "design" } }),
+      "browser.design_preview": (params) => {
+        const { operation } = params as { operation: { action: string } };
+        switch (operation.action) {
+          case "list": return { runtime_available: true, managed_launch_supported: true,
+            resources: [{ resource_id: "prototype", redaction: "safe", revision: 1 }] };
+          case "open": return { viewer_id: "viewer" };
+          case "frame": return { frame: encoded };
+          case "capture": return hasScreenshot ? capture : { ...capture, screenshot: { status: "unavailable" } };
+          case "close": return { closed: true };
+          default: throw new Error(`Unexpected preview operation ${operation.action}`);
+        }
+      },
+    });
+    const app = await openChat({ ...handlers, "aleph.connection": () => ({ ...CONNECTED, native_browser_workspace: true }) },
+      { clock: {}, reducedMotion: true });
+    await app.setViewport(1320, 844);
+    await app.press("Prototype preview");
+    await app.waitFor("Open preview 1");
+    await app.press("Open preview 1");
+    await app.waitFor("id:design-preview-frame");
+    const pick = async () => {
+      await app.press("id:design-preview-frame");
+      if (!hasScreenshot) {
+        await app.waitFor("Keep element details");
+        await app.press("Keep element details");
+      }
+      await app.waitFor(capture.locator);
+    };
+    await pick();
+    await app.press(`label:Remove ${capture.locator}`);
+    await app.submit("label:Message");
+    expect(rpcParams(app, "chat.send")).toHaveLength(0);
+    await pick();
+    if (hasScreenshot) await app.press("Send");
+    else await app.submit("label:Message");
+    await app.waitUntil(() => rpcParams(app, "chat.send").length === 1);
+    const [sent] = rpcParams(app, "chat.send");
+    expect(sent.session_key).toBe("s-1");
+    expect(sent.message).toContain(capture.locator);
+    if (hasScreenshot) {
+      const files = sent.attachments as { name: string; mime_type: string; data: string }[];
+      expect(files).toHaveLength(1);
+      expect(files[0]).toMatchObject({ mime_type: "image/jpeg", data: screenshot });
+      expect(sent.message).toContain(files[0].name);
+    } else {
+      expect(sent.attachments ?? []).toEqual([]);
+      expect(sent.message).toContain('"screenshot": null');
+    }
+  });
+}
 
 async function openChat(handlers: ReturnType<typeof gateway>, options: Partial<OpenOptions> = {}) {
   const app = await openPanel({ ...options, host: { handlers } });
