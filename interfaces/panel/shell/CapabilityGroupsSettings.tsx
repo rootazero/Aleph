@@ -1,7 +1,7 @@
 import { computed, Text, View } from "nsh";
+import { PanelSection, PanelStatus } from "../ui";
 import type { CapabilitySettingsModel } from "./CapabilityActivation";
 import { memberLabel, memberOutcomeLabel, memberRows, memberState } from "./capabilityRows";
-import { PANEL_CARD } from "./panelLook";
 import { CapabilitySettingRow, CapabilitySettingsStatus, SettingsBadge, SettingsEmptyState, SettingsRow } from "./SettingsRows";
 
 export function CapabilityGroupsSettings(props: { model: CapabilitySettingsModel; chinese: () => boolean }) {
@@ -15,7 +15,7 @@ export function CapabilityGroupsSettings(props: { model: CapabilitySettingsModel
         <SettingsEmptyState text={t("No capability groups have been configured.", "尚未配置能力组。")} />
       </If>
       <Each of={items()} key={(item) => item.id}>
-        {(item) => <View class={PANEL_CARD}>
+        {(item) => <PanelSection gap="gap-0">
           <CapabilitySettingRow item={item} model={props.model} chinese={props.chinese}>
             <If when={memberRows(item()).length === 0}>
               <Text class="text-sm text-muted-foreground">{t("No member details were reported.", "Gateway 未返回成员明细。")}</Text>
@@ -32,10 +32,10 @@ export function CapabilityGroupsSettings(props: { model: CapabilitySettingsModel
                 </If>
               </View>
               <Text class="text-sm text-muted-foreground">{memberState(member(), props.chinese())}</Text>
-              <If when={member().error}><Text class="text-sm text-destructive">{member().error}</Text></If>
+              <If when={member().error}><PanelStatus error message={member().error ?? ""} /></If>
             </SettingsRow>}
           </Each>
-        </View>}
+        </PanelSection>}
       </Each>
     </If>
   </View>;
