@@ -9,9 +9,14 @@
 #   ./qa/context_slim/run.sh optout      # the same turn under `[context_budget] enabled = false`: no messages
 #   ./qa/context_slim/run.sh gate        # a result between DEFAULT_RESULT_BUDGET_TOKENS and MAX_RESULT_BUDGET_TOKENS is offloaded
 #   ./qa/context_slim/run.sh firstparty  # Anthropic 1P vs a custom host: reasoning copy + context_management on the wire
+#   ./qa/context_slim/run.sh history     # replay deterministic turns and measure arrival at the mock
+#   ./qa/context_slim/run.sh fold        # compact and reopen the live prompt after restart
+#   ./qa/context_slim/run.sh usage       # stream cache usage, then read durable traces and diagnostics
+#   QA_USAGE_ZERO_READS=1 …                 # explicit zero cache reads with no write counter
 #
 #   KEEP=1 ./qa/context_slim/run.sh replay   # keep the scratch dir for post-mortem
 #   SKIP_BUILD=1 …                           # use the already-built aleph-server
+#   QA_BIN=/path/to/aleph-server …            # test an explicit installation
 #   REQUIRE_FIELD=reasoning_details …        # break-it switch for `replay`: the
 #                                            # mock's 400 rule checks a field the
 #                                            # code never sends, so replay must FAIL
@@ -45,8 +50,8 @@ GATEWAY_PORT="${GATEWAY_PORT:-18841}"
 MOCK_PORT="${MOCK_PORT:-18842}"
 
 case "$PHASE" in
-  replay|carve|ingress|breakdown|optout|gate|firstparty) ;;
-  *) echo "unknown phase: $PHASE (replay|carve|ingress|breakdown|optout|gate|firstparty)" >&2; exit 64 ;;
+  replay|carve|ingress|overflow|breakdown|optout|gate|firstparty|history|usage|fold) ;;
+  *) echo "unknown phase: $PHASE (replay|carve|ingress|overflow|breakdown|optout|gate|firstparty|history|usage|fold)" >&2; exit 64 ;;
 esac
 
 . "$HERE/../lib/scratch_home.sh"
@@ -59,8 +64,14 @@ export RUST_MIN_STACK="${RUST_MIN_STACK:-268435456}"
 
 SERVER_PID=""
 MOCK_PID=""
+PROFILE_PID=""
 say() { printf '\n=== %s ===\n' "$*"; }
 stop_all() {
+  if [ -n "$PROFILE_PID" ]; then
+    kill -INT "$PROFILE_PID" 2>/dev/null
+    wait "$PROFILE_PID" 2>/dev/null
+    PROFILE_PID=""
+  fi
   for pid in "$SERVER_PID" "$MOCK_PID"; do [ -n "$pid" ] && kill "$pid" 2>/dev/null; done
   sleep 1
   for pid in "$SERVER_PID" "$MOCK_PID"; do [ -n "$pid" ] && kill -9 "$pid" 2>/dev/null; done
@@ -73,12 +84,16 @@ cleanup() {
 trap cleanup EXIT
 
 say "build ($PHASE)"
-if [ "${SKIP_BUILD:-0}" != "1" ]; then
-  qa_build --bin aleph-server || { echo "build failed" >&2; exit 1; }
+if [ -n "${QA_BIN:-}" ]; then
+  BIN="$QA_BIN"
+else
+  if [ "${SKIP_BUILD:-0}" != "1" ]; then
+    qa_build --bin aleph-server || { echo "build failed" >&2; exit 1; }
+  fi
+  TARGET_DIR="$(cd "$REPO" && HOME="$REAL_HOME" cargo metadata --format-version 1 --no-deps 2>/dev/null \
+    | python3 -c 'import json,sys;print(json.load(sys.stdin)["target_directory"])')"
+  BIN="$TARGET_DIR/debug/aleph-server"
 fi
-TARGET_DIR="$(cd "$REPO" && HOME="$REAL_HOME" cargo metadata --format-version 1 --no-deps 2>/dev/null \
-  | python3 -c 'import json,sys;print(json.load(sys.stdin)["target_directory"])')"
-BIN="$TARGET_DIR/debug/aleph-server"
 [ -x "$BIN" ] || { echo "no binary at $BIN" >&2; exit 1; }
 echo "binary: $BIN ($(date -r "$BIN" '+%Y-%m-%d %H:%M:%S'))"
 
@@ -89,6 +104,35 @@ for _ in $(seq 1 50); do [ -f "$CONFIG" ] && break; sleep 0.5; done
 kill "$GEN_PID" 2>/dev/null; wait "$GEN_PID" 2>/dev/null
 [ -f "$CONFIG" ] || { echo "no config generated at $CONFIG"; tail -20 "$QA_ROOT/gen.log"; exit 1; }
 cp "$CONFIG" "$QA_ROOT/config.baseline.toml"
+# Bootstrap may create a default identity before shutdown. Each arm should
+# resolve its identity from the patched QA config, independent of that timing.
+if [ -d "$ALEPH_HOME/agents" ]; then
+  mv "$ALEPH_HOME/agents" "$QA_ROOT/generated-agents" || exit 1
+fi
+
+start_server() {
+  local proxy="$1" log="$2"
+  say "start server (proxy=$proxy)"
+  if [ "$proxy" = "1" ]; then
+    HTTP_PROXY="http://127.0.0.1:$MOCK_PORT" http_proxy="http://127.0.0.1:$MOCK_PORT" \
+      NO_PROXY="127.0.0.1,localhost" no_proxy="127.0.0.1,localhost" \
+      "$BIN" start >"$log" 2>&1 &
+  else
+    "$BIN" start >"$log" 2>&1 &
+  fi
+  SERVER_PID=$!
+  for _ in $(seq 1 90); do
+    if curl -sf -o /dev/null "http://127.0.0.1:$GATEWAY_PORT/health" 2>/dev/null; then
+      echo "gateway up on $GATEWAY_PORT"
+      return 0
+    fi
+    kill -0 "$SERVER_PID" 2>/dev/null || break
+    sleep 1
+  done
+  echo "gateway did not become healthy"
+  tail -40 "$log"
+  return 1
+}
 
 # One arm: patch the provider, start the mock and the server, drive, stop.
 #   arm NAME SCENARIO PROTOCOL BASE_URL MODEL PROXY(0|1) [--server-context-editing]
@@ -123,21 +167,25 @@ arm() {
   # sandbox can run. Do not reorder PATH here — that would hide the defect.
   # The line below says whether this run exercises it (a non-system first bash).
   say "[$name] first bash on PATH: $(command -v bash)"
-  say "[$name] start server (proxy=$proxy)"
-  if [ "$proxy" = "1" ]; then
-    HTTP_PROXY="http://127.0.0.1:$MOCK_PORT" http_proxy="http://127.0.0.1:$MOCK_PORT" \
-      NO_PROXY="127.0.0.1,localhost" no_proxy="127.0.0.1,localhost" \
-      "$BIN" start >"$dir/server.log" 2>&1 &
-  else
-    "$BIN" start >"$dir/server.log" 2>&1 &
+  start_server "$proxy" "$dir/server.log" || return 1
+  if [ "$name" = "history" ]; then
+    # The prompt reads the runtime ledger. Use the completed startup snapshot
+    # in every history run so background probing cannot change the first request.
+    local runtime_ready=0
+    for _ in $(seq 1 90); do
+      if grep -qsE 'runtime warmup: all capabilities ready|runtime capabilities missing' \
+          "$ALEPH_HOME"/logs/aleph-server.log*; then
+        runtime_ready=1
+        break
+      fi
+      kill -0 "$SERVER_PID" 2>/dev/null || break
+      sleep 1
+    done
+    if [ "$runtime_ready" != 1 ]; then
+      echo "  [FAIL] runtime capability probing did not finish before history replay"
+      return 1
+    fi
   fi
-  SERVER_PID=$!
-  for _ in $(seq 1 90); do
-    curl -sf -o /dev/null "http://127.0.0.1:$GATEWAY_PORT/health" 2>/dev/null && break
-    kill -0 "$SERVER_PID" 2>/dev/null || { echo "server died"; tail -40 "$dir/server.log"; return 1; }
-    sleep 1
-  done
-  echo "gateway up on $GATEWAY_PORT"
   # A server with no usable provider key runs `Mode: Simulated`, where tool
   # calls are placeholders — every downstream result would be meaningless.
   local mode
@@ -148,15 +196,43 @@ arm() {
     return 1
   fi
 
+  if [ -n "${QA_PERF:-}" ]; then
+    "$QA_PERF" record --all-user --user-callchains --clockid mono \
+      --event task-clock --freq 997 --call-graph dwarf,8192 \
+      --pid "$SERVER_PID" --output "$dir/server.perf" >"$dir/perf.log" 2>&1 &
+    PROFILE_PID=$!
+  fi
+
   say "[$name] drive"
   local drive_phase="$PHASE"
   local arm_label=""
   [ "$PHASE" = "firstparty" ] && arm_label="$name"
-  python3 "$HERE/drive.py" "ws://127.0.0.1:$GATEWAY_PORT/ws" "$DB" "$drive_phase" \
+  QA_SERVER_PID="$SERVER_PID" python3 "$HERE/drive.py" "ws://127.0.0.1:$GATEWAY_PORT/ws" "$DB" "$drive_phase" \
     "$dir/requests.jsonl" "$arm_label" "$ALEPH_HOME/logs"
   local rc=$?
   echo "--- mock log (tail) ---"; tail -8 "$dir/mock.log"
   stop_all
+  if [ -n "${QA_PERF:-}" ] && [ ! -s "$dir/server.perf" ]; then
+    tail -10 "$dir/perf.log"
+    return 1
+  fi
+  if [ "$PHASE" = "overflow" ] && [ -f "$dir/trace-recovery.json" ]; then
+    say "[$name] verify persisted recovery after restart"
+    start_server "$proxy" "$dir/server-restart.log" || return 1
+    python3 "$HERE/drive.py" "ws://127.0.0.1:$GATEWAY_PORT/ws" "$DB" overflow-restart \
+      "$dir/requests.jsonl" || rc=1
+    stop_all
+  fi
+  if [ "$PHASE" = "fold" ] && [ -f "$dir/fold-evidence.json" ]; then
+    say "[$name] verify folded prompt after restart"
+    python3 "$HERE/mock_wire.py" "$MOCK_PORT" "$scenario" "$dir/requests.jsonl" \
+      >>"$dir/mock.log" 2>&1 &
+    MOCK_PID=$!
+    start_server "$proxy" "$dir/server-restart.log" || return 1
+    python3 "$HERE/drive.py" "ws://127.0.0.1:$GATEWAY_PORT/ws" "$DB" fold-restart \
+      "$dir/requests.jsonl" || rc=1
+    stop_all
+  fi
   return "$rc"
 }
 
@@ -165,8 +241,8 @@ case "$PHASE" in
   replay|carve)
     arm "$PHASE" replay openai "http://api.deepseek.com" deepseek-reasoner 1 || RC=1
     ;;
-  ingress)
-    arm "$PHASE" ingress anthropic "http://127.0.0.1:$MOCK_PORT" claude-sonnet-4-6 0 || RC=1
+  ingress|overflow)
+    arm "$PHASE" "$PHASE" anthropic "http://127.0.0.1:$MOCK_PORT" claude-sonnet-4-6 0 || RC=1
     ;;
   breakdown)
     # No [context_budget] flag: the generated config has no such section, and
@@ -186,6 +262,20 @@ case "$PHASE" in
     ;;
   gate)
     arm "$PHASE" gate anthropic "http://127.0.0.1:$MOCK_PORT" claude-sonnet-4-6 0 || RC=1
+    ;;
+  usage)
+    arm "$PHASE" usage anthropic "http://127.0.0.1:$MOCK_PORT" claude-sonnet-4-6 0 \
+      --memory-compactor-off || RC=1
+    ;;
+  fold)
+    arm "$PHASE" history anthropic "http://127.0.0.1:$MOCK_PORT" claude-sonnet-4-6 0 \
+      --memory-compactor-off --manual-fold-fixture || RC=1
+    ;;
+  history)
+    memory_flags=()
+    [ "${QA_HISTORY_MEMORY:-on}" = "off" ] && memory_flags+=(--memory-compactor-off)
+    arm "$PHASE" history anthropic "http://127.0.0.1:$MOCK_PORT" claude-sonnet-4-6 0 \
+      "${memory_flags[@]}" || RC=1
     ;;
   firstparty)
     arm 1p firstparty anthropic "http://api.anthropic.com" claude-sonnet-4-6 1 \

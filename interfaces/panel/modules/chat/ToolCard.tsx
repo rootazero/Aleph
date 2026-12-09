@@ -1,5 +1,5 @@
 import { cleanup, effect, Text, token, untracked, View, type ViewRef } from "nsh";
-import { Button } from "nsh/base";
+import { PanelAction, PanelMeta, PanelStatus } from "../../ui";
 import type { ToolRow } from "../Chat";
 import { Diff, type DiffSource } from "./Diff";
 import type { outputReader } from "./output";
@@ -51,23 +51,21 @@ export function ToolCard(props: {
 
   return (
     <View class="gap-1 py-1">
-      <Button ref={(ref) => { toggleRef = ref; }} onPress={toggle}
+      <PanelAction ref={(ref) => { toggleRef = ref; }} onPress={toggle}
         accessibilityLabel={`${open() ? "Collapse" : "Expand"} ${title()}`}
-        class={`items-stretch rounded-(--radius) border px-3 py-2 hover:bg-muted focus:border-primary ${props.focusedReader() ? "border-primary bg-muted" : "border-border"}`}>
+        class={`items-stretch px-3 py-2 ${props.focusedReader() ? "border-primary bg-muted" : ""}`}>
         <View class="flex-row flex-wrap items-center justify-between gap-1">
-          <Text class="text-foreground">{title()}</Text>
+          <Text class="text-sm text-foreground">{title()}</Text>
           <View class="flex-row gap-2">
             <Text style={{ color: token(statusRole[row().status]) || token("muted-foreground") }}>{status[row().status]}</Text>
-            <If when={row().duration_ms !== null}><Text class="text-muted-foreground">{row().duration_ms} ms</Text></If>
+            <If when={row().duration_ms !== null}><PanelMeta numeric>{`${row().duration_ms} ms`}</PanelMeta></If>
           </View>
         </View>
-      </Button>
+      </PanelAction>
       <If when={open()}>
         <View class="gap-2 border-l border-border pl-3 py-2">
-          <Button ref={(ref) => props.bindFullscreen(ref)} onPress={props.onFullscreen}
-            class="self-start rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted">
-            <Text>{props.focusedReader() ? "Exit full screen" : "Open full screen"}</Text>
-          </Button>
+          <PanelAction ref={(ref) => props.bindFullscreen(ref)} onPress={props.onFullscreen}
+            tone="quiet" class="self-start" label={props.focusedReader() ? "Exit full screen" : "Open full screen"} />
           <If when={row().has_diff}><Diff source={props.diff} callKey={() => row().key} /></If>
           <If when={row().presentation_omitted}><Text class="text-muted-foreground">Recorded changes were omitted.</Text></If>
           <If when={settled() && expectsDiff() && !row().has_diff && !row().presentation_omitted}>
@@ -82,11 +80,11 @@ export function ToolCard(props: {
           <If when={output()?.limited}><Text class="text-muted-foreground">Output preview limited to 256 KiB.</Text></If>
           <If when={output()?.loading}><Text class="text-muted-foreground">Loading tool output…</Text></If>
           <If when={output()?.error}>
-            <Text class="text-destructive">{output()?.error}</Text>
-            <Button onPress={load} class="self-start px-2 py-1 hover:bg-muted"><Text>Retry output</Text></Button>
+            <PanelStatus error message={output()?.error ?? ""} />
+            <PanelAction onPress={load} tone="quiet" class="self-start" label="Retry output" />
           </If>
           <If when={!output()?.error && !output()?.loading && !output()?.limited && (output()?.next ?? 0) < (output()?.total ?? 0)}>
-            <Button onPress={load} class="self-start px-2 py-1 hover:bg-muted"><Text>Load more output</Text></Button>
+            <PanelAction onPress={load} tone="quiet" class="self-start" label="Load more output" />
           </If>
         </View>
       </If>

@@ -1,5 +1,4 @@
 import { cleanup, effect, horizontalSizeClass, Scroll, signal, Text, View, type JSX, type ViewRef } from "nsh";
-import { Button } from "nsh/base";
 import { Capabilities } from "../modules/Capabilities";
 import { Subagents } from "../modules/Subagents";
 import { Teams } from "../modules/Teams";
@@ -10,7 +9,7 @@ import { ConversationFiles } from "../modules/chat/ConversationFiles";
 import { BrowserWorkspace, type BrowserWorkspaceTab } from "../modules/chat/BrowserWorkspace";
 import { createExecutionApprovals, ExecutionApprovalList } from "../modules/chat/ExecutionApprovals";
 import { WorkspaceTray } from "../modules/chat/WorkspaceTray";
-import { PANEL_CONTROL, PanelOverlaySurface, PanelTabs } from "./panelLook";
+import { PanelAction, PanelFloat, PanelTabs } from "../ui";
 import { WorkspacePane, WorkspaceToggle } from "./WorkspacePane";
 import type { PanelSdk } from "./sdk";
 import type { PanelTab } from "./view";
@@ -186,9 +185,8 @@ export function PanelRightWorkspace(props: {
         items={visibleSlots().map((key) => ({ key, label: slotLabel(key) }))} />
       <If when={connection().state === "connected" && connection().native_browser_workspace && browserState() === "unavailable"}>
         <View class="shrink-0 p-2">
-          <Button class={PANEL_CONTROL} onPress={() => void checkBrowser()}>
-            <Text>{props.chinese() ? "刷新浏览器绑定" : "Refresh browser binding"}</Text>
-          </Button>
+          <PanelAction tone="neutral" class="self-start" onPress={() => void checkBrowser()}
+            label={props.chinese() ? "刷新浏览器绑定" : "Refresh browser binding"} />
         </View>
       </If>
       <View class="min-h-0 min-w-0 flex-1">
@@ -235,7 +233,7 @@ export function PanelRightWorkspace(props: {
         </View>
         {props.children}
       </View>}>
-      {compact() ? <PanelOverlaySurface class="min-h-0 min-w-0 flex-1">{activePane()}</PanelOverlaySurface> : activePane()}
+      {compact() ? <PanelFloat class="min-h-0 min-w-0 flex-1">{activePane()}</PanelFloat> : activePane()}
     </WorkspacePane>
   );
 }
@@ -278,9 +276,9 @@ function Artifacts(props: {
           ...(props.browserAvailable() ? [{ key: "browser" as const, label: props.chinese() ? "浏览器" : "Browser" }] : []),
         ]} />
       <If when={key() || props.team()}>
-        <Button class={`${PANEL_CONTROL} m-2 self-start`} onPress={props.openChat}>
-          <Text>{props.chinese() ? "在对话中继续" : "Continue in Chat"}</Text>
-        </Button>
+        <PanelAction tone="quiet" class="m-2 self-start" onPress={props.openChat}
+          label={props.chinese() ? "在对话中继续 ›" : "Continue in Chat ›"}
+          accessibilityLabel={props.chinese() ? "在对话中继续" : "Continue in Chat"} />
       </If>
       <CanvasLibrary sdk={props.sdk} canSend={() => false} send={async () => "refused"}
         onOpenInChat={key() ? props.openCanvas : undefined} hidden={props.hidden || current() !== "canvas"} />

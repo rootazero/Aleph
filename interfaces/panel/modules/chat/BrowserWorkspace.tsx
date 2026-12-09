@@ -1,5 +1,5 @@
 import { cleanup, Image, signal, Text, View, type Modifiers } from "nsh";
-import { Button, Input } from "nsh/base";
+import { PanelAction, PanelInput, PanelStatus } from "../../ui";
 import type { PanelSdk } from "../../shell/sdk";
 import { viewportPoint } from "./viewportPoint";
 
@@ -203,28 +203,26 @@ export function BrowserWorkspace(props: {
   return (
     <View class="flex-1 min-w-0 gap-2 p-4" testID="desktop-browser-workspace">
       <View class="flex-row flex-wrap items-center gap-2">
-        <Button disabled={busy()} onPress={() => select()}><Text>New tab</Text></Button>
+        <PanelAction disabled={busy()} onPress={() => select()} label="New tab" />
         <Each of={tabs()} key={(tab) => tab.id}>{(tab) => (
-          <Button disabled={busy()} accessibilityState={{ selected: selected() === tab().id }} onPress={() => select(tab())}>
-            <Text>{tab().url || "Blank tab"}</Text>
-          </Button>
+          <PanelAction disabled={busy()} accessibilityState={{ selected: selected() === tab().id }} onPress={() => select(tab())} label={tab().url || "Blank tab"} />
         )}</Each>
       </View>
       <View class="flex-row items-center gap-2">
-        <Input class="flex-1" accessibilityLabel="Browser address" placeholder="https://example.com"
+        <PanelInput class="flex-1" accessibilityLabel="Browser address" placeholder="https://example.com"
           value={address()} onChange={({ value }) => address.set(value)}
           onSubmit={({ text }) => navigate(text)} submitBehavior="submit" disabled={busy()} />
-        <Button onPress={() => navigate(address())} disabled={busy() || !address().trim()}><Text>Go</Text></Button>
-        <Button onPress={() => tabAction("reload")} disabled={busy() || !active()}><Text>Reload</Text></Button>
-        <Button onPress={() => tabAction("close")} disabled={busy() || !active()}><Text>Close tab</Text></Button>
+        <PanelAction onPress={() => navigate(address())} disabled={busy() || !address().trim()} label="Go" />
+        <PanelAction onPress={() => tabAction("reload")} disabled={busy() || !active()} label="Reload" />
+        <PanelAction onPress={() => tabAction("close")} disabled={busy() || !active()} label="Close tab" />
       </View>
       <View class="flex-row items-center gap-2">
-        <If when={active()}>{(tab) => <Text>{tab().engine === "chromium" ? "Chromium" : "Obscura"}</Text>}</If>
+        <If when={active()}>{(tab) => <Text class="text-sm text-muted-foreground">{tab().engine === "chromium" ? "Chromium" : "Obscura"}</Text>}</If>
         <If when={active()?.engine === "obscura"}>
-          <Button disabled={busy()} onPress={() => tabAction("recover_chromium")}><Text>Reopen in Chromium</Text></Button>
+          <PanelAction disabled={busy()} onPress={() => tabAction("recover_chromium")} label="Reopen in Chromium" />
         </If>
-        <If when={problem()}><Text accessibilityLiveRegion="polite">{problem()}</Text></If>
-        <If when={busy()}><Text>Loading…</Text></If>
+        <If when={problem()}><PanelStatus error message={problem()} /></If>
+        <If when={busy()}><PanelStatus message="Loading…" /></If>
       </View>
       <View class="flex-1 min-h-0 overflow-hidden bg-muted" focusable captureKeys="all"
         onLayout={({ bounds }) => box.set(bounds.size)}

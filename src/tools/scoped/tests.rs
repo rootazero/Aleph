@@ -3328,7 +3328,10 @@ async fn the_recovery_footer_names_only_retrieval_tools_the_model_can_call() {
         !neither.contains("[Full output persisted: "),
         "no retrieval tool is callable, so nothing may be offloaded:\n{neither}"
     );
-    assert!(neither.contains("no retrieval tool"), "{neither}");
+    assert!(
+        neither.contains("the omitted part has no tool recovery route"),
+        "{neither}"
+    );
 }
 
 // -------------------------------------------------------------------------
@@ -4991,7 +4994,7 @@ async fn an_agent_with_no_retrieval_tool_gets_a_cut_not_an_offload() {
         "an offload this agent cannot read back:\n{text}"
     );
     assert!(
-        text.contains("no retrieval tool"),
+        text.contains("the omitted part has no tool recovery route"),
         "the cut says so:\n{text}"
     );
 }

@@ -1,6 +1,5 @@
 import { cleanup, signal, Text, View } from "nsh";
-import { Button, Checkbox, Input } from "nsh/base";
-import { modelSettingsButton, modelSettingsCheck, modelSettingsIndicator, modelSettingsInput } from "./ModelSettingsLayout";
+import { PanelAction, PanelCheck, PanelHeading, PanelInput, PanelStatus } from "../ui";
 import { RpcError, type PanelSdk } from "./sdk";
 
 // The Panel invokes the existing scoped Gateway contracts and displays their reports.
@@ -656,13 +655,11 @@ export function MemoryDiagnostics(props: { sdk: PanelSdk; chinese?: () => boolea
                 </Text>
                 <Text class="text-muted-foreground">{formatTime(run().started_at)}</Text>
                 <Text class="text-muted-foreground">{formatTime(run().finished_at)}</Text>
-                <Button class={modelSettingsButton}
+                <PanelAction tone="quiet" class="self-start"
                   accessibilityLabel={text(`Details for ${run().id}`, `${run().id} 的详情`)}
                   expanded={isExpanded(run().id)}
                   onPress={() => toggleRun(run().id)}
-                >
-                  <Text class="text-muted-foreground">{text("Details", "详情")}</Text>
-                </Button>
+                  label={text("Details", "详情")} />
                 <If when={isExpanded(run().id)}>{renderRunDetails(run())}</If>
               </View>
             )}
@@ -714,33 +711,28 @@ export function MemoryDiagnostics(props: { sdk: PanelSdk; chinese?: () => boolea
 
   return (
     <View class="gap-3 border-t border-border pt-3">
-      <Text class="text-lg text-foreground">{text("Memory diagnostics", "记忆诊断")}</Text>
+      <PanelHeading level={2}>{text("Memory diagnostics", "记忆诊断")}</PanelHeading>
       <View class="gap-2">
         <View class="flex-row items-center gap-2">
           <Text class="text-muted-foreground">{traceOpen() ? "-" : "+"}</Text>
-          <Button class={modelSettingsButton} accessibilityLabel={text("Retrieval Debug", "检索调试")} expanded={traceOpen()} onPress={toggleTrace}>
-            <Text class="text-foreground">{text("Retrieval Debug", "检索调试")}</Text>
-          </Button>
+          <PanelAction tone="quiet" expanded={traceOpen()} onPress={toggleTrace} label={text("Retrieval Debug", "检索调试")} />
         </View>
         <If when={traceOpen()}>
           <View class="gap-2">
-            <Input
-              class={modelSettingsInput}
+            <PanelInput
               accessibilityLabel={text("Memory retrieval query", "记忆检索查询")}
               value={query()}
               placeholder={text("Search the visible memories", "搜索可见记忆")}
               onChange={({ value }) => query.set(value)}
             />
             <View class="flex-row flex-wrap gap-2">
-              <Button class={modelSettingsButton} accessibilityLabel={text("Run retrieval trace", "运行检索轨迹")} onPress={() => void loadTrace()}>
-                <Text class="text-foreground">{text("Run retrieval trace", "运行检索轨迹")}</Text>
-              </Button>
+              <PanelAction onPress={() => void loadTrace()} label={text("Run retrieval trace", "运行检索轨迹")} />
             </View>
             <If when={trace().status === "loading"}>
-              <Text accessibilityLiveRegion="polite">{text("Running the retrieval trace…", "正在执行检索轨迹…")}</Text>
+              <PanelStatus message={text("Running the retrieval trace…", "正在执行检索轨迹…")} />
             </If>
             <If when={trace().status === "error"}>
-              <Text class="text-destructive" accessibilityLiveRegion="polite">{trace().error ?? ""}</Text>
+              <PanelStatus error message={trace().error ?? ""} />
             </If>
             <If when={trace().data}>{(report) => renderTrace(report())}</If>
           </View>
@@ -750,36 +742,30 @@ export function MemoryDiagnostics(props: { sdk: PanelSdk; chinese?: () => boolea
         <View class="gap-2">
           <View class="flex-row items-center gap-2">
             <Text class="text-muted-foreground">{dreamOpen() ? "-" : "+"}</Text>
-            <Button class={modelSettingsButton} accessibilityLabel={text("Dream Insights", "梦境洞察")} expanded={dreamOpen()} onPress={toggleDream}>
-              <Text class="text-foreground">{text("Dream Insights", "梦境洞察")}</Text>
-            </Button>
+            <PanelAction tone="quiet" expanded={dreamOpen()} onPress={toggleDream} label={text("Dream Insights", "梦境洞察")} />
           </View>
           <If when={dreamOpen()}>
             <View class="gap-2">
               <If when={corpora().length > 0}>
-                <Text class="text-foreground">{text("Corpora", "语料库")}</Text>
+                <Text class="text-sm font-medium text-foreground">{text("Corpora", "语料库")}</Text>
                 <View class="flex-row flex-wrap gap-2">
                   <Each of={corpora()} key={(entry) => entry.namespace}>
                     {(entry) => (
                       <View class="flex-row items-center gap-2">
-                        <Button class={`${modelSettingsButton} selected:border-primary`} accessibilityLabel={entry().namespace} selected={corpus() === entry().namespace}
-                          onPress={() => selectCorpus(entry().namespace)}>
-                          <Text class="text-foreground">{entry().namespace}</Text>
-                        </Button>
-                        <Text class="text-muted-foreground">{`${entry().runs} ${text("runs", "次运行")}`}</Text>
+                        <PanelAction tone="quiet" class="selected:bg-muted" selected={corpus() === entry().namespace}
+                          onPress={() => selectCorpus(entry().namespace)} label={entry().namespace} />
+                        <Text class="text-xs tabular-nums text-muted-foreground">{`${entry().runs} ${text("runs", "次运行")}`}</Text>
                       </View>
                     )}
                   </Each>
                 </View>
               </If>
               <If when={dream().status === "loading"}>
-                <Text accessibilityLiveRegion="polite">{text("Loading dream insights…", "正在加载梦境洞察…")}</Text>
+                <PanelStatus message={text("Loading dream insights…", "正在加载梦境洞察…")} />
               </If>
               <If when={dream().status === "error"}>
-                <Text class="text-destructive" accessibilityLiveRegion="polite">{dream().error ?? ""}</Text>
-                <Button class={modelSettingsButton} onPress={() => void loadDream(corpus())}>
-                  <Text class="text-foreground">{text("Retry dream insights", "重试加载梦境洞察")}</Text>
-                </Button>
+                <PanelStatus error message={dream().error ?? ""} />
+                <PanelAction class="self-start" onPress={() => void loadDream(corpus())} label={text("Retry dream insights", "重试加载梦境洞察")} />
               </If>
               <If when={dream().data}>{(report) => renderDream(report())}</If>
             </View>
@@ -789,29 +775,21 @@ export function MemoryDiagnostics(props: { sdk: PanelSdk; chinese?: () => boolea
       <View class="gap-2">
         <View class="flex-row items-center gap-2">
           <Text class="text-muted-foreground">{correctionsOpen() ? "-" : "+"}</Text>
-          <Button class={modelSettingsButton} accessibilityLabel={text("Corrections", "纠正记录")} expanded={correctionsOpen()} onPress={toggleCorrections}>
-            <Text class="text-foreground">{text("Corrections", "纠正记录")}</Text>
-          </Button>
+          <PanelAction tone="quiet" expanded={correctionsOpen()} onPress={toggleCorrections} label={text("Corrections", "纠正记录")} />
         </View>
         <If when={correctionsOpen()}>
           <View class="gap-2">
-            <Checkbox
-              class={modelSettingsCheck}
-              indicatorClass={modelSettingsIndicator}
-              accessibilityLabel={text("Include distilled corrections", "包含已蒸馏的纠正记录")}
+            <PanelCheck
+              label={text("Include distilled corrections", "包含已蒸馏的纠正记录")}
               checked={includeDistilled()}
-              onChange={({ checked }) => toggleDistilled(checked)}
-            >
-              <Text class="text-foreground">{text("Include distilled corrections", "包含已蒸馏的纠正记录")}</Text>
-            </Checkbox>
+              change={(next) => toggleDistilled(next)}
+            />
             <If when={corrections().status === "loading"}>
-              <Text accessibilityLiveRegion="polite">{text("Loading corrections…", "正在加载纠正记录…")}</Text>
+              <PanelStatus message={text("Loading corrections…", "正在加载纠正记录…")} />
             </If>
             <If when={corrections().status === "error"}>
-              <Text class="text-destructive" accessibilityLiveRegion="polite">{corrections().error ?? ""}</Text>
-              <Button class={modelSettingsButton} onPress={() => void loadCorrections()}>
-                <Text class="text-foreground">{text("Retry corrections", "重试加载纠正记录")}</Text>
-              </Button>
+              <PanelStatus error message={corrections().error ?? ""} />
+              <PanelAction class="self-start" onPress={() => void loadCorrections()} label={text("Retry corrections", "重试加载纠正记录")} />
             </If>
             <If when={corrections().data}>{(report) => renderCorrections(report())}</If>
           </View>

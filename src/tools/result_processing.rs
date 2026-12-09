@@ -408,36 +408,14 @@ pub fn apply_result_budget(
                 persisted_path: None,
             };
         };
-        return match recovery_footer_for(store, tool_call_id, tool_name, full, budget, recovery) {
-            Some((footer, path)) => {
-                let body = format!("{text}\n{footer}");
-                ProcessedResult {
-                    tokens_in_context: estimate_tokens_smart(&body),
-                    text: body,
-                    persisted_path: path,
-                }
-            }
-            // Detail was dropped and nothing the model can call would read
-            // an offload back: say the reduction is final.
-            None if recovery.is_empty() => {
-                let room = budget.saturating_sub(estimate_tokens_smart(NOT_SAVED_NOTE) + 1);
-                let kept = if tokens <= room {
-                    text.to_string()
-                } else {
-                    distill_or_truncate(text, room)
-                };
-                let body = format!("{kept}\n{NOT_SAVED_NOTE}");
-                ProcessedResult {
-                    tokens_in_context: estimate_tokens_smart(&body),
-                    text: body,
-                    persisted_path: None,
-                }
-            }
-            None => ProcessedResult {
-                text: text.to_string(),
-                tokens_in_context: tokens,
-                persisted_path: None,
-            },
+        let (footer, persisted_path) =
+            recovery_footer_for(store, tool_call_id, tool_name, full, budget, recovery)
+                .unwrap_or_else(|| (NO_RECOVERY_NOTE.to_string(), None));
+        let body = fit_footer(text, &footer, budget, distill_or_truncate, true);
+        return ProcessedResult {
+            tokens_in_context: estimate_tokens_smart(&body),
+            text: body,
+            persisted_path,
         };
     }
 
@@ -454,28 +432,18 @@ pub fn apply_result_budget(
         budget,
         recovery,
     ) {
-        let footer_tokens = estimate_tokens_smart(&footer);
-        let body = match original {
-            // Content-typed: inline the signal, sized so body + footer still
-            // respect the tool's declared budget. `distill_or_truncate` rather
-            // than a blind head/tail cut — a reduction that is *still* over budget
-            // is usually a wall of diagnostics, and the middle is where the
-            // failure is named.
-            Some(_) => distill_or_truncate(text, budget.saturating_sub(footer_tokens)),
-            // Opaque: a bounded error preview only — visible without a
-            // ctx_search round-trip, absent when there is no error signal.
-            // Read off the rendering (here `persist_source` IS `text`): a typed
-            // result's flat envelope is one line, which a line digest cannot
-            // read, so it used to come back empty for every typed result. Not
-            // for a fenced result: the digest lines are the untrusted text
-            // itself and would sit above the marker, outside the fence.
-            None if rendered.fenced => String::new(),
-            None => inline_error_digest(&rendered.text, Some(budget)).unwrap_or_default(),
-        };
-        let composed = if body.is_empty() {
-            footer
-        } else {
-            format!("{body}\n{footer}")
+        // For opaque output only use the error digest. Fenced output keeps the
+        // original text inside its fence, so no digest is emitted above it.
+        let composed = match original {
+            Some(_) => fit_footer(text, &footer, budget, distill_or_truncate, true),
+            None => {
+                let preview = if rendered.fenced {
+                    String::new()
+                } else {
+                    inline_error_digest(&rendered.text, Some(budget)).unwrap_or_default()
+                };
+                fit_footer(&preview, &footer, budget, truncate_with_budget, true)
+            }
         };
         return ProcessedResult {
             tokens_in_context: estimate_tokens_smart(&composed),
@@ -484,15 +452,7 @@ pub fn apply_result_budget(
         };
     }
 
-    // No store, the persist failed (the store logs internally), or nothing the
-    // model can call would read an offload back — truncate. The last is said:
-    // the cut is final, and the model should not look for the rest.
-    let truncated = if recovery.is_empty() {
-        let room = budget.saturating_sub(estimate_tokens_smart(NOT_SAVED_NOTE) + 1);
-        format!("{}\n{NOT_SAVED_NOTE}", distill_or_truncate(text, room))
-    } else {
-        distill_or_truncate(text, budget)
-    };
+    let truncated = fit_footer(text, NO_RECOVERY_NOTE, budget, distill_or_truncate, false);
     let tokens_after = estimate_tokens_smart(&truncated);
     ProcessedResult {
         text: truncated,
@@ -501,11 +461,7 @@ pub fn apply_result_budget(
     }
 }
 
-/// Said where an over-budget result is cut and nothing was saved, because no
-/// retrieval tool is callable to read an offload back.
-const NOT_SAVED_NOTE: &str = "[Output cut to fit: no retrieval tool (ctx_search / file_read) is \
-                              callable here, so the full output was not saved and the cut \
-                              part cannot be read back.]";
+const NO_RECOVERY_NOTE: &str = "[Output cut to fit: the omitted part has no tool recovery route.]";
 
 /// Whether `text` carries the persist marker of this call's own blob — the
 /// file a persist under (`tool_call_id`, `tool_name`) would write, so a second
@@ -572,7 +528,10 @@ fn own_footer_span(text: &str, at: usize) -> std::ops::Range<usize> {
     let Some(hint) = after.get(sep..) else {
         return at..at.saturating_add(marker_end).min(text.len());
     };
-    let is_hint = sep > 0 && (hint.starts_with("[Indexed ") || hint.starts_with(FILE_READ_HINT));
+    let is_hint = sep > 0
+        && (hint.starts_with("[Indexed ")
+            || hint.starts_with(FILE_READ_HINT)
+            || hint.starts_with(SAVED_WITHOUT_TOOL_HINT));
     if !is_hint {
         return at..at.saturating_add(marker_end).min(text.len());
     }
@@ -589,31 +548,88 @@ fn own_footer_span(text: &str, at: usize) -> std::ops::Range<usize> {
     at..total_end
 }
 
-/// `text` bounded by `budget` with the footer at `span` kept whole: the text
-/// around it (before and after) is joined and head/tail cut into the room the
-/// footer leaves, halving that room until the total fits.
+/// Keep the existing footer together while cutting the surrounding text.
 fn bounded_around_footer(text: &str, span: std::ops::Range<usize>, budget: usize) -> String {
     let footer = text.get(span.clone()).unwrap_or("");
     let before = text.get(..span.start).unwrap_or("");
     let after = text.get(span.end..).unwrap_or("");
-    let rest = format!("{before}{after}");
+    fit_footer(
+        &format!("{before}{after}"),
+        footer,
+        budget,
+        truncate_with_budget,
+        false,
+    )
+}
+
+/// Keep the result and footer within budget. Shorten a generated index hint
+/// before cutting inline content, and preserve only complete recovery markers.
+fn fit_footer(
+    text: &str,
+    footer: &str,
+    budget: usize,
+    reduce: fn(&str, usize) -> String,
+    shorten_index_hint: bool,
+) -> String {
+    let compose = |body: &str, footer: &str| match (body.trim().is_empty(), footer.is_empty()) {
+        (true, _) => footer.to_string(),
+        (_, true) => body.to_string(),
+        _ => format!("{body}\n{footer}"),
+    };
+    let body_fits = estimate_tokens_smart(text) <= budget;
+    if body_fits {
+        let full = compose(text, footer);
+        if estimate_tokens_smart(&full) <= budget {
+            return full;
+        }
+    }
+
+    let marker = crate::tools::result_store::extract_persisted_ref(footer).map(|line| {
+        // A tool may have embedded its own footer in a flattened JSON field.
+        line.find(")]\\n").map_or(line, |at| &line[..at + 2])
+    });
+    let short_index_footer = marker.filter(|_| shorten_index_hint).and_then(|marker| {
+        let hint = footer.strip_prefix(marker)?;
+        let hint = hint
+            .strip_prefix('\n')
+            .or_else(|| hint.strip_prefix("\\n"))?;
+        hint.starts_with("[Indexed ")
+            .then(|| format!("{marker}\n[Indexed output — use ctx_search(queries=[\"…\"])]"))
+    });
+    let footer = [
+        short_index_footer.as_deref().unwrap_or(footer),
+        marker.unwrap_or(NO_RECOVERY_NOTE),
+        NO_RECOVERY_NOTE,
+        "",
+    ]
+    .into_iter()
+    .find(|part| estimate_tokens_smart(part) <= budget)
+    .unwrap_or_default();
+    if body_fits {
+        let full = compose(text, footer);
+        if estimate_tokens_smart(&full) <= budget {
+            return full;
+        }
+    }
+    if footer.is_empty() {
+        return reduce(text, budget);
+    }
     let mut room = budget.saturating_sub(estimate_tokens_smart(footer) + 1);
-    loop {
-        let body = if room == 0 {
-            String::new()
-        } else {
-            truncate_with_budget(&rest, room)
-        };
-        let kept = if body.trim().is_empty() {
-            footer.to_string()
-        } else {
-            format!("{body}\n{footer}")
-        };
-        if room == 0 || estimate_tokens_smart(&kept) <= budget {
-            return kept;
+    while room > 0 {
+        let body = reduce(text, room);
+        if body.is_empty() {
+            break;
+        }
+        let combined = compose(&body, footer);
+        if estimate_tokens_smart(&combined) <= budget {
+            return combined;
         }
         room /= 2;
     }
+    if footer == NO_RECOVERY_NOTE && !text.trim().is_empty() {
+        return reduce(text, budget);
+    }
+    footer.to_string()
 }
 
 /// Offload `full` to the result store and build the recovery footer the model
@@ -704,7 +720,7 @@ pub(crate) fn offload_floor_tokens(
     estimate_tokens_smart(&marker) + 1 + longest_hint_tokens()
 }
 
-/// Tokens of the longest hint [`footer_hint`] can write: the search hint with
+/// Tokens of the longest hint the offload can write: the search hint with
 /// every preview at its longest, or the `file_read` hint.
 fn longest_hint_tokens() -> usize {
     use crate::context::retrieval::{MAX_TITLE_CHARS, PREVIEW_COUNT};
@@ -712,14 +728,16 @@ fn longest_hint_tokens() -> usize {
         sections: usize::MAX,
         previews: vec!["x".repeat(MAX_TITLE_CHARS + 1); PREVIEW_COUNT],
     };
-    estimate_tokens_smart(&search_hint(&longest, true)).max(estimate_tokens_smart(FILE_READ_HINT))
+    estimate_tokens_smart(&search_hint(&longest, true))
+        .max(estimate_tokens_smart(FILE_READ_HINT))
+        .max(estimate_tokens_smart(SAVED_WITHOUT_TOOL_HINT))
 }
 
 /// What a Layer-3 spill leaves in context in place of `text`: the offload
 /// footer; `text` itself when it is no larger than a footer would be (a spill
 /// would grow it); otherwise — no store, no retrieval tool callable, a failed
 /// write — a head/tail cut to the residue the turn budget credits, with a note
-/// that the rest was not saved. Every branch leaves at most what the turn
+/// that the model cannot recover the rest. Every branch leaves at most what the turn
 /// budget booked, so the per-turn bound holds whether or not the write did.
 #[must_use]
 pub(crate) fn spill_replacement(
@@ -741,8 +759,7 @@ pub(crate) fn spill_replacement(
         return footer;
     }
     let residue = crate::tools::turn_budget::spill_residue_tokens(tokens);
-    let room = residue.saturating_sub(estimate_tokens_smart(NOT_SAVED_NOTE) + 1);
-    format!("{}\n{NOT_SAVED_NOTE}", truncate_with_budget(text, room))
+    fit_footer(text, NO_RECOVERY_NOTE, residue, truncate_with_budget, false)
 }
 
 /// The shared body of [`recovery_footer_for`], for a caller that already holds
@@ -773,18 +790,24 @@ fn offload(
     }
     let marker = store.persist(tool_call_id, tool_name, &rendered.text)?;
     let path = extract_persisted_path(&marker).map(PathBuf::from);
-    // Index the offloaded blob so the model can BM25-retrieve only the relevant
-    // sections via `ctx_search` instead of re-reading the whole file (which would
-    // defeat the offload). Indexed even when `ctx_search` is not callable this
-    // turn: the blob outlives the turn, and the gates are per turn. Best-effort:
-    // on failure the marker's path is still readable.
+    // Index for future turns as well, since tool availability is turn-scoped.
     let indexed = store.index_output(tool_call_id, tool_name, &rendered.text);
     let sections = indexed.as_ref().map(|o| o.sections);
-    // No hint means no callable tool reads this blob (only `ctx_search` is
-    // callable and the index did not take it): the same fail-dead handle as an
-    // empty recovery set, found after the write. The blob is left to the
-    // store's sweep; the caller cuts instead.
-    let hint = footer_hint(indexed.as_ref(), recovery, rendered.fenced)?;
+    let hint = match indexed.as_ref().filter(|o| o.sections > 0) {
+        Some(outcome) if recovery.ctx_search => search_hint(outcome, !rendered.fenced),
+        _ if recovery.file_read => {
+            let hint = if path.as_deref().is_some_and(|path| {
+                crate::builtin_tools::FileReadTool::can_read_saved_text(path, &rendered.text)
+            }) {
+                FILE_READ_HINT
+            } else {
+                // The authenticated trace reader also relies on the marker.
+                SAVED_WITHOUT_TOOL_HINT
+            };
+            hint.to_string()
+        }
+        _ => return None,
+    };
     Some(Offloaded {
         footer: format!("{marker}\n{hint}"),
         path,
@@ -792,30 +815,10 @@ fn offload(
     })
 }
 
-/// The line under a persist marker telling the model how to read the blob
-/// back — naming only a tool it can call. `ctx_search` when the blob indexed
-/// into sections and the tool is callable; otherwise `file_read` when that is
-/// callable; otherwise nothing, and the marker's path is the whole handle.
-///
-/// `fenced` (the producing tool marked the output as external content, see
-/// [`Rendered::fenced`]) drops the "First sections:" preview: previews are the
-/// sections' first lines, i.e. the untrusted text itself, and this footer sits
-/// outside any fence.
-fn footer_hint(
-    indexed: Option<&IndexOutcome>,
-    recovery: RecoveryTools,
-    fenced: bool,
-) -> Option<String> {
-    match indexed.filter(|o| o.sections > 0) {
-        Some(outcome) if recovery.ctx_search => Some(search_hint(outcome, !fenced)),
-        _ if recovery.file_read => Some(FILE_READ_HINT.to_string()),
-        _ => None,
-    }
-}
-
 /// Footer hint when `ctx_search` cannot be offered but `file_read` can.
 const FILE_READ_HINT: &str =
     "[Read it back with file_read on that path — page it with offset/limit]";
+const SAVED_WITHOUT_TOOL_HINT: &str = "[The saved output has no tool recovery route.]";
 
 /// Rescue inline image payloads from a structured tool-result value into the
 /// out-of-band [`ToolImage`] channel, BEFORE the value is flattened to text and
@@ -874,15 +877,6 @@ pub fn hoist_presentation(value: &mut serde_json::Value) -> Option<aleph_protoco
 /// pathologically deep JSON (e.g. a page that smuggled a nested document into
 /// an `evaluate` result).
 const MAX_HOIST_DEPTH: usize = 16;
-/// Minimum head length kept by [`truncate_with_budget`] even when the
-/// computed char budget rounds to 0. Without this floor, a budget that is
-/// fully consumed by the footer (or any degenerate input) collapses the
-/// body to a header that lies about how much was actually dropped — the
-/// caller sees a `[output truncated, ~N tokens omitted]` marker on text
-/// that was preserved verbatim. One MAX_LINE_CHARS-equivalent headroom is
-/// enough to keep the model from drawing the wrong conclusion; the body
-/// is still bounded by the real budget when the budget is non-degenerate.
-const MIN_BODY_HEAD_CHARS: usize = crate::tool_output::distill::MIN_BODY_HEAD_CHARS;
 
 /// Walk the whole result tree, applying both extractors at every object node.
 ///
@@ -1123,36 +1117,45 @@ pub fn truncate_with_budget(text: &str, budget_tokens: usize) -> String {
     if estimated <= budget_tokens {
         return text.to_string();
     }
-    // Content-aware char budget: invert `estimate_tokens_smart`'s own
-    // chars-per-token ratio so the kept head+tail lands at ~budget_tokens for
-    // CJK / code / prose alike. The prior fixed 4-chars/token assumption
-    // diverged from the CJK/code-aware estimator — dense code/log output (the
-    // common Bash-result case) stayed ~1.6x over budget, while CJK conflated
-    // char counts with byte offsets. All slicing is on exact char counts via
-    // `char_byte_offset`, so there is no char/byte unit mixing. Keep ~70 %
-    // head + 30 % tail.
-    let total_chars = text.chars().count();
-    let target_chars = chars_for_token_budget(text, budget_tokens);
-    if target_chars >= total_chars {
-        return text.to_string();
-    }
-    // Reserve a minimum head so a degenerate budget (footer alone eats the
-    // budget, or `chars_for_token_budget` rounds to 0) does not silently
-    // collapse the body to a header that lies about what was kept.
-    let target_chars = target_chars.max(MIN_BODY_HEAD_CHARS);
-    let head_chars = target_chars.saturating_mul(7) / 10;
-    let tail_chars = target_chars.saturating_sub(head_chars);
-
-    let head_end = char_byte_offset(text, head_chars);
-    let tail_start = char_byte_offset(text, total_chars.saturating_sub(tail_chars)).max(head_end);
-
     let omitted = estimated.saturating_sub(budget_tokens);
-    format!(
-        "{}\n... [output truncated, ~{} tokens omitted] ...\n{}",
-        &text[..head_end],
-        omitted,
-        &text[tail_start..]
-    )
+    let marker = format!("... [output truncated, ~{omitted} tokens omitted] ...");
+    let marker_tokens = estimate_tokens_smart(&marker);
+    let total_chars = text.chars().count();
+    let last_line = text.trim_end_matches(['\n', '\r']);
+    let last_line_chars = last_line.rsplit_once('\n').map_or(0, |(_, line)| {
+        line.chars().count() + text.len() - last_line.len()
+    });
+    let mut room = chars_for_token_budget(text, budget_tokens.saturating_sub(marker_tokens + 1))
+        .min(total_chars.saturating_sub(1));
+    while room > 0 {
+        let mut tail_chars = room - room.saturating_mul(7) / 10;
+        // Keep a final summary line intact when it fits alongside a head.
+        if last_line_chars < room {
+            tail_chars = tail_chars.max(last_line_chars);
+        }
+        let head_end = char_byte_offset(text, room - tail_chars);
+        let tail_start = char_byte_offset(text, total_chars - tail_chars);
+        let truncated = format!("{}\n{marker}\n{}", &text[..head_end], &text[tail_start..]);
+        if estimate_tokens_smart(&truncated) <= budget_tokens {
+            return truncated;
+        }
+        room /= 2;
+    }
+
+    // Small budgets can still carry the beginning of the output.
+    let mut prefix_chars = chars_for_token_budget(text, budget_tokens).min(total_chars);
+    while prefix_chars > 0 {
+        let prefix = &text[..char_byte_offset(text, prefix_chars)];
+        let marked = format!("{prefix}…");
+        if estimate_tokens_smart(&marked) <= budget_tokens {
+            return marked;
+        }
+        if estimate_tokens_smart(prefix) <= budget_tokens {
+            return prefix.to_string();
+        }
+        prefix_chars /= 2;
+    }
+    String::new()
 }
 
 /// Byte offset where the `n`-th char starts, clamped to `text.len()`. Lets the
@@ -1167,7 +1170,7 @@ fn char_byte_offset(text: &str, n: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     // ========================================================================
     // The process-global handle, as a capability slot
@@ -1359,7 +1362,7 @@ mod tests {
             "{}",
             out.text
         );
-        assert!(out.text.contains(NOT_SAVED_NOTE), "{}", out.text);
+        assert!(out.text.contains(NO_RECOVERY_NOTE), "{}", out.text);
         assert!(
             out.tokens_in_context <= 500 + 16,
             "{}",
@@ -1369,11 +1372,11 @@ mod tests {
         let tokens = estimate_tokens_smart(&big);
         for store in [Some(&store), None] {
             let spilled = spill_replacement(store, "call_none", "bash", &big, none);
-            assert!(spilled.contains(NOT_SAVED_NOTE), "{spilled}");
+            assert!(spilled.contains(NO_RECOVERY_NOTE), "{spilled}");
             assert!(!spilled.contains("[Full output persisted: "), "{spilled}");
             assert!(
                 estimate_tokens_smart(&spilled)
-                    <= crate::tools::turn_budget::spill_residue_tokens(tokens) + 16,
+                    <= crate::tools::turn_budget::spill_residue_tokens(tokens),
                 "within the credited residue"
             );
         }
@@ -1411,6 +1414,85 @@ mod tests {
             !out.text.contains("[Full output persisted: "),
             "{}",
             out.text
+        );
+    }
+
+    #[test]
+    fn saved_output_and_its_footer_fit_at_the_result_budget_boundary() {
+        let (_scratch, aleph) = crate::utils::scratch::scratch_root();
+        let _env = crate::runtimes::post_install::HomeEnvGuards::acquire_and_set(
+            &aleph,
+            aleph.join("home"),
+        );
+        let store = ToolResultStore::with_dir_for_tests(aleph.join("data/tool_results"));
+        let original = "line of plain build output\n".repeat(4_000);
+        let reduced = "useful signal ".repeat(25);
+        let boundary = estimate_tokens_smart(&reduced);
+        let recovery = RecoveryTools {
+            ctx_search: false,
+            file_read: true,
+        };
+        for budget in [0, 1, boundary, 500] {
+            for (body, reduced_from) in [(&original, None), (&reduced, Some(original.as_str()))] {
+                let out = apply_result_budget(
+                    "tight",
+                    "bash",
+                    body,
+                    Some(&store),
+                    Some(budget),
+                    reduced_from,
+                    recovery,
+                );
+                assert!(
+                    out.tokens_in_context <= budget,
+                    "{} > {budget}: {}",
+                    out.tokens_in_context,
+                    out.text
+                );
+                assert_eq!(out.persisted_path, Some(store.blob_path("tight", "bash")));
+                if budget < boundary {
+                    assert!(extract_persisted_path(&out.text).is_none());
+                }
+                if budget == 500 {
+                    assert!(out.text.contains(SAVED_WITHOUT_TOOL_HINT), "{}", out.text);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_protected_blob_does_not_offer_file_read() {
+        let (_scratch, aleph) = crate::utils::scratch::scratch_root();
+        let _env = crate::runtimes::post_install::HomeEnvGuards::acquire_and_set(
+            &aleph,
+            aleph.join("home"),
+        );
+        let store = ToolResultStore::with_dir_for_tests(aleph.join("data/tool_results"));
+        let big = "line of plain build output\n".repeat(4_000);
+        let out = apply_result_budget(
+            "call_protected",
+            "bash",
+            &big,
+            Some(&store),
+            Some(500),
+            None,
+            RecoveryTools {
+                ctx_search: false,
+                file_read: true,
+            },
+        );
+        assert_eq!(
+            out.persisted_path,
+            Some(store.blob_path("call_protected", "bash"))
+        );
+        assert!(out.text.contains(SAVED_WITHOUT_TOOL_HINT), "{}", out.text);
+        assert!(!out.text.contains("file_read"), "{}", out.text);
+        let path = extract_persisted_path(&out.text).expect("trace recovery marker");
+        assert_eq!(
+            store
+                .read_call_blob(Path::new(path), "call_protected")
+                .unwrap(),
+            big
         );
     }
 
@@ -1897,7 +1979,7 @@ mod tests {
             &out.text[..80.min(out.text.len())]
         );
         assert!(out.persisted_path.is_some());
-        // The marker is now augmented with a ctx_search retrieval hint.
+        assert!(out.tokens_in_context <= 100);
         assert!(
             out.text.contains("ctx_search"),
             "expected ctx_search hint in marker, got: {}",
@@ -2072,6 +2154,7 @@ mod tests {
         );
         assert!(out.persisted_path.is_none());
         assert!(!out.text.starts_with("[Full output persisted:"));
+        assert!(out.tokens_in_context <= 100);
         assert!(
             out.text.contains("[output truncated"),
             "expected truncate marker: {}",
@@ -2181,6 +2264,7 @@ mod tests {
             "recovery marker missing: {}",
             out.text
         );
+        assert!(out.tokens_in_context <= 100);
         assert!(
             out.text.contains("FAILED. 2000 passed; 1 failed"),
             "the signal must be inline, not behind a ctx_search: {}",
@@ -2283,6 +2367,19 @@ mod tests {
     }
 
     #[test]
+    fn tiny_positive_budget_keeps_an_inline_prefix() {
+        let text = format!("error: denied\n{}", "x".repeat(100));
+        let result =
+            apply_result_budget("c", "bash", &text, None, Some(12), None, RecoveryTools::ALL);
+        assert!(result.text.starts_with("error: denied"), "{}", result.text);
+        assert!(estimate_tokens_smart(&result.text) <= 12);
+
+        let cjk = truncate_with_budget(&"权限不足".repeat(20), 1);
+        assert!(cjk.starts_with('权'), "{cjk}");
+        assert!(estimate_tokens_smart(&cjk) <= 1);
+    }
+
+    #[test]
     fn truncate_preserves_head_and_tail() {
         let text = format!("HEAD{}TAIL", "x".repeat(80_000));
         let out = truncate_with_budget(&text, 100);
@@ -2308,8 +2405,8 @@ mod tests {
         assert!(out.contains("[output truncated"), "should be truncated");
         let kept = estimate_tokens_smart(&out);
         assert!(
-            kept <= budget * 2,
-            "content-aware truncation kept {kept} tokens for budget {budget} (expected ~budget)"
+            kept <= budget,
+            "content-aware truncation kept {kept} tokens for budget {budget}"
         );
         assert!(
             kept >= budget / 4,

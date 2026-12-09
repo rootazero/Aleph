@@ -80,10 +80,22 @@ async def patch(rpc, **patch):
                                              "dry_run": False})
 
 
-async def serving(rpc, pid, executable):
+async def serving(rpc, pid, executable, expect_observations=None):
     status = await discover(rpc)
     assert status and status["state"] == "Ready" and status["selected_enabled"], status
     assert status["active_revision"] == executable.parent.name, status
+    if expect_observations is not None:
+        assert ("native" in status) == expect_observations, status
+        if expect_observations:
+            native = status["native"]
+            assert native["generation"] == status["generation"], status
+            foreground = next(mode for mode in native["modes"] if mode["mode"] == "foreground")
+            terminal = foreground["last_terminal"]
+            assert terminal["spawned"] and terminal["reaped"] and terminal["failure"] is None, terminal
+            if native["platform"] == "linux/bwrap":
+                assert terminal["native"]["mechanism"] == "linux_landlock", terminal
+            if native["platform"] == "windows/token":
+                assert terminal["native"] == {"mechanism": "windows_launcher_job_assigned"}, terminal
     rows = await asyncio.to_thread(processes)
     children = {key: row for key, row in rows.items() if row["parent"] == pid}
     assert len(children) == 1, children
@@ -92,7 +104,8 @@ async def serving(rpc, pid, executable):
     return status, children
 
 
-async def probe(server, work, provider, replacement, incompatible):
+async def probe(server, work, provider, replacement, incompatible, expect_observations=None,
+                expect_replacement_observations=None):
     model = ShellModel()
     async with await asyncio.start_server(model.handle, HOST, 0) as model_server:
         port = socket_port()
@@ -108,11 +121,11 @@ async def probe(server, work, provider, replacement, incompatible):
                     await rpc.result("connect", {"client_type": "cli"})
                     cold = await assert_cold(rpc, core.pid, "Cold")
                     first_tool = await run_bash(rpc, model, "gui:sandbox-first")
-                    incumbent, incumbent_children = await serving(rpc, core.pid, provider)
+                    incumbent, incumbent_children = await serving(rpc, core.pid, provider, expect_observations)
                     rejected = await patch(rpc, provider_revision=incompatible)
                     assert rejected["success"] and "sandbox" not in rejected.get("live_applied", []), rejected
                     assert "protocol" in json.dumps(rejected["warnings"]).lower(), rejected
-                    retained, retained_children = await serving(rpc, core.pid, provider)
+                    retained, retained_children = await serving(rpc, core.pid, provider, expect_observations)
                     assert retained["generation"] == incumbent["generation"], (incumbent, retained)
                     assert retained["selected_revision"] == incumbent["selected_revision"], retained
                     assert retained_children.keys() == incumbent_children.keys(), retained_children
@@ -121,7 +134,7 @@ async def probe(server, work, provider, replacement, incompatible):
                     assert "sandbox" in changed.get("live_applied", []), changed
                     await assert_cold(rpc, core.pid, "Cold")
                     second_tool = await run_bash(rpc, model, "gui:sandbox-replacement")
-                    successor, successor_children = await serving(rpc, core.pid, replacement)
+                    successor, successor_children = await serving(rpc, core.pid, replacement, expect_replacement_observations)
                     assert successor["generation"] > incumbent["generation"], (incumbent, successor)
                     assert successor["selected_revision"] == replacement.parent.name, successor
                     disabled = await patch(rpc, enabled=False)
@@ -133,7 +146,7 @@ async def probe(server, work, provider, replacement, incompatible):
                     assert "sandbox" in rollback.get("live_applied", []), rollback
                     await assert_cold(rpc, core.pid, "Cold")
                     rollback_tool = await run_bash(rpc, model, "gui:sandbox-bundled")
-                    restored, restored_children = await serving(rpc, core.pid, provider)
+                    restored, restored_children = await serving(rpc, core.pid, provider, expect_observations)
                     assert restored["selected_revision"] == "bundled", restored
                     assert restored["generation"] > successor["generation"], (successor, restored)
                     await rpc.result("daemon.shutdown")
@@ -160,6 +173,10 @@ def main():
     parser.add_argument("--receipt", type=Path, required=True)
     parser.add_argument("--incompatible-provider", type=Path,
                         help="provider built against a different wire version; default tests incompatible metadata")
+    parser.add_argument("--replacement-provider", type=Path,
+                        help="provider binary for the in-place compatible revision switch")
+    parser.add_argument("--observations", choices=("both", "bundled", "replacement", "neither"),
+                        help="assert which ready peers negotiate native observations")
     args = parser.parse_args()
     source_server = args.server.resolve(strict=True)
     source_provider = installed_provider(source_server)
@@ -175,18 +192,23 @@ def main():
     shutil.copytree(source_provider.parent, provider.parent)
     (root / "default-revision").write_text(version + "\n", encoding="utf-8")
     protocol = json.loads((provider.parent / "manifest.json").read_text(encoding="utf-8"))["protocol"]
-    replacement = stage_revision(provider, root / "0.0.901", "0.0.901", protocol)
+    replacement = stage_revision(provider, root / "0.0.901", "0.0.901", protocol,
+                                 binary=args.replacement_provider)
     incompatible = stage_revision(provider, root / "0.0.902", "0.0.902",
                                   protocol if args.incompatible_provider else protocol + 1,
                                   binary=args.incompatible_provider)
     args.receipt.parent.mkdir(parents=True, exist_ok=True)
+    bundled_expected = None if args.observations is None else args.observations in ("both", "bundled")
+    replacement_expected = None if args.observations is None else args.observations in ("both", "replacement")
     try:
-        receipt = asyncio.run(probe(server, work, provider, replacement, incompatible.parent.name))
+        receipt = asyncio.run(probe(server, work, provider, replacement, incompatible.parent.name,
+                                    bundled_expected, replacement_expected))
     finally:
         log = work / "gateway.log"
         if log.is_file():
             shutil.copyfile(log, args.receipt.with_suffix(".gateway.log"))
     receipt |= {"server_sha256": sha256(server), "provider_sha256": sha256(provider), "work": str(work),
+                "replacement_provider_sha256": sha256(replacement),
                 "incompatible_provider_sha256": sha256(incompatible),
                 "incompatible_provider_check": "wire" if args.incompatible_provider else "manifest"}
     args.receipt.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")

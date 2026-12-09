@@ -1,5 +1,5 @@
 import { Scroll, signal, Text, token, View } from "nsh";
-import { Button } from "nsh/base";
+import { PanelAction } from "../../ui";
 
 export type Plan = {
   objective?: string;
@@ -60,16 +60,16 @@ export function Activity(props: {
     <View class="shrink-0 gap-1 border-t border-border pt-1" onLayout={({ bounds }) => width.set(bounds.size.width)}>
       <View class="flex-row flex-wrap gap-2">
         <If when={hasPlan()}>
-          <Button onPress={() => planOpen.update((open) => !open)} accessibilityLabel={`${planOpen() ? "Hide" : "Show"} plan`}
-            class="rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted">
+          <PanelAction onPress={() => planOpen.update((open) => !open)} accessibilityLabel={`${planOpen() ? "Hide" : "Show"} plan`}
+            tone="quiet" class="self-start">
             <Text>Plan · {done()}/{items().length} completed</Text>
-          </Button>
+          </PanelAction>
         </If>
         <If when={props.nodes().length > 0}>
-          <Button onPress={() => childrenOpen.update((open) => !open)} accessibilityLabel={`${childrenOpen() ? "Hide" : "Show"} subagents`}
-            class="rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted">
+          <PanelAction onPress={() => childrenOpen.update((open) => !open)} accessibilityLabel={`${childrenOpen() ? "Hide" : "Show"} subagents`}
+            tone="quiet" class="self-start">
             <Text>Subagents · {running()}/{props.nodes().length} running</Text>
-          </Button>
+          </PanelAction>
         </If>
       </View>
       <If when={!planOpen() && currentTask()}>
@@ -92,10 +92,10 @@ export function Activity(props: {
             <Each of={props.nodes()} key={(node) => node.node_id}>
               {(node) => <View class="gap-1" style={{ paddingLeft: 10 * Math.max(0, node().depth - 1) }}>
                 <If when={node().child_session} else={<Text class="font-semibold">{node().task}</Text>}>
-                  {(key) => <Button onPress={() => props.openChild(key())} disabled={!props.canOpen()}
-                    class="self-start rounded px-1 hover:bg-muted focus-visible:bg-muted">
+                  {(key) => <PanelAction onPress={() => props.openChild(key())} disabled={!props.canOpen()}
+                    tone="quiet" class="self-start">
                     <Text class="font-semibold">{node().task}</Text>
-                  </Button>}
+                  </PanelAction>}
                 </If>
                 <Text style={{ color: statusColor(agentRole[node().lifecycle]) }}>{childStatus(node())}</Text>
                 <If when={node().result_preview}>{(preview) => <Text>{preview()}</Text>}</If>

@@ -1,6 +1,6 @@
 import { cleanup, Overlay, Scroll, signal, Text, View } from "nsh";
-import { Button, Input } from "nsh/base";
 import { RpcError, type PanelSdk } from "../shell/sdk";
+import { PanelAction, PanelEmpty, PanelFloat, PanelInput, PanelStatus } from "../ui";
 import { newIdempotencyKey } from "./chatIdempotency";
 
 type CuratedEntry = { text: string; chars: number };
@@ -85,46 +85,49 @@ export function CuratedMemory(props: { sdk: PanelSdk; agentId: string; close: ()
   void load();
 
   return <Overlay class="inset-0 items-center justify-center bg-black/30 p-4" onPressOutside={props.close} onCancel={props.close}>
-    <View class="w-full max-w-lg gap-3 rounded-xl border border-border bg-card p-4 shadow-xl">
+    <PanelFloat class="w-full max-w-lg gap-3 p-4">
       <View class="flex-row items-center justify-between gap-2">
-        <Text class="text-lg font-semibold">Curated memory</Text>
-        <Button accessibilityLabel="Close curated memory" onPress={props.close}><Text>Close</Text></Button>
+        <Text role="header" class="text-lg font-semibold text-foreground">Curated memory</Text>
+        <PanelAction tone="quiet" accessibilityLabel="Close curated memory" onPress={props.close}>
+          <Text class="text-sm text-foreground">Close</Text>
+        </PanelAction>
       </View>
-      <If when={failed()}><Text class="text-destructive">Unable to read curated memory.</Text></If>
-      <If when={!snapshot() && !failed()}><Text class="text-muted-foreground">Loading curated memory…</Text></If>
+      <If when={failed()}><PanelStatus error message="Unable to read curated memory." /></If>
+      <If when={!snapshot() && !failed()}><PanelStatus message="Loading curated memory…" /></If>
       <If when={snapshot()}>{(data) => <View class="gap-2">
-        <Text>{`${data().usage_chars} / ${data().limit} characters · ${data().usage_pct}%`}</Text>
-        <If when={data().legacy}><Text class="text-muted-foreground">Legacy memory format</Text></If>
+        <Text class="text-xs tabular-nums text-muted-foreground">{`${data().usage_chars} / ${data().limit} characters · ${data().usage_pct}%`}</Text>
+        <If when={data().legacy}><PanelStatus message="Legacy memory format" /></If>
         <Scroll class="max-h-80" scrollbar>
           <View class="gap-2">
-            <If when={!data().entries.length}><Text class="text-muted-foreground">No curated entries.</Text></If>
+            <If when={!data().entries.length}><PanelEmpty text="No curated entries." /></If>
             <Each of={data().entries.map((entry, index) => ({ entry, index }))} key={(row) => row.index}>{(row) => <View class="gap-1">
-              <Text>{row().entry.text}</Text>
-              <Text class="text-muted-foreground">{`${row().entry.chars} characters`}</Text>
+              <Text class="text-sm text-foreground">{row().entry.text}</Text>
+              <Text class="text-xs tabular-nums text-muted-foreground">{`${row().entry.chars} characters`}</Text>
               <If when={action()?.index !== row().index}>
                 <View class="flex-row flex-wrap gap-2">
-                  <Button disabled={saving()} onPress={() => select({ kind: "edit", ...row() })}><Text>Edit entry</Text></Button>
-                  <Button disabled={saving()} onPress={() => select({ kind: "remove", ...row() })}><Text>Remove entry</Text></Button>
+                  <PanelAction tone="quiet" disabled={saving()} onPress={() => select({ kind: "edit", ...row() })} label="Edit entry" />
+                  <PanelAction tone="danger" disabled={saving()} onPress={() => select({ kind: "remove", ...row() })} label="Remove entry" />
                 </View>
               </If>
               <If when={action()?.index === row().index}>
                 <If when={action()?.kind === "edit"}>
-                  <Input accessibilityLabel="Curated entry text" multiline value={draft()}
+                  <PanelInput accessibilityLabel="Curated entry text" multiline value={draft()}
                     onChange={({ value }) => draft.set(value)} disabled={saving()} />
-                  <Button disabled={saving() || !draft().trim() || draft() === row().entry.text}
-                    onPress={() => void save()}><Text>Save entry</Text></Button>
+                  <PanelAction tone="primary" class="self-start" disabled={saving() || !draft().trim() || draft() === row().entry.text}
+                    busy={saving()} onPress={() => void save()} label="Save entry" />
                 </If>
                 <If when={action()?.kind === "remove"}>
-                  <Text>Remove this entry from curated memory?</Text>
-                  <Button disabled={saving()} onPress={() => void save()}><Text>Confirm removal</Text></Button>
+                  <Text class="text-sm text-foreground">Remove this entry from curated memory?</Text>
+                  <PanelAction tone="danger" class="self-start" disabled={saving()} busy={saving()} onPress={() => void save()}
+                    label="Confirm removal" />
                 </If>
-                <Button disabled={saving()} onPress={() => select(null)}><Text>Cancel</Text></Button>
-                <If when={writeError()}>{(message) => <Text class="text-destructive">{message()}</Text>}</If>
+                <PanelAction tone="quiet" class="self-start" disabled={saving()} onPress={() => select(null)} label="Cancel" />
+                <If when={writeError()}>{(message) => <PanelStatus error message={message()} />}</If>
               </If>
             </View>}</Each>
           </View>
         </Scroll>
       </View>}</If>
-    </View>
+    </PanelFloat>
   </Overlay>;
 }

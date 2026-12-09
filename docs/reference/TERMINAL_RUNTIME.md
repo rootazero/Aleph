@@ -65,13 +65,9 @@ Desktop and Web mount `interfaces/panel/modules/Terminal.tsx` in the shared NSH 
 
 桌面与 Web 通过共用的 NSH Shell 挂载 `interfaces/panel/modules/Terminal.tsx`。终端测量字体和有效视口，合并尺寸更新，并将输入队列限定在当前会话与连接。原生编辑器上报完整文本快照。终端只发送新增的已提交文本，并在提交命令后通过原生编辑清空输入缓冲。终端设置位于 `GatewayPolicies.tsx` 和 `TerminalSettings.tsx`。字体与字号来自经授权的 `pty.list` 响应中的可选 `appearance`。Web v1 依照现有 Admin 策略，仅允许这张设置卡用 `config.get` 读取 `policies.terminal`，并用 `config.patch` 修改该路径的六个界面字段。
 
-The reusable `PanelRightWorkspace` uses the shared panel controls, width preference and compact layout. Subagents, artifacts, tray, capabilities, browser and approvals use their existing Core operations. Artifacts use the current connection’s remembered Chat context. Team context enables Deliverables and Tasks. Browser requires an advertised same-account native workspace and a valid binding. Approvals appear when there is pending work visible to the current operator.
+On a wide viewport, Shell mounts the session controls beneath the active Terminal tab in the left sidebar. Compact viewports place those controls inline. The main pane hosts the terminal screen, input and history. Both layouts use the same terminal controller and Capability SDK binding.
 
-可复用的 `PanelRightWorkspace` 沿用 Panel 控件、宽度偏好与紧凑布局。子代理、制品、托盘、能力、浏览器与审批走既有 Core 操作。制品读取当前连接记住的 Chat 上下文。团队上下文提供交付物与任务入口。浏览器依赖同账户原生工作区及有效绑定。审批随操作者可见的待处理项出现。
-
-To host the workspace on another Tab, follow the Terminal route in `Shell.tsx`. Mount its main content as the `PanelRightWorkspace` child and supply Shell's authorized conversation, capability and preference projections. The workspace owns the slot layout, visibility and focus.
-
-其他 Tab 接入右栏时，沿用 `Shell.tsx` 的 Terminal 路由写法。把主内容传作 `PanelRightWorkspace` 的子组件，传入 Shell 已有的授权会话、能力和偏好投影。工作区负责槽位布局、可见性和焦点。
+宽屏下，Shell 将会话控件挂在左栏当前选中的终端标签下。紧凑布局将这些控件放在主区内。主区承载终端画面、输入和历史记录，两种布局共用同一个终端控制器和 Capability SDK 绑定。
 
 The shared NSH Terminal view subscribes to PTY events, connection warnings and connection state. Unmount removes those subscriptions and clears the recovery and resize timers. The Core owns the PTY session and maintains its attach state across view remounts.
 
@@ -152,13 +148,13 @@ receipt. A shared test lock orders access but does not undo a one-shot binding.
 验证 Terminal Capability 接线时运行 `cargo test -p alephcore --lib gateway::capability_terminal_tests`。
 测试若要给真实的进程全局 manager 绑定 source，应在精确匹配用例的子进程中运行，并校验该用例的完成回执；共享测试锁只能约束访问顺序，不能撤销一次性绑定。
 
-`just panel-tsx-test` runs the NSH component suite, type checks and Web host tests. Build the Web artifacts with `just panel-tsx-stage`, then pass the Core binary, staged `Aleph Panel` assets and matching Terminal provider to the disposable fixture. Use the same viewport and `--benchmark` workload for comparisons. Use `--workspace` for the right pane, `--width 390` for the compact layout and `--transport native` for paired HTTPS admission and revocation. Run desktop verification separately through the supported host target. Windows NSH currently supports Remote, and Local desktop IPC is available on Unix. [Desktop shell](DESKTOP_SHELL.md)
+`just panel-tsx-test` runs the NSH component suite, type checks and Web host tests. Build the Web artifacts with `just panel-tsx-stage`, then pass the Core binary, staged `Aleph Panel` assets and matching Terminal provider to the disposable fixture. Use the same viewport and `--benchmark` workload for comparisons. The replay checks the terminal layout at both supported widths. Use `--width 390` for compact layout, `--extended-input` for clipboard and rapid input, and `--transport native` for paired HTTPS admission and revocation. Run desktop verification separately through the supported host target. Windows NSH currently supports Remote, and Local desktop IPC is available on Unix. [Desktop shell](DESKTOP_SHELL.md)
 
-`just panel-tsx-test` 运行 NSH 组件、类型及 Web 宿主测试。用 `just panel-tsx-stage` 构建 Web 制品，再将 Core 可执行文件、`Aleph Panel` 静态制品和匹配的 Terminal provider 交给一次性夹具。性能对照保持视口与 `--benchmark` 负载一致。用 `--workspace` 回放右栏，`--width 390` 检查紧凑布局，`--transport native` 检查 HTTPS 配对授权与撤销。桌面验收用平台支持的连接方式单独执行。Windows NSH 当前支持 Remote，Local 桌面 IPC 在 Unix 可用。[桌面宿主](DESKTOP_SHELL.md)
+`just panel-tsx-test` 运行 NSH 组件、类型及 Web 宿主测试。用 `just panel-tsx-stage` 构建 Web 制品，再将 Core 可执行文件、`Aleph Panel` 静态制品和匹配的 Terminal provider 交给一次性夹具。性能对照保持视口与 `--benchmark` 负载一致。两种支持的宽度都会检查终端布局。用 `--width 390` 检查紧凑布局，`--extended-input` 回放剪贴板和快速输入，`--transport native` 检查 HTTPS 配对授权与撤销。桌面验收用平台支持的连接方式单独执行。Windows NSH 当前支持 Remote，Local 桌面 IPC 在 Unix 可用。[桌面宿主](DESKTOP_SHELL.md)
 
 ```sh
 python qa/terminal/nsh_terminal.py <core> <web-assets> <provider> <result-directory> --benchmark
-python qa/terminal/nsh_terminal.py <core> <web-assets> <provider> <result-directory> --workspace --transport native --font-size 18
+python qa/terminal/nsh_terminal.py <core> <web-assets> <provider> <result-directory> --extended-input --transport native --font-size 18
 python qa/terminal/nsh_terminal.py <core> <web-assets> <provider> <result-directory> --windows-shell <aleph-nsh-shell.exe>
 ```
 
@@ -166,11 +162,11 @@ HTTPS pairing with `--font-size` also saves a new font size through the settings
 
 HTTPS 配对回放加上 `--font-size` 时，还会通过设置页保存新字号、返回终端检查原 PTY，并验证 Member 的终端设置读写请求均被拒绝。
 
-Windows 原生夹具使用 `pywinauto`，在该次运行拥有的 Win32 NSH 子窗口中连发按键，经同一用户的配对观察连接核对真实 PTY 回显，并通过 UI Automation 核对工作区制品页。Web 的 HTTPS 配对单独验证。
+Windows 原生夹具使用 `pywinauto`，在该次运行拥有的 Win32 NSH 子窗口中连发按键，经同一用户的配对观察连接核对真实 PTY 回显，并通过 UI Automation 验证「新建终端」位于终端标签下方、输入框左侧。Web 的 HTTPS 配对单独验证。
 
-The Windows native fixture uses `pywinauto`, posts a burst to the owned Win32 NSH child window, verifies real PTY output through a paired observer for the same user, and checks the Artifacts workspace via UI Automation. Web HTTPS pairing is verified separately.
+The Windows native fixture uses `pywinauto`, posts a burst to the owned Win32 NSH child window, verifies real PTY output through a paired observer for the same user, and checks that New terminal appears below the Terminal tab and to the left of the input via UI Automation. Web HTTPS pairing is verified separately.
 
-### 本次恢复实测 / Restoration measurements
+### 2026-12-07 右栏布局的历史测量 / Historical measurements for the 2026-12-07 right-pane layout
 
 基线为 `ce9589c2b37be8eb733f0e59b5d3d49b7d5002e3` 的现役 NSH Panel。前后交替在同一台 Windows 主机上运行三轮。两组都使用 Chrome、1100×800 视口、debug Core 和同一个 PowerShell Terminal provider。采样与本次编译串行，使用 `--benchmark --width 1100`。
 

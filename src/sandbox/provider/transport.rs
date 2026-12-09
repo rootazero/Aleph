@@ -7,8 +7,9 @@ use std::time::Duration;
 use aleph_sandbox_provider_ipc::{
     execution_modes,
     queue::{outbound, Outbound},
-    read_frame, write_frame, ExecutionId, ExecutionMode, ExecutionPlan, OutputStream, SandboxEvent,
-    SandboxRequest, MAX_IN_FLIGHT_JOBS, PROTOCOL_VERSION, PROVIDER_ID,
+    read_frame, write_frame, ExecutionId, ExecutionMode, ExecutionPlan, NativeExecutionEvidence,
+    NativePreflight, ObservationVersion, OutputStream, SandboxEvent, SandboxRequest,
+    MAX_IN_FLIGHT_JOBS, OBSERVATIONS_ENV, PROTOCOL_VERSION, PROVIDER_ID,
 };
 use tokio::io::AsyncReadExt;
 use tokio::process::{Child, Command};
@@ -16,7 +17,7 @@ use tokio::sync::{mpsc, oneshot, OwnedSemaphorePermit, Semaphore};
 use tokio::time::{self, Instant};
 use tokio_util::sync::CancellationToken;
 
-use super::{execution_error, SandboxError};
+use super::{execution_error, NativeProviderObservation, SandboxError, TerminalObservation};
 use crate::gateway::pty::provider_install::{resolve_sandbox_provider, InstalledTerminalProvider};
 
 const HELLO_WAIT: Duration = Duration::from_secs(3);
@@ -33,6 +34,7 @@ pub(super) struct Connection {
     sequence: tokio::sync::Mutex<u64>,
     capacity: Arc<Semaphore>,
     jobs: Mutex<HashMap<ExecutionId, JobRoute>>,
+    native: Option<Mutex<NativeProviderObservation>>,
     pub closed: CancellationToken,
     #[cfg(target_os = "linux")]
     descriptors: aleph_sandbox_provider_ipc::workspace_fd::DescriptorSocket,
@@ -174,6 +176,25 @@ impl Drop for Job {
 }
 
 impl Connection {
+    pub(super) fn native_observation(&self) -> Option<NativeProviderObservation> {
+        let native = self
+            .native
+            .as_ref()?
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        (!self.closed.is_cancelled()).then(|| native.clone())
+    }
+
+    fn record_terminal(&self, mode: ExecutionMode, completion: TerminalObservation) {
+        let Some(native) = &self.native else { return };
+        let mut native = native.lock().unwrap_or_else(|error| error.into_inner());
+        if !self.closed.is_cancelled() {
+            if let Some(observation) = native.modes.iter_mut().find(|entry| entry.mode == mode) {
+                observation.last_terminal = Some(completion);
+            }
+        }
+    }
+
     fn retire(&self) {
         self.closed.cancel();
         self.capacity.close();
@@ -285,7 +306,34 @@ impl Connection {
         let Some(job) = jobs.get_mut(&id) else {
             return Ok(());
         };
+        let mode = job.mode;
         let terminal = job.record(&event)?;
+        let finished = match &event {
+            SandboxEvent::Finished { completion, .. } => {
+                if let Some(native) = completion.native {
+                    let matching_platform = match native {
+                        NativeExecutionEvidence::LinuxLandlock(_) => cfg!(target_os = "linux"),
+                        NativeExecutionEvidence::WindowsLauncherJobAssigned => cfg!(windows),
+                    };
+                    if self.native.is_none()
+                        || !completion.spawned
+                        || !matching_platform
+                        || !matches!(
+                            mode,
+                            ExecutionMode::Foreground | ExecutionMode::ControlledShell
+                        )
+                    {
+                        return Err(io::Error::other(
+                            "unexpected sandbox native execution evidence",
+                        ));
+                    }
+                }
+                self.native
+                    .as_ref()
+                    .map(|_| TerminalObservation::from(completion))
+            }
+            _ => None,
+        };
         #[cfg(target_os = "linux")]
         let fixed_input = if job.mode == ExecutionMode::FixedJsonl
             && matches!(&event, SandboxEvent::Ready { .. })
@@ -295,15 +343,26 @@ impl Connection {
         } else {
             None
         };
-        let delivery = job.events.try_send(JobEvent {
-            event,
-            #[cfg(target_os = "linux")]
-            fixed_input,
-        });
-        if matches!(delivery, Err(mpsc::error::TrySendError::Full(_))) {
-            return Err(io::Error::other(
-                "sandbox provider exceeded per-execution credit",
-            ));
+        {
+            let delivery = match job.events.try_reserve() {
+                Ok(permit) => Some(permit),
+                Err(mpsc::error::TrySendError::Closed(_)) => None,
+                Err(mpsc::error::TrySendError::Full(_)) => {
+                    return Err(io::Error::other(
+                        "sandbox provider exceeded per-execution credit",
+                    ));
+                }
+            };
+            if let Some(finished) = finished {
+                self.record_terminal(mode, finished);
+            }
+            if let Some(permit) = delivery {
+                permit.send(JobEvent {
+                    event,
+                    #[cfg(target_os = "linux")]
+                    fixed_input,
+                });
+            }
         }
         if terminal {
             jobs.remove(&id);
@@ -320,6 +379,7 @@ pub(super) enum Launcher {
     #[cfg(test)]
     ProbeFixture {
         protocol: u16,
+        native: Option<NativePreflight>,
     },
 }
 
@@ -371,23 +431,26 @@ pub(super) async fn serve(
         _ = stop.cancelled() => Err(io::Error::new(io::ErrorKind::Interrupted, "sandbox provider closed during startup")),
         result = handshake(&mut reader, &mut writer, generation, config) => result,
     };
-    if let Err(error) = handshake {
-        drop(writer);
-        let cleanup = reap(&mut child.process, true).await;
-        let message = match &cleanup {
-            Ok(()) => error.to_string(),
-            Err(cleanup) => format!("{error}; provider cleanup: {cleanup}"),
-        };
-        let _ = ready.send(Err(message.clone()));
-        return if stop.is_cancelled() && cleanup.is_ok() {
-            Ok(())
-        } else {
-            Err(TransportFailure {
-                message,
-                retryable_startup: cleanup.is_ok(),
-            })
-        };
-    }
+    let native = match handshake {
+        Ok(native) => native,
+        Err(error) => {
+            drop(writer);
+            let cleanup = reap(&mut child.process, true).await;
+            let message = match &cleanup {
+                Ok(()) => error.to_string(),
+                Err(cleanup) => format!("{error}; provider cleanup: {cleanup}"),
+            };
+            let _ = ready.send(Err(message.clone()));
+            return if stop.is_cancelled() && cleanup.is_ok() {
+                Ok(())
+            } else {
+                Err(TransportFailure {
+                    message,
+                    retryable_startup: cleanup.is_ok(),
+                })
+            };
+        }
+    };
 
     let (out, frames) = outbound();
     let connection = Arc::new(Connection {
@@ -403,6 +466,7 @@ pub(super) async fn serve(
         sequence: Default::default(),
         capacity: Arc::new(Semaphore::new(MAX_IN_FLIGHT_JOBS)),
         jobs: Default::default(),
+        native: native.map(|native| Mutex::new(NativeProviderObservation::new(generation, native))),
         closed: CancellationToken::new(),
         #[cfg(target_os = "linux")]
         descriptors: child.descriptors,
@@ -472,32 +536,39 @@ async fn handshake(
     writer: &mut (impl tokio::io::AsyncWrite + Unpin),
     generation: u64,
     config: aleph_sandbox_provider_ipc::config::NativeSandboxConfig,
-) -> io::Result<()> {
+) -> io::Result<Option<NativePreflight>> {
     let hello = time::timeout(HELLO_WAIT, read_frame::<_, SandboxEvent>(reader))
         .await
         .map_err(io::Error::other)??;
-    match hello {
+    let observations = match hello {
         Some(SandboxEvent::Hello {
             provider,
             protocol,
             generation: reported,
             modes,
+            observations,
         }) if provider == PROVIDER_ID
             && protocol == PROTOCOL_VERSION
             && reported == generation
-            && modes == execution_modes() => {}
+            && modes == execution_modes() =>
+        {
+            observations
+        }
         _ => {
             return Err(io::Error::other(
                 "sandbox provider identity, protocol, generation or modes mismatch",
             ))
         }
-    }
+    };
     time::timeout(CONFIG_WAIT, async {
         write_frame(writer, &SandboxRequest::Configure { generation, config }).await?;
         match read_frame::<_, SandboxEvent>(reader).await? {
             Some(SandboxEvent::Configured {
                 generation: reported,
-            }) if reported == generation => Ok(()),
+                native,
+            }) if reported == generation && valid_preflight(observations, native.as_ref()) => {
+                Ok(native)
+            }
             _ => Err(io::Error::other(
                 "sandbox provider configuration receipt mismatch",
             )),
@@ -507,17 +578,32 @@ async fn handshake(
     .map_err(io::Error::other)?
 }
 
+fn valid_preflight(version: Option<ObservationVersion>, native: Option<&NativePreflight>) -> bool {
+    match (version, native) {
+        (None, None) => true,
+        (Some(ObservationVersion::V1), Some(native)) => {
+            native.platform == aleph_sandbox_provider_ipc::platform::sandbox_platform()
+                && native
+                    .modes
+                    .iter()
+                    .map(|entry| entry.mode)
+                    .eq(execution_modes().iter().copied())
+        }
+        _ => false,
+    }
+}
+
 pub(super) async fn probe(
     launcher: Launcher,
     revision: Option<String>,
     config: aleph_sandbox_provider_ipc::config::NativeSandboxConfig,
     shutdown: &CancellationToken,
-) -> Result<LaunchTarget, String> {
+) -> Result<(LaunchTarget, Option<NativePreflight>), String> {
     // Generation zero belongs to the probe connection only. It has no job
     // routes or lifecycle handle and cannot obtain a serving generation.
     let generation = 0;
     #[cfg(test)]
-    if let Launcher::ProbeFixture { protocol } = launcher {
+    if let Launcher::ProbeFixture { protocol, native } = launcher {
         let (mut fixture, mut reader) = tokio::io::duplex(1024);
         write_frame(
             &mut fixture,
@@ -526,15 +612,21 @@ pub(super) async fn probe(
                 protocol,
                 generation,
                 modes: execution_modes().to_vec(),
+                observations: native.as_ref().map(|_| ObservationVersion::V1),
             },
         )
         .await
         .unwrap();
-        drop(fixture);
-        handshake(&mut reader, &mut tokio::io::sink(), generation, config)
+        write_frame(
+            &mut fixture,
+            &SandboxEvent::Configured { generation, native },
+        )
+        .await
+        .unwrap();
+        let native = handshake(&mut reader, &mut tokio::io::sink(), generation, config)
             .await
             .map_err(|error| error.to_string())?;
-        unreachable!("the fixture sends only an incompatible hello");
+        return Ok((LaunchTarget::Test(Default::default()), native));
     }
     let target = prepare(generation, launcher, revision, shutdown)
         .await
@@ -553,11 +645,11 @@ pub(super) async fn probe(
         biased;
         _ = shutdown.cancelled() => Err(io::Error::new(io::ErrorKind::Interrupted, "sandbox provider admission closed")),
         result = async {
-            handshake(&mut reader, &mut writer, generation, config).await?;
+            let native = handshake(&mut reader, &mut writer, generation, config).await?;
             time::timeout(STOP_WAIT, async {
                 write_frame(&mut writer, &SandboxRequest::Stop { generation }).await?;
                 match read_frame::<_, SandboxEvent>(&mut reader).await? {
-                    Some(SandboxEvent::Stopped { generation: reported }) if reported == generation => Ok(()),
+                    Some(SandboxEvent::Stopped { generation: reported }) if reported == generation => Ok(native),
                     _ => Err(io::Error::other("sandbox provider probe did not confirm stop")),
                 }
             }).await.map_err(io::Error::other)?
@@ -566,8 +658,8 @@ pub(super) async fn probe(
     drop(writer);
     let reaped = reap(&mut child.process, result.is_err()).await;
     match (result, reaped) {
-        (Ok(()), Ok(())) => Ok(target),
-        (Ok(()), Err(cleanup)) => Err(cleanup),
+        (Ok(native), Ok(())) => Ok((target, native)),
+        (Ok(_), Err(cleanup)) => Err(cleanup),
         (Err(error), Ok(())) => Err(error.to_string()),
         (Err(error), Err(cleanup)) => Err(format!("{error}; provider probe cleanup: {cleanup}")),
     }
@@ -612,6 +704,7 @@ fn spawn(generation: u64, target: &LaunchTarget) -> io::Result<Spawned> {
     };
     let mut command = Command::new(path);
     command.args(["serve", &generation.to_string()]);
+    command.env(OBSERVATIONS_ENV, ObservationVersion::V1_ENV_VALUE);
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -726,6 +819,10 @@ pub(super) fn test_connection(
         sequence: Default::default(),
         capacity: Arc::new(Semaphore::new(MAX_IN_FLIGHT_JOBS)),
         jobs: Default::default(),
+        native: Some(Mutex::new(NativeProviderObservation::new(
+            generation,
+            preflight_fixture(aleph_sandbox_provider_ipc::PreflightOutcome::Unknown),
+        ))),
         closed: CancellationToken::new(),
         #[cfg(target_os = "linux")]
         descriptors: aleph_sandbox_provider_ipc::workspace_fd::DescriptorSocket::pair()
@@ -733,6 +830,19 @@ pub(super) fn test_connection(
             .0,
     });
     (connection, frames)
+}
+
+#[cfg(test)]
+pub(super) fn preflight_fixture(
+    outcome: aleph_sandbox_provider_ipc::PreflightOutcome,
+) -> NativePreflight {
+    NativePreflight {
+        platform: aleph_sandbox_provider_ipc::platform::sandbox_platform().into(),
+        modes: execution_modes()
+            .iter()
+            .map(|&mode| aleph_sandbox_provider_ipc::ModePreflight { mode, outcome })
+            .collect(),
+    }
 }
 
 #[cfg(test)]
@@ -789,6 +899,115 @@ mod tests {
         future::{poll_fn, Future},
         task::Poll,
     };
+
+    #[tokio::test]
+    async fn configured_observation_requires_negotiated_complete_mode_set() {
+        use serde_json::{json, Value};
+
+        async fn accepts(
+            observations: Option<&str>,
+            generation: u64,
+            native: Option<Value>,
+        ) -> bool {
+            let mut hello = json!({
+                "event": "hello", "provider": PROVIDER_ID, "protocol": PROTOCOL_VERSION,
+                "generation": 7, "modes": execution_modes(),
+            });
+            if let Some(observations) = observations {
+                hello["observations"] = json!(observations);
+            }
+            let mut configured = json!({"event": "configured", "generation": generation});
+            if let Some(native) = native {
+                configured["native"] = native;
+            }
+            let mut wire = Vec::new();
+            write_frame(&mut wire, &hello).await.unwrap();
+            write_frame(&mut wire, &configured).await.unwrap();
+            handshake(
+                &mut &wire[..],
+                &mut tokio::io::sink(),
+                7,
+                Default::default(),
+            )
+            .await
+            .is_ok()
+        }
+
+        let modes: Vec<_> = execution_modes()
+            .iter()
+            .map(|mode| json!({"mode": mode, "outcome": {"state": "unknown"}}))
+            .collect();
+        let valid = json!({
+            "platform": aleph_sandbox_provider_ipc::platform::sandbox_platform(), "modes": modes,
+        });
+        assert!(accepts(None, 7, None).await);
+        assert!(accepts(Some("v1"), 7, Some(valid.clone())).await);
+        assert!(!accepts(Some("future"), 7, Some(valid.clone())).await);
+        assert!(!accepts(Some("v1"), 7, None).await);
+        assert!(!accepts(None, 7, Some(valid.clone())).await);
+        assert!(!accepts(Some("v1"), 8, Some(valid.clone())).await);
+        let mut wrong_platform = valid.clone();
+        wrong_platform["platform"] = json!("other/platform");
+        assert!(!accepts(Some("v1"), 7, Some(wrong_platform)).await);
+        let mut missing = valid.clone();
+        missing["modes"].as_array_mut().unwrap().pop();
+        assert!(!accepts(Some("v1"), 7, Some(missing)).await);
+        let mut duplicate = valid;
+        duplicate["modes"][1] = duplicate["modes"][0].clone();
+        assert!(!accepts(Some("v1"), 7, Some(duplicate)).await);
+    }
+
+    #[tokio::test]
+    async fn native_observation_only_records_valid_sanitized_terminals() {
+        use aleph_sandbox_provider_ipc::ExecutionFailure;
+
+        let (connection, _frames) = test_connection(7);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let job = submit(&connection, deadline, || Ok(())).await.unwrap();
+        let finished = |id| SandboxEvent::Finished {
+            id,
+            completion: Completion {
+                error: Some(ExecutionFailure::UnsupportedPolicy {
+                    feature: "private-feature".into(),
+                    reason: "private-path".into(),
+                }),
+                ..Completion::default()
+            },
+        };
+        assert!(connection.route(finished(job.id)).is_err());
+        assert!(connection
+            .route(finished(ExecutionId {
+                generation: 8,
+                ..job.id
+            }))
+            .is_err());
+        assert!(connection
+            .native_observation()
+            .unwrap()
+            .modes
+            .iter()
+            .all(|mode| mode.last_terminal.is_none()));
+        for stream in [OutputStream::Stdout, OutputStream::Stderr] {
+            connection
+                .route(SandboxEvent::OutputEof { id: job.id, stream })
+                .unwrap();
+        }
+        connection.route(finished(job.id)).unwrap();
+        let native = serde_json::to_value(connection.native_observation().unwrap()).unwrap();
+        let modes = native["modes"].as_array().unwrap();
+        let terminals: Vec<_> = modes
+            .iter()
+            .filter_map(|mode| mode.get("last_terminal"))
+            .collect();
+        assert_eq!(
+            terminals,
+            vec![&serde_json::json!({
+                "spawned": false, "reaped": false, "failure": "unsupported_policy",
+            })]
+        );
+        connection.retire();
+        assert!(connection.native_observation().is_none());
+    }
 
     fn fixed_plan(mode: ExecutionMode) -> ExecutionPlan {
         ExecutionPlan {

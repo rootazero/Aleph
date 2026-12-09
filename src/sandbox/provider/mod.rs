@@ -3,13 +3,13 @@
 use std::collections::HashMap;
 use std::io;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use aleph_sandbox_provider_ipc::{
     config::NativeSandboxConfig, ApprovedRoot, Completion, ExecutionFailure, ExecutionMode,
-    ExecutionPlan, OutputStream, SandboxEvent, SandboxRequest, StdinMode, StreamChunk,
-    MAX_STREAM_BYTES,
+    ExecutionPlan, NativeExecutionEvidence, NativePreflight, OutputStream, PreflightOutcome,
+    SandboxEvent, SandboxRequest, StdinMode, StreamChunk, MAX_STREAM_BYTES,
 };
 use async_trait::async_trait;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -67,6 +67,85 @@ pub struct SandboxProviderStatus {
     pub active_revision: Option<String>,
     pub residual: Option<String>,
     pub last_error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native: Option<NativeProviderObservation>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
+pub struct NativeProviderObservation {
+    pub generation: u64,
+    pub platform: String,
+    pub modes: Vec<NativeModeObservation>,
+}
+
+impl NativeProviderObservation {
+    fn new(generation: u64, report: NativePreflight) -> Self {
+        Self {
+            generation,
+            platform: report.platform,
+            modes: report
+                .modes
+                .into_iter()
+                .map(|entry| NativeModeObservation {
+                    mode: entry.mode,
+                    preflight: entry.outcome,
+                    last_terminal: None,
+                })
+                .collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
+pub struct NativeModeObservation {
+    pub mode: ExecutionMode,
+    pub preflight: PreflightOutcome,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_terminal: Option<TerminalObservation>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
+pub struct TerminalObservation {
+    pub spawned: bool,
+    pub reaped: bool,
+    pub failure: Option<TerminalFailure>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native: Option<NativeExecutionEvidence>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TerminalFailure {
+    Disabled,
+    BackendUnavailable,
+    CapabilityDenied,
+    ProfileGeneration,
+    Io,
+    Timeout,
+    ExecutionFailed,
+    UnsupportedPolicy,
+    Other,
+}
+
+impl From<&Completion> for TerminalObservation {
+    fn from(completion: &Completion) -> Self {
+        Self {
+            spawned: completion.spawned,
+            reaped: completion.reaped,
+            native: completion.native,
+            failure: completion.error.as_ref().map(|failure| match failure {
+                ExecutionFailure::Disabled => TerminalFailure::Disabled,
+                ExecutionFailure::BackendUnavailable { .. } => TerminalFailure::BackendUnavailable,
+                ExecutionFailure::CapabilityDenied { .. } => TerminalFailure::CapabilityDenied,
+                ExecutionFailure::ProfileGeneration { .. } => TerminalFailure::ProfileGeneration,
+                ExecutionFailure::Io { .. } => TerminalFailure::Io,
+                ExecutionFailure::Timeout { .. } => TerminalFailure::Timeout,
+                ExecutionFailure::ExecutionFailed { .. } => TerminalFailure::ExecutionFailed,
+                ExecutionFailure::UnsupportedPolicy { .. } => TerminalFailure::UnsupportedPolicy,
+                ExecutionFailure::Other { .. } => TerminalFailure::Other,
+            }),
+        }
+    }
 }
 
 struct Launch {
@@ -83,8 +162,9 @@ pub(crate) fn capability_id() -> crate::capability::descriptor::CapabilityId {
     }
 }
 
-pub(crate) fn status_schema() -> serde_json::Value {
-    serde_json::json!(schemars::schema_for!(SandboxProviderStatus))
+pub(crate) fn status_schema() -> &'static serde_json::Value {
+    static SCHEMA: OnceLock<serde_json::Value> = OnceLock::new();
+    SCHEMA.get_or_init(|| serde_json::json!(schemars::schema_for!(SandboxProviderStatus)))
 }
 
 impl SandboxProvider {
@@ -143,7 +223,7 @@ impl SandboxProvider {
         use crate::capability::provider_registry::ProviderRegistration;
         use sha2::{Digest, Sha256};
 
-        let schema = serde_json::to_vec(&status_schema()).expect("static Sandbox status schema");
+        let schema = serde_json::to_vec(status_schema()).expect("static Sandbox status schema");
         ProviderRegistration::new(
             CapabilityDescriptor {
                 id: capability_id(),
@@ -171,6 +251,11 @@ impl SandboxProvider {
     pub fn status(&self) -> SandboxProviderStatus {
         let owner = self.owner.state();
         let (state, generation) = self.handle().snapshot();
+        let ready = owner.launch.as_ref().map(|launch| launch.ready.borrow());
+        let connection = ready
+            .as_deref()
+            .and_then(Option::as_ref)
+            .and_then(|result| result.as_ref().ok());
         SandboxProviderStatus {
             state,
             generation,
@@ -180,23 +265,24 @@ impl SandboxProvider {
                 .unwrap_or(DEFAULT_PROVIDER_SELECTOR)
                 .into(),
             selected_enabled: owner.selected_enabled,
-            active_revision: owner
-                .launch
-                .as_ref()
-                .and_then(|launch| {
-                    launch
-                        .ready
-                        .borrow()
-                        .as_ref()
-                        .and_then(|result| result.as_ref().ok())
-                        .map(|connection| connection.revision.clone())
-                })
+            active_revision: connection
                 .filter(|_| {
                     matches!(state, ProviderState::Ready | ProviderState::Stopping)
                         || owner.residual.is_some()
-                }),
+                })
+                .map(|connection| connection.revision.clone()),
             residual: owner.residual.clone(),
             last_error: owner.last_error.clone(),
+            native: connection
+                .filter(|connection| {
+                    state == ProviderState::Ready
+                        && generation != 0
+                        && generation == connection.generation
+                        && owner.selected_enabled
+                        && owner.residual.is_none()
+                        && !self.owner.shutdown.is_cancelled()
+                })
+                .and_then(|connection| connection.native_observation()),
         }
     }
 
@@ -299,16 +385,24 @@ impl SandboxProvider {
             enabled && serving
         };
         let prepared = if needs_probe {
-            Some(
-                transport::probe(
-                    self.owner.launcher.clone(),
-                    revision.map(str::to_owned),
-                    self.config.clone(),
-                    &self.owner.shutdown,
-                )
-                .await
-                .map_err(execution_error)?,
+            let (target, report) = transport::probe(
+                self.owner.launcher.clone(),
+                revision.map(str::to_owned),
+                self.config.clone(),
+                &self.owner.shutdown,
             )
+            .await
+            .map_err(execution_error)?;
+            if report.is_some_and(|report| report.blocked_by_fixed_policy())
+                && self
+                    .connection()
+                    .is_ok_and(|connection| !connection.closed.is_cancelled())
+            {
+                return Err(execution_error(
+                    "sandbox candidate cannot accept any declared mode under the configured policy",
+                ));
+            }
+            Some(target)
         } else {
             None
         };
@@ -1346,6 +1440,7 @@ mod tests {
             SandboxConfig::default(),
             transport::Launcher::ProbeFixture {
                 protocol: aleph_sandbox_provider_ipc::PROTOCOL_VERSION + 1,
+                native: None,
             },
         );
         let (stop, _finish, generation) = pending_test_launch(&provider, ProviderState::Ready);
@@ -1366,6 +1461,52 @@ mod tests {
         assert_eq!(status.active_revision.as_deref(), Some("bundled"));
         assert!(provider.handle().acquire_call(generation).is_ok());
         assert_eq!(provider.connection().unwrap().generation, generation);
+    }
+
+    #[tokio::test]
+    async fn fully_policy_blocked_candidate_preserves_serving_provider() {
+        use aleph_sandbox_provider_ipc::{PreflightBlocker, PROTOCOL_VERSION};
+
+        let provider = SandboxProvider::with_launcher(
+            SandboxConfig::default(),
+            transport::Launcher::ProbeFixture {
+                protocol: PROTOCOL_VERSION,
+                native: Some(transport::preflight_fixture(PreflightOutcome::Blocked(
+                    PreflightBlocker::DenyReadGlobs,
+                ))),
+            },
+        );
+        let (stop, _finish, generation) = pending_test_launch(&provider, ProviderState::Ready);
+        let error = provider
+            .apply_selection(true, Some("blocked"))
+            .await
+            .unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("cannot accept any declared mode"));
+        assert!(!stop.is_cancelled());
+        let status = provider.status();
+        assert_eq!(status.selected_revision, "bundled");
+        assert_eq!(status.native.unwrap().generation, generation);
+    }
+
+    #[tokio::test]
+    async fn provider_status_withdraws_retired_observations() {
+        let provider = SandboxProvider::new(SandboxConfig::default());
+        assert!(provider.status().native.is_none());
+        let (stop, finish, generation) = pending_test_launch(&provider, ProviderState::Ready);
+        let connection = provider.connection().unwrap();
+        assert_eq!(provider.status().native.unwrap().generation, generation);
+        let mut disable = std::pin::pin!(provider.apply_selection(false, None));
+        assert!(futures::poll!(&mut disable).is_pending());
+        assert!(stop.is_cancelled());
+        assert_eq!(provider.status().state, ProviderState::Stopping);
+        assert!(provider.status().native.is_none());
+        finish.send(Ok(())).unwrap();
+        disable.await.unwrap();
+        assert_eq!(provider.status().state, ProviderState::Disabled);
+        assert!(provider.status().native.is_none());
+        assert!(connection.native_observation().is_some());
     }
 
     #[tokio::test]

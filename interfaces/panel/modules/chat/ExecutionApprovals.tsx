@@ -1,6 +1,6 @@
 import { cleanup, effect, signal, Text, untracked, View } from "nsh";
 import { newIdempotencyKey } from "../chatIdempotency";
-import { Button, Input } from "nsh/base";
+import { PanelAction, PanelInput, PanelSection, PanelStatus } from "../../ui";
 import type { PanelSdk } from "../../shell/sdk";
 
 const DECISIONS = {
@@ -145,55 +145,56 @@ export function ExecutionApprovalList(props: { state: ReturnType<typeof createEx
   return (
     <View class="gap-1">
       <If when={(props.showEmpty ?? showEmpty) && !failed() && entries().length === 0}>
-        <Text>{loaded() ? "No execution approvals waiting." : "Loading execution approvals…"}</Text>
+        <PanelStatus message={loaded() ? "No execution approvals waiting." : "Loading execution approvals…"} />
       </If>
       <If when={failed()}>
-        <View class="flex-row flex-wrap gap-2">
-          <Text>Could not confirm execution approvals.</Text>
-          <Button onPress={() => void refresh()}><Text>Refresh approvals</Text></Button>
+        <View class="flex-row flex-wrap items-center gap-2">
+          <PanelStatus error message="Could not confirm execution approvals." />
+          <PanelAction onPress={() => void refresh()} label="Refresh approvals" />
         </View>
       </If>
       <Each of={entries()} key={(entry) => entry.id}>
         {(entry) => (
-          <View class="gap-2 rounded-md border border-border p-2">
-            <Text class="font-medium">Execution approval</Text>
-            <Text class="text-muted-foreground">Session: {entry().session_key}</Text>
-            <Text class="whitespace-normal">{entry().command}</Text>
-            <If when={entry().agent_id}><Text>Agent: {entry().agent_id}</Text></If>
-            <Text>{remainingSeconds(entry()) === null ? "No deadline."
+          <PanelSection title="Execution approval">
+            <Text class="text-xs text-muted-foreground">Session: {entry().session_key}</Text>
+            <Text class="whitespace-normal text-base text-foreground">{entry().command}</Text>
+            <If when={entry().agent_id}><Text class="text-sm text-foreground">Agent: {entry().agent_id}</Text></If>
+            <Text class="text-sm text-muted-foreground">{remainingSeconds(entry()) === null ? "No deadline."
               : remainingSeconds(entry())! > 0
                 ? `Expires in ${remainingSeconds(entry())} seconds.`
                 : "This approval has expired. Refresh before deciding."}</Text>
-            <If when={entry().reason}><Text class="whitespace-normal">{entry().reason}</Text></If>
+            <If when={entry().reason}><Text class="whitespace-normal text-sm text-foreground">{entry().reason}</Text></If>
             <If when={confirming() === entry().id}>
-              <Text class="whitespace-normal">This grants persistent approval for the requested action.</Text>
+              <Text class="whitespace-normal text-sm text-foreground">This grants persistent approval for the requested action.</Text>
               <View class="flex-row flex-wrap gap-2">
-                <Button onPress={() => confirming.set(null)}><Text>Cancel</Text></Button>
-                <Button disabled={expired(entry())} onPress={() => void resolve(entry(), "allow-always")}><Text>Confirm always allow</Text></Button>
+                <PanelAction onPress={() => confirming.set(null)} label="Cancel" />
+                <PanelAction tone="primary" disabled={expired(entry())} onPress={() => void resolve(entry(), "allow-always")}
+                  label="Confirm always allow" />
               </View>
             </If>
             <If when={denial()?.id === entry().id}>
-              <Input accessibilityLabel="Reason for denial" placeholder="Reason for denial (optional)"
+              <PanelInput accessibilityLabel="Reason for denial" placeholder="Reason for denial (optional)"
                 value={denial()?.reason ?? ""} onChange={({ value }) => denial.set({ id: entry().id, reason: value })} />
               <View class="flex-row flex-wrap gap-2">
-                <Button onPress={() => denial.set(null)}><Text>Cancel</Text></Button>
-                <Button disabled={expired(entry())} onPress={() => void resolve(entry(), "deny", denial()?.reason)}><Text>Confirm denial</Text></Button>
+                <PanelAction onPress={() => denial.set(null)} label="Cancel" />
+                <PanelAction tone="danger" disabled={expired(entry())} onPress={() => void resolve(entry(), "deny", denial()?.reason)}
+                  label="Confirm denial" />
               </View>
             </If>
             <If when={confirming() !== entry().id && denial()?.id !== entry().id}>
               <View class="flex-row flex-wrap gap-2">
                 <Each of={options(entry())}>
                   {(decision) => (
-                    <Button disabled={writing() !== null || expired(entry())} onPress={() => {
+                    <PanelAction disabled={writing() !== null || expired(entry())} onPress={() => {
                       if (decision() === "allow-always") confirming.set(entry().id);
                       else if (decision() === "deny") denial.set({ id: entry().id, reason: "" });
                       else void resolve(entry(), decision());
-                    }}><Text>{DECISIONS[decision()]}</Text></Button>
+                    }} label={DECISIONS[decision()]} />
                   )}
                 </Each>
               </View>
             </If>
-          </View>
+          </PanelSection>
         )}
       </Each>
     </View>

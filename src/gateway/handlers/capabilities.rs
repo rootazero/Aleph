@@ -77,7 +77,7 @@ fn describe_mounted(
             descriptor["provider_status"] = json!(status);
             descriptions.push(CapabilityDescription {
                 descriptor,
-                schema: crate::sandbox::provider::status_schema(),
+                schema: crate::sandbox::provider::status_schema().clone(),
             });
         }
         if let Some(descriptor) = facade.describe_channel_service(&scope) {
@@ -217,6 +217,7 @@ mod discovery_tests {
             provider::ProviderState,
             provider_registry::ActivationError,
         };
+        use crate::gateway::caller_identity::CALLER_ROLE;
         use crate::memory::runtime::{MemoryRuntime, MemoryRuntimeConfig};
         use crate::sandbox::provider::{capability_id, SandboxProvider};
 
@@ -266,7 +267,7 @@ mod discovery_tests {
             }),
             Err(ActivationError::Rejected)
         ));
-        let response = describe_mounted(Some(json!(1)), scope, &host);
+        let response = describe_mounted(Some(json!(1)), scope.clone(), &host);
         let data = response.result.unwrap();
         let rows: Vec<_> = data["capabilities"]
             .as_array()
@@ -276,7 +277,32 @@ mod discovery_tests {
             .collect();
         assert_eq!(rows.len(), 1);
         let status = serde_json::to_value(&status_before).unwrap();
+        assert!(status.get("native").is_none());
         assert_eq!(rows[0]["descriptor"]["provider_status"], status);
+        let member = CALLER_ROLE
+            .scope(Some("member".into()), async {
+                describe_mounted(Some(json!(2)), scope, &host)
+            })
+            .await
+            .result
+            .unwrap();
+        let wrong_scope = describe_mounted(
+            Some(json!(3)),
+            Scope {
+                namespace: Some("test".into()),
+                ..Scope::default()
+            },
+            &host,
+        )
+        .result
+        .unwrap();
+        for result in [member, wrong_scope] {
+            assert!(result["capabilities"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|row| { row["descriptor"]["id"] != "aleph/resources/sandbox" }));
+        }
         let diagnostic: DiagnosticStatusReport = host.diagnostic_status().into();
         assert_eq!(
             serde_json::to_value(diagnostic).unwrap()["sandbox_provider"],

@@ -865,7 +865,6 @@ export async function createHost(player, env = globalThis) {
           return Promise.resolve({
             mode: storage?.getItem("aleph-theme"),
             material: storage?.getItem("aleph-material"),
-            accent: storage?.getItem("aleph-accent"),
             fontScale: storage?.getItem("aleph-font-scale"),
             roundness: storage?.getItem("aleph-roundness"),
             density: storage?.getItem("aleph-density"),

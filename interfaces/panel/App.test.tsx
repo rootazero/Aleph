@@ -972,19 +972,16 @@ test("Dashboard subagents read transcripts only on explicit activation and show 
   expect(reads).toBe(2);
 });
 
-test("Dashboard subagents share localized compact detail with the right workspace", async () => {
+test("Dashboard subagents show localized details in a compact window", async () => {
   const node = { node_id: "embedded", task: "Embedded inspection", root_session: "s-1", child_session: "child-1",
     lifecycle: "running", tool_count: 1, started_at_ms: 1, elapsed_ms: 1000, depth: 1 };
-  const app = await openPanel({ width: 1320, storage: { [LAYOUT_KEY]: JSON.stringify({
-    version: 1, order: [], hidden: [], active: { plugin_id: "aleph", tab_id: "terminal" },
-  }) }, host: { handlers: gateway({
-    "panel.capabilities.snapshot": () => ({ revision: 5, declarations: [terminalDeclaration] }),
+  const app = await openPanel({ width: 390, host: { handlers: gateway({
     "general_config.get": () => ({ language: "zh-CN" }),
-    "pty.list": () => ({ sessions: [] }),
     "subagent.tree": () => ({ nodes: [node] }),
   }) } });
-  await app.waitFor("没有终端会话");
-  await app.waitFor("label:关闭工作区");
+  await app.waitFor("仪表盘菜单");
+  await app.press("仪表盘菜单");
+  await app.press("label:子 Agent");
   await app.waitFor(node.task);
   await app.press(`label:查看子 Agent 详情 · ${node.task}`);
   await app.waitFor("返回子 Agent 列表");
@@ -1889,6 +1886,21 @@ test("desktop Teams uses the workbench sidebar and keeps the compact page menu",
   await app.waitFor(navigation, { state: "gone" });
 });
 
+test("text without its own colour follows the theme foreground in both schemes", async () => {
+  const app = await openPanel({ colorScheme: "dark", host: { handlers: gateway({ "general_config.get": () => ({ language: "en" }) }) } });
+  await openModuleTab(app, "Chat");
+  await app.press("label:Chat tools and pages");
+  await app.press("label:More: Settings");
+  await app.waitFor("Documentation");
+  // The heading sets `text-foreground` itself; the help link sets nothing.
+  const color = (text: string) => app.spanStyle(text).color.toUpperCase();
+  await app.waitUntil(() => color("Documentation") === color("Settings overview"));
+  const dark = color("Documentation");
+  await app.setColorScheme("light");
+  await app.waitUntil(() => color("Documentation") !== dark);
+  expect(color("Documentation")).toBe(color("Settings overview"));
+});
+
 test("settings opens the overview and mounts only the selected form", async () => {
   const app = await openPanel({ host: { handlers: gateway({
     "providers.list": () => ({ providers: [{ enabled: true, has_api_key: true }] }),
@@ -2217,20 +2229,44 @@ test("Terminal keeps the selected session when a previous session emits a frame"
   expect(app.shows("old-output")).toBe(false);
 });
 
-test("Terminal workspace keeps the selected slot across collapse and route changes", async () => {
-  const app = await openTerminal({ "pty.list": () => ({ sessions: [] }) }, 1100);
+test("Terminal tab puts session controls below its sidebar row and fills the main pane", async () => {
+  const app = await openTerminal({
+    "pty.list": () => ({ sessions: [terminalRow("first"), terminalRow("second")] }),
+    "pty.attach": (params) => {
+      const { session_id } = params as { session_id: string };
+      return terminalSnapshot(session_id, `screen-${session_id}`);
+    },
+  }, 1100);
   await openModuleTab(app, "Terminal");
-  await app.waitFor("label:Close workspace");
-  await app.press("Artifacts");
-  await app.waitFor("No recent conversation files.");
-  await app.press("label:Close workspace");
-  await app.waitFor("Open workspace");
-  await app.press("Open workspace");
-  await app.waitFor("No recent conversation files.");
+  await app.waitFor("screen-first");
+  const terminalRowFrame = app.layout("label:Open Terminal")!;
+  const create = app.layout("label:New terminal")!;
+  const session = app.layout("text:second-shell")!;
+  const screen = app.layout("label:Terminal screen")!;
+  const main = app.layout("id:panel-main-pane")!;
+  expect(create.y).toBeGreaterThanOrEqual(terminalRowFrame.y + terminalRowFrame.height);
+  expect(create.x + create.width).toBeLessThanOrEqual(main.x);
+  expect(session.x + session.width).toBeLessThanOrEqual(main.x);
+  expect(screen.width).toBeGreaterThan(main.width - 48);
+  expect(app.shows("label:Close workspace")).toBe(false);
+  expect(app.shows("Refresh browser binding")).toBe(false);
+  await app.press("text:second-shell");
+  await app.waitFor("screen-second");
   await openModuleTab(app, "Dashboard");
-  await app.waitFor("Gateway: healthy");
+  expect(app.shows("label:New terminal")).toBe(false);
   await openModuleTab(app, "Terminal");
-  await app.waitFor("No recent conversation files.");
+  await app.waitFor("label:New terminal");
+  expect(rpcCalls(app, "pty.spawn")).toBe(0);
+});
+
+test("Terminal tab keeps session controls inside the main pane in a compact window", async () => {
+  const app = await openTerminal({ "pty.list": () => ({ sessions: [] }) }, 390);
+  await openModuleTab(app, "Terminal");
+  await app.waitFor("No terminal sessions");
+  const create = app.layout("label:New terminal")!;
+  const main = app.layout("id:panel-main-pane")!;
+  expect(create.x).toBeGreaterThanOrEqual(main.x);
+  expect(app.shows("Open workspace")).toBe(false);
   expect(rpcCalls(app, "pty.spawn")).toBe(0);
 });
 
@@ -2253,54 +2289,6 @@ test("Terminal retries an unchanged grid after a transient resize failure", asyn
   const sizes = rpcParams(app, "pty.resize").map(grid);
   expect(sizes[1]).toEqual(sizes[0]);
   expect(app.shows("Retry resize")).toBe(false);
-});
-
-test("Terminal removes remembered team deliverables on deletion", async () => {
-  const { handlers } = chatGateway({
-    "panel.capabilities.snapshot": () => ({ revision: 5, declarations: [terminalDeclaration] }),
-    "teams.list": () => ({ teams: [{ id: "release", name: "Release team" }] }),
-    "teams.chat.history": () => ({ items: [] }),
-    "teams.get": () => ({ team: { id: "release" }, members: [] }),
-    "teams.chat.thread": () => ({ items: [{ kind: "artifact", artifact_id: "notes", title: "Release notes",
-      agent_id: "review", content: "Approved release deliverable" }] }),
-    "pty.list": () => ({ sessions: [] }),
-  });
-  const app = await openPanel({ storage: {}, width: 1440, host: { handlers } });
-  await app.press("label:Release team");
-  await app.waitFor("label:Message team");
-  await app.press("label:Aleph Hub");
-  await openModuleTab(app, "Terminal");
-  await app.press("Artifacts");
-  await app.press("Deliverables");
-  await app.waitFor("Approved release deliverable");
-  await app.host.send("aleph.event", { topic: "team.changed", data: { team_id: "release", change: "deleted" } });
-  await app.waitFor("No recent conversation files.");
-  expect(app.shows("Approved release deliverable")).toBe(false);
-  expect(app.shows("Deliverables")).toBe(false);
-});
-
-test("Terminal workspace restores the Browser address and removes an empty binding", async () => {
-  const url = "https://aleph.test/already-open";
-  const handlers = gateway({
-    "panel.capabilities.snapshot": () => ({ revision: 5, declarations: [terminalDeclaration] }),
-    "pty.list": () => ({ sessions: [] }),
-    "browser.workspace": (params) => {
-      const call = params as { action: string; command?: { action: string } };
-      if (call.command?.action === "close") return { type: "closed" };
-      const tab = { id: "browser-tab", generation: 2, url, engine: "chromium" };
-      return call.action === "list" ? { type: "tabs", tabs: [tab] } : { type: "tab", tab };
-    },
-  });
-  const app = await openPanel({ width: 1440, host: { handlers: {
-    ...handlers, "aleph.connection": () => ({ ...CONNECTED, native_browser_workspace: true }),
-  } } });
-  await openModuleTab(app, "Terminal");
-  await app.press("Browser");
-  await app.waitFor("label:Browser address");
-  expect(app.value("label:Browser address")).toBe(url);
-  await app.press("Close tab");
-  await app.waitFor("Refresh browser binding");
-  expect(app.shows("label:Browser address")).toBe(false);
 });
 
 test("settings policies refreshes standing grants after confirmed revocation", async () => {
@@ -2511,7 +2499,7 @@ test("Gateway Search creates and removes a custom service in Chinese", async () 
   await app.press("label:Chinese");
   await app.press("label:设置页：搜索");
   await app.press("label:添加自定义搜索服务");
-  await app.press("label:服务类型 SearXNG");
+  await app.press("id:Provider type searxng");
   await app.type("label:服务名称", "office");
   await app.clear("label:Base URL");
   await app.type("label:Base URL", "https://office.example.org");
@@ -2766,15 +2754,15 @@ test("desktop Settings routes within its own sidebar", async () => {
   await app.press("label:More: Settings");
   await app.waitFor("label:Search settings");
   expect(app.shows("label:Open Dashboard")).toBe(false);
-  expect(app.shows("label:Mode light")).toBe(false);
+  expect(app.shows("id:Scheme light")).toBe(false);
   expect(rpcCalls(app, "security_config.get")).toBe(0);
   await app.press("label:Settings page: Appearance");
-  await app.waitFor("label:Mode light");
+  await app.waitFor("id:Scheme light");
   await app.type("label:Search settings", "secur");
   expect(app.shows("label:Settings page: Appearance")).toBe(false);
   await app.press("label:Settings page: Security");
   await app.waitFor("Refresh security settings");
-  expect(app.shows("label:Mode light")).toBe(false);
+  expect(app.shows("id:Scheme light")).toBe(false);
   await app.press(switcher);
   await app.press("label:More: Chat");
   await app.waitFor("Open Canvas library");
@@ -2864,47 +2852,75 @@ test("settings general renders native autostart receipts independently of Gatewa
   expect(web.host.calls().filter((call) => call.name.startsWith("aleph.autostart."))).toEqual([]);
 });
 
-test("settings appearance keeps Glass and material independent", async () => {
-  const original = JSON.stringify({ version: 1, appearance: { mode: "glass" } });
+test("legacy glass prefs open as Pleiades", async () => {
+  const original = JSON.stringify({ version: 1, appearance: { mode: "glass", material: "aurora", accent: "rose" } });
   const app = await openPanel({ host: { handlers: gateway() }, storage: { [LAYOUT_KEY]: OVERVIEW_LAYOUT, [PREFS_KEY]: original } });
   await app.press("label:Settings");
   await app.press("label:Settings page: Appearance");
-  await app.waitFor("Glass ✓");
-  expect(JSON.parse((await app.storage())[PREFS_KEY]).appearance.material).toBe(undefined);
-  await app.press("label:Material liquid");
-  await app.waitFor("Liquid Glass ✓");
-  const saved = (await app.storage())[PREFS_KEY];
-  expect(JSON.parse(saved).appearance).toMatchObject({ mode: "glass", material: "liquid" });
+  await app.waitFor("Pleiades ✓");
+  expect(app.shows("Dark ✓")).toBe(true);
+  expect(app.shows("Clear ✓")).toBe(true);
+  expect(app.shows("Cloud Line ✓")).toBe(true);
+  await app.press("id:Light theme sunrise");
+  await app.waitFor("Sunrise ✓");
+  const saved = JSON.parse((await app.storage())[PREFS_KEY]).appearance;
+  expect(saved).toMatchObject({ scheme: "dark", light: "sunrise", dark: "pleiades", translucency: "clear" });
+  expect(saved.mode).toBe(undefined);
+  expect(saved.accent).toBe(undefined);
+  expect(saved.material).toBe(undefined);
 
-  const web = await openPanel({ platform: "web", width: 390, host: { handlers: gateway() }, storage: { [PREFS_KEY]: saved } });
+  const web = await openPanel({ platform: "web", width: 390, host: { handlers: gateway() }, storage: { [PREFS_KEY]: JSON.stringify({ version: 1, appearance: saved }) } });
   await web.host.send("aleph.route.changed", { settings: "appearance" });
-  await web.waitFor("Liquid Glass ✓");
-  await web.waitFor("Glass ✓");
-  await web.press("label:Mode light");
-  await web.press("label:Material aurora");
-  await web.waitFor("Light ✓");
-  expect(JSON.parse((await web.storage())[PREFS_KEY]).appearance).toMatchObject({ mode: "light", material: "aurora" });
+  await web.waitFor("Pleiades ✓");
+  await web.press("id:Scheme light");
+  await web.press("id:Translucency solid");
+  await web.waitFor("Solid ✓");
+  expect(JSON.parse((await web.storage())[PREFS_KEY]).appearance).toMatchObject({ scheme: "light", translucency: "solid" });
   await web.waitFor("Live preview");
-  await web.press("label:Chat diff layout unified");
+  await web.press("id:Chat diff layout unified");
   await web.press("Reset appearance");
   await web.waitFor("System ✓");
   const reset = JSON.parse((await web.storage())[PREFS_KEY]);
-  expect(reset.appearance?.material).toBe(undefined);
+  expect(reset.appearance).toMatchObject({ scheme: "system", light: "cloudLine", dark: "andromeda", translucency: "frosted" });
   expect(reset.diffViewMode).toBe("unified");
 });
 
-test("theme picker and Appearance apply one Panel theme", async () => {
+test("system scheme follows the system appearance without rewriting prefs", async () => {
+  const app = await openPanel({ colorScheme: "light", host: { handlers: gateway() } });
+  await openModuleTab(app, "Chat");
+  const pane = () => app.viewStyle("id:panel-main-pane")?.backgroundColor?.toUpperCase();
+  await app.waitUntil(() => pane() === "#FFFFFFC7");
+  const before = (await app.storage())[PREFS_KEY];
+  await app.setColorScheme("dark");
+  await app.waitUntil(() => pane() === "#050B22C7");
+  expect((await app.storage())[PREFS_KEY]).toBe(before);
+});
+
+test("the sidebar lies flush on the ground and the main pane floats 6 px off it", async () => {
+  const app = await openPanel({ colorScheme: "light", host: { handlers: gateway() } });
+  await openModuleTab(app, "Chat");
+  await app.waitFor("label:Chat tools and pages");
+  const sidebar = app.layout("id:desktop-chat-sidebar")!;
+  const main = app.layout("id:panel-main-pane")!;
+  expect([sidebar.x, sidebar.y, sidebar.height]).toEqual([0, 0, 768]);
+  expect(app.viewStyle("id:desktop-chat-sidebar")?.backgroundColor).toBeUndefined();
+  expect(main.x).toBe(sidebar.x + sidebar.width);
+  expect([main.y, 1024 - (main.x + main.width), 768 - (main.y + main.height)]).toEqual([6, 6, 6]);
+});
+
+test("theme quick toggle cycles system, light and dark", async () => {
   const app = await openPanel({ host: { handlers: gateway() } });
   await openModuleTab(app, "Chat");
   await app.press("label:Panel theme");
-  await app.press("label:Panel theme Glass");
+  expect(app.shows("id:Panel theme glass")).toBe(false);
+  await app.press("id:Panel theme dark");
   await app.press("label:Settings");
   await app.press("label:Settings page: Appearance");
-  await app.waitFor("text:Glass ✓");
-  for (const [id, title] of [["system", "System"], ["light", "Light"], ["dark", "Dark"], ["glass", "Glass"]]) {
-    await app.press(`label:Mode ${id}`);
+  await app.waitFor("text:Dark ✓");
+  for (const [id, title] of [["system", "System"], ["light", "Light"], ["dark", "Dark"]]) {
+    await app.press(`id:Scheme ${id}`);
     await app.press("label:Panel theme");
-    await app.waitFor(`label:Panel theme ${title}`);
+    await app.waitFor(`id:Panel theme ${id}`);
     expect(app.shows(`text:${title} ✓`)).toBe(true);
     await app.keyboard.press("Escape");
   }
@@ -5087,6 +5103,55 @@ test("Plugin Settings capability uses exact selectors and Core revisions", async
   expect(rpcCalls(app, "plugins.list")).toBe(3);
 });
 
+test("a capability switch shows its new value at once and rolls back when the write is refused", async () => {
+  const project = { ...settingsPlugin, selector: "p:fixture:manifest-id", scope_kind: "project" };
+  const item = {
+    id: `plugin:${project.selector}`, kind: "plugin", category: "plugins", label: "Fixture optimistic plugin",
+    origin: "test", aliases: [], configured_enabled: true, effective_enabled: true,
+    runtime_state: "available", editable: true, revision: "optimistic-1",
+  };
+  let refuse: (() => void) | undefined;
+  const host = gateway({
+    "plugins.list": () => ({ plugins: [settingsPlugin, project] }),
+    "capabilities.settings.list": () => ({ items: [item] }),
+  });
+  const app = await openPluginSettings({}, (call) => {
+    if (call.method !== "capabilities.settings.set") return host["aleph.rpc"](call);
+    return new Promise((resolve) => {
+      refuse = () => resolve({ error: { code: -32000, message: "Fixture write refused" } });
+    });
+  });
+  const control = "label:Fixture optimistic plugin";
+  await app.waitFor(control);
+  expect(app.accessibility(control)?.checked).toBe("true");
+  // The press settles only once the write answers, so it is not awaited here.
+  const pressing = app.press(control);
+  await app.waitUntil(() => refuse !== undefined);
+  expect(app.accessibility(control)?.checked).toBe("false");
+  refuse!();
+  await pressing;
+  await app.waitFor("Fixture write refused");
+  // The refusal is reported first; the switch returns once the owner has re-read.
+  await app.waitUntil(() => app.accessibility(control)?.checked === "true");
+});
+
+test("a settings page keeps its scroll offset across a module switch", async () => {
+  const app = await openPanel({ host: { handlers: gateway() }, storage: { [LAYOUT_KEY]: OVERVIEW_LAYOUT } });
+  await app.waitFor("Gateway: healthy");
+  await app.press("label:Settings");
+  const row = "label:Settings page: Policies";
+  await app.waitFor(row);
+  const before = app.layout(row)!.y;
+  await app.scroll(row, 240);
+  const scrolled = app.layout(row)!.y;
+  expect(scrolled).toBeLessThan(before);
+  await openModuleTab(app, "Dashboard");
+  await app.waitFor("Gateway: healthy");
+  await app.press("label:Settings");
+  await app.waitFor(row);
+  expect(Math.abs(app.layout(row)!.y - scrolled)).toBeLessThan(2);
+});
+
 test("Plugin Settings capability read failure is shared and never enables legacy writes", async () => {
   const app = await openPluginSettings({
     "plugins.list": () => ({ plugins: [settingsPlugin, { ...settingsPlugin, name: "another", selector: "g:another" }] }),
@@ -5510,9 +5575,9 @@ test("open appearance settings keep working after the gateway disconnects", asyn
   });
   await app.waitFor("Gateway disconnected");
   await app.press("label:Settings page: Appearance");
-  await app.press("label:Mode light");
+  await app.press("id:Scheme light");
   await app.waitFor("Light ✓");
-  expect(JSON.parse((await app.storage())[PREFS_KEY]).appearance.mode).toBe("light");
+  expect(JSON.parse((await app.storage())[PREFS_KEY]).appearance.scheme).toBe("light");
 });
 
 test("settings open while disconnected", async () => {
@@ -5524,12 +5589,12 @@ test("settings open while disconnected", async () => {
   await app.waitFor("Disconnected from Aleph");
   await app.press("label:Settings");
   await app.press("label:Settings page: Appearance");
-  await app.press("label:Accent ocean");
-  await app.waitFor("Ocean ✓");
-  await app.press("label:Corners sharp");
+  await app.press("id:Dark theme orionNebula");
+  await app.waitFor("Orion Nebula ✓");
+  await app.press("id:Corners sharp");
   await app.waitFor("Sharp ✓");
   const stored = JSON.parse((await app.storage())[PREFS_KEY]);
-  expect([stored.appearance.accent, stored.appearance.roundness]).toEqual(["ocean", "sharp"]);
+  expect([stored.appearance.dark, stored.appearance.roundness]).toEqual(["orionNebula", "sharp"]);
   await app.press("label:Back to Settings");
   await app.press("label:Settings page: Tab layout");
   await app.waitFor("Connect to Aleph to arrange the menu.");
@@ -5542,7 +5607,7 @@ test("Settings changes and restores the typing speed while disconnected", async 
   };
   const app = await openPanel({ host: { handlers }, storage: {
     [LAYOUT_KEY]: OVERVIEW_LAYOUT,
-    [PREFS_KEY]: JSON.stringify({ version: 1, appearance: { accent: "ocean" } }),
+    [PREFS_KEY]: JSON.stringify({ version: 1, appearance: { dark: "karmanLine" } }),
   } });
   await app.press("label:Settings");
   await app.press("label:Settings page: Behavior");
@@ -5553,7 +5618,7 @@ test("Settings changes and restores the typing speed while disconnected", async 
   await app.waitFor("400 characters/s");
   await app.waitUntil(() => JSON.parse(app.storage()[PREFS_KEY]).typingSpeed === 400);
   const stored = app.storage()[PREFS_KEY];
-  expect(JSON.parse(stored).appearance.accent).toBe("ocean");
+  expect(JSON.parse(stored).appearance.dark).toBe("karmanLine");
   expect(rpcCalls(app, "behavior_config.update")).toBe(0);
 
   const restarted = await openPanel({ host: { handlers }, storage: {
@@ -5566,36 +5631,62 @@ test("Settings changes and restores the typing speed while disconnected", async 
 });
 
 test("appearance survives a restart", async () => {
-  const stored = JSON.stringify({ version: 1, appearance: { mode: "dark", accent: "rose" } });
+  const stored = JSON.stringify({ version: 1, appearance: { scheme: "dark", dark: "lowOrbit", translucency: "clear" } });
   const app = await openPanel({ host: { handlers: gateway() }, storage: { [LAYOUT_KEY]: OVERVIEW_LAYOUT, [PREFS_KEY]: stored } });
   await app.waitFor("Gateway: healthy");
   await app.press("label:Settings");
   await app.press("label:Settings page: Appearance");
-  await app.waitFor("Rose ✓");
+  await app.waitFor("Low Orbit ✓");
   await app.waitFor("Dark ✓");
-  expect(app.shows("Mauve ✓")).toBe(false);
+  await app.waitFor("Clear ✓");
+  expect(app.shows("Andromeda ✓")).toBe(false);
 });
 
-test("appearance exposes a live preview and resets the six appearance axes together", async () => {
+test("appearance offers three light and seven dark altitude cards, and a chosen card repaints the ground", async () => {
+  const stored = JSON.stringify({ version: 1, appearance: { scheme: "dark" } });
+  const handlers = { ...gateway(), "aleph.windowTop": () => null };
+  const app = await openPanel({ host: { handlers }, storage: { [LAYOUT_KEY]: OVERVIEW_LAYOUT, [PREFS_KEY]: stored } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Appearance");
+  await app.waitFor("Andromeda ✓");
+  for (const id of ["sunrise", "cloudLine", "cruising"]) expect(app.shows(`id:Light theme ${id}`)).toBe(true);
+  for (const id of ["stratosphere", "karmanLine", "lowOrbit", "pleiades", "orionNebula", "andromeda", "edgeOfLight"]) {
+    expect(app.shows(`id:Dark theme ${id}`)).toBe(true);
+  }
+  expect(app.shows("id:Light theme stratosphere")).toBe(false);
+  expect(app.shows("1,344 ly")).toBe(true);
+  const ground = () => app.host.calls().filter((call) => call.name === "aleph.windowTop")
+    .map((call) => (call.data as { ground: number }).ground).at(-1);
+  await app.waitUntil(() => ground() !== undefined);
+  const andromeda = ground();
+  await app.press("id:Dark theme orionNebula");
+  await app.waitFor("Orion Nebula ✓");
+  await app.waitUntil(() => ground() !== andromeda);
+  expect(JSON.parse((await app.storage())[PREFS_KEY]).appearance.dark).toBe("orionNebula");
+});
+
+test("appearance exposes a live preview and resets every appearance axis together", async () => {
   const initial = { version: 1, appearance: {
-    mode: "dark", material: "liquid", accent: "rose", fontScale: "large", roundness: "round",
+    scheme: "dark", light: "sunrise", dark: "edgeOfLight", translucency: "clear", fontScale: "large", roundness: "round",
     density: "spacious", pixelCompanion: "off",
   }, typingSpeed: 400, diffViewMode: "split", keybindings: { "shell.quickOpen": "cleared" } };
   const options = { host: { handlers: gateway() }, storage: { [LAYOUT_KEY]: OVERVIEW_LAYOUT, [PREFS_KEY]: JSON.stringify(initial) } };
   const app = await openPanel(options);
   await app.press("label:Settings");
   await app.press("label:Settings page: Appearance");
-  await app.waitFor("id:swatch-liquid");
-  await app.waitFor("id:swatch-rose");
+  await app.waitFor("id:swatch-sunrise");
+  await app.waitFor("id:swatch-edgeOfLight");
+  await app.waitFor("Edge of Light ✓");
   await app.type("label:Sample input", "Hello");
   await app.press("label:Sample primary action");
   await app.waitFor("Sample saved");
   await app.press("label:Reset appearance");
-  await app.waitFor("Mauve ✓");
+  await app.waitFor("Andromeda ✓");
   const stored = (await app.storage())[PREFS_KEY];
   const result = JSON.parse(stored);
   expect(result.appearance).toEqual({
-    mode: "system", accent: "mauve", fontScale: "default", roundness: "default", density: "compact", pixelCompanion: "off",
+    scheme: "system", light: "cloudLine", dark: "andromeda", translucency: "frosted",
+    fontScale: "default", roundness: "default", density: "compact", pixelCompanion: "off",
   });
   expect(result.typingSpeed).toBe(400);
   expect(result.diffViewMode).toBe("split");
@@ -5603,7 +5694,7 @@ test("appearance exposes a live preview and resets the six appearance axes toget
   const restarted = await openPanel({ ...options, storage: { ...options.storage, [PREFS_KEY]: stored } });
   await restarted.press("label:Settings");
   await restarted.press("label:Settings page: Appearance");
-  await restarted.waitFor("Mauve ✓");
+  await restarted.waitFor("Andromeda ✓");
   await restarted.waitFor("Hide ✓");
   await restarted.waitFor("Split ✓");
 });
@@ -5613,7 +5704,7 @@ test("corrupt prefs are repaired on open", async () => {
   await app.waitFor("Gateway: healthy");
   const repaired = JSON.parse((await app.storage())[PREFS_KEY]);
   expect(repaired.version).toBe(1);
-  expect(repaired.appearance.accent).toBe("mauve");
+  expect(repaired.appearance).toMatchObject({ scheme: "system", light: "cloudLine", dark: "andromeda", translucency: "frosted" });
 });
 
 test("font size reaches the host", async () => {
@@ -5622,7 +5713,7 @@ test("font size reaches the host", async () => {
   await app.waitFor("Gateway: healthy");
   await app.press("label:Settings");
   await app.press("label:Settings page: Appearance");
-  await app.press("label:Text size large");
+  await app.press("id:Text size large");
   const fontCalls = () => app.host.calls().filter((call) => call.name === "aleph.fontScale");
   await app.waitUntil(() => fontCalls().at(-1)?.data === 1.25);
   expect(app.shows("Not supported here")).toBe(false);
@@ -5698,7 +5789,7 @@ test("Network settings show live nodes and enrollment on a narrow viewport", asy
   expect(app.enabled("label:Copy join command")).toBe(false);
   await app.type("label:Cluster center address", "wss://worker.example.test/cluster");
   await app.waitFor("aleph-server node --center='wss://worker.example.test/cluster' --name='GPU '\\''研发'\\'''" );
-  await app.press("label:Command format powershell");
+  await app.press("id:Command format powershell");
   await app.waitFor("aleph-server node --center='wss://worker.example.test/cluster' --name='GPU ''研发'''" );
   node = { ...node, status: "online", last_seen_at: Math.floor(Date.now() / 1000) };
   await app.host.send("aleph.event", { topic: "node.connected", data: {} });
@@ -8831,6 +8922,71 @@ test("Teams writes a rejection reason only after confirmation and retains it on 
   expect(calls[1]).toEqual(calls[0]);
 });
 
+test("dialog footer: Escape cancels, Enter confirms once, and Enter in a comment types a newline", async () => {
+  const tasks = [
+    { id: "task-1", subject: "Ship notes", status: "pending" },
+    { id: "task-2", subject: "Review notes", status: "waiting_review" },
+  ];
+  const handlers = gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([TEAMS_TAB]),
+    "teams.list": () => ({ teams: [{ id: "team-1", name: "Release" }] }),
+    "teams.list_tasks": () => ({ observation: { status: "snapshot", cursor: "cut", truncated: false, tasks } }),
+    "teams.update_task": (params) => {
+      tasks[0].status = String((params as { status: string }).status);
+      return { status: tasks[0].status };
+    },
+    "teams.workflow.reject_step": () => ({ status: "failed" }),
+  });
+  const app = await openPanel({ width: 390, host: { handlers } });
+  await openModuleTab(app, "Teams");
+  await app.press("label:Open team Release");
+  await app.waitFor("label:Open task Ship notes");
+  await app.press("label:Open task Ship notes");
+
+  await app.press("Cancel task");
+  await app.waitFor("Keep task status");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("Keep task status"));
+  expect(rpcCalls(app, "teams.update_task")).toBe(0);
+
+  await app.press("Cancel task");
+  await app.waitFor("Keep task status");
+  await app.keyboard.press("enter");
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => rpcCalls(app, "teams.update_task") > 0);
+  await app.waitUntil(() => !app.shows("Keep task status"));
+  const updates = rpcParams(app, "teams.update_task");
+  expect(updates).toHaveLength(1);
+  expect(updates[0]).toMatchObject({ task_id: "task-1", status: "cancelled" });
+
+  await app.press("Back to tasks");
+  await app.press("label:Open task Review notes");
+  await app.press("Reject task");
+  await app.type("label:Review comment", "Missing revision");
+  await app.keyboard.press("enter");
+  expect(app.shows("Keep task status")).toBe(true);
+  expect(rpcCalls(app, "teams.workflow.reject_step")).toBe(0);
+});
+
+test("a danger dialog focuses Cancel, so Enter keeps the current state", async () => {
+  const tasks = [{ id: "task-2", subject: "Review notes", status: "waiting_review" }];
+  const handlers = gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([TEAMS_TAB]),
+    "teams.list": () => ({ teams: [{ id: "team-1", name: "Release" }] }),
+    "teams.list_tasks": () => ({ observation: { status: "snapshot", cursor: "cut", truncated: false, tasks } }),
+    "teams.workflow.reject_step": () => ({ status: "failed" }),
+  });
+  const app = await openPanel({ width: 390, host: { handlers } });
+  await openModuleTab(app, "Teams");
+  await app.press("label:Open team Release");
+  await app.press("label:Open task Review notes");
+  await app.press("Reject task");
+  await app.waitFor("Keep task status");
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => !app.shows("Keep task status"));
+  expect(rpcCalls(app, "teams.workflow.reject_step")).toBe(0);
+});
+
 test("Teams renames the selected team and reads back the canonical name", async () => {
   let name = "Release";
   let loseReply = true;
@@ -9191,6 +9347,43 @@ test("Task activity reuses a comment submission key and discards prior details o
 function nebulaSnapshot(declarations: unknown[]) {
   return { revision: 4, declarations, project_context: { project_id: null, generation: 0 } };
 }
+
+test("desktop Memory keeps the workbench tab switcher at the bottom", async () => {
+  const agents = [
+    { id: "main", name: "Main Agent", is_default: true },
+    ...Array.from({ length: 32 }, (_, index) => ({ id: `agent-${index}`, name: `Memory Agent ${index}` })),
+  ];
+  const app = await openPanel({ host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([NEBULA_TAB]),
+    "agents.list": () => ({ agents }),
+    "graph.query": () => ({ nodes: [], edges: [] }),
+    "memory.listFacts": () => ({ facts: [], total: 0 }),
+  }) } });
+  const switcher = "label:Chat tools and pages";
+  const switcherY = () => app.layout(switcher)!.y;
+  await openModuleTab(app, "Chat");
+  await app.waitFor(switcher);
+  const bottom = switcherY();
+
+  await openModuleTab(app, "Memory Nebula");
+  await app.waitFor("label:Choose Agent: Main Agent");
+  expect(switcherY()).toBe(bottom);
+  await app.press("label:Browse notes");
+  expect(switcherY()).toBe(bottom);
+
+  await app.press("label:Choose Agent: Main Agent");
+  const agent = "label:Memory Agent 0";
+  await app.waitFor(agent);
+  expect(switcherY()).toBe(bottom);
+  const agentY = app.layout(agent)!.y;
+  await app.scroll(agent, 240);
+  await app.waitUntil(() => app.layout(agent)!.y < agentY);
+  expect(switcherY()).toBe(bottom);
+
+  await app.press(switcher);
+  await app.press("label:More: Chat");
+  await app.waitFor("label:Start new conversation");
+});
 
 test("Nebula shows scoped search and first-visit details", async () => {
   const node = { id: "concept/lab", path: "concept/lab", tags: [], agent_id: "main", name: "Lab note", category: "concept", link_count: 0 };
@@ -13234,6 +13427,17 @@ test("desktop composer exports and confirms clearing history without losing its 
   expect(rpcParams(app, "chat.clear")).toEqual([{ session_key: "s-1" }]);
   await app.press("Send");
   expect(rpcParams(app, "chat.send")[0]).toMatchObject({ session_key: "s-1", message: "Keep this draft" });
+});
+
+test("panel actions are 28 px tall on the desktop and 44 px under touch layout", async () => {
+  for (const [options, height] of [[{}, 28], [{ platform: "web", width: 390 }, 44]] as const) {
+    const app = await openChat(chatGateway().handlers, options);
+    await app.press("label:Conversation actions");
+    await app.press("label:Clear conversation history");
+    await app.waitFor("Confirm clear");
+    expect(app.layout("id:clear-conversation-confirm")?.height).toBe(height);
+    expect(app.layout("id:clear-conversation-cancel")?.height).toBe(height);
+  }
 });
 
 test("desktop composer opens projects from the single working-directory control", async () => {

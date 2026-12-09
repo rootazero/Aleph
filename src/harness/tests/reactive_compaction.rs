@@ -568,6 +568,89 @@ fn assistant_message_event(text: &str) -> SessionEvent {
 // Tests
 // ---------------------------------------------------------------------------
 
+#[tokio::test]
+async fn unchanged_think_reuses_one_full_measurement() {
+    let session = MockSession::new(vec![
+        turn_started_event(),
+        user_message_event("steady prompt"),
+    ]);
+    let llm = PlainTextProvider::new("answer");
+    let mut deps = build_deps(session, llm.clone(), None);
+    let config = budget_config();
+    let budget = Arc::new(Mutex::new(ContextBudget::new(&config)));
+    deps.context_budget = Some(budget.clone());
+    deps.context_fabric = Some(Arc::new(
+        crate::context::fabric::ContextFabric::builder(Arc::new(tokio::sync::RwLock::new(
+            crate::extension::registry::PluginRegistry::new(),
+        )))
+        .native_pipeline(crate::context::budget::preflight::default_pipeline(
+            &config,
+            llm.as_ref(),
+        ))
+        .build(),
+    ));
+
+    let state = AgentHarness::new(deps)
+        .run_turn(&sample_session_id(), &mut NoopHarnessCallback)
+        .await
+        .expect("calm turn should send a request");
+    assert_eq!(state, TurnState::Done);
+    assert_eq!(llm.call_count(), 1);
+    assert_eq!(budget.lock().await.measurement_count(), 1);
+}
+
+#[tokio::test]
+async fn cancelling_from_after_preflight_skips_the_provider_and_budget_publication() {
+    use crate::context::fabric::runtime_task3_tests::{descriptor, handler, registry_for};
+    use crate::context::fabric::{
+        AuthenticatedCaller, ContextCapabilityMode, ContextFabric, ContextLifecycleEvent,
+        ContextPhase,
+    };
+    use crate::harness::HarnessError;
+    use tokio_util::sync::CancellationToken;
+
+    let session_id = sample_session_id();
+    let caller = AuthenticatedCaller::from_host_boundary(session_id.to_key_string()).unwrap();
+    let mut observer = descriptor(
+        "cancel",
+        ContextPhase::Lifecycle,
+        ContextCapabilityMode::Observer,
+    );
+    observer.lifecycle = vec![ContextLifecycleEvent::AfterPreflight];
+    let cancel = CancellationToken::new();
+    let observer_token = cancel.clone();
+    let fabric = ContextFabric::builder(registry_for(&caller, vec![("probe", observer)]))
+        .handler(
+            "probe:cancel",
+            handler(move |_| {
+                observer_token.cancel();
+                Err("cancelled at end of preflight".into())
+            }),
+        )
+        .build();
+    let session = MockSession::new(vec![turn_started_event(), user_message_event("cancel")]);
+    let llm = PlainTextProvider::new("answer");
+    let mut deps = build_deps(session, llm.clone(), None);
+    let budget = Arc::new(Mutex::new(ContextBudget::new(&budget_config())));
+    deps.context_budget = Some(budget.clone());
+    deps.context_fabric = Some(Arc::new(fabric));
+
+    let result = AgentHarness::new(deps)
+        .run_turn_internal(
+            &session_id,
+            &mut NoopHarnessCallback,
+            0,
+            0,
+            &mut std::collections::VecDeque::new(),
+            &cancel,
+        )
+        .await;
+    assert!(cancel.is_cancelled());
+    assert!(matches!(result, Err(HarnessError::Cancelled)));
+    assert_eq!(llm.call_count(), 0);
+    assert!(budget.lock().await.last_pressure().is_none());
+}
+
 /// Happy path: provider returns `prompt_too_long` once, then succeeds.
 /// The harness consults the classifier, runs the compactor, and retries
 /// once. The user sees a clean completion. The rescue counter advances

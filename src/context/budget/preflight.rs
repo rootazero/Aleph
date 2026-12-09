@@ -250,6 +250,10 @@ impl PreflightPipeline {
         total_freed
     }
 
+    pub(crate) fn below_preventive_band(&self, pressure: &ContextPressure) -> bool {
+        pressure.ratio < self.min_pressure_ratio
+    }
+
     /// Editable external prefix uses the same stepped boundary as native stages.
     pub(crate) fn external_cut(
         &self,
@@ -257,7 +261,7 @@ impl PreflightPipeline {
         pressure: &ContextPressure,
         fresh_tail: usize,
     ) -> usize {
-        if pressure.ratio < self.min_pressure_ratio {
+        if self.below_preventive_band(pressure) {
             return 0;
         }
         let tail = if pressure.ratio >= self.flush_ratio {
@@ -284,7 +288,7 @@ impl PreflightPipeline {
         candidate: Vec<UnifiedMessage>,
         pressure: &ContextPressure,
     ) -> Option<Vec<UnifiedMessage>> {
-        if pressure.ratio < self.min_pressure_ratio {
+        if self.below_preventive_band(pressure) {
             return None;
         }
         let before_tokens = crate::context::budget::pressure::estimate_tokens_aware(
@@ -338,7 +342,7 @@ impl PreflightPipeline {
         // image stripping) permanently shed context the model may still want,
         // so paying that cost on a near-empty conversation is pure loss — the
         // budget sensor still escalates to LLM compaction at the warning line.
-        if pressure.ratio < self.min_pressure_ratio {
+        if self.below_preventive_band(pressure) {
             tracing::debug!(
                 target: "preflight_pipeline",
                 ratio = pressure.ratio,

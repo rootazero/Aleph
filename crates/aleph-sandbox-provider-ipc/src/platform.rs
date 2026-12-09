@@ -32,6 +32,7 @@ pub fn sandbox_platform() -> &'static str {
 
 pub fn native_available() -> bool {
     match std::env::consts::OS {
+        #[cfg(target_os = "linux")]
         "linux" => find_bwrap().is_some(),
         "macos" => std::path::Path::new("/usr/bin/sandbox-exec").is_file(),
         "windows" => true,
@@ -39,6 +40,7 @@ pub fn native_available() -> bool {
     }
 }
 
+#[cfg(target_os = "linux")]
 pub fn find_bwrap() -> Option<std::path::PathBuf> {
     use std::path::PathBuf;
     ["/usr/bin/bwrap", "/usr/local/bin/bwrap"]
@@ -50,7 +52,7 @@ pub fn find_bwrap() -> Option<std::path::PathBuf> {
                 .flat_map(std::env::split_paths)
                 .map(|path| path.join("bwrap")),
         )
-        .find(|path| path.is_file())
+        .find_map(|path| super::linux_preflight::trusted_executable(&path).ok())
 }
 
 pub fn denial_signatures() -> &'static [&'static str] {

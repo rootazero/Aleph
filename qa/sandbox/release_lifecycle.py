@@ -14,6 +14,9 @@ import time
 
 
 MARKER = "sandbox-provider-native-receipt"
+SEATBELT_READ_MARKER = "seatbelt-workspace-read"
+SEATBELT_WRITE_MARKER = "seatbelt-workspace-write"
+SEATBELT_DENY_MARKER = "seatbelt-deny-fixture"
 
 
 def sha256(path):
@@ -74,9 +77,10 @@ def installed_provider(server):
     return root / revision / f"aleph-sandbox-provider{server.suffix}"
 
 
-def run_case(server, work, name, enabled, options, *, terminate=None, provider=None):
+def run_case(server, work, name, enabled, options, *, terminate=None, provider=None,
+             sandbox_settings=""):
     config = work / f"{name}.toml"
-    config.write_text(f"[sandbox]\nenabled = {str(enabled).lower()}\n", encoding="utf-8")
+    config.write_text(f"[sandbox]\nenabled = {str(enabled).lower()}\n{sandbox_settings}", encoding="utf-8")
     env = {**os.environ, "ALEPH_HOME": str(work / "aleph")}
     command = [str(server), "--config", str(config), "sandbox-debug", *options]
     stdout_path = work / f"{name}.stdout"
@@ -137,6 +141,64 @@ def run_case(server, work, name, enabled, options, *, terminate=None, provider=N
     }
 
 
+def macos_policy_cases(server, work):
+    workspace = work.resolve(strict=True)
+    readable = workspace / "seatbelt-readable-fixture.txt"
+    written = workspace / "seatbelt-written-fixture.txt"
+    denied = workspace / "seatbelt-denied-fixture.txt"
+    readable.write_text(SEATBELT_READ_MARKER + "\n", encoding="utf-8")
+    denied.write_text(SEATBELT_DENY_MARKER + "\n", encoding="utf-8")
+
+    def run_policy_case(name, script, arguments, sandbox_settings=""):
+        pid_file = workspace / f"{name}.pid"
+        case = run_case(server, workspace, name, True, [
+            "--network", "none", "--fs-read", str(workspace), "--fs-write", str(workspace), "--",
+            "/bin/sh", "-c", 'export LC_ALL=C; printf \'%s\\n\' "$$" > "$0" && sleep 1 && ' + script,
+            str(pid_file), *arguments,
+        ], sandbox_settings=sandbox_settings)
+        case["target_pid"] = int(pid_file.read_text(encoding="utf-8")) if pid_file.is_file() else None
+        case["target_present_after_completion"] = None
+        if case["target_pid"] is not None:
+            assert case["target_pid"] > 0, case
+            try:
+                os.kill(case["target_pid"], 0)
+            except ProcessLookupError:
+                case["target_present_after_completion"] = False
+            else:
+                case["target_present_after_completion"] = True
+        return case
+
+    allowed = run_policy_case(
+        "seatbelt-workspace-read-write", '/bin/cat "$1" && printf \'%s\\n\' "$2" > "$3"',
+        [str(readable), SEATBELT_WRITE_MARKER, str(written)],
+    )
+    control = run_policy_case("seatbelt-deny-control", '/bin/cat "$1"', [str(denied)])
+    blocked = run_policy_case(
+        "seatbelt-configured-deny", '/bin/cat "$1"', [str(denied)],
+        sandbox_settings='deny_read_globs = ["**/seatbelt-denied-fixture.txt"]\n',
+    )
+    return {
+        "workspace_path": str(workspace),
+        "workspace_read_write": allowed,
+        "written_contents": written.read_text(encoding="utf-8") if written.is_file() else None,
+        "deny_control": control,
+        "configured_deny": blocked,
+        "denied_fixture_contents": denied.read_text(encoding="utf-8"),
+    }
+
+
+def child_stdout(case):
+    # The debug CLI echoes argv before the output section; only captured child
+    # stdout can demonstrate a successful read of a fixture.
+    return case["stdout"].partition("--- stdout ---\n")[2].partition("--- stderr ---\n")[0]
+
+
+def validate_provider_cleanup(case, provider):
+    children = case["provider_processes"]
+    assert len(children) == 1 and not case["remaining_provider_pids"], case
+    assert children[0]["image"] and provider.samefile(children[0]["image"]), children
+
+
 def validate(receipt, provider):
     cold = receipt["summary"]
     assert cold["exit"] == 0 and not cold["provider_processes"], cold
@@ -149,6 +211,25 @@ def validate(receipt, provider):
         disabled = receipt["disabled"]
         assert disabled["exit"] != 0 and "disabled" in disabled["stderr"].lower(), disabled
         assert not disabled["provider_processes"], disabled
+    if "macos_policy" in receipt:
+        policy = receipt["macos_policy"]
+        assert receipt["platform"] == "darwin" and Path(policy["workspace_path"]).is_absolute(), policy
+        allowed = policy["workspace_read_write"]
+        assert allowed["exit"] == 0, allowed
+        assert child_stdout(allowed).splitlines() == [SEATBELT_READ_MARKER], allowed
+        assert policy["written_contents"] == SEATBELT_WRITE_MARKER + "\n", policy
+        control = policy["deny_control"]
+        assert control["exit"] == 0, control
+        assert child_stdout(control).splitlines() == [SEATBELT_DENY_MARKER], control
+        blocked = policy["configured_deny"]
+        assert blocked["exit"] != 0 and "exit_code: Some(" in blocked["stdout"], blocked
+        assert not child_stdout(blocked).strip(), blocked
+        assert "operation not permitted" in blocked["stdout"].lower(), blocked
+        assert policy["denied_fixture_contents"] == SEATBELT_DENY_MARKER + "\n", policy
+        for case in (allowed, control, blocked):
+            assert isinstance(case["target_pid"], int) and case["target_pid"] > 0, case
+            assert case["target_present_after_completion"] is False, case
+            validate_provider_cleanup(case, provider)
     for target in ("core", "provider"):
         if f"{target}_crash" not in receipt:
             continue
@@ -195,6 +276,8 @@ def main():
             options = ["--network", "all", "--", *shell_command()]
             receipt["native"] = run_case(server, work, "native", True, options)
             receipt["disabled"] = run_case(server, work, "disabled", False, options)
+            if sys.platform == "darwin":
+                receipt["macos_policy"] = macos_policy_cases(server, work)
         for target, enabled in (("core", args.crash_core), ("provider", args.crash_provider)):
             if enabled:
                 options = ["--network", "all", "--", *shell_command(hold_seconds=15)]

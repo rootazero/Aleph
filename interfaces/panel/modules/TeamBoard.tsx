@@ -1,5 +1,5 @@
 import { cleanup, computed, Scroll, signal, Text, View, type GestureResponderEvent, type ScrollRef, type ViewRef } from "nsh";
-import { PanelAction, PanelInput, PANEL_CARD, PANEL_CHOICE } from "../shell/panelLook";
+import { PanelAction, panelCard, PanelEmpty, PanelInput, PanelMeta } from "../ui";
 import { BOARD_COLUMNS, TASK_ACTIONS, dispatcherManaged, primaryTaskActions, taskActions, taskColumn, taskStatusLabel, type BoardColumn, type TaskAction, type TeamTask } from "./teamTasks";
 
 const priorities = new Map<string, { label: [string, string]; accent: string; pill: string }>([
@@ -8,6 +8,10 @@ const priorities = new Map<string, { label: [string, string]; accent: string; pi
   ["medium", { label: ["Medium", "中"], accent: "bg-primary", pill: "bg-primary/10 text-primary" }],
   ["low", { label: ["Low", "低"], accent: "bg-muted-foreground", pill: "bg-muted text-muted-foreground" }],
 ]);
+
+// A status filter: raised and ringed when chosen, like `PanelSegmented`,
+// which cannot hold the live counts or the press-again-to-clear toggle.
+const FILTER_CHOICE = "border-border selected:border-primary selected:bg-(--pane-raised)";
 
 function ownerInitials(owner: string) {
   const parts = owner.match(/[\p{L}\p{N}]+/gu) ?? [];
@@ -104,7 +108,7 @@ export function TeamBoard(props: {
     <Each of={grouped().get(column) ?? []} key={(task) => task.id}>{(task) => {
       const priority = () => priorities.get(task().priority ?? "");
       const dependencyCount = () => task().dependency_count ?? task().dependencies?.length ?? 0;
-      return <View class={`${PANEL_CARD} relative gap-1 p-2 pl-3 ${dragging() === task().id ? "opacity-60" : ""}`}>
+      return <View class={`${panelCard()} relative gap-1 p-2 pl-3 ${dragging() === task().id ? "opacity-60" : ""}`}>
         <If when={priority()}>{(level) => <View accessibilityElementsHidden={true}
           class={`absolute bottom-2 left-0 top-2 w-1 rounded-r ${level().accent}`} />}</If>
         <View class="flex-row items-center gap-1">
@@ -145,9 +149,7 @@ export function TeamBoard(props: {
         </View>
         <View class="flex-row flex-wrap gap-1">
           <Each of={primaryTaskActions(task())} key={(action) => action}>{(action) => <PanelAction disabled={props.busy}
-            accessibilityDescription={task().subject} onPress={() => props.onAction(task().id, action())}>
-            <Text class="text-xs">{TASK_ACTIONS[action()][props.chinese() ? "zh" : "en"]}</Text>
-          </PanelAction>}</Each>
+            accessibilityDescription={task().subject} onPress={() => props.onAction(task().id, action())} label={TASK_ACTIONS[action()][props.chinese() ? "zh" : "en"]} />}</Each>
         </View>
       </View>;
     }}</Each>
@@ -157,23 +159,24 @@ export function TeamBoard(props: {
     <PanelInput value={query()} accessibilityLabel={t("Search tasks", "搜索任务")}
       placeholder={t("Search tasks", "搜索任务")} onChange={({ value }) => query.set(value)} />
     <View class="shrink-0 flex-row flex-wrap gap-1">
-      <PanelAction class={PANEL_CHOICE} selected={filter() === null} onPress={() => filter.set(null)}><Text>{t("All statuses", "全部状态")}</Text></PanelAction>
-      <Each of={BOARD_COLUMNS} key={([key]) => key}>{(column) => <PanelAction class={PANEL_CHOICE} selected={filter() === column()[0]}
+      <PanelAction tone="quiet" class={FILTER_CHOICE} selected={filter() === null} onPress={() => filter.set(null)}
+        label={t("All statuses", "全部状态")} />
+      <Each of={BOARD_COLUMNS} key={([key]) => key}>{(column) => <PanelAction tone="quiet" class={FILTER_CHOICE} selected={filter() === column()[0]}
         onPress={() => filter.set(filter() === column()[0] ? null : column()[0])}>
-        <Text class="text-xs">{column()[props.chinese() ? 2 : 1]} · {grouped().get(column()[0])?.length ?? 0}</Text>
+        <Text class="text-sm tabular-nums text-foreground">{column()[props.chinese() ? 2 : 1]} · {grouped().get(column()[0])?.length ?? 0}</Text>
       </PanelAction>}</Each>
     </View>
-    <If when={!grouped().size}><Text class="text-muted-foreground">{query().trim() ? t("No matching tasks", "没有匹配的任务") : t("No tasks", "暂无任务")}</Text></If>
+    <If when={!grouped().size}><PanelEmpty text={query().trim() ? t("No matching tasks", "没有匹配的任务") : t("No tasks", "暂无任务")} /></If>
     <Scroll ref={(ref) => { viewport = ref; }} horizontal={props.wide} scrollbar class="min-h-0 flex-1" testID="team-board"
       onLayout={({ bounds }) => viewportHeight.set(bounds.size.height)} onScroll={({ offset }) => { scrollX = offset.x; }}>
       <View class={props.wide ? "flex-row items-stretch gap-2 pr-2" : "gap-2"} style={props.wide && viewportHeight() !== null ? { height: viewportHeight()! } : undefined}>
         <Each of={visibleColumns()} key={([key]) => key}>{(column) => <View
           ref={(ref) => { columns.set(column()[0], ref); }} testID={`team-column-${column()[0]}`}
-          class={`${PANEL_CARD} ${props.wide ? "w-52 shrink-0" : "w-full"} gap-2 bg-muted/40 p-2 ${dropTargets().includes(column()[0]) ? "border-primary" : ""}`}>
+          class={`${panelCard()} ${props.wide ? "w-52 shrink-0" : "w-full"} gap-2 bg-muted/40 p-2 ${dropTargets().includes(column()[0]) ? "border-primary" : ""}`}>
           <View class="flex-row items-center gap-2 p-1">
             <View class={`h-2 w-2 rounded-full ${column()[3]}`} />
             <Text class="flex-1 text-sm font-semibold text-foreground">{column()[props.chinese() ? 2 : 1]}</Text>
-            <Text class="text-xs text-muted-foreground">{grouped().get(column()[0])?.length ?? 0}</Text>
+            <PanelMeta numeric>{String(grouped().get(column()[0])?.length ?? 0)}</PanelMeta>
           </View>
           <If when={props.wide} else={cardRows(column()[0])}>
             <Scroll class="min-h-0 flex-1" scrollbar>{cardRows(column()[0])}</Scroll>

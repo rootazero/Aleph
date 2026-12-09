@@ -5,7 +5,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::phases::{PhaseGate, TurnPhase};
 use super::AgentHarness;
-use crate::context::budget::pressure::estimate_tokens_aware;
+use crate::context::budget::{pressure::estimate_tokens_aware, LoopDirective};
+use crate::context::compact::directive::{self, DirectiveOutcome};
 use crate::context::compact::rescue::{self, RescueCx, RescueHost};
 use crate::guardrails::SessionInputScreen;
 use crate::harness::callback::HarnessCallback;
@@ -674,7 +675,7 @@ impl AgentHarness {
             0
         };
 
-        crate::context::compact::directive::preflight(
+        let prepared_budget = directive::prepare_turn(
             self.deps.context_fabric.as_deref(),
             self.deps.context_budget.as_ref(),
             &mut messages,
@@ -694,23 +695,15 @@ impl AgentHarness {
             ))),
         })?;
 
-        // 2b. Task-10 budget check: evaluate context pressure before issuing
-        // the LLM call. The sensor sees the real system prompt and tool-schema
-        // overhead, so compaction directives fire on the true context size,
-        // not just message tokens.
-        let budget_directive = if let Some(budget) = self.deps.context_budget.as_ref() {
-            let mut guard = budget.lock().await;
-            Some(guard.before_turn(&messages, system_prompt, budget_tool_tokens))
-        } else {
-            None
-        };
-
-        // 2c. Apply the compaction directive (CompactAndContinue / CompactToFit /
-        // SplitSession) via the context layer's single dispatch entry. Mechanical
-        // delegation (R10): all compaction policy lives in `context::compact`.
-        if let Some(directive) = budget_directive.as_ref() {
-            match crate::context::compact::directive::apply_budget_directive(
-                directive,
+        // Applying a directive can rewrite the prompt. Reuse the estimate only
+        // when the directive is Continue and no subsequent hint changes it.
+        let mut measurement = None;
+        if let Some((budget_directive, measured)) = prepared_budget {
+            if budget_directive == LoopDirective::Continue {
+                measurement = Some(measured);
+            }
+            match directive::apply_budget_directive(
+                &budget_directive,
                 self.deps.context_compactor.as_deref(),
                 self.deps.context_fabric.as_deref(),
                 self.deps.context_budget.as_ref(),
@@ -727,16 +720,14 @@ impl AgentHarness {
             )
             .await
             {
-                crate::context::compact::directive::DirectiveOutcome::Cancelled => {
-                    return Err(HarnessError::Cancelled)
-                }
-                crate::context::compact::directive::DirectiveOutcome::SplitTo(child) => {
+                DirectiveOutcome::Cancelled => return Err(HarnessError::Cancelled),
+                DirectiveOutcome::SplitTo(child) => {
                     return Ok(TurnStep {
                         split_child: Some(child),
                         ..TurnStep::cont(0)
                     });
                 }
-                crate::context::compact::directive::DirectiveOutcome::FellThrough => {}
+                DirectiveOutcome::FellThrough => {}
             }
         }
 
@@ -751,6 +742,7 @@ impl AgentHarness {
         let hint_cap = self.deps.max_iterations.filter(|cap| *cap > 0);
         if hint_cap.is_some_and(|cap| iterations.saturating_add(1) >= cap) {
             messages.push(UnifiedMessage::user(MAX_STEPS_HINT));
+            measurement = None;
             transient_tail += 1;
             tracing::debug!(iterations, ?hint_cap, "max-steps hint injected (G1)");
         }
@@ -773,9 +765,13 @@ impl AgentHarness {
         if let Some(budget) = self.deps.context_budget.as_ref() {
             let nudge = {
                 let guard = budget.lock().await;
-                let used_tokens = guard
-                    .peek_pressure(&messages, system_prompt, budget_tool_tokens)
-                    .used_tokens as u64;
+                let measured = guard.reuse_measurement(
+                    measurement,
+                    &messages,
+                    system_prompt,
+                    budget_tool_tokens,
+                );
+                let used_tokens = guard.pressure_from(&measured).used_tokens as u64;
                 let breaker_engaged = guard.ineffective_compaction_streak() > 0;
                 let threshold = guard.fold_nudge_growth_tokens();
                 let ratio = guard.token_estimate_ratio();

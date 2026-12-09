@@ -1,6 +1,6 @@
 import { cleanup, signal, Text, View } from "nsh";
-import { Button, Input } from "nsh/base";
 import { type PanelSdk, RESOURCE_NOT_FOUND, RpcError } from "../shell/sdk";
+import { PanelAction, PanelDialog, PanelInput, PanelRow, PanelStatus } from "../ui";
 
 type Props = {
   chinese: () => boolean;
@@ -55,28 +55,28 @@ export function ProjectWorkspaceSettings(props: Props) {
 
   return (
     <View class="gap-3">
-      <Text class="font-semibold text-foreground">{copy("项目工作区设置", "Project workspace settings")}</Text>
-      <Text class="text-muted-foreground">{props.workspacePath ?? copy("未绑定工作区", "No workspace bound")}</Text>
-      <If when={error()}>{(message) => <Text class="text-destructive">{message()}</Text>}</If>
-      <If when={removing()} else={
-        <View class="gap-2">
-          <Input accessibilityLabel={copy("网关文件夹路径", "Gateway folder path")}
-            placeholder={copy("网关上的文件夹绝对路径", "Absolute folder path on the Gateway")}
-            value={draft()} readonly={busy()} onChange={({ value }) => draft.set(value)} />
-          <View class="flex-row flex-wrap gap-2">
-            <Button disabled={busy() || !draft().trim() || draft().trim() === props.workspacePath}
-              onPress={() => void save(draft().trim())}><Text>{copy("保存工作区文件夹", "Save workspace folder")}</Text></Button>
-            <If when={props.workspacePath}>
-              <Button disabled={busy()} onPress={() => removing.set(true)}><Text>{copy("解除工作区文件夹绑定", "Unbind workspace folder")}</Text></Button>
-            </If>
-          </View>
-        </View>
-      }>
-        <Text class="text-muted-foreground">{copy("此项目之后的运行将使用智能体的默认工作区。", "Future runs in this project will use the Agent’s default workspace.")}</Text>
-        <View class="flex-row flex-wrap gap-2">
-          <Button disabled={busy()} onPress={() => void save(null)}><Text>{copy("确认解绑", "Confirm unbind")}</Text></Button>
-          <Button disabled={busy()} onPress={() => removing.set(false)}><Text>{copy("取消解绑", "Cancel unbind")}</Text></Button>
-        </View>
+      <Text class="text-sm font-semibold text-foreground">{copy("项目工作区设置", "Project workspace settings")}</Text>
+      <Text class="text-sm text-muted-foreground">{props.workspacePath ?? copy("未绑定工作区", "No workspace bound")}</Text>
+      <If when={error()}>{(message) => <PanelStatus error message={message()} />}</If>
+      <View class="gap-2">
+        <PanelInput accessibilityLabel={copy("网关文件夹路径", "Gateway folder path")}
+          placeholder={copy("网关上的文件夹绝对路径", "Absolute folder path on the Gateway")}
+          value={draft()} readonly={busy() || removing()} onChange={({ value }) => draft.set(value)} />
+        <PanelRow>
+          <PanelAction tone="primary" disabled={busy() || removing() || !draft().trim() || draft().trim() === props.workspacePath}
+            onPress={() => void save(draft().trim())} label={copy("保存工作区文件夹", "Save workspace folder")} />
+          <If when={props.workspacePath}>
+            <PanelAction tone="danger" disabled={busy() || removing()} onPress={() => removing.set(true)}
+              label={copy("解除工作区文件夹绑定", "Unbind workspace folder")} />
+          </If>
+        </PanelRow>
+      </View>
+      <If when={removing()}>
+        <PanelDialog title={copy("解除工作区文件夹绑定", "Unbind workspace folder")}
+          cancel={{ label: copy("取消解绑", "Cancel unbind"), run: () => removing.set(false) }}
+          confirm={{ label: copy("确认解绑", "Confirm unbind"), tone: "danger", disabled: busy(), run: () => save(null) }}>
+          <Text class="text-sm text-muted-foreground">{copy("此项目之后的运行将使用智能体的默认工作区。", "Future runs in this project will use the Agent’s default workspace.")}</Text>
+        </PanelDialog>
       </If>
     </View>
   );

@@ -31,20 +31,32 @@ Applied at tool-execution time, before anything reaches the history.
 Each tool declares an optional per-result size limit
 (`ToolDefinition.max_result_tokens`, falling back to the global default).
 
-When a result exceeds it, `tool_output::hygiene::clean_result_value` first
-cleans the tool's **structured value** field-wise — ANSI strip, then
-content-type reduction (`structured/`), then error/path distillation. This has
-to happen before the value is flattened: `Value::to_string()` escapes every
-newline and collapses the result onto one line, which blinds both
-content-aware cleaners (see the ⚠️ note in the root `CLAUDE.md`).
+When a result exceeds it, `src/tool_output/ingress.rs::clean_for_ingress_of`
+cleans the structured value before flattening. It strips terminal escapes,
+reduces recognized content, and distills repetitive errors or paths. This
+keeps line boundaries available to the cleaners.
 
-`apply_result_budget` then persists the **untouched original** to the
-`ToolResultStore` (on-disk + FTS-indexed via `ContentIndex`) and puts the
-reduced signal inline above a `[Full output persisted]` marker, so the model
-sees the failing test / compile error immediately and can still `ctx_search`
-the dropped detail. Output the router could not classify keeps the older
-marker-only shape — with no idea what the signal is, a head/tail slice would
-just be a guess.
+`apply_result_budget` can store the original in `ToolResultStore` and index it
+with `ContentIndex`. A successful index and callable `ctx_search` enable
+scoped recovery. The fallback names `file_read` only when the file passes its
+path and format checks. A complete marker identifies the blob for authorized
+`trace.tool_output` reads when the result budget can hold it. Trace recovery
+checks each marker against the session and the selected tool call. An indexed
+structured result can include its reduced signal inline. When space is tight,
+`apply_result_budget` can shorten a new index hint. It keeps a footer supplied
+by the tool whole when the footer fits, and retains the final summary line
+when there is room. If the full truncation notice leaves no room for text, the result
+keeps a UTF-8 prefix and adds an ellipsis when there is space. The complete
+result, including any truncation text and recovery footer, uses the same budget.
+
+超预算结果经 `clean_for_ingress_of` 保留结构和换行后清理。`apply_result_budget`
+可保存原文并建立索引。`ctx_search` 只能检索授权范围内的切片。回退到
+`file_read` 前会验证路径、文件大小与文本格式。已保存但模型无法回取的原文，可在
+结果预算容纳完整标记时通过获授权的 `trace.tool_output` 分页读取。读取时逐条校验
+标记归属的会话与工具调用。预算紧张时可以缩短新生成的索引提示。工具已提供的
+回读说明在预算容得下时完整保留，末尾摘要行在有余量时保留。
+完整截断说明挤掉正文时，保留 UTF-8 正文前缀，有余量则加省略号。
+最终结果连同截断说明和回读提示一起计量。
 
 Two producers cap themselves so they never reach this cascade: `file_read`
 sizes its window against `text.rs::read_window_tokens()`, and `file_ops`
@@ -61,8 +73,20 @@ LLM-free transforms.
 
 ### Wiring
 
-`src/harness/agent/think.rs::run_turn` step 2a invokes
-`HarnessDeps.context_fabric` routes `context::compact::directive::preflight` to the native/plugin pipeline. The helper snapshots pressure and fresh-tail count before awaiting handlers; no budget lock crosses the await. / `context_fabric` 统一内置与插件入口，压力和尾部先快照、再异步调用。 See [Context Plugins](CONTEXT_PLUGINS.md).
+`src/harness/agent/think.rs::run_turn_staged` calls
+`context::compact::directive::prepare_turn`. The helper measures the
+provider-projected prompt, then invokes the native or plugin pipeline via
+`HarnessDeps.context_fabric` with the current pressure and protected-tail
+size. The budget lock is released before awaiting a handler. When preflight
+proves it left the prompt intact, the stateful budget check applies current
+calibration to the same raw estimate. A changed or uncertain prompt is measured
+again. The growth nudge can reuse that estimate after a `Continue` decision
+with an untouched tail.
+
+Think 由 `run_turn_staged` 进入 `prepare_turn`。处理器在预算锁释放后运行。
+预处理确认提示未改写时，预算判定对同一份原始估算应用当前校准。提示发生变更或无法
+确认时重新估算。预算判定为 `Continue` 且尾部未变时，增长提示可复用该计量。
+见 [Context Plugins](CONTEXT_PLUGINS.md)。
 
 The pipeline runs on every turn unless context management is switched off
 (`[context_budget] enabled = false`; a missing section is on — see
@@ -127,6 +151,16 @@ Located in `src/context/budget/cheap_passes/`:
   FEATURE_LOCATOR §2.7 and §3.14.
 
 ## Tier 3: LLM Compactor
+
+When the Harness bridge receives prior turns with a new prompt, it imports
+those turns only into a new session. It decodes the first active row before
+writing, then consults the durable event head if that row has been retired or
+is absent. Subsequent requests replay the active summary and retained tail
+from the Session event log, including after a process restart.
+
+Harness bridge 收到历史和新提示时，先严格解码首条活跃事件。该事件已退休或
+不存在时，通过 Session 服务的持久事件序号判断是否为新会话。后续请求从事件日志
+重放当前摘要和保留的尾部，进程重启后也沿这条路径续跑。
 
 `src/context/compact/compactor.rs::ContextCompactor::compact()` is invoked
 by `src/harness/agent/think.rs` when the budget directive requires it (directive

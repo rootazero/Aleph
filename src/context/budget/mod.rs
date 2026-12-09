@@ -18,6 +18,17 @@ use crate::providers::reasoning_replay::ReasoningReplay;
 // ContextPressure
 // =============================================================================
 
+/// A raw estimate of one prompt. Its owner must discard it after changing
+/// messages, the system prompt, or the tool schema cost.
+#[derive(Clone, Copy)]
+pub(crate) struct PromptMeasurement {
+    raw: ContextPressure,
+    split: MessageTokenSplit,
+    token_budget: u64,
+    token_estimate_ratio: f64,
+    reasoning_replay: ReasoningReplay,
+}
+
 /// Snapshot of context window utilization at a point in time.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ContextPressure {
@@ -80,6 +91,7 @@ impl ContextPressure {
     /// `messages` is any sequence of message borrows — in production the
     /// reasoning-replay projection, borrowed (`ReasoningReplay::projected`), so
     /// computing pressure never clones the history.
+    #[cfg(test)]
     pub(crate) fn compute<I>(
         messages: I,
         system_prompt: &str,
@@ -330,6 +342,8 @@ pub struct ContextBudget {
     /// told it ([`Self::publish_message_tokens_as`]). Each measured prompt's
     /// message split is then recorded on that turn's prompt-size record.
     breakdown_turn: Option<(String, u64)>,
+    #[cfg(test)]
+    measurement_count: std::sync::atomic::AtomicUsize,
 }
 
 impl ContextBudget {
@@ -378,7 +392,15 @@ impl ContextBudget {
             reasoning_replay: ReasoningReplay::default(),
             server_clears_tool_results: false,
             breakdown_turn: None,
+            #[cfg(test)]
+            measurement_count: std::sync::atomic::AtomicUsize::new(0),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn measurement_count(&self) -> usize {
+        self.measurement_count
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Count reasoning as `replay` sends it (the serving provider's
@@ -484,14 +506,53 @@ impl ContextBudget {
         system_prompt: &str,
         tool_schema_tokens: usize,
     ) -> ContextPressure {
-        ContextPressure::compute(
+        self.pressure_from(&self.measure_prompt(messages, system_prompt, tool_schema_tokens))
+    }
+
+    pub(crate) fn measure_prompt(
+        &self,
+        messages: &[UnifiedMessage],
+        system_prompt: &str,
+        tool_schema_tokens: usize,
+    ) -> PromptMeasurement {
+        let (raw, split) = ContextPressure::compute_with_split(
             self.reasoning_replay.projected(messages),
             system_prompt,
             tool_schema_tokens,
             self.token_budget,
             self.token_estimate_ratio,
-        )
-        .calibrated(self.calibration.unwrap_or(1.0))
+        );
+        #[cfg(test)]
+        self.measurement_count
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        tracing::trace!(target: "context_budget", "measured projected prompt");
+        PromptMeasurement {
+            raw,
+            split,
+            token_budget: self.token_budget,
+            token_estimate_ratio: self.token_estimate_ratio,
+            reasoning_replay: self.reasoning_replay,
+        }
+    }
+
+    pub(crate) fn reuse_measurement(
+        &self,
+        previous: Option<PromptMeasurement>,
+        messages: &[UnifiedMessage],
+        system_prompt: &str,
+        tool_schema_tokens: usize,
+    ) -> PromptMeasurement {
+        previous
+            .filter(|measurement| {
+                measurement.token_budget == self.token_budget
+                    && measurement.token_estimate_ratio == self.token_estimate_ratio
+                    && measurement.reasoning_replay == self.reasoning_replay
+            })
+            .unwrap_or_else(|| self.measure_prompt(messages, system_prompt, tool_schema_tokens))
+    }
+
+    pub(crate) fn pressure_from(&self, measurement: &PromptMeasurement) -> ContextPressure {
+        measurement.raw.calibrated(self.calibration.unwrap_or(1.0))
     }
 
     /// Count of consecutive compactions that did not measurably reduce
@@ -513,16 +574,17 @@ impl ContextBudget {
         system_prompt: &str,
         tool_schema_tokens: usize,
     ) -> LoopDirective {
-        let (pressure, split) = ContextPressure::compute_with_split(
-            self.reasoning_replay.projected(messages),
-            system_prompt,
-            tool_schema_tokens,
-            self.token_budget,
-            self.token_estimate_ratio,
-        );
-        let pressure = pressure.calibrated(self.calibration.unwrap_or(1.0));
+        let measurement = self.measure_prompt(messages, system_prompt, tool_schema_tokens);
+        self.before_turn_measured(&measurement)
+    }
+
+    pub(crate) fn before_turn_measured(
+        &mut self,
+        measurement: &PromptMeasurement,
+    ) -> LoopDirective {
+        let pressure = self.pressure_from(measurement);
         self.last_pressure = Some(pressure);
-        self.publish(split);
+        self.publish(measurement.split);
 
         // Bootstrap overhead warnings (system prompt + tool definitions)
         if pressure.budget_tokens > 0 {
@@ -1183,6 +1245,51 @@ mod tests {
     }
 
     // --- calibration (server-observed token feedback) tests ---
+
+    #[test]
+    fn reused_measurement_applies_current_calibration() {
+        let mut budget = ContextBudget::new(&default_config());
+        let messages = [UnifiedMessage::user("中文 context".repeat(100))];
+        let measurement = budget.measure_prompt(&messages, "system", 20);
+        let raw = budget.pressure_from(&measurement);
+        budget.before_turn_measured(&measurement);
+        budget.observe_actual_usage(raw.used_tokens * 2);
+
+        let reused = budget.reuse_measurement(Some(measurement), &messages, "system", 20);
+        let pressure = budget.pressure_from(&reused);
+        assert_ne!(pressure, raw);
+        assert_eq!(pressure, budget.peek_pressure(&messages, "system", 20));
+        assert_eq!(reused.split, measurement.split);
+    }
+
+    #[test]
+    fn reasoning_policy_change_remeasures() {
+        use crate::providers::message::ContentBlock;
+
+        let mut budget = ContextBudget::new(&default_config());
+        let messages = [UnifiedMessage::Assistant {
+            content: vec![
+                ContentBlock::Thinking {
+                    thinking: "previous reasoning".repeat(100),
+                    signature: None,
+                    earlier_turn: false,
+                },
+                ContentBlock::Text {
+                    text: "Visible answer".into(),
+                    cache_control: None,
+                },
+            ],
+        }];
+        budget.set_reasoning_replay(ReasoningReplay::ReasoningContent { fill_missing: true });
+        let measurement = budget.measure_prompt(&messages, "", 0);
+        budget.set_reasoning_replay(ReasoningReplay::Drop);
+
+        let reused = budget.reuse_measurement(Some(measurement), &messages, "", 0);
+        let fresh = budget.measure_prompt(&messages, "", 0);
+        assert_ne!(reused.raw, measurement.raw);
+        assert_eq!(reused.raw, fresh.raw);
+        assert_eq!(reused.split, fresh.split);
+    }
 
     #[test]
     fn observe_actual_usage_noop_without_last_pressure() {

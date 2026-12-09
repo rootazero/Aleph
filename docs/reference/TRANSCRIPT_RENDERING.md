@@ -266,7 +266,11 @@ identifier 形状的字段只花一次不会命中的正则，比一条需要人
 **被拒有三条路，一条都不许读成「这里有些字节」**（判据 §8）：文件不在了 · 在 store root 之外 · **是为另一次调用写的**。
 第三条是 Phase A 新加的绑定，理由是**混淆代理**：marker 住在工具文本里，而工具文本是**工具打印的任何东西**——
 一次读到攻击者所写文件的 `file_read`、一次 echo、一个抓来的网页，都能含一行 `[Full output persisted: `，
-而 `extract_persisted_path` **按设计扫描每一行**（Layer-2 可能在真 marker 上方插一段错误摘要）。
+而 `persisted_paths` 扫描每一行（Layer-2 可能在真 marker 上方插一段错误摘要）。`trace.tool_output` 按顺序尝试候选，
+每个候选都经存储目录、会话作用域和调用归属校验，其中第一个通过校验且成功读取的 blob 用于分页。
+结果预算必须容纳完整 marker，trace 才能沿它回读。/ Trace tries candidate markers in order. Each candidate goes
+through store containment, session scope, and call ownership checks. The first readable, authorized blob supplies the page.
+Recovery through a marker requires the result budget to hold it intact.
 所有 session 的 blob 共用一个 root，所以只有 containment 的话，session A 输出里一行伪造 marker 就能把服务端的读引到 session B 的 blob 上。
 
 其余机制：`MAX_TOOL_OUTPUT_PAGE_BYTES = 2 MiB` 是**天花板**；**地板**（`limit: 0`，客户端发得出且上游不拦）住在 `page()` 里，

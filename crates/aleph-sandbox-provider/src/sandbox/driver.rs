@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 
+use aleph_sandbox_provider_ipc::{ExecutionMode, PreflightBlocker, PreflightOutcome};
 use async_trait::async_trait;
 
 use crate::sandbox::capabilities::SandboxCapabilities;
@@ -56,6 +57,29 @@ pub trait OsSandboxDriverTrait: Send + Sync + 'static {
                 platform: self.platform(),
                 reason: "required platform or sandbox executable was not found".into(),
             })
+        }
+    }
+
+    fn configured_policy_blocker(&self) -> Option<PreflightBlocker> {
+        None
+    }
+
+    fn mode_preflight(&self, mode: ExecutionMode) -> PreflightOutcome {
+        if let Some(blocker) = self.configured_policy_blocker() {
+            return PreflightOutcome::Blocked(blocker);
+        }
+        if self.execution_preflight().is_err() {
+            return PreflightOutcome::Blocked(PreflightBlocker::BackendUnavailable);
+        }
+        match mode {
+            ExecutionMode::Managed if self.managed_spawn_preflight().is_err() => {
+                PreflightOutcome::Blocked(PreflightBlocker::ManagedPrerequisites)
+            }
+            #[cfg(target_os = "linux")]
+            ExecutionMode::FixedJsonl if !self.can_run_fixed_jsonl() => {
+                PreflightOutcome::Blocked(PreflightBlocker::FixedJsonlPrerequisites)
+            }
+            _ => PreflightOutcome::PreconditionsChecked,
         }
     }
 

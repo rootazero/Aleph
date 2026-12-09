@@ -79,7 +79,7 @@ async fn preflight_forwards_real_pressure_and_transient_tail_without_budget_lock
     let fabric = ContextFabric::builder(Arc::new(RwLock::new(PluginRegistry::new())))
         .native_pipeline(pipeline)
         .build();
-    preflight(
+    prepare_turn(
         Some(&fabric),
         Some(&budget),
         &mut messages,
@@ -102,7 +102,7 @@ async fn cancelled_request_never_becomes_preflight_or_fit_success() {
     let mut messages = vec![UnifiedMessage::user("keep")];
     let before = serde_json::to_value(&messages).unwrap();
     assert!(matches!(
-        preflight(None, None, &mut messages, "", 0, 0, &session, &cancel).await,
+        prepare_turn(None, None, &mut messages, "", 0, 0, &session, &cancel).await,
         Err(ContextFabricError::Cancelled)
     ));
     assert!(matches!(
@@ -121,6 +121,78 @@ async fn cancelled_request_never_becomes_preflight_or_fit_success() {
         Err(ContextFabricError::Cancelled)
     ));
     assert_eq!(serde_json::to_value(&messages).unwrap(), before);
+}
+
+struct RewriteFirstMessage;
+
+#[async_trait::async_trait]
+impl PreflightStage for RewriteFirstMessage {
+    fn name(&self) -> &'static str {
+        "rewrite-first-message"
+    }
+
+    async fn prepare(
+        &self,
+        messages: &mut Vec<UnifiedMessage>,
+        _: &ContextPressure,
+        _: usize,
+    ) -> usize {
+        messages[0] = UnifiedMessage::user("rewritten history".repeat(20));
+        0
+    }
+}
+
+#[tokio::test]
+async fn failed_preflight_plugin_remeasures_equal_length_native_rewrite() {
+    use crate::context::fabric::runtime_task3_tests::{descriptor, handler, registry_for};
+
+    let session = SessionId::main("rewrite");
+    let caller = AuthenticatedCaller::from_host_boundary(session.to_key_string()).unwrap();
+    let registration = descriptor(
+        "rewrite",
+        ContextPhase::Preflight,
+        ContextCapabilityMode::Replace,
+    );
+    let registry = registry_for(&caller, vec![("probe", registration)]);
+    let plugin_calls = Arc::new(AtomicUsize::new(0));
+    let calls = plugin_calls.clone();
+    let budget = Arc::new(Mutex::new(ContextBudget::new(&config())));
+    let pipeline = crate::context::budget::preflight::PreflightPipeline::new(vec![Box::new(
+        RewriteFirstMessage,
+    )])
+    .with_cache_stability(1, 0.0, 1.0);
+    let fabric = ContextFabric::builder(registry)
+        .native_pipeline(pipeline)
+        .handler(
+            "probe:rewrite",
+            handler(move |_| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Err("preflight unavailable".into())
+            }),
+        )
+        .build();
+    let mut messages = vec![UnifiedMessage::user("history"); 10];
+    let before = budget.lock().await.peek_pressure(&messages, "", 0);
+    let (_, measurement) = prepare_turn(
+        Some(&fabric),
+        Some(&budget),
+        &mut messages,
+        "",
+        0,
+        0,
+        &session,
+        &CancellationToken::new(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let guard = budget.lock().await;
+    assert_eq!(plugin_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(messages.len(), 10);
+    assert_ne!(guard.pressure_from(&measurement), before);
+    let expected = guard.peek_pressure(&messages, "", 0);
+    assert_eq!(guard.pressure_from(&measurement), expected);
+    assert_eq!(guard.last_pressure(), Some(&expected));
 }
 
 struct SessionProbe {

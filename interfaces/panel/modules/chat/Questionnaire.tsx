@@ -1,50 +1,37 @@
 import { Scroll, signal, Text, View } from "nsh";
-import { Button, Checkbox, Input, Radio, RadioGroup, TextView } from "nsh/base";
+import { TextView } from "nsh/base";
+import { PanelAction, PanelCheck, PanelFloat, PanelInput, PanelRadio, PanelRadioGroup, PanelSection, PanelStatus } from "../../ui";
 import type { Clarification, Question, QuestionOption } from "./clarification";
 
-const secondary = "rounded border border-input px-3 py-2 hover:bg-muted focus-visible:bg-muted disabled:opacity-40";
-const primary = "rounded bg-primary px-3 py-2 focus-visible:bg-primary/80 disabled:opacity-40";
-const optionClass = "flex-1 flex-row items-center gap-2 rounded px-2 py-2 hover:bg-muted focus-visible:bg-muted";
+const optionClass = "flex-1 rounded-(--radius) px-2 py-2 hover:bg-muted focus-visible:bg-muted";
 
 function Choice(props: {
   option: QuestionOption; multiple: boolean; checked: boolean; blocked: boolean; wide: boolean;
   choose: (checked: boolean) => void;
 }) {
   const open = signal(false);
-  const label = () => <View class="flex-1 gap-0.5">
-    <Text class="text-foreground">{props.option.label}</Text>
-    <If when={props.option.description}><Text class="text-muted-foreground">{props.option.description}</Text></If>
-  </View>;
   const sideBySide = () => props.wide && open() && !!props.option.preview;
   return <View class={sideBySide() ? "flex-row items-start gap-2" : "gap-1"}>
-    <View class={`flex-row items-start gap-2 rounded border border-input ${sideBySide() ? "min-w-0 flex-1" : ""}`}>
+    <PanelFloat inset class={`flex-row items-start gap-2 ${sideBySide() ? "min-w-0 flex-1" : ""}`}>
       <If when={props.multiple} else={
-        <Radio checked={props.checked} disabled={props.blocked} accessibilityLabel={props.option.label}
-          onChange={({ checked }) => props.choose(checked)} class={`group ${optionClass}`}>
-          <View class="size-4 shrink-0 items-center justify-center rounded-full border border-input group-checked:border-primary">
-            <View class="hidden size-2 rounded-full bg-primary group-checked:flex" />
-          </View>
-          {label()}
-        </Radio>
+        <PanelRadio checked={props.checked} disabled={props.blocked} label={props.option.label}
+          description={props.option.description} choose={() => props.choose(true)} class={optionClass} />
       }>
-        <Checkbox checked={props.checked} disabled={props.blocked} accessibilityLabel={props.option.label}
-          onChange={({ checked }) => props.choose(checked)} class={optionClass}
-          indicatorClass="size-4 shrink-0 items-center justify-center rounded border border-input checked:border-primary checked:bg-primary"
-          indicator={<If when={props.checked}><Text class="text-primary-foreground">✓</Text></If>}>
-          {label()}
-        </Checkbox>
+        <PanelCheck checked={props.checked} disabled={props.blocked} label={props.option.label}
+          description={props.option.description} change={props.choose} class={optionClass} />
       </If>
       <If when={props.option.preview}>
-        <Button accessibilityLabel={`${open() ? "Hide preview for" : "Preview"} ${props.option.label}`}
-          onPress={() => open.update((value) => !value)} class="my-1 mr-1 shrink-0 rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted">
-          <Text class="text-foreground">{open() ? "Hide preview" : "Preview"}</Text>
-        </Button>
+        <PanelAction tone="quiet" accessibilityLabel={`${open() ? "Hide preview for" : "Preview"} ${props.option.label}`}
+          onPress={() => open.update((value) => !value)} class="my-1 mr-1 shrink-0"
+          label={open() ? "Hide preview" : "Preview"} />
       </If>
-    </View>
+    </PanelFloat>
     <If when={open() && props.option.preview}>
-      <View class={`gap-2 rounded border border-input bg-muted/40 p-3 ${sideBySide() ? "min-w-0 flex-1" : ""}`}>
-        <TextView markdown={props.option.preview ?? ""} options={{ html: false, mdx: false }} links="report" selectable
-          renderImage={({ alt }) => <Text class="text-muted-foreground">{alt || "Image"}</Text>} />
+      <View class={sideBySide() ? "min-w-0 flex-1" : ""}>
+        <PanelSection>
+          <TextView markdown={props.option.preview ?? ""} options={{ html: false, mdx: false }} links="report" selectable
+            renderImage={({ alt }) => <Text class="text-sm text-muted-foreground">{alt || "Image"}</Text>} />
+        </PanelSection>
       </View>
     </If>
   </View>;
@@ -74,23 +61,21 @@ function QuestionEditor(props: { state: Clarification; question: Question; wide:
   </Each>;
   return <View class="gap-2">
     <If when={props.question.header}><Text class="text-sm text-muted-foreground">{props.question.header}</Text></If>
-    <Text class="font-semibold text-foreground">{props.question.prompt}</Text>
+    <Text class="text-base font-semibold text-foreground">{props.question.prompt}</Text>
     <If when={!textMode()}>
       <If when={props.question.multi_select} else={
-        <RadioGroup accessibilityLabel={props.question.prompt} class="gap-2">{options()}</RadioGroup>
+        <PanelRadioGroup label={props.question.prompt} axis={null} class="gap-2">{options()}</PanelRadioGroup>
       }><View class="gap-2">{options()}</View></If>
     </If>
     <If when={textMode()}>
-      <Input value={text()}
+      <PanelInput value={text()}
         accessibilityLabel="Your answer" placeholder="Your answer" masked={!!props.question.secret}
-        onChange={({ value }) => state.setAnswer({ kind: "text", text: value })}
-        class="rounded border border-input px-3 py-2 text-foreground" />
+        onChange={({ value }) => state.setAnswer({ kind: "text", text: value })} />
     </If>
     <If when={props.question.options.length > 0}>
-      <Button class={`self-start ${secondary}`} disabled={state.blocked()}
-        onPress={() => state.setAnswer(textMode() ? { kind: "choices", indices: [] } : { kind: "text", text: "" })}>
-        <Text>{textMode() ? "Use choices" : "Enter your own answer"}</Text>
-      </Button>
+      <PanelAction class="self-start" disabled={state.blocked()}
+        onPress={() => state.setAnswer(textMode() ? { kind: "choices", indices: [] } : { kind: "text", text: "" })}
+        label={textMode() ? "Use choices" : "Enter your own answer"} />
     </If>
   </View>;
 }
@@ -106,12 +91,12 @@ export function Questionnaire(props: { state: Clarification; fontFactor: () => n
     return request && question ? [{ key: `${request.request_id}:${state.cursor()}`, question }] : [];
   };
   return <If when={state.pending() || state.message()}>
-    <View class="shrink-0 gap-2 rounded-(--radius) border border-input bg-background p-3"
-      onLayout={({ bounds }) => width.set(bounds.size.width)}>
+    <View class="shrink-0" onLayout={({ bounds }) => width.set(bounds.size.width)}>
+      <PanelSection>
       <If when={state.message()}>
-        <Text class="text-destructive">{state.message()}</Text>
+        <PanelStatus error message={state.message() ?? ""} />
         <If when={!state.ready()}>
-          <Button class={`self-start ${secondary}`} onPress={state.refresh}><Text>Refresh questions</Text></Button>
+          <PanelAction class="self-start" onPress={state.refresh} label="Refresh questions" />
         </If>
       </If>
       <If when={state.pending()}>
@@ -129,30 +114,29 @@ export function Questionnaire(props: { state: Clarification; fontFactor: () => n
                   const answer = entry().draft?.answer;
                   return answer?.kind === "choices" ? choiceSummary(entry().question, answer.indices) : answer?.text;
                 };
-                return <View class="gap-0.5 rounded border border-input p-2">
-                  <Text class="font-semibold text-foreground">{entry().question.prompt}</Text>
-                  <Text class="text-foreground">{summary()}</Text>
-                </View>;
+                return <PanelSection gap="gap-0.5">
+                  <Text class="text-sm font-semibold text-foreground">{entry().question.prompt}</Text>
+                  <Text class="text-sm text-foreground">{summary()}</Text>
+                </PanelSection>;
               }}
             </Each>
           </If>
         </Scroll>
         <View class="flex-row flex-wrap items-center gap-2">
-          <Button disabled={state.blocked()} onPress={state.cancel} class={secondary}><Text>Cancel questions</Text></Button>
+          <PanelAction disabled={state.blocked()} onPress={state.cancel} label="Cancel questions" />
           <If when={state.cursor() > (state.pending()?.answered ?? 0)}>
-            <Button disabled={state.blocked()} onPress={state.back} class={secondary}><Text>Back</Text></Button>
+            <PanelAction disabled={state.blocked()} onPress={state.back} label="Back" />
           </If>
           <If when={state.question()} else={
-            <Button disabled={state.blocked() || !state.canSubmit()} onPress={state.submit} class={primary}>
-              <Text class="text-primary-foreground">Submit answers</Text>
-            </Button>
+            <PanelAction tone="primary" disabled={state.blocked() || !state.canSubmit()} onPress={state.submit}
+              label="Submit answers" />
           }>
-            <Button disabled={state.blocked() || !state.canContinue()} onPress={state.advance} class={primary}>
-              <Text class="text-primary-foreground">{state.cursor() + 1 === state.pending()?.questions.length ? "Review answers" : "Continue"}</Text>
-            </Button>
+            <PanelAction tone="primary" disabled={state.blocked() || !state.canContinue()} onPress={state.advance}
+              label={state.cursor() + 1 === state.pending()?.questions.length ? "Review answers" : "Continue"} />
           </If>
         </View>
       </If>
+      </PanelSection>
     </View>
   </If>;
 }

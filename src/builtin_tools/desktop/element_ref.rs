@@ -208,6 +208,13 @@ pub fn resolve(session: &str, token: &str) -> Result<ElementRecord, TokenError> 
     resolve_locked(&store, session, token).cloned()
 }
 
+pub(crate) fn all_resolve<'a>(session: &str, tokens: impl IntoIterator<Item = &'a str>) -> bool {
+    let store = STORE.lock().unwrap_or_else(|e| e.into_inner());
+    tokens
+        .into_iter()
+        .all(|token| resolve_locked(&store, session, token).is_ok())
+}
+
 fn resolve_locked<'a>(
     store: &'a Store,
     session: &str,

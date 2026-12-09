@@ -1,6 +1,8 @@
 //! Shared ordinary JSON-RPC execution; transport control stays with the adapter.
 
-use aleph_protocol::desktop_capability::ACT as DESKTOP_ACT_METHOD;
+use aleph_protocol::desktop_capability::{
+    ACT as DESKTOP_ACT_METHOD, BATCH as DESKTOP_BATCH_METHOD,
+};
 use aleph_protocol::memory_graph::{
     GraphMutateNoteParams, PartialNoteMutation, GRAPH_MUTATE_NOTE_METHOD,
 };
@@ -93,7 +95,10 @@ pub(super) fn prepare(
     let requires_stable_key = is_note_mutation || is_roster_creation || is_queue_mutation;
     // Desktop owns deduplication and settlement by (session_id, request_id).
     // Caching a pending receipt at the transport would hide later settlement.
-    let uses_desktop_receipt = req.method == DESKTOP_ACT_METHOD;
+    let uses_desktop_receipt = matches!(
+        req.method.as_str(),
+        DESKTOP_ACT_METHOD | DESKTOP_BATCH_METHOD
+    );
     let raw_key = req
         .params
         .as_ref()

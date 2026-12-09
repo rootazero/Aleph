@@ -22,7 +22,8 @@ use crate::tools::service::{ToolError, ToolOutput, ToolService, ToolSource};
 use crate::tools::ToolHandlerRegistry;
 
 use super::session::{
-    DesktopActionAdmission, DesktopActionTicket, DesktopSession, DesktopSessions,
+    DesktopActionAdmission, DesktopActionTicket, DesktopBatchAdmission, DesktopBatchTicket,
+    DesktopSession, DesktopSessions,
 };
 use super::{
     current_paired_desktop_principal, session_namespace, DesktopInvocation, PairedDesktopPrincipal,
@@ -62,6 +63,7 @@ pub fn register_handlers(
         wire::WINDOWS,
         wire::SNAPSHOT,
         wire::ACT,
+        wire::BATCH,
         wire::VERIFY,
         wire::SCREENSHOT,
     ] {
@@ -98,7 +100,13 @@ impl DesktopCapability {
                 let params: DesktopStatusRequest = decode(request)?;
                 match (params.session_id, params.request_id) {
                     (Some(session), Some(id)) if valid_request_id(&id) => {
-                        success(self.sessions.get_receipt(owner, &session, &id)?)
+                        match self.sessions.get_batch_receipt(owner, &session, &id) {
+                            Ok(batch) => success(batch),
+                            Err(DesktopErrorCode::RequestUnavailable) => {
+                                success(self.sessions.get_receipt(owner, &session, &id)?)
+                            }
+                            Err(code) => Err(code),
+                        }
                     }
                     (None, None) => {
                         let available = TOOLS.iter().all(|tool| self.available(tool));
@@ -155,17 +163,8 @@ impl DesktopCapability {
                 let params: DesktopSnapshotRequest = decode(request)?;
                 validate_pid(params.pid)?;
                 let session = self.sessions.active(owner, &params.session_id)?;
-                let output = self
-                    .observe(
-                        principal,
-                        Some(session),
-                        TOOLS[1],
-                        json!({
-                            "pid": params.pid, "window_id": params.window_id,
-                        }),
-                    )
-                    .await?;
-                observation(output)
+                self.snapshot(principal, session, params.pid, params.window_id)
+                    .await
             }
             wire::ACT => {
                 let params: DesktopActRequest = decode(request)?;
@@ -193,30 +192,57 @@ impl DesktopCapability {
                     error,
                 })
             }
+            wire::BATCH => {
+                // Measure the received plan before deserialization can discard unknown fields.
+                let plan = request
+                    .params
+                    .as_ref()
+                    .and_then(|params| params.get("plan"))
+                    .ok_or(DesktopErrorCode::InvalidInput)?;
+                if !wire::batch_json_fits_limit(plan) {
+                    return Err(DesktopErrorCode::InvalidInput);
+                }
+                let params: DesktopBatchRequest = decode(request)?;
+                let admission = self.sessions.admit_batch(owner, &params, || {
+                    let scope = session_namespace(&params.session_id);
+                    let tokens = params
+                        .plan
+                        .actions
+                        .iter()
+                        .map(|action| action.element.as_str());
+                    if crate::builtin_tools::desktop::all_references_resolve(&scope, tokens) {
+                        Ok(())
+                    } else {
+                        Err(DesktopErrorCode::StaleReference)
+                    }
+                })?;
+                let receipt = match admission {
+                    DesktopBatchAdmission::Existing(receipt) => receipt,
+                    DesktopBatchAdmission::New(ticket) => {
+                        let capability = Arc::clone(self);
+                        let worker = ticket.clone();
+                        let until = Instant::now() + RESPONSE_WAIT;
+                        tokio::spawn(async move {
+                            capability.run_batch(principal, worker, params.plan).await;
+                        });
+                        ticket.wait(until).await
+                    }
+                };
+                let error = if receipt.state == DesktopReceiptState::Pending {
+                    Some(command_error(DesktopErrorCode::ActionPending))
+                } else {
+                    receipt.error.clone()
+                };
+                Ok(DesktopResponse {
+                    data: Some(json!(receipt)),
+                    error,
+                })
+            }
             wire::VERIFY => {
                 let params: DesktopVerifyRequest = decode(request)?;
                 validate_pid(params.pid)?;
                 let session = self.sessions.active(owner, &params.session_id)?;
-                let output = self.observe(principal, Some(session), TOOLS[0], json!({
-                    "action": "verify_state", "pid": params.pid, "window_id": params.window_id,
-                    "expect": params.expect,
-                    "timeout_ms": params.timeout_ms, "stable_samples": params.stable_samples,
-                })).await?;
-                let mut result = observation(output)?;
-                if result.error.is_none() {
-                    let status = result
-                        .data
-                        .as_ref()
-                        .and_then(|data| data["status"].as_str());
-                    result.error = match status {
-                        Some("satisfied") => None,
-                        Some("unsatisfied") => {
-                            Some(command_error(DesktopErrorCode::VerifyMismatch))
-                        }
-                        _ => Some(command_error(DesktopErrorCode::VerifyUnknown)),
-                    };
-                }
-                Ok(result)
+                self.verify(principal, session, params).await
             }
             wire::SCREENSHOT => {
                 let params: DesktopScreenshotRequest = decode(request)?;
@@ -266,6 +292,7 @@ impl DesktopCapability {
         tool: &str,
         input: Value,
     ) -> Result<ToolOutput, DesktopErrorCode> {
+        principal.with_active(|| ())?;
         let cancel = session
             .as_ref()
             .map_or_else(CancellationToken::new, |session| {
@@ -312,6 +339,163 @@ impl DesktopCapability {
             Some(approvals) => service.with_operator_approval(approvals.clone()),
             None => service,
         })
+    }
+
+    async fn snapshot(
+        &self,
+        principal: PairedDesktopPrincipal,
+        session: DesktopSession,
+        pid: i32,
+        window_id: Option<u64>,
+    ) -> Result<DesktopResponse, DesktopErrorCode> {
+        let output = self
+            .observe(
+                principal,
+                Some(session),
+                TOOLS[1],
+                json!({"pid": pid, "window_id": window_id}),
+            )
+            .await?;
+        observation(output)
+    }
+
+    async fn verify(
+        &self,
+        principal: PairedDesktopPrincipal,
+        session: DesktopSession,
+        params: DesktopVerifyRequest,
+    ) -> Result<DesktopResponse, DesktopErrorCode> {
+        let output = self
+            .observe(
+                principal,
+                Some(session),
+                TOOLS[0],
+                json!({
+                    "action": "verify_state", "pid": params.pid, "window_id": params.window_id,
+                    "expect": params.expect, "timeout_ms": params.timeout_ms,
+                    "stable_samples": params.stable_samples,
+                }),
+            )
+            .await?;
+        let mut result = observation(output)?;
+        if result.error.is_none() {
+            result.error = match result
+                .data
+                .as_ref()
+                .and_then(|data| data["status"].as_str())
+            {
+                Some("satisfied") => None,
+                Some("unsatisfied") => Some(command_error(DesktopErrorCode::VerifyMismatch)),
+                _ => Some(command_error(DesktopErrorCode::VerifyUnknown)),
+            };
+        }
+        Ok(result)
+    }
+
+    async fn run_batch(
+        &self,
+        principal: PairedDesktopPrincipal,
+        batch: DesktopBatchTicket,
+        plan: DesktopBatchPlan,
+    ) {
+        for (index, action) in plan.actions.into_iter().enumerate() {
+            let ticket = principal
+                .with_active(|| batch.start_step(index))
+                .and_then(|value| value);
+            let ticket = match ticket {
+                Ok(ticket) => ticket,
+                Err(code) => {
+                    batch.finish(
+                        DesktopReceiptState::Refused,
+                        Some(command_error(code)),
+                        None,
+                    );
+                    return;
+                }
+            };
+            let current = ticket.current();
+            self.run_action(
+                principal.clone(),
+                ticket.clone(),
+                DesktopActRequest {
+                    session_id: current.session_id,
+                    request_id: current.request_id,
+                    element: action.element,
+                    mutation: action.mutation,
+                },
+            )
+            .await;
+            let receipt = ticket.current();
+            let state = receipt.state;
+            let error = receipt.error.clone();
+            batch.record_step(index, receipt);
+            if state != DesktopReceiptState::Succeeded {
+                batch.finish(state, error, None);
+                return;
+            }
+        }
+        let Some(observe) = plan.observe else {
+            batch.finish(DesktopReceiptState::Succeeded, None, None);
+            return;
+        };
+        let result = self.batch_observe(principal, &batch.session, observe).await;
+        let response = result.unwrap_or_else(|code| DesktopResponse {
+            data: None,
+            error: Some(command_error(code)),
+        });
+        let (state, error, observation) = match response.error {
+            Some(error) => (
+                DesktopReceiptState::Failed,
+                Some(error.clone()),
+                DesktopBatchObservationReceipt::Failed {
+                    error,
+                    data: response.data,
+                    recovery: None,
+                },
+            ),
+            None => (
+                DesktopReceiptState::Succeeded,
+                None,
+                DesktopBatchObservationReceipt::Completed {
+                    data: response.data,
+                    recovery: None,
+                },
+            ),
+        };
+        batch.finish(state, error, Some(observation));
+    }
+
+    async fn batch_observe(
+        &self,
+        principal: PairedDesktopPrincipal,
+        session: &DesktopSession,
+        observe: DesktopBatchObservation,
+    ) -> Result<DesktopResponse, DesktopErrorCode> {
+        let session = self.sessions.active(&principal.user_id, &session.id)?;
+        let result = match observe {
+            DesktopBatchObservation::Snapshot { pid, window_id } => {
+                self.snapshot(principal.clone(), session, pid, window_id)
+                    .await
+            }
+            DesktopBatchObservation::Verify {
+                pid,
+                window_id,
+                expect,
+                timeout_ms,
+                stable_samples,
+            } => {
+                let request = DesktopVerifyRequest {
+                    session_id: session.id.clone(),
+                    pid,
+                    window_id,
+                    expect,
+                    timeout_ms,
+                    stable_samples,
+                };
+                self.verify(principal.clone(), session, request).await
+            }
+        }?;
+        principal.with_active(|| result)
     }
 
     async fn run_action(
@@ -480,6 +664,7 @@ fn output_code(output: &DesktopOutput) -> DesktopErrorCode {
             Code::TargetUnavailable
         }
         Some("action_pending") => Code::ActionPending,
+        Some("action_interrupted") => Code::ActionInterrupted,
         Some("native_action_unsettled" | "action_outcome_unknown") => Code::DeliveryUnknown,
         Some("reference_unsupported") => Code::CapabilityUnavailable,
         Some("submission_refused") => Code::PermissionDenied,
@@ -549,6 +734,7 @@ pub(super) fn command_error(code: DesktopErrorCode) -> DesktopCommandError {
         ),
         Code::TargetUnavailable => ("The accessibility target or action is unavailable.", None),
         Code::ApprovalRefused => ("Single-use operator approval was refused or expired.", None),
+        Code::ActionInterrupted => ("Escape interrupted the desktop batch.", None),
         Code::ActionPending => (
             "A desktop action is pending.",
             Some(DesktopRecovery::LookupReceipt),

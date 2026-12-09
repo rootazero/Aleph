@@ -28,9 +28,8 @@ const DB_FILENAME: &str = "state.db";
 /// always talk about the same "recently".
 const WINDOW_SECS: i64 = 24 * 60 * 60;
 
-/// Minimum cache-active calls before the ratio means anything. A fresh
-/// install's first cold writes are 0% by construction; flagging that would
-/// teach users to ignore the check.
+/// Minimum calls with an observed cache read counter before judging the rate.
+/// A fresh install's first cold requests are 0% by construction.
 const MIN_CALLS: u64 = 10;
 
 /// Below this aggregate hit rate the prefix layout is not paying for itself.
@@ -50,9 +49,11 @@ impl CacheHitRateCheck {
         }
     }
 
-    /// `(calls_with_cache_activity, total_reads, total_prompt)` over the
+    /// `(calls_with_measured_cache_reads, total_reads, total_prompt)` over the
     /// window, where `total_prompt = Σ(input + read)` per the disjoint-counter
-    /// invariant (see `aleph_protocol::cache_hit_ratio`).
+    /// invariant (see `aleph_protocol::cache_hit_ratio`). The sample count uses
+    /// the same rows as the ratio. A missing read counter is unknown even when
+    /// the provider reports cache writes.
     ///
     /// Blocking (rusqlite is synchronous) — callers must keep it off the
     /// async executor (`spawn_blocking`).
@@ -81,8 +82,7 @@ impl CacheHitRateCheck {
                                + CAST(json_extract(event_json, '$.cache_read_tokens') AS INTEGER)), 0) \
              FROM task_traces \
              WHERE event_kind = 'provider_usage' AND timestamp > ?1 \
-               AND (CAST(json_extract(event_json, '$.cache_read_tokens') AS INTEGER) > 0 \
-                 OR CAST(json_extract(event_json, '$.cache_creation_tokens') AS INTEGER) > 0)",
+               AND json_extract(event_json, '$.cache_read_tokens') IS NOT NULL",
             [cutoff],
             |row| {
                 Ok((
@@ -111,7 +111,7 @@ impl HealthCheck for CacheHitRateCheck {
                     ID,
                     "No trace database yet",
                     "state.db absent — no agent has run, so no cache telemetry exists.",
-                )]
+                )];
             }
             Ok(Presence::Present) => {}
         }
@@ -186,7 +186,9 @@ mod tests {
 
     /// Minimal state.db with `task_traces` holding `provider_usage` rows:
     /// `(input, cache_read, cache_creation, timestamp)`.
-    fn db_with_usage(rows: &[(u64, u64, u64, i64)]) -> (tempfile::TempDir, CacheHitRateCheck) {
+    fn db_with_usage(
+        rows: &[(u64, Option<u64>, Option<u64>, i64)],
+    ) -> (tempfile::TempDir, CacheHitRateCheck) {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join(DB_FILENAME);
         let conn = rusqlite::Connection::open(&path).expect("open");
@@ -205,12 +207,10 @@ mod tests {
                 agent_id: "a".to_string(),
                 input_tokens: u32::try_from(*input).expect("input token count fits protocol"),
                 output_tokens: 1,
-                cache_read_tokens: Some(
-                    u32::try_from(*read).expect("cache read count fits protocol"),
-                ),
-                cache_creation_tokens: Some(
-                    u32::try_from(*creation).expect("cache creation count fits protocol"),
-                ),
+                cache_read_tokens: read
+                    .map(|count| u32::try_from(count).expect("cache read count fits protocol")),
+                cache_creation_tokens: creation
+                    .map(|count| u32::try_from(count).expect("cache creation count fits protocol")),
                 thinking_tokens: None,
                 facts: None,
             })
@@ -237,18 +237,38 @@ mod tests {
     #[tokio::test]
     async fn too_few_calls_is_ok_not_a_warning() {
         // Two cold writes = 0% hit rate, but the sample is meaningless.
-        let (_dir, check) = db_with_usage(&[(1000, 0, 900, now() - 10), (1000, 0, 900, now() - 5)]);
+        let (_dir, check) = db_with_usage(&[
+            (1000, Some(0), Some(900), now() - 10),
+            (1000, Some(0), Some(900), now() - 5),
+        ]);
         let findings = check.run(Posture::Inspect).await;
         assert_eq!(findings[0].severity, Severity::Info);
     }
 
     #[tokio::test]
-    async fn low_aggregate_ratio_warns() {
-        // 20 calls, every one re-creating: ratio ≈ 0 → warning.
-        let rows: Vec<_> = (0..20)
-            .map(|i| (1000u64, 0u64, 900u64, now() - i64::from(i) * 60))
-            .collect();
+    async fn creation_without_observed_reads_does_not_inflate_the_sample_count() {
+        let timestamp = now();
+        let mut rows = vec![(50, Some(150), None, timestamp); 6];
+        rows.extend([(50, None, Some(150), timestamp); 5]);
         let (_dir, check) = db_with_usage(&rows);
+        assert_eq!(
+            CacheHitRateCheck::rollup(&check.db_path).unwrap(),
+            (6, 900, 1200)
+        );
+        let findings = check.run(Posture::Inspect).await;
+        assert_eq!(findings[0].title, "Not enough cache-active calls");
+    }
+
+    #[tokio::test]
+    async fn explicit_zero_reads_warn_even_without_creation_counts() {
+        let timestamp = now();
+        let mut rows = vec![(1000, Some(0), None, timestamp); 10];
+        rows.extend([(500, None, Some(500), timestamp); 5]);
+        let (_dir, check) = db_with_usage(&rows);
+        assert_eq!(
+            CacheHitRateCheck::rollup(&check.db_path).unwrap(),
+            (10, 0, 10_000)
+        );
         let findings = check.run(Posture::Inspect).await;
         assert_eq!(findings[0].severity, Severity::Warning);
         assert!(
@@ -262,7 +282,7 @@ mod tests {
     async fn healthy_ratio_is_ok() {
         // 20 calls at 90% read share.
         let rows: Vec<_> = (0..20)
-            .map(|i| (100u64, 900u64, 0u64, now() - i64::from(i) * 60))
+            .map(|i| (100u64, Some(900), None, now() - i64::from(i) * 60))
             .collect();
         let (_dir, check) = db_with_usage(&rows);
         let findings = check.run(Posture::Inspect).await;
@@ -280,8 +300,8 @@ mod tests {
             .map(|i| {
                 (
                     1000u64,
-                    0u64,
-                    900u64,
+                    Some(0),
+                    Some(900),
                     now() - 2 * WINDOW_SECS - i64::from(i),
                 )
             })

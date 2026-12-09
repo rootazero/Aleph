@@ -1,10 +1,10 @@
 // The fixed left column: one entry per menu slot (the user's layout, from
 // `PanelModel.view`), then the connection state and Settings at the bottom.
 // Settings is not a tab: it stays reachable with no Gateway and no layout.
-import { computed, Scroll, signal, Text, View, type ViewRef } from "nsh";
+import { computed, Scroll, signal, Text, View, type JSX, type ViewRef } from "nsh";
 import { ListFilter, type FilterFocusRegistration } from "./ListFilter";
-import { NavigationRow, PaneFrame } from "./PanelChrome";
-import { DENSITY_CLASSES, glassChrome, type Density } from "./prefs";
+import { NavigationRow, PaneFrame } from "../ui";
+import { DENSITY_CLASSES, type Density } from "./prefs";
 import type { ConnectionState } from "./sdk";
 import { CHINESE_TABS, tabLabel, type PanelView } from "./view";
 import { ThemePicker, type ThemePickerProps } from "./ThemePicker";
@@ -52,8 +52,8 @@ export function ConnectionBadge(props: {
   const label = () => (props.chinese() ? CHINESE_CONNECTION_LABELS : CONNECTION_LABELS)[props.connection().state];
   return <View class={`flex-row items-center gap-2 ${props.class ?? ""}`}
     accessibilityLabel={`${props.chinese() ? "连接：" : "Connection: "}${label()}`}>
-    <View class={`size-2 rounded-full ${CONNECTION_DOTS[props.connection().state]}`} />
-    <If when={!props.compact?.()}><Text class="text-muted-foreground">{label()}</Text></If>
+    <View class={`size-1.5 rounded-full ${CONNECTION_DOTS[props.connection().state]}`} />
+    <If when={!props.compact?.()}><Text class="text-xs text-muted-foreground">{label()}</Text></If>
   </View>;
 }
 
@@ -65,6 +65,7 @@ type SidebarModulesProps = {
   chinese: () => boolean;
   onOpen: (key: string) => void;
   registerFilterFocus?: FilterFocusRegistration;
+  activeChildren?: () => (() => JSX.Element) | null;
 };
 
 export function SidebarModules(props: SidebarModulesProps) {
@@ -75,7 +76,8 @@ export function SidebarModules(props: SidebarModulesProps) {
     const search = props.compact() ? "" : query().trim().toLowerCase();
     if (!search) return rows;
     const labels = new Map(props.view()?.tabs.map((tab) => [tab.key, tab.label]));
-    return rows.filter(({ key }) => [labels.get(key), CHINESE_TABS[key], key]
+    const activeWithChildren = props.activeChildren?.() ? props.view()?.layout.active : undefined;
+    return rows.filter(({ key }) => key === activeWithChildren || [labels.get(key), CHINESE_TABS[key], key]
       .some((text) => text?.toLowerCase().includes(search)));
   });
   const shown = (text: string) => (props.compact() ? text.slice(0, 1).toUpperCase() : text);
@@ -104,6 +106,9 @@ export function SidebarModules(props: SidebarModulesProps) {
                   <Text class="text-sidebar-foreground">{shown(label(slot().key))}</Text>
                 </If>
               </NavigationRow>
+              <If when={slot().key === props.view()?.layout.active ? props.activeChildren?.() : null}>{(render) => (
+                <View class="pl-5 pr-1">{render()()}</View>
+              )}</If>
             </If>
           )}
           </Each>
@@ -125,7 +130,6 @@ export function Sidebar(props: SidebarModulesProps & {
   moreTriggerRef: (ref: ViewRef) => void;
   theme: ThemePickerProps;
   pendingApprovals: () => number;
-  onWidth?: (width: number) => void;
 }) {
   const moreText = () => props.chinese() ? "更多" : "More";
   const settingsText = () => props.chinese() ? "设置" : "Settings";
@@ -138,14 +142,13 @@ export function Sidebar(props: SidebarModulesProps & {
   };
 
   return (
-    <PaneFrame role="navigation"
+    <PaneFrame role="navigation" column
       class={`${props.compact() ? "w-16" : "w-52"} p-2 ${DENSITY_CLASSES[props.density()].gap}`}
-      style={glassChrome(props.theme.mode(), props.theme.material())}
-      onLayout={({ bounds }) => props.onWidth?.(bounds.size.width)}
     >
       <If when={!props.hideModules?.()} else={<View class="flex-1" />}>
         <SidebarModules view={props.view} settingsOpen={props.settingsOpen} compact={props.compact}
-          density={props.density} chinese={props.chinese} onOpen={props.onOpen} registerFilterFocus={props.registerFilterFocus} />
+          density={props.density} chinese={props.chinese} onOpen={props.onOpen} registerFilterFocus={props.registerFilterFocus}
+          activeChildren={props.activeChildren} />
       </If>
       <If when={props.compact() && props.view()?.slots.some((slot) => slot.state === "live")}>
         <NavigationRow onPress={props.onMore} label={moreLabel()} density={props.density()} selected={false}
@@ -161,7 +164,7 @@ export function Sidebar(props: SidebarModulesProps & {
       <NavigationRow onPress={props.onSettings} label={settingsText()} density={props.density()} selected={props.settingsOpen()}
         class={props.compact() ? "justify-center" : undefined}>
         <WorkbenchIcon name="settings" />
-        <If when={!props.compact()}><Text class="text-sidebar-foreground">{settingsText()}</Text></If>
+        <If when={!props.compact()}><Text class="text-sm text-sidebar-foreground">{settingsText()}</Text></If>
       </NavigationRow>
     </PaneFrame>
   );
