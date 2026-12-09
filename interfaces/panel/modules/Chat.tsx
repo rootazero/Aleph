@@ -136,7 +136,6 @@ export function Chat(props: {
   setReaderMode: (active: boolean) => void;
   canvasRoute?: () => string | null;
   projectRoom?: { draft: Signal<string>; back: () => void; unavailable: () => void };
-  rememberTeam?: (team: TeamConversation | null) => void;
   showPixelCompanion: () => boolean;
   voiceAvailable: () => boolean;
   desktop?: {
@@ -278,7 +277,6 @@ export function Chat(props: {
   const intent = sdk.intent();
   const team = signal<TeamConversation | null>(typeof intent?.team_id === "string" && typeof intent.team_name === "string"
     ? { id: intent.team_id, name: intent.team_name } : null);
-  effect(() => props.rememberTeam?.(team()));
   const sessionKey = signal<string | null>((intent?.session_key as string | undefined) ?? null);
   const sessionTitle = signal<string | null>(typeof intent?.session_title === "string" ? intent.session_title : null);
   // An agent link keeps the conversation and the composer; only the session list gains a filter.

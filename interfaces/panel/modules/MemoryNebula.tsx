@@ -552,7 +552,7 @@ export function MemoryNebula(props: {
   effect(() => {
     const publish = props.setSidebarContent;
     if (!publish || compact()) return;
-    publish(sidebar);
+    publish(() => <Scroll class="flex-1 min-h-0" scrollbar>{sidebar()}</Scroll>);
     return () => publish(null);
   });
   effect(() => {
