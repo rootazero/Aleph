@@ -44,6 +44,10 @@ On-demand Tool activation in this slice covers ExtensionManager-managed, tool-on
 
 当前 Tool 按需激活切片覆盖由 `ExtensionManager` 管理的 tool-only WASM。`ExtensionManager` / `RuntimeOwner` 负责 discovery、effects 执行与 durable enabled-state transition；`ToolHandlerRegistry` 仍是 callable authority。`ProviderHandle` 发布已提交的 provider state 与 generation，`BackendLease` 和 call admission 则拒绝 stale provider 或 owner generation。discovery 以及 read-side 的 `describe`、`resolve`、`project`、catalog、observer、doctor 路径不会启动或认证 provider；精确通过 permission/scope 的 canonical Tool 首次调用可以触发 retained single-flight 的 Cold→Starting→Ready activation，Ready publication 与 identity/generation 校验完成后才执行 guest。显式 load/enable/reload 仍是 activation boundary；transport compatibility 仍只支持 mounted owner。详见 [`PLUGIN_SYSTEM.md`](PLUGIN_SYSTEM.md)、[`TOOL_SYSTEM.md`](TOOL_SYSTEM.md)、[`src/capability/provider.rs`](../../src/capability/provider.rs) 与 [`src/capability/backend.rs`](../../src/capability/backend.rs)。
 
+For Agent requests, one applied `ProjectionHost` snapshot carries the Tool handlers, descriptors, scoped plugin identities and installed project package placements. The request applies the Agent and slash-skill allowlists to the logical model name. Dispatch checks the selected registration identity and permits the initial Ready promotion of the same Cold owner. [Request projection](../../src/gateway/execution_engine/run_loop/inner.rs) · [Dispatch check](../../src/tools/scoped/dispatch.rs)
+
+Agent 请求读取一份已应用的 `ProjectionHost` 快照，其中包含 Tool handler、描述符、插件实例身份及已安装的项目包。Agent 和 slash-skill 的允许列表匹配面向模型的逻辑名。派发校验所选注册身份，允许同一 Cold owner 首次晋升到 Ready。[请求投影](../../src/gateway/execution_engine/run_loop/inner.rs) · [派发校验](../../src/tools/scoped/dispatch.rs)
+
 ### Channel Capability / 频道 Capability
 
 Gateway mounts one versioned `Resource` with namespace `aleph/gateway` and name `channels`. Operator `capabilities.describe` advertises existing Channel RPC methods, settings and pairing. Use `channels.list` and `channels.status` for per-instance availability, including disabled declarations and failed platforms. `ChannelRegistry` owns the instances, routes and runtime state. Discovery remains available with zero instances and does not load credentials, open a transport or start a companion. [Contract and migration](GATEWAY.md#channel-capability--频道-capability) · [Core declaration](../../src/gateway/channel_registry/capability.rs)
@@ -1433,6 +1437,12 @@ Desktop and Web share the NSH Plugins settings page and inherit the Shell naviga
 `AdapterRegistry` 为发现、暂存安装、设置校验和重载提供同一份声明，扫描器复用注册表的候选标记。Claude Code 的 Markdown 命令和 Agent 支持显式单文件路径，包设置通过 `import_diagnostics` 标出。Pi 所选 Markdown 技能和提示词、DSH 字面量 MCP 和技能均走既有注册和启用链路。Git、本地目录、市场和 ZIP 安装先暂存校验再发布。在线 CLI 的 ZIP 与 GitHub Release 保留请求的作用域。
 
 Discovery, staged installation, settings validation and reload consume the same `AdapterRegistry` declarations. The scanner uses the registry's candidate markers. Claude Code Markdown commands and agents accept explicit file paths, and `import_diagnostics` identifies package settings. Selected Pi Markdown resources and literal DSH MCP and skills use the existing activation paths. Git, local directory, marketplace, and ZIP installs stage and validate candidates before publication. Online CLI ZIP and GitHub release installs retain the requested scope.
+
+`RuntimeOwner` 发布 WASM Tool 的 Cold 声明和 Ready 注册，原生 Pi 宿主通过同一个 `ToolHandlerRegistry` 发布获批命令。已安装的项目包即使停用或没有 Tool，仍在其项目内遮蔽同 ID 的全局包。项目包卸载成功时，同一修订撤销 Tool 并更新遮蔽状态。停机期间，目录投影保留已发布状态，实时调用校验拒绝已停止的 WASM 与 Pi 代际。已验证的挂载、停用和重载场景各刷新一次兼容 Tool 视图。
+
+`RuntimeOwner` publishes Cold WASM declarations and Ready registrations. The native Pi host publishes approved commands through the same `ToolHandlerRegistry`. An installed project package shadows a global package with the same ID even when disabled or without Tools. Successful project uninstall withdraws Tools and updates shadowing in one revision. During teardown, discovery retains the published state and live call checks reject stopped WASM and Pi generations. The verified mount, disable, and reload scenarios each refresh the compatibility Tool view once.
+
+[发布与调用 / Publication and dispatch](PLUGIN_SYSTEM.md#agent-tool-capabilities--agent-工具能力) · [生命周期 / Lifecycle](../../src/extension/lifecycle.rs) · [原生宿主 / Native host](../../src/extension/native_runtime.rs)
 
 `PluginInstanceKey` 按 canonical scope 与逻辑 ID 标识包。Gateway 的 `selector` 串起安装回执、管理与精确调用。在已授权项目中，裸 ID 先选整个项目包。WASM Tool 和 MCP Tool 分别用现有 Capability lease 与 MCP 客户端生命周期验证所属注册仍有效。
 
