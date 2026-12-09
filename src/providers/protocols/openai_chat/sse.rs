@@ -1,7 +1,7 @@
 //! SSE event parsing for `OpenAI` Chat Completions protocol.
 
 use crate::error::Result;
-use crate::providers::adapter::{StopReason, TokenUsage};
+use crate::providers::adapter::{StopReason, UsageUpdate};
 use crate::providers::delta::{IndexIdTracker, ProviderDelta};
 use std::collections::VecDeque;
 use tracing::warn;
@@ -71,16 +71,14 @@ pub(crate) fn parse_chat_sse_event(
     // carry `"usage": null` — `as_object()` filters those out so no spurious
     // zero-token Usage delta is emitted.
     if let Some(usage) = v.get("usage").and_then(|u| u.as_object()) {
-        let prompt_total: u32 = usage
+        let prompt_total: Option<u32> = usage
             .get("prompt_tokens")
             .and_then(|t| t.as_u64())
-            .and_then(|t| t.try_into().ok())
-            .unwrap_or(0);
+            .and_then(|t| t.try_into().ok());
         let output = usage
             .get("completion_tokens")
             .and_then(|t| t.as_u64())
-            .and_then(|t| t.try_into().ok())
-            .unwrap_or(0);
+            .and_then(|t| t.try_into().ok());
         // Cache-hit tokens. Two payload shapes coexist on the chat/completions
         // protocol:
         //   • OpenAI / Volcengine / Moonshot: nested `prompt_tokens_details.cached_tokens`.
@@ -104,22 +102,30 @@ pub(crate) fn parse_chat_sse_event(
             .and_then(|d| d.get("reasoning_tokens"))
             .and_then(|t| t.as_u64())
             .and_then(|t| t.try_into().ok());
-        // `prompt_tokens` *includes* the cached portion on this protocol, while
-        // Aleph's pricing bills `input` and `cache_read` additively (disjoint,
-        // Anthropic-shaped). Report the non-cached remainder as input —
-        // otherwise every cache hit is billed twice, and the error grows with
-        // cache effectiveness. Same subtraction as the Gemini adapter; the
-        // saturating floor also absorbs providers that emit an internally
-        // inconsistent usage payload (cached > prompt).
-        let input = prompt_total.saturating_sub(cache_read_tokens.unwrap_or(0));
-        out.push_back(Ok(ProviderDelta::Usage(TokenUsage {
-            input_tokens: input,
+        out.push_back(Ok(ProviderDelta::UsageUpdate(UsageUpdate {
+            input_tokens: prompt_total,
+            input_includes_cache_read: true,
             output_tokens: output,
             cache_read_tokens,
             cache_creation_tokens: None, // OpenAI Chat does not surface cache-write
             thinking_tokens,
-            cost: None,
+            // OpenAI (and DeepSeek) report `completion_tokens` *including*
+            // the reasoning tokens, so the reasoning is already counted in the
+            // output counter and must not be added again.
+            reasoning_included_in_output: true,
+            reported_model: v.get("model").and_then(|v| v.as_str()).map(str::to_owned),
         })));
+    } else if v
+        .pointer("/choices/0/delta/role")
+        .and_then(|role| role.as_str())
+        == Some("assistant")
+    {
+        if let Some(model) = v.get("model").and_then(|value| value.as_str()) {
+            out.push_back(Ok(ProviderDelta::UsageUpdate(UsageUpdate {
+                reported_model: Some(model.to_owned()),
+                ..UsageUpdate::default()
+            })));
+        }
     }
 
     let choice = match v.get("choices").and_then(|c| c.get(0)) {
@@ -290,9 +296,12 @@ pub(crate) fn defer_done_until_usage(
         return DeferOutcome::DoneReleasedBeforeFault;
     }
     if deferred_done.is_some()
-        && pending
-            .iter()
-            .any(|d| matches!(d, Ok(ProviderDelta::Usage(_))))
+        && pending.iter().any(|d| {
+            matches!(
+                d,
+                Ok(ProviderDelta::Usage(_) | ProviderDelta::UsageUpdate(_))
+            )
+        })
     {
         if let Some(done) = deferred_done.take() {
             pending.push_back(done);

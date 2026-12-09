@@ -481,9 +481,15 @@ pub async fn execute_member_task(
         .as_ref()
         .is_some_and(crate::sandbox::context::ExecWorkspace::is_owned_worktree);
     // Dropping the dispatcher future must not detach a run from its checkout owner.
+    let usage_run =
+        crate::teams::usage_run::TeamUsageRun::new(team_id, &session_key, Some(task_id));
     let mut handle = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(async move {
-        adapter_for_exec
-            .execute(request, agent_for_exec, emitter)
+        let run_id = request.run_id.clone();
+        usage_run
+            .scope(
+                run_id,
+                adapter_for_exec.execute(request, agent_for_exec, emitter),
+            )
             .await
     }));
     let timeout_duration = std::time::Duration::from_secs(timeout_secs);

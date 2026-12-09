@@ -30,7 +30,8 @@ fn openai_responses_usage_deserializes_cache_and_reasoning_tokens() {
     let usage_delta = out
         .iter()
         .find_map(|res| match res {
-            Ok(crate::providers::ProviderDelta::Usage(u)) => Some(u),
+            Ok(crate::providers::ProviderDelta::UsageUpdate(u)) => Some(u.token_usage()),
+            Ok(crate::providers::ProviderDelta::Usage(u)) => Some(u.clone()),
             _ => None,
         })
         .expect("Responses Completed should emit Usage delta");
@@ -61,7 +62,8 @@ fn openai_responses_usage_handles_missing_details() {
     let usage = out
         .iter()
         .find_map(|res| match res {
-            Ok(crate::providers::ProviderDelta::Usage(u)) => Some(u),
+            Ok(crate::providers::ProviderDelta::UsageUpdate(u)) => Some(u.token_usage()),
+            Ok(crate::providers::ProviderDelta::Usage(u)) => Some(u.clone()),
             _ => None,
         })
         .expect("Usage delta should still be present");
@@ -850,9 +852,9 @@ fn test_convert_s9_completed_event_usage_extraction() {
             assert_eq!(response.status, "completed");
             assert_eq!(shared::extract_text(&response), Some("done".to_string()));
             let usage = response.usage.as_ref().expect("usage should be present");
-            assert_eq!(usage.input_tokens, 10);
-            assert_eq!(usage.output_tokens, 5);
-            assert_eq!(usage.total_tokens, 15);
+            assert_eq!(usage.input_tokens, Some(10));
+            assert_eq!(usage.output_tokens, Some(5));
+            assert_eq!(usage.total_tokens, Some(15));
         }
         other => panic!("Expected Completed, got {:?}", other),
     }
@@ -1020,8 +1022,17 @@ fn test_parse_sse_event_completed_emits_usage_and_done() {
     let data = r#"{"type":"response.completed","response":{"id":"r1","status":"completed","model":"test","output":[{"type":"message","id":"m1","role":"assistant","content":[{"type":"output_text","text":"hi"}]}],"usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15}}}"#;
     let deltas = drain_all(data, &mut map);
     assert_eq!(deltas.len(), 2, "Completed should emit Usage + Done");
+    let (input, output) = match &deltas[0] {
+        ProviderDelta::Usage(u) => (u.input_tokens, u.output_tokens),
+        ProviderDelta::UsageUpdate(u) => {
+            let u = u.token_usage();
+            (u.input_tokens, u.output_tokens)
+        }
+        other => panic!("expected a usage delta, got {other:?}"),
+    };
     assert!(
-        matches!(&deltas[0], ProviderDelta::Usage(u) if u.input_tokens == 10 && u.output_tokens == 5)
+        input == 10 && output == 5,
+        "got input={input} output={output}"
     );
     assert!(matches!(
         &deltas[1],

@@ -413,6 +413,7 @@ impl SessionManager {
             // forever while being surfaced to the model (the `sessions` tool) and
             // to the Panel as this session's cost. Give it somewhere to live.
             ("sessions", "estimated_cost_usd", "REAL DEFAULT 0"),
+            ("sessions", "usage_cost_coverage", "TEXT"),
             // P1 data isolation: authenticated owner + scope stamp, set once at
             // creation (`SessionMetadata::stamp_attribution`). NULL on legacy
             // rows — read as owned by `OWNER_USER_ID` via

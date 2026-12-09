@@ -101,6 +101,7 @@ pub(crate) fn effective_fallback_names(
 ///
 /// * [`has_emitted`](Self::has_emitted) — did any **content** delta pass?
 ///   Bookkeeping-only deltas ([`Usage`](ProviderDelta::Usage),
+///   [`UsageUpdate`](ProviderDelta::UsageUpdate),
 ///   [`Done`](ProviderDelta::Done), [`Error`](ProviderDelta::Error)) do not
 ///   count. This is the **chain-terminal** predicate: once a candidate has
 ///   produced structural output the walk stops advancing, because a second
@@ -146,7 +147,10 @@ impl DeltaSink for EmissionGuard<'_> {
     async fn on_delta(&self, delta: &ProviderDelta) {
         if !matches!(
             delta,
-            ProviderDelta::Usage(_) | ProviderDelta::Done(_) | ProviderDelta::Error(_)
+            ProviderDelta::Usage(_)
+                | ProviderDelta::UsageUpdate(_)
+                | ProviderDelta::Done(_)
+                | ProviderDelta::Error(_)
         ) {
             self.emitted
                 .store(true, std::sync::atomic::Ordering::Relaxed);
@@ -528,6 +532,7 @@ impl FailoverProvider {
             RequestRequirements::from_request(messages, tools.is_some_and(|t| !t.is_empty()));
 
         Box::pin(async move {
+            crate::providers::attempt_usage::delegate_attempt();
             let mut plan = self.candidates();
             let total = plan.candidates.len();
             let mut last_error: Option<AlephError> = None;
@@ -801,9 +806,24 @@ impl FailoverProvider {
                             }
                             first_attempt = Some(dialed);
                         }
-                        let attempt_result = match &emission {
-                            Some(guard) => cand.provider.execute_streaming_dyn(inner, guard).await,
-                            None => cand.provider.process(inner).await,
+                        let call = async {
+                            match &emission {
+                                Some(guard) => {
+                                    cand.provider.execute_streaming_dyn(inner, guard).await
+                                }
+                                None => cand.provider.process(inner).await,
+                            }
+                        };
+                        let attempt_result = if cand.name == super::NESTED_CHAIN_NODE {
+                            call.await
+                        } else {
+                            crate::providers::attempt_usage::observe_candidate(
+                                cand.provider.as_ref(),
+                                &cand.name,
+                                model.as_deref(),
+                                call,
+                            )
+                            .await
                         };
                         match attempt_result {
                             Ok(resp) => {

@@ -96,19 +96,7 @@ impl CostEstimate {
     }
 }
 
-/// Confidence band attached to every [`CostEstimate`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-#[non_exhaustive]
-pub enum CostStatus {
-    /// All non-zero token components hit a populated rate.
-    Complete,
-    /// Some components (e.g. `cache_creation`) lacked a rate; the figure is a
-    /// lower bound — the unknown components were billed as zero.
-    PartialMissingPrice,
-    /// Provider or model not in the table.
-    Unknown,
-}
+pub use aleph_protocol::provider_usage::CostStatus;
 
 /// Per-million-token USD rates for one model. `None` means "no rate
 /// recorded" — the component is treated as zero by [`apply_rates`] and the
@@ -1948,8 +1936,18 @@ fn apply_rates(b: &TokenBreakdown, r: &Rates) -> (f64, CostStatus) {
         None if tokens > 0 => missing = true,
         _ => {}
     };
+    // `output` is the total generated count and therefore already contains the
+    // reasoning tokens when the breakdown says so. A tariff that prices
+    // reasoning separately bills that portion at the reasoning rate, so the
+    // output rate must apply to the remainder only — otherwise those tokens
+    // are billed twice.
+    let output_tokens = if b.output_includes_reasoning && r.reasoning_per_mtok.is_some() {
+        b.output.saturating_sub(b.reasoning)
+    } else {
+        b.output
+    };
     bill(b.input, r.input_per_mtok);
-    bill(b.output, r.output_per_mtok);
+    bill(output_tokens, r.output_per_mtok);
     bill(b.cache_read, r.cache_read_per_mtok);
     bill(b.cache_creation, r.cache_creation_per_mtok);
     bill(b.reasoning, r.reasoning_per_mtok);
@@ -1993,6 +1991,28 @@ pub fn estimate(provider: &str, model: &str, breakdown: &TokenBreakdown) -> Cost
         model: model.to_string(),
         basis: Some(resolved.basis),
     }
+}
+
+/// Price a concrete attempt. A conflicting response identity needs a rate
+/// directly supported by the dispatch provider before it can replace the route.
+pub(crate) fn estimate_observed(
+    provider: &str,
+    dispatched_model: Option<&str>,
+    reported_model: Option<&str>,
+    breakdown: &TokenBreakdown,
+) -> CostEstimate {
+    let dispatched_model = dispatched_model.unwrap_or_default();
+    if let Some(reported) = reported_model {
+        if canonicalize_model(dispatched_model) != canonicalize_model(reported) {
+            let estimate = estimate(provider, reported, breakdown);
+            return if estimate.basis == Some(RateBasis::Direct) {
+                estimate
+            } else {
+                CostEstimate::unknown(provider, reported)
+            };
+        }
+    }
+    estimate(provider, dispatched_model, breakdown)
 }
 
 #[cfg(test)]
@@ -2277,6 +2297,70 @@ mod tests {
         // win over `gemini-3.5-flash`.
         let lite = rate_card("gemini", "gemini-3.5-flash-lite").expect("lite must price");
         assert_eq!(lite.input_per_mtok, Some(0.30));
+    }
+
+    /// Task 1 · the normalized breakdown counts the reasoning inside `output`
+    /// (Gemini reports the thoughts disjoint from the candidates). A tariff
+    /// that prices the reasoning separately must still bill the very same
+    /// amount as the legacy shape, where `output` held the visible tokens
+    /// only.
+    #[test]
+    fn normalized_output_breakdown_costs_the_same_as_the_legacy_shape() {
+        let legacy = TokenBreakdown {
+            input: 1000,
+            output: 120,
+            cache_read: 0,
+            cache_creation: 0,
+            reasoning: 80,
+            output_includes_reasoning: false,
+        };
+        let normalized = TokenBreakdown {
+            input: 1000,
+            output: 200,
+            cache_read: 0,
+            cache_creation: 0,
+            reasoning: 80,
+            output_includes_reasoning: true,
+        };
+
+        let legacy_cost = estimate("google", "gemini-3-flash", &legacy);
+        let normalized_cost = estimate("google", "gemini-3-flash", &normalized);
+        assert_eq!(legacy_cost.status, normalized_cost.status);
+        assert!(
+            (legacy_cost.usd - normalized_cost.usd).abs() < 1e-12,
+            "normalizing the output counter must not change the price: \
+             legacy {} vs normalized {}",
+            legacy_cost.usd,
+            normalized_cost.usd
+        );
+
+        // The visible part is billed at the output rate and the thoughts at the
+        // reasoning rate, exactly once each.
+        let rates = rate_card("google", "gemini-3-flash").expect("gemini-3-flash must price");
+        let expected = (1000.0 / 1_000_000.0) * rates.input_per_mtok.unwrap()
+            + (120.0 / 1_000_000.0) * rates.output_per_mtok.unwrap()
+            + (80.0 / 1_000_000.0) * rates.reasoning_per_mtok.unwrap();
+        assert!((normalized_cost.usd - expected).abs() < 1e-12);
+    }
+
+    /// A tariff without a separate reasoning rate must not touch the output
+    /// counter at all: Anthropic and OpenAI fold their reasoning into the
+    /// output count.
+    #[test]
+    fn a_tariff_without_a_reasoning_rate_bills_the_output_as_is() {
+        let breakdown = TokenBreakdown {
+            input: 1000,
+            output: 120,
+            cache_read: 0,
+            cache_creation: 0,
+            reasoning: 0,
+            output_includes_reasoning: true,
+        };
+        let cost = estimate("anthropic", "claude-sonnet-4-5", &breakdown);
+        let rates = rate_card("anthropic", "claude-sonnet-4-5").expect("must price");
+        let expected = (1000.0 / 1_000_000.0) * rates.input_per_mtok.unwrap()
+            + (120.0 / 1_000_000.0) * rates.output_per_mtok.unwrap();
+        assert!((cost.usd - expected).abs() < 1e-12);
     }
 
     /// The three GPT-5.6 tiers share one capability row but not one rate card.

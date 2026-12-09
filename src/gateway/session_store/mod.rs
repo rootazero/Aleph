@@ -29,7 +29,7 @@ mod child;
 /// never applied. Both were reachable while this verb returned `()`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StampOutcome {
-    /// A row in range had no stamp for this run and now carries one.
+    /// A row in range received this run's stamp or its pending settlement.
     Stamped,
     /// The row in range already carries THIS run's `run_id` — a replay. The
     /// row is untouched and the caller must not bill again.
@@ -48,8 +48,25 @@ pub struct RunBill {
     pub output_tokens: i64,
     /// The run's priced cost; 0.0 when it could not be priced.
     pub cost_usd: f64,
+    pub cost_coverage: Option<aleph_protocol::team_usage::UsageCostTotal>,
     pub model: Option<String>,
     pub model_provider: Option<String>,
+}
+
+pub(crate) const RUN_COST_PENDING: &str = "run_cost_pending";
+
+/// A repair may project the run's token counts before its settlement arrives.
+fn late_run_cost(existing: &serde_json::Value, bill: Option<&RunBill>) -> Option<RunBill> {
+    let bill = bill.filter(|bill| bill.cost_coverage.is_some())?;
+    (existing
+        .get(RUN_COST_PENDING)
+        .and_then(|value| value.as_str())
+        == Some("true"))
+    .then(|| RunBill {
+        input_tokens: 0,
+        output_tokens: 0,
+        ..bill.clone()
+    })
 }
 
 #[async_trait]
@@ -465,7 +482,7 @@ pub trait SessionStore: Send + Sync {
     /// a replay of the same meta cannot bill twice. Implementors must return
     /// `AlreadyStamped`, and write nothing, when ANY assistant row in range
     /// already carries this metadata's `run_id`
-    /// (`sqlite_backend::run_stamped_in_range`), or when the row the stamp
+    /// (`sqlite_backend::matching_run_stamp`), or when the row the stamp
     /// would land on is not theirs to overwrite
     /// (`sqlite_backend::already_stamped_by`). Any row, not the target: the
     /// target is the newest row in range, and a heal that back-fills a hole
