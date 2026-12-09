@@ -1,9 +1,6 @@
-import { cleanup, List, signal, Text, View } from "nsh";
-import { Checkbox } from "nsh/base";
+import { cleanup, List, signal, View } from "nsh";
 import { ListFilter } from "../shell/ListFilter";
-import { modelSettingsCheck, modelSettingsIndicator } from "../shell/ModelSettingsLayout";
-import { PanelAction, PanelEmpty, PanelStatus } from "../ui";
-import { SettingsBadge } from "../shell/SettingsRows";
+import { PanelAction, PanelBadge, PanelCheck, PanelEmpty, PanelStatus } from "../ui";
 import { type PanelSdk, RpcError } from "../shell/sdk";
 import { newIdempotencyKey } from "./chatIdempotency";
 
@@ -124,15 +121,11 @@ export function AgentSkills(props: { sdk: PanelSdk; agentId: string; chinese: ()
         {(skill) => {
           const name = () => skill().name || skill().id;
           const denied = () => disabled().includes(skill().id);
-          return <Checkbox class={`${modelSettingsCheck} mb-1`} indicatorClass={modelSettingsIndicator}
-            checked={!denied()} disabled={busy()} onChange={() => toggle(skill().id)}
-            accessibilityLabel={denied() ? label(`允许 ${name()}`, `Allow ${name()}`) : label(`禁用 ${name()}`, `Disable ${name()}`)}>
-            <View class="min-w-0 flex-1 gap-1">
-              <Text class="text-sm font-semibold text-foreground">{name()}</Text>
-              <If when={skill().description}><Text class="text-sm text-muted-foreground">{skill().description}</Text></If>
-            </View>
-            <SettingsBadge label={denied() ? label("已禁用", "Disabled") : label("允许", "Allowed")} tone={denied() ? undefined : "positive"} />
-          </Checkbox>;
+          return <PanelCheck class="mb-1" label={name()} description={skill().description}
+            checked={!denied()} disabled={busy()} change={() => toggle(skill().id)}
+            accessibilityLabel={denied() ? label(`允许 ${name()}`, `Allow ${name()}`) : label(`禁用 ${name()}`, `Disable ${name()}`)}
+            trailing={<PanelBadge label={denied() ? label("已禁用", "Disabled") : label("允许", "Allowed")}
+              tone={denied() ? undefined : "positive"} />} />;
         }}
       </List>
       <If when={saved()}><PanelStatus message={label("已保存智能体技能配置。", "Agent skill configuration saved.")} /></If>

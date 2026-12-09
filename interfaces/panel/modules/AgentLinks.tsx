@@ -1,6 +1,5 @@
 import { cleanup, List, Scroll, signal, Text, View } from "nsh";
-import { PanelAction, PanelSection, PanelStatus } from "../ui";
-import { SettingsBadge } from "../shell/SettingsRows";
+import { PanelAction, PanelBadge, PanelSection, PanelStatus } from "../ui";
 import { type PanelSdk, RpcError } from "../shell/sdk";
 
 type TeamSummary = {
@@ -47,12 +46,12 @@ export function AgentChannels(props: {
       <PanelSection title={label("通道绑定", "Channel Binding")}>
         <If when={!props.loading} else={<PanelStatus message={label("正在加载通道绑定…", "Loading channel bindings…")} />}>
           <If when={props.channels.length} else={<>
-            <SettingsBadge label={label("未绑定", "Not Bound")} />
+            <PanelBadge label={label("未绑定", "Not Bound")} />
             <Text class="text-sm text-muted-foreground">{label("前往设置 → 通道绑定此智能体。", "Go to Settings → Channels to bind this agent.")}</Text>
           </>}>
-            <SettingsBadge label={label("已绑定", "BOUND")} tone="positive" />
+            <PanelBadge label={label("已绑定", "BOUND")} tone="positive" />
             <View class="flex-row flex-wrap gap-2">
-              <Each of={props.channels} key={(channel) => channel}>{(channel) => <SettingsBadge label={channel()} />}</Each>
+              <Each of={props.channels} key={(channel) => channel}>{(channel) => <PanelBadge label={channel()} />}</Each>
             </View>
           </If>
         </If>
@@ -93,7 +92,7 @@ export function AgentTeams(props: { sdk: PanelSdk; agentId: string; chinese: () 
       {(team) => <View class="mb-2"><PanelSection>
         <View class="flex-row items-center gap-2">
           <Text class="min-w-0 flex-1 truncate text-sm font-semibold text-foreground">{team().name || team().id}</Text>
-          <SettingsBadge label={team().status === "active" ? label("活跃", "Active")
+          <PanelBadge label={team().status === "active" ? label("活跃", "Active")
               : team().status === "disbanded" ? label("已解散", "Disbanded") : team().status}
             tone={team().status === "active" ? "positive" : undefined} />
         </View>

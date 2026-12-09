@@ -2,27 +2,3 @@
 # Lower a count when a page moves to the kit; never raise one.
 bordered-box modules/MemoryNebula.tsx 3
 bordered-box modules/Sessions.tsx 2
-bordered-box modules/Terminal.tsx 1
-bordered-box modules/chat/Questionnaire.tsx 2
-bordered-box shell/GatewayBrowser.tsx 2
-bordered-box shell/ModelSettingsLayout.tsx 3
-bordered-box shell/SessionArchive.tsx 2
-bordered-box shell/SettingsAppearance.tsx 1
-bordered-box shell/panelLook.tsx 1
-legacy-constant modules/AgentFiles.tsx 4
-legacy-constant modules/Chat.tsx 2
-legacy-constant modules/ScheduledJobEditor.tsx 2
-legacy-constant modules/TeamBoard.tsx 3
-legacy-constant shell/ModelSettingsLayout.tsx 2
-legacy-constant shell/SettingsControls.tsx 3
-legacy-constant shell/SettingsSelect.tsx 1
-legacy-constant shell/panelLook.tsx 2
-raw-control modules/AgentSkills.tsx 1
-raw-control modules/Chat.tsx 1
-raw-control modules/Terminal.tsx 1
-raw-control modules/chat/Questionnaire.tsx 1
-raw-control modules/chat/TeamConversation.tsx 1
-raw-control shell/GatewayBrowser.tsx 1
-raw-control shell/GatewayPlugins.tsx 2
-raw-control shell/ListFilter.tsx 1
-raw-control shell/PairingForm.tsx 1

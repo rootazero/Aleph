@@ -1,5 +1,5 @@
 import { cleanup, computed, Scroll, signal, Text, View, type GestureResponderEvent, type ScrollRef, type ViewRef } from "nsh";
-import { PanelAction, PanelEmpty, PanelInput, PanelMeta, PANEL_CARD } from "../ui";
+import { PanelAction, panelCard, PanelEmpty, PanelInput, PanelMeta } from "../ui";
 import { BOARD_COLUMNS, TASK_ACTIONS, dispatcherManaged, primaryTaskActions, taskActions, taskColumn, taskStatusLabel, type BoardColumn, type TaskAction, type TeamTask } from "./teamTasks";
 
 const priorities = new Map<string, { label: [string, string]; accent: string; pill: string }>([
@@ -108,7 +108,7 @@ export function TeamBoard(props: {
     <Each of={grouped().get(column) ?? []} key={(task) => task.id}>{(task) => {
       const priority = () => priorities.get(task().priority ?? "");
       const dependencyCount = () => task().dependency_count ?? task().dependencies?.length ?? 0;
-      return <View class={`${PANEL_CARD} relative gap-1 p-2 pl-3 ${dragging() === task().id ? "opacity-60" : ""}`}>
+      return <View class={`${panelCard()} relative gap-1 p-2 pl-3 ${dragging() === task().id ? "opacity-60" : ""}`}>
         <If when={priority()}>{(level) => <View accessibilityElementsHidden={true}
           class={`absolute bottom-2 left-0 top-2 w-1 rounded-r ${level().accent}`} />}</If>
         <View class="flex-row items-center gap-1">
@@ -172,7 +172,7 @@ export function TeamBoard(props: {
       <View class={props.wide ? "flex-row items-stretch gap-2 pr-2" : "gap-2"} style={props.wide && viewportHeight() !== null ? { height: viewportHeight()! } : undefined}>
         <Each of={visibleColumns()} key={([key]) => key}>{(column) => <View
           ref={(ref) => { columns.set(column()[0], ref); }} testID={`team-column-${column()[0]}`}
-          class={`${PANEL_CARD} ${props.wide ? "w-52 shrink-0" : "w-full"} gap-2 bg-muted/40 p-2 ${dropTargets().includes(column()[0]) ? "border-primary" : ""}`}>
+          class={`${panelCard()} ${props.wide ? "w-52 shrink-0" : "w-full"} gap-2 bg-muted/40 p-2 ${dropTargets().includes(column()[0]) ? "border-primary" : ""}`}>
           <View class="flex-row items-center gap-2 p-1">
             <View class={`h-2 w-2 rounded-full ${column()[3]}`} />
             <Text class="flex-1 text-sm font-semibold text-foreground">{column()[props.chinese() ? 2 : 1]}</Text>

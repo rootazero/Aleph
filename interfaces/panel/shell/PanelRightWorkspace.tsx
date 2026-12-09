@@ -9,7 +9,7 @@ import { ConversationFiles } from "../modules/chat/ConversationFiles";
 import { BrowserWorkspace, type BrowserWorkspaceTab } from "../modules/chat/BrowserWorkspace";
 import { createExecutionApprovals, ExecutionApprovalList } from "../modules/chat/ExecutionApprovals";
 import { WorkspaceTray } from "../modules/chat/WorkspaceTray";
-import { PanelAction, PanelOverlaySurface, PanelTabs } from "./panelLook";
+import { PanelAction, PanelFloat, PanelTabs } from "../ui";
 import { WorkspacePane, WorkspaceToggle } from "./WorkspacePane";
 import type { PanelSdk } from "./sdk";
 import type { PanelTab } from "./view";
@@ -233,7 +233,7 @@ export function PanelRightWorkspace(props: {
         </View>
         {props.children}
       </View>}>
-      {compact() ? <PanelOverlaySurface class="min-h-0 min-w-0 flex-1">{activePane()}</PanelOverlaySurface> : activePane()}
+      {compact() ? <PanelFloat class="min-h-0 min-w-0 flex-1">{activePane()}</PanelFloat> : activePane()}
     </WorkspacePane>
   );
 }

@@ -1,7 +1,6 @@
 import { effect, signal, Text, View, type JSX, type ViewRef } from "nsh";
 import { ResizablePanel, ResizablePanelGroup } from "nsh/base";
-import { PaneFrame } from "../ui";
-import { PanelAction } from "./panelLook";
+import { PaneFrame, PanelAction } from "../ui";
 
 const MAIN_MIN = 320;
 const WORKSPACE_MIN = 280;
