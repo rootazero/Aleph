@@ -145,7 +145,10 @@ export function DesignPreview(props: {
       } catch (error) {
         releaseViewer();
         if (!current()) return;
-        if (!(error instanceof RpcError) || error.code !== PREVIEW_UNAVAILABLE) throw error;
+        if (!(error instanceof RpcError) ||
+          (error.code !== PREVIEW_UNAVAILABLE && error.code !== PERMISSION_DENIED)) throw error;
+        // Core uses permission denial for viewer IDs whose grants have been removed.
+        // List authorizes the conversation again before we request a new viewer.
         await list();
         if (!current()) return;
       }
