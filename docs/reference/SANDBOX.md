@@ -451,35 +451,47 @@ working modules without inheriting the stub skeletons.
 
 ### Current Windows defense surface (post-SP-6)
 
-The `sandbox-init-windows` subcommand walks a three-tier soft-degrade
-chain, picking the strongest containment available on the host:
+The `sandbox-init-windows` subcommand tries the configured tiers in the order
+below. Successful setup depends on the launch environment and the policy's
+capability SIDs. / `sandbox-init-windows` 按下列顺序尝试已配置的档位，启动结果取决于进程环境和策略中的能力 SID。
 
 1. **AppContainer** (SP-6, shipped 2026-05-20): per-execution unique
    profile via `CreateAppContainerProfile`; capability SIDs derived
    from `SandboxCapabilities.network` (`internetClient`/
    `privateNetworkClientServer` for `AllowAll`; nothing for `None`);
    `CreateProcessW` with `EXTENDED_STARTUPINFO_PRESENT` +
-   `PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES`. The target runs at
-   a trust level below Low IL with capability-gated resource access.
-   Profile is `DeleteAppContainerProfile`-ed after `wait`. On any
-   AppContainer setup failure, soft-degrades to tier 2 (`require_app_container=true`
-   in `WindowsSandboxConfig` escalates to hard error).
+   `PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES`. The target runs in
+   an AppContainer with capability-gated resource access. The Windows
+   native control observed `TokenIsAppContainer=1` with Low IL (`4096`).
+   The launcher deletes the profile after `wait`. An AppContainer setup
+   failure falls through to tier 2 unless `require_app_container=true`.
+   / 目标在 AppContainer 内按能力访问资源。Windows 原生对照实测
+   `TokenIsAppContainer=1`，完整性级别为 Low（`4096`）。启动器在回收后删除
+   配置。建立失败时回退到第二档，`require_app_container=true` 则拒绝执行。
 2. **Restricted token + Low IL** (SP-3a, shipped 2026-05-20):
    `CreateRestrictedToken(self, DISABLE_MAX_PRIVILEGE)` →
    `SetTokenInformation(TokenIntegrityLevel = S-1-16-4096)` →
-   `CreateProcessAsUserW(target)`. Target runs with no privileges at
-   Low IL. On `ERROR_PRIVILEGE_NOT_HELD` (host lacks
-   `SE_INCREASE_QUOTA`, common on locked-down server policies),
-   soft-degrades to tier 3.
-3. **`CreateProcessW` baseline** (cycle 1): host token, Medium IL,
-   inside JobObject only. Last-resort tier — JobObject containment
-   from cycle 1 always applies regardless of which tier launches the
-   target.
+   `CreateProcessAsUserW(target)`. The target uses Low IL and the
+   restriction requested by `DISABLE_MAX_PRIVILEGE`. On
+   `ERROR_PRIVILEGE_NOT_HELD`, the launcher falls through to tier 3 unless
+   `require_restricted_token=true`. / 目标使用 Low IL，令牌按
+   `DISABLE_MAX_PRIVILEGE` 创建。权限缺失时回退到第三档，
+   `require_restricted_token=true` 则拒绝执行。
+3. **`CreateProcessW` baseline** (cycle 1): uses the host token, observed
+   at Medium IL (`8192`) in the Windows fixture. / 使用宿主令牌，Windows
+   夹具观察到的完整性级别为 Medium（`8192`）。
 
-JobObject (cycle 1): active-process limit (fork-bomb defense),
-kill-on-close, die-on-unhandled-exception, virtual-memory ceiling,
-UI restrictions. Wraps every spawned process group across all three
-tiers.
+The Job Object applies across all three tiers when `use_job_object` is enabled
+(the default). It provides an active-process limit, kill-on-close, abnormal
+exit handling, a virtual-memory ceiling when configured, and UI restrictions.
+/ 默认启用 `use_job_object`，三档均适用 Job Object 的进程数量限制、关闭回收、
+异常退出处理、按策略配置的虚拟内存上限及界面限制。
+
+The Windows native acceptance report records the tested fallback, the
+AppContainer environment and capability-SID failures, and the successful
+network-denied AppContainer control. / Windows 原生验收记录了本机实测回退、
+AppContainer 的环境与能力 SID 错误，以及禁止网络时成功启动的 AppContainer 对照。
+[Windows native acceptance / Windows 原生验收](../superpowers/runs/2026-12-09-windows-native-sandbox-verification.md)
 
 `windows-sys` was upgraded `0.59 → 0.61` to access the
 `Win32_Security_Isolation` module which exposes the AppContainer API.
