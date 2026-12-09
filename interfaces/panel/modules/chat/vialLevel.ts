@@ -13,7 +13,7 @@ export const VIAL_WARNING = 0.8;
 
 /** The occupancy the vial shows: a fraction of the measured window (above 1 when over it), or null when unknown. */
 export function vialLevel(measure: VialMeasure | null | undefined): number | null {
-  if (!measure || measure.used === undefined || measure.window <= 0) return null;
+  if (!measured(measure)) return null;
   return Math.max(0, measure.used / measure.window);
 }
 
@@ -21,6 +21,11 @@ export function vialLevel(measure: VialMeasure | null | undefined): number | nul
 export function vialPercent(measure: VialMeasure | null | undefined): number | null {
   const level = vialLevel(measure);
   return level === null ? null : Math.round(level * 100);
+}
+
+/** A window and a usage that are both real numbers: anything else is unknown, never `NaN%`. */
+function measured(measure: VialMeasure | null | undefined): measure is { used: number; window: number } {
+  return !!measure && Number.isFinite(measure.used) && Number.isFinite(measure.window) && measure.window > 0;
 }
 
 export function vialState(level: number | null): VialState {
@@ -32,13 +37,15 @@ export function vialState(level: number | null): VialState {
 
 /** The occupancy the trigger describes: the measured window, never a capacity of its own. */
 export function vialStatus(measure: VialMeasure | null | undefined, chinese = false): string {
-  if (!measure || measure.window <= 0) return chinese ? "上下文占用未知" : "Context occupancy unknown";
+  if (!measure || !Number.isFinite(measure.window) || measure.window <= 0) return chinese ? "上下文占用未知" : "Context occupancy unknown";
   const locale = chinese ? "zh-CN" : "en-US";
   const window = measure.window.toLocaleString(locale);
-  if (measure.used === undefined) return chinese ? `上下文容量 ${window} token` : `${window} token window`;
+  if (!measured(measure)) return chinese ? `上下文容量 ${window} token` : `${window} token window`;
   const usage = `${measure.used.toLocaleString(locale)} / ${window}`;
   const percent = vialPercent(measure) ?? 0;
-  const state = vialState(vialLevel(measure));
+  // The band follows the percentage the text shows, so "80%" always reads
+  // "near limit" and "100%" never reads "over window".
+  const state = vialState(percent / 100);
   const band = state === "overflow"
     ? (chinese ? " — 超出窗口" : " — over window")
     : state === "warning" ? (chinese ? " — 接近上限" : " — near limit") : "";
@@ -47,12 +54,13 @@ export function vialStatus(measure: VialMeasure | null | undefined, chinese = fa
 
 /** `214K / 512K`: the occupancy at a glance, for the context detail. */
 export function vialShort(measure: VialMeasure | null | undefined): string | null {
-  if (!measure || measure.used === undefined || measure.window <= 0) return null;
+  if (!measured(measure)) return null;
   return `${compactCount(measure.used)} / ${compactCount(measure.window)}`;
 }
 
 function compactCount(count: number): string {
-  if (count >= 1_000_000) return `${Math.round(count / 100_000) / 10}M`;
+  // 999,500 rounds to 1,000K: from there it is a million.
+  if (count >= 999_500) return `${Math.round(count / 100_000) / 10}M`;
   if (count >= 1_000) return `${Math.round(count / 1_000)}K`;
   return String(Math.round(count));
 }

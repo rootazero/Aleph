@@ -1,5 +1,5 @@
 import { cleanup, createAnimatedValue, effect, Scroll, signal, Text, View, type JSX, type ViewRef } from "nsh";
-import { Dialog, Popover, Tab, Tabs, type PopoverProps } from "nsh/base";
+import { Dialog, Popover, Tab, Tabs, type OpenChangeReason, type PopoverProps } from "nsh/base";
 import { createAsyncAction } from "./asyncAction";
 import { controlSize, PanelAction, type PanelActionTone } from "./Button";
 import { springTo, springTransition } from "./motion";
@@ -209,16 +209,34 @@ export function PanelPopover(props: Pick<PopoverProps, "placement" | "align" | "
   open: boolean;
   setOpen(open: boolean): void;
   trigger: JSX.Element;
-  /** The trigger's node, focused again after Escape. */
+  /**
+   * The trigger's node, focused again whenever the popover closes, except
+   * when the focus already went elsewhere (a press outside, a focus move).
+   * A close the page makes itself, after a choice inside, counts too: the
+   * focus must not fall back to the window with the popup gone.
+   */
   returnFocus?: () => ViewRef | undefined;
   class?: string;
   children: JSX.Element;
 }) {
+  // The reason NSH gave for the latest close it reported; a close the page
+  // makes by setting `open` itself has none.
+  let closeReason: OpenChangeReason | null = null;
+  let wasOpen = props.open;
+  effect(() => {
+    const open = props.open;
+    const focusMovedOn = closeReason === "pressOutside" || closeReason === "focus";
+    if (wasOpen && !open && !focusMovedOn) {
+      requestAnimationFrame(() => props.returnFocus?.()?.focus());
+    }
+    wasOpen = open;
+    closeReason = null;
+  });
   return (
     <Popover open={props.open} placement={props.placement ?? "bottom"} align={props.align ?? "start"} offset={4} margin={4}
       onOpenChange={({ open, reason }) => {
+        if (!open) closeReason = reason;
         props.setOpen(open);
-        if (!open && reason === "cancel") requestAnimationFrame(() => props.returnFocus?.()?.focus());
       }}
       popupClass={`${PANEL_POPOVER} ${growOrigin(props.placement ?? "bottom", props.align ?? "start")} p-1 transition ${springTransition("glide")} ${props.class ?? ""}`}
       popupStartingClass="opacity-0 scale-95"
@@ -263,6 +281,12 @@ export function PanelDialog(props: {
   let cancelButton: ViewRef | undefined;
   const confirming = createAsyncAction(async () => { await props.confirm.run(); });
   const pending = () => confirming.state().phase === "pending";
+  // A confirm that throws re-enables both buttons; the reason stays in view
+  // so the user knows the action did not happen.
+  const failure = () => {
+    const state = confirming.state();
+    return state.phase === "failed" ? state.reason : null;
+  };
   const confirm = () => {
     if (!props.confirm.disabled && !pending()) void confirming.start();
   };
@@ -276,6 +300,7 @@ export function PanelDialog(props: {
     <View class={PANEL_DIALOG_BODY}>
       <Text role="header" class="text-lg font-semibold text-foreground">{props.title}</Text>
       {props.children}
+      <If when={failure()}>{(reason) => <PanelStatus error message={reason()} />}</If>
       <View class="flex-row flex-wrap justify-end gap-2">
         <PanelAction tone="quiet" label={props.cancel.label} disabled={pending()} onPress={cancel}
           ref={(node: ViewRef) => { cancelButton = node; }} />
@@ -284,5 +309,39 @@ export function PanelDialog(props: {
           disabled={props.confirm.disabled || pending()} onPress={confirm} />
       </View>
     </View>
+  </Dialog>;
+}
+
+/**
+ * A content dialog: a form or a browser that is more than one decision (an
+ * editor, an installer, a team's details). The title heads it, the body
+ * scrolls, and the footer holds the actions. Escape closes it unless a write
+ * is in flight (`busy`); a backdrop press never does, so a stray click cannot
+ * discard a half-filled form. A single yes/no decision is `PanelDialog`.
+ */
+export function PanelSheet(props: {
+  title: string;
+  busy?: boolean;
+  close(): void;
+  /** `tall` keeps a fixed height for a body that loads after it opens. */
+  height?: "content" | "tall";
+  testID?: string;
+  footer?: JSX.Element;
+  children: JSX.Element;
+}) {
+  const close = () => {
+    if (!props.busy) props.close();
+  };
+  const tall = () => props.height === "tall";
+  return <Dialog open role="dialog" class={PANEL_DIALOG_FRAME} animation="fade" backdropClass="bg-black/40"
+    accessibilityLabel={props.title} testID={props.testID} closeOnBackdropPress={false} closeOnEscape={!props.busy}
+    onCancel={close} onOpenChange={({ open }) => { if (!open) close(); }}>
+    <PanelFloat class={`max-h-full w-full max-w-2xl gap-3 p-4 ${tall() ? "h-[70%]" : ""}`}>
+      <Text role="header" class="text-lg font-semibold text-foreground">{props.title}</Text>
+      <Scroll class={tall() ? "min-h-0 flex-1" : "min-h-0"} scrollbar>
+        <View class="gap-3">{props.children}</View>
+      </Scroll>
+      {props.footer}
+    </PanelFloat>
   </Dialog>;
 }

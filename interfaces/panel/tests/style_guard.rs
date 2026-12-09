@@ -33,8 +33,19 @@ const RULES: &[(&str, &str)] = &[
         "legacy-constant",
         r"\b(PANEL_CONTROL|PANEL_CARD|PANEL_FIELD|PANEL_POPOVER|PANEL_CHOICE|PANEL_DIALOG_BODY|PANEL_DIALOG_FRAME|PANEL_HEADING|ACTION_CLASSES|glassChrome|SettingsButton|SettingsChoices|SettingsGroup|SettingsSelect)\b",
     ),
-    // A raw `nsh/base` button painted by hand.
-    ("raw-button-style", r#"<Button\s+class=\{?["`][^"`\n]*(\bborder\b|\bbg-)"#),
+    // A raw `nsh/base` button painted by hand, whatever attribute comes first.
+    (
+        "raw-button-style",
+        r#"<Button\b[^>]*?\bclass=\{?["`][^"`\n]*(\bborder\b|\bbg-)"#,
+    ),
+    // An `nsh/base` control or surface the kit already wraps (`PanelRadio`,
+    // `PanelDialog`/`PanelSheet`, `PanelPopover`, `PanelTabs`, ...). Caught at
+    // the import, so a control with no class at all (an invisible radio) and
+    // a dialog that copies the kit's frame by hand both fail.
+    (
+        "raw-kit-import",
+        r#"import\s*\{[^}]*\b(Radio|RadioGroup|Dialog|Popover|Tabs|Tab|Switch|Checkbox|Slider)\b[^}]*\}\s*from\s*"nsh/base""#,
+    ),
     // A raw `nsh/base` control the kit already wraps (`PanelSwitch`,
     // `PanelCheck`, `PanelSlider`, `PanelInput`): it misses the kit's sizing,
     // labels and optimistic writes.
@@ -139,4 +150,25 @@ fn exemptions_name_a_rule_and_a_reason() {
         }
     }
     assert!(bad.is_empty(), "an exemption needs a known rule and a reason:\n{}", bad.join("\n"));
+}
+
+/// Each rule catches the shapes that once slipped past it, and leaves alone
+/// what the kit itself is made of.
+#[test]
+fn rules_catch_known_escapes() {
+    let rule = |name: &str| {
+        let (_, pattern) = RULES.iter().find(|(rule, _)| *rule == name).expect("a known rule");
+        Regex::new(pattern).expect("a valid rule pattern")
+    };
+    let button = rule("raw-button-style");
+    assert!(button.is_match(r#"<Button testID="x" class="rounded border px-2">"#));
+    assert!(button.is_match(r#"<Button class={`bg-muted ${size}`}>"#));
+    assert!(!button.is_match(r#"<Button class="flex-1" onPress={go}>"#));
+
+    let import = rule("raw-kit-import");
+    assert!(import.is_match(r#"import { Radio, RadioGroup } from "nsh/base";"#));
+    assert!(import.is_match("import {\n  Dialog,\n} from \"nsh/base\";"));
+    assert!(import.is_match(r#"import { Progress, Tabs } from "nsh/base";"#));
+    assert!(!import.is_match(r#"import { Progress, TextView } from "nsh/base";"#));
+    assert!(!import.is_match(r#"import { PanelDialog, PanelRadio } from "../ui";"#));
 }

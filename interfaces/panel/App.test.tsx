@@ -2425,7 +2425,7 @@ test("Gateway Search creates and removes a custom service in Chinese", async () 
   await app.press("label:Chinese");
   await app.press("label:设置页：搜索");
   await app.press("label:添加自定义搜索服务");
-  await app.press("label:服务类型 SearXNG");
+  await app.press("id:Provider type searxng");
   await app.type("label:服务名称", "office");
   await app.clear("label:Base URL");
   await app.type("label:Base URL", "https://office.example.org");
@@ -2680,15 +2680,15 @@ test("desktop Settings routes within its own sidebar", async () => {
   await app.press("label:More: Settings");
   await app.waitFor("label:Search settings");
   expect(app.shows("label:Open Dashboard")).toBe(false);
-  expect(app.shows("label:Scheme light")).toBe(false);
+  expect(app.shows("id:Scheme light")).toBe(false);
   expect(rpcCalls(app, "security_config.get")).toBe(0);
   await app.press("label:Settings page: Appearance");
-  await app.waitFor("label:Scheme light");
+  await app.waitFor("id:Scheme light");
   await app.type("label:Search settings", "secur");
   expect(app.shows("label:Settings page: Appearance")).toBe(false);
   await app.press("label:Settings page: Security");
   await app.waitFor("Refresh security settings");
-  expect(app.shows("label:Scheme light")).toBe(false);
+  expect(app.shows("id:Scheme light")).toBe(false);
   await app.press(switcher);
   await app.press("label:More: Chat");
   await app.waitFor("Open Canvas library");
@@ -2787,7 +2787,7 @@ test("legacy glass prefs open as Pleiades", async () => {
   expect(app.shows("Dark ✓")).toBe(true);
   expect(app.shows("Clear ✓")).toBe(true);
   expect(app.shows("Cloud Line ✓")).toBe(true);
-  await app.press("label:Light theme sunrise");
+  await app.press("id:Light theme sunrise");
   await app.waitFor("Sunrise ✓");
   const saved = JSON.parse((await app.storage())[PREFS_KEY]).appearance;
   expect(saved).toMatchObject({ scheme: "dark", light: "sunrise", dark: "pleiades", translucency: "clear" });
@@ -2798,12 +2798,12 @@ test("legacy glass prefs open as Pleiades", async () => {
   const web = await openPanel({ platform: "web", width: 390, host: { handlers: gateway() }, storage: { [PREFS_KEY]: JSON.stringify({ version: 1, appearance: saved }) } });
   await web.host.send("aleph.route.changed", { settings: "appearance" });
   await web.waitFor("Pleiades ✓");
-  await web.press("label:Scheme light");
-  await web.press("label:Translucency solid");
+  await web.press("id:Scheme light");
+  await web.press("id:Translucency solid");
   await web.waitFor("Solid ✓");
   expect(JSON.parse((await web.storage())[PREFS_KEY]).appearance).toMatchObject({ scheme: "light", translucency: "solid" });
   await web.waitFor("Live preview");
-  await web.press("label:Chat diff layout unified");
+  await web.press("id:Chat diff layout unified");
   await web.press("Reset appearance");
   await web.waitFor("System ✓");
   const reset = JSON.parse((await web.storage())[PREFS_KEY]);
@@ -2838,15 +2838,15 @@ test("theme quick toggle cycles system, light and dark", async () => {
   const app = await openPanel({ host: { handlers: gateway() } });
   await openModuleTab(app, "Chat");
   await app.press("label:Panel theme");
-  expect(app.shows("label:Panel theme glass")).toBe(false);
-  await app.press("label:Panel theme dark");
+  expect(app.shows("id:Panel theme glass")).toBe(false);
+  await app.press("id:Panel theme dark");
   await app.press("label:Settings");
   await app.press("label:Settings page: Appearance");
   await app.waitFor("text:Dark ✓");
   for (const [id, title] of [["system", "System"], ["light", "Light"], ["dark", "Dark"]]) {
-    await app.press(`label:Scheme ${id}`);
+    await app.press(`id:Scheme ${id}`);
     await app.press("label:Panel theme");
-    await app.waitFor(`label:Panel theme ${id}`);
+    await app.waitFor(`id:Panel theme ${id}`);
     expect(app.shows(`text:${title} ✓`)).toBe(true);
     await app.keyboard.press("Escape");
   }
@@ -5497,7 +5497,7 @@ test("open appearance settings keep working after the gateway disconnects", asyn
   });
   await app.waitFor("Gateway disconnected");
   await app.press("label:Settings page: Appearance");
-  await app.press("label:Scheme light");
+  await app.press("id:Scheme light");
   await app.waitFor("Light ✓");
   expect(JSON.parse((await app.storage())[PREFS_KEY]).appearance.scheme).toBe("light");
 });
@@ -5511,9 +5511,9 @@ test("settings open while disconnected", async () => {
   await app.waitFor("Disconnected from Aleph");
   await app.press("label:Settings");
   await app.press("label:Settings page: Appearance");
-  await app.press("label:Dark theme orionNebula");
+  await app.press("id:Dark theme orionNebula");
   await app.waitFor("Orion Nebula ✓");
-  await app.press("label:Corners sharp");
+  await app.press("id:Corners sharp");
   await app.waitFor("Sharp ✓");
   const stored = JSON.parse((await app.storage())[PREFS_KEY]);
   expect([stored.appearance.dark, stored.appearance.roundness]).toEqual(["orionNebula", "sharp"]);
@@ -5571,17 +5571,17 @@ test("appearance offers three light and seven dark altitude cards, and a chosen 
   await app.press("label:Settings");
   await app.press("label:Settings page: Appearance");
   await app.waitFor("Andromeda ✓");
-  for (const id of ["sunrise", "cloudLine", "cruising"]) expect(app.shows(`label:Light theme ${id}`)).toBe(true);
+  for (const id of ["sunrise", "cloudLine", "cruising"]) expect(app.shows(`id:Light theme ${id}`)).toBe(true);
   for (const id of ["stratosphere", "karmanLine", "lowOrbit", "pleiades", "orionNebula", "andromeda", "edgeOfLight"]) {
-    expect(app.shows(`label:Dark theme ${id}`)).toBe(true);
+    expect(app.shows(`id:Dark theme ${id}`)).toBe(true);
   }
-  expect(app.shows("label:Light theme stratosphere")).toBe(false);
+  expect(app.shows("id:Light theme stratosphere")).toBe(false);
   expect(app.shows("1,344 ly")).toBe(true);
   const ground = () => app.host.calls().filter((call) => call.name === "aleph.windowTop")
     .map((call) => (call.data as { ground: number }).ground).at(-1);
   await app.waitUntil(() => ground() !== undefined);
   const andromeda = ground();
-  await app.press("label:Dark theme orionNebula");
+  await app.press("id:Dark theme orionNebula");
   await app.waitFor("Orion Nebula ✓");
   await app.waitUntil(() => ground() !== andromeda);
   expect(JSON.parse((await app.storage())[PREFS_KEY]).appearance.dark).toBe("orionNebula");
@@ -5635,7 +5635,7 @@ test("font size reaches the host", async () => {
   await app.waitFor("Gateway: healthy");
   await app.press("label:Settings");
   await app.press("label:Settings page: Appearance");
-  await app.press("label:Text size large");
+  await app.press("id:Text size large");
   const fontCalls = () => app.host.calls().filter((call) => call.name === "aleph.fontScale");
   await app.waitUntil(() => fontCalls().at(-1)?.data === 1.25);
   expect(app.shows("Not supported here")).toBe(false);
@@ -5711,7 +5711,7 @@ test("Network settings show live nodes and enrollment on a narrow viewport", asy
   expect(app.enabled("label:Copy join command")).toBe(false);
   await app.type("label:Cluster center address", "wss://worker.example.test/cluster");
   await app.waitFor("aleph-server node --center='wss://worker.example.test/cluster' --name='GPU '\\''研发'\\'''" );
-  await app.press("label:Command format powershell");
+  await app.press("id:Command format powershell");
   await app.waitFor("aleph-server node --center='wss://worker.example.test/cluster' --name='GPU ''研发'''" );
   node = { ...node, status: "online", last_seen_at: Math.floor(Date.now() / 1000) };
   await app.host.send("aleph.event", { topic: "node.connected", data: {} });

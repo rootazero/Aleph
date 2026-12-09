@@ -1,6 +1,6 @@
 import { signal, Text, View, type JSX } from "nsh";
 import { Checkbox, Radio, RadioGroup, Slider, Switch, type Axis } from "nsh/base";
-import { controlSize, PanelAction } from "./Button";
+import { controlSize } from "./Button";
 import { springTransition } from "./motion";
 
 // Picking a value: a box to tick, a switch that acts at once, one of a few
@@ -36,8 +36,13 @@ function optimistic(props: BooleanControl) {
   const shown = () => pending() ?? props.checked;
   const change = (next: boolean) => {
     const result = props.change(next);
-    if (!(result instanceof Promise)) return;
     const mine = ++press;
+    // A synchronous change has already landed in `checked`: an earlier
+    // write still in flight must not keep showing its value over it.
+    if (!(result instanceof Promise)) {
+      pending.set(null);
+      return;
+    }
     pending.set(next);
     const settle = () => { if (mine === press) pending.set(null); };
     result.then(settle, settle);
@@ -130,43 +135,67 @@ export type SegmentChoice<V extends string = string> = {
 };
 
 /**
+ * The look of one option in `PanelSegmented` and `PanelCardChoice`: a quiet
+ * button that is raised and ringed once checked.
+ */
+const option = () => `${controlSize()} rounded-(--radius) border border-border transition ${springTransition("snap")} ` +
+  "hover:bg-muted focus-visible:border-ring motion-safe:active:scale-[0.97] disabled:opacity-40 " +
+  "checked:border-primary checked:bg-(--pane-raised)";
+
+type ChoiceGroupProps<V extends string, C extends SegmentChoice<V>> = {
+  label: string;
+  chineseLabel: string;
+  choices: readonly C[];
+  selected: V;
+  chinese: boolean;
+  disabled?: boolean;
+  change(value: V): void;
+};
+
+/**
+ * One option of a choice group. It is a radio: screen readers say its
+ * visible name and checked state, and arrow keys move between options. Tests
+ * find it by `testID` (`Scheme light`), which stays the same in both languages.
+ */
+function ChoiceOption<V extends string, C extends SegmentChoice<V>>(props: {
+  group: ChoiceGroupProps<V, C>;
+  choice: C;
+  class: string;
+  children: (chosen: () => boolean, text: () => string) => JSX.Element;
+}) {
+  const chosen = () => props.group.selected === props.choice.value;
+  const text = () => props.group.chinese ? props.choice.chinese : props.choice.label;
+  return <Radio checked={chosen()} disabled={props.group.disabled} accessibilityLabel={text()}
+    testID={`${props.group.label} ${props.choice.value}`}
+    onChange={({ checked }) => { if (checked) props.group.change(props.choice.value); }}
+    class={`${option()} ${props.class}`}>
+    {props.children(chosen, text)}
+  </Radio>;
+}
+
+/**
  * One of a few named choices, all visible (no menu to open). The chosen one
  * is raised and ticked, so the choice never rests on colour alone.
  */
-export function PanelSegmented<V extends string>(props: {
-  label: string;
-  chineseLabel: string;
-  choices: readonly SegmentChoice<V>[];
-  selected: V;
-  chinese: boolean;
-  change(value: V): void;
-  gap?: string;
-}) {
+export function PanelSegmented<V extends string>(props: ChoiceGroupProps<V, SegmentChoice<V>> & { gap?: string }) {
   return (
-    <View role="radiogroup" accessibilityLabel={props.chinese ? props.chineseLabel : props.label}
+    <RadioGroup accessibilityLabel={props.chinese ? props.chineseLabel : props.label} axis="horizontal"
       class={`flex-row flex-wrap items-center ${props.gap ?? "gap-1.5"}`}>
       <Each of={props.choices} key={(choice) => choice.value}>
-        {(choice) => {
-          const chosen = () => props.selected === choice().value;
-          const text = () => props.chinese ? choice().chinese : choice().label;
-          return (
-            <PanelAction tone="quiet" selected={chosen()} accessibilityState={{ selected: chosen() }}
-              accessibilityLabel={props.chinese ? `${props.chineseLabel} ${text()}` : `${props.label} ${choice().value}`}
-              onPress={() => props.change(choice().value)}
-              class="flex-row gap-1.5 border-border selected:border-primary selected:bg-(--pane-raised)">
-              <If when={(choice().swatch?.length ?? 0) > 0}>
-                <View testID={`swatch-${choice().value}`} accessibilityElementsHidden
-                  class="h-3 w-4 overflow-hidden rounded-[3px]"
-                  style={{ backgroundImage: `linear-gradient(90deg, ${(choice().swatch ?? []).join(", ")})` }} />
-              </If>
-              <Text class={chosen() ? "text-sm font-medium text-foreground" : "text-sm text-muted-foreground"}>
-                {chosen() ? `${text()} ✓` : text()}
-              </Text>
-            </PanelAction>
-          );
-        }}
+        {(choice) => <ChoiceOption group={props} choice={choice()} class="flex-row items-center justify-center gap-1.5 px-2.5 py-1">
+          {(chosen, text) => <>
+            <If when={(choice().swatch?.length ?? 0) > 0}>
+              <View testID={`swatch-${choice().value}`} accessibilityElementsHidden
+                class="h-3 w-4 overflow-hidden rounded-[3px]"
+                style={{ backgroundImage: `linear-gradient(90deg, ${(choice().swatch ?? []).join(", ")})` }} />
+            </If>
+            <Text class={chosen() ? "text-sm font-medium text-foreground" : "text-sm text-muted-foreground"}>
+              {chosen() ? `${text()} ✓` : text()}
+            </Text>
+          </>}
+        </ChoiceOption>}
       </Each>
-    </View>
+    </RadioGroup>
   );
 }
 
@@ -179,42 +208,28 @@ export type CardChoice<V extends string = string> = SegmentChoice<V> & {
  * One of several visual choices, each a card: its swatch large enough to
  * judge, the name, an optional fact. The chosen card is ringed and ticked.
  */
-export function PanelCardChoice<V extends string>(props: {
-  label: string;
-  chineseLabel: string;
-  choices: readonly CardChoice<V>[];
-  selected: V;
-  chinese: boolean;
-  change(value: V): void;
-}) {
+export function PanelCardChoice<V extends string>(props: ChoiceGroupProps<V, CardChoice<V>>) {
   return (
-    <View role="radiogroup" accessibilityLabel={props.chinese ? props.chineseLabel : props.label}
+    <RadioGroup accessibilityLabel={props.chinese ? props.chineseLabel : props.label} axis="horizontal"
       class="flex-row flex-wrap gap-2">
       <Each of={props.choices} key={(choice) => choice.value}>
-        {(choice) => {
-          const chosen = () => props.selected === choice().value;
-          const text = () => props.chinese ? choice().chinese : choice().label;
-          return (
-            <PanelAction tone="quiet" selected={chosen()} accessibilityState={{ selected: chosen() }}
-              accessibilityLabel={props.chinese ? `${props.chineseLabel} ${text()}` : `${props.label} ${choice().value}`}
-              onPress={() => props.change(choice().value)}
-              class="w-24 flex-col items-stretch justify-start gap-1.5 border-border p-1.5 selected:border-primary selected:bg-(--pane-raised)">
-              <View testID={`swatch-${choice().value}`} accessibilityElementsHidden
-                class="h-10 overflow-hidden rounded-sm border border-(--edge)"
-                style={{ backgroundImage: `linear-gradient(180deg, ${(choice().swatch ?? []).join(", ")})` }} />
-              <View class="gap-0.5 px-0.5">
-                <Text class={`truncate text-xs ${chosen() ? "font-medium text-foreground" : "text-muted-foreground"}`}>
-                  {chosen() ? `${text()} ✓` : text()}
-                </Text>
-                <If when={choice().meta}>
-                  <Text class="text-2xs tabular-nums text-muted-foreground">{choice().meta}</Text>
-                </If>
-              </View>
-            </PanelAction>
-          );
-        }}
+        {(choice) => <ChoiceOption group={props} choice={choice()} class="w-24 flex-col items-stretch justify-start gap-1.5 p-1.5">
+          {(chosen, text) => <>
+            <View testID={`swatch-${choice().value}`} accessibilityElementsHidden
+              class="h-10 overflow-hidden rounded-sm border border-(--edge)"
+              style={{ backgroundImage: `linear-gradient(180deg, ${(choice().swatch ?? []).join(", ")})` }} />
+            <View class="gap-0.5 px-0.5">
+              <Text class={`truncate text-xs ${chosen() ? "font-medium text-foreground" : "text-muted-foreground"}`}>
+                {chosen() ? `${text()} ✓` : text()}
+              </Text>
+              <If when={choice().meta}>
+                <Text class="text-2xs tabular-nums text-muted-foreground">{choice().meta}</Text>
+              </If>
+            </View>
+          </>}
+        </ChoiceOption>}
       </Each>
-    </View>
+    </RadioGroup>
   );
 }
 
