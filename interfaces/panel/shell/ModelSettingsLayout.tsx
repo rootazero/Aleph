@@ -1,12 +1,12 @@
 import { computed, Scroll, signal, Text, View, type JSX, type ViewRef } from "nsh";
-import { Button, type InputProps } from "nsh/base";
+import { type InputProps } from "nsh/base";
 import { ListFilter } from "./ListFilter";
-import { PaneFrame } from "../ui";
-import { PANEL_CONTROL, PANEL_FIELD, PANEL_HEADING } from "./panelLook";
-import { SettingsButton, SettingsInput } from "./SettingsControls";
+import { NavigationRow, PaneFrame, PanelAction, PANEL_FIELD, PanelHeading, PanelInput } from "../ui";
 
+// Class strings for the Gateway editors that still draw raw `nsh/base`
+// controls; kept until those callers move to `PanelInput`/`PanelAction`/`PanelCheck`.
 export const modelSettingsInput = `${PANEL_FIELD} disabled:opacity-40`;
-export const modelSettingsButton = PANEL_CONTROL;
+export const modelSettingsButton = "rounded-(--radius) border border-border px-2 py-1 text-foreground hover:bg-accent focus-visible:border-ring disabled:opacity-40";
 export const modelSettingsSave = "rounded-(--radius) bg-primary px-3 py-1.5 disabled:opacity-50";
 export const modelSettingsCheck = "flex-row items-center gap-2 py-1 disabled:opacity-50";
 export const modelSettingsIndicator = "size-4 shrink-0 rounded border border-border bg-background checked:border-primary checked:bg-primary";
@@ -43,13 +43,13 @@ export function ModelSettingsLayout(props: ModelSettingsPresentation & {
   const [title, description] = headings[props.page];
   const paneStyle = (weight: number) => ({ flexBasis: props.wide() ? 0 : undefined, flexGrow: props.wide() ? weight : 1 });
   const back = () => <If when={!props.wide()}>
-    <SettingsButton class="self-start" label={backLabel()} disabled={props.backDisabled?.()} onPress={props.onBack} />
+    <PanelAction class="self-start" label={backLabel()} disabled={props.backDisabled?.()} onPress={props.onBack} />
   </If>;
   return <View class={props.wide() ? "min-h-0 flex-1 flex-row" : "min-h-0 flex-1"}>
     <If when={props.wide() || !props.detailOpen()}>
       {() => <PaneFrame role="navigation" class={props.wide() ? "min-w-0" : "min-w-0 border-r-0"} style={paneStyle(5)}>
         <View class="gap-1 border-b border-sidebar-border px-6 pb-4 pt-6">
-          <Text class={PANEL_HEADING}>{localized(title)}</Text>
+          <PanelHeading level={1}>{localized(title)}</PanelHeading>
           <Text class="text-sm text-muted-foreground">{localized(description)}</Text>
         </View>
         <Scroll class="min-h-0 flex-1" scrollbar contentOffset={props.page === "search" ? { y: listOffset } : undefined}
@@ -83,9 +83,8 @@ export function ProviderDirectoryRow(props: {
   disabled?: boolean;
   onPress: () => void;
 }) {
-  return <Button accessibilityLabel={[props.title, props.defaultBadge, props.verifiedBadge, props.badge].filter(Boolean).join(" · ")}
-    accessibilityState={{ selected: props.selected ?? false }} disabled={props.disabled} onPress={props.onPress}
-    class={`w-full justify-start rounded-(--radius) border p-3 focus-visible:border-ring ${props.selected ? "border-primary bg-sidebar-accent" : "border-border bg-card hover:bg-muted"}`}>
+  return <NavigationRow label={[props.title, props.defaultBadge, props.verifiedBadge, props.badge].filter(Boolean).join(" · ")}
+    selected={props.selected ?? false} disabled={props.disabled} onPress={props.onPress}>
     <View class="min-w-0 flex-1 flex-row items-center gap-3">
       <View class="relative size-8 shrink-0 items-center justify-center rounded-(--radius) bg-secondary"
         style={{ backgroundColor: props.color || undefined }}>
@@ -107,7 +106,7 @@ export function ProviderDirectoryRow(props: {
       </View>
       <If when={props.chevron}><Text class="shrink-0 text-muted-foreground" accessibilityElementsHidden>›</Text></If>
     </View>
-  </Button>;
+  </NavigationRow>;
 }
 
 const providerBadgeColors = {
@@ -134,7 +133,7 @@ export function ModelSettingsField(props: Pick<InputProps, "value" | "placeholde
       <Text class="text-sm font-medium text-foreground">{props.title}</Text>
       {props.headerAction()}
     </View> : <Text class="text-sm font-medium text-foreground">{props.title}</Text>}
-    <SettingsInput accessibilityLabel={props.accessibilityLabel ?? props.title} value={props.value}
+    <PanelInput accessibilityLabel={props.accessibilityLabel ?? props.title} value={props.value}
       placeholder={props.placeholder} disabled={props.disabled} masked={props.masked} keyboardType={props.keyboardType}
       onChange={props.onChange} onSubmit={props.onSubmit} />
     <If when={props.hint}><Text class="text-xs text-muted-foreground">{props.hint}</Text></If>
@@ -155,7 +154,7 @@ export function ProviderPresetPicker<Entry extends object>(props: {
   toggle: () => void;
 }) {
   return <View class="gap-2">
-    <SettingsButton label={props.title} disabled={props.disabled} onPress={props.toggle} />
+    <PanelAction class="self-start" label={props.title} disabled={props.disabled} expanded={props.expanded} onPress={props.toggle} />
     <If when={props.expanded}>{() => {
       const query = signal("");
       const highlighted = signal(0);
@@ -188,13 +187,13 @@ export function ProviderSectionTitle(props: { children: JSX.Element }) {
 }
 
 export function AddProviderRow(props: { label: string; disabled?: boolean; onPress: () => void }) {
-  return <Button accessibilityLabel={props.label} disabled={props.disabled} onPress={props.onPress}
-    class="w-full justify-center rounded-(--radius) border-2 border-dashed border-border px-4 py-3">
+  return <PanelAction tone="quiet" accessibilityLabel={props.label} disabled={props.disabled} onPress={props.onPress}
+    class="w-full border-dashed border-border px-4 py-3">
     <View class="flex-row items-center gap-2">
       <Text class="text-muted-foreground">+</Text>
       <Text class="text-sm text-muted-foreground">{props.label}</Text>
     </View>
-  </Button>;
+  </PanelAction>;
 }
 
 export function ProviderDetailEmpty(props: { title: string; description?: string }) {

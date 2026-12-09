@@ -1,8 +1,5 @@
-import { SettingsButton } from "./SettingsControls";
-import { PANEL_CARD } from "./panelLook";
 import { cleanup, Image, openUrl, signal, Text, View } from "nsh";
-import { Checkbox } from "nsh/base";
-import { SettingsSelect } from "./SettingsSelect";
+import { PanelAction, PanelCheck, PanelHeading, PanelRow, PanelSection, PanelSelect, PanelStatus } from "../ui";
 import type { PanelSdk } from "./sdk";
 
 type Bot = { valid: boolean; bot_name: string; bot_id_text?: string; bot_avatar?: string | null };
@@ -87,53 +84,47 @@ export function DiscordChannelSettings(props: {
     props.onAllowedChannelsChange([...ids]);
   }
 
-  return <View class={`gap-3 p-3 ${PANEL_CARD}`}>
-    <Text role="header" class="font-semibold text-foreground">{t("Discord bot", "Discord 机器人")}</Text>
-    <View class="flex-row flex-wrap gap-2">
-      <SettingsButton disabled={disabled() || !props.token().trim()} onPress={() => void run(validateToken)} label={t("Validate Discord bot", "验证 Discord 机器人")} />
-      <SettingsButton disabled={disabled()} onPress={() => void run(loadGuilds)} label={t("Load Discord servers", "加载 Discord 服务器")} />
-    </View>
+  return <PanelSection gap="gap-3">
+    <PanelHeading level={2}>{t("Discord bot", "Discord 机器人")}</PanelHeading>
+    <PanelRow>
+      <PanelAction disabled={disabled() || !props.token().trim()} onPress={() => void run(validateToken)} label={t("Validate Discord bot", "验证 Discord 机器人")} />
+      <PanelAction disabled={disabled()} onPress={() => void run(loadGuilds)} label={t("Load Discord servers", "加载 Discord 服务器")} />
+    </PanelRow>
     <If when={bot() && verifiedToken() === props.token().trim() ? bot() : null}>{identity => <View class="flex-row items-center gap-2">
       <If when={identity().bot_avatar?.startsWith("https://cdn.discordapp.com/") ? identity().bot_avatar : null}>{avatar => <Image src={avatar()} class="size-8 rounded-full" />}</If>
       <View class="gap-1">
-        <Text>{t(`Verified bot: ${identity().bot_name}`, `已验证机器人：${identity().bot_name}`)}</Text>
-        <If when={identity().bot_id_text}><Text class="font-mono text-muted-foreground">{identity().bot_id_text}</Text></If>
+        <Text class="text-sm text-foreground">{t(`Verified bot: ${identity().bot_name}`, `已验证机器人：${identity().bot_name}`)}</Text>
+        <If when={identity().bot_id_text}><Text class="font-mono text-xs tabular-nums text-muted-foreground">{identity().bot_id_text}</Text></If>
       </View>
     </View>}</If>
     <If when={guilds().length > 0}>
-      <SettingsSelect label={t("Discord server", "Discord 服务器")} placeholder={t("Choose a Discord server", "选择 Discord 服务器")} value={guildId()} items={guilds().map(guild => ({ value: guild.guild_id_text, title: guild.name }))} disabled={disabled()} onChange={value => {
+      <PanelSelect label={t("Discord server", "Discord 服务器")} placeholder={t("Choose a Discord server", "选择 Discord 服务器")} value={guildId()} items={guilds().map(guild => ({ value: guild.guild_id_text, title: guild.name }))} disabled={disabled()} onChange={value => {
         if (value) void run(() => selectGuild(value));
       }} />
     </If>
     <If when={guildId()}>{id => <View class="gap-2">
-      <Text class="font-medium">{t("Allowed Discord channels", "允许的 Discord 频道")}</Text>
-      <Text class="text-muted-foreground">{t("Save channel settings to apply this list. An empty list allows every channel.", "保存频道设置后应用此列表。列表为空时允许所有频道。")}</Text>
+      <Text class="text-sm font-medium text-foreground">{t("Allowed Discord channels", "允许的 Discord 频道")}</Text>
+      <Text class="text-xs text-muted-foreground">{t("Save channel settings to apply this list. An empty list allows every channel.", "保存频道设置后应用此列表。列表为空时允许所有频道。")}</Text>
       <If when={channels() === null}>
-        <SettingsButton class="self-start" disabled={disabled()} onPress={() => void run(() => selectGuild(id()))} label={t("Reload Discord channels", "重新加载 Discord 频道")} />
+        <PanelAction class="self-start" disabled={disabled()} onPress={() => void run(() => selectGuild(id()))} label={t("Reload Discord channels", "重新加载 Discord 频道")} />
       </If>
-      <If when={channels()?.length === 0}><Text>{t("No Discord channels.", "没有 Discord 频道。")}</Text></If>
-      <Each of={channels() ?? []} key={item => item.channel_id_text}>{item => {
-        const checked = () => props.allowedChannels().includes(item().channel_id_text);
-        return <Checkbox accessibilityLabel={item().name} checked={checked()} disabled={disabled()} onChange={({ checked }) => selectChannel(item().channel_id_text, checked)}
-          class="min-h-7 flex-row items-center gap-2 rounded-(--radius) focus-visible:outline focus-visible:outline-ring disabled:opacity-40"
-          indicatorClass="size-4 items-center justify-center rounded-sm border border-border checked:border-primary checked:bg-primary"
-          indicator={<View accessibilityElementsHidden={true}><Text class="text-xs text-primary-foreground">{checked() ? "✓" : ""}</Text></View>}>
-          <Text>{item().name}</Text>
-        </Checkbox>;
-      }}</Each>
-      <SettingsButton class="self-start" disabled={disabled()} onPress={() => void run(() => loadAudit(id()))} label={t("Audit Discord permissions", "检查 Discord 权限")} />
+      <If when={channels()?.length === 0}><PanelStatus message={t("No Discord channels.", "没有 Discord 频道。")} /></If>
+      <Each of={channels() ?? []} key={item => item.channel_id_text}>{item => <PanelCheck label={item().name}
+        checked={props.allowedChannels().includes(item().channel_id_text)} disabled={disabled()}
+        change={(checked) => selectChannel(item().channel_id_text, checked)} />}</Each>
+      <PanelAction class="self-start" disabled={disabled()} onPress={() => void run(() => loadAudit(id()))} label={t("Audit Discord permissions", "检查 Discord 权限")} />
     </View>}</If>
     <If when={audit()}>{result => <View class="gap-2">
-      <Text role="header" class="font-semibold">{t("Discord permission audit", "Discord 权限检查")}</Text>
-      <Each of={result().permissions} key={item => item.name}>{item => <Text>{`${item().name} · ${item().has ? t("Granted", "已授权") : item().required ? t("Required", "必须") : item().recommended ? t("Recommended", "建议") : t("Optional", "可选")}`}</Text>}</Each>
-      <Each of={result().fix_suggestions ?? []} key={suggestion => suggestion}>{suggestion => <Text>{suggestion()}</Text>}</Each>
+      <PanelHeading level={2}>{t("Discord permission audit", "Discord 权限检查")}</PanelHeading>
+      <Each of={result().permissions} key={item => item.name}>{item => <Text class="text-sm text-foreground">{`${item().name} · ${item().has ? t("Granted", "已授权") : item().required ? t("Required", "必须") : item().recommended ? t("Recommended", "建议") : t("Optional", "可选")}`}</Text>}</Each>
+      <Each of={result().fix_suggestions ?? []} key={suggestion => suggestion}>{suggestion => <Text class="text-sm text-foreground">{suggestion()}</Text>}</Each>
       <If when={result().permissions.some(permission => !permission.has && (permission.required || permission.recommended))}>
-        <Text class="text-muted-foreground">{t("Use the OAuth2 URL Generator to update the bot’s invite permissions.", "可使用 OAuth2 URL Generator 更新机器人邀请权限。")}</Text>
-        <SettingsButton class="self-start" disabled={disabled()} onPress={() => void run(async () => {
+        <Text class="text-xs text-muted-foreground">{t("Use the OAuth2 URL Generator to update the bot’s invite permissions.", "可使用 OAuth2 URL Generator 更新机器人邀请权限。")}</Text>
+        <PanelAction class="self-start" disabled={disabled()} onPress={() => void run(async () => {
           if (!(await openUrl("https://discord.com/developers/applications")).opened) throw new Error(t("Could not open Discord Developer Portal.", "无法打开 Discord 开发者门户。"));
         })} label={t("Open Discord Developer Portal", "打开 Discord 开发者门户")} />
       </If>
     </View>}</If>
-    <If when={status()}><Text accessibilityLiveRegion="polite" class="text-muted-foreground">{status()}</Text></If>
-  </View>;
+    <If when={status()}><PanelStatus message={status()} /></If>
+  </PanelSection>;
 }
