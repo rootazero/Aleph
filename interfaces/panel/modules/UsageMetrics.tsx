@@ -30,7 +30,13 @@ type TokenCounts = {
 };
 type UsageMode = "member_history" | "team_runs";
 type Period = "all" | "7" | "30";
-type UsageCost = { usd?: number | null; complete_calls: number; partial_calls: number; unpriced_calls: number };
+type UsageCost = {
+  usd?: number | null;
+  complete_calls: number;
+  partial_calls: number;
+  unpriced_calls: number;
+  rate_basis?: { direct: number; configured: number; vendor_inferred: number };
+};
 type UsageTotal = TokenCounts & {
   cache_hit_ratio?: number | null;
   context_tokens?: number;
@@ -139,7 +145,20 @@ function CostCoverage(props: { cost: UsageCost; t: Translate }) {
       t(`${formatCount(unpriced_calls)} unpriced`, `未计价 ${formatCount(unpriced_calls)} 次`),
     ].join(" · ");
   };
-  return <Text class="text-xs text-muted-foreground">{counts()}</Text>;
+  const tariffs = () => {
+    const basis = props.cost.rate_basis;
+    if (!basis) return "";
+    const rows = [
+      [basis.configured, t("configured tariff", "配置费率")],
+      [basis.direct, t("provider tariff", "供应商费率")],
+      [basis.vendor_inferred, t("vendor reference", "厂商参考费率")],
+    ] as const;
+    return rows.filter(([count]) => count > 0).map(([count, label]) => `${label} ${formatCount(count)}`).join(" · ");
+  };
+  return <View class="gap-1">
+    <Text class="text-xs text-muted-foreground">{counts()}</Text>
+    <If when={tariffs()}><Text class="text-xs text-muted-foreground">{tariffs()}</Text></If>
+  </View>;
 }
 
 function TeamReport(props: { report: TeamUsage; t: Translate }) {

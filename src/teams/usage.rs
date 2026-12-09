@@ -201,12 +201,7 @@ impl ObservedTotal {
         self.cache_reported_calls = self
             .cache_reported_calls
             .saturating_add(cache_reported_calls);
-        if let Some(usd) = cost.usd {
-            self.cost.usd = Some(self.cost.usd.unwrap_or_default() + usd);
-        }
-        self.cost.complete_calls = self.cost.complete_calls.saturating_add(cost.complete_calls);
-        self.cost.partial_calls = self.cost.partial_calls.saturating_add(cost.partial_calls);
-        self.cost.unpriced_calls = self.cost.unpriced_calls.saturating_add(cost.unpriced_calls);
+        self.cost.merge(cost);
     }
 
     fn finish(self) -> UsageTotal {

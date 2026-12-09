@@ -1302,7 +1302,8 @@ test("Dashboard team runs uses Core totals and ignores an out-of-order time filt
     cache_creation_tokens: 0, reasoning_tokens: 15, cache_hit_ratio: 0 };
   const report = (team_id: string, tag: string) => ({ team_id, mode: "team_runs", member_count: 1,
     total: { ...counts, context_tokens: 100, cache_reported_calls: 1,
-      cost: { usd: 0, complete_calls: 1, partial_calls: 0, unpriced_calls: 1 } },
+      cost: { usd: 0, complete_calls: 1, partial_calls: 0, unpriced_calls: 1,
+        rate_basis: { configured: 1, direct: 0, vendor_inferred: 0 } } },
     per_agent: [{ ...counts, agent_id: tag }],
     by_model: [{ provider: "openai", dispatched_model: "gpt-4o", reported_model: "gpt-4o-2024-08-06",
       totals: { ...counts, context_tokens: 100, cost: { complete_calls: 0, partial_calls: 0, unpriced_calls: 1 } } }],
@@ -1332,6 +1333,8 @@ test("Dashboard team runs uses Core totals and ignores an out-of-order time filt
   expect(rpcParams(app, "teams.usage").at(-1)).toEqual({ team_id: "ops", mode: "team_runs" });
   expect(app.shows("≥ $0.00")).toBe(true);
   expect(app.shows("Estimated cost · —")).toBe(true);
+  expect(app.shows("configured tariff 1")).toBe(true);
+  expect(app.shows("vendor reference 0")).toBe(false);
   expect(app.shows("Reasoning within output · 15")).toBe(true);
   expect(app.shows("Output · 30 (30%)")).toBe(true);
   expect(app.shows("openai · gpt-4o-2024-08-06")).toBe(true);
@@ -2976,7 +2979,9 @@ test("settings providers confirms CRUD and preserves a masked secret", async () 
     "providers.list": () => ({ providers: [...current.values()] }),
     "providers.get": (params) => ({ provider: current.get((params as { name: string }).name) }),
     "providers.catalog": () => ({ items: [{ id: "custom", display_name: "Fixture preset", default_model: "model-v1",
-      protocol: "openai", base_url: "https://models.invalid/v1", aliases: ["source-alias"] }] }),
+      protocol: current.get("custom")?.provider_type ?? "openai", base_url: "https://models.invalid/v1", aliases: ["source-alias"],
+      roster: [{ id: "model-v1", cost: { basis: "configured", input_per_mtok: 2, output_per_mtok: 4 },
+        cost_tiers: [{ min_input_tokens: 100, rates: { basis: "configured", output_per_mtok: current.size ? 9 : 8 } }] }] }] }),
     "providers.create": (params) => {
       calls.push({ method: "providers.create", params });
       const { name, config } = params as { name: string; config: { protocol: string; base_url?: string; models: string[]; enabled: boolean; api_key?: string } };
@@ -3014,6 +3019,7 @@ test("settings providers confirms CRUD and preserves a masked secret", async () 
   await app.type("label:Filter provider presets", "source-alias");
   await app.keyboard.press("Enter");
   await app.waitFor("Setup Fixture preset");
+  await app.waitFor("From 100 prompt tokens · Configured tariff · input $2 · output $8");
   expect(rpcCalls(app, "providers.create")).toBe(0);
   expect(rpcParams(app, "providers.catalog")).toEqual([{ view: "all" }]);
   await app.press("label:Choose provider protocol");
@@ -3021,6 +3027,7 @@ test("settings providers confirms CRUD and preserves a masked secret", async () 
   await app.type("label:Provider API key", "secret-one");
   await app.press("Save model provider");
   await app.waitFor("Model provider saved.");
+  await app.waitFor("From 100 prompt tokens · Configured tariff · input $2 · output $9");
   expect(current.get("custom")?.has_api_key).toBe(true);
   expect(current.get("custom")?.provider_type).toBe("openai-responses");
   expect(app.value("label:Provider API key")).toBe("");
