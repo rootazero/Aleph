@@ -1,7 +1,6 @@
 import { cleanup, host, Picker, Scroll, signal, Text, View } from "nsh";
-import { Button } from "nsh/base";
 import { PanelModel } from "aleph/panel";
-import { PANEL_CONTROL } from "../../shell/panelLook";
+import { PanelAction, PanelEmpty, PanelStatus } from "../../ui";
 import type { PanelSdk } from "../../shell/sdk";
 import { newIdempotencyKey } from "../chatIdempotency";
 import { encodeBase64, type DraftPayload } from "./draftAttachments";
@@ -139,24 +138,23 @@ export function WorkspaceTray(props: {
   return (
     <View class="flex-1 min-h-0 gap-2 p-3">
       <View class="flex-row flex-wrap gap-2">
-        <Button class={PANEL_CONTROL} disabled={pending()} onPress={pick}><Text>{t("Pin a file", "固定文件")}</Text></Button>
-        <Button class={PANEL_CONTROL} disabled={pending()} onPress={load}><Text>{t("Refresh", "刷新")}</Text></Button>
+        <PanelAction disabled={pending()} onPress={pick} label={t("Pin a file", "固定文件")} />
+        <PanelAction disabled={pending()} onPress={load} label={t("Refresh", "刷新")} />
       </View>
-      <If when={notice()}>{(message) => <Text class="text-destructive">{message()}</Text>}</If>
-      <If when={!pending() && items()?.length === 0}><Text>{t("No pinned files", "暂无固定文件")}</Text></If>
+      <If when={notice()}>{(message) => <PanelStatus error message={message()} />}</If>
+      <If when={!pending() && items()?.length === 0}><PanelEmpty text={t("No pinned files", "暂无固定文件")} /></If>
       <Scroll class="min-h-0 flex-1" scrollbar>
         <Each of={items() ?? []} key={(item) => item.id}>
           {(item) => <View class="gap-1 border-b border-border py-2">
-            <Text class="font-semibold">{item().filename}</Text>
+            <Text class="text-sm font-semibold text-foreground">{item().filename}</Text>
             <View class="flex-row flex-wrap gap-1">
-              <Button class={PANEL_CONTROL} accessibilityLabel={`${t("Attach", "添加附件")} ${item().filename}`}
-                disabled={pending() || !props.attachmentTarget() || item().size > props.capacity()} onPress={() => attach(item())}>
-                <Text>{t("Attach", "添加附件")}</Text>
-              </Button>
-              <Button class={PANEL_CONTROL} accessibilityLabel={`${t("Save", "保存")} ${item().filename}`}
-                disabled={pending()} onPress={() => download(item())}><Text>{t("Save", "保存")}</Text></Button>
-              <Button class={PANEL_CONTROL} accessibilityLabel={`${t("Unpin", "取消固定")} ${item().filename}`}
-                disabled={pending()} onPress={() => remove(item())}><Text>{t("Unpin", "取消固定")}</Text></Button>
+              <PanelAction accessibilityLabel={`${t("Attach", "添加附件")} ${item().filename}`}
+                disabled={pending() || !props.attachmentTarget() || item().size > props.capacity()} onPress={() => attach(item())}
+                label={t("Attach", "添加附件")} />
+              <PanelAction accessibilityLabel={`${t("Save", "保存")} ${item().filename}`}
+                disabled={pending()} onPress={() => download(item())} label={t("Save", "保存")} />
+              <PanelAction accessibilityLabel={`${t("Unpin", "取消固定")} ${item().filename}`}
+                disabled={pending()} onPress={() => remove(item())} label={t("Unpin", "取消固定")} />
             </View>
           </View>}
         </Each>

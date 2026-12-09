@@ -1,7 +1,5 @@
 import { cleanup, effect, Scroll, signal, Text, View, type ViewRef } from "nsh";
-import { Checkbox, Popover } from "nsh/base";
-import { NavigationRow } from "../../ui";
-import { PANEL_POPOVER, PanelAction, PanelInput } from "../../shell/panelLook";
+import { NavigationRow, PanelAction, PanelCheck, PanelInput, PanelPopover, PanelStatus } from "../../ui";
 import type { Density } from "../../shell/prefs";
 import type { PanelSdk } from "../../shell/sdk";
 import { WorkbenchIcon } from "../../shell/WorkbenchIcon";
@@ -95,12 +93,11 @@ export function TeamRosterPopover(props: {
   const candidates = () => roster()?.agents.filter(agent => agent.id !== leaderId()) ?? [];
   const leaderAvailable = () => roster()?.agents.some(agent => agent.id === leaderId()) === true;
   const title = () => label("Team chats", "团队群聊");
-  return <Popover open={open()} onOpenChange={({ open: next, reason }) => {
+  return <PanelPopover open={open()} setOpen={next => {
     if (saving()) return;
     open.set(next);
     if (next) void load();
-    else if (reason === "cancel") requestAnimationFrame(() => trigger?.focus());
-  }} placement="right" align="start" offset={6} margin={8} popupClass={`${PANEL_POPOVER} w-64 p-3`}
+  }} returnFocus={() => trigger} placement="right" align="start" class="w-64 p-3"
   trigger={<NavigationRow label={title()} density={props.density} expanded={open()}
     disabled={props.disabled()} buttonRef={ref => { trigger = ref; }}>
     <WorkbenchIcon name="teams" color="muted-foreground" />
@@ -122,23 +119,21 @@ export function TeamRosterPopover(props: {
         </If>
         <If when={candidates().length > 0}>
           <Scroll class="max-h-44">
-            <Each of={candidates()} key={agent => agent.id}>{agent => <Checkbox class="flex-row items-center gap-2 rounded-(--radius) px-2 py-1.5 hover:bg-muted"
-              checked={selected().includes(agent().id)} disabled={saving()} onChange={({ checked }) => {
+            <Each of={candidates()} key={agent => agent.id}>{agent => <PanelCheck class="rounded-(--radius) px-2 hover:bg-muted"
+              label={agent().name || agent().id} checked={selected().includes(agent().id)} disabled={saving()}
+              change={checked => {
                 const id = agent().id;
                 selected.update(ids => checked ? [...ids, id] : ids.filter(item => item !== id));
-              }} accessibilityLabel={agent().name || agent().id}>
-              <Text class="text-sm text-foreground">{selected().includes(agent().id) ? "✓" : "○"}</Text>
-              <Text class="text-sm text-foreground">{agent().name || agent().id}</Text>
-            </Checkbox>}</Each>
+              }} />}</Each>
           </Scroll>
         </If>
       </If>
-      <If when={error()}>{message => <Text class="text-sm text-destructive">{message()}</Text>}</If>
+      <If when={error()}>{message => <PanelStatus error message={message()} />}</If>
       <If when={error() && roster() === null} else={<PanelAction tone="primary"
         disabled={saving() || props.disabled() || !leaderAvailable() || !selected().length}
-        onPress={() => void create()}><Text>{label("Create group chat", "创建群聊")}</Text></PanelAction>}>
-        <PanelAction onPress={() => void load()}><Text>{label("Retry agent list", "重试加载智能体")}</Text></PanelAction>
+        onPress={() => void create()} label={label("Create group chat", "创建群聊")} />}>
+        <PanelAction onPress={() => void load()} label={label("Retry agent list", "重试加载智能体")} />
       </If>
     </View>
-  </Popover>;
+  </PanelPopover>;
 }

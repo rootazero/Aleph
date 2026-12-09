@@ -1,8 +1,8 @@
 import { cleanup, Scroll, signal, Text, View } from "nsh";
-import { Button } from "nsh/base";
 import type { ChatWorkingDirectory, PanelSdk } from "../../shell/sdk";
 import { ComposerDirectoryBrowser } from "./ComposerDirectoryBrowser";
-import { ComposerChoice, ComposerPopover, composerActionClass } from "./ComposerPopover";
+import { PanelAction, PanelStatus } from "../../ui";
+import { ComposerChoice, ComposerPopover } from "./ComposerPopover";
 
 type ProjectChoice = { id: string; name: string; workspace_path?: string | null };
 
@@ -73,11 +73,11 @@ export function ComposerProjects(props: {
 
   return (
     <ComposerPopover open={opened()} change={change} trigger={
-      <Button class={composerActionClass}
+      <PanelAction class="self-start"
         accessibilityLabel={label("选择工作目录", "Choose working directory")}
         accessibilityDescription={directory().selected?.name}>
         <Text class="text-xs text-foreground">{directory().selected?.name ?? label("工作目录", "Working directory")}</Text>
-      </Button>
+      </PanelAction>
     }>
       <If when={browserMode()} else={
         <View class="gap-1">
@@ -99,13 +99,13 @@ export function ComposerProjects(props: {
             </Each>
           </Scroll>
           <If when={failed()}>
-            <Button onPress={() => void load()}><Text>{label("项目读取失败，重试", "Could not load projects. Retry")}</Text></Button>
+            <PanelAction class="self-start" onPress={() => void load()} label={label("项目读取失败，重试", "Could not load projects. Retry")} />
           </If>
-          <If when={!failed() && projects() === null}><Text>{label("正在读取项目…", "Loading projects…")}</Text></If>
-          <If when={choices()?.length === 0}><Text>{projectMode()
+          <If when={!failed() && projects() === null}><PanelStatus message={label("正在读取项目…", "Loading projects…")} /></If>
+          <If when={choices()?.length === 0}><PanelStatus message={projectMode()
             ? label("没有可用项目。", "No projects are available.")
-            : label("没有项目绑定工作目录。", "No projects have a working directory.")}</Text></If>
-          <If when={navigationFailed()}><Text>{label("项目页面不可用。", "The Projects module is unavailable.")}</Text></If>
+            : label("没有项目绑定工作目录。", "No projects have a working directory.")} /></If>
+          <If when={navigationFailed()}><PanelStatus error message={label("项目页面不可用。", "The Projects module is unavailable.")} /></If>
           <If when={!projectMode()}><View class="gap-1">
             <ComposerChoice title={label("使用现有目录", "Use an existing folder")} disabled={directory().disabled}
               onPress={() => menu.set("existing")} />
