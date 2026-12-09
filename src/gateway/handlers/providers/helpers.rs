@@ -441,6 +441,39 @@ fn model_def_from_wire(d: ModelDefJson) -> Result<ModelDefCore, String> {
             return Err(format!("model_defs[{id}].max_output_tokens must be > 0"));
         }
     }
+    if let Some(cost) = &d.cost {
+        let base = [
+            cost.input,
+            cost.output,
+            cost.cache_read,
+            cost.cache_write,
+            cost.reasoning,
+        ];
+        let tiers = cost
+            .tiers
+            .iter()
+            .flat_map(|tier| [tier.input, tier.output, tier.cache_read, tier.cache_write]);
+        if base
+            .into_iter()
+            .chain(tiers)
+            .flatten()
+            .any(|rate| !rate.is_finite() || rate < 0.0)
+        {
+            return Err(format!(
+                "model_defs[{id}].cost rates must be finite and nonnegative"
+            ));
+        }
+        let mut thresholds = std::collections::HashSet::new();
+        if cost
+            .tiers
+            .iter()
+            .any(|tier| !thresholds.insert(tier.input_tokens_above))
+        {
+            return Err(format!(
+                "model_defs[{id}].cost.tiers thresholds must be unique"
+            ));
+        }
+    }
     Ok(ModelDefCore {
         id,
         name: d.name,

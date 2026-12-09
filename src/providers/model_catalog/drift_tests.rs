@@ -23,7 +23,7 @@ use crate::providers::presets::{
 };
 
 #[test]
-fn verified_direct_records_are_catalog_only_and_transport_scoped() {
+fn verified_direct_records_are_selectable_and_transport_scoped() {
     use super::{ModelLifecycle, ModelSource};
 
     for (provider, protocol, endpoint, reference) in [
@@ -61,10 +61,18 @@ fn verified_direct_records_are_catalog_only_and_transport_scoped() {
                     && capabilities.supports_vision
                     && capabilities.supports_reasoning
             );
+            let settlement = crate::pricing::ResolvedTariff::resolve(
+                provider,
+                id,
+                Some(endpoint),
+                Some(protocol),
+                None,
+            );
             assert_eq!(
                 row.cost.as_ref().and_then(|cost| cost.input_per_mtok),
                 input_price
             );
+            assert_eq!(settlement.map(|tariff| tariff.base), row.cost);
         }
         let preset = get_preset(provider).unwrap();
         assert_eq!(

@@ -29,8 +29,9 @@ use serde::Serialize;
 use super::capabilities::{capabilities_for, ModelCapabilities};
 use super::endpoint::{endpoint_kind_for_base_url, EndpointKind};
 use super::lifecycle::{lifecycle_for, ModelLifecycle};
-use crate::config::types::provider::{ModelCost, ModelDef};
-use crate::pricing::{rate_card, RateBasis, RateCard};
+use crate::config::types::provider::ModelDef;
+use crate::pricing::{RateBasis, RateCard, ResolvedTariff};
+use aleph_protocol::providers::catalog::RateTier;
 
 // `ModelSource` is the wire's, not this module's: the picker, `list_models` and
 // the roster all render it, and two of the crates that do cannot depend on
@@ -57,6 +58,8 @@ pub struct ModelRecord {
     pub capabilities: Option<ModelCapabilities>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cost: Option<RateCard>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub cost_tiers: Vec<RateTier>,
     pub endpoint: EndpointKind,
     pub lifecycle: ModelLifecycle,
     pub source: ModelSource,
@@ -73,9 +76,7 @@ impl ModelRecord {
     ///
     /// `model_def` is the operator's override for this model id. When `Some`,
     /// any field it sets wins over the catalog join — context window, max
-    /// output tokens, vision / reasoning flags, and the rate card. Tiered
-    /// pricing is intentionally not modelled here because [`RateCard`] has no
-    /// tier slot; tiers are surfaced through cost-aware routing instead.
+    /// output tokens, vision / reasoning flags, and the effective rates.
     #[must_use]
     pub fn resolve(
         provider: &str,
@@ -84,23 +85,33 @@ impl ModelRecord {
         source: ModelSource,
         model_def: Option<&ModelDef>,
     ) -> Self {
-        // Only the reference roster has certified both endpoint and protocol.
-        let direct = (source == ModelSource::PresetCatalog)
-            .then(|| direct_model_facts(provider, base_url, model))
-            .flatten();
-        let (base_caps, base_cost) = match direct {
-            Some((capabilities, cost)) => (Some(capabilities), cost),
-            None => (capabilities_for(model), rate_card(provider, model)),
-        };
+        Self::resolve_with_protocol(provider, model, base_url, None, source, model_def)
+    }
 
+    pub(crate) fn resolve_with_protocol(
+        provider: &str,
+        model: &str,
+        base_url: Option<&str>,
+        protocol: Option<&str>,
+        source: ModelSource,
+        model_def: Option<&ModelDef>,
+    ) -> Self {
+        let base_caps = direct_model_facts(provider, base_url, protocol, model)
+            .map(|(capabilities, _)| capabilities)
+            .or_else(|| capabilities_for(model));
         let capabilities = apply_cap_override(base_caps, model_def);
-        let cost = merge_cost_override(base_cost, model_def.and_then(|d| d.cost.as_ref()));
+        let (cost, cost_tiers) =
+            ResolvedTariff::resolve(provider, model, base_url, protocol, model_def)
+                .map_or((None, Vec::new()), |tariff| {
+                    (Some(tariff.base), tariff.tiers)
+                });
 
         Self {
             provider: provider.to_string(),
             model: model.to_string(),
             capabilities,
             cost,
+            cost_tiers,
             endpoint: endpoint_kind_for_base_url(base_url),
             // Retirement is scoped: some rows are one host's word about its own
             // catalog, so the provider has to travel with the id.
@@ -120,15 +131,13 @@ impl ModelRecord {
 
 // Exact official API records. Do not turn them into vendor-prefix rows:
 // deployed aliases or relay offers need not share context limits or pricing.
-fn direct_model_facts(
+pub(crate) fn direct_model_facts(
     provider: &str,
     base_url: Option<&str>,
+    protocol: Option<&str>,
     model: &str,
 ) -> Option<(ModelCapabilities, Option<RateCard>)> {
-    let preset = crate::providers::presets::get_preset(provider)?;
-    if base_url.is_some_and(|url| url.trim_end_matches('/') != preset.base_url) {
-        return None;
-    }
+    let preset = matching_preset(provider, base_url, protocol)?;
     let standard_rate = |input, output, read, write| RateCard {
         input_per_mtok: Some(input),
         output_per_mtok: Some(output),
@@ -163,6 +172,35 @@ fn direct_model_facts(
         },
         cost,
     ))
+}
+
+fn matching_preset(
+    provider: &str,
+    base_url: Option<&str>,
+    protocol: Option<&str>,
+) -> Option<&'static crate::providers::presets::ProviderPreset> {
+    use crate::providers::presets::get_preset;
+
+    // The vendor slug predates the current preset key. An explicit endpoint
+    // lets existing configurations identify the same first-party connection.
+    let preset = get_preset(provider).or_else(|| {
+        if provider.eq_ignore_ascii_case("anthropic") && base_url.is_some() {
+            get_preset("claude")
+        } else {
+            None
+        }
+    })?;
+    (base_url.is_none_or(|url| url.trim_end_matches('/') == preset.base_url)
+        && protocol.is_none_or(|protocol| protocol == preset.protocol))
+    .then_some(preset)
+}
+
+pub(crate) fn is_preset_endpoint(
+    provider: &str,
+    base_url: Option<&str>,
+    protocol: Option<&str>,
+) -> bool {
+    matching_preset(provider, base_url, protocol).is_some()
 }
 
 /// Apply operator overrides on top of a catalog-derived capability row.
@@ -208,53 +246,9 @@ fn apply_cap_override(
     Some(caps)
 }
 
-/// Fold operator-declared rates into the catalog-derived [`RateCard`].
-///
-/// Field-level override semantics: each `Some` in `cost` replaces the
-/// corresponding slot in the base card. When the operator names at least one
-/// rate field, the basis becomes [`RateBasis::Direct`] — the operator's quote
-/// is the authority, regardless of whether the catalog previously inferred a
-/// price. Tiers are silently dropped because [`RateCard`] cannot represent
-/// them; tier-aware routing reads them from [`crate::config::types::provider::ModelCost`]
-/// directly, not through this surface.
-fn merge_cost_override(base: Option<RateCard>, cost: Option<&ModelCost>) -> Option<RateCard> {
-    let Some(cost) = cost else {
-        return base;
-    };
-    let has_any_rate = cost.input.is_some()
-        || cost.output.is_some()
-        || cost.cache_read.is_some()
-        || cost.cache_write.is_some()
-        || cost.reasoning.is_some();
-    if !has_any_rate {
-        // Tiers-only overrides cannot be modelled in `RateCard`; leave the
-        // existing basis intact so the vendor's catalog price still shows.
-        return base;
-    }
-    let base = base.unwrap_or(RateCard {
-        input_per_mtok: None,
-        output_per_mtok: None,
-        cache_read_per_mtok: None,
-        cache_creation_per_mtok: None,
-        reasoning_per_mtok: None,
-        basis: RateBasis::Direct,
-    });
-    Some(RateCard {
-        input_per_mtok: cost.input.or(base.input_per_mtok),
-        output_per_mtok: cost.output.or(base.output_per_mtok),
-        cache_read_per_mtok: cost.cache_read.or(base.cache_read_per_mtok),
-        // `ModelCost::cache_write` maps to `RateCard::cache_creation_per_mtok` —
-        // the protocol field names the rate, not the operator field.
-        cache_creation_per_mtok: cost.cache_write.or(base.cache_creation_per_mtok),
-        reasoning_per_mtok: cost.reasoning.or(base.reasoning_per_mtok),
-        basis: RateBasis::Direct,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pricing::RateBasis;
 
     #[test]
     fn joins_all_four_tables_for_a_flagship() {
@@ -546,9 +540,7 @@ mod tests {
         // `cache_creation_per_mtok` slot.
         assert_eq!(cost.cache_creation_per_mtok, Some(19.0));
         assert_eq!(cost.reasoning_per_mtok, Some(299.0));
-        // Operator's quote is the authority — basis must flip to Direct
-        // regardless of what the catalog had.
-        assert_eq!(cost.basis, RateBasis::Direct);
+        assert_eq!(cost.basis, RateBasis::Configured);
     }
 
     /// An operator can resurrect an entirely unrecorded model by naming it.
@@ -586,8 +578,7 @@ mod tests {
     }
 
     /// A `ModelDef` that names only `cost.input` must override just that one
-    /// slot, leave the catalog's other rates intact, and flip the basis to
-    /// Direct (the operator is the authority for any field they touch).
+    /// slot, leave the catalog's other rates intact, and mark the override.
     #[test]
     fn model_def_partial_cost_override_keeps_other_rates() {
         let def = ModelDef {
@@ -628,6 +619,6 @@ mod tests {
         let base = bare.cost.unwrap();
         assert_eq!(cost.input_per_mtok, Some(7.5));
         assert_eq!(cost.output_per_mtok, base.output_per_mtok);
-        assert_eq!(cost.basis, RateBasis::Direct);
+        assert_eq!(cost.basis, RateBasis::Configured);
     }
 }
