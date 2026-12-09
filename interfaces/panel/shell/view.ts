@@ -34,7 +34,6 @@ export type PanelView = {
 export const CHINESE_TABS: Record<string, string> = {
   "aleph:overview": "仪表盘",
   "aleph:chat": "对话",
-  "aleph:sessions": "会话",
   "aleph:projects": "项目",
   "aleph:agents": "智能体",
   "aleph:teams": "团队",

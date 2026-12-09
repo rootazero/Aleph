@@ -72,7 +72,7 @@ export type PanelEvent = { topic: string; data: unknown };
 /** What a module that navigated here handed over, e.g. `{ session_key }`. */
 export type Intent = Record<string, unknown>;
 export type ProjectRoom = { room_project_id: string; session_key: string };
-export const DASHBOARD_SECTIONS = ["dashboard", "overview", "runtimes", "jobs", "usage", "logs", "subagents", "heartbeat", "trace", "tasks", "extensions"] as const;
+export const DASHBOARD_SECTIONS = ["dashboard", "overview", "runtimes", "jobs", "usage", "logs", "subagents", "heartbeat", "trace", "tasks", "extensions", "sessions"] as const;
 export type DashboardSection = (typeof DASHBOARD_SECTIONS)[number];
 export function readDashboardSection(value: unknown): DashboardSection | undefined {
   return DASHBOARD_SECTIONS.find((section) => section === value);
@@ -90,7 +90,7 @@ export type PanelRoute =
   | { community: string }
   | { canvas: string }
   | { module: "aleph:memory-nebula" | "aleph:projects"; view?: "table" }
-  | { module: "aleph:chat" | "aleph:sessions" | "aleph:teams" | "aleph:terminal" };
+  | { module: "aleph:chat" | "aleph:teams" | "aleph:terminal" };
 
 /**
  * An action with an optional default shortcut. Module commands
@@ -109,7 +109,7 @@ export type ShellAccess = {
   rpc(method: string, params: Record<string, unknown>, voiceBinding?: string): Promise<unknown>;
   generation(): number;
   connection(): ConnectionState;
-  navigate(key: string, intent?: Intent): boolean;
+  navigate(key: string, intent?: Intent, fromWebRoute?: boolean): boolean;
   /** `from` is the module key that asked; an in-place Overview action queues no landing intent. */
   navigateSection(section: DashboardSection | null, from?: string): void;
   /** The intent last handed to the module `key`, if any. */

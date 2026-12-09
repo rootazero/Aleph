@@ -334,18 +334,12 @@ struct ShellModule {
 
 /// Tabs implemented by the TSX shell. Community tabs come from validated
 /// capability declarations and render in the browser Panel.
-const SHELL_MODULES: [ShellModule; 4] = [
+const SHELL_MODULES: [ShellModule; 3] = [
     ShellModule {
         tab_id: "overview",
         label: "Dashboard",
         icon: "layout-dashboard",
         order: -30,
-    },
-    ShellModule {
-        tab_id: "sessions",
-        label: "Sessions",
-        icon: "messages-square",
-        order: -20,
     },
     ShellModule {
         tab_id: "chat",
@@ -922,7 +916,27 @@ impl PanelModel {
             .unwrap_or_default();
         let (projection, projection_error) = project(snapshot);
         let registry = projection.registry();
-        let restored = restore(stored_layout.as_deref(), &registry);
+        // Sessions moved into Dashboard. Keep other missing entries for the
+        // ordinary unavailable-tab behavior.
+        let migrated_layout = stored_layout.as_deref().and_then(|stored| {
+            edit(stored, "aleph:sessions", |layout, key| {
+                let old_order_len = layout.order.len();
+                let old_hidden_len = layout.hidden.len();
+                layout.order.retain(|candidate| candidate != key);
+                layout.hidden.retain(|candidate| candidate != key);
+                let was_active = layout.active.as_ref() == Some(key);
+                if was_active {
+                    layout.active = parse_key("aleph:overview");
+                }
+                was_active
+                    || layout.order.len() != old_order_len
+                    || layout.hidden.len() != old_hidden_len
+            })
+        });
+        let restored = restore(
+            migrated_layout.as_deref().or(stored_layout.as_deref()),
+            &registry,
+        );
 
         let tabs: Vec<JsonValue> = registry
             .rows()
@@ -1366,7 +1380,6 @@ mod tests {
             slots,
             vec![
                 ("aleph:overview".to_owned(), "tsx".to_owned()),
-                ("aleph:sessions".to_owned(), "tsx".to_owned()),
                 ("aleph:chat".to_owned(), "tsx".to_owned()),
                 ("aleph:capabilities".to_owned(), "tsx".to_owned()),
                 ("community.fixture:notes".to_owned(), "dom".to_owned()),
@@ -1443,7 +1456,7 @@ mod tests {
         bad["declarations"][0]["source_revision"] = json!(2);
         let view = PanelModel::view(bad, None);
         assert_eq!(view["projectionError"], "revision_mismatch");
-        assert_eq!(view["slots"].as_array().unwrap().len(), 4);
+        assert_eq!(view["slots"].as_array().unwrap().len(), 3);
 
         let view = PanelModel::view(json!({ "nope": true }), None);
         assert_eq!(view["projectionError"], "invalid_snapshot");
@@ -1469,6 +1482,30 @@ mod tests {
     }
 
     #[test]
+    fn retired_sessions_tab_is_removed_from_a_saved_layout() {
+        let view = PanelModel::view(JsonValue::Null, None);
+        let mut stored: PanelLayout =
+            serde_json::from_str(view["stored"].as_str().unwrap()).unwrap();
+        let sessions = parse_key("aleph:sessions").unwrap();
+        let chat = parse_key("aleph:chat").unwrap();
+        stored.order.insert(0, sessions.clone());
+        stored.hidden = vec![sessions.clone(), chat];
+        stored.active = Some(sessions);
+        let view = PanelModel::view(JsonValue::Null, Some(stored.to_json()));
+        assert_eq!(
+            view["layout"]["order"],
+            json!(["aleph:overview", "aleph:chat", "aleph:capabilities"])
+        );
+        assert_eq!(view["layout"]["active"], "aleph:overview");
+        assert_eq!(view["layout"]["hidden"], json!(["aleph:chat"]));
+        assert!(view["slots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|slot| slot["key"] != "aleph:sessions"));
+    }
+
+    #[test]
     fn edits_round_trip_through_the_stored_form() {
         let view = PanelModel::view(JsonValue::Null, None);
         let stored = view["stored"].as_str().unwrap().to_owned();
@@ -1478,15 +1515,10 @@ mod tests {
         let view = PanelModel::view(JsonValue::Null, Some(hidden.clone()));
         assert_eq!(
             view["layout"]["order"],
-            json!([
-                "aleph:overview",
-                "aleph:sessions",
-                "aleph:capabilities",
-                "aleph:chat"
-            ])
+            json!(["aleph:overview", "aleph:capabilities", "aleph:chat"])
         );
         assert_eq!(view["layout"]["hidden"], json!(["aleph:overview"]));
-        assert_eq!(view["layout"]["active"], "aleph:sessions");
+        assert_eq!(view["layout"]["active"], "aleph:capabilities");
         assert_eq!(
             PanelModel::move_tab(hidden.clone(), "aleph:overview".into(), true),
             None
