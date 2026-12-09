@@ -27,7 +27,7 @@
 | 视觉上改变但 DOM 未变化 / Painted pixels change without a DOM revision | 3 做真实像素变化对照并要求旧帧拒绝。 / Change pixels in the real fixture and reject the stale frame. |
 | 内容刚发布却下载了不同字节 / A fresh publication downloads different bytes | 4 核对发布、下载 SHA-256，以及离线渲染的文件。 / Bind publication and downloaded bytes to the offline browser check. |
 
-## 1. 接通并恢复原型预览 / Connect and recover the prototype preview
+### Task 1: 接通并恢复原型预览 / Connect and recover the prototype preview
 
 文件 / Files — `src/gateway/server/{design_preview.rs,browser_live_runtime.rs,mod.rs}`, `interfaces/panel/modules/chat/DesignPreview.tsx`, `interfaces/panel/App.test.tsx`.
 
@@ -39,7 +39,7 @@
 - [ ] 通过现有 `GatewayServer::register_browser_viewer_handlers(&mut self)` 安装 Design handler，由已安装的 `RouteBackend::Provider` 和 `SessionStore` 注入真实预览。原安装函数移除重复入口。Panel 刷新以资源 ID 和 viewer 所有权为准，匹配 `RpcError` 的状态完成单次恢复。 / Install the Design handler through the existing registration with the installed provider and session store. Remove the second installation path. Reconcile resource ID and viewer ownership in Panel. Use typed `RpcError` recovery once per refresh.
 - [ ] 跑 `cargo test --locked -p alephcore --lib design_preview` 和 `nsh test interfaces/panel/App.test.tsx --filter 'Chat Design' -j 1`。检查授权与清理断言过关后提交。 / Run the targeted Core and NSH tests and commit after ownership and cleanup assertions pass.
 
-## 2. 发送已选元素 / Send selected elements
+### Task 2: 发送已选元素 / Send selected elements
 
 文件 / Files — `interfaces/panel/modules/Chat.tsx`, `interfaces/panel/modules/chat/draftAttachments.ts`, `interfaces/panel/App.test.tsx`.
 
@@ -50,7 +50,7 @@
 - [ ] 调整 `sendMessageInternal(...)`，以快照生成的有效文本判断发送。按钮和按键沿同一草稿语义。`draftAttachments.ts` 对同一快照序列化描述和编码附件，保持 JPEG 名称关联、重试和未参与发送的草稿。 / Gate on the effective message in `sendMessageInternal(...)`. Align button and keyboard behavior. Serialize the details and encode files from the same snapshot, preserving JPEG names and draft recovery.
 - [ ] 跑 NSH Design 与发送、排队、附件既有用例并提交。 / Run Design and existing send, queue, and attachment tests, then commit.
 
-## 3. 测量并缩短点选 / Measure and shorten selection
+### Task 3: 测量并缩短点选 / Measure and shorten selection
 
 文件 / Files — `crates/aleph-browser-provider/src/browser/live/selection.rs`，以及工作树 `target/design-mode-audit/` 证据。 / Provider selection and worktree evidence.
 
@@ -61,7 +61,7 @@
 - [ ] 在截图两侧分别试验类型化读数，合并修订、视窗和命中查询。保留文档代际、坐标边界、原像素摘要、输出字节和同一冻结 JPEG 裁剪语义。 / Try one typed read on each side of the screenshot for revision, viewport, and hit. Preserve generation, bounds, pixel digest, output limits, and frozen-JPEG cropping.
 - [ ] 运行 `cargo test --locked -p aleph-browser-provider --lib` 和真实 Chromium 夹具。核对前后成品，若实测支持则移除冗余路径并提交。 / Run the provider suite and real fixture. Check output parity and commit the measured improvement and obsolete-path removal if supported.
 
-## 4. 回放交付、文档与提交 / Replay delivery, refresh references, and commit
+### Task 4: 回放交付、文档与提交 / Replay delivery, refresh references, and commit
 
 文件 / Files — 现有 Core `artifact_publish` 与 Canvas 测试入口、`interfaces/panel/modules/chat/ConversationFiles.tsx`、`docs/reference/{DESIGN_WORKFLOW,FEATURE_LOCATOR,SUBSYSTEM_ROUTING}.md` 和双语验证记录。 / Existing publish and Canvas tests, Conversation Files, reference docs, and a bilingual verification report.
 
