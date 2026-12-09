@@ -138,7 +138,11 @@ export function Agents(props: {
   function openSessions(agent: AgentSummary) {
     navigationRevision++;
     linkError.set(null);
-    if (!sdk.navigate(horizontalSizeClass() === "compact" ? "aleph:sessions" : "aleph:chat", { filter_agent_id: agent.id })) {
+    const filter = { filter_agent_id: agent.id };
+    const opened = horizontalSizeClass() === "compact"
+      ? sdk.navigate("aleph:overview", { section: "sessions", ...filter })
+      : sdk.navigate("aleph:chat", filter);
+    if (!opened) {
       linkError.set(label("会话工作区不可用。", "The sessions workspace is unavailable."));
     }
   }

@@ -448,12 +448,12 @@ export function UsageMetrics(props: { sdk: PanelSdk; chinese?: () => boolean }) 
                     <Each of={backlog().per_session ?? []} key={(session) => session.session_key}>{(session) =>
                       <Button class="justify-start rounded p-1 active:bg-muted"
                         accessibilityLabel={t(`Show ${session().session_key} in Sessions`, `在会话中打开 ${session().session_key}`)}
-                        onPress={() => sessionsHidden.set(!sdk.navigate("aleph:sessions", { session_key: session().session_key }))}>
+                        onPress={() => sessionsHidden.set(!sdk.navigate("aleph:overview", { section: "sessions", session_key: session().session_key }))}>
                         <Text class="text-sm text-foreground">{t(`${session().session_key} · ${session().depth} waiting`, `${session().session_key} · ${session().depth} 条等待`)}</Text>
                       </Button>}
                     </Each>
                     <If when={sessionsHidden()}><Text class="text-sm text-destructive">{t(
-                      "Sessions is hidden. Show it in Settings to open this conversation.", "会话页已隐藏，请在设置中显示会话页后再打开。",
+                      "The Dashboard session directory is unavailable.", "暂时无法打开仪表盘的会话目录。",
                     )}</Text></If>
                   </View>
                 </If>}</If>

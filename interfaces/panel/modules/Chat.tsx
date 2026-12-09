@@ -1939,7 +1939,7 @@ export function Chat(props: {
               }</If>
               <If when={horizontalSizeClass() === "compact" && !roomProjectId()}>
                 <Button accessibilityLabel="Back to sessions" disabled={!canChangeConversation()}
-                  onPress={() => sdk.navigate("aleph:sessions", sessionKey() ? { session_key: sessionKey() } : undefined)}><Text>Sessions</Text></Button>
+                  onPress={() => sdk.navigate("aleph:overview", { section: "sessions", session_key: sessionKey() })}><Text>Sessions</Text></Button>
               </If>
               <View class="flex-1 min-w-0">
                 <If when={!desktop() || sessionKey()}>

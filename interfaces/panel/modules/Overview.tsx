@@ -1,5 +1,6 @@
 import { effect, horizontalSizeClass, platform, Scroll, signal, Text, View, type JSX } from "nsh";
 import { Button } from "nsh/base";
+import type { FilterFocusRegistration } from "../shell/ListFilter";
 import { NavigationRow, PANEL_NAVIGATION, PaneFrame } from "../shell/PanelChrome";
 import { ConnectionBadge } from "../shell/Sidebar";
 import { WorkbenchIcon } from "../shell/WorkbenchIcon";
@@ -18,12 +19,14 @@ import { Heartbeat } from "./Heartbeat";
 import { MemoryExport } from "./MemoryExport";
 import { Runtimes } from "./Runtimes";
 import { ScheduledJobs } from "./ScheduledJobs";
+import { Sessions } from "./Sessions";
 import { SessionWakeups } from "./SessionWakeups";
 import { Subagents } from "./Subagents";
 import { UsageMetrics } from "./UsageMetrics";
 
 const SECTIONS = [
   { key: "overview", icon: "overview", en: "Overview", zh: "概览", action: "Open overview home" },
+  { key: "sessions", icon: "sessions", en: "Sessions", zh: "会话", action: "Open sessions" },
   { key: "trace", icon: "trace", en: "Agent Trace", zh: "Agent 追踪", action: "Open Agent Trace" },
   { key: "subagents", icon: "teams", en: "Subagents", zh: "子 Agent", action: "Open subagents" },
   { key: "jobs", icon: "schedule", en: "Scheduled Tasks", zh: "计划任务", action: "Open scheduled jobs" },
@@ -98,6 +101,7 @@ export function Overview(props: {
   sdk: PanelSdk;
   route?: () => PanelRoute | null;
   setSidebarContent?: SetWorkbenchSidebarContent;
+  registerFilterFocus?: FilterFocusRegistration;
   chinese: () => boolean;
   density: () => Density;
   traceAlertCount: () => number;
@@ -114,6 +118,7 @@ export function Overview(props: {
   const landing = sdk.intent();
   const landingSection = readDashboardSection(landing?.section);
   const landingAgent = signal(typeof landing?.agent_id === "string" ? landing.agent_id : null);
+  const sessionLanding = signal(landingSection === "sessions" ? landing : null);
   const initialRoute = readRoute();
   const section = signal<DashboardSection>(landingSection ?? initialRoute);
   const compact = () => horizontalSizeClass() === "compact";
@@ -122,6 +127,7 @@ export function Overview(props: {
   const activeLandingAgent = () => section() === landingSection ? landingAgent() : null;
   const open = (next: DashboardSection) => {
     landingAgent.set(null);
+    sessionLanding.set(null);
     section.set(next);
     sdk.navigateSection(next);
   };
@@ -133,6 +139,7 @@ export function Overview(props: {
       firstRead = false;
       if (openingLanding) return;
       if (next !== landingSection) landingAgent.set(null);
+      if (next !== "sessions") sessionLanding.set(null);
       section.set(next);
     });
   }
@@ -198,6 +205,8 @@ export function Overview(props: {
           </If>
           <If when={page() === "overview"}><OverviewHome sdk={sdk} chinese={props.chinese} open={open}
             restart={props.restart} reconnect={props.reconnect} disconnect={props.disconnect} /></If>
+          <If when={page() === "sessions"}><Sessions sdk={sdk} directory chinese={props.chinese}
+            landing={sessionLanding()} registerFilterFocus={props.registerFilterFocus} /></If>
           <If when={page() === "runtimes"}><Runtimes sdk={sdk} chinese={props.chinese} /></If>
           <If when={scheduledSection(page())}>
             <Tasks sdk={sdk} chinese={props.chinese} initialAgentId={activeLandingAgent} entry={page} />

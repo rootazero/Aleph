@@ -37,6 +37,7 @@ const DASHBOARD_ROUTES = new Map([
   ["#/extensions", "extensions"],
   ["#/dashboard/logs", "logs"],
   ["#/dashboard/usage", "usage"],
+  ["#/dashboard/sessions", "sessions"],
 ]);
 const SECTION_ROUTES = new Map([...DASHBOARD_ROUTES].map(([path, section]) => [section, path]));
 const SETTINGS_SECTIONS = ["all", "general", "appearance", "behavior", "shortcuts", "menu", "providers", "embedding-providers", "execution", "sessions", "skills", "memory", "browser", "network", "workspaces", "mcp", "acp", "search", "reranking-providers", "generation-providers", "policies", "security", "channels", "plugins", "commands", "capability-groups"];
@@ -47,7 +48,7 @@ const SETTINGS_PATHS = new Map([...SETTINGS_ROUTES].map(([path, section]) => [se
 const MODULE_ROUTES = new Map([
   ["#/agents", { module: "aleph:agents" }],
   ["#/chat", { module: "aleph:chat" }],
-  ["#/chat/history", { module: "aleph:sessions" }],
+  ["#/chat/history", { section: "sessions" }],
   ["#/dashboard/memory", { module: "aleph:memory-nebula", view: "table" }],
   ["#/memory", { module: "aleph:memory-nebula" }],
   ["#/memory?view=table", { module: "aleph:memory-nebula", view: "table" }],

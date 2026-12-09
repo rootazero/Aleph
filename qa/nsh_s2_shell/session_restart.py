@@ -354,7 +354,7 @@ def verify_windows(helper, shell, root, env, endpoint, key, out, report, gateway
         pids = {}
         report['windows'] = pids
         scenario = report['scenario']
-        sidebar = ('Open Sessions', '打开会话')
+        sidebar = ('Open sessions', '会话')
         names = ('a',) if scenario == WORKBENCH else ('a', 'b')
         for name in names:
             pid, overview = open_native_panel(helper, shell, name, root, env, endpoint, out, report, sidebar)
@@ -363,7 +363,19 @@ def verify_windows(helper, shell, root, env, endpoint, key, out, report, gateway
             pids[name] = pid
             if scenario == WORKBENCH or (name == 'b' and scenario == 'subagents-rename'):
                 continue
-            native(helper, 'press', pid, next(x for x in sidebar if x in overview))
+            if name == 'a':
+                chat = ('Open Chat', '打开对话')
+                if direct := next((x for x in chat if x in overview), None):
+                    native(helper, 'press', pid, direct)
+                else:
+                    switcher = ('Chat tools and pages', '聊天工具与页面', 'More', '更多')
+                    native(helper, 'press', pid, next(x for x in switcher if x in overview))
+                    entries = ('More: Chat', 'More: 对话', '更多：对话')
+                    menu = wait_for(helper, pid, out / 'a-chat-menu.json',
+                                    lambda labels: any(x in labels for x in entries))
+                    native(helper, 'press', pid, next(x for x in entries if x in menu))
+            else:
+                native(helper, 'press', pid, next(x for x in sidebar if x in overview))
             wait_for(helper, pid, out / f'{name}-sessions-before.json',
                      lambda labels: f'Open chat {TITLE}' in labels)
 
