@@ -312,3 +312,92 @@ The test of the optimistic switch waits for the rollback instead of asserting it
 
 Full suite: 635 tests, 632 passed, 1 skipped, 2 failed, both from the run's timing, not the code: the style guard ran before the allowlist ratchet was saved (passes alone), and `Voice can show captions for the owned turn and clears them when hidden` hit its 30 s limit under suite load (5.5 s alone, 3/3 passes, and also passes with this step's changes stashed).
 全量 635 项：632 通过、1 跳过、2 失败，均与代码无关：样式守卫在允许数下调保存前运行；Voice 字幕测试在全量负载下超时，单独运行 3/3 通过，回退本步改动后同样通过。
+
+## Task 8: every page on the kit / 第 8 步：全部页面迁到控件包
+
+Pages moved in parallel worktrees, each merged back into `claude/nsh-panel-altitude`: chat (`8a`), Sessions, Agents and Memory (`8bc`), Teams and Projects (`8de`), Gateway settings (`8f1`–`8f4`), and the remaining pages with the last shims (`9a`). The last five bordered boxes were then moved by hand: Memory Nebula's galaxy overlays use `panelCard("floating")`, the session row uses the new `rowSurface(selected)` (also behind `NavigationRow`), and the avatar ring keeps a reasoned exemption.
+
+页面在独立 worktree 中并行迁移后合回本分支：聊天、会话/Agent/记忆、团队/项目、Gateway 设置四组，以及其余页面和最后的兼容层。最后五处边框盒手工迁移：记忆星云浮层改用 `panelCard("floating")`，会话行改用新的 `rowSurface(selected)`（`NavigationRow` 也用它），头像描边保留带理由的豁免。
+
+The style guard (`interfaces/panel/tests/style_guard.rs`) now has no allowlist file. Any match fails with `path:line: rule: source line` unless the line above carries `// style-guard-exempt <rule>: <why>` with a reason of at least 12 characters. Two exemptions remain: the appearance preview's miniature window frame (`interfaces/panel/shell/SettingsAppearance.tsx:119`) and the overlapping-avatar ring (`interfaces/panel/modules/Sessions.tsx:356`). A probe page containing `rounded border p-2` failed the guard as expected.
+
+样式守卫不再有允许清单文件：任何命中都以 `路径:行: 规则: 源码` 失败，除非上一行写明带理由的豁免。现仅两处豁免：外观预览的微缩窗口边框、重叠头像描边。用含 `rounded border p-2` 的探针页验证守卫确实失败。
+
+Removed files / 删除的文件: `shell/panelLook.tsx`, `shell/SettingsControls.tsx`, `shell/SettingsSelect.tsx`, `shell/PanelChrome.tsx`; `shell/SettingsRows.tsx` became `shell/CapabilityPresentation.tsx`. `shell/ThemePicker.tsx` stays, against the plan: it is the sidebar's quick light/dark switch (`shell/Sidebar.tsx`, `shell/ChatSidebar.tsx`).
+`ThemePicker.tsx` 与计划不同而保留：它是侧栏的浅/深快速切换。
+
+## Task 9: final measurements / 第 9 步：最终测量
+
+Candidate commit `9ac448c600`, same machine and scripts as the baseline. The base is an ancestor with no `main` merges in between.
+
+候选提交 `9ac448c600`，机器和脚本与基线相同；两者之间没有合入 `main`。
+
+| Metric / 指标 | Base / 基线 | Final / 最终 | Change / 变化 |
+|---|---:|---:|---|
+| Page violations of the style guard / 页面样式违规 | allowlist of 82 entries | 0, no allowlist / 0，无清单 | guard fails on any new one / 新增即失败 |
+| `bordered_boxes` | 126 | 16 | −110; remaining are the kit's own surfaces and 2 exemptions / 余下为控件包自身与 2 处豁免 |
+| `legacy_constant_refs` | 282 | 28 | −254; remaining are the kit's internal definitions / 余下为控件包内部定义 |
+| `spring_literals` | 2 (inline) | 20 | all in the kit's named `SPRINGS` (snap 520/40, glide 380/34, settle 180/24); 0 in pages / 全在具名弹簧中，页面为 0 |
+| Bare `<Text>` with inherited size / 未指定字号的 `<Text>` | 698 | 80 | −618 |
+| `text_class_literals` | 488 | 735 | +247, see below / 见下 |
+| `tsx_lines` | 38,529 | 38,963 | +434 (+1.1 %) |
+| `nsh_tests` | 537 | 559 | +22 |
+| `node_tests` | 71 | 71 | 0 |
+| `web_js_bytes` | 1,716,089 | 1,674,866 | −41,223 (−2.4 %) |
+| `app.js` raw · gzip | 1,197,625 · 320,461 | 1,156,456 · 317,401 | −41,169 · −3,060 |
+
+`text_class_literals` rose because the 618 bare `<Text>` elements that inherited NSH's 14 px default now name their size; together the two counts went from 1,186 to 815 size decisions, all on the compact scale. Class counts / 字号类分布: base `sm` 304, `xs` 131, `lg` 36, `xl` 8, `base` 5, `2xl` 4; final `sm` 481, `xs` 194, `lg` 31, `base` 13, `xl` 7, `2xs` 6, `2xl` 3.
+
+`text_class_literals` 上升，是因为 618 个原本继承 NSH 默认 14 px 的 `<Text>` 现在都显式指定字号；两项合计的字号决定从 1,186 降到 815，全部落在紧凑字阶上。
+
+Code movement `cc59ab52a6..9ac448c600` (production TS/TSX) / 代码变化:
+
+| Area / 区域 | Added / 新增 | Removed / 删除 | Net / 净变化 |
+|---|---:|---:|---:|
+| Control kit `interfaces/panel/ui/` / 控件包 | 1,030 | 0 | +1,030 |
+| Pages and shell / 页面与外壳 | 3,529 | 4,125 | −596 |
+| Rust (`shared/ui_logic`, panel `src`/`tests`, `desktop`) | 1,137 | 511 | +626 |
+| TS tests / TS 测试 | 418 | 51 | +367 |
+
+The Rust growth is the altitude palette, veil solver and contrast tests in `shared/ui_logic/src/prefs/appearance.rs`, the preference model (`prefs/mod.rs`, `interfaces/panel/src/lib.rs`) and the style guard; the kit replaced five deleted shell files and 596 net page lines.
+Rust 增量为海拔色板、垫层求解与对比度测试以及样式守卫；控件包取代了五个被删的外壳文件和 596 行页面代码。
+
+**Web package / Web 包.** `scripts/nsh_web_package.sh` could not run offline: the generated workspace resolved `nsh-dev 0.8.1`, which requires `nsh-core ^0.8.1`, while the installed NSH is 0.8.0. Pinning `cargo update --offline -p nsh-dev --precise 0.8.0` in `interfaces/panel/.nsh/rust` and packaging with `CARGO_NET_OFFLINE=true` produced the numbers above; gzip uses the default level, as the baseline's level was not recorded.
+脚本离线时会解析到需要 `nsh-core ^0.8.1` 的 `nsh-dev 0.8.1`，而本机 NSH 为 0.8.0；离线锁定 0.8.0 后打包得到上表数字。
+
+**Context opening / 上下文展开** (`qa/panel_altitude/context_opening.sh`, 30 samples × 3):
+
+| Run / 轮次 | Median / 中位 | p95 | Min / 最小 | Max / 最大 |
+|---|---:|---:|---:|---:|
+| Base / 基线 (3 runs / 3 轮) | 584.07 ms | — | 583.97 ms | 675.41 ms |
+| 1 | 600.77 ms | 601.00 ms | 600.66 ms | 611.14 ms |
+| 2 | 600.76 ms | 620.85 ms | 600.70 ms | 679.78 ms |
+| 3 | 600.78 ms | 600.91 ms | 600.72 ms | 600.93 ms |
+
+The +16.7 ms is one 60 Hz frame of settle time on the kit's `glide` spring, which replaced the old overlay spring (420/35). As at baseline, the breakdown is visible when the press returns; only the motion's settle moved, and the p95 spread narrowed.
+增加的 16.7 ms 是控件包 `glide` 弹簧多出的一帧停稳时间。与基线相同，按下返回时分项已可见，只有停稳时间变化，p95 离散度更小。
+
+**Frame intervals / 帧间隔** on the final kit (bench of Task 7, re-run with the merged `ui/`):
+
+| Action / 动作 | Motion / 动效 | Frames / 帧 | Median / 中位 | p95 | p99 | Max / 最大 |
+|---|---|---:|---:|---:|---:|---:|
+| Tab switch / 切换页签 | springs / 弹簧 | 1170 | 16.67 ms | 16.72 ms | 16.74 ms | 16.79 ms |
+| Tab switch / 切换页签 | jump / 跳变 | 1170 | 16.67 ms | 16.72 ms | 16.74 ms | 16.82 ms |
+| Popover / 弹出层 | springs / 弹簧 | 1200 | 16.67 ms | 16.74 ms | 17.16 ms | 17.37 ms |
+| Popover / 弹出层 | jump / 跳变 | 1200 | 16.66 ms | 16.73 ms | 17.18 ms | 17.66 ms |
+| Row removal / 删除一行 | springs / 弹簧 | 1200 | 16.67 ms | 16.79 ms | 16.87 ms | 16.95 ms |
+| Row removal / 删除一行 | jump / 跳变 | 1200 | 16.67 ms | 16.72 ms | 16.76 ms | 20.09 ms |
+
+Springs and jumps are now indistinguishable at p99 (largest difference 0.11 ms), within the 25 ms budget with 8 ms to spare.
+弹簧与跳变在 p99 上已无法区分（最大差 0.11 ms），距 25 ms 预算尚余 8 ms。
+
+**Contrast / 对比度.** `cargo test -p shared-ui-logic contrast_report -- --ignored` reproduces the Task 3b table unchanged: every altitude keeps body ≥ 7.13:1, secondary ≥ 4.53:1 and accent ≥ 3.32:1.
+对比度报告与第 3b 步一致：所有海拔正文 ≥ 7.13:1、次要 ≥ 4.53:1、强调 ≥ 3.32:1。
+
+**Tests / 测试.** `just panel-tsx-test`: `nsh test` 635 passed, 0 failed; `nsh check` clean; `node --test` 53/53.
+全量 635 项全部通过，类型检查无误，Node 测试 53/53。
+
+**Screenshots / 截图.** Real macOS window, Settings → Appearance in Sunrise and Edge of Light:
+
+![Appearance, Sunrise](2026-12-08-nsh-panel-altitude/t9-appearance-sunrise.jpg)
+![Appearance, Edge of Light](2026-12-08-nsh-panel-altitude/t9-appearance-edge.jpg)

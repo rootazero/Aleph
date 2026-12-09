@@ -70,7 +70,7 @@ Linux acceptance used live Desktop IPC and Chromium Web V1. Desktop IPC covered 
 | Panel、Web host、Core 定向 / Panel, Web host, targeted Core | 307 / 51 / 106 项通过 / passed |
 | `capabilities.settings.list`，Desktop IPC | 150 次往返，中位数 33.970 ms，p95 46.588 ms / 150 round trips, median 33.970 ms, p95 46.588 ms |
 
-[Built-in commands / 内置命令](../../interfaces/panel/shell/BuiltinCommandsSettings.tsx) · [Capability groups / 能力组](../../interfaces/panel/shell/CapabilityGroupsSettings.tsx) · [Shared rows / 共享设置行](../../interfaces/panel/shell/SettingsRows.tsx) · [Linux verification / Linux 验收](../superpowers/runs/2026-12-06-nsh-builtin-commands-capability-groups-verification.md)
+[Built-in commands / 内置命令](../../interfaces/panel/shell/BuiltinCommandsSettings.tsx) · [Capability groups / 能力组](../../interfaces/panel/shell/CapabilityGroupsSettings.tsx) · [Capability presentation / 能力呈现](../../interfaces/panel/shell/CapabilityPresentation.tsx) · [Linux verification / Linux 验收](../superpowers/runs/2026-12-06-nsh-builtin-commands-capability-groups-verification.md)
 
 ### NSH channel settings / NSH 频道设置
 
