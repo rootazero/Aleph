@@ -1,6 +1,5 @@
 import { cleanup, List, Scroll, signal, Text, View } from "nsh";
-import { PANEL_CARD, PanelAction } from "../shell/panelLook";
-import { SettingsGroup } from "../shell/SettingsControls";
+import { PanelAction, PanelSection, PanelStatus } from "../ui";
 import { SettingsBadge } from "../shell/SettingsRows";
 import { type PanelSdk, RpcError } from "../shell/sdk";
 
@@ -29,10 +28,10 @@ function LinkErrorNotice(props: { error: LinkError; chinese: () => boolean; retr
   const message = () => props.error === "denied"
     ? props.chinese() ? "需要管理员权限才能查看此智能体页面。" : "This Agent page requires administrator permission."
     : props.chinese() ? "无法加载智能体信息。" : "Could not load Agent information.";
-  return <SettingsGroup>
-    <Text class="text-destructive">{message()}</Text>
-    <PanelAction class="self-start" onPress={props.retry}><Text>{props.chinese() ? "重试" : "Retry"}</Text></PanelAction>
-  </SettingsGroup>;
+  return <PanelSection>
+    <PanelStatus error message={message()} />
+    <PanelAction class="self-start" onPress={props.retry} label={props.chinese() ? "重试" : "Retry"} />
+  </PanelSection>;
 }
 
 export function AgentChannels(props: {
@@ -45,11 +44,11 @@ export function AgentChannels(props: {
   const label = (zh: string, en: string) => props.chinese() ? zh : en;
   return <Scroll class="flex-1 min-h-0" scrollbar>
     <If when={props.error} else={
-      <SettingsGroup title={label("通道绑定", "Channel Binding")}>
-        <If when={!props.loading} else={<Text class="text-sm text-muted-foreground">{label("正在加载通道绑定…", "Loading channel bindings…")}</Text>}>
+      <PanelSection title={label("通道绑定", "Channel Binding")}>
+        <If when={!props.loading} else={<PanelStatus message={label("正在加载通道绑定…", "Loading channel bindings…")} />}>
           <If when={props.channels.length} else={<>
             <SettingsBadge label={label("未绑定", "Not Bound")} />
-            <Text class="text-muted-foreground">{label("前往设置 → 通道绑定此智能体。", "Go to Settings → Channels to bind this agent.")}</Text>
+            <Text class="text-sm text-muted-foreground">{label("前往设置 → 通道绑定此智能体。", "Go to Settings → Channels to bind this agent.")}</Text>
           </>}>
             <SettingsBadge label={label("已绑定", "BOUND")} tone="positive" />
             <View class="flex-row flex-wrap gap-2">
@@ -57,7 +56,7 @@ export function AgentChannels(props: {
             </View>
           </If>
         </If>
-      </SettingsGroup>
+      </PanelSection>
     }>{(error) => <LinkErrorNotice error={error()} chinese={props.chinese} retry={props.retry} />}</If>
   </Scroll>;
 }
@@ -86,21 +85,21 @@ export function AgentTeams(props: { sdk: PanelSdk; agentId: string; chinese: () 
   void load();
   return <View class="flex-1 min-h-0 gap-2">
     <If when={error()} else={<List each={teams() ?? []} keyExtractor={(team) => team.id} class="flex-1"
-      empty={<If when={teams() !== null} else={<Text class="text-muted-foreground">{label("正在加载团队…", "Loading teams…")}</Text>}>
-        <SettingsGroup title={label("未加入团队", "No team memberships")}>
-          <Text class="text-muted-foreground">{label("可以请任意智能体创建一个包含此智能体的团队。", "Ask any agent to create a team that includes this agent as a member.")}</Text>
-        </SettingsGroup>
+      empty={<If when={teams() !== null} else={<PanelStatus message={label("正在加载团队…", "Loading teams…")} />}>
+        <PanelSection title={label("未加入团队", "No team memberships")}>
+          <Text class="text-sm text-muted-foreground">{label("可以请任意智能体创建一个包含此智能体的团队。", "Ask any agent to create a team that includes this agent as a member.")}</Text>
+        </PanelSection>
       </If>}>
-      {(team) => <View class={`${PANEL_CARD} mb-2 gap-2 p-3`}>
+      {(team) => <View class="mb-2"><PanelSection>
         <View class="flex-row items-center gap-2">
-          <Text class="min-w-0 flex-1 truncate font-semibold text-foreground">{team().name || team().id}</Text>
+          <Text class="min-w-0 flex-1 truncate text-sm font-semibold text-foreground">{team().name || team().id}</Text>
           <SettingsBadge label={team().status === "active" ? label("活跃", "Active")
               : team().status === "disbanded" ? label("已解散", "Disbanded") : team().status}
             tone={team().status === "active" ? "positive" : undefined} />
         </View>
         <Text class="text-sm text-muted-foreground">{label(`负责人 ${team().leader_id} · ${team().member_count} 位成员`,
           `Leader ${team().leader_id} · ${team().member_count} ${team().member_count === 1 ? "member" : "members"}`)}</Text>
-      </View>}
+      </PanelSection></View>}
     </List>}>{(failure) => <LinkErrorNotice error={failure()} chinese={props.chinese} retry={() => void load()} />}</If>
   </View>;
 }

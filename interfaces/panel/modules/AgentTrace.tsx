@@ -1,8 +1,9 @@
 import { cleanup, Scroll, signal, Text, View, type ViewRef } from "nsh";
-import { Radio, RadioGroup, Slider } from "nsh/base";
+import { Radio, RadioGroup } from "nsh/base";
 import { PanelModel } from "aleph/panel";
-import { NavigationRow } from "../ui";
-import { PANEL_PAGE_BODY, PanelAction, PanelHeader, PanelInput, PanelListDetail, PanelStatus } from "../shell/panelLook";
+import {
+  NavigationRow, PANEL_PAGE_BODY, PanelAction, PanelHeader, PanelInput, PanelListDetail, PanelSlider, PanelStatus,
+} from "../ui";
 import { type PanelSdk, RpcError } from "../shell/sdk";
 
 type TraceRow = {
@@ -262,14 +263,16 @@ export function AgentTrace(props: { sdk: PanelSdk; contextAgentId?: string; chin
         </View>}
       </If>
       <View class="flex-row flex-wrap items-center gap-2">
-        <PanelAction onPress={showLive}><Text>{t("Live trace", "实时追踪")}</Text></PanelAction>
-        <If when={mode() === "live"}><PanelAction onPress={clearLive} disabled={live().length === 0}><Text>{t("Clear live trace", "清空实时追踪")}</Text></PanelAction></If>
-        <If when={!directoryOpen()}>
-          <PanelAction onPress={browseHistory}><Text>{t("Browse trace history", "浏览追踪历史")}</Text></PanelAction>
+        <PanelAction onPress={showLive} label={t("Live trace", "实时追踪")} />
+        <If when={mode() === "live"}>
+          <PanelAction tone="quiet" onPress={clearLive} disabled={live().length === 0} label={t("Clear live trace", "清空实时追踪")} />
         </If>
-        <If when={directoryOpen()}><PanelAction onPress={closeHistory}><Text>{t("Close trace history", "关闭追踪历史")}</Text></PanelAction></If>
+        <If when={!directoryOpen()}>
+          <PanelAction onPress={browseHistory} label={t("Browse trace history", "浏览追踪历史")} />
+        </If>
+        <If when={directoryOpen()}><PanelAction onPress={closeHistory} label={t("Close trace history", "关闭追踪历史")} /></If>
         <PanelInput value={task()} onChange={({ value }) => task.set(value)} accessibilityLabel={t("Trace task ID", "追踪任务 ID")} placeholder={t("Task ID", "任务 ID")} />
-        <PanelAction disabled={!task().trim() || loading()} onPress={() => void loadReplay()}><Text>{t("Load replay", "加载回放")}</Text></PanelAction>
+        <PanelAction disabled={!task().trim() || loading()} onPress={() => void loadReplay()} label={t("Load replay", "加载回放")} />
       </View>
       <If when={!directoryOpen() && mode() === "live"}>
         <If when={interrupted()}><PanelStatus message={t("Live trace was interrupted. Replay can recover recorded steps.", "实时追踪已中断。可通过回放恢复记录步骤。")} /></If>
@@ -315,10 +318,10 @@ export function AgentTrace(props: { sdk: PanelSdk; contextAgentId?: string; chin
               }}</Each>
               <If when={directoryLoading()}><PanelStatus message={t("Loading trace history…", "正在加载追踪历史…")} /></If>
               <If when={directoryError() === "unavailable" && directory().length === 0}>
-                <PanelAction onPress={() => void fetchDirectory()}><Text>{t("Retry trace history", "重试追踪历史")}</Text></PanelAction>
+                <PanelAction onPress={() => void fetchDirectory()} label={t("Retry trace history", "重试追踪历史")} />
               </If>
               <If when={nextCursor() !== null && directoryError() !== "denied"}>
-                <PanelAction disabled={directoryLoading()} onPress={() => void fetchDirectory(true)}><Text>{t("Load older traces", "加载更早追踪")}</Text></PanelAction>
+                <PanelAction disabled={directoryLoading()} onPress={() => void fetchDirectory(true)} label={t("Load older traces", "加载更早追踪")} />
               </If>
             </View></Scroll>}
             detail={() => {
@@ -329,7 +332,7 @@ export function AgentTrace(props: { sdk: PanelSdk; contextAgentId?: string; chin
                 <Text class="text-muted-foreground">{t("Status", "状态")} · {record.status}</Text>
                 <Text class="text-muted-foreground">{t("Last event", "最近事件")} · {new Date(record.last_timestamp * 1000).toLocaleString()}</Text>
                 <Text class="text-muted-foreground">{t("Events", "事件数")} · {record.event_count}</Text>
-                <PanelAction onPress={() => void loadReplay(record.task_id)}><Text>{t("Load this trace", "加载此追踪")}</Text></PanelAction>
+                <PanelAction tone="primary" class="self-start" onPress={() => void loadReplay(record.task_id)} label={t("Load this trace", "加载此追踪")} />
               </View>;
             }} />
         </If>
@@ -342,17 +345,15 @@ export function AgentTrace(props: { sdk: PanelSdk; contextAgentId?: string; chin
           <If when={replay().length > 0}>
             <View class="gap-2">
               <View class="flex-row flex-wrap items-center gap-2">
-                <PanelAction disabled={cursor() === 0} onPress={() => seek(cursor() - 1)}><Text>{t("Previous step", "上一步")}</Text></PanelAction>
-                <PanelAction disabled={replay().length < 2} onPress={() => playing() ? pause() : play()}>
-                  <Text>{playing() ? t("Pause replay", "暂停回放") : t("Play replay", "播放回放")}</Text>
-                </PanelAction>
-                <PanelAction disabled={cursor() === replay().length - 1} onPress={() => seek(cursor() + 1)}><Text>{t("Next step", "下一步")}</Text></PanelAction>
-                <Text class="text-muted-foreground">{t(`Step ${cursor() + 1} of ${replay().length}`, `第 ${cursor() + 1} 步，共 ${replay().length} 步`)}</Text>
+                <PanelAction disabled={cursor() === 0} onPress={() => seek(cursor() - 1)} label={t("Previous step", "上一步")} />
+                <PanelAction disabled={replay().length < 2} onPress={() => playing() ? pause() : play()}
+                  label={playing() ? t("Pause replay", "暂停回放") : t("Play replay", "播放回放")} />
+                <PanelAction disabled={cursor() === replay().length - 1} onPress={() => seek(cursor() + 1)} label={t("Next step", "下一步")} />
+                <Text class="text-sm tabular-nums text-muted-foreground">{t(`Step ${cursor() + 1} of ${replay().length}`, `第 ${cursor() + 1} 步，共 ${replay().length} 步`)}</Text>
               </View>
-              <Slider accessibilityLabel={t("Trace replay step", "追踪回放步骤")} value={cursor()} min={0} max={Math.max(1, replay().length - 1)}
-                disabled={replay().length < 2} trackClass="h-6 justify-center" indicatorClass="h-1.5 rounded-full bg-muted"
-                rangeClass="rounded-full bg-primary" thumbClass="size-4 rounded-full border border-border bg-background"
-                onChange={({ value }) => { if (typeof value === "number") seek(value); }} />
+              {/* The visible step counter above is 1-based; the slider shows the same number. */}
+              <PanelSlider label={t("Trace replay step", "追踪回放步骤")} value={cursor()} min={0} max={Math.max(1, replay().length - 1)}
+                step={1} disabled={replay().length < 2} format={(value) => String(value + 1)} change={seek} />
               <RadioGroup class="flex-row flex-wrap gap-2" accessibilityLabel={t("Replay speed", "回放速度")}>
                 <Each of={SPEEDS} key={(value) => value}>{(value) => <Radio checked={speed() === value()} accessibilityLabel={`${value()}×`} onChange={({ checked }) => {
                   if (!checked) return;

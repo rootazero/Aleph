@@ -4,10 +4,11 @@
 // row selected and scrolled into view. A rename or delete made in another
 // window arrives as `stream.session_updated` and re-reads the list.
 import { cleanup, computed, effect, List, Scroll, signal, Text, View, type InputRef, type JSX, type ListRef, type ViewRef } from "nsh";
-import { Button, Dialog, Input } from "nsh/base";
+import { Dialog } from "nsh/base";
 import { ListFilter, type FilterFocusRegistration } from "../shell/ListFilter";
-import { NavigationRow, springNextLayout } from "../ui";
-import { PANEL_DIALOG_BODY, PANEL_DIALOG_FRAME, PanelAction } from "../shell/panelLook";
+import {
+  NavigationRow, PanelAction, PanelDialog, PanelEmpty, PanelFloat, PanelInput, PanelSection, PanelStatus, springNextLayout,
+} from "../ui";
 import type { PanelSdk } from "../shell/sdk";
 import { WorkbenchIcon } from "../shell/WorkbenchIcon";
 import { TeamDetails } from "./TeamDetails";
@@ -370,11 +371,11 @@ export function Sessions(props: {
         </NavigationRow>
       </View>
       <If when={props.workspace}>
-        <Button class="size-7 shrink-0 items-center justify-center rounded-md hover:bg-muted focus-visible:bg-muted"
+        <PanelAction tone="quiet" icon class="shrink-0"
           accessibilityLabel={manageLabel()} disabled={actionDisabled()} ref={node => { button = node; }}
           onPress={() => { manageTrigger = button; managing.set(team()); }}>
           <WorkbenchIcon name="more" color="muted-foreground" />
-        </Button>
+        </PanelAction>
       </If>
     </View>;
   }
@@ -391,22 +392,22 @@ export function Sessions(props: {
     <View class={desktop ? "flex-1 min-h-0 gap-2" : "flex-1 gap-2 p-4"}>
       <If when={props.workspace !== undefined && !desktop}>
         <View class="flex-row items-center justify-between gap-2">
-          <Text class="font-medium text-foreground">Sessions</Text>
-          <Button disabled={loading()} onPress={() => void load()} accessibilityLabel="Refresh sessions"><Text>Refresh</Text></Button>
+          <Text class="text-sm font-medium text-foreground">Sessions</Text>
+          <PanelAction tone="quiet" disabled={loading()} onPress={() => void load()} accessibilityLabel="Refresh sessions" label="Refresh" />
         </View>
       </If>
       <If when={!desktop}>
         {props.createTeam?.()}
         <View class="flex-row flex-wrap gap-2">
-          <Button disabled={loading() || updating() || !showTeams()} onPress={() => {
+          <PanelAction label="Conversations" disabled={loading() || updating() || !showTeams()} onPress={() => {
             showTeams.set(false);
             error.set(null);
-          }}><Text>Conversations</Text></Button>
-          <Button disabled={loading() || updating() || showTeams()} onPress={() => {
+          }} />
+          <PanelAction label="Team conversations" disabled={loading() || updating() || showTeams()} onPress={() => {
             showTeams.set(true);
             action.set(null);
             void load(true);
-          }}><Text>Team conversations</Text></Button>
+          }} />
         </View>
       </If>
       <ListFilter
@@ -418,36 +419,43 @@ export function Sessions(props: {
           if (match) open(match);
         }}
         label={label("搜索对话", "Search conversations")} />
-      <If when={error()}>{(message) => <Text class="text-destructive">{message()}</Text>}</If>
+      <If when={error()}>{(message) => <PanelStatus error message={message()} />}</If>
       <If when={navigationFailed()}>
-        <Text class="text-destructive">Chat is hidden. Show it in Settings to open this conversation.</Text>
+        <PanelStatus error message="Chat is hidden. Show it in Settings to open this conversation." />
       </If>
       <If when={!showTeams() && targetMissing()}>
-        <Text class="text-muted-foreground">That conversation is no longer in your sessions.</Text>
+        <PanelStatus message="That conversation is no longer in your sessions." />
       </If>
-      <If when={action()}>{(edit) => (
-        <View class="gap-2 rounded border border-input p-2">
-          <If when={edit().kind === "rename"} else={<Text>Delete this conversation and its history?</Text>}>
-            <Input value={topic()} onChange={({ value }) => topic.set(value)}
-              accessibilityLabel="Conversation title" onSubmit={() => void save()} />
-          </If>
+      <If when={action()?.kind === "rename"}>
+        <PanelSection>
+          <PanelInput value={topic()} onChange={({ value }) => topic.set(value)}
+            accessibilityLabel="Conversation title" onSubmit={() => void save()} />
           <View class="flex-row flex-wrap gap-2">
-            <Button disabled={actionDisabled() || loading() || (edit().kind === "rename" && !topic().trim())}
-              onPress={() => void save()}><Text>{edit().kind === "rename" ? "Save conversation title" : "Delete conversation"}</Text></Button>
-            <Button disabled={updating()} onPress={() => action.set(null)}><Text>Cancel</Text></Button>
+            <PanelAction tone="primary" label="Save conversation title" busy={updating()}
+              disabled={actionDisabled() || loading() || !topic().trim()} onPress={() => void save()} />
+            <PanelAction tone="quiet" label="Cancel" disabled={updating()} onPress={() => action.set(null)} />
           </View>
-        </View>
-      )}</If>
+        </PanelSection>
+      </If>
+      <If when={action()?.kind === "delete"}>
+        <PanelDialog title="Delete conversation"
+          confirm={{ label: "Delete conversation", tone: "danger", disabled: actionDisabled() || loading(), run: save }}
+          cancel={{ label: "Cancel", run: () => action.set(null) }}>
+          <Text class="text-sm text-foreground">Delete this conversation and its history?</Text>
+          <If when={error()}>{(message) => <PanelStatus error message={message()} />}</If>
+        </PanelDialog>
+      </If>
       <If when={showTeams()}>
-        <If when={displayedTeams()} else={<If when={loading()}><Text>Loading teams…</Text></If>}>
+        <If when={displayedTeams()} else={<If when={loading()}><PanelStatus message="Loading teams…" /></If>}>
           {(rows) => <List each={rows()} class="flex-1" keyExtractor={(team) => team.id}
-            empty={<Text class="text-muted-foreground">{needle() ? "No matching teams" : "No teams available"}</Text>}>
+            empty={<PanelEmpty text={needle() ? "No matching teams" : "No teams available"} />}>
             {teamRow}
           </List>}
         </If>
       </If>
       <If when={desktop && teamError()}>
-        <Button onPress={refreshTeams}><Text class="text-xs text-destructive">{label("群聊加载失败，重试", "Couldn't load team chats. Retry")}</Text></Button>
+        <PanelAction tone="danger" class="self-start" onPress={refreshTeams}
+          label={label("群聊加载失败，重试", "Couldn't load team chats. Retry")} />
       </If>
       <If when={desktop && (displayedTeams()?.length ?? 0) > 0}>
         <View class="gap-1 border-b border-sidebar-border pb-2">
@@ -462,14 +470,14 @@ export function Sessions(props: {
           </If>
         </View>
       </If>
-      <If when={!showTeams() ? displayedSessions() : null} else={<If when={!showTeams() && loading()}><Text class="text-muted-foreground">Loading sessions…</Text></If>}>
+      <If when={!showTeams() ? displayedSessions() : null} else={<If when={!showTeams() && loading()}><PanelStatus message="Loading sessions…" /></If>}>
         {(rows) => (
           <List
             ref={(node) => { list = node; }}
             each={rows()}
             keyExtractor={(row) => row.key}
             initialScrollIndex={targetIndex(rows())}
-            empty={<Text class="text-muted-foreground">{query().trim() ? "No matching conversations" : "No sessions yet"}</Text>}
+            empty={<PanelEmpty text={query().trim() ? "No matching conversations" : "No sessions yet"} />}
             class="flex-1"
           >
             {(row) => {
@@ -491,28 +499,34 @@ export function Sessions(props: {
                   accessibilityState={{ selected: isSelected(key) }}
                   class={`flex-1 min-w-0 flex-col items-start gap-1 rounded-(--radius) border px-2 py-2 focus-visible:border-primary ${isSelected(key) ? "border-primary/40 bg-muted" : "border-transparent active:bg-muted"}`}
                 >
-                  <Text class="text-foreground font-medium" style={{ numberOfLines: 2 }}>{title(row())}</Text>
+                  <Text class="text-sm font-medium text-foreground" style={{ numberOfLines: 2 }}>{title(row())}</Text>
                   <View class="flex-row flex-wrap gap-x-2">
-                    <Text class="text-xs text-muted-foreground">{row().message_count ?? 0} messages</Text>
+                    <Text class="text-xs tabular-nums text-muted-foreground">{row().message_count ?? 0} messages</Text>
                     <If when={activity(row().last_active_at)}>{(when) => <Text class="text-xs text-muted-foreground">{when()}</Text>}</If>
                     <If when={statusLabel(row())}>{(status) => <Text class="text-xs text-foreground" style={{ numberOfLines: 1 }}>{status()}</Text>}</If>
                   </View>
                 </View>
                 <View class="shrink-0 flex-col">
-                  <Button class="rounded px-1 focus-visible:bg-muted" disabled={actionDisabled()} accessibilityLabel={`Rename ${title(row())}`}
-                    onPress={() => { topic.set(title(row())); action.set({ key, kind: "rename" }); }}><Text class="text-xs text-muted-foreground">{desktop ? "✎" : "Rename"}</Text></Button>
-                  <Button class="rounded px-1 focus-visible:bg-muted" disabled={actionDisabled()} accessibilityLabel={`Delete ${title(row())}`}
-                    onPress={() => action.set({ key, kind: "delete" })}><Text class="text-xs text-muted-foreground">{desktop ? "×" : "Delete"}</Text></Button>
+                  <PanelAction tone="quiet" icon={desktop} disabled={actionDisabled()} accessibilityLabel={`Rename ${title(row())}`}
+                    onPress={() => { topic.set(title(row())); action.set({ key, kind: "rename" }); }}>
+                    <Text class="text-xs text-muted-foreground">{desktop ? "✎" : "Rename"}</Text>
+                  </PanelAction>
+                  <PanelAction tone="quiet" icon={desktop} disabled={actionDisabled()} accessibilityLabel={`Delete ${title(row())}`}
+                    onPress={() => action.set({ key, kind: "delete" })}>
+                    <Text class="text-xs text-muted-foreground">{desktop ? "×" : "Delete"}</Text>
+                  </PanelAction>
                 </View>
               </View>;
             }}
           </List>
         )}
       </If>
-      <If when={managing()}>{group => <Dialog open animation="none" class={PANEL_DIALOG_FRAME}
+      {/* Team management is a content dialog, not a confirm, so it uses the
+          kit's floating surface inside a plain Dialog rather than PanelDialog. */}
+      <If when={managing()}>{group => <Dialog open animation="none" class="h-full w-full items-center justify-center p-4"
         backdropClass="bg-black/40" accessibilityLabel={label("Manage team chat", "管理群聊")}
         onOpenChange={({ open }) => { if (!open) closeManagement(); }}>
-        <View class={`${PANEL_DIALOG_BODY} h-[70%]`}>
+        <PanelFloat class="h-[70%] max-h-full w-full max-w-lg gap-3 p-4">
           <Scroll class="min-h-0 flex-1">
             <TeamDetails sdk={props.sdk} chinese={() => props.chinese?.() ?? false} teamId={group().id} inline
               onUnavailable={() => { closeManagement(); props.onTeamRemoved?.(group().id); refreshTeams(); }}
@@ -523,8 +537,8 @@ export function Sessions(props: {
               }}
               onChanged={() => { closeManagement(); props.onTeamRemoved?.(group().id); refreshTeams(); }} />
           </Scroll>
-          <PanelAction onPress={closeManagement}><Text>{label("Close", "关闭")}</Text></PanelAction>
-        </View>
+          <PanelAction onPress={closeManagement} label={label("Close", "关闭")} />
+        </PanelFloat>
       </Dialog>}</If>
     </View>
   );

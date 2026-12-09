@@ -1,8 +1,9 @@
-import { cleanup, effect, List, Scroll, signal, Text, untracked, View } from "nsh";
+import { cleanup, effect, List, Scroll, signal, Text, untracked, View, type JSX } from "nsh";
 import { Button } from "nsh/base";
 import { RpcError, type PanelSdk } from "../shell/sdk";
+import { PanelAction, PanelDialog, PanelEmpty, PanelStatus, touchLayout } from "../ui";
 import { newIdempotencyKey } from "./chatIdempotency";
-import { saveMemoryExport } from "./MemoryExport";
+import { MemoryExport, saveMemoryExport } from "./MemoryExport";
 import type { NoteRow } from "./MemoryNebula";
 import { MemoryProvenance } from "./MemoryProvenance";
 
@@ -49,6 +50,15 @@ function noteFacet(note: Fact): VaultFacet {
   if (note.category === "feedback") return "feedback";
   if (note.category === "goal-lessons") return "lessons";
   return "facts";
+}
+
+/** Keep touch targets on one scrollable line so the list retains its height. */
+export function MemoryToolbar(props: { children: JSX.Element; desktopClass?: string }) {
+  return <If when={touchLayout()} else={<View class={props.desktopClass ?? "flex-row flex-wrap items-center gap-2"}>{props.children}</View>}>
+    <Scroll horizontal style={{ flexGrow: 0 }}>
+      <View class="flex-row items-center gap-1.5">{props.children}</View>
+    </Scroll>
+  </If>;
 }
 
 export function MemoryVault(props: {
@@ -341,137 +351,139 @@ export function MemoryVault(props: {
     untracked(() => void loadPage(id, samePage ? offset() : 0));
   });
 
-  return <View class="flex-1 min-h-0 gap-2">
-    <If when={stats()}>{(totals) => <Text class="text-muted-foreground">
+  const actions = (exportAction?: JSX.Element) => <MemoryToolbar>
+    {exportAction}
+    <PanelAction disabled={!agentId() || loading() || props.editing()} onPress={() => {
+      const id = agentId();
+      if (id) {
+        void loadPage(id, offset());
+        void loadStats(id);
+      }
+    }} label={raw() ? "Refresh records" : "Refresh notes"} />
+    <PanelAction disabled={!agentId() || props.editing() || busy() || confirming()} onPress={() => props.onChangeCollection(!raw())}
+      label={raw() ? "Knowledge notes" : "Raw records"} />
+    <PanelAction disabled={!agentId() || props.editing() || busy() || confirming()} onPress={() => {
+      if (selecting()) clearBatch();
+      else batchState().selecting.set(true);
+    }} label={selecting() ? "Done selecting" : "Select items"} />
+  </MemoryToolbar>;
+
+  return <View class={`flex-1 min-h-0 ${touchLayout() ? "gap-1" : "gap-2"}`}>
+    <If when={stats()}>{(totals) => <Text class="text-xs tabular-nums text-muted-foreground">
       {`${totals().totalFacts} notes · ${totals().totalMemories} raw records`}
     </Text>}</If>
-    <View class="flex-row flex-wrap gap-2">
-      <Button disabled={!agentId() || loading() || props.editing()} onPress={() => {
-        const id = agentId();
-        if (id) {
-          void loadPage(id, offset());
-          void loadStats(id);
-        }
-      }}><Text>{raw() ? "Refresh records" : "Refresh notes"}</Text></Button>
-      <Button disabled={!agentId() || props.editing() || busy() || confirming()} onPress={() => props.onChangeCollection(!raw())}>
-        <Text>{raw() ? "Knowledge notes" : "Raw records"}</Text>
-      </Button>
-      <Button disabled={!agentId() || props.editing() || busy() || confirming()} onPress={() => {
-        if (selecting()) clearBatch();
-        else batchState().selecting.set(true);
-      }}><Text>{selecting() ? "Done selecting" : "Select items"}</Text></Button>
-    </View>
+    <If when={agentId()} else={actions()}>{(id) => <Each of={[id()]} key={(value) => value}>
+      {(agent) => <MemoryExport sdk={props.sdk} chinese={props.chinese} agentId={agent} toolbar={actions} />}
+    </Each>}</If>
     <If when={selecting()}>
-      <View class="flex-row flex-wrap items-center gap-2">
-        <Text>{label(`已选择 ${selection().length} 条`, `${selection().length} selected`)}</Text>
-        <Button disabled={loading() || busy() || confirming()} onPress={() => {
+      <MemoryToolbar>
+        <Text class="text-sm tabular-nums text-foreground">{label(`已选择 ${selection().length} 条`, `${selection().length} selected`)}</Text>
+        <PanelAction disabled={loading() || busy() || confirming()} onPress={() => {
           const visible = (raw() ? records() : visibleNotes()).filter((row) => row.agent_id && !isSelected(row));
           for (const row of visible) toggleRow(row);
-        }}><Text>{label("选择当前页条目", "Select visible entries")}</Text></Button>
-        <Button disabled={!selection().length || !connected() || busy() || confirming() || selection().length > MARKDOWN_EXPORT_MAX}
-          onPress={() => void runBatch("markdown")}><Text>{label("导出 Markdown", "Export Markdown")}</Text></Button>
-        <Button disabled={!selection().length || !connected() || busy() || confirming()}
-          onPress={() => void runBatch("export")}><Text>Export selected</Text></Button>
+        }} label={label("选择当前页条目", "Select visible entries")} />
+        <PanelAction disabled={!selection().length || !connected() || busy() || confirming() || selection().length > MARKDOWN_EXPORT_MAX}
+          onPress={() => void runBatch("markdown")} label={label("导出 Markdown", "Export Markdown")} />
+        <PanelAction disabled={!selection().length || !connected() || busy() || confirming()}
+          onPress={() => void runBatch("export")} label="Export selected" />
         <If when={canDelete()}>
-          <Button disabled={!selection().length || !connected() || busy() || confirming()}
-            onPress={() => confirming.set(true)}><Text>{failures().some((failure) => failure.retry)
-              ? "Retry failed deletes" : "Delete selected"}</Text></Button>
+          <PanelAction tone="danger" disabled={!selection().length || !connected() || busy() || confirming()}
+            onPress={() => confirming.set(true)} label={failures().some((failure) => failure.retry)
+              ? "Retry failed deletes" : "Delete selected"} />
         </If>
-      </View>
+      </MemoryToolbar>
       <If when={selection().length > MARKDOWN_EXPORT_MAX}>
-        <Text class="text-muted-foreground">{label(`最多可导出 ${MARKDOWN_EXPORT_MAX} 条 Markdown 记录。`, `Select ${MARKDOWN_EXPORT_MAX} entries or fewer to export.`)}</Text>
+        <PanelStatus message={label(`最多可导出 ${MARKDOWN_EXPORT_MAX} 条 Markdown 记录。`, `Select ${MARKDOWN_EXPORT_MAX} entries or fewer to export.`)} />
       </If>
     </If>
     <If when={confirming()}>
-      <View class="gap-1">
-        <Text>{`Permanently delete ${selection().length} selected ${raw() ? "raw records" : "notes"}?`}</Text>
-        <View class="flex-row gap-2">
-          <Button onPress={() => confirming.set(false)}><Text>Cancel</Text></Button>
-          <Button disabled={!canDelete() || !connected()} onPress={() => void runBatch("delete")}><Text>Confirm batch delete</Text></Button>
-        </View>
-      </View>
+      {/* runBatch closes the dialog as it starts, so the run is not awaited here. */}
+      <PanelDialog title={raw() ? "Delete raw records" : "Delete notes"}
+        confirm={{ label: "Confirm batch delete", tone: "danger", disabled: !canDelete() || !connected(),
+          run: () => { void runBatch("delete"); } }}
+        cancel={{ label: "Cancel", run: () => confirming.set(false) }}>
+        <Text class="text-sm text-foreground">{`Permanently delete ${selection().length} selected ${raw() ? "raw records" : "notes"}?`}</Text>
+      </PanelDialog>
     </If>
-    <If when={batchMessage()}><Text accessibilityLiveRegion="polite">{batchMessage()}</Text></If>
-    <If when={batchState().exportMessage()}><Text accessibilityLiveRegion="polite">{batchState().exportMessage()}</Text></If>
+    <If when={batchMessage()}>{(message) => <PanelStatus message={message()} />}</If>
+    <If when={batchState().exportMessage()}>{(message) => <PanelStatus message={message()} />}</If>
     <If when={deletedRows().length > 0 || failures().length > 0}>
       <Scroll class="max-h-28">
-        <Each of={deletedRows()} key={rowKey}>{(row) => <Text class="text-muted-foreground">
+        <Each of={deletedRows()} key={rowKey}>{(row) => <Text class="text-xs text-muted-foreground">
           {`${row().content.slice(0, 80)} · Deleted`}
         </Text>}</Each>
-        <Each of={failures()} key={(failure) => rowKey(failure.row)}>{(failure) => <Text class="text-destructive">
+        <Each of={failures()} key={(failure) => rowKey(failure.row)}>{(failure) => <Text class="text-xs text-destructive">
           {`${failure().row.content.slice(0, 80)} · ${failure().message}`}
         </Text>}</Each>
       </Scroll>
     </If>
     <If when={!raw()}>
-      <View class="flex-row flex-wrap gap-1">
-        <Each of={FACETS} key={(item) => item.id}>{(item) => <Button accessibilityLabel={item().label}
+      <MemoryToolbar desktopClass="flex-row flex-wrap gap-1">
+        <Each of={FACETS} key={(item) => item.id}>{(item) => <PanelAction tone="quiet" label={item().label}
+          class="border-border selected:border-primary selected:bg-(--pane-raised)"
           selected={!searchHits() && facet() === item().id} disabled={props.editing()} onPress={() => {
             facet.set(item().id);
             props.onClearSearch();
-          }}><Text>{item().label}</Text></Button>}</Each>
-      </View>
+          }} />}</Each>
+      </MemoryToolbar>
     </If>
-      <View class="flex-1 min-h-0 gap-2">
+      <View class={`flex-1 min-h-0 ${touchLayout() ? "gap-1" : "gap-2"}`}>
         <If when={raw()} else={<List each={visibleNotes()} keyExtractor={rowKey} class="flex-1"
-          empty={<Text class="text-muted-foreground">{searchHits() ? "No matching notes" : error() ?? (loading() ? "Loading notes…" : "No notes")}</Text>}>
-          {(note) => <If when={note().agent_id} else={<Text class="py-2 text-muted-foreground">{note().content}</Text>}>
+          empty={<PanelEmpty text={searchHits() ? "No matching notes" : error() ?? (loading() ? "Loading notes…" : "No notes")} />}>
+          {(note) => <If when={note().agent_id} else={<Text class="py-2 text-sm text-muted-foreground">{note().content}</Text>}>
             {(owner) => <Button class="items-start" disabled={props.editing() || busy() || confirming()}
               selected={selecting() && isSelected(note())}
               accessibilityLabel={selecting() ? `Select ${note().content}` : undefined} onPress={() => {
                 if (selecting()) toggleRow(note());
                 else props.onSelect({ agent_id: owner(), node_id: note().id }, note().content);
               }}>
-              <Text class="text-foreground">{note().content}</Text>
-              <Text class="text-muted-foreground">{owner()} · {note().category}</Text>
+              <Text class="text-sm text-foreground">{note().content}</Text>
+              <Text class="text-xs text-muted-foreground">{owner()} · {note().category}</Text>
             </Button>}
           </If>}
         </List>}>
           <View class="flex-1 min-h-0 gap-2">
             <List each={records()} keyExtractor={(record) => record.id} class="flex-1"
-              empty={<Text class="text-muted-foreground">{error() ?? (loading() ? "Loading records…" : "No records")}</Text>}>
+              empty={<PanelEmpty text={error() ?? (loading() ? "Loading records…" : "No records")} />}>
               {(record) => <Button class="items-start" disabled={busy() || confirming()}
                 selected={selecting() && isSelected(record())}
                 accessibilityLabel={selecting() ? `Select ${record().content.slice(0, 120)}` : undefined}
                 onPress={() => selecting() ? toggleRow(record()) : rawRecord.set(record())}>
-                <Text class="text-foreground">{record().content.slice(0, 120)}</Text>
-                <Text class="text-muted-foreground">{record().agent_id}</Text>
+                <Text class="text-sm text-foreground">{record().content.slice(0, 120)}</Text>
+                <Text class="text-xs text-muted-foreground">{record().agent_id}</Text>
               </Button>}
             </List>
             <If when={rawRecord()}>{(record) => <Scroll class="flex-1">
-              <Text class="text-foreground">{record().content}</Text>
+              <Text class="text-sm text-foreground">{record().content}</Text>
               <Each of={[record()]} key={(row) => JSON.stringify([row.agent_id, row.id])}>
                 {(row) => <MemoryProvenance sdk={props.sdk} kind="raw" agentId={row().agent_id} target={row().id} />}
               </Each>
             </Scroll>}</If>
           </View>
         </If>
-        <If when={searchHits()} else={<If when={page()}>{(data) => <View class="flex-row flex-wrap items-center gap-2">
-          <Button disabled={offset() === 0 || props.editing()} onPress={() => void loadPage(agentId()!, offset() - pageLimit())}>
-            <Text>{raw() ? "Previous records" : "Previous notes"}</Text>
-          </Button>
-          <Text class="text-muted-foreground">{data().total
+        <If when={searchHits()} else={<If when={page()}>{(data) => <MemoryToolbar>
+          <PanelAction disabled={offset() === 0 || props.editing()} onPress={() => void loadPage(agentId()!, offset() - pageLimit())}
+            label={raw() ? "Previous records" : "Previous notes"} />
+          <Text class="text-xs tabular-nums text-muted-foreground">{data().total
             ? `${offset() + 1}–${offset() + (raw() ? records().length : notes().length)} of ${data().total}`
             : raw() ? "0 records" : "0 notes"}</Text>
-          <Button disabled={offset() + pageLimit() >= data().total || props.editing()}
-            onPress={() => void loadPage(agentId()!, offset() + pageLimit())}>
-            <Text>{raw() ? "Next records" : "Next notes"}</Text>
-          </Button>
-        </View>}</If>}>
-          {(results) => <View class="flex-row flex-wrap items-center gap-2">
+          <PanelAction disabled={offset() + pageLimit() >= data().total || props.editing()}
+            onPress={() => void loadPage(agentId()!, offset() + pageLimit())}
+            label={raw() ? "Next records" : "Next notes"} />
+        </MemoryToolbar>}</If>}>
+          {(results) => <MemoryToolbar>
             <If when={results().length > PAGE_SIZE}>
-              <Button disabled={hitOffset() === 0 || props.editing()} onPress={() => hitOffset.update((start) => start - PAGE_SIZE)}>
-                <Text>Previous matches</Text>
-              </Button>
+              <PanelAction disabled={hitOffset() === 0 || props.editing()} onPress={() => hitOffset.update((start) => start - PAGE_SIZE)}
+                label="Previous matches" />
             </If>
-            <Text class="text-muted-foreground">{results().length > PAGE_SIZE
+            <Text class="text-xs tabular-nums text-muted-foreground">{results().length > PAGE_SIZE
               ? `${hitOffset() + 1}–${Math.min(hitOffset() + PAGE_SIZE, results().length)} of ${results().length} matches`
               : `${results().length} matches`}</Text>
             <If when={results().length > PAGE_SIZE}>
-              <Button disabled={hitOffset() + PAGE_SIZE >= results().length || props.editing()}
-                onPress={() => hitOffset.update((start) => start + PAGE_SIZE)}><Text>Next matches</Text></Button>
+              <PanelAction disabled={hitOffset() + PAGE_SIZE >= results().length || props.editing()}
+                onPress={() => hitOffset.update((start) => start + PAGE_SIZE)} label="Next matches" />
             </If>
-          </View>}
+          </MemoryToolbar>}
         </If>
       </View>
   </View>;

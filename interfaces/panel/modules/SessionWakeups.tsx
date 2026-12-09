@@ -5,9 +5,7 @@
 // never decides whether an action is allowed: it reads `allowed_actions` from
 // the row and disables what the server did not permit.
 import { cleanup, computed, Scroll, signal, Text, View } from "nsh";
-import { Button } from "nsh/base";
-import { NavigationRow } from "../ui";
-import { PANEL_CONTROL } from "../shell/panelLook";
+import { NavigationRow, PanelAction, PanelEmpty, PanelStatus } from "../ui";
 import { type PanelSdk, RpcError } from "../shell/sdk";
 import { ScheduledTaskWorkspace } from "./ScheduledTaskWorkspace";
 import { SessionWakeupEditor } from "./SessionWakeupEditor";
@@ -187,23 +185,20 @@ export function SessionWakeups(props: { sdk: PanelSdk; chinese?: () => boolean }
     <ScheduledTaskWorkspace detailOpen={detailOpen() && (!!openSession() || !!editor())} chinese={props.chinese?.()}
       editing={!!editor()} onBack={() => detailOpen.set(false)}
       feedback={<If when={loading() || error() || notice()}><View class="gap-1 px-4 py-2">
-        <If when={loading()}><Text class="text-muted-foreground">Checking session wakeups…</Text></If>
-        <If when={error()}><Text class="text-destructive">{error()}</Text></If>
-        <If when={notice()}><Text class="text-foreground">{notice()}</Text></If>
+        <If when={loading()}><PanelStatus message="Checking session wakeups…" /></If>
+        <If when={error()}>{(message) => <PanelStatus error message={message()} />}</If>
+        <If when={notice()}>{(message) => <Text accessibilityLiveRegion="polite" class="text-sm text-foreground">{message()}</Text>}</If>
       </View></If>}
       list={<View class="gap-2 p-3">
-        <Text class="font-semibold text-foreground">Session wakeups</Text>
+        <Text class="text-sm font-semibold text-foreground">Session wakeups</Text>
         <View class="flex-row flex-wrap gap-2">
-          <Button class={PANEL_CONTROL} onPress={() => void load()} disabled={loading() || saving() || !!editor()}>
-            <Text>Refresh session wakeups</Text>
-          </Button>
+          <PanelAction onPress={() => void load()} disabled={loading() || saving() || !!editor()} label="Refresh session wakeups" />
           <If when={rows() != null}>
-            <Button class={PANEL_CONTROL} onPress={() => void openNewWakeup()} disabled={loading() || loadingSessions() || saving() || !!editor()}>
-              <Text>New session wakeup</Text>
-            </Button>
+            <PanelAction tone="primary" onPress={() => void openNewWakeup()} label="New session wakeup"
+              disabled={loading() || loadingSessions() || saving() || !!editor()} />
           </If>
         </View>
-        <If when={rows()?.length === 0}><Text class="text-muted-foreground">No session wakeups.</Text></If>
+        <If when={rows()?.length === 0}><PanelEmpty text="No session wakeups." /></If>
         <Each of={rows() ?? []} key={(row) => `${sessionIdOf(row)}:${instanceIdOf(row) ?? ""}`}>
           {(row) => <NavigationRow label={`Open session wakeup ${sessionTitle(sessionIdOf(row()))}`}
             selected={openSession() === sessionIdOf(row())} disabled={saving() || !!editor()} onPress={() => {
@@ -215,9 +210,9 @@ export function SessionWakeups(props: { sdk: PanelSdk; chinese?: () => boolean }
         </Each>
       </View>}
       detail={<If when={editor()} else={<Scroll class="min-h-0 flex-1" scrollbar>
-        <If when={openRow()} else={<Text class="p-4 text-muted-foreground">Select a session wakeup.</Text>}>
+        <If when={openRow()} else={<PanelEmpty text="Select a session wakeup." />}>
           {(row) => <View class="gap-2 p-4">
-            <Text class="font-semibold text-foreground">Session wakeup · {sessionTitle(sessionIdOf(row()))}</Text>
+            <Text class="text-sm font-semibold text-foreground">Session wakeup · {sessionTitle(sessionIdOf(row()))}</Text>
             <Text class="text-foreground">Target session · {sessionIdOf(row()) || "unknown"}</Text>
             <Text class="text-foreground">Status · {row().status ?? "unknown"}</Text>
             <Text class="text-foreground">Trigger · {triggerLabel(row().trigger)}</Text>
@@ -245,29 +240,19 @@ export function SessionWakeups(props: { sdk: PanelSdk; chinese?: () => boolean }
             <If when={row().stop_reason}>{(value) =>
               <Text class="text-foreground">Stop reason · {value()}</Text>}</If>
             <If when={cleanupPending(row())}>
-              <Text class="text-destructive">Cleanup pending · this wakeup is being removed.</Text>
+              <PanelStatus error message="Cleanup pending · this wakeup is being removed." />
             </If>
             <Text class="text-muted-foreground">{row().prompt ?? ""}</Text>
             <View class="flex-row flex-wrap gap-2">
-              <Button onPress={() => editor.set({ row: row() })}
-                disabled={!(allowedAction(row(), "update") || allowedAction(row(), "edit")) || cleanupPending(row()) || loading() || saving()}>
-                <Text>Edit session wakeup</Text>
-              </Button>
-              <Button onPress={() => void changeWakeup(row(), "pause")}
-                disabled={!allowedAction(row(), "pause") || cleanupPending(row()) || loading() || saving()}>
-                <Text>Pause session wakeup</Text>
-              </Button>
-              <Button onPress={() => void changeWakeup(row(), "resume")}
-                disabled={!allowedAction(row(), "resume") || cleanupPending(row()) || loading() || saving()}>
-                <Text>Resume session wakeup</Text>
-              </Button>
-              <Button onPress={() => void changeWakeup(row(), "stop")}
-                disabled={!allowedAction(row(), "stop") || cleanupPending(row()) || loading() || saving()}>
-                <Text>Stop session wakeup</Text>
-              </Button>
-              <Button onPress={() => openSessionChat(row())} disabled={loading() || saving()}>
-                <Text>Open session</Text>
-              </Button>
+              <PanelAction onPress={() => editor.set({ row: row() })} label="Edit session wakeup"
+                disabled={!(allowedAction(row(), "update") || allowedAction(row(), "edit")) || cleanupPending(row()) || loading() || saving()} />
+              <PanelAction onPress={() => void changeWakeup(row(), "pause")} label="Pause session wakeup"
+                disabled={!allowedAction(row(), "pause") || cleanupPending(row()) || loading() || saving()} />
+              <PanelAction onPress={() => void changeWakeup(row(), "resume")} label="Resume session wakeup"
+                disabled={!allowedAction(row(), "resume") || cleanupPending(row()) || loading() || saving()} />
+              <PanelAction tone="danger" onPress={() => void changeWakeup(row(), "stop")} label="Stop session wakeup"
+                disabled={!allowedAction(row(), "stop") || cleanupPending(row()) || loading() || saving()} />
+              <PanelAction tone="quiet" onPress={() => openSessionChat(row())} disabled={loading() || saving()} label="Open session" />
             </View>
           </View>}
         </If>
