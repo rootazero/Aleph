@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use crate::config::ProviderConfig;
 use crate::error::{AlephError, Result};
-use crate::providers::adapter::{ProtocolAdapter, RequestPayload, StopReason, TokenUsage};
+use crate::providers::adapter::{ProtocolAdapter, RequestPayload, StopReason, UsageUpdate};
 use crate::providers::delta::ProviderDelta;
 use crate::providers::protocols::openai_common::provider_policy::build_payload_policy_for_model;
 use crate::providers::protocols::openai_common::response_format::merge_text_format;
@@ -721,23 +721,17 @@ fn parse_sse_event_multi(
                     .as_ref()
                     .and_then(|d| d.reasoning_tokens);
 
-                // `input_tokens` *includes* `input_tokens_details.cached_tokens`
-                // on this protocol, while Aleph's pricing bills `input` and
-                // `cache_read` additively (disjoint, Anthropic-shaped). Report
-                // the non-cached remainder as input — otherwise every cache hit
-                // is billed twice, and the error grows with cache
-                // effectiveness. Same subtraction as the Gemini adapter.
-                let input_tokens = u
-                    .input_tokens
-                    .saturating_sub(cache_read_tokens.unwrap_or(0));
-
-                out.push_back(Ok(ProviderDelta::Usage(TokenUsage {
-                    input_tokens,
+                out.push_back(Ok(ProviderDelta::UsageUpdate(UsageUpdate {
+                    input_tokens: u.input_tokens,
+                    input_includes_cache_read: true,
                     output_tokens: u.output_tokens,
                     cache_read_tokens,
                     cache_creation_tokens: None, // Responses API does not surface cache-write
                     thinking_tokens,
-                    cost: None,
+                    // OpenAI reports `output_tokens` *including* the reasoning
+                    // tokens, so the reasoning is already counted in the output
+                    // counter and must not be added again.
+                    reasoning_included_in_output: true,
                 })));
             }
             out.push_back(Ok(ProviderDelta::Done(stop_reason)));

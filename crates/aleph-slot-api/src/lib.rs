@@ -248,7 +248,9 @@ pub use ai_message::{
     EphemeralTtl, UnifiedMessage,
 };
 pub use ai_reasoning::{ReasoningReplay, ThinkingOrigin};
-pub use ai_response::{NativeToolCall, ProviderResponse, StopReason, TokenCost, TokenUsage};
+pub use ai_response::{
+    NativeToolCall, ProviderResponse, StopReason, TokenCost, TokenUsage, UsageUpdate,
+};
 
 // Public slot/typed-hook@1 contract surface (Task 6). The canonical home is
 // the `slot` module; these are convenience aliases for the common call

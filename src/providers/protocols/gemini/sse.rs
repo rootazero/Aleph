@@ -1,7 +1,7 @@
 //! SSE event parsing for Gemini protocol.
 
 use crate::error::{AlephError, Result};
-use crate::providers::adapter::{StopReason, TokenUsage};
+use crate::providers::adapter::{StopReason, TokenUsage, UsageUpdate};
 use crate::providers::delta::ProviderDelta;
 use crate::providers::gemini::GeminiError;
 use std::collections::VecDeque;
@@ -193,33 +193,26 @@ pub(crate) fn parse_gemini_sse_chunk(
 
     // Usage metadata (usually in the last chunk)
     if let Some(usage) = json.get("usageMetadata") {
-        let prompt_total: u32 = usage
+        let prompt_total: Option<u32> = usage
             .get("promptTokenCount")
             .and_then(|v| v.as_u64())
-            .and_then(|v| v.try_into().ok())
-            .unwrap_or(0);
+            .and_then(|v| v.try_into().ok());
         let cached: Option<u32> = usage
             .get("cachedContentTokenCount")
             .and_then(|v| v.as_u64())
             .and_then(|v| v.try_into().ok());
-        // Gemini's `promptTokenCount` *includes* the implicitly cached portion
-        // (`cachedContentTokenCount`). Aleph's pricing bills `input` and
-        // `cache_read` additively (disjoint, Anthropic-shaped), so report the
-        // non-cached remainder as input — otherwise every cache hit is billed
-        // twice. Same subtraction as pi/openclaw.
-        let input = prompt_total.saturating_sub(cached.unwrap_or(0));
         let output = usage
             .get("candidatesTokenCount")
             .and_then(|v| v.as_u64())
-            .and_then(|v| v.try_into().ok())
-            .unwrap_or(0);
+            .and_then(|v| v.try_into().ok());
 
         // Insert Usage before the Done event so consumers see it in the right order
         let done_pos = out
             .iter()
             .position(|d| matches!(d, Ok(ProviderDelta::Done(_))));
-        let usage_event = Ok(ProviderDelta::Usage(TokenUsage {
-            input_tokens: input,
+        let usage_event = Ok(ProviderDelta::UsageUpdate(UsageUpdate {
+            input_tokens: prompt_total,
+            input_includes_cache_read: true,
             output_tokens: output,
             cache_read_tokens: cached,
             cache_creation_tokens: None,
@@ -227,7 +220,10 @@ pub(crate) fn parse_gemini_sse_chunk(
                 .get("thoughtsTokenCount")
                 .and_then(|v| v.as_u64())
                 .and_then(|v| v.try_into().ok()),
-            cost: None,
+            // Gemini reports `thoughtsTokenCount` *disjoint* from
+            // `candidatesTokenCount`: the reasoning tokens are not part of the
+            // reported output counter and must be added to it.
+            reasoning_included_in_output: false,
         }));
 
         if let Some(pos) = done_pos {

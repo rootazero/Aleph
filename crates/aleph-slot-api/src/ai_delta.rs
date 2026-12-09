@@ -6,7 +6,7 @@
 //! the `BoxStream` bridges stay in `alephcore` — they are stream machinery,
 //! not contract. This module never touches `futures`, `anyhow`, or `uuid`.
 
-use crate::ai_response::{ProviderResponse, StopReason, TokenUsage};
+use crate::ai_response::{ProviderResponse, StopReason, TokenUsage, UsageUpdate};
 use crate::async_trait;
 
 // =============================================================================
@@ -70,6 +70,16 @@ pub enum ProviderDelta {
     ToolCallEnd { id: String },
     /// Token usage statistics (usually the last event before Done)
     Usage(TokenUsage),
+    /// A presence-aware usage observation.
+    ///
+    /// Preferred over [`ProviderDelta::Usage`] for protocol adapters: it keeps
+    /// the difference between "not reported" and "reported as zero" — which a
+    /// plain [`TokenUsage`] cannot express — and it states whether the
+    /// provider counts reasoning inside its output counter.
+    ///
+    /// The legacy variant stays available for producers that only have a
+    /// finished, already-normalized usage block.
+    UsageUpdate(UsageUpdate),
     /// Stream finished successfully
     Done(StopReason),
     /// Provider-level semantic error.

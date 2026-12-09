@@ -5,7 +5,7 @@
 use crate::config::ProviderConfig;
 use crate::error::Result;
 use crate::providers::adapter::{
-    ProtocolAdapter, ProviderResponse, RequestPayload, StopReason, TokenUsage,
+    ProtocolAdapter, ProviderResponse, RequestPayload, StopReason, TokenUsage, UsageUpdate,
 };
 use crate::providers::message::{transform_messages, ContentBlock, UnifiedMessage};
 use crate::providers::{AiProvider, ProviderDelta};
@@ -809,18 +809,24 @@ impl HttpProvider {
         // aborted stream (client disconnect) skips the post hook.
         let wrapped = async_stream::stream! {
             let mut inner = inner;
-            let mut usage: Option<TokenUsage> = None;
+            // Presence-aware accumulator: each observation replaces the
+            // fields it reports (an explicit zero included) and leaves the
+            // others alone, so a provider that splits its usage across
+            // frames is not truncated to the last frame.
+            let mut usage: Option<UsageUpdate> = None;
             let mut stop_reason: Option<StopReason> = None;
             while let Some(item) = inner.next().await {
                 if let Ok(delta) = &item {
                     match delta {
                         ProviderDelta::Usage(u) => {
-                            usage = Some(match usage.take() {
-                                Some(prev) => {
-                                    crate::providers::delta::merge_usage(prev, u.clone())
-                                }
-                                None => u.clone(),
-                            });
+                            let mut acc = usage.take().unwrap_or_default();
+                            acc.merge(UsageUpdate::from_legacy(u));
+                            usage = Some(acc);
+                        }
+                        ProviderDelta::UsageUpdate(u) => {
+                            let mut acc = usage.take().unwrap_or_default();
+                            acc.merge(u.clone());
+                            usage = Some(acc);
                         }
                         ProviderDelta::Done(sr) => stop_reason = Some(sr.clone()),
                         _ => {}
@@ -829,8 +835,8 @@ impl HttpProvider {
                 yield item;
             }
             let mut env = base_env;
-            if let Some(ref u) = usage {
-                append_usage_env(&mut env, u);
+            if let Some(ref acc) = usage {
+                append_usage_env(&mut env, &acc.token_usage());
             }
             if let Some(ref sr) = stop_reason {
                 env.push(("STOP_REASON", format!("{sr:?}")));

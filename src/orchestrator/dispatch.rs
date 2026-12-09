@@ -400,6 +400,13 @@ pub fn escalate_partial_result(reason: TerminateReason, partial: Option<&str>) -
 /// `cache_creation` indicate Anthropic prompt cache behaviour; `reasoning`
 /// is the Gemini `thoughtsTokenCount` / `OpenAI` o-series reasoning count
 /// (Anthropic folds it into `output`).
+///
+/// `output` is the *total generated* count: normalized provider usage counts
+/// the reasoning tokens as part of it (the spec's "generated totals include
+/// reasoning"). [`TokenBreakdown::output_includes_reasoning`] records whether
+/// the reported reasoning detail is already inside `output`, so the pricing
+/// layer can bill such a tariff's reasoning rate without billing those tokens
+/// twice.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TokenBreakdown {
     pub input: u32,
@@ -407,6 +414,14 @@ pub struct TokenBreakdown {
     pub cache_read: u32,
     pub cache_creation: u32,
     pub reasoning: u32,
+    /// `true` when `output` already contains the `reasoning` tokens.
+    ///
+    /// Rows written before this field existed deserialize with `false`: their
+    /// `output` did not carry the separately reported reasoning detail, so they
+    /// keep the billing they had. Rows folded from normalized provider usage
+    /// set it through [`TokenBreakdown::accumulate_usage`].
+    #[serde(default)]
+    pub output_includes_reasoning: bool,
 }
 
 impl TokenBreakdown {
@@ -439,6 +454,26 @@ impl TokenBreakdown {
             .saturating_add(cache_creation.unwrap_or(0));
         self.reasoning = self.reasoning.saturating_add(reasoning.unwrap_or(0));
     }
+
+    /// Fold one normalized provider usage into this breakdown.
+    ///
+    /// [`crate::providers::adapter::TokenUsage::output_tokens`] is the total
+    /// generated count, so a reported reasoning detail is already part of
+    /// `output`; `output_includes_reasoning` records that for the pricing
+    /// layer. Without a reported reasoning detail there is nothing to split
+    /// and the flag stays as it is.
+    pub fn accumulate_usage(&mut self, u: &crate::providers::adapter::TokenUsage) {
+        self.accumulate(
+            u.input_tokens,
+            u.output_tokens,
+            u.cache_read_tokens,
+            u.cache_creation_tokens,
+            u.thinking_tokens,
+        );
+        if u.thinking_tokens.is_some() {
+            self.output_includes_reasoning = true;
+        }
+    }
 }
 
 impl From<&crate::providers::adapter::TokenUsage> for TokenBreakdown {
@@ -448,13 +483,7 @@ impl From<&crate::providers::adapter::TokenUsage> for TokenBreakdown {
     /// the run total are the same arithmetic by construction.
     fn from(u: &crate::providers::adapter::TokenUsage) -> Self {
         let mut b = Self::default();
-        b.accumulate(
-            u.input_tokens,
-            u.output_tokens,
-            u.cache_read_tokens,
-            u.cache_creation_tokens,
-            u.thinking_tokens,
-        );
+        b.accumulate_usage(u);
         b
     }
 }

@@ -111,6 +111,7 @@ mod tests {
             output,
             cache_read: 0,
             cache_creation: 0,
+            output_includes_reasoning: false,
             reasoning: 0,
         }
     }
@@ -181,6 +182,7 @@ mod tests {
             cache_read: 3,
             cache_creation: 4,
             reasoning: 5,
+            output_includes_reasoning: false,
         };
         let log = [
             rec(1, rs("a")),

@@ -1342,6 +1342,7 @@ mod tests {
                 cache_read: 50,
                 cache_creation: 50,
                 reasoning: 200,
+                output_includes_reasoning: false,
             },
             tool_timeline: vec![
                 ToolInvocation {

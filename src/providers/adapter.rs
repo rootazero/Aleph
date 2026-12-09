@@ -13,7 +13,7 @@ use super::delta::ProviderDelta;
 // These are the API-owned types, not parallel Core definitions.
 pub use aleph_slot_api::ai::{RequestPayload, ToolChoice};
 pub use aleph_slot_api::ai_response::{
-    NativeToolCall, ProviderResponse, StopReason, TokenCost, TokenUsage,
+    NativeToolCall, ProviderResponse, StopReason, TokenCost, TokenUsage, UsageUpdate,
 };
 
 /// Protocol adapter trait for building requests and streaming responses
