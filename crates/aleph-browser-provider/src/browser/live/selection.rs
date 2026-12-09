@@ -63,6 +63,11 @@ const SETUP: &str = r#"(() => {
       }
       if (el) return null;
       return { locator: ':root' + parts.slice(1).map(part => ' > ' + part).join(''), bounds: { x: left, y: top, width: right-left, height: bottom-top } };
+    },
+    snapshot(x, y) {
+      const geometry = this.viewport();
+      const hit = x === undefined ? null : this.hit(x, y);
+      return { geometry, hit, revision: this.revision() };
     }
   };
 })()"#;
@@ -83,6 +88,13 @@ struct ViewportGeometry {
     inner_width: u32,
     inner_height: u32,
     visual: VisualViewport,
+}
+
+#[derive(Deserialize, PartialEq)]
+struct SelectionSnapshot {
+    geometry: ViewportGeometry,
+    hit: Option<Hit>,
+    revision: u64,
 }
 
 #[derive(Deserialize, PartialEq)]
@@ -132,15 +144,22 @@ impl LiveProfileOwner {
             .map_err(|_| stale())?;
         let context = world["executionContextId"].as_u64().ok_or_else(stale)?;
         self.selection_eval(&session, context, SETUP).await?;
-        let revision = self.selection_revision(&session, context).await?;
-        let (geometry, raw_jpeg) = self.selection_pixels(&session, context).await?;
-        if self.selection_revision(&session, context).await? != revision
+        let before = self.selection_snapshot(&session, context, None).await?;
+        let raw_jpeg = self.selection_jpeg(&session).await?;
+        if self.selection_snapshot(&session, context, None).await? != before
             || self.document_epoch(target) != epoch
         {
             return Err(stale());
         }
+        let SelectionSnapshot {
+            geometry, revision, ..
+        } = before;
         let screenshot_hash = Sha256::digest(&raw_jpeg).into();
+        #[cfg(test)]
+        let image_started = std::time::Instant::now();
         let jpeg = visible_jpeg(raw_jpeg, &geometry).ok_or_else(stale)?;
+        #[cfg(test)]
+        tests::log_image_time("visible", image_started);
         let viewport = ViewportCssPx {
             width: geometry.visual.client_width.floor() as u32,
             height: geometry.visual.client_height.floor() as u32,
@@ -165,31 +184,40 @@ impl LiveProfileOwner {
     ) -> Result<CaptureElementResult, BrowserError> {
         let _mutation = self.mutations.lock().await;
         let session = self.selection_session(target, epoch).await?;
-        if self.selection_revision(&session, frame.context).await? != frame.revision {
+        let SelectionSnapshot {
+            geometry,
+            hit: Some(hit),
+            revision,
+        } = self
+            .selection_snapshot(&session, frame.context, Some(point))
+            .await?
+        else {
+            return Err(stale());
+        };
+        if revision != frame.revision || geometry != frame.geometry || hit.locator.len() > 768 {
             return Err(stale());
         }
-        let hit = format!("globalThis.alephSelection.hit({}, {})", point.x, point.y);
-        let before: Hit =
-            serde_json::from_value(self.selection_eval(&session, frame.context, &hit).await?)
-                .map_err(|_| stale())?;
-        let (geometry, jpeg) = self.selection_pixels(&session, frame.context).await?;
-        let after: Hit =
-            serde_json::from_value(self.selection_eval(&session, frame.context, &hit).await?)
-                .map_err(|_| stale())?;
+        let jpeg = self.selection_jpeg(&session).await?;
+        let after = self
+            .selection_snapshot(&session, frame.context, Some(point))
+            .await?;
         let screenshot_hash: [u8; 32] = Sha256::digest(&jpeg).into();
-        if geometry != frame.geometry
+        if after.revision != revision
+            || after.geometry != geometry
+            || after.hit.as_ref() != Some(&hit)
             || screenshot_hash != frame.screenshot_hash
-            || before != after
-            || before.locator.len() > 768
-            || self.selection_revision(&session, frame.context).await? != frame.revision
             || self.document_epoch(target) != epoch
         {
             return Err(stale());
         }
-        let screenshot = crop(frame, &before.bounds).unwrap_or(CaptureScreenshot::Unavailable);
+        #[cfg(test)]
+        let image_started = std::time::Instant::now();
+        let screenshot = crop(frame, &hit.bounds).unwrap_or(CaptureScreenshot::Unavailable);
+        #[cfg(test)]
+        tests::log_image_time("crop", image_started);
         Ok(CaptureElementResult {
-            locator: before.locator,
-            bounds: before.bounds,
+            locator: hit.locator,
+            bounds: hit.bounds,
             page_url: frame.page_url.clone(),
             screenshot,
         })
@@ -225,27 +253,19 @@ impl LiveProfileOwner {
         Ok(reply["result"]["value"].take())
     }
 
-    async fn selection_revision(
+    async fn selection_snapshot(
         &self,
         session: &SessionId,
         context: u64,
-    ) -> Result<u64, BrowserError> {
-        self.selection_eval(session, context, "globalThis.alephSelection.revision()")
-            .await?
-            .as_u64()
-            .ok_or_else(stale)
-    }
-
-    async fn selection_viewport(
-        &self,
-        session: &SessionId,
-        context: u64,
-    ) -> Result<ViewportGeometry, BrowserError> {
-        let geometry: ViewportGeometry = serde_json::from_value(
-            self.selection_eval(session, context, "globalThis.alephSelection.viewport()")
-                .await?,
-        )
-        .map_err(|_| stale())?;
+        point: Option<&CaptureElementRequest>,
+    ) -> Result<SelectionSnapshot, BrowserError> {
+        // Keep the DOM reads on each side of the screenshot in one script task.
+        let args = point.map_or_else(String::new, |point| format!("{}, {}", point.x, point.y));
+        let expression = format!("globalThis.alephSelection.snapshot({args})");
+        let snapshot: SelectionSnapshot =
+            serde_json::from_value(self.selection_eval(session, context, &expression).await?)
+                .map_err(|_| stale())?;
+        let geometry = &snapshot.geometry;
         let visual = geometry.visual;
         if !(1..=8192).contains(&geometry.inner_width)
             || !(1..=8192).contains(&geometry.inner_height)
@@ -256,15 +276,10 @@ impl LiveProfileOwner {
         {
             return Err(stale());
         }
-        Ok(geometry)
+        Ok(snapshot)
     }
 
-    async fn selection_pixels(
-        &self,
-        session: &SessionId,
-        context: u64,
-    ) -> Result<(ViewportGeometry, Vec<u8>), BrowserError> {
-        let geometry = self.selection_viewport(session, context).await?;
+    async fn selection_jpeg(&self, session: &SessionId) -> Result<Vec<u8>, BrowserError> {
         // A CDP screenshot clip changes the page scale in Chromium. Capture
         // the rendered viewport and trim the scrollbars from that raster.
         let jpeg = page::capture_screenshot(
@@ -275,13 +290,10 @@ impl LiveProfileOwner {
         )
         .await
         .map_err(|_| stale())?;
-        if jpeg.is_empty()
-            || jpeg.len() > MAX_FRAME_BYTES
-            || self.selection_viewport(session, context).await? != geometry
-        {
+        if jpeg.is_empty() || jpeg.len() > MAX_FRAME_BYTES {
             return Err(stale());
         }
-        Ok((geometry, jpeg))
+        Ok(jpeg)
     }
 }
 
@@ -353,7 +365,14 @@ mod tests {
     use aleph_protocol::browser_live::ViewerFrameRef;
     use base64::Engine as _;
     use std::sync::Arc;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
+
+    pub(super) fn log_image_time(stage: &str, started: Instant) {
+        let micros = started.elapsed().as_micros();
+        if std::env::var_os("ALEPH_DESIGN_BENCH").is_some() {
+            eprintln!("Design image {stage}={micros} us");
+        }
+    }
 
     #[tokio::test]
     #[ignore = "requires an isolated Chromium and the local Design selection fixture"]
@@ -416,10 +435,13 @@ mod tests {
             x: 90.0,
             y: 90.0,
         };
+        let freeze_time = start.elapsed();
+        let pick_started = std::time::Instant::now();
         let capture = owner
             .capture_selection(target.as_str(), epoch, &frozen, &request)
             .await
             .unwrap();
+        let pick_time = pick_started.elapsed();
         assert!(capture.locator.ends_with("button:nth-of-type(1)"));
         assert!(!capture.page_url.contains('?'));
         assert_eq!(
@@ -440,12 +462,42 @@ mod tests {
         let [red, green, blue] = crop.get_pixel(25, 20).0;
         assert!(red > 180 && green < 80 && blue < 90);
         eprintln!(
-            "Chromium freeze and pick: {:?}, viewport {}x{}, JPEG {} bytes",
-            start.elapsed(),
+            "Chromium freeze={} us pick={} us viewport={}x{} jpeg={} sha256={}",
+            freeze_time.as_micros(),
+            pick_time.as_micros(),
             frozen.viewport.width,
             frozen.viewport.height,
-            bytes.len()
+            bytes.len(),
+            STANDARD.encode(Sha256::digest(&bytes)),
         );
+        // CSSOM edits alter the raster without generating a DOM mutation.
+        let paint = owner.conn.call(Some(&session), "Runtime.evaluate", json!({
+            "expression": "new Promise(resolve => { const sheet = document.styleSheets[0]; sheet.insertRule('#pick { background: blue !important }', sheet.cssRules.length); requestAnimationFrame(() => resolve(true)); })",
+            "awaitPromise": true, "returnByValue": true,
+        })).await.unwrap();
+        assert_eq!(paint["result"]["value"], true);
+        assert!(owner
+            .capture_selection(target.as_str(), epoch, &frozen, &request)
+            .await
+            .is_err());
+        let repainted = owner
+            .freeze_selection(target.as_str(), epoch)
+            .await
+            .unwrap();
+        let recolored = owner
+            .capture_selection(target.as_str(), epoch, &repainted, &request)
+            .await
+            .unwrap();
+        assert_eq!(recolored.bounds, capture.bounds);
+        let CaptureScreenshot::Image { jpeg_base64 } = recolored.screenshot else {
+            panic!("expected repainted JPEG")
+        };
+        let recolored_bytes = STANDARD.decode(jpeg_base64).unwrap();
+        let recolored_crop = image::load_from_memory(&recolored_bytes)
+            .unwrap()
+            .into_rgb8();
+        let [red, green, blue] = recolored_crop.get_pixel(25, 20).0;
+        assert!(blue > 180 && red < 80 && green < 90);
         owner
             .conn
             .call(
@@ -458,7 +510,7 @@ mod tests {
             .await
             .unwrap();
         assert!(owner
-            .capture_selection(target.as_str(), epoch, &frozen, &request)
+            .capture_selection(target.as_str(), epoch, &repainted, &request)
             .await
             .is_err());
         let refreshed = owner
@@ -498,15 +550,21 @@ mod tests {
             )
             .await
             .unwrap();
+        assert!(owner
+            .capture_selection(target.as_str(), epoch, &scrolled_frame, &request)
+            .await
+            .is_err());
+        // Let Chromium dispatch the resize notification for the new visual viewport.
+        let viewport = owner.conn.call(Some(&session), "Runtime.evaluate", json!({
+            "expression": "new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(visualViewport.scale))))",
+            "awaitPromise": true, "returnByValue": true,
+        })).await.unwrap();
+        assert_eq!(viewport["result"]["value"], 1.25);
         let zoomed = owner
             .freeze_selection(target.as_str(), epoch)
             .await
             .unwrap();
         assert_ne!(zoomed.viewport.width, scrolled_frame.viewport.width);
-        assert!(owner
-            .capture_selection(target.as_str(), epoch, &scrolled_frame, &request)
-            .await
-            .is_err());
         owner
             .capture_selection(target.as_str(), epoch, &zoomed, &request)
             .await
