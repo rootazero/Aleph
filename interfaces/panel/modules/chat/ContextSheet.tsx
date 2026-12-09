@@ -1,5 +1,6 @@
 import { cleanup, effect, Scroll, signal, Text, View } from "nsh";
-import { PanelAction, PanelOverlaySurface } from "../../shell/panelLook";
+import { PanelFloat } from "../../ui";
+import { PanelAction } from "../../ui";
 import { RpcError, type PanelSdk } from "../../shell/sdk";
 
 type Counts = {
@@ -18,6 +19,7 @@ type State = { kind: "loading" | "unmeasured" | "unavailable" } | { kind: "ready
 
 export function ContextSheet(props: {
   session: () => string | null;
+  turnTokens: () => number | null;
   sdk: PanelSdk;
   project: (data: unknown) => unknown;
   chinese: () => boolean;
@@ -60,7 +62,7 @@ export function ContextSheet(props: {
     return current.kind === "ready" ? current.counts : null;
   };
   return (
-    <PanelOverlaySurface inset class="gap-2 p-3">
+    <PanelFloat inset class="gap-2 p-3">
       <View class="flex-row flex-wrap items-center justify-between gap-2">
         <Text class="font-semibold">{label("上下文", "Context")}</Text>
         <View class="flex-row gap-2">
@@ -70,6 +72,10 @@ export function ContextSheet(props: {
           <PanelAction onPress={props.close}><Text>{label("关闭上下文", "Close Context")}</Text></PanelAction>
         </View>
       </View>
+      <If when={props.turnTokens() !== null}>
+        <Text>{label(`最近完成的回合累计 · ${props.turnTokens()} 个 token`,
+          `Last completed turn · ${props.turnTokens()} tokens`)}</Text>
+      </If>
       <If when={state().kind === "loading"}><Text>{label("正在加载上下文…", "Loading Context…")}</Text></If>
       <If when={state().kind === "unmeasured"}>
         <Text class="text-muted-foreground">{label("尚未测量任何请求。", "No request measured yet.")}</Text>
@@ -116,6 +122,6 @@ export function ContextSheet(props: {
           </Scroll>
         )}
       </If>
-    </PanelOverlaySurface>
+    </PanelFloat>
   );
 }

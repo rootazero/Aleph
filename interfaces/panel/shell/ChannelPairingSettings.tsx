@@ -1,7 +1,5 @@
-import { SettingsButton, SettingsInput } from "./SettingsControls";
-import { PANEL_CARD } from "./panelLook";
 import { cleanup, signal, Text, View } from "nsh";
-import { AlertDialog } from "nsh/base";
+import { PanelAction, PanelDialog, PanelEmpty, PanelHeading, PanelInput, PanelRow, PanelSection, PanelStatus } from "../ui";
 import { newIdempotencyKey } from "../modules/chatIdempotency";
 import type { PanelSdk } from "./sdk";
 
@@ -16,6 +14,9 @@ export function ChannelPairingSettings(props: { sdk: PanelSdk; channelId: string
   const sender = signal("");
   const busy = signal(false);
   const feedback = signal("");
+  const feedbackError = signal(false);
+  // The sender whose approval the confirm dialog asks to revoke.
+  const revoking = signal<string | null>(null);
   let active = true;
   cleanup(() => { active = false; });
   const params = () => ({ channel: props.channelId });
@@ -36,8 +37,14 @@ export function ChannelPairingSettings(props: { sdk: PanelSdk; channelId: string
     if (!active || busy()) return;
     busy.set(true);
     feedback.set("");
+    feedbackError.set(false);
     try { await operation(); }
-    catch (error) { if (active) feedback.set(String(error)); }
+    catch (error) {
+      if (active) {
+        feedback.set(String(error));
+        feedbackError.set(true);
+      }
+    }
     finally { if (active) busy.set(false); }
   }
 
@@ -50,18 +57,6 @@ export function ChannelPairingSettings(props: { sdk: PanelSdk; channelId: string
 
   function change(action: "approve" | "reject" | "revoke", value: string) {
     return run(async () => {
-      if (action === "revoke") {
-        const result = await AlertDialog.show({
-          title: t("Revoke sender", "撤销发送者授权"),
-          description: t(`Remove pairing approval for ${value}?`, `撤销 ${value} 的配对授权？`),
-          actions: [
-            { id: "cancel", label: t("Cancel", "取消"), role: "cancel" },
-            { id: "revoke", label: t("Revoke", "撤销"), role: "destructive" },
-          ],
-          closeOnEscape: true,
-        });
-        if (!active || result.action !== "revoke") return;
-      }
       const fields = action === "revoke" ? { sender_id: value }
         : { code: value, ...(action === "approve" && sender().trim() ? { user_id: sender().trim() } : {}) };
       await props.sdk.invoke(`channel.pairing.${action}`, { ...params(), ...fields, idempotency_key: newIdempotencyKey() });
@@ -75,30 +70,41 @@ export function ChannelPairingSettings(props: { sdk: PanelSdk; channelId: string
     });
   }
 
-  return <View class={`gap-3 p-4 ${PANEL_CARD}`}>
-    <Text role="header" class="text-lg font-semibold text-foreground">{t("Pairing", "配对")}</Text>
-    <Text class="text-muted-foreground">{t("Approve a request to allow a sender to use this channel.", "批准配对请求后，发送者即可使用此频道。")}</Text>
-    <SettingsButton class="self-start" disabled={busy()} onPress={() => void refresh()} label={t("Refresh pairing", "刷新配对")} />
-    <If when={feedback()}><Text accessibilityLiveRegion="polite" class="text-muted-foreground">{feedback()}</Text></If>
-    <Text class="font-semibold text-foreground">{t("Pending requests", "待批准的请求")}</Text>
-    <If when={pending()?.length === 0}><Text class="text-muted-foreground">{t("No pending requests.", "没有待批准的请求。")}</Text></If>
+  return <PanelSection gap="gap-3">
+    <PanelHeading level={2}>{t("Pairing", "配对")}</PanelHeading>
+    <Text class="text-sm text-muted-foreground">{t("Approve a request to allow a sender to use this channel.", "批准配对请求后，发送者即可使用此频道。")}</Text>
+    <PanelAction tone="quiet" class="self-start" disabled={busy()} onPress={() => void refresh()} label={t("Refresh pairing", "刷新配对")} />
+    <If when={feedback()}><PanelStatus message={feedback()} error={feedbackError()} /></If>
+    <PanelHeading level={2}>{t("Pending requests", "待批准的请求")}</PanelHeading>
+    <If when={pending()?.length === 0}><PanelEmpty text={t("No pending requests.", "没有待批准的请求。")} /></If>
     <Each of={pending() ?? []} key={request => request.code}>{request =>
-      <View class="flex-row flex-wrap items-center gap-2">
-        <Text class="text-foreground">{request().sender_id}</Text>
-        <SettingsButton disabled={busy()} onPress={() => { code.set(request().code); sender.set(""); }} label={t("Use pairing code", "使用此配对码")} />
-        <SettingsButton disabled={busy()} onPress={() => void change("reject", request().code)} label={t("Reject", "拒绝")} />
-      </View>
+      <PanelRow>
+        <Text class="text-sm text-foreground">{request().sender_id}</Text>
+        <PanelAction disabled={busy()} onPress={() => { code.set(request().code); sender.set(""); }} label={t("Use pairing code", "使用此配对码")} />
+        <PanelAction disabled={busy()} onPress={() => void change("reject", request().code)} label={t("Reject", "拒绝")} />
+      </PanelRow>
     }</Each>
-    <SettingsInput accessibilityLabel={t("Pairing code", "配对码")} placeholder={t("Pairing code", "配对码")} value={code()} onChange={({ value }) => code.set(value)} />
-    <SettingsInput accessibilityLabel={t("Aleph user ID (optional)", "Aleph 用户 ID（可选）")} placeholder={t("Aleph user ID (optional)", "Aleph 用户 ID（可选）")} value={sender()} onChange={({ value }) => sender.set(value)} />
-    <SettingsButton class="self-start" disabled={busy() || !code().trim()} onPress={() => void change("approve", code().trim())} tone="primary" label={t("Approve pairing", "批准配对")} />
-    <Text class="font-semibold text-foreground">{t("Approved senders", "已授权的发送者")}</Text>
-    <If when={approved()?.length === 0}><Text class="text-muted-foreground">{t("No approved senders.", "没有已授权的发送者。")}</Text></If>
+    <PanelInput accessibilityLabel={t("Pairing code", "配对码")} placeholder={t("Pairing code", "配对码")} value={code()} onChange={({ value }) => code.set(value)} />
+    <PanelInput accessibilityLabel={t("Aleph user ID (optional)", "Aleph 用户 ID（可选）")} placeholder={t("Aleph user ID (optional)", "Aleph 用户 ID（可选）")} value={sender()} onChange={({ value }) => sender.set(value)} />
+    <PanelAction class="self-start" disabled={busy() || !code().trim()} onPress={() => void change("approve", code().trim())} tone="primary" label={t("Approve pairing", "批准配对")} />
+    <PanelHeading level={2}>{t("Approved senders", "已授权的发送者")}</PanelHeading>
+    <If when={approved()?.length === 0}><PanelEmpty text={t("No approved senders.", "没有已授权的发送者。")} /></If>
     <Each of={approved() ?? []} key={entry => entry.sender_id}>{entry =>
       <View class="flex-row flex-wrap items-center gap-2">
-        <Text class="text-foreground">{entry().display_name || entry().sender_id}</Text>
-        <SettingsButton disabled={busy()} onPress={() => void change("revoke", entry().sender_id)} label={t("Revoke", "撤销")} />
+        <Text class="text-sm text-foreground">{entry().display_name || entry().sender_id}</Text>
+        <PanelAction tone="danger" disabled={busy()} onPress={() => revoking.set(entry().sender_id)} label={t("Revoke", "撤销")} />
       </View>
     }</Each>
-  </View>;
+    <If when={revoking()}>{(senderId) =>
+      <PanelDialog title={t("Revoke sender", "撤销发送者授权")}
+        cancel={{ label: t("Cancel", "取消"), run: () => revoking.set(null) }}
+        confirm={{ label: t("Revoke", "撤销"), tone: "danger", run: async () => {
+          const value = senderId();
+          revoking.set(null);
+          await change("revoke", value);
+        } }}>
+        <Text class="text-sm text-muted-foreground">{t(`Remove pairing approval for ${senderId()}?`, `撤销 ${senderId()} 的配对授权？`)}</Text>
+      </PanelDialog>
+    }</If>
+  </PanelSection>;
 }

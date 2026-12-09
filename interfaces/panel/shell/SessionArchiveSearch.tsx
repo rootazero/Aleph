@@ -1,5 +1,5 @@
 import { cleanup, signal, Text, View } from "nsh";
-import { Button, Input } from "nsh/base";
+import { PanelAction, PanelEmpty, PanelInput, PanelSection, PanelStatus } from "../ui";
 import { archiveDate } from "./SessionArchiveFormat";
 import type { PanelSdk } from "./sdk";
 
@@ -43,26 +43,24 @@ export function SessionArchiveSearch(props: {
 
   return (
     <View class="gap-2">
-      <Button onPress={props.onClose}><Text>{t("Back to session filters", "返回会话筛选")}</Text></Button>
+      <PanelAction tone="quiet" class="self-start" onPress={props.onClose} label={t("Back to session filters", "返回会话筛选")} />
       <Text class="text-lg text-foreground">{t("Search archived transcripts", "搜索已归档对话")}</Text>
       <If when={props.agentId}><Text class="text-sm text-muted-foreground">{`${t("Agent", "代理")} · ${props.agentId}`}</Text></If>
-      <Input accessibilityLabel={t("Archive search query", "归档搜索词")} placeholder={t("Search terms", "搜索词")} value={query()}
+      <PanelInput accessibilityLabel={t("Archive search query", "归档搜索词")} placeholder={t("Search terms", "搜索词")} value={query()}
         onChange={({ value }) => query.set(value)} />
-      <Button onPress={() => void search()} disabled={busy() || !query().trim() || [...query().trim()].length > 256}>
-        <Text>{t("Search transcripts", "搜索对话记录")}</Text>
-      </Button>
-      <If when={busy()}><Text>{t("Searching archived transcripts…", "正在搜索已归档对话…")}</Text></If>
-      <If when={error()}><Text>{t("Archive search is unavailable.", "无法搜索会话归档。")}</Text></If>
-      <If when={matches()?.length === 0}><Text>{t("No archived transcripts match.", "没有符合条件的已归档对话。")}</Text></If>
+      <PanelAction tone="primary" class="self-start" onPress={() => void search()}
+        disabled={busy() || !query().trim() || [...query().trim()].length > 256} label={t("Search transcripts", "搜索对话记录")} />
+      <If when={busy()}><PanelStatus message={t("Searching archived transcripts…", "正在搜索已归档对话…")} /></If>
+      <If when={error()}><PanelStatus error message={t("Archive search is unavailable.", "无法搜索会话归档。")} /></If>
+      <If when={matches()?.length === 0}><PanelEmpty text={t("No archived transcripts match.", "没有符合条件的已归档对话。")} /></If>
       <Each of={matches() ?? []} key={(match) => match.session_id}>
-        {(match) => <View class="gap-1 rounded-md border border-border p-2">
-          <Text>{match().session_id}</Text>
+        {(match) => <PanelSection gap="gap-1">
+          <Text class="text-sm text-foreground">{match().session_id}</Text>
           <Text class="text-sm text-muted-foreground">{`${match().agent_id} · ${archiveDate(match().started_at, props.chinese?.() ?? false)}`}</Text>
           <Text class="text-sm text-muted-foreground">{match().excerpt}</Text>
-          <Button accessibilityLabel={t(`Preview search result ${match().session_id}`, `预览搜索结果 ${match().session_id}`)} onPress={() => props.onSelect(match().session_id)}>
-            <Text>{t("Preview transcript", "预览对话记录")}</Text>
-          </Button>
-        </View>}
+          <PanelAction class="self-start" accessibilityLabel={t(`Preview search result ${match().session_id}`, `预览搜索结果 ${match().session_id}`)}
+            onPress={() => props.onSelect(match().session_id)} label={t("Preview transcript", "预览对话记录")} />
+        </PanelSection>}
       </Each>
     </View>
   );

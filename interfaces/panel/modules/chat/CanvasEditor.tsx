@@ -1,5 +1,5 @@
 import { Canvas, cleanup, host, Image, OffscreenCanvas, Path2D, Picker, platform, signal, Text, View, WebView, type CanvasRenderingContext2D, type GestureResponderEvent, type WebViewProps, type WebViewRef } from "nsh";
-import { Button, Input } from "nsh/base";
+import { PanelAction, PanelInput } from "../../ui";
 import { CanvasModel, PanelModel } from "aleph/panel";
 import { BrowserPanelButton } from "../../shell/BrowserPanelButton";
 import { RpcError, type PanelSdk } from "../../shell/sdk";
@@ -623,38 +623,38 @@ export function CanvasEditor(props: {
       <If when={!slide()}>
       <View class="flex-row flex-wrap items-center gap-2">
         <Text class="text-lg font-semibold">{document()?.canvas.title ?? "Canvas"}</Text>
-        <Button onPress={props.close}><Text>Back to canvases</Text></Button>
-        <Button disabled={saving()} onPress={() => void refresh()}><Text>Reload canvas</Text></Button>
-        <Button disabled={!ready()} onPress={() => add("geo")}><Text>Add rectangle</Text></Button>
-        <Button disabled={!ready()} onPress={() => add("note")}><Text>Add note</Text></Button>
-        <Button disabled={!ready()} onPress={() => add("text")}><Text>Add text</Text></Button>
-        <Button disabled={!ready()} onPress={() => add("frame")}><Text>Add slide frame</Text></Button>
-        <Button disabled={!ready()} selected={drawing()} onPress={() => {
+        <PanelAction onPress={props.close} label="Back to canvases" />
+        <PanelAction disabled={saving()} onPress={() => void refresh()} label="Reload canvas" />
+        <PanelAction disabled={!ready()} onPress={() => add("geo")} label="Add rectangle" />
+        <PanelAction disabled={!ready()} onPress={() => add("note")} label="Add note" />
+        <PanelAction disabled={!ready()} onPress={() => add("text")} label="Add text" />
+        <PanelAction disabled={!ready()} onPress={() => add("frame")} label="Add slide frame" />
+        <PanelAction disabled={!ready()} selected={drawing()} onPress={() => {
           cancelGesture();
           drawing.set(!drawing());
-        }}><Text>{drawing() ? "Select shapes" : "Draw ink"}</Text></Button>
-        <Button disabled={!ready()} onPress={() => add("ai_image_frame")}><Text>Add image frame</Text></Button>
-        <Button disabled={!ready() || uploading()} onPress={() => void addImage()}><Text>{uploading() ? "Uploading image…" : "Add image"}</Text></Button>
-        <Button disabled={!ready()} onPress={() => dispatch(model.undo())}><Text>Undo</Text></Button>
-        <Button disabled={!ready()} onPress={() => dispatch(model.redo())}><Text>Redo</Text></Button>
-        <Button disabled={!ready() || !selected()} onPress={() => {
+        }} label={drawing() ? "Select shapes" : "Draw ink"} />
+        <PanelAction disabled={!ready()} onPress={() => add("ai_image_frame")} label="Add image frame" />
+        <PanelAction disabled={!ready() || uploading()} onPress={() => void addImage()} label={uploading() ? "Uploading image…" : "Add image"} />
+        <PanelAction disabled={!ready()} onPress={() => dispatch(model.undo())} label="Undo" />
+        <PanelAction disabled={!ready()} onPress={() => dispatch(model.redo())} label="Redo" />
+        <PanelAction disabled={!ready() || !selected()} onPress={() => {
           const shape = selected();
           if (!shape) return;
           commit({ op: "delete_shape", id: shape.id });
           selection.set(null);
           editingText.set(null);
-        }}><Text>Delete selected shape</Text></Button>
-        <Button disabled={!ready() || selected()?.text === undefined} onPress={() => editingText.set(selected()?.text ?? null)}><Text>Edit shape text</Text></Button>
+        }} label="Delete selected shape" />
+        <PanelAction disabled={!ready() || selected()?.text === undefined} onPress={() => editingText.set(selected()?.text ?? null)} label="Edit shape text" />
         <If when={selected()?.type === "geo" || selected()?.type === "path" || selected()?.type === "note"}>
-          <Button disabled={!ready() || saving()} selected={selected()?.style?.stroke === "sketch"} onPress={() => {
+          <PanelAction disabled={!ready() || saving()} selected={selected()?.style?.stroke === "sketch"} onPress={() => {
             const shape = selected();
             if (!shape) return;
             const stroke = shape.style?.stroke === "sketch" ? "solid" : "sketch";
             upsert({ ...shape, style: { ...shape.style, stroke } });
-          }}><Text>Sketch outline</Text></Button>
+          }} label="Sketch outline" />
         </If>
-        <Button disabled={!ready() || !selected() || exporting()} onPress={() => void exportSelection("png")}><Text>Export selection as PNG</Text></Button>
-        <Button disabled={!ready() || !selected() || exporting()} onPress={() => void exportSelection("svg")}><Text>Export selection as SVG</Text></Button>
+        <PanelAction disabled={!ready() || !selected() || exporting()} onPress={() => void exportSelection("png")} label="Export selection as PNG" />
+        <PanelAction disabled={!ready() || !selected() || exporting()} onPress={() => void exportSelection("svg")} label="Export selection as SVG" />
       </View>
       <CanvasDecks decks={() => document()?.canvas.decks ?? []}
         frames={() => ordered().filter(shape => shape.type === "frame")}
@@ -665,56 +665,56 @@ export function CanvasEditor(props: {
         <BrowserPanelButton sdk={props.sdk} path={`/canvas/${props.canvasId}`} label="Open Canvas HTML in browser" />
       </If>
       <If when={selected()?.type === "image" && selected()?.asset_id}>
-        <Button disabled={generating()} onPress={() => {
+        <PanelAction disabled={generating()} onPress={() => {
           const asset = selected()?.asset_id;
           if (asset) toggleReference(asset);
-        }}><Text>{references().includes(selected()?.asset_id ?? "") ? "Remove reference image" : "Use as reference image"}</Text></Button>
+        }} label={references().includes(selected()?.asset_id ?? "") ? "Remove reference image" : "Use as reference image"} />
       </If>
       <If when={annotationTarget()}>{(target) =>
         <If when={target().marks.length > 0}>
           <View class="flex-row flex-wrap items-center gap-2">
             <Each of={target().marks} key={mark => mark.id}>{(item, index) =>
-              <Button disabled={generating()} onPress={() => {
+              <PanelAction disabled={generating()} onPress={() => {
                 const image = target().image.id;
                 const id = item().id;
                 const marks = chosenMarks(image);
                 annotation.set({ image, marks: marks.includes(id) ? marks.filter(mark => mark !== id) : [...marks, id] });
-              }}><Text>{chosenMarks(target().image.id).includes(item().id) ? "Remove mark" : "Use mark"} {item().text || item().title || `${item().type} ${index() + 1}`}</Text></Button>
+              }}><Text>{chosenMarks(target().image.id).includes(item().id) ? "Remove mark" : "Use mark"} {item().text || item().title || `${item().type} ${index() + 1}`}</Text></PanelAction>
             }</Each>
-            <Button disabled={!ready() || saving() || uploading() || generating() || !props.canSend() || !chosenMarks(target().image.id).length}
-              onPress={() => void regenerateImage()}><Text>Regenerate with annotations</Text></Button>
+            <PanelAction disabled={!ready() || saving() || uploading() || generating() || !props.canSend() || !chosenMarks(target().image.id).length}
+              onPress={() => void regenerateImage()} label="Regenerate with annotations" />
           </View>
         </If>
       }</If>
       <If when={selected()?.type === "ai_image_frame" ? selected() : null}>{(frame) =>
         <View class="flex-row flex-wrap items-center gap-2">
-          <Input accessibilityLabel="Image prompt" value={promptFor(frame())}
+          <PanelInput accessibilityLabel="Image prompt" value={promptFor(frame())}
             onChange={({ value }) => generationDraft.set({ frame: frame().id, text: value })} />
           <Text>{references().length} reference images</Text>
-          <Button disabled={!references().length || generating()} onPress={() => references.set([])}><Text>Clear references</Text></Button>
-          <Button disabled={!ready() || saving() || generating() || frame().status === "pending" || !promptFor(frame()).trim() || !props.canSend()}
-            onPress={() => void generate()}><Text>Generate image</Text></Button>
+          <PanelAction disabled={!references().length || generating()} onPress={() => references.set([])} label="Clear references" />
+          <PanelAction disabled={!ready() || saving() || generating() || frame().status === "pending" || !promptFor(frame()).trim() || !props.canSend()}
+            onPress={() => void generate()} label="Generate image" />
           <If when={frame().status === "pending"}><Text>Waiting for image</Text></If>
         </View>
       }</If>
       <If when={editingText() !== null}>
         <View class="flex-row items-center gap-2">
-          <Input accessibilityLabel="Shape text" value={editingText() ?? ""} onChange={({ value }) => editingText.set(value)} />
-          <Button disabled={!ready()} onPress={() => {
+          <PanelInput accessibilityLabel="Shape text" value={editingText() ?? ""} onChange={({ value }) => editingText.set(value)} />
+          <PanelAction disabled={!ready()} onPress={() => {
             const shape = selected();
             const text = editingText();
             if (shape && text !== null) upsert({ ...shape, text });
             editingText.set(null);
-          }}><Text>Save shape text</Text></Button>
-          <Button onPress={() => editingText.set(null)}><Text>Cancel</Text></Button>
+          }} label="Save shape text" />
+          <PanelAction onPress={() => editingText.set(null)} label="Cancel" />
         </View>
       </If>
       </If>
       <If when={slide()}>{current => <View class="flex-row flex-wrap items-center gap-2">
         <Text>Slide {slideIndex() + 1} of {slides().length} · {current().title || current().id}</Text>
-        <Button disabled={slideIndex() === 0} onPress={() => presentation.set({ ...presentation()!, index: slideIndex() - 1 })}><Text>Previous slide</Text></Button>
-        <Button disabled={slideIndex() >= slides().length - 1} onPress={() => presentation.set({ ...presentation()!, index: slideIndex() + 1 })}><Text>Next slide</Text></Button>
-        <Button onPress={() => presentation.set(null)}><Text>Exit presentation</Text></Button>
+        <PanelAction disabled={slideIndex() === 0} onPress={() => presentation.set({ ...presentation()!, index: slideIndex() - 1 })} label="Previous slide" />
+        <PanelAction disabled={slideIndex() >= slides().length - 1} onPress={() => presentation.set({ ...presentation()!, index: slideIndex() + 1 })} label="Next slide" />
+        <PanelAction onPress={() => presentation.set(null)} label="Exit presentation" />
       </View>}</If>
       <View class="flex-1 min-h-0 overflow-hidden" onLayout={({ bounds }) => viewport.set(bounds.size)}>
       <Canvas class="flex-1 min-h-0 rounded-md" accessibilityLabel="Canvas drawing"

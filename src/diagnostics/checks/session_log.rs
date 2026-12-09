@@ -532,6 +532,7 @@ mod tests {
                 &sid,
                 1,
                 &SessionEvent::RunStarted {
+                    workspace_evidence: None,
                     run_id: "r".into(),
                     at: 1,
                     project_root: None,

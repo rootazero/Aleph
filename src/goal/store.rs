@@ -518,7 +518,7 @@ impl GoalStore {
         tokens_total: Option<u64>,
         now_ms: u64,
         gate_configured: bool,
-        workspace: Option<&str>,
+        workspace: Option<&crate::sandbox::context::ExecWorkspace>,
     ) -> Result<BoundClaim> {
         let conn = self.lock();
         let Some(live) = Self::get_locked(&conn, &expected.session_id)? else {
@@ -530,6 +530,17 @@ impl GoalStore {
         let origin = match Self::live_origin_locked(&conn, &live)? {
             Ok(origin) => origin,
             Err(reason) => return Ok(BoundClaim::Refused(reason)),
+        };
+        let workspace = match workspace {
+            Some(binding) => match binding.root().to_str() {
+                Some(path) => Some((path, binding.workspace_evidence())),
+                None => {
+                    return Ok(BoundClaim::Refused(
+                        "workspace path cannot be recorded losslessly".into(),
+                    ))
+                }
+            },
+            None => None,
         };
         let decision = Self::claim_goal_locked(
             &conn,
@@ -588,18 +599,35 @@ impl GoalStore {
             tokens_total,
             now_ms,
             gate_configured,
-            workspace,
+            workspace.map(|path| {
+                (
+                    path,
+                    crate::session::events::WorkspaceEvidence::legacy(Some(path)),
+                )
+            }),
         )
     }
 
     fn claim_goal_locked(
         conn: &rusqlite::Connection,
-        current: Goal,
+        mut current: Goal,
         tokens_total: Option<u64>,
         now_ms: u64,
         gate_configured: bool,
-        workspace: Option<&str>,
+        workspace: Option<(&str, crate::session::events::WorkspaceEvidence)>,
     ) -> Result<ContinuationDecision> {
+        // Persist the claiming run's workspace for task, timer, and gate wakes.
+        // A hook-less claim carries no new evidence and keeps the stored pair.
+        let mut workspace_changed = false;
+        if let Some((path, evidence)) = workspace {
+            if current.workspace.as_deref() != Some(path)
+                || current.workspace_evidence.as_ref() != Some(&evidence)
+            {
+                current.workspace = Some(path.to_owned());
+                current.workspace_evidence = Some(evidence);
+                workspace_changed = true;
+            }
+        }
         // The model claimed completion and a gate must arbitrate it. Gate
         // arbitration is an async shell command the caller runs with the session
         // run-slot FREE, so a user turn completing inside that window re-enters
@@ -649,17 +677,6 @@ impl GoalStore {
         ) {
             goal = goal.with_baseline(total, now_ms);
             baseline_changed = true;
-        }
-        // Record the claiming run's project root so a hook-less wake (task
-        // settle / boot re-arm / periodic recheck) can rebuild the
-        // continuation in the same workspace. `None` = the claim carries no
-        // workspace info (wake-service claims) → keep the stored value.
-        let mut workspace_changed = false;
-        if let Some(ws) = workspace {
-            if goal.workspace.as_deref() != Some(ws) {
-                goal = goal.with_workspace(Some(ws.to_string()));
-                workspace_changed = true;
-            }
         }
         // `dirty` covers every field the lazy self-clear / baseline seed /
         // workspace stamp above may have changed.
@@ -1555,6 +1572,7 @@ impl GoalStore {
                 // The claiming run's project root is likewise pipeline-owned:
                 // a tool update must never roll it back to the snapshot's.
                 merged.workspace = live.workspace;
+                merged.workspace_evidence = live.workspace_evidence;
                 // Owner/scope/author attribution (P1 data isolation; the
                 // author is round 11's R-b) is stamped once at creation and
                 // never re-derived from a tool snapshot — same ownership rule

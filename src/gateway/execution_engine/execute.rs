@@ -1348,7 +1348,7 @@ where
                     // drops the project's CLAUDE.md / AGENTS.md and project
                     // skills, and its workspace_directive tells the model its cwd
                     // is the agent workspace.
-                    let workspace = request.workspace_path();
+                    let workspace = request.workspace_override.as_ref();
                     super::goal_continuation::post_run(
                         cont_deps,
                         &self.session_manager,
@@ -1620,7 +1620,7 @@ pub(crate) fn continuation_request(
     session_key: &crate::routing::session_key::SessionKey,
     prompt: String,
     policy_meta: std::collections::HashMap<String, String>,
-    workspace_override: Option<std::path::PathBuf>,
+    workspace_override: Option<crate::sandbox::context::ExecWorkspace>,
     telecom_public: Option<crate::gateway::telecom::TelecomPublicContext>,
 ) -> RunRequest {
     RunRequest {
@@ -1631,8 +1631,7 @@ pub(crate) fn continuation_request(
         metadata: continuation_metadata(policy_meta),
         attachments: Vec::new(),
         pending_media: Arc::new(tokio::sync::Mutex::new(Vec::new())),
-        workspace_override: workspace_override
-            .map(crate::sandbox::context::ExecWorkspace::Directory),
+        workspace_override,
         max_iterations_override: None,
         model_override: None,
         // Inherited, never re-derived or widened: a continuation of a
@@ -1722,7 +1721,7 @@ pub(super) fn spawn_continuation_run(
     session_key_str: String,
     prompt: String,
     policy_meta: std::collections::HashMap<String, String>,
-    workspace_override: Option<std::path::PathBuf>,
+    workspace_override: Option<crate::sandbox::context::ExecWorkspace>,
     event_bus: Option<Arc<crate::gateway::event_bus::GatewayEventBus>>,
     // A clone of the engine's shared session-store handle — the SAME instance
     // every `AgentInstance::session_store` clones from (see `start`'s single

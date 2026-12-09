@@ -1,7 +1,7 @@
 import { cleanup, Scroll, signal, Text, View } from "nsh";
-import { Button, Input } from "nsh/base";
 import { type ChatWorkingDirectory, type PanelSdk, RpcError } from "../../shell/sdk";
-import { ComposerChoice, composerActionClass } from "./ComposerPopover";
+import { PanelAction, PanelInput, PanelStatus } from "../../ui";
+import { ComposerChoice } from "./ComposerPopover";
 
 type Root = { label: string; path: string };
 type Listing = {
@@ -94,10 +94,10 @@ export function ComposerDirectoryBrowser(props: {
 
   return <View class="gap-1">
     <View class="flex-row items-center gap-2">
-      <Button class={composerActionClass} disabled={busy()} onPress={props.back}
+      <PanelAction class="self-start" disabled={busy()} onPress={props.back}
         accessibilityLabel={label("返回工作目录选项", "Back to working directory choices")}>
-        <Text>{label("返回", "Back")}</Text>
-      </Button>
+        <Text class="text-sm text-foreground">{label("返回", "Back")}</Text>
+      </PanelAction>
       <Text class="text-xs font-medium text-foreground">{props.mode === "new"
         ? label("新建空目录", "New blank") : label("使用现有目录", "Use an existing folder")}</Text>
     </View>
@@ -115,21 +115,17 @@ export function ComposerDirectoryBrowser(props: {
           <Text class="text-xs text-muted-foreground">{label("没有允许浏览的位置。", "No allowed locations.")}</Text>
         </If>
         <If when={roots() === null && !!error()}>
-          <Button class={composerActionClass} disabled={disabled()} onPress={() => void loadRoots()}>
-            <Text>{label("重试", "Retry")}</Text>
-          </Button>
+          <PanelAction class="self-start" disabled={disabled()} onPress={() => void loadRoots()} label={label("重试", "Retry")} />
         </If>
       </View>
     }>{(folder) => <View class="gap-1">
       <Text class="text-xs text-muted-foreground">{folder().path}</Text>
       <View class="flex-row gap-1">
-        <Button class={composerActionClass} disabled={disabled()} onPress={() => { listing.set(null); error.set(""); }}>
-          <Text>{label("允许的位置", "Allowed locations")}</Text>
-        </Button>
+        <PanelAction class="self-start" disabled={disabled()} onPress={() => { listing.set(null); error.set(""); }}
+          label={label("允许的位置", "Allowed locations")} />
         <If when={folder().parent}>{(parent) =>
-          <Button class={composerActionClass} disabled={disabled()} onPress={() => openFolder(parent())}>
-            <Text>{label("上一级", "Parent folder")}</Text>
-          </Button>
+          <PanelAction class="self-start" disabled={disabled()} onPress={() => openFolder(parent())}
+            label={label("上一级", "Parent folder")} />
         }</If>
       </View>
       <Scroll class="max-h-40" scrollbar>
@@ -140,14 +136,13 @@ export function ComposerDirectoryBrowser(props: {
         </Each>
       </Scroll>
       <If when={props.mode === "new"}>
-        <Input accessibilityLabel={label("目录名称", "Folder name")} placeholder={label("目录名称", "Folder name")}
+        <PanelInput accessibilityLabel={label("目录名称", "Folder name")} placeholder={label("目录名称", "Folder name")}
           disabled={disabled()} value={name()} onChange={({ value }) => name.set(value)} />
       </If>
-      <Button class={composerActionClass} disabled={disabled() || (props.mode === "new" && !name().trim())} onPress={confirm}>
-        <Text>{props.mode === "new" ? label("创建目录", "Create folder") : label("使用此目录", "Use this folder")}</Text>
-      </Button>
+      <PanelAction tone="primary" class="self-start" disabled={disabled() || (props.mode === "new" && !name().trim())} onPress={confirm}
+        label={props.mode === "new" ? label("创建目录", "Create folder") : label("使用此目录", "Use this folder")} />
     </View>}</If>
-    <If when={busy()}><Text class="text-xs text-muted-foreground">{label("处理中…", "Working…")}</Text></If>
-    <If when={error()}><Text class="text-xs text-destructive">{error()}</Text></If>
+    <If when={busy()}><PanelStatus message={label("处理中…", "Working…")} /></If>
+    <If when={error()}><PanelStatus error message={error()} /></If>
   </View>;
 }

@@ -5,10 +5,13 @@
 use crate::config::ProviderConfig;
 use crate::error::Result;
 use crate::providers::adapter::{
-    ProtocolAdapter, ProviderResponse, RequestPayload, StopReason, TokenUsage,
+    ProtocolAdapter, ProviderResponse, RequestPayload, StopReason, TokenUsage, UsageUpdate,
+};
+use crate::providers::attempt_usage::{
+    capture_observer, delegate_attempt, AttemptRoute, AttemptUsage, AttemptUsageObserver,
 };
 use crate::providers::message::{transform_messages, ContentBlock, UnifiedMessage};
-use crate::providers::{AiProvider, ProviderDelta};
+use crate::providers::{AiProvider, DeltaCollector, ProviderDelta};
 use crate::secrets::leak_detector::{LeakDecision, LeakDetector};
 use crate::sync_primitives::Arc;
 use futures::StreamExt;
@@ -17,16 +20,56 @@ use std::future::Future;
 use std::pin::Pin;
 use tracing::debug;
 
-/// On a provider HTTP rejection, log the outgoing request body (truncated) so a
-/// request-shape bug can be pinned — most importantly a *cross-protocol*
-/// failover conversion that an OpenAI-compatible endpoint rejects with a vendor
-/// error like 302.ai's `-10003 "bad parameter"`, which cannot be isolated from the
-/// converter source alone (black-box probing of the live endpoint accepted every
-/// isolated shape). Scoped to [`AlephError::ProviderError`] (generic 4xx/5xx);
-/// rate-limit and timeout errors carry no request-shape signal and are skipped
-/// to keep logs clean. The body holds prompt content but no secrets — the API
-/// key rides in the `Authorization` header, never the body — and is truncated to
-/// bound log volume.
+/// Settles the last available snapshot even when the request future is dropped.
+struct AttemptCollector<'a> {
+    collector: DeltaCollector,
+    observer: Option<Arc<AttemptUsageObserver>>,
+    provider: &'a str,
+    config: &'a ProviderConfig,
+    model: Option<String>,
+}
+
+impl AttemptCollector<'_> {
+    fn settle(&mut self) {
+        let Some(observer) = self.observer.take() else {
+            return;
+        };
+        let Some(usage) = self.collector.usage_snapshot() else {
+            return;
+        };
+        let reported_model = self.collector.reported_model();
+        let estimate = crate::pricing::estimate_configured_attempt(
+            self.provider,
+            self.config,
+            self.model.as_deref(),
+            reported_model,
+            &crate::orchestrator::dispatch::TokenBreakdown::from(&usage),
+        );
+        observer(&AttemptUsage {
+            attempt_id: uuid::Uuid::new_v4(),
+            route: AttemptRoute {
+                provider: self.provider.to_owned(),
+                model: self.model.take(),
+            },
+            reported_model: reported_model.map(str::to_owned),
+            usage,
+            estimate: Some(estimate),
+        });
+    }
+
+    fn finish(mut self) -> ProviderResponse {
+        self.settle();
+        std::mem::take(&mut self.collector).finish()
+    }
+}
+
+impl Drop for AttemptCollector<'_> {
+    fn drop(&mut self) {
+        self.settle();
+    }
+}
+
+/// Record the truncated outgoing request body when a provider rejects its shape.
 fn log_rejected_request_body(
     provider: &str,
     err: &crate::error::AlephError,
@@ -492,6 +535,7 @@ impl HttpProvider {
         payload: &RequestPayload<'_>,
         sink: Option<&dyn crate::providers::DeltaSink>,
     ) -> Result<ProviderResponse> {
+        delegate_attempt();
         let final_payload = RequestPayload {
             messages,
             system_prompt: payload.system_prompt,
@@ -520,6 +564,14 @@ impl HttpProvider {
         .await;
 
         let request = self.adapter.build_request(&final_payload, &self.config)?;
+        let observer = capture_observer();
+        let model = observer.as_ref().and_then(|_| {
+            let model = final_payload
+                .model
+                .as_deref()
+                .unwrap_or_else(|| self.config.default_model());
+            self.adapter.dispatched_model(model, &self.config, &request)
+        });
         // Cheap clone of the outgoing request (the json body is `Bytes`, so
         // `try_clone` is an Arc bump, not a deep copy) so a provider HTTP
         // rejection can log the exact body that was rejected — the only way to
@@ -583,7 +635,13 @@ impl HttpProvider {
                 return Err(e);
             }
         };
-        let mut collector = crate::providers::DeltaCollector::new();
+        let mut attempt = AttemptCollector {
+            collector: DeltaCollector::new(),
+            observer,
+            provider: &self.name,
+            config: &self.config,
+            model,
+        };
         // Read the stream's terminal frames on the way past — the collector
         // folds them away and `finish()` cannot give them back.
         let mut frames = TerminalFrames::default();
@@ -591,14 +649,22 @@ impl HttpProvider {
         while let Some(delta) = stream.next().await {
             let delta = delta?;
             frames.observe(&delta);
-            // Live observer (harness streaming): forward the delta before it is
-            // folded into the collector. Cheap no-op when no sink is wired.
-            if let Some(observer) = sink {
-                observer.on_delta(&delta).await;
+            let is_usage = matches!(
+                delta,
+                ProviderDelta::Usage(_) | ProviderDelta::UsageUpdate(_)
+            );
+            if let Some(sink) = sink {
+                if is_usage {
+                    // Retain a received sample if cancellation interrupts delivery.
+                    attempt.collector.push(delta.clone());
+                    sink.on_delta(&delta).await;
+                    continue;
+                }
+                sink.on_delta(&delta).await;
             }
-            collector.push(delta);
+            attempt.collector.push(delta);
         }
-        let mut provider_response = collector.finish();
+        let mut provider_response = attempt.finish();
         // Stamp the policy used for this concrete request before any wrapper can
         // return the response. Reading the provider's current target after the
         // response completes would race failover/hot-switch state and could
@@ -809,18 +875,24 @@ impl HttpProvider {
         // aborted stream (client disconnect) skips the post hook.
         let wrapped = async_stream::stream! {
             let mut inner = inner;
-            let mut usage: Option<TokenUsage> = None;
+            // Presence-aware accumulator: each observation replaces the
+            // fields it reports (an explicit zero included) and leaves the
+            // others alone, so a provider that splits its usage across
+            // frames is not truncated to the last frame.
+            let mut usage: Option<UsageUpdate> = None;
             let mut stop_reason: Option<StopReason> = None;
             while let Some(item) = inner.next().await {
                 if let Ok(delta) = &item {
                     match delta {
                         ProviderDelta::Usage(u) => {
-                            usage = Some(match usage.take() {
-                                Some(prev) => {
-                                    crate::providers::delta::merge_usage(prev, u.clone())
-                                }
-                                None => u.clone(),
-                            });
+                            let mut acc = usage.take().unwrap_or_default();
+                            acc.merge(UsageUpdate::from_legacy(u));
+                            usage = Some(acc);
+                        }
+                        ProviderDelta::UsageUpdate(u) if u.has_token_counts() => {
+                            let mut acc = usage.take().unwrap_or_default();
+                            acc.merge(u.clone());
+                            usage = Some(acc);
                         }
                         ProviderDelta::Done(sr) => stop_reason = Some(sr.clone()),
                         _ => {}
@@ -829,8 +901,8 @@ impl HttpProvider {
                 yield item;
             }
             let mut env = base_env;
-            if let Some(ref u) = usage {
-                append_usage_env(&mut env, u);
+            if let Some(ref acc) = usage {
+                append_usage_env(&mut env, &acc.token_usage());
             }
             if let Some(ref sr) = stop_reason {
                 env.push(("STOP_REASON", format!("{sr:?}")));
@@ -994,7 +1066,10 @@ impl AiProvider for HttpProvider {
 #[cfg(test)]
 mod tests {
 
-    use super::{ProviderDelta, StreamFault, TerminalFrames};
+    use super::{
+        Arc, AttemptCollector, AttemptUsage, AttemptUsageObserver, DeltaCollector, ProviderDelta,
+        StreamFault, TerminalFrames, UsageUpdate,
+    };
     use crate::providers::adapter::{ProviderResponse, StopReason};
 
     /// Feed a scripted delta sequence through the terminal-frame reader.
@@ -1344,6 +1419,52 @@ mod tests {
             matches!(result, Err(crate::error::AlephError::Timeout { .. })),
             "stalled upstream must yield AlephError::Timeout, got {result:?}",
         );
+    }
+
+    #[test]
+    fn dropped_attempt_preserves_only_the_latest_reported_usage() {
+        let observations = Arc::new(crate::sync_primitives::Mutex::new(Vec::new()));
+        let captured = observations.clone();
+        let observer: Arc<AttemptUsageObserver> = Arc::new(move |usage: &AttemptUsage| {
+            captured.lock().unwrap().push(usage.clone());
+        });
+        let config = crate::config::ProviderConfig::test_config("gpt-5");
+        let mut attempt = AttemptCollector {
+            collector: DeltaCollector::new(),
+            provider: "openai",
+            config: &config,
+            model: Some("gpt-5".to_owned()),
+            observer: Some(observer.clone()),
+        };
+        attempt
+            .collector
+            .push(ProviderDelta::UsageUpdate(UsageUpdate {
+                input_tokens: Some(100),
+                input_includes_cache_read: true,
+                reported_model: Some("gpt-5".to_owned()),
+                ..UsageUpdate::default()
+            }));
+        attempt
+            .collector
+            .push(ProviderDelta::UsageUpdate(UsageUpdate {
+                input_tokens: Some(120),
+                input_includes_cache_read: true,
+                cache_read_tokens: Some(20),
+                ..UsageUpdate::default()
+            }));
+        drop(attempt);
+        drop(AttemptCollector {
+            collector: DeltaCollector::new(),
+            provider: "openai",
+            config: &config,
+            model: Some("gpt-5".to_owned()),
+            observer: Some(observer),
+        });
+        let observations = observations.lock().unwrap();
+        assert_eq!(observations.len(), 1);
+        assert_eq!(observations[0].usage.input_tokens, 100);
+        assert_eq!(observations[0].usage.cache_read_tokens, Some(20));
+        assert_eq!(observations[0].reported_model.as_deref(), Some("gpt-5"));
     }
 
     #[test]

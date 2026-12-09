@@ -1,5 +1,7 @@
 //! The Desktop Capability's authenticated Gateway wire contract.
 
+use std::io::{self, Write};
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -12,10 +14,34 @@ pub const SESSION_CLOSE: &str = "capabilities.desktop.session.close";
 pub const WINDOWS: &str = "capabilities.desktop.windows";
 pub const SNAPSHOT: &str = "capabilities.desktop.snapshot";
 pub const ACT: &str = "capabilities.desktop.act";
+pub const BATCH: &str = "capabilities.desktop.batch";
 pub const VERIFY: &str = "capabilities.desktop.verify";
 pub const SCREENSHOT: &str = "capabilities.desktop.screenshot";
 
 pub const MAX_VALUE_BYTES: usize = 65_536;
+pub const MAX_BATCH_BYTES: usize = 256 * 1024;
+pub const MAX_BATCH_ACTIONS: usize = 16;
+pub const MAX_STATE_PREDICATES: usize = 8;
+
+pub fn batch_json_fits_limit(value: &Value) -> bool {
+    struct Budget(usize);
+
+    impl Write for Budget {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0 = self
+                .0
+                .checked_sub(bytes.len())
+                .ok_or(io::ErrorKind::InvalidData)?;
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    serde_json::to_writer(Budget(MAX_BATCH_BYTES), value).is_ok()
+}
 
 pub fn valid_request_id(id: &str) -> bool {
     (1..=128).contains(&id.len())
@@ -65,6 +91,101 @@ pub struct DesktopActRequest {
     pub request_id: String,
     pub element: String,
     pub mutation: AxMutation,
+}
+
+impl DesktopActRequest {
+    pub fn valid(&self) -> bool {
+        valid_request_id(&self.request_id) && valid_action(&self.element, &self.mutation)
+    }
+}
+
+fn valid_action(element: &str, mutation: &AxMutation) -> bool {
+    !element.is_empty()
+        && match mutation {
+            AxMutation::SetValue { value } => value.len() <= MAX_VALUE_BYTES,
+            AxMutation::Perform { action } => !action.trim().is_empty(),
+        }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DesktopBatchRequest {
+    pub session_id: String,
+    pub request_id: String,
+    pub plan: DesktopBatchPlan,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DesktopBatchPlan {
+    pub actions: Vec<DesktopBatchAction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observe: Option<DesktopBatchObservation>,
+}
+
+impl DesktopBatchPlan {
+    pub fn valid(&self) -> bool {
+        self.validated_json().is_some()
+    }
+
+    pub fn validated_json(&self) -> Option<Vec<u8>> {
+        if !(1..=MAX_BATCH_ACTIONS).contains(&self.actions.len())
+            || !self
+                .actions
+                .iter()
+                .all(|action| valid_action(&action.element, &action.mutation))
+            || !self
+                .observe
+                .as_ref()
+                .is_none_or(DesktopBatchObservation::valid)
+        {
+            return None;
+        }
+        serde_json::to_vec(self)
+            .ok()
+            .filter(|plan| plan.len() <= MAX_BATCH_BYTES)
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DesktopBatchAction {
+    pub element: String,
+    pub mutation: AxMutation,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum DesktopBatchObservation {
+    Snapshot {
+        pid: i32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        window_id: Option<u64>,
+    },
+    Verify {
+        pid: i32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        window_id: Option<u64>,
+        expect: Vec<StatePredicate>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        timeout_ms: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stable_samples: Option<u64>,
+    },
+}
+
+impl DesktopBatchObservation {
+    fn valid(&self) -> bool {
+        match self {
+            Self::Snapshot { pid, window_id } => *pid > 0 && *window_id != Some(0),
+            Self::Verify {
+                pid,
+                window_id,
+                expect,
+                ..
+            } => *pid > 0 && *window_id != Some(0) && validate_state_predicates(expect).is_ok(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -140,6 +261,51 @@ pub struct StatePredicate {
     pub value: Option<String>,
 }
 
+/// Validate the predicate list at the request boundary (fail fast, P7).
+pub fn validate_state_predicates(expect: &[StatePredicate]) -> Result<(), String> {
+    if expect.is_empty() {
+        return Err("verify_state needs at least one `expect` predicate (e.g. \
+             {assert:'exists', role:'AXButton', title:'Save'})."
+            .to_string());
+    }
+    if expect.len() > MAX_STATE_PREDICATES {
+        return Err(format!(
+            "verify_state takes at most {MAX_STATE_PREDICATES} predicates; got {}. Split the check.",
+            expect.len()
+        ));
+    }
+    for (i, p) in expect.iter().enumerate() {
+        let has_selector = p.role.is_some() || p.title.is_some() || p.title_contains.is_some();
+        match p.assert {
+            StateAssertion::ValueEquals | StateAssertion::ValueContains => {
+                if p.value.is_none() {
+                    return Err(format!(
+                        "predicate {i} asserts a value but has no `value` to compare against."
+                    ));
+                }
+                if !has_selector {
+                    return Err(format!(
+                        "predicate {i} needs a selector (role / title / title_contains) so it \
+                         names which element's value to read."
+                    ));
+                }
+            }
+            StateAssertion::Exists => {
+                if !has_selector {
+                    return Err(format!(
+                        "predicate {i} asserts existence but names no element — give it a \
+                         role / title / title_contains selector (asserting that *anything* \
+                         exists is always trivially true)."
+                    ));
+                }
+            }
+            // `focused` with no selector is meaningful: "something holds focus".
+            StateAssertion::Focused => {}
+        }
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct DesktopResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -173,6 +339,7 @@ pub enum DesktopErrorCode {
     TargetUnavailable,
     ApprovalRefused,
     ActionPending,
+    ActionInterrupted,
     DeliveryUnknown,
     VerifyMismatch,
     VerifyUnknown,
@@ -189,6 +356,7 @@ pub enum DesktopRecovery {
     TakeSnapshot,
     LookupReceipt,
     VerifyState,
+    RepeatObservation,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -201,6 +369,102 @@ pub struct DesktopReceipt {
     pub effect: Option<DesktopEffect>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<DesktopCommandError>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct DesktopBatchReceipt {
+    pub session_id: String,
+    pub request_id: String,
+    pub state: DesktopReceiptState,
+    pub results: Vec<DesktopBatchStepReceipt>,
+    pub delivered_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub observation: Option<DesktopBatchObservationReceipt>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<DesktopCommandError>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum DesktopBatchObservationReceipt {
+    NotStarted,
+    Completed {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        data: Option<Value>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        recovery: Option<DesktopRecovery>,
+    },
+    Failed {
+        error: DesktopCommandError,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        data: Option<Value>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        recovery: Option<DesktopRecovery>,
+    },
+}
+
+impl DesktopBatchObservationReceipt {
+    fn body_mut(&mut self) -> Option<(&mut Option<Value>, &mut Option<DesktopRecovery>)> {
+        match self {
+            Self::NotStarted => None,
+            Self::Completed { data, recovery } | Self::Failed { data, recovery, .. } => {
+                Some((data, recovery))
+            }
+        }
+    }
+
+    pub fn take_data(&mut self) -> Option<Value> {
+        let (data, recovery) = self.body_mut()?;
+        let body = data.take()?;
+        *recovery = Some(DesktopRecovery::RepeatObservation);
+        Some(body)
+    }
+
+    pub fn restore_data(&mut self, body: Value) {
+        if let Some((data, recovery)) = self.body_mut() {
+            *data = Some(body);
+            *recovery = None;
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum DesktopBatchStepReceipt {
+    NotStarted,
+    Pending {
+        delivery: DesktopDelivery,
+    },
+    Completed {
+        effect: Option<DesktopEffect>,
+    },
+    Failed {
+        delivery: DesktopDelivery,
+        error: Option<DesktopCommandError>,
+    },
+    DeliveryUnknown {
+        error: Option<DesktopCommandError>,
+    },
+}
+
+impl From<DesktopReceipt> for DesktopBatchStepReceipt {
+    fn from(receipt: DesktopReceipt) -> Self {
+        match receipt.state {
+            DesktopReceiptState::Pending => Self::Pending {
+                delivery: receipt.delivery,
+            },
+            DesktopReceiptState::Succeeded => Self::Completed {
+                effect: receipt.effect,
+            },
+            DesktopReceiptState::Refused | DesktopReceiptState::Failed => Self::Failed {
+                delivery: receipt.delivery,
+                error: receipt.error,
+            },
+            DesktopReceiptState::Unknown => Self::DeliveryUnknown {
+                error: receipt.error,
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -234,6 +498,24 @@ pub enum DesktopEffect {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn batch_plan_checks_action_count_size_and_observation_before_admission() {
+        let action = json!({"element":"ref","mutation":{"kind":"set_value","value":"abc"}});
+        let plan = |actions| {
+            serde_json::from_value::<DesktopBatchPlan>(json!({"actions":actions})).unwrap()
+        };
+        assert!(!plan(vec![]).valid());
+        assert!(plan(vec![action.clone(); MAX_BATCH_ACTIONS]).valid());
+        assert!(!plan(vec![action.clone(); MAX_BATCH_ACTIONS + 1]).valid());
+        let large_action = json!({"element":"ref","mutation":{"kind":"set_value","value":"a".repeat(MAX_VALUE_BYTES)}});
+        assert!(!plan(vec![large_action; 4]).valid());
+        let bad_verify =
+            json!({"actions":[action], "observe":{"kind":"verify","pid":1,"expect":[]}});
+        assert!(!serde_json::from_value::<DesktopBatchPlan>(bad_verify)
+            .unwrap()
+            .valid());
+    }
 
     #[test]
     fn desktop_capability_wire_round_trip() {

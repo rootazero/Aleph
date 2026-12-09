@@ -2867,11 +2867,10 @@ async fn goal_continuation_inherits_the_originating_runs_project_root() {
 
     let session = SessionKey::main("b10-continuation");
     let session_str = session.to_key_string();
-    let project = temp.path().join("project");
+    let project = temp.path().join("project-\u{fffd}");
     tokio::fs::create_dir_all(&project).await.unwrap();
+    let binding = crate::sandbox::context::ExecWorkspace::UnverifiedDirectory(project.clone());
 
-    // Claim the continuation exactly as the post-run hook does: the claim is
-    // what stamps the pending wake the fire-time gate checks.
     let now = 1_000u64;
     store
         .put_without_origin(
@@ -2879,14 +2878,29 @@ async fn goal_continuation_inherits_the_originating_runs_project_root() {
                 .with_pursuit(PursuitMode::Active { max_iterations: 5 }),
         )
         .unwrap();
-    let ContinuationDecision::Fire {
-        wake_ms, prompt, ..
+    let crate::goal::BoundClaim::Claimed {
+        decision: ContinuationDecision::Fire {
+            wake_ms, prompt, ..
+        },
+        ..
     } = store
-        .try_claim_continuation(&session_str, None, now, false, None)
+        .try_claim_continuation_bound(
+            &store.get(&session_str).unwrap().unwrap(),
+            None,
+            now,
+            false,
+            Some(&binding),
+        )
         .unwrap()
     else {
         panic!("an Active goal with runway must claim a continuation");
     };
+    let persisted = store.get(&session_str).unwrap().unwrap();
+    assert_eq!(persisted.workspace.as_deref(), project.to_str());
+    assert_eq!(
+        persisted.workspace_evidence,
+        Some(crate::session::events::WorkspaceEvidence::Unverified),
+    );
 
     let sessions: Arc<dyn crate::gateway::session_store::SessionStore> =
         test_session_manager(&temp);
@@ -2911,7 +2925,7 @@ async fn goal_continuation_inherits_the_originating_runs_project_root() {
         session_str,
         prompt,
         HashMap::new(),
-        Some(project.clone()),
+        Some(binding.clone()),
         None,
         // The real store, not `None`: this argument is what the agent-miss
         // branch resolves an origin from, and a test that passes `None` cannot
@@ -2931,6 +2945,7 @@ async fn goal_continuation_inherits_the_originating_runs_project_root() {
         Some(project.as_path()),
         "the continuation must run inside the project the goal was set in"
     );
+    assert_eq!(request.workspace_override, Some(binding));
 }
 
 /// A goal continuation spawned from a public-telecom (SMS) run must reach the

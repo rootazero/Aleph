@@ -1,6 +1,5 @@
 import { cleanup, host, platform, signal, Text, View } from "nsh";
-import { Button, Dialog } from "nsh/base";
-import { PANEL_CONTROL, PANEL_POPOVER } from "./panelLook";
+import { PanelAction, PanelDialog, PanelStatus } from "../ui";
 
 type RestartStatus = { available: boolean; state: "idle" | "restarting" | "failed"; message?: string };
 
@@ -68,22 +67,19 @@ export function LocalRestartButton(props: { restart: LocalRestart; chinese: () =
   const confirming = signal(false);
   const t = (en: string, zh: string) => props.chinese() ? zh : en;
   return <If when={props.restart.status().available}>
-    <Button class={PANEL_CONTROL} onPress={() => confirming.set(true)} disabled={props.restart.status().state === "restarting"}>
-      <Text>{t("Restart Gateway", "重启 Gateway")}</Text>
-    </Button>
+    <PanelAction label={t("Restart Gateway", "重启 Gateway")} onPress={() => confirming.set(true)}
+      disabled={props.restart.status().state === "restarting"} />
     <If when={confirming()}>
-      <Dialog open animation="none" role="alertdialog" class={`${PANEL_POPOVER} max-w-md gap-3 p-4`}
-        accessibilityLabel={t("Restart Gateway?", "重启 Gateway？")} backdropClass="bg-black/40"
-        onClose={() => confirming.set(false)}>
-        <Text class="font-semibold">{t("Restart Gateway?", "重启 Gateway？")}</Text>
-        <Text>{t("The local connection will be interrupted while Gateway restarts.", "重启期间，本机 Gateway 连接会中断。")}</Text>
-        <View class="flex-row flex-wrap gap-2">
-          <Button class={PANEL_CONTROL} onPress={() => confirming.set(false)}><Text>{t("Cancel", "取消")}</Text></Button>
-          <Button class={PANEL_CONTROL} onPress={() => { confirming.set(false); void props.restart.restart(); }}>
-            <Text>{t("Confirm Gateway restart", "确认重启 Gateway")}</Text>
-          </Button>
-        </View>
-      </Dialog>
+      <PanelDialog title={t("Restart Gateway?", "重启 Gateway？")}
+        cancel={{ label: t("Cancel", "取消"), run: () => confirming.set(false) }}
+        confirm={{ label: t("Confirm Gateway restart", "确认重启 Gateway"), run: () => {
+          confirming.set(false);
+          void props.restart.restart();
+        } }}>
+        <Text class="text-sm text-muted-foreground">
+          {t("The local connection will be interrupted while Gateway restarts.", "重启期间，本机 Gateway 连接会中断。")}
+        </Text>
+      </PanelDialog>
     </If>
   </If>;
 }
@@ -93,16 +89,16 @@ export function LocalRestartNotice(props: { restart: LocalRestart; chinese: () =
   const { status, completed } = props.restart;
   return <If when={status().state !== "idle" || completed()}>
     <View class="shrink-0 flex-row flex-wrap items-center gap-2 border-b border-border px-4 py-2" accessibilityLiveRegion="polite">
-      <If when={status().state === "restarting"}><Text>{t("Restarting Gateway…", "正在重启 Gateway…")}</Text></If>
+      <If when={status().state === "restarting"}><PanelStatus message={t("Restarting Gateway…", "正在重启 Gateway…")} /></If>
       <If when={status().state === "failed"}>
-        <Text>{t("Gateway restart failed.", "Gateway 重启失败。")}</Text>
-        <If when={status().message}><Text class="text-muted-foreground">{status().message}</Text></If>
+        <PanelStatus error message={t("Gateway restart failed.", "Gateway 重启失败。")} />
+        <If when={status().message}><Text class="text-sm text-muted-foreground">{status().message}</Text></If>
         <LocalRestartButton restart={props.restart} chinese={props.chinese} />
-        <Button class={PANEL_CONTROL} onPress={props.reconnect}><Text>{t("Reconnect", "重新连接")}</Text></Button>
+        <PanelAction label={t("Reconnect", "重新连接")} onPress={props.reconnect} />
       </If>
       <If when={status().state === "idle" && completed()}>
-        <Text>{t("Gateway restarted", "Gateway 已重启")}</Text>
-        <Button onPress={() => completed.set(false)}><Text>{t("Dismiss", "关闭")}</Text></Button>
+        <PanelStatus message={t("Gateway restarted", "Gateway 已重启")} />
+        <PanelAction tone="quiet" label={t("Dismiss", "关闭")} onPress={() => completed.set(false)} />
       </If>
     </View>
   </If>;

@@ -108,6 +108,12 @@ A capability may also declare orthogonal behavior facets in `CapabilityDescripto
 能力还可以在 `CapabilityDescriptor::facets` 中声明正交行为 facet：`Callable`、`EventSource`、`Subscription`、`ProviderLifecycle` 与 `ExternalEffect`。`CapabilityKind` 仍是主分类，facet 描述可组合行为；未来 Gateway provider 可以组合入站事件、出站调用、生命周期控制与外部 effect，而不必伪装成 `Tool` 或新增 kind。`Scope::facet` 通过同一个 descriptor predicate 过滤 discovery、projection 与 live change visibility。facet 只是描述性元数据：provider instance/generation、owner generation、descriptor revision、lease、effect claim 与 durability 仍由既有 authority 单独拥有。本次修改中 Tool backend 只声明 `Callable`；Feishu 仍没有 descriptor、resolver 或 production mount。
 
 
+### Gateway capability descriptions / Gateway 能力描述
+
+`capabilities.describe` projects the mounted Special registry and the typed sources for providers and Channels. The Gateway handler applies the caller scope. `tools.catalog` reads the tool catalog through its own handler. Memory lifecycle transitions and operation admission stay with `MemoryRuntime`. Its graph recompute status reaches operators through the typed Resource description. [Capability handler](../../src/gateway/handlers/capabilities.rs) · [Tool catalog handler](../../src/gateway/handlers/tools_visibility.rs) · [Memory lifecycle](MEMORY_SYSTEM.md#runtime-lifecycle-boundary--运行时生命周期边界)
+
+`capabilities.describe` 投影已挂载的 Special 注册表，以及 Provider 和 Channel 的类型化来源，由 Gateway handler 按调用者权限域筛选。`tools.catalog` 通过自己的 handler 读取工具目录。Memory 的生命周期转换和操作准入由 `MemoryRuntime` 持有。管理者可通过类型化 Resource 描述读取图重算状态。 [能力描述入口](../../src/gateway/handlers/capabilities.rs) · [工具目录入口](../../src/gateway/handlers/tools_visibility.rs) · [Memory 生命周期](MEMORY_SYSTEM.md#runtime-lifecycle-boundary--运行时生命周期边界)
+
 ### B4 plugin authority chain / 插件权限链
 
 B4 (`d53821d7f`) binds canonical plugin execution to a captured
@@ -331,6 +337,10 @@ SQLite 会话事件流在同一事务提交请求和 `ToolExecutionTracked`。�
 The restart coordinator reads the active events, event head, and retirement generation in one SQLite transaction. An exact unsettled root admission for `memory_runtime_status` can reserve one replay attempt per original request sequence. Gateway reconstructs current scope and permission from the ordinary resume path, and the captured Tool entry and Zahir lease fence both entry and delivery. One transaction appends the answer and closes the claim. Repair defers a live claim, and interruption after reservation spends the attempt. Other history uses the existing execution classification and repair path. The EffectClaim reducer and event contract remain separate from this recovery flow.
 
 重启协调器在一次 SQLite 事务中读取活跃事件、日志头与退休代次。`memory_runtime_status` 的精确、未结算根准入可按原请求序号预留一次重放。Gateway 通过现有恢复路径重建当前权限域和授权，捕获的 Tool 条目和 Zahir lease 约束 handler 入口与交付。同一事务提交响应并关闭 claim。修复遇到活跃 claim 会延后，预留后中断会消耗该次尝试。其余记录沿用现有执行分类与修复路径。EffectClaim reducer 与事件契约独立于该恢复流程。
+
+Project bindings persist the canonical workspace path and its verification together. Both `RunStarted` writers, the durable busy queue, and V2 Tool attestations carry workspace evidence. An authorized rebind can verify a directory with a literal `U+FFFD`. An ambiguous legacy or unsupported run record leads to interrupted settlement and abandonment with a visible reason before any replay reservation or model continuation. V1 attestations remain readable, with ambiguous old paths excluded from replay. Standing goals and scheduled Loops retain workspace evidence in their existing state and pass it to each authorized continuation. [Workspace design](../superpowers/specs/2026-12-08-zahir-staged-refactor-design.md)
+
+项目绑定一并保存规范化工作区路径与其验证状态。两处 `RunStarted` 写入者、持久队列和 V2 Tool 凭据携带工作区证据。经授权重新绑定可验证包含字面 `U+FFFD` 的目录。遇到有歧义的旧回合记录或未知证据格式，恢复在预留重放或续跑模型之前结算中断并结束回合，向用户显示原因。系统继续读取 V1 凭据，并拒绝重放其中路径有歧义的请求。Standing goal 和定时 Loop 在既有状态记录中保留工作区证据，并传给每次授权后的续跑。 [工作区设计](../superpowers/specs/2026-12-08-zahir-staged-refactor-design.md)
 
 The pilot's crash and race acceptance criteria, its reference mapping, and measured query behavior are recorded in the design and evidence report. / 试点的崩溃与竞态验收标准、参考架构映射和查询实测见设计与证据记录。 [Production replay design / 生产重放设计](../superpowers/specs/2026-12-04-zahir-production-replay-design.md) · [Evidence / 证据](../superpowers/runs/2026-12-04-zahir-production-replay.md)
 

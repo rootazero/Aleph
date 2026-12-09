@@ -35,6 +35,9 @@ use crate::providers::adapter::{ProviderResponse, RequestPayload};
 use crate::providers::AiProvider;
 use crate::sync_primitives::Arc;
 use std::borrow::Cow;
+
+use crate::providers::attempt_usage::{observe_candidate, with_attempt_usage, AttemptUsage};
+use aleph_protocol::provider_usage::{CostSource, CostStatus, ProviderUsageFacts, UsageCost};
 use std::future::Future;
 use std::pin::Pin;
 
@@ -121,23 +124,32 @@ impl MeteringProvider {
     }
 
     fn record_usage(
-        resp: &ProviderResponse,
-        sink: &Option<Arc<dyn TraceSink>>,
+        attempt: &AttemptUsage,
+        sink: Option<&dyn TraceSink>,
         agent_id: &str,
-        provider_name: &str,
         cache_scope: &str,
         prefix_hash: Option<u64>,
-        pricing_provider: &str,
-        pricing_model: &str,
         principal: Option<&crate::spend::Principal>,
     ) {
-        let Some(usage) = resp.usage.as_ref() else {
-            return;
+        let usage = &attempt.usage;
+        let route = &attempt.route;
+        let breakdown = crate::orchestrator::dispatch::TokenBreakdown::from(usage);
+        let fallback;
+        let estimate = if let Some(estimate) = &attempt.estimate {
+            estimate
+        } else {
+            fallback = crate::pricing::estimate_observed(
+                &route.provider,
+                route.model.as_deref(),
+                attempt.reported_model.as_deref(),
+                &breakdown,
+            );
+            &fallback
         };
         tracing::info!(
             target: "aleph::provider_usage",
             agent_id = %agent_id,
-            provider = %provider_name,
+            provider = %route.provider,
             input_tokens = usage.input_tokens,
             output_tokens = usage.output_tokens,
             cache_read_tokens = ?usage.cache_read_tokens,
@@ -170,6 +182,19 @@ impl MeteringProvider {
                 cache_read_tokens: usage.cache_read_tokens,
                 cache_creation_tokens: usage.cache_creation_tokens,
                 thinking_tokens: usage.thinking_tokens,
+                attempt_id: Some(attempt.attempt_id),
+                facts: Some(ProviderUsageFacts {
+                    provider: route.provider.clone(),
+                    dispatched_model: route.model.clone(),
+                    reported_model: attempt.reported_model.clone(),
+                    cost: UsageCost {
+                        usd: (estimate.status != CostStatus::Unknown).then_some(estimate.usd),
+                        status: estimate.status,
+                        source: (estimate.status != CostStatus::Unknown)
+                            .then_some(CostSource::CoreEstimate),
+                        rate_basis: estimate.basis,
+                    },
+                }),
             });
             if let Some(report) = degradation {
                 sink.on_trace(&LoopTraceEvent::CacheHealthDegraded {
@@ -181,7 +206,51 @@ impl MeteringProvider {
                 });
             }
         }
-        Self::record_spend(usage, pricing_provider, pricing_model, principal);
+        Self::record_spend(estimate, breakdown.total() == 0, principal);
+    }
+
+    fn metered<'a>(
+        &'a self,
+        request: RequestPayload<'a>,
+        start: impl FnOnce(
+                RequestPayload<'a>,
+            )
+                -> Pin<Box<dyn Future<Output = Result<ProviderResponse>> + Send + 'a>>
+            + Send
+            + 'a,
+    ) -> Pin<Box<dyn Future<Output = Result<ProviderResponse>> + Send + 'a>> {
+        let scope = Self::cache_scope_of(&request, &self.agent_id);
+        let prefix_hash =
+            crate::thinker::prompt_builder::cache_monitor::stable_prefix_hash(&request);
+        let model = request.model.clone();
+        Box::pin(async move {
+            Self::enforce_spend_ceiling(self.principal.as_ref())?;
+            let sink = self.sink.clone();
+            let agent_id = self.agent_id.clone();
+            let principal = self.principal.clone();
+            let observer = Arc::new(move |attempt: &AttemptUsage| {
+                Self::record_usage(
+                    attempt,
+                    sink.as_deref(),
+                    &agent_id,
+                    &scope,
+                    prefix_hash,
+                    principal.as_ref(),
+                );
+            });
+            let provider = self.inner.as_ref();
+            let name = provider.serving_provider_hint();
+            with_attempt_usage(
+                observer,
+                observe_candidate(
+                    provider,
+                    name.as_deref().unwrap_or_else(|| provider.name()),
+                    model.as_deref(),
+                    async move { start(request).await },
+                ),
+            )
+            .await
+        })
     }
 
     /// Deny before the call ever leaves the box. The first statement inside
@@ -209,26 +278,10 @@ impl MeteringProvider {
         }
     }
 
-    /// Price this call and fold it into the process-wide spend ledger.
-    ///
-    /// `pricing_provider`/`pricing_model` must be the caller's
-    /// `serving_provider_hint()` / `serving_model_hint()` — never
-    /// `provider_name` (`self.inner.name()`): every production `inner` is a
-    /// `FailoverProvider` (optionally wrapped), so `name()` is the literal
-    /// `"failover"`, a key the price table does not know. See
-    /// `orchestrator::harness_bridge::runner_impl`'s `cost_provider` /
-    /// `gauge_model` resolution, which paid for this exact trap once
-    /// already for the turn-summary cost estimate.
-    ///
-    /// Reads the process-wide policy and returns without touching the
-    /// ledger at all when it is disabled — an unconfigured box writes no
-    /// ledger rows on the write side, exactly as `spend::check_with`
-    /// already guarantees on the read side (see that function's
-    /// `!policy.enabled()` arm).
+    /// Apply the settled estimate to the spend ledger with the existing policy.
     fn record_spend(
-        usage: &crate::providers::adapter::TokenUsage,
-        pricing_provider: &str,
-        pricing_model: &str,
+        estimate: &crate::pricing::CostEstimate,
+        empty: bool,
         explicit: Option<&crate::spend::Principal>,
     ) {
         let policy = crate::spend::current_policy();
@@ -236,10 +289,9 @@ impl MeteringProvider {
             return;
         }
         let principal = Self::resolve_principal(explicit);
-        if let Err(error) = Self::record_spend_with(
-            usage,
-            pricing_provider,
-            pricing_model,
+        if let Err(error) = Self::record_estimate(
+            estimate,
+            empty,
             &principal,
             &policy,
             &*crate::spend::global_ledger(),
@@ -261,6 +313,7 @@ impl MeteringProvider {
     /// in this crate shares one process. Tests call this directly with a
     /// freshly-built `InMemorySpendLedger`, so nothing here races a sibling
     /// test's global install.
+    #[cfg(test)]
     fn record_spend_with(
         usage: &crate::providers::adapter::TokenUsage,
         pricing_provider: &str,
@@ -269,10 +322,20 @@ impl MeteringProvider {
         policy: &crate::config::types::policies::SpendPolicy,
         ledger: &dyn crate::spend::SpendLedger,
     ) -> anyhow::Result<()> {
-        let now_ms = chrono::Utc::now().timestamp_millis();
-        let period_start_ms = crate::spend::period::period_start_ms(now_ms, policy.period);
         let breakdown = crate::orchestrator::dispatch::TokenBreakdown::from(usage);
         let estimate = crate::pricing::estimate(pricing_provider, pricing_model, &breakdown);
+        Self::record_estimate(&estimate, breakdown.total() == 0, principal, policy, ledger)
+    }
+
+    fn record_estimate(
+        estimate: &crate::pricing::CostEstimate,
+        empty: bool,
+        principal: &crate::spend::Principal,
+        policy: &crate::config::types::policies::SpendPolicy,
+        ledger: &dyn crate::spend::SpendLedger,
+    ) -> anyhow::Result<()> {
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let period_start_ms = crate::spend::period::period_start_ms(now_ms, policy.period);
         // A missing price never denies a call: `Unknown` counts the call
         // but leaves `usd` untouched, so it can never — by itself — push a
         // principal over a ceiling (G3). `PartialMissingPrice`'s figure is
@@ -296,7 +359,7 @@ impl MeteringProvider {
         let zero_priced = matches!(
             delta,
             crate::spend::Delta::Usd(0.0) | crate::spend::Delta::Partial(0.0)
-        ) && breakdown.total() == 0;
+        ) && empty;
         if zero_priced {
             return Ok(());
         }
@@ -339,37 +402,7 @@ impl AiProvider for MeteringProvider {
         &'a self,
         req: RequestPayload<'a>,
     ) -> Pin<Box<dyn Future<Output = Result<ProviderResponse>> + Send + 'a>> {
-        let scope = Self::cache_scope_of(&req, &self.agent_id);
-        let prefix_hash = crate::thinker::prompt_builder::cache_monitor::stable_prefix_hash(&req);
-        let fut = self.inner.process(req);
-        let sink = self.sink.clone();
-        let agent_id = self.agent_id.clone();
-        let principal = self.principal.clone();
-        let provider_name = self.inner.name().to_string();
-        let pricing_provider = self
-            .inner
-            .serving_provider_hint()
-            .map_or_else(|| provider_name.clone(), Cow::into_owned);
-        let pricing_model = self
-            .inner
-            .serving_model_hint()
-            .map_or_else(String::new, Cow::into_owned);
-        Box::pin(async move {
-            Self::enforce_spend_ceiling(principal.as_ref())?;
-            let resp = fut.await?;
-            Self::record_usage(
-                &resp,
-                &sink,
-                &agent_id,
-                &provider_name,
-                &scope,
-                prefix_hash,
-                &pricing_provider,
-                &pricing_model,
-                principal.as_ref(),
-            );
-            Ok(resp)
-        })
+        self.metered(req, |request| self.inner.process(request))
     }
 
     fn execute_streaming_dyn<'a>(
@@ -377,41 +410,8 @@ impl AiProvider for MeteringProvider {
         payload: RequestPayload<'a>,
         stream_sink: &'a dyn crate::providers::DeltaSink,
     ) -> Pin<Box<dyn Future<Output = Result<ProviderResponse>> + Send + 'a>> {
-        // Delegate the actual streaming to the inner provider, then meter its
-        // assembled response identically to `process`. This is the fix for the
-        // streaming metering gap: the same `ProviderUsage` pipeline now fires on
-        // streamed turns instead of being skipped by the harness downcast.
-        let scope = Self::cache_scope_of(&payload, &self.agent_id);
-        let prefix_hash =
-            crate::thinker::prompt_builder::cache_monitor::stable_prefix_hash(&payload);
-        let fut = self.inner.execute_streaming_dyn(payload, stream_sink);
-        let sink = self.sink.clone();
-        let agent_id = self.agent_id.clone();
-        let principal = self.principal.clone();
-        let provider_name = self.inner.name().to_string();
-        let pricing_provider = self
-            .inner
-            .serving_provider_hint()
-            .map_or_else(|| provider_name.clone(), Cow::into_owned);
-        let pricing_model = self
-            .inner
-            .serving_model_hint()
-            .map_or_else(String::new, Cow::into_owned);
-        Box::pin(async move {
-            Self::enforce_spend_ceiling(principal.as_ref())?;
-            let resp = fut.await?;
-            Self::record_usage(
-                &resp,
-                &sink,
-                &agent_id,
-                &provider_name,
-                &scope,
-                prefix_hash,
-                &pricing_provider,
-                &pricing_model,
-                principal.as_ref(),
-            );
-            Ok(resp)
+        self.metered(payload, move |request| {
+            self.inner.execute_streaming_dyn(request, stream_sink)
         })
     }
 

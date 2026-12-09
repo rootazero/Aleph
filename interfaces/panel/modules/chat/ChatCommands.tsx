@@ -1,6 +1,6 @@
 import { cleanup, Scroll, signal, Text, View } from "nsh";
-import { Button } from "nsh/base";
 import type { PanelSdk } from "../../shell/sdk";
+import { PanelAction, PanelFloat, PanelStatus } from "../../ui";
 import { modeLabel } from "./modeCommands";
 
 type Command = { name: string; hint: string; param_hint?: string };
@@ -89,28 +89,28 @@ export function ChatCommands(props: {
   };
   return (
     <If when={!choices() || matches().length > 0}>
-      <View class="max-h-40 gap-1 rounded-lg border border-input bg-background p-1">
+      <PanelFloat inset class="max-h-40 gap-1 p-1">
         <If when={error()} else={
-          <If when={choices()} else={<Text class="px-2 py-1 text-xs text-muted-foreground">{copy("正在加载命令…", "Loading commands…")}</Text>}>
+          <If when={choices()} else={<PanelStatus message={copy("正在加载命令…", "Loading commands…")} />}>
             <Scroll>
               <Each of={matches()} key={(choice) => choice.syntax}>{(choice) => (
-                <Button accessibilityLabel={choice().syntax} onPress={() => {
+                <PanelAction tone="quiet" accessibilityLabel={choice().syntax} onPress={() => {
                   if (props.sdk.active()) props.select(`${choice().syntax}${choice().param_hint ? " " : ""}`);
-                }} class="flex-row items-center justify-start gap-2 rounded-md px-2 py-1 hover:bg-muted focus-visible:bg-muted">
+                }} class="flex-row justify-start gap-2">
                   <Text class="shrink-0 text-sm font-medium text-foreground">{choice().syntax}</Text>
                   <Text class="flex-1 truncate text-xs text-muted-foreground">
                     {[choice().param_hint, choice().hint].filter(Boolean).join(" · ")}
                   </Text>
-                </Button>
+                </PanelAction>
               )}</Each>
             </Scroll>
           </If>
         }>{(message) => (
-          <Button onPress={() => void load()} class="rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted">
+          <PanelAction tone="quiet" class="justify-start" onPress={() => void load()}>
             <Text class="text-xs text-destructive">{copy("命令加载失败。重试", "Couldn't load commands. Retry") + ` · ${message()}`}</Text>
-          </Button>
+          </PanelAction>
         )}</If>
-      </View>
+      </PanelFloat>
     </If>
   );
 }

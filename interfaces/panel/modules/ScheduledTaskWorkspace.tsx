@@ -1,6 +1,5 @@
-import { horizontalSizeClass, Scroll, Text, View, type JSX } from "nsh";
-import { Button } from "nsh/base";
-import { PANEL_CONTROL, PANEL_DIVIDER } from "../shell/panelLook";
+import { horizontalSizeClass, Scroll, View, type JSX } from "nsh";
+import { PANEL_DIVIDER, PanelAction } from "../ui";
 
 export function ScheduledTaskWorkspace(props: {
   detailOpen: boolean;
@@ -23,9 +22,8 @@ export function ScheduledTaskWorkspace(props: {
       <View testID="scheduled-task-detail" class={compact() && !props.detailOpen ? "hidden" : "min-h-0 min-w-0 flex-1"}>
         <If when={compact() && props.detailOpen && !props.editing}>
           <View class={`shrink-0 border-b ${PANEL_DIVIDER} px-3 py-1`}>
-            <Button class={PANEL_CONTROL} onPress={props.onBack}>
-              <Text>{props.chinese ? "返回任务列表" : "Back to task list"}</Text>
-            </Button>
+            <PanelAction tone="quiet" class="self-start" onPress={props.onBack}
+              label={props.chinese ? "返回任务列表" : "Back to task list"} />
           </View>
         </If>
         {props.detail}

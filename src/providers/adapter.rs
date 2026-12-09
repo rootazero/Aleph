@@ -13,7 +13,7 @@ use super::delta::ProviderDelta;
 // These are the API-owned types, not parallel Core definitions.
 pub use aleph_slot_api::ai::{RequestPayload, ToolChoice};
 pub use aleph_slot_api::ai_response::{
-    NativeToolCall, ProviderResponse, StopReason, TokenCost, TokenUsage,
+    NativeToolCall, ProviderResponse, StopReason, TokenCost, TokenUsage, UsageUpdate,
 };
 
 /// Protocol adapter trait for building requests and streaming responses
@@ -64,6 +64,25 @@ pub trait ProtocolAdapter: Send + Sync {
     /// the caller knowing the canonical wire name. Default impl passes through.
     fn normalize_model_id<'a>(&self, model_id: &'a str) -> std::borrow::Cow<'a, str> {
         std::borrow::Cow::Borrowed(model_id)
+    }
+
+    /// Model identifier written to the request by this protocol.
+    fn wire_model<'a>(
+        &self,
+        model: &'a str,
+        _config: &ProviderConfig,
+    ) -> std::borrow::Cow<'a, str> {
+        self.normalize_model_id(model)
+    }
+
+    /// Model sent by the built request, when the protocol can identify it.
+    fn dispatched_model(
+        &self,
+        model: &str,
+        config: &ProviderConfig,
+        _request: &reqwest::RequestBuilder,
+    ) -> Option<String> {
+        Some(self.wire_model(model, config).into_owned())
     }
 
     /// Stream fine-grained delta events from an HTTP response.

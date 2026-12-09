@@ -102,6 +102,9 @@ impl SelectableModelsSnapshot {
                     model_catalog::ModelSource::Configured,
                     &[],
                     base_url,
+                    pc.protocol
+                        .as_deref()
+                        .or_else(|| preset.as_ref().map(|p| p.protocol.as_str())),
                     &pc.model_defs,
                 )
                 .into_iter()

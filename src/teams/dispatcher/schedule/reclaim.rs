@@ -828,6 +828,7 @@ mod crashed_attempt_tests {
             &sid,
             &[
                 SessionEvent::RunStarted {
+                    workspace_evidence: None,
                     run_id: "member-run".into(),
                     at: 10,
                     project_root: None,
@@ -906,6 +907,7 @@ mod crashed_attempt_tests {
             &store,
             &sid,
             &[SessionEvent::RunStarted {
+                workspace_evidence: None,
                 run_id: "member-run".into(),
                 at: 10,
                 project_root: None,

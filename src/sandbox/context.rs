@@ -115,13 +115,15 @@ pub fn current_exec_workspace() -> Option<PathBuf> {
 #[derive(Clone, Debug)]
 pub enum ExecWorkspace {
     Directory(PathBuf),
+    UnverifiedDirectory(PathBuf),
     OwnedWorktree(Arc<super::worktree::WorktreeHandle>),
 }
 
 impl PartialEq for ExecWorkspace {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Directory(left), Self::Directory(right)) => left == right,
+            (Self::Directory(left), Self::Directory(right))
+            | (Self::UnverifiedDirectory(left), Self::UnverifiedDirectory(right)) => left == right,
             (Self::OwnedWorktree(left), Self::OwnedWorktree(right)) => Arc::ptr_eq(left, right),
             _ => false,
         }
@@ -133,8 +135,41 @@ impl Eq for ExecWorkspace {}
 impl ExecWorkspace {
     pub fn root(&self) -> &std::path::Path {
         match self {
-            Self::Directory(root) => root,
+            Self::Directory(root) | Self::UnverifiedDirectory(root) => root,
             Self::OwnedWorktree(handle) => handle.path(),
+        }
+    }
+
+    pub fn workspace_evidence(&self) -> crate::session::events::WorkspaceEvidence {
+        use crate::session::events::WorkspaceEvidence;
+        match self {
+            Self::Directory(path) => WorkspaceEvidence::capture(Some(path)),
+            Self::UnverifiedDirectory(_) => WorkspaceEvidence::Unverified,
+            Self::OwnedWorktree(_) => WorkspaceEvidence::NoWorkspace,
+        }
+    }
+
+    /// Recover trust only when the stored evidence identifies this exact path.
+    pub(crate) fn restore_directory(
+        path: PathBuf,
+        evidence: Option<&crate::session::events::WorkspaceEvidence>,
+    ) -> Self {
+        use crate::session::events::WorkspaceEvidence;
+        let verified = match evidence {
+            Some(evidence) => {
+                evidence.verified_path().ok().flatten() == path.to_str() && path.to_str().is_some()
+            }
+            None => path.to_str().is_some_and(|path| {
+                matches!(
+                    WorkspaceEvidence::legacy(Some(path)),
+                    WorkspaceEvidence::Verified { .. }
+                )
+            }),
+        };
+        if verified {
+            Self::Directory(path)
+        } else {
+            Self::UnverifiedDirectory(path)
         }
     }
 
@@ -148,6 +183,27 @@ impl ExecWorkspace {
             root, source,
         )))
     }
+}
+
+/// Preserve uncertain provenance only for the exact directory selected by the caller.
+pub(crate) fn directory_with_current_provenance(path: PathBuf) -> ExecWorkspace {
+    match current_exec_workspace_for(Some(&path)) {
+        Some(binding @ ExecWorkspace::UnverifiedDirectory(_)) => binding,
+        _ => ExecWorkspace::Directory(path),
+    }
+}
+
+pub(crate) fn current_exec_workspace_for(path: Option<&std::path::Path>) -> Option<ExecWorkspace> {
+    let path = path?;
+    EXEC_WORKSPACE
+        .try_with(|workspace| {
+            workspace
+                .as_ref()
+                .filter(|binding| binding.root().as_os_str() == path.as_os_str())
+                .cloned()
+        })
+        .ok()
+        .flatten()
 }
 
 pub fn current_exec_workspace_binding() -> Option<ExecWorkspace> {

@@ -216,7 +216,9 @@ pub async fn handle_by_runs(
                         let thought_reference = thought_source::reference_for_trace(&t, key_str);
                         if params.thoughts_only {
                             let reference = thought_reference?;
-                            let aleph_protocol::AgentTraceEvent::ReasoningEmitted { text, .. } = t.event else {
+                            let aleph_protocol::AgentTraceEvent::ReasoningEmitted { text, .. } =
+                                t.event
+                            else {
                                 return None;
                             };
                             return Some(json!({ "thought_block_ref": reference, "text": text }));
@@ -1472,6 +1474,7 @@ mod tests {
                 &owned,
                 1,
                 &crate::session::events::SessionEvent::RunStarted {
+                    workspace_evidence: None,
                     run_id: "r-v1-own".into(),
                     at: 1,
                     project_root: None,

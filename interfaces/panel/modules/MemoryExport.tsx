@@ -1,19 +1,34 @@
-import { cleanup, host, signal, Text, View } from "nsh";
-import { Button } from "nsh/base";
+import { cleanup, host, signal, View, type JSX } from "nsh";
 import { PanelModel } from "aleph/panel";
-import { PANEL_CONTROL } from "../shell/panelLook";
+import { PanelAction, PanelStatus } from "../ui";
 import type { PanelSdk } from "../shell/sdk";
 
 const FACT_LIMIT = 1000;
 
-export async function saveMemoryExport(content: string, format: "json" | "markdown" = "json"): Promise<boolean> {
-  if (PanelModel.nativeExportAvailable()) return PanelModel.saveNativeMemoryExport(content, format);
+type ExportOutcome = "saved" | "canceled" | "download-started";
+
+export async function saveMemoryExport(content: string, format: "json" | "markdown" = "json"): Promise<ExportOutcome> {
+  if (PanelModel.nativeExportAvailable()) {
+    return await PanelModel.saveNativeMemoryExport(content, format) ? "saved" : "canceled";
+  }
   const response = await host.call("aleph.saveMemoryExport", format === "json" ? { content } : { content, format }) as { ok?: boolean } | null;
   if (response?.ok !== true) throw new Error("The host could not save the memory export");
-  return true;
+  return "download-started";
 }
 
-export function MemoryExport(props: { sdk: PanelSdk; chinese: () => boolean; agentId?: () => string }) {
+export function memoryExportStatus(outcome: ExportOutcome, chinese: boolean, details = "") {
+  const label = outcome === "saved" ? (chinese ? "已保存" : "Saved")
+    : outcome === "canceled" ? (chinese ? "已取消导出" : "Export canceled")
+    : chinese ? "已发起下载" : "Download started";
+  return details ? `${label} · ${details}` : `${label}.`;
+}
+
+export function MemoryExport(props: {
+  sdk: PanelSdk;
+  chinese: () => boolean;
+  agentId?: () => string;
+  toolbar?: (action: JSX.Element) => JSX.Element;
+}) {
   const label = (zh: string, en: string) => props.chinese() ? zh : en;
   const saving = signal(false);
   const status = signal("");
@@ -47,12 +62,10 @@ export function MemoryExport(props: { sdk: PanelSdk; chinese: () => boolean; age
         truncated,
         facts: page.facts,
       }, null, 2);
-      const saved = await saveMemoryExport(content);
-      if (scoped() && saved) {
-        status.set(truncated
-          ? label(`已导出 ${page.total} 条可用记忆事实中的 ${count} 条。`, `Exported ${count} of ${page.total} available memory facts.`)
-          : label(`已导出 ${count} 条记忆事实。`, `Exported ${count} memory facts.`));
-      }
+      const outcome = await saveMemoryExport(content);
+      if (scoped()) status.set(memoryExportStatus(outcome, props.chinese(), truncated
+        ? label(`${page.total} 条可用记忆事实中的 ${count} 条`, `${count} of ${page.total} available memory facts`)
+        : label(`${count} 条记忆事实`, `${count} memory facts`)));
     } catch {
       if (scoped()) status.set(label("无法导出记忆事实。", "Unable to export memory facts."));
     } finally {
@@ -60,10 +73,9 @@ export function MemoryExport(props: { sdk: PanelSdk; chinese: () => boolean; age
     }
   }
 
-  return <View class="gap-1">
-    <Button class={PANEL_CONTROL} disabled={saving()} onPress={() => void save()}>
-      <Text>{saving() ? label("正在准备导出…", "Preparing export…") : label("导出记忆事实", "Export memory facts")}</Text>
-    </Button>
-    <If when={status()}><Text accessibilityLiveRegion="polite">{status()}</Text></If>
-  </View>;
+  const action = <PanelAction class="self-start" disabled={saving()} onPress={() => void save()}
+    label={saving() ? label("正在准备导出…", "Preparing export…") : label("导出记忆事实", "Export memory facts")} />;
+  const feedback = <If when={status()}>{(message) => <PanelStatus message={message()} />}</If>;
+  if (props.toolbar) return <>{props.toolbar(action)}{feedback}</>;
+  return <View class="gap-1">{action}{feedback}</View>;
 }

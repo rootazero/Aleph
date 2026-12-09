@@ -10,6 +10,10 @@
 
 ## 〇、先读这一节：怎么在重构会话里用这份文档
 
+2026-12-08 校对。生产入口与所有权以当前 Reference 为准。MCP 按需启动复用 Core 管理与 Provider supervisor，Tool 重放复用会话 SQLite 事务与 Gateway 恢复协调器。后文保留原研究议程。 [功能定位](../reference/FEATURE_LOCATOR.md) · [架构](../reference/ARCHITECTURE.md) · [MCP 能力](../reference/MCP_CAPABILITY.md)
+
+2026-12-08 update. The Reference documents track production entry points and ownership. MCP activation uses the Core manager and Provider supervisor. Tool replay uses session SQLite transactions and the Gateway recovery coordinator. The following sections preserve the research agenda. [Feature Locator](../reference/FEATURE_LOCATOR.md) · [Architecture](../reference/ARCHITECTURE.md) · [MCP Capability](../reference/MCP_CAPABILITY.md)
+
 **这份文档的性质**：它是**总纲**，不是 spec，也不是实现计划。它规定方向、边界和判据；具体的类型、文件、迁移步骤由新一轮的 brainstorming → spec → plan 产出。
 
 **开工前置条件（按顺序）**

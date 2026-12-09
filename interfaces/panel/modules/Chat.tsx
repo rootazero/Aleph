@@ -1,10 +1,10 @@
 // Core owns committed history. Rust folds authorized live presentation into
 // the same list, while TSX owns RPC lifetimes and composer interaction.
 import { batch, cleanup, effect, horizontalSizeClass, Image, platform, reduceMotion, Scroll, signal, type InputRef, type Signal, type ViewRef, Text, View } from "nsh";
-import { Button, Input } from "nsh/base";
+import { Button } from "nsh/base";
 import { ChatModel } from "aleph/panel";
 import type { Density, DiffViewMode } from "../shell/prefs";
-import { PANEL_CARD, PANEL_CONTROL, PANEL_FIELD, PanelAction, PanelTabs } from "../shell/panelLook";
+import { PanelAction, panelCard, PanelEmpty, PanelFloat, PanelInput, PanelStatus, PanelTabs } from "../ui";
 import { WorkbenchIcon } from "../shell/WorkbenchIcon";
 import { WorkspacePane, WorkspaceToggle } from "../shell/WorkspacePane";
 import { HOST_UNAVAILABLE, RESOURCE_NOT_FOUND, SESSION_BUSY, type ChatWorkingDirectory, type PanelEvent, type PanelSdk, RpcError } from "../shell/sdk";
@@ -14,7 +14,7 @@ import { ChatAgentPicker } from "./chat/ChatAgentPicker";
 import { ChatCommands, loadChatCommands, type CommandGroup } from "./chat/ChatCommands";
 import { ChatHero } from "./chat/ChatHero";
 import type { ChatSidebarContent } from "../shell/ChatSidebar";
-import { PaneFrame } from "../shell/PanelChrome";
+import { PaneFrame, PanelMeta } from "../ui";
 import { Activity, type ChildActivityNode, type Plan } from "./chat/Activity";
 import type { RevealPhase } from "./chat/liveTextReveal";
 import { ThoughtReader } from "./chat/ThoughtReader";
@@ -26,7 +26,7 @@ import { recoverDraft } from "./chat/recoverDraft";
 import { ContextSheet } from "./chat/ContextSheet";
 import { ContextVial } from "./chat/ContextVial";
 import { VoiceOrb } from "./chat/VoiceOrb";
-import { vialLevel, vialStatus } from "./chat/vialLevel";
+import { vialLevel, vialShort, vialState, vialStatus } from "./chat/vialLevel";
 import { CanvasLibrary } from "./chat/CanvasLibrary";
 import { BrowserWorkspace } from "./chat/BrowserWorkspace";
 import { DesignPreview, type DesignCapture } from "./chat/DesignPreview";
@@ -37,7 +37,7 @@ import { ReasoningPicker } from "./chat/ReasoningPicker";
 import { ChatSessionOptions } from "./chat/ChatSessionOptions";
 import { modeLabel, readModeCatalog } from "./chat/modeCommands";
 import { parseModeCommand, resolveModeValue, type ModeCatalog, type ModeCommand } from "./chat/sessionModes";
-import { ComposerChoice, ComposerPopover, composerActionClass, composerIconClass } from "./chat/ComposerPopover";
+import { ComposerChoice, ComposerPopover } from "./chat/ComposerPopover";
 import { ComposerProjects } from "./chat/ComposerProjects";
 import { Voice, type ComposerVoiceHold } from "./Voice";
 import { createExecutionApprovals, ExecutionApprovalList } from "./chat/ExecutionApprovals";
@@ -65,7 +65,7 @@ function isRecoverableDraft(value: Partial<RecoverableDraft> | null): value is R
 
 type History = {
   session_key: string;
-  messages: { role: string; run_id?: string; content?: string; context_tokens?: number; context_window?: number }[];
+  messages: { role: string; run_id?: string; content?: string; context_tokens?: number; context_window?: number; total_tokens?: number }[];
   active_run?: string | null;
   pending?: QueuedFollowUp[];
   recoverable_drafts?: RecoverableDraft[];
@@ -177,6 +177,7 @@ export function Chat(props: {
     contextTrigger?.focus();
   };
   const occupancy = signal<Occupancy | null>(null);
+  const turnTokens = signal<number | null>(null);
   const cachePercentage = signal<number | null>(null);
   const haltLabel = signal<string | null>(null);
   const queuedFollowUps = signal<QueuedFollowUp[]>([]);
@@ -551,6 +552,7 @@ export function Chat(props: {
       fixedMode.set(null);
       sessionTier.set(null);
       occupancy.set(null);
+      turnTokens.set(null);
       waitingForAdmission.set(true);
       historyReady.set(false);
       resetWindowRequests();
@@ -667,6 +669,7 @@ export function Chat(props: {
           const measured = messages.findLast((row) =>
             row.role === "assistant" && row.context_window !== undefined && row.context_window > 0);
           if (measured) occupancy.set(model.contextOccupancy(measured, true) as Occupancy | null);
+          turnTokens.set(messages.findLast(row => row.role === "assistant" && row.total_tokens != null)?.total_tokens ?? null);
         }
         const recovered = !historyReady() || recovering();
         historyReady.set(true);
@@ -786,7 +789,7 @@ export function Chat(props: {
   }
 
   const onStream = (event: PanelEvent) => {
-    const data = event.data as { run_id?: string; session_key?: string; seq?: number; ahead?: number; error_code?: string; error?: string; summary?: object; event?: {
+    const data = event.data as { run_id?: string; session_key?: string; seq?: number; ahead?: number; error_code?: string; error?: string; summary?: { total_tokens?: number; token_breakdown?: object }; event?: {
       kind?: string; call?: { tool_name?: string }; result?: { Success?: { output?: unknown } };
     } } | undefined;
     const run = activeRun();
@@ -829,6 +832,8 @@ export function Chat(props: {
       if (terminal) {
         companionComplete.set(true);
         haltLabel.set(halt);
+        const total = data.summary?.total_tokens;
+        turnTokens.set(typeof total === "number" && (total > 0 || data.summary?.token_breakdown) ? total : null);
       }
       if (event.topic === "stream.agent_trace" && data.event?.kind === "provider_usage") {
         const percentage = model.cachePercentage(data.event);
@@ -932,6 +937,7 @@ export function Chat(props: {
       settling.set(null);
       immediateRow.set(null);
       occupancy.set(null);
+      turnTokens.set(null);
       cachePercentage.set(null);
       haltLabel.set(null);
       queuedFollowUps.set([]);
@@ -1591,7 +1597,8 @@ export function Chat(props: {
     };
   };
   const voiceLabel = () => chinese() ? "语音对话" : "Voice conversation";
-  const composerToolbarIconClass = () => wideComposer() ? composerIconClass : `${composerIconClass} size-10`;
+  // Toolbar glyph buttons: the narrow composer row keeps its larger press target.
+  const composerToolbarIconClass = () => wideComposer() ? "shrink-0" : "size-10 shrink-0";
   const startVoiceHold = () => {
     if (voiceOpen() || composersBlocked() || !props.voiceAvailable()) return;
     const phase = signal<"held" | "released">("held");
@@ -1623,9 +1630,10 @@ export function Chat(props: {
       onTouchEnd={() => voiceHold()?.end(true)} onTouchCancel={cancelVoiceHold} onMouseLeave={cancelVoiceHold}>
       {voiceIcon}
     </View> :
-    <Button class={composerToolbarIconClass()} disabled={composersBlocked()} accessibilityLabel={voiceLabel()} tooltip={voiceLabel()}>
+    <PanelAction tone="quiet" icon class={composerToolbarIconClass()} disabled={composersBlocked()}
+      accessibilityLabel={voiceLabel()} tooltip={voiceLabel()}>
       {voiceIcon}
-    </Button>
+    </PanelAction>
   }>
     <If when={voiceOpen()}>
       <If when={props.voiceAvailable()} else={<Text class="text-xs text-muted-foreground">{
@@ -1697,10 +1705,10 @@ export function Chat(props: {
       conversationActionsOpen.set(open);
       confirmingClear.set(false);
     }} trigger={
-      <Button class={composerToolbarIconClass()}
+      <PanelAction tone="quiet" icon class={composerToolbarIconClass()}
         accessibilityLabel={chinese() ? "会话操作" : "Conversation actions"}>
         <WorkbenchIcon name="more" color="muted-foreground" />
-      </Button>
+      </PanelAction>
     }>
       <View class="gap-1">
         <If when={confirmingClear()} else={<>
@@ -1715,8 +1723,8 @@ export function Chat(props: {
             ? "清空本会话的消息记录。此操作无法撤销。"
             : "This permanently clears the messages in this conversation."}</Text>
           <View class="flex-row justify-end gap-2">
-            <PanelAction tone="quiet" onPress={() => confirmingClear.set(false)}><Text>{chinese() ? "取消" : "Cancel"}</Text></PanelAction>
-            <PanelAction tone="danger" disabled={!canSend()} onPress={() => void clearConversation()}>
+            <PanelAction tone="quiet" testID="clear-conversation-cancel" onPress={() => confirmingClear.set(false)}><Text>{chinese() ? "取消" : "Cancel"}</Text></PanelAction>
+            <PanelAction tone="danger" testID="clear-conversation-confirm" disabled={!canSend()} onPress={() => void clearConversation()}>
               <Text class="text-destructive">{chinese() ? "确认清空" : "Confirm clear"}</Text>
             </PanelAction>
           </View>
@@ -1731,34 +1739,34 @@ export function Chat(props: {
   const pickMode = () => <ChatSessionOptions sdk={sdk} kind="mode" value={fixedMode() ?? sessionMode()}
     fixed={fixedMode() !== null} chinese={chinese()} inherited={inheritedMode.set}
     select={(value) => selectSessionOption("session_mode", value)} disabled={composersBlocked() || savingSessionOption()} />;
-  const attach = () => <Button disabled={sending() || savingSessionOption() || waitingForAdmission() || attachments.picking() || !attachments.available()}
-    accessibilityLabel={chinese() ? "添加附件" : "Attach files"} onPress={() => void attachments.choose()}
-    class={composerToolbarIconClass()}>
+  const attach = () => <PanelAction tone="quiet" icon class={composerToolbarIconClass()}
+    disabled={sending() || savingSessionOption() || waitingForAdmission() || attachments.picking() || !attachments.available()}
+    accessibilityLabel={chinese() ? "添加附件" : "Attach files"} onPress={() => void attachments.choose()}>
     <WorkbenchIcon name="attach" color="muted-foreground" />
-  </Button>;
+  </PanelAction>;
   const submitFollowUp = () => <If when={queueControls() && hasQueuedWork()}>
-    <Button disabled={!canSubmit() || !hasFollowUpDraft()} onPress={() => void send()}
-      accessibilityLabel={chinese() ? "加入队列" : "Queue follow-up"} class={composerToolbarIconClass()}>
+    <PanelAction tone="quiet" icon class={composerToolbarIconClass()} disabled={!canSubmit() || !hasFollowUpDraft()}
+      onPress={() => void send()} accessibilityLabel={chinese() ? "加入队列" : "Queue follow-up"}>
       <WorkbenchIcon name="queue" color="foreground" />
-    </Button>
-    <Button disabled={!canForceInsert()} onPress={() => void forceInsert()}
-      accessibilityLabel={chinese() ? "强制插入" : "Force insert"} class={composerToolbarIconClass()}>
+    </PanelAction>
+    <PanelAction tone="quiet" icon class={composerToolbarIconClass()} disabled={!canForceInsert()}
+      onPress={() => void forceInsert()} accessibilityLabel={chinese() ? "强制插入" : "Force insert"}>
       <WorkbenchIcon name="forceInsert" color="foreground" />
-    </Button>
+    </PanelAction>
   </If>;
   const sendButton = () => <If when={activeRun()} else={
     <If when={!hasQueuedWork()}>
-      <Button disabled={!canSubmit() || !draft().trim()} onPress={() => void send()}
-        accessibilityLabel={chinese() ? "发送" : "Send"}
-        class={desktop() ? "size-7 items-center justify-center rounded-full bg-primary disabled:opacity-40" : "rounded-(--radius) bg-primary px-4 py-2 disabled:opacity-40"}>
-        <Text class="text-primary-foreground">{desktop() ? "↑" : "Send"}</Text>
-      </Button>
+      <PanelAction tone="primary" icon={desktop()} class={desktop() ? "rounded-full" : "px-4"}
+        disabled={!canSubmit() || !draft().trim()} onPress={() => void send()}
+        accessibilityLabel={chinese() ? "发送" : "Send"}>
+        <Text class="text-sm text-primary-foreground">{desktop() ? "↑" : "Send"}</Text>
+      </PanelAction>
     </If>
   }>
-    <Button onPress={() => void stop()} accessibilityLabel={chinese() ? "停止" : "Stop"}
-      class={desktop() ? "size-7 items-center justify-center rounded-full border border-input" : "rounded-(--radius) border border-input px-4 py-2"}>
-      <Text class="text-foreground">{desktop() ? "■" : "Stop"}</Text>
-    </Button>
+    <PanelAction icon={desktop()} class={desktop() ? "rounded-full" : "px-4"}
+      onPress={() => void stop()} accessibilityLabel={chinese() ? "停止" : "Stop"}>
+      <Text class="text-sm text-foreground">{desktop() ? "■" : "Stop"}</Text>
+    </PanelAction>
   </If>;
   const companion = () => <If when={props.showPixelCompanion()}>
     <PixelCompanion working={sending() || !!activeRun()} complete={companionComplete() && !activeRun()} />
@@ -1972,23 +1980,22 @@ export function Chat(props: {
             <View class="flex-row flex-wrap items-center gap-2">
               <If when={recovering() && !historyFailed()}><Text class="text-xs text-muted-foreground">Resyncing conversation…</Text></If>
               <If when={trayAvailable()}>
-                <Button ref={rememberOpener("tray")} class={PANEL_CONTROL} onPress={() => openWorkspaceFrom("tray")}
-                  accessibilityLabel={chinese() ? "打开文件托盘" : "Open file tray"} expanded={visibleWorkspace() === "tray"}>
-                  <Text>{chinese() ? "托盘" : "Tray"}</Text>
-                </Button>
+                <PanelAction ref={rememberOpener("tray")} onPress={() => openWorkspaceFrom("tray")}
+                  accessibilityLabel={chinese() ? "打开文件托盘" : "Open file tray"} expanded={visibleWorkspace() === "tray"}
+                  label={chinese() ? "托盘" : "Tray"} />
               </If>
               <If when={approvals.entries().length > 0}>
-                <Button ref={rememberOpener("approvals")} class={PANEL_CONTROL} onPress={() => openWorkspaceFrom("approvals")}>
+                <PanelAction ref={rememberOpener("approvals")} onPress={() => openWorkspaceFrom("approvals")}>
                   <Text class="text-xs text-foreground" accessibilityLiveRegion="polite">{chinese() ? "等待审批" : "Waiting for approval"}</Text>
-                </Button>
+                </PanelAction>
               </If>
               <If when={!recovering() && approvals.entries().length === 0 && ((activeRun() && !canResume()) || sending())}>
                 <Text class="text-xs text-primary" accessibilityLiveRegion="polite">Aleph · replying</Text>
               </If>
               <If when={sessionKey()}>
                 <If when={!props.projectRoom && (!desktop() || !props.desktop?.showSidebar())}>
-                  <Button accessibilityLabel="Start new conversation" disabled={!canChangeConversation()} onPress={startConversation}
-                    class="rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted"><Text>New conversation</Text></Button>
+                  <PanelAction tone="quiet" accessibilityLabel="Start new conversation" disabled={!canChangeConversation()}
+                    onPress={startConversation} label="New conversation" />
                 </If>
                 <If when={historyReady() && !waitingForAdmission()}>
                   <PanelAction ref={(node) => { contextTrigger = node; }} class="shrink-0 flex-row gap-1.5"
@@ -1996,30 +2003,29 @@ export function Chat(props: {
                     expanded={showContext()} onPress={() => showContext.set(!showContext())}>
                     <ContextVial level={contextLevel} />
                     <Text class="text-sm font-medium text-foreground">{chinese() ? "上下文" : "Context"}</Text>
+                    <If when={vialState(contextLevel()) === "overflow"}>
+                      <Text class="text-xs font-semibold text-destructive" style={{ fontVariant: ["tabular-nums"] }}>{">100%"}</Text>
+                    </If>
                   </PanelAction>
-                  <Button ref={rememberOpener("files")} class="rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted"
+                  <PanelAction tone="quiet" ref={rememberOpener("files")}
                     onPress={() => openWorkspaceFrom("files")} accessibilityLabel={chinese() ? "打开会话文件" : "Open conversation files"}
-                    expanded={visibleWorkspace() === "files"}><Text>{chinese() ? "文件" : "Files"}</Text></Button>
-                  <Button ref={rememberOpener("activity")} class={PANEL_CONTROL}
-                    onPress={() => openWorkspaceFrom("activity")} expanded={visibleWorkspace() === "activity"}>
-                    <Text>{chinese() ? "活动" : "Activity"}</Text>
-                  </Button>
+                    expanded={visibleWorkspace() === "files"} label={chinese() ? "文件" : "Files"} />
+                  <PanelAction ref={rememberOpener("activity")}
+                    onPress={() => openWorkspaceFrom("activity")} expanded={visibleWorkspace() === "activity"}
+                    label={chinese() ? "活动" : "Activity"} />
                 </If>
               </If>
               <If when={designAvailable()}>
-                <Button ref={rememberOpener("design")} onPress={() => openWorkspaceFrom("design")} class={composerActionClass}>
-                  <Text>{chinese() ? "原型预览" : "Prototype preview"}</Text>
-                </Button>
+                <PanelAction ref={rememberOpener("design")} class="self-start" onPress={() => openWorkspaceFrom("design")}
+                  label={chinese() ? "原型预览" : "Prototype preview"} />
               </If>
               <If when={!desktop() && browserAvailable()}>
-                <Button ref={rememberOpener("browser")} class={PANEL_CONTROL} onPress={() => openWorkspaceFrom("browser")}>
-                  <Text>{chinese() ? "打开浏览器" : "Browser"}</Text>
-                </Button>
+                <PanelAction ref={rememberOpener("browser")} onPress={() => openWorkspaceFrom("browser")}
+                  label={chinese() ? "打开浏览器" : "Browser"} />
               </If>
               <If when={!desktop()}>
-                <Button ref={rememberOpener("canvas")} class={PANEL_CONTROL} onPress={() => openWorkspaceFrom("canvas")}>
-                  <Text>{chinese() ? "打开画布库" : "Open Canvas library"}</Text>
-                </Button>
+                <PanelAction ref={rememberOpener("canvas")} onPress={() => openWorkspaceFrom("canvas")}
+                  label={chinese() ? "打开画布库" : "Open Canvas library"} />
               </If>
             </View>
           </View>
@@ -2027,6 +2033,7 @@ export function Chat(props: {
         <If when={showContext() && sessionKey()}>
           <View class="gap-1">
             <View class="flex-row flex-wrap gap-2">
+              <PanelMeta numeric>{() => vialShort(occupancy()) ?? contextStatus()}</PanelMeta>
               <Text class="text-xs text-muted-foreground" style={{ fontVariant: ["tabular-nums"] }}>{contextStatus()}</Text>
               <If when={cachePercentage() !== null}>
                 <Text class="text-xs text-muted-foreground" style={{ fontVariant: ["tabular-nums"] }}>
@@ -2034,7 +2041,8 @@ export function Chat(props: {
                 </Text>
               </If>
             </View>
-            <ContextSheet session={sessionKey} sdk={sdk} chinese={chinese} project={(raw) => model.contextView(raw)} close={closeContext} />
+            <ContextSheet session={sessionKey} turnTokens={turnTokens} sdk={sdk} chinese={chinese}
+              project={(raw) => model.contextView(raw)} close={closeContext} />
           </View>
         </If>
         <If when={loading()}><Text class="text-muted-foreground">Loading conversation…</Text></If>
@@ -2059,48 +2067,36 @@ export function Chat(props: {
         </If>
         <If when={!fullscreen() && activeRun()}>
           <If when={canResume()}>
-            <Text class="text-muted-foreground">Aleph reports no active run; the previous outcome is unknown.</Text>
+            <PanelStatus message="Aleph reports no active run; the previous outcome is unknown." />
           </If>
           <If when={canResume()} else={
             <If when={missingPrefix()}>
-              <Button onPress={() => void load()} class="self-start rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted">
-                <Text>Check live status</Text>
-              </Button>
+              <PanelAction tone="quiet" class="self-start" onPress={() => void load()} label="Check live status" />
             </If>
           }>
-            <Button onPress={() => apply(model.resumeComposing() as Patch)}
-              class="self-start rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted">
-              <Text>Resume composing</Text>
-            </Button>
+            <PanelAction tone="quiet" class="self-start" onPress={() => apply(model.resumeComposing() as Patch)}
+              label="Resume composing" />
           </If>
         </If>
-        <If when={missingPrefix()}><Text class="text-muted-foreground">Earlier live updates may be missing.</Text></If>
+        <If when={missingPrefix()}><PanelStatus message="Earlier live updates may be missing." /></If>
         <If when={unconfirmed()}>
           <View class="flex-row flex-wrap items-center gap-2">
-            <Text class="min-w-0 text-muted-foreground">Some turns are not yet confirmed in history.</Text>
-            <Button onPress={() => void load()} class={`${PANEL_CONTROL} shrink-0`}>
-              <Text>Refresh history</Text>
-            </Button>
+            <Text class="min-w-0 text-sm text-muted-foreground">Some turns are not yet confirmed in history.</Text>
+            <PanelAction class="shrink-0" onPress={() => void load()} label="Refresh history" />
           </View>
         </If>
-        <If when={droppedUnconfirmed()}><Text class="text-muted-foreground">The oldest unconfirmed turn exceeded the preview limit.</Text></If>
-        <If when={limited()}><Text class="text-muted-foreground">Some earlier tool details are unavailable.</Text></If>
-        <If when={haltLabel()}>
-          <Text class="text-muted-foreground" accessibilityLiveRegion="polite">{() => "Run ended: " + haltLabel()}</Text>
-        </If>
-        <If when={notice()}><Text class="text-destructive">{notice()}</Text></If>
-        <If when={modeHelp()}><Text class="text-muted-foreground">{modeHelp()}</Text></If>
+        <If when={droppedUnconfirmed()}><PanelStatus message="The oldest unconfirmed turn exceeded the preview limit." /></If>
+        <If when={limited()}><PanelStatus message="Some earlier tool details are unavailable." /></If>
+        <If when={haltLabel()}>{(label) => <PanelStatus message={"Run ended: " + label()} />}</If>
+        <If when={notice()}>{(text) => <PanelStatus error message={text()} />}</If>
+        <If when={modeHelp()}>{(text) => <PanelStatus message={text()} />}</If>
         <If when={!fullscreen() && historyFailed()}>
-          <Button onPress={() => { notice.set(null); void load(); }} class="self-start rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted">
-            <Text>Retry history</Text>
-          </Button>
+          <PanelAction tone="quiet" class="self-start" onPress={() => { notice.set(null); void load(); }} label="Retry history" />
         </If>
         <If when={!fullscreen() && sdk.chatSendUnknown()}>
           <View class="flex-row items-center gap-2">
-            <Text class="text-muted-foreground">A send may have reached Aleph. Check Sessions before sending again.</Text>
-            <Button accessibilityLabel="Dismiss send notice" onPress={sdk.dismissChatSendUnknown} class="rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted">
-              <Text>Dismiss</Text>
-            </Button>
+            <PanelStatus message="A send may have reached Aleph. Check Sessions before sending again." />
+            <PanelAction tone="quiet" accessibilityLabel="Dismiss send notice" onPress={sdk.dismissChatSendUnknown} label="Dismiss" />
           </View>
         </If>
         <If when={!fullscreen()}>
@@ -2111,7 +2107,7 @@ export function Chat(props: {
           <If when={!wideComposer()}>{pickModel}{pickMode}{pickReasoning}{pickWorkingDirectory}</If>
           <View class="gap-1">
             <If when={attachments.files().length > 0}>
-              <Text class="text-muted-foreground">512 KiB per message</Text>
+              <Text class="text-xs text-muted-foreground">512 KiB per message</Text>
             </If>
             <Each of={attachments.files()} key={(entry) => entry.id}>
               {(entry) => (
@@ -2120,28 +2116,25 @@ export function Chat(props: {
                     <Image src={src()} class="h-12 w-16 rounded" style={{ objectFit: "contain" }}
                       accessibilityLabel={chinese() ? "已选元素截图" : "Selected element screenshot"} />
                   )}</If>
-                  <Text class="flex-1">{draftAttachmentName(entry())}</Text>
+                  <Text class="flex-1 text-sm text-foreground">{draftAttachmentName(entry())}</Text>
                   <If when={trayAvailable() && (!("capture" in entry()) || !!draftAttachmentImage(entry()))}>
-                    <Button class={PANEL_CONTROL} disabled={sending() || pinningDraft()}
-                      accessibilityLabel={`${chinese() ? "固定" : "Pin"} ${draftAttachmentName(entry())}`} onPress={() => void pinDraft(entry())}>
-                      <Text>{chinese() ? "固定" : "Pin"}</Text>
-                    </Button>
+                    <PanelAction disabled={sending() || pinningDraft()}
+                      accessibilityLabel={`${chinese() ? "固定" : "Pin"} ${draftAttachmentName(entry())}`} onPress={() => void pinDraft(entry())}
+                      label={chinese() ? "固定" : "Pin"} />
                   </If>
-                  <Button disabled={sending() || attachments.picking()} accessibilityLabel={`Remove ${draftAttachmentName(entry())}`}
-                    onPress={() => attachments.remove(entry().id)}>
-                    <Text>Remove</Text>
-                  </Button>
+                  <PanelAction tone="quiet" disabled={sending() || attachments.picking()} accessibilityLabel={`Remove ${draftAttachmentName(entry())}`}
+                    onPress={() => attachments.remove(entry().id)} label="Remove" />
                 </View>
               )}
             </Each>
-            <If when={attachments.error()}><Text class="text-destructive">{attachments.error()}</Text></If>
+            <If when={attachments.error()}>{(error) => <PanelStatus error message={error()} />}</If>
           </View>
         </If>
         <If when={!fullscreen() && visibleWorkspace() !== "activity" && historyReady() && !waitingForAdmission() ? sessionKey() : null}>
           <Activity plan={plan} nodes={children} canOpen={canChangeConversation} fontFactor={props.fontFactor} openChild={openChild} />
         </If>
         <If when={!fullscreen() && (queuedFollowUps().length > 0 || recoverableDrafts().length > 0)}>
-          <Scroll class="max-h-36 rounded-(--radius) border border-input bg-muted/30 px-3 py-1.5">
+          <PanelFloat inset class="px-3 py-1.5"><Scroll class="max-h-36">
             <If when={queuedFollowUps().length > 0}>
               <Text class="text-xs text-muted-foreground" accessibilityLiveRegion="polite">
                 {() => chinese() ? `待发送 ${queuedFollowUps().length} 条` : `Queued follow-ups (${queuedFollowUps().length})`}
@@ -2169,10 +2162,11 @@ export function Chat(props: {
                 <Text>{confirm() ? (chinese() ? "确认取回" : "Confirm recovery") : (chinese() ? "取回草稿" : "Recover draft")}</Text>
               </PanelAction>;
             }}</Each>
-          </Scroll>
+          </Scroll></PanelFloat>
         </If>
+        {/* Keep the composer mounted across card and compact layouts so focus and composition survive resizing. */}
         <View class={fullscreen() ? "hidden" : wideComposer()
-          ? `${PANEL_CARD} gap-1.5 px-3 py-2` : "flex-row items-end gap-2"}>
+          ? `${panelCard()} gap-1.5 px-3 py-2` : "flex-row items-end gap-2"}>
           <If when={!wideComposer()}>{companion}</If>
           <If when={!wideComposer()}>{attach}</If>
           <If when={!wideComposer() && props.voiceAvailable()}>{voice}</If>
@@ -2185,7 +2179,7 @@ export function Chat(props: {
                 focusComposer();
               }} />
           </If>
-          <Input
+          <PanelInput
             ref={(node) => { composer = node; }}
             value={draft()}
             onChange={({ value }) => {
@@ -2209,7 +2203,8 @@ export function Chat(props: {
             placeholder={chinese() ? "发送消息…" : "Message Aleph"}
             accessibilityLabel={chinese() ? "消息" : "Message"}
             autoFocus
-            class={wideComposer() ? "min-h-9 px-1 py-1.5 text-sm text-foreground" : `flex-1 ${PANEL_FIELD}`}
+            appearance={wideComposer() ? "plain" : undefined}
+            class={wideComposer() ? "min-h-9 px-1 py-1.5" : "flex-1"}
           />
           <If when={wideComposer()} else={<View class="flex-row items-center gap-1">{conversationActions()}{submitFollowUp()}{sendButton()}</View>}>
             <View class="flex-row items-end gap-2">
@@ -2261,14 +2256,13 @@ export function Chat(props: {
             <View class="gap-2 p-3">
               <Activity plan={plan} nodes={children} canOpen={canChangeConversation}
                 fontFactor={props.fontFactor} expanded openChild={openChild} />
-              <If when={recentTools().length > 0} else={<Text class="text-muted-foreground">
-                {chinese() ? "暂无近期工具调用" : "No recent tool calls"}
-              </Text>}>
-                <Text class="font-semibold">{chinese() ? "近期工具调用" : "Recent tool calls"}</Text>
+              <If when={recentTools().length > 0} else={
+                <PanelEmpty text={chinese() ? "暂无近期工具调用" : "No recent tool calls"} />
+              }>
+                <Text class="text-sm font-semibold text-foreground">{chinese() ? "近期工具调用" : "Recent tool calls"}</Text>
                 <Each of={recentTools()} key={(row) => row.key}>
-                  {(row) => <Button class={PANEL_CONTROL} onPress={() => inspectTool.set({ key: row().key })}>
-                    <Text>{row().display_name} · {toolStatus(row().status)}</Text>
-                  </Button>}
+                  {(row) => <PanelAction onPress={() => inspectTool.set({ key: row().key })}
+                    label={`${row().display_name} · ${toolStatus(row().status)}`} />}
                 </Each>
               </If>
             </View>

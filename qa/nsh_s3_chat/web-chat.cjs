@@ -144,6 +144,39 @@ async function verifyRestoration(page, context, frames, fixture, step, shot) {
   await page.getByText('Chat QA group', { exact: true }).first().waitFor();
   await page.screenshot({ path: shot('new-group') });
   step('roster_created_in_core', { team_id: result.team_id });
+
+  const beforeTeamRun = frames.length;
+  await page.getByPlaceholder('Message team', { exact: true }).fill('Measure team model usage');
+  await page.getByText('Send to team', { exact: true }).click();
+  await page.getByText(fixture.reply, { exact: true }).first().waitFor({ timeout: 30000 });
+  await page.getByText('Stop team reply', { exact: true }).waitFor({ state: 'hidden' });
+  assert.ok(sentMethods(frames, beforeTeamRun).includes('teams.chat.send'));
+  await page.evaluate(() => { location.hash = '#/dashboard/usage'; });
+  await page.getByText('Per-Team Token Usage', { exact: true }).waitFor();
+  await page.getByLabel('Team', { exact: true }).click();
+  await page.getByText('Chat QA group', { exact: true }).last().click();
+  await page.getByLabel('Usage scope', { exact: true }).click();
+  await page.getByText('Team runs', { exact: true }).click();
+
+  const teamReport = () => {
+    const query = frames.slice(beforeTeamRun).find(({ dir, frame }) => dir === 'sent' &&
+      frame?.method === 'teams.usage' && frame.params?.team_id === result.team_id && frame.params?.mode === 'team_runs');
+    return query ? frames.find(({ dir, frame }) => dir === 'received' && frame?.id === query.frame.id)?.frame : undefined;
+  };
+  await waitFor(teamReport, 10000, 'team usage report over Web v1');
+  const usage = teamReport()?.result;
+  assert.ok(usage?.total.call_count > 0, JSON.stringify(teamReport()));
+  const { total } = usage;
+  assert.equal(total.input_tokens, total.call_count * 100);
+  assert.equal(total.output_tokens, total.call_count * 12);
+  assert.equal(total.context_tokens, total.call_count * 112);
+  assert.equal(total.cost.unpriced_calls, total.call_count);
+  assert.equal(total.cost.usd, undefined);
+  assert.ok(usage.by_model.every((row) => row.provider === 'qa-s3' &&
+    row.dispatched_model === 'qa-s3-model' && row.reported_model === 'qa-s3-model'));
+  await page.getByText(/qa-s3.*qa-s3-model/).first().waitFor();
+  await page.screenshot({ path: shot('team-usage') });
+  step('team_usage_over_web', { team_id: result.team_id, calls: total.call_count, context_tokens: total.context_tokens });
 }
 
 async function run(fixturePath) {
@@ -285,6 +318,10 @@ async function run(fixturePath) {
       launcherElement, { timeout: 1500 }).then(() => true, () => false);
       await page.getByLabel(`Collapse Edit · ${fixture.file}`, { exact: true }).click();
       await page.getByText('Context', { exact: true }).click();
+      const tokens = fixture.desktop_turn_tokens;
+      const lastTurnUsage = new RegExp(`^(Last completed turn · ${tokens} tokens|最近完成的回合累计 · ${tokens} 个 token)$`);
+      await page.getByText(lastTurnUsage).waitFor();
+      step('desktop_turn_usage_replayed_over_web', { turn_tokens: tokens });
       if (fixture.continuity) {
         await page.getByText('No request measured yet.', { exact: true }).waitFor();
       } else {

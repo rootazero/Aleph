@@ -1,9 +1,5 @@
 import { horizontalSizeClass, Scroll, signal, Text, View } from "nsh";
-import { Checkbox } from "nsh/base";
-import { PanelAction, PanelInput } from "../shell/panelLook";
-import { modelSettingsCheck, modelSettingsIndicator } from "../shell/ModelSettingsLayout";
-import { SettingsGroup } from "../shell/SettingsControls";
-import { SettingsSelect } from "../shell/SettingsSelect";
+import { PanelAction, PanelCheck, PanelInput, PanelSection, PanelSelect, PanelStatus } from "../ui";
 import { type PanelSdk, RpcError } from "../shell/sdk";
 
 type ModelRef = { provider: string; model: string };
@@ -222,30 +218,30 @@ export function AgentSettings(props: {
   return <View class="flex-1 min-h-0 gap-2">
     <Scroll class="flex-1 min-h-0" scrollbar>
       <View class="gap-3">
-      <SettingsGroup title={label("身份信息", "Identity")}>
+      <PanelSection title={label("身份信息", "Identity")}>
         <Text class="text-sm text-muted-foreground">{label("智能体 ID", "Agent ID")}</Text>
         <PanelInput accessibilityLabel={label("智能体 ID", "Agent ID")} value={baseline().id} readonly selectTextOnFocus class="font-mono" />
         <View class={horizontalSizeClass() === "compact" ? "gap-2" : "flex-row gap-3"}>
           <View class="min-w-0 flex-1 gap-1">
-            <Text>{label("名称", "Agent name")}</Text>
+            <Text class="text-sm text-foreground">{label("名称", "Agent name")}</Text>
             <PanelInput accessibilityLabel={label("智能体名称", "Agent name")} placeholder={label("智能体名称", "Agent name")}
               value={name()} onChange={({ value }) => name.set(value)} readonly={locked()} />
           </View>
           <View class="min-w-0 flex-1 gap-1">
-            <Text>{label("表情", "Emoji")}</Text>
+            <Text class="text-sm text-foreground">{label("表情", "Emoji")}</Text>
             <PanelInput accessibilityLabel={label("智能体表情", "Agent emoji")} placeholder="🤖"
               value={emoji()} onChange={({ value }) => emoji.set(value)} readonly={locked()} />
           </View>
         </View>
-        <Text>{label("描述", "Description")}</Text>
+        <Text class="text-sm text-foreground">{label("描述", "Description")}</Text>
         <PanelInput accessibilityLabel={label("智能体描述", "Agent description")}
           placeholder={label("用一句话说明此智能体的职责", "Describe this Agent in a few words")}
           value={description()} onChange={({ value }) => description.set(value)} readonly={locked()}
           class="min-h-16" multiline submitBehavior="newline" autoCorrect={false} autoCapitalize="none" />
-      </SettingsGroup>
-        <SettingsGroup title={label("模型配置", "Model Configuration")}>
-          <Text>{label("主模型", "Primary model")}</Text>
-          <SettingsSelect label={label("主模型", "Primary model")} value={modelValue()}
+      </PanelSection>
+        <PanelSection title={label("模型配置", "Model Configuration")}>
+          <Text class="text-sm text-foreground">{label("主模型", "Primary model")}</Text>
+          <PanelSelect label={label("主模型", "Primary model")} value={modelValue()}
             placeholder={unavailableModel() && modelValue() !== "legacy" ? unavailableModel()! : defaultModel}
             items={[{ value: "default", title: defaultModel },
               ...(modelOptions() ?? []).map((option) => ({ value: modelKey(option.reference), title: option.label }))]}
@@ -263,8 +259,8 @@ export function AgentSettings(props: {
             <Text class="text-sm text-muted-foreground">{loading() ? label("正在加载已配置模型…", "Loading configured models…")
               : label("无法获取已配置模型。", "Configured models are unavailable.")}</Text>
           </If>
-        </SettingsGroup>
-        <SettingsGroup title={label("谁可以用此智能体发起运行", "Who can start runs as this Agent")}>
+        </PanelSection>
+        <PanelSection title={label("谁可以用此智能体发起运行", "Who can start runs as this Agent")}>
           <Text class="text-sm text-muted-foreground">{users().length === 0
             ? label("所有已认证用户", "All authenticated users")
             : label("仅名单内的已认证用户可以发起运行。", "Only authenticated users on this list can start runs.")}</Text>
@@ -276,29 +272,29 @@ export function AgentSettings(props: {
             {label("用户目录为空。使用 al users create <name> 创建用户。", "The user roster is empty. Use al users create <name> to create a user.")}
           </Text></If>
           <Each of={roster()} key={(user) => user.user_id}>
-            {(user) => <Checkbox class={modelSettingsCheck} indicatorClass={modelSettingsIndicator}
-              checked={users().includes(user().user_id)}
-              disabled={locked() || (!user().unknown && user().status !== "active" && !users().includes(user().user_id))}
-              accessibilityLabel={user().display_name} onChange={({ checked }) => {
-                const id = user().user_id;
-                users.update((current) => checked ? [...current.filter((value) => value !== id), id] : current.filter((value) => value !== id));
-              }}><Text class={user().unknown ? "text-muted-foreground" : "text-foreground"}>{user().unknown
-                ? label(`${user().user_id} · 用户目录中无此主体`, `${user().user_id} · Unknown principal`)
-                : `${user().display_name} (${user().user_id})${user().status === "active" ? "" : ` · ${user().status}`}`}</Text></Checkbox>}
+            {(user) => <View class="flex-row items-center gap-2">
+              <PanelCheck label={user().display_name} checked={users().includes(user().user_id)}
+                disabled={locked() || (!user().unknown && user().status !== "active" && !users().includes(user().user_id))}
+                change={(checked) => {
+                  const id = user().user_id;
+                  users.update((current) => checked ? [...current.filter((value) => value !== id), id] : current.filter((value) => value !== id));
+                }} />
+              <Text class="min-w-0 flex-1 truncate text-xs text-muted-foreground">{user().unknown
+                ? label("用户目录中无此主体", "Unknown principal")
+                : `(${user().user_id})${user().status === "active" ? "" : ` · ${user().status}`}`}</Text>
+            </View>}
           </Each>
-        </SettingsGroup>
+        </PanelSection>
       </View>
     </Scroll>
-    <If when={status()}>{(feedback) => <Text class={feedback().error ? "text-destructive" : "text-primary"}>{feedback().message}</Text>}</If>
+    <If when={status()}>{(feedback) => <PanelStatus error={feedback().error} message={feedback().message} />}</If>
     <View class="flex-row flex-wrap justify-end gap-2 border-t border-border pt-3">
       <PanelAction tone="primary" busy={props.state.saving()} onPress={() => void save()}
-        disabled={props.pending() || locked() || !Object.keys(patch()).length}>
-        <Text class="text-primary-foreground">{label("保存智能体设置", "Save Agent settings")}</Text>
-      </PanelAction>
+        disabled={props.pending() || locked() || !Object.keys(patch()).length}
+        label={label("保存智能体设置", "Save Agent settings")} />
       <If when={acknowledged()}>
-        <PanelAction disabled={props.pending() || props.state.saving()} onPress={() => void confirmReadBack()}>
-          <Text>{label("重试确认智能体设置", "Retry Agent settings confirmation")}</Text>
-        </PanelAction>
+        <PanelAction disabled={props.pending() || props.state.saving()} onPress={() => void confirmReadBack()}
+          label={label("重试确认智能体设置", "Retry Agent settings confirmation")} />
       </If>
     </View>
   </View>;

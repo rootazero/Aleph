@@ -1,6 +1,5 @@
 import { cleanup, effect, horizontalSizeClass, List, Scroll, signal, Text, View } from "nsh";
-import { Button, Input } from "nsh/base";
-import { NavigationRow } from "../shell/PanelChrome";
+import { NavigationRow, PanelAction, PanelDialog, PanelEmpty, PanelInput, PanelSection, PanelStatus } from "../ui";
 import type { SetWorkbenchSidebarContent } from "../shell/Shell";
 import { RpcError, HOST_UNAVAILABLE, type PanelSdk } from "../shell/sdk";
 import { newIdempotencyKey } from "./chatIdempotency";
@@ -358,7 +357,7 @@ export function Extensions(props: {
   }
 
   function change(entry: Extension, method: "extensions.toggle" | "extensions.uninstall") {
-    void performExtension(async () => {
+    return performExtension(async () => {
       notice.set(null);
       const params = method === "extensions.toggle" ? { id: entry.id, enabled: !entry.enabled } : { id: entry.id };
       const result = await props.sdk.invoke(method, params) as { ok: boolean };
@@ -394,7 +393,7 @@ export function Extensions(props: {
     const publish = props.setSidebarContent;
     if (!publish || !sidebarActive()) return;
     publish(() => <View role="navigation" accessibilityLabel={label("Extension catalog navigation", "扩展目录导航")} class="min-h-0 flex-1 gap-2 p-3">
-      <Button class="shrink-0" disabled={extensionsPending()} onPress={props.backToChat}><Text>{label("Back to Chat", "返回聊天")}</Text></Button>
+      <PanelAction tone="quiet" class="shrink-0 self-start" label={label("Back to Chat", "返回聊天")} disabled={extensionsPending()} onPress={props.backToChat} />
       <Scroll class="flex-1" scrollbar><View class="gap-1">{facets(true)}</View></Scroll>
     </View>);
     return () => publish(null);
@@ -404,36 +403,34 @@ export function Extensions(props: {
     <View class="flex-1 gap-3">
       <View class="flex-row flex-wrap items-center gap-2">
         <Text class="text-lg font-semibold text-foreground">Extensions</Text>
-        <Button disabled={extensionsPending() && providerBusy()} onPress={refresh}><Text>Refresh extensions</Text></Button>
+        <PanelAction label="Refresh extensions" disabled={extensionsPending() && providerBusy()} onPress={refresh} />
       </View>
-      <If when={error()}>{(message) => <Text class="text-destructive">{message()}</Text>}</If>
+      <If when={error()}>{(message) => <PanelStatus error message={message()} />}</If>
       <If when={notice()}>{(message) => <Text class="text-foreground">{message()}</Text>}</If>
       <If when={action()?.message}>{(message) => <Text class={action()?.phase === "failed" || action()?.phase === "unknown" ? "text-destructive" : "text-foreground"}>{message()}</Text>}</If>
-      <If when={extensionsPending() || providerBusy()}><Text class="text-muted-foreground">Working…</Text></If>
-      <If when={installedError()}>{(message) => <Text class="text-destructive">Installed extensions unavailable · {message()}</Text>}</If>
-      <If when={providerError()}>{(message) => <Text class="text-destructive">Provider status unavailable · {message()}</Text>}</If>
+      <If when={extensionsPending() || providerBusy()}><PanelStatus message="Working…" /></If>
+      <If when={installedError()}>{(message) => <PanelStatus error message={`Installed extensions unavailable · ${message()}`} />}</If>
+      <If when={providerError()}>{(message) => <PanelStatus error message={`Provider status unavailable · ${message()}`} />}</If>
       <If when={provider()}>
         {(status) => (
-          <View class="gap-2 rounded border border-border p-3">
-            <Text class="font-semibold text-foreground">MCP Provider</Text>
+          <PanelSection title="MCP Provider">
             <Text class="text-foreground">State · {status().state}</Text>
             <Text class="text-muted-foreground">Desired revision · {status().desired_revision ?? "—"}</Text>
             <Text class="text-muted-foreground">Actual revision · {status().actual_revision ?? "—"}</Text>
             <If when={status().error}>{(message) => <Text class="text-destructive">Provider error · {message()}</Text>}</If>
             <View class="flex-row flex-wrap gap-2">
-              <Button disabled={providerBusy() || providerWritesPaused()} accessibilityLabel={`${status().enabled ? "Disable" : "Enable"} MCP Provider`}
-                onPress={() => void updateProviderEnabled(!status().enabled)}>
-                <Text>{status().enabled ? "Disable" : "Enable"} Provider</Text>
-              </Button>
-              <Button disabled={providerBusy() || providerWritesPaused() || !status().enabled} accessibilityLabel="Start MCP Provider"
-                onPress={() => void controlProvider("mcp_config.provider_start")}><Text>Start Provider</Text></Button>
-              <Button disabled={providerBusy() || providerWritesPaused()} accessibilityLabel="Stop MCP Provider"
-                onPress={() => void controlProvider("mcp_config.provider_stop")}><Text>Stop Provider</Text></Button>
-              <Button disabled={providerBusy()} accessibilityLabel="Refresh MCP Provider status" onPress={() => void refreshProvider()}>
-                <Text>Refresh Provider status</Text>
-              </Button>
+              <PanelAction label={`${status().enabled ? "Disable" : "Enable"} Provider`}
+                accessibilityLabel={`${status().enabled ? "Disable" : "Enable"} MCP Provider`}
+                disabled={providerBusy() || providerWritesPaused()} onPress={() => void updateProviderEnabled(!status().enabled)} />
+              <PanelAction label="Start Provider" accessibilityLabel="Start MCP Provider"
+                disabled={providerBusy() || providerWritesPaused() || !status().enabled}
+                onPress={() => void controlProvider("mcp_config.provider_start")} />
+              <PanelAction label="Stop Provider" accessibilityLabel="Stop MCP Provider"
+                disabled={providerBusy() || providerWritesPaused()} onPress={() => void controlProvider("mcp_config.provider_stop")} />
+              <PanelAction tone="quiet" label="Refresh Provider status" accessibilityLabel="Refresh MCP Provider status"
+                disabled={providerBusy()} onPress={() => void refreshProvider()} />
             </View>
-          </View>
+          </PanelSection>
         )}
       </If>
       <If when={review()}>
@@ -451,23 +448,24 @@ export function Extensions(props: {
                 <View class="gap-1 pb-2">
                   <Text class="text-foreground">{field().schema?.title ?? field().name}{field().required ? " (required)" : ""}</Text>
                   <If when={field().schema?.description ?? field().secret?.purpose}>{(help) => <Text class="text-muted-foreground">{help()}</Text>}</If>
-                  <Input accessibilityLabel={`Extension value ${field().name}`} value={values()[field().name] ?? ""}
+                  <PanelInput accessibilityLabel={`Extension value ${field().name}`} value={values()[field().name] ?? ""}
                     masked={field().secret?.sensitive ?? false} disabled={extensionsPending()}
                     onChange={({ value }) => values.set({ ...values(), [field().name]: value })} />
                 </View>
               )}
             </List>
             <View class="flex-row flex-wrap gap-2">
-              <Button disabled={extensionsPending()} onPress={closeReview}><Text>Cancel installation</Text></Button>
-              <Button disabled={extensionsPending() || extensionWritesPaused()} onPress={install}><Text>{current().detail.disclosure.ack_required ? "Accept risk and install" : "Install extension"}</Text></Button>
+              <PanelAction label="Cancel installation" disabled={extensionsPending()} onPress={closeReview} />
+              <PanelAction tone="primary" label={current().detail.disclosure.ack_required ? "Accept risk and install" : "Install extension"}
+                disabled={extensionsPending() || extensionWritesPaused()} onPress={install} />
             </View>
           </View>
         )}
       </If>
       <If when={!review()}>
         <View class="flex-row flex-wrap gap-2">
-          <Button disabled={extensionsPending()} onPress={() => { showCatalog.set(false); remove.set(null); }}><Text>Installed extensions</Text></Button>
-          <Button disabled={extensionsPending()} onPress={() => openCatalog("all")}><Text>Browse catalog</Text></Button>
+          <PanelAction label="Installed extensions" disabled={extensionsPending()} onPress={() => { showCatalog.set(false); remove.set(null); }} />
+          <PanelAction label="Browse catalog" disabled={extensionsPending()} onPress={() => openCatalog("all")} />
         </View>
         <If when={props.backToChat && !sidebarActive()}>
           <Scroll horizontal scrollbar style={{ flexGrow: 0 }} accessibilityLabel={label("Extension catalog navigation", "扩展目录导航")}>
@@ -476,21 +474,20 @@ export function Extensions(props: {
         </If>
         <If when={showCatalog()}>
           <View class="flex-row gap-2">
-            <Input class="flex-1" accessibilityLabel="Search extension catalog" value={query()} onChange={({ value }) => query.set(value)} />
-            <Button disabled={extensionsPending()} onPress={() => void performExtension(readCatalog)}><Text>Search</Text></Button>
+            <PanelInput class="flex-1" accessibilityLabel="Search extension catalog" value={query()} onChange={({ value }) => query.set(value)} />
+            <PanelAction label="Search" disabled={extensionsPending()} onPress={() => void performExtension(readCatalog)} />
           </View>
-          <If when={catalogError()}>{(message) => <Text class="text-destructive">Extension catalog unavailable · {message()}</Text>}</If>
+          <If when={catalogError()}>{(message) => <PanelStatus error message={`Extension catalog unavailable · ${message()}`} />}</If>
           <List each={visibleCatalog()} keyExtractor={entry => entry.id} class="flex-1"
-            empty={<Text class="text-muted-foreground">No catalog matches</Text>}>
+            empty={<PanelEmpty text="No catalog matches" />}>
             {(entry) => (
               <View class="gap-1 pb-3">
                 <Text class="font-semibold text-foreground">{entry().name}</Text>
                 <Text class="text-muted-foreground">{entry().kind}{entry().source_label ? ` · ${entry().source_label}` : ""}</Text>
                 <If when={entry().description}>{(description) => <Text class="text-foreground">{description()}</Text>}</If>
                 <If when={!entry().installed} else={<Text class="text-muted-foreground">Installed</Text>}>
-                  <Button disabled={extensionsPending() || extensionWritesPaused()} accessibilityLabel={`Review extension ${entry().name}`} onPress={() => openReview(entry())}>
-                    <Text>Review installation</Text>
-                  </Button>
+                  <PanelAction class="self-start" label="Review installation" accessibilityLabel={`Review extension ${entry().name}`}
+                    disabled={extensionsPending() || extensionWritesPaused()} onPress={() => openReview(entry())} />
                 </If>
               </View>
             )}
@@ -498,29 +495,27 @@ export function Extensions(props: {
         </If>
         <If when={!showCatalog()}>
           <List each={installed()} keyExtractor={entry => entry.id} class="flex-1"
-            empty={<If when={!error() && !extensionsPending()}><Text class="text-muted-foreground">No installed extensions</Text></If>}>
+            empty={<If when={!error() && !extensionsPending()}><PanelEmpty text="No installed extensions" /></If>}>
             {(entry) => (
               <View class="gap-1 pb-3">
                 <Text class="font-semibold text-foreground">{entry().name}</Text>
                 <Text class="text-muted-foreground">{entry().enabled ? "Enabled" : "Disabled"}{entry().version ? ` · ${entry().version}` : ""}</Text>
                 <If when={entry().update_available}><Text class="text-muted-foreground">Update available</Text></If>
                 <View class="flex-row flex-wrap gap-2">
-                  <Button disabled={extensionsPending() || extensionWritesPaused()} accessibilityLabel={`${entry().enabled ? "Disable" : "Enable"} ${entry().name}`}
-                    onPress={() => change(entry(), "extensions.toggle")}><Text>{entry().enabled ? "Disable" : "Enable"}</Text></Button>
-                  <Button disabled={extensionsPending() || extensionWritesPaused()} accessibilityLabel={`Remove ${entry().name}`} onPress={() => remove.set(entry())}><Text>Remove</Text></Button>
+                  <PanelAction label={entry().enabled ? "Disable" : "Enable"} accessibilityLabel={`${entry().enabled ? "Disable" : "Enable"} ${entry().name}`}
+                    disabled={extensionsPending() || extensionWritesPaused()} onPress={() => void change(entry(), "extensions.toggle")} />
+                  <PanelAction tone="danger" label="Remove" accessibilityLabel={`Remove ${entry().name}`}
+                    disabled={extensionsPending() || extensionWritesPaused()} onPress={() => remove.set(entry())} />
                 </View>
               </View>
             )}
           </List>
           <If when={remove()}>
             {(entry) => (
-              <View class="gap-2">
-                <Text class="text-foreground">Remove {entry().name}?</Text>
-                <View class="flex-row gap-2">
-                  <Button disabled={extensionsPending()} onPress={() => remove.set(null)}><Text>Cancel removal</Text></Button>
-                  <Button disabled={extensionsPending() || extensionWritesPaused()} onPress={() => change(entry(), "extensions.uninstall")}><Text>Confirm removal</Text></Button>
-                </View>
-              </View>
+              <PanelDialog title={`Remove ${entry().name}?`}
+                confirm={{ label: "Confirm removal", tone: "danger", disabled: extensionsPending() || extensionWritesPaused(),
+                  run: () => change(entry(), "extensions.uninstall") }}
+                cancel={{ label: "Cancel removal", run: () => remove.set(null) }} />
             )}
           </If>
         </If>

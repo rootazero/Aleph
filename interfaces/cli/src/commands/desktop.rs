@@ -1,16 +1,18 @@
 //! Paired Desktop Capability requests and CLI receipts.
 
-use std::{ffi::OsString, io::Read, process::ExitCode};
+use std::{ffi::OsString, io::Read, path::Path, process::ExitCode};
 
 use aleph_client::{AlephClient, CliConfig, CliError, DeviceCredentialStore};
 use aleph_protocol::{
     desktop_bridge::methods::ax::AxMutation,
     desktop_capability::{
-        DesktopActRequest, DesktopCaptureTarget, DesktopCommandError, DesktopDelivery,
-        DesktopErrorCode, DesktopReceipt, DesktopReceiptState, DesktopRecovery, DesktopResponse,
+        DesktopActRequest, DesktopBatchPlan, DesktopBatchReceipt, DesktopBatchRequest,
+        DesktopCaptureTarget, DesktopCommandError, DesktopDelivery, DesktopErrorCode,
+        DesktopReceipt, DesktopReceiptState, DesktopRecovery, DesktopResponse,
         DesktopScreenshotRequest, DesktopSessionOpenRequest, DesktopSessionRequest,
-        DesktopSnapshotRequest, DesktopStatusRequest, DesktopVerifyRequest, ACT, MAX_VALUE_BYTES,
-        SCREENSHOT, SESSION_CLOSE, SESSION_OPEN, SNAPSHOT, STATUS, VERIFY, WINDOWS,
+        DesktopSnapshotRequest, DesktopStatusRequest, DesktopVerifyRequest, ACT, BATCH,
+        MAX_BATCH_BYTES, MAX_VALUE_BYTES, SCREENSHOT, SESSION_CLOSE, SESSION_OPEN, SNAPSHOT,
+        STATUS, VERIFY, WINDOWS,
     },
     jsonrpc::{AUTH_REQUIRED, INVALID_PARAMS, METHOD_NOT_FOUND, PERMISSION_DENIED},
 };
@@ -36,6 +38,7 @@ impl DesktopAction {
             Self::Windows { .. } => "windows",
             Self::Snapshot { .. } => "snapshot",
             Self::Act { .. } => "act",
+            Self::Batch { .. } => "batch",
             Self::Verify { .. } => "verify",
             Self::Screenshot { .. } => "screenshot",
         }
@@ -77,7 +80,9 @@ pub(crate) fn parse_error(args: &[OsString], error: &clap::Error) -> Option<Exit
     }
     let mut command = tail.filter(|arg| *arg != "--json");
     let name = match command.next().and_then(|arg| arg.to_str()) {
-        Some(name @ ("status" | "windows" | "snapshot" | "act" | "verify" | "screenshot")) => name,
+        Some(
+            name @ ("status" | "windows" | "snapshot" | "act" | "batch" | "verify" | "screenshot"),
+        ) => name,
         Some("session") => match command.next().and_then(|arg| arg.to_str()) {
             Some("open") => "session.open",
             Some("close") => "session.close",
@@ -238,6 +243,20 @@ impl Request {
                 prepared.action_ids = Some((request.session_id, request.request_id));
                 Ok(prepared)
             }
+            DesktopAction::Batch {
+                session,
+                request_id,
+                file,
+            } => {
+                let request = DesktopBatchRequest {
+                    session_id: session,
+                    request_id: request_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
+                    plan: read_batch_plan(&file)?,
+                };
+                let mut prepared = Self::new(BATCH, &request)?;
+                prepared.action_ids = Some((request.session_id, request.request_id));
+                Ok(prepared)
+            }
             DesktopAction::Verify {
                 session,
                 pid,
@@ -322,7 +341,9 @@ impl Request {
         let result = client.call(self.method, Some(self.params)).await;
         match result {
             Ok(response) => Ok(match self.action_ids {
-                Some((session_id, request_id)) => project_act(response, &session_id, &request_id),
+                Some((session_id, request_id)) => {
+                    project_write(self.method, response, &session_id, &request_id)
+                }
                 None => response,
             }),
             Err(err) => {
@@ -330,7 +351,7 @@ impl Request {
                     return Err(refusal);
                 }
                 if let Some((session_id, request_id)) = self.action_ids {
-                    return Ok(uncertain_action(&session_id, &request_id));
+                    return Ok(uncertain_write(self.method, &session_id, &request_id));
                 }
                 let code = if matches!(err, CliError::Rpc { .. }) {
                     DesktopErrorCode::OperationFailed
@@ -341,6 +362,37 @@ impl Request {
             }
         }
     }
+}
+
+fn read_batch_plan(path: &Path) -> Result<DesktopBatchPlan, DesktopCommandError> {
+    let read = |input: &mut dyn Read| {
+        let mut bytes = Vec::new();
+        input
+            .take(MAX_BATCH_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|err| invalid_input(format!("Could not read the batch plan ({err})")))?;
+        if bytes.len() > MAX_BATCH_BYTES {
+            return Err(invalid_input(format!(
+                "The batch plan exceeds {MAX_BATCH_BYTES} bytes"
+            )));
+        }
+        Ok(bytes)
+    };
+    let bytes = if path == Path::new("-") {
+        read(&mut std::io::stdin().lock())?
+    } else {
+        let mut file = std::fs::File::open(path)
+            .map_err(|err| invalid_input(format!("Could not open the batch plan ({err})")))?;
+        read(&mut file)?
+    };
+    let plan: DesktopBatchPlan = serde_json::from_slice(&bytes)
+        .map_err(|err| invalid_input(format!("Invalid batch plan ({err})")))?;
+    if !plan.valid() {
+        return Err(invalid_input(
+            "The batch plan needs 1–16 valid reference actions and an optional valid observation",
+        ));
+    }
+    Ok(plan)
 }
 
 fn read_value() -> Result<String, DesktopCommandError> {
@@ -383,52 +435,77 @@ fn rpc_refusal(err: &CliError) -> Option<DesktopCommandError> {
     Some(error(code, message, None))
 }
 
-fn project_act(
+fn project_write(
+    method: &str,
     mut response: DesktopResponse,
     session_id: &str,
     request_id: &str,
 ) -> DesktopResponse {
-    if response.error.is_some() {
+    if response.data.is_none() && response.error.is_some() {
         return response;
     }
-    let receipt = response
-        .data
-        .as_ref()
-        .and_then(|data| DesktopReceipt::deserialize(data).ok());
-    let Some(receipt) = receipt
-        .filter(|receipt| receipt.session_id == session_id && receipt.request_id == request_id)
+    let receipt = response.data.as_ref().and_then(|data| {
+        if method == BATCH {
+            let receipt = DesktopBatchReceipt::deserialize(data).ok()?;
+            Some((
+                receipt.session_id,
+                receipt.request_id,
+                receipt.state,
+                receipt.error,
+            ))
+        } else {
+            let receipt = DesktopReceipt::deserialize(data).ok()?;
+            Some((
+                receipt.session_id,
+                receipt.request_id,
+                receipt.state,
+                receipt.error,
+            ))
+        }
+    });
+    let Some((_, _, state, receipt_error)) =
+        receipt.filter(|(session, request, _, _)| session == session_id && request == request_id)
     else {
-        return uncertain_action(session_id, request_id);
+        return uncertain_write(method, session_id, request_id);
     };
-    response.error = receipt.error.or_else(|| match receipt.state {
+    response.error = response
+        .error
+        .or(receipt_error)
+        .or_else(|| write_state_error(method, state));
+    response
+}
+
+fn write_state_error(method: &str, state: DesktopReceiptState) -> Option<DesktopCommandError> {
+    let kind = if method == BATCH { "batch" } else { "action" };
+    match state {
         DesktopReceiptState::Succeeded => None,
         DesktopReceiptState::Pending => Some(error(
             DesktopErrorCode::ActionPending,
-            "The action is pending",
+            format!("The {kind} is pending"),
             Some(DesktopRecovery::LookupReceipt),
         )),
         DesktopReceiptState::Unknown => Some(error(
             DesktopErrorCode::DeliveryUnknown,
-            "The action outcome is unknown",
+            format!("The {kind} outcome is unknown"),
             Some(DesktopRecovery::LookupReceipt),
         )),
         DesktopReceiptState::Refused | DesktopReceiptState::Failed => Some(error(
             DesktopErrorCode::OperationFailed,
-            "The action did not succeed",
+            format!("The {kind} did not succeed"),
             None,
         )),
-    });
-    response
+    }
 }
 
-fn uncertain_action(session_id: &str, request_id: &str) -> DesktopResponse {
+fn uncertain_write(method: &str, session_id: &str, request_id: &str) -> DesktopResponse {
+    let kind = if method == BATCH { "batch" } else { "action" };
     DesktopResponse {
         data: Some(
             json!({"session_id": session_id, "request_id": request_id, "delivery": DesktopDelivery::Unknown}),
         ),
         error: Some(error(
             DesktopErrorCode::DeliveryUnknown,
-            "Could not obtain the action receipt from the Gateway",
+            format!("Could not obtain the {kind} receipt from the Gateway"),
             Some(DesktopRecovery::LookupReceipt),
         )),
     }
@@ -520,5 +597,6 @@ fn recovery_hint(recovery: DesktopRecovery) -> &'static str {
         DesktopRecovery::TakeSnapshot => "Take a new `aleph desktop snapshot` to refresh the reference.",
         DesktopRecovery::LookupReceipt => "Look up the receipt with `aleph desktop status --session ID --request-id ID`.",
         DesktopRecovery::VerifyState => "Use `aleph desktop verify` to establish the current state.",
+        DesktopRecovery::RepeatObservation => "Repeat the read with `aleph desktop snapshot` or `aleph desktop verify`.",
     }
 }

@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use futures::stream::{self, BoxStream, StreamExt};
 
-use crate::providers::adapter::StopReason;
+use crate::providers::adapter::{StopReason, UsageUpdate};
 use crate::providers::delta::ProviderDelta;
 
 use super::types::{ChatCompletionChunk, Delta, DeltaFunction, DeltaToolCall, StreamChoice, Usage};
@@ -112,7 +112,11 @@ pub fn provider_deltas_to_sse(
     let state = (
         deltas,
         ToolCallTracker::default(),
-        None::<Usage>,
+        // Presence-aware usage accumulator: a later observation replaces the
+        // fields it reports (an explicit zero included) and leaves the others
+        // alone, so a provider that splits its usage across frames keeps the
+        // whole picture.
+        None::<UsageUpdate>,
         false, // done_pending
         false, // terminated
     );
@@ -142,9 +146,9 @@ pub fn provider_deltas_to_sse(
                         None => {
                             // Stream ended. Flush usage (if any) then [DONE].
                             let frame = match (include_usage, usage_acc.take()) {
-                                (true, Some(u)) => format!(
+                                (true, Some(acc)) => format!(
                                     "{}{SSE_DONE}",
-                                    sse_data(&usage_chunk(&id, created, &model, u))
+                                    sse_data(&usage_chunk(&id, created, &model, wire_usage(&acc)))
                                 ),
                                 _ => SSE_DONE.to_string(),
                             };
@@ -263,15 +267,11 @@ pub fn provider_deltas_to_sse(
                                     continue;
                                 }
                                 ProviderDelta::Usage(u) => {
-                                    let converted = Usage {
-                                        prompt_tokens: u.input_tokens
-                                            + u.cache_read_tokens.unwrap_or(0),
-                                        completion_tokens: u.output_tokens,
-                                        total_tokens: u.input_tokens
-                                            + u.cache_read_tokens.unwrap_or(0)
-                                            + u.output_tokens,
-                                    };
-                                    usage_acc = Some(converted.clone());
+                                    let mut acc = usage_acc.take().unwrap_or_default();
+                                    acc.merge(UsageUpdate::from_legacy(&u));
+                                    usage_acc = Some(acc);
+                                    let converted =
+                                        wire_usage(usage_acc.as_ref().expect("usage accumulator"));
                                     // Trailing Usage: some OpenAI-compatible
                                     // vendors send usage AFTER the stop frame.
                                     // If the previous `Done` arm deferred
@@ -280,6 +280,24 @@ pub fn provider_deltas_to_sse(
                                     // `[DONE]` and terminate. Otherwise just
                                     // accumulate and let `Done` handle the
                                     // final emission order.
+                                    if done_pending {
+                                        let usage_frame =
+                                            sse_data(&usage_chunk(&id, created, &model, converted));
+                                        let frame = format!("{usage_frame}{SSE_DONE}");
+                                        return Some((
+                                            frame,
+                                            (deltas, tracker, usage_acc, false, true),
+                                        ));
+                                    }
+                                }
+                                ProviderDelta::UsageUpdate(u) => {
+                                    let mut acc = usage_acc.take().unwrap_or_default();
+                                    acc.merge(u);
+                                    usage_acc = Some(acc);
+                                    let converted =
+                                        wire_usage(usage_acc.as_ref().expect("usage accumulator"));
+                                    // Same trailing-usage handling as the
+                                    // legacy variant above.
                                     if done_pending {
                                         let usage_frame =
                                             sse_data(&usage_chunk(&id, created, &model, converted));
@@ -325,9 +343,12 @@ pub fn provider_deltas_to_sse(
                                         None,
                                     );
                                     let mut frame = sse_data(&chunk);
-                                    if let (true, Some(u)) = (include_usage, usage_acc.take()) {
+                                    if let (true, Some(acc)) = (include_usage, usage_acc.take()) {
                                         frame.push_str(&sse_data(&usage_chunk(
-                                            &id, created, &model, u,
+                                            &id,
+                                            created,
+                                            &model,
+                                            wire_usage(&acc),
                                         )));
                                     }
                                     // Defer `[DONE]` emission so a trailing
@@ -400,6 +421,21 @@ fn usage_chunk(id: &str, created: u64, model: &str, usage: Usage) -> ChatComplet
         model: model.to_string(),
         choices: vec![],
         usage: Some(usage),
+    }
+}
+
+/// Project the accumulated, presence-aware usage onto the OpenAI wire shape.
+///
+/// `completion_tokens` is the *total generated* count (reasoning included
+/// when the provider folds it into its output counter), matching what the
+/// provider itself reports on the wire.
+fn wire_usage(acc: &UsageUpdate) -> Usage {
+    let usage = acc.token_usage();
+    let prompt_tokens = usage.input_tokens + usage.cache_read_tokens.unwrap_or(0);
+    Usage {
+        prompt_tokens,
+        completion_tokens: usage.output_tokens,
+        total_tokens: prompt_tokens + usage.output_tokens,
     }
 }
 

@@ -1233,9 +1233,13 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         let next_scratchpad_completion = Arc::new(AtomicU64::new(1));
         let callback_state = Arc::new(StreamCallbackState::new(trace_task_id.and_then(
             |task_id| {
-                self.state_database
-                    .as_ref()
-                    .map(|db| Arc::new(TracePersistence::new(db.clone(), task_id)))
+                self.state_database.as_ref().map(|db| {
+                    let usage_run = crate::teams::usage_run::TeamUsageRun::for_run(
+                        run_id,
+                        &request.session_key,
+                    );
+                    Arc::new(TracePersistence::new(db.clone(), task_id).with_usage_run(usage_run))
+                })
             },
         )));
 

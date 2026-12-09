@@ -371,6 +371,7 @@ pub struct RunStartFacts {
     pub seq: EventSeq,
     pub run_id: String,
     pub project_root: Option<String>,
+    pub workspace_evidence: Option<crate::session::events::WorkspaceEvidence>,
     pub envelope: Option<RunEnvelopeSnapshot>,
     pub telecom_provenance: crate::gateway::telecom::persisted_marker::PersistedTelecomMarker,
 }
@@ -717,6 +718,7 @@ fn reduce_run_with_retirement(
             SessionEvent::RunStarted {
                 run_id: rid,
                 project_root,
+                workspace_evidence,
                 envelope,
                 telecom_provenance,
                 ..
@@ -727,6 +729,7 @@ fn reduce_run_with_retirement(
                     seq: record.seq,
                     run_id: rid.clone(),
                     project_root: project_root.clone(),
+                    workspace_evidence: workspace_evidence.clone(),
                     envelope: envelope.clone(),
                     telecom_provenance: telecom_provenance.clone(),
                 });
@@ -1221,6 +1224,7 @@ mod tests {
 
     fn started(run: &str) -> SessionEvent {
         SessionEvent::RunStarted {
+            workspace_evidence: None,
             run_id: run.to_string(),
             at: 1,
             project_root: None,
@@ -1232,6 +1236,7 @@ mod tests {
 
     fn started_with_project(run: &str, root: &str) -> SessionEvent {
         SessionEvent::RunStarted {
+            workspace_evidence: None,
             run_id: run.to_string(),
             at: 1,
             project_root: Some(root.to_string()),
@@ -1246,6 +1251,7 @@ mod tests {
         envelope: Option<crate::session::events::RunEnvelopeSnapshot>,
     ) -> SessionEvent {
         SessionEvent::RunStarted {
+            workspace_evidence: None,
             run_id: run.to_string(),
             at: 1,
             project_root: None,
@@ -1667,6 +1673,7 @@ mod tests {
             context_window: Some(2),
             total_tokens: Some(3),
             cost_usd: None,
+            cost_coverage: None,
             model: None,
             model_provider: None,
             at: 6,
@@ -2215,6 +2222,7 @@ mod tests {
         assert_eq!(
             r.open_run,
             Some(RunStartFacts {
+                workspace_evidence: None,
                 seq: 3,
                 run_id: "b".into(),
                 project_root: Some("/p".into()),

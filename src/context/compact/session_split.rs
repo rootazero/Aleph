@@ -191,6 +191,7 @@ pub async fn perform_session_split(
     // which the by-id reader pairs chronologically. A fresh id would leave
     // the harness's closer for the original id pointing at nothing.
     let compensating_opener = SessionEvent::RunStarted {
+        workspace_evidence: open_run.workspace_evidence.clone(),
         run_id: run_id.clone(),
         at,
         project_root: open_run.project_root.clone(),
@@ -235,6 +236,7 @@ pub async fn perform_session_split(
             .map(|record| record.event.clone()),
     );
     child_batch.push(SessionEvent::RunStarted {
+        workspace_evidence: open_run.workspace_evidence,
         run_id,
         at,
         // The parent's open run, verbatim. The in-memory `RunRequest` does
@@ -773,6 +775,7 @@ mod tests {
         SessionEventRecord {
             seq,
             event: SessionEvent::RunStarted {
+                workspace_evidence: None,
                 run_id: run_id.to_string(),
                 at: now_ms(),
                 project_root: Some(PARENT_ROOT.to_string()),

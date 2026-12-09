@@ -1,10 +1,10 @@
 import { cleanup, computed, effect, signal, Text, untracked, View } from "nsh";
-import { Button } from "nsh/base";
+import { PanelAction } from "../ui";
 import { AcpHarnessEditor, AcpSwitch, encodeHarness, harnessDraft, type Harness, type HarnessDraft, type HarnessMode } from "./AcpHarnessEditor";
 import { type CapabilitySettingsModel } from "./CapabilityActivation";
 import {
   AddProviderRow, ModelSettingsLayout, ProviderDetailEmpty, ProviderDirectoryRow, ProviderSectionTitle,
-  modelSettingsButton, type ModelSettingsPresentation,
+  type ModelSettingsPresentation,
 } from "./ModelSettingsLayout";
 import { newIdempotencyKey } from "../modules/chatIdempotency";
 import { HOST_UNAVAILABLE, RpcError, type PanelSdk } from "./sdk";
@@ -352,9 +352,8 @@ export function GatewayAcp(props: ModelSettingsPresentation & {
   const actions = () => <View class="gap-2">
     <If when={conflict()}><View class="gap-2">
       <Text class="text-sm text-destructive" accessibilityLiveRegion="polite">{t("This harness changed in Gateway. Review the current configuration before saving.", "Gateway 中的适配器配置已变更。请查看当前配置后再保存。")}</Text>
-      <Button class={`${modelSettingsButton} self-start`} disabled={busy() || loading()} onPress={() => openRow(selectedRow())}>
-        <Text>{t("Discard draft and load current configuration", "放弃草稿并加载当前配置")}</Text>
-      </Button>
+      <PanelAction class="self-start" disabled={busy() || loading()} onPress={() => openRow(selectedRow())}
+        label={t("Discard draft and load current configuration", "放弃草稿并加载当前配置")} />
     </View></If>
     <If when={uncertain()}><Text class="text-sm text-destructive" accessibilityLiveRegion="polite">
       {t("The write outcome is unknown. Refresh ACP settings before writing again.", "写入结果未知。请刷新 ACP 设置后再写入。")}
@@ -363,9 +362,8 @@ export function GatewayAcp(props: ModelSettingsPresentation & {
     <If when={error()}><Text class="text-sm text-destructive" accessibilityLiveRegion="polite">{error()}</Text></If>
     <If when={notice()}><Text class="text-sm text-muted-foreground" accessibilityLiveRegion="polite">{notice()}</Text></If>
   </View>;
-  const refreshButton = () => <Button class={`${modelSettingsButton} self-start`} disabled={busy() || loading()} onPress={refresh}>
-    <Text>{t("Refresh ACP settings", "刷新 ACP 设置")}</Text>
-  </Button>;
+  const refreshButton = () => <PanelAction class="self-start" disabled={busy() || loading()} onPress={refresh}
+    label={t("Refresh ACP settings", "刷新 ACP 设置")} />;
 
   return <ModelSettingsLayout chinese={props.chinese} wide={props.wide} page="acp"
     detailOpen={() => !!draft() || !!selectedRow()} onBack={() => openRow()} backDisabled={() => busy() || loading()} list={() => <>

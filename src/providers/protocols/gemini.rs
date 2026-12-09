@@ -17,7 +17,7 @@ pub struct GeminiProtocol {
 
 mod adapter;
 mod proto_impl;
-mod sse;
+pub(crate) mod sse;
 
 #[cfg(test)]
 mod tests;

@@ -33,6 +33,8 @@ pub use dispatcher::{DispatcherConfig, TeamDispatcher};
 pub use events::{EventLogStore, SqliteEventLogStore, TeamEventLogger};
 pub use notifier::TeamNotifier;
 pub use scoped::{task_team_reachable, team_visible, ScopedTeamStore};
+pub mod usage;
+pub(crate) mod usage_run;
 pub use snapshots::{
     capture_snapshot, restore_snapshot, CreateSnapshotOutput, RestoreDiff, SnapshotMeta,
     SqliteSnapshotStore, TeamSnapshotPayload,

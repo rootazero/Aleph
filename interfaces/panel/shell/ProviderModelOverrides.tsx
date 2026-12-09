@@ -1,8 +1,6 @@
 import { Text, View } from "nsh";
-import { Checkbox } from "nsh/base";
-import { ModelSettingsField, ProviderSectionTitle, modelSettingsCheck, modelSettingsIndicator } from "./ModelSettingsLayout";
-import { SettingsButton, SettingsRow } from "./SettingsControls";
-import { PANEL_CARD } from "./panelLook";
+import { PanelAction, PanelCheck, PanelRow, PanelSection } from "../ui";
+import { ModelSettingsField, ProviderSectionTitle } from "./ModelSettingsLayout";
 
 type Translate = (english: string, chinese: string) => string;
 type NumberInput = string | number;
@@ -73,12 +71,12 @@ export function ProviderModelOverrides(props: {
 
   return <View class="gap-3">
     <ProviderSectionTitle>{t("Per-Model Overrides", "逐模型覆盖")}</ProviderSectionTitle>
-    <Each of={props.rows} key={(_row, index) => index}>{(row, index) => <View class={`${PANEL_CARD} gap-3 p-3`}>
-      <SettingsRow>
+    <Each of={props.rows} key={(_row, index) => index}>{(row, index) => <PanelSection gap="gap-3">
+      <PanelRow>
         <Text class="flex-1 text-sm font-medium text-foreground">{t(`Model Override #${index() + 1}`, `模型覆盖 ${index() + 1}`)}</Text>
-        <SettingsButton label={t("Remove", "移除")} accessibilityLabel={t(`Remove model override ${index() + 1}`, `移除模型覆盖 ${index() + 1}`)}
+        <PanelAction tone="danger" label={t("Remove", "移除")} accessibilityLabel={t(`Remove model override ${index() + 1}`, `移除模型覆盖 ${index() + 1}`)}
           disabled={props.disabled} onPress={() => props.change(props.rows.filter((_row, position) => position !== index()))} />
-      </SettingsRow>
+      </PanelRow>
       <ModelSettingsField title={t("Model ID", "模型 ID")} value={row().id} disabled={props.disabled}
         onChange={({ value }) => update(index(), { id: value })} />
       <ModelSettingsField title={t("Display Name", "显示名称")} value={row().name ?? ""} disabled={props.disabled}
@@ -88,25 +86,19 @@ export function ProviderModelOverrides(props: {
       <Each of={limits} key={(field) => field[0]}>{(field) => <ModelSettingsField title={t(field()[1], field()[2])}
         value={String(row()[field()[0]] ?? "")} disabled={props.disabled}
         onChange={({ value }) => update(index(), { [field()[0]]: value })} />}</Each>
-      <SettingsRow>
-        <Checkbox class={modelSettingsCheck} indicatorClass={modelSettingsIndicator} checked={row().reasoning ?? false}
-          disabled={props.disabled} onChange={({ checked }) => update(index(), { reasoning: checked })}>
-          <Text>{t("Reasoning", "推理")}</Text>
-        </Checkbox>
-        <Checkbox class={modelSettingsCheck} indicatorClass={modelSettingsIndicator} checked={row().input?.text ?? true}
-          disabled={props.disabled} onChange={({ checked }) => update(index(), { input: { text: checked, image: row().input?.image ?? false } })}>
-          <Text>{t("Text Input", "文本输入")}</Text>
-        </Checkbox>
-        <Checkbox class={modelSettingsCheck} indicatorClass={modelSettingsIndicator} checked={row().input?.image ?? false}
-          disabled={props.disabled} onChange={({ checked }) => update(index(), { input: { text: row().input?.text ?? true, image: checked } })}>
-          <Text>{t("Image Input", "图像输入")}</Text>
-        </Checkbox>
-      </SettingsRow>
+      <PanelRow gap="gap-4">
+        <PanelCheck label={t("Reasoning", "推理")} checked={row().reasoning ?? false}
+          disabled={props.disabled} change={(checked) => update(index(), { reasoning: checked })} />
+        <PanelCheck label={t("Text Input", "文本输入")} checked={row().input?.text ?? true}
+          disabled={props.disabled} change={(checked) => update(index(), { input: { text: checked, image: row().input?.image ?? false } })} />
+        <PanelCheck label={t("Image Input", "图像输入")} checked={row().input?.image ?? false}
+          disabled={props.disabled} change={(checked) => update(index(), { input: { text: row().input?.text ?? true, image: checked } })} />
+      </PanelRow>
       <Each of={costs} key={(field) => field[0]}>{(field) => <ModelSettingsField title={t(field()[1], field()[2])}
         value={String(row().cost?.[field()[0]] ?? "")} disabled={props.disabled}
         onChange={({ value }) => update(index(), { cost: { ...row().cost, [field()[0]]: value } })} />}</Each>
-    </View>}</Each>
-    <SettingsButton label={t("Add Model Override", "添加模型覆盖")} class="self-start" disabled={props.disabled}
+    </PanelSection>}</Each>
+    <PanelAction label={t("Add Model Override", "添加模型覆盖")} class="self-start" disabled={props.disabled}
       onPress={() => props.change([...props.rows, { id: "" }])} />
   </View>;
 }

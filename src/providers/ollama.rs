@@ -90,6 +90,7 @@ struct GenerateOptions {
 #[derive(Debug, Deserialize)]
 struct ChatResponse {
     message: ChatMessage,
+    model: Option<String>,
     /// Why generation stopped (`"stop"`, `"length"`, …). Absent on older servers.
     #[serde(default)]
     done_reason: Option<String>,
@@ -446,6 +447,7 @@ impl AiProvider for OllamaProvider {
         let body = self.build_chat_body(&payload);
 
         Box::pin(async move {
+            crate::providers::attempt_usage::delegate_attempt();
             debug!(
                 model = %self.model,
                 endpoint = %self.endpoint,
@@ -483,12 +485,24 @@ impl AiProvider for OllamaProvider {
                 return Err(self.handle_error(response).await);
             }
 
-            let chat_response: ChatResponse = response.json().await.map_err(|e| {
+            let mut chat_response: ChatResponse = response.json().await.map_err(|e| {
                 error!(error = %e, "Failed to parse Ollama response");
                 AlephError::provider(format!("Failed to parse Ollama response: {e}"))
             })?;
 
+            let reported_model = chat_response
+                .model
+                .take()
+                .filter(|model| !model.trim().is_empty());
             let provider_response = self.build_provider_response(chat_response);
+            if let Some(usage) = &provider_response.usage {
+                crate::providers::attempt_usage::observe_usage(
+                    &self.name,
+                    body.get("model").and_then(|model| model.as_str()),
+                    reported_model,
+                    usage,
+                );
+            }
 
             info!(
                 model = %self.model,
