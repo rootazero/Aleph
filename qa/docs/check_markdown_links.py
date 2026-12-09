@@ -35,7 +35,6 @@ def strip_inline_code(line: str) -> str:
 
 
 def classify_target(root: Path, source: Path, target: str) -> str:
-    target = target.strip().split(None, 1)[0].strip("<>")
     if not target:
         return "placeholder"
     if target.startswith(PROTOCOLS):
@@ -77,7 +76,8 @@ def scan(root: Path) -> list[Link]:
                     for match in LINK.finditer(code)
                 )
             for match in LINK.finditer(strip_inline_code(line)):
-                target = match.group(1).strip().split(None, 1)[0].strip("<>")
+                parts = match.group(1).split(None, 1)
+                target = parts[0].strip("<>") if parts else ""
                 links.append(Link(source, number, target, classify_target(root, source, target)))
     return links
 
@@ -89,7 +89,7 @@ def self_test() -> None:
     source = root / "docs/source.md"
     source.write_text(
         "[valid](target.md) [external](https://example.com) [private](~/.cache/x) "
-        "[placeholder](url)\n"
+        "[placeholder](url) [blank target]( )\n"
         "`[inline](missing.md)`\n"
         "```md\n[code](missing.md)\n```\n"
         "[missing](missing.md)\n",
@@ -102,7 +102,7 @@ def self_test() -> None:
             "valid": 1,
             "external_or_protocol": 1,
             "absolute_or_private": 1,
-            "placeholder": 1,
+            "placeholder": 2,
             "code_or_example": 2,
             "missing_repository_targets": 1,
         }

@@ -29,8 +29,13 @@ impl Provider {
         Self::start_with_stderr(Stdio::inherit()).await
     }
 
-    async fn start_with_stderr(stderr: Stdio) -> Self {
+    fn spawn(stderr: Stdio, observations: Option<&str>) -> Self {
         let mut command = Command::new(env!("CARGO_BIN_EXE_aleph-sandbox-provider"));
+        if let Some(version) = observations {
+            command.env("ALEPH_SANDBOX_OBSERVATIONS", version);
+        } else {
+            command.env_remove("ALEPH_SANDBOX_OBSERVATIONS");
+        }
         command
             .args(["serve", &GENERATION.to_string()])
             .stdin(Stdio::piped())
@@ -55,15 +60,19 @@ impl Provider {
         drop(inherited);
         let output = child.stdout.take().unwrap();
         let input = child.stdin.take().unwrap();
-        let mut provider = Self {
+        Self {
             child,
             input,
             output,
             #[cfg(target_os = "linux")]
             _descriptors: descriptors,
-        };
+        }
+    }
+
+    async fn start_with_stderr(stderr: Stdio) -> Self {
+        let mut provider = Self::spawn(stderr, None);
         assert!(matches!(provider.event().await,
-            SandboxEvent::Hello { provider, protocol, generation: GENERATION, modes }
+            SandboxEvent::Hello { provider, protocol, generation: GENERATION, modes, observations: None }
             if provider == aleph_sandbox_provider_ipc::PROVIDER_ID
                 && protocol == aleph_sandbox_provider_ipc::PROTOCOL_VERSION
                 && modes == aleph_sandbox_provider_ipc::execution_modes()));
@@ -76,7 +85,8 @@ impl Provider {
         assert!(matches!(
             provider.event().await,
             SandboxEvent::Configured {
-                generation: GENERATION
+                generation: GENERATION,
+                native: None,
             }
         ));
         provider
@@ -90,6 +100,14 @@ impl Provider {
     }
 
     async fn event(&mut self) -> SandboxEvent {
+        timeout(LIMIT, read_frame(&mut self.output))
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+    }
+
+    async fn event_json(&mut self) -> serde_json::Value {
         timeout(LIMIT, read_frame(&mut self.output))
             .await
             .unwrap()
@@ -137,6 +155,195 @@ fn plan(mode: ExecutionMode, root: &Path) -> ExecutionPlan {
         max_output_bytes: 4096,
         live_output: true,
     }
+}
+
+#[tokio::test]
+async fn legacy_wire_shape_is_unchanged() {
+    let mut provider = Provider::spawn(Stdio::inherit(), None);
+    let hello = provider.event_json().await;
+    assert_eq!(
+        hello,
+        serde_json::json!({
+            "event": "hello",
+            "provider": "aleph-sandbox-provider",
+            "protocol": 1,
+            "generation": GENERATION,
+            "modes": aleph_sandbox_provider_ipc::execution_modes(),
+        })
+    );
+    provider
+        .send(SandboxRequest::Configure {
+            generation: GENERATION,
+            config: Default::default(),
+        })
+        .await;
+    assert_eq!(
+        provider.event_json().await,
+        serde_json::json!({"event": "configured", "generation": GENERATION})
+    );
+    provider.stop().await;
+}
+
+#[tokio::test]
+async fn opted_in_provider_sends_native_preflight() {
+    let mut provider = Provider::spawn(Stdio::inherit(), Some("1"));
+    let hello = provider.event_json().await;
+    assert_eq!(hello["observations"], "v1");
+    provider
+        .send(SandboxRequest::Configure {
+            generation: GENERATION,
+            config: Default::default(),
+        })
+        .await;
+    let configured = provider.event_json().await;
+    assert_eq!(configured["generation"], GENERATION);
+    assert_eq!(
+        configured["native"]["platform"],
+        aleph_sandbox_provider_ipc::platform::sandbox_platform()
+    );
+    assert_eq!(
+        configured["native"]["modes"].as_array().unwrap().len(),
+        aleph_sandbox_provider_ipc::execution_modes().len()
+    );
+    provider.stop().await;
+}
+
+#[cfg(target_os = "linux")]
+async fn linux_foreground(
+    config: aleph_sandbox_provider_ipc::config::NativeSandboxConfig,
+    observations: Option<&str>,
+    proxied: bool,
+) -> (serde_json::Value, aleph_sandbox_provider_ipc::Completion) {
+    let root = tempfile::tempdir().unwrap();
+    let mut provider = Provider::spawn(Stdio::inherit(), observations);
+    assert!(matches!(provider.event().await, SandboxEvent::Hello { .. }));
+    provider
+        .send(SandboxRequest::Configure {
+            generation: GENERATION,
+            config,
+        })
+        .await;
+    let configured = provider.event_json().await;
+    let mut request = plan(ExecutionMode::Foreground, root.path());
+    request.program = "/usr/bin/true".into();
+    let _listener = if proxied {
+        use aleph_sandbox_provider_ipc::{
+            capabilities::NetworkPolicy,
+            proxy::{ProxyRouteSpec, PROXY_ROUTE_SPEC_ENV},
+        };
+        let uds_path = root.path().join("proxy.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&uds_path).unwrap();
+        request.capabilities.network = NetworkPolicy::AllowHosts {
+            hosts: vec!["127.0.0.1".into()],
+        };
+        request.env.insert(
+            PROXY_ROUTE_SPEC_ENV.into(),
+            ProxyRouteSpec {
+                uds_path,
+                env_keys: vec!["HTTP_PROXY".into()],
+            }
+            .to_env_json()
+            .unwrap(),
+        );
+        request.program = "/usr/bin/sh".into();
+        request.args = vec![
+            "-c".into(),
+            r#"case "$HTTP_PROXY" in http://127.0.0.1:*) exit 0;; *) exit 1;; esac"#.into(),
+        ];
+        Some(listener)
+    } else {
+        None
+    };
+    let id = ExecutionId {
+        generation: GENERATION,
+        sequence: 1,
+    };
+    provider
+        .send(SandboxRequest::Execute {
+            id,
+            plan: Box::new(request),
+        })
+        .await;
+    let completion = loop {
+        match provider.event().await {
+            SandboxEvent::Finished {
+                id: received,
+                completion,
+            } => {
+                assert_eq!(received, id);
+                break completion;
+            }
+            SandboxEvent::Output { stream, .. } | SandboxEvent::LiveOutput { stream, .. } => {
+                provider
+                    .send(SandboxRequest::OutputCredit { id, stream })
+                    .await;
+            }
+            _ => {}
+        }
+    };
+    provider.stop().await;
+    (configured, completion)
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "requires native bubblewrap and Landlock"]
+async fn linux_native_completion_uses_the_private_init_receipt() {
+    use aleph_sandbox_provider_ipc::{
+        config::NativeSandboxConfig, LandlockState, NativeExecutionEvidence,
+    };
+
+    for (observations, require_landlock, proxied) in [
+        (None, false, false),
+        (Some("1"), false, false),
+        (Some("1"), true, false),
+        (Some("1"), true, true),
+    ] {
+        let mut config = NativeSandboxConfig::default();
+        config.linux.require_landlock = require_landlock;
+        let (configured, completed) = linux_foreground(config, observations, proxied).await;
+        assert_eq!(completed.exit_code, Some(0), "{completed:?}");
+        assert!(completed.spawned && completed.reaped, "{completed:?}");
+        if observations.is_some() {
+            assert!(
+                matches!(
+                    completed.native,
+                    Some(NativeExecutionEvidence::LinuxLandlock(
+                        LandlockState::Full | LandlockState::Partial
+                    ))
+                ),
+                "{completed:?}"
+            );
+        } else {
+            assert!(completed.native.is_none(), "{completed:?}");
+        }
+        eprintln!(
+            "require_landlock={require_landlock} proxied={proxied} preflight={configured} completion={completed:?}"
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "requires native bubblewrap to reach configured policy validation"]
+async fn linux_configured_policy_refuses_without_a_process() {
+    let config = aleph_sandbox_provider_ipc::config::NativeSandboxConfig {
+        deny_read_globs: vec!["**/.sandbox-fixture".into()],
+        ..Default::default()
+    };
+    let (configured, completed) = linux_foreground(config, Some("1"), false).await;
+    let modes = configured["native"]["modes"].as_array().unwrap();
+    let blocked = serde_json::json!({"state": "blocked", "reason": "deny_read_globs"});
+    assert!(modes.iter().all(|mode| mode["outcome"] == blocked));
+    assert!(matches!(
+        &completed.error,
+        Some(ExecutionFailure::UnsupportedPolicy { feature, .. }) if feature == "deny_read_globs"
+    ));
+    assert!(
+        !completed.spawned && !completed.reaped && completed.native.is_none(),
+        "{completed:?}"
+    );
+    eprintln!("preflight={configured} completion={completed:?}");
 }
 
 #[cfg(any(target_os = "windows", target_os = "linux"))]
@@ -211,7 +418,27 @@ async fn parent_disconnect_exits_provider() {
 #[tokio::test]
 async fn windows_native_output_remains_separate_until_both_eofs() {
     let root = tempfile::tempdir().unwrap();
-    let mut provider = Provider::start().await;
+    let mut provider = Provider::spawn(Stdio::inherit(), Some("1"));
+    assert!(matches!(
+        provider.event().await,
+        SandboxEvent::Hello {
+            observations: Some(_),
+            ..
+        }
+    ));
+    provider
+        .send(SandboxRequest::Configure {
+            generation: GENERATION,
+            config: Default::default(),
+        })
+        .await;
+    assert!(matches!(
+        provider.event().await,
+        SandboxEvent::Configured {
+            native: Some(_),
+            ..
+        }
+    ));
     let id = ExecutionId {
         generation: GENERATION,
         sequence: 1,
@@ -275,6 +502,7 @@ async fn windows_native_output_remains_separate_until_both_eofs() {
                 assert_eq!(eof, [true; 2]);
                 assert!(completion.reaped && !completion.stopped, "{completion:?}");
                 assert_eq!(completion.exit_code, Some(0), "{completion:?}, {bytes:?}");
+                assert_eq!(completion.native, Some(aleph_sandbox_provider_ipc::NativeExecutionEvidence::WindowsLauncherJobAssigned));
                 break;
             }
             event => panic!("unexpected native execution event: {event:?}"),
