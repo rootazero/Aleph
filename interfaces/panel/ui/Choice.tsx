@@ -1,5 +1,5 @@
-import { signal, Text, View } from "nsh";
-import { Checkbox, Slider, Switch } from "nsh/base";
+import { signal, Text, View, type JSX } from "nsh";
+import { Checkbox, Radio, RadioGroup, Slider, Switch, type Axis } from "nsh/base";
 import { controlSize, PanelAction } from "./Button";
 import { springTransition } from "./motion";
 
@@ -14,6 +14,8 @@ type BooleanControl = {
   class?: string;
   /** Why the control is locked or what it does, read by screen readers. */
   hint?: string;
+  /** One line under the label that explains the choice (shown, and read after it). */
+  description?: string;
   /**
    * Applies the new value. A returned promise is a write in flight: the
    * control shows the new value at once (optimistic update) and, when the
@@ -44,15 +46,61 @@ function optimistic(props: BooleanControl) {
 }
 
 const row = () => `${controlSize()} flex-row items-center gap-2 disabled:opacity-40`;
+/** With a description the indicator sits on the label's first line, not the middle of two. */
+const rowWithDescription = () => `${controlSize()} flex-row items-start gap-2 py-1 disabled:opacity-40`;
+
+/** The label, and the description under it when there is one. */
+function ChoiceLabel(props: { label: string; description?: string }) {
+  return <View class="min-w-0 flex-1 gap-0.5">
+    <Text class="text-sm text-foreground">{props.label}</Text>
+    <If when={props.description}><Text class="text-xs text-muted-foreground">{props.description}</Text></If>
+  </View>;
+}
 
 /** A box to tick: a choice that takes effect when the form is saved. */
 export function PanelCheck(props: BooleanControl) {
   const value = optimistic(props);
-  return <Checkbox accessibilityLabel={props.label} checked={value.shown()} disabled={props.disabled}
-    onChange={({ checked }) => value.change(checked === true)} class={`${row()} ${props.class ?? ""}`}
-    indicatorClass={`size-3.5 shrink-0 rounded-[3px] border border-input bg-background transition ${springTransition("snap")} checked:border-primary checked:bg-primary`}>
-    <Text class="text-sm text-foreground">{props.label}</Text>
+  return <Checkbox accessibilityLabel={props.label} accessibilityHint={props.hint} checked={value.shown()} disabled={props.disabled}
+    onChange={({ checked }) => value.change(checked === true)}
+    class={`${props.description ? rowWithDescription() : row()} ${props.class ?? ""}`}
+    indicatorClass={`size-3.5 shrink-0 rounded-[3px] border border-input bg-background transition ${springTransition("snap")} checked:border-primary checked:bg-primary ${props.description ? "mt-0.5" : ""}`}>
+    <ChoiceLabel label={props.label} description={props.description} />
   </Checkbox>;
+}
+
+/**
+ * A set the user picks exactly one of, where each option needs its own line
+ * (a description, a per-option lock). Arrow keys move along `axis`; Tab
+ * enters at the checked option. For a few short names use `PanelSegmented`.
+ */
+export function PanelRadioGroup(props: { label: string; axis?: Axis; class?: string; children: JSX.Element }) {
+  const axis = () => props.axis ?? "vertical";
+  return <RadioGroup accessibilityLabel={props.label} axis={axis()}
+    class={`${axis() === "horizontal" ? "flex-row flex-wrap gap-1.5" : "gap-0.5"} ${props.class ?? ""}`}>
+    {props.children}
+  </RadioGroup>;
+}
+
+/** One option of a `PanelRadioGroup`: a dot that springs in, the label, an optional description. */
+export function PanelRadio(props: {
+  label: string;
+  /** What screen readers say when the visible label is not enough (`Alert via Webhook`). */
+  accessibilityLabel?: string;
+  description?: string;
+  checked: boolean;
+  disabled?: boolean;
+  class?: string;
+  choose(): void;
+}) {
+  return <Radio accessibilityLabel={props.accessibilityLabel ?? props.label} checked={props.checked} disabled={props.disabled}
+    hitSlop={4} onChange={({ checked }) => { if (checked) props.choose(); }}
+    class={`group ${props.description ? rowWithDescription() : row()} rounded-(--radius) px-1.5 hover:bg-muted focus-visible:bg-muted ${props.class ?? ""}`}>
+    <View accessibilityElementsHidden
+      class={`size-3.5 shrink-0 items-center justify-center rounded-full border border-input bg-background transition ${springTransition("snap")} group-checked:border-primary ${props.description ? "mt-0.5" : ""}`}>
+      <View class={`size-1.5 scale-0 rounded-full bg-primary transition ${springTransition("snap")} group-checked:scale-100`} />
+    </View>
+    <ChoiceLabel label={props.label} description={props.description} />
+  </Radio>;
 }
 
 /** A switch: on or off, taking effect at once (no Save). */

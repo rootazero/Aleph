@@ -17,11 +17,12 @@ export function PanelHeading(props: { level: 1 | 2; children: string }) {
 }
 
 /**
- * Small uppercase metadata: counts, timestamps, token totals, states.
- * `numeric` sets tabular figures, so changing digits do not shift the line.
+ * Small metadata: counts, timestamps, token totals, states. The text is shown
+ * as written (units such as `ms` keep their case). `numeric` sets monospaced
+ * tabular figures, so changing digits do not shift the line.
  */
 export function PanelMeta(props: { children: string | (() => string); numeric?: boolean }) {
-  return <Text class={`text-2xs font-mono uppercase tracking-wider text-muted-foreground ${props.numeric ? "tabular-nums" : ""}`}>
+  return <Text class={`text-2xs text-muted-foreground ${props.numeric ? "font-mono tabular-nums" : ""}`}>
     {props.children}
   </Text>;
 }

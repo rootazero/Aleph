@@ -1,5 +1,5 @@
 import { Text, View, type JSX } from "nsh";
-import { Input, Select, type InputProps } from "nsh/base";
+import { DatePicker, Input, Select, type DatePickerProps, type InputProps } from "nsh/base";
 import { controlSize } from "./Button";
 import { springTransition } from "./motion";
 import { PANEL_POPOVER, touchLayout } from "./Surface";
@@ -11,17 +11,13 @@ export const PANEL_FIELD = `rounded-(--radius) border border-input bg-background
 
 export const panelInputClass = () => `${PANEL_FIELD} ${controlSize()} min-w-0 disabled:opacity-40`;
 
-type FieldProps = Pick<InputProps, "accessibilityLabel" | "autoComplete" | "class" | "disabled" | "keyboardType" | "masked" |
-  "multiline" | "onChange" | "onSubmit" | "placeholder" | "readonly" | "value" |
-  "selectTextOnFocus" | "submitBehavior" | "autoCorrect" | "autoCapitalize">;
-
-export function PanelInput(props: FieldProps) {
-  return <Input class={`${panelInputClass()} ${props.class ?? ""}`} accessibilityLabel={props.accessibilityLabel}
-    autoComplete={props.autoComplete} disabled={props.disabled} keyboardType={props.keyboardType}
-    masked={props.masked} multiline={props.multiline}
-    onChange={props.onChange} onSubmit={props.onSubmit} placeholder={props.placeholder}
-    readonly={props.readonly} value={props.value} selectTextOnFocus={props.selectTextOnFocus}
-    submitBehavior={props.submitBehavior} autoCorrect={props.autoCorrect} autoCapitalize={props.autoCapitalize} />;
+/**
+ * A text field in the kit's look. Every `Input` prop passes through (refs,
+ * focus, key and composition events, layout), so no page needs a raw
+ * `Input` for behaviour; only the look is fixed, `class` adds to it.
+ */
+export function PanelInput(props: InputProps) {
+  return <Input {...props} class={`${panelInputClass()} ${props.class ?? ""}`} />;
 }
 
 export function PanelSelect(props: {
@@ -41,6 +37,33 @@ export function PanelSelect(props: {
     </View>}
     popupClass={`p-1 ${PANEL_POPOVER}`}
     itemClass={`${controlSize()} rounded-(--radius) px-2 py-1 text-sm text-popover-foreground focus:bg-muted selected:bg-muted`} />;
+}
+
+type DatePickerBehaviour = Pick<DatePickerProps, "accessibilityLabel" | "disabled" | "value" | "onChange" |
+  "timePrecision" | "hourCycle" | "timeAccessibilityLabel" | "timeLabel" | "disabledMatcher" | "yearRange">;
+
+/**
+ * A date (and optional time) picked from a calendar on the floating surface.
+ * The trigger is a field-shaped button showing `caption` (the chosen value,
+ * or what to pick) in tabular figures; the calendar grows out of it.
+ * Behaviour props pass through; the look is the kit's.
+ */
+export function PanelDatePicker(props: DatePickerBehaviour & { caption: string; class?: string }) {
+  return <DatePicker accessibilityLabel={props.accessibilityLabel} disabled={props.disabled} value={props.value}
+    onChange={props.onChange} timePrecision={props.timePrecision} hourCycle={props.hourCycle}
+    timeAccessibilityLabel={props.timeAccessibilityLabel} timeLabel={props.timeLabel}
+    disabledMatcher={props.disabledMatcher} yearRange={props.yearRange}
+    placement="bottom" align="start" offset={4} margin={4}
+    popupClass={`${PANEL_POPOVER} origin-top-left p-3 transition ${springTransition("glide")}`}
+    popupStartingClass="opacity-0 scale-95"
+    headerClass="mb-1 flex-row items-center justify-between" rowClass="flex-row justify-between"
+    itemClass={`${touchLayout() ? "size-10" : "size-7"} items-center justify-center rounded-(--radius) text-xs tabular-nums text-foreground hover:bg-muted selected:bg-primary selected:text-primary-foreground disabled:opacity-40`}
+    timeClass="mt-2 flex-row items-center gap-2"
+    timeFieldClass={`flex-row items-center ${panelInputClass()}`} segmentClass="rounded-sm text-sm tabular-nums focus:bg-accent"
+    trigger={<View class={`flex-row items-center justify-between gap-2 hover:bg-muted ${panelInputClass()} ${props.class ?? ""}`}>
+      <Text class="text-sm tabular-nums text-foreground">{props.caption}</Text>
+      <View accessibilityElementsHidden={true}><Text class="text-xs text-muted-foreground">▾</Text></View>
+    </View>} />;
 }
 
 /**

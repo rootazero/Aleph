@@ -4,6 +4,10 @@
 //! `style_allowlist.txt` (no line means 0): a new hand-written style fails,
 //! and so does a migration that forgets to lower the allowlist, which keeps
 //! the list an exact record of what is left to move.
+//!
+//! A match that is not a look at all (an invisible key-capture field) is
+//! exempted where it stands: the line above it says
+//! `// style-guard-exempt <rule>: <why>`, and the reason is required.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -12,6 +16,9 @@ use std::path::{Path, PathBuf};
 use regex::Regex;
 
 const ALLOWLIST: &str = "tests/style_allowlist.txt";
+const EXEMPT_MARK: &str = "style-guard-exempt ";
+/// A reason short enough to be a placeholder (`ok`, `todo`) is no reason.
+const MIN_REASON_CHARS: usize = 12;
 
 /// `(rule, pattern)`: what each rule counts in a page's source.
 const RULES: &[(&str, &str)] = &[
@@ -82,14 +89,31 @@ fn measure(root: &Path) -> BTreeMap<String, usize> {
     for path in page_sources(root) {
         let text = fs::read_to_string(&path).expect("read a Panel source");
         let relative = path.strip_prefix(root).expect("a path under the Panel").to_string_lossy().replace('\\', "/");
+        let line_starts: Vec<usize> = std::iter::once(0)
+            .chain(text.match_indices('\n').map(|(index, _)| index + 1))
+            .collect();
+        let lines: Vec<&str> = text.lines().collect();
         for (name, pattern) in &rules {
-            let found = pattern.find_iter(&text).count();
+            let found = pattern
+                .find_iter(&text)
+                .filter(|found| {
+                    let line = line_starts.partition_point(|start| *start <= found.start()) - 1;
+                    line == 0 || exemption(lines[line - 1], name).is_none()
+                })
+                .count();
             if found > 0 {
                 counts.insert(format!("{name} {relative}"), found);
             }
         }
     }
     counts
+}
+
+/// The reason a `// style-guard-exempt <rule>: <why>` line gives for `rule`.
+fn exemption<'a>(line: &'a str, rule: &str) -> Option<&'a str> {
+    let (_, mark) = line.split_once(EXEMPT_MARK)?;
+    let (marked_rule, reason) = mark.split_once(':')?;
+    (marked_rule.trim() == rule).then(|| reason.trim())
 }
 
 fn allowlist(root: &Path) -> BTreeMap<String, usize> {
@@ -123,6 +147,27 @@ fn pages_use_the_control_kit() {
         })
         .collect();
     assert!(mismatches.is_empty(), "style guard:\n{}", mismatches.join("\n"));
+}
+
+#[test]
+fn exemptions_name_a_rule_and_a_reason() {
+    let root = panel_root();
+    let mut bad = Vec::new();
+    for path in page_sources(&root) {
+        let text = fs::read_to_string(&path).expect("read a Panel source");
+        for (number, line) in text.lines().enumerate() {
+            if !line.contains(EXEMPT_MARK) {
+                continue;
+            }
+            let known = RULES.iter().any(|(rule, _)| {
+                exemption(line, rule).is_some_and(|reason| reason.chars().count() >= MIN_REASON_CHARS)
+            });
+            if !known {
+                bad.push(format!("{}:{}: {}", path.display(), number + 1, line.trim()));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "an exemption needs a known rule and a reason:\n{}", bad.join("\n"));
 }
 
 /// Prints the allowlist for the current sources:
