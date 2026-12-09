@@ -1297,6 +1297,65 @@ test("Dashboard team usage follows the selected team and clears withdrawn rows",
   expect(rpcParams(app, "teams.usage").map((params) => params.team_id)).toEqual(["one", "two"]);
 });
 
+test("Dashboard team runs uses Core totals and ignores an out-of-order time filter", async () => {
+  const counts = { call_count: 2, input_tokens: 50, output_tokens: 30, cache_read_tokens: 20,
+    cache_creation_tokens: 0, reasoning_tokens: 15, cache_hit_ratio: 0 };
+  const report = (team_id: string, tag: string) => ({ team_id, mode: "team_runs", member_count: 1,
+    total: { ...counts, context_tokens: 100, cache_reported_calls: 1,
+      cost: { usd: 0, complete_calls: 1, partial_calls: 0, unpriced_calls: 1 } },
+    per_agent: [{ ...counts, agent_id: tag }],
+    by_model: [{ provider: "openai", dispatched_model: "gpt-4o", reported_model: "gpt-4o-2024-08-06",
+      totals: { ...counts, context_tokens: 100, cost: { complete_calls: 0, partial_calls: 0, unpriced_calls: 1 } } }],
+  });
+  let releaseSeven: (() => void) | undefined;
+  const app = await openPanel({ platform: "web", width: 390, host: { handlers: {
+    ...gateway({
+      "teams.list": () => ({ teams: [{ id: "ops", name: "Operations" }] }),
+      "teams.usage": async (params) => {
+        const { team_id, mode, since, until } = params as { team_id: string; mode?: string; since?: number; until?: number };
+        if (!mode) return { team_id, total: counts, member_count: 1, per_agent: [{ ...counts, agent_id: "roster" }] };
+        if (since === undefined || until === undefined) return report(team_id, "all-runs");
+        if (until - since === 7 * 86400) {
+          await new Promise<void>(resolve => { releaseSeven = resolve; });
+          return report(team_id, "seven-day-runs");
+        }
+        return report(team_id, "thirty-day-runs");
+      },
+    }),
+    "aleph.initialRoute": () => ({ section: "dashboard" }),
+  } } });
+  await app.press("label:Open usage");
+  await app.waitFor("roster");
+  await app.press("label:Usage scope");
+  await app.press("Team runs");
+  await app.waitFor("all-runs");
+  expect(rpcParams(app, "teams.usage").at(-1)).toEqual({ team_id: "ops", mode: "team_runs" });
+  expect(app.shows("≥ $0.00")).toBe(true);
+  expect(app.shows("Estimated cost · —")).toBe(true);
+  expect(app.shows("Reasoning within output · 15")).toBe(true);
+  expect(app.shows("Output · 30 (30%)")).toBe(true);
+  expect(app.shows("Reported model · gpt-4o-2024-08-06")).toBe(true);
+  const slotReads = rpcCalls(app, "gateway.metrics.run_concurrency");
+  await app.press("label:Time range");
+  const actions = [app.press("Last 7 days")];
+  try {
+    await app.waitUntil(() => releaseSeven !== undefined);
+    actions.push(app.press("label:Time range"));
+    await app.waitFor("Last 30 days");
+    actions.push(app.press("Last 30 days"));
+    await app.waitFor("thirty-day-runs");
+    releaseSeven?.();
+    await Promise.all(actions);
+    expect(app.shows("seven-day-runs")).toBe(false);
+    expect(rpcCalls(app, "gateway.metrics.run_concurrency")).toBe(slotReads);
+    const ranges = rpcParams(app, "teams.usage").slice(-2);
+    expect(ranges.map(({ since, until }) => Number(until) - Number(since))).toEqual([7 * 86400, 30 * 86400]);
+  } finally {
+    releaseSeven?.();
+    await Promise.allSettled(actions);
+  }
+});
+
 test("Dashboard usage restores lane, slot and team details in historical order", async () => {
   const totals = { call_count: 12, input_tokens: 400, output_tokens: 200, cache_read_tokens: 100,
     cache_creation_tokens: 50, reasoning_tokens: 250, cache_hit_ratio: 0.2 };
