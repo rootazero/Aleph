@@ -309,12 +309,18 @@ class RuntimeBoundaryTests(unittest.TestCase):
             for name in ["index.html", "nsh.abcdef.wasm", "app.abcd12.js"]:
                 path = root / name
                 if name == "index.html":
-                    path.write_text('<script type="application/json" id="nsh-app">'
-                                    '{"id":"com.aleph.panel","wasm":"nsh.abcdef.wasm","code":"app.abcd12.js"}'
-                                    '</script>')
+                    entry_body = ('<script type="application/json" id="nsh-app">'
+                                  '{"id":"com.aleph.panel","wasm":"nsh.abcdef.wasm","code":"app.abcd12.js"}'
+                                  '</script>')
+                    nonce = "A" * 32
+                    entry_template = entry_body + '<script type="module" nonce="{}" data-aleph-nsh-boot src="nsh-start.js"></script>'
+                    path.write_text(entry_template.replace("{}", nonce))
                 else:
                     path.write_text("owned HTTP bytes: " + name)
                 assets[name] = {"capture": str(path), "sha256": launcher.file_sha256(path), "bytes": path.stat().st_size}
+            entry = assets["index.html"]
+            entry.update(raw_sha256=entry["sha256"], nonce=nonce, csp=f"script-src 'self' 'nonce-{nonce}'",
+                         sha256=hashlib.sha256(entry_template.replace("{}", "ALEPH_QA_NONCE").encode()).hexdigest())
             document["gateway"]["panel_assets"] = assets
             listing = '''
 1) "Aleph NSH Phase9 Probe" ASN:0x0-0x1
@@ -378,6 +384,21 @@ class RuntimeBoundaryTests(unittest.TestCase):
                                         "launcher_stderr": str(launcher_stderr),
                                         "launcher_stderr_sha256": launcher.file_sha256(launcher_stderr)})
             self.assertTrue(launcher.verified_capture(document))
+            for key, invalid in [("sha256", "0" * 64), ("nonce", "B" * 32), ("csp", "script-src 'self'")]:
+                with self.subTest(invalid=key):
+                    original = entry[key]
+                    entry[key] = invalid
+                    self.assertFalse(launcher.verified_capture(document))
+                    entry[key] = original
+            for key in ("raw_sha256", "csp"):
+                with self.subTest(missing=key):
+                    original = entry.pop(key)
+                    self.assertFalse(launcher.verified_capture(document))
+                    entry[key] = original
+            index = Path(entry["capture"])
+            index.write_text(entry_template.replace("{}", nonce) + "tampered")
+            self.assertFalse(launcher.verified_capture(document))
+            index.write_text(entry_template.replace("{}", nonce))
             original_terminal = terminal_file.read_text()
             terminal = json.loads(original_terminal)
             unknown_listing = ('1) "Aleph NSH Phase9 Probe Graphics and Media"\n    bundleID="com.apple.WebKit.GPU"\n'

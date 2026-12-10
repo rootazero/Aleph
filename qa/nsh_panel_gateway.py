@@ -1,6 +1,8 @@
 """Own an isolated production Gateway and deterministic model endpoint for QA."""
+import base64
 from contextlib import contextmanager
 import hashlib
+from html.parser import HTMLParser
 import json
 import os
 from pathlib import Path
@@ -34,6 +36,42 @@ def panel_asset_names(index):
     return "index.html", wasm, code
 
 
+def panel_entry_digest(raw, csp):
+    """Hash the served entry with its one CSP-bound boot nonce normalised."""
+    class NonceTags(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.nonces = []
+
+        def handle_starttag(self, tag, attrs):
+            for name, value in attrs:
+                if name == "nonce":
+                    self.nonces.append((tag, "data-aleph-nsh-boot" in dict(attrs), value, self.get_starttag_text()))
+
+    parser = NonceTags()
+    parser.feed(raw.decode("utf-8"))
+    parser.close()
+    if not parser.nonces:
+        return hashlib.sha256(raw).hexdigest(), None
+    if len(parser.nonces) != 1:
+        raise ValueError("panel_asset_entry_nonce_invalid")
+    tag, boot, nonce, source = parser.nonces[0]
+    if (tag != "script" or not boot or not nonce or not re.fullmatch(r"[A-Za-z0-9+/]{32}", nonce)
+            or len(base64.b64decode(nonce, validate=True)) != 24):
+        raise ValueError("panel_asset_entry_nonce_invalid")
+    token = f"'nonce-{nonce}'"
+    if token not in re.split(r"[\s;]+", csp):
+        raise ValueError("panel_asset_entry_nonce_csp_mismatch")
+    attributes = re.finditer(r'''\s+([^\s=/>]+)(?:\s*=\s*("[^"]*"|'[^']*'|[^\s>]+))?''', source)
+    match = next((item for item in attributes if item[1].lower() == "nonce"), None)
+    if not match or match[2] != f'"{nonce}"' or raw.count(source.encode()) != 1:
+        raise ValueError("panel_asset_entry_nonce_invalid")
+    start, end = match.span(2)
+    canonical_tag = source[:start + 1] + "ALEPH_QA_NONCE" + source[end - 1:]
+    canonical = raw.replace(source.encode(), canonical_tag.encode(), 1)
+    return hashlib.sha256(canonical).hexdigest(), nonce
+
+
 def capture_panel_assets(url, output=None, *, open_url=urlopen):
     """Capture the canonical NSH entry, engine, and app code as served."""
     base = urljoin(url, "/v1/panel/")
@@ -52,8 +90,11 @@ def capture_panel_assets(url, output=None, *, open_url=urlopen):
         index = response.read(1048577)
         if len(index) > 1048576:
             raise ValueError("panel_asset_index_too_large")
+        csp = response.headers.get("Content-Security-Policy", "")
     entry, *resources = panel_asset_names(index)
-    assets = {entry: {"sha256": hashlib.sha256(index).hexdigest(), "bytes": len(index)}}
+    sha256, nonce = panel_entry_digest(index, csp)
+    assets = {entry: {"sha256": sha256, "bytes": len(index), "raw_sha256": hashlib.sha256(index).hexdigest(),
+                     "nonce": nonce, "csp": csp}}
     if output is not None:
         (output / entry).write_bytes(index)
         assets[entry]["capture"] = str(output / entry)
@@ -79,9 +120,11 @@ def capture_panel_assets(url, output=None, *, open_url=urlopen):
 
 
 def panel_assets_unchanged(url, before):
-    after = capture_panel_assets(url)
-    return after == {name: {key: value for key, value in item.items() if key != "capture"}
-                     for name, item in before.items()}
+    def comparable(assets):
+        return {name: {key: value for key, value in item.items() if key not in {"capture", "raw_sha256", "nonce", "csp"}}
+                for name, item in assets.items()}
+
+    return comparable(capture_panel_assets(url)) == comparable(before)
 
 
 def panel_fixture_config(port, provider_port, *, mid_turn_steering=True, ping_interval_secs=None):
