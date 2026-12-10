@@ -13,8 +13,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tracing::{debug, warn};
 
-use crate::agents::swarm::tasks::acceptance::require_grounding;
-use crate::agents::swarm::tasks::{
+use crate::tasks::coordination::acceptance::require_grounding;
+use crate::tasks::coordination::{
     CoordTaskStatus, CoordTaskStore, CoordTaskUpdate, ReviewVerdict, ReviewerKind,
 };
 use crate::builtin_tools::acting_agent::acting_agent_id;

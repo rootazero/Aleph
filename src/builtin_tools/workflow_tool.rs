@@ -13,7 +13,7 @@
 use async_trait::async_trait;
 use tracing::debug;
 
-use crate::agents::swarm::tasks::{
+use crate::tasks::coordination::{
     CoordTask, CoordTaskFilter, CoordTaskStatus, CoordTaskStore, CoordTaskUpdate,
 };
 use crate::error::{AlephError, Result};
@@ -423,17 +423,17 @@ impl WorkflowTool {
 /// cycle-safe (a task already on the visiting stack contributes rank 0).
 fn topological_ranks(
     tasks: &[CoordTask],
-) -> std::collections::HashMap<crate::agents::swarm::tasks::CoordTaskId, usize> {
+) -> std::collections::HashMap<crate::tasks::coordination::CoordTaskId, usize> {
     use std::collections::HashMap;
 
     let by_id: HashMap<_, &CoordTask> = tasks.iter().map(|t| (t.id.clone(), t)).collect();
     let mut ranks: HashMap<_, usize> = HashMap::new();
 
     fn rank_of(
-        id: &crate::agents::swarm::tasks::CoordTaskId,
-        by_id: &HashMap<crate::agents::swarm::tasks::CoordTaskId, &CoordTask>,
-        ranks: &mut HashMap<crate::agents::swarm::tasks::CoordTaskId, usize>,
-        visiting: &mut std::collections::HashSet<crate::agents::swarm::tasks::CoordTaskId>,
+        id: &crate::tasks::coordination::CoordTaskId,
+        by_id: &HashMap<crate::tasks::coordination::CoordTaskId, &CoordTask>,
+        ranks: &mut HashMap<crate::tasks::coordination::CoordTaskId, usize>,
+        visiting: &mut std::collections::HashSet<crate::tasks::coordination::CoordTaskId>,
     ) -> usize {
         if let Some(r) = ranks.get(id) {
             return *r;
@@ -1023,7 +1023,7 @@ impl AlephTool for WorkflowTool {
                     // the key's own module rather than re-derived here — the
                     // unit and the thing it is the unit of belong in one place.
                     let stamped_at = crate::workflow::compile::now_epoch_secs();
-                    let merged = crate::agents::swarm::tasks::merge_metadata_patch(
+                    let merged = crate::tasks::coordination::merge_metadata_patch(
                         &anchor.metadata,
                         serde_json::json!({
                             crate::workflow::WORKFLOW_NOTIFIED_KEY: stamped_at,
@@ -1125,10 +1125,10 @@ impl AlephTool for WorkflowTool {
                         // otherwise mis-restore this never-run step to
                         // WaitingReview on resume.
                         CoordTaskStatus::Pending | CoordTaskStatus::Blocked => {
-                            let cleared = crate::agents::swarm::tasks::merge_metadata_patch(
+                            let cleared = crate::tasks::coordination::merge_metadata_patch(
                                 &live.metadata,
                                 serde_json::json!({
-                                    crate::agents::swarm::tasks::PAUSED_FROM_KEY:
+                                    crate::tasks::coordination::PAUSED_FROM_KEY:
                                         serde_json::Value::Null,
                                 }),
                             );
@@ -1153,11 +1153,11 @@ impl AlephTool for WorkflowTool {
                         // the no-longer-Paused task and the stale stamp is
                         // inert.
                         CoordTaskStatus::WaitingReview => {
-                            let stamped = crate::agents::swarm::tasks::merge_metadata_patch(
+                            let stamped = crate::tasks::coordination::merge_metadata_patch(
                                 &live.metadata,
                                 serde_json::json!({
-                                    crate::agents::swarm::tasks::PAUSED_FROM_KEY:
-                                        crate::agents::swarm::tasks::PAUSED_FROM_WAITING_REVIEW,
+                                    crate::tasks::coordination::PAUSED_FROM_KEY:
+                                        crate::tasks::coordination::PAUSED_FROM_WAITING_REVIEW,
                                 }),
                             );
                             self.coord_store
@@ -1185,11 +1185,11 @@ impl AlephTool for WorkflowTool {
                         // read while a task is Paused, or by the orphan reclaim).
                         CoordTaskStatus::InProgress => {
                             in_flight += 1;
-                            let stamped = crate::agents::swarm::tasks::merge_metadata_patch(
+                            let stamped = crate::tasks::coordination::merge_metadata_patch(
                                 &live.metadata,
                                 serde_json::json!({
-                                    crate::agents::swarm::tasks::PAUSED_FROM_KEY:
-                                        crate::agents::swarm::tasks::PAUSED_FROM_IN_PROGRESS,
+                                    crate::tasks::coordination::PAUSED_FROM_KEY:
+                                        crate::tasks::coordination::PAUSED_FROM_IN_PROGRESS,
                                 }),
                             );
                             self.coord_store
@@ -1252,11 +1252,11 @@ impl AlephTool for WorkflowTool {
                         // reclaim's own doc says "the stamp rides along and
                         // `workflow(action='resume')` clears it"; this is the
                         // line that makes that sentence true.
-                        if crate::agents::swarm::tasks::paused_from(&live.metadata).is_some() {
-                            let cleared = crate::agents::swarm::tasks::merge_metadata_patch(
+                        if crate::tasks::coordination::paused_from(&live.metadata).is_some() {
+                            let cleared = crate::tasks::coordination::merge_metadata_patch(
                                 &live.metadata,
                                 serde_json::json!({
-                                    crate::agents::swarm::tasks::PAUSED_FROM_KEY:
+                                    crate::tasks::coordination::PAUSED_FROM_KEY:
                                         serde_json::Value::Null,
                                 }),
                             );
@@ -1296,16 +1296,16 @@ impl AlephTool for WorkflowTool {
                     // review-parked steps; Pending otherwise — Blocked is
                     // re-derived from stored pending) and clear the stamp in
                     // the same atomic write.
-                    let restore = match crate::agents::swarm::tasks::paused_from(&live.metadata) {
-                        Some(crate::agents::swarm::tasks::PAUSED_FROM_WAITING_REVIEW) => {
+                    let restore = match crate::tasks::coordination::paused_from(&live.metadata) {
+                        Some(crate::tasks::coordination::PAUSED_FROM_WAITING_REVIEW) => {
                             CoordTaskStatus::WaitingReview
                         }
                         _ => CoordTaskStatus::Pending,
                     };
-                    let cleared = crate::agents::swarm::tasks::merge_metadata_patch(
+                    let cleared = crate::tasks::coordination::merge_metadata_patch(
                         &live.metadata,
                         serde_json::json!({
-                            crate::agents::swarm::tasks::PAUSED_FROM_KEY: serde_json::Value::Null,
+                            crate::tasks::coordination::PAUSED_FROM_KEY: serde_json::Value::Null,
                         }),
                     );
                     self.coord_store
@@ -1447,7 +1447,7 @@ impl AlephTool for WorkflowTool {
                     // anchor the step dies on its first new failure, having
                     // already spent its attempts on the cause the caller just
                     // fixed.
-                    let metadata = crate::agents::swarm::tasks::retry::with_retry_budget_reset_at(
+                    let metadata = crate::tasks::coordination::retry::with_retry_budget_reset_at(
                         live.metadata.clone(),
                         crate::workflow::compile::now_epoch_secs(),
                     );
@@ -1727,7 +1727,7 @@ mod catalog_contract {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agents::swarm::tasks::{store::SqliteCoordTaskStore, CoordTaskStatus};
+    use crate::tasks::coordination::{store::SqliteCoordTaskStore, CoordTaskStatus};
 
     use crate::workflow::def::WorkflowStepDef;
     use rusqlite::Connection;
@@ -2090,7 +2090,7 @@ mod tests {
         t.coord_store
             .update_task(
                 &ids[0],
-                crate::agents::swarm::tasks::CoordTaskUpdate {
+                crate::tasks::coordination::CoordTaskUpdate {
                     status: Some(CoordTaskStatus::Failed),
                     result: Some("provider exploded".into()),
                     ..Default::default()
@@ -2138,7 +2138,7 @@ mod tests {
         t.coord_store
             .update_task(
                 &first_ids[0],
-                crate::agents::swarm::tasks::CoordTaskUpdate {
+                crate::tasks::coordination::CoordTaskUpdate {
                     status: Some(CoordTaskStatus::Completed),
                     ..Default::default()
                 },
@@ -2204,7 +2204,7 @@ mod tests {
         t.coord_store
             .update_task(
                 &ids[0],
-                crate::agents::swarm::tasks::CoordTaskUpdate {
+                crate::tasks::coordination::CoordTaskUpdate {
                     status: Some(CoordTaskStatus::Completed),
                     result: Some("done".into()),
                     ..Default::default()
@@ -2264,7 +2264,7 @@ mod tests {
         t.coord_store
             .update_task(
                 &ids[0],
-                crate::agents::swarm::tasks::CoordTaskUpdate {
+                crate::tasks::coordination::CoordTaskUpdate {
                     status: Some(CoordTaskStatus::WaitingReview),
                     ..Default::default()
                 },
@@ -2288,8 +2288,8 @@ mod tests {
         let root = t.coord_store.get_task(&ids[0]).await.unwrap().unwrap();
         assert_eq!(root.status, CoordTaskStatus::Paused);
         assert_eq!(
-            crate::agents::swarm::tasks::paused_from(&root.metadata),
-            Some(crate::agents::swarm::tasks::PAUSED_FROM_WAITING_REVIEW)
+            crate::tasks::coordination::paused_from(&root.metadata),
+            Some(crate::tasks::coordination::PAUSED_FROM_WAITING_REVIEW)
         );
 
         let out = t
@@ -2308,7 +2308,7 @@ mod tests {
             "resume must restore the review gate, not flatten to Pending"
         );
         assert_eq!(
-            crate::agents::swarm::tasks::paused_from(&root.metadata),
+            crate::tasks::coordination::paused_from(&root.metadata),
             None,
             "stamp cleared on restore"
         );
@@ -2327,7 +2327,7 @@ mod tests {
     /// watchdog forever.
     #[tokio::test]
     async fn a_pause_during_a_live_step_survives_the_restart_and_is_cleared_by_resume() {
-        use crate::agents::swarm::tasks::{paused_from, PAUSED_FROM_IN_PROGRESS};
+        use crate::tasks::coordination::{paused_from, PAUSED_FROM_IN_PROGRESS};
         use crate::teams::dispatcher::schedule::orphan_reset_status;
 
         let store = setup_store().await;
@@ -2338,7 +2338,7 @@ mod tests {
         t.coord_store
             .update_task(
                 &ids[0],
-                crate::agents::swarm::tasks::CoordTaskUpdate {
+                crate::tasks::coordination::CoordTaskUpdate {
                     status: Some(CoordTaskStatus::InProgress),
                     ..Default::default()
                 },
@@ -2377,7 +2377,7 @@ mod tests {
         t.coord_store
             .update_task(
                 &ids[0],
-                crate::agents::swarm::tasks::CoordTaskUpdate {
+                crate::tasks::coordination::CoordTaskUpdate {
                     status: Some(CoordTaskStatus::Paused),
                     ..Default::default()
                 },
@@ -2423,7 +2423,7 @@ mod tests {
     /// that was explicitly lifted.
     #[tokio::test]
     async fn resuming_while_the_step_is_still_live_clears_the_pause_intent() {
-        use crate::agents::swarm::tasks::{paused_from, PAUSED_FROM_IN_PROGRESS};
+        use crate::tasks::coordination::{paused_from, PAUSED_FROM_IN_PROGRESS};
         use crate::teams::dispatcher::schedule::orphan_reset_status;
 
         let store = setup_store().await;
@@ -2433,7 +2433,7 @@ mod tests {
         t.coord_store
             .update_task(
                 &ids[0],
-                crate::agents::swarm::tasks::CoordTaskUpdate {
+                crate::tasks::coordination::CoordTaskUpdate {
                     status: Some(CoordTaskStatus::InProgress),
                     ..Default::default()
                 },
@@ -2495,7 +2495,7 @@ mod tests {
         t.coord_store
             .update_task(
                 &ids[0],
-                crate::agents::swarm::tasks::CoordTaskUpdate {
+                crate::tasks::coordination::CoordTaskUpdate {
                     status: Some(CoordTaskStatus::WaitingReview),
                     ..Default::default()
                 },
@@ -2515,7 +2515,7 @@ mod tests {
         t.coord_store
             .update_task(
                 &ids[0],
-                crate::agents::swarm::tasks::CoordTaskUpdate {
+                crate::tasks::coordination::CoordTaskUpdate {
                     status: Some(CoordTaskStatus::Failed),
                     ..Default::default()
                 },
@@ -2569,7 +2569,7 @@ mod tests {
         t.coord_store
             .update_task(
                 &ids[0],
-                crate::agents::swarm::tasks::CoordTaskUpdate {
+                crate::tasks::coordination::CoordTaskUpdate {
                     status: Some(CoordTaskStatus::InProgress),
                     ..Default::default()
                 },
@@ -3617,7 +3617,7 @@ mod tests {
         // `status`'s row is the third face of the same value and answers the
         // same way — it reads the stamp the compiler wrote.
         let mut task = phase_task("Scan", CoordTaskStatus::Pending);
-        task.metadata = crate::agents::swarm::tasks::merge_metadata_patch(
+        task.metadata = crate::tasks::coordination::merge_metadata_patch(
             &task.metadata,
             serde_json::json!({ crate::workflow::WORKFLOW_EFFORT_KEY: "turbo" }),
         );
@@ -3740,7 +3740,7 @@ mod tests {
         t.coord_store
             .update_task(
                 &ids[0],
-                crate::agents::swarm::tasks::CoordTaskUpdate {
+                crate::tasks::coordination::CoordTaskUpdate {
                     status: Some(CoordTaskStatus::Completed),
                     result: Some("the finding ".repeat(200)),
                     ..Default::default()
@@ -3756,7 +3756,7 @@ mod tests {
         t.coord_store
             .update_task(
                 &ids[1],
-                crate::agents::swarm::tasks::CoordTaskUpdate {
+                crate::tasks::coordination::CoordTaskUpdate {
                     status: Some(CoordTaskStatus::Pending),
                     result: Some("retry 1/3 in 8s after: Timed out after 900 seconds".into()),
                     ..Default::default()
@@ -3887,7 +3887,7 @@ mod tests {
         t.coord_store
             .update_task(
                 &mat.task_ids[0],
-                crate::agents::swarm::tasks::CoordTaskUpdate {
+                crate::tasks::coordination::CoordTaskUpdate {
                     status: Some(CoordTaskStatus::Completed),
                     result: Some("done".into()),
                     ..Default::default()
@@ -3926,7 +3926,7 @@ mod tests {
             description: String::new(),
             status,
             owner: None,
-            priority: crate::agents::swarm::tasks::Priority::Normal,
+            priority: crate::tasks::coordination::Priority::Normal,
             result: None,
             metadata: serde_json::json!({
                 crate::workflow::WORKFLOW_PHASE_KEY: phase,
@@ -4175,7 +4175,7 @@ mod tests {
             t.coord_store
                 .update_task(
                     id,
-                    crate::agents::swarm::tasks::CoordTaskUpdate {
+                    crate::tasks::coordination::CoordTaskUpdate {
                         status: Some(CoordTaskStatus::Completed),
                         ..Default::default()
                     },
@@ -4224,7 +4224,7 @@ mod tests {
         t.coord_store
             .update_task(
                 &ids[0],
-                crate::agents::swarm::tasks::CoordTaskUpdate {
+                crate::tasks::coordination::CoordTaskUpdate {
                     status: Some(CoordTaskStatus::Failed),
                     result: Some("boom".into()),
                     ..Default::default()
@@ -4318,7 +4318,7 @@ mod tests {
                 store
                     .update_task(
                         &id,
-                        crate::agents::swarm::tasks::CoordTaskUpdate {
+                        crate::tasks::coordination::CoordTaskUpdate {
                             status: Some(status),
                             result: Some(result),
                             ..Default::default()
@@ -4367,7 +4367,7 @@ mod tests {
         assert_eq!(failed.status, CoordTaskStatus::Pending);
         assert_eq!(failed.result.as_deref().unwrap_or_default(), "");
         assert!(
-            crate::agents::swarm::tasks::retry::read_retry_budget_reset_at(&failed.metadata)
+            crate::tasks::coordination::retry::read_retry_budget_reset_at(&failed.metadata)
                 .is_some(),
             "the retry ladder is re-armed, or the step dies on its first new failure"
         );

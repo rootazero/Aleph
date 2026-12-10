@@ -3,7 +3,7 @@
 use std::collections::{HashMap, VecDeque};
 
 use super::{CreateSnapshotOutput, RestoreDiff, SqliteSnapshotStore, TeamSnapshotPayload};
-use crate::agents::swarm::tasks::{
+use crate::tasks::coordination::{
     CoordTask, CoordTaskFilter, CoordTaskStatus, CoordTaskStore, NewCoordTask,
 };
 use crate::error::{AlephError, Result};
@@ -389,7 +389,7 @@ pub async fn restore_snapshot(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agents::swarm::tasks::Priority;
+    use crate::tasks::coordination::Priority;
 
     fn task(id: &str, deps: &[&str]) -> CoordTask {
         CoordTask {

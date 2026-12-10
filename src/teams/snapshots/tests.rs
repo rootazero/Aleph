@@ -2,8 +2,8 @@ use rusqlite::Connection;
 
 use super::operations::topo_sort_and_count_edges;
 use super::*;
-use crate::agents::swarm::tasks::store::SqliteCoordTaskStore;
-use crate::agents::swarm::tasks::{
+use crate::tasks::coordination::store::SqliteCoordTaskStore;
+use crate::tasks::coordination::{
     CoordTask, CoordTaskFilter, CoordTaskStatus, CoordTaskStore, NewCoordTask, Priority,
 };
 use crate::error::AlephError;
@@ -192,7 +192,7 @@ async fn dry_run_restore_reports_diff_without_mutating() {
     coord
         .update_task(
             &task_id,
-            crate::agents::swarm::tasks::CoordTaskUpdate {
+            crate::tasks::coordination::CoordTaskUpdate {
                 status: Some(CoordTaskStatus::Completed),
                 ..Default::default()
             },
@@ -286,7 +286,7 @@ async fn live_restore_adds_missing_tasks_and_members() {
         coord
             .update_task(
                 &t.id,
-                crate::agents::swarm::tasks::CoordTaskUpdate {
+                crate::tasks::coordination::CoordTaskUpdate {
                     status: Some(CoordTaskStatus::Cancelled),
                     ..Default::default()
                 },

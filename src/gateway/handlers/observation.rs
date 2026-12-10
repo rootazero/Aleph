@@ -6,7 +6,7 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::agents::swarm::tasks::{CoordTaskStore, TaskObservation, TaskObservationCut};
+use crate::tasks::coordination::{CoordTaskStore, TaskObservation, TaskObservationCut};
 use crate::gateway::caller_identity::{current_caller_role, current_caller_user};
 use crate::gateway::security::crypto::{generate_secret, hmac_sign, hmac_verify};
 use crate::session::events::{RunOutcome, SessionEvent, SessionEventRecord};
@@ -172,7 +172,7 @@ pub(super) async fn observe_tasks(
                 "priority": task.priority,
                 "dependency_count": task.dependencies.len(),
                 "dispatcher_managed": crate::teams::dispatcher::is_dispatcher_managed(task),
-                "require_grounding": crate::agents::swarm::tasks::acceptance::require_grounding(&task.metadata),
+                "require_grounding": crate::tasks::coordination::acceptance::require_grounding(&task.metadata),
             })).collect::<Vec<_>>(),
             "truncated": truncated,
             "changed_task_ids": changed_task_ids,

@@ -4,7 +4,7 @@ use serde::Deserialize;
 use serde_json::json;
 use tracing::{debug, warn};
 
-use crate::agents::swarm::tasks::{CoordTaskFilter, CoordTaskStore};
+use crate::tasks::coordination::{CoordTaskFilter, CoordTaskStore};
 use crate::sync_primitives::Arc;
 use crate::teams::{NewTeam, NewTeamMember, TeamStore};
 
