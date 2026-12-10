@@ -41,24 +41,48 @@ Windows changes can be checked on this Mac. Linux changes cannot; verify them on
 ```bash
 just build-debug && just panel-tsx-bundle
 cargo build -p aleph-nsh-shell --features tsx-panel
+mkdir -p <tmp>/.aleph <tmp-data>
+# Without this file the shell falls back to http://127.0.0.1:18790/, a real local gateway.
+echo http://127.0.0.1:18931 > <tmp>/.aleph/.desktop-shell-target
+# Terminal 1: isolated gateway
 HOME=<tmp> ALEPH_HOME=<tmp-data> target/debug/aleph-server --bind 127.0.0.1 --port 18931 --desktop-ipc <tmp>/a.sock
+# Terminal 2: mint a one-time pairing ticket (default TTL 300 s)
+HOME=<tmp> ALEPH_HOME=<tmp-data> target/debug/aleph-server pair > <tmp>/pair.log 2>&1
+# Native shell; paste <pairing-ticket> from <tmp>/pair.log into "Authorize this device", press Return
 HOME=<tmp> ALEPH_HOME=<tmp-data> ALEPH_SHELL_PANEL=tsx ALEPH_SHELL_PANEL_IPC=<tmp>/a.sock target/debug/aleph-nsh-shell
 ```
 
-隔离的 Gateway（临时 HOME，`aleph-server pair` 配对），窗口 1180×800 pt，浅色默认主题，空数据。y 从窗口顶端起算，单位 pt。面板顶 = 34 pt 宿主色带 + 6 pt（`shell/Shell.tsx` 的 `mainInset()`，`m-1.5`）= 40。截图用 `screencapture -x -o -l <windowid>`；控件框取自 macOS 辅助功能树，分隔线取自 2x 截图的像素行。
-Isolated gateway, 1180×800 pt window, light default theme, empty data. y is in points from the window top. Frames come from the accessibility tree, divider rows from the 2x pixels.
+条件：窗口 1180×800 pt，浅色默认主题，空数据。y 从窗口顶端起算，单位 pt。面板顶 = 34 pt 宿主色带 + 6 pt（`shell/Shell.tsx` 的 `mainInset()`，`m-1.5`）= 40。
+Conditions: 1180×800 pt window, light default theme, empty data. y is in points from the window top.
 
-| 页签 / Tab | 顶部一行 / Top row | 首屏内容起点 / Content starts at y | 依据 / Source |
-|---|---|---:|---|
-| `aleph:chat` | 工具行 41–69（28 pt 按钮） | 69（工具行底）；其下 `gap-2`，对话区推算为 77 | 控件框；77 为按布局类推算 |
-| `overview` | `PanelHeader` 至 74 | 74 | 像素分隔线 |
-| `sessions`（仪表盘内） | `PanelHeader` 至 74 | 74 | 像素分隔线 |
-| `agents` | `PanelHeader` 至 74 | 74 | 像素分隔线 |
-| `projects` | `PanelHeader` 至 74 | 74 | 像素分隔线 |
-| `teams` | `PanelHeader` 至 74 | 74 | 像素分隔线 |
-| `terminal` | `PanelHeader` 至 74 | 74 | 像素分隔线 |
-| `memory-nebula` | 无页头 / no header | 57（首个按钮行） | 控件框 |
-| 设置 / Settings | 无页头 / no header | 65（「设置概览」标题框） | 控件框 |
+两列各用一个定义 / One definition per column:
+
+- **顶部栏底部 / Top bar bottom**：宿主色带，以及内容之上的页头、工具行、页签行或按钮行中最低者的下边缘；没有顶部栏时取面板顶 40。Bottom edge of the lowest of the host strip and any header, toolbar, tab or button row above the content; the panel top when there is none.
+- **首个内容顶部 / First content top**：顶部栏之下第一个带可见边框或底色的内容块（卡片、输入框、画布、终端面）的上边缘。纯文字行与垂直居中的空状态不算。Top edge of the first block below the top bar that has a visible border or fill (card, input, canvas, terminal surface). Text-only lines and vertically centred empty states do not count.
+
+量法：`screencapture -x -o -l <windowid>` 的 2x 原图，取固定 x 列上边框的像素行，pt = px / 2。唯一例外是聊天工具行底部：其按钮没有可见底色，取 macOS 辅助功能树的控件框（y=41, h=28）。
+Method: border pixel rows in the 2x captures, pt = px / 2. The one exception is the chat toolbar bottom, taken from the accessibility frame (y=41, h=28) because its buttons have no visible background.
+
+| 页签 / Tab | 顶部栏底部 / Top bar bottom | 首个内容顶部 / First content top |
+|---|---:|---:|
+| `aleph:chat` | 69（工具行 / toolbar，AX） | 未测量 / not measured ¹ |
+| `overview` | 74（`PanelHeader`） | 90（首张卡片 / first card） |
+| `terminal` | 74（`PanelHeader`） | 118（终端面 / terminal surface）² |
+| `agents` | 206（页签下的按钮行 / button row under the tabs） | 254（首张卡片 / first card）³ |
+| `sessions`（仪表盘内 / in dashboard） | 74（`PanelHeader`） | 90（搜索框 / search field） |
+| `projects` | 74（`PanelHeader`） | 未测量：主面板为空 / not measured: main pane is empty |
+| `teams` | 150（「刷新团队」按钮行 / button row） | 未测量 ⁴ / not measured |
+| `memory-nebula` | 85（首个按钮行 / button row） | 97（星图画布 / graph canvas） |
+| 设置 / Settings | 40（无顶部栏，面板顶 / no top bar, panel top） | 103（首张卡片 / first card）⁵ |
+
+1. 对话区：未测量（空会话没有可读取的对话区元素）：只有垂直居中的空状态，对话区容器没有可见边缘，也没有记录其辅助功能框。Not measured: an empty session shows only a centred empty state, and the transcript container has no visible edge or recorded frame.
+2. 终端面之上另有纯文字状态行「没有终端会话」。A text-only status line sits above the surface.
+3. 按钮行与首张卡片之间有两行纯文字（`main`、工作区文件数）。Two text-only lines sit between the button row and the card.
+4. 按钮行之下只有纯文字「暂无团队」，没有记录其辅助功能框。Only a text-only empty state follows, with no recorded frame.
+5. 首个纯文字标题「设置概览」的辅助功能框从 y=65 起。The text title above the card starts at y=65 (accessibility frame).
+
+九个页签都已截图，仓库只提交其中三张。原图在 `/tmp/claude-1000/s/973549378317/scratchpad/native/`（可能被清理）：`chat.png`、`overview.png`、`terminal.png`、`agents.png`、`sessions.png`、`projects.png`、`teams.png`、`memory.png`、`settings.png`。
+All nine tabs were captured; only three are committed. The originals are in that directory, which may be purged.
 
 截图 / Screenshots: [chat](2026-12-10-nsh-panel-frameless/before-chat.png) · [overview](2026-12-10-nsh-panel-frameless/before-overview.png) · [memory](2026-12-10-nsh-panel-frameless/before-memory.png)
 
@@ -106,6 +130,14 @@ Throwaway bench app, not committed: it drives a copy of the real `ui/` kit and s
 | 3 | Solid | 300 | 16.67 | 16.75 | 17.00 | 17.14 |
 | 3 | Frosted | 300 | 16.67 | 16.74 | 16.85 | 17.74 |
 | 3 | Clear | 300 | 16.67 | 16.76 | 16.98 | 16.99 |
+
+参数 / Parameters:
+
+- 源码 / Sources（本地保留，git 忽略 / kept locally, git-ignored）：`.superpowers/sdd/2026-12-10-nsh-panel-frameless-titlebar/bench/`（`app/` 基准应用，`themedump/` 生成 `themes.ts`）。
+- 布局：左侧 `PaneFrame role="navigation"` 列，宽 `w-64`，只显示当前档名；右侧 `PaneFrame role="main"`，含 `PanelHeader` 与 `Scroll`。Left `w-64` column showing the mode name; main pane with header and scroller.
+- 卡片内容 / Card content：一行标签（`assistant` 或 `user` · 序号）加一段会换行的中英长段落。A tag row plus a long wrapping zh/en paragraph.
+- 时序 / Timing：启动后静置 3 s；每次切换透明度并回到顶部后静置 1.5 s，再计 5 s。3 s settle after launch, 1.5 s per level before each 5 s run.
+- 百分位 / Percentiles：帧间隔升序排列，取下标 `min(n-1, floor(p*n))`（不插值）；中位 p=0.5，最大 p=1。Sorted intervals, nearest index without interpolation.
 
 限制 / Limits: 这是控件包基准，不是真实聊天页（没有 Markdown、流式输出或 Gateway）；背景模糊层下方只有渐变地面，滚动内容在模糊面板内部。帧间隔受 60 Hz 垂直同步量化，只能发现掉帧，不能比较余量。第 1 轮 Solid 是启动后的第一段，p95 偏高未在后两轮复现。
 This measures the kit, not the live Chat page. Intervals are vsync-quantised at 60 Hz, so they show dropped frames, not headroom.
