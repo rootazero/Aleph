@@ -30,10 +30,12 @@ use futures::FutureExt;
 use super::handoff::build_handoff_context;
 use super::runner::{execute_member_task, MemberDispatchTarget, MemberRunStatus};
 use super::TeamDispatcher;
-use crate::agents::swarm::tasks::retry::is_retry_eligible;
-use crate::agents::swarm::tasks::timeout::effective_timeout_secs;
-use crate::agents::swarm::tasks::{CoordTask, CoordTaskFilter, CoordTaskStatus, CoordTaskUpdate};
 use crate::sync_primitives::Arc;
+use crate::tasks::coordination::retry::is_retry_eligible;
+use crate::tasks::coordination::timeout::effective_timeout_secs;
+use crate::tasks::coordination::{
+    CoordTask, CoordTaskFilter, CoordTaskStatus, CoordTaskUpdate, ScheduledClaim,
+};
 use crate::teams::artifacts::{ArtifactType, NewArtifact, TaskStatus};
 use crate::teams::context::InboxContextProvider;
 use crate::teams::types::TeamMemberKind;
@@ -186,29 +188,18 @@ impl TeamDispatcher {
                 }
             };
 
-            // Atomic claim — loses harmlessly to a racing claimer.
-            if let Err(e) = self.coord_store.acquire_lock(&task.id, &owner).await {
-                tracing::debug!(task_id = %task.id, error = %e, "dispatcher: task already claimed");
-                continue;
-            }
-
-            if let Err(e) = self
+            let task = match self
                 .coord_store
-                .update_task(
-                    &task.id,
-                    CoordTaskUpdate {
-                        status: Some(CoordTaskStatus::InProgress),
-                        ..Default::default()
-                    },
-                )
+                .claim_scheduled_task(&task, ScheduledClaim::Run)
                 .await
             {
-                tracing::warn!(task_id = %task.id, error = %e, "dispatcher: mark in-progress failed");
-                if let Err(e) = self.coord_store.release_lock(&task.id, &owner).await {
-                    tracing::warn!(task_id = %task.id, error = %e, "dispatcher: release_lock failed after mark-in-progress failure");
+                Ok(Some(claimed)) => claimed,
+                Ok(None) => continue,
+                Err(error) => {
+                    tracing::warn!(task_id = %task.id, %error, "dispatcher: task claim failed");
+                    continue;
                 }
-                continue;
-            }
+            };
 
             self.running
                 .lock()
@@ -564,8 +555,8 @@ impl TeamDispatcher {
                     .coord_store
                     .update_task(
                         &task_id,
-                        crate::agents::swarm::tasks::CoordTaskUpdate {
-                            status: Some(crate::agents::swarm::tasks::CoordTaskStatus::Cancelled),
+                        crate::tasks::coordination::CoordTaskUpdate {
+                            status: Some(crate::tasks::coordination::CoordTaskStatus::Cancelled),
                             result: Some(format!("cancelled: {err}")),
                             ..Default::default()
                         },

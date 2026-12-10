@@ -38,7 +38,7 @@ WorkflowDef (template)  ──compile──▶  coord_tasks (blocked_by edges)
 |----------------------|----------------------------------------------------------|
 | Step execution       | `orchestrator` → `harness` (one agent run per step)      |
 | Scheduling / concurrency | `teams::dispatcher::TeamDispatcher` (Tokio semaphore) |
-| Dependency DAG + cycle check | `agents::swarm::tasks` (`blocked_by`, `dag.rs`)  |
+| Dependency DAG and cycle check / 依赖图与环检测 | [`tasks::coordination`](../../src/tasks/coordination/dag.rs) (`blocked_by`) |
 | Prompt chaining (upstream outputs) | `teams::dispatcher::handoff::build_handoff_context` |
 | Human-in-the-loop control points | `workflow_step_review` tool (approve/reject/retry/skip) |
 | Visualisation        | `team_workflow_canvas` (Obsidian JSON Canvas)            |

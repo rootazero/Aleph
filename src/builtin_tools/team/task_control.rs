@@ -17,9 +17,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tracing::debug;
 
-use crate::agents::swarm::tasks::{CoordTaskStatus, CoordTaskStore, CoordTaskUpdate};
 use crate::error::{AlephError, Result};
 use crate::sync_primitives::Arc;
+use crate::tasks::coordination::{CoordTaskStatus, CoordTaskStore, CoordTaskUpdate, TaskControl};
 use crate::tools::AlephTool;
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
@@ -80,7 +80,7 @@ impl TeamTaskControlTool {
 
     /// The tool's only task-resolution point, so the gate lives here rather
     /// than in each of the five action arms.
-    async fn fetch_task(&self, task_id: &str) -> Result<crate::agents::swarm::tasks::CoordTask> {
+    async fn fetch_task(&self, task_id: &str) -> Result<crate::tasks::coordination::CoordTask> {
         let not_found = || AlephError::invalid_input(format!("task '{task_id}' not found"));
         let task = self
             .coord_store
@@ -95,6 +95,20 @@ impl TeamTaskControlTool {
             return Err(not_found());
         }
         Ok(task)
+    }
+
+    async fn manual_control(
+        &self,
+        task_id: String,
+        control: TaskControl,
+    ) -> Result<TeamTaskControlOutput> {
+        self.fetch_task(&task_id).await?;
+        let status = self.coord_store.control_task(&task_id, control).await?;
+        Ok(TeamTaskControlOutput {
+            task_id,
+            status: status.to_string(),
+            action: control.as_str().into(),
+        })
     }
 
     async fn fetch_status(&self, task_id: &str) -> Result<CoordTaskStatus> {
@@ -119,97 +133,10 @@ impl AlephTool for TeamTaskControlTool {
     async fn call(&self, args: Self::Args) -> Result<Self::Output> {
         match args {
             TeamTaskControlArgs::Pause { task_id } => {
-                debug!(task_id = %task_id, "team_task_control: pause");
-                let task = self.fetch_task(&task_id).await?;
-                match task.status {
-                    // WaitingReview is deliberately NOT pausable: resume returns
-                    // a task to Pending, re-running a review-gated task from
-                    // scratch and discarding both its completed work and the
-                    // pending lead verdict. Its lifecycle verbs are review, not
-                    // pause. Mirrors the teams.task.pause RPC guard.
-                    CoordTaskStatus::Pending
-                    | CoordTaskStatus::Blocked
-                    | CoordTaskStatus::Unsatisfiable => {}
-                    CoordTaskStatus::Paused => {
-                        return Ok(TeamTaskControlOutput {
-                            task_id,
-                            status: "paused".into(),
-                            action: "pause".into(),
-                        });
-                    }
-                    _ => {
-                        return Err(AlephError::invalid_input(format!(
-                            "cannot pause task in status '{}' — only pending/blocked/unsatisfiable may be paused",
-                            task.status
-                        )));
-                    }
-                }
-                // WaitingReview is structurally unpausable on this face (the
-                // match above rejects it), so the pause origin here is always
-                // Pending/Blocked/Unsatisfiable — re-derived from stored
-                // pending, needing no origin stamp. Write an explicit null so
-                // a stale `paused_from` stamp left by an earlier pause→retry
-                // cycle can never mis-restore this pause to WaitingReview.
-                let metadata = Some(crate::agents::swarm::tasks::merge_metadata_patch(
-                    &task.metadata,
-                    serde_json::json!({
-                        crate::agents::swarm::tasks::PAUSED_FROM_KEY: serde_json::Value::Null,
-                    }),
-                ));
-                self.coord_store
-                    .update_task(
-                        &task_id,
-                        CoordTaskUpdate {
-                            status: Some(CoordTaskStatus::Paused),
-                            metadata,
-                            ..Default::default()
-                        },
-                    )
-                    .await?;
-                Ok(TeamTaskControlOutput {
-                    task_id,
-                    status: "paused".into(),
-                    action: "pause".into(),
-                })
+                self.manual_control(task_id, TaskControl::Pause).await
             }
             TeamTaskControlArgs::Resume { task_id } => {
-                debug!(task_id = %task_id, "team_task_control: resume");
-                let task = self.fetch_task(&task_id).await?;
-                if task.status != CoordTaskStatus::Paused {
-                    return Err(AlephError::invalid_input(format!(
-                        "cannot resume task in status '{}' — only paused tasks may be resumed",
-                        task.status
-                    )));
-                }
-                // Restore the pause-origin status (see the pause arm) and
-                // clear the stamp in the same atomic write.
-                let restore = match crate::agents::swarm::tasks::paused_from(&task.metadata) {
-                    Some(crate::agents::swarm::tasks::PAUSED_FROM_WAITING_REVIEW) => {
-                        CoordTaskStatus::WaitingReview
-                    }
-                    _ => CoordTaskStatus::Pending,
-                };
-                let cleared = crate::agents::swarm::tasks::merge_metadata_patch(
-                    &task.metadata,
-                    serde_json::json!({
-                        crate::agents::swarm::tasks::PAUSED_FROM_KEY: serde_json::Value::Null,
-                    }),
-                );
-                self.coord_store
-                    .update_task(
-                        &task_id,
-                        CoordTaskUpdate {
-                            status: Some(restore),
-                            metadata: Some(cleared),
-                            ..Default::default()
-                        },
-                    )
-                    .await?;
-                Ok(TeamTaskControlOutput {
-                    task_id,
-                    status: restore.to_string(),
-                    action: "resume".into(),
-                })
+                self.manual_control(task_id, TaskControl::Resume).await
             }
             TeamTaskControlArgs::Retry { task_id } => {
                 debug!(task_id = %task_id, "team_task_control: retry");
@@ -223,7 +150,7 @@ impl AlephTool for TeamTaskControlTool {
                 // stamp the anchor so only failures from here on count against
                 // max_retries (otherwise a budget-exhausted task dies again on
                 // its first new failure).
-                let metadata = crate::agents::swarm::tasks::retry::with_retry_budget_reset_at(
+                let metadata = crate::tasks::coordination::retry::with_retry_budget_reset_at(
                     task.metadata,
                     chrono::Utc::now().timestamp().max(0) as u64,
                 );
@@ -350,8 +277,8 @@ impl AlephTool for TeamTaskControlTool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agents::swarm::tasks::{store::SqliteCoordTaskStore, NewCoordTask, Priority};
     use crate::sync_primitives::Arc;
+    use crate::tasks::coordination::{store::SqliteCoordTaskStore, NewCoordTask, Priority};
 
     async fn setup() -> (Arc<dyn CoordTaskStore>, TeamTaskControlTool) {
         let conn = rusqlite::Connection::open_in_memory().unwrap();

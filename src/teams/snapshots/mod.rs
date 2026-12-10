@@ -9,7 +9,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::agents::swarm::tasks::CoordTask;
+use crate::tasks::coordination::CoordTask;
 use crate::teams::types::{Team, TeamMember};
 
 mod operations;

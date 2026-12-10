@@ -166,8 +166,8 @@ pub(super) fn read(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agents::swarm::tasks::store::SqliteCoordTaskStore;
-    use crate::agents::swarm::tasks::{
+    use crate::tasks::coordination::store::SqliteCoordTaskStore;
+    use crate::tasks::coordination::{
         CoordTask, CoordTaskStatus, CoordTaskStore, CoordTaskUpdate, NewCoordTask, Priority,
     };
 

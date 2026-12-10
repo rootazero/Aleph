@@ -72,7 +72,7 @@ pub(in crate::commands::start) struct AgentHandlersResult {
     /// `Some` exactly when both `team_store` and `coord_task_store` are.
     pub background_team_stores: Option<alephcore::teams::TeamTaskStores>,
     /// Coord task store for team RPC handlers (unified task system)
-    pub coord_task_store: Option<Arc<dyn alephcore::agents::swarm::tasks::CoordTaskStore>>,
+    pub coord_task_store: Option<Arc<dyn alephcore::tasks::coordination::CoordTaskStore>>,
     /// Wake handle for the autonomous team dispatcher, shared with the inbound
     /// router so a reply to a paused workflow `clarify` step can complete its
     /// durable task and wake the dispatcher to unblock dependents.
@@ -1642,9 +1642,9 @@ pub(in crate::commands::start) async fn register_agent_handlers(
                 let store = coord_store_fallback.clone();
                 async move {
                     let active_tasks = if let Some(ref s) = store {
-                        s.list_tasks(alephcore::agents::swarm::tasks::CoordTaskFilter {
+                        s.list_tasks(alephcore::tasks::coordination::CoordTaskFilter {
                             status: Some(
-                                alephcore::agents::swarm::tasks::CoordTaskStatus::InProgress,
+                                alephcore::tasks::coordination::CoordTaskStatus::InProgress,
                             ),
                             ..Default::default()
                         })

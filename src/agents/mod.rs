@@ -36,7 +36,6 @@ pub mod thinking;
 pub mod sub_agents;
 
 /// Swarm intelligence for horizontal agent collaboration.
-pub mod swarm;
 
 pub use forwarding_trace_sink::ForwardingTraceSink;
 pub use registry::{

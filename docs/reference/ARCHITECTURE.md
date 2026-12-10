@@ -258,6 +258,10 @@ Terminal’s companion can exit on stop. Memory retires the derived bundle in Co
 
 Terminal 的 companion 可在停止时退出。Memory 在 Core 中回收派生运行时，原始聊天记录、会话检索和 Markdown 归档沿用各自路径。组 revision 协调管理写入，成员代际约束原生调用。 [设计与事实源](../superpowers/specs/2026-12-02-capability-group-design.md)
 
+### Team coordination / 团队协作
+
+`ScopedTeamStore` holds team identity, roster, and access. The team broadcaster runs roster members in Team Chat, and `TeamDispatcher` schedules eligible team tasks. The coordination store under `src/tasks/coordination/` holds the DAG and committed task state for Teams, Workflow, and session wakeups. Teams uses registered Tools for model-facing operations and scoped Gateway methods for client operations. Both adapters use the same Core transition for pause and resume. / `ScopedTeamStore` 管理团队身份、成员和访问。团队广播器在群聊中激活成员，`TeamDispatcher` 调度符合条件的团队任务。`src/tasks/coordination/` 内的协调任务库持有 Teams、Workflow 和会话唤醒使用的 DAG 与已提交任务状态。模型经注册 Tool 调用操作，客户端经受作用域约束的 Gateway 方法访问。暂停与恢复共用同一 Core 状态转换。 [Collaboration and capability ownership](MULTI_AGENT_SYSTEM.md#collaboration-and-capability-ownership--协作与能力归属)
+
 ### Channel Resource and ownership / Channel Resource 与所有权
 
 `ProjectionHost::mount_channels` registers one versioned Channel `Resource` under `aleph/gateway`. The mount retains the `ChannelRegistry` already used by Gateway dispatch and Capability settings. The shared `OwnershipTree` and Provider registry resolve the service and retire its Core leases on host close. Instance lifecycle, authorization and generation admission stay inside `ChannelRegistry`. [Gateway contract](GATEWAY.md#channel-capability--频道-capability)
