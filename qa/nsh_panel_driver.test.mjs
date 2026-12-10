@@ -35,8 +35,10 @@ function fixture(flush = true, routerDelay = 0, inputDelay = 0, originDrift = fa
   input.closest = () => null;
   const bounds = {x: 0, y: 0, width: 1000, height: 40};
   const band = {getBoundingClientRect: () => bounds, contains: () => false};
-  const sidebarButton = page.sidebarButton ?? {...input, parentElement: band,
-    getAttribute: name => name === 'aria-label' ? 'Hide sidebar' : 'true'};
+  let sidebarExpanded = true;
+  const sidebarButton = page.sidebarButton ?? {...input, parentElement: band, focus() {},
+    dispatchEvent(event) { if (event.key === 'Enter') sidebarExpanded = !sidebarExpanded; },
+    getAttribute: name => name === 'aria-label' ? (sidebarExpanded ? 'Hide sidebar' : 'Show sidebar') : String(sidebarExpanded)};
   const area = {...input, clientHeight: 100, clientWidth: 100, scrollTop: 0, scrollHeight: 100};
   const main = {
     ...input,
@@ -226,6 +228,52 @@ test('title band samples wait for loading to finish and scrollMax to stabilize',
   assert.equal(samples()[1].payload.position, 'middle');
   assert.equal(samples()[1].payload.scrollTop, 20);
   assert.equal(samples()[1].payload.scrollMax, 40);
+});
+
+test('title band waits for Overview scheduled activity after metrics load', async () => {
+  const panel = fixture(true, 0, 0, false, 'qa:title-band:v1', {sampleLayout: true});
+  const {window, events, timers, callbacks, main, location} = panel;
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  const samples = () => events.filter(event => event.kind === 'title-band-sample');
+  const drawSettlingFrames = async () => {
+    for (let frame = 0; frame < 4 && callbacks.length; frame++) {
+      callbacks.shift()();
+      await tick();
+    }
+  };
+  window.addEventListener('popstate', () => {
+    if (location.hash === '#/dashboard/overview') {
+      panel.renderDashboard();
+      main.innerText = 'GatewayChecking…Open Heartbeat';
+    } else {
+      panel.renderChat('Message');
+      main.innerText = 'Conversation ready';
+    }
+  });
+  panel.renderDashboard();
+  timers.shift()();
+  await tick();
+  for (let sample = 1; sample <= 4; sample++) {
+    await drawSettlingFrames();
+    assert.equal(samples().length, sample);
+    assert.equal(samples().at(-1).payload.tab, 'chat');
+    timers.shift()();
+    await tick();
+  }
+
+  assert.equal(location.hash, '#/dashboard/overview');
+  for (const status of ['Checking…', 'Loading scheduled activity…', '正在加载定时任务活动…',
+    'Loading run history…', '正在加载运行历史…']) {
+    main.innerText = `Gateway${status}Open Heartbeat`;
+    await drawSettlingFrames();
+    assert.equal(samples().length, 4, `wait while Overview shows ${status}`);
+  }
+
+  main.innerText = 'GatewayScheduled activityNo recent scheduled activityOpen Heartbeat';
+  await drawSettlingFrames();
+  assert.equal(samples().length, 5);
+  assert.equal(samples().at(-1).payload.tab, 'overview');
+  assert.equal(samples().at(-1).payload.position, 'rest');
 });
 
 test('title band reports incomplete when the layout never settles even without frames', async () => {
