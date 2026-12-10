@@ -161,6 +161,13 @@ class TitleBandSampleTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("INCOMPLETE 1 required middle captures", verdict)
 
+    def test_page_readiness_timeout_is_an_incomplete_verdict(self):
+        capture = TitleBandCapture(None, None, None, None)
+        reason = "agents/dark/sidebar-open/middle: timed out waiting for page content and scrollMax"
+        capture.event(1, {"kind": "title-band-incomplete", "payload": {"message": reason}})
+        self.assertEqual(matrix_verdict(capture.samples, capture.failures, capture.readiness_incomplete),
+                         (1, f"INCOMPLETE {reason}"))
+
     def test_invalid_scroll_measurements_fail(self):
         for top, maximum in ((None, 0), (0, None), (True, 40), (-1, 40), (0, -1), (1, 0),
                              (41, 40), (float("nan"), 40), (20, float("inf"))):

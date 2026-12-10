@@ -31,11 +31,22 @@ function fixture(flush = true, routerDelay = 0, inputDelay = 0, originDrift = fa
   const composer = selector => location.pathname === '/' && composerLabel &&
     selector.split(', ').includes(`textarea[aria-label="${composerLabel}"]`) ? input : null;
   input.closest = () => null;
-  const sidebarButton = page.sidebarButton ?? {...input, getAttribute: name => name === 'aria-label' ? 'Hide sidebar' : 'true'};
-  const main = {querySelectorAll: selector => [composer(selector),
-    connected && selector.includes('[aria-label="Open Heartbeat"]') ? input : null,
-  ].filter(Boolean)};
-  const context = {window, location, history: {
+  const bounds = {x: 0, y: 0, width: 1000, height: 40};
+  const band = {getBoundingClientRect: () => bounds, contains: () => false};
+  const sidebarButton = page.sidebarButton ?? {...input, parentElement: band,
+    getAttribute: name => name === 'aria-label' ? 'Hide sidebar' : 'true'};
+  const area = {...input, clientHeight: 100, clientWidth: 100, scrollTop: 0, scrollHeight: 100};
+  const main = {
+    ...input,
+    innerText: '',
+    querySelectorAll: selector => selector === '*' ? [area] : [composer(selector),
+      connected && selector.includes('[aria-label="Open Heartbeat"]') ? input : null,
+    ].filter(Boolean),
+  };
+  const theme = {...input, focus() {}, dispatchEvent() {},
+    getAttribute: name => name === 'aria-label' ? 'Panel theme' : 'false'};
+  const lightOption = {...input, checked: true};
+  const context = {window, location, innerWidth: bounds.width, history: {
     back() { location.pathname = '/'; window.dispatchEvent({type: 'popstate'}); },
     pushState(_state, _title, path) { location.pathname = path; },
     replaceState(_state, _title, hash) { location.hash = hash; },
@@ -47,17 +58,21 @@ function fixture(flush = true, routerDelay = 0, inputDelay = 0, originDrift = fa
         if (selector === '.chat-scroll-fade') return {textContent: 'applied transcript'};
         if (selector === 'main, [role="main"]') return page.hasMain === false ? null : main;
         if (selector.includes('input[placeholder="Pairing ticket or device token"]')) return pairingVisible ? input : null;
+        if (page.sampleLayout && selector.includes('[data-testid="Panel theme light"]')) return lightOption;
         return page.querySelector?.(selector) ?? composer(selector);
       },
       querySelectorAll: selector => {
         if (selector === 'input, textarea') return page.fields ?? [];
-        if (selector === '[aria-label]') return [...(panelMounted ? [sidebarButton] : []), ...(page.labels ?? [])];
+        if (selector === '[aria-label]') return [...(panelMounted ? [sidebarButton] : []),
+          ...(page.sampleLayout ? [theme] : []), ...(page.labels ?? [])];
         return [];
       },
     },
-    HTMLTextAreaElement: Textarea, getComputedStyle: () => ({visibility: 'visible'}),
+    HTMLTextAreaElement: Textarea, getComputedStyle: element => ({visibility: 'visible',
+      overflowY: element === area ? 'auto' : 'visible', colorScheme: 'light'}),
     performance: {now: () => clock, get timeOrigin() { return 1000000 + (originDrift ? originReads++ : 0); }},
-    requestAnimationFrame: fn => callbacks.push(fn), setTimeout: fn => timers.push(fn),
+    requestAnimationFrame: fn => callbacks.push(fn), setTimeout: fn => { timers.push(fn); return fn; },
+    clearTimeout: fn => { const index = timers.indexOf(fn); if (index >= 0) timers.splice(index, 1); },
     Event: class { constructor(type) { this.type = type; } }, PopStateEvent: class { constructor(type) { this.type = type; } },
     KeyboardEvent: class { constructor(type, options) { Object.assign(this, {type}, options); } },
     deliver: event => events.push(event)};
@@ -67,7 +82,7 @@ function fixture(flush = true, routerDelay = 0, inputDelay = 0, originDrift = fa
     window.addEventListener('popstate', () => { if (location.pathname === '/') { clock += routerDelay; events.push({kind: 'route-work'}); } });
   }
   if (flush) while (callbacks.length) callbacks.shift()();
-  return {window, events, callbacks, timers, location, advance: amount => { clock += amount; },
+  return {window, events, callbacks, timers, location, main, area, advance: amount => { clock += amount; },
     renderShell: () => { panelMounted = true; },
     renderPairing: () => { pairingVisible = true; },
     renderDashboard: () => { panelMounted = true; connected = true; pairingVisible = false; },
@@ -144,6 +159,64 @@ test('title band mode navigates from the mounted default dashboard to Chat', asy
   timers.shift()();
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(events.map(event => event.kind), ['title-band-ready', 'title-band-mounted']);
+});
+
+test('title band samples wait for loading to finish and scrollMax to stabilize', async () => {
+  const panel = fixture(true, 0, 0, false, 'qa:title-band:v1', {sampleLayout: true});
+  const {window, events, timers, callbacks, main, area} = panel;
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  const draw = async () => { callbacks.shift()(); await tick(); };
+  const samples = () => events.filter(event => event.kind === 'title-band-sample');
+  window.addEventListener('popstate', () => panel.renderChat('Message'));
+  panel.renderDashboard();
+  main.innerText = 'Loading conversation…';
+  timers.shift()();
+  await tick();
+  for (let frame = 0; frame < 4 && callbacks.length; frame++) await draw();
+
+  assert.equal(samples().length, 0, 'do not sample a page that is still loading');
+
+  main.innerText = 'Conversation ready';
+  area.scrollHeight = 110;
+  await draw();
+  area.scrollHeight = 130;
+  await draw();
+  assert.equal(samples().length, 0, 'wait for the changed scrollMax to stabilize');
+  for (let frame = 0; frame < 5 && !samples().length; frame++) await draw();
+  assert.equal(samples()[0].payload.position, 'rest');
+  assert.equal(samples()[0].payload.scrollMax, 30);
+
+  main.innerText = 'Loading conversation…';
+  area.scrollHeight = 100;
+  timers.shift()();
+  await tick();
+  for (let frame = 0; frame < 4 && callbacks.length; frame++) await draw();
+
+  assert.equal(samples().length, 1, 'wait again before the middle sample');
+  main.innerText = 'Conversation ready';
+  area.scrollHeight = 140;
+  for (let frame = 0; frame < 5 && samples().length === 1; frame++) await draw();
+  assert.equal(samples()[1].payload.position, 'middle');
+  assert.equal(samples()[1].payload.scrollTop, 20);
+  assert.equal(samples()[1].payload.scrollMax, 40);
+});
+
+test('title band reports incomplete when the layout never settles even without frames', async () => {
+  const panel = fixture(true, 0, 0, false, 'qa:title-band:v1', {sampleLayout: true});
+  const {window, events, timers, main} = panel;
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  window.addEventListener('popstate', () => panel.renderChat('Message'));
+  panel.renderDashboard();
+  main.innerText = 'Loading conversation…';
+  timers.shift()();
+  await tick();
+
+  timers.shift()();
+  await tick();
+  assert.deepEqual(events.map(event => event.kind), [
+    'title-band-ready', 'title-band-mounted', 'title-band-incomplete', 'close-requested',
+  ]);
+  assert.match(events[2].payload.message, /chat\/light\/sidebar-open\/rest: timed out after 10 s .*scrollMax/);
 });
 
 for (const delayed of [false, true]) {
