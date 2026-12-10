@@ -89,15 +89,18 @@ if CommandLine.arguments[2] == "pair" {
     exit(0)
 }
 let windows = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-let matches = windows.compactMap { window -> (Int, Double)? in
+let matches = windows.compactMap { window -> [String: Any]? in
     guard window[kCGWindowOwnerPID as String] as? Int == Int(pid),
           window[kCGWindowLayer as String] as? Int == 0,
+          let alpha = window[kCGWindowAlpha as String] as? Double, alpha > 0,
           let id = window[kCGWindowNumber as String] as? Int,
           let bounds = window[kCGWindowBounds as String] as? [String: Double],
-          let width = bounds["Width"], let height = bounds["Height"] else { return nil }
-    return (id, width * height)
+          let width = bounds["Width"], let height = bounds["Height"], width > 0, height > 0 else { return nil }
+    return ["id": id, "width": width, "height": height,
+            "onscreen": window[kCGWindowIsOnscreen as String] as? Bool ?? false]
 }
-if let largest = matches.max(by: { $0.1 < $1.1 }) { print(largest.0) }
+let encoded = try JSONSerialization.data(withJSONObject: matches)
+print(String(decoding: encoded, as: UTF8.self))
 """
 
 
@@ -170,10 +173,15 @@ class TitleBandCapture:
             print(f"pairing_submitted=true credential_length={len(ticket)}", flush=True)
             return
         if kind == "title-band-mounted":
-            result = subprocess.run([self.helper, str(pid), "window"], capture_output=True, text=True, check=True)
-            self.window = int(result.stdout.strip())
+            result = subprocess.run([self.helper, str(pid), "window"], capture_output=True, text=True,
+                                    timeout=5, check=True)
+            windows = json.loads(result.stdout)
+            visible = (window for window in windows if window["onscreen"])
+            self.window = max(visible, key=lambda window: window["width"] * window["height"], default=None)
+            if self.window is None:
+                raise ValueError(f"No on-screen Shell window for PID {pid}")
             self.paired = True
-            print(f"paired=true window={self.window} pid={pid}", flush=True)
+            print(f"paired=true window={self.window['id']} pid={pid}", flush=True)
             return
         if kind == "title-band-error":
             self.failures.append(payload["message"])
@@ -201,7 +209,7 @@ class TitleBandCapture:
             raise ValueError("A title band sample arrived before the paired Chat marker")
         started = time.monotonic()
         screenshot = self.output / name
-        result = subprocess.run(["/usr/sbin/screencapture", "-x", "-o", "-l", str(self.window), screenshot],
+        result = subprocess.run(["/usr/sbin/screencapture", "-x", "-o", "-l", str(self.window["id"]), screenshot],
                                 capture_output=True, text=True, timeout=5)
         elapsed_ms = round((time.monotonic() - started) * 1000)
         if result.returncode or not screenshot.is_file() or screenshot.stat().st_size <= 8:
