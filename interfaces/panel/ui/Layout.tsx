@@ -1,9 +1,11 @@
-import { cleanup, createAnimatedValue, effect, Scroll, signal, Text, View, type JSX, type ScrollRef, type ViewRef } from "nsh";
+import { cleanup, createAnimatedValue, effect, platform, Scroll, signal, Text, View, type JSX, type ScrollRef, type ViewRef } from "nsh";
 import { Dialog, Popover, Tab, Tabs, type OpenChangeReason, type PopoverProps } from "nsh/base";
 import { createAsyncAction } from "./asyncAction";
 import { controlSize, PanelAction, type PanelActionTone } from "./Button";
 import { springTo, springTransition } from "./motion";
 import { PaneFrame, PANEL_CARD, PANEL_POPOVER } from "./Surface";
+import { bandInset, bandScrollOffset } from "./titleBandModel";
+import { PanelScrollEdge } from "./TitleBand";
 
 // The structures every page is made of: a header, sections of rows,
 // list/detail, tabs, floating surfaces and the one confirm dialog.
@@ -198,8 +200,12 @@ const scrollOffsets = new Map<string, number>();
  * or `RESTORE_WINDOW_MS` passes, each growth of the content scrolls back to
  * the saved offset, and positions short of it are not recorded.
  */
-export function PanelScroll(props: { restoreKey: string; class?: string; children: JSX.Element }) {
+export function PanelScroll(props: { restoreKey: string; class?: string; reachTop?: boolean; children: JSX.Element }) {
   const saved = scrollOffsets.get(props.restoreKey) ?? 0;
+  const offsetY = props.reachTop ? signal(saved) : undefined;
+  const inset = () => props.reachTop ? bandInset() : 0;
+  const web = platform.os === "web";
+  const nativeInset = () => web ? 0 : inset();
   let restoring = saved > 0;
   let scroller: ScrollRef | undefined;
   const stopRestoring = () => { restoring = false; };
@@ -207,17 +213,29 @@ export function PanelScroll(props: { restoreKey: string; class?: string; childre
     const timer = setTimeout(stopRestoring, RESTORE_WINDOW_MS);
     cleanup(() => clearTimeout(timer));
   }
-  return <Scroll ref={(node: ScrollRef) => { scroller = node; }} class={props.class} scrollbar contentOffset={{ x: 0, y: saved }}
+  const scroll = <Scroll ref={(node: ScrollRef) => { scroller = node; }} class={props.reachTop ? "min-h-0 flex-1" : props.class}
+    scrollbar contentOffset={{ x: 0, y: saved - nativeInset() }}
+    contentInset={props.reachTop ? { top: inset() } : undefined}
+    scrollbarInset={props.reachTop ? { top: inset() } : undefined}
     onScrollDragStart={stopRestoring}
     onScroll={({ offset }) => {
-      if (restoring && Math.abs(offset.y - saved) > 1) return;
+      const y = offsetY ? bandScrollOffset(offset.y, inset(), web) : offset.y;
+      offsetY?.set(y);
+      if (restoring && Math.abs(y - saved) > 1) return;
       restoring = false;
-      scrollOffsets.set(props.restoreKey, offset.y);
+      scrollOffsets.set(props.restoreKey, y);
     }}>
-    <View onLayout={() => { if (restoring) scroller?.scrollTo({ y: saved, animated: false }); }}>
+    {/* NSH 0.8.0's web/nsh.js skips content placement insets and clamps negative offsets to zero. */}
+    <View style={web && offsetY ? { paddingTop: inset() } : undefined}
+      onLayout={() => { if (restoring) scroller?.scrollTo({ y: saved - nativeInset(), animated: false }); }}>
       {props.children}
     </View>
   </Scroll>;
+  if (!offsetY) return scroll;
+  return <View class={props.class} style={{ marginTop: -inset() }}>
+    {scroll}
+    <PanelScrollEdge offsetY={offsetY()} />
+  </View>;
 }
 
 /** How long a restored page may keep growing toward its saved offset. */

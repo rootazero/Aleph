@@ -12,3 +12,8 @@ export {
   PANEL_POPOVER, touchLayout,
 } from "./Surface";
 export { PanelBadge, PanelDisclosure, PanelEmpty, PanelHeading, PanelKey, PanelMeta, PanelVerifiedMark } from "./Text";
+export { PanelBleed, PanelTitleBand } from "./TitleBand";
+export {
+  BAND_EDGE_GAP, EDGE_FADE_DISTANCE, TITLE_BAND_HEIGHT, bandInset, bandLayout, bandWorkspace, claimBandWorkspace,
+  parseWindowChrome, reportWindowScheme, watchWindowChrome, windowChrome, type BandWorkspace, type WindowChrome,
+} from "./titleBandModel";
