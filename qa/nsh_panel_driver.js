@@ -445,7 +445,7 @@ async function runAlephTitleBandQa(emit) {
             return;
           }
           emit("title-band-sample", {tab, hash: location.hash, scheme, expanded, position,
-            renderedTab: tab, ...scroll,
+            renderedTab: tab, ...scroll, viewportHeight: window.innerHeight,
             page: mainPane()?.innerText.slice(0, 200), band: bandSample()});
           // Give the synchronous window capture time to finish before changing the UI.
           await delay(1600);
