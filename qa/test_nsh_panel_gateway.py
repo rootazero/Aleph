@@ -35,6 +35,11 @@ class ServedArtifactTests(unittest.TestCase):
                         else:
                             self.assertEqual(gateway_config["panel_web_dir"], str(configured))
 
+    def test_panel_directory_round_trips_toml_control_characters(self):
+        panel_dir = Path('/tmp/分支 "Panel" \\ \t\r\n\x1f\x7f 🚀')
+        config = gateway.panel_fixture_config(12345, 12346, panel_web_dir=panel_dir)
+        self.assertEqual(tomllib.loads(config)["gateway"]["panel_web_dir"], str(panel_dir))
+
     def test_isolated_gateway_exposes_pairing_environment_only_to_caller(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
