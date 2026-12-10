@@ -26,11 +26,15 @@ function fixture(flush = true, routerDelay = 0, inputDelay = 0, originDrift = fa
   const location = {protocol: 'http:', hostname: '127.0.0.1', pathname: '/', ...page.location};
   let composerLabel = message === 'qa:title-band:v1' ? null : 'Message';
   let panelMounted = Boolean(composerLabel);
+  let connected = panelMounted;
+  let pairingVisible = false;
   const composer = selector => location.pathname === '/' && composerLabel &&
     selector.split(', ').includes(`textarea[aria-label="${composerLabel}"]`) ? input : null;
   input.closest = () => null;
   const sidebarButton = page.sidebarButton ?? {...input, getAttribute: name => name === 'aria-label' ? 'Hide sidebar' : 'true'};
-  const main = {querySelectorAll: selector => [composer(selector)].filter(Boolean)};
+  const main = {querySelectorAll: selector => [composer(selector),
+    connected && selector.includes('[aria-label="Open Heartbeat"]') ? input : null,
+  ].filter(Boolean)};
   const context = {window, location, history: {
     back() { location.pathname = '/'; window.dispatchEvent({type: 'popstate'}); },
     pushState(_state, _title, path) { location.pathname = path; },
@@ -42,6 +46,7 @@ function fixture(flush = true, routerDelay = 0, inputDelay = 0, originDrift = fa
       querySelector: selector => {
         if (selector === '.chat-scroll-fade') return {textContent: 'applied transcript'};
         if (selector === 'main, [role="main"]') return page.hasMain === false ? null : main;
+        if (selector.includes('input[placeholder="Pairing ticket or device token"]')) return pairingVisible ? input : null;
         return page.querySelector?.(selector) ?? composer(selector);
       },
       querySelectorAll: selector => {
@@ -63,8 +68,10 @@ function fixture(flush = true, routerDelay = 0, inputDelay = 0, originDrift = fa
   }
   if (flush) while (callbacks.length) callbacks.shift()();
   return {window, events, callbacks, timers, location, advance: amount => { clock += amount; },
-    renderDashboard: () => { panelMounted = true; },
-    renderChat: label => { panelMounted = true; composerLabel = label; }};
+    renderShell: () => { panelMounted = true; },
+    renderPairing: () => { pairingVisible = true; },
+    renderDashboard: () => { panelMounted = true; connected = true; pairingVisible = false; },
+    renderChat: label => { panelMounted = true; connected = true; composerLabel = label; }};
 }
 
 test('title band mode preserves the socket and emits only scoped QA markers', async () => {
@@ -77,7 +84,7 @@ test('title band mode preserves the socket and emits only scoped QA markers', as
   timers.shift()();
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(events.map(event => event.kind), ['title-band-ready', 'title-band-error', 'close-requested']);
-  assert.match(events[1].payload.message, /mounted Panel or pairing form/);
+  assert.match(events[1].payload.message, /connected Panel or pairing form/);
 });
 
 test('title band timeout attaches a bounded page snapshot with credentials and field values redacted', async () => {
@@ -138,6 +145,36 @@ test('title band mode navigates from the mounted default dashboard to Chat', asy
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(events.map(event => event.kind), ['title-band-ready', 'title-band-mounted']);
 });
+
+for (const delayed of [false, true]) {
+  test(`title band mode waits for pairing ${delayed ? 'after the Shell appears' : 'with the Shell already visible'}`, async () => {
+    const {events, timers, location, renderShell, renderPairing, renderDashboard, renderChat} = fixture(
+      true, 0, 0, false, 'qa:title-band:v1', {location: {hash: ''}},
+    );
+    const poll = async () => {
+      timers.shift()();
+      await new Promise(resolve => setImmediate(resolve));
+    };
+    renderShell();
+    if (delayed) {
+      await poll();
+      assert.deepEqual(events.map(event => event.kind), ['title-band-ready']);
+      assert.equal(location.hash, '');
+    }
+    renderPairing();
+    await poll();
+    await poll();
+    assert.deepEqual(events.map(event => event.kind), ['title-band-ready', 'title-band-pairing']);
+    assert.equal(location.hash, '');
+
+    renderDashboard();
+    await poll();
+    assert.equal(location.hash, '#/chat');
+    renderChat('Message');
+    await poll();
+    assert.deepEqual(events.map(event => event.kind), ['title-band-ready', 'title-band-pairing', 'title-band-mounted']);
+  });
+}
 
 for (const label of ['Message', '消息']) {
   test(`title band mode detects the mounted ${label} composer`, async () => {
