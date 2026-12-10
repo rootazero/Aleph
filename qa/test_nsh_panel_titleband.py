@@ -177,6 +177,12 @@ class TitleBandSampleTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "target page render marker"):
             sample_status(sample)
 
+    def test_rest_requires_a_zero_scroll_offset(self):
+        for top in (8, -1, False, None, "0"):
+            with self.subTest(top=top), self.assertRaisesRegex(ValueError, "did not return to rest"):
+                sample_status(self.sample(position="rest", scrollTop=top))
+        self.assertEqual(sample_status(self.sample(position="rest", scrollTop=0)), "pass")
+
     def test_middle_requires_scroll_strictly_between_endpoints(self):
         for top in (0, 40):
             with self.subTest(top=top), self.assertRaisesRegex(ValueError, "did not scroll to the middle"):
@@ -228,4 +234,4 @@ class TitleBandSampleTests(unittest.TestCase):
                 sample_status(self.sample(**fields))
         band = {"sidebarExpanded": False, "overlap": [{"label": "Foreign button"}]}
         with self.assertRaisesRegex(ValueError, "controls above y=40"):
-            sample_status(self.sample(position="rest", band=band))
+            sample_status(self.sample(position="rest", scrollTop=0, band=band))

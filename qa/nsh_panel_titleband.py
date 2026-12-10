@@ -199,9 +199,13 @@ def sample_status(payload):
     expected_hash, middle_required = TABS[tab]
     if payload["hash"] != expected_hash or band["sidebarExpanded"] != expanded:
         raise ValueError(f"Route or sidebar mismatch: {key}")
-    if position == "rest" and band["overlap"]:
-        sidebar = "open" if expanded else "closed"
-        raise ValueError(f"{tab} ({scheme}, {sidebar}) controls above y=40: {band['overlap']}")
+    if position == "rest":
+        top = payload.get("scrollTop")
+        if type(top) not in (int, float) or top != 0:
+            raise ValueError(f"Page did not return to rest: {key}: {top=}")
+        if band["overlap"]:
+            sidebar = "open" if expanded else "closed"
+            raise ValueError(f"{tab} ({scheme}, {sidebar}) controls above y=40: {band['overlap']}")
     if position == "middle":
         top, maximum = payload.get("scrollTop"), payload.get("scrollMax")
         if (type(top) not in (int, float) or type(maximum) not in (int, float)
