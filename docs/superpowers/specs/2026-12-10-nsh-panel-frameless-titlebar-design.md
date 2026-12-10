@@ -103,7 +103,7 @@ Today the NSH Panel's top is two rows: a blank 34 pt strip the host paints for t
   - 终端：内容从顶栏下方开始，不被覆盖（终端行被遮挡就无法使用）。/ Terminal starts below the band.
   - 画布类（Memory Nebula 等）：画布延伸到窗口顶部，顶栏以薄纱覆盖其上。顶栏空白处拖动窗口，不平移画布，与 macOS 惯例一致。/ Canvases run full-bleed under the veil.
   - 聊天：消息列表按滚动页处理，空状态（「我们从哪里开始？」）居中不受影响。/ Chat's transcript is a scroll page.
-- 现有聊天顶部工具行删除。`◫`、「展开工作区」、「通知」移入顶栏。浏览器（◎）和画布库（▤）入口不能丢：优先放进右侧工作区自己的页签条；如果工作区没有对应入口，再作为图标放在顶栏右簇、工作区按钮左侧，仅在聊天页签出现。托盘、重新同步提示等其余项留在聊天内容区。/ The chat toolbar row goes; browser and canvas openers move into the workspace pane's tab strip, or the band's right cluster on chat only.
+- `◫`、「展开工作区」、「通知」位于顶栏。点击「展开工作区」后，从右侧工作区的「画布」页签进入画布库。根据用户 2026-12-11 的要求，移除聊天内容区的独立「打开画布库」按钮。浏览器、托盘和重新同步提示等入口与状态留在聊天内容区。/ The title band holds the sidebar toggle, workspace toggle, and alerts. Open the workspace and select the Canvas tab to reach the Canvas library. The separate Open Canvas library button was removed at the user’s request on 2026-12-11. Browser, tray, and status indicators such as conversation resync stay in the chat content area.
 
 ### 5.4 错误防线 / Making the mistakes impossible
 
