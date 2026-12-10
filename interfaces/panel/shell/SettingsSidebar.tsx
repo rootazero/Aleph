@@ -50,7 +50,7 @@ export function SettingsSidebar(props: {
       </NavigationRow>
     </If>
     <ListFilter label={searchLabel()} value={query} onChange={query.set} registerFocus={props.registerFilterFocus} />
-    <If when={props.inline} else={<PanelScroll restoreKey="settings-sidebar" class="flex-1 min-h-0">{pageList()}</PanelScroll>}>
+    <If when={props.inline} else={<PanelScroll belowHeader restoreKey="settings-sidebar" class="flex-1 min-h-0">{pageList()}</PanelScroll>}>
       {pageList()}
     </If>
   </View>;

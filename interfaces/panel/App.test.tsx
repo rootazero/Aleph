@@ -5458,6 +5458,7 @@ test("a settings page keeps its scroll offset across a module switch", async () 
   await app.press("label:Settings");
   const row = "label:Settings page: Policies";
   await app.waitFor(row);
+  expect(app.layout("id:settings-page-scroll")!.y).toBeLessThan(app.layout("id:panel-main-pane")!.y + 2);
   const before = app.layout(row)!.y;
   await app.scroll(row, 240);
   const scrolled = app.layout(row)!.y;

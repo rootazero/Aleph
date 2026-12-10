@@ -46,6 +46,7 @@ const CAPABILITY_SECTIONS: readonly SettingsSection[] = ["browser", "execution",
 
 export function Settings(props: {
   section: () => SettingsSection;
+  belowHeader: boolean;
   chinese: () => boolean;
   sidebarVisible: () => boolean;
   registerFilterFocus?: FilterFocusRegistration;
@@ -113,7 +114,7 @@ export function Settings(props: {
     </View>;
   }
   return (
-    <PanelScroll restoreKey={`settings:${props.section()}`} class="flex-1">
+    <PanelScroll restoreKey={`settings:${props.section()}`} belowHeader={props.belowHeader} class="flex-1" testID="settings-page-scroll">
       <View class={`w-full max-w-4xl self-center px-5 py-6 ${gap()}`}>
         <If when={!directPage}>
           {() => <SettingsOverview sdk={sdk} chinese={props.chinese} openSection={props.openSection} />}
