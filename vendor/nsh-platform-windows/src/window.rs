@@ -1754,6 +1754,12 @@ fn handle(
         WM_WINDOWPOSCHANGED => {
             if data.top_level {
                 crate::window_state::report_main(surface);
+            } else if data.window.is_none() {
+                // SAFETY: Windows supplies a WINDOWPOS for this message, valid during dispatch.
+                let pos = unsafe { (lparam.0 as *const WINDOWPOS).as_ref() };
+                if pos.is_some_and(|pos| !pos.flags.contains(SWP_NOMOVE)) {
+                    crate::chrome::embedded_moved(surface, hwnd);
+                }
             }
             crate::system::lifecycle_changed(surface);
             crate::box_none::shown_or_hidden(hwnd);

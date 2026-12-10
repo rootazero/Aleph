@@ -829,8 +829,24 @@ fn same_thread_surface(hwnd: HWND) -> Option<Rc<Surface>> {
     crate::window::surface_of(hwnd)
 }
 
-fn embedded_passes(over_parent_buttons: bool, part: Option<WindowPart>) -> bool {
-    over_parent_buttons || matches!(part, Some(WindowPart::Drag | WindowPart::Control(_)))
+fn embedded_hit_code(
+    attrs: &crate::shell::Attrs,
+    zoomed: bool,
+    parent_button: Option<u32>,
+    part: impl FnOnce() -> Option<WindowPart>,
+) -> Option<u32> {
+    if !attrs.hidden_title_bar() {
+        return None;
+    }
+    parent_button.or_else(|| {
+        let code = match part()? {
+            WindowPart::Drag => HTCAPTION,
+            WindowPart::Control(control) => crate::shell::control_code(control, attrs),
+            WindowPart::Resize(_) => return None,
+        };
+        let code = crate::shell::allowed(code, attrs, zoomed);
+        (code != HTCLIENT).then_some(code)
+    })
 }
 
 /// The host's event loop drives the embedded view on the same thread.
@@ -838,28 +854,35 @@ fn embedded_passes(over_parent_buttons: bool, part: Option<WindowPart>) -> bool 
 pub(crate) fn embedded_hit_test(surface: &Surface, hwnd: HWND, lparam: LPARAM) -> Option<LRESULT> {
     let top = embedded_top(hwnd)?;
     let parent = same_thread_surface(top)?;
+    let attrs = framed_attrs(top)?;
     let screen = screen_point(lparam);
     let child_at = point_in_client(hwnd, screen)?;
     let top_at = point_in_client(top, screen)?;
     let scale = scale_of(&parent, top);
-    let over_parent_buttons = caption_at(
+    let parent_button = caption_at(
         &parent,
         top,
         top_at.x as f32 / scale,
         top_at.y as f32 / scale,
-    )
-    .is_some();
-    let scale = surface.scale();
-    let part = crate::input::window_part(
-        surface,
-        child_at.x as f32 / scale,
-        child_at.y as f32 / scale,
     );
-    embedded_passes(over_parent_buttons, part).then_some(LRESULT(HTTRANSPARENT as isize))
+    embedded_hit_code(&attrs, zoomed(top), parent_button, || {
+        let scale = surface.scale();
+        crate::input::window_part(
+            surface,
+            child_at.x as f32 / scale,
+            child_at.y as f32 / scale,
+        )
+    })?;
+    Some(LRESULT(HTTRANSPARENT as isize))
 }
 
 /// The drag or control code of the embedded surface under this client point.
-fn embedded_view_code(top: HWND, screen: POINT) -> Option<u32> {
+fn embedded_view_code(
+    top: HWND,
+    screen: POINT,
+    attrs: &crate::shell::Attrs,
+    zoomed: bool,
+) -> Option<u32> {
     let at = point_in_client(top, screen)?;
     // SAFETY: a plain query at a point in the host's client coordinates.
     let child = unsafe { ChildWindowFromPointEx(top, at, CWP_SKIPINVISIBLE) };
@@ -869,14 +892,9 @@ fn embedded_view_code(top: HWND, screen: POINT) -> Option<u32> {
     let surface = same_thread_surface(child).filter(|s| s.hwnd() == child)?;
     let at = point_in_client(child, screen)?;
     let scale = surface.scale();
-    match crate::input::window_part(&surface, at.x as f32 / scale, at.y as f32 / scale)? {
-        WindowPart::Drag => Some(HTCAPTION),
-        WindowPart::Control(control) => {
-            let attrs = crate::window::shell(top)?.attrs();
-            Some(crate::shell::control_code(control, &attrs))
-        }
-        WindowPart::Resize(_) => None,
-    }
+    embedded_hit_code(attrs, zoomed, None, || {
+        crate::input::window_part(&surface, at.x as f32 / scale, at.y as f32 / scale)
+    })
 }
 
 /// `WM_NCHITTEST`: what the pointer is over, for the system to move,
@@ -915,7 +933,8 @@ pub(crate) fn nc_hit_test(surface: &Surface, hwnd: HWND, lparam: LPARAM) -> Opti
             return result(code);
         }
     }
-    if hidden(hwnd) {
+    let hidden_title_bar = hidden(hwnd);
+    if hidden_title_bar {
         if attrs.resizable && !zoomed(hwnd) && p.y < border {
             let mut client = RECT::default();
             // SAFETY: a query with a local out value.
@@ -933,11 +952,13 @@ pub(crate) fn nc_hit_test(surface: &Surface, hwnd: HWND, lparam: LPARAM) -> Opti
             return Some(LRESULT(code as isize));
         }
     }
-    let code = view_code(surface, &attrs, zoomed(hwnd), x, y);
-    if code == HTCLIENT
-        && let Some(code) = embedded_view_code(hwnd, screen)
+    let zoomed = zoomed(hwnd);
+    let code = view_code(surface, &attrs, zoomed, x, y);
+    if hidden_title_bar
+        && code == HTCLIENT
+        && let Some(code) = embedded_view_code(hwnd, screen, &attrs, zoomed)
     {
-        return result(code);
+        return Some(LRESULT(code as isize));
     }
     Some(LRESULT(code as isize))
 }
@@ -1513,18 +1534,28 @@ fn buttons_area(area: Edges<Points>, width: f32) -> WindowRect {
     }
 }
 
-fn rect_in_child(area: WindowRect, child_origin: (f32, f32)) -> WindowRect {
+fn rect_in_child(
+    area: WindowRect,
+    child_origin: (f32, f32),
+    host_scale: f32,
+    child_scale: f32,
+) -> WindowRect {
     let (x, y) = child_origin;
     WindowRect {
-        left: area.left - x,
-        top: area.top - y,
-        right: area.right - x,
-        bottom: area.bottom - y,
+        left: (area.left * host_scale - x) / child_scale,
+        top: (area.top * host_scale - y) / child_scale,
+        right: (area.right * host_scale - x) / child_scale,
+        bottom: (area.bottom * host_scale - y) / child_scale,
     }
 }
 
 /// The host's caption buttons in the child's DIPs, if they overlap it.
-fn buttons_in_child(area: WindowRect, top: HWND, child: &Surface) -> Option<WindowRect> {
+fn buttons_in_child(
+    area: WindowRect,
+    top: HWND,
+    host_scale: f32,
+    child: &Surface,
+) -> Option<WindowRect> {
     let mut screen = POINT::default();
     // SAFETY: a query with a local in/out point at the child's client origin.
     if !unsafe { ClientToScreen(child.hwnd(), &mut screen) }.as_bool() {
@@ -1532,7 +1563,7 @@ fn buttons_in_child(area: WindowRect, top: HWND, child: &Surface) -> Option<Wind
     }
     let origin = point_in_client(top, screen)?;
     let scale = child.scale();
-    let area = rect_in_child(area, (origin.x as f32 / scale, origin.y as f32 / scale));
+    let area = rect_in_child(area, (origin.x as f32, origin.y as f32), host_scale, scale);
     let (w, h) = child.pixel_size();
     (w > 0
         && h > 0
@@ -1547,10 +1578,11 @@ fn window_buttons_area(surface: &Surface, hwnd: HWND) -> WindowRect {
     buttons_area(title_bar_area(hwnd), client_width(surface, hwnd))
 }
 
-fn invalidate_embedded_buttons(hwnd: HWND, area: WindowRect) {
+fn invalidate_embedded_buttons(surface: &Surface, hwnd: HWND, area: WindowRect) {
     if area.left >= area.right || area.top >= area.bottom {
         return;
     }
+    let host_scale = scale_of(surface, hwnd);
     // SAFETY: these are Z-order queries of the host's immediate children.
     let mut next = unsafe { GetWindow(hwnd, GW_CHILD) };
     while let Ok(child) = next {
@@ -1559,10 +1591,20 @@ fn invalidate_embedded_buttons(hwnd: HWND, area: WindowRect) {
         // SAFETY: a plain query of the child's visibility.
         if unsafe { IsWindowVisible(child) }.as_bool()
             && let Some(surface) = same_thread_surface(child).filter(|s| s.hwnd() == child)
-            && let Some(area) = buttons_in_child(area, hwnd, &surface)
+            && let Some(area) = buttons_in_child(area, hwnd, host_scale, &surface)
         {
             surface.invalidate_area(area);
         }
+    }
+}
+
+pub(crate) fn embedded_moved(surface: &Surface, hwnd: HWND) {
+    if let Some(top) = embedded_top(hwnd)
+        && same_thread_surface(top).is_some()
+        && hidden(top)
+    {
+        // The old button pixels also need repainting when the new area misses the child.
+        surface.invalidate();
     }
 }
 
@@ -1570,7 +1612,7 @@ fn invalidate_embedded_buttons(hwnd: HWND, area: WindowRect) {
 /// press changed), and nothing else of it.
 fn invalidate_buttons(surface: &Surface, hwnd: HWND) {
     let area = window_buttons_area(surface, hwnd);
-    invalidate_embedded_buttons(hwnd, area);
+    invalidate_embedded_buttons(surface, hwnd, area);
     if crate::app_window::invalidate_area(surface, hwnd, area) {
         return;
     }
@@ -1676,7 +1718,7 @@ pub(crate) fn nc_mouse(
             }
             crate::window::invalidate(hwnd);
             surface.invalidate();
-            invalidate_embedded_buttons(hwnd, window_buttons_area(surface, hwnd));
+            invalidate_embedded_buttons(surface, hwnd, window_buttons_area(surface, hwnd));
             Some(LRESULT(0))
         }
         _ => None,
@@ -1935,7 +1977,7 @@ pub(crate) fn nc_activate(
     if let Some(shell) = crate::window::shell(hwnd)
         && shell.inactive.replace(inactive) != inactive
     {
-        invalidate_embedded_buttons(hwnd, window_buttons_area(surface, hwnd));
+        invalidate_embedded_buttons(surface, hwnd, window_buttons_area(surface, hwnd));
     }
     crate::window::invalidate(hwnd);
     surface.invalidate();
@@ -1962,7 +2004,7 @@ pub(crate) fn draw(surface: &Surface, hwnd: HWND, dc: &ID2D1DeviceContext, scale
         hwnd,
         dc,
         scale,
-        rect_f(0.0, 0.0, width, caption_height(hwnd)),
+        buttons_area(title_bar_area(hwnd), width),
         &attrs,
         shell,
         crate::shell::dark(surface, hwnd),
@@ -1991,7 +2033,12 @@ pub(crate) fn draw_parent_buttons(
     let Some(shell) = crate::window::shell(top) else {
         return;
     };
-    let Some(area) = buttons_in_child(window_buttons_area(&parent, top), top, surface) else {
+    let Some(area) = buttons_in_child(
+        window_buttons_area(&parent, top),
+        top,
+        scale_of(&parent, top),
+        surface,
+    ) else {
         return;
     };
     draw_buttons(
@@ -2019,8 +2066,10 @@ fn draw_buttons(
     let snap = |v: f32| (v * scale).round() / scale + px / 2.0;
     let glyph = 10.0;
     let caption = area.bottom - area.top;
-    for (i, code) in crate::shell::caption_buttons(attrs).into_iter().enumerate() {
-        let x = area.right - BUTTON_WIDTH * (i + 1) as f32;
+    let buttons = crate::shell::caption_buttons(attrs);
+    let button_width = (area.right - area.left) / buttons.len() as f32;
+    for (i, code) in buttons.into_iter().enumerate() {
+        let x = area.right - button_width * (i + 1) as f32;
         // A window that cannot close shows its close button dimmed, inert.
         let enabled = code != HTCLOSE || attrs.closable;
         let hovered = enabled && shell.hover.get() == code;
@@ -2056,7 +2105,7 @@ fn draw_buttons(
             if let Some(bg) = background
                 && let Ok(brush) = dc.CreateSolidColorBrush(&color_f(bg), None)
             {
-                dc.FillRectangle(&rect_f(x, area.top, BUTTON_WIDTH, caption), &brush);
+                dc.FillRectangle(&rect_f(x, area.top, button_width, caption), &brush);
             }
             let Ok(brush) = dc.CreateSolidColorBrush(&color_f(foreground), None) else {
                 continue;
@@ -2076,14 +2125,14 @@ fn draw_buttons(
                 dc.DrawText(
                     units,
                     &format,
-                    &rect_f(x, area.top, BUTTON_WIDTH, caption),
+                    &rect_f(x, area.top, button_width, caption),
                     &brush,
                     D2D1_DRAW_TEXT_OPTIONS_NONE,
                     DWRITE_MEASURING_MODE_NATURAL,
                 );
                 continue;
             }
-            let left = snap(x + (BUTTON_WIDTH - glyph) / 2.0);
+            let left = snap(x + (button_width - glyph) / 2.0);
             let top = snap(area.top + (caption - glyph) / 2.0);
             let (right, bottom) = (left + glyph - px, top + glyph - px);
             let line = |a: (f32, f32), b: (f32, f32)| {
@@ -3088,17 +3137,101 @@ mod tests {
     use crate::geom::rect;
 
     #[test]
-    fn embedded_passes_buttons_and_window_parts() {
-        assert!(embedded_passes(true, None));
-        assert!(embedded_passes(false, Some(WindowPart::Drag)));
-        assert!(embedded_passes(false, Some(WindowPart::Control(nsh_core::desktop::WindowControl::Close))));
-        assert!(!embedded_passes(false, None));
+    fn embedded_hit_code_respects_host_title_bar_and_actions() {
+        use crate::shell::Attrs;
+        use nsh_core::desktop::{ResizeEdge, TitleBarStyle, WindowControl};
+
+        let system = Attrs::default();
+        let mut hidden = system;
+        hidden.title_bar.style = TitleBarStyle::Hidden;
+        let immovable = Attrs {
+            movable: false,
+            ..hidden
+        };
+        let no_maximize = Attrs {
+            maximizable: false,
+            ..hidden
+        };
+        let drag = Some(WindowPart::Drag);
+        let maximize = Some(WindowPart::Control(WindowControl::Maximize));
+        let resize = Some(WindowPart::Resize(ResizeEdge::Top));
+        let cases = [
+            ("system title bar and drag", &system, None, drag, None),
+            (
+                "system title bar and control",
+                &system,
+                None,
+                maximize,
+                None,
+            ),
+            (
+                "drawn buttons take precedence",
+                &hidden,
+                Some(HTCLOSE),
+                drag,
+                Some(HTCLOSE),
+            ),
+            (
+                "drawn buttons need no view part",
+                &immovable,
+                Some(HTCLOSE),
+                None,
+                Some(HTCLOSE),
+            ),
+            ("drag", &hidden, None, drag, Some(HTCAPTION)),
+            ("immovable host", &immovable, None, drag, None),
+            ("maximize", &hidden, None, maximize, Some(HTMAXBUTTON)),
+            ("maximize disabled", &no_maximize, None, maximize, None),
+            ("resize stays in the child", &hidden, None, resize, None),
+            ("no view part", &hidden, None, None, None),
+        ];
+        for (name, attrs, parent_button, part, expected) in cases {
+            assert_eq!(
+                embedded_hit_code(attrs, false, parent_button, || part),
+                expected,
+                "{name}"
+            );
+        }
     }
+
     #[test]
     fn parent_buttons_map_into_child_coordinates() {
-        let area = WindowRect { left: 1042.0, top: 0.0, right: 1180.0, bottom: 32.0 };
-        assert_eq!(rect_in_child(area, (230.0, 0.0)),
-            WindowRect { left: 812.0, top: 0.0, right: 950.0, bottom: 32.0 });
+        let area = WindowRect {
+            left: 1042.0,
+            top: 0.0,
+            right: 1180.0,
+            bottom: 32.0,
+        };
+        let cases = [
+            (
+                (230.0, 0.0),
+                1.0,
+                1.0,
+                WindowRect {
+                    left: 812.0,
+                    top: 0.0,
+                    right: 950.0,
+                    bottom: 32.0,
+                },
+            ),
+            (
+                (230.0, 12.0),
+                1.5,
+                1.25,
+                WindowRect {
+                    left: 1066.4,
+                    top: -9.6,
+                    right: 1232.0,
+                    bottom: 28.8,
+                },
+            ),
+        ];
+        for (origin, host_scale, child_scale, expected) in cases {
+            assert_eq!(
+                rect_in_child(area, origin, host_scale, child_scale),
+                expected
+            );
+        }
     }
 
     #[test]
