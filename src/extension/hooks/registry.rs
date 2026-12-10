@@ -22,6 +22,8 @@ use crate::extension::types::{HookConfig, HookPriority, PluginRecord};
 use crate::extension::visibility::{canonical_root, ScopeKey};
 use crate::sync_primitives::Arc;
 
+mod typed;
+
 /// Logical content identity, independent of registration order or multiplicity.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct HookId(String);
@@ -379,6 +381,7 @@ pub(crate) struct HookState {
     plugins: Vec<Registration>,
     users: Vec<Registration>,
     user_cursor: u64,
+    typed: Vec<typed::Registration>,
     pub(crate) executor: HookExecutor,
 }
 
@@ -409,6 +412,7 @@ impl HookState {
             plugins,
             users,
             user_cursor,
+            typed: self.typed.clone(),
         }
     }
 }
@@ -461,6 +465,7 @@ impl HookRegistry {
                 plugins: Vec::new(),
                 users: Vec::new(),
                 user_cursor: 0,
+                typed: Vec::new(),
                 executor: template.rebuilt(Vec::new(), Vec::new(), Vec::new()),
             }),
             gate: RwLock::new(()),
