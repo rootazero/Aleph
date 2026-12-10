@@ -143,6 +143,7 @@ export function Shell() {
   cleanup(() => general.connect(null));
   const settingsOpen = () => settingsSection() !== null;
   const phoneOverlay = signal<PhoneOverlay | null>(null);
+  let localBandAlerts = false;
   const prefs = signal<Prefs | null>(null);
   const typingSpeedDraft = signal<number | null>(null);
   const typingSpeed = computed(() => typingSpeedDraft() ?? (prefs() ?? readPrefs(null)).typingSpeed);
@@ -234,6 +235,7 @@ export function Shell() {
 
   function applyWebRoute(value: unknown): boolean {
     if (platform.os !== "web") return false;
+    localBandAlerts = false;
     const cleared = value == null || (value as { section?: unknown }).section === null;
     const route = cleared ? null : readWebRoute(value) ?? { section: "overview" };
     if (route && "settings" in route) {
@@ -762,6 +764,7 @@ export function Shell() {
 
   function showPhoneOverlay(overlay: PhoneOverlay | null, replace = overlay === null) {
     if (phoneOverlay() === overlay) return;
+    localBandAlerts = false;
     const moreOverSettings = settingsOpen() && (overlay ?? phoneOverlay()) === "more";
     phoneOverlay.set(overlay);
     if (!moreOverSettings && platform.os === "web" && host.available()) {
@@ -770,6 +773,29 @@ export function Shell() {
         ? currentRoute : { section: null };
       navigateWeb(overlay ? { overlay } : underlying, replace);
     }
+  }
+
+  let bandAlertsTrigger: ViewRef | undefined;
+  function openBandAlerts() {
+    localBandAlerts = true;
+    phoneOverlay.set("alerts");
+  }
+
+  function closeAlerts() {
+    if (!localBandAlerts) {
+      showPhoneOverlay(null);
+      return;
+    }
+    localBandAlerts = false;
+    phoneOverlay.set(null);
+    requestAnimationFrame(() => {
+      if (phoneOverlay() === null && !touchLayout()) bandAlertsTrigger?.focus();
+    });
+  }
+
+  function backFromAlerts() {
+    if (localBandAlerts) closeAlerts();
+    else showPhoneOverlay("more", true);
   }
 
   let moreTrigger: ViewRef | undefined;
@@ -984,13 +1010,16 @@ export function Shell() {
   };
   const terminalSelected = () => !settingsOpen() && view()?.layout.active === TERMINAL;
   const terminalSidebar = () => terminalSelected() ? activeModuleSidebar()?.render ?? null : null;
+  let chatSidebarToggle: (() => void) | null = null;
   const desktopChatControls = {
     chinese,
     showSidebar: sidebarOpen,
     toggleSidebar: () => sidebarOpen.update((open) => !open),
+    setSidebarToggle: (toggle: (() => void) | null) => { chatSidebarToggle = toggle; },
     setSidebarContent: (content: ChatSidebarContent | null) => chatSidebarContent.set(content),
     density: () => prefs()?.density ?? "cozy",
   };
+  const toggleBandSidebar = () => (chatSidebarToggle ?? desktopChatControls.toggleSidebar)();
   const currentSidebarLabel = () => {
     if (settingsOpen()) return chinese() ? "设置" : "Settings";
     const active = view()?.layout.active;
@@ -1015,7 +1044,7 @@ export function Shell() {
           <PanelTitleBand
             left={<If when={!readerMode()}>
               <PanelAction tone="quiet" icon accessibilityLabel={sidebarToggleLabel()} tooltip={sidebarToggleLabel()}
-                expanded={sidebarOpen()} onPress={desktopChatControls.toggleSidebar}>
+                expanded={sidebarOpen()} onPress={toggleBandSidebar}>
                 <WorkbenchIcon name="sidebar" />
               </PanelAction>
             </If>}
@@ -1027,8 +1056,8 @@ export function Shell() {
                   openLabel={workspace().openLabel} closeLabel={workspace().closeLabel} />}
               </Each>
               <If when={!touchLayout() && !readerMode()}>
-                <WorkbenchAlertsButton chinese={chinese} disabled={!alertsAvailable()} openAlerts={() => showPhoneOverlay("alerts")}
-                  pendingApprovals={phoneApprovalCount} alertCount={alertCount} />
+                <WorkbenchAlertsButton chinese={chinese} disabled={!alertsAvailable()} openAlerts={openBandAlerts}
+                  buttonRef={(ref) => { bandAlertsTrigger = ref; }} pendingApprovals={phoneApprovalCount} alertCount={alertCount} />
               </If>
             </>}
           />
@@ -1194,8 +1223,8 @@ export function Shell() {
                 {(item) => <PhoneAlerts approvals={item().approvals} sdk={item().sdk} alerts={alerts}
                   dismiss={(key) => { alertModel.dismiss(key); publishAlerts(); }}
                   dismissAll={() => { alertModel.dismissAll(); publishAlerts(); }}
-                  back={wideWorkbench() ? undefined : () => showPhoneOverlay("more", true)}
-                  close={() => showPhoneOverlay(null)} />}
+                  back={wideWorkbench() ? undefined : backFromAlerts}
+                  close={closeAlerts} />}
               </Each>
             )}
           </If>

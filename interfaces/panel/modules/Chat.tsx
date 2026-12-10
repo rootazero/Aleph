@@ -142,6 +142,7 @@ export function Chat(props: {
     chinese: () => boolean;
     showSidebar: () => boolean;
     toggleSidebar: () => void;
+    setSidebarToggle: (toggle: (() => void) | null) => void;
     setSidebarContent: (content: ChatSidebarContent | null) => void;
     density?: () => Density;
   };
@@ -1770,19 +1771,28 @@ export function Chat(props: {
   const companion = () => <If when={props.showPixelCompanion()}>
     <PixelCompanion working={sending() || !!activeRun()} complete={companionComplete() && !activeRun()} />
   </If>;
-  const showAndFocusSessions = (search: boolean) => {
-    if (!desktop() || composing || !props.desktop || fullscreen() || thoughtTarget() || team()) return;
+  const showAndFocusSessions = (search: boolean): boolean => {
+    if (!desktop() || composing || !props.desktop || fullscreen() || thoughtTarget() || team()) return false;
     if (!props.desktop.showSidebar()) props.desktop.toggleSidebar();
     focusSessions.set({ search });
+    return true;
   };
   if (props.desktop) {
     sdk.commands.register({
       id: "find-conversation", label: chinese() ? "搜索对话" : "Find conversation",
-      defaultKey: "mod+shift+k", run: () => showAndFocusSessions(true),
+      defaultKey: "mod+shift+k", run: () => { showAndFocusSessions(true); },
     });
   }
   const desktopControls = props.desktop;
   if (desktopControls) {
+    desktopControls.setSidebarToggle(() => {
+      if (desktopControls.showSidebar()) {
+        desktopControls.toggleSidebar();
+        focusComposer();
+      } else if (!showAndFocusSessions(false)) {
+        desktopControls.toggleSidebar();
+      }
+    });
     desktopControls.setSidebarContent({
       sessions: sessionWorkspace,
       createTeam,
@@ -1798,7 +1808,10 @@ export function Chat(props: {
       newConversation: startConversation,
       disabled: () => !canChangeConversation(),
     });
-    cleanup(() => desktopControls.setSidebarContent(null));
+    cleanup(() => {
+      desktopControls.setSidebarToggle(null);
+      desktopControls.setSidebarContent(null);
+    });
   }
 
   const filesAvailable = () => !!sessionKey() && historyReady() && !waitingForAdmission();

@@ -1808,6 +1808,19 @@ test("sidebar toggle collapses the sidebar on every tab", async () => {
   expect(app.shows("label:Show sidebar")).toBe(true);
 });
 
+test("desktop Chat sidebar toggle hands focus to the composer and sessions search", async () => {
+  const app = await openPanel({ host: { handlers: gateway() } });
+  await openModuleTab(app, "Chat");
+  await app.waitFor("label:Message");
+  await app.press("label:Hide sidebar");
+  await app.keyboard.press("d");
+  expect(app.value("label:Message")).toBe("d");
+  await app.press("label:Show sidebar");
+  await app.waitFor("label:Search conversations");
+  await app.keyboard.press("s");
+  expect(app.value("label:Search conversations")).toBe("s");
+});
+
 test("sidebar toggle also collapses the wide Web sidebar", async () => {
   const app = await openPanel({ platform: "web", host: { handlers: gateway() } });
   await openModuleTab(app, "Notes");
@@ -1857,6 +1870,55 @@ test("panel reports its scheme to the host", async () => {
   expect(scheme()).toEqual({ scheme: "light" });
 });
 
+test("wide Web band alerts preserve a Settings draft", async () => {
+  const provider = { id: "ollama", name: "Ollama", preset: "ollama", models: ["saved"],
+    api_base: "http://localhost:11434/v1", dimensions: 3, enabled: true,
+    verified: true, is_active: true, has_api_key: false };
+  const app = await openPanel({ platform: "web", width: 1320, height: 844, host: { handlers: {
+    ...gateway({ "embedding_providers.list": () => [provider] }),
+    "aleph.initialRoute": () => ({ settings: "embedding-providers" }),
+  } } });
+  const field = "label:Embedding provider models";
+  await app.waitFor(field);
+  await app.type(field, ", draft");
+  await app.press("label:Alerts");
+  await app.waitFor("label:Close alerts");
+  expect(app.shows(field)).toBe(true);
+  expect(app.value(field)).toBe("saved, draft");
+  await app.press("label:Close alerts");
+  expect(app.shows("label:Close alerts")).toBe(false);
+  expect(app.value(field)).toBe("saved, draft");
+  expect(app.host.calls().filter(({ name }) => name === "aleph.navigate")).toEqual([]);
+});
+
+test("wide Web band alerts preserve the Agent deep link through resize", async () => {
+  const id = "release/reviewer";
+  const app = await openPanel({ platform: "web", host: { handlers: {
+    ...gateway({
+      "panel.capabilities.snapshot": () => nebulaSnapshot([{
+        ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor,
+          key: { plugin_id: "aleph", tab_id: "agents" }, label: "Agents", entry: "shell/agents" },
+      }]),
+      "agents.list": () => ({ agents: [{ id, name: "Release reviewer" }] }),
+      "agents.get": () => ({ definition: { id, name: "Release reviewer" }, file_count: 0 }),
+    }),
+    "aleph.initialRoute": () => ({ module: "aleph:agents", agent: id, tab: "overview" }),
+  } } });
+  await app.waitFor("Workspace files · 0");
+  await app.press("label:Alerts");
+  await app.waitFor("label:Close alerts");
+  await app.press("label:Close alerts");
+  expect(app.shows("Workspace files · 0")).toBe(true);
+  expect(app.host.calls().filter(({ name }) => name === "aleph.navigate")).toEqual([]);
+  await app.press("label:Alerts");
+  await app.setViewport(390, 844);
+  await app.press("label:Back to more");
+  expect(app.shows("label:Close alerts")).toBe(false);
+  expect(app.shows("More modules")).toBe(false);
+  expect(app.shows("Workspace files · 0")).toBe(true);
+  expect(app.host.calls().filter(({ name }) => name === "aleph.navigate")).toEqual([]);
+});
+
 test("band buttons keep their accessible names", async () => {
   const app = await openPanel({ host: { handlers: gateway({
     "exec.approvals.pending": () => ({ pending: [{
@@ -1871,6 +1933,11 @@ test("band buttons keep their accessible names", async () => {
   await app.press(label);
   await app.waitFor("Fixture action");
   expect(app.accessibility(label)?.description).toBe("1 pending approvals, 1 alerts");
+  await app.press("label:Close alerts");
+  expect(app.shows("Fixture action")).toBe(false);
+  await app.keyboard.press("enter");
+  await app.waitFor("Fixture action");
+  await app.press("label:Close alerts");
 });
 
 test("tablet Dashboard keeps the sidebar alerts button", async () => {
@@ -13457,6 +13524,10 @@ test("desktop Chat creates a roster team from the sidebar and reuses the key aft
   expect(typeof first.idempotency_key).toBe("string");
   expect(first).toEqual(second);
   expect(rpcParams(app, "teams.chat.history")[0]).toMatchObject({ team_id: "review-team" });
+  await app.press("label:Hide sidebar");
+  expect(app.shows("id:desktop-chat-sidebar")).toBe(false);
+  await app.press("label:Show sidebar");
+  expect(app.shows("id:desktop-chat-sidebar")).toBe(true);
 });
 
 test("desktop composer force insert keeps the draft on a stale target", async () => {
