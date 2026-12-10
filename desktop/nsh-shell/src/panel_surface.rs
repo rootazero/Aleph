@@ -3,19 +3,17 @@
 use std::cell::{Cell, RefCell};
 use std::ffi::OsString;
 use std::rc::Weak;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use nsh_base::theme;
-use nsh_core::color::rgb;
 use nsh_core::desktop::{TitleBarOptions, TitleBarStyle};
-use nsh_core::element::desktop::WindowRef;
+use nsh_core::geometry::{Edges, Points};
 use nsh_core::prelude::{
-    AnyElement, Interactive, IntoElement, Signal, Styled, native, px, view,
+    AnyElement, Appearance, IntoElement, Styled, native, set_color_scheme,
 };
 use nsh_engine::HostChannel;
-use serde::Deserialize;
-use serde_json::Value;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
 use crate::panel_host::{self, PANEL_APP_ID};
 
@@ -34,7 +32,11 @@ use windows as platform;
 
 const SURFACE: &str = "aleph/panel-surface";
 const TARGET_PROP: &str = "gateway";
-const WINDOW_TOP: &str = "windowTop";
+const CHROME_PROP: &str = "chrome";
+const WINDOW_SCHEME: &str = "windowScheme";
+const WINDOW_CHROME_CHANGED: &str = "aleph.windowChrome.changed";
+/// A title bar inset past this is not a real window's.
+const MAX_CHROME_POINTS: f32 = 4096.0;
 const AUTOSTART: &str = "autostart";
 
 const BUNDLE: &str = include_str!(concat!(
@@ -154,11 +156,35 @@ pub(crate) fn uses_bundled_gateway() -> bool {
     matches!(LOCAL_SOCKET.get(), Some(None))
 }
 
-/// What the Panel asks the title bar to paint: the top colour of its ground,
-/// so the window reads as one surface from the traffic lights down.
-#[derive(Clone, Copy, Deserialize, PartialEq)]
-pub(crate) struct WindowTop {
-    ground: u32,
+/// The host window's custom title bar in points: its height and the widths
+/// the system window buttons take on each side. All zero without one.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
+pub(crate) struct WindowChrome {
+    top: f32,
+    left: f32,
+    right: f32,
+}
+
+/// `None` when any reported edge is not a plausible inset.
+pub(crate) fn window_chrome(edges: Edges<Points>) -> Option<WindowChrome> {
+    let inset = |Points(value): Points| {
+        // NaN and the infinities fall outside the range.
+        (0.0..=MAX_CHROME_POINTS).contains(&value).then_some(value)
+    };
+    Some(WindowChrome {
+        top: inset(edges.top)?,
+        left: inset(edges.left)?,
+        right: inset(edges.right)?,
+    })
+}
+
+/// The appearance the Panel asks its host window to take.
+pub(crate) fn scheme_of(data: &Value) -> Option<Appearance> {
+    match data.get("scheme")?.as_str()? {
+        "light" => Some(Appearance::Light),
+        "dark" => Some(Appearance::Dark),
+        _ => None,
+    }
 }
 
 pub(crate) fn title_bar() -> TitleBarOptions {
@@ -168,43 +194,64 @@ pub(crate) fn title_bar() -> TitleBarOptions {
     options
 }
 
-pub(crate) fn window_top(window: WindowRef, top: Signal<Option<WindowTop>>) -> AnyElement {
-    view()
-        .h(move || px(window.title_bar().top.0))
-        .flex_shrink_0()
-        .window_drag(true)
-        .bg(move || match top.get() {
-            Some(top) => rgb(top.ground).into(),
-            None => theme().background,
-        })
-        .into_element()
+/// `aleph.windowChrome()`: the geometry the host element last reported.
+fn bind_window_chrome(channel: &HostChannel, current: Arc<Mutex<WindowChrome>>) {
+    channel.handle("aleph.windowChrome", move |call| {
+        let chrome = *current.lock().unwrap_or_else(PoisonError::into_inner);
+        call.resolve(json!(chrome));
+    });
 }
 
-fn bind_window_top(channel: &HostChannel, emit: impl Fn(Value) + Send + Sync + 'static) {
-    channel.handle("aleph.windowTop", move |call| {
-        let Ok(top) = serde_json::from_value::<WindowTop>(call.data().clone()) else {
-            return call.reject("Invalid Panel window top");
-        };
-        if top.ground > 0xffffff {
-            return call.reject("Invalid Panel window colour");
+/// Keeps the geometry the native element is given, and tells the Panel when
+/// it changes.
+fn apply_window_chrome(
+    channel: &HostChannel,
+    current: &Mutex<WindowChrome>,
+    value: Option<&Value>,
+) {
+    let Some(chrome) = value.and_then(|value| WindowChrome::deserialize(value).ok()) else {
+        return;
+    };
+    {
+        let mut current = current.lock().unwrap_or_else(PoisonError::into_inner);
+        if *current == chrome {
+            return;
+        }
+        *current = chrome;
+    }
+    if let Err(error) = channel.send(WINDOW_CHROME_CHANGED, json!(chrome)) {
+        eprintln!("NSH TSX Panel window chrome was not sent: {error}");
+    }
+}
+
+/// `aleph.windowScheme({ scheme })`: the host window follows the Panel's
+/// light or dark scheme.
+fn bind_window_scheme(channel: &HostChannel, emit: impl Fn(Value) + Send + Sync + 'static) {
+    channel.handle("aleph.windowScheme", move |call| {
+        if scheme_of(call.data()).is_none() {
+            return call.reject("Invalid Panel window scheme");
         }
         emit(call.data().clone());
         call.resolve(Value::Null);
     });
 }
 
-pub(crate) fn render(gateway: Option<String>, top: Signal<Option<WindowTop>>) -> AnyElement {
-    nsh_core::prelude::cleanup(move || {
-        top.try_set(None);
-    });
+pub(crate) fn render(gateway: Option<String>) -> AnyElement {
+    // The window outlives the Panel: hand it back to the system's scheme.
+    nsh_core::prelude::cleanup(|| set_color_scheme(Appearance::System));
     let autostart = panel_host::AutostartTasks::default();
     native(SURFACE)
         .prop(TARGET_PROP, Value::String(gateway.unwrap_or_default()))
+        // Read in the host's component, so this is the host window's title
+        // bar, and reading it follows later changes such as full screen.
+        .prop(CHROME_PROP, || {
+            json!(window_chrome(nsh_core::element::desktop::title_bar()).unwrap_or_default())
+        })
         .on_native_event(
             move |event: &nsh_core::element::NativeEvent| match event.name.as_ref() {
-                WINDOW_TOP => {
-                    if let Ok(chrome) = serde_json::from_value(event.data.clone()) {
-                        top.try_set(Some(chrome));
+                WINDOW_SCHEME => {
+                    if let Some(appearance) = scheme_of(&event.data) {
+                        set_color_scheme(appearance);
                     }
                 }
                 AUTOSTART => {
@@ -273,6 +320,57 @@ impl Drop for Claim {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn window_chrome_accepts_reported_edges() {
+        let edges = Edges {
+            top: Points(28.0),
+            left: Points(78.0),
+            right: Points(0.0),
+            bottom: Points(0.0),
+        };
+        assert_eq!(
+            window_chrome(edges),
+            Some(WindowChrome {
+                top: 28.0,
+                left: 78.0,
+                right: 0.0
+            })
+        );
+    }
+
+    #[test]
+    fn window_chrome_rejects_bad_edges() {
+        for bad in [f32::NAN, f32::INFINITY, -1.0, 4096.5] {
+            let edges = Edges {
+                top: Points(bad),
+                left: Points(0.0),
+                right: Points(0.0),
+                bottom: Points(0.0),
+            };
+            assert_eq!(window_chrome(edges), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn scheme_of_reads_light_and_dark_only() {
+        assert_eq!(
+            scheme_of(&json!({"scheme": "light"})),
+            Some(Appearance::Light)
+        );
+        assert_eq!(
+            scheme_of(&json!({"scheme": "dark"})),
+            Some(Appearance::Dark)
+        );
+        for bad in [
+            json!(null),
+            json!({"scheme": "system"}),
+            json!({"scheme": 1}),
+            json!({"ground": 0}),
+        ] {
+            assert_eq!(scheme_of(&bad), None);
+        }
+    }
 
     #[test]
     fn second_surface_is_refused() {
