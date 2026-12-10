@@ -62,13 +62,17 @@ use windows::{
             Direct2D::ID2D1DeviceContext,
             Gdi::{
                 BI_RGB, BITMAPINFO, BITMAPINFOHEADER, COLOR_GRAYTEXT, COLOR_MENUTEXT,
-                CreateDIBSection, CreateSolidBrush, DIB_RGB_COLORS, DT_CENTER, DT_HIDEPREFIX,
-                DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawTextW, FillRect, GetMonitorInfoW,
-                GetSysColor, GetWindowDC, HBITMAP, HDC, MONITOR_DEFAULTTONEAREST, MONITORINFO,
-                MonitorFromWindow, ReleaseDC, SetBkMode, SetTextColor, TRANSPARENT,
+                ClientToScreen, CreateDIBSection, CreateSolidBrush, DIB_RGB_COLORS, DT_CENTER,
+                DT_HIDEPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawTextW, FillRect,
+                GetMonitorInfoW, GetSysColor, GetWindowDC, HBITMAP, HDC, MONITOR_DEFAULTTONEAREST,
+                MONITORINFO, MonitorFromWindow, ReleaseDC, ScreenToClient, SetBkMode, SetTextColor,
+                TRANSPARENT,
             },
         },
-        System::LibraryLoader::{GetProcAddress, LoadLibraryW},
+        System::{
+            LibraryLoader::{GetProcAddress, LoadLibraryW},
+            Threading::GetCurrentThreadId,
+        },
         UI::{
             Controls::{
                 DRAWITEMSTRUCT, ODS_DISABLED, ODS_GRAYED, ODS_HOTLIGHT, ODS_INACTIVE, ODS_NOACCEL,
@@ -90,10 +94,10 @@ use windows::{
 use windows_numerics::Vector2;
 
 use crate::{
-    input::{KeyEvent, Modifiers},
+    input::{KeyEvent, Modifiers, WindowPart},
     render::{color_f, rect_f},
     surface::Surface,
-    view::NshView,
+    view::{NshView, WindowRect},
 };
 
 /// The hidden title bar's height when the app gives none, in points
@@ -793,11 +797,94 @@ fn caption_at(surface: &Surface, hwnd: HWND, x: f32, y: f32) -> Option<u32> {
     crate::shell::caption_buttons(&attrs).get(i).copied()
 }
 
+fn screen_point(lparam: LPARAM) -> POINT {
+    POINT {
+        x: (lparam.0 & 0xFFFF) as i16 as i32,
+        y: ((lparam.0 >> 16) & 0xFFFF) as i16 as i32,
+    }
+}
+
+fn point_in_client(hwnd: HWND, mut screen: POINT) -> Option<POINT> {
+    // SAFETY: a query with a local in/out point.
+    unsafe { ScreenToClient(hwnd, &mut screen) }
+        .as_bool()
+        .then_some(screen)
+}
+
+fn embedded_top(hwnd: HWND) -> Option<HWND> {
+    if hwnd.is_invalid() {
+        return None;
+    }
+    // SAFETY: a plain query of the child window's ancestry.
+    let top = unsafe { GetAncestor(hwnd, GA_ROOT) };
+    (!top.is_invalid() && top != hwnd).then_some(top)
+}
+
+fn same_thread_surface(hwnd: HWND) -> Option<Rc<Surface>> {
+    // SAFETY: plain queries. Only the owning UI thread may access this surface.
+    if hwnd.is_invalid() || unsafe { GetWindowThreadProcessId(hwnd, None) != GetCurrentThreadId() }
+    {
+        return None;
+    }
+    crate::window::surface_of(hwnd)
+}
+
+fn embedded_passes(over_parent_buttons: bool, part: Option<WindowPart>) -> bool {
+    over_parent_buttons || matches!(part, Some(WindowPart::Drag | WindowPart::Control(_)))
+}
+
+/// The host's event loop drives the embedded view on the same thread.
+/// `HTTRANSPARENT` lets the system continue to the host's hit test there.
+pub(crate) fn embedded_hit_test(surface: &Surface, hwnd: HWND, lparam: LPARAM) -> Option<LRESULT> {
+    let top = embedded_top(hwnd)?;
+    let parent = same_thread_surface(top)?;
+    let screen = screen_point(lparam);
+    let child_at = point_in_client(hwnd, screen)?;
+    let top_at = point_in_client(top, screen)?;
+    let scale = scale_of(&parent, top);
+    let over_parent_buttons = caption_at(
+        &parent,
+        top,
+        top_at.x as f32 / scale,
+        top_at.y as f32 / scale,
+    )
+    .is_some();
+    let scale = surface.scale();
+    let part = crate::input::window_part(
+        surface,
+        child_at.x as f32 / scale,
+        child_at.y as f32 / scale,
+    );
+    embedded_passes(over_parent_buttons, part).then_some(LRESULT(HTTRANSPARENT as isize))
+}
+
+/// The drag or control code of the embedded surface under this client point.
+fn embedded_view_code(top: HWND, screen: POINT) -> Option<u32> {
+    let at = point_in_client(top, screen)?;
+    // SAFETY: a plain query at a point in the host's client coordinates.
+    let child = unsafe { ChildWindowFromPointEx(top, at, CWP_SKIPINVISIBLE) };
+    if child == top {
+        return None;
+    }
+    let surface = same_thread_surface(child).filter(|s| s.hwnd() == child)?;
+    let at = point_in_client(child, screen)?;
+    let scale = surface.scale();
+    match crate::input::window_part(&surface, at.x as f32 / scale, at.y as f32 / scale)? {
+        WindowPart::Drag => Some(HTCAPTION),
+        WindowPart::Control(control) => {
+            let attrs = crate::window::shell(top)?.attrs();
+            Some(crate::shell::control_code(control, &attrs))
+        }
+        WindowPart::Resize(_) => None,
+    }
+}
+
 /// `WM_NCHITTEST`: what the pointer is over, for the system to move,
 /// resize and snap the window by. In order: a click-through window is
 /// not there; the system's borders; a frameless window's own border and a
 /// hidden title bar's top border; the drawn caption buttons; the views
-/// marked `windowResize`, `windowControl` and `windowDrag`.
+/// marked `windowResize`, `windowControl` and `windowDrag`, including an
+/// embedded surface's drag and control regions.
 pub(crate) fn nc_hit_test(surface: &Surface, hwnd: HWND, lparam: LPARAM) -> Option<LRESULT> {
     let attrs = crate::window::shell(hwnd)
         .map(|s| s.attrs())
@@ -815,12 +902,8 @@ pub(crate) fn nc_hit_test(surface: &Surface, hwnd: HWND, lparam: LPARAM) -> Opti
     if default != HTCLIENT {
         return result(default);
     }
-    let mut p = POINT {
-        x: (lparam.0 & 0xFFFF) as i16 as i32,
-        y: ((lparam.0 >> 16) & 0xFFFF) as i16 as i32,
-    };
-    // SAFETY: a plain call with a local value.
-    let _ = unsafe { windows::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut p) };
+    let screen = screen_point(lparam);
+    let p = point_in_client(hwnd, screen)?;
     let scale = scale_of(surface, hwnd);
     let (x, y) = (p.x as f32 / scale, p.y as f32 / scale);
     let border = frame_thickness(hwnd);
@@ -850,9 +933,13 @@ pub(crate) fn nc_hit_test(surface: &Surface, hwnd: HWND, lparam: LPARAM) -> Opti
             return Some(LRESULT(code as isize));
         }
     }
-    Some(LRESULT(
-        view_code(surface, &attrs, zoomed(hwnd), x, y) as isize
-    ))
+    let code = view_code(surface, &attrs, zoomed(hwnd), x, y);
+    if code == HTCLIENT
+        && let Some(code) = embedded_view_code(hwnd, screen)
+    {
+        return result(code);
+    }
+    Some(LRESULT(code as isize))
 }
 
 /// What the app's views answer to a hit test at `(x, y)` (client points):
@@ -1345,9 +1432,9 @@ fn content_under_pointer(surface: &Surface, hwnd: HWND) -> Option<((f32, f32), u
         return None;
     }
     let packed = LPARAM(((p.x as u16 as u32) | ((p.y as u16 as u32) << 16)) as isize);
-    // The window's own answer, as the system gets it: an embedded view has
-    // no frame of its own, so it is all client area whatever its views are
-    // marked.
+    // The window's own answer, as the system gets it. An embedded view
+    // passes its drag and control regions and the host's caption buttons
+    // through to the top-level window.
     // SAFETY: a message sent to a live window of this thread, the one whose
     // message is being handled; its procedure answers hit tests reentrantly.
     let code = unsafe { SendMessageW(hwnd, WM_NCHITTEST, None, Some(packed)) }.0 as u32;
@@ -1417,8 +1504,8 @@ fn set_hover(surface: &Surface, hwnd: HWND, code: u32) {
 
 /// Where window `hwnd`'s drawn caption buttons are, in its DIPs: across
 /// the right of its title bar, `width` points wide.
-fn buttons_area(area: Edges<Points>, width: f32) -> crate::view::WindowRect {
-    crate::view::WindowRect {
+fn buttons_area(area: Edges<Points>, width: f32) -> WindowRect {
+    WindowRect {
         left: width - area.right.0,
         top: 0.0,
         right: width,
@@ -1426,10 +1513,64 @@ fn buttons_area(area: Edges<Points>, width: f32) -> crate::view::WindowRect {
     }
 }
 
+fn rect_in_child(area: WindowRect, child_origin: (f32, f32)) -> WindowRect {
+    let (x, y) = child_origin;
+    WindowRect {
+        left: area.left - x,
+        top: area.top - y,
+        right: area.right - x,
+        bottom: area.bottom - y,
+    }
+}
+
+/// The host's caption buttons in the child's DIPs, if they overlap it.
+fn buttons_in_child(area: WindowRect, top: HWND, child: &Surface) -> Option<WindowRect> {
+    let mut screen = POINT::default();
+    // SAFETY: a query with a local in/out point at the child's client origin.
+    if !unsafe { ClientToScreen(child.hwnd(), &mut screen) }.as_bool() {
+        return None;
+    }
+    let origin = point_in_client(top, screen)?;
+    let scale = child.scale();
+    let area = rect_in_child(area, (origin.x as f32 / scale, origin.y as f32 / scale));
+    let (w, h) = child.pixel_size();
+    (w > 0
+        && h > 0
+        && area.left < w as f32 / scale
+        && area.right > 0.0
+        && area.top < h as f32 / scale
+        && area.bottom > 0.0)
+        .then_some(area)
+}
+
+fn window_buttons_area(surface: &Surface, hwnd: HWND) -> WindowRect {
+    buttons_area(title_bar_area(hwnd), client_width(surface, hwnd))
+}
+
+fn invalidate_embedded_buttons(hwnd: HWND, area: WindowRect) {
+    if area.left >= area.right || area.top >= area.bottom {
+        return;
+    }
+    // SAFETY: these are Z-order queries of the host's immediate children.
+    let mut next = unsafe { GetWindow(hwnd, GW_CHILD) };
+    while let Ok(child) = next {
+        // SAFETY: a plain query for the next sibling.
+        next = unsafe { GetWindow(child, GW_HWNDNEXT) };
+        // SAFETY: a plain query of the child's visibility.
+        if unsafe { IsWindowVisible(child) }.as_bool()
+            && let Some(surface) = same_thread_surface(child).filter(|s| s.hwnd() == child)
+            && let Some(area) = buttons_in_child(area, hwnd, &surface)
+        {
+            surface.invalidate_area(area);
+        }
+    }
+}
+
 /// Asks for window `hwnd`'s caption buttons to be drawn again (a hover or
 /// press changed), and nothing else of it.
 fn invalidate_buttons(surface: &Surface, hwnd: HWND) {
-    let area = buttons_area(title_bar_area(hwnd), client_width(surface, hwnd));
+    let area = window_buttons_area(surface, hwnd);
+    invalidate_embedded_buttons(hwnd, area);
     if crate::app_window::invalidate_area(surface, hwnd, area) {
         return;
     }
@@ -1535,6 +1676,7 @@ pub(crate) fn nc_mouse(
             }
             crate::window::invalidate(hwnd);
             surface.invalidate();
+            invalidate_embedded_buttons(hwnd, window_buttons_area(surface, hwnd));
             Some(LRESULT(0))
         }
         _ => None,
@@ -1789,8 +1931,11 @@ pub(crate) fn nc_activate(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> Option<LRESULT> {
-    if let Some(shell) = crate::window::shell(hwnd) {
-        shell.inactive.set(wparam.0 == 0);
+    let inactive = wparam.0 == 0;
+    if let Some(shell) = crate::window::shell(hwnd)
+        && shell.inactive.replace(inactive) != inactive
+    {
+        invalidate_embedded_buttons(hwnd, window_buttons_area(surface, hwnd));
     }
     crate::window::invalidate(hwnd);
     surface.invalidate();
@@ -1813,17 +1958,69 @@ pub(crate) fn draw(surface: &Surface, hwnd: HWND, dc: &ID2D1DeviceContext, scale
     let Some(shell) = crate::window::shell(hwnd) else {
         return;
     };
-    let dark = crate::shell::dark(surface, hwnd);
+    draw_buttons(
+        hwnd,
+        dc,
+        scale,
+        rect_f(0.0, 0.0, width, caption_height(hwnd)),
+        &attrs,
+        shell,
+        crate::shell::dark(surface, hwnd),
+    );
+}
+
+/// Draws the host's buttons above the content of an embedded surface.
+pub(crate) fn draw_parent_buttons(
+    surface: &Surface,
+    hwnd: HWND,
+    dc: &ID2D1DeviceContext,
+    scale: f32,
+) {
+    if hwnd != surface.hwnd() {
+        return;
+    }
+    let Some(top) = embedded_top(hwnd) else {
+        return;
+    };
+    let Some(parent) = same_thread_surface(top) else {
+        return;
+    };
+    let Some(attrs) = framed_attrs(top).filter(|a| a.hidden_title_bar()) else {
+        return;
+    };
+    let Some(shell) = crate::window::shell(top) else {
+        return;
+    };
+    let Some(area) = buttons_in_child(window_buttons_area(&parent, top), top, surface) else {
+        return;
+    };
+    draw_buttons(
+        top,
+        dc,
+        scale,
+        area,
+        &attrs,
+        shell,
+        crate::system::dark(surface),
+    );
+}
+
+fn draw_buttons(
+    hwnd: HWND,
+    dc: &ID2D1DeviceContext,
+    scale: f32,
+    area: WindowRect,
+    attrs: &crate::shell::Attrs,
+    shell: &crate::shell::Shell,
+    dark: bool,
+) {
     // Lines one device pixel wide, on pixel centers.
     let px = 1.0 / scale;
     let snap = |v: f32| (v * scale).round() / scale + px / 2.0;
     let glyph = 10.0;
-    let caption = caption_height(hwnd);
-    for (i, code) in crate::shell::caption_buttons(&attrs)
-        .into_iter()
-        .enumerate()
-    {
-        let x = width - BUTTON_WIDTH * (i + 1) as f32;
+    let caption = area.bottom - area.top;
+    for (i, code) in crate::shell::caption_buttons(attrs).into_iter().enumerate() {
+        let x = area.right - BUTTON_WIDTH * (i + 1) as f32;
         // A window that cannot close shows its close button dimmed, inert.
         let enabled = code != HTCLOSE || attrs.closable;
         let hovered = enabled && shell.hover.get() == code;
@@ -1859,7 +2056,7 @@ pub(crate) fn draw(surface: &Surface, hwnd: HWND, dc: &ID2D1DeviceContext, scale
             if let Some(bg) = background
                 && let Ok(brush) = dc.CreateSolidColorBrush(&color_f(bg), None)
             {
-                dc.FillRectangle(&rect_f(x, 0.0, BUTTON_WIDTH, caption), &brush);
+                dc.FillRectangle(&rect_f(x, area.top, BUTTON_WIDTH, caption), &brush);
             }
             let Ok(brush) = dc.CreateSolidColorBrush(&color_f(foreground), None) else {
                 continue;
@@ -1879,7 +2076,7 @@ pub(crate) fn draw(surface: &Surface, hwnd: HWND, dc: &ID2D1DeviceContext, scale
                 dc.DrawText(
                     units,
                     &format,
-                    &rect_f(x, 0.0, BUTTON_WIDTH, caption),
+                    &rect_f(x, area.top, BUTTON_WIDTH, caption),
                     &brush,
                     D2D1_DRAW_TEXT_OPTIONS_NONE,
                     DWRITE_MEASURING_MODE_NATURAL,
@@ -1887,7 +2084,7 @@ pub(crate) fn draw(surface: &Surface, hwnd: HWND, dc: &ID2D1DeviceContext, scale
                 continue;
             }
             let left = snap(x + (BUTTON_WIDTH - glyph) / 2.0);
-            let top = snap((caption - glyph) / 2.0);
+            let top = snap(area.top + (caption - glyph) / 2.0);
             let (right, bottom) = (left + glyph - px, top + glyph - px);
             let line = |a: (f32, f32), b: (f32, f32)| {
                 dc.DrawLine(
@@ -1900,7 +2097,7 @@ pub(crate) fn draw(surface: &Surface, hwnd: HWND, dc: &ID2D1DeviceContext, scale
             };
             match code {
                 HTMINBUTTON => {
-                    let y = snap(caption / 2.0);
+                    let y = snap(area.top + caption / 2.0);
                     line((left, y), (right + px, y));
                 }
                 HTMAXBUTTON if zoomed(hwnd) => {
@@ -2888,6 +3085,22 @@ mod tests {
 
     use super::*;
 
+    use crate::geom::rect;
+
+    #[test]
+    fn embedded_passes_buttons_and_window_parts() {
+        assert!(embedded_passes(true, None));
+        assert!(embedded_passes(false, Some(WindowPart::Drag)));
+        assert!(embedded_passes(false, Some(WindowPart::Control(nsh_core::desktop::WindowControl::Close))));
+        assert!(!embedded_passes(false, None));
+    }
+    #[test]
+    fn parent_buttons_map_into_child_coordinates() {
+        let area = WindowRect { left: 1042.0, top: 0.0, right: 1180.0, bottom: 32.0 };
+        assert_eq!(rect_in_child(area, (230.0, 0.0)),
+            WindowRect { left: 812.0, top: 0.0, right: 950.0, bottom: 32.0 });
+    }
+
     #[test]
     fn caption_buttons_area_is_the_right_of_the_title_bar() {
         let area = Edges {
@@ -2902,7 +3115,6 @@ mod tests {
             (800.0 - 138.0, 0.0, 800.0, 32.0)
         );
     }
-    use crate::{geom::rect, view::NshView};
 
     fn view(parent: &NshView, id: NodeId, kind: ViewKind, frame: Bounds<Points>) -> NshView {
         let v = NshView::new(id, kind);
