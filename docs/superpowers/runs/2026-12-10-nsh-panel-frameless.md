@@ -324,6 +324,12 @@ The manual review covered all 72 frames on nine contact sheets and found zero lo
 
 Commit `6bcdff5942` requires matching light and dark content crops before comparing fingerprints of the content pixels. An offline recheck of fix9's `title-band.json` and 72 PNGs passed all 72 content-pixel checks. All 36 pairs had matching crops and different pixels. The standard Panel suites passed 71 Python and 25 Node tests. The fix9 matrix at `66854a0b85` remains the live evidence. [Offline log](../../../.superpowers/sdd/2026-12-10-nsh-panel-frameless-titlebar/task-7-fix10-validation/offline-recheck.log) · [Report](../../../.superpowers/sdd/2026-12-10-nsh-panel-frameless-titlebar/task-7-fix10-report.md)
 
+#### 加载提示判定 / Loading-label detection
+
+`62b78b501c` 在主区逐个匹配可见 NSH 文本元素的完整加载文案。Node 回归确认相邻文案拼接或加载提示换行时继续等待，已加载的计划任务名 `Loading run history… audit` 和智能体名 `Loading users… demo` 可以采样。Python 71 项、Node 25 项通过。本次驱动变更仅由 Node 回归覆盖，实机证据仍为 `66854a0b85` 的 fix9 矩阵。 [验证报告](../../../.superpowers/sdd/2026-12-10-nsh-panel-frameless-titlebar/task-7-fix11-report.md)
+
+Commit `62b78b501c` matches each complete loading label on individual visible NSH text elements in the main pane. The Node regressions confirm that sampling waits through concatenated neighboring labels and wrapped loading labels, then proceeds with the loaded job named `Loading run history… audit` and agent named `Loading users… demo`. The standard suites passed 71 Python and 25 Node tests. Only the Node regressions cover this driver change. The fix9 matrix at `66854a0b85` remains the live evidence. [Validation report](../../../.superpowers/sdd/2026-12-10-nsh-panel-frameless-titlebar/task-7-fix11-report.md)
+
 #### 隔离矩阵的中段采样 / Middle samples in the isolated matrix
 
 空数据矩阵保留九页的静止采样。任一页面有溢出时，中段必须满足 `0 < scrollTop < scrollMax`。Agents 的默认智能体详情预期在两种侧栏状态下均可滚动，零溢出时报 `INCOMPLETE` 并退出 `1`。下表页面仅在零溢出时记录 `N/A`。Settings 侧栏打开时显示设置概览，隐藏时在主滚动区增加内联目录，仍须采到有效中段。使用真实数据在 1180×800 pt 窗口手动停在中段，检查顶栏按键位置不变且内容没有盖住顶栏。
