@@ -1,6 +1,33 @@
+import json
+import subprocess
 import unittest
+from unittest.mock import patch
 
-from nsh_panel_titleband import matrix_verdict, sample_status
+from nsh_panel_titleband import TitleBandCapture, matrix_verdict, sample_status
+
+
+class TitleBandWindowTests(unittest.TestCase):
+    def mount(self, capture, windows):
+        result = subprocess.CompletedProcess([], 0, stdout=json.dumps(windows))
+        with patch("nsh_panel_titleband.subprocess.run", return_value=result):
+            capture.event(42, {"kind": "title-band-mounted", "payload": {}})
+
+    def test_mount_selects_the_largest_visible_window(self):
+        windows = [
+            {"id": 11, "width": 1180, "height": 832, "onscreen": False},
+            {"id": 12, "width": 500, "height": 500, "onscreen": True},
+            {"id": 13, "width": 1180, "height": 832, "onscreen": True},
+        ]
+        capture = TitleBandCapture(None, "helper", None, None)
+        self.mount(capture, windows)
+        self.assertEqual(capture.window, windows[2])
+        self.assertTrue(capture.paired)
+
+    def test_mount_fails_if_the_shell_has_no_visible_window(self):
+        capture = TitleBandCapture(None, "helper", None, None)
+        with self.assertRaisesRegex(ValueError, "No on-screen Shell window"):
+            self.mount(capture, [{"id": 11, "width": 1180, "height": 832, "onscreen": False}])
+        self.assertFalse(capture.paired)
 
 
 class TitleBandSampleTests(unittest.TestCase):
