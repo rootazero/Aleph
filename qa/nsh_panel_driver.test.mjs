@@ -29,7 +29,7 @@ function fixture(flush = true, routerDelay = 0, inputDelay = 0, originDrift = fa
   const composer = selector => location.pathname === '/' && composerLabel &&
     selector.split(', ').includes(`textarea[aria-label="${composerLabel}"]`) ? input : null;
   input.closest = () => null;
-  const sidebarButton = {...input, getAttribute: name => name === 'aria-label' ? 'Hide sidebar' : 'true'};
+  const sidebarButton = page.sidebarButton ?? {...input, getAttribute: name => name === 'aria-label' ? 'Hide sidebar' : 'true'};
   const main = {querySelectorAll: selector => [composer(selector)].filter(Boolean)};
   const context = {window, location, history: {
     back() { location.pathname = '/'; window.dispatchEvent({type: 'popstate'}); },
@@ -42,7 +42,7 @@ function fixture(flush = true, routerDelay = 0, inputDelay = 0, originDrift = fa
       querySelector: selector => {
         if (selector === '.chat-scroll-fade') return {textContent: 'applied transcript'};
         if (selector === 'main, [role="main"]') return page.hasMain === false ? null : main;
-        return composer(selector);
+        return page.querySelector?.(selector) ?? composer(selector);
       },
       querySelectorAll: selector => {
         if (selector === 'input, textarea') return page.fields ?? [];
@@ -53,7 +53,9 @@ function fixture(flush = true, routerDelay = 0, inputDelay = 0, originDrift = fa
     HTMLTextAreaElement: Textarea, getComputedStyle: () => ({visibility: 'visible'}),
     performance: {now: () => clock, get timeOrigin() { return 1000000 + (originDrift ? originReads++ : 0); }},
     requestAnimationFrame: fn => callbacks.push(fn), setTimeout: fn => timers.push(fn),
-    Event: class { constructor(type) { this.type = type; } }, PopStateEvent: class { constructor(type) { this.type = type; } }, KeyboardEvent: class {}, deliver: event => events.push(event)};
+    Event: class { constructor(type) { this.type = type; } }, PopStateEvent: class { constructor(type) { this.type = type; } },
+    KeyboardEvent: class { constructor(type, options) { Object.assign(this, {type}, options); } },
+    deliver: event => events.push(event)};
   runInNewContext(readFileSync(new URL('./nsh_panel_driver.js', import.meta.url), 'utf8') +
     `\ninstallAlephPanelQa({nonce:"n",qa_run_id:"qa",message:${JSON.stringify(message)}},deliver);`, context);
   if (message !== 'qa:title-band:v1') {
@@ -147,6 +149,48 @@ for (const label of ['Message', '消息']) {
     assert.deepEqual(events.map(event => event.kind), ['title-band-ready', 'title-band-mounted']);
   });
 }
+
+test('title band mode opens the sidebar and selects a theme through NSH keyboard presses', async () => {
+  const activated = [];
+  let focused, sidebarExpanded = false, pickerExpanded = false, scheme = 'dark';
+  const control = (label, state, activate) => ({
+    getClientRects: () => [1],
+    closest: () => null,
+    getAttribute: name => name === 'aria-label' ? label() : state(name),
+    click() {}, // The NSH Web renderer does not route a DOM click to onPress.
+    focus() { focused = this; },
+    dispatchEvent(event) {
+      assert.equal(focused, this);
+      assert.equal(event.type, 'keydown');
+      assert.equal(event.key, 'Enter');
+      assert.equal(event.code, 'Enter');
+      assert.equal(event.bubbles, true);
+      assert.equal(event.cancelable, true);
+      activated.push(label());
+      activate();
+    },
+  });
+  const sidebarButton = control(() => sidebarExpanded ? 'Hide sidebar' : 'Show sidebar',
+    name => name === 'aria-expanded' ? String(sidebarExpanded) : null,
+    () => { sidebarExpanded = !sidebarExpanded; });
+  const picker = control(() => 'Panel 主题', name => name === 'aria-expanded' ? String(pickerExpanded) : null,
+    () => { pickerExpanded = !pickerExpanded; });
+  const light = control(() => '浅色', name => name === 'aria-checked' ? String(scheme === 'light') : null,
+    () => { scheme = 'light'; pickerExpanded = false; });
+  const {events, timers, callbacks, renderChat} = fixture(true, 0, 0, false, 'qa:title-band:v1', {
+    sidebarButton, labels: [picker],
+    querySelector: selector => sidebarExpanded && pickerExpanded &&
+      selector.split(', ').includes('[data-testid="Panel theme light"]') ? light : null,
+  });
+  renderChat('消息');
+  timers.shift()();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(events.map(event => event.kind), ['title-band-ready', 'title-band-mounted']);
+  assert.deepEqual(activated, ['Show sidebar', 'Panel 主题', '浅色', 'Panel 主题', 'Panel 主题']);
+  assert.equal(scheme, 'light');
+  assert.equal(pickerExpanded, false);
+  assert.equal(callbacks.length, 1); // The driver reached the first capture frame.
+});
 
 test('one document retains its captured origin when the WebKit getter drifts', () => {
   const {window, events} = fixture(true, 0, 0, true);

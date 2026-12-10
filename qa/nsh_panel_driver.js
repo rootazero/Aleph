@@ -256,9 +256,16 @@ async function runAlephTitleBandQa(emit) {
     .find(element => pattern.test(element.getAttribute("aria-label")) && visible(element));
   const sidebarButton = () => labeled(/^(Show sidebar|Hide sidebar|显示侧栏|隐藏侧栏)$/);
   const isExpanded = button => button.getAttribute("aria-expanded") === "true";
+  function press(control) {
+    // NSH handles Return on a focused control through its press pipeline.
+    control.focus({preventScroll: true});
+    control.dispatchEvent(new KeyboardEvent("keydown", {
+      key: "Enter", code: "Enter", bubbles: true, cancelable: true,
+    }));
+  }
   const sidebar = async expanded => {
     const button = await waitFor(sidebarButton, "title band sidebar button");
-    if (isExpanded(button) !== expanded) button.click();
+    if (isExpanded(button) !== expanded) press(button);
     await waitFor(() => sidebarButton() && isExpanded(sidebarButton()) === expanded, `sidebar expanded=${expanded}`);
   };
   async function setScheme(scheme) {
@@ -271,15 +278,15 @@ async function runAlephTitleBandQa(emit) {
     }, `theme ${scheme}`);
     const theme = await waitFor(picker, "Panel theme picker");
     const checked = option => option.checked === true || option.getAttribute("aria-checked") === "true";
-    theme.click();
+    press(theme);
     const option = await select();
     if (!checked(option)) {
-      option.click();
+      press(option);
       await waitFor(() => !isExpanded(picker()), "closed theme picker after selection");
-      picker().click();
+      press(picker());
       if (!checked(await select())) throw new Error(`Theme selection did not switch to ${scheme}`);
     }
-    picker().click();
+    press(picker());
     await waitFor(() => !isExpanded(picker()), "closed theme picker");
   }
   const mainPane = () => document.querySelector('main, [role="main"]');
