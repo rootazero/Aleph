@@ -14,10 +14,11 @@ export type ChatSidebarContent = {
 
 export function WorkbenchAlertsButton(props: Pick<MoreModulesProps, "chinese" | "openAlerts" | "pendingApprovals" | "alertCount"> & {
   disabled?: boolean;
+  buttonRef?: (node: ViewRef) => void;
 }) {
   const label = () => props.chinese() ? "通知" : "Alerts";
   const count = () => props.pendingApprovals() + props.alertCount();
-  return <PanelAction tone="quiet" icon accessibilityLabel={label()} tooltip={label()} disabled={props.disabled}
+  return <PanelAction tone="quiet" icon ref={props.buttonRef} accessibilityLabel={label()} tooltip={label()} disabled={props.disabled}
     onPress={props.openAlerts} accessibilityDescription={props.chinese()
       ? `${props.pendingApprovals()} 项待批准，${props.alertCount()} 条提醒`
       : `${props.pendingApprovals()} pending approvals, ${props.alertCount()} alerts`} class="relative">
