@@ -6,7 +6,8 @@
 
 use std::collections::HashSet;
 
-use aleph_protocol::panel::PanelTabKey;
+use aleph_protocol::panel::{PanelTabKey, PANEL_BUILTIN_NAMESPACE};
+use aleph_protocol::panel_voice::VOICE_TAB_ID;
 use serde::{Deserialize, Serialize};
 
 use super::registry::TabRegistry;
@@ -126,16 +127,23 @@ impl PanelLayout {
     }
 }
 
+/// Retired built-in tabs are removed from both discovery and saved layouts.
+pub fn is_retired_tab(key: &PanelTabKey) -> bool {
+    key.plugin_id == PANEL_BUILTIN_NAMESPACE && key.tab_id == VOICE_TAB_ID
+}
+
 /// Restore a stored layout against the current registry. A damaged or
 /// unknown layout resets to the default and reports why; it never touches
 /// sessions, plugins or anything outside presentation.
 pub fn restore(raw: Option<&str>, registry: &TabRegistry) -> RestoredLayout {
     let default = || PanelLayout::default_for(registry);
-    let (stored, repair) = match raw.map(parse) {
+    let (mut stored, repair) = match raw.map(parse) {
         None => (default(), None),
         Some(Ok(layout)) => (layout, None),
         Some(Err(repair)) => (default(), Some(repair)),
     };
+    stored.order.retain(|key| !is_retired_tab(key));
+    stored.hidden.retain(|key| !is_retired_tab(key));
 
     let live: Vec<PanelTabKey> = registry
         .ordered()

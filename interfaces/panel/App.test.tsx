@@ -6881,7 +6881,7 @@ test("An inline project conversation retains the project and sends to the claime
   let persistedMode: string | null = null;
   let visible = true;
   const { handlers } = chatGateway({
-    "panel.capabilities.snapshot": () => nebulaSnapshot([tab]),
+    "panel.capabilities.snapshot": () => ({ ...nebulaSnapshot([tab]), voice_available: true }),
     "projects.list": () => ({ projects: [project] }),
     "projects.get": () => visible ? { project } : new FixtureRefusal("Project unavailable", -32009),
     "projects.room_session": () => ({ id: project.id, session_key: key }),
@@ -6899,6 +6899,7 @@ test("An inline project conversation retains the project and sends to the claime
   await app.press("Open project chat");
   await app.waitFor("label:Message");
   await app.waitFor("Release project");
+  expect(app.count("label:Voice conversation")).toBe(1);
   expect(app.shows("All projects")).toBe(true);
   expect(app.shows("New conversation")).toBe(false);
   await app.type("label:Message", "Draft in the room");
@@ -13270,10 +13271,8 @@ test("desktop composer retries only the locally submitted settled run and keeps 
 });
 
 test("desktop composer opens existing voice controls without taking the chat draft", async () => {
-  const voiceTab = { ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor,
-    key: { plugin_id: "aleph", tab_id: "voice" }, label: "Voice", entry: "shell/voice" } };
   const { handlers } = chatGateway({
-    "panel.capabilities.snapshot": () => nebulaSnapshot([voiceTab]),
+    "panel.capabilities.snapshot": () => ({ ...nebulaSnapshot([]), voice_available: true }),
     "voice.status": () => ({ enabled: true, state: "Ready" }),
     "voice.turn.capture": (params) => ({ capture_id: (params as { capture_id: string }).capture_id, limit_reached: false }),
     "voice.turn.capture_ready": () => ({ ready: true }),
@@ -13299,12 +13298,10 @@ test("desktop composer opens existing voice controls without taking the chat dra
 const chatDirectoryProject = { id: "composer-fixture", name: "Composer fixture", workspace_path: "/fixture/composer" };
 
 for (const activation of ["existing", "new", "hold"]) test(`desktop composer dictation uses ${activation === "new" ? "the Core-assigned session" : activation === "hold" ? "hold and release in the selected session" : "the selected session"}`, async () => {
-  const voiceTab = { ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor,
-    key: { plugin_id: "aleph", tab_id: "voice" }, label: "Voice", entry: "shell/voice" } };
   let captureId = "";
   let captureCount = 0;
   const { handlers } = chatGateway({
-    "panel.capabilities.snapshot": () => nebulaSnapshot([voiceTab]),
+    "panel.capabilities.snapshot": () => ({ ...nebulaSnapshot([]), voice_available: true }),
     "voice.status": () => ({ enabled: true, state: "Ready" }),
     "voice.turn.capture": (params) => {
       captureId = (params as { capture_id: string }).capture_id;

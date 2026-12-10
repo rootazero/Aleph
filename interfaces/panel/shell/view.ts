@@ -23,6 +23,7 @@ export type LayoutSave = "idle" | "saving" | "saved" | "failed" | "unread";
 export type PanelView = {
   revision: number;
   projectGeneration: number;
+  voiceAvailable: boolean;
   tabs: PanelTab[];
   slots: Slot[];
   layout: { order: string[]; hidden: string[]; active: string | null };
@@ -41,7 +42,6 @@ export const CHINESE_TABS: Record<string, string> = {
   "aleph:memory-nebula": "记忆",
   "aleph:capabilities": "能力",
   "aleph:terminal": "终端",
-  "aleph:voice": "语音",
 };
 
 export function localizedTabLabel(key: string, label: string, chinese: boolean): string {

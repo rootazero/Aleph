@@ -20,7 +20,6 @@ import { BrowserPanelButton } from "./BrowserPanelButton";
 import { Sessions } from "../modules/Sessions";
 import { Teams } from "../modules/Teams";
 import { Terminal } from "../modules/Terminal";
-import { Voice } from "../modules/Voice";
 import { VOICE_CAPTURE_HOST_TIMEOUT_MS } from "../modules/voiceHostAudio";
 import { bindCommands, type BindingProblem, type KeyedCommand, menuCommands, resolveKeys, shellCommands, validateBinding } from "./commands";
 import { connectRemote } from "./auth";
@@ -1085,6 +1084,7 @@ export function Shell() {
                         };
                         cleanup(() => { setSidebarContent(null); sdk.dispose(); });
                         return <ModuleSlot slot={item().slot} tab={tabOf(item().slot.key)} tabs={view()?.tabs ?? []} sdk={sdk}
+                          voiceAvailable={() => view()?.voiceAvailable === true}
                           revision={view()?.revision ?? 0} projectGeneration={view()?.projectGeneration ?? 0}
                           chinese={chinese} density={() => current().density} traceAlertCount={() => traceWarnings().length}
                           clearTraceAlerts={() => traceWarnings.set([])}
@@ -1196,6 +1196,7 @@ export function Shell() {
 // a slot's key and renderer are fixed for its row.
 function ModuleSlot(props: {
   slot: Slot; tab: PanelTab | undefined; tabs: PanelTab[]; sdk: PanelSdk;
+  voiceAvailable: () => boolean;
   revision: number; projectGeneration: number;
   chinese: () => boolean;
   density: () => Prefs["density"];
@@ -1241,7 +1242,6 @@ function ModuleSlot(props: {
       <BrowserPanelButton sdk={sdk} path={path} label="Open community module in browser" />
     </View>;
   }
-  const voiceAvailable = () => props.tabs.some((item) => item.key === "aleph:voice" && item.status === "enabled" && item.renderer === "tsx");
   const workspace = (content: Parameters<typeof PanelWorkspace>[0]["children"]) => tab
     ? <PanelWorkspace title={() => localizedTabLabel(tab.key, tab.label, props.chinese())}>{content}</PanelWorkspace>
     : content;
@@ -1254,7 +1254,7 @@ function ModuleSlot(props: {
       return workspace(<Sessions sdk={sdk} chinese={props.chinese} registerFilterFocus={props.registerFilterFocus} />);
     case "aleph:chat":
       return <Chat sdk={sdk} chinese={props.chinese} desktop={props.desktopChat} setReaderMode={props.setReaderMode}
-        voiceAvailable={voiceAvailable} diffViewMode={props.diffViewMode} typingSpeed={props.typingSpeed} registerFilterFocus={props.registerFilterFocus}
+        voiceAvailable={props.voiceAvailable} diffViewMode={props.diffViewMode} typingSpeed={props.typingSpeed} registerFilterFocus={props.registerFilterFocus}
         workspaceWidth={props.workspaceWidth} changeWorkspaceWidth={props.changeWorkspaceWidth}
         fontFactor={props.fontFactor} rememberTeam={props.rememberTeam} canvasRoute={() => {
         const route = props.route();
@@ -1274,7 +1274,7 @@ function ModuleSlot(props: {
         renderRoom={(room, draft, back, unavailable) => {
           const roomSdk = props.createRoomSdk(room);
           cleanup(() => roomSdk.dispose());
-          return <Chat sdk={roomSdk} chinese={props.chinese} setReaderMode={props.setReaderMode} voiceAvailable={voiceAvailable}
+          return <Chat sdk={roomSdk} chinese={props.chinese} setReaderMode={props.setReaderMode} voiceAvailable={props.voiceAvailable}
             projectRoom={{ draft, back, unavailable }} diffViewMode={props.diffViewMode} typingSpeed={props.typingSpeed}
             workspaceWidth={props.workspaceWidth} changeWorkspaceWidth={props.changeWorkspaceWidth}
             fontFactor={props.fontFactor} showPixelCompanion={() => props.appearance()?.pixelCompanion !== "off"} />;
@@ -1288,8 +1288,6 @@ function ModuleSlot(props: {
         tabs={() => props.tabs}>
         {workspace(<Terminal sdk={sdk} chinese={props.chinese} />)}
       </PanelRightWorkspace>;
-    case "aleph:voice":
-      return <Voice sdk={sdk} />;
     case "aleph:capabilities":
       return workspace(<Capabilities tabs={props.tabs} chinese={props.chinese} />);
     case "aleph:memory-nebula":
