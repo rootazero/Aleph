@@ -79,6 +79,8 @@ Aleph 的 OS 哲学：内核极小，能力插件化，不替应用做推理决�
 
 **笨循环** (Anthropic 原词 *dumb loop*) — Aleph 的 `src/harness/` 仅承载一件事：**Think → Act 的轮次调度**。它不分析意图、不评估完成度、不按消息意图做工具过滤、不做安全决策。所有这些都是 LLM 在一次推理调用中自然完成的副产品。
 
+`AgentHarness::run` 驱动循环并提交模型选择的动作，执行入口负责能力准入并向模型返回结果。Zahir 提供作用域能力访问，它与 Harness 之间的分工见架构说明。 / `AgentHarness::run` drives the loop and submits the model's chosen actions. Execution admits the requested capability and returns the outcome to the model. Zahir provides scoped capability access. [Capability Plane / 能力平面](ARCHITECTURE.md#capability-plane)
+
 ### 3.2 唯一的循环骨架
 
 ```

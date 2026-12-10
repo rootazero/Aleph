@@ -1,18 +1,11 @@
-//! The Zahir facade — the single, kind-agnostic capability surface.
+//! Scoped access to capabilities published by Core sources.
 //!
-//! [`Zahir`] is the read/query face every consumer (UI, MCP projection, ACP
-//! JSON projection) goes through. It never invokes a capability directly; it
-//! describes, resolves (into a lease), subscribes to change, and projects —
-//! plus [`Zahir::activate`], the one entry point that runs a provider's
-//! activation hook instead of reading state.
-//!
-//! Task 1 establishes the trait and the pure transport types. The immutable
-//! snapshot / lease-invalidation semantics are documented here and implemented
-//! in Task 2 (lease staleness) and Task 4 (subscription state machine).
+//! [`Zahir`] describes capabilities, resolves and validates leases, and exposes
+//! scoped changes and observations. Explicit activation uses the source's
+//! provider lifecycle. Protocol adapters build their own views.
 
 use crate::capability::descriptor::{
     CapabilityDescriptor, CapabilityFacet, CapabilityId, CapabilityKind, CapabilityRevision,
-    ProjectionMetadata,
 };
 use crate::capability::ownership::{OwnerGeneration, OwnerRef, VisibilityScope};
 use crate::capability::provider::ProviderId;
@@ -332,22 +325,6 @@ impl CapabilityChangeStream {
     }
 }
 
-/// A transport a capability may be projected onto.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TransportTarget {
-    Mcp,
-    AcpJson,
-    StateDatabase,
-}
-
-/// The result of projecting a scope onto a transport.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Projection {
-    pub target: TransportTarget,
-    pub metadata: ProjectionMetadata,
-    pub capabilities: Vec<CapabilityId>,
-}
-
 /// The read/query face of the capability layer, plus the one activation entry
 /// point.
 ///
@@ -417,7 +394,6 @@ pub trait Zahir {
     > {
         Err(crate::capability::events::EventError::Unsupported)
     }
-    fn project(&self, target: TransportTarget, scope: Scope) -> Projection;
 }
 
 #[cfg(test)]

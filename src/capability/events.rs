@@ -897,14 +897,6 @@ impl crate::capability::facade::Zahir for AuditedZahir {
     ) -> Result<ScopedEventSubscription, EventError> {
         self.inner.subscribe_events(scope, filter)
     }
-
-    fn project(
-        &self,
-        target: crate::capability::facade::TransportTarget,
-        scope: crate::capability::facade::Scope,
-    ) -> crate::capability::facade::Projection {
-        self.inner.project(target, scope)
-    }
 }
 
 #[cfg(test)]
