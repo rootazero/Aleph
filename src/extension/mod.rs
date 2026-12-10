@@ -112,7 +112,7 @@ use serde::{Deserialize, Serialize}; // for OwnerTrustPolicyConfig
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Weak;
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::{watch, Mutex, RwLock};
 use watcher::{ExtensionChangeEvent, ExtensionChangeType, ExtensionWatcher, InternalWriteTracker};
 
 // =============================================================================
@@ -217,7 +217,7 @@ pub struct ExtensionManager {
     plugin_runtime_view: Arc<StdRwLock<PluginRuntimeView>>,
 
     /// Monotonic revision for active plugin tool snapshot changes.
-    plugin_tool_revision: Arc<AtomicU64>,
+    plugin_tool_revision: watch::Sender<u64>,
 
     /// One lifecycle-owned generation of Panel declarations, immutable bytes and internal scope.
     panel_publication: Arc<StdRwLock<panel_publication::PanelAssetPublicationStore>>,
@@ -499,7 +499,7 @@ impl ExtensionManager {
             // the builtin skill tools and the gateway RPC handlers.
             skill_system: crate::skill::shared_skill_system().clone(),
             plugin_runtime_view,
-            plugin_tool_revision: Arc::new(AtomicU64::new(0)),
+            plugin_tool_revision: watch::channel(0).0,
             panel_publication: Arc::new(StdRwLock::new(
                 panel_publication::PanelAssetPublicationStore::default(),
             )),
@@ -1308,7 +1308,8 @@ impl projection::Views {
             .plugin_runtime_view
             .write()
             .unwrap_or_else(|e| e.into_inner()) = view;
-        self.plugin_tool_revision.fetch_add(1, Ordering::SeqCst);
+        self.plugin_tool_revision
+            .send_modify(|revision| *revision = revision.wrapping_add(1));
     }
 }
 
@@ -1320,7 +1321,11 @@ impl ExtensionManager {
 
     /// Monotonic revision for active plugin tool metadata.
     pub fn plugin_tool_revision(&self) -> u64 {
-        self.plugin_tool_revision.load(Ordering::SeqCst)
+        *self.plugin_tool_revision.borrow()
+    }
+
+    pub(crate) fn subscribe_plugin_tool_revision(&self) -> watch::Receiver<u64> {
+        self.plugin_tool_revision.subscribe()
     }
 
     /// Canonical Global-only discovery; absent trusted context never adopts the daemon's cwd.

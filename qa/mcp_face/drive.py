@@ -20,6 +20,7 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+from queue import Empty, Queue
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "browser_managed"))
 from qa_rpc import Ledger  # noqa: E402
@@ -101,9 +102,8 @@ class Mcp:
         return st, body, {t["name"]: t for t in (body or {}).get("result", {}).get("tools", [])}
 
     def sse(self):
-        """Open GET /mcp on a thread; returns (frames, close). `frames` fills
-        with every `data:` line's JSON as it arrives."""
-        frames, stop = [], threading.Event()
+        """Read list_changed frames on a thread and timestamp their receipt."""
+        notifications, eof, stop = Queue(), threading.Event(), threading.Event()
         req = urllib.request.Request(self.base + "/mcp", method="GET", headers=self._headers({"accept": "text/event-stream"}))
         resp = urllib.request.urlopen(req, timeout=120)
         status = resp.status
@@ -112,16 +112,17 @@ class Mcp:
             try:
                 while not stop.is_set():
                     line = resp.readline()
+                    received_ns = time.perf_counter_ns()
                     if not line:
+                        eof.set()
                         break
-                    line = line.decode(errors="replace").rstrip("\r\n")
-                    if line.startswith("data:"):
-                        try:
-                            frames.append(json.loads(line[5:].strip()))
-                        except ValueError:
-                            frames.append({"raw": line})
-            except Exception as e:  # noqa: BLE001 — the pump's job is to keep reading until closed
-                frames.append({"pump_error": str(e)})
+                    if line.startswith(b"data:"):
+                        frame = json.loads(line[5:])
+                        if (frame.get("jsonrpc") == "2.0" and "id" not in frame
+                                and frame.get("method") == "notifications/tools/list_changed"):
+                            notifications.put(received_ns)
+            except (OSError, ValueError) as e:
+                print(f"SSE reader: {e}", file=sys.stderr, flush=True)
 
         t = threading.Thread(target=pump, daemon=True)
         t.start()
@@ -133,16 +134,32 @@ class Mcp:
             except Exception:  # noqa: BLE001
                 pass
 
-        return status, frames, close
+        return status, notifications, eof, close
 
 
-def wait_for(frames, method, secs=10.0):
-    deadline = time.time() + secs
-    while time.time() < deadline:
-        if any(f.get("method") == method for f in frames):
-            return True
-        time.sleep(0.2)
-    return False
+def check_list_changes(label, notifications, expected, started_ns=None):
+    receipts = []
+    timed_out = False
+    if expected:
+        try:
+            receipts.append(notifications.get(timeout=10))
+        except Empty:
+            timed_out = True
+
+    quiet_deadline = time.perf_counter() + 0.3
+    while (remaining := quiet_deadline - time.perf_counter()) > 0:
+        try:
+            receipts.append(notifications.get(timeout=remaining))
+        except Empty:
+            break
+
+    metrics = {"notifications": len(receipts),
+               "timeouts": int(timed_out),
+               "extra": max(0, len(receipts) - expected)}
+    if started_ns is not None and receipts:
+        metrics["latency_ms"] = round((receipts[0] - started_ns) / 1_000_000, 3)
+    L.check(label, not timed_out and len(receipts) == expected
+            and metrics.get("latency_ms", 0) >= 0, json.dumps(metrics))
 
 
 async def ws_rpc(method, params):
@@ -275,24 +292,69 @@ def stage_list_changed():
     st, _, _ = c.initialize("2025-11-25")
     L.check("initialize", st == 200)
     st, _, tools = c.tools()
-    L.check("the planted plugin tool is listed while enabled", "qa_mcp_probe" in tools, sorted(tools)[:20])
-    sse_status, frames, close = c.sse()
+    L.check("tools/list includes the exposed plugin tool only",
+            st == 200 and "qa_mcp_probe" in tools and "qa_mcp_hidden" not in tools, sorted(tools))
+    sse_status, notifications, eof, close = c.sse()
     L.check("GET /mcp opens an event stream", sse_status == 200, f"status={sse_status}")
+
+    def toggle(action, plugin, changed):
+        started_ns = time.perf_counter_ns()
+        reply = rpc("tools.invoke", {"tool_name": "plugin_manage",
+                                     "arguments": {"action": action, "name": plugin}})
+        data = reply.get("result", {}).get("result", {}).get("data", {})
+        L.check(f"plugin_manage {action} {plugin} reports changed={changed}",
+                data.get("ok") is True and data.get("changed") is changed
+                and data.get("enabled") is (action == "enable"), json.dumps(data)[:300])
+        return started_ns
+
+    def apply_expose(names):
+        started_ns = time.perf_counter_ns()
+        reply = rpc("config.patch", {"path": "mcp_server", "patch": {"expose": names}})
+        applied = reply.get("result", {}).get("live_applied", [])
+        L.check("config.patch applies the MCP allowlist live",
+                "mcp_server.expose" in applied, json.dumps(reply)[:300])
+        return started_ns
+
     try:
-        off = rpc("tools.invoke", {"tool_name": "plugin_manage", "arguments": {"action": "disable", "name": "qa-mcp-probe"}})
-        L.check("plugin_manage disable reported ok", "error" not in off, json.dumps(off)[:300])
-        L.check("an SSE notifications/tools/list_changed frame arrives within 10 s",
-                wait_for(frames, "notifications/tools/list_changed"), json.dumps(frames)[:300])
+        check_list_changes("initial snapshot stays quiet", notifications, 0)
+        for action, enabled in (("disable", False), ("enable", True)):
+            started_ns = toggle(action, "qa-mcp-probe", changed=True)
+            check_list_changes(f"visible {action} sends one list_changed frame",
+                               notifications, 1, started_ns)
+            st, _, tools = c.tools()
+            L.check(f"tools/list reflects {action}",
+                    st == 200 and ("qa_mcp_probe" in tools) is enabled, sorted(tools))
+
+        toggle("enable", "qa-mcp-probe", changed=False)
+        check_list_changes("repeated enable stays quiet", notifications, 0)
+        toggle("disable", "qa-mcp-hidden", changed=True)
+        check_list_changes("unexposed transition stays quiet", notifications, 0)
+        st, _, after_hidden = c.tools()
+        L.check("unexposed transition leaves tools/list unchanged",
+                st == 200 and after_hidden == tools, sorted(after_hidden))
+
+        started_ns = toggle("disable", "qa-mcp-probe", changed=True)
+        expose = [name for name in EXPOSE if name != "qa_mcp_probe"]
+        apply_expose(expose)
+        check_list_changes("plugin and allowlist removal send one list_changed frame",
+                           notifications, 1, started_ns)
         st, _, tools = c.tools()
-        L.check("the tool left tools/list", "qa_mcp_probe" not in tools, sorted(tools)[:20])
-        frames.clear()
-        on = rpc("tools.invoke", {"tool_name": "plugin_manage", "arguments": {"action": "enable", "name": "qa-mcp-probe"}})
-        L.check("plugin_manage enable reported ok", "error" not in on, json.dumps(on)[:300])
-        L.check("a second list_changed frame arrives", wait_for(frames, "notifications/tools/list_changed"), json.dumps(frames)[:300])
+        L.check("tools/list reflects both removals",
+                st == 200 and "qa_mcp_probe" not in tools, sorted(tools))
+
+        started_ns = apply_expose([name for name in expose if name != "grep"])
+        check_list_changes("subsequent allowlist change sends one list_changed frame",
+                           notifications, 1, started_ns)
         st, _, tools = c.tools()
-        L.check("the tool is back in tools/list", "qa_mcp_probe" in tools, sorted(tools)[:20])
+        L.check("tools/list reflects the subsequent allowlist change",
+                st == 200 and "grep" not in tools, sorted(tools))
     finally:
-        close()
+        try:
+            st, _, _ = c.request("DELETE")
+            L.check("DELETE ends the SSE session", st == 200, f"status={st}")
+            L.check("cancelled session closes the SSE stream", eof.wait(timeout=2))
+        finally:
+            close()
 
 
 def stage_deny():
