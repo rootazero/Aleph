@@ -679,6 +679,19 @@ impl McpFace {
         session: SessionView,
         stream: CancellationToken,
     ) -> impl futures::Stream<Item = crate::gateway::protocol::JsonRpcRequest> {
+        let plugin_changes = crate::extension::try_extension_manager()
+            .map(|manager| manager.subscribe_plugin_tool_revision());
+        self.tools_list_changes_with_revision(caller, session, stream, plugin_changes)
+            .await
+    }
+
+    async fn tools_list_changes_with_revision(
+        self: Arc<Self>,
+        caller: McpCaller,
+        session: SessionView,
+        stream: CancellationToken,
+        mut plugin_changes: Option<watch::Receiver<u64>>,
+    ) -> impl futures::Stream<Item = crate::gateway::protocol::JsonRpcRequest> {
         use crate::gateway::protocol::JsonRpcRequest;
         use tokio::sync::broadcast::error::RecvError;
 
@@ -709,6 +722,16 @@ impl McpFace {
                         // Lag triggers a fresh snapshot, just like a publication.
                         if matches!(change, Err(RecvError::Closed)) {
                             publications = None;
+                        }
+                    }
+                    change = async {
+                        match &mut plugin_changes {
+                            Some(revisions) => revisions.changed().await,
+                            None => std::future::pending().await,
+                        }
+                    } => {
+                        if change.is_err() {
+                            plugin_changes = None;
                         }
                     }
                 }
@@ -1263,9 +1286,17 @@ mod tests {
         let session = session(&face);
         assert_eq!(face.list_tools(&caller, &session).await.len(), 1);
         let stream = face.sessions().attach_stream(&caller, &session.id).unwrap();
+        let (revision, revision_changes) = watch::channel(0);
+        // Setup starts with an unseen revision that the initial catalog already reflects.
+        revision.send_replace(1);
         let changes = face
             .clone()
-            .tools_list_changes(caller.clone(), session.clone(), stream)
+            .tools_list_changes_with_revision(
+                caller.clone(),
+                session.clone(),
+                stream,
+                Some(revision_changes),
+            )
             .await;
         futures::pin_mut!(changes);
 
@@ -1323,13 +1354,49 @@ mod tests {
                 .is_err()
         );
 
-        registry.unregister("mcp_policy_fixture").unwrap();
+        let handler = registry.unregister("mcp_policy_fixture").unwrap();
+        revision.send_replace(2);
         let note = tokio::time::timeout(Duration::from_secs(1), changes.next())
             .await
             .unwrap()
             .unwrap();
         assert_eq!(note.method, "notifications/tools/list_changed");
         assert!(note.id.is_none());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(30), changes.next())
+                .await
+                .is_err(),
+            "registry and plugin signals for the same catalog must produce one notification"
+        );
+
+        drop(revision);
+        registry
+            .register(
+                crate::tools::descriptor::ToolCapabilityDescriptor::from_definition(
+                    &handler.definition(),
+                    0,
+                ),
+                handler,
+            )
+            .unwrap();
+        let note = tokio::time::timeout(Duration::from_secs(1), changes.next())
+            .await
+            .unwrap()
+            .expect("registry changes still notify after the plugin publisher closes");
+        assert_eq!(note.method, "notifications/tools/list_changed");
+        assert!(
+            tokio::time::timeout(Duration::from_millis(30), changes.next())
+                .await
+                .is_err(),
+            "closing the plugin publisher must leave the stream open"
+        );
+
+        registry.unregister("mcp_policy_fixture").unwrap();
+        assert!(face.sessions().remove(&caller, &session.id));
+        assert!(tokio::time::timeout(Duration::from_secs(1), changes.next())
+            .await
+            .unwrap()
+            .is_none());
         host.close_and_await().await;
     }
 

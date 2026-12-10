@@ -5885,8 +5885,12 @@ handler = "handler"
             .is_active());
         counts.push(("reload", manager.plugin_tool_revision() - start));
         start = manager.plugin_tool_revision();
+        let revision_changes = manager.subscribe_plugin_tool_revision();
+        assert_eq!(*revision_changes.borrow(), start);
         manager.publish_runtime_transition_views().await;
         counts.push(("runtime", manager.plugin_tool_revision() - start));
+        assert!(revision_changes.has_changed().unwrap());
+        assert_eq!(*revision_changes.borrow(), manager.plugin_tool_revision());
         assert!(manager
             .get_plugin_record("tool-view-probe")
             .await

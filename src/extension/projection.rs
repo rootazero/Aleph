@@ -69,12 +69,12 @@
 
 use std::collections::HashMap;
 
-use tokio::sync::RwLock;
+use tokio::sync::{watch, RwLock};
 
 use super::hooks::HookRegistry;
 use super::{ExtensionManager, PluginRegistry, PluginRuntimeView};
 use crate::discovery::DiscoveryManager;
-use crate::sync_primitives::{Arc, AtomicU64, Mutex as StdMutex, RwLock as StdRwLock};
+use crate::sync_primitives::{Arc, Mutex as StdMutex, RwLock as StdRwLock};
 
 /// The handles the views are derived from and published to — exactly what
 /// `lifecycle.rs::after_transition` touches, and nothing else of the manager.
@@ -89,7 +89,7 @@ pub(super) struct Views {
     pub(super) discovery: Arc<DiscoveryManager>,
     pub(super) skill_system: crate::skill::SkillSystem,
     pub(super) plugin_runtime_view: Arc<StdRwLock<PluginRuntimeView>>,
-    pub(super) plugin_tool_revision: Arc<AtomicU64>,
+    pub(super) plugin_tool_revision: watch::Sender<u64>,
     pub(super) tool_handler_registry:
         Arc<crate::sync_primitives::RwLock<Option<Arc<crate::tools::ToolHandlerRegistry>>>>,
     pub(super) runtime_owners: Arc<
@@ -112,7 +112,7 @@ impl ExtensionManager {
             discovery: Arc::clone(&self.discovery),
             skill_system: self.skill_system.clone(),
             plugin_runtime_view: Arc::clone(&self.plugin_runtime_view),
-            plugin_tool_revision: Arc::clone(&self.plugin_tool_revision),
+            plugin_tool_revision: self.plugin_tool_revision.clone(),
             tool_handler_registry: Arc::clone(&self.tool_handler_registry),
             runtime_owners: Arc::clone(&self.runtime_owners),
             owner_trust_policy: Arc::clone(&self.owner_trust_policy),

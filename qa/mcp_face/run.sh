@@ -98,22 +98,24 @@ esac
 python3 "$HERE/patch_mcp.py" "$CONFIG" --expose "$EXPOSE" $LAN_FLAG || exit 1
 
 if [ "$STAGE" = "list_changed" ]; then
-  say "plant a static plugin with one [[tools]] entry"
-  mkdir -p "$INSTALLED/qa-mcp-probe"
-  cat >"$INSTALLED/qa-mcp-probe/aleph.plugin.toml" <<'TOML'
+  say "plant exposed and unexposed static plugin tools"
+  for plugin in qa-mcp-probe qa-mcp-hidden; do
+    mkdir -p "$INSTALLED/$plugin"
+    cat >"$INSTALLED/$plugin/aleph.plugin.toml" <<TOML
 [plugin]
-id = "qa-mcp-probe"
-name = "QA MCP probe"
+id = "$plugin"
+name = "$plugin"
 version = "0.0.1"
 kind = "static"
 entry = "SKILL.md"
 
 [[tools]]
-name = "qa_mcp_probe"
+name = "${plugin//-/_}"
 description = "a tool whose only job is to appear and disappear in tools/list"
 handler = "probe"
 TOML
-  printf '# QA probe\n' >"$INSTALLED/qa-mcp-probe/SKILL.md"
+    printf '# QA probe\n' >"$INSTALLED/$plugin/SKILL.md"
+  done
 fi
 
 LAN_IP=""
