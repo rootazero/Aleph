@@ -709,6 +709,109 @@ async fn desktop_ipc_mounts_addressed_transcript_reads_but_not_raw_trace() {
 }
 
 #[tokio::test]
+async fn desktop_ipc_design_preview_reports_unavailable_runtime_for_owned_sessions() {
+    assert_desktop_ipc_design_preview(None).await;
+}
+
+#[tokio::test]
+async fn desktop_ipc_design_preview_dispatches_to_the_installed_runtime() {
+    assert_desktop_ipc_design_preview(Some(true)).await;
+}
+
+#[tokio::test]
+async fn desktop_ipc_design_preview_reports_disabled_provider_as_unavailable() {
+    assert_desktop_ipc_design_preview(Some(false)).await;
+}
+
+async fn assert_desktop_ipc_design_preview(provider_enabled: Option<bool>) {
+    let (root, endpoint) = fixture();
+    let sessions = Arc::new(
+        FileSessionStore::new(FileSessionStoreConfig {
+            base_dir: root.path().join("sessions"),
+            ..Default::default()
+        })
+        .unwrap(),
+    );
+    let own = SessionKey::main("desktop-design-own");
+    let foreign = SessionKey::main("desktop-design-foreign");
+    let missing = SessionKey::main("desktop-design-missing");
+    let tool = SessionKey::tool_operation();
+    for (owner, key) in [
+        (OWNER_USER_ID, &own),
+        ("other-user", &foreign),
+        (OWNER_USER_ID, &tool),
+    ] {
+        with_scope(
+            Some(ScopeAttribution::personal(owner)),
+            sessions.get_or_create(key),
+        )
+        .await
+        .unwrap();
+    }
+    let mut gateway = GatewayServer::new("127.0.0.1:0".parse().unwrap());
+    gateway.set_security_store(Arc::new(SecurityStore::in_memory().unwrap()));
+    gateway.set_session_store(sessions);
+    if let Some(enabled) = provider_enabled {
+        use crate::gateway::browser_provider::{BrowserProviderDesired, BrowserProviderRuntime};
+        let mut config = crate::config::Config::default();
+        config.policies.browser.enabled = enabled;
+        let runtime = BrowserProviderRuntime::new(
+            root.path().join("aleph-server"),
+            root.path().join("provider-state"),
+            BrowserProviderDesired::from_config(&config),
+        );
+        assert!(gateway
+            .install_browser_provider_live_runtime(Some("http://localhost:18790"), runtime)
+            .is_some());
+    }
+    // The startup builder calls this after runtime installation or opt-out.
+    gateway.register_browser_viewer_handlers();
+    let (stop, shutdown) = oneshot::channel();
+    let path = endpoint.clone();
+    let task = tokio::spawn(async move {
+        gateway
+            .serve_listeners(GatewayRunControl::legacy(shutdown), Some(&path))
+            .await
+    });
+    timeout(Duration::from_secs(5), async {
+        let mut stream = connect(&endpoint).await;
+        send(&mut stream, hello(1, 1)).await;
+        assert!(receive(&mut stream).await.get("result").is_some());
+        let list = |key: &SessionKey| {
+            json!({
+                "jsonrpc": "2.0", "method": "browser.design_preview", "id": 2,
+                "params": { "session_key": key.to_key_string(), "operation": { "action": "list" } },
+            })
+        };
+        send(&mut stream, list(&own)).await;
+        let response = receive(&mut stream).await;
+        assert_eq!(
+            response["result"]["runtime_available"],
+            provider_enabled.unwrap_or_default(),
+            "{response}"
+        );
+        assert_eq!(response["result"]["resources"], json!([]));
+        assert_eq!(
+            response["result"]["managed_launch_supported"],
+            cfg!(target_os = "macos")
+        );
+        for key in [&missing, &foreign, &tool] {
+            send(&mut stream, list(key)).await;
+            let denial = receive(&mut stream).await;
+            assert_eq!(
+                denial["error"]["code"],
+                crate::gateway::protocol::PERMISSION_DENIED,
+                "{denial}"
+            );
+        }
+        stop.send(()).unwrap();
+        task.await.unwrap().unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn desktop_ipc_drops_transcript_read_completed_after_owner_revocation() {
     let (_root, endpoint) = fixture();
     let mut gateway = GatewayServer::new("127.0.0.1:0".parse().unwrap());
@@ -828,6 +931,8 @@ async fn desktop_ipc_pushes_admitted_events_only_after_negotiation() {
         let mut quiet = connect(&endpoint).await;
         send(&mut quiet, hello(1, 1)).await;
         assert_eq!(receive(&mut quiet).await["result"]["features"], json!([]));
+        // The live peer receives the quiet peer's join after its hello reply.
+        assert_eq!(receive(&mut live).await["params"]["topic"], "presence.joined");
 
         let own_accepted = accepted("r-own", &own);
         let own_chunk = chunk("r-own", "hi");

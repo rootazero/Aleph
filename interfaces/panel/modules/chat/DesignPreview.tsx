@@ -1,8 +1,16 @@
 import { cleanup, Image, signal, Text, View } from "nsh";
 import { PanelAction, PanelStatus } from "../../ui";
 import { ViewerModel } from "aleph/panel";
-import type { PanelSdk } from "../../shell/sdk";
+import { RpcError, type PanelSdk } from "../../shell/sdk";
 import { viewportPoint } from "./viewportPoint";
+
+const PREVIEW_UNAVAILABLE = -32033;
+const PERMISSION_DENIED = -32008;
+
+function needsResourceRefresh(error: unknown) {
+  return error instanceof RpcError &&
+    (error.code === PREVIEW_UNAVAILABLE || error.code === PERMISSION_DENIED);
+}
 
 export type DesignCapture = {
   locator: string;
@@ -28,23 +36,31 @@ export function DesignPreview(props: {
   const model = new ViewerModel();
   const resources = signal<Resource[]>([]);
   const managedLaunchSupported = signal(true);
+  const runtimeAvailable = signal(true);
   const displayed = signal<Frame | null>(null);
   const pendingDetails = signal<{ capture: DesignCapture; finish: (capture: DesignCapture) => boolean } | null>(null);
   const busy = signal(false);
   const notice = signal("");
   const box = signal({ width: 0, height: 0 });
   let viewer: string | null = null;
+  let selectedResource: string | null = null;
   let disposed = false;
   const current = () => !disposed && props.sdk.active();
   const label = (zh: string, en: string) => props.chinese() ? zh : en;
   const rpc = <T,>(operation: Record<string, unknown>) => props.sdk.invokeOnConnection("browser.design_preview", {
     session_key: props.sessionKey, operation,
   }) as Promise<T>;
-  const closeViewer = (id: string) => { void rpc({ action: "close", viewer_id: id }).catch(() => {}); };
+  const closeOnConnection = props.sdk.designPreviewCloser(props.sessionKey);
+  const closeViewer = (id: string) => { void closeOnConnection(id).catch(() => {}); };
+
+  function releaseViewer() {
+    if (viewer) closeViewer(viewer);
+    viewer = null;
+  }
 
   cleanup(() => {
     disposed = true;
-    if (viewer) closeViewer(viewer);
+    releaseViewer();
   });
 
   async function run(action: () => Promise<void>) {
@@ -62,15 +78,27 @@ export function DesignPreview(props: {
   }
 
   async function list() {
-    const result = await rpc<{ resources: Resource[]; managed_launch_supported?: boolean }>({ action: "list" });
-    if (current()) {
-      resources.set(result.resources);
-      managedLaunchSupported.set(result.managed_launch_supported !== false);
+    try {
+      const result = await rpc<{
+        resources: Resource[]; managed_launch_supported?: boolean; runtime_available?: boolean;
+      }>({ action: "list" });
+      if (current()) {
+        resources.set(result.resources);
+        managedLaunchSupported.set(result.managed_launch_supported !== false);
+        runtimeAvailable.set(result.runtime_available !== false);
+      }
+    } catch (error) {
+      if (current()) {
+        resources.set([]);
+        selectedResource = null;
+        displayed.set(null);
+        releaseViewer();
+      }
+      throw error;
     }
   }
 
   async function refreshFrame(id: string, resourceId: string) {
-    displayed.set(null);
     const result = await rpc<{ frame: string }>({ action: "frame", viewer_id: id });
     if (!current() || id !== viewer) return;
     const frame = model.selectionFrame(result.frame) as Frame | null;
@@ -87,21 +115,56 @@ export function DesignPreview(props: {
       return;
     }
     displayed.set(null);
-    if (viewer) closeViewer(viewer);
-    viewer = null;
-    const result = await rpc<{ viewer_id: string }>({ action: "open", resource_id: resource.resource_id });
-    if (!current()) {
-      closeViewer(result.viewer_id);
-      return;
-    }
-    viewer = result.viewer_id;
+    releaseViewer();
+    selectedResource = resource.resource_id;
     try {
+      const result = await rpc<{ viewer_id: string }>({ action: "open", resource_id: resource.resource_id });
+      if (!current()) {
+        closeViewer(result.viewer_id);
+        return;
+      }
+      viewer = result.viewer_id;
       await refreshFrame(viewer, resource.resource_id);
     } catch (error) {
-      closeViewer(result.viewer_id);
-      viewer = null;
+      releaseViewer();
+      if (current() && needsResourceRefresh(error)) {
+        await list();
+        if (!current() || !selectedSafeResource()) return;
+      }
       throw error;
     }
+  }
+
+  function selectedSafeResource() {
+    const selected = resources().find((resource) => resource.resource_id === selectedResource);
+    if (selected?.redaction === "safe") return selected;
+    releaseViewer();
+    if (!selected) selectedResource = null;
+    return null;
+  }
+
+  async function refresh() {
+    displayed.set(null);
+    await list();
+    if (!current()) return;
+    const selected = selectedSafeResource();
+    if (!selected) return;
+    if (viewer) {
+      try {
+        await refreshFrame(viewer, selected.resource_id);
+        return;
+      } catch (error) {
+        releaseViewer();
+        if (!current()) return;
+        if (!needsResourceRefresh(error)) throw error;
+        // Core uses permission denial for viewer IDs whose grants have been removed.
+        // List authorizes the conversation again before we request a new viewer.
+        await list();
+        if (!current()) return;
+      }
+    }
+    const safe = selectedSafeResource();
+    if (safe) await open(safe);
   }
 
   function pick(position: { x: number; y: number }) {
@@ -133,11 +196,7 @@ export function DesignPreview(props: {
   return (
     <View class="gap-2 border-b border-border p-2" testID="design-preview">
       <View class="flex-row flex-wrap items-center gap-2">
-        <PanelAction disabled={busy()} onPress={() => void run(async () => {
-          await list();
-          const frame = displayed();
-          if (current() && frame && viewer) await refreshFrame(viewer, frame.resource_id);
-        })} label={label("刷新预览", "Refresh preview")} />
+        <PanelAction disabled={busy()} onPress={() => void run(refresh)} label={label("刷新预览", "Refresh preview")} />
         <Each of={resources()} key={(resource) => resource.resource_id}>{(resource, index) => (
           <PanelAction disabled={busy()} onPress={() => void run(() => open(resource()))}>
             <Text>{() => resource().redaction === "pending"
@@ -147,9 +206,11 @@ export function DesignPreview(props: {
         )}</Each>
       </View>
       <If when={!busy() && !resources().length && !notice()}>
-        <PanelStatus message={managedLaunchSupported()
-          ? label("本会话暂无受管原型预览。", "This conversation has no managed prototype preview.")
-          : label("此平台暂不支持启动受管原型。", "This platform cannot start managed prototypes.")} />
+        <PanelStatus message={!managedLaunchSupported()
+          ? label("此平台暂不支持启动受管原型。", "This platform cannot start managed prototypes.")
+          : runtimeAvailable()
+            ? label("本会话暂无受管原型预览。", "This conversation has no managed prototype preview.")
+            : label("原型预览运行时不可用。", "The prototype preview runtime is unavailable.")} />
       </If>
       <If when={notice()}><PanelStatus message={notice()} /></If>
       <If when={pendingDetails()}>{(pending) => (
