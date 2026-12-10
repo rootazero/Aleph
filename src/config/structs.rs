@@ -127,6 +127,9 @@ pub struct Config {
     /// from this config at boot.
     #[serde(default)]
     pub sandbox: crate::sandbox::SandboxConfig,
+    /// Operator-configured targets for single-use credential and SSH operations.
+    #[serde(default)]
+    pub shell_access: crate::secrets::shell_access::ShellAccessConfig,
     /// Agent task orchestration configuration (renamed from cowork)
     /// Supports both \[agent\] and \[cowork\] sections for backward compatibility
     // (removed: `[agent]` section — see config-002 in the 2026-08-17 wire audit.
@@ -571,6 +574,7 @@ impl Default for Config {
             unified_tools: None, // Use legacy tools + mcp by default for backward compatibility
             tool_service: ToolServiceConfig::default(),
             sandbox: crate::sandbox::SandboxConfig::default(),
+            shell_access: Default::default(),
             policies: PoliciesConfig::default(),
             generation: GenerationConfig::default(),
             voice_local: VoiceSection::default(),

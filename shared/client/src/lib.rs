@@ -18,7 +18,7 @@ pub use config::{CliConfig, ManifestConfig};
 pub use connection::{AlephClient, StreamContinuity, TopicEvent};
 pub use connection_target::ConnectionTarget;
 pub use credential::{DeviceCredential, VerifiedIdentity};
-pub use credential_store::DeviceCredentialStore;
+pub use credential_store::{read_shell_keyring_secret, DeviceCredentialStore};
 pub use error::{CliError, CliResult};
 pub use gateway_client::{GatewayClient, DEFAULT_GATEWAY_URL, DEFAULT_TIMEOUT_MS};
 pub use session_resolve::resolve_last_session;

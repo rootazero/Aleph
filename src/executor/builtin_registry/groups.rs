@@ -35,6 +35,7 @@ pub static TOOL_CATEGORIES: &[ToolCategory] = &[
             "file_edit",
             "apply_patch",
             "bash",
+            "shell_access",
             "code_exec",
             crate::capability::codemode::NAME,
             crate::capability::code_workers::START,

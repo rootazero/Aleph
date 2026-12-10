@@ -1219,6 +1219,68 @@ treats as safe.
 
 ---
 
+## Shell credential and SSH access / Shell 凭据与 SSH 访问
+
+The `shell_access` Tool exposes `"action": "credential_get"` and
+`"action": "ssh_config"` to attended agent calls. Each operation requires one
+operator approval. Core pins the exact configuration through approval and
+rechecks it before use.
+
+`shell_access` Tool 为有人值守的 Agent 调用提供 `"action": "credential_get"` 和
+`"action": "ssh_config"`。每次操作均须单次批准。Core 在等待批准前固定本次配置，
+使用前再次核对。
+
+- The credential action accepts a target name from `[shell_access.targets]`. Core
+  resolves the configured Vault entry, OS keyring account under
+  `org.aleph.shell-credential`, or 1Password reference via a configured Unix CLI.
+  It uses the value as the Bearer token for the fixed HTTPS GET, with DNS pinning
+  and public-address checks. The response exposes only configured top-level
+  scalar fields after credential and PII filtering.
+- 凭据操作接收 `[shell_access.targets]` 中配置的目标名。Core 从 Vault、
+  `org.aleph.shell-credential` 命名空间的系统钥匙库或指定的 Unix 1Password CLI
+  读取凭据。固定的 HTTPS GET 以此为 Bearer token，并检查公网地址和绑定 DNS 结果。
+  响应仅发布配置选中的顶层标量字段，先过滤凭据和 PII。
+- `ssh_config` matches a static alias in `[shell_access.ssh]` files and Include
+  roots. It returns `HostName`, `User` and `Port` when resolvable. The resolver
+  refuses links and dynamic or proxy-based resolution. It starts no SSH process
+  and opens no SSH connection. The secure file reader is currently Unix-only.
+- `ssh_config` 在 `[shell_access.ssh]` 授权的文件和 Include 根目录里解析静态别名。
+  可解析时返回 `HostName`、`User` 和 `Port`。遇到链接、动态规则或要求代理解析时拒绝，
+  无需启动 SSH 进程或建立 SSH 连接。目前安全文件读取仅支持 Unix。
+- On macOS, Windows, and Linux the OS adapter uses Keychain, Credential Manager,
+  and Secret Service, respectively. Provision an entry in
+  `org.aleph.shell-credential` for the configured account. For 1Password, set
+  `[shell_access]` `one_password_cli` to the actual executable's absolute path.
+  The executable and all ancestors must be trusted and the path must contain no
+  symbolic links. The invocation uses the local desktop integration and a
+  filtered environment.
+- macOS、Windows 和 Linux 分别使用 Keychain、Credential Manager 和 Secret Service。
+  为目标使用的账号在 `org.aleph.shell-credential` 下预置条目。使用 1Password 时，
+  将 `[shell_access]` 的 `one_password_cli` 设为实际可执行文件的绝对路径。文件及各级
+  父目录须可信，路径不允许符号链接。调用使用本地桌面集成和经筛选的环境。
+
+Examples / 示例
+
+```toml
+[shell_access.targets.status]
+url = "https://api.example.com/status"
+fields = ["state"]
+source = { kind = "vault", name = "status_read_token" }
+
+[shell_access.targets.metrics]
+url = "https://api.example.com/metrics"
+fields = ["state"]
+source = { kind = "keyring", account = "metrics_read_token" }
+
+[shell_access.ssh]
+files = ["/home/operator/.ssh/config"]
+include_roots = ["/home/operator/.ssh"]
+```
+
+See [tool admission and consumption](../../src/builtin_tools/shell_access.rs),
+[credential sources](../../src/secrets/shell_access.rs), and
+[SSH resolution](../../src/secrets/ssh_config.rs).
+
 ## Output masking
 
 **Location**: `src/exec/masker.rs` (`SecretMasker` — for displayed strings),

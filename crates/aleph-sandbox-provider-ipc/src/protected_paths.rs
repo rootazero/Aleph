@@ -75,6 +75,67 @@ pub fn first_writable_symlink_component(path: &Path, writable_roots: &[&Path]) -
     None
 }
 
+/// Normalize a prospective mount or protected path through existing ancestors.
+/// A broken symbolic link is ambiguous and cannot establish non-overlap.
+pub fn normalize_read_path(path: &Path) -> Option<PathBuf> {
+    use std::path::Component;
+
+    if !path.is_absolute() || path.components().any(|part| part == Component::ParentDir) {
+        return None;
+    }
+    let mut ancestor = path;
+    loop {
+        match ancestor.canonicalize() {
+            Ok(root) => return Some(root.join(path.strip_prefix(ancestor).ok()?)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                match ancestor.symlink_metadata() {
+                    Err(missing) if missing.kind() == std::io::ErrorKind::NotFound => {
+                        ancestor = ancestor.parent()?;
+                    }
+                    _ => return None,
+                }
+            }
+            Err(_) => return None,
+        }
+    }
+}
+
+pub fn read_paths_overlap(a: &Path, b: &Path) -> bool {
+    names_within(a, b) || names_within(b, a)
+}
+
+/// Compare component prefixes using the conservative case-insensitive spelling
+/// on macOS and Windows. Callers canonicalize existing aliases separately.
+pub fn names_within(path: &Path, prefix: &Path) -> bool {
+    if !cfg!(any(target_os = "macos", windows)) {
+        return path.starts_with(prefix);
+    }
+    let mut names = path.components();
+    prefix
+        .components()
+        .all(|want| names.next().is_some_and(|got| same_name(got, want)))
+}
+
+fn same_name(a: std::path::Component<'_>, b: std::path::Component<'_>) -> bool {
+    use std::path::Component;
+    match (a, b) {
+        (Component::Normal(a), Component::Normal(b)) => fold_name(a) == fold_name(b),
+        (Component::Prefix(a), Component::Prefix(b)) => {
+            fold_name(a.as_os_str()) == fold_name(b.as_os_str())
+        }
+        _ => a == b,
+    }
+}
+
+fn fold_name(name: &std::ffi::OsStr) -> String {
+    let folded = name.to_string_lossy().to_uppercase().to_lowercase();
+    if cfg!(windows) {
+        folded.trim_end_matches(['.', ' ']).to_string()
+    } else {
+        folded
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

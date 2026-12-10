@@ -1762,11 +1762,19 @@ fn keep_tail(rendered: String) -> String {
     format!("…{}", &rendered[start..])
 }
 
-fn hydrate(dir: &Path, record: JobRecord) -> RecoveredJob {
+fn hydrate(dir: &Path, mut record: JobRecord) -> RecoveredJob {
+    use crate::builtin_tools::partial_output::{publish_bounded, with_global_policy};
     let trail = read_trail(dir, &record);
+    let (command, recorded_output) = with_global_policy(|policy| {
+        (
+            publish_bounded(record.command.as_bytes(), false, policy),
+            publish_bounded(trail.text.as_bytes(), false, policy),
+        )
+    });
+    record.command = command;
     RecoveredJob {
         last_activity_ms: trail.last_ms.unwrap_or(record.started_ms),
-        recorded_output: trail.text,
+        recorded_output,
         output_is_live_capture: trail.from_live_capture,
         record,
     }

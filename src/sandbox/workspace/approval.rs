@@ -1,6 +1,67 @@
 //! Capability approval request formatting for the workspace sandbox.
 
+use std::path::Path;
+
 use crate::sandbox::capabilities::SandboxCapabilities;
+use crate::sandbox::exec_approval::gate::{ApprovalGate, ApprovalOutcome};
+use crate::sandbox::exec_approval::ApprovalAction;
+use crate::sandbox::{SandboxCommand, SandboxError};
+use crate::session::{call_log::emit_for_ambient_call, events};
+
+pub(super) async fn confirm_command(
+    gate: &ApprovalGate,
+    command: &SandboxCommand,
+    cwd: &Path,
+    reason: String,
+) -> Result<(), SandboxError> {
+    let mut action =
+        ApprovalAction::for_tool_call(&command.tool_name, &serde_json::Value::Null, &reason)
+            .offering(crate::exec::allowed_decisions::once_only());
+    action.grant_key = None;
+    use crate::builtin_tools::partial_output::{publish_bounded, with_global_policy};
+    let text = crate::sandbox::command_policy::command_text(command);
+    let normalized = crate::sandbox::command_policy::normalize::normalize_for_matching(&text);
+    let (published, published_cwd) = with_global_policy(|policy| {
+        (
+            publish_bounded(normalized.as_bytes(), false, policy),
+            publish_bounded(cwd.to_string_lossy().as_bytes(), false, policy),
+        )
+    });
+    action.summary = crate::sandbox::exec_approval::action::redact_and_cap(&published);
+    action.cwd = Some(crate::sandbox::exec_approval::action::redact_and_cap(
+        &published_cwd,
+    ));
+    emit_for_ambient_call(
+        &command.session_id,
+        &command.tool_name,
+        "destructive shell command approval",
+        |turn_id, call_id| events::SessionEvent::ToolCallParked {
+            turn_id,
+            call_id,
+            reason: events::ParkReason::Approval,
+        },
+    )
+    .await;
+    let response = gate.request_approval_for_action(&action).await;
+    if response.outcome != ApprovalOutcome::Approved {
+        return Err(SandboxError::CapabilityDenied {
+            reason: format!("{reason}. This execution requires explicit approval."),
+        });
+    }
+    emit_for_ambient_call(
+        &command.session_id,
+        &command.tool_name,
+        "destructive shell command approval",
+        |turn_id, call_id| events::SessionEvent::ToolCallApproved {
+            turn_id,
+            call_id,
+            by: events::ApprovalSource::User,
+            at: events::now_ms(),
+        },
+    )
+    .await;
+    Ok(())
+}
 
 /// Format a user-facing capability elevation request string. Used as the
 /// `reason` argument to `ApprovalGate::request_approval_for_tool`.

@@ -90,7 +90,11 @@ impl ShellPolicy {
             return Err(ShellEffectDenied::PolicyBlocked);
         }
         Ok(ShellPolicyWarnings {
-            builtin: builtin.warned,
+            builtin: builtin
+                .warned
+                .into_iter()
+                .chain(builtin.confirmation)
+                .collect(),
             operator: matches!(operator, Some((RiskLevel::Danger, _))),
         })
     }

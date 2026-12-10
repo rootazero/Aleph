@@ -33,6 +33,15 @@ pub(crate) enum SshConfigError {
     UnsupportedPlatform,
 }
 
+pub(crate) fn valid_alias(alias: &str) -> bool {
+    !alias.is_empty()
+        && alias.len() <= 255
+        && !alias.starts_with(['-', '.'])
+        && alias
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+}
+
 /// Resolve sources in caller-supplied precedence order. Paths must be absolute and
 /// symlink-free. Relative includes use the explicit source's parent throughout its
 /// include tree. Unset fields retain `None`.
@@ -41,13 +50,7 @@ pub(crate) fn resolve_ssh_config(
     include_roots: &[PathBuf],
     alias: &str,
 ) -> Result<SshConnectionMetadata, SshConfigError> {
-    if alias.is_empty()
-        || alias.len() > 255
-        || alias.starts_with(['-', '.'])
-        || !alias
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
-    {
+    if !valid_alias(alias) {
         return Err(SshConfigError::InvalidAlias);
     }
 

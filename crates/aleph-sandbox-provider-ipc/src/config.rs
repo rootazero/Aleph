@@ -144,6 +144,8 @@ pub struct NativeSandboxConfig {
     pub linux: LinuxSandboxConfig,
     pub windows: WindowsSandboxConfig,
     pub deny_read_globs: Vec<String>,
+    #[serde(default)]
+    pub protected_read_paths: Vec<PathBuf>,
     pub allow_unix_sockets: Vec<PathBuf>,
     pub dangerously_allow_all_unix_sockets: bool,
     pub allow_local_binding: bool,

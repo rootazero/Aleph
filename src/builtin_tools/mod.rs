@@ -125,6 +125,7 @@ pub mod self_manage;
 pub mod session_complete;
 pub mod session_search;
 pub mod sessions;
+pub(crate) mod shell_access;
 pub mod skill_install;
 pub mod skill_manage;
 pub mod skill_reader;

@@ -225,6 +225,33 @@ impl Sandbox for WorkspaceSandbox {
             .await
     }
 
+    async fn open_automation_log(
+        &self,
+        path: PathBuf,
+    ) -> Result<super::automation_log::AutomationLog, SandboxError> {
+        self.os_driver.check_admission()?;
+        let session =
+            super::context::current_session().ok_or_else(|| SandboxError::CapabilityDenied {
+                reason: "automation log requires an active session".into(),
+            })?;
+        let workspace = super::context::current_exec_workspace_binding();
+        if workspace
+            .as_ref()
+            .is_some_and(|binding| binding.is_owned_worktree())
+        {
+            return Err(SandboxError::CapabilityDenied {
+                reason: "automation log cannot outlive an owned worktree".into(),
+            });
+        }
+        let root = self.jail_root_for(&session, workspace.as_ref());
+        self.for_session(&session, root.clone(), false).await?;
+        super::automation_log::open(root, path)
+            .await
+            .map_err(|error| SandboxError::CapabilityDenied {
+                reason: format!("automation log could not be created: {}", error.kind()),
+            })
+    }
+
     async fn execute_controlled(
         &self,
         cmd: SandboxCommand,
@@ -589,11 +616,13 @@ impl WorkspaceSandbox {
         // DNS step from acquiring `&mut cmd.capabilities`. Per-call ctx
         // construction is zero-cost (two pointer copies) and matches NLL
         // semantics.
-        if let SandboxHookResult::Deny { reason } =
-            self.hooks.run_before(&SandboxHookContext::new(&cmd)).await
-        {
-            return Err(SandboxError::CapabilityDenied { reason });
-        }
+        let confirmation = match self.hooks.run_before(&SandboxHookContext::new(&cmd)).await {
+            SandboxHookResult::Allow => None,
+            SandboxHookResult::Confirm { reason } => Some(reason),
+            SandboxHookResult::Deny { reason } => {
+                return Err(SandboxError::CapabilityDenied { reason });
+            }
+        };
 
         let jail_root = owned_root
             .clone()
@@ -655,6 +684,10 @@ impl WorkspaceSandbox {
                 }
             }
         };
+
+        if let Some(reason) = confirmation {
+            approval::confirm_command(&self.approval_gate, &cmd, &cwd, reason).await?;
+        }
 
         let normalized_caps = cmd.capabilities.normalized();
         if !cmd.capabilities.is_within(&ws.baseline) {
@@ -1585,6 +1618,40 @@ mod tests {
         assert_eq!(*driver.run_count.read().await, 2);
     }
 
+    #[tokio::test]
+    async fn a_destructive_shell_command_dispatches_only_after_single_use_approval() {
+        use crate::sandbox::command_policy::{CommandPolicy, CommandPolicyHook, EnforcementMode};
+
+        for outcome in [
+            ApprovalOutcome::Denied,
+            ApprovalOutcome::ApprovedForSession,
+            ApprovalOutcome::Approved,
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let driver = Arc::new(FakeDriver::new());
+            let hooks = SandboxHooks::new().with_before(Arc::new(CommandPolicyHook::new(
+                CommandPolicy::defaults(EnforcementMode::Block),
+            )));
+            let allowed = outcome == ApprovalOutcome::Approved;
+            let sandbox = build_sandbox(&tmp, driver.clone(), build_gate_with(outcome), hooks);
+            let result = sandbox
+                .execute(SandboxCommand {
+                    session_id: sid(),
+                    tool_name: "bash".into(),
+                    program: "bash".into(),
+                    args: vec!["-s".into()],
+                    env: HashMap::new(),
+                    stdin: Some(b"git reset --hard HEAD".to_vec()),
+                    cwd: None,
+                    capabilities: SandboxCapabilities::strict(),
+                    timeout: None,
+                })
+                .await;
+            assert_eq!(result.is_ok(), allowed);
+            assert_eq!(*driver.run_count.read().await, u32::from(allowed));
+        }
+    }
+
     /// `denial_signatures` is defaulted so that every existing test double —
     /// this one included — keeps compiling and stays silent about a dialect it
     /// has no business claiming.
@@ -1756,13 +1823,11 @@ mod tests {
         );
     }
 
-    /// The other half of the two-phase check: it must not start refusing the
-    /// calls it was never about. Nothing awaited here (strict caps → no gate),
-    /// so the window never opened and an in-workspace symlink cwd — which pass
-    /// one deliberately allows — still runs.
+    /// Strict calls still cross the asynchronous provider dispatch boundary.
+    /// An in-workspace symlink under a writable parent must stop before dispatch.
     #[cfg(unix)]
     #[tokio::test]
-    async fn symlinked_cwd_still_runs_when_no_approval_was_awaited() {
+    async fn writable_symlink_cwd_is_denied_without_an_approval_wait() {
         let tmp = tempfile::tempdir().unwrap();
         let driver = Arc::new(FakeDriver::new());
         let driver_trait: Arc<dyn OsSandboxDriverTrait> = driver.clone();
@@ -1779,7 +1844,7 @@ mod tests {
             .unwrap();
         std::os::unix::fs::symlink(ws_dir.join("real"), ws_dir.join("link")).unwrap();
 
-        sandbox
+        let error = sandbox
             .execute(SandboxCommand {
                 session_id: session,
                 tool_name: "bash".into(),
@@ -1792,8 +1857,9 @@ mod tests {
                 timeout: None,
             })
             .await
-            .expect("no approval was awaited, so the re-check must not run");
-        assert_eq!(*driver.run_count.read().await, 1);
+            .expect_err("a writable cwd symlink must stop before provider dispatch");
+        assert!(matches!(error, SandboxError::CapabilityDenied { .. }));
+        assert_eq!(*driver.run_count.read().await, 0);
     }
 
     /// An approval that changes nothing must still execute — the re-check is a

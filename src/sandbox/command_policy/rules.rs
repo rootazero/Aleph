@@ -190,6 +190,8 @@ pub enum RuleAction {
     /// Refuse execution outright (subject to the global [`EnforcementMode`]).
     #[default]
     Block,
+    /// Require approval for this execution, without saving a grant.
+    Confirm,
     /// Allow execution but emit an audit log line.
     Warn,
 }
@@ -201,10 +203,10 @@ pub enum RuleAction {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum EnforcementMode {
-    /// Honour per-rule actions: `Block` rules deny, `Warn` rules audit.
+    /// Honour per-rule actions, including per-execution confirmation.
     #[default]
     Block,
-    /// Observation mode: downgrade every tunable `Block` to a `Warn`. No
+    /// Observation mode: downgrade every tunable action to a `Warn`. No
     /// tunable rule is ever denied — useful for staged rollout / measuring
     /// false positives. The hardline floor still blocks.
     Warn,
@@ -515,18 +517,56 @@ pub fn hardline_rules() -> Vec<PolicyRule> {
     ]
 }
 
+/// Match Git itself and documented global options that may precede a subcommand.
+macro_rules! git_command_prefix {
+    () => {
+        r#"\bgit(?:\.exe)?[\x22\x27]?(?:[ \t]+(?:-(?:C|c)(?:[ \t]+(?:\x22[^\x22\n]*\x22|'[^'\n]*'|[^\s;&|]+)|[^\s;&|]+)|--(?:git-dir|work-tree|namespace|config-env)(?:=|[ \t]+)(?:\x22[^\x22\n]*\x22|'[^'\n]*'|[^\s;&|]+)|--(?:no-pager|no-optional-locks|bare|literal-pathspecs|glob-pathspecs|noglob-pathspecs|icase-pathspecs)))*[ \t]+"#
+    };
+}
+
 /// The curated tunable ruleset.
 ///
-/// High-signal shapes that can occasionally be legitimate, so they default to
-/// `Warn` (audited, not refused) and respect the operator's [`EnforcementMode`].
-/// Operators may append `[[sandbox.command_policy.custom_rules]]` of their own,
-/// including `block`-action rules (which then respect the enforcement mode —
-/// unlike the [`hardline_rules`] floor). All patterns are matched
-/// case-insensitively (see [`super::CommandPolicy`]).
+/// Rules respect the operator's [`EnforcementMode`]. Operators may append
+/// `[[sandbox.command_policy.custom_rules]]` with the same enforcement semantics.
+/// All patterns are matched case-insensitively (see [`super::CommandPolicy`]).
 #[must_use]
 pub fn default_rules() -> Vec<PolicyRule> {
-    use RuleAction::Warn;
+    use RuleAction::{Confirm, Warn};
     vec![
+        PolicyRule {
+            name: "git_discard_worktree",
+            description: "Git operation can discard local changes or untracked files",
+            action: Confirm,
+            pattern: concat!(
+                git_command_prefix!(),
+                r#"(?:reset\b[^\n;&|]*[ \t]--hard|clean\b[^\n;&|]*[ \t]-(?:-force|[a-z]*f[a-z]*)|checkout\b[^\n;&|]*[ \t](?:--[ \t]+[^\s;&|]+|--force|-f)|restore\b[ \t]+(?:(?:--source(?:=|[ \t]+)\S+|-s[ \t]+\S+)[ \t]+)?(?:--worktree|-(?-i:W)|--[ \t]+[^\s;&|]+|[^\s;&|\x22\x27-][^\s;&|]*)|branch\b[^\n;&|]*[ \t]-(?-i:D))(?:$|[\s;|&\x22\x27])"#
+            ),
+        },
+        PolicyRule {
+            name: "git_overwrite_remote",
+            description: "Git push can overwrite or delete remote references",
+            action: Confirm,
+            pattern: concat!(
+                git_command_prefix!(),
+                r#"push\b[^\n;&|]*[ \t](?:--(?:force|mirror|delete)|-[a-z]*f[a-z]*|\+[^\s;&|]+|:[^\s;&|]+)(?:[ \t\n;&|\x22\x27]|$)"#
+            ),
+        },
+        PolicyRule {
+            name: "recursive_remove_workspace_contents",
+            description: "recursive removal targets all entries in the current directory or home",
+            action: Confirm,
+            pattern: concat!(
+                rm_recursive_prefix!(),
+                rm_operand_gap!(),
+                r#"[\x22\x27]?(?:\./\*|\*|~(?:/\*)?|\$\{?HOME\}?(?:/\*)?)(?:[ \t\n;&|\x22\x27]|$)"#
+            ),
+        },
+        PolicyRule {
+            name: "read_plaintext_credentials",
+            description: "direct read of a credential file. Use the configured credential capability",
+            action: RuleAction::Block,
+            pattern: r#"(?:^|[\s;&|()\x22\x27])(?:cat|bat|head|tail|type|get-content|gc|more|less|sed|awk|grep|rg)\b[^\n;&|]*[ \t\x22\x27](?:(?:[^\s;&|\x22\x27]*[/\\])?(?:\.env(?:\.local|\.production)?|\.netrc|\.git-credentials|\.npmrc|\.pypirc|secrets\.vault)|[^\s;&|\x22\x27]*\.(?:ssh[/\\](?:id_[\w-]+|authorized_keys)|aws[/\\]credentials|docker[/\\]config\.json))(?:[\s;&|\x22\x27]|$)"#,
+        },
         PolicyRule {
             name: "rm_rf_system_path",
             description: "recursive remove targeting an absolute root / system / home path",
@@ -888,14 +928,48 @@ mod tests {
     }
 
     #[test]
-    fn tunable_rules_are_all_warn_action() {
-        // The curated tunable set is an audit layer: anything that should
-        // *refuse* belongs on the undisableable floor instead, where an
-        // operator's `enforcement` setting cannot silence it.
-        assert!(
-            default_rules().iter().all(|r| r.action == RuleAction::Warn),
-            "curated tunable rules audit rather than refuse"
-        );
+    fn destructive_git_and_filesystem_operations_require_confirmation() {
+        use super::super::CommandPolicy;
+
+        let policy = CommandPolicy::defaults(EnforcementMode::Block);
+        for (command, rule) in [
+            ("git -C project reset --hard HEAD", "git_discard_worktree"),
+            ("git clean -xfd build", "git_discard_worktree"),
+            ("git checkout -- src/lib.rs", "git_discard_worktree"),
+            (
+                "git restore --source HEAD src/lib.rs",
+                "git_discard_worktree",
+            ),
+            ("sh -c 'git branch -D topic'", "git_discard_worktree"),
+            ("git push --force origin topic", "git_overwrite_remote"),
+            ("git push origin +topic", "git_overwrite_remote"),
+            ("rm -r ./build *", "recursive_remove_workspace_contents"),
+        ] {
+            let evaluation = policy.evaluate(command);
+            assert_eq!(evaluation.confirmation, [rule], "{command}");
+            assert!(evaluation.blocked.is_empty(), "{command}: {evaluation:?}");
+        }
+        for command in [
+            "git status --short",
+            "git clean -nd",
+            "git push --force-with-lease",
+            "git restore --staged src/lib.rs",
+            "git branch -d topic",
+            "rm -rf ./target",
+            "cat .env.example",
+        ] {
+            let evaluation = policy.evaluate(command);
+            assert!(
+                evaluation.confirmation.is_empty() && evaluation.blocked.is_empty(),
+                "{command}: {evaluation:?}"
+            );
+        }
+        let evaluation = policy.evaluate("head -n 1 ~/.aws/credentials");
+        assert_eq!(evaluation.blocked, ["read_plaintext_credentials"]);
+        let observation = CommandPolicy::defaults(EnforcementMode::Warn);
+        let evaluation = observation.evaluate("git reset --hard HEAD");
+        assert!(evaluation.confirmation.is_empty());
+        assert_eq!(evaluation.warned, ["git_discard_worktree"]);
     }
 
     #[test]

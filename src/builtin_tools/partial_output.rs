@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::sync::LazyLock;
 
 use crate::pii::engine::PiiEngine;
-use crate::sandbox::{SandboxOutput, live_tail::LiveSnapshot, scrub::scrub_and_gate_output};
+use crate::sandbox::{live_tail::LiveSnapshot, scrub::scrub_and_gate_output, SandboxOutput};
 use crate::secrets::leak_detector::{default_patterns_bytes, is_block_class_secret};
 use crate::tool_output::sanitize::sanitize_command_output;
 
@@ -26,6 +26,28 @@ impl<'a> PublicationPolicy<'a> {
             Self::Pii(engine) => engine.requires_whole_output(),
         }
     }
+}
+
+pub(crate) fn with_global_policy<T>(publish: impl FnOnce(PublicationPolicy<'_>) -> T) -> T {
+    let Some(engine) = PiiEngine::global() else {
+        return publish(PublicationPolicy::SecretFloor);
+    };
+    let engine = engine.read().unwrap_or_else(|error| error.into_inner());
+    publish(PublicationPolicy::with_pii(&engine))
+}
+
+pub(crate) fn publish_bounded(
+    bytes: &[u8],
+    incomplete: bool,
+    policy: PublicationPolicy<'_>,
+) -> String {
+    if bytes.is_empty() {
+        return String::new();
+    }
+    if incomplete {
+        return WITHHELD_NOTE.to_owned();
+    }
+    sanitize_output(bytes, policy).unwrap_or_else(|_| WITHHELD_NOTE.to_owned())
 }
 
 /// A content safety failure. Error details never carry command output.
@@ -120,7 +142,7 @@ fn supported_terminal_controls(text: &str) -> bool {
 
 /// Legacy running view. Supply the untrimmed source snapshot to all views.
 pub(crate) fn gate(snapshot: &LiveSnapshot) -> PartialView {
-    gate_with_policy(snapshot, false, PublicationPolicy::SecretFloor)
+    with_global_policy(|policy| gate_with_policy(snapshot, false, policy))
 }
 
 pub(crate) fn gate_with_policy(
@@ -181,14 +203,9 @@ pub(crate) fn project_cursor_stream(
     terminal: bool,
     withhold: bool,
 ) -> CursorStream {
-    project_cursor_stream_with_policy(
-        bytes,
-        total,
-        offset,
-        terminal,
-        withhold,
-        PublicationPolicy::SecretFloor,
-    )
+    with_global_policy(|policy| {
+        project_cursor_stream_with_policy(bytes, total, offset, terminal, withhold, policy)
+    })
 }
 
 pub(crate) fn project_cursor_stream_with_policy(
@@ -305,7 +322,7 @@ fn project_remainder(
 }
 
 pub(crate) fn durable_text(snapshot: &LiveSnapshot) -> Option<String> {
-    durable_text_with_policy(snapshot, false, PublicationPolicy::SecretFloor)
+    with_global_policy(|policy| durable_text_with_policy(snapshot, false, policy))
 }
 
 pub(crate) fn durable_text_with_policy(
@@ -512,6 +529,17 @@ mod tests {
                 source.len() as u64,
                 0,
                 false,
+                false,
+                policy,
+            );
+            assert!(view.pending);
+            assert!(view.text.is_empty());
+            assert_eq!(view.next, 0);
+            let view = project_cursor_stream_with_policy(
+                source.as_bytes(),
+                source.len() as u64,
+                0,
+                true,
                 false,
                 policy,
             );

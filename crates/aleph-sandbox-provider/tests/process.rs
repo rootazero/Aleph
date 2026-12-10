@@ -158,7 +158,7 @@ fn plan(mode: ExecutionMode, root: &Path) -> ExecutionPlan {
 }
 
 #[tokio::test]
-async fn legacy_wire_shape_is_unchanged() {
+async fn v2_wire_shape_without_native_observations() {
     let mut provider = Provider::spawn(Stdio::inherit(), None);
     let hello = provider.event_json().await;
     assert_eq!(
@@ -166,7 +166,7 @@ async fn legacy_wire_shape_is_unchanged() {
         serde_json::json!({
             "event": "hello",
             "provider": "aleph-sandbox-provider",
-            "protocol": 1,
+            "protocol": 2,
             "generation": GENERATION,
             "modes": aleph_sandbox_provider_ipc::execution_modes(),
         })
@@ -344,6 +344,155 @@ async fn linux_configured_policy_refuses_without_a_process() {
         "{completed:?}"
     );
     eprintln!("preflight={configured} completion={completed:?}");
+}
+
+#[cfg(any(target_os = "linux", windows))]
+#[tokio::test]
+async fn protected_read_root_refuses_before_starting_the_target() {
+    let workspace = tempfile::tempdir().unwrap();
+    let protected = workspace.path().join("private");
+    std::fs::create_dir(&protected).unwrap();
+    std::fs::write(protected.join("fixture"), "synthetic credential").unwrap();
+
+    let mut provider = Provider::spawn(Stdio::inherit(), None);
+    assert!(matches!(provider.event().await, SandboxEvent::Hello { .. }));
+    let mut config =
+        serde_json::to_value(aleph_sandbox_provider_ipc::config::NativeSandboxConfig::default())
+            .unwrap();
+    config["protected_read_paths"] = serde_json::json!([protected]);
+    provider
+        .send(SandboxRequest::Configure {
+            generation: GENERATION,
+            config: serde_json::from_value(config)
+                .expect("provider supports fixed read protection"),
+        })
+        .await;
+    assert!(matches!(
+        provider.event().await,
+        SandboxEvent::Configured { .. }
+    ));
+    let id = ExecutionId {
+        generation: GENERATION,
+        sequence: 1,
+    };
+    let mut request = plan(ExecutionMode::Foreground, workspace.path());
+    request.program = if cfg!(windows) {
+        "cmd.exe"
+    } else {
+        "/usr/bin/true"
+    }
+    .into();
+    provider
+        .send(SandboxRequest::Execute {
+            id,
+            plan: Box::new(request),
+        })
+        .await;
+    let completion = loop {
+        match provider.event().await {
+            SandboxEvent::OutputEof { id: received, .. } => assert_eq!(received, id),
+            SandboxEvent::Finished {
+                id: received,
+                completion,
+            } => {
+                assert_eq!(received, id);
+                break completion;
+            }
+            event => panic!("protected workspace received a process event: {event:?}"),
+        }
+    };
+    assert!(matches!(
+        completion.error,
+        Some(ExecutionFailure::UnsupportedPolicy { feature, .. }) if feature == "protected_read_paths"
+    ));
+    assert!(!completion.spawned && !completion.reaped);
+    provider.stop().await;
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn seatbelt_denies_protected_child_of_a_readable_workspace() {
+    let workspace = tempfile::tempdir().unwrap();
+    let workspace = workspace.path().canonicalize().unwrap();
+    let allowed = workspace.join("allowed.txt");
+    let protected = workspace.join("protected.txt");
+    std::fs::write(&allowed, b"public fixture\n").unwrap();
+    std::fs::write(&protected, b"private fixture\n").unwrap();
+
+    let mut provider = Provider::spawn(Stdio::inherit(), None);
+    assert!(matches!(provider.event().await, SandboxEvent::Hello { .. }));
+    provider
+        .send(SandboxRequest::Configure {
+            generation: GENERATION,
+            config: aleph_sandbox_provider_ipc::config::NativeSandboxConfig {
+                protected_read_paths: vec![protected.clone()],
+                ..Default::default()
+            },
+        })
+        .await;
+    assert!(matches!(
+        provider.event().await,
+        SandboxEvent::Configured { .. }
+    ));
+
+    for (sequence, path, expected) in [(1, allowed, 0), (2, protected, 1)] {
+        let id = ExecutionId {
+            generation: GENERATION,
+            sequence,
+        };
+        let mut request = plan(ExecutionMode::Foreground, &workspace);
+        request.program = "/bin/cat".into();
+        request.args = vec![path.into_os_string().into_string().unwrap()];
+        request.live_output = false;
+        provider
+            .send(SandboxRequest::Execute {
+                id,
+                plan: Box::new(request),
+            })
+            .await;
+        let mut stdout = Vec::new();
+        loop {
+            match provider.event().await {
+                SandboxEvent::Ready { id: received, .. } => assert_eq!(received, id),
+                SandboxEvent::Output {
+                    id: received,
+                    stream,
+                    chunk,
+                }
+                | SandboxEvent::LiveOutput {
+                    id: received,
+                    stream,
+                    chunk,
+                } => {
+                    assert_eq!(received, id);
+                    if stream == OutputStream::Stdout {
+                        stdout.extend(chunk.into_bytes());
+                    }
+                    provider
+                        .send(SandboxRequest::OutputCredit { id, stream })
+                        .await;
+                }
+                SandboxEvent::Finished {
+                    id: received,
+                    completion,
+                } => {
+                    assert_eq!(received, id);
+                    assert!(completion.spawned && completion.reaped, "{completion:?}");
+                    assert_eq!(completion.exit_code, Some(expected), "{completion:?}");
+                    break;
+                }
+                SandboxEvent::OutputEof { id: received, .. } => assert_eq!(received, id),
+                event => panic!("unexpected execution event: {event:?}"),
+            }
+        }
+        let expected_stdout: &[u8] = if expected == 0 {
+            b"public fixture\n"
+        } else {
+            b""
+        };
+        assert_eq!(stdout, expected_stdout);
+    }
+    provider.stop().await;
 }
 
 #[cfg(any(target_os = "windows", target_os = "linux"))]

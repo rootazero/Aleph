@@ -137,9 +137,18 @@ impl SecretBackend for OsKeyring {
     }
 }
 
+/// Read one operator-provisioned entry from the dedicated shell namespace.
+/// The caller must authorize use and immediately wrap the result in secret storage.
+pub fn read_shell_keyring_secret(account: &str) -> Result<String, CliError> {
+    const SHELL_SERVICE: &str = "org.aleph.shell-credential";
+    OsKeyring
+        .get(SHELL_SERVICE, account)
+        .map_err(|error| backend_failure("read", "shell", error))
+}
+
 /// Fixed, secret-free text for a backend failure (the operation names where it
 /// happened; the category says why).
-fn backend_failure(op: &str, err: BackendError) -> CliError {
+fn backend_failure(op: &str, credential_kind: &str, err: BackendError) -> CliError {
     let why = match err {
         BackendError::NoEntry => "no stored credential",
         BackendError::Unavailable => "the OS keyring is unavailable or access was denied",
@@ -148,7 +157,7 @@ fn backend_failure(op: &str, err: BackendError) -> CliError {
         BackendError::Other => "the OS keyring reported an error",
     };
     CliError::Config(format!(
-        "cannot {op} the device credential: {why}; refusing to fall back to plaintext storage"
+        "cannot {op} the {credential_kind} credential: {why}; refusing to fall back to plaintext storage"
     ))
 }
 
@@ -254,7 +263,7 @@ impl DeviceCredentialStore {
         .map_err(|_| CliError::Config("cannot encode the device credential".into()))?;
         self.backend
             .set(&self.service, &self.account, &payload)
-            .map_err(|e| backend_failure("store", e))
+            .map_err(|e| backend_failure("store", "device", e))
     }
 
     /// Load the stored device credential. `Ok(None)` only when the keyring is
@@ -264,7 +273,7 @@ impl DeviceCredentialStore {
         match self.backend.get(&self.service, &self.account) {
             Ok(payload) => decode_payload(&payload).map(Some),
             Err(BackendError::NoEntry) => Ok(None),
-            Err(e) => Err(backend_failure("read", e)),
+            Err(e) => Err(backend_failure("read", "device", e)),
         }
     }
 
@@ -273,7 +282,7 @@ impl DeviceCredentialStore {
         match self.backend.delete(&self.service, &self.account) {
             Ok(()) => Ok(true),
             Err(BackendError::NoEntry) => Ok(false),
-            Err(e) => Err(backend_failure("delete", e)),
+            Err(e) => Err(backend_failure("delete", "device", e)),
         }
     }
 
@@ -811,7 +820,7 @@ mod tests {
             os::map_error(&keyring::Error::NoEntry),
             BackendError::NoEntry
         );
-        let text = backend_failure("read", os::map_error(&leaky)).to_string();
+        let text = backend_failure("read", "device", os::map_error(&leaky)).to_string();
         assert!(!text.contains("SECRET"), "{text}");
     }
 

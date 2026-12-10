@@ -1341,6 +1341,10 @@ pub(crate) const REGISTRY_ONLY_DESCRIPTIONS: &[(&str, &str)] = &[
         crate::builtin_tools::AutomationTool::DESCRIPTION,
     ),
     (
+        crate::builtin_tools::shell_access::ShellAccessTool::NAME,
+        crate::builtin_tools::shell_access::ShellAccessTool::DESCRIPTION,
+    ),
+    (
         "permission",
         crate::builtin_tools::PermissionTool::DESCRIPTION,
     ),
@@ -4207,31 +4211,28 @@ mod tests {
         // Shape 2: `reg(tools, "name", …)` in optional_tools.rs.
         let opt_src = include_str!("builder/optional_tools.rs").replace('\r', "");
 
-        // The `reg(` registrations: take the first string literal on the
-        // line AFTER the `reg(` opener. The opener may span multiple lines
-        // (`reg(\n    tools,\n    "name",\n    …`), but the name literal is
-        // always on its own line — and rustfmt does not collapse the
-        // `reg(` opener onto the name line. Reset `awaiting_name` between
-        // sources so a `reg(` at the tail of one file doesn't bleed into
-        // the next file's first quoted name.
-        let mut registered: Vec<String> = Vec::new();
-        for src in [&core_src, &opt_src] {
-            let mut awaiting_name = false;
-            for line in src.lines().map(str::trim) {
-                if line == "reg(" {
-                    awaiting_name = true;
-                    continue;
-                }
-                if awaiting_name {
-                    if let Some(rest) = line.strip_prefix('"') {
-                        if let Some(name) = rest.split('"').next() {
-                            registered.push(name.to_string());
-                            awaiting_name = false;
-                        }
-                    }
-                }
+        use crate::{builtin_tools::shell_access::ShellAccessTool, capability::code_workers};
+
+        let registration = regex::Regex::new(r"(?m)^\s*reg\(\s*tools,\s*([^,\n]+),").unwrap();
+        let registered_name = |expr: &str| {
+            if let Some(literal) = expr.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+                return literal.to_owned();
             }
-        }
+            match expr {
+                "crate::capability::codemode::NAME" => crate::capability::codemode::NAME,
+                "workers::START" => code_workers::START,
+                "workers::STATUS" => code_workers::STATUS,
+                "workers::APPLY" => code_workers::APPLY,
+                "ShellAccessTool::NAME" => ShellAccessTool::NAME,
+                other => panic!("resolve registered tool name {other} in the description census"),
+            }
+            .to_owned()
+        };
+        let mut registered: Vec<String> = [&core_src, &opt_src]
+            .into_iter()
+            .flat_map(|src| registration.captures_iter(src))
+            .map(|capture| registered_name(capture[1].trim()))
+            .collect();
         // Shape 3: hardcoded `tools.insert("name".to_string(), ut)` calls in
         // the constructor files — `REG_INSERTED_NAMES` is the explicit
         // census of those sites (the reg-scanner misses them on purpose).
@@ -4240,12 +4241,15 @@ mod tests {
         // below.
         registered.extend(REG_INSERTED_NAMES.iter().map(|s| (*s).to_string()));
 
-        // Non-vacuity: every opener must have yielded a name. If rustfmt
-        // ever collapses a `reg(...)` onto one line the scan silently
-        // stops seeing it, and a census that cannot see a registration
-        // certifies nothing.
-        let core_openers = core_src.lines().filter(|l| l.trim() == "reg(").count();
-        let opt_openers = opt_src.lines().filter(|l| l.trim() == "reg(").count();
+        // Count registration openers independently of the name parser.
+        let count_openers = |source: &str| {
+            source
+                .lines()
+                .filter(|line| line.trim_start().starts_with("reg("))
+                .count()
+        };
+        let core_openers = count_openers(&core_src);
+        let opt_openers = count_openers(&opt_src);
         let total_openers = core_openers + opt_openers;
         assert_eq!(
             registered.len() - REG_INSERTED_NAMES.len(),
