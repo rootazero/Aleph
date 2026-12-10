@@ -41,7 +41,7 @@ import { ComposerChoice, ComposerPopover } from "./chat/ComposerPopover";
 import { ComposerProjects } from "./chat/ComposerProjects";
 import { Voice, type ComposerVoiceHold } from "./Voice";
 import { createExecutionApprovals, ExecutionApprovalList } from "./chat/ExecutionApprovals";
-import { ATTACHMENT_LIMIT_ERROR, attachmentsWithinLimit, encodedAttachmentsWithinLimit, createDraftAttachments, type DraftFile, draftAttachmentImage, draftAttachmentName, draftAttachmentPayload } from "./chat/draftAttachments";
+import { ATTACHMENT_LIMIT_ERROR, attachmentsWithinLimit, encodedAttachmentsWithinLimit, createDraftAttachments, type DraftFile, draftAttachmentImage, draftAttachmentName, draftAttachmentPayload, withDesignFeedback } from "./chat/draftAttachments";
 import { pinTrayArtifact, pinTrayDraft, WorkspaceTray } from "./chat/WorkspaceTray";
 import { Questionnaire } from "./chat/Questionnaire";
 import { useClarification } from "./chat/clarification";
@@ -1296,7 +1296,8 @@ export function Chat(props: {
     if (queueMode === "force_insert" && !canForceInsert()) return "refused";
     if (queueMode ? !key || !canQueue() : !canSend()) return "refused";
     const submittedFiles = preserveDraft ? [] : [...attachments.files()];
-    if (!text && queueMode !== "force_insert" && !(queueMode === "queue" && submittedFiles.length)) return "refused";
+    const message = canvasAttachments ? text : withDesignFeedback(text, submittedFiles);
+    if (!message && queueMode !== "force_insert" && !(queueMode === "queue" && submittedFiles.length)) return "refused";
     if (canvasAttachments ? !encodedAttachmentsWithinLimit(canvasAttachments) : !attachmentsWithinLimit(submittedFiles)) {
       notice.set(ATTACHMENT_LIMIT_ERROR);
       return "refused";
@@ -1310,7 +1311,6 @@ export function Chat(props: {
     // Normally the composer prevents switching during a send. An external
     // delete is the exception, so its late result must not reopen the old key.
     const sendIsStale = () => key !== null && key !== sessionKey();
-    const message = canvasAttachments ? text : preserveDraft ? text : attachments.withDesignFeedback(text);
     const params: Record<string, unknown> = {
       ...conversationTurnOptions(), message, channel: "gui:chat", stream: true, idempotency_key: newIdempotencyKey(),
     };
@@ -1328,7 +1328,7 @@ export function Chat(props: {
       if (canvasAttachments.length) params.attachments = canvasAttachments;
     } else if (submittedFiles.length) {
       try {
-        const payload = await attachments.payload();
+        const payload = await attachments.payload(submittedFiles);
         if (!encodedAttachmentsWithinLimit(payload)) {
           notice.set(ATTACHMENT_LIMIT_ERROR);
           sending.set(false);
@@ -1755,7 +1755,8 @@ export function Chat(props: {
   const sendButton = () => <If when={activeRun()} else={
     <If when={!hasQueuedWork()}>
       <PanelAction tone="primary" icon={desktop()} class={desktop() ? "rounded-full" : "px-4"}
-        disabled={!canSubmit() || !draft().trim()} onPress={() => void send()}
+        disabled={!canSubmit() || (!draft().trim() && !attachments.files().some((file) => "capture" in file))}
+        onPress={() => void send()}
         accessibilityLabel={chinese() ? "发送" : "Send"}>
         <Text class="text-sm text-primary-foreground">{desktop() ? "↑" : "Send"}</Text>
       </PanelAction>

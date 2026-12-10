@@ -1011,6 +1011,7 @@ impl GatewayServer {
             .as_ref()
             .map(|(issuer, _)| issuer.clone());
         super::handlers::browser_viewer::register(self.handlers_mut(), state);
+        self.register_design_preview();
     }
 
     /// "Is an operator surface connected?" for the MCP face's attendance

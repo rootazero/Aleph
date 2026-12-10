@@ -15,6 +15,7 @@ use base64::Engine;
 use serde_json::{json, Value};
 
 use super::browser_provider_viewer::{PreparedProviderViewer, ProviderViewerBackend};
+use super::browser_viewer_route::RouteBackend;
 use super::GatewayServer;
 use crate::browser::live::issuer::BrowserViewerIssuerState;
 use crate::gateway::caller_identity::current_local_desktop_owner;
@@ -48,27 +49,30 @@ const STALE: (i32, &str) = (
 );
 
 struct DesignPreview {
+    sessions: Arc<dyn SessionStore>,
+    runtime: Option<DesignPreviewRuntime>,
+}
+
+struct DesignPreviewRuntime {
     issuer: Arc<BrowserViewerIssuerState>,
     backend: Arc<ProviderViewerBackend>,
-    sessions: Arc<dyn SessionStore>,
     viewers: Viewers,
 }
 
 impl GatewayServer {
-    pub(super) fn register_design_preview(
-        &mut self,
-        issuer: Arc<BrowserViewerIssuerState>,
-        backend: Arc<ProviderViewerBackend>,
-    ) {
+    pub(super) fn register_design_preview(&mut self) {
         let Some(sessions) = self.session_store.clone() else {
             return;
         };
-        let preview = Arc::new(DesignPreview {
-            issuer,
-            backend,
-            sessions,
-            viewers: Arc::default(),
-        });
+        let runtime = match self.browser_viewer.as_ref() {
+            Some((issuer, RouteBackend::Provider(backend))) => Some(DesignPreviewRuntime {
+                issuer: issuer.clone(),
+                backend: backend.clone(),
+                viewers: Arc::default(),
+            }),
+            _ => None,
+        };
+        let preview = Arc::new(DesignPreview { sessions, runtime });
         self.handlers_mut()
             .register(DESIGN_PREVIEW_METHOD, move |request| {
                 let preview = preview.clone();
@@ -104,13 +108,22 @@ impl DesignPreview {
         {
             return Err(DENIED);
         }
-        match request.operation {
-            DesignPreviewOperation::List => Ok(json!({
-                "resources": self.issuer.design_resources(&user, &session),
-                "managed_launch_supported": execution_modes().contains(&ExecutionMode::Managed),
-            })),
-            DesignPreviewOperation::Decide { request } => {
-                if !self
+        match (request.operation, &self.runtime) {
+            (DesignPreviewOperation::List, runtime) => {
+                let enabled = runtime
+                    .as_ref()
+                    .filter(|runtime| runtime.backend.runtime.snapshot().enabled);
+                Ok(json!({
+                    "resources": enabled
+                        .map(|runtime| runtime.issuer.design_resources(&user, &session))
+                        .unwrap_or_default(),
+                    "runtime_available": enabled.is_some(),
+                    "managed_launch_supported": execution_modes().contains(&ExecutionMode::Managed),
+                }))
+            }
+            (_, None) => Err(DENIED),
+            (DesignPreviewOperation::Decide { request }, Some(runtime)) => {
+                if !runtime
                     .issuer
                     .design_resources(&user, &session)
                     .iter()
@@ -118,14 +131,14 @@ impl DesignPreview {
                 {
                     return Err(DENIED);
                 }
-                self.issuer.decide(&user, request).map_err(|_| DENIED)?;
+                runtime.issuer.decide(&user, request).map_err(|_| DENIED)?;
                 Ok(json!({ "updated": true }))
             }
-            DesignPreviewOperation::Open { resource_id } => {
-                self.open(user, session, resource_id).await
+            (DesignPreviewOperation::Open { resource_id }, Some(runtime)) => {
+                runtime.open(user, session, resource_id).await
             }
-            DesignPreviewOperation::Frame { viewer_id } => {
-                let entry = self.entry(&viewer_id, &user, &session)?;
+            (DesignPreviewOperation::Frame { viewer_id }, Some(runtime)) => {
+                let entry = runtime.entry(&viewer_id, &user, &session)?;
                 let mut displayed = entry.frame.lock().await;
                 let ViewerInputReply::SelectionFrame { frame } = entry
                     .viewer
@@ -158,8 +171,8 @@ impl DesignPreview {
                 *displayed = Some(header);
                 Ok(json!({ "frame": STANDARD.encode(bytes) }))
             }
-            DesignPreviewOperation::Capture { viewer_id, request } => {
-                let entry = self.entry(&viewer_id, &user, &session)?;
+            (DesignPreviewOperation::Capture { viewer_id, request }, Some(runtime)) => {
+                let entry = runtime.entry(&viewer_id, &user, &session)?;
                 let displayed = entry.frame.lock().await;
                 if !displayed
                     .as_ref()
@@ -180,9 +193,12 @@ impl DesignPreview {
                 }
                 Ok(json!(result))
             }
-            DesignPreviewOperation::Close { viewer_id } => {
-                self.entry(&viewer_id, &user, &session)?;
-                self.issuer.revoke(&user, &viewer_id).map_err(|_| DENIED)?;
+            (DesignPreviewOperation::Close { viewer_id }, Some(runtime)) => {
+                runtime.entry(&viewer_id, &user, &session)?;
+                runtime
+                    .issuer
+                    .revoke(&user, &viewer_id)
+                    .map_err(|_| DENIED)?;
                 Ok(json!({ "closed": true }))
             }
         }
@@ -194,7 +210,9 @@ impl DesignPreview {
         }
         matches!(self.sessions.get_metadata(key).await, Ok(Some(meta)) if session_visible_to(&meta, user))
     }
+}
 
+impl DesignPreviewRuntime {
     fn entry(
         &self,
         viewer_id: &str,

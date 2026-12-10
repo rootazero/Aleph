@@ -10802,7 +10802,7 @@ test("Chat Design mode aliases persist and reset without sending a model turn", 
   expect(rpcParams(app, "sessions.patch")).toHaveLength(2);
 });
 
-test("Chat Design captures stay in the originating draft and send through image attachments", async () => {
+function designSelectionFixture() {
   const tuple = { connection_epoch: 4, stream_epoch: 8, seq: 12 };
   const header = new TextEncoder().encode(JSON.stringify({
     version: 1, resource_id: "prototype", ...tuple, captured_at_ms: 7,
@@ -10826,12 +10826,23 @@ test("Chat Design captures stay in the originating draft and send through image 
     bounds: { x: 10, y: 20, width: 100, height: 40 },
     screenshot: { status: "image", jpeg_base64: screenshot },
   };
+  return { tuple, encoded, screenshot, capture };
+}
+
+test("Chat Design captures stay in the originating draft and send through image attachments", async () => {
+  const { tuple, encoded, screenshot, capture } = designSelectionFixture();
   let captureStarted!: () => void;
   let releaseCapture!: () => void;
   const started = new Promise<void>((resolve) => { captureStarted = resolve; });
   const held = new Promise<void>((resolve) => { releaseCapture = resolve; });
   let attempts = 0;
   let canStartManaged = false;
+  let runtimeAvailable = false;
+  let redaction: "safe" | "pending" | null = "safe";
+  let viewerCount = 0;
+  let frameError: number | null = null;
+  let openDenial: { code: number; next: "pending" | "session" | "queue" } | null = null;
+  let listError: FixtureRefusal | null = null;
   const { handlers } = chatGateway({
     "commands.list": () => ({ commands: [
       { name: "design", mode_action: { kind: "set", id: "design" } },
@@ -10850,12 +10861,33 @@ test("Chat Design captures stay in the originating draft and send through image 
       const { session_key, operation } = params as { session_key: string; operation: { action: string; request: unknown } };
       expect(session_key).toBe("s-1");
       switch (operation.action) {
-        case "list": return {
+        case "list": return listError ?? {
           managed_launch_supported: canStartManaged,
-          resources: canStartManaged ? [{ resource_id: "prototype", redaction: "safe", revision: 1 }] : [],
+          runtime_available: runtimeAvailable,
+          resources: runtimeAvailable && redaction ? [{ resource_id: "prototype", redaction, revision: 1 }] : [],
         };
-        case "open": return { viewer_id: "viewer" };
-        case "frame": return { frame: encoded };
+        case "decide":
+          expect(operation.request).toEqual({ resource_id: "prototype", expected_revision: 1, decision: "safe" });
+          redaction = "safe";
+          return { updated: true };
+        case "open":
+          viewerCount++;
+          if (openDenial) {
+            const { code, next } = openDenial;
+            if (next === "pending") redaction = "pending";
+            if (next === "session") listError = new FixtureRefusal("Session access denied", -32008);
+            if (next === "queue") listError = new FixtureRefusal("Preview status request queue is full", -32603);
+            openDenial = null;
+            return new FixtureRefusal("Fixture open denied", code);
+          }
+          return { viewer_id: `viewer-${viewerCount}` };
+        case "frame":
+          if (frameError !== null) {
+            const code = frameError;
+            frameError = null;
+            return new FixtureRefusal("Fixture preview failure", code);
+          }
+          return { frame: encoded };
         case "close": return { closed: true };
         case "capture":
           expect(operation.request).toMatchObject({ resource_id: "prototype", frame: tuple });
@@ -10882,9 +10914,68 @@ test("Chat Design captures stay in the originating draft and send through image 
   };
   await app.press("Prototype preview");
   await app.waitFor("This platform cannot start managed prototypes.");
-  await app.press("Close preview");
   canStartManaged = true;
+  await app.press("Refresh preview");
+  await app.waitFor("The prototype preview runtime is unavailable.");
+  runtimeAvailable = true;
+  await app.press("Close preview");
   await openPreview();
+  frameError = -32033;
+  const opened = viewerCount;
+  await app.press("Refresh preview");
+  await app.waitFor("id:design-preview-frame");
+  expect(viewerCount).toBe(opened + 1);
+  // Core deliberately uses the same refusal for a removed grant and an unknown ID.
+  frameError = -32008;
+  await app.press("Refresh preview");
+  await app.waitFor("id:design-preview-frame");
+  expect(viewerCount).toBe(opened + 2);
+  frameError = -32603;
+  await app.press("Refresh preview");
+  await app.waitFor("Fixture preview failure");
+  expect(viewerCount).toBe(opened + 2);
+  await app.press("Open preview 1");
+  await app.waitFor("id:design-preview-frame");
+  let expectedViewerCount = opened + 3;
+  for (const code of [-32008, -32033]) {
+    frameError = -32033;
+    openDenial = { code, next: "pending" };
+    await app.press("Refresh preview");
+    await app.waitFor("Confirm preview is safe to display");
+    expect(app.shows("Open preview 1")).toBe(false);
+    expect(app.shows("id:design-preview-frame")).toBe(false);
+    expect(viewerCount).toBe(++expectedViewerCount);
+    await app.press("Confirm preview is safe to display");
+    await app.waitFor("Open preview 1");
+    await app.press("Open preview 1");
+    await app.waitFor("id:design-preview-frame");
+    expectedViewerCount++;
+  }
+  for (const next of ["session", "queue"] as const) {
+    frameError = -32033;
+    openDenial = { code: -32008, next };
+    await app.press("Refresh preview");
+    await app.waitFor(next === "session" ? "Session access denied" : "Preview status request queue is full");
+    expect(app.shows("Open preview 1")).toBe(false);
+    expect(app.shows("id:design-preview-frame")).toBe(false);
+    expect(viewerCount).toBe(++expectedViewerCount);
+    listError = null;
+    await app.press("Refresh preview");
+    await app.waitFor("Open preview 1");
+    expect(viewerCount).toBe(expectedViewerCount);
+    await app.press("Open preview 1");
+    await app.waitFor("id:design-preview-frame");
+    expectedViewerCount++;
+  }
+  redaction = null;
+  await app.press("Refresh preview");
+  await app.waitFor("This conversation has no managed prototype preview.");
+  expect(app.shows("id:design-preview-frame")).toBe(false);
+  redaction = "safe";
+  await app.press("Refresh preview");
+  await app.waitFor("Open preview 1");
+  await app.press("Open preview 1");
+  await app.waitFor("id:design-preview-frame");
   const firstPick = app.press("id:design-preview-frame");
   try {
     await started;
@@ -10927,6 +11018,114 @@ test("Chat Design captures stay in the originating draft and send through image 
   expect(sent.session_key).toBe("s-1");
   expect(sent.message).toContain(capture.locator);
   expect(sent.attachments).toEqual([{ name: "design-element-2.jpg", mime_type: "image/jpeg", data: screenshot }]);
+});
+
+for (const hasScreenshot of [true, false]) {
+  test(`Chat Design sends ${hasScreenshot ? "an image selection" : "confirmed element details"} without a comment`, async () => {
+    const { encoded, capture, screenshot } = designSelectionFixture();
+    const { handlers } = chatGateway({
+      "chat.history": () => ({ session_key: "s-1", messages: [{ role: "assistant", content: "Earlier answer" }],
+        session: { mode: "design" } }),
+      "browser.design_preview": (params) => {
+        const { operation } = params as { operation: { action: string } };
+        switch (operation.action) {
+          case "list": return { runtime_available: true, managed_launch_supported: true,
+            resources: [{ resource_id: "prototype", redaction: "safe", revision: 1 }] };
+          case "open": return { viewer_id: "viewer" };
+          case "frame": return { frame: encoded };
+          case "capture": return hasScreenshot ? capture : { ...capture, screenshot: { status: "unavailable" } };
+          case "close": return { closed: true };
+          default: throw new Error(`Unexpected preview operation ${operation.action}`);
+        }
+      },
+    });
+    const app = await openChat({ ...handlers, "aleph.connection": () => ({ ...CONNECTED, native_browser_workspace: true }) },
+      { clock: {}, reducedMotion: true });
+    await app.setViewport(1320, 844);
+    await app.press("Prototype preview");
+    await app.waitFor("Open preview 1");
+    await app.press("Open preview 1");
+    await app.waitFor("id:design-preview-frame");
+    const pick = async () => {
+      await app.press("id:design-preview-frame");
+      if (!hasScreenshot) {
+        await app.waitFor("Keep element details");
+        await app.press("Keep element details");
+      }
+      await app.waitFor(capture.locator);
+    };
+    await pick();
+    await app.press(`label:Remove ${capture.locator}`);
+    await app.submit("label:Message");
+    expect(rpcParams(app, "chat.send")).toHaveLength(0);
+    await pick();
+    if (hasScreenshot) await app.press("Send");
+    else await app.submit("label:Message");
+    await app.waitUntil(() => rpcParams(app, "chat.send").length === 1);
+    const [sent] = rpcParams(app, "chat.send");
+    expect(sent.session_key).toBe("s-1");
+    expect(sent.message).toContain(capture.locator);
+    if (hasScreenshot) {
+      const files = sent.attachments as { name: string; mime_type: string; data: string }[];
+      expect(files).toHaveLength(1);
+      expect(files[0]).toMatchObject({ mime_type: "image/jpeg", data: screenshot });
+      expect(sent.message).toContain(files[0].name);
+    } else {
+      expect(sent.attachments ?? []).toEqual([]);
+      expect(sent.message).toContain('"screenshot": null');
+    }
+  });
+}
+
+test("Chat Design releases a reopened viewer received after leaving Chat", async () => {
+  const { encoded } = designSelectionFixture();
+  let reopenStarted!: () => void;
+  let releaseOpen!: () => void;
+  const started = new Promise<void>((resolve) => { reopenStarted = resolve; });
+  const held = new Promise<void>((resolve) => { releaseOpen = resolve; });
+  let opens = 0;
+  let stale = false;
+  const { handlers } = chatGateway({
+    "chat.history": () => ({ session_key: "s-1", messages: [{ role: "assistant", content: "Earlier answer" }],
+      session: { mode: "design" } }),
+    "browser.design_preview": async (params) => {
+      const { operation } = params as { operation: { action: string } };
+      switch (operation.action) {
+        case "list": return { resources: [{ resource_id: "prototype", redaction: "safe", revision: 1 }] };
+        case "open":
+          if (++opens === 1) return { viewer_id: "initial" };
+          reopenStarted();
+          await held;
+          return { viewer_id: "late" };
+        case "frame": return stale ? new FixtureRefusal("Old preview", -32033) : { frame: encoded };
+        case "close": return { closed: true };
+        default: throw new Error(`Unexpected preview operation ${operation.action}`);
+      }
+    },
+  });
+  const app = await openChat({ ...handlers, "aleph.connection": () => ({ ...CONNECTED, native_browser_workspace: true }) },
+    { clock: {}, reducedMotion: true });
+  await app.setViewport(1320, 844);
+  await app.press("Prototype preview");
+  await app.waitFor("Open preview 1");
+  await app.press("Open preview 1");
+  await app.waitFor("id:design-preview-frame");
+  stale = true;
+  const refresh = app.press("Refresh preview");
+  try {
+    await started;
+    await app.press("label:Settings");
+    await app.waitFor("label:Settings page: General");
+    expect(app.shows("id:design-preview")).toBe(false);
+  } finally {
+    releaseOpen();
+    await refresh;
+  }
+  const requests = () => rpcParams(app, "browser.design_preview")
+    .map((request) => request.operation as { action: string; viewer_id?: string });
+  await app.waitUntil(() => requests().some((operation) => operation.viewer_id === "late" && operation.action === "close"));
+  expect(requests().filter((operation) => operation.viewer_id === "late"))
+    .toEqual([{ action: "close", viewer_id: "late" }]);
 });
 
 async function openChat(handlers: ReturnType<typeof gateway>, options: Partial<OpenOptions> = {}) {
