@@ -2,6 +2,10 @@
 
 基线为本地 `main` 的 `0ef1f162c9323e6e3a7401858217091f27b43511`。从干净工作树开始，确认 Zahir 接口收口 `d318d79b89` 经 `e84d992598` 纳入 main，静态插件通知 `3b6d93bf1f` 也已纳入。运行原版基线后建立 `qa/plugin-tool-cross-interface`。候选增加同一生命周期的协议回归和 Windows 适配入口，基线和候选共用同一组生产二进制。 / The baseline is clean local `main` at `0ef1f162c9323e6e3a7401858217091f27b43511`, containing the Zahir interface cutover `d318d79b89` through `e84d992598` and static plugin notifications `3b6d93bf1f`. Branch `qa/plugin-tool-cross-interface` was created after the original baseline. The candidate adds a same-lifetime protocol regression and a Windows adapter. Both runs use the same production binaries. [实施计划 / Implementation plan](../plans/2026-12-10-plugin-tool-cross-interface.md)
 
+## PVE 续验 / PVE follow-up
+
+获准使用 PVE 测试机后的独立源码、产物和运行结果见续验回执。 / The follow-up records independent source, artifact and runtime evidence from the authorized PVE hosts. [PVE 验收回执 / PVE validation receipt](2026-12-10-plugin-tool-cross-interface-pve.md)
+
 ## 生产入口 / Production path
 
 - 全局插件 `qa-scope` 的 `.mcp.json` 声明 `mock`。安装实例 `g:qa-scope` 装配出站来源 `plugin:qa-scope/mock`。Core 接受当前连接代次的目录，bridge 发布规范 Tool `plugin_qa-scope_mock__qa_echo`。`tools.catalog` 用来源过滤观察发布结果。 / The global `qa-scope` plugin declares `mock` in `.mcp.json`. Installed instance `g:qa-scope` mounts outbound source `plugin:qa-scope/mock`. Core accepts the current connection's catalog and the bridge publishes `plugin_qa-scope_mock__qa_echo`. `tools.catalog` can observe publication through its source filter. [插件装配 / Plugin configuration](../../../src/extension/mcp_config/mod.rs) · [目录 / Catalog](../../../src/mcp/manager/provider_catalog.rs) · [Bridge](../../../src/mcp/tool_bridge.rs) · [目录 RPC / Catalog RPC](../../../src/gateway/handlers/tools_visibility.rs)
