@@ -12,7 +12,7 @@ use nsh_core::prelude::{
     AnyElement, Appearance, IntoElement, Styled, native, set_color_scheme,
 };
 use nsh_engine::HostChannel;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::panel_host::{self, PANEL_APP_ID};
@@ -36,7 +36,7 @@ const CHROME_PROP: &str = "chrome";
 const WINDOW_SCHEME: &str = "windowScheme";
 const WINDOW_CHROME_CHANGED: &str = "aleph.windowChrome.changed";
 /// A title bar inset past this is not a real window's.
-const MAX_CHROME_POINTS: f32 = 4096.0;
+const MAX_CHROME_POINTS: f64 = 4096.0;
 const AUTOSTART: &str = "autostart";
 
 const BUNDLE: &str = include_str!(concat!(
@@ -158,28 +158,42 @@ pub(crate) fn uses_bundled_gateway() -> bool {
 
 /// The host window's custom title bar in points: its height and the widths
 /// the system window buttons take on each side. All zero without one.
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
 pub(crate) struct WindowChrome {
     top: f32,
     left: f32,
     right: f32,
 }
 
+impl WindowChrome {
+    fn from_insets(top: f64, left: f64, right: f64) -> Option<Self> {
+        // Check the original values before narrowing. NaN and infinities are outside the range.
+        [top, left, right]
+            .into_iter()
+            .all(|value| (0.0..=MAX_CHROME_POINTS).contains(&value))
+            .then(|| Self {
+                top: top as f32,
+                left: left as f32,
+                right: right as f32,
+            })
+    }
+}
+
 /// `None` when any reported edge is not a plausible inset.
 pub(crate) fn window_chrome(edges: Edges<Points>) -> Option<WindowChrome> {
-    let inset = |Points(value): Points| {
-        // NaN and the infinities fall outside the range.
-        (0.0..=MAX_CHROME_POINTS).contains(&value).then_some(value)
-    };
-    Some(WindowChrome {
-        top: inset(edges.top)?,
-        left: inset(edges.left)?,
-        right: inset(edges.right)?,
-    })
+    WindowChrome::from_insets(
+        edges.top.0.into(),
+        edges.left.0.into(),
+        edges.right.0.into(),
+    )
 }
 
 /// The appearance the Panel asks its host window to take.
 pub(crate) fn scheme_of(data: &Value) -> Option<Appearance> {
+    let data = data.as_object()?;
+    if data.len() != 1 {
+        return None;
+    }
     match data.get("scheme")?.as_str()? {
         "light" => Some(Appearance::Light),
         "dark" => Some(Appearance::Dark),
@@ -209,7 +223,16 @@ fn apply_window_chrome(
     current: &Mutex<WindowChrome>,
     value: Option<&Value>,
 ) {
-    let Some(chrome) = value.and_then(|value| WindowChrome::deserialize(value).ok()) else {
+    let Some(chrome) = value.and_then(|value| {
+        WindowChrome::from_insets(
+            value.get("top")?.as_f64()?,
+            value.get("left")?.as_f64()?,
+            value.get("right")?.as_f64()?,
+        )
+    }) else {
+        eprintln!(
+            "NSH TSX Panel window chrome was rejected: expected finite insets from 0 to {MAX_CHROME_POINTS} points"
+        );
         return;
     };
     {
@@ -353,6 +376,45 @@ mod tests {
     }
 
     #[test]
+    fn apply_window_chrome_rejects_invalid_native_insets() {
+        let channel = HostChannel::default();
+        let last_valid = WindowChrome {
+            top: 28.0,
+            left: 78.0,
+            right: 0.0,
+        };
+        for bad in [
+            json!({"top": 34, "left": -1, "right": 0}),
+            json!({"top": 34, "left": 78, "right": 4097}),
+            // Narrowing to f32 can round invalid values to the range endpoints.
+            json!({"top": 34, "left": -1e-50, "right": 0}),
+            json!({"top": 34, "left": 78, "right": 4096.00001}),
+            // The JSON number is finite but overflows the f32 inset.
+            json!({"top": 1e100, "left": 78, "right": 0}),
+        ] {
+            let current = Mutex::new(last_valid);
+            apply_window_chrome(&channel, &current, Some(&bad));
+            assert_eq!(current.into_inner().unwrap(), last_valid, "{bad}");
+        }
+    }
+
+    #[test]
+    fn apply_window_chrome_updates_from_valid_native_insets() {
+        let channel = HostChannel::default();
+        let current = Mutex::new(WindowChrome::default());
+        let value = json!({"top": 34, "left": 0, "right": 4096});
+        apply_window_chrome(&channel, &current, Some(&value));
+        assert_eq!(
+            current.into_inner().unwrap(),
+            WindowChrome {
+                top: 34.0,
+                left: 0.0,
+                right: 4096.0,
+            },
+        );
+    }
+
+    #[test]
     fn scheme_of_reads_light_and_dark_only() {
         assert_eq!(
             scheme_of(&json!({"scheme": "light"})),
@@ -367,8 +429,9 @@ mod tests {
             json!({"scheme": "system"}),
             json!({"scheme": 1}),
             json!({"ground": 0}),
+            json!({"scheme": "light", "ground": 0}),
         ] {
-            assert_eq!(scheme_of(&bad), None);
+            assert_eq!(scheme_of(&bad), None, "{bad}");
         }
     }
 
