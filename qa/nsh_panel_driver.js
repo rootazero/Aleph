@@ -24,6 +24,13 @@ function installAlephPanelQa(settings, deliver) {
   const emit = (kind, payload = {}, identity = {}) => deliver({nonce: settings.nonce,
     qa_run_id: settings.qa_run_id, kind, browser_at_ms: performance.now(), session_key: session, run_id: run,
     connection_epoch: epoch, browser_time_origin_ms: browserTimeOrigin, payload, ...identity});
+  if (settings.message === "qa:title-band:v1") {
+    runAlephTitleBandQa(emit).catch(error => {
+      emit("title-band-error", {message: String(error)});
+      emit("close-requested");
+    });
+    return;
+  }
   let reconnectRequestEpoch = null;
   window.__alephPanelQaOnReconnecting = witness => {
     if (reconnectRequestEpoch == null || witness.connection_epoch !== reconnectRequestEpoch) return;
@@ -211,4 +218,128 @@ function installAlephPanelQa(settings, deliver) {
   requestAnimationFrame(rendered);
   // Closing is requested by the collector only after it has checked its gates.
   window.__alephQaRequestClose = () => emit("close-requested");
+}
+
+async function runAlephTitleBandQa(emit) {
+  const tabs = [
+    ["chat", "#/chat"], ["overview", "#/dashboard/overview"], ["terminal", "#/terminal"],
+    ["agents", "#/agents"], ["sessions", "#/dashboard/sessions"], ["projects", "#/projects"],
+    ["teams", "#/teams"], ["memory-nebula", "#/memory"], ["settings", "#/settings"],
+  ];
+  const height = 40;
+  const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+  async function waitFor(find, label, timeout = 15000) {
+    const end = performance.now() + timeout;
+    while (performance.now() < end) {
+      const result = find();
+      if (result) return result;
+      await delay(50);
+    }
+    throw new Error(`Timed out waiting for ${label}`);
+  }
+  const label = element => element.getAttribute("aria-label") || element.title || element.textContent.trim().slice(0, 80);
+  const rectangle = ({x, y, width, height}) => ({x, y, width, height});
+  const visible = element => element.getClientRects().length && getComputedStyle(element).visibility === "visible"
+    && !element.closest('[inert], [aria-hidden="true"]');
+  const labeled = pattern => [...document.querySelectorAll('[aria-label]')]
+    .find(element => pattern.test(element.getAttribute("aria-label")) && visible(element));
+  const sidebarButton = () => labeled(/^(Show sidebar|Hide sidebar|显示侧栏|隐藏侧栏)$/);
+  const isExpanded = button => button.getAttribute("aria-expanded") === "true";
+  const sidebar = async expanded => {
+    const button = await waitFor(sidebarButton, "title band sidebar button");
+    if (isExpanded(button) !== expanded) button.click();
+    await waitFor(() => sidebarButton() && isExpanded(sidebarButton()) === expanded, `sidebar expanded=${expanded}`);
+  };
+  async function setScheme(scheme) {
+    await sidebar(true);
+    const picker = () => labeled(/^(Panel theme|Panel 主题)$/);
+    const choice = () => document.querySelector(`[data-testid="Panel theme ${scheme}"], [data-testid="Panel 主题 ${scheme}"]`);
+    const select = () => waitFor(() => {
+      const option = choice();
+      return option && visible(option) && option;
+    }, `theme ${scheme}`);
+    const theme = await waitFor(picker, "Panel theme picker");
+    const checked = option => option.checked === true || option.getAttribute("aria-checked") === "true";
+    theme.click();
+    const option = await select();
+    if (!checked(option)) {
+      option.click();
+      await waitFor(() => !isExpanded(picker()), "closed theme picker after selection");
+      picker().click();
+      if (!checked(await select())) throw new Error(`Theme selection did not switch to ${scheme}`);
+    }
+    picker().click();
+    await waitFor(() => !isExpanded(picker()), "closed theme picker");
+  }
+  function scroller() {
+    const main = document.querySelector('main, [role="main"]');
+    if (!main) throw new Error("Panel main region missing");
+    // Prefer the largest visible vertical scroller in the main pane.
+    return [main, ...main.querySelectorAll('*')]
+      .filter(element => visible(element) && element.clientHeight > 0
+        && element.scrollHeight - element.clientHeight > 1 && /^(auto|scroll)$/.test(getComputedStyle(element).overflowY))
+      .sort((a, b) => b.clientHeight * b.clientWidth - a.clientHeight * a.clientWidth)[0];
+  }
+  function bandSample() {
+    const button = sidebarButton();
+    let band = button?.parentElement;
+    while (band) {
+      const bounds = band.getBoundingClientRect();
+      if (Math.abs(bounds.y) < 1 && Math.abs(bounds.height - height) < 1 && Math.abs(bounds.width - innerWidth) < 1) break;
+      band = band.parentElement;
+    }
+    if (!band) throw new Error("40pt title band not found");
+    const selector = 'button, a[href], input, select, textarea, summary, [contenteditable="true"],'
+      + ' [role="button"], [role="link"], [role="tab"], [role="menuitem"], [role="radio"], [role="checkbox"],'
+      + ' [role="combobox"], [role="textbox"], [role="option"], [role="slider"], [role="switch"], [tabindex="0"]';
+    const controls = [...document.querySelectorAll(selector)].filter(visible);
+    const describe = element => ({label: label(element), tag: element.tagName, role: element.getAttribute("role"),
+      testID: element.getAttribute("data-testid"), rect: rectangle(element.getBoundingClientRect())});
+    const overlap = controls.filter(element => {
+      if (band.contains(element) || element.contains(band)) return false;
+      const bounds = element.getBoundingClientRect();
+      if (bounds.width <= 0 || bounds.height <= 0 || bounds.top >= height || bounds.bottom <= 0
+          || bounds.right <= 0 || bounds.left >= innerWidth) return false;
+      // A scroller can hide the portion of a child whose DOM rect reaches the band.
+      for (let parent = element.parentElement; parent; parent = parent.parentElement) {
+        if (getComputedStyle(parent).overflowY !== "visible" && parent.getBoundingClientRect().top >= height) return false;
+      }
+      return true;
+    });
+    return {rect: rectangle(band.getBoundingClientRect()), controls: controls.filter(element => band.contains(element)).map(describe),
+      overlap: overlap.map(describe), sidebarExpanded: isExpanded(button), scheme: getComputedStyle(document.documentElement).colorScheme};
+  }
+  emit("title-band-ready");
+  const mounted = () => document.querySelector('.aleph-composer textarea') && sidebarButton();
+  const pairing = () => document.querySelector('input[placeholder="Pairing ticket or device token"], input[placeholder="aleph-bt-… or aleph-…"]');
+  await waitFor(() => mounted() || pairing(), "mounted Chat panel or pairing form");
+  if (!mounted()) emit("title-band-pairing");
+  await waitFor(mounted, "mounted Chat panel", 45000);
+  emit("title-band-mounted");
+  for (const scheme of ["light", "dark"]) {
+    await setScheme(scheme);
+    for (const [tab, hash] of tabs) {
+      history.replaceState(null, "", hash);
+      window.dispatchEvent(new PopStateEvent("popstate", {state: null}));
+      await delay(400);
+      for (const expanded of [true, false]) {
+        await sidebar(expanded);
+        await frame();
+        const area = scroller();
+        const max = area ? area.scrollHeight - area.clientHeight : 0;
+        for (const position of ["rest", "middle"]) {
+          if (area) area.scrollTop = position === "rest" ? 0 : max / 2;
+          await frame();
+          await frame();
+          emit("title-band-sample", {tab, hash: location.hash, scheme, expanded, position, scrollTop: area?.scrollTop ?? 0,
+            scrollMax: max, page: document.querySelector('main, [role="main"]')?.innerText.slice(0, 200), band: bandSample()});
+          // Give the synchronous window capture time to finish before changing the UI.
+          await delay(1600);
+        }
+      }
+    }
+  }
+  emit("title-band-complete");
+  emit("close-requested");
 }

@@ -546,7 +546,7 @@ def verified_capture(document):
     return True
 
 
-def collect_process(argv, cwd, env, qa_run_id, nonce, surface, gateway, prefix, timeout):
+def collect_process(argv, cwd, env, qa_run_id, nonce, surface, gateway, prefix, timeout, *, on_event=None):
     """Collect an owned native process; external daemons are never its children.
 
     POSIX descendants cannot establish ownership of WebKit's XPC processes.
@@ -601,6 +601,8 @@ def collect_process(argv, cwd, env, qa_run_id, nonce, surface, gateway, prefix, 
                             continue
                         event["at_ms"] = (time.monotonic() - started) * 1000
                         events.append(event)
+                        if on_event is not None:
+                            on_event(process.pid, event)
         finally:
             selector.close()
             if process.poll() is None:

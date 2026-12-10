@@ -174,19 +174,20 @@ enabled = false
 
 
 @contextmanager
-def isolated_gateway(binary, output, *, mid_turn_steering=True):
+def isolated_gateway(binary, output, *, mid_turn_steering=True, fixture=None):
     from nsh_panel_launcher import file_sha256
 
     output.mkdir(parents=True, exist_ok=True)
     children = []
     streams = []
     record = {"status": "STARTING", "children": []}
-    fixture = tempfile.TemporaryDirectory(prefix="p9-gateway-", dir="/tmp")
-    with fixture as directory:
+    temporary = tempfile.TemporaryDirectory(prefix="p9-gateway-", dir="/tmp")
+    with temporary as directory:
         root = Path(directory)
         home, aleph = root / "home", root / "aleph"
         home.mkdir()
         aleph.mkdir()
+        env = os.environ | {"HOME": str(home), "ALEPH_HOME": str(aleph), "TMPDIR": str(root)}
         port, provider_port = free_port(), free_port()
         while provider_port == port:
             provider_port = free_port()
@@ -203,7 +204,7 @@ def isolated_gateway(binary, output, *, mid_turn_steering=True):
             for name, argv in zip(["model", "gateway"], commands):
                 stream = (output / f"{name}.log").open("wb")
                 streams.append(stream)
-                child = subprocess.Popen(argv, cwd=root, env=os.environ | {"HOME": str(home), "ALEPH_HOME": str(aleph), "TMPDIR": str(root)}, stdout=stream, stderr=subprocess.STDOUT, start_new_session=True)
+                child = subprocess.Popen(argv, cwd=root, env=env, stdout=stream, stderr=subprocess.STDOUT, start_new_session=True)
                 children.append(child)
                 record["children"].append({"name": name, "argv": argv, "pid": child.pid, "cwd": str(root)})
             deadline = time.monotonic() + 90
@@ -222,6 +223,8 @@ def isolated_gateway(binary, output, *, mid_turn_steering=True):
             receipt = output / "gateway.json"
             receipt.write_text(json.dumps(gateway, indent=2) + "\n")
             record["status"] = "READY"
+            if fixture is not None:
+                fixture.update(root=root, env=env.copy())
             yield receipt
         finally:
             primary_error = sys.exc_info()[0] is not None
@@ -250,7 +253,7 @@ def isolated_gateway(binary, output, *, mid_turn_steering=True):
                 metadata.update(exit_code=child.returncode, forced=forced)
             for stream in streams:
                 stream.close()
-            fixture.cleanup()
+            temporary.cleanup()
             record["fixture_removed"] = not root.exists()
             (output / "gateway-cleanup.json").write_text(json.dumps(record, indent=2) + "\n")
             if not primary_error and record.get("status") == "READY" and not record.get("panel_assets_unchanged"):
