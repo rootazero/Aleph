@@ -2,6 +2,7 @@ import { horizontalSizeClass, platform, Text, token, View, type JSX, type ViewPr
 import { Button } from "nsh/base";
 import { DENSITY_CLASSES, paneBackdrop, type Density } from "../shell/prefs";
 import { springTransition } from "./motion";
+import { bandInset } from "./titleBandModel";
 
 // Columns nested inside a pane are flat: only structural columns carry the
 // translucent pane surface, so the backdrop is blurred once, not per layer.
@@ -83,8 +84,10 @@ export function PaneFrame(props: Pick<ViewProps, "class" | "style" | "onLayout" 
     return navigation ? "" : PANEL_PANE_SURFACE;
   };
   const style = () => {
-    const backdrop = props.column && !navigation ? paneBackdrop() : null;
-    return backdrop ? { backdropFilter: backdrop, ...props.style } : props.style;
+    if (!props.column) return props.style;
+    const backdrop = navigation ? null : paneBackdrop();
+    const inset = bandInset();
+    return { ...(backdrop && { backdropFilter: backdrop }), ...props.style, ...(inset > 0 && { paddingTop: inset }) };
   };
   return <View role={webMain ? undefined : role} web={webMain ? { element: "main" } : undefined}
     accessibilityLabel={props.label} class={`${frame()} ${edge()} ${surface()} ${props.class ?? ""}`} style={style()}
