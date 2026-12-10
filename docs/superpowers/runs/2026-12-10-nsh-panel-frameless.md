@@ -159,3 +159,163 @@ This is time to mounted UI, not to first pixel; a release build was not measured
 - 拖动：`press` 和 `begin_move` 通过 `event_window` 从嵌入视图的 `root()` 取得外层 `gtk::Window`。指针越过 GTK 阈值后，`begin_move` 请求该窗口的 GDK toplevel 开始移动。/ Dragging works through `event_window`, which resolves the embedded view's `root()` to the outer `gtk::Window` for both `press` and `begin_move`. Once the pointer crosses GTK's drag threshold, `begin_move` starts moving that window's GDK toplevel. `vendor/nsh-platform-linux/src/input.rs:559`, `vendor/nsh-platform-linux/src/input.rs:763`, `vendor/nsh-platform-linux/src/chrome.rs:445`, `vendor/nsh-platform-linux/src/chrome.rs:502`
 - 配色：Panel 宿主调用 `set_color_scheme` 后，`schemes_applied` 为两组按钮重新应用 `controls_scheme(main_dark(surface))`。/ When the Panel host calls `set_color_scheme`, `schemes_applied` reapplies `controls_scheme(main_dark(surface))` to both groups of buttons. `desktop/nsh-shell/src/panel_surface/linux.rs:60`, `desktop/nsh-shell/src/panel_surface.rs:277`, `vendor/nsh-platform-linux/src/window.rs:984`, `vendor/nsh-platform-linux/src/window.rs:1031`
 - Linux 测试机结果待补充。/ Linux test-host result pending.
+
+## 任务 7：macOS 验收 / Task 7: macOS acceptance
+
+同一台 Mac mini M4（macOS 27.2.1，26B131），在空数据、临时 `HOME` 与 `ALEPH_HOME`、独立 Gateway 端口及 socket 上运行。验证目录 `V` 指 `.superpowers/sdd/2026-12-10-nsh-panel-frameless-titlebar/task-7-validation/`。各次运行的 PID、退出状态及临时目录清理见 `V/native-*-lifecycle.log`、`V/native-lifecycle.log`、`V/firstframe-lifecycle.log` 和各 Gateway 的 `gateway-cleanup.json`。
+
+The same M4 Mac mini ran each test with empty data, temporary home and data directories, and a dedicated Gateway port and socket. `V` refers to the local validation directory above. Lifecycle logs and Gateway cleanup receipts record PIDs, exit status and temporary-directory cleanup.
+
+### Step 1：WebView 矩阵受阻 / WebView matrix blocked
+
+`qa/nsh_panel_titleband.py` 的目标为九页 × 静止和滚动 × 浅色和深色 × 侧栏开和关，共 72 张。首次 `V/webview.log` 与复跑 `V/webview-rerun.log` 均退出 1，均采到 0/72。脚本尚未在实际 WebView 上产出矩阵。两次 `title-band-error` 原始载荷分别如下。
+
+The driver targets 72 screenshots across nine pages, two scroll states, two schemes and two sidebar states. Both live WebView runs exited 1 with 0/72 screenshots. The script has yet to produce a matrix on a real WebView. The two `title-band-error` payloads were:
+
+```json
+{"message":"Error: Timed out waiting for mounted Chat panel"}
+{"message":"Error: Timed out waiting for mounted Chat panel or pairing form"}
+```
+
+`V/{webview,webview-rerun}/webview-runtime.json` 保留事件及运行 ID，载荷没有 URL、DOM 就绪状态或顶层元素名。首次 `V/webview/gateway/gateway-cleanup.json` 报告资源变化，原始 HTML 只有每次响应注入的 CSP nonce 不同。`a424f983ed` 使共享 QA 比较规范化 HTML，在 `V/webview-rerun/gateway/gateway-cleanup.json` 中得到 `panel_assets_unchanged: true`。驱动执行到了等待界面，复跑期间既未识别 Chat 也未识别预期配对表单。可能的原因是 WebView 启动或路由未到达预期页面，现有载荷不足以定位。此任务到此停止 WebView 复跑。
+
+The runtime JSON retains the events and run IDs. The payload has no URL, document readiness or top-level element names. The first cleanup receipt detected the per-response CSP nonce in the served HTML. The shared comparator added in `a424f983ed` reported stable assets in the retry. The driver reached the UI wait, but detected neither Chat nor the expected pairing form. Startup or routing may have stopped short of the expected page. The payload cannot resolve the cause, and the retry completed the WebView attempts for this task.
+
+### 原生内容位置 / Native content positions
+
+沿用 Task 0 的空数据、浅色、1180×800 pt、无阴影 2× 窗口截图口径。高度为窗口底部减起点 y，包含底边内距。表中 `栏` 取顶部工具行的底边，`内容` 取下一个有可见底色或边框的块。Settings 无独立顶部行，旧值取面板顶 40，新值取固定顶栏底 40。Chat 不把底部编辑器当作首个记录。
+
+Same empty-data, light, 1180×800 pt, shadowless 2× window capture as Task 0. Available height is 800 minus the reported y, including the bottom inset. Header means the bottom of the last toolbar row. Content means the next block with a visible fill or border. Settings has no separate header row. Its reference moves from the old panel top at 40 to the fixed band bottom at 40. The bottom Chat composer does not serve as a transcript row.
+
+| 页签 / Tab | 栏底 y，基线 → 本次 / Header y, baseline → current | 首内容 y，基线 → 本次 / First content y, baseline → current | 可用高度，栏底 / 首内容 / Available height from header / content | 本次证据 / Current evidence |
+|---|---:|---:|---:|---|
+| Chat | 69 → 79 | — | 721 / — | AX 按钮 y=51, h=28 / AX button · [静止 / Rest](2026-12-10-nsh-panel-frameless/after-chat.png) |
+| Overview | 74 → 80 | 90 → 96 | 720 / 704 | x=350 · [静止 / Rest](2026-12-10-nsh-panel-frameless/after-overview.png) · [发送滚轮后 / After wheel input](2026-12-10-nsh-panel-frameless/after-overview-scroll.png) |
+| Terminal | 74 → 80 | 118 → 124 | 720 / 676 | x=400 · [静止 / Rest](2026-12-10-nsh-panel-frameless/after-terminal.png) |
+| Agents | 206 → 212 | 254 → 260 | 588 / 540 | AX 按钮 y=184, h=28 / AX buttons, x=450 · [静止 / Rest](2026-12-10-nsh-panel-frameless/after-agents.png) · [滚动 / Scroll](2026-12-10-nsh-panel-frameless/after-agents-scroll.png) |
+| Sessions | 74 → 80 | 90 → 96 | 720 / 704 | x=450 · [静止 / Rest](2026-12-10-nsh-panel-frameless/after-sessions.png) · [发送滚轮后 / After wheel input](2026-12-10-nsh-panel-frameless/after-sessions-scroll.png) |
+| Projects | 74 → 80 | — | 720 / — | x=450 · [静止 / Rest](2026-12-10-nsh-panel-frameless/after-projects.png) |
+| Teams | 150 → 156 | — | 644 / — | AX「刷新团队」y=128, h=28 / AX Refresh teams · [静止 / Rest](2026-12-10-nsh-panel-frameless/after-teams.png) |
+| Memory Nebula | 85 → 91 | 97 → 103 | 709 / 697 | AX 按钮 y=63, h=28 / AX buttons, x=450 · [静止 / Rest](2026-12-10-nsh-panel-frameless/after-memory-nebula.png) |
+| Settings | 40 → 40 | 103 → 109 | 760 / 691 | x=450 · [静止 / Rest](2026-12-10-nsh-panel-frameless/after-settings.png) |
+
+`V/native-scroll-regions.log` 的滚轮样本均保持顶部 40 pt 像素不变。Agents 的 AX 内容及像素位置变化证实滚动。Overview、Sessions 的变化局限于部分卡片及侧栏，不能证明滚到中段。其他六个页签的滚轮前后截图相同，Git 中保留一份。空数据下缺少可滚动历史、项目详情等内容的检查见验收表。`V/native-content-edge-pixels.log` 保存取样列。
+
+The top 40 pt stayed pixel-identical in all nine wheel samples. Agents AX and pixel positions confirm scrolling. The Overview and Sessions diffs were limited to cards and the sidebar and do not establish mid-scroll position. The other six pairs were identical and share one committed capture each. The acceptance table gives manual steps for scrollable content absent in the empty fixture. Pixel columns are in `V/native-content-edge-pixels.log`.
+
+### 代码量 / Line counts
+
+`git diff --numstat 4352331923..ca93ea42c9` 等价于验收起点的 `git diff --stat main...HEAD`。表比较已验收的产品树，另列本任务 QA 和文档提交统计。图像为二进制。
+
+The table covers the acceptance starting tree against its merge base with `main`. Task 7 QA and documentation statistics are separate. Screenshots are binary assets.
+
+| 区域 / Area | 文件 / Files | 增 / Added | 删 / Deleted |
+|---|---:|---:|---:|
+| `desktop/nsh-shell` | 5 | 245 | 96 |
+| `interfaces/panel` | 18 | 870 | 158 |
+| `vendor/nsh-platform-linux` | 2 | 62 | 6 |
+| `vendor/nsh-platform-windows` | 3 | 395 | 39 |
+| `docs/superpowers` | 6 | 595 | 0 |
+
+本任务 QA 变更见 `git diff --stat ca93ea42c9..bacc56b461 -- qa`，文档和截图见后续文档提交。 / The QA diff is `git diff --stat ca93ea42c9..bacc56b461 -- qa`. The documentation commit records the new text and captures.
+
+### 滚动帧间隔与首帧 / Scroll intervals and first frame
+
+`V/bench-candidate` 用当前 `ui/` 与 Task 0 的主题、窗口、400 张卡片、每帧 6 pt、每段 5 s 和百分位算法。每档按有、无 `PanelScrollEdge` 各采 3 轮。`nsh run --target macos --release --fps -v` 的原始数据见 `V/bench-candidate.log`。下表范围为三轮极值，单位 ms。
+
+`V/bench-candidate` uses the current UI kit with the Task 0 themes, window size, 400 cards, 6 pt per frame, 5 s per run, and percentile method. Three rounds with and three without `PanelScrollEdge` per translucency. The raw verbose FPS run is in `V/bench-candidate.log`. The table shows three-round ranges in ms.
+
+| 档 / Mode | 薄纱 / Edge | 帧数 / Frames | 中位 / Median | p95 | p99 | 最大 / Max |
+|---|---|---:|---:|---:|---:|---:|
+| Solid | 无 / Off | 300 | 16.67 | 16.79–18.16 | 16.95–18.36 | 17.08–18.38 |
+| Frosted | 无 / Off | 300–301 | 16.66–16.67 | 16.77–16.80 | 16.86–17.07 | 17.04–17.80 |
+| Clear | 无 / Off | 300–301 | 16.66–16.67 | 16.78–16.80 | 16.93–17.09 | 17.12–19.74 |
+| Solid | 有 / On | 300 | 16.66–16.67 | 16.79–16.80 | 16.97–17.08 | 17.11–17.25 |
+| Frosted | 有 / On | 300–301 | 16.66–16.67 | 16.76–16.79 | 16.98–17.03 | 17.10–17.96 |
+| Clear | 有 / On | 300–301 | 16.66–16.67 | 16.77–16.79 | 16.90–17.00 | 17.07–17.13 |
+
+基线各档中位为 16.66–16.67 ms，首轮 Solid p95 为 18.36 ms。带薄纱样本 p95 为 16.76–16.80 ms。当前样本没有达到 33.33 ms 的双帧间隔，60 Hz 下无法据此比较渲染余量。基准衡量控件包，未包含实际 Chat 分页、Markdown 或流式渲染。
+
+Baseline medians were 16.66–16.67 ms, with first-round Solid p95 of 18.36 ms. Edge-on p95 ranged from 16.76 to 16.80 ms. No current interval reached 33.33 ms. Vsync quantisation at 60 Hz limits conclusions about rendering headroom. The benchmark measures the UI kit and excludes live Chat history paging, Markdown and streaming.
+
+| 首帧口径 / First-frame proxy | 1 | 2 | 3 | 4 | 5 | 6 | 中位 / Median |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Task 0 (ms) | 525 | 532 | 551 | 539 | 544 | 548 | 542（原表四舍五入 / Baseline rounded） |
+| Task 7 (ms) | 573 | 563 | 556 | 576 | 840 | 704 | 574.5 |
+
+沿用 Task 0 的 `firstframe.swift` 编译产物，每 10 ms 查 AX「展开工作区」按钮。debug、已配对、网关运行中、热缓存。相对基线原始中位数 541.5 ms 增加 33 ms（6.1%），本次六个样本中有两次明显较慢。两版按钮位置不同，AX 标签与 Chat 挂载信号相同。这是挂载时间代理，未测首个像素或 release。原始时序见 `V/firstframe/firstframe-samples.log`。
+
+The same Task 0 binary polls AX every 10 ms for the Open Workspace button in a warm, paired debug build with the Gateway already running. The median rose 33 ms (6.1%) from the unrounded baseline of 541.5 ms, with two slower runs among six. The button moved but retained the same AX label as the Chat mount marker. This measures the mount proxy. Initial pixels and release startup were outside the sample.
+
+### 验收清单 / Acceptance checklist
+
+表中 PASS 表示该行已实测，FAIL 表示已复现偏差，PENDING-MANUAL 是待实测，PVE 在对应平台运行。Step 1 的 BLOCKED 单独计数。
+
+PASS denotes observed results, FAIL a reproduced deviation, PENDING-MANUAL an outstanding runtime check, and PVE a check on the relevant platform. The blocked Step 1 is tallied separately.
+
+| 项目 / Check | 结果 / Result | 证据或步骤 / Evidence or steps |
+|---|---|---|
+| 红绿灯误差 ≤2 pt / Traffic light centres within 2 pt | PASS | 2× 参考图 `截屏2026-11-27 上午9.51.17.png` 的窗口原点 (6,16) px，当前无阴影图原点 (0,0)。色块外接框中心 x 为 16、39、62 pt，参考 y=16，当前 y=17。/ Native x centres match and y differs by 1 pt. `V/native-reference-traffic-lights.log` |
+| 全屏进出位置 / Enter and exit full screen | PASS | 侧栏按钮 x 85→8→85 pt，y=6 不变。/ Sidebar x moved 85→8→85 pt at y=6. `V/native-fullscreen.log` · [全屏 / Full screen](2026-12-10-nsh-panel-frameless/after-fullscreen.png) |
+| 全屏顶部红绿灯重现 / Full-screen traffic light reveal | PASS | 验收口径修正。指针到 (200,0) 后，AX 侧栏仍为 x=8、y=6。系统红灯 x=9–22.5 pt，y=39–52.5 pt，顶栏按钮 y=6–34，二者不相交。系统浮条暂时盖住侧栏页头，菜单栏暂时盖住顶栏。/ Expectation corrected. The host keeps its geometry through menu-bar reveal and the red light sits below the band controls. The AppKit overlay briefly covers the sidebar header and the menu bar covers the band. `nsh-platform-macos-0.8.0/src/window_state.rs:461–464` · `V/native-fullscreen.log` · [重现 / Reveal](2026-12-10-nsh-panel-frameless/after-fullscreen-reveal.png) |
+| Glide 与减少动态效果 / Glide and Reduce Motion | PENDING-MANUAL | 普通窗口点绿色按钮进入全屏，再退出，以屏幕录制逐帧查看左簇滑到 x=8 再回 x=85。打开「系统设置 → 辅助功能 → 显示 → 减少动态效果」复做，确认簇直接落到终点且 y=6 不变，恢复原开关。/ Record both transitions with default motion, repeat with System Settings → Accessibility → Display → Reduce Motion, verify immediate settling at the same positions, and restore the preference. |
+| 空白和按钮簇间拖动 / Drag from blank area and cluster gap | PASS | 普通窗口从 (520,20) 和 (76,21) 拖动，AX 原点 (226,37)→(167,55)→(225,37)。/ Both drags moved the window. `V/native-drag.log` |
+| 顶栏双击 / Double-click the band | PASS | `AppleActionOnDoubleClick` 未设覆盖，双击 (550,20) 将窗口 1180×800→1512×860，第二次恢复 1180×800。/ The system default zoomed and restored the window. `V/native-double-click.log`, `V/native-minimum.log` |
+| 点击顶栏空白不拖动 / Blank click does not drag | PASS | 点击 (550,20) 前后窗口原点与大小均为 (225,37)、1180×800。/ Identical AX window frames. `V/native-alerts-dismiss.log` |
+| Panel 主题弹出层 / Panel theme popover | PASS | 点弹出层外的顶栏空白 (550,20)，主题选项消失，窗口位置不变。/ Theme choices disappeared and the window frame stayed fixed. `V/native-popover-dismiss.log` |
+| 通知层外点关闭 / Alerts outside-press dismissal | FAIL | 点顶栏 (550,20) 及远离顶栏和弹层的遮罩点 (900,460) 都保留 `Close alerts`。两个点的 AX 命中均为 `AXWindow`。/ Neither the band nor the scrim control click closed the native `PhoneAlerts` overlay. `V/native-alerts-dismiss.log`, `V/native-alerts-dismiss-control.log`, `V/native-alerts-dismiss-layer.log` |
+| 通知遮罩挡住三颗按钮 / Alerts scrim blocks all three band controls | PASS | AX 树仍列三按钮，三中心点命中 `AXWindow`，实点均未切换侧栏、工作区或通知。/ AX lists the buttons, while pointer attempts under the scrim produced no state changes. `V/native-alerts-dismiss-control.log`, `V/native-alerts-dismiss-layer.log` · [通知 / Alerts](2026-12-10-nsh-panel-frameless/after-alerts-open.png) |
+| 320×240 pt 最小窗 / 320×240 pt minimum window | PASS | AX 三按钮 x=85/256/284，宽 28 pt，簇无重叠。实点显示侧栏替换标签、工作区展开、通知打开。/ Non-overlapping clusters and all three controls respond to pointer input. `V/native-minimum.log` · [最小窗 / Minimum](2026-12-10-nsh-panel-frameless/after-minimum.png) |
+| 390 pt More → 铃 → 返回 / More → bell → Back to more | PASS | 在 Settings 打开 More，Tab 第 13 次到铃，Space 打开通知，`Back to more` 恢复 More，设置概览仍在。/ Keyboard opens routed alerts. Back to more restores the drawer over Settings. `V/native-390.log` · [More 恢复 / More restored](2026-12-10-nsh-panel-frameless/after-390-more.png) |
+| 390 pt 关闭通知后焦点 / Focus after closing 390 pt routed alerts | FAIL | 从 More 以空格打开通知后点 `Close alerts`，More 随之关闭，AX 焦点为 `AXWindow`。`openBandAlerts` 和 `closeAlerts` 走 `showPhoneOverlay` 的既有路由关闭路径，新增顶栏铃可触达。/ The pre-existing routed close loses focus and closes More. The new band bell now reaches that path. `V/native-390.log` (`CloseFocus`) |
+| 原生 Tab 顺序及标签 / Native Tab order and labels | PASS | Tab #7/#8/#9 分别到侧栏、工作区、通知，AX x=85/1116/1144。/ Visual and keyboard orders match. `V/native-keyboard-order.log` |
+| Chat 侧栏焦点 / Chat sidebar focus | PASS | 验收口径修正。打开后给搜索框，键盘折叠后 AX 焦点进入消息输入框，符合 Task 5 `desktop Chat sidebar toggle hands focus` 的契约。/ Expectation corrected. Opening hands focus to search, and collapsing moves it to the composer as Task 5 specifies. `V/native-keyboard.log`, `V/native-focus-return.log`, `interfaces/panel/modules/Chat.tsx` (`setSidebarToggle`) |
+| 宽窗工作区、通知焦点 / Wide workspace and alerts focus | PASS | 关闭工作区后焦点在工作区按钮，关闭通知后回到铃。/ Closing each restores focus to its trigger. `V/native-keyboard-first.log`, `V/native-focus-return.log` |
+| 运行中反向主题 / Live cross-scheme captions | PASS | 系统浅色 + Panel 深色和系统深色 + Panel 浅色，两次选中主题后约 0.75 s 的采样已重着色。系统浅色已恢复。/ Both cross-scheme captures show recoloured native buttons by the first sample. The initial system appearance was restored. `V/native-scheme.log`, `V/native-caption-colours.log` · [浅系统 / Light OS](2026-12-10-nsh-panel-frameless/after-system-light-panel-dark.png) · [深系统 / Dark OS](2026-12-10-nsh-panel-frameless/after-system-dark-panel-light.png) |
+| Panel 卸载恢复系统配色 / System appearance on Panel unmount | PENDING-MANUAL | 将系统设浅色、在同一宿主设 Panel 深色并截图。触发解绑或切到同一窗口中的旧界面，以卸载 TSX Panel。截图确认红绿灯恢复系统浅色后再重连。/ Capture dark Panel under a light OS, disconnect or switch to the legacy view so the host window survives unmount, capture light native captions, then reconnect. |
+| 静止帧顶栏外来控件 / Foreign actionable controls in the resting band | PASS | 原生 AX 枚举九页 y 区间与 [0,40) 相交的可操作带标签控件。排除侧栏、工作区、通知后均为零。/ A read-only AX inventory found zero foreign labelled controls in all nine native tabs. `V/native-band-ax.log`, `V/native-*-tree.log` |
+| Chat 页头、Nebula 工具行与画布、Terminal 面 / Chat header, Nebula toolbar and canvas, Terminal surface | PASS | 起点依次为 y=51（AX）、63 / 103、124 pt。/ All start below the 40 pt band. 原生内容位置表 / Native content-position table |
+| Chat 首条记录及分页 / Chat first transcript row and history paging | PENDING-MANUAL | 以 1180×800 pt 打开含多页历史的 Chat，在首屏及向上滚触发一次历史加载时录制。首条可见记录和页头均应位于 y≥40 pt。/ Use a populated conversation, record the first visible row and an upward history-page fetch, and verify that both the first visible row and header remain at y≥40 pt. |
+| 有内容九页的滚动复验 / Scroll through populated tabs | PENDING-MANUAL | 以 1180×800 pt 打开有足够内容的会话、项目、团队及终端等九页，静止截图后将主滚动条拖到中段再截图。确认顶栏按键不受影响，内容不遮住顶栏。/ For each of the nine tabs with scrollable fixtures, capture at rest and after dragging the main scrollbar to its middle. Confirm band controls stay usable and clear of content. |
+| 宽 Web 空白顶栏透传 / Wide Web blank band click passes through | PASS | Chromium 159.0.8154.6，1180×800，`Hide sidebar` 已渲染。实点 (61,2)、(61,38) 均到下层 `DIV role=navigation`。/ Both real clicks reached the underlying navigation DIV. `V/pointer-probe-chromium.log` |
+| 宽 Web Settings 未保存草稿 / Wide Web Settings draft | PENDING-MANUAL | 在 1320×844 的 `/v1/panel/#/settings/execution` 修改 Timeout in seconds 为与原值不同的合法值（如 901），不保存。Tab 到 Alerts，按 Space 打开并关闭通知，确认字段和值和 hash 保留。缩到 390×844 打开 More，再恢复 1320×844，从 Close more 用 Shift+Tab 到铃、Enter，复核草稿和 hash。/ Edit Timeout in seconds without saving, Tab to Alerts, press Space and close. Repeat with More open after resizing narrow and wide. From Close more use Shift+Tab then Enter on the bell. Verify the draft and hash each time. |
+| Web Agents 深链与历史 / Web Agent deep link and history | PENDING-MANUAL | 1180×800 打开 `/v1/panel/#/agents/main/overview`，点 Alerts 后关闭，确认原 hash 和同一智能体。打开 `#/settings/appearance`，按浏览器后退、前进，确认回到智能体、再到外观页。/ Open the Agent deep link, open/close local Alerts, verify the Agent and hash, then open Appearance and use browser Back and Forward. |
+| Web 通知打开时宽窄切换 / Web resize with alerts open | PENDING-MANUAL | 1180×800 打开 `/v1/panel/#/agents/main/overview` 并点 Alerts，缩到 390×800 再改回 1180×800。以 Back to more 或 Close alerts 关闭，检查 Alerts 不残留，当前 Agent 深链保留，浏览器历史无额外 Alerts 条目。/ Open local Alerts, resize narrow and wide, close or use Back to more, and verify the Agent URL and history. |
+| Dashboard 交由路由通知 / Dashboard hands off to routed alerts | PENDING-MANUAL | 在 1180×800 的 `/v1/panel/#/dashboard/overview` 用铃打开本地通知，确认 hash 保持。在通知仍打开时用 Tab 或 Shift+Tab 到 Chat tools and pages，按 Enter 打开菜单，再 Tab 到 `More: Alerts`、Enter。应交接到 `#/more/alerts`。关闭后回到 `#/dashboard/overview`。/ At 1180×800, open local Alerts and keep it open. Use Tab or Shift+Tab to reach Chat tools and pages, press Enter, then activate More: Alerts by keyboard. Verify the routed hash and close back to Dashboard Overview. |
+| 宽 Web 弹出层外点 / Wide Web popover dismissal | PENDING-MANUAL | 在 1180×800 的 `/v1/panel/#/chat` 打开品牌行 Panel 主题弹出层，点顶栏 (61,2) 的空白处，确认主题选项关闭且路由、侧栏状态保持。/ Open the brand-row theme popover, click blank band at (61,2), and verify dismissal with stable URL and sidebar state. |
+| Windows 编译、库测试与窗口按钮 / Windows compile, library and caption behaviour | PVE | 用 MSVC 目标构建最终版 `tsx-panel`。准备 Pacifico fixture，运行 vendor 库测试，核对两项新增测试和新增警告数。Win11 实点最小化、最大化、还原、关闭及贴靠。按下后移出并松开，再切走和返回焦点，确认状态清除。全帧和局部重绘各切换一次浅深。/ Build the final `tsx-panel` on MSVC, run the vendor tests with Pacifico, and check both added tests and warnings. Exercise caption controls, Snap Layouts, release outside, focus cycling and scheme changes on full and partial redraw. |
+| Windows 拖动、系统菜单与宿主模式 / Windows drag, system menu and host modes | PVE | 隐藏系统标题栏时用真实输入确认嵌入层 `HTTRANSPARENT`、同线程父层 `HTCAPTION`。拖动、双击、右键系统菜单及边缘缩放，确认普通按钮、输入框和滚动仍可用。带系统标题栏宿主测试 Drag/Control，隐藏标题栏宿主测试未标记、禁用移动或最大化的视图，确认重叠的父按钮可用。顶栏空白点击交给父窗口，因此此次范围内保留弹出层外点行为差异。/ Verify hit forwarding, dragging, double-click, system menu, resize and ordinary input across decorated, undecorated and action-disabled hosts. On Windows the parent receives blank band clicks, so the Panel outside-press layer does not receive them. |
+| Windows 混合 DPI、位置及重绘 / Windows mixed DPI, position and redraw | PVE | 在 100% 与 150% 或 175% 显示器间往返，含负屏幕坐标。父客户区横纵偏移子窗，保持尺寸仅移动，覆盖部分重叠和完全离开。确认每个按钮像素、边界 hover、命中与旧像素清除一致。单独走 `SWP_NOMOVE` 的缩放和 Z-order 更新，确认不整窗 invalidate。/ Cross displays and negative origins, move the child on both axes with size fixed, compare per-button boundaries and hit/hover, and verify resize or Z-order-only updates with `SWP_NOMOVE` avoid whole-window invalidation. |
+| Windows 最小窗与 218 pt 注入 / Windows minimum and injected 218 pt overlap | PVE | 非 100% DPI 的 320×240 pt 最小窗实点侧栏、工作区、铃和系统按钮。另在本机测试宿主注入 `{top:32,left:0,right:138}`，宽 218 pt，实点三个按钮，检查右簇优先且侧栏可点。/ Click both button clusters and caption buttons at minimum size on scaled Windows. Inject this caption geometry in a test host for the 218 pt overlap fixture and verify the sidebar remains hittable. |
+| Linux 重建、最小窗与 GTK 指针 / Linux rebuild, minimum and GTK pointer | PVE | 在 Debian-test 用最终提交构建并运行 `aleph-nsh-shell --features tsx-panel`，检查最小窗 320×240 pt。GTK 窗口按钮分别设左侧、右侧和双侧，实点顶栏三键及系统按钮，核对顶层拖动、双击及弹出层外点。/ Build and run the final commit on Debian-test, enforce 320×240 pt, and click the band and GTK buttons with decorations on either side or both sides. Check top-level drag, double-click and outside dismissal. |
+| 本机 Linux 交叉编译 / Local Linux cross-check | PVE | 退出 101，`gobject-sys v0.22.9` 的 `pkg-config has not been configured to support cross-compilation` 与 Task 0 缺口相同。最近一次实际 Linux 验证为 `d0797b5d3c`，绿色专项 1/1，check_tests 和 shell_check 退出 0、check_tests 无警告，库测 267 过和 1 项既有环境失败。之后 Linux 相关变化只有共用 `app.rs` 的最小窗设置，Linux vendor 未变。/ The same local cross-toolchain gap as Task 0. Debian-test last exercised `d0797b5d3c`: focused test green, test/shell checks exit 0, 267 library tests passed with one existing environmental failure. The later Linux-relevant delta is the shared minimum-window setup in `app.rs`. `V/check-linux.log` |
+
+全屏重现时宿主几何未更新。原 brief 要求重现过程中按钮随几何滑动，现以宿主确实发布几何变化时才移动为准。2× 原图红灯像素框可复算。/ The host sends geometry on full-screen transitions, and this supersedes the initial reveal expectation. Reproduce the red pixel box in the 2× original with:
+
+```bash
+python3 -c 'from PIL import Image; import sys; im=Image.open(sys.argv[1]).convert("RGB"); pts=[(x,y) for y in range(66,110) for x in range(12,54) if (lambda r,g,b:r-g>55 and r-b>45)(*im.getpixel((x,y)))]; print(tuple(v/2 for v in (min(x for x,y in pts),min(y for x,y in pts),max(x for x,y in pts),max(y for x,y in pts))))' "$V/native-fullscreen-reveal-original.png"
+```
+
+第二次独立 Chromium 路由探针在 1.5 s 时观察到 hash 为空且控件数为零，10 s 等待超时，退出 1。可能与 WebView 同为未到应用或配对界面，单独的指针探针确曾渲染顶栏。路由、配对与启动环节尚无法区分。/ The separate Chromium routing probe saw an empty hash and zero controls at 1.5 s, then timed out at 10 s. It may share a startup or routing issue with WebView. A separate Chromium pointer probe did render the band. The available evidence does not isolate the startup, pairing or route stage. `V/probe-chromium.log`, `V/chromium-gateway/gateway-cleanup.json`.
+
+### 全量验证 / Verification
+
+各项顺序运行。`just` 使用 `PATH=/opt/homebrew/bin:$PATH`。 / Suites ran sequentially, with `/opt/homebrew/bin` on `PATH` for `just`.
+
+| 检查 / Check | 结果 / Result | 证据 / Evidence |
+|---|---|---|
+| `just build-debug` · `just panel-tsx-bundle` · `cargo build -p aleph-nsh-shell --features tsx-panel` | PASS | 三项退出 0 / All exited 0. `V/build-debug.log`, `V/panel-tsx-bundle.log`, `V/shell-build.log` |
+| `just panel-tsx-test` | PASS | Panel 674/674，11m 05s。`nsh check`（`aleph-panel-ui`）通过。Web host 53/53，246.447 ms。/ All Panel and Web host tests passed, with the `nsh` check. `V/panel-tsx-test.log` |
+| `cargo test -p aleph-panel-ui --test style_guard` | PASS | 4/4，退出 0 / exit 0. `V/style-guard.log` |
+| `cargo test -p aleph-nsh-shell --features tsx-panel` | PASS | 123/123（113 单元 + 8 和 2 项集成），退出 0。/ 113 unit tests and integration groups of 8 and 2, exit 0. `V/nshell-tests.log` |
+| `cargo check -p nsh-platform-windows --target x86_64-pc-windows-gnu` | PASS | 退出 0 / exit 0. `V/check-windows.log` |
+| QA Python 和 Node / QA Python and Node | PASS | parity 原路径基线 45/45 和 12/12。QA 扩展后 48/48 和 13/13。/ Parity baseline 45 Python and 12 Node, final suite 48 Python and 13 Node, all green. `V/launcher-before.log`, `V/driver-before.log`, `V/launcher-titleband.log`, `V/driver-titleband.log` |
+| 退役通道检索 / Retired-channel search | PASS | `rg -n -F "aleph.windowTop" --glob '!docs/superpowers/**'` 退出 1、零命中，参考文档中 `windowTop` 和 `window_top` 也无命中。/ Both searches returned no matches. `V/retired-channel.log`, `V/reference-retired-channel.log` |
+| `git diff --check` | PASS | 未暂存和待提交差异均无空白错误。/ Unstaged and staged checks found no whitespace errors. `V/diff-check.log` |
+
+### 留待最终审查 / Final review follow-ups
+
+- 原生通知遮罩外部点击失败，390 pt 路由关闭焦点落到窗口，详见清单。最终审查决定从 More 关闭通知时回到哪个触发器，以及是否保留 More。/ Review native alerts outside-press delivery and the 390 pt routed-close focus target, including whether Close should return to More.
+- Chat 侧栏关闭时按 Task 5 设计把焦点交给编辑器。键盘用户刚操作的折叠按钮会失去焦点，供最终审查与通常的 disclosure 控件约定比较。/ The existing Task 5 focus policy moves focus to the composer on collapse. Review whether to retain that policy or keep focus on the disclosure control.
+- 紧凑 Web 的 Settings → More → `More: Alerts` 会卸载 Settings，自 `2c3ed172e7` 的既有路径可复现，留待最终审查。`style_guard` 命名导入检测遗漏 `import { /* c */ windowChrome as x }`。/ Final review retains the compact Web Settings unmount via More: Alerts and the inline-comment import-guard gap.
+- 第二阶段候选为 Chat 虚拟 List 的内容 inset 和页头位置（`reachTop` 尚无接线），及用已导出、尚无调用的 `PanelBleed` 做全出血 Memory Nebula。/ Phase 2 candidates are the Chat virtual List inset and header move (`reachTop` is unwired) and full-bleed Memory Nebula using the exported `PanelBleed`.
