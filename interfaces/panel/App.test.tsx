@@ -63,6 +63,11 @@ async function openModuleTab(app: Awaited<ReturnType<typeof openPanel>>, tab: st
   }
 }
 
+async function openCanvasWorkspace(app: Awaited<ReturnType<typeof openPanel>>) {
+  await app.press("label:Open workspace");
+  await app.press("label:Workspace views >> Canvas");
+}
+
 type Answers = Record<string, (params: unknown) => unknown>;
 
 class FixtureRefusal {
@@ -1696,7 +1701,7 @@ test("Desktop keeps native Browser and paired browser Panel navigation on the sa
   expect(app.shows(notes)).toBe(false);
   expect(rpcParams(app, "browser.workspace")).toContainEqual({ action: "list" });
   await app.press("Back to Chat");
-  await app.waitFor("Open Canvas library");
+  await app.waitFor("label:Message");
   await app.press(trigger);
   await app.press(notes);
   await app.waitFor("Open community module in browser");
@@ -1709,7 +1714,7 @@ test("desktop tabs keep the sidebar and switcher in place across modules", async
   const app = await openPanel({ host: { handlers: gateway() }, storage: { [LAYOUT_KEY]: OVERVIEW_LAYOUT } });
   await app.waitFor("Gateway: healthy");
   await openModuleTab(app, "Chat");
-  await app.waitFor("Open Canvas library");
+  await app.waitFor("label:Message");
   const trigger = "label:Chat tools and pages";
   const sidebar = "id:desktop-chat-sidebar";
   const sidebarFrame = app.layout(sidebar);
@@ -1731,9 +1736,9 @@ test("desktop tabs keep the sidebar and switcher in place across modules", async
   for (const [tab, screen] of [
     ["Dashboard", "Gateway: healthy"],
     ["Notes", "Browser access is unavailable for this connection."],
-    ["Chat", "Open Canvas library"],
+    ["Chat", "label:Message"],
     ["Dashboard", "Gateway: healthy"],
-    ["Chat", "Open Canvas library"],
+    ["Chat", "label:Message"],
   ]) {
     await app.press(trigger);
     await app.press(`label:More: ${tab}`);
@@ -1760,7 +1765,7 @@ test("desktop tabs keep the sidebar and switcher in place across modules", async
   expect(app.shows("label:Shortcut for Settings")).toBe(true);
   await app.press(trigger);
   await app.press("label:More: Chat");
-  await app.waitFor("Open Canvas library");
+  await app.waitFor("label:Message");
   expect(app.shows("label:Shortcut for Settings")).toBe(false);
 });
 
@@ -1769,7 +1774,7 @@ test("title band holds the sidebar toggle, workspace toggle and alerts", async (
     ...gateway({ "browser.workspace": () => ({ type: "tabs", tabs: [] }) }),
     "aleph.connection": () => ({ ...CONNECTED, native_browser_workspace: true }),
   } }, storage: {} });
-  await app.waitFor("label:Open Canvas library");
+  await app.waitFor("label:Message");
   const labels = ["Hide sidebar", "Open workspace", "Alerts"];
   const main = "id:panel-main-pane";
   for (const label of labels) {
@@ -1786,10 +1791,9 @@ test("title band holds the sidebar toggle, workspace toggle and alerts", async (
   expect(app.count("id:panel-workspace-toggle")).toBe(1);
   expect(app.shows(`${main} >> text:Alerts`)).toBe(false);
   await app.waitFor("label:Browser");
-  for (const label of ["Browser", "Open Canvas library"]) {
-    expect(app.count(`label:${label}`)).toBe(1);
-    expect(app.shows(`${main} >> label:${label}`)).toBe(true);
-  }
+  expect(app.count("label:Browser")).toBe(1);
+  expect(app.shows(`${main} >> label:Browser`)).toBe(true);
+  expect(app.count("label:Open Canvas library")).toBe(0);
 });
 
 test("sidebar toggle collapses the sidebar on every tab", async () => {
@@ -3051,7 +3055,7 @@ test("desktop Settings routes within its own sidebar", async () => {
   expect(app.shows("id:Scheme light")).toBe(false);
   await app.press(switcher);
   await app.press("label:More: Chat");
-  await app.waitFor("Open Canvas library");
+  await app.waitFor("label:Message");
   expect(app.shows("label:Search settings")).toBe(false);
 });
 
@@ -3226,15 +3230,16 @@ test("Desktop opens Canvas HTML in the browser without reading the HTML asset", 
   } } });
   await openModuleTab(app, "Chat");
   await app.setViewport(1320, 844);
-  await app.waitFor("Open Canvas library");
-  await app.press("Open Canvas library");
+  await openCanvasWorkspace(app);
   await app.waitFor("label:Open canvas HTML fixture");
   await app.press("label:Open canvas HTML fixture");
   await app.waitFor("Open Canvas HTML in browser");
   expect(rpcParams(app, "canvas.get")).toContainEqual({ canvas_id: canvas.id });
   const canvasReads = rpcCalls(app, "canvas.get");
   await app.press("label:Close Canvas library");
-  await app.press("Open Canvas library");
+  await app.waitFor("label:Open workspace");
+  await app.keyboard.press("enter");
+  await app.waitFor("Open Canvas HTML in browser");
   await app.setViewport(390, 844);
   await app.waitFor("Open Canvas HTML in browser");
   await app.setViewport(1320, 844);
@@ -11892,7 +11897,7 @@ test("Chat keeps its ordinary composer when Canvas sends a generation", async ()
   app.onPick(() => [{ name: "ordinary.txt", type: "text/plain", data: new Uint8Array([65]) }]);
   await app.press("label:Attach files");
   await app.waitFor("ordinary.txt");
-  await app.press("Open Canvas library");
+  await openCanvasWorkspace(app);
   await app.press("label:Open canvas Draft canvas");
   await app.waitFor("Add image frame");
   await app.press("Add image frame");
@@ -11929,7 +11934,7 @@ test("Chat Canvas first acknowledgement keeps pending text edits and unsent atta
   await app.type("label:Message", "ordinary draft");
   app.onPick(() => [{ name: "ordinary.txt", type: "text/plain", data: new Uint8Array([65]) }]);
   await app.press("label:Attach files");
-  await app.press("Open Canvas library");
+  await openCanvasWorkspace(app);
   await app.press("label:Open canvas Pending canvas");
   await app.press("Add image frame");
   await app.type("label:Image prompt", "A blue square");
@@ -12211,7 +12216,7 @@ test("Chat toggles the workspace and restores its selected view", async () => {
   await app.press("label:Open workspace");
   await app.waitFor("label:Close conversation files");
   await app.press("label:Collapse workspace");
-  await app.press("label:Open Canvas library");
+  await openCanvasWorkspace(app);
   await app.waitFor("label:Close Canvas library");
   await app.press("label:Collapse workspace");
   await app.setViewport(390, 844);
@@ -14498,7 +14503,7 @@ for (const remountBeforeAck of [false, true]) test(`Chat transfers the Canvas-fi
   await app.type("label:Message", "ordinary draft");
   app.onPick(() => [{ name: "ordinary.txt", type: "text/plain", data: new Uint8Array([65]) }]);
   await app.press("label:Attach files");
-  await app.press("Open Canvas library");
+  await openCanvasWorkspace(app);
   await app.press("label:Open canvas Pending canvas");
   await app.press("Add image frame");
   await app.type("label:Image prompt", "A blue square");
