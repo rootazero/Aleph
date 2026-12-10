@@ -579,7 +579,7 @@ pub async fn handle_hooks_registry(request: JsonRpcRequest) -> JsonRpcResponse {
             );
         }
     };
-    let hooks = mgr.hook_executor_snapshot().await.inventory();
+    let hooks = mgr.hook_inventory().await;
     let total = hooks.len();
     let unreachable = hooks.iter().filter(|h| !h.reachable).count();
     let hooks_value = serde_json::to_value(&hooks).unwrap_or(Value::Array(Vec::new()));

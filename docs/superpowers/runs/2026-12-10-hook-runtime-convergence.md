@@ -103,3 +103,39 @@ cargo test --locked -p aleph-protocol --test hook_wire
 The first mapping can use `fire_session_start` in `src/gateway/execution_engine/run_loop/project_context.rs`. On the existing empty-history trigger, the Core already supplies `session_id`. The producer can use it for the envelope and `ObserverLifecycle::SessionStart`, with `turn_id: None` as the protocol requires. This slice exercises discovery, registration identity, envelope and response validation, and owner withdrawal through an acknowledgment-only event. The protocol's session payload can use the trigger as it exists today, including after resets. / 首个映射可使用 `src/gateway/execution_engine/run_loop/project_context.rs` 中的 `fire_session_start`。Core 已在空历史触发处提供 `session_id`，可填入 envelope 及 `ObserverLifecycle::SessionStart`，并按协议将 `turn_id` 设为 `None`。这个仅确认接收的事件足以验证发现、注册身份、请求与响应校验和所有者撤销。会话 payload 沿用现有触发规则，包含会话重置后的空历史。
 
 Use `HookRegistry` as the registration authority and `OwnershipTree` for authorization. The same registry revision and exact registration identity must be checked before a typed handler starts. A regression should withdraw an owner or replace a registration after discovery and verify that the stale request has no handler side effect. The transactional `tool.pre` mapping can follow once `Ask` has an explicit route through the existing approval flow and `Continue.updated_input` uses the final tool fingerprint authorization. / 注册权威沿用 `HookRegistry`，调用授权复用 `OwnershipTree`。类型化处理器开始前核对发现时的注册修订和精确身份。回归应在发现后撤销所有者或替换注册，验证旧请求不会产生处理器副作用。事务型 `tool.pre` 可随后映射，前提是 `Ask` 明确复用现有审批流程、`Continue.updated_input` 经过最终工具指纹授权。
+
+## Stage 2 implementation / 第二批实现
+
+Stage 2 uses `f84f1b62a0` as its baseline. An in-process registration publishes a typed descriptor and its `OwnershipTree` token in the existing `HookRegistry` snapshot. The RPC and model tool read that same runtime inventory. The empty-history path dispatches typed observers even when the legacy executor is absent. A typed observer can acknowledge the session event, and only the legacy interceptors contribute context to the prompt. / 第二批以 `f84f1b62a0` 为基线。进程内注册把类型化描述符与 `OwnershipTree` token 一起发布到现有 `HookRegistry` 快照。RPC 与模型工具读取同一份运行时清单。没有 legacy executor 时，空历史路径仍可派发类型化观察器。类型化观察器确认会话事件，原有拦截器继续负责注入 Prompt 上下文。
+
+Discovery retains the revision, the row identity and the live owner generation. Admission checks them against current authority under the registry and ownership locks, in that order. Both locks are released before handler code runs. Revocation orders against admission and preserves the inventory row for diagnosis. An admission already committed may finish, and a stale request whose admission follows revocation is rejected. / 发现时保留修订号、注册行身份及当时有效的所有者代际。准入依次使用注册表锁和所有权锁核对当前权威，释放后才执行处理器。撤销与准入按该边界排序，清单保留该行供诊断。已通过准入的请求可完成，撤销后才尝试准入的旧请求会被拒绝。
+
+The approved adapter is limited to trusted Runtime registrations and the SessionStart envelope. Callers register their observers explicitly. This stage adds the production path, and its tests measure correctness and compatibility. The Stage 1 timing table measures the indexed legacy dispatch. / 本批接入范围为可信进程内 Runtime 注册与 SessionStart envelope，调用方显式注册观察器。第二批验证正确性及兼容性，第一批计时表对应 legacy 索引派发。
+
+| Check / 项目 | Stage 1 / 第一批 | Stage 2 / 第二批 |
+| --- | --- | --- |
+| Core Hook, ownership and entry points / Core Hook、所有权及入口 | 315 passed, 1 ignored / 315 通过，1 忽略 | 318 passed, 1 ignored / 318 通过，1 忽略 |
+| Focused typed and SessionStart fixtures / 类型化及 SessionStart 专项 | — | 6 passed / 6 通过 |
+| Slot config compatibility / 槽位配置兼容 | 20 passed / 20 通过 | 20 passed / 20 通过 |
+| Hook wire / Hook 线协议 | 11 passed / 11 通过 | 11 passed / 11 通过 |
+| Producer source guards / 生产者源码守卫 | 7 passed / 7 通过 | 7 passed against the updated source corpus / 用更新后的源码重跑，7 通过 |
+| Core library Clippy / Core 库 Clippy | — | Exit 0, zero warning locations in changed hunks / 退出码 0，改动代码段无警告 |
+| Rust formatter / Rust 格式 | — | No new differences across 10 changed Rust files / 10 个 Rust 改动文件无新增格式差异 |
+| Hook module, production lines / Hook 生产代码行数 | 6,493 | 6,792 (+299) |
+
+The code count uses the same `wiring_strip.py` method as Stage 1. Touched production files rose from 5,141 to 5,469 lines within this stage, including the typed registry adapter and its Core ownership checks. / 行数沿用第一批的 `wiring_strip.py` 口径。以第二批改动文件为范围，生产代码从 5,141 增至 5,469 行，包含类型化注册适配与 Core 所有权核对。
+
+The focused tests capture a request before revocation, invoke it once, revoke its registration at the same registry revision, and assert that a second invocation leaves the counter at one. They also run a sibling from the same snapshot, reject stale revisions and rotated or replaced bindings, validate requests before calling a handler, and require an observer acknowledgment. The run-loop fixture checks the received envelope through the actual empty-history branch alongside the existing legacy observer and prompt veto. / 专项测试在撤销前捕获请求并成功调用一次，在注册表修订号相同的情况下撤销后重试，断言处理器计数仍为 1。同一快照中的另一注册仍可执行。测试还覆盖过期修订、代际更替与绑定替换、调用前校验，以及响应必须是 observer 确认。运行循环夹具通过真实空历史分支核对收到的 envelope，并一并覆盖原有观察器和 Prompt veto。
+
+```sh
+CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0 cargo test --locked --lib -- \
+  --test-threads=1 extension::hooks:: gateway::handlers::hooks_admin:: \
+  builtin_tools::hooks_manage:: run_loop::hook_stop_tests:: \
+  the_turn_start_hooks_are_told_the_turns_permission_mode \
+  run_loop::project_context::tests:: the_body_renders_after_the_owner_gate_and_is_pushed_first \
+  memory::session_compactor::prepare_history::tests:: tools::scoped::hook_block_tests:: \
+  before_tool_hook_update_input_rewrites_args a_hook_rewrite_that_widens_the_claim_is_refused \
+  verification::extension_stop_gate:: capability::ownership::tests::
+cargo test --locked -p aleph-slot-api -p aleph-protocol --test hook_compat --test hook_wire
+cargo clippy --locked -p alephcore --lib --message-format=short
+```

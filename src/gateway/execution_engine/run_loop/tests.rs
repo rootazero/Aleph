@@ -3388,6 +3388,65 @@ async fn the_turn_start_hooks_are_told_the_turns_permission_mode() {
         "the fixture must resolve a non-default tier, or this test cannot tell the two apart"
     );
 
+    struct TypedSessionObserver {
+        descriptor: aleph_slot_api::HookDescriptor,
+        envelopes: std::sync::Mutex<Vec<aleph_protocol::hook::HookEnvelope>>,
+    }
+
+    #[async_trait::async_trait]
+    impl aleph_slot_api::Hook for TypedSessionObserver {
+        fn descriptor(&self) -> &aleph_slot_api::HookDescriptor {
+            &self.descriptor
+        }
+
+        async fn execute(
+            &self,
+            context: &aleph_slot_api::HookContext,
+        ) -> Result<aleph_protocol::hook::HookResponse, aleph_slot_api::HookError> {
+            self.envelopes
+                .lock()
+                .unwrap()
+                .push(context.envelope.clone());
+            Ok(aleph_protocol::hook::HookResponse::Observer {
+                ack: aleph_protocol::hook::ObserverAck {
+                    records: vec!["observer record is not prompt context".into()],
+                },
+            })
+        }
+    }
+
+    let manager = Arc::new(
+        crate::extension::ExtensionManager::new(crate::extension::ExtensionConfig {
+            discovery: crate::discovery::DiscoveryConfig {
+                working_dir: temp.path().to_path_buf(),
+                scan_claude_dirs: false,
+                scan_project_dirs: false,
+                ..Default::default()
+            },
+            plugins_config_path: Some(temp.path().join("plugins.toml")),
+            ..Default::default()
+        })
+        .await
+        .unwrap(),
+    );
+    let typed = Arc::new(TypedSessionObserver {
+        descriptor: aleph_slot_api::HookDescriptor {
+            id: "test-session-observer".into(),
+            slot: aleph_slot_api::SlotId("test/session".into()),
+            event: aleph_protocol::hook::HookEventTag::Observer,
+            kind: HookKind::Observer,
+            priority: HookPriority::Normal,
+            contract_version: aleph_slot_api::ContractVersion(
+                aleph_protocol::hook::HOOK_CONTRACT_VERSION,
+            ),
+        },
+        envelopes: std::sync::Mutex::new(Vec::new()),
+    });
+    manager
+        .register_session_start_observer(typed.clone())
+        .await
+        .unwrap();
+
     let result = engine
         .run_agent_loop_inner(
             "run-turn-start",
@@ -3399,7 +3458,7 @@ async fn the_turn_start_hooks_are_told_the_turns_permission_mode() {
             )),
             None,
             CancellationToken::new(),
-            None,
+            Some(manager),
             Some(Arc::new(executor)),
             "turn-start-permission-mode".to_string(),
             Arc::new(std::sync::Mutex::new(None)),
@@ -3411,6 +3470,21 @@ async fn the_turn_start_hooks_are_told_the_turns_permission_mode() {
         "the UserPromptSubmit deny ends the run before any provider call: {result:?}"
     );
 
+    {
+        use aleph_protocol::hook::{HookInput, ObserverLifecycle};
+        let envelopes = typed.envelopes.lock().unwrap();
+        let [envelope] = envelopes.as_slice() else {
+            panic!("expected one typed SessionStart envelope: {envelopes:?}");
+        };
+        assert_eq!(envelope.session_id, "turn-start-permission-mode");
+        assert_eq!(envelope.slot, "test/session");
+        assert!(envelope.turn_id.is_none());
+        assert!(matches!(
+            &envelope.event,
+            HookInput::Observer { lifecycle: ObserverLifecycle::SessionStart { context } }
+                if context.session_id == envelope.session_id
+        ));
+    }
     let read = |path: &std::path::Path| -> serde_json::Value {
         serde_json::from_str(&std::fs::read_to_string(path).expect("the hook ran")).unwrap()
     };

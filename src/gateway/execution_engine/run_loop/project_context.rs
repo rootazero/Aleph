@@ -52,12 +52,19 @@ pub(crate) fn lifecycle_hook_context(
 /// session fires as `startup` too, and Aleph never sends `resume` / `clear`
 /// / `compact`.
 pub(crate) async fn fire_session_start(
-    executor: &HookExecutor,
+    manager: Option<&crate::extension::ExtensionManager>,
+    executor: Option<&HookExecutor>,
     session_id: &str,
     run_id: &str,
     agent: &AgentInstance,
     permission_mode: &'static str,
 ) -> Vec<String> {
+    if let Some(observe) = manager.and_then(|manager| manager.session_start_observers(session_id)) {
+        Box::pin(observe).await;
+    }
+    let Some(executor) = executor else {
+        return Vec::new();
+    };
     let ctx = lifecycle_hook_context(session_id, run_id, agent, Some(permission_mode))
         .with_session_source(crate::extension::SESSION_SOURCE_STARTUP);
     match executor.execute_phase(HookEvent::SessionStart, ctx).await {
@@ -309,7 +316,7 @@ mod tests {
         {
             let marker = temp.path().join(format!("fired-{i}"));
             let executor = HookExecutor::new(hooks_for(matcher, &marker));
-            fire_session_start(&executor, "s", "run", &agent, "default").await;
+            fire_session_start(None, Some(&executor), "s", "run", &agent, "default").await;
             assert_eq!(marker.exists(), want, "matcher {matcher:?}");
         }
     }

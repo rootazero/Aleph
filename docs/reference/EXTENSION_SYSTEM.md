@@ -498,12 +498,38 @@ original context, then passes that context into the interceptor chain. `BeforeAg
 an event index and sorts interceptors by priority with registration order as the
 stable tie-breaker. A dispatch snapshot shares that immutable plan. Ownership
 and consent are checked at execution time, including when a snapshot predates a
-revocation. Typed Hook Capability dispatch is planned separately.
+revocation.
 
 双阶段生产者通过 `HookExecutor::execute_phase` 先用原始上下文运行观察器，再将其交给拦截链。
 `BeforeAgentStart`、`UserPromptSubmit` 和 `BeforeToolCall` 均采用该顺序。每次发布时建立事件索引，
 拦截器按优先级排序，同优先级保持注册顺序。派发快照共享不可变计划。执行时仍检查所有权与 consent，
-有效范围包括撤销前取得的快照。类型化 Hook Capability 派发另行设计。
+有效范围包括撤销前取得的快照。
+
+#### Typed SessionStart observers / 类型化 SessionStart 观察器
+
+Trusted in-process producers register an `aleph_slot_api::Hook` through
+`ExtensionManager::register_session_start_observer`. The existing empty-history
+trigger, including a session reset, dispatches a validated `HookEnvelope` with a
+session ID, the registered slot and no turn ID. Typed observers run concurrently,
+finish before the legacy phase, and return acknowledgments. Errors and timeouts
+are logged. Acknowledgment records do not enter the prompt.
+
+可信的进程内生产者通过 `ExtensionManager::register_session_start_observer`
+注册 `aleph_slot_api::Hook`。现有空历史触发点也涵盖会话重置，派发经校验的
+`HookEnvelope`，包含会话 ID 和注册 slot，`turn_id` 为空。类型化观察器并行执行，
+完成后进入原有阶段。返回值是确认，错误与超时记日志，确认记录不进入 Prompt。
+
+`hooks.registry` and `hooks_manage` show the typed row, including its
+capability ID, descriptor and HookRegistry revision in `source_identity`.
+Invocation checks the captured revision and exact live OwnershipTree binding.
+Revocation makes the selected row unavailable and rejects requests captured
+before it. Other observer registrations remain eligible. The registration API
+accepts SessionStart observers with Runtime lifetime and global visibility.
+
+`hooks.registry` 与 `hooks_manage` 展示类型化注册行，`source_identity`
+包含能力 ID、描述符与 HookRegistry 修订号。调用核对发现时的修订号和
+OwnershipTree 中的精确在用绑定。撤销让对应注册行变为不可用，拒绝撤销前取得的请求。
+其他观察器保持可调用。注册 API 支持 Runtime 生命周期和全局可见的 SessionStart 观察器。
 
 > A third `Resolver` kind (first-win competition) existed on paper but never
 > gained a production fire-site and was removed under YAGNI. Configs that still
