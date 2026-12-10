@@ -1,0 +1,8 @@
+[package]
+name = "themedump"
+version = "0.0.0"
+edition = "2021"
+[dependencies]
+shared-ui-logic = { path = "../../../../../../shared/ui_logic", default-features = false }
+serde_json = "1"
+[workspace]
