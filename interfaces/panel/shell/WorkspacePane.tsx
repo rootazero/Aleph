@@ -1,6 +1,7 @@
 import { effect, signal, Text, View, type JSX, type ViewRef } from "nsh";
 import { ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import { PaneFrame, PanelAction } from "../ui";
+import { WorkbenchIcon } from "./WorkbenchIcon";
 
 const MAIN_MIN = 320;
 const WORKSPACE_MIN = 280;
@@ -27,6 +28,7 @@ export function WorkspaceToggle(props: {
   openLabel?: string;
   closeLabel?: string;
   text?: string;
+  icon?: boolean;
   unread?: number;
 }) {
   const label = () => props.open
@@ -35,12 +37,14 @@ export function WorkspaceToggle(props: {
   const unread = () => props.open ? 0 : props.unread ?? 0;
   const count = () => unread() > 9 ? "9+" : String(unread());
   const description = () => unread() ? (props.chinese ? `${count()} 个新文件` : `${count()} new files`) : undefined;
-  return <PanelAction tone="quiet" ref={props.buttonRef} expanded={props.open} testID="panel-workspace-toggle"
+  return <PanelAction tone="quiet" icon={props.icon} ref={props.buttonRef} expanded={props.open} testID="panel-workspace-toggle"
     accessibilityLabel={label()} accessibilityDescription={description()} tooltip={label()}
-    class="shrink-0 flex-row gap-1.5" onPress={props.onPress}>
-    <Text class="text-foreground">{props.text ?? label()}</Text>
+    class={props.icon ? "relative shrink-0" : "shrink-0 flex-row gap-1.5"} onPress={props.onPress}>
+    {props.icon ? <WorkbenchIcon name="workspace" /> : <Text class="text-foreground">{props.text ?? label()}</Text>}
     <If when={unread() > 0}>
-      <Text accessibilityElementsHidden class="rounded-full bg-accent px-1.5 text-xs text-foreground">{count()}</Text>
+      <Text accessibilityElementsHidden class={props.icon
+        ? "absolute -right-0.5 -top-0.5 min-w-3.5 rounded-full bg-primary px-1 text-center text-2xs font-semibold tabular-nums text-primary-foreground"
+        : "rounded-full bg-accent px-1.5 text-xs text-foreground"}>{count()}</Text>
     </If>
   </PanelAction>;
 }

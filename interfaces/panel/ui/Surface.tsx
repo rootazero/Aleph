@@ -42,13 +42,6 @@ export const PANEL_PANE_SURFACE = "overflow-hidden rounded-(--radius) border-t b
 export const groundGradient = () =>
   `linear-gradient(180deg, ${token("ground-1")}, ${token("ground-2")}, ${token("ground-3")}, ${token("ground-4")})`;
 
-/** The top colour of the ground as 0xRRGGBB, or `undefined` before a theme is set. */
-export function groundTop(): number | undefined {
-  // `token()` gives colours as `#rrggbbaa`; the host takes the opaque part.
-  const color = /^#([\da-f]{6})/i.exec(token("ground-1"));
-  return color ? Number.parseInt(color[1], 16) : undefined;
-}
-
 export const touchLayout = () => !platform.desktop || (platform.os === "web" && horizontalSizeClass() === "compact");
 
 const FRAME_CLASSES = {

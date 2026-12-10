@@ -4,7 +4,7 @@ import { batch, cleanup, effect, horizontalSizeClass, Image, platform, reduceMot
 import { Button } from "nsh/base";
 import { ChatModel } from "aleph/panel";
 import type { Density, DiffViewMode } from "../shell/prefs";
-import { PanelAction, panelCard, PanelEmpty, PanelFloat, PanelInput, PanelStatus, PanelTabs } from "../ui";
+import { claimBandWorkspace, PanelAction, panelCard, PanelEmpty, PanelFloat, PanelInput, PanelStatus, PanelTabs, touchLayout } from "../ui";
 import { WorkbenchIcon } from "../shell/WorkbenchIcon";
 import { WorkspacePane, WorkspaceToggle } from "../shell/WorkspacePane";
 import { HOST_UNAVAILABLE, RESOURCE_NOT_FOUND, SESSION_BUSY, type ChatWorkingDirectory, type PanelEvent, type PanelSdk, RpcError } from "../shell/sdk";
@@ -142,7 +142,6 @@ export function Chat(props: {
     chinese: () => boolean;
     showSidebar: () => boolean;
     toggleSidebar: () => void;
-    openAlerts: () => void;
     setSidebarContent: (content: ChatSidebarContent | null) => void;
     density?: () => Density;
   };
@@ -203,6 +202,7 @@ export function Chat(props: {
   let pendingCanvasEvents: Map<string, CanvasReveal> | null = null;
   const workspaceOpeners = new Map<WorkspaceView, ViewRef>();
   let workspaceToggle: ViewRef | undefined;
+  const workspaceButtonRef = (node: ViewRef) => { workspaceToggle = node; };
   let workspaceOpener: WorkspaceView | null = null;
   let workspaceRevision = 0;
   let workspaceFocusFrame = 0;
@@ -1781,19 +1781,6 @@ export function Chat(props: {
       defaultKey: "mod+shift+k", run: () => showAndFocusSessions(true),
     });
   }
-  const sidebarToggle = () => <Button
-    onPress={() => {
-      if (props.desktop?.showSidebar()) {
-        props.desktop.toggleSidebar();
-        focusComposer();
-      } else showAndFocusSessions(false);
-    }}
-    accessibilityLabel={props.desktop?.showSidebar()
-      ? (chinese() ? "隐藏侧栏" : "Hide sidebar") : (chinese() ? "显示侧栏" : "Show sidebar")}
-    class="size-7 items-center justify-center rounded-md hover:bg-muted focus-visible:bg-muted">
-    <Text class="text-muted-foreground" accessibilityElementsHidden>◫</Text>
-  </Button>;
-
   const desktopControls = props.desktop;
   if (desktopControls) {
     desktopControls.setSidebarContent({
@@ -1873,6 +1860,15 @@ export function Chat(props: {
     }
   };
   effect(() => {
+    if (touchLayout() || team() || fullscreen() || thoughtTarget()) return;
+    claimBandWorkspace({
+      open: () => visibleWorkspace() !== null,
+      unread: unreadFiles,
+      toggle: toggleWorkspace,
+      buttonRef: workspaceButtonRef,
+    });
+  });
+  effect(() => {
     const visible = visibleWorkspace();
     if (visible && visible !== workspace()) selectWorkspace(visible);
   });
@@ -1928,7 +1924,6 @@ export function Chat(props: {
         <If when={!fullscreen()}>
           <View class={desktop() ? "gap-1" : "gap-1 border-b border-border pb-2"}>
             <View class="flex-row items-center gap-2">
-              <If when={desktop()}>{sidebarToggle}</If>
               <If when={roomProjectId()}>{(id) =>
                 <PanelAction tone="quiet" disabled={!canChangeConversation()}
                   onPress={() => {
@@ -1952,28 +1947,9 @@ export function Chat(props: {
                   </View>
                 </If>
               </View>
-              <WorkspaceToggle open={visibleWorkspace() !== null} chinese={chinese()}
-                buttonRef={(node) => { workspaceToggle = node; }} onPress={toggleWorkspace}
-                unread={unreadFiles()} />
-              <If when={desktop()}>
-                <If when={browserAvailable()}>
-                  <Button ref={rememberOpener("browser")} onPress={() => openWorkspaceFrom("browser")}
-                    accessibilityLabel={chinese() ? "打开浏览器" : "Browser"}
-                    class="rounded-md px-2 py-1 hover:bg-muted focus-visible:bg-muted">
-                    <Text class="text-sm text-muted-foreground" accessibilityElementsHidden>◎</Text>
-                  </Button>
-                </If>
-                <Button ref={rememberOpener("canvas")} onPress={() => openWorkspaceFrom("canvas")}
-                  accessibilityLabel={chinese() ? "打开画布库" : "Open Canvas library"}
-                  class="rounded-md px-2 py-1 hover:bg-muted focus-visible:bg-muted">
-                  <Text class="text-sm text-muted-foreground" accessibilityElementsHidden>▤</Text>
-                </Button>
-                <If when={!props.desktop?.showSidebar()}>
-                  <Button onPress={() => props.desktop?.openAlerts()} accessibilityLabel={chinese() ? "通知" : "Alerts"}
-                    class="rounded-md px-2 py-1 hover:bg-muted focus-visible:bg-muted">
-                    <Text class="text-xs text-muted-foreground">{chinese() ? "通知" : "Alerts"}</Text>
-                  </Button>
-                </If>
+              <If when={touchLayout()}>
+                <WorkspaceToggle open={visibleWorkspace() !== null} chinese={chinese()}
+                  buttonRef={workspaceButtonRef} onPress={toggleWorkspace} unread={unreadFiles()} />
               </If>
             </View>
             <View class="flex-row flex-wrap items-center gap-2">
@@ -2018,14 +1994,12 @@ export function Chat(props: {
                 <PanelAction ref={rememberOpener("design")} class="self-start" onPress={() => openWorkspaceFrom("design")}
                   label={chinese() ? "原型预览" : "Prototype preview"} />
               </If>
-              <If when={!desktop() && browserAvailable()}>
+              <If when={browserAvailable()}>
                 <PanelAction ref={rememberOpener("browser")} onPress={() => openWorkspaceFrom("browser")}
                   label={chinese() ? "打开浏览器" : "Browser"} />
               </If>
-              <If when={!desktop()}>
-                <PanelAction ref={rememberOpener("canvas")} onPress={() => openWorkspaceFrom("canvas")}
-                  label={chinese() ? "打开画布库" : "Open Canvas library"} />
-              </If>
+              <PanelAction ref={rememberOpener("canvas")} onPress={() => openWorkspaceFrom("canvas")}
+                label={chinese() ? "打开画布库" : "Open Canvas library"} />
             </View>
           </View>
         </If>
