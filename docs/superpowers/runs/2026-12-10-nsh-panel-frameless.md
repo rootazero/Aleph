@@ -166,11 +166,11 @@ This is time to mounted UI, not to first pixel; a release build was not measured
 
 The same M4 Mac mini ran each test with empty data, temporary home and data directories, and a dedicated Gateway port and socket. `V` refers to the local validation directory above. Lifecycle logs and Gateway cleanup receipts record PIDs, exit status and temporary-directory cleanup.
 
-### Step 1：WebView 矩阵受阻 / WebView matrix blocked
+### Step 1　WebView 矩阵 / WebView matrix
 
-`qa/nsh_panel_titleband.py` 的目标为九页 × 静止和滚动 × 浅色和深色 × 侧栏开和关，共 72 张。首次 `V/webview.log` 与复跑 `V/webview-rerun.log` 均退出 1，均采到 0/72。脚本尚未在实际 WebView 上产出矩阵。两次 `title-band-error` 原始载荷分别如下。
+`qa/nsh_panel_titleband.py` 的目标为九页 × 静止和滚动 × 浅色和深色 × 侧栏开和关，共 72 张。首次 `V/webview.log` 与复跑 `V/webview-rerun.log` 均退出 1，均采到 0/72。第五轮用分支 Panel 得到 72/72 个 DOM 样本，采集器报 `PASS`，截图内容区均为空白，视觉验收待完成。前两次 `title-band-error` 原始载荷如下。
 
-The driver targets 72 screenshots across nine pages, two scroll states, two schemes and two sidebar states. Both live WebView runs exited 1 with 0/72 screenshots. The script has yet to produce a matrix on a real WebView. The two `title-band-error` payloads were:
+The driver targets 72 screenshots across nine pages, two scroll states, two schemes and two sidebar states. The first two live WebView runs exited 1 with 0/72 screenshots. The fifth round collected 72/72 DOM samples with the branch Panel and the collector reported `PASS`. Every screenshot had a blank content area, leaving visual acceptance open. The original error payloads follow.
 
 ```json
 {"message":"Error: Timed out waiting for mounted Chat panel"}
@@ -211,6 +211,24 @@ FAIL Incomplete screenshot matrix: 0/72 samples
 NSH Web 0.8.0 的 DOM `click` 处理不会触发控件的 `onPress`。`a1654869e9` 改为先聚焦控件再发送 Enter，覆盖侧栏与主题选择的交互。Node 回归修复前失败，修复后 Node 18/18、Python 61/61 通过。本轮只有上述一次实机运行，修复后的矩阵待验。复用的 Gateway 嵌入包仍包含基线已删除的「打开画布库」。 [验证报告](../../../.superpowers/sdd/2026-12-10-nsh-panel-frameless-titlebar/task-7-fix4-report.md)
 
 The NSH Web 0.8.0 DOM `click` handler does not invoke a control's `onPress`. Commit `a1654869e9` focuses the control and sends Return for the sidebar and theme picker interactions. The Node regression failed before the fix. After the fix, Node passed 18/18 and Python passed 61/61. This round used one live run, so the corrected matrix path still awaits live validation. The reused Gateway's embedded Panel bundle still contained the Open Canvas library button that the baseline removed. [Validation report](../../../.superpowers/sdd/2026-12-10-nsh-panel-frameless-titlebar/task-7-fix4-report.md)
+
+#### 分支 Panel 的单次 WebView 矩阵 / One WebView matrix with the branch Panel
+
+`16e45a6a0b` 持续检测配对表单，首次出现时发出 `title-band-pairing`，等已连接的仪表盘出现后再进入 Chat。两个新用例分别覆盖表单与 Shell 同时出现和晚于 Shell 出现。修复前这两个用例失败，修复后三个定向用例及全量 Node 20/20、Python 62/62 通过。`9cbf9501f4` 让隔离 Gateway 可通过 `--panel-web-dir` 提供分支产物。实际收到的 HTML 去除 HTTP 动态 CSP nonce 后与打包文件一致，`app.9b063ef61c.js` 及 `nsh.fa1773830c.wasm` 的 SHA-256 也分别一致。HTTP JS 含 `967ac525c5` 引入的 `Turn on Voice in Settings`，已移除 `Open Canvas library`。 [资源核对](../../../.superpowers/sdd/2026-12-10-nsh-panel-frameless-titlebar/task-7-fix5-validation/asset-freshness.log)
+
+Commit `16e45a6a0b` polls for the pairing form, emits `title-band-pairing` on first appearance, and waits for the connected Dashboard before navigating to Chat. Both new pairing scenarios failed before the fix. All three focused cases passed afterward, along with all 20 Node and 62 Python tests. Commit `9cbf9501f4` lets the isolated Gateway serve the branch package through `--panel-web-dir`. The served HTML matches the package after removing the injected CSP nonce. The JS and WASM hashes match for `app.9b063ef61c.js` and `nsh.fa1773830c.wasm`. The HTTP JS contains `Turn on Voice in Settings` from `967ac525c5`. The old `Open Canvas library` string is absent. [Asset verification](../../../.superpowers/sdd/2026-12-10-nsh-panel-frameless-titlebar/task-7-fix5-validation/asset-freshness.log)
+
+第一次启动在导入采集器时退出 `1`，Homebrew Python 报 `ModuleNotFoundError: No module named 'jsonschema'`，未启动 Gateway 或 WebView，未产生裁决。改用通过全量测试的 Python 绝对路径执行唯一一次实机矩阵。调试 Shell 在本工作树重建，隔离 Gateway 使用临时 HOME 和独立端口，采集器限时 220 秒，外层硬限时 10 分钟。实机走已连接仪表盘路径，未触发表单。采集器退出 `0`，记录 72/72 个样本、28 个 `N/A`、零失败消息。Shell 退出 `0`，Gateway 清理回执确认夹具已移除且资源一致。 [启动日志](../../../.superpowers/sdd/2026-12-10-nsh-panel-frameless-titlebar/task-7-fix5-validation/aborted-launch.log) · [采集器日志](../../../.superpowers/sdd/2026-12-10-nsh-panel-frameless-titlebar/task-7-fix5-validation/webview.log) · [样本报告](../../../.superpowers/sdd/2026-12-10-nsh-panel-frameless-titlebar/task-7-fix5-validation/webview/title-band.json)
+
+The initial launch exited `1` during import with `ModuleNotFoundError: No module named 'jsonschema'` under Homebrew Python. It produced no verdict and started neither Gateway nor WebView. The sole live matrix used the absolute path to the Python that passed the full QA suite. It used the debug Shell rebuilt in the worktree, an isolated Gateway with a temporary HOME and dedicated port, a 220-second collector limit, and a ten-minute outer limit. The live run started on the already connected Dashboard. The collector exited `0` with 72/72 samples, 28 `N/A` and no failure messages. The Shell exited `0`, and Gateway cleanup confirmed fixture removal and stable assets. [Launch log](../../../.superpowers/sdd/2026-12-10-nsh-panel-frameless-titlebar/task-7-fix5-validation/aborted-launch.log) · [Collector log](../../../.superpowers/sdd/2026-12-10-nsh-panel-frameless-titlebar/task-7-fix5-validation/webview.log) · [Sample report](../../../.superpowers/sdd/2026-12-10-nsh-panel-frameless-titlebar/task-7-fix5-validation/webview/title-band.json)
+
+```text
+PASS 44 applicable captures (28 N/A); all stationary samples have zero foreign title-band controls
+```
+
+人工逐张检查了 72 张 PNG，未发现敏感信息。全部图片的 SHA-256 相同，内容区纯白，仅可见原生 Aleph 标题栏。采集器以 `screencapture` 的退出状态和 PNG 文件大小确认截图写入，其 `PASS` 覆盖 DOM 样本，标题带像素仍待验证。现有记录不足以定位窗口捕获与 WebView 合成之间的具体原因。自动证据凭据扫描被 CC Safety Net 阻止。原始日志、截图及采样产物保存在本地验证目录。 [截图复核](../../../.superpowers/sdd/2026-12-10-nsh-panel-frameless-titlebar/task-7-fix5-validation/screenshot-review.log) · [采集器源码](../../../qa/nsh_panel_titleband.py#L204)
+
+Visual inspection covered all 72 PNGs and found no sensitive information. All 72 files have the same SHA-256 and a white content area with only the native Aleph title bar visible. The collector checks the capture command exit status and PNG size. Its `PASS` covers the DOM samples, and visual acceptance of the title band remains open. The available evidence does not resolve whether window capture or WebView compositing caused the blank images. CC Safety Net blocked the automated scan of the evidence for credential prefixes. Raw logs, screenshots and samples are in the local validation directory. [Screenshot review](../../../.superpowers/sdd/2026-12-10-nsh-panel-frameless-titlebar/task-7-fix5-validation/screenshot-review.log) · [Collector source](../../../qa/nsh_panel_titleband.py#L204)
 
 #### 隔离矩阵的中段采样 / Middle samples in the isolated matrix
 
