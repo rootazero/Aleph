@@ -60,6 +60,21 @@ Generic Webhook instances register as Bound Channels. Core enforces inbound HMAC
 
 Generic Webhook 实例通过 Bound Channel 注册。Core 执行入站 HMAC、发送者策略和副作用准入。每个运行实例由一个受信的 `aleph-webhook-provider` 子进程解析载荷并发出 HTTP 回调。操作员调用 `config.reload` 时，先预检选定版本，再退役正在服务的 generation。
 
+### Shell security / Shell 安全
+
+Bash, shell Code Exec, and Shell or PowerShell automation use the same Core
+command policy and native workspace isolation. Background automation returns a
+session-owned Bash job ID. Its output, live Tail output, and journal playback use
+the Shell publication policy. `shell_access` performs approved local credential
+use and static SSH metadata lookup through a separate Tool capability.
+
+Bash、Shell Code Exec 和 Shell 或 PowerShell 自动化共用 Core 命令策略和原生工作区
+隔离。后台自动化返回当前会话的 Bash 作业 ID，后台输出、实时读取和日志回放共用 Shell
+发布策略。`shell_access` 通过独立 Tool Capability 提供经批准的本地凭据使用和静态 SSH
+元数据查询。
+
+[Sandbox](SANDBOX.md#shell-safety--shell-安全) · [Credential and SSH operations / 凭据与 SSH 操作](SECURITY.md#shell-credential-and-ssh-access--shell-凭据与-ssh-访问) · [Tool entry](../../src/builtin_tools/bash_exec.rs) · [Command policy](../../src/sandbox/command_policy/mod.rs)
+
 ### Provider lifecycle boundary / Provider lifecycle 边界
 
 `ProviderHandle` owns the in-process state/generation admission contract but does not start threads, open transports, load dynamic libraries, or perform IPC. Runtime owners drive effects around that contract. This is a provider lifecycle fence, not a universal capability runtime. Feishu runs as a supervised Channel instance under Gateway `ChannelRegistry`. Its availability is reported by `channels.status`. See [Feishu provider](GATEWAY.md#feishu-provider--飞书-provider) for runtime ownership and the operator paths.
@@ -1929,7 +1944,7 @@ Team and subagents pass a trusted root, not a replacement executor. The historic
 - **⑩ 已定位·本轮未做**
   - ~~**中断行不带输出**~~ → **已闭合（2026-08-10 第二轮，见 ⑪）**。
   - ~~**`drain_bounded` 保留头部**~~ → **已闭合（2026-08-10 第二轮，见 ⑪）**。
-  - **`automation.run_script(language:"shell")` 是第三个 exec 后端，且在完全宿主权限下**：`parse_script_language` 收 `"shell" | "bash"`，run 臂调 `self.platform.automation()`，而 `automation_tool.rs` **零** `Sandbox` 引用 ⇒ 无 seatbelt/bwrap/token profile，无 `CommandPolicyHook` 灾难性底线（连 `WorktreeSandbox` 都保留那道底线）。它也**不在** `DANGEROUS_TOOLS` 里，而那张表的表头把 exec/spawn/shell 映到 `bash` 和 `code_exec`、从没提过它——典型的列举法失效。**两个独立问题**：(a) 该不该进 `DANGEROUS_TOOLS`（受 `every_entry_names_a_real_tool` 只校验目录条目的耦合限制）；(b) 既然 `bash` 已经带真沙箱覆盖了这件事，那条 shell/bash 臂还该不该存在。**是安全/产品决策，不是实现任务**，且我**没有**从 `tools.invoke` 端到端追可达性，所以可利用性未经证明——只有上面这些成员关系与执行路径事实是证过的。
+  - **Automation Shell 已接入 Core（2026-12-11）**。先前的 `shell` / `bash` 进入桌面宿主脚本执行器。现在 Shell 与 PowerShell 经过 `DesktopAutomation` 审批检查，再共享 `bash` 的 Core 沙箱、命令策略与输出发布。 / Shell and PowerShell now pass the Desktop Automation approval check and use the Core sandbox, command policy and publication path shared with `bash`. [执行入口 / Entry point](../../src/builtin_tools/automation_tool.rs)
   - **`MediaCache::safe_local_media_path` 是第三个独立的路径闸**：展开 `~`、canonicalize、只接受 `std::env::temp_dir()` 之下——**从不查凭据 denylist**。今天正确**只是因为**它的允许清单严格窄于 denylist 保护的任何东西；哪天 media 根目录变成用户可配，这条就不成立了。
 
 - **⑪ 遗留三条闭合（2026-08-10 第二轮）** — ⑩ 记下的两条 + 台账那条 WARN。三条各自独立，但底下是同一个提问：**这个机制覆盖的人群，是不是它声称覆盖的那个人群。**
@@ -5622,7 +5637,7 @@ Windows 精确窗口验证使用 HWND 与 UI Automation 作用域。其他平台
 | 19 | Panel 与网关**各自独立**给同一次失败加动词 ⇒ 用户读到 `Failed to create job: Failed to create job: chain target not found: b` | ✅ **已修（2026-08-10，第 18 条那一轮报出来的）** | 报上来是 `job_editor.rs` 三行 + `tasks.rs` 四行。实际量一遍：**13 个动词前缀在两棵树里逐字节相同**（`Failed to create job` / `Failed to delete session` / `Failed to update scope` / `Failed to audit permissions` …），横跨 cron、heartbeat、session、agent、permission、config、scope，其中 **10 个落在用户面**、3 个只在 `console::error_1`（开发者日志，不是用户 copy）。手改那 7 行就是判据清单 §0「修「习惯写法」不等于修「那一类」」——修完有守卫、有测试、全绿，而其余照旧结巴。**两层都不该单方面让步**：服务端那份 message 同时上 CLI 与日志（那里没有别的东西说得出这是哪个操作），Panel 那份是让裸 `"Not connected"` 有意义的唯一东西 | **已完成**。折叠落在唯一同时看得见两半的地方：`components/admin_refusal.rs::framed_once`，`settings_load_error` / `settings_write_error` 两条 copy 路径共用 （那个模块已经是**强制**咽喉——`no_error_signal_is_fed_an_unclassified_error` 不容例外——所以这是一次改动而不是一轮扫站点，**~170 个调用点的闭包一字未动**）。判据是**减法**：`composed.strip_suffix(err)` 拿到 frame 自己贡献的那截，只有 err 逐字节以它开头才丢掉一份。**近似不相等的刻意不碰**（`Failed to save job: Failed to update job: …` 的两个动词是两件事——用户要做什么 vs 服务端在做什么——按相似度挑一个删掉是**自信的假话**，而留个结巴只是难看）；frame 不以 err 结尾（`{e:?}` / 插值后还有字）时无前缀可减，原样返回。顺带对齐服务端一处自身不一致：`heartbeat.rs` 四个动词叫 `task`、`create` 那个叫 `heartbeat task`（3:1，且方法名 `heartbeat.create` 本来就消歧）⇒ 统一为 `task`，那一对因此也能折叠。接线钉 `both_copy_helpers_compose_through_the_collapse` 是**源码级**的（行为测试要 `I18nContext` 即要反应式运行时；且 `framed_once` 少一个调用者仍不是死代码 ⇒ 无告警、无红），已变异证过 RED |
 | 14 | 崩溃恢复上限 `MAX_TASK_RECOVERIES` 不可配 | ⚠️ **刻意 parked（2026-08-08，§4.13）** | 上限本身已经存在且生效（此前完全没有：`Abandoned` 正确地不花重试预算，但 `started_at` 每次重派都刷新 ⇒ 僵尸网永远看不到一个反复崩溃的任务）。缺的只是**可配**：它是 `src/teams/dispatcher/mod.rs` 的常量而非 `DispatcherConfig` 字段，因为 boot 站点用**穷举字面量**构造该 struct、且那个站点在 `aleph-server` bin crate 里——从库侧加字段编译不过 | **要升格必须同批改 bin 侧构造点**（`DispatcherConfig` 的字面量补一行）。在此之前别在库侧单方面加字段：`cargo check -p alephcore` 看不见 bin crate，会在 `cargo check` 绿的情况下把 bin 构建打断 |
 
-| 20 | `automation.run_script(language:"shell")` — 第三个 exec 后端，全宿主权限 | ⚠️ **已查证，刻意本轮不动（2026-08-10，§3.15⑩）** | `parse_script_language` 收 `"shell" \| "bash"`，run 臂走 `self.platform.automation()`，而 `automation_tool.rs` **零** `Sandbox` 引用 ⇒ 无 seatbelt/bwrap/token profile、无 `CommandPolicyHook` 灾难性底线（连 `WorktreeSandbox` 都保留那道底线）。也**不在** `DANGEROUS_TOOLS` 里，而那张表的表头把 exec/spawn/shell 映到 `bash` 和 `code_exec`、从没提过它——列举法只覆盖立法当天的世界。它确实过 `ActionType::DesktopAutomation` 审批检查，但 `check_approval` 在没挂策略时返回 `None`（＝放行） | **是安全/产品决策，不是实现任务**。两问独立：(a) 进 `DANGEROUS_TOOLS`——受 `every_entry_names_a_real_tool` 只校验目录条目的耦合限制，要先解决 §3.15⑦ 的目录问题；(b) 既然 `bash` 已带真沙箱覆盖，那条 shell/bash 臂还该不该存在——砍掉会收缩重叠面并缩短描述，把 automation 留给 AppleScript/JXA/PowerShell 这些它确实是唯一路径的地方。⚠️ **可利用性未证明**：没有从 `tools.invoke` 端到端追可达性，只有上述成员关系与执行路径事实是证过的 |
+| 20 | Automation Shell 与 PowerShell / Automation Shell and PowerShell | 已接入 Core 沙箱（2026-12-11） / Routed through the Core sandbox | Shell 与 PowerShell 共用 `bash` 的工作区、命令策略及同会话后台任务。 / Shell and PowerShell share the `bash` workspace, command policy and same-session jobs. | `DesktopAutomation` 审批检查仍适用。后台任务返回 `process_id`，用 `bash` 查询或取消。 / The Desktop Automation approval check still applies. Use the returned `process_id` with `bash` to inspect or cancel the job. [Sandbox](SANDBOX.md) |
 | 21 | 中断的后台任务不带输出 | ✅ **已修（2026-08-10 第二轮，§3.15⑪B）** | `process_journal` 的尾巴只在自然完成时从沙箱**已脱敏**的 `CodeExecOutput` 写入。实时环形缓冲刻意没刷盘（pre-scrub 顾虑）。于是「这是它当时产出的东西」这半个承诺，对**完成过**的任务兑现，对**恰恰是墓碑针对的那批中断任务**没有兑现 | **已完成**。pre-scrub 顾虑靠**把闸也搬过去**解掉：唯一的门收进 `partial_output.rs`，三面共用（poll 渲染 / kill·shutdown 就地取样 / 15s 周期 flusher），不变式＝**没有任何东西落盘是一次 live `poll` 会拒绝给的**。人群其实是两个：kill·shutdown 的 tail 那一刻就在手里（出锁后 gate+写），SIGKILL 只有周期刷盘覆盖得到。`partial.txt` **原地重写**、与 `output.txt` 分开，躲开「两条投影喂同一个 append-only 状态就翻倍」；读侧结果优先于快照。渲染面标 `recorded_output_is_partial` —— 不标注地交出去，模型会因为最后一行不是报错而断定 build 成功 |
 | 22 | `drain_bounded` 保留头部，>8 MiB 的 build 尾巴到不了 | ✅ **已修（2026-08-10 第二轮，§3.15⑪A）** | `truncate_output` 的 doc 声称它存在就是为了保住"结尾那个真正的错误"——对任何超过 8 MiB 的命令这是**假的**：`room` 一旦为 0，后续每个字节只计入 `discarded`。**更贵的那份表述是发给模型的**：`bash` DESCRIPTION 逐字写着 "we keep both the head and the tail" | **已完成**。head 缓冲 + 尾部滚动窗口（各 `ceiling/2`，峰值内存不变），返回 `Drained{head,tail,total}` 而不是 `(kept,discarded)`——只拿到"留下了什么"的调用方分不出连续缓冲和中间有洞的缓冲。组装收在 `Drained::assemble` 一处，**一个洞一个 marker**，计数按 `total`。⑩ 担心的那两条钉住的测试**核账后都还绿**（会计口径一直是"没留下的都算丢"；ring 仍是唯一的 mid-run 视图）。新增真子进程测试已用"不填尾窗"变异证过 RED |
 | 23 | `MediaCache::safe_local_media_path` 是第三个独立路径闸 | ⚠️ **今天正确，理由脆弱（2026-08-10，§3.15⑩）** | 展开 `~`、canonicalize、只接受 `std::env::temp_dir()` 之下——**从不查凭据 denylist**，也不知道 `FsScope`。正确**只是因为**它的允许清单严格窄于 denylist 保护的任何东西；且拒绝消息会泄漏根路径 | **哪天 media 根目录变成用户可配，这条就不成立**——那时它需要的是 denylist，不是换一个 `starts_with`。记在这里，好让那次改动被认出来是什么 |

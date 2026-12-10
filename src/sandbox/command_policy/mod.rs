@@ -104,6 +104,8 @@ pub struct CommandPolicy {
 pub struct PolicyEvaluation {
     /// Names of rules whose action is `Block` that matched.
     pub blocked: Vec<String>,
+    /// Names of rules that require a fresh approval before launch.
+    pub confirmation: Vec<String>,
     /// Names of rules whose action is `Warn` that matched.
     pub warned: Vec<String>,
     /// Human-readable description of the highest-severity match (for messages).
@@ -116,7 +118,7 @@ impl PolicyEvaluation {
     /// silent semantic reversal (it discards whether the command was allowed).
     #[must_use]
     const fn is_clean(&self) -> bool {
-        self.blocked.is_empty() && self.warned.is_empty()
+        self.blocked.is_empty() && self.confirmation.is_empty() && self.warned.is_empty()
     }
 }
 
@@ -271,6 +273,7 @@ impl CommandPolicy {
     fn evaluate_normalized(&self, scan: &str) -> PolicyEvaluation {
         let mut eval = PolicyEvaluation::default();
         let mut block_reason: Option<String> = None;
+        let mut confirmation_reason: Option<String> = None;
         let mut warn_reason: Option<String> = None;
 
         // Hardline floor: ALWAYS enforced, regardless of EnforcementMode
@@ -307,6 +310,14 @@ impl CommandPolicy {
                             block_reason.get_or_insert_with(|| desc.clone());
                         }
                     }
+                    RuleAction::Confirm => {
+                        if let Some(name) = self.names.get(idx) {
+                            eval.confirmation.push(name.clone());
+                        }
+                        if let Some(desc) = self.descriptions.get(idx) {
+                            confirmation_reason.get_or_insert_with(|| desc.clone());
+                        }
+                    }
                     RuleAction::Warn => {
                         if let Some(name) = self.names.get(idx) {
                             eval.warned.push(name.clone());
@@ -319,8 +330,7 @@ impl CommandPolicy {
             }
         }
 
-        // Block reason wins over warn reason for the surfaced message.
-        eval.reason = block_reason.or(warn_reason);
+        eval.reason = block_reason.or(confirmation_reason).or(warn_reason);
         eval
     }
 }
@@ -492,6 +502,16 @@ impl SandboxBeforeHook for CommandPolicyHook {
             let rules = eval.blocked.join(", ");
             return SandboxHookResult::Deny {
                 reason: format!("blocked by command policy [{rules}]: {reason}"),
+            };
+        }
+
+        if !eval.confirmation.is_empty() {
+            let rules = eval.confirmation.join(", ");
+            let reason = eval
+                .reason
+                .unwrap_or_else(|| "destructive operation".into());
+            return SandboxHookResult::Confirm {
+                reason: format!("command policy [{rules}]: {reason}"),
             };
         }
 
@@ -1004,11 +1024,11 @@ mod tests {
     }
 
     #[test]
-    fn reading_authorized_keys_is_clean() {
-        // Reading the file is legitimate — only a write/copy into it is the
-        // backdoor shape.
-        let e = policy(EnforcementMode::Block).evaluate("cat ~/.ssh/authorized_keys");
-        assert!(e.is_clean(), "reading authorized_keys must be clean: {e:?}");
+    fn reading_the_ssh_authorization_file_is_blocked() {
+        let p = policy(EnforcementMode::Block);
+        let e = p.evaluate("cat ~/.ssh/authorized_keys");
+        assert_eq!(e.blocked, ["read_plaintext_credentials"]);
+        assert!(p.evaluate("cat fixtures/authorized_keys").is_clean());
     }
 
     #[test]
@@ -1743,7 +1763,7 @@ mod tests {
                 assert!(reason.contains("command policy"), "reason: {reason}");
                 assert!(reason.contains("fork_bomb"), "reason: {reason}");
             }
-            SandboxHookResult::Allow => panic!("fork bomb must be denied"),
+            _ => panic!("fork bomb must be denied"),
         }
     }
 
@@ -1774,7 +1794,7 @@ mod tests {
             SandboxHookResult::Deny { reason } => {
                 assert!(reason.contains("dd_to_block_device"), "reason: {reason}");
             }
-            SandboxHookResult::Allow => panic!("hardline dd must be denied"),
+            _ => panic!("hardline dd must be denied"),
         }
     }
 

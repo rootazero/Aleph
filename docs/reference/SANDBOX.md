@@ -7,13 +7,14 @@
 ## Overview
 
 `src/sandbox/mod.rs::Sandbox` is the Core execution interface for Bash, Code
-Exec, Code Check, managed browser companions and the Linux controlled Shell.
+Exec, Shell and PowerShell automation, Code Check, managed browser companions
+and the Linux controlled Shell.
 `WorkspaceSandbox` owns workspace policy, approvals, hooks, proxy lifetime and
 output scrubbing. `aleph-sandbox-provider` starts on the first admitted call
 and owns the native profiles, launches and child-process waits.
 
 Team 与子 Agent 的受管 Git worktree 提供经过授权的工作区。Bash、Code Exec、
-Code Check、托管浏览器和受控 Shell 共用 Core 的执行契约。Core 持有审批、策略、
+Shell 和 PowerShell 自动化、Code Check、托管浏览器和受控 Shell 共用 Core 的执行契约。Core 持有审批、策略、
 代理生命周期和输出清理。独立 Sandbox Provider 按需启动，负责原生配置和子进程回收。
 
 1. **Workspace provisioning** — use the authorized workspace when provided;
@@ -77,15 +78,47 @@ contains spawn/reap facts, a failure category and any available native evidence.
 Linux foreground and controlled shell can report the Landlock result from trusted
 init. Windows can report that its launcher was assigned to a Job Object. Windows
 token tier remains unknown. Closing admission withdraws the snapshot. Discovery
-does not start the provider. Installed peers lacking the optional observations
-extension still use protocol 1.
+does not start the provider. The protected read paths require protocol 2. Core
+refuses a protocol 1 peer before admitting work. Native observations remain an
+optional extension to the current protocol.
 
 `Ready` 表示配置已确认、连接可准入。现有运维可见域下的 `provider_status.native`
 绑定当前服务代际。每个声明模式带有 `preflight`，取值为前置条件已检查、带理由码的
 阻塞或未知。Core 校验终态后可添加 `last_terminal`，其中有创建、回收、失败类别及已取得的
 原生证据。Linux 前台与受控 Shell 可报告可信初始化进程取得的 Landlock 结果。Windows 可报告
 启动器已分配至 Job Object，目标 token 档位仍未知。关闭准入会撤下快照，查询不会启动 provider。
-缺少可选观测扩展的安装件继续使用协议 1。
+固定拒读路径要求协议 2。Core 在准入前拒绝协议 1 的 Provider。原生观测仍是当前协议的可选扩展。
+
+## Shell safety / Shell 安全
+
+Bash, shell `code_exec`, and Shell or PowerShell `automation` go through the same
+command policy and workspace sandbox. Automation also checks `DesktopAutomation`.
+A matched destructive rule asks for a single-use human approval in enforce mode.
+A hard denial takes precedence. The provider applies the fixed credential-path
+policy even when command matching is disabled. Linux and Windows refuse
+conflicting or unverified read grants, and macOS adds explicit Seatbelt denies.
+Windows requires AppContainer for the fixed-path policy. Linux continues to
+refuse configured `deny_read_globs` on its mutable workspace route.
+
+Bash、Shell `code_exec` 与 Shell 或 PowerShell `automation` 共用命令策略与工作区沙箱。
+`automation` 还会检查 `DesktopAutomation`。强制模式下，已命中规则的破坏性命令须取得
+人工单次批准。硬拒绝优先。即使关闭命令匹配，Provider 仍执行固定凭据路径保护。
+Linux 和 Windows 拒绝冲突或无法核验的读取授权。macOS 另生成显式 Seatbelt 拒读规则。
+Windows 固定路径保护要求 AppContainer。Linux 可变工作区继续拒绝配置的 `deny_read_globs`。
+
+Background automation returns the provider-reported child PID and a same-session
+Bash job ID. On Unix, an explicit log creates a new file within the authorized
+workspace, rejects links and existing destinations, and writes filtered output
+at completion. Other platforms return an unsupported error for explicit logs.
+Live `bash read` can withhold output pending a complete record. When the active
+PII policy needs the complete stream, live text can remain pending until exit.
+
+后台自动化返回 Provider 报告的子进程 PID 和本会话的 Bash 作业 ID。Unix 显式日志仅在授权工作区
+内创建新文件，拒绝链接和已有目标，在任务结束时写入过滤后的输出。其他平台的显式日志返回
+不支持错误。`bash read` 可扣留上下文尚不完整的内容。PII 策略需要完整输出流时，实时文本
+可能会等任务结束后再发布。
+
+See [approved credential and SSH operations](SECURITY.md#shell-credential-and-ssh-access--shell-凭据与-ssh-访问).
 
 ## Lifecycle — per-session workspace
 
@@ -1007,9 +1040,9 @@ audits a slightly larger suspicious set; it never reasons about model intent.
 - **Wiring:** implemented as a `SandboxBeforeHook` (sibling of
   `RateLimitHook`) and installed by `build_sandbox` *first* in the hook
   chain, so a blocked command is refused before consuming rate-limit budget
-  or reaching the driver. **Zero changes to the `execute` pipeline** — it
-  reuses the existing `hooks.run_before()` → `Deny` path, which the
-  workspace already maps to `SandboxError::Other`.
+  or reaching the driver. The workspace returns `SandboxError::CapabilityDenied`
+  for a denial. A confirmation runs after workspace containment is established
+  and before dispatch. The normal pre-dispatch path checks still apply.
 - **Ruleset** (`rules.rs`): `Block` = fork bomb, `rm --no-preserve-root`,
   `rm -rf /` / `rm -rf /*` (bare-root wipe — catches the busybox/Alpine and
   GNU-glob shapes `rm_no_preserve_root` misses), `dd of=/dev/<disk>`,

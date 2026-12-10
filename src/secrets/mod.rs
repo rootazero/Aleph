@@ -7,6 +7,8 @@ pub mod crypto;
 pub mod injection;
 pub mod leak_detector;
 pub mod placeholder;
+pub mod shell_access;
+pub(crate) mod ssh_config;
 pub mod types;
 pub mod vault;
 pub mod vault_resolver;

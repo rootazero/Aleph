@@ -25,7 +25,7 @@ pub mod workspace_fd;
 pub use framing::{read_frame, write_frame, MAX_PAYLOAD_BYTES};
 
 pub const PROVIDER_ID: &str = "aleph-sandbox-provider";
-pub const PROTOCOL_VERSION: u16 = 1;
+pub const PROTOCOL_VERSION: u16 = 2;
 pub const OBSERVATIONS_ENV: &str = "ALEPH_SANDBOX_OBSERVATIONS";
 pub const MAX_STREAM_BYTES: usize = 64 * 1024;
 pub const QUEUE_FRAMES: usize = 16;

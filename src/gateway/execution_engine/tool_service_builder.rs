@@ -70,6 +70,11 @@ pub fn set_config_approval_requester(requester: Arc<crate::approval::OperatorApp
     let _ = CONFIG_APPROVAL_REQUESTER.install(requester);
 }
 
+pub(crate) fn operator_approval_requester(
+) -> Option<&'static crate::approval::OperatorApprovalRequester> {
+    CONFIG_APPROVAL_REQUESTER.get().map(Arc::as_ref)
+}
+
 /// The handle above, type-erased for the roster — see
 /// [`crate::spend::global_ledger_slot`] for why this shape.
 pub(crate) const fn config_approval_requester_slot() -> &'static dyn SlotStatus {

@@ -1,4 +1,11 @@
-use std::{collections::HashMap, fs::File, io, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    fs::File,
+    io,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 use aleph_sandbox_provider_ipc::{
     queue::{outbound, Outbound},
@@ -54,7 +61,7 @@ where
     .await?;
     let Some(SandboxRequest::Configure {
         generation: configured,
-        config,
+        mut config,
     }) = read_frame(&mut reader).await?
     else {
         return Err(invalid("provider requires configuration before execution"));
@@ -62,7 +69,11 @@ where
     if configured != generation {
         return Err(invalid("configuration generation mismatch"));
     }
+    if cfg!(target_os = "windows") && !config.protected_read_paths.is_empty() {
+        config.windows.require_app_container = true;
+    }
     let driver = create_platform_driver(&config);
+    let config = Arc::new(config);
     let native = observations.map(|_| NativePreflight {
         platform: driver.platform().into(),
         modes: modes
@@ -187,8 +198,10 @@ where
                     },
                 );
                 let driver = driver.clone();
+                let config = config.clone();
                 running.spawn(async move {
-                    let terminal = run_job(driver, *plan, workspace, stdin, output, control).await;
+                    let terminal =
+                        run_job(driver, config, *plan, workspace, stdin, output, control).await;
                     (id, terminal)
                 });
             }
@@ -344,20 +357,25 @@ type PendingTerminal = (mpsc::OwnedPermit<SandboxEvent>, SandboxEvent);
 
 async fn run_job(
     driver: Arc<dyn OsSandboxDriverTrait>,
+    config: Arc<aleph_sandbox_provider_ipc::config::NativeSandboxConfig>,
     plan: ExecutionPlan,
     workspace: io::Result<Option<File>>,
     mut stdin: mpsc::Receiver<Option<StreamChunk>>,
     output: Output,
     control: Arc<ShellLifecycle>,
 ) -> io::Result<Option<PendingTerminal>> {
+    #[cfg(target_os = "macos")]
+    let _ = config;
     let result = async {
         let workspace = workspace.map_err(|error| SandboxError::CapabilityDenied { reason: error.to_string() })?;
+        #[cfg(not(target_os = "macos"))]
+        check_protected_read_roots(&plan, &config, driver.platform())?;
         validate(&plan, driver.as_ref())?;
-        let profile = driver.profile_for(&plan.capabilities, &plan.root.policy_root)?;
         let remaining = control.remaining(plan.timeout);
         let deadline = Instant::now() + remaining;
         if remaining.is_zero() { return Err(timeout_before_spawn(plan.timeout)); }
         if plan.mode == ExecutionMode::Managed {
+            let profile = driver.profile_for(&plan.capabilities, &plan.root.policy_root)?;
             return run_managed(driver.as_ref(), &plan, &profile, &mut stdin, &output, &control).await;
         }
         let input = if plan.stdin == StdinMode::Credited {
@@ -369,9 +387,14 @@ async fn run_job(
                 }
             }
         } else { None };
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() { return Err(timeout_before_spawn(plan.timeout)); }
         let execute = async {
+            #[cfg(not(target_os = "macos"))]
+            if plan.stdin == StdinMode::Credited {
+                check_protected_read_roots(&plan, &config, driver.platform())?;
+            }
+            let profile = driver.profile_for(&plan.capabilities, &plan.root.policy_root)?;
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() { return Err(timeout_before_spawn(plan.timeout)); }
             #[cfg(target_os = "linux")]
             if let Some(workspace) = &workspace {
                 use aleph_sandbox_provider_ipc::workspace_fd::WorkspaceIdentity;
@@ -415,6 +438,63 @@ async fn run_job(
         plan.mode == ExecutionMode::Managed,
     )
     .await
+}
+
+// Seatbelt represents protected locations as explicit denies in its launch profile.
+#[cfg(not(target_os = "macos"))]
+fn check_protected_read_roots(
+    plan: &ExecutionPlan,
+    config: &aleph_sandbox_provider_ipc::config::NativeSandboxConfig,
+    platform: &'static str,
+) -> Result<(), SandboxError> {
+    use crate::sandbox::protected_paths::{normalize_read_path, read_paths_overlap};
+
+    if config.protected_read_paths.is_empty() {
+        return Ok(());
+    }
+    let unsupported = || SandboxError::UnsupportedPolicy {
+        platform,
+        feature: "protected_read_paths".into(),
+        reason: "read grants overlap a protected location or could not be verified".into(),
+    };
+    if cfg!(target_os = "windows") && !config.windows.use_app_container {
+        return Err(SandboxError::UnsupportedPolicy {
+            platform,
+            feature: "protected_read_paths".into(),
+            reason: "protected reads require AppContainer".into(),
+        });
+    }
+    let protected = config
+        .protected_read_paths
+        .iter()
+        .map(|path| normalize_read_path(path).ok_or_else(&unsupported))
+        .collect::<Result<Vec<_>, _>>()?;
+    let roots = [&plan.root.policy_root, &plan.root.cwd]
+        .into_iter()
+        .chain(&plan.capabilities.fs_read)
+        .chain(&plan.capabilities.fs_write)
+        .map(PathBuf::as_path);
+    #[cfg(target_os = "linux")]
+    let roots = roots.chain(
+        aleph_sandbox_provider_ipc::platform::LINUX_PLATFORM_DEFAULT_READ_ROOTS
+            .iter()
+            .filter(|_| config.linux.include_platform_defaults)
+            .map(Path::new),
+    );
+    for root in roots {
+        let resolved = normalize_read_path(root).ok_or_else(&unsupported)?;
+        if config
+            .protected_read_paths
+            .iter()
+            .zip(&protected)
+            .any(|(path, canonical)| {
+                read_paths_overlap(root, path) || read_paths_overlap(&resolved, canonical)
+            })
+        {
+            return Err(unsupported());
+        }
+    }
+    Ok(())
 }
 
 fn validate(plan: &ExecutionPlan, driver: &dyn OsSandboxDriverTrait) -> Result<(), SandboxError> {

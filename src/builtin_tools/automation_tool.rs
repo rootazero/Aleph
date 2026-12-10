@@ -1,7 +1,7 @@
 //! Automation tool — scripting (`AppleScript`, JXA, Shell) and Shortcuts.
 //!
-//! Delegates to `DesktopPlatform::automation()` (`AutomationCapability`).
-//! When the capability is absent, all operations return a friendly message.
+//! Routes Shell and PowerShell through the Core sandbox. Desktop scripting and
+//! Shortcuts use the platform automation capability.
 
 use crate::sync_primitives::Arc;
 
@@ -15,11 +15,14 @@ use crate::approval::{ActionRequest, ActionType, ApprovalDecision, ApprovalPolic
 use crate::error::Result;
 use crate::tools::AlephTool;
 
+use super::bash_exec::{AutomationExecution, BashExecTool};
+use super::code_exec::AutomationShell;
 /// Automation tool — gives the AI agent access to scripting and Shortcuts.
 #[derive(Clone)]
 pub struct AutomationTool {
     platform: Arc<dyn aleph_desktop::DesktopPlatform>,
     approval_policy: Option<Arc<dyn ApprovalPolicy>>,
+    shell: Option<BashExecTool>,
 }
 
 impl AutomationTool {
@@ -27,18 +30,78 @@ impl AutomationTool {
         Self {
             platform,
             approval_policy: None,
+            shell: None,
         }
+    }
+
+    pub(crate) fn with_shell(mut self, shell: BashExecTool) -> Self {
+        self.shell = Some(shell);
+        self
     }
 
     /// Attach an approval policy to gate code-executing actions.
     ///
-    /// `run_script` (AppleScript/JXA/shell/PowerShell) and `run_shortcut` are
-    /// arbitrary code execution on the host and are checked against the
-    /// `DesktopAutomation` action type before execution. Read-only
-    /// `list_shortcuts` is always allowed.
+    /// Shell also goes through the workspace sandbox for the active session.
     pub fn with_approval_policy(mut self, policy: Arc<dyn ApprovalPolicy>) -> Self {
         self.approval_policy = Some(policy);
         self
+    }
+
+    async fn run_shell(
+        &self,
+        args: AutomationArgs,
+        shell: AutomationShell,
+    ) -> Result<AutomationOutput> {
+        let Some(script) = args.script else {
+            return Ok(AutomationOutput::failed(
+                "Automation shell requires a script",
+            ));
+        };
+        let background = args.action == "run_background";
+        let language = match shell {
+            AutomationShell::Shell => "shell",
+            AutomationShell::PowerShell => "powershell",
+        };
+        let display = format!("{language} script");
+        let target = serde_json::json!({
+            "action": args.action, "language": language, "script": script, "log": args.log,
+        });
+        if let Some(denial) = self
+            .check_approval(&args.action, target.to_string(), display)
+            .await
+        {
+            return Ok(denial);
+        }
+        let Some(tool) = self.shell.as_ref() else {
+            return Ok(AutomationOutput::failed(
+                "Automation shell sandbox is unavailable",
+            ));
+        };
+        Ok(
+            match tool
+                .launch_automation(shell, script, background, args.log.map(Into::into))
+                .await?
+            {
+                AutomationExecution::Finished(output) => AutomationOutput {
+                    success: output.success,
+                    data: Some(serde_json::json!({
+                        "output": output.stdout,
+                        "stderr": output.stderr,
+                        "exit_code": output.exit_code,
+                    })),
+                    message: None,
+                },
+                AutomationExecution::Started { id, pid, log_path } => AutomationOutput {
+                    success: true,
+                    data: Some(
+                        serde_json::json!({ "process_id": id, "pid": pid, "log_path": log_path }),
+                    ),
+                    message: Some(
+                        "Read or stop this job with the bash tool in this session.".into(),
+                    ),
+                },
+            },
+        )
     }
 
     /// Check the approval policy for a code-executing action.
@@ -92,18 +155,12 @@ impl AutomationTool {
 /// Arguments for the automation tool.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct AutomationArgs {
-    /// Action to perform: "`run_script`", "`run_background`", "`list_shortcuts`",
-    /// "`run_shortcut`".
-    ///
-    /// "`run_background`" spawns the script detached and returns immediately with
-    /// its pid and log path, instead of blocking until it exits — use it for
-    /// anything long-lived (a dev server, a watcher). It takes the same `script`
-    /// and `language` as "`run_script`", plus an optional `log`.
+    /// `run_script`, `run_background`, `list_shortcuts`, or `run_shortcut`.
     pub action: String,
-    /// Script source code (required for `run_script`).
+    /// Script for `run_script` or `run_background`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub script: Option<String>,
-    /// Script language: "applescript", "javascript"/"jxa", "shell"/"bash" (for `run_script`).
+    /// `applescript`, `javascript`/`jxa`, `shell`/`bash`, or `powershell`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
     /// Shortcut name (required for `run_shortcut`).
@@ -112,8 +169,7 @@ pub struct AutomationArgs {
     /// Optional input text for `run_shortcut`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub input: Option<String>,
-    /// Log file path for `run_background` (captures stdout+stderr). Optional —
-    /// defaults to a temp file whose path is returned in the result.
+    /// Background log path. Shell requires a new workspace file or returns a job ID alone.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub log: Option<String>,
 }
@@ -141,6 +197,16 @@ pub struct AutomationOutput {
     pub message: Option<String>,
 }
 
+impl AutomationOutput {
+    fn failed(message: impl Into<String>) -> Self {
+        Self {
+            success: false,
+            data: None,
+            message: Some(message.into()),
+        }
+    }
+}
+
 /// Parse a language string into `ScriptLanguage`.
 fn parse_script_language(lang: &str) -> Option<ScriptLanguage> {
     match lang.to_lowercase().as_str() {
@@ -159,15 +225,14 @@ impl AlephTool for AutomationTool {
 
 Actions:
 - run_script: Execute a script that TERMINATES and return its output. Required: script, language. Languages: "applescript", "javascript"/"jxa", "shell"/"bash", "powershell". Bounded by a 120s timeout — do NOT use it for servers or watchers (they never exit and will be killed); use run_background for those.
-- run_background: Launch a LONG-RUNNING process (dev server, file watcher, daemon) detached and return immediately with its PID. Required: script, language. Optional: log (path to capture stdout+stderr; defaults to a temp file, returned in the result). Use this to start a local server, then open the URL.
+- run_background: Start a background script. Shell and PowerShell report a PID and a process_id for same-session bash wait, read or kill. Desktop scripts report a PID and log path.
 - list_shortcuts: List available Shortcuts / automation workflows
 - run_shortcut: Run a Shortcut by name. Required: name. Optional: input
 
 Examples:
 {"action":"run_script","language":"applescript","script":"tell application \"Finder\" to get name of every window"}
 {"action":"run_script","language":"shell","script":"ls -la ~/Desktop"}
-{"action":"run_background","language":"shell","script":"cd /path/to/app && npm run dev","log":"/tmp/devserver.log"}
-{"action":"run_script","language":"shell","script":"open http://localhost:5173"}
+{"action":"run_background","language":"shell","script":"cargo build"}
 {"action":"list_shortcuts"}
 {"action":"run_shortcut","name":"My Workflow","input":"hello"}"#;
 
@@ -175,6 +240,16 @@ Examples:
     type Output = AutomationOutput;
 
     async fn call(&self, args: Self::Args) -> Result<Self::Output> {
+        if matches!(args.action.as_str(), "run_script" | "run_background") {
+            let shell = match args.language.as_deref().and_then(parse_script_language) {
+                Some(ScriptLanguage::Shell) => Some(AutomationShell::Shell),
+                Some(ScriptLanguage::PowerShell) => Some(AutomationShell::PowerShell),
+                _ => None,
+            };
+            if let Some(shell) = shell {
+                return self.run_shell(args, shell).await;
+            }
+        }
         let auto = match self.platform.automation() {
             Some(a) => a,
             None => {
@@ -498,6 +573,128 @@ mod tests {
             }],
         });
         Arc::new(policy)
+    }
+
+    #[tokio::test]
+    async fn approved_foreground_shell_uses_the_session_sandbox() {
+        use crate::sandbox::{context::SESSION_ID, test_util::MockSandbox, SandboxOutput};
+
+        let (tool, capture) = tool_with_capture();
+        let sandbox = MockSandbox::new(SandboxOutput {
+            stdout: b"sandbox fixture\n".to_vec(),
+            exit_code: Some(0),
+            ..Default::default()
+        });
+        let tool = tool.with_shell(BashExecTool::new().with_sandbox(sandbox.clone()));
+        let session = crate::routing::session_key::SessionKey::ephemeral("automation-shell");
+        let output = SESSION_ID
+            .scope(
+                session.clone(),
+                tool.call(AutomationArgs {
+                    action: "run_script".into(),
+                    script: Some("echo sandbox fixture".into()),
+                    language: Some("shell".into()),
+                    name: None,
+                    input: None,
+                    log: None,
+                }),
+            )
+            .await
+            .unwrap();
+        assert!(output.success);
+        assert_eq!(output.data.unwrap()["output"], "sandbox fixture\n");
+        let calls = sandbox.calls.lock().await;
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].session_id, session);
+        assert_eq!(capture.captured.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn background_shell_returns_the_provider_pid_and_a_same_session_job() {
+        use crate::sandbox::{
+            context::{current_live_tail, SESSION_ID},
+            shell_lifecycle::ShellLifecycle,
+            Sandbox, SandboxCommand, SandboxError, SandboxOutput,
+        };
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct StartupSandbox {
+            launches: AtomicUsize,
+        }
+
+        #[async_trait]
+        impl Sandbox for StartupSandbox {
+            async fn execute(
+                &self,
+                command: SandboxCommand,
+            ) -> std::result::Result<SandboxOutput, SandboxError> {
+                assert_eq!(command.timeout, Some(std::time::Duration::from_secs(120)));
+                if self.launches.fetch_add(1, Ordering::SeqCst) == 0 {
+                    current_live_tail()
+                        .expect("sandbox live tail")
+                        .set_child_pid(4_321);
+                }
+                Ok(SandboxOutput {
+                    stdout: b"completed automation fixture\n".to_vec(),
+                    exit_code: Some(0),
+                    ..Default::default()
+                })
+            }
+
+            async fn execute_controlled(
+                &self,
+                command: SandboxCommand,
+                _: &ShellLifecycle,
+            ) -> std::result::Result<SandboxOutput, SandboxError> {
+                self.execute(command).await
+            }
+        }
+
+        let (tool, _) = tool_with_capture();
+        let sandbox = Arc::new(StartupSandbox {
+            launches: AtomicUsize::new(0),
+        });
+        let bash = BashExecTool::new().with_sandbox(sandbox.clone());
+        let tool = tool.with_shell(bash.clone());
+        let args = AutomationArgs {
+            action: "run_background".into(),
+            script: Some("echo completed automation fixture".into()),
+            language: Some("bash".into()),
+            name: None,
+            input: None,
+            log: None,
+        };
+        let unsupported = tool.call(args.clone()).await.unwrap();
+        assert!(!unsupported.success);
+        assert_eq!(sandbox.launches.load(Ordering::SeqCst), 0);
+
+        let session = crate::routing::session_key::SessionKey::ephemeral("automation-background");
+        SESSION_ID
+            .scope(session, async {
+                let started = tool.call(args.clone()).await.unwrap();
+                assert!(started.success);
+                let data = started.data.unwrap();
+                assert_eq!(data["pid"], 4_321);
+                assert!(data["log_path"].is_null());
+                let done = bash
+                    .call_json(serde_json::json!({
+                        "process_action": "wait", "process_id": data["process_id"], "timeout": 1,
+                    }))
+                    .await
+                    .unwrap();
+                assert_eq!(done["stdout"], "completed automation fixture\n");
+
+                let failed = tool.call(args).await.unwrap();
+                assert!(!failed.success);
+                let failure = failed.data.unwrap();
+                assert!(failure["process_id"].is_null());
+                assert_eq!(
+                    failure["stderr"],
+                    "Automation background command ended without a provider PID"
+                );
+            })
+            .await;
+        assert_eq!(sandbox.launches.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test]

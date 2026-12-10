@@ -187,6 +187,7 @@ impl SandboxProvider {
                 linux: config.linux,
                 windows: config.windows,
                 deny_read_globs: config.deny_read_globs,
+                protected_read_paths: crate::builtin_tools::file_ops::protected_read_paths(),
                 allow_unix_sockets: config.allow_unix_sockets,
                 dangerously_allow_all_unix_sockets: config.dangerously_allow_all_unix_sockets,
                 allow_local_binding: config.allow_local_binding,

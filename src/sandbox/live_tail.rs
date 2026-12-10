@@ -225,6 +225,7 @@ pub struct LiveTail {
     stderr: Mutex<Ring>,
     child: Mutex<ChildSlot>,
     activity: Mutex<(u64, Option<std::time::Instant>)>,
+    child_ready: tokio::sync::Notify,
     check_before_eviction: bool,
 }
 
@@ -252,6 +253,7 @@ impl LiveTail {
             stderr: Mutex::new(Ring::new(cap)),
             check_before_eviction: false,
             activity: Mutex::new((0, None)),
+            child_ready: tokio::sync::Notify::new(),
             child: Mutex::new(ChildSlot {
                 pid: None,
                 hook: None,
@@ -272,6 +274,7 @@ impl LiveTail {
             slot.pid = Some(pid);
             slot.hook.take()
         };
+        self.child_ready.notify_one();
         // Outside the slot lock: the hook does a file write.
         if let Some(hook) = hook {
             hook(pid);
@@ -298,6 +301,13 @@ impl LiveTail {
     #[must_use]
     pub fn child_pid(&self) -> Option<u32> {
         self.child.lock().unwrap_or_else(|e| e.into_inner()).pid
+    }
+
+    /// Wait for the provider to report a child. The log supervisor has one waiter.
+    pub(crate) async fn wait_for_child_pid(&self) {
+        if self.child_pid().is_none() {
+            self.child_ready.notified().await;
+        }
     }
 
     /// Tee one freshly-read chunk into the ring for `stream`.

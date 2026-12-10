@@ -38,7 +38,7 @@ use crate::builtin_tools::error::ToolError;
 /// `file_read`, `file_ops search` and `file_ops stats` read the same file in
 /// plain text — with nothing anywhere telling the operator the floor was
 /// half-applied.
-pub fn get_denied_paths() -> Vec<DeniedPath> {
+fn credential_denied_paths() -> Vec<DeniedPath> {
     let mut denied_paths: Vec<DeniedPath> = [
         // SSH / PGP / AWS — the original Unix credential directories.
         "~/.ssh",
@@ -129,6 +129,32 @@ pub fn get_denied_paths() -> Vec<DeniedPath> {
         }
     }
 
+    #[cfg(target_os = "windows")]
+    {
+        denied_paths.extend(
+            [
+                "%APPDATA%\\Microsoft\\Credentials",
+                "%LOCALAPPDATA%\\Microsoft\\Credentials",
+            ]
+            .map(DeniedPath::template),
+        );
+    }
+    denied_paths
+}
+
+/// Fixed credential locations shared by File Ops and the native sandbox.
+/// Operator globs remain a separate provider setting.
+pub(crate) fn protected_read_paths() -> Vec<PathBuf> {
+    credential_denied_paths()
+        .iter()
+        .map(|entry| PathBuf::from(denied_entry_key(entry.as_str(), entry.kind).as_ref()))
+        .collect()
+}
+
+/// Return credential locations, privileged host paths, and operator globs.
+pub fn get_denied_paths() -> Vec<DeniedPath> {
+    let mut denied_paths = credential_denied_paths();
+
     // Add Unix-specific paths. Beyond the classic credential files, deny the
     // privilege-escalation / persistence surfaces an agent's file tools must
     // never read or clobber — writing any of these is a host-takeover vector
@@ -155,21 +181,9 @@ pub fn get_denied_paths() -> Vec<DeniedPath> {
         );
     }
 
-    // Add Windows-specific sensitive paths. The `%APPDATA%` / `%LOCALAPPDATA%`
-    // entries are templates: each is expanded once, when it is compiled
-    // (`denied_entry_key` → `expand_denied_entry`) — without that they never
-    // fire (a canonical path never literally contains `%APPDATA%`).
+    // Privileged Windows system registry files.
     #[cfg(target_os = "windows")]
-    {
-        denied_paths.extend(
-            [
-                "%APPDATA%\\Microsoft\\Credentials",
-                "%LOCALAPPDATA%\\Microsoft\\Credentials",
-            ]
-            .map(DeniedPath::template),
-        );
-        denied_paths.push(DeniedPath::literal("C:\\Windows\\System32\\config"));
-    }
+    denied_paths.push(DeniedPath::literal("C:\\Windows\\System32\\config"));
 
     // The operator's `[sandbox] deny_read_globs` floor. Appended last so a
     // reader of this function sees the fixed credential set first and the
@@ -770,42 +784,7 @@ pub fn contains_denied_descendant(
 /// would need a decomposable letter the entry does not have), and Windows 8.3
 /// short names (`SHELL-~1.JSO`), which only exist for files that exist — and
 /// an existing file is canonicalized to its long name before it gets here.
-fn names_within(path: &Path, prefix: &Path) -> bool {
-    if !cfg!(any(target_os = "macos", windows)) {
-        return path.starts_with(prefix);
-    }
-    let mut names = path.components();
-    prefix
-        .components()
-        .all(|want| names.next().is_some_and(|got| same_name(got, want)))
-}
-
-/// Whether two path components name the same thing on a case-insensitive
-/// file system ([`names_within`]).
-fn same_name(a: std::path::Component<'_>, b: std::path::Component<'_>) -> bool {
-    use std::path::Component;
-    match (a, b) {
-        (Component::Normal(a), Component::Normal(b)) => fold_name(a) == fold_name(b),
-        (Component::Prefix(a), Component::Prefix(b)) => {
-            fold_name(a.as_os_str()) == fold_name(b.as_os_str())
-        }
-        _ => a == b,
-    }
-}
-
-/// A name as a case-insensitive file system compares it: upper- then
-/// lower-cased, so letters whose simple lower case is not their fold still
-/// meet (`ſ` → `S` → `s`, the Kelvin sign `K` → `k`). On Windows, also
-/// without the trailing dots and spaces Win32 strips from a name
-/// (`shell-hooks-allowlist.json.` opens `shell-hooks-allowlist.json`).
-fn fold_name(name: &std::ffi::OsStr) -> String {
-    let folded = name.to_string_lossy().to_uppercase().to_lowercase();
-    if cfg!(windows) {
-        folded.trim_end_matches(['.', ' ']).to_string()
-    } else {
-        folded
-    }
-}
+use crate::sandbox::protected_paths::names_within;
 
 /// Whether `canonical` is a Linux `/proc/<pid>/…` pseudo-file that leaks another
 /// process's secrets (environment, memory, mappings). These are not covered by

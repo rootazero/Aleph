@@ -14,34 +14,27 @@ pub mod common;
 pub fn create_platform_driver(
     config: &crate::sandbox::config::NativeSandboxConfig,
 ) -> Arc<dyn crate::sandbox::driver::OsSandboxDriverTrait> {
-    create_platform_driver_with_config(
-        &config.linux,
-        &config.windows,
-        &config.deny_read_globs,
-        &config.allow_unix_sockets,
-        config.dangerously_allow_all_unix_sockets,
-        config.allow_local_binding,
-    )
-}
-
-#[must_use]
-pub fn create_platform_driver_with_config(
-    linux_config: &crate::sandbox::config::LinuxSandboxConfig,
-    windows_config: &crate::sandbox::config::WindowsSandboxConfig,
-    deny_read_globs: &[String],
-    allow_unix_sockets: &[std::path::PathBuf],
-    dangerously_allow_all_unix_sockets: bool,
-    allow_local_binding: bool,
-) -> Arc<dyn crate::sandbox::driver::OsSandboxDriverTrait> {
+    let crate::sandbox::config::NativeSandboxConfig {
+        linux: linux_config,
+        windows: windows_config,
+        deny_read_globs,
+        protected_read_paths,
+        allow_unix_sockets,
+        dangerously_allow_all_unix_sockets,
+        allow_local_binding,
+    } = config;
+    #[cfg(not(target_os = "macos"))]
+    let _ = protected_read_paths;
     #[cfg(target_os = "macos")]
     {
         use macos::seatbelt::{SeatbeltDriver, SeatbeltOptions};
         let _ = (linux_config, windows_config);
         Arc::new(SeatbeltDriver::with_options(SeatbeltOptions {
-            deny_read_globs: deny_read_globs.to_vec(),
-            allow_unix_sockets: allow_unix_sockets.to_vec(),
-            dangerously_allow_all_unix_sockets,
-            allow_local_binding,
+            deny_read_globs: deny_read_globs.clone(),
+            protected_read_paths: protected_read_paths.clone(),
+            allow_unix_sockets: allow_unix_sockets.clone(),
+            dangerously_allow_all_unix_sockets: *dangerously_allow_all_unix_sockets,
+            allow_local_binding: *allow_local_binding,
         }))
     }
     #[cfg(target_os = "linux")]

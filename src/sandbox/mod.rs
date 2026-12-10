@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 
+pub mod automation_log;
 pub mod capabilities;
 pub mod command;
 pub mod command_policy;
@@ -67,6 +68,16 @@ pub use worktree::{WorktreeError, WorktreeHandle};
 #[async_trait]
 pub trait Sandbox: Send + Sync + 'static {
     async fn execute(&self, command: SandboxCommand) -> Result<SandboxOutput, SandboxError>;
+
+    /// Reserve a new explicit automation log in the current authorized workspace.
+    async fn open_automation_log(
+        &self,
+        _path: std::path::PathBuf,
+    ) -> Result<automation_log::AutomationLog, SandboxError> {
+        Err(SandboxError::CapabilityDenied {
+            reason: "secure automation logs are unavailable in this sandbox".into(),
+        })
+    }
 
     /// A sandbox must opt in rather than silently ignore a cancellation contract.
     async fn execute_controlled(

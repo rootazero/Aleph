@@ -456,6 +456,11 @@ impl PiiEngine {
         self.filter_with_config(text, &self.config)
     }
 
+    /// Custom and built-in expressions may span lines in an output stream.
+    pub(crate) fn requires_whole_output(&self) -> bool {
+        self.config.pii_filtering
+    }
+
     /// Filter PII from text, applying platform-specific overrides if provided.
     #[must_use]
     pub fn filter_with_platform(&self, text: &str, platform: Option<&str>) -> FilterResult {

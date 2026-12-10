@@ -417,13 +417,15 @@ const RESTRICTED_NETWORK_POLICY: &str = r#"
 
 /// Boot-time tuning for the seatbelt driver. Mirrors Linux's
 /// `LinuxSandboxOptions`: sourced from `SandboxConfig` in
-/// [`crate::sandbox::platforms::create_platform_driver_with_config`].
+/// [`crate::sandbox::platforms::create_platform_driver`].
 #[derive(Debug, Clone, Default)]
 pub struct SeatbeltOptions {
     /// Git-style glob patterns denied read (and unlink) inside every
     /// sandboxed command — a security floor over the per-command FS policy.
     /// See [`crate::sandbox::deny_globs`].
     pub deny_read_globs: Vec<String>,
+    /// Fixed credential locations denied even under built-in readable roots.
+    pub protected_read_paths: Vec<std::path::PathBuf>,
 
     /// Absolute Unix-domain socket paths a sandboxed command may bind /
     /// connect even under a restricted (or `None`) network policy. A
@@ -602,6 +604,7 @@ impl SeatbeltDriver {
         // the FS allow rules so last-match-wins makes the denies authoritative
         // over any readable/writable root the policy granted above.
         self.add_deny_read_globs(&mut profile);
+        self.add_protected_read_paths(&mut profile)?;
 
         // Network policy
         self.add_network_policy(&mut profile, &policy.network)?;
@@ -828,6 +831,30 @@ impl SeatbeltDriver {
             profile.push_str(&format!("(deny file-read* (regex #\"{regex}\"))\n"));
             profile.push_str(&format!("(deny file-write-unlink (regex #\"{regex}\"))\n"));
         }
+    }
+
+    fn add_protected_read_paths(&self, profile: &mut String) -> Result<(), SandboxError> {
+        use crate::sandbox::protected_paths::normalize_read_path;
+
+        let unsupported = || SandboxError::UnsupportedPolicy {
+            platform: "macos/seatbelt",
+            feature: "protected_read_paths".into(),
+            reason: "could not represent a protected location in the Seatbelt profile".into(),
+        };
+        for path in &self.options.protected_read_paths {
+            let resolved = normalize_read_path(path).ok_or_else(&unsupported)?;
+            for path in [path.as_path(), resolved.as_path()] {
+                let spelling = path.to_str().ok_or_else(&unsupported)?;
+                if spelling.chars().any(char::is_control) {
+                    return Err(unsupported());
+                }
+                let escaped = escape_sbpl(spelling);
+                profile.push_str(&format!(
+                    "(deny file-read* file-write* file-test-existence (literal \"{escaped}\") (subpath \"{escaped}\"))\n"
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Re-allow `AF_UNIX` local-IPC sockets that the network denies above
@@ -1491,7 +1518,7 @@ mod tests {
         assert!(profile.find("(deny network*)").unwrap() < profile.find(bind).unwrap());
         assert!(profile.contains(inbound));
         assert!(!profile.contains("local-binding capability"));
-        assert!(!profile.contains("(allow network-outbound"));
+        assert!(!profile.contains("(allow network-outbound (remote ip"));
 
         policy.network = NetworkPolicy::LoopbackPorts(vec![0]);
         assert!(driver.generate_profile(&policy, cwd).is_err());

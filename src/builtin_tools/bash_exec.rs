@@ -19,7 +19,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::code_exec::{
-    clamp_foreground_timeout, CodeExecArgs, CodeExecOutput, CodeExecTool, Language,
+    clamp_foreground_timeout, AutomationShell, CodeExecArgs, CodeExecOutput, CodeExecTool, Language,
 };
 use super::partial_output::{self, PartialView};
 use super::process_completion;
@@ -65,11 +65,10 @@ pub(crate) const WAIT_MAX_TIMEOUT_SECS: u64 = 170;
 /// Arguments for bash execution tool
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 pub struct BashExecArgs {
-    /// The bash command to execute. Optional only when `process_action` is set
-    /// (poll/kill/list don't run a command).
+    /// Command to run. Omit when managing a job.
     #[serde(default)]
     pub cmd: String,
-    /// Working directory (optional, defaults to session workspace root)
+    /// Working directory. Defaults to the session workspace.
     #[serde(default)]
     pub working_dir: Option<String>,
     // The wire name is `timeout` — the spelling the description teaches —
@@ -83,47 +82,39 @@ pub struct BashExecArgs {
     // on every request. This rationale is for the maintainer of this file,
     // not for the model — the model needs the field NAME, which the rename
     // below provides, and nothing about serde aliases.
-    /// Timeout in seconds (optional, defaults to 60).
+    /// Timeout in seconds. Defaults to 60 in the foreground.
     #[serde(default, alias = "timeout")]
     #[schemars(rename = "timeout")]
     pub timeout_seconds: Option<u64>,
-    /// Request elevated network access for this call (sandbox approval-gated).
+    /// Request approval to use the network.
     #[serde(default)]
     pub allow_network: bool,
-    /// No-op: a shell already forks. (Real escalation on code_exec py/js.)
+    /// Legacy compatibility field.
     #[serde(default)]
     pub allow_subprocess: bool,
-    /// Extra writable paths beyond the session workspace (sandbox approval-gated).
+    /// Additional paths to request write access to.
     #[serde(default)]
     pub extra_writable_paths: Vec<PathBuf>,
-    /// Run `cmd` in the background and return a `process_id` immediately instead
-    /// of blocking until it finishes. Poll/kill it later with `process_action`.
+    /// Start a background job and return its process ID.
     #[serde(default)]
     pub background: bool,
-    /// For a background launch, wake this conversation on exit and optional inactivity.
+    /// Wake the conversation on job exit or configured inactivity.
     #[serde(default)]
     pub monitor: Option<BashWakeupMonitor>,
-    /// Initial observation window in milliseconds (1–10000, launch only).
-    /// This does not change the command timeout.
+    /// Launch observation window (ms), independent of timeout.
     #[serde(default)]
     #[schemars(range(min = 1, max = 10000))]
     pub yield_ms: Option<u64>,
-    /// Manage a shell job instead of accepting `cmd`: `poll` for status,
-    /// `wait` up to `timeout`, `read` from a cursor, `kill` to request stop,
-    /// or `list` for this session. All except `list` require `process_id`.
+    /// `poll`, `wait`, `read`, `kill`, or `list` a session's jobs.
     #[serde(default)]
     pub process_action: Option<String>,
-    /// Target background process id for `poll`, `wait`, `read`, or `kill`.
+    /// Job ID. Required for every process action except `list`.
     #[serde(default)]
     pub process_id: Option<u64>,
-    /// Opaque continuation cursor returned by `read`. Omit to start from zero.
+    /// Continuation cursor from `read`. Omit to start from zero.
     #[serde(default)]
     pub cursor: Option<String>,
-    /// Optional natural-language reason for *why* an escalation
-    /// (`allow_network` / `allow_subprocess` / `extra_writable_paths`) is
-    /// needed. Forwarded to the human approver alongside the requested
-    /// capabilities. Ignored for non-escalating calls. codex `justification`
-    /// parity.
+    /// Reason shown to the approver when requesting escalation.
     #[serde(default)]
     pub justification: Option<String>,
 }
@@ -484,8 +475,11 @@ impl AlephTool for BashExecTool {
             } else {
                 clamp_foreground_timeout(code_exec_args.timeout_seconds)
             };
-            let id = match self.spawn_background(code_exec_args, args.monitor).await {
-                Ok(id) => id,
+            let id = match self
+                .spawn_background(code_exec_args, args.monitor, None, None)
+                .await
+            {
+                Ok((id, _)) => id,
                 Err(output) => return Ok(output),
             };
             let Some(window) = yield_window else {
@@ -520,13 +514,85 @@ impl AlephTool for BashExecTool {
     }
 }
 
+pub(super) enum AutomationExecution {
+    Finished(CodeExecOutput),
+    Started {
+        id: u64,
+        pid: Option<u32>,
+        log_path: Option<std::path::PathBuf>,
+    },
+}
+
 impl BashExecTool {
+    pub(super) async fn launch_automation(
+        &self,
+        shell: AutomationShell,
+        script: String,
+        background: bool,
+        log_path: Option<std::path::PathBuf>,
+    ) -> Result<AutomationExecution> {
+        if current_session().is_none() {
+            return Ok(AutomationExecution::Finished(error_output(
+                "Automation shell requires an active Aleph session",
+            )));
+        }
+        if background
+            && crate::sandbox::context::current_exec_workspace_binding()
+                .is_some_and(|workspace| workspace.is_owned_worktree())
+        {
+            return Ok(AutomationExecution::Finished(error_output(
+                "Automation background commands cannot outlive an owned worktree",
+            )));
+        }
+        let args = CodeExecArgs {
+            language: Language::Shell,
+            code: script,
+            working_dir: None,
+            timeout_seconds: Some(120),
+            allow_network: false,
+            allow_subprocess: false,
+            extra_writable_paths: Vec::new(),
+            justification: None,
+        };
+        if background {
+            let log = match log_path {
+                Some(path) => match self.inner.open_automation_log(path).await {
+                    Ok(log) => Some(log),
+                    Err(error) => {
+                        return Ok(AutomationExecution::Finished(error_output(
+                            error.to_string(),
+                        )))
+                    }
+                },
+                None => None,
+            };
+            let log_path = log.as_ref().map(|log| log.path().to_path_buf());
+            return Ok(
+                match self.spawn_background(args, None, Some(shell), log).await {
+                    Ok((id, pid)) => AutomationExecution::Started { id, pid, log_path },
+                    Err(output) => AutomationExecution::Finished(output),
+                },
+            );
+        }
+        if log_path.is_some() {
+            return Ok(AutomationExecution::Finished(error_output(
+                "Only background automation accepts a log path",
+            )));
+        }
+        self.inner
+            .call_automation(args, shell, None)
+            .await
+            .map(AutomationExecution::Finished)
+    }
+
     /// Reserve before launching so even a fast command settles the same row.
     async fn spawn_background(
         &self,
         code_exec_args: CodeExecArgs,
         monitor: Option<BashWakeupMonitor>,
-    ) -> std::result::Result<u64, CodeExecOutput> {
+        automation: Option<AutomationShell>,
+        mut log: Option<crate::sandbox::automation_log::AutomationLog>,
+    ) -> std::result::Result<(u64, Option<u32>), CodeExecOutput> {
         use crate::tools::turn_context::{
             current_originator, current_turn_context, with_originator, TURN_CONTEXT,
         };
@@ -537,7 +603,13 @@ impl BashExecTool {
         let identity = crate::approval::current_call_identity();
         let turn = current_turn_context();
         let originator = current_originator();
-        let command = code_exec_args.code.clone();
+        let command = crate::builtin_tools::partial_output::with_global_policy(|policy| {
+            crate::builtin_tools::partial_output::publish_bounded(
+                code_exec_args.code.as_bytes(),
+                false,
+                policy,
+            )
+        });
         let control = Arc::new(crate::sandbox::shell_lifecycle::ShellLifecycle::default());
         let id = match registry.reserve_shell(command.clone(), session_label(), control.clone()) {
             RegisterOutcome::Registered(id) => id,
@@ -563,11 +635,23 @@ impl BashExecTool {
         let live = Arc::new(LiveTail::for_shell());
         registry.attach_live(id, live.clone());
         let inner = self.inner.clone();
-        tokio::spawn(async move {
+        let child = live.clone();
+        let live_for_status = live.clone();
+        let launch_control = control.clone();
+        let mut job = tokio::spawn(async move {
             // Task locals do not cross tokio::spawn. These are for admission
             // of the original launch only, not authority for later calls.
             let launch = async {
-                let execute = inner.call_controlled(code_exec_args, &control);
+                let execute = async {
+                    match automation {
+                        Some(shell) => {
+                            inner
+                                .call_automation(code_exec_args, shell, Some(&control))
+                                .await
+                        }
+                        None => inner.call_controlled(code_exec_args, &control).await,
+                    }
+                };
                 let execute = async {
                     match sid.clone() {
                         Some(session) => SESSION_ID.scope(session, execute).await,
@@ -587,9 +671,20 @@ impl BashExecTool {
                 Some(turn) => TURN_CONTEXT.scope(turn, launch).await,
                 None => launch.await,
             };
-            let output = result.unwrap_or_else(|error| {
+            let mut output = result.unwrap_or_else(|error| {
                 error_output(format!("bash: background task error: {error}"))
             });
+            let unconfirmed = automation.is_some() && live_for_status.child_pid().is_none();
+            if unconfirmed && output.success {
+                output = error_output("Automation background command ended without a provider PID");
+            }
+            if let Some(log) = log.as_mut() {
+                if let Err(error) = log.write(&output.stdout, &output.stderr).await {
+                    output.advisory =
+                        Some(format!("Automation log write failed: {}", error.kind()));
+                }
+            }
+            let startup_error = unconfirmed.then(|| output.clone());
             let announcement = sid.as_ref().filter(|_| !monitored).map(|_| {
                 process_completion::completion_event(
                     id,
@@ -604,9 +699,26 @@ impl BashExecTool {
             {
                 process_completion::broadcast(&sid, event).await;
             }
+            startup_error
         });
         reservation.control = None;
-        Ok(id)
+        if automation.is_some() {
+            let started = tokio::select! {
+                biased;
+                _ = child.wait_for_child_pid() => true,
+                finished = &mut job => return match finished {
+                    Ok(Some(output)) => Err(output),
+                    Ok(None) => Ok((id, child.child_pid())),
+                    Err(_) => Err(error_output("Automation background supervisor stopped before launch")),
+                },
+                _ = tokio::time::sleep(Duration::from_secs(120)) => false,
+            };
+            if !started {
+                launch_control.request_cancel();
+                return Err(error_output("Automation background launch timed out"));
+            }
+        }
+        Ok((id, child.child_pid()))
     }
 }
 
@@ -1135,10 +1247,7 @@ fn running_payload(
             PartialView::Withheld => {
                 obj.insert(
                     "partial_withheld".into(),
-                    serde_json::json!(
-                        "Partial output withheld: block-class secret material was detected in \
-                         the output so far. Poll again later, or inspect the job's own log file."
-                    ),
+                    serde_json::json!(partial_output::WITHHELD_NOTE),
                 );
             }
         }

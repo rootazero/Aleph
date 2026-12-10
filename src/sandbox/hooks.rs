@@ -14,6 +14,8 @@ use crate::sandbox::command::SandboxCommand;
 pub enum SandboxHookResult {
     /// Allow execution to proceed.
     Allow,
+    /// Continue other checks, then obtain approval for this execution.
+    Confirm { reason: String },
     /// Veto execution with a reason message.
     Deny { reason: String },
 }
@@ -43,8 +45,7 @@ impl<'a> SandboxHookContext<'a> {
 }
 
 /// Hook executed before sandboxed tool execution.
-/// Returns `SandboxHookResult::Allow` to proceed or
-/// `SandboxHookResult::Deny { reason }` to block.
+/// Returns an admission decision. Denials take precedence over confirmation.
 #[async_trait]
 pub trait SandboxBeforeHook: Send + Sync + 'static {
     /// Called before sandboxed execution proceeds.
@@ -68,15 +69,23 @@ impl SandboxHooks {
         self
     }
 
-    /// Run all before hooks. Returns `SandboxHookResult::Deny` on first denial.
+    /// Continue past confirmations so a later denial can still veto execution.
     pub async fn run_before(&self, ctx: &SandboxHookContext<'_>) -> SandboxHookResult {
+        let mut reasons = Vec::new();
         for hook in &self.before {
-            let result = hook.before(SandboxHookContext::new(ctx.command)).await;
-            if !matches!(result, SandboxHookResult::Allow) {
-                return result;
+            match hook.before(SandboxHookContext::new(ctx.command)).await {
+                SandboxHookResult::Allow => {}
+                SandboxHookResult::Confirm { reason } => reasons.push(reason),
+                denied @ SandboxHookResult::Deny { .. } => return denied,
             }
         }
-        SandboxHookResult::Allow
+        if reasons.is_empty() {
+            SandboxHookResult::Allow
+        } else {
+            SandboxHookResult::Confirm {
+                reason: reasons.join(". "),
+            }
+        }
     }
 }
 

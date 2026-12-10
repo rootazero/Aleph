@@ -334,6 +334,9 @@ impl ToolRegistry for BuiltinToolRegistry {
             "automation" => {
                 Box::pin(async move { self.automation_tool.call_json(arguments).await })
             }
+            "shell_access" => {
+                Box::pin(async move { self.shell_access_tool.call_json(arguments).await })
+            }
             "permission" => {
                 Box::pin(async move { self.permission_tool.call_json(arguments).await })
             }

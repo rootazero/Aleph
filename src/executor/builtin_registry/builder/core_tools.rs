@@ -346,6 +346,14 @@ impl BuiltinToolRegistry {
             <AutomationTool as AlephTool>::MAX_RESULT_TOKENS,
             tool_schema::<crate::builtin_tools::automation_tool::AutomationArgs>("automation"),
         );
+        use crate::builtin_tools::shell_access::{ShellAccessArgs, ShellAccessTool};
+        reg(
+            tools,
+            ShellAccessTool::NAME,
+            ShellAccessTool::DESCRIPTION,
+            ShellAccessTool::MAX_RESULT_TOKENS,
+            tool_schema::<ShellAccessArgs>(ShellAccessTool::NAME),
+        );
         reg(
             tools,
             "permission",

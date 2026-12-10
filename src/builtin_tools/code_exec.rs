@@ -81,6 +81,21 @@ pub enum Language {
     Shell,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum AutomationShell {
+    Shell,
+    PowerShell,
+}
+
+impl AutomationShell {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Shell => "shell",
+            Self::PowerShell => "powershell",
+        }
+    }
+}
+
 /// The interpreter every shell / `bash` tool call is spawned under.
 ///
 /// Exposed so the prompt's environment envelope
@@ -267,6 +282,19 @@ pub struct CodeExecTool {
 }
 
 impl CodeExecTool {
+    pub(super) async fn open_automation_log(
+        &self,
+        path: std::path::PathBuf,
+    ) -> std::result::Result<crate::sandbox::automation_log::AutomationLog, SandboxError> {
+        let sandbox = self
+            .sandbox
+            .as_deref()
+            .ok_or_else(|| SandboxError::CapabilityDenied {
+                reason: "automation shell sandbox is unavailable".into(),
+            })?;
+        sandbox.open_automation_log(path).await
+    }
+
     /// Tool identifier
     pub const NAME: &'static str = "code_exec";
 
@@ -329,14 +357,28 @@ out.
         args: CodeExecArgs,
         lifecycle: &crate::sandbox::shell_lifecycle::ShellLifecycle,
     ) -> Result<CodeExecOutput> {
-        self.execute(args, Some(lifecycle)).await
+        self.execute(args, Some(lifecycle), None).await
+    }
+
+    pub(super) async fn call_automation(
+        &self,
+        args: CodeExecArgs,
+        shell: AutomationShell,
+        lifecycle: Option<&crate::sandbox::shell_lifecycle::ShellLifecycle>,
+    ) -> Result<CodeExecOutput> {
+        self.execute(args, lifecycle, Some(shell)).await
     }
 
     async fn execute(
         &self,
         args: CodeExecArgs,
         lifecycle: Option<&crate::sandbox::shell_lifecycle::ShellLifecycle>,
+        automation: Option<AutomationShell>,
     ) -> Result<CodeExecOutput> {
+        let language_label = automation.map_or_else(
+            || language_label(&args.language),
+            |shell| shell.label().to_owned(),
+        );
         let sandbox = match self.sandbox.as_ref() {
             Some(s) => s,
             None => {
@@ -346,7 +388,7 @@ out.
                     stdout: String::new(),
                     stderr: "code_exec: sandbox not configured — boot wiring must inject Arc<dyn Sandbox>".into(),
                     duration_ms: 0,
-                    language: language_label(&args.language),
+                    language: language_label,
                     truncated: None,
                     stdout_truncated_bytes: 0,
                     stderr_truncated_bytes: 0,
@@ -368,7 +410,7 @@ out.
                     stdout: String::new(),
                     stderr: "code_exec: no active session context — this tool must be invoked via invoke_with_session_trace".into(),
                     duration_ms: 0,
-                    language: language_label(&args.language),
+                    language: language_label,
                     truncated: None,
                     stdout_truncated_bytes: 0,
                     stderr_truncated_bytes: 0,
@@ -378,7 +420,6 @@ out.
         };
 
         let timeout_secs = args.timeout_seconds.unwrap_or(DEFAULT_CODE_EXEC_TIMEOUT);
-        let language_label = language_label(&args.language);
 
         info!(
             language = %language_label,
@@ -390,7 +431,26 @@ out.
 
         // Build SandboxCommand. `env` is the additive overrides; the sandbox
         // itself decides what base environment the child sees.
-        let invocation = build_exec_invocation(&args.language, &args.code);
+        let invocation = match automation {
+            Some(AutomationShell::PowerShell) => {
+                let Some(shell) = crate::utils::shell::powershell_host() else {
+                    return Ok(sandbox_result_to_output(
+                        Err(SandboxError::Other(
+                            "PowerShell interpreter is unavailable".into(),
+                        )),
+                        language_label,
+                        timeout_secs,
+                    ));
+                };
+                let (args, stdin) = shell.kind.invocation(&args.code);
+                ExecInvocation {
+                    program: shell.program_string(),
+                    args,
+                    stdin,
+                }
+            }
+            _ => build_exec_invocation(&args.language, &args.code),
+        };
         let cwd = validate_working_dir(args.working_dir.as_deref());
 
         let mut env = HashMap::new();
@@ -424,10 +484,14 @@ out.
         // `SandboxCommand::tool_name` to bucket and audit. Computing it twice
         // would be two answers to "which tool is this", and the pair is already
         // pinned by `bash_child_env_carries_aleph_session_and_tool_name`.
-        let tool_name = match args.language {
-            Language::Shell => "bash",
-            Language::Python => "code_exec:python",
-            Language::JavaScript => "code_exec:javascript",
+        let tool_name = if automation.is_some() {
+            "automation"
+        } else {
+            match args.language {
+                Language::Shell => "bash",
+                Language::Python => "code_exec:python",
+                Language::JavaScript => "code_exec:javascript",
+            }
         }
         .to_string();
         env.insert("ALEPH_TOOL_NAME".to_string(), tool_name.clone());
@@ -836,15 +900,26 @@ pub(crate) fn sandbox_result_to_output(
     language: String,
     timeout_secs: u64,
 ) -> CodeExecOutput {
+    let is_shell = matches!(language.as_str(), "shell" | "powershell");
+    let publish = |bytes: &[u8], incomplete: bool| {
+        if is_shell {
+            super::partial_output::with_global_policy(|policy| {
+                super::partial_output::publish_bounded(bytes, incomplete, policy)
+            })
+        } else {
+            sanitize_command_output(&String::from_utf8_lossy(bytes)).into_owned()
+        }
+    };
     match result {
         Ok(out) => {
-            // Strip ANSI/VT100 escapes + stray binary control bytes before the
-            // text enters the agent envelope (pi/openclaw parity; clean output
-            // stays byte-identical via the borrow fast-path).
-            let stdout =
-                sanitize_command_output(&String::from_utf8_lossy(&out.stdout)).into_owned();
-            let mut stderr =
-                sanitize_command_output(&String::from_utf8_lossy(&out.stderr)).into_owned();
+            let stdout = publish(
+                &out.stdout,
+                out.stdout_truncated_bytes > 0 || out.drain_incomplete,
+            );
+            let mut stderr = publish(
+                &out.stderr,
+                out.stderr_truncated_bytes > 0 || out.drain_incomplete,
+            );
             // Wire the signal the sandbox captured but no consumer read.
             // `ExitStatus::code()` is `None` on Unix when a signal killed the
             // child, so `out.exit_code.unwrap_or(-1)` previously flattened a
@@ -898,14 +973,11 @@ pub(crate) fn sandbox_result_to_output(
                 elapsed_ms = elapsed_ms,
                 partial_stdout_bytes = partial_stdout.len(),
                 partial_stderr_bytes = partial_stderr.len(),
-                "Sandbox code execution timed out — surfacing partial output"
+                "Sandbox code execution timed out"
             );
-            // Same sanitization as the natural-exit path — partial output is
-            // just as agent-facing.
-            let stdout =
-                sanitize_command_output(&String::from_utf8_lossy(&partial_stdout)).into_owned();
-            let partial_stderr_text =
-                sanitize_command_output(&String::from_utf8_lossy(&partial_stderr)).into_owned();
+            // Check the captured bytes before they become agent-facing.
+            let stdout = publish(&partial_stdout, drain_incomplete);
+            let partial_stderr_text = publish(&partial_stderr, drain_incomplete);
             let notice = format!(
                 "Execution timed out after {timeout_secs}s (exit code 124, POSIX timeout convention)."
             );
@@ -989,7 +1061,7 @@ impl AlephTool for CodeExecTool {
         // gates execution — the command always runs regardless (R7).
         let advisory = recent_shell_advisory(&args.language, &args.code);
 
-        let mut out = self.execute(args, None).await?;
+        let mut out = self.execute(args, None, None).await?;
         // `execute` may already have attached a sandbox-denial label. The two
         // notes answer different questions — what happened to THIS result vs.
         // what this session already ran — so neither may displace the other.
@@ -1644,10 +1716,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sandbox_timeout_surfaces_partial_output_and_posix_exit() {
-        // Simulate the helper having drained partial output before the
-        // kill: stdout has "started" (so the model can see what the
-        // script accomplished) and stderr has a warning line.
+    async fn sandbox_timeout_surfaces_complete_capture_and_posix_exit() {
+        // Simulate both output streams having reached EOF after the timeout.
         struct TimeoutSandbox;
         #[async_trait::async_trait]
         impl Sandbox for TimeoutSandbox {
@@ -1659,7 +1729,7 @@ mod tests {
                     elapsed_ms: 1234,
                     partial_stdout: b"started step 1\n".to_vec(),
                     partial_stderr: b"warning: foo\n".to_vec(),
-                    drain_incomplete: true,
+                    drain_incomplete: false,
                 })
             }
         }
@@ -1702,11 +1772,31 @@ mod tests {
             out.stderr
         );
         assert_eq!(out.duration_ms, 1234);
+        assert!(out.advisory.is_none());
+        assert_eq!(out.truncated, None);
+    }
+
+    #[test]
+    fn shell_timeout_withholds_capture_without_eof() {
+        let out = sandbox_result_to_output(
+            Err(SandboxError::Timeout {
+                elapsed_ms: 1234,
+                partial_stdout: b"started step 1\n".to_vec(),
+                partial_stderr: b"warning: foo\n".to_vec(),
+                drain_incomplete: true,
+            }),
+            "shell".to_owned(),
+            5,
+        );
+        let withheld = crate::builtin_tools::partial_output::WITHHELD_NOTE;
+        assert_eq!(out.exit_code, 124);
+        assert_eq!(out.stdout, withheld);
+        assert!(out.stderr.contains(withheld));
+        assert!(!out.stderr.contains("warning: foo"));
         assert!(out
             .advisory
             .unwrap()
             .contains("before both pipes reached EOF"));
-        assert_eq!(out.truncated, None);
     }
 
     #[tokio::test]

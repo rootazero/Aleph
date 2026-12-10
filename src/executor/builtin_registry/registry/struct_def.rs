@@ -100,6 +100,7 @@ pub struct BuiltinToolRegistry {
     pub(crate) system_tool: crate::builtin_tools::SystemTool,
     /// Automation tool instance (scripts, Shortcuts)
     pub(crate) automation_tool: crate::builtin_tools::AutomationTool,
+    pub(crate) shell_access_tool: crate::builtin_tools::shell_access::ShellAccessTool,
     /// Permission tool instance (TCC permission detection and request)
     pub(crate) permission_tool: crate::builtin_tools::PermissionTool,
     /// Media tool instance (camera capture, audio device management)
