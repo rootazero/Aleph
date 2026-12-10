@@ -231,7 +231,8 @@ async function runAlephTitleBandQa(emit) {
     // interfaces/panel/modules/DashboardScheduledActivity.tsx:50,71 can show loading after metrics finish.
     ["overview", "#/dashboard/overview", overviewMarker, /(?:checking|正在读取|Loading scheduled activity|正在加载定时任务活动|Loading run history|正在加载运行历史)…/i],
     ["terminal", "#/terminal", '[aria-label="Terminal"], [aria-label="终端"]', /(?:Loading history|正在加载历史记录)…/],
-    ["agents", "#/agents", '[aria-label="Agents"], [aria-label="智能体"]', /(?:Loading agents|Loading agent details|正在加载智能体(?:详情)?)…/],
+    // interfaces/panel/modules/AgentSettings.tsx:259,268 can show loading after agent details finish.
+    ["agents", "#/agents", '[aria-label="Agents"], [aria-label="智能体"]', /(?:Loading agents|Loading agent details|正在加载智能体(?:详情)?|Loading configured models|正在加载已配置模型|Loading users|正在加载用户)…/],
     ["sessions", "#/dashboard/sessions", '[aria-label="Search conversations"], [aria-label="搜索对话"]', /(?:Loading (?:sessions|teams|team chats)|正在加载(?:会话|群聊))…/],
     ["projects", "#/projects", '[aria-label="Projects"], [aria-label="项目"]', /(?:Loading projects|正在加载项目)…/],
     ["teams", "#/teams", '[data-testid="teams-workspace"]', /(?:Loading (?:teams|tasks)|正在加载(?:团队|任务))…/],
