@@ -181,6 +181,12 @@ The driver targets 72 screenshots across nine pages, two scroll states, two sche
 
 The runtime JSON retains the events and run IDs. The payload has no URL, document readiness or top-level element names. The first cleanup receipt detected the per-response CSP nonce in the served HTML. The shared comparator added in `a424f983ed` reported stable assets in the retry. The driver reached the UI wait, but detected neither Chat nor the expected pairing form. Startup or routing may have stopped short of the expected page. The payload cannot resolve the cause, and the retry completed the WebView attempts for this task.
 
+#### 二轮审核后的 WebView 诊断 / WebView diagnostic after the second review
+
+重新编译嵌入新驱动的调试 Shell 后，仅运行一次 WebView 诊断。采集器运行限时 220 秒，外层进程硬限时 10 分钟。收到 `title-band-ready` 后，驱动仍在等待 Chat 或配对表单时超时，未发出 `title-band-mounted`。结果为 **BLOCKED，0/72，退出 `1`**。Shell 正常退出，Gateway 清理回执确认隔离目录已移除、Panel 资源一致。原始事件、采样报告与清理回执保存在 `.superpowers/sdd/2026-12-10-nsh-panel-frameless-titlebar/task-7-fix2-validation/diagnostic-webview/`。
+
+The debug Shell was rebuilt with the updated driver for one WebView diagnostic. The collector limit was 220 seconds, with a ten-minute hard process limit. The driver emitted `title-band-ready` and still timed out waiting for Chat or the pairing form before `title-band-mounted`. The result was **BLOCKED, 0/72, exit `1`**. The Shell exited cleanly. The Gateway receipt confirms fixture removal and stable Panel assets. The validation directory above retains the raw events, capture report and cleanup receipt.
+
 #### 隔离矩阵的中段采样 / Middle samples in the isolated matrix
 
 空数据矩阵保留九页的静止采样。Agents 的默认智能体详情预期可滚动，达到 `0 < scrollTop < scrollMax` 时中段才通过，无溢出时报 `INCOMPLETE` 并退出 `1`。以下页面在默认隔离场景预计没有可采的中段，记录为 `N/A`。使用真实数据在 1180×800 pt 窗口手动停在中段，检查顶栏按键位置不变且内容没有盖住顶栏。

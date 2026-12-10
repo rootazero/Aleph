@@ -384,6 +384,20 @@ class RuntimeBoundaryTests(unittest.TestCase):
                                         "launcher_stderr": str(launcher_stderr),
                                         "launcher_stderr_sha256": launcher.file_sha256(launcher_stderr)})
             self.assertTrue(launcher.verified_capture(document))
+            bound = entry["csp"]
+            for policies, allowed in [
+                ([bound, "script-src 'self'"], False),
+                ([bound, "img-src 'self'"], True),
+                ([f"{bound}, img-src 'self'"], True),
+                ([f"{bound}, default-src 'self'"], False),
+                ([bound, "default-src 'nonce-BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB'"], False),
+                (["img-src 'self'", "style-src 'self'"], False),
+                ([], False),
+            ]:
+                with self.subTest(policies=policies):
+                    entry["csp"] = policies
+                    self.assertEqual(launcher.verified_capture(document), allowed)
+            entry["csp"] = bound
             for key, invalid in [
                 ("sha256", "0" * 64),
                 ("nonce", "B" * 32),
