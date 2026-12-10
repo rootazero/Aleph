@@ -25,6 +25,7 @@ function fixture(flush = true, routerDelay = 0, inputDelay = 0, originDrift = fa
   };
   const location = {protocol: 'http:', hostname: '127.0.0.1', pathname: '/', ...page.location};
   let composerLabel = message === 'qa:title-band:v1' ? null : 'Message';
+  let panelMounted = Boolean(composerLabel);
   const composer = selector => location.pathname === '/' && composerLabel &&
     selector.split(', ').includes(`textarea[aria-label="${composerLabel}"]`) ? input : null;
   input.closest = () => null;
@@ -33,6 +34,7 @@ function fixture(flush = true, routerDelay = 0, inputDelay = 0, originDrift = fa
   const context = {window, location, history: {
     back() { location.pathname = '/'; window.dispatchEvent({type: 'popstate'}); },
     pushState(_state, _title, path) { location.pathname = path; },
+    replaceState(_state, _title, hash) { location.hash = hash; },
   },
     document: {
       readyState: page.readyState,
@@ -44,7 +46,7 @@ function fixture(flush = true, routerDelay = 0, inputDelay = 0, originDrift = fa
       },
       querySelectorAll: selector => {
         if (selector === 'input, textarea') return page.fields ?? [];
-        if (selector === '[aria-label]') return [...(composerLabel ? [sidebarButton] : []), ...(page.labels ?? [])];
+        if (selector === '[aria-label]') return [...(panelMounted ? [sidebarButton] : []), ...(page.labels ?? [])];
         return [];
       },
     },
@@ -54,10 +56,13 @@ function fixture(flush = true, routerDelay = 0, inputDelay = 0, originDrift = fa
     Event: class { constructor(type) { this.type = type; } }, PopStateEvent: class { constructor(type) { this.type = type; } }, KeyboardEvent: class {}, deliver: event => events.push(event)};
   runInNewContext(readFileSync(new URL('./nsh_panel_driver.js', import.meta.url), 'utf8') +
     `\ninstallAlephPanelQa({nonce:"n",qa_run_id:"qa",message:${JSON.stringify(message)}},deliver);`, context);
-  window.addEventListener('popstate', () => { if (location.pathname === '/') { clock += routerDelay; events.push({kind: 'route-work'}); } });
+  if (message !== 'qa:title-band:v1') {
+    window.addEventListener('popstate', () => { if (location.pathname === '/') { clock += routerDelay; events.push({kind: 'route-work'}); } });
+  }
   if (flush) while (callbacks.length) callbacks.shift()();
   return {window, events, callbacks, timers, location, advance: amount => { clock += amount; },
-    renderChat: label => { composerLabel = label; }};
+    renderDashboard: () => { panelMounted = true; },
+    renderChat: label => { panelMounted = true; composerLabel = label; }};
 }
 
 test('title band mode preserves the socket and emits only scoped QA markers', async () => {
@@ -70,7 +75,7 @@ test('title band mode preserves the socket and emits only scoped QA markers', as
   timers.shift()();
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(events.map(event => event.kind), ['title-band-ready', 'title-band-error', 'close-requested']);
-  assert.match(events[1].payload.message, /mounted Chat panel/);
+  assert.match(events[1].payload.message, /mounted Panel or pairing form/);
 });
 
 test('title band timeout attaches a bounded page snapshot with credentials and field values redacted', async () => {
@@ -109,6 +114,27 @@ test('title band timeout attaches a bounded page snapshot with credentials and f
     hasComposer: false,
     bodyText: `[redacted] [redacted] ${'x'.repeat(378)}`,
   });
+});
+
+test('title band mode navigates from the mounted default dashboard to Chat', async () => {
+  const {window, events, timers, location, renderDashboard, renderChat} = fixture(
+    true, 0, 0, false, 'qa:title-band:v1', {location: {hash: ''}},
+  );
+  renderDashboard();
+  let routedToChat = false;
+  window.addEventListener('popstate', () => {
+    assert.equal(location.hash, '#/chat');
+    routedToChat = true;
+  });
+  timers.shift()();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(routedToChat, true);
+  assert.deepEqual(events.map(event => event.kind), ['title-band-ready']);
+
+  renderChat('Message');
+  timers.shift()();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(events.map(event => event.kind), ['title-band-ready', 'title-band-mounted']);
 });
 
 for (const label of ['Message', '消息']) {
