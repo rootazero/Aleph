@@ -318,6 +318,12 @@ PASS 44 applicable captures (28 N/A); all stationary samples have zero foreign t
 
 The manual review covered all 72 frames on nine contact sheets and found zero loading placeholders and zero blank content panes. All eight Overview captures showed completed metrics and 「此 Gateway 不支持计划任务。」 (scheduled jobs are unavailable on this Gateway), covering the fixture's unavailable state. The Memory graph displayed `memory_unavailable`. The manual sensitive-content check found nothing, and the credential scan matched none of the 44 text files. [Manual review](../../../.superpowers/sdd/2026-12-10-nsh-panel-frameless-titlebar/task-7-fix9-validation/screenshot-review.log) · [Overview contact sheet](../../../.superpowers/sdd/2026-12-10-nsh-panel-frameless-titlebar/task-7-fix9-validation/screenshot-review-overview.jpg) · [Credential scan](../../../.superpowers/sdd/2026-12-10-nsh-panel-frameless-titlebar/task-7-fix9-validation/credential-scan.log)
 
+#### 明暗主题裁区离线复核 / Offline theme crop recheck
+
+`6bcdff5942` 要求明暗样本的正文裁区一致，再比较仅含正文像素的指纹。用 fix9 的 `title-band.json` 和 72 张 PNG 离线复算，正文像素检查通过 72/72，36/36 对裁区相同且像素不同。标准 Panel 测试通过 Python 71 项、Node 25 项。实机证据仍为 `66854a0b85` 的 fix9 矩阵。 [离线日志](../../../.superpowers/sdd/2026-12-10-nsh-panel-frameless-titlebar/task-7-fix10-validation/offline-recheck.log) · [报告](../../../.superpowers/sdd/2026-12-10-nsh-panel-frameless-titlebar/task-7-fix10-report.md)
+
+Commit `6bcdff5942` requires matching light and dark content crops before comparing fingerprints of the content pixels. An offline recheck of fix9's `title-band.json` and 72 PNGs passed all 72 content-pixel checks. All 36 pairs had matching crops and different pixels. The standard Panel suites passed 71 Python and 25 Node tests. The fix9 matrix at `66854a0b85` remains the live evidence. [Offline log](../../../.superpowers/sdd/2026-12-10-nsh-panel-frameless-titlebar/task-7-fix10-validation/offline-recheck.log) · [Report](../../../.superpowers/sdd/2026-12-10-nsh-panel-frameless-titlebar/task-7-fix10-report.md)
+
 #### 隔离矩阵的中段采样 / Middle samples in the isolated matrix
 
 空数据矩阵保留九页的静止采样。任一页面有溢出时，中段必须满足 `0 < scrollTop < scrollMax`。Agents 的默认智能体详情预期在两种侧栏状态下均可滚动，零溢出时报 `INCOMPLETE` 并退出 `1`。下表页面仅在零溢出时记录 `N/A`。Settings 侧栏打开时显示设置概览，隐藏时在主滚动区增加内联目录，仍须采到有效中段。使用真实数据在 1180×800 pt 窗口手动停在中段，检查顶栏按键位置不变且内容没有盖住顶栏。
