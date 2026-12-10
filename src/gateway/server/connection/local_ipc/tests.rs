@@ -1224,13 +1224,11 @@ async fn voice_snapshot_ipc_requires_negotiated_live_events() {
             assert!(response.get("error").is_none(), "{response}");
             let snapshot: PanelUiCapabilitySnapshot =
                 serde_json::from_value(response["result"].clone()).expect("Panel snapshot");
-            assert_eq!(
-                snapshot
-                    .declarations
-                    .iter()
-                    .any(|tab| { tab.descriptor.key.qualified() == "aleph:voice" }),
-                live_events
-            );
+            assert_eq!(response["result"]["voice_available"], json!(live_events));
+            assert!(!snapshot
+                .declarations
+                .iter()
+                .any(|tab| tab.descriptor.key.qualified() == "aleph:voice"));
         }
     })
     .await

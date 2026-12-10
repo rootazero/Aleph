@@ -7,6 +7,7 @@
 use std::collections::HashSet;
 
 use aleph_protocol::panel::{PanelTabKey, PANEL_BUILTIN_NAMESPACE};
+use aleph_protocol::panel_voice::VOICE_TAB_ID;
 use serde::{Deserialize, Serialize};
 
 use super::registry::TabRegistry;
@@ -131,9 +132,9 @@ impl PanelLayout {
 /// unavailable plugin tab keeps its place.
 pub fn is_retired_tab(key: &PanelTabKey) -> bool {
     key.plugin_id == PANEL_BUILTIN_NAMESPACE
-        && matches!(key.tab_id.as_str(), "sessions" | "capabilities")
+        && (key.tab_id == VOICE_TAB_ID
+            || matches!(key.tab_id.as_str(), "sessions" | "capabilities"))
 }
-
 /// Restore a stored layout against the current registry. A damaged or
 /// unknown layout resets to the default and reports why; it never touches
 /// sessions, plugins or anything outside presentation.

@@ -4,14 +4,7 @@ const CONNECTED = {
   state: "connected", endpoint: "https://aleph.test", subject: "0123456789abcdef0123456789abcdef", pairing: false,
   voice_binding: "01234567-89ab-4def-8123-456789abcdef",
 };
-const VOICE_TAB = {
-  descriptor: {
-    key: { plugin_id: "aleph", tab_id: "voice" },
-    label: "Voice", icon: "mic", order: 10, entry: "shell/voice", api_major: 1,
-    trust: "verified", permissions: [], status: "enabled", status_detail: null,
-  },
-  origin: "builtin", plugin_version: "1.0.0", asset_integrity: null, public_base: "shell/", source_revision: 1,
-};
+const VOICE_BUTTON = "label:Voice conversation";
 const START = "label:Start voice conversation";
 const STOP = "label:Stop voice conversation";
 const TRANSCRIPT = "Fixture transcript never rendered";
@@ -20,7 +13,7 @@ const REPLY = "Fixture final answer never rendered";
 const SYNTHESIS = { audio_base64: "UklGRg==", mime_type: "audio/wav" };
 
 type Params = Record<string, unknown>;
-function fixture({ declared = true, available = true, deferSynthesis = false } = {}) {
+function fixture({ voiceAvailable = true, available = true, deferSynthesis = false } = {}) {
   let serviceEnabled = true;
   let finishSynthesis: (() => void) | undefined;
   const captured: unknown[] = [];
@@ -33,8 +26,11 @@ function fixture({ declared = true, available = true, deferSynthesis = false } =
   const methods: Record<string, (params: Params) => unknown> = {
     health: () => ({ status: "healthy" }),
     "panel.capabilities.snapshot": () => ({
-      revision: 1, declarations: declared ? [VOICE_TAB] : [], project_context: { project_id: null, generation: 0 },
+      revision: 1, declarations: [], voice_available: voiceAvailable && serviceEnabled,
+      project_context: { project_id: null, generation: 0 },
     }),
+    "sessions.list": () => ({ sessions: [] }),
+    "chat.history": () => ({ session_key: "voice-session", messages: [], active_run: null }),
     "voice.status": () => ({ enabled: serviceEnabled, state: serviceEnabled ? "Cold" : "Disabled" }),
     "voice.turn.capture": ({ capture_id }) => {
       captured.push(capture_id);
@@ -84,7 +80,7 @@ function fixture({ declared = true, available = true, deferSynthesis = false } =
     platform: "macos", width: 1024, height: 768, host: { handlers },
     storage: {
       [`aleph.panel.layout.v1:${CONNECTED.endpoint}:${CONNECTED.subject}`]: JSON.stringify({
-        version: 1, order: [], hidden: [], active: { plugin_id: "aleph", tab_id: "overview" },
+        version: 1, order: [], hidden: [], active: { plugin_id: "aleph", tab_id: "chat" },
       }),
     },
   });
@@ -97,8 +93,7 @@ function fixture({ declared = true, available = true, deferSynthesis = false } =
 
 async function openVoice(host: ReturnType<typeof fixture>) {
   const app = await host.openPanel();
-  await app.press("label:Chat tools and pages");
-  await app.press("label:More: Voice");
+  await app.press(VOICE_BUTTON);
   expect(host.captured).toEqual([]);
   return app;
 }
@@ -107,16 +102,20 @@ const terminal = (run_id: string) => ({
   topic: "stream.run_complete", data: { run_id, summary: { final_response: REPLY } },
 });
 
-test("Voice is mounted only from a Core declaration; host unavailability does not open the mic", async () => {
-  const absent = fixture({ declared: false });
-  const overview = await absent.openPanel();
-  await overview.waitFor("Gateway: healthy");
-  await overview.press("label:Chat tools and pages");
-  expect(overview.count("label:More: Voice")).toBe(0);
-  overview.dispose();
+test("Core availability gates voice in chat, with no Voice tab or automatic capture", async () => {
+  const absent = fixture({ voiceAvailable: false });
+  const chat = await absent.openPanel();
+  await chat.waitFor("label:Message");
+  expect(chat.count(VOICE_BUTTON)).toBe(0);
+  chat.dispose();
 
   const unavailable = fixture({ available: false });
-  const app = await openVoice(unavailable);
+  const app = await unavailable.openPanel();
+  await app.press("label:Chat tools and pages");
+  await app.waitFor("label:More: Dashboard");
+  expect(app.count("label:More: Voice")).toBe(0);
+  await app.keyboard.press("escape");
+  await app.press(VOICE_BUTTON);
   await app.waitFor("Microphone and playback are not available in this host");
   expect(app.count(START)).toBe(0);
   expect(unavailable.captured).toEqual([]);
@@ -205,7 +204,6 @@ test("Voice hide and module removal stop their owned run, without auto-start on 
   expect(app.count(START)).toBe(0);
 });
 
-
 test("Voice disable drops stale synthesis and a later enable requires an explicit start", async () => {
   const host = fixture({ deferSynthesis: true });
   const app = await openVoice(host);
@@ -217,7 +215,7 @@ test("Voice disable drops stale synthesis and a later enable requires an explici
     await app.waitUntil(() => host.synthesized.length === 1);
     host.setServiceEnabled(false);
     const invalidation = app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
-    await app.waitFor("Voice service is unavailable");
+    await app.waitFor(VOICE_BUTTON, { state: "gone" });
     host.finishSynthesis();
     await invalidation;
   } finally {
@@ -226,6 +224,7 @@ test("Voice disable drops stale synthesis and a later enable requires an explici
   }
   host.setServiceEnabled(true);
   await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
+  await app.press(VOICE_BUTTON);
   await app.waitFor(START);
   expect(host.played).toEqual([]);
   expect(host.aborted).toEqual([]);
@@ -250,7 +249,7 @@ for (const change of ["disable", "restart"] as const) {
     expect(host.aborted).toEqual(["voice-run-1"]);
     expect(Array.from(host.activeRuns)).toEqual(["unrelated-chat-run"]);
     if (change === "restart") await app.waitFor(START);
-    else await app.waitFor("Voice service is unavailable");
+    else await app.waitFor(VOICE_BUTTON, { state: "gone" });
     expect(host.captured.length).toBe(1);
     app.dispose();
   });
