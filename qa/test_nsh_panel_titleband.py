@@ -1,9 +1,15 @@
 import json
+from pathlib import Path
+import shutil
+import struct
 import subprocess
+import sys
+import tempfile
 import unittest
 from unittest.mock import patch
+import zlib
 
-from nsh_panel_titleband import TitleBandCapture, matrix_verdict, sample_status
+from nsh_panel_titleband import MACOS_WINDOW, TitleBandCapture, matrix_verdict, sample_status
 
 
 class TitleBandWindowTests(unittest.TestCase):
@@ -28,6 +34,84 @@ class TitleBandWindowTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "No on-screen Shell window"):
             self.mount(capture, [{"id": 11, "width": 1180, "height": 832, "onscreen": False}])
         self.assertFalse(capture.paired)
+
+
+@unittest.skipUnless(sys.platform == "darwin", "uses the macOS capture helper")
+class TitleBandPixelTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        directory = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(directory.cleanup)
+        root = Path(directory.name)
+        source = root / "window.swift"
+        source.write_text(MACOS_WINDOW)
+        cls.helper = root / "macos-window"
+        subprocess.run(["/usr/bin/swiftc", source, "-o", cls.helper], check=True)
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.output = Path(directory.name)
+        self.capture = TitleBandCapture(self.output, self.helper, None, None)
+        self.capture.window = {"id": 42, "height": 80}
+        self.capture.paired = True
+
+    def screenshot(self, name, rows, compression=6):
+        def chunk(name, data):
+            return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
+
+        path = self.output / name
+        header = struct.pack(">IIBBBBB", len(rows[0]) // 4, len(rows), 8, 6, 0, 0, 0)
+        pixels = zlib.compress(b"".join(b"\0" + row for row in rows), level=compression)
+        path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", pixels) + chunk(b"IEND", b""))
+        return path
+
+    def sample(self, scheme, image, expanded=True, position="rest"):
+        run = subprocess.run
+
+        def capture(command, **kwargs):
+            if command[0] == "/usr/sbin/screencapture":
+                shutil.copyfile(image, command[-1])
+                return subprocess.CompletedProcess(command, 0, stderr="")
+            return run(command, **kwargs)
+
+        payload = {"tab": "chat", "hash": "#/chat", "renderedTab": "chat", "scheme": scheme,
+                   "expanded": expanded, "position": position, "scrollTop": 0, "scrollMax": 0,
+                   "band": {"sidebarExpanded": expanded, "overlap": []}}
+        with patch("nsh_panel_titleband.subprocess.run", side_effect=capture):
+            self.capture.event(42, {"kind": "title-band-sample", "payload": payload})
+
+    def test_rejects_flat_content_with_a_visible_title_bar_and_transparent_corners(self):
+        title = bytes((0, 0, 0, 255)) * 3
+        for expanded, flat in ((True, bytes((255, 255, 255, 255))), (False, bytes((31, 32, 33, 255)))):
+            with self.subTest(flat=flat):
+                pixels = [title, title, flat * 3, flat * 2 + bytes(4)]
+                self.sample("light", self.screenshot("flat.png", pixels), expanded=expanded, position="middle")
+                self.assertEqual(self.capture.samples[-1]["status"], "fail")
+                self.assertIn("uniform content pixels below the title band", self.capture.failures[-1])
+                self.assertEqual(matrix_verdict(self.capture.samples, self.capture.failures)[0], 1)
+
+    def test_rejects_identical_light_and_dark_pixels_even_when_png_encodings_differ(self):
+        black, white = bytes((0, 0, 0, 255)), bytes((255, 255, 255, 255))
+        pixels = [white * 2, white * 2, white + black, black + white]
+        light = self.screenshot("light.png", pixels, compression=0)
+        dark = self.screenshot("dark.png", pixels, compression=9)
+        self.assertNotEqual(light.read_bytes(), dark.read_bytes())
+        self.sample("light", light)
+        self.sample("dark", dark)
+        self.assertEqual([sample["status"] for sample in self.capture.samples], ["pass", "fail"])
+        self.assertIn("identical light and dark pixels", self.capture.failures[-1])
+        self.assertEqual(matrix_verdict(self.capture.samples, self.capture.failures)[0], 1)
+
+    def test_accepts_different_theme_pixels_and_compares_only_matching_states(self):
+        black, white = bytes((0, 0, 0, 255)), bytes((255, 255, 255, 255))
+        light = self.screenshot("light.png", [white * 2, white * 2, white + black, white * 2])
+        dark = self.screenshot("dark.png", [white * 2, white * 2, black + white, white * 2])
+        self.sample("light", light)
+        self.sample("dark", light, expanded=False)
+        self.sample("dark", dark)
+        self.assertEqual([sample["status"] for sample in self.capture.samples], ["pass", "pass", "pass"])
+        self.assertEqual(self.capture.failures, [])
 
 
 class TitleBandSampleTests(unittest.TestCase):

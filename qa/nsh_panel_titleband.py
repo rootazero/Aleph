@@ -32,9 +32,48 @@ TABS = {
     "settings": ("#/settings", False),
 }
 MATRIX = set(product(TABS, ("light", "dark"), (True, False), ("rest", "middle")))
-MACOS_WINDOW = """
+MACOS_WINDOW = r"""
 import ApplicationServices
+import CryptoKit
 import Foundation
+import ImageIO
+
+if CommandLine.arguments[2] == "pixels" {
+    let file = URL(fileURLWithPath: CommandLine.arguments[3])
+    guard let windowHeight = Double(CommandLine.arguments[4]), windowHeight > 0,
+          let source = CGImageSourceCreateWithURL(file as CFURL, nil),
+          let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
+          let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) else { exit(7) }
+    let width = image.width, height = image.height
+    let rowBytes = width * 4
+    let format = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+    guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                  bytesPerRow: rowBytes, space: colorSpace, bitmapInfo: format),
+          let storage = context.data else { exit(7) }
+    context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+    let contentTop = Int(ceil(40 * Double(height) / windowHeight))
+    withExtendedLifetime(context) {
+        let pixels = storage.assumingMemoryBound(to: UInt32.self)
+        let opaque = UInt32(bigEndian: 0xff)
+        var firstOpaque: UInt32?
+        // Transparent rounded corners are outside the content area.
+        if contentTop < height {
+            for index in (contentTop * width)..<(width * height) {
+                let pixel = pixels[index]
+                if pixel & opaque != opaque { continue }
+                if let firstOpaque, pixel != firstOpaque {
+                    let bytes = Data(bytesNoCopy: storage, count: rowBytes * height, deallocator: .none)
+                    print("\(width)x\(height) \(SHA256.hash(data: bytes))")
+                    return
+                }
+                firstOpaque = pixel
+            }
+        }
+        print("uniform")
+    }
+    exit(0)
+}
+
 let pid = pid_t(CommandLine.arguments[1])!
 func value(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
     var result: CFTypeRef?
@@ -156,6 +195,7 @@ class TitleBandCapture:
         self.window = None
         self.samples = []
         self.seen = set()
+        self.pixel_fingerprints = {}
         self.failures = []
         self.complete = False
         self.paired = False
@@ -218,6 +258,23 @@ class TitleBandCapture:
         elif elapsed_ms >= 1600:
             self.failures.append(f"{name}: elapsed {elapsed_ms} ms exceeded the capture window")
             status = "fail"
+        else:
+            pixels = subprocess.run([self.helper, str(pid), "pixels", screenshot, str(self.window["height"])],
+                                    capture_output=True, text=True, timeout=5)
+            fingerprint = pixels.stdout.strip()
+            if pixels.returncode or not fingerprint:
+                self.failures.append(f"{name}: could not decode capture pixels (exit {pixels.returncode})")
+                status = "fail"
+            elif fingerprint == "uniform":
+                self.failures.append(f"{name}: uniform content pixels below the title band")
+                status = "fail"
+            else:
+                other_scheme = "dark" if scheme == "light" else "light"
+                other_key = (tab, other_scheme, expanded, position)
+                if fingerprint == self.pixel_fingerprints.get(other_key):
+                    self.failures.append(f"{name}: identical light and dark pixels for {tab}/{sidebar}/{position}")
+                    status = "fail"
+                self.pixel_fingerprints[key] = fingerprint
         self.samples.append(payload | {"screenshot": name, "capture_ms": elapsed_ms, "status": status})
 
 
