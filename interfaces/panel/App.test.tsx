@@ -1952,6 +1952,27 @@ test("native compact band bell over Settings returns to More", async () => {
   expect(app.shows("text:More modules")).toBe(true);
 });
 
+test("closing native compact alerts opened from More returns keyboard focus to the bell", async () => {
+  const app = await openPanel({ width: 390, height: 844, host: { handlers: gateway() } });
+  await app.waitFor("Gateway: healthy");
+  await app.keyboard.press("mod+,");
+  await app.waitFor("label:Settings page: Appearance");
+  await app.press("label:More");
+  await app.waitFor("text:More modules");
+  await app.keyboard.press("shift+tab");
+  await app.keyboard.press("enter");
+  await app.waitFor("label:Back to more");
+
+  await app.press("label:Close alerts");
+  expect(app.shows("label:Close alerts")).toBe(false);
+  expect(app.shows("text:More modules")).toBe(false);
+  await app.keyboard.press("enter");
+  await app.waitFor("label:Close alerts");
+  await app.press("label:Back to more");
+  expect(app.shows("label:Close alerts")).toBe(false);
+  expect(app.shows("text:More modules")).toBe(false);
+});
+
 async function openWideWebAgentDeepLink() {
   const id = "release/reviewer";
   const app = await openPanel({ platform: "web", host: { handlers: {
