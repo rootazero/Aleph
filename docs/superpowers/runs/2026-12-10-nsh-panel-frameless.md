@@ -181,6 +181,23 @@ The driver targets 72 screenshots across nine pages, two scroll states, two sche
 
 The runtime JSON retains the events and run IDs. The payload has no URL, document readiness or top-level element names. The first cleanup receipt detected the per-response CSP nonce in the served HTML. The shared comparator added in `a424f983ed` reported stable assets in the retry. The driver reached the UI wait, but detected neither Chat nor the expected pairing form. Startup or routing may have stopped short of the expected page. The payload cannot resolve the cause, and the retry completed the WebView attempts for this task.
 
+#### 隔离矩阵的中段采样 / Middle samples in the isolated matrix
+
+空数据矩阵保留九页的静止采样。Agents 的默认智能体详情预期可滚动，达到 `0 < scrollTop < scrollMax` 时中段才通过，无溢出时报 `INCOMPLETE` 并退出 `1`。以下页面在默认隔离场景预计没有可采的中段，记录为 `N/A`。使用真实数据在 1180×800 pt 窗口手动停在中段，检查顶栏按键位置不变且内容没有盖住顶栏。
+
+The empty-data matrix retains rest samples on all nine pages. The default agent detail in Agents is expected to scroll. Its middle sample passes at `0 < scrollTop < scrollMax`. Zero overflow yields `INCOMPLETE` and exit `1`. The following pages are expected to lack a middle sample in the default isolated fixture and are recorded as `N/A`. Use real data and pause at mid-scroll in a 1180×800 pt window to verify that the title-band controls stay in place and content remains below the band.
+
+| `N/A` 页签 / Tab | 手动滚动场景 / Manual scroll scenario |
+|---|---|
+| Chat | 多页对话记录并触发一次历史加载 / Multi-page transcript with one history load |
+| Overview | 有任务和近期运行的活动区 / Activity with jobs and recent runs |
+| Terminal | 有长输出的终端会话并打开历史视图 / Terminal session with long output in the history view |
+| Sessions | 多屏会话列表 / Conversation list spanning multiple screens |
+| Projects | 有足够详情可滚动的项目 / Project with enough detail to scroll |
+| Teams | 有足够成员或任务可滚动的团队详情 / Team detail with enough members or tasks to scroll |
+| Memory Nebula | 笔记充足时打开可滚动的笔记列表或详情 / Scrollable note list or detail with populated memory |
+| Settings | 配置实际 Gateway 后打开超出一屏的设置分区 / Settings section taller than one viewport with a configured Gateway |
+
 ### 原生内容位置 / Native content positions
 
 沿用 Task 0 的空数据、浅色、1180×800 pt、无阴影 2× 窗口截图口径。高度为窗口底部减起点 y，包含底边内距。表中 `栏` 取顶部工具行的底边，`内容` 取下一个有可见底色或边框的块。Settings 无独立顶部行，旧值取面板顶 40，新值取固定顶栏底 40。Chat 不把底部编辑器当作首个记录。

@@ -1,11 +1,11 @@
 import unittest
 
-from nsh_panel_titleband import sample_status
+from nsh_panel_titleband import matrix_verdict, sample_status
 
 
 class TitleBandSampleTests(unittest.TestCase):
     def sample(self, **fields):
-        return {"tab": "sessions", "hash": "#/dashboard/sessions", "renderedTab": "sessions",
+        return {"tab": "agents", "hash": "#/agents", "renderedTab": "agents",
                 "scheme": "light", "expanded": False, "position": "middle", "scrollTop": 20,
                 "scrollMax": 40, "band": {"sidebarExpanded": False, "overlap": []}} | fields
 
@@ -24,9 +24,24 @@ class TitleBandSampleTests(unittest.TestCase):
                 sample_status(self.sample(scrollTop=top))
         self.assertEqual(sample_status(self.sample()), "pass")
 
-    def test_empty_middle_is_not_scrollable_and_rest_still_passes(self):
-        self.assertEqual(sample_status(self.sample(scrollTop=0, scrollMax=0)), "not-scrollable")
-        self.assertEqual(sample_status(self.sample(position="rest", scrollTop=0, scrollMax=0)), "pass")
+    def test_expected_short_middle_is_not_applicable_and_rest_still_passes(self):
+        empty_terminal = self.sample(tab="terminal", hash="#/terminal", renderedTab="terminal",
+                                     scrollTop=0, scrollMax=0)
+        self.assertEqual(sample_status(empty_terminal), "N/A")
+        self.assertEqual(sample_status(empty_terminal | {"position": "rest"}), "pass")
+
+    def test_expected_scrollable_middle_with_no_scroll_is_incomplete(self):
+        self.assertEqual(sample_status(self.sample(scrollTop=0, scrollMax=0)), "incomplete")
+
+    def test_not_applicable_samples_do_not_count_as_passes_or_block_the_matrix(self):
+        code, verdict = matrix_verdict([{"status": "pass"}, {"status": "N/A"}], [])
+        self.assertEqual(code, 0)
+        self.assertIn("PASS 1 applicable captures (1 N/A)", verdict)
+
+    def test_missing_required_scroll_makes_the_matrix_incomplete(self):
+        code, verdict = matrix_verdict([{"status": "incomplete"}, {"status": "N/A"}], [])
+        self.assertEqual(code, 1)
+        self.assertIn("INCOMPLETE 1 required middle captures", verdict)
 
     def test_invalid_scroll_measurements_fail(self):
         for top, maximum in ((None, 0), (0, None), (True, 40), (-1, 40), (0, -1), (1, 0),
