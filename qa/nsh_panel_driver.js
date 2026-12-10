@@ -222,9 +222,15 @@ function installAlephPanelQa(settings, deliver) {
 
 async function runAlephTitleBandQa(emit) {
   const tabs = [
-    ["chat", "#/chat"], ["overview", "#/dashboard/overview"], ["terminal", "#/terminal"],
-    ["agents", "#/agents"], ["sessions", "#/dashboard/sessions"], ["projects", "#/projects"],
-    ["teams", "#/teams"], ["memory-nebula", "#/memory"], ["settings", "#/settings"],
+    ["chat", "#/chat", '.aleph-composer textarea'],
+    ["overview", "#/dashboard/overview", '[aria-label="Open Heartbeat"], [aria-label="打开 Heartbeat"]'],
+    ["terminal", "#/terminal", '[aria-label="Terminal"], [aria-label="终端"]'],
+    ["agents", "#/agents", '[aria-label="Agents"], [aria-label="智能体"]'],
+    ["sessions", "#/dashboard/sessions", '[aria-label="Search conversations"], [aria-label="搜索对话"]'],
+    ["projects", "#/projects", '[aria-label="Projects"], [aria-label="项目"]'],
+    ["teams", "#/teams", '[data-testid="teams-workspace"]'],
+    ["memory-nebula", "#/memory", '[aria-label="Curated memory"]'],
+    ["settings", "#/settings", '[aria-label="Settings overview"], [aria-label="设置概览"]'],
   ];
   const height = 40;
   const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -272,13 +278,15 @@ async function runAlephTitleBandQa(emit) {
     picker().click();
     await waitFor(() => !isExpanded(picker()), "closed theme picker");
   }
+  const mainPane = () => document.querySelector('main, [role="main"]');
+  const pageMarker = selector => [...(mainPane()?.querySelectorAll(selector) ?? [])].find(visible);
   function scroller() {
-    const main = document.querySelector('main, [role="main"]');
+    const main = mainPane();
     if (!main) throw new Error("Panel main region missing");
     // Prefer the largest visible vertical scroller in the main pane.
     return [main, ...main.querySelectorAll('*')]
       .filter(element => visible(element) && element.clientHeight > 0
-        && element.scrollHeight - element.clientHeight > 1 && /^(auto|scroll)$/.test(getComputedStyle(element).overflowY))
+        && element.scrollHeight > element.clientHeight && /^(auto|scroll)$/.test(getComputedStyle(element).overflowY))
       .sort((a, b) => b.clientHeight * b.clientWidth - a.clientHeight * a.clientWidth)[0];
   }
   function bandSample() {
@@ -319,21 +327,24 @@ async function runAlephTitleBandQa(emit) {
   emit("title-band-mounted");
   for (const scheme of ["light", "dark"]) {
     await setScheme(scheme);
-    for (const [tab, hash] of tabs) {
+    for (const [tab, hash, marker] of tabs) {
       history.replaceState(null, "", hash);
       window.dispatchEvent(new PopStateEvent("popstate", {state: null}));
-      await delay(400);
+      await waitFor(() => pageMarker(marker), `rendered ${tab} page`);
       for (const expanded of [true, false]) {
         await sidebar(expanded);
-        await frame();
-        const area = scroller();
-        const max = area ? area.scrollHeight - area.clientHeight : 0;
         for (const position of ["rest", "middle"]) {
+          await frame();
+          const area = scroller();
+          const max = area ? area.scrollHeight - area.clientHeight : 0;
           if (area) area.scrollTop = position === "rest" ? 0 : max / 2;
           await frame();
           await frame();
-          emit("title-band-sample", {tab, hash: location.hash, scheme, expanded, position, scrollTop: area?.scrollTop ?? 0,
-            scrollMax: max, page: document.querySelector('main, [role="main"]')?.innerText.slice(0, 200), band: bandSample()});
+          const sampledArea = scroller();
+          emit("title-band-sample", {tab, hash: location.hash, scheme, expanded, position,
+            renderedTab: pageMarker(marker) ? tab : null, scrollTop: sampledArea?.scrollTop ?? 0,
+            scrollMax: sampledArea ? sampledArea.scrollHeight - sampledArea.clientHeight : 0,
+            page: mainPane()?.innerText.slice(0, 200), band: bandSample()});
           // Give the synchronous window capture time to finish before changing the UI.
           await delay(1600);
         }

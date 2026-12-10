@@ -108,6 +108,28 @@ def pairing_ticket(binary, fixture):
     return match.group()
 
 
+def sample_status(payload):
+    tab, scheme, expanded, position = key = (payload["tab"], payload["scheme"], payload["expanded"], payload["position"])
+    band = payload["band"]
+    if payload.get("renderedTab") != tab:
+        raise ValueError(f"Missing target page render marker: {key}")
+    if payload["hash"] != TABS[tab] or band["sidebarExpanded"] != expanded:
+        raise ValueError(f"Route or sidebar mismatch: {key}")
+    if position == "rest" and band["overlap"]:
+        sidebar = "open" if expanded else "closed"
+        raise ValueError(f"{tab} ({scheme}, {sidebar}) controls above y=40: {band['overlap']}")
+    if position == "middle":
+        top, maximum = payload.get("scrollTop"), payload.get("scrollMax")
+        if (type(top) not in (int, float) or type(maximum) not in (int, float)
+                or not 0 <= top <= maximum < float("inf")):
+            raise ValueError(f"Invalid scroll measurements: {key}: {top=}, {maximum=}")
+        if maximum == 0:
+            return "not-scrollable"
+        if not 0 < top < maximum:
+            raise ValueError(f"Page did not scroll to the middle: {key}: {top=}, {maximum=}")
+    return "pass"
+
+
 class TitleBandCapture:
     def __init__(self, output, helper, gateway_binary, gateway_fixture):
         self.output = output
@@ -155,10 +177,11 @@ class TitleBandCapture:
         self.seen.add(key)
         sidebar = "open" if expanded else "closed"
         name = f"web-{tab}-{scheme}-sidebar-{sidebar}-{position}.png"
-        if payload["hash"] != TABS[tab] or payload["band"]["sidebarExpanded"] != expanded:
-            self.failures.append(f"Route or sidebar mismatch: {key}")
-        if position == "rest" and payload["band"]["overlap"]:
-            self.failures.append(f"{tab} ({scheme}, {sidebar}) controls above y=40: {payload['band']['overlap']}")
+        try:
+            status = sample_status(payload)
+        except ValueError as error:
+            self.failures.append(str(error))
+            status = "fail"
 
         if not self.paired:
             raise ValueError("A title band sample arrived before the paired Chat marker")
@@ -169,9 +192,11 @@ class TitleBandCapture:
         elapsed_ms = round((time.monotonic() - started) * 1000)
         if result.returncode or not screenshot.is_file() or screenshot.stat().st_size <= 8:
             self.failures.append(f"{name}: capture failed ({result.returncode}): {result.stderr.strip()}")
+            status = "fail"
         elif elapsed_ms >= 1600:
             self.failures.append(f"{name}: elapsed {elapsed_ms} ms exceeded the capture window")
-        self.samples.append(payload | {"screenshot": name, "capture_ms": elapsed_ms})
+            status = "fail"
+        self.samples.append(payload | {"screenshot": name, "capture_ms": elapsed_ms, "status": status})
 
 
 def main():
@@ -229,7 +254,13 @@ def main():
     (output / "title-band.json").write_text(json.dumps({"samples": capture.samples, "failures": capture.failures}, indent=2, ensure_ascii=False) + "\n")
     for failure in capture.failures:
         print(f"FAIL {failure}")
+    not_scrollable = [sample["screenshot"] for sample in capture.samples if sample["status"] == "not-scrollable"]
+    for screenshot in not_scrollable:
+        print(f"not-scrollable {screenshot}")
     if capture.failures:
+        return 1
+    if not_scrollable:
+        print(f"INCOMPLETE {len(not_scrollable)} middle captures had no scrollable content")
         return 1
     print(f"PASS {len(capture.samples)} captures; all stationary samples have zero foreign title-band controls")
     return 0
