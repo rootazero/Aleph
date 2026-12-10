@@ -5,7 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tracing::debug;
 
-use crate::agents::swarm::tasks::{CoordTaskFilter, CoordTaskStatus, CoordTaskStore};
+use crate::tasks::coordination::{CoordTaskFilter, CoordTaskStatus, CoordTaskStore};
 use crate::error::{AlephError, Result};
 use crate::sync_primitives::Arc;
 use crate::teams::{TeamStatus as TeamStatusEnum, TeamStore};

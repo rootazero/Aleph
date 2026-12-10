@@ -212,7 +212,7 @@ mod discovery_tests {
         use crate::builtin_tools::capability_projection_diagnostics::DiagnosticStatusReport;
         use crate::capability::{
             events::InMemoryEventStream,
-            facade::{Reference, TransportTarget, Zahir},
+            facade::{Reference, Zahir},
             policy::PolicyEngine,
             provider::ProviderState,
             provider_registry::ActivationError,
@@ -253,10 +253,10 @@ mod discovery_tests {
         let facade = host.facade();
         assert_eq!(
             facade
-                .project(TransportTarget::StateDatabase, scope.clone())
+                .describe(scope.clone())
                 .capabilities
                 .iter()
-                .filter(|capability| **capability == id)
+                .filter(|capability| capability.id == id)
                 .count(),
             1
         );

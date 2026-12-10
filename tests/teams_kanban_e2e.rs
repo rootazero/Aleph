@@ -8,8 +8,8 @@
 //! wrappers (verified by cargo check) — exercising them through the gateway
 //! requires standing up the full server, which is out of scope here.
 
-use alephcore::agents::swarm::tasks::store::SqliteCoordTaskStore;
-use alephcore::agents::swarm::tasks::{
+use alephcore::tasks::coordination::store::SqliteCoordTaskStore;
+use alephcore::tasks::coordination::{
     CoordTaskFilter, CoordTaskStatus, CoordTaskStore, CoordTaskUpdate, NewCoordTask, Priority,
     TaskRunStatus,
 };

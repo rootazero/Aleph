@@ -116,7 +116,7 @@ pub fn check_no_cycle_sync(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agents::swarm::tasks::{
+    use crate::tasks::coordination::{
         store::SqliteCoordTaskStore, CoordTaskStatus, CoordTaskUpdate, NewCoordTask, Priority,
     };
     use rusqlite::Connection;

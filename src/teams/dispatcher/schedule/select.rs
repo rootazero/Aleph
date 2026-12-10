@@ -4,9 +4,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::agents::swarm::tasks::acceptance::lead_review_required;
-use crate::agents::swarm::tasks::timeout::read_task_timeout;
-use crate::agents::swarm::tasks::{CoordTask, CoordTaskStatus};
+use crate::tasks::coordination::acceptance::lead_review_required;
+use crate::tasks::coordination::timeout::read_task_timeout;
+use crate::tasks::coordination::{CoordTask, CoordTaskStatus};
 
 /// Task metadata key marking a task as managed by the autonomous dispatcher.
 ///
@@ -44,7 +44,7 @@ pub(super) fn completion_status(task: &CoordTask) -> CoordTaskStatus {
 /// `Pending` — re-dispatch — for everything, **except** a step the user paused
 /// while it was still running. `workflow(action='pause')` cannot stop a live
 /// member run, so it records the intent as
-/// [`PAUSED_FROM_IN_PROGRESS`](crate::agents::swarm::tasks::PAUSED_FROM_IN_PROGRESS)
+/// [`PAUSED_FROM_IN_PROGRESS`](crate::tasks::coordination::PAUSED_FROM_IN_PROGRESS)
 /// and leaves the status alone; without this branch the next boot's orphan
 /// reclaim reset that row to `Pending` and the dispatcher re-ran the very step
 /// the user had paused — silently, with the workflow still reporting itself
@@ -61,8 +61,8 @@ pub(super) fn completion_status(task: &CoordTask) -> CoordTaskStatus {
 /// dispatcher.
 #[must_use]
 pub fn orphan_reset_status(task: &CoordTask) -> CoordTaskStatus {
-    match crate::agents::swarm::tasks::paused_from(&task.metadata) {
-        Some(crate::agents::swarm::tasks::PAUSED_FROM_IN_PROGRESS) => CoordTaskStatus::Paused,
+    match crate::tasks::coordination::paused_from(&task.metadata) {
+        Some(crate::tasks::coordination::PAUSED_FROM_IN_PROGRESS) => CoordTaskStatus::Paused,
         _ => CoordTaskStatus::Pending,
     }
 }
@@ -298,7 +298,7 @@ pub fn select_schedulable(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agents::swarm::tasks::Priority;
+    use crate::tasks::coordination::Priority;
 
     fn task(
         id: &str,
@@ -333,7 +333,7 @@ mod tests {
 
     #[test]
     fn completion_status_routes_review_gated_tasks_to_waiting_review() {
-        use crate::agents::swarm::tasks::acceptance::with_lead_review_required;
+        use crate::tasks::coordination::acceptance::with_lead_review_required;
 
         let plain = task(
             "t1",
@@ -363,7 +363,7 @@ mod tests {
     /// no error, no log, and `workflow status` still said "paused".
     #[test]
     fn an_orphan_paused_mid_run_parks_instead_of_redispatching() {
-        use crate::agents::swarm::tasks::{
+        use crate::tasks::coordination::{
             merge_metadata_patch, PAUSED_FROM_IN_PROGRESS, PAUSED_FROM_KEY,
             PAUSED_FROM_WAITING_REVIEW,
         };
@@ -830,7 +830,7 @@ mod tests {
 
     #[test]
     fn zombie_detection_honours_longer_per_task_timeout() {
-        use crate::agents::swarm::tasks::timeout::with_task_timeout;
+        use crate::tasks::coordination::timeout::with_task_timeout;
         // A task with a per-task timeout (1000s) above the global zombie TTL (60s)
         // must not be reaped before its own deadline — the effective threshold is
         // max(global, per-task). Started 500s ago: past the global TTL but inside
@@ -845,7 +845,7 @@ mod tests {
 
     #[test]
     fn zombie_detection_ignores_shorter_per_task_timeout() {
-        use crate::agents::swarm::tasks::timeout::with_task_timeout;
+        use crate::tasks::coordination::timeout::with_task_timeout;
         // A per-task timeout *below* the global TTL never shrinks the safety net:
         // the global zombie grace still governs (effective = max(global, per-task)).
         let mut t = in_progress_task("short", 1_000_000, true);
@@ -916,7 +916,7 @@ mod tests {
 
     #[test]
     fn stale_review_honours_longer_per_task_timeout() {
-        use crate::agents::swarm::tasks::timeout::with_task_timeout;
+        use crate::tasks::coordination::timeout::with_task_timeout;
         // Mirror of `zombie_detection_honours_longer_per_task_timeout`:
         // staleness is anchored to the RUN start, so a review-gated task whose
         // run legitimately consumed its own (longer) budget must not be warned

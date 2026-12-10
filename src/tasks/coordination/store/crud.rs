@@ -7,13 +7,16 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
-use super::helpers::{db_err, now_epoch};
+use super::helpers::{db_err, not_found_err, now_epoch};
 use super::row_decode::{load_task, read_task_row};
 use super::SqliteCoordTaskStore;
-use crate::agents::swarm::tasks::{
-    CoordTask, CoordTaskFilter, CoordTaskStatus, CoordTaskUpdate, NewCoordTask,
-};
 use crate::error::{AlephError, Result};
+use crate::tasks::coordination::{
+    merge_metadata_patch, paused_from, CoordTask, CoordTaskFilter, CoordTaskStatus,
+    CoordTaskUpdate, NewCoordTask, ScheduledClaim, TaskControl, PAUSED_FROM_KEY,
+    PAUSED_FROM_WAITING_REVIEW,
+};
+use crate::workflow::clarify::{CLARIFY_DELIVERY_PENDING_KEY, CLARIFY_OWNER};
 use crate::workflow::compile::{
     WORKFLOW_DEFINITION_REVISION_KEY, WORKFLOW_RUN_ID_KEY, WORKFLOW_STEP_KEY,
 };
@@ -54,7 +57,7 @@ pub(super) async fn create_task(
 ) -> crate::error::Result<CoordTask> {
     // Round 11 (N1): the author the dispatcher later resolves fire-time
     // authority for. Stamped before the lock — it reads task-locals only.
-    crate::agents::swarm::tasks::stamp_task_author(&mut input.metadata);
+    crate::tasks::coordination::stamp_task_author(&mut input.metadata);
     // Generate the id before cycle-check so we can pass it as the new node.
     let id = uuid::Uuid::new_v4().to_string();
 
@@ -114,7 +117,7 @@ pub(super) async fn create_workflow_tasks(
     let ids = workflow_task_ids(run_id, &inputs)?;
     let digest = workflow_request_digest(&inputs);
     for input in &mut inputs {
-        crate::agents::swarm::tasks::stamp_task_author(&mut input.metadata);
+        crate::tasks::coordination::stamp_task_author(&mut input.metadata);
     }
 
     let (created, tasks) = {
@@ -439,6 +442,125 @@ pub(super) async fn update_task(
     Ok(task)
 }
 
+pub(super) async fn control_task(
+    store: &SqliteCoordTaskStore,
+    id: &str,
+    control: TaskControl,
+) -> Result<CoordTaskStatus> {
+    use CoordTaskStatus::{Paused, Pending, WaitingReview};
+
+    let (previous, task, target) = {
+        let mut conn = store.conn.lock().await;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(db_err)?;
+        let previous = load_task(&tx, id)
+            .map_err(db_err)?
+            .ok_or_else(|| not_found_err(&format!("task {id}")))?;
+        let target = match (control, previous.status) {
+            (TaskControl::Pause, Paused) => return Ok(Paused),
+            (TaskControl::Pause, status) if status == Pending || status.is_blocked_like() => Paused,
+            (TaskControl::Resume, Paused) => match paused_from(&previous.metadata) {
+                Some(PAUSED_FROM_WAITING_REVIEW) => WaitingReview,
+                _ => Pending,
+            },
+            (TaskControl::Pause, status) => return Err(AlephError::invalid_input(format!(
+                "Cannot pause task in status '{status}' — only pending/blocked/unsatisfiable may be paused"
+            ))),
+            (TaskControl::Resume, status) => return Err(AlephError::invalid_input(format!(
+                "Cannot resume task in status '{status}' — only paused tasks may be resumed"
+            ))),
+        };
+        let metadata = merge_metadata_patch(&previous.metadata, json!({ PAUSED_FROM_KEY: null }));
+        let metadata = serde_json::to_string(&metadata).map_err(db_err)?;
+        tx.execute(
+            "UPDATE coord_tasks SET status = ?1, metadata = ?2 WHERE id = ?3",
+            params![target.as_str(), metadata, id],
+        )
+        .map_err(db_err)?;
+        let task = load_task(&tx, id)
+            .map_err(db_err)?
+            .ok_or_else(|| not_found_err(&format!("task {id}")))?;
+        tx.commit().map_err(db_err)?;
+        (previous, task, target)
+    };
+    let verb = match target {
+        Paused => "paused",
+        WaitingReview => "waiting_review",
+        _ => "updated",
+    };
+    store.emit_task_topic(&task, Some(&previous), verb).await;
+    Ok(target)
+}
+
+pub(super) async fn claim_scheduled_task(
+    store: &SqliteCoordTaskStore,
+    selected: &CoordTask,
+    claim: ScheduledClaim,
+) -> Result<Option<CoordTask>> {
+    let Some(owner) = selected.owner.as_deref() else {
+        return Ok(None);
+    };
+    let (previous, task) = {
+        let mut conn = store.conn.lock().await;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(db_err)?;
+        let Some(previous) = load_task(&tx, &selected.id).map_err(db_err)? else {
+            return Ok(None);
+        };
+        if previous.status != CoordTaskStatus::Pending
+            || previous.locked_by.is_some()
+            || previous.owner.as_deref() != Some(owner)
+            || previous.team_id != selected.team_id
+            || previous.metadata != selected.metadata
+        {
+            return Ok(None);
+        }
+        let now = now_epoch();
+        let (target, started_at, lock_owner, metadata) = match claim {
+            ScheduledClaim::Run => (CoordTaskStatus::InProgress, Some(now), owner, None),
+            ScheduledClaim::Clarification => {
+                let metadata = merge_metadata_patch(
+                    &previous.metadata,
+                    json!({ CLARIFY_DELIVERY_PENDING_KEY: now }),
+                );
+                let metadata = serde_json::to_string(&metadata).map_err(db_err)?;
+                (
+                    CoordTaskStatus::Paused,
+                    previous.started_at,
+                    CLARIFY_OWNER,
+                    Some(metadata),
+                )
+            }
+        };
+        tx.execute(
+            "UPDATE coord_tasks SET status = ?1, started_at = ?2, locked_by = ?3, \
+             locked_at = ?4, metadata = COALESCE(?5, metadata) WHERE id = ?6",
+            params![
+                target.as_str(),
+                started_at,
+                lock_owner,
+                now,
+                metadata,
+                selected.id
+            ],
+        )
+        .map_err(db_err)?;
+        let task = load_task(&tx, &selected.id)
+            .map_err(db_err)?
+            .ok_or_else(|| not_found_err(&format!("task {}", selected.id)))?;
+        tx.commit().map_err(db_err)?;
+        (previous, task)
+    };
+    let verb = match claim {
+        ScheduledClaim::Run => "updated",
+        ScheduledClaim::Clarification => "paused",
+    };
+    store.emit_task_topic(&task, Some(&previous), verb).await;
+    Ok(Some(task))
+}
+
 pub(super) async fn list_tasks(
     store: &SqliteCoordTaskStore,
     filter: CoordTaskFilter,
@@ -509,7 +631,7 @@ pub(super) fn list_tasks_at(
         "(CASE WHEN json_valid(t.metadata) \
          THEN COALESCE(json_type(t.metadata, '$.{key}') = 'true', 0) \
          ELSE 0 END)",
-        key = crate::agents::swarm::tasks::acceptance::TOLERATE_FAILED_DEPS_METADATA_KEY
+        key = crate::tasks::coordination::acceptance::TOLERATE_FAILED_DEPS_METADATA_KEY
     );
     let having_sql = if filter_blocked {
         "HAVING unresolved_parents > 0".to_string()
@@ -590,7 +712,7 @@ pub(super) fn list_tasks_at(
                 })
                 .unwrap_or_default();
             task.status = if task.status == CoordTaskStatus::Pending && unresolved > 0 {
-                if crate::agents::swarm::tasks::acceptance::tolerate_failed_deps(&task.metadata) {
+                if crate::tasks::coordination::acceptance::tolerate_failed_deps(&task.metadata) {
                     // Opted out of the dead-dependency rule: a failed/cancelled
                     // upstream will never deliver, so it stops blocking rather
                     // than killing the branch. `unresolved - dead` is what is

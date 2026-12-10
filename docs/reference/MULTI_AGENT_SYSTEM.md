@@ -1,6 +1,6 @@
 # Multi-Agent System
 
-Aleph provides three user-triggerable collaboration modes plus a shared sensing infrastructure layer. All modes operate through tools (R9: Everything is a Tool). The LLM chooses between Spawn and Delegate automatically; Team mode requires explicit user invocation.
+Aleph supports delegated child runs, peer messaging, and persistent team collaboration. Teams is the main entry point for new multi-agent collaboration. Rust Core owns rosters, authorization, task state, and execution policy. Gateway and Panel adapt the Core contracts. / Aleph 支持委派子运行、同级消息和持久团队协作。新增多代理协作以 Teams 为主入口。Rust Core 持有成员、授权、任务状态和执行策略。Gateway 与 Panel 适配 Core 契约。
 
 **Runtime topology**: Named agents (Delegate, Team) dispatch through the
 Orchestrator → AgentHarness pipeline introduced in Phase 5/6. The Spawn mode
@@ -15,31 +15,25 @@ The main LLM composes generic subagents. Fixed MoA fan-out and semantic model ro
 
 桌面及 Web 的 NSH 智能体页通过 Core Capability 管理智能体定义、默认项和工作区文件。智能体概览可以打开该智能体的会话、新建 Cron 调度和 Trace。主模型可恢复为系统默认。允许发起运行的用户名单为空时，所有已认证用户均符合该智能体的访问条件。 / The shared NSH Agents tab manages definitions, the default agent, and workspace files through Core Capabilities. Agents Overview links to the agent’s sessions, the new Cron job editor, and Trace. The primary model can use the system default. With an empty allowed-user list, every authenticated user satisfies that agent’s run admission rule. [功能定位 / Feature locator](FEATURE_LOCATOR.md#nsh-页签框架与工作流--nsh-tab-chrome-and-workflows) · [桌面与 Web / Desktop and Web](DESKTOP_SHELL.md)
 
-## Architecture Overview
+## Collaboration and capability ownership / 协作与能力归属
 
-```
-┌──────────────────────────────────────────────────────┐
-│          User-Triggerable Collaboration Modes         │
-│                                                        │
-│  ┌───────────┐   ┌──────────────┐   ┌──────────────┐ │
-│  │   Spawn   │   │   Delegate   │   │     Team     │ │
-│  │ subagent  │   │ session_send │   │  /team, /task │ │
-│  │           │   │              │   │              │ │
-│  │ Ephemeral │   │ Peer-to-peer │   │ Three-Layer  │ │
-│  │ worker    │   │ messaging    │   │ Coordination │ │
-│  └───────────┘   └──────────────┘   └──────────────┘ │
-├──────────────────────────────────────────────────────┤
-│        Swarm Sensing (automatic infrastructure)       │
-│     Event Bus · Context Injector · Collective Memory  │
-└──────────────────────────────────────────────────────┘
-```
+| Concept / 概念 | Core authority and entry points / Core 权威与入口 |
+|---|---|
+| **Teams** | `src/teams/` owns collaboration. A team roster binds agents and ACP members to one `team_id`. `teams.*` and `team_*` operations use the scoped team store. Team Chat activates roster members. `TeamDispatcher` executes eligible tasks. / 团队以 `team_id` 管理 Agent 与 ACP 成员。RPC 和模型工具使用有作用域的团队库。群聊激活 roster 成员，调度器执行符合条件的任务。 [Team authority](../../src/teams/scoped.rs) · [Broadcast](../../src/teams/broadcast/mod.rs) |
+| **Coordinated tasks / 协调任务** | `src/tasks/coordination/` owns the DAG, task runs, status transitions, and settlement in `coord.db`. Tasks may carry a Team ID. Workflow materializes rows and session wakeups consume settlement. Swarm is the historical module name. / `src/tasks/coordination/` 在 `coord.db` 中管理任务图、运行记录、状态转换和结算。任务可带 Team ID。Workflow 生成任务行，会话唤醒消费结算。Swarm 是旧模块名。 [Task store](../../src/tasks/coordination/store/mod.rs) · [Session wakeups](SESSION_WAKEUPS.md) |
+| **Capability Group / 能力组** | `capability_group` manages configured provider membership and enablement. Each member provider owns call admission and runtime lifecycle. / `capability_group` 管理 Provider 归属和启停。成员 Provider 各自持有调用准入及运行时生命周期。 [Capability architecture](ARCHITECTURE.md#capability-group-composition--能力组编排) |
+| **Persona Roundtable / Persona 圆桌** | `group_chat.*` and `/groupchat` expose a provider-backed roundtable with its own persona configuration, session ID, owner, and round history. Team Chat uses `teams.chat.*` and a Team ID. / `group_chat.*` 与 `/groupchat` 使用独立的 Persona 配置、会话 ID、所有者和轮次记录。团队群聊使用 `teams.chat.*` 与 Team ID。 [Persona runtime](../../src/group_chat/mod.rs) · [Gateway](GATEWAY.md#persona-roundtable--persona-圆桌) |
+| **Channel group or project Room / 渠道群组或项目房间** | A channel group identifies the conversation. Project room bindings supply the project scope for authorized participants. / 渠道群组标识会话，项目房间绑定为已授权成员提供项目作用域。 [Channel binding](GATEWAY.md#a-conversation-can-be-bound-to-a-project-room) |
+| **Built-in tool category / 内置工具分类** | Categories organize built-in tools in settings. Each tool keeps its own capability and admission rules. / 分类用于在设置中组织内置工具，各工具沿用自身的能力与准入规则。 [Tool categories](../../src/executor/builtin_registry/groups.rs) |
+
+Use the Capability contract for operations that an agent or an external runtime discovers, invokes, replaces, manages, or subscribes to dynamically. New tool and RPC adapters for the same team operation should authorize the caller and delegate to one Core operation, as task pause and resume do. Team records, task instances, and group definitions use stable application IDs inside their own domain. / Agent 或外部 Runtime 需要动态发现、调用、替换、管理或订阅的操作走 Capability 契约。同一团队操作新增工具和 RPC 入口时，两个入口都应先授权，再进入同一个 Core 实现。任务暂停与恢复沿用这一做法。团队记录、任务实例和能力组定义沿用各自领域的稳定 ID。 [Capability research](../research/Everything-externally-composable-is-a-Capability.md) · [Subsystem routing](SUBSYSTEM_ROUTING.md)
 
 ## Mode Comparison
 
 | | Spawn | Delegate | Team | A2A |
 |---|---|---|---|---|
-| **Trigger** | LLM automatic | LLM automatic | User `/team` command | LLM automatic |
-| **Tools** | `subagent` (actions: run/batch/wait/…) | `session_send` | 9 team tools (see below) | `a2a_delegate`, `a2a_agents` |
+| **Trigger** | LLM automatic | LLM automatic | Panel, Gateway, or a model tool | LLM automatic |
+| **Tools** | `subagent` (actions: run/batch/wait/…) | `session_send` | Scoped team tools, such as `team_create` and `team_task_control` | `a2a_delegate`, `a2a_agents` |
 | **Lifecycle** | Ephemeral (destroyed on completion) | Persistent (agents exist independently) | Persistent (disband to end) | Per-call (one remote task) |
 | **Relationship** | Vertical (parent → child) | Horizontal (peer ↔ peer) | Hierarchical (Leader → Members) | Cross-process (Aleph → remote agent) |
 | **Communication** | Return value | Messages (fire-and-forget or wait) | Three-layer: Tasks + Messages + Sessions | A2A protocol over HTTP (JSON-RPC 2.0) |
@@ -62,7 +56,7 @@ recursion), token budget, and timeout. It returns a result and is destroyed.
 
 **When LLM uses it**: Tasks benefiting from isolated context — parallel searches, code analysis, format conversion, translation.
 
-**Swarm integration**: Sub-agent events are NOT published to the Event Bus (ephemeral, not a named agent).
+The background agent tracker publishes run-tree activity for admitted background children. / 后台 Agent tracker 发布已准入后台子运行的运行树活动。 [Subsystem routing](SUBSYSTEM_ROUTING.md)
 
 ### Only spawnable agents may be spawned (2026-08-08)
 
@@ -362,7 +356,7 @@ A named agent sends a message to another named agent. Two semantics:
 
 **When LLM uses it**: When another agent has relevant expertise, when work should be transferred to a specialist, when coordination is needed between peers.
 
-**Swarm integration**: Both agents are named — their activities are visible to all agents via Event Bus. Communication governed by `AgentToAgentPolicy`.
+Peer messaging uses named agents and the configured `AgentToAgentPolicy`. / 同级消息使用具名 Agent，并遵循 `AgentToAgentPolicy`。
 
 ## Mode 3: Team (Structured Coordination)
 
@@ -382,12 +376,12 @@ Layer 2: MessageRouter ──────────── SQLite inbox, to/cc 
          (messages/)                Async lightweight messages between any agents
               ^ auto-notifications on task events
 Layer 1: TaskCoordinator ────────── CoordTask DAG (unified) + TaskArtifact system
-         (artifacts.rs + swarm)     + lifecycle events
+         (artifacts + task store)  + lifecycle events
 ```
 
 ### Layer 1: TaskCoordinator
 
-The task layer uses the unified `CoordTask` DAG system (from `src/agents/swarm/tasks/`) with DAG dependencies, priority, and metadata. `TeamTask` was retired in favor of this unified system.
+`CoordTask` is the persistent task model in `src/tasks/coordination/`. It carries DAG dependencies, priority, and metadata. / `CoordTask` 是 `src/tasks/coordination/` 中的持久任务模型，保存 DAG 依赖、优先级及元数据。
 
 **Task Artifact System**: Each task can have structured outputs that other agents reference.
 
@@ -506,10 +500,10 @@ code-level role enum for members.
 `task_review` tool (`src/builtin_tools/team/task_review.rs`) — approve →
 `Completed` (dependents unblock), reject → back to `InProgress` (redo in
 place, feedback rides along). Verdicts are recorded on the task run
-(`ReviewVerdict` / `ReviewerKind` in `src/agents/swarm/tasks/mod.rs`).
+(`ReviewVerdict` / `ReviewerKind` in `src/tasks/coordination/mod.rs`).
 
 **Acceptance contract**: per-task policy lives in the task `metadata` JSON
-channel (`src/agents/swarm/tasks/acceptance.rs`) — `acceptance_criteria`
+channel (`src/tasks/coordination/acceptance.rs`) — `acceptance_criteria`
 (definition-of-done checklist rendered into the handoff prompt and the review
 gate), `lead_review_required` (route successful runs to `WaitingReview`), and
 `require_grounding` (approvals must carry reviewer-side measurement evidence).
@@ -573,7 +567,7 @@ stored strings, so legacy rows need no migration.
 
 **Retention**: Active teams — events older than 72h pruned lazily (during `team_digest` generation or periodic cleanup). Disbanded teams — events older than 24h pruned. Used for `team_digest` generation.
 
-### Group Chat (`teams.chat.*`)
+### Team Chat (`teams.chat.*`) / 团队群聊
 
 A user message to a team fans out through the `GroupChatBroadcaster`
 (`src/teams/broadcast/mod.rs`): mentioned members (or `@all`) run concurrently,
@@ -603,8 +597,7 @@ via `[team_broadcast]`). Lifecycle ownership (2026-07-24):
   (the delegate side's `SettleOnDrop` fence marks the coord task Failed if the
   awaiting run is dropped mid-delegation).
 
-This is the teams peer group chat — distinct from the `src/group_chat/`
-persona roundtable (`[group_chat]` config), a separate system.
+Team Chat addresses a Team ID and records messages in the team's transcript. The independent Persona Roundtable addresses a roundtable session ID through `group_chat.*` and `/groupchat`. / 团队群聊通过 Team ID 寻址，发言进入团队聊天记录。独立 Persona 圆桌经 `group_chat.*` 和 `/groupchat` 使用自己的会话 ID。 [Gateway contracts](GATEWAY.md#persona-roundtable--persona-圆桌)
 
 ### Who is acting in a team tool call (2026-08-08)
 
@@ -1124,7 +1117,7 @@ coordination-task DAG to completion without leader micro-management.
 ### Tolerant fan-in — a metadata-gated exception to that rule (2026-09-03)
 
 A task stamped `TOLERATE_FAILED_DEPS_METADATA_KEY`
-(`src/agents/swarm/tasks/acceptance.rs`; written by `workflow::compile::materialize`
+(`src/tasks/coordination/acceptance.rs`; written by `workflow::compile::materialize`
 for a step declaring `tolerate_failed_deps`, and only then — an unstamped row
 is byte-identical) opts out of the **terminal-dead half** only: a
 `failed`/`cancelled` dependency stops blocking it and can never make it
@@ -1157,7 +1150,7 @@ Tests: `tolerant_dependent_of_a_failed_dep_is_ready_on_both_read_paths` (which
 also asserts the strict twin still derives `Unsatisfiable`),
 `tolerant_task_with_a_live_dep_left_is_still_blocked`,
 `get_newly_unblocked_reports_a_tolerant_dependent_when_its_dep_fails`
-(`src/agents/swarm/tasks/store/tests.rs`). The downstream prompt side is
+(`src/tasks/coordination/store/tests.rs`). The downstream prompt side is
 [WORKFLOW_TEMPLATES.md](WORKFLOW_TEMPLATES.md) *Tolerant fan-in*.
 ### Scheduled work runs on somebody's behalf (cron / heartbeat)
 
@@ -1339,7 +1332,7 @@ src/teams/
     └── coordinator.rs      // SessionCoordinator
 
 The coordination-task DAG store (CoordTaskStore / coord_tasks) lives in
-src/agents/swarm/tasks/.
+src/tasks/coordination/.
 ```
 
 ## Design Principles

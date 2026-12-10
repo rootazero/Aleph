@@ -17,7 +17,7 @@
 //!   reloaded at boot. Persistence is **opt-in**: until [`BackgroundRunStore::init_and_reconcile`]
 //!   runs, every entry point here is a zero-I/O no-op and the tracker behaves
 //!   exactly as before.
-//! * `swarm::tasks::store::runs::abandon_orphaned_runs` — the boot reconcile
+//! * `tasks::coordination::store::runs::abandon_orphaned_runs` — the boot reconcile
 //!   writes a **terminal state** for orphans instead of deleting the row. A
 //!   mechanism that only records "it finished" cannot tell "it never ran" apart
 //!   from "it ran and the write was lost"; a tombstone can.

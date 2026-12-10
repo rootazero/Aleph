@@ -1,6 +1,6 @@
 use super::helpers::now_epoch;
 use super::*;
-use crate::agents::swarm::tasks::{CoordTaskStatus, Priority};
+use crate::tasks::coordination::{CoordTaskStatus, Priority};
 use rusqlite::params;
 use serde_json::json;
 
@@ -9,6 +9,185 @@ async fn setup_store() -> SqliteCoordTaskStore {
     let store = SqliteCoordTaskStore::new(conn);
     store.migrate().await.expect("migrate");
     store
+}
+
+#[tokio::test]
+async fn scheduling_and_manual_pause_respect_the_first_commit() {
+    use crate::gateway::event_bus::GatewayEventBus;
+    let bus = Arc::new(GatewayEventBus::new());
+    let store = SqliteCoordTaskStore::new(Connection::open_in_memory().unwrap())
+        .with_event_bus(bus.clone());
+    store.migrate().await.unwrap();
+
+    for pause_first in [true, false] {
+        let selected = store
+            .create_task(NewCoordTask {
+                team_id: Some("claim-test".into()),
+                subject: "Simulate selection".into(),
+                description: String::new(),
+                owner: Some("worker".into()),
+                priority: Priority::Normal,
+                blocked_by: Vec::new(),
+                metadata: json!({"marker": true}),
+            })
+            .await
+            .unwrap();
+        let mut events = bus.subscribe();
+        let expected = if pause_first {
+            assert_eq!(
+                store
+                    .control_task(&selected.id, TaskControl::Pause)
+                    .await
+                    .unwrap(),
+                CoordTaskStatus::Paused
+            );
+            assert!(store
+                .claim_scheduled_task(&selected, ScheduledClaim::Run)
+                .await
+                .unwrap()
+                .is_none());
+            assert!(store
+                .claim_scheduled_task(&selected, ScheduledClaim::Clarification)
+                .await
+                .unwrap()
+                .is_none());
+            assert_eq!(
+                store
+                    .control_task(&selected.id, TaskControl::Pause)
+                    .await
+                    .unwrap(),
+                CoordTaskStatus::Paused
+            );
+            CoordTaskStatus::Paused
+        } else {
+            let claimed = store
+                .claim_scheduled_task(&selected, ScheduledClaim::Run)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(claimed.started_at.is_some());
+            assert_eq!(claimed.started_at, claimed.locked_at);
+            assert!(store
+                .claim_scheduled_task(&selected, ScheduledClaim::Run)
+                .await
+                .unwrap()
+                .is_none());
+            assert!(store
+                .control_task(&selected.id, TaskControl::Pause)
+                .await
+                .is_err());
+            CoordTaskStatus::InProgress
+        };
+        let task = store.get_task(&selected.id).await.unwrap().unwrap();
+        assert_eq!(task.status, expected);
+        assert_eq!(
+            task.locked_by.as_deref(),
+            (!pause_first).then_some("worker")
+        );
+        assert_eq!(task.metadata["marker"], true);
+        let event: serde_json::Value = serde_json::from_str(&events.try_recv().unwrap()).unwrap();
+        assert_eq!(event["data"]["task_id"], task.id);
+        assert_eq!(event["data"]["status"], expected.as_str());
+        assert!(matches!(
+            events.try_recv(),
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+        ));
+    }
+}
+
+#[tokio::test]
+async fn clarification_claim_rechecks_selection_and_parks_before_delivery() {
+    use crate::workflow::clarify::{CLARIFY_DELIVERY_PENDING_KEY, CLARIFY_META_KEY, CLARIFY_OWNER};
+
+    let store = setup_store().await;
+    let selected = store
+        .create_task(NewCoordTask {
+            team_id: None,
+            subject: "Ask for input".into(),
+            description: String::new(),
+            owner: Some(CLARIFY_OWNER.into()),
+            priority: Priority::Normal,
+            blocked_by: Vec::new(),
+            metadata: json!({CLARIFY_META_KEY: {}}),
+        })
+        .await
+        .unwrap();
+    let fresh = store
+        .update_task(
+            &selected.id,
+            CoordTaskUpdate {
+                metadata: Some(json!({CLARIFY_META_KEY: {}, "input_version": 2})),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(store
+        .claim_scheduled_task(&selected, ScheduledClaim::Clarification)
+        .await
+        .unwrap()
+        .is_none());
+    let claimed = store
+        .claim_scheduled_task(&fresh, ScheduledClaim::Clarification)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(claimed.status, CoordTaskStatus::Paused);
+    assert_eq!(claimed.locked_by.as_deref(), Some(CLARIFY_OWNER));
+    assert_eq!(claimed.started_at, None);
+    assert_eq!(claimed.metadata["input_version"], 2);
+    assert_eq!(
+        claimed.metadata[CLARIFY_DELIVERY_PENDING_KEY],
+        claimed.locked_at.unwrap()
+    );
+    assert!(store
+        .claim_scheduled_task(&fresh, ScheduledClaim::Clarification)
+        .await
+        .unwrap()
+        .is_none());
+}
+
+#[tokio::test]
+async fn manual_resume_restores_legacy_review_and_retains_metadata() {
+    let store = setup_store().await;
+    let task = store
+        .create_task(NewCoordTask {
+            team_id: None,
+            subject: "Restore parked review".into(),
+            description: String::new(),
+            owner: None,
+            priority: Priority::Normal,
+            blocked_by: Vec::new(),
+            metadata: json!({}),
+        })
+        .await
+        .unwrap();
+    store
+        .update_task(
+            &task.id,
+            CoordTaskUpdate {
+                status: Some(CoordTaskStatus::Paused),
+                metadata: Some(json!({"paused_from": "waiting_review", "worker_marker": true})),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        store
+            .control_task(&task.id, TaskControl::Resume)
+            .await
+            .unwrap(),
+        CoordTaskStatus::WaitingReview
+    );
+    let task = store.get_task(&task.id).await.unwrap().unwrap();
+    assert_eq!(task.status, CoordTaskStatus::WaitingReview);
+    assert_eq!(task.metadata, json!({"worker_marker": true}));
+    assert!(store
+        .control_task(&task.id, TaskControl::Pause)
+        .await
+        .is_err());
 }
 
 fn ordered_workflow_tasks(run_id: &str, revision: &str) -> Vec<NewCoordTask> {
@@ -35,10 +214,10 @@ fn ordered_workflow_tasks(run_id: &str, revision: &str) -> Vec<NewCoordTask> {
 
 #[tokio::test]
 async fn ordered_workflow_replays_one_atomic_materialization() {
-    use crate::agents::swarm::tasks::TaskObservation;
     use crate::gateway::{
         caller_identity::CALLER_USER, event_bus::GatewayEventBus, execution_engine::AUTHOR_USER_KEY,
     };
+    use crate::tasks::coordination::TaskObservation;
 
     let bus = Arc::new(GatewayEventBus::new());
     let mut events = bus.subscribe();
@@ -133,8 +312,8 @@ async fn ordered_workflow_replays_one_atomic_materialization() {
 
 #[tokio::test]
 async fn ordered_workflow_rolls_back_rows_edges_and_observation_on_insert_and_commit_failure() {
-    use crate::agents::swarm::tasks::TaskObservation;
     use crate::gateway::event_bus::GatewayEventBus;
+    use crate::tasks::coordination::TaskObservation;
 
     let bus = Arc::new(GatewayEventBus::new());
     let mut events = bus.subscribe();
@@ -1057,7 +1236,7 @@ async fn delete_team_tasks_cascades_all_child_tables() {
     store
         .finish_task_run(
             &run_id,
-            crate::agents::swarm::tasks::TaskRunStatus::Completed,
+            crate::tasks::coordination::TaskRunStatus::Completed,
             Some("done".into()),
             None,
         )
@@ -1072,7 +1251,7 @@ async fn delete_team_tasks_cascades_all_child_tables() {
 
     // Exit journal on t_a1.
     store
-        .upsert_task_journal(crate::agents::swarm::tasks::NewTaskExitJournal {
+        .upsert_task_journal(crate::tasks::coordination::NewTaskExitJournal {
             task_id: t_a1.id.clone(),
             agent_id: "worker-A".into(),
             summary: "exit".into(),

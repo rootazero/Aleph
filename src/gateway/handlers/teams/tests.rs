@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde_json::json;
 use tracing::{debug, warn};
 
-use crate::agents::swarm::tasks::{
+use crate::tasks::coordination::{
     CoordTaskFilter, CoordTaskStatus, CoordTaskStore, CoordTaskUpdate, ReviewVerdict, ReviewerKind,
 };
 use crate::resilience::{AgentUsageTotal, StateDatabase};
@@ -27,7 +27,7 @@ pub use super::workflow::*;
 
 mod tests {
     use super::*;
-    use crate::agents::swarm::tasks::store::SqliteCoordTaskStore;
+    use crate::tasks::coordination::store::SqliteCoordTaskStore;
     use std::collections::HashMap;
 
     async fn coord_store() -> Arc<dyn CoordTaskStore> {
@@ -451,7 +451,7 @@ mod tests {
 
     #[tokio::test]
     async fn chat_thread_tasks_appear_as_items_sorted_by_timestamp() {
-        use crate::agents::swarm::tasks::NewCoordTask;
+        use crate::tasks::coordination::NewCoordTask;
 
         let store = coord_store().await;
 
@@ -463,7 +463,7 @@ mod tests {
                 subject: "First task".to_string(),
                 description: "desc-1".to_string(),
                 owner: Some("agent-a".to_string()),
-                priority: crate::agents::swarm::tasks::Priority::default(),
+                priority: crate::tasks::coordination::Priority::default(),
                 blocked_by: vec![],
                 metadata: serde_json::Value::Object(Default::default()),
             })
@@ -475,7 +475,7 @@ mod tests {
                 subject: "Second task".to_string(),
                 description: "desc-2".to_string(),
                 owner: None,
-                priority: crate::agents::swarm::tasks::Priority::default(),
+                priority: crate::tasks::coordination::Priority::default(),
                 blocked_by: vec![],
                 metadata: serde_json::Value::Object(Default::default()),
             })
@@ -512,7 +512,7 @@ mod tests {
 
     #[tokio::test]
     async fn chat_thread_includes_artifacts_when_store_present() {
-        use crate::agents::swarm::tasks::NewCoordTask;
+        use crate::tasks::coordination::NewCoordTask;
         use crate::teams::artifacts::{
             ArtifactStore, ArtifactType, NewArtifact, SqliteArtifactStore, TaskStatus,
         };
@@ -528,7 +528,7 @@ mod tests {
                 subject: "Build it".to_string(),
                 description: "desc".to_string(),
                 owner: Some("agent-builder".to_string()),
-                priority: crate::agents::swarm::tasks::Priority::default(),
+                priority: crate::tasks::coordination::Priority::default(),
                 blocked_by: vec![],
                 metadata: serde_json::Value::Object(Default::default()),
             })
@@ -889,7 +889,7 @@ mod tests {
 
 mod snapshot_handler_tests {
     use super::*;
-    use crate::agents::swarm::tasks::store::SqliteCoordTaskStore;
+    use crate::tasks::coordination::store::SqliteCoordTaskStore;
     use crate::teams::{NewTeam, NewTeamMember, SqliteTeamStore};
     use rusqlite::Connection;
 
@@ -1132,7 +1132,7 @@ mod usage_handler_tests {
 
     #[tokio::test]
     async fn team_runs_only_sum_reachable_attributed_attempts() {
-        use crate::agents::swarm::tasks::store::SqliteCoordTaskStore;
+        use crate::tasks::coordination::store::SqliteCoordTaskStore;
         use crate::gateway::session_store::sqlite_backend::{
             SqliteSessionStore, SqliteSessionStoreConfig,
         };

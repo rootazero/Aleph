@@ -64,7 +64,7 @@ use crate::capability::{CapabilitySlot, MissingSemantics, SlotStatus};
 #[derive(Clone)]
 pub struct TeamTaskStores {
     teams: crate::sync_primitives::Arc<dyn TeamStore>,
-    tasks: crate::sync_primitives::Arc<dyn crate::agents::swarm::tasks::CoordTaskStore>,
+    tasks: crate::sync_primitives::Arc<dyn crate::tasks::coordination::CoordTaskStore>,
 }
 
 /// `ConsumerDecides`: the one consumer (`handlers::users`) reads absence as

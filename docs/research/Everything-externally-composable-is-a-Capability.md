@@ -1,18 +1,15 @@
 # Everything externally composable is a Capability
 
-> **Aleph Zahir 总纲 · v3（2026-10-02 修订）**
-> v2 原文备份：`Everything-externally-composable-is-a-Capability.v2.bak.md`
->
-> **Zahir** —— Aleph 的 harness 名，与 dsh 的 **Cordis**、Pi 的 **Durable** 同级。
-> 一句话：**注册一次，处处投影；所有权可撤销，效果可追溯。**
+> v3 研究档案 · 2026-10-02 / v3 research archive · 2026-10-02
+> v2 存档 / v2 archive: `Everything-externally-composable-is-a-Capability.v2.bak.md`
 
 ---
 
 ## 〇、先读这一节：怎么在重构会话里用这份文档
 
-2026-12-08 校对。生产入口与所有权以当前 Reference 为准。MCP 按需启动复用 Core 管理与 Provider supervisor，Tool 重放复用会话 SQLite 事务与 Gateway 恢复协调器。后文保留原研究议程。 [功能定位](../reference/FEATURE_LOCATOR.md) · [架构](../reference/ARCHITECTURE.md) · [MCP 能力](../reference/MCP_CAPABILITY.md)
+现行契约以 Reference 为准。Capability 是对外可组合行为的语义契约，由相应的生产来源发布。Zahir 是 Core 的作用域能力访问接口，Harness 是 `AgentHarness` 驱动的 Agent 循环，Plugin 是安装、准入和装配扩展贡献的机制。MCP 与 Gateway 适配器从已挂载的来源派生各自的视图。后文保留 v3 的研究议程及当时的 Zahir 用语。 [能力平面](../reference/ARCHITECTURE.md#capability-plane) · [功能定位](../reference/FEATURE_LOCATOR.md#current-state--当前现状)
 
-2026-12-08 update. The Reference documents track production entry points and ownership. MCP activation uses the Core manager and Provider supervisor. Tool replay uses session SQLite transactions and the Gateway recovery coordinator. The following sections preserve the research agenda. [Feature Locator](../reference/FEATURE_LOCATOR.md) · [Architecture](../reference/ARCHITECTURE.md) · [MCP Capability](../reference/MCP_CAPABILITY.md)
+The Reference documents define the current contract. A Capability is the semantic contract for externally composable behavior, published by its production source. Zahir is the Core's scoped capability access interface. The Harness is the Agent loop driven by `AgentHarness`. A Plugin installs, admits, and assembles extension contributions. MCP and Gateway adapters derive their views from the mounted sources. The sections below preserve the v3 research agenda and its historical use of the Zahir name. [Capability Plane](../reference/ARCHITECTURE.md#capability-plane) · [Feature Locator](../reference/FEATURE_LOCATOR.md#current-state--当前现状)
 
 **这份文档的性质**：它是**总纲**，不是 spec，也不是实现计划。它规定方向、边界和判据；具体的类型、文件、迁移步骤由新一轮的 brainstorming → spec → plan 产出。
 
