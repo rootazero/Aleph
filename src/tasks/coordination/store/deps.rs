@@ -6,7 +6,7 @@ use rusqlite::params;
 use super::helpers::db_err;
 use super::row_decode::{load_dependencies, read_task_row};
 use super::SqliteCoordTaskStore;
-use crate::agents::swarm::tasks::{CoordTask, CoordTaskId, CoordTaskStatus};
+use crate::tasks::coordination::{CoordTask, CoordTaskId, CoordTaskStatus};
 
 pub(super) async fn get_dependencies(
     store: &SqliteCoordTaskStore,
@@ -77,7 +77,7 @@ pub(super) async fn get_newly_unblocked(
         // Same partition as `row_decode::derive_status` / `crud::list_tasks`:
         // everything satisfied, or — for a tolerant task — everything that is
         // left is dead and therefore no longer worth waiting for.
-        let ready = if crate::agents::swarm::tasks::acceptance::tolerate_failed_deps(&task.metadata)
+        let ready = if crate::tasks::coordination::acceptance::tolerate_failed_deps(&task.metadata)
         {
             unresolved - dead == 0
         } else {

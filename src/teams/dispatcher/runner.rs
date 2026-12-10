@@ -107,7 +107,7 @@ pub enum MemberRunStatus {
     /// The target agent was already running something, so this attempt never
     /// started. Not a task failure — the work has not been tried yet, so it is
     /// deliberately excluded from the retry budget (same reasoning as
-    /// [`TaskRunStatus::Abandoned`](crate::agents::swarm::tasks::TaskRunStatus)
+    /// [`TaskRunStatus::Abandoned`](crate::tasks::coordination::TaskRunStatus)
     /// for crash orphans) and re-dispatched after the usual backoff.
     ///
     /// Newly reachable since team runs stamp `busy_input_mode = "queue"`: the
@@ -119,7 +119,7 @@ pub enum MemberRunStatus {
     ///
     /// Not a verdict on the work: nothing about the task was judged, the
     /// attempt was simply interrupted. Like [`Self::Busy`] it maps to
-    /// [`TaskRunStatus::Abandoned`](crate::agents::swarm::tasks::TaskRunStatus)
+    /// [`TaskRunStatus::Abandoned`](crate::tasks::coordination::TaskRunStatus)
     /// so `budget_failures_since` does not count it — a cancellation that
     /// leaves the row live must not spend one of the task's retries.
     Cancelled,
@@ -131,8 +131,8 @@ impl MemberRunStatus {
     /// counts only `Failed` / `Timeout`, so anything that maps to `Abandoned`
     /// is explicitly "this attempt does not count against the task".
     #[must_use]
-    pub const fn run_status(self) -> crate::agents::swarm::tasks::TaskRunStatus {
-        use crate::agents::swarm::tasks::TaskRunStatus;
+    pub const fn run_status(self) -> crate::tasks::coordination::TaskRunStatus {
+        use crate::tasks::coordination::TaskRunStatus;
         match self {
             Self::Completed => TaskRunStatus::Completed,
             Self::Failed => TaskRunStatus::Failed,
@@ -791,8 +791,8 @@ async fn fetch_last_reply(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agents::swarm::tasks::retry::budget_failures_since;
-    use crate::agents::swarm::tasks::{CoordTaskRun, TaskRunStatus};
+    use crate::tasks::coordination::retry::budget_failures_since;
+    use crate::tasks::coordination::{CoordTaskRun, TaskRunStatus};
     use crate::teams::types::{TeamMember, TeamMemberKind};
 
     fn run_row(status: TaskRunStatus) -> CoordTaskRun {

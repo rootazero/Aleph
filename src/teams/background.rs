@@ -15,7 +15,7 @@
 //! count here.
 
 use super::TeamTaskStores;
-use crate::agents::swarm::tasks::{
+use crate::tasks::coordination::{
     CoordTaskFilter, CoordTaskStatus, CoordTaskStore, CoordTaskUpdate, PAUSED_FROM_KEY,
 };
 use crate::sync_primitives::Arc;
@@ -122,7 +122,7 @@ impl TeamTaskStores {
                 let update = CoordTaskUpdate {
                     status: Some(CoordTaskStatus::Paused),
                     result: Some(reason.clone()),
-                    metadata: Some(crate::agents::swarm::tasks::merge_metadata_patch(
+                    metadata: Some(crate::tasks::coordination::merge_metadata_patch(
                         &task.metadata,
                         serde_json::json!({ PAUSED_FROM_KEY: serde_json::Value::Null }),
                     )),
@@ -221,14 +221,14 @@ fn deactivation_pause_text(user_id: &str) -> String {
 #[cfg(test)]
 pub(crate) mod test_support {
     use super::*;
-    use crate::agents::swarm::tasks::{CoordTask, NewCoordTask, Priority};
+    use crate::tasks::coordination::{CoordTask, NewCoordTask, Priority};
 
     /// Fresh in-memory team + coordination-task stores.
     pub(crate) async fn in_memory_stores() -> TeamTaskStores {
         let teams =
             crate::teams::SqliteTeamStore::new(rusqlite::Connection::open_in_memory().unwrap());
         teams.migrate().await.unwrap();
-        let tasks = crate::agents::swarm::tasks::store::SqliteCoordTaskStore::new(
+        let tasks = crate::tasks::coordination::store::SqliteCoordTaskStore::new(
             rusqlite::Connection::open_in_memory().unwrap(),
         );
         tasks.migrate().await.unwrap();

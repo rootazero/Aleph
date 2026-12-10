@@ -2840,7 +2840,7 @@ mod tests {
     /// its own; this one proves the handler reaches the leg.
     #[tokio::test]
     async fn deactivation_pauses_pending_dispatcher_tasks_of_owned_teams() {
-        use crate::agents::swarm::tasks::CoordTaskStatus;
+        use crate::tasks::coordination::CoordTaskStatus;
         let (mut handles, _dir) = background_fixture();
         let stores = team_stores().await;
         handles.teams = Some(stores.clone());

@@ -19,7 +19,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::agents::swarm::tasks::CoordTask;
+use crate::tasks::coordination::CoordTask;
 use crate::clarification::{ClarificationOption, ClarificationRequest};
 
 /// Sentinel `coord_task.owner` for clarify steps. Never a real team member —

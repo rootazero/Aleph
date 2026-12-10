@@ -20,8 +20,8 @@ pub enum TemplatePriority {
 
 impl TemplatePriority {
     #[must_use]
-    pub const fn as_coord_priority(self) -> crate::agents::swarm::tasks::Priority {
-        use crate::agents::swarm::tasks::Priority;
+    pub const fn as_coord_priority(self) -> crate::tasks::coordination::Priority {
+        use crate::tasks::coordination::Priority;
         match self {
             Self::Low => Priority::Low,
             Self::Normal => Priority::Normal,

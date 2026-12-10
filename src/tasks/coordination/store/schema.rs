@@ -1,4 +1,4 @@
-//! Schema migration for the swarm task store.
+//! Schema migration for coordinated tasks.
 //!
 //! Sync function over `&rusqlite::Connection` so the caller owns the
 //! `tokio::sync::Mutex` lock acquisition (see [`super::SqliteCoordTaskStore::migrate`]).
@@ -166,7 +166,7 @@ pub(super) fn migrate(conn: &Connection) -> crate::error::Result<()> {
         -- NOTE: `--`, not `//`. This is a SQL string, not Rust: `//` made
         -- `execute_batch` fail with `near "/": syntax error` at the FIRST
         -- statement, so the WHOLE migration aborted: every coord-task table
-        -- went missing, teams / workflows / swarm tasks were dead at runtime,
+        -- went missing, teams and workflows were dead at runtime,
         -- every `CoordTaskStore::new` returned Err, boot took its supported
         -- warn-and-continue degradation path so the coordination-task subsystem
         -- went dark with no error a user could see — and 133 lib tests
@@ -390,7 +390,7 @@ mod tests {
             .or_else(|_| {
                 std::fs::read_to_string(concat!(
                     env!("CARGO_MANIFEST_DIR"),
-                    "/src/agents/swarm/tasks/store/schema.rs"
+                    "/src/tasks/coordination/store/schema.rs"
                 ))
             })
             .expect("this file is readable")

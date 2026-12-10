@@ -39,7 +39,7 @@ pub async fn handle_chat_send(
     topic_provider: Option<Arc<dyn crate::providers::AiProvider>>,
     team_planner_provider: Option<Arc<dyn crate::providers::AiProvider>>,
     event_bus: Option<Arc<crate::gateway::event_bus::GatewayEventBus>>,
-    coord_task_store: Option<Arc<dyn crate::agents::swarm::tasks::CoordTaskStore>>,
+    coord_task_store: Option<Arc<dyn crate::tasks::coordination::CoordTaskStore>>,
     broadcast_cfg: crate::teams::broadcast::BroadcastConfig,
     security_store: Arc<crate::gateway::security::SecurityStore>,
 ) -> JsonRpcResponse {

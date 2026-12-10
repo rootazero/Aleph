@@ -2,18 +2,18 @@
 //!
 //! A clarify step never runs an agent. When the dispatcher selects a ready
 //! clarify task it delivers the question to the originating channel and parks
-//! the task in [`Paused`](crate::agents::swarm::tasks::CoordTaskStatus::Paused).
+//! the task in [`Paused`](crate::tasks::coordination::CoordTaskStatus::Paused).
 //! The task row — with its [`ClarifyTaskMeta`] — is the **durable awaiting
 //! record**: it survives a restart with no in-memory state. The inbound router
 //! completes it with the user's answer, after which the dumb loop unblocks the
 //! dependents on its next tick (R10 — no new scheduler, no reasoning).
 
 use super::TeamDispatcher;
-use crate::agents::swarm::tasks::{
-    merge_metadata_patch, CoordTask, CoordTaskStatus, CoordTaskUpdate,
-};
 use crate::gateway::channel::{ChannelId, OutboundMessage};
 use crate::sync_primitives::Arc;
+use crate::tasks::coordination::{
+    merge_metadata_patch, CoordTask, CoordTaskUpdate, ScheduledClaim,
+};
 use crate::workflow::clarify::{
     ClarifyTaskMeta, CLARIFY_DELIVERED_AT_KEY, CLARIFY_DELIVERY_PENDING_KEY, CLARIFY_OWNER,
 };
@@ -49,47 +49,19 @@ impl TeamDispatcher {
             return;
         }
 
-        // Claim atomically so two concurrent ticks cannot both deliver. The lock
-        // is released once the task is parked; resolution completes it without
-        // needing the lock.
-        if self
+        let claimed = match self
             .coord_store
-            .acquire_lock(&task.id, CLARIFY_OWNER)
-            .await
-            .is_err()
-        {
-            return; // another tick is already handling this task
-        }
-
-        // Park BEFORE delivery: the awaiting record must exist before the user
-        // can reply, and `Paused` removes the task from the schedulable set so a
-        // racing tick won't re-handle it (only `Pending` is selected). The
-        // `clarify_delivery_pending` stamp travels in the SAME write: if the
-        // daemon dies between this park and the send below, the redelivery
-        // janitor (`redeliver_stalled_clarify`) sees a Paused clarify task
-        // whose delivery was never confirmed and resets it to Pending — the
-        // question is re-delivered instead of the DAG stalling forever.
-        if let Err(e) = self
-            .coord_store
-            .update_task(
-                &task.id,
-                CoordTaskUpdate {
-                    status: Some(CoordTaskStatus::Paused),
-                    metadata: Some(merge_metadata_patch(
-                        &task.metadata,
-                        serde_json::json!({ CLARIFY_DELIVERY_PENDING_KEY: Self::now_epoch() }),
-                    )),
-                    ..Default::default()
-                },
-            )
+            .claim_scheduled_task(task, ScheduledClaim::Clarification)
             .await
         {
-            tracing::warn!(task_id = %task.id, error = %e, "dispatcher: failed to park clarify task");
-            if let Err(re) = self.coord_store.release_lock(&task.id, CLARIFY_OWNER).await {
-                tracing::debug!(task_id = %task.id, error = %re, "dispatcher: clarify lock release failed after park error");
+            Ok(Some(claimed)) => claimed,
+            Ok(None) => return,
+            Err(error) => {
+                tracing::warn!(task_id = %task.id, %error, "dispatcher: clarification claim failed");
+                return;
             }
-            return;
-        }
+        };
+        let task = &claimed;
 
         // Deliver the question to the originating channel.
         let message = OutboundMessage::text(meta.conversation_id.clone(), meta.rendered_prompt());

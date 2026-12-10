@@ -18,7 +18,7 @@
 //! fence reads `ambient_actor()` from the same task-locals — so the grant has
 //! to be re-established around the spawn, not stamped.
 
-use crate::agents::swarm::tasks::{CoordTask, CoordTaskStatus, CoordTaskStore, CoordTaskUpdate};
+use crate::tasks::coordination::{CoordTask, CoordTaskStatus, CoordTaskStore, CoordTaskUpdate};
 use crate::scope::authority::{FireAuthority, FireSubject, RefusalReason};
 
 /// The persisted facts one task's authority is resolved from.
@@ -235,10 +235,10 @@ pub(super) async fn pause_for_refused_authority(
     let update = CoordTaskUpdate {
         status: Some(CoordTaskStatus::Paused),
         result: Some(text.clone()),
-        metadata: Some(crate::agents::swarm::tasks::merge_metadata_patch(
+        metadata: Some(crate::tasks::coordination::merge_metadata_patch(
             &task.metadata,
             serde_json::json!({
-                crate::agents::swarm::tasks::PAUSED_FROM_KEY: serde_json::Value::Null,
+                crate::tasks::coordination::PAUSED_FROM_KEY: serde_json::Value::Null,
             }),
         )),
         ..Default::default()
@@ -271,8 +271,8 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agents::swarm::tasks::store::SqliteCoordTaskStore;
-    use crate::agents::swarm::tasks::{NewCoordTask, Priority};
+    use crate::tasks::coordination::store::SqliteCoordTaskStore;
+    use crate::tasks::coordination::{NewCoordTask, Priority};
     use crate::gateway::security::store::{SecurityStore, UserRole, UserStatus, OWNER_USER_ID};
     use crate::scope::authority::resolve_with;
     use crate::teams::store::SqliteTeamStore;
@@ -482,7 +482,7 @@ mod tests {
                 blocked_by: vec![],
                 metadata: serde_json::json!({
                     "managed_by": "dispatcher",
-                    crate::agents::swarm::tasks::PAUSED_FROM_KEY: "waiting_review",
+                    crate::tasks::coordination::PAUSED_FROM_KEY: "waiting_review",
                 }),
             })
             .await
@@ -505,7 +505,7 @@ mod tests {
         assert!(
             after
                 .metadata
-                .get(crate::agents::swarm::tasks::PAUSED_FROM_KEY)
+                .get(crate::tasks::coordination::PAUSED_FROM_KEY)
                 .is_none(),
             "a stale paused_from must be nulled in the pausing write: {}",
             after.metadata

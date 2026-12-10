@@ -5,7 +5,7 @@ use rusqlite::params;
 
 use super::helpers::{db_err, now_epoch};
 use super::SqliteCoordTaskStore;
-use crate::agents::swarm::tasks::CoordTaskComment;
+use crate::tasks::coordination::CoordTaskComment;
 
 /// Maximum number of comment rows one `list_task_comments` call may
 /// materialise.

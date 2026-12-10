@@ -775,7 +775,7 @@ mod tests {
         store.migrate().await.unwrap();
         let scoped = crate::teams::ScopedTeamStore::wrap(store.clone());
         let coord = Arc::new(
-            crate::agents::swarm::tasks::store::SqliteCoordTaskStore::new(
+            crate::tasks::coordination::store::SqliteCoordTaskStore::new(
                 rusqlite::Connection::open_in_memory().unwrap(),
             ),
         );

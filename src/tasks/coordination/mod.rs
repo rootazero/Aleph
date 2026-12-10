@@ -1,6 +1,6 @@
 //! Task coordination data models and store trait
 //!
-//! Provides the foundational types for the swarm task coordination system:
+//! Provides the foundational types for coordinated tasks:
 //! - `CoordTask`: A unit of work assigned to an agent
 //! - `CoordTaskStore`: Async persistence trait for tasks
 
@@ -223,7 +223,7 @@ impl std::fmt::Display for CoordTaskStatus {
 // CoordTask
 // ---------------------------------------------------------------------------
 
-/// A unit of coordinated work in the swarm
+/// A unit of coordinated work.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CoordTask {
     pub id: CoordTaskId,
@@ -692,6 +692,29 @@ pub struct NewTaskExitJournal {
 // CoordTaskStore trait
 // ---------------------------------------------------------------------------
 
+/// Manual scheduling controls shared by the tool and RPC adapters.
+#[derive(Debug, Clone, Copy)]
+pub enum TaskControl {
+    Pause,
+    Resume,
+}
+
+impl TaskControl {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pause => "pause",
+            Self::Resume => "resume",
+        }
+    }
+}
+
+/// Scheduler transitions that claim ownership and update the task together.
+#[derive(Debug, Clone, Copy)]
+pub enum ScheduledClaim {
+    Run,
+    Clarification,
+}
+
 /// Async persistence interface for coordination tasks.
 #[async_trait]
 pub trait CoordTaskStore: Send + Sync {
@@ -731,6 +754,20 @@ pub trait CoordTaskStore: Send + Sync {
         id: &str,
         update: CoordTaskUpdate,
     ) -> crate::error::Result<CoordTask>;
+    /// Apply a manual transition to the current stored task.
+    async fn control_task(
+        &self,
+        id: &str,
+        control: TaskControl,
+    ) -> crate::error::Result<CoordTaskStatus>;
+
+    /// Claim a selected task only while its dispatch inputs still match the stored task.
+    async fn claim_scheduled_task(
+        &self,
+        selected: &CoordTask,
+        claim: ScheduledClaim,
+    ) -> crate::error::Result<Option<CoordTask>>;
+
     async fn list_tasks(&self, filter: CoordTaskFilter) -> crate::error::Result<Vec<CoordTask>>;
 
     /// Read the team task board and its revision from one database snapshot.

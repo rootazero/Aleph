@@ -452,9 +452,9 @@ async fn two_users_cannot_see_each_others_teams() {
     let teams: Arc<dyn TeamStore> = ScopedTeamStore::wrap(Arc::new(raw));
 
     let coord_conn = rusqlite::Connection::open_in_memory().unwrap();
-    let coord_raw = crate::agents::swarm::tasks::store::SqliteCoordTaskStore::new(coord_conn);
+    let coord_raw = crate::tasks::coordination::store::SqliteCoordTaskStore::new(coord_conn);
     coord_raw.migrate().await.unwrap();
-    let coord: Arc<dyn crate::agents::swarm::tasks::CoordTaskStore> = Arc::new(coord_raw);
+    let coord: Arc<dyn crate::tasks::coordination::CoordTaskStore> = Arc::new(coord_raw);
 
     // --- alice creates a team and one task in it -----------------------------
     let team = as_caller(
