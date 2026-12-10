@@ -1891,7 +1891,7 @@ test("wide Web band alerts preserve a Settings draft", async () => {
   expect(app.host.calls().filter(({ name }) => name === "aleph.navigate")).toEqual([]);
 });
 
-test("wide Web band alerts preserve the Agent deep link through resize", async () => {
+async function openWideWebAgentDeepLink() {
   const id = "release/reviewer";
   const app = await openPanel({ platform: "web", host: { handlers: {
     ...gateway({
@@ -1905,6 +1905,11 @@ test("wide Web band alerts preserve the Agent deep link through resize", async (
     "aleph.initialRoute": () => ({ module: "aleph:agents", agent: id, tab: "overview" }),
   } } });
   await app.waitFor("Workspace files · 0");
+  return app;
+}
+
+test("wide Web band alerts preserve the Agent deep link through resize", async () => {
+  const app = await openWideWebAgentDeepLink();
   await app.press("label:Alerts");
   await app.waitFor("label:Close alerts");
   await app.press("label:Close alerts");
@@ -1917,6 +1922,38 @@ test("wide Web band alerts preserve the Agent deep link through resize", async (
   expect(app.shows("More modules")).toBe(false);
   expect(app.shows("Workspace files · 0")).toBe(true);
   expect(app.host.calls().filter(({ name }) => name === "aleph.navigate")).toEqual([]);
+});
+
+test("opening Settings over local band alerts preserves the Web history entry", async () => {
+  const app = await openWideWebAgentDeepLink();
+  await app.press("label:Alerts");
+  await app.waitFor("label:Close alerts");
+  await app.keyboard.press("mod+,");
+  await app.waitFor("label:Settings page: Appearance");
+  expect(app.shows("label:Close alerts")).toBe(false);
+  expect(app.host.calls().filter(({ name }) => name === "aleph.navigate").map(({ data }) => data))
+    .toEqual([{ settings: "all" }]);
+});
+
+test("Web band bell preserves the routed Alerts overlay through widening", async () => {
+  const app = await openPanel({ platform: "web", width: 390, height: 844, host: { handlers: {
+    ...gateway(),
+    "aleph.initialRoute": () => ({ section: "overview" }),
+  } } });
+  const navigations = () => app.host.calls().filter(({ name }) => name === "aleph.navigate").map(({ data }) => data);
+  await app.waitFor("Gateway: healthy");
+  await app.press("label:More");
+  await app.press("label:More: Alerts");
+  await app.waitFor("label:Close alerts");
+  expect(navigations()).toEqual([{ overlay: "more" }, { overlay: "alerts" }]);
+  await app.setViewport(1024, 844);
+  // The overlay intercepts the pointer; Shift+Tab reaches the band bell.
+  await app.keyboard.press("shift+tab");
+  await app.keyboard.press("enter");
+  await app.press("label:Close alerts");
+  expect(app.shows("label:Close alerts")).toBe(false);
+  expect(navigations()).toEqual([{ overlay: "more" }, { overlay: "alerts" }, { section: "overview", replace: true }]);
+  expect(app.shows("Gateway: healthy")).toBe(true);
 });
 
 test("band buttons keep their accessible names", async () => {

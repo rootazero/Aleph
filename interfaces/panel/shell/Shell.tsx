@@ -353,6 +353,7 @@ export function Shell() {
         alertModel = new AlertModel();
         alerts.set([]);
         traceWarnings.set([]);
+        localBandAlerts = false;
         phoneOverlay.set(null);
         snapshot = null;
         storageKey = null;
@@ -709,8 +710,10 @@ export function Shell() {
     } else applyWebRoute(value);
   }
 
+  const routedOverlayOpen = () => phoneOverlay() !== null && !localBandAlerts;
+
   const openModule = (key: string) => navigateFromSettings(() => {
-    const replaceRoute = settingsOpen() || phoneOverlay() !== null;
+    const replaceRoute = settingsOpen() || routedOverlayOpen();
     const web = platform.os === "web" && host.available();
     if (key === OVERVIEW) {
       const home = { section: "overview" } as const;
@@ -724,6 +727,7 @@ export function Shell() {
           dashboardMountEpoch.update((epoch) => epoch + 1);
         }
         settingsSection.set(null);
+        localBandAlerts = false;
         phoneOverlay.set(null);
       });
       return;
@@ -734,13 +738,15 @@ export function Shell() {
       access.navigate(key);
       navigateWeb({ section: null }, replaceRoute);
     } else access.navigate(key);
+    localBandAlerts = false;
     phoneOverlay.set(null);
   });
 
   function setSettingsOpen(open: boolean) {
     if (open === settingsOpen()) return;
     navigateFromSettings(() => {
-      const replace = phoneOverlay() !== null || !open;
+      const replace = routedOverlayOpen() || !open;
+      localBandAlerts = false;
       phoneOverlay.set(null);
       const section = "all";
       settingsSection.set(open ? section : null);
@@ -763,7 +769,11 @@ export function Shell() {
   }
 
   function showPhoneOverlay(overlay: PhoneOverlay | null, replace = overlay === null) {
-    if (phoneOverlay() === overlay) return;
+    if (localBandAlerts && overlay === null) {
+      closeAlerts();
+      return;
+    }
+    if (!localBandAlerts && phoneOverlay() === overlay) return;
     localBandAlerts = false;
     const moreOverSettings = settingsOpen() && (overlay ?? phoneOverlay()) === "more";
     phoneOverlay.set(overlay);
@@ -777,6 +787,12 @@ export function Shell() {
 
   let bandAlertsTrigger: ViewRef | undefined;
   function openBandAlerts() {
+    const overlay = phoneOverlay();
+    if (overlay === "alerts") return;
+    if (overlay !== null) {
+      showPhoneOverlay("alerts");
+      return;
+    }
     localBandAlerts = true;
     phoneOverlay.set("alerts");
   }
