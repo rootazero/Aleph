@@ -18,8 +18,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tracing::debug;
 
-use crate::agents::swarm::tasks::acceptance::read_acceptance_criteria;
-use crate::agents::swarm::tasks::{
+use crate::tasks::coordination::acceptance::read_acceptance_criteria;
+use crate::tasks::coordination::{
     CoordTaskStatus, CoordTaskStore, CoordTaskUpdate, ReviewVerdict, ReviewerKind,
 };
 use crate::builtin_tools::acting_agent::acting_agent_id;
@@ -471,7 +471,7 @@ impl AlephTool for WorkflowStepReviewTool {
                 // of dying on the first new failure (mirrors
                 // `team_task_control.retry`).
                 let metadata = task_snapshot.map(|t| {
-                    crate::agents::swarm::tasks::retry::with_retry_budget_reset_at(
+                    crate::tasks::coordination::retry::with_retry_budget_reset_at(
                         t.metadata,
                         chrono::Utc::now().timestamp().max(0) as u64,
                     )

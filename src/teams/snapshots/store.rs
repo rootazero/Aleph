@@ -8,7 +8,7 @@ use crate::error::{AlephError, Result};
 use crate::sync_primitives::Arc;
 
 /// SQLite-backed snapshot persistence. Shares the connection with
-/// `crate::agents::swarm::tasks::SqliteCoordTaskStore`; both operate on
+/// `crate::tasks::coordination::SqliteCoordTaskStore`; both operate on
 /// `coord_team_snapshots` rows in the same database file.
 pub struct SqliteSnapshotStore {
     conn: Arc<Mutex<Connection>>,
@@ -29,7 +29,7 @@ impl SqliteSnapshotStore {
     /// migration (which creates the snapshot table), and returns a store.
     #[cfg(test)]
     pub async fn new_in_memory() -> Arc<Self> {
-        use crate::agents::swarm::tasks::store::SqliteCoordTaskStore;
+        use crate::tasks::coordination::store::SqliteCoordTaskStore;
         // rust-doctor-disable-next-line unwrap-in-production
         let conn = Connection::open_in_memory().expect("open in-memory db");
         let coord_store = SqliteCoordTaskStore::new(conn);

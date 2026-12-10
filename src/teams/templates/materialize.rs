@@ -11,7 +11,7 @@ use tracing::{info, warn};
 
 use super::substitute::substitute;
 use super::types::{TeamTemplate, TeamTemplateError, TemplateMember};
-use crate::agents::swarm::tasks::{CoordTaskStore, NewCoordTask};
+use crate::tasks::coordination::{CoordTaskStore, NewCoordTask};
 use crate::config::agent_manager::AgentManager;
 use crate::error::AlephError;
 use crate::gateway::agent_instance::AgentRegistry;

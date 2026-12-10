@@ -5,7 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tracing::debug;
 
-use crate::agents::swarm::tasks::{CoordTask, CoordTaskFilter, CoordTaskStatus, CoordTaskStore};
+use crate::tasks::coordination::{CoordTask, CoordTaskFilter, CoordTaskStatus, CoordTaskStore};
 use crate::error::Result;
 use crate::event::{AlephEvent, GlobalBus};
 use crate::sync_primitives::Arc;

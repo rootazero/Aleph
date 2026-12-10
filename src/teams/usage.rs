@@ -7,7 +7,7 @@ use aleph_protocol::team_usage::{
     UsageCostTotal, UsageTotal,
 };
 
-use crate::agents::swarm::tasks::CoordTaskStore;
+use crate::tasks::coordination::CoordTaskStore;
 use crate::error::{AlephError, Result};
 use crate::gateway::session_store::SessionStore;
 use crate::resilience::StateDatabase;

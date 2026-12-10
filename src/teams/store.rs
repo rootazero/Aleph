@@ -387,7 +387,7 @@ fn read_summary_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TeamSummary> {
 
 /// Broadcast a team lifecycle event on the process-global bus (best-effort).
 ///
-/// Mirrors the coord-task store pattern (`agents/swarm/tasks/store/mod.rs`):
+/// Mirrors the coord-task store pattern (`tasks/coordination/store/mod.rs`):
 /// `TeamEventLogger` persists these into `team_events` so the kanban drawer
 /// renders team lifecycle transitions (creation, membership changes, disband)
 /// alongside task events. `GlobalBus` is a singleton — no injection required —

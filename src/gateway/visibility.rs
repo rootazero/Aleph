@@ -130,7 +130,7 @@ pub fn stamped_owner_visible(owner_user_id: Option<&str>) -> bool {
 /// agent id — or `None` for an unrestricted internal caller. The ONE "who is
 /// the person" derivation (plan amendment AM-1): the spend floor
 /// (`providers::metering`), the task-author stamp
-/// (`agents::swarm::tasks::stamp_task_author`) and, through
+/// (`tasks::coordination::stamp_task_author`) and, through
 /// [`ambient_actor`], every "who is asking" predicate read it.
 ///
 /// Order:

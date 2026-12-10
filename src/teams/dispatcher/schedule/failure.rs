@@ -3,11 +3,11 @@
 
 use std::time::Duration;
 
-use crate::agents::swarm::tasks::retry::{
+use crate::tasks::coordination::retry::{
     budget_failures_since, jittered_backoff_secs, read_max_retries, read_retry_budget_reset_at,
     retry_decision, with_retry_not_before, RetryDecision,
 };
-use crate::agents::swarm::tasks::{CoordTask, CoordTaskStatus, CoordTaskUpdate};
+use crate::tasks::coordination::{CoordTask, CoordTaskStatus, CoordTaskUpdate};
 use crate::sync_primitives::Arc;
 
 use super::TeamDispatcher;

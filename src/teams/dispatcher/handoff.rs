@@ -5,10 +5,10 @@
 //! context" pattern: instead of a background sensing loop, everything the
 //! member needs is gathered once, at launch, from the task DAG and team state.
 
-use crate::agents::swarm::tasks::acceptance::{
+use crate::tasks::coordination::acceptance::{
     lead_review_required, read_acceptance_criteria, render_acceptance_section,
 };
-use crate::agents::swarm::tasks::{CoordTask, CoordTaskStatus, CoordTaskStore, TaskRunStatus};
+use crate::tasks::coordination::{CoordTask, CoordTaskStatus, CoordTaskStore, TaskRunStatus};
 use crate::sync_primitives::Arc;
 use crate::teams::artifacts::ArtifactStore;
 use crate::teams::context::InboxContextProvider;
@@ -118,7 +118,7 @@ async fn build_recovery_section(coord_store: &Arc<dyn CoordTaskStore>, task: &Co
     // until now, read by none.
     let rejected = runs
         .iter()
-        .any(|r| r.review_verdict == Some(crate::agents::swarm::tasks::ReviewVerdict::Rejected));
+        .any(|r| r.review_verdict == Some(crate::tasks::coordination::ReviewVerdict::Rejected));
     let mut out = if rejected {
         format!(
             "\n## Recovery Context\nThis is attempt {attempt}. A previous attempt was \
@@ -168,7 +168,7 @@ async fn build_recovery_section(coord_store: &Arc<dyn CoordTaskStore>, task: &Co
         // Name the verdict when there was one: "failed" and "rejected by the
         // reviewer" call for different next moves.
         match run.review_verdict {
-            Some(crate::agents::swarm::tasks::ReviewVerdict::Rejected) => out.push_str(&format!(
+            Some(crate::tasks::coordination::ReviewVerdict::Rejected) => out.push_str(&format!(
                 "- rejected by {}: {detail}\n",
                 run.reviewer_id.as_deref().unwrap_or("the reviewer")
             )),
@@ -608,8 +608,8 @@ pub async fn build_handoff_context(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agents::swarm::tasks::store::SqliteCoordTaskStore;
-    use crate::agents::swarm::tasks::{
+    use crate::tasks::coordination::store::SqliteCoordTaskStore;
+    use crate::tasks::coordination::{
         CoordTaskUpdate, NewCoordTask, NewTaskExitJournal, Priority,
     };
     use crate::teams::store::SqliteTeamStore;
@@ -1121,7 +1121,7 @@ mod tests {
 
     #[tokio::test]
     async fn handoff_injects_acceptance_criteria_when_present() {
-        use crate::agents::swarm::tasks::acceptance::with_acceptance_criteria;
+        use crate::tasks::coordination::acceptance::with_acceptance_criteria;
         let cs = coord_store().await;
         let ts = team_store().await;
 
@@ -1145,7 +1145,7 @@ mod tests {
 
     #[tokio::test]
     async fn handoff_injects_review_notice_only_when_gated() {
-        use crate::agents::swarm::tasks::acceptance::with_lead_review_required;
+        use crate::tasks::coordination::acceptance::with_lead_review_required;
         let cs = coord_store().await;
         let ts = team_store().await;
 

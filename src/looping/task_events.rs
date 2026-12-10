@@ -3,7 +3,7 @@
 use aleph_protocol::loop_wakeups::{TaskOutcome, TaskSettlementSelector};
 use serde::{Deserialize, Serialize};
 
-use crate::agents::swarm::tasks::{
+use crate::tasks::coordination::{
     CoordTask, CoordTaskStatus, CoordTaskStore, TaskSettlementCut, TaskSettlementSnapshot,
 };
 use crate::error::{AlephError, Result};
@@ -188,7 +188,7 @@ mod tests {
     use rusqlite::Connection;
 
     use super::*;
-    use crate::agents::swarm::tasks::{
+    use crate::tasks::coordination::{
         store::SqliteCoordTaskStore, CoordTaskUpdate, NewCoordTask, Priority,
     };
     use crate::looping::{wakeups::WakeReason, Cadence, LoopRegistry, LoopState, LoopStore};

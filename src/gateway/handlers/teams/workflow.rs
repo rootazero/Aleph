@@ -5,10 +5,11 @@ use tracing::debug;
 
 use super::crud::TeamIdParams;
 use super::tasks::TaskIdParams;
-use crate::agents::swarm::tasks::{
-    CoordTaskStatus, CoordTaskStore, CoordTaskUpdate, ReviewVerdict, ReviewerKind,
-};
+use crate::error::AlephError;
 use crate::sync_primitives::Arc;
+use crate::tasks::coordination::{
+    CoordTaskStatus, CoordTaskStore, CoordTaskUpdate, ReviewVerdict, ReviewerKind, TaskControl,
+};
 use crate::teams::{NewTeamMember, TeamMemberKind, TeamStore};
 
 use crate::gateway::handlers::parse_params;
@@ -537,68 +538,7 @@ pub async fn handle_task_pause(
     store: Arc<dyn TeamStore>,
     coord_store: Arc<dyn CoordTaskStore>,
 ) -> JsonRpcResponse {
-    debug!("Handling teams.task.pause request");
-    let params: TaskIdParams = match parse_params(&request) {
-        Ok(p) => p,
-        Err(resp) => return resp,
-    };
-    // Resolve + gate in one step: `gate_task` performs the same lookup the
-    // handler used to do itself, so a foreign task is indistinguishable from
-    // an absent one and a store error fails closed.
-    let current = match gate_task(request.id.clone(), &store, &coord_store, &params.task_id).await {
-        Ok(t) => t,
-        Err(resp) => return resp,
-    };
-    match current.status {
-        // WaitingReview is deliberately NOT pausable: resume always returns a
-        // task to Pending, which would re-schedule a review-gated task for a
-        // FRESH run — discarding both the already-completed work product and the
-        // pending lead verdict. A review-gated task is already idle (awaiting
-        // approve/reject); its lifecycle verbs are review, not pause.
-        CoordTaskStatus::Pending
-        | CoordTaskStatus::Blocked
-        | CoordTaskStatus::Unsatisfiable => {}
-        CoordTaskStatus::Paused => {
-            return JsonRpcResponse::success(request.id, json!({ "status": "paused" }));
-        }
-        _ => {
-            return JsonRpcResponse::error(
-                request.id,
-                INVALID_PARAMS,
-                format!(
-                    "Cannot pause task in status '{}' — only pending/blocked/unsatisfiable may be paused",
-                    current.status
-                ),
-            )
-        }
-    }
-    // WaitingReview is structurally unpausable on this face (the match above
-    // rejects it), so the pause origin is always Pending/Blocked/Unsatisfiable
-    // — no origin stamp needed. Write an explicit null so a stale stamp from
-    // an earlier pause→retry cycle can never mis-restore this pause to
-    // WaitingReview (mirror of `team_task_control`).
-    let metadata = Some(crate::agents::swarm::tasks::merge_metadata_patch(
-        &current.metadata,
-        json!({ crate::agents::swarm::tasks::PAUSED_FROM_KEY: serde_json::Value::Null }),
-    ));
-    if let Err(e) = coord_store
-        .update_task(
-            &params.task_id,
-            CoordTaskUpdate {
-                status: Some(CoordTaskStatus::Paused),
-                metadata,
-                ..Default::default()
-            },
-        )
-        .await
-    {
-        return JsonRpcResponse::error(
-            request.id,
-            INTERNAL_ERROR,
-            format!("Failed to pause task: {e}"),
-        );
-    }
-    JsonRpcResponse::success(request.id, json!({ "status": "paused" }))
+    handle_task_control(request, &store, &coord_store, TaskControl::Pause).await
 }
 
 /// teams.task.resume — undo a Paused state, returning the task to Pending
@@ -608,59 +548,33 @@ pub async fn handle_task_resume(
     store: Arc<dyn TeamStore>,
     coord_store: Arc<dyn CoordTaskStore>,
 ) -> JsonRpcResponse {
-    debug!("Handling teams.task.resume request");
+    handle_task_control(request, &store, &coord_store, TaskControl::Resume).await
+}
+
+async fn handle_task_control(
+    request: JsonRpcRequest,
+    store: &Arc<dyn TeamStore>,
+    coord_store: &Arc<dyn CoordTaskStore>,
+    control: TaskControl,
+) -> JsonRpcResponse {
     let params: TaskIdParams = match parse_params(&request) {
         Ok(p) => p,
         Err(resp) => return resp,
     };
-    // Resolve + gate in one step: `gate_task` performs the same lookup the
-    // handler used to do itself, so a foreign task is indistinguishable from
-    // an absent one and a store error fails closed.
-    let current = match gate_task(request.id.clone(), &store, &coord_store, &params.task_id).await {
-        Ok(t) => t,
-        Err(resp) => return resp,
-    };
-    if current.status != CoordTaskStatus::Paused {
-        return JsonRpcResponse::error(
-            request.id,
-            INVALID_PARAMS,
-            format!(
-                "Cannot resume task in status '{}' — only paused tasks may be resumed",
-                current.status
-            ),
-        );
+    if let Err(resp) = gate_task(request.id.clone(), store, coord_store, &params.task_id).await {
+        return resp;
     }
-    // Restore the pause-origin status (WaitingReview for review-parked
-    // tasks; Pending otherwise) and clear the stamp in the same write —
-    // mirror of `team_task_control` resume.
-    let restore = match crate::agents::swarm::tasks::paused_from(&current.metadata) {
-        Some(crate::agents::swarm::tasks::PAUSED_FROM_WAITING_REVIEW) => {
-            CoordTaskStatus::WaitingReview
+    match coord_store.control_task(&params.task_id, control).await {
+        Ok(status) => JsonRpcResponse::success(request.id, json!({ "status": status.as_str() })),
+        Err(AlephError::InvalidConfig { message, .. }) => {
+            JsonRpcResponse::error(request.id, INVALID_PARAMS, message)
         }
-        _ => CoordTaskStatus::Pending,
-    };
-    let cleared = crate::agents::swarm::tasks::merge_metadata_patch(
-        &current.metadata,
-        json!({ crate::agents::swarm::tasks::PAUSED_FROM_KEY: serde_json::Value::Null }),
-    );
-    if let Err(e) = coord_store
-        .update_task(
-            &params.task_id,
-            CoordTaskUpdate {
-                status: Some(restore),
-                metadata: Some(cleared),
-                ..Default::default()
-            },
-        )
-        .await
-    {
-        return JsonRpcResponse::error(
+        Err(error) => JsonRpcResponse::error(
             request.id,
             INTERNAL_ERROR,
-            format!("Failed to resume task: {e}"),
-        );
+            format!("Failed to {} task: {error}", control.as_str()),
+        ),
     }
-    JsonRpcResponse::success(request.id, json!({ "status": restore.to_string() }))
 }
 
 /// teams.task.retry — hard-retry a terminal task. Unlike
@@ -694,7 +608,7 @@ pub async fn handle_task_retry(
     }
     // Deliberate hard-retry → re-arm the automatic retry budget (see
     // `team_task_control.retry` — same anchor, same rationale).
-    let metadata = crate::agents::swarm::tasks::retry::with_retry_budget_reset_at(
+    let metadata = crate::tasks::coordination::retry::with_retry_budget_reset_at(
         current.metadata,
         chrono::Utc::now().timestamp().max(0) as u64,
     );

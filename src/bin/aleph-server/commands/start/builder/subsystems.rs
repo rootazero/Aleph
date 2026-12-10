@@ -738,7 +738,7 @@ pub(in crate::commands::start) async fn initialize_inbound_router(
     // Coord-task store + dispatcher signal wire workflow `clarify` step
     // resolution: a reply to a paused clarify step completes its durable task
     // and wakes the dispatcher to unblock the dependents.
-    workflow_clarify_store: Option<Arc<dyn alephcore::agents::swarm::tasks::CoordTaskStore>>,
+    workflow_clarify_store: Option<Arc<dyn alephcore::tasks::coordination::CoordTaskStore>>,
     dispatch_signal: Option<Arc<tokio::sync::Notify>>,
     // Trusted A/B scope lifecycle: when set, the inbound router opens a
     // `PublicApprovalScope` for every public SMS run and retires it on
