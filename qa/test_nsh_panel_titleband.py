@@ -76,7 +76,7 @@ class TitleBandPixelTests(unittest.TestCase):
         path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", pixels) + chunk(b"IEND", b""))
         return path
 
-    def sample(self, scheme, image, expanded=True, position="rest"):
+    def sample(self, scheme, image, expanded=True, position="rest", band_height=40):
         run = subprocess.run
 
         def capture(command, **kwargs):
@@ -88,7 +88,7 @@ class TitleBandPixelTests(unittest.TestCase):
         payload = {"tab": "chat", "hash": "#/chat", "renderedTab": "chat", "scheme": scheme,
                    "expanded": expanded, "position": position, "scrollTop": 0, "scrollMax": 0,
                    "viewportHeight": 56,
-                   "band": {"rect": {"y": 0, "height": 40}, "sidebarExpanded": expanded, "overlap": []}}
+                   "band": {"rect": {"y": 0, "height": band_height}, "sidebarExpanded": expanded, "overlap": []}}
         with patch("nsh_panel_titleband.subprocess.run", side_effect=capture):
             self.capture.event(42, {"kind": "title-band-sample", "payload": payload})
 
@@ -116,7 +116,23 @@ class TitleBandPixelTests(unittest.TestCase):
                 self.assertEqual(self.capture.samples[-1]["status"], "fail")
                 self.assertIn("insufficient content pixel variation below the title band", self.capture.failures[-1])
 
-    def test_rejects_light_and_dark_crops_that_differ_only_in_the_native_bar(self):
+    def test_rejects_light_and_dark_samples_with_different_crops_in_either_order(self):
+        black, white = bytes((0, 0, 0, 255)), bytes((255, 255, 255, 255))
+        image = self.screenshot("same-content.png", self.frame(white, white, self.painted_body(white, black)))
+        heights = {"light": 40, "dark": 40.25}
+        expected_crops = {"light": [8, 152, 80, 16], "dark": [8, 153, 80, 15]}
+        for expanded, order in ((True, ("light", "dark")), (False, ("dark", "light"))):
+            with self.subTest(order=order):
+                for scheme in order:
+                    self.sample(scheme, image, expanded=expanded, band_height=heights[scheme])
+                pair = self.capture.samples[-2:]
+                self.assertEqual([sample["contentPixels"]["crop"] for sample in pair],
+                                 [expected_crops[scheme] for scheme in order])
+                self.assertEqual([sample["status"] for sample in pair], ["pass", "fail"])
+                self.assertIn("mismatched light and dark content crops", self.capture.failures[-1])
+                self.assertEqual(matrix_verdict(self.capture.samples, self.capture.failures)[0], 1)
+
+    def test_rejects_identical_content_pixels_with_equal_crops(self):
         black, white = bytes((0, 0, 0, 255)), bytes((255, 255, 255, 255))
         for expanded, dark_native in ((True, black), (False, white)):
             with self.subTest(expanded=expanded):
@@ -126,7 +142,9 @@ class TitleBandPixelTests(unittest.TestCase):
                 self.assertNotEqual(light.read_bytes(), dark.read_bytes())
                 self.sample("light", light, expanded=expanded)
                 self.sample("dark", dark, expanded=expanded)
-                self.assertEqual([sample["status"] for sample in self.capture.samples[-2:]], ["pass", "fail"])
+                pair = self.capture.samples[-2:]
+                self.assertEqual([sample["contentPixels"]["crop"] for sample in pair], [[8, 152, 80, 16]] * 2)
+                self.assertEqual([sample["status"] for sample in pair], ["pass", "fail"])
                 self.assertIn("identical light and dark content pixels", self.capture.failures[-1])
                 self.assertEqual(matrix_verdict(self.capture.samples, self.capture.failures)[0], 1)
 
@@ -140,6 +158,7 @@ class TitleBandPixelTests(unittest.TestCase):
         self.assertEqual([sample["status"] for sample in self.capture.samples], ["pass", "pass", "pass"])
         pixels = self.capture.samples[0]["contentPixels"]
         self.assertEqual((pixels["scale"], pixels["bandBottomPx"], pixels["crop"]), (2, 144, [8, 152, 80, 16]))
+        self.assertEqual(pixels["crop"], self.capture.samples[-1]["contentPixels"]["crop"])
         self.assertEqual(self.capture.failures, [])
 
 
