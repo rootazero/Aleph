@@ -789,8 +789,8 @@ export function Shell() {
   function openBandAlerts() {
     const overlay = phoneOverlay();
     if (overlay === "alerts") return;
-    // More opened above Settings has no route of its own.
-    if (overlay !== null && !(overlay === "more" && settingsOpen())) {
+    // On web, More opened above Settings has no route of its own.
+    if (overlay !== null && !(platform.os === "web" && overlay === "more" && settingsOpen())) {
       showPhoneOverlay("alerts");
       return;
     }

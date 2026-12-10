@@ -1921,6 +1921,23 @@ test("Web band bell over More keeps the Settings draft and route", async () => {
   expect(navigations()).toEqual([]);
 });
 
+test("native compact band bell over Settings returns to More", async () => {
+  const app = await openPanel({ width: 390, height: 844, host: { handlers: gateway() } });
+  await app.waitFor("Gateway: healthy");
+  await app.keyboard.press("mod+,");
+  await app.waitFor("label:Settings page: Appearance");
+  await app.press("label:More");
+  await app.waitFor("text:More modules");
+
+  // The More drawer covers the band bell for pointer input.
+  await app.keyboard.press("shift+tab");
+  await app.keyboard.press("enter");
+  await app.waitFor("label:Back to more");
+  await app.press("label:Back to more");
+  await app.waitFor("label:Back to more", { state: "gone" });
+  expect(app.shows("text:More modules")).toBe(true);
+});
+
 async function openWideWebAgentDeepLink() {
   const id = "release/reviewer";
   const app = await openPanel({ platform: "web", host: { handlers: {
