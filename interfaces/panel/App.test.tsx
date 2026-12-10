@@ -1499,20 +1499,33 @@ test("the Overview rail counts distinct failing trace runs and clears when opene
 test("an ordinary Web entry preserves the saved active tab", async () => {
   const stored = JSON.stringify({
     version: 1,
-    order: ["overview", "sessions", "chat", "capabilities", "notes"].map((tab_id) => ({ plugin_id: "aleph", tab_id })),
+    order: ["overview", "sessions", "chat"].map((tab_id) => ({ plugin_id: "aleph", tab_id })),
     hidden: [],
-    active: { plugin_id: "aleph", tab_id: "capabilities" },
+    active: { plugin_id: "aleph", tab_id: "sessions" },
   });
   const app = await openPanel({ platform: "web", storage: { [LAYOUT_KEY]: stored }, host: { handlers: {
     ...gateway(),
     "aleph.initialRoute": () => null,
     "aleph.navigate": () => ({ result: null }),
   } } });
-  await app.waitFor("enabled · Gateway Web");
+  await app.waitFor("Release notes");
   expect(app.texts()).not.toContain("Gateway: healthy");
   await app.host.send("aleph.route.changed", null);
-  expect(app.texts()).toContain("enabled · Gateway Web");
+  expect(app.texts()).toContain("Release notes");
   expect(app.texts()).not.toContain("Gateway: healthy");
+});
+
+test("Web restores the first available tab after retiring the Capabilities tab", async () => {
+  const retired = { plugin_id: "aleph", tab_id: "capabilities" };
+  const stored = JSON.stringify({ version: 1, order: [retired], hidden: [], active: retired });
+  const app = await openPanel({ platform: "web", storage: { [LAYOUT_KEY]: stored }, host: { handlers: gateway() } });
+  await app.waitFor("Gateway: healthy");
+  expect(app.shows("label:Open Capabilities")).toBe(false);
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Tab layout");
+  await app.waitFor("label:Hide Sessions");
+  expect(app.shows("text:aleph:capabilities")).toBe(false);
+  expect(app.shows("label:Hide Capabilities")).toBe(false);
 });
 
 test("layout round-trips through storage", async () => {
@@ -1521,7 +1534,7 @@ test("layout round-trips through storage", async () => {
   await first.press("label:Settings");
   await first.press("label:Settings page: Tab layout");
   await first.press("label:Move Sessions up");
-  await first.press("label:Hide Capabilities");
+  await first.press("label:Hide Chat");
   await first.waitFor("Tab layout saved");
   const saved = (await first.storage())[LAYOUT_KEY];
   expect(JSON.parse(saved).order.slice(0, 2)).toEqual([
@@ -1534,7 +1547,7 @@ test("layout round-trips through storage", async () => {
   await second.waitFor("Gateway: healthy");
   await second.press("label:Chat tools and pages");
   await second.waitFor("label:More: Sessions");
-  expect(second.count("label:More: Capabilities")).toBe(0);
+  expect(second.count("label:More: Chat")).toBe(0);
   expect((await second.storage())[LAYOUT_KEY]).toBe(saved);
 });
 
@@ -1560,18 +1573,18 @@ test("a failed native layout save survives reconnect and can be retried", async 
   };
   await enterEditor();
   fail = true;
-  await app.press("label:Hide Capabilities");
+  await app.press("label:Hide Chat");
   await app.waitFor("Retry saving tab layout");
   expect(JSON.parse(disk).hidden).toEqual([]);
   await app.host.send("aleph.connection", { ...connected, state: "disconnected" });
   await app.host.send("aleph.connection", connected);
   await app.waitFor("Gateway: healthy");
   await enterEditor();
-  await app.waitFor("label:Show Capabilities");
+  await app.waitFor("label:Show Chat");
   fail = false;
   await app.press("Retry saving tab layout");
   await app.waitFor("Tab layout saved");
-  expect(JSON.parse(disk).hidden).toEqual([{ plugin_id: "aleph", tab_id: "capabilities" }]);
+  expect(JSON.parse(disk).hidden).toEqual([{ plugin_id: "aleph", tab_id: "chat" }]);
 });
 
 test("a Dashboard bookmark repairs a corrupt layout even when Overview is already active", async () => {
@@ -13655,7 +13668,7 @@ test("a send whose answer was lost is reported unknown, not retried", async () =
 
 test("palette replacement focuses the visible pane on wide Web", async () => {
   const app = await openPanel({ platform: "web", host: { handlers: gateway() } });
-  await openModuleTab(app, "Capabilities");
+  await openModuleTab(app, "Notes");
   await app.waitFor("label:Search tabs");
   await app.keyboard.press("mod+k");
   await app.keyboard.press("s");
@@ -13709,7 +13722,7 @@ test("saved focus-filter shortcuts keep their identifier", async () => {
     } }),
   });
   const custom = await openPanel({ platform: "web", host: { handlers: gateway() }, storage: keys({ key: "mod+j" }) });
-  await openModuleTab(custom, "Capabilities");
+  await openModuleTab(custom, "Notes");
   await custom.waitFor("label:Search tabs");
   await custom.keyboard.press("mod+k");
   await custom.keyboard.press("a");
@@ -13721,7 +13734,7 @@ test("saved focus-filter shortcuts keep their identifier", async () => {
   await custom.keyboard.press("mod+shift+j");
   await custom.waitFor("Release notes");
   const cleared = await openPanel({ platform: "web", host: { handlers: gateway() }, storage: keys("cleared") });
-  await openModuleTab(cleared, "Capabilities");
+  await openModuleTab(cleared, "Notes");
   await cleared.waitFor("label:Search tabs");
   await cleared.keyboard.press("mod+k");
   await cleared.keyboard.press("k");

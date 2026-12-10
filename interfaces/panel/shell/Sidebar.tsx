@@ -14,7 +14,6 @@ const MODULE_ICONS: Readonly<Record<string, WorkbenchIconName>> = {
   "aleph:overview": "overview",
   "aleph:sessions": "sessions",
   "aleph:chat": "chat",
-  "aleph:capabilities": "capabilities",
   "aleph:agents": "agents",
   "aleph:memory-nebula": "memory",
   "aleph:projects": "projects",
