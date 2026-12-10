@@ -4,28 +4,34 @@ import { bandLayout, bandScrollOffset, parseWindowChrome } from "./titleBandMode
 const clusters = { left: 28, right: 64 };
 
 test("bandLayout follows the reported caption buttons", () => {
-  expect(bandLayout({ top: 28, left: 78, right: 0 }, 1180, clusters)).toEqual({ left: 86, right: 8, draggable: true }); // macOS
-  expect(bandLayout({ top: 28, left: 0, right: 0 }, 1180, clusters)).toEqual({ left: 8, right: 8, draggable: true }); // macOS full screen
-  expect(bandLayout({ top: 32, left: 0, right: 138 }, 1180, clusters)).toEqual({ left: 8, right: 146, draggable: true }); // Windows
-  expect(bandLayout({ top: 46, left: 96, right: 0 }, 1180, clusters)).toEqual({ left: 104, right: 8, draggable: true }); // Linux, buttons left
-  expect(bandLayout({ top: 46, left: 40, right: 96 }, 1180, clusters)).toEqual({ left: 48, right: 104, draggable: true }); // Linux, buttons on both sides
-  expect(bandLayout({ top: 0, left: 0, right: 0 }, 1180, clusters)).toEqual({ left: 8, right: 8, draggable: false }); // Web, Linux full screen
+  expect(bandLayout({ top: 28, left: 78, right: 0 }, 1180, clusters)).toEqual({ left: 86, right: 8, draggable: true, leftOnTop: false }); // macOS
+  expect(bandLayout({ top: 28, left: 0, right: 0 }, 1180, clusters)).toEqual({ left: 8, right: 8, draggable: true, leftOnTop: false }); // macOS full screen
+  expect(bandLayout({ top: 32, left: 0, right: 138 }, 1180, clusters)).toEqual({ left: 8, right: 146, draggable: true, leftOnTop: false }); // Windows
+  expect(bandLayout({ top: 46, left: 96, right: 0 }, 1180, clusters)).toEqual({ left: 104, right: 8, draggable: true, leftOnTop: false }); // Linux, buttons left
+  expect(bandLayout({ top: 46, left: 40, right: 96 }, 1180, clusters)).toEqual({ left: 48, right: 104, draggable: true, leftOnTop: false }); // Linux, buttons on both sides
+  expect(bandLayout({ top: 0, left: 0, right: 0 }, 1180, clusters)).toEqual({ left: 8, right: 8, draggable: false, leftOnTop: false }); // Web, Linux full screen
 });
 
 test("bandLayout keeps both clusters apart when they just fit", () => {
   const width = 246;
   const out = bandLayout({ top: 32, left: 0, right: 138 }, width, clusters);
   expect(out.right).toBe(146);
-  expect(out.left + clusters.left).toBeLessThanOrEqual(width - out.right - clusters.right);
+  expect(out.leftOnTop).toBe(false);
+  expect(out.left + clusters.left).toBe(width - out.right - clusters.right);
 });
 
-test("bandLayout keeps the right cluster fixed and the left cluster on-screen when both do not fit", () => {
-  const width = 240;
-  const chrome = { top: 32, left: 0, right: 138 };
-  const out = bandLayout(chrome, width, clusters);
-  expect(out.right).toBe(146);
-  expect(out.left).toBe(chrome.left + 8);
-  expect(out.left + clusters.left).toBeLessThanOrEqual(width);
+test("bandLayout raises the left cluster when the right cluster fully covers it at 218 points", () => {
+  const out = bandLayout({ top: 32, left: 0, right: 138 }, 218, clusters);
+  expect(out).toMatchObject({ left: 8, right: 146, leftOnTop: true });
+});
+
+test("bandLayout fits both clusters at the 320 point host minimum with Windows and Linux captions", () => {
+  const width = 320;
+  for (const chrome of [{ top: 32, left: 0, right: 138 }, { top: 46, left: 40, right: 96 }]) {
+    const out = bandLayout(chrome, width, clusters);
+    expect(out.leftOnTop).toBe(false);
+    expect(out.left + clusters.left).toBeLessThanOrEqual(width - out.right - clusters.right);
+  }
 });
 
 test("bandScrollOffset measures the fade from rest on native and Web", () => {
