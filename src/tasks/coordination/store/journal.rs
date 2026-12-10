@@ -23,8 +23,8 @@ fn decode_journal_field(task_id: &str, field: &str, raw: &str) -> Vec<String> {
 
 pub(super) async fn upsert_task_journal(
     store: &SqliteCoordTaskStore,
-    input: crate::agents::swarm::tasks::NewTaskExitJournal,
-) -> crate::error::Result<crate::agents::swarm::tasks::TaskExitJournal> {
+    input: crate::tasks::coordination::NewTaskExitJournal,
+) -> crate::error::Result<crate::tasks::coordination::TaskExitJournal> {
     let decisions_json = serde_json::to_string(&input.decisions)
         .map_err(|e| db_err(format!("decisions serialize failed: {e}")))?;
     let artifacts_json = serde_json::to_string(&input.artifacts_ref)
@@ -72,7 +72,7 @@ pub(super) async fn upsert_task_journal(
         ],
     )
     .map_err(db_err)?;
-    Ok(crate::agents::swarm::tasks::TaskExitJournal {
+    Ok(crate::tasks::coordination::TaskExitJournal {
         task_id: input.task_id,
         agent_id: input.agent_id,
         summary: input.summary,
@@ -87,7 +87,7 @@ pub(super) async fn upsert_task_journal(
 pub(super) async fn get_task_journal(
     store: &SqliteCoordTaskStore,
     task_id: &str,
-) -> crate::error::Result<Option<crate::agents::swarm::tasks::TaskExitJournal>> {
+) -> crate::error::Result<Option<crate::tasks::coordination::TaskExitJournal>> {
     let conn = store.conn.lock().await;
     let mut stmt = conn
         .prepare_cached(
@@ -105,7 +105,7 @@ pub(super) async fn get_task_journal(
             let decisions = decode_journal_field(task_id, "decisions", &decisions_raw);
             let artifacts_ref = decode_journal_field(task_id, "artifacts_ref", &artifacts_raw);
             let next_steps = decode_journal_field(task_id, "next_steps", &next_raw);
-            Ok(crate::agents::swarm::tasks::TaskExitJournal {
+            Ok(crate::tasks::coordination::TaskExitJournal {
                 task_id: row.get(0)?,
                 agent_id: row.get(1)?,
                 summary: row.get(2)?,
@@ -126,7 +126,7 @@ pub(super) async fn get_task_journal(
 pub(super) async fn list_team_journals(
     store: &SqliteCoordTaskStore,
     team_id: &str,
-) -> crate::error::Result<Vec<crate::agents::swarm::tasks::TaskExitJournal>> {
+) -> crate::error::Result<Vec<crate::tasks::coordination::TaskExitJournal>> {
     let conn = store.conn.lock().await;
     let mut stmt = conn
         .prepare_cached(
@@ -148,7 +148,7 @@ pub(super) async fn list_team_journals(
             let decisions = decode_journal_field(&row_task_id, "decisions", &decisions_raw);
             let artifacts_ref = decode_journal_field(&row_task_id, "artifacts_ref", &artifacts_raw);
             let next_steps = decode_journal_field(&row_task_id, "next_steps", &next_raw);
-            Ok(crate::agents::swarm::tasks::TaskExitJournal {
+            Ok(crate::tasks::coordination::TaskExitJournal {
                 task_id: row_task_id,
                 agent_id: row.get(1)?,
                 summary: row.get(2)?,

@@ -5,7 +5,7 @@ use serde_json::json;
 use tracing::{debug, warn};
 
 use super::crud::TeamIdParams;
-use crate::agents::swarm::tasks::{CoordTaskFilter, CoordTaskStore};
+use crate::tasks::coordination::{CoordTaskFilter, CoordTaskStore};
 use crate::sync_primitives::Arc;
 
 use crate::gateway::handlers::parse_params;
@@ -61,7 +61,7 @@ pub async fn handle_list_tasks(
         return JsonRpcResponse::success(request.id, json!({ "observation": observation }));
     }
 
-    use crate::agents::swarm::tasks::CoordTaskStatus;
+    use crate::tasks::coordination::CoordTaskStatus;
     // Full 10-variant vocabulary via the single-source parser; an unknown
     // string is an explicit error, NOT a silently dropped filter (the old
     // hand-rolled match omitted waiting_review/paused/skipped and returned
@@ -139,7 +139,7 @@ pub async fn handle_update_task(
         Err(response) => return response,
     };
 
-    use crate::agents::swarm::tasks::{CoordTaskStatus, CoordTaskUpdate};
+    use crate::tasks::coordination::{CoordTaskStatus, CoordTaskUpdate};
 
     let status = params.status.as_deref().and_then(|s| match s {
         "pending" => Some(CoordTaskStatus::Pending),
@@ -177,7 +177,7 @@ pub async fn handle_update_task(
     // client attach or remove the marker would let it bypass the scheduler's
     // atomic claim, even through a separate metadata-only request.
     let metadata = params.metadata.map(|patch| {
-        crate::agents::swarm::tasks::merge_boundary_metadata_patch(&current.metadata, patch)
+        crate::tasks::coordination::merge_boundary_metadata_patch(&current.metadata, patch)
     });
     if metadata.as_ref().is_some_and(|updated| {
         let managed = updated
@@ -251,7 +251,7 @@ pub async fn handle_create_task(
         );
     }
 
-    use crate::agents::swarm::tasks::{NewCoordTask, Priority};
+    use crate::tasks::coordination::{NewCoordTask, Priority};
 
     // An unknown priority string is a client error rather than a silent
     // default — surface it so the UI can correct the request.
@@ -713,7 +713,7 @@ pub struct ThreadItem {
 pub async fn handle_chat_thread(
     request: JsonRpcRequest,
     store: Arc<dyn crate::teams::TeamStore>,
-    coord_store: Arc<dyn crate::agents::swarm::tasks::CoordTaskStore>,
+    coord_store: Arc<dyn crate::tasks::coordination::CoordTaskStore>,
     artifact_store: Option<Arc<dyn crate::teams::artifacts::ArtifactStore>>,
 ) -> JsonRpcResponse {
     debug!("Handling teams.chat.thread request");
@@ -729,7 +729,7 @@ pub async fn handle_chat_thread(
     let mut items: Vec<ThreadItem> = Vec::new();
 
     let tasks = coord_store
-        .list_tasks(crate::agents::swarm::tasks::CoordTaskFilter {
+        .list_tasks(crate::tasks::coordination::CoordTaskFilter {
             team_id: Some(params.team_id.clone()),
             ..Default::default()
         })

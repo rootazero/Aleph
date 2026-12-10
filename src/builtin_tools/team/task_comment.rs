@@ -9,7 +9,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tracing::debug;
 
-use crate::agents::swarm::tasks::CoordTaskStore;
+use crate::tasks::coordination::CoordTaskStore;
 use crate::builtin_tools::acting_agent::acting_agent_id;
 use crate::error::Result;
 use crate::hub::trust::scan_for_injection;

@@ -40,8 +40,8 @@ use tokio::sync::Mutex;
 
 use super::{
     CoordTask, CoordTaskComment, CoordTaskFilter, CoordTaskId, CoordTaskRun, CoordTaskStore,
-    CoordTaskUpdate, NewCoordTask, ReviewVerdict, ReviewerKind, TaskObservation,
-    TaskObservationCut, TaskRunStatus, TaskSettlementSnapshot,
+    CoordTaskUpdate, NewCoordTask, ReviewVerdict, ReviewerKind, ScheduledClaim, TaskControl,
+    TaskObservation, TaskObservationCut, TaskRunStatus, TaskSettlementSnapshot,
 };
 
 use helpers::{now_epoch, summarize};
@@ -252,6 +252,22 @@ impl CoordTaskStore for SqliteCoordTaskStore {
         crud::update_task(self, id, update).await
     }
 
+    async fn control_task(
+        &self,
+        id: &str,
+        control: TaskControl,
+    ) -> crate::error::Result<super::CoordTaskStatus> {
+        crud::control_task(self, id, control).await
+    }
+
+    async fn claim_scheduled_task(
+        &self,
+        selected: &CoordTask,
+        claim: ScheduledClaim,
+    ) -> crate::error::Result<Option<CoordTask>> {
+        crud::claim_scheduled_task(self, selected, claim).await
+    }
+
     async fn list_tasks(&self, filter: CoordTaskFilter) -> crate::error::Result<Vec<CoordTask>> {
         crud::list_tasks(self, filter).await
     }
@@ -360,15 +376,15 @@ impl CoordTaskStore for SqliteCoordTaskStore {
 
     async fn upsert_task_journal(
         &self,
-        input: crate::agents::swarm::tasks::NewTaskExitJournal,
-    ) -> crate::error::Result<crate::agents::swarm::tasks::TaskExitJournal> {
+        input: crate::tasks::coordination::NewTaskExitJournal,
+    ) -> crate::error::Result<crate::tasks::coordination::TaskExitJournal> {
         journal::upsert_task_journal(self, input).await
     }
 
     async fn get_task_journal(
         &self,
         task_id: &str,
-    ) -> crate::error::Result<Option<crate::agents::swarm::tasks::TaskExitJournal>> {
+    ) -> crate::error::Result<Option<crate::tasks::coordination::TaskExitJournal>> {
         journal::get_task_journal(self, task_id).await
     }
 
@@ -379,7 +395,7 @@ impl CoordTaskStore for SqliteCoordTaskStore {
     async fn list_team_journals(
         &self,
         team_id: &str,
-    ) -> crate::error::Result<Vec<crate::agents::swarm::tasks::TaskExitJournal>> {
+    ) -> crate::error::Result<Vec<crate::tasks::coordination::TaskExitJournal>> {
         journal::list_team_journals(self, team_id).await
     }
 }
@@ -387,7 +403,7 @@ impl CoordTaskStore for SqliteCoordTaskStore {
 #[cfg(test)]
 mod review_tests {
     use super::SqliteCoordTaskStore;
-    use crate::agents::swarm::tasks::{
+    use crate::tasks::coordination::{
         CoordTaskFilter, CoordTaskStatus, CoordTaskStore, CoordTaskUpdate, NewCoordTask, Priority,
         ReviewVerdict, ReviewerKind, TaskRunStatus,
     };
@@ -493,7 +509,7 @@ mod review_tests {
     /// re-dispatch loop comes back.
     #[tokio::test]
     async fn janitor_closed_rows_are_the_rows_the_recovery_budget_counts() {
-        use crate::agents::swarm::tasks::retry::recovery_abandons_since;
+        use crate::tasks::coordination::retry::recovery_abandons_since;
 
         let store = make_store().await;
         let task = store
@@ -671,7 +687,7 @@ mod review_tests {
 #[cfg(test)]
 mod abandoned_summary_tests {
     use super::SqliteCoordTaskStore;
-    use crate::agents::swarm::tasks::{CoordTaskStore, NewCoordTask, Priority, TaskRunStatus};
+    use crate::tasks::coordination::{CoordTaskStore, NewCoordTask, Priority, TaskRunStatus};
 
     async fn make_store() -> SqliteCoordTaskStore {
         let conn = rusqlite::Connection::open_in_memory().unwrap();

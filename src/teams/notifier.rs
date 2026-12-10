@@ -35,7 +35,7 @@
 use async_trait::async_trait;
 use std::collections::HashSet;
 
-use crate::agents::swarm::tasks::{CoordTaskFilter, CoordTaskStatus, CoordTaskStore};
+use crate::tasks::coordination::{CoordTaskFilter, CoordTaskStatus, CoordTaskStore};
 use crate::event::{AlephEvent, EventContext, EventHandler, EventType, HandlerError};
 use crate::sync_primitives::{Arc, Mutex};
 use crate::teams::messages::aggregator::Aggregator;
@@ -325,7 +325,7 @@ impl EventHandler for TeamNotifier {
 
 #[cfg(test)]
 mod tests {
-    use crate::agents::swarm::tasks::CoordTaskStatus;
+    use crate::tasks::coordination::CoordTaskStatus;
 
     #[test]
     fn derived_statuses_round_trip_through_filter_vocabulary() {

@@ -219,7 +219,7 @@ pub(in crate::commands::start) fn register_heartbeat_handlers(
 pub(in crate::commands::start) fn register_teams_handlers(
     server: &mut GatewayServer,
     store: &Arc<dyn alephcore::teams::TeamStore>,
-    coord_store: &Arc<dyn alephcore::agents::swarm::tasks::CoordTaskStore>,
+    coord_store: &Arc<dyn alephcore::tasks::coordination::CoordTaskStore>,
     event_store: Option<&Arc<dyn alephcore::teams::events::EventLogStore>>,
     snapshot_store: Option<&Arc<alephcore::teams::SqliteSnapshotStore>>,
     state_db: Option<&Arc<alephcore::resilience::StateDatabase>>,

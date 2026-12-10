@@ -12,7 +12,7 @@
 //! The sweep is a janitor pass (`dispatch_once` step 2d, sibling to
 //! `warn_stale_reviews`): group dispatcher-managed tasks by the
 //! `workflow_run_id` stamped at materialisation; a run whose every task
-//! [`is_settled`](crate::agents::swarm::tasks::CoordTaskStatus::is_settled)
+//! [`is_settled`](crate::tasks::coordination::CoordTaskStatus::is_settled)
 //! and which carries a `workflow_origin` stamp (interactive launch) gets ONE
 //! summary pushed through the same channel registry the clarify step uses.
 //! Delivery is made once-only by two layers: an in-process claim set for the
@@ -41,7 +41,7 @@
 
 use std::collections::HashMap;
 
-use crate::agents::swarm::tasks::{
+use crate::tasks::coordination::{
     merge_metadata_patch, CoordTask, CoordTaskFilter, CoordTaskUpdate,
 };
 use crate::gateway::channel::{ChannelId, OutboundMessage};
@@ -178,7 +178,7 @@ fn render_run_summary(name: &str, run_id: &str, team_id: &str, tasks: &[&CoordTa
     // Failed-step details, bounded: at most 3 lines, 160 chars of error each.
     let mut failed_lines = 0usize;
     for task in tasks {
-        if task.status != crate::agents::swarm::tasks::CoordTaskStatus::Failed {
+        if task.status != crate::tasks::coordination::CoordTaskStatus::Failed {
             continue;
         }
         if failed_lines == 3 {
@@ -461,7 +461,7 @@ impl TeamDispatcher {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agents::swarm::tasks::{CoordTaskStatus, Priority};
+    use crate::tasks::coordination::{CoordTaskStatus, Priority};
 
     fn task(id: &str, step: &str, status: CoordTaskStatus, result: Option<&str>) -> CoordTask {
         CoordTask {

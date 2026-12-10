@@ -20,7 +20,7 @@ use futures::future::join_all;
 use serde_json::json;
 use tracing::warn;
 
-use crate::agents::swarm::tasks::{
+use crate::tasks::coordination::{
     CoordTaskId, CoordTaskStatus, CoordTaskStore, CoordTaskUpdate, NewCoordTask, Priority,
 };
 use crate::error::{AlephError, Result};
@@ -693,7 +693,7 @@ impl WorkflowLowering<'_> {
                 // dispatcher reads exactly the key shape that helper writes
                 // (one writer, one shape — not a hand-rolled duplicate).
                 meta =
-                    crate::agents::swarm::tasks::acceptance::with_lead_review_required(meta, true);
+                    crate::tasks::coordination::acceptance::with_lead_review_required(meta, true);
                 if let Some(obj) = meta.as_object_mut() {
                     // The anchor demand rides the SAME metadata channel
                     // `task_create(require_grounding=…)` writes, so the review
@@ -702,7 +702,7 @@ impl WorkflowLowering<'_> {
                     // this is the only place it can be stamped.
                     if step.require_grounding {
                         obj.insert(
-                            crate::agents::swarm::tasks::acceptance::REQUIRE_GROUNDING_METADATA_KEY
+                            crate::tasks::coordination::acceptance::REQUIRE_GROUNDING_METADATA_KEY
                                 .to_string(),
                             json!(true),
                         );
@@ -745,13 +745,13 @@ impl WorkflowLowering<'_> {
             // template) reads this stamp off the row, so it must be written
             // here or the flag is inert. `false` is a pass-through, so an
             // ordinary step's row is byte-identical.
-            let meta = crate::agents::swarm::tasks::acceptance::with_tolerate_failed_deps(
+            let meta = crate::tasks::coordination::acceptance::with_tolerate_failed_deps(
                 meta,
                 step.tolerate_failed_deps,
             );
             let meta =
-                crate::agents::swarm::tasks::timeout::with_task_timeout(meta, step.timeout_seconds);
-            let meta = crate::agents::swarm::tasks::retry::with_max_retries(meta, step.max_retries);
+                crate::tasks::coordination::timeout::with_task_timeout(meta, step.timeout_seconds);
+            let meta = crate::tasks::coordination::retry::with_max_retries(meta, step.max_retries);
             (step.agent.clone(), meta)
         };
 
@@ -822,7 +822,7 @@ async fn cancel_partial(store: &dyn CoordTaskStore, ids: &[CoordTaskId]) {
     // writes below are not atomic with it.
     if let Some(anchor) = ids.iter().min() {
         if let Ok(Some(task)) = store.get_task(anchor).await {
-            let merged = crate::agents::swarm::tasks::merge_metadata_patch(
+            let merged = crate::tasks::coordination::merge_metadata_patch(
                 &task.metadata,
                 serde_json::json!({
                     WORKFLOW_NOTIFIED_KEY: now_epoch_secs(),
@@ -888,7 +888,7 @@ pub(crate) fn now_epoch_secs() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agents::swarm::tasks::{store::SqliteCoordTaskStore, CoordTaskStatus};
+    use crate::tasks::coordination::{store::SqliteCoordTaskStore, CoordTaskStatus};
     use crate::workflow::def::WorkflowStepDef;
     use rusqlite::Connection;
 
@@ -969,7 +969,7 @@ mod tests {
 
     #[tokio::test]
     async fn ordered_workflow_gates_failure_and_human_review() {
-        use crate::agents::swarm::tasks::acceptance::lead_review_required;
+        use crate::tasks::coordination::acceptance::lead_review_required;
         use crate::gateway::goal_budget::ORIGIN_SESSION_METADATA_KEY;
 
         let store = setup_store().await;
@@ -1146,7 +1146,7 @@ mod tests {
 
     #[tokio::test]
     async fn materialize_ordered_rejects_missing_or_mismatched_clarification_route() {
-        use crate::agents::swarm::tasks::CoordTaskFilter;
+        use crate::tasks::coordination::CoordTaskFilter;
 
         let store = setup_store().await;
         let def = WorkflowDef {
@@ -1307,7 +1307,7 @@ mod tests {
         store
             .update_task(
                 &mat.task_ids[0],
-                crate::agents::swarm::tasks::CoordTaskUpdate {
+                crate::tasks::coordination::CoordTaskUpdate {
                     status: Some(CoordTaskStatus::Completed),
                     ..Default::default()
                 },
@@ -1451,7 +1451,7 @@ mod tests {
 
     #[tokio::test]
     async fn materialize_review_step_stamps_lead_review_flag() {
-        use crate::agents::swarm::tasks::acceptance::{
+        use crate::tasks::coordination::acceptance::{
             lead_review_required, LEAD_REVIEW_METADATA_KEY,
         };
         let store = setup_store().await;
@@ -1490,7 +1490,7 @@ mod tests {
     /// byte-identical (no key at all), or every legacy row acquires a field.
     #[tokio::test]
     async fn materialize_tolerant_step_stamps_the_readiness_flag() {
-        use crate::agents::swarm::tasks::acceptance::{
+        use crate::tasks::coordination::acceptance::{
             tolerate_failed_deps, TOLERATE_FAILED_DEPS_METADATA_KEY,
         };
         let store = setup_store().await;
@@ -1742,8 +1742,8 @@ mod tests {
 
     #[tokio::test]
     async fn materialize_stamps_per_step_timeout_and_retries() {
-        use crate::agents::swarm::tasks::retry::read_max_retries;
-        use crate::agents::swarm::tasks::timeout::effective_timeout_secs;
+        use crate::tasks::coordination::retry::read_max_retries;
+        use crate::tasks::coordination::timeout::effective_timeout_secs;
         let store = setup_store().await;
         let mut def = linear_def();
         def.steps[0].timeout_seconds = Some(1800);

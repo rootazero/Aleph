@@ -3,11 +3,11 @@
 
 use std::collections::HashSet;
 
-use crate::agents::swarm::tasks::acceptance::{
+use crate::tasks::coordination::acceptance::{
     read_stale_review_warned_at, with_stale_review_warned_at,
 };
-use crate::agents::swarm::tasks::retry::{read_retry_budget_reset_at, recovery_abandons_since};
-use crate::agents::swarm::tasks::{CoordTask, CoordTaskFilter, CoordTaskStatus, CoordTaskUpdate};
+use crate::tasks::coordination::retry::{read_retry_budget_reset_at, recovery_abandons_since};
+use crate::tasks::coordination::{CoordTask, CoordTaskFilter, CoordTaskStatus, CoordTaskUpdate};
 use crate::session::boundary_repair::repair_and_close_abandoned;
 use crate::session::service::{SessionError, SessionId};
 use crate::session::store::SessionEventStore;
@@ -510,7 +510,7 @@ impl TeamDispatcher {
                 parked_secs = now.saturating_sub(pending_at),
                 "dispatcher: clarify question parked but never delivered (crash window) — resetting for re-delivery"
             );
-            let cleared = crate::agents::swarm::tasks::merge_metadata_patch(
+            let cleared = crate::tasks::coordination::merge_metadata_patch(
                 &task.metadata,
                 serde_json::json!({
                     crate::workflow::CLARIFY_DELIVERY_PENDING_KEY: serde_json::Value::Null
