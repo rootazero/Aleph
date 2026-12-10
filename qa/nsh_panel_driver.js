@@ -224,16 +224,17 @@ function installAlephPanelQa(settings, deliver) {
 
 async function runAlephTitleBandQa(emit) {
   const overviewMarker = '[aria-label="Open Heartbeat"], [aria-label="打开 Heartbeat"]';
+  // These messages are rendered by the corresponding page while its content loads.
   const tabs = [
-    ["chat", "#/chat", ALEPH_CHAT_COMPOSER],
+    ["chat", "#/chat", ALEPH_CHAT_COMPOSER, /^Loading conversation…$/m],
     ["overview", "#/dashboard/overview", overviewMarker],
-    ["terminal", "#/terminal", '[aria-label="Terminal"], [aria-label="终端"]'],
-    ["agents", "#/agents", '[aria-label="Agents"], [aria-label="智能体"]'],
-    ["sessions", "#/dashboard/sessions", '[aria-label="Search conversations"], [aria-label="搜索对话"]'],
-    ["projects", "#/projects", '[aria-label="Projects"], [aria-label="项目"]'],
-    ["teams", "#/teams", '[data-testid="teams-workspace"]'],
-    ["memory-nebula", "#/memory", '[aria-label="Curated memory"]'],
-    ["settings", "#/settings", '[aria-label="Settings overview"], [aria-label="设置概览"]'],
+    ["terminal", "#/terminal", '[aria-label="Terminal"], [aria-label="终端"]', /^(Loading history|正在加载历史记录)…$/m],
+    ["agents", "#/agents", '[aria-label="Agents"], [aria-label="智能体"]', /^(Loading agents|Loading agent details|正在加载智能体(?:详情)?)…$/m],
+    ["sessions", "#/dashboard/sessions", '[aria-label="Search conversations"], [aria-label="搜索对话"]', /^(Loading (?:sessions|teams|team chats)|正在加载(?:会话|群聊))…$/m],
+    ["projects", "#/projects", '[aria-label="Projects"], [aria-label="项目"]', /^(Loading projects|正在加载项目)…$/m],
+    ["teams", "#/teams", '[data-testid="teams-workspace"]', /^(Loading (?:teams|tasks)|正在加载(?:团队|任务))…$/m],
+    ["memory-nebula", "#/memory", '[aria-label="Curated memory"]', /^(Loading (?:graph|curated memory)|正在加载星图)…$/m],
+    ["settings", "#/settings", '[aria-label="Settings overview"], [aria-label="设置概览"]', /(?:Checking|正在检查)…/],
   ];
   const height = 40;
   const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -329,6 +330,47 @@ async function runAlephTitleBandQa(emit) {
         && element.scrollHeight > element.clientHeight && /^(auto|scroll)$/.test(getComputedStyle(element).overflowY))
       .sort((a, b) => b.clientHeight * b.clientWidth - a.clientHeight * a.clientWidth)[0];
   }
+  async function settleScroll(marker, loading, position) {
+    let timer;
+    let stopped = false;
+    const timeout = new Promise(resolve => { timer = setTimeout(() => resolve(null), 10000); });
+    const settle = async () => {
+      let previous;
+      let placed = false;
+      let settledFrames = 0;
+      while (!stopped) {
+        await frame();
+        if (stopped) return null;
+        if (!pageMarker(marker) || loading?.test(mainPane()?.innerText ?? "")) {
+          previous = undefined;
+          placed = false;
+          settledFrames = 0;
+          continue;
+        }
+        const area = scroller();
+        const max = area ? area.scrollHeight - area.clientHeight : 0;
+        if (previous?.area !== area || previous?.max !== max) {
+          previous = {area, max};
+          placed = false;
+          settledFrames = 0;
+          continue;
+        }
+        if (!placed) {
+          if (area) area.scrollTop = position === "rest" ? 0 : max / 2;
+          placed = true;
+        } else if (++settledFrames === 2) {
+          return {scrollTop: area?.scrollTop ?? 0, scrollMax: max};
+        }
+      }
+      return null;
+    };
+    try {
+      return await Promise.race([settle(), timeout]);
+    } finally {
+      stopped = true;
+      clearTimeout(timer);
+    }
+  }
   function bandSample() {
     const button = sidebarButton();
     let band = button?.parentElement;
@@ -384,22 +426,22 @@ async function runAlephTitleBandQa(emit) {
   emit("title-band-mounted");
   for (const scheme of ["light", "dark"]) {
     await setScheme(scheme);
-    for (const [tab, hash, marker] of tabs) {
+    for (const [tab, hash, marker, loading] of tabs) {
       navigate(hash);
-      await waitFor(() => pageMarker(marker), `rendered ${tab} page`);
       for (const expanded of [true, false]) {
         await sidebar(expanded);
         for (const position of ["rest", "middle"]) {
-          await frame();
-          const area = scroller();
-          const max = area ? area.scrollHeight - area.clientHeight : 0;
-          if (area) area.scrollTop = position === "rest" ? 0 : max / 2;
-          await frame();
-          await frame();
-          const sampledArea = scroller();
+          const scroll = await settleScroll(marker, loading, position);
+          if (!scroll) {
+            const side = expanded ? "open" : "closed";
+            emit("title-band-incomplete", {message: `${tab}/${scheme}/sidebar-${side}/${position}: `
+              + "timed out after 10 s waiting for page content to finish loading and scrollMax to stabilize",
+              snapshot: pageSnapshot()});
+            emit("close-requested");
+            return;
+          }
           emit("title-band-sample", {tab, hash: location.hash, scheme, expanded, position,
-            renderedTab: pageMarker(marker) ? tab : null, scrollTop: sampledArea?.scrollTop ?? 0,
-            scrollMax: sampledArea ? sampledArea.scrollHeight - sampledArea.clientHeight : 0,
+            renderedTab: tab, ...scroll,
             page: mainPane()?.innerText.slice(0, 200), band: bandSample()});
           // Give the synchronous window capture time to finish before changing the UI.
           await delay(1600);

@@ -176,9 +176,11 @@ def sample_status(payload):
     return "pass"
 
 
-def matrix_verdict(samples, failures):
+def matrix_verdict(samples, failures, readiness_incomplete=None):
     if failures:
         return 1, None
+    if readiness_incomplete:
+        return 1, f"INCOMPLETE {readiness_incomplete}"
     incomplete = sum(sample["status"] == "incomplete" for sample in samples)
     if incomplete:
         return 1, f"INCOMPLETE {incomplete} required middle captures had no scrollable content"
@@ -197,6 +199,7 @@ class TitleBandCapture:
         self.seen = set()
         self.pixel_fingerprints = {}
         self.failures = []
+        self.readiness_incomplete = None
         self.complete = False
         self.paired = False
 
@@ -225,6 +228,9 @@ class TitleBandCapture:
             return
         if kind == "title-band-error":
             self.failures.append(payload["message"])
+            return
+        if kind == "title-band-incomplete":
+            self.readiness_incomplete = payload["message"]
             return
         if kind == "title-band-complete":
             self.complete = True
@@ -327,19 +333,22 @@ def main():
             parser.exit(1, f"{error}\n")
         capture.failures.append(str(error))
 
-    if not capture.complete or capture.seen != MATRIX:
+    if not capture.readiness_incomplete and (not capture.complete or capture.seen != MATRIX):
         capture.failures.append(f"Incomplete screenshot matrix: {len(capture.seen)}/{len(MATRIX)} samples")
     if document:
         (output / "webview-runtime.json").write_text(json.dumps(document, indent=2) + "\n")
         if document["direct_child"] != {"exit_code": 0, "forced": False} or document["capture"]["cleanup_error"]:
             capture.failures.append(f"WebView termination: {document['direct_child']}; {document['capture']['cleanup_error']}")
-    (output / "title-band.json").write_text(json.dumps({"samples": capture.samples, "failures": capture.failures}, indent=2, ensure_ascii=False) + "\n")
+    evidence = {"samples": capture.samples, "failures": capture.failures}
+    if capture.readiness_incomplete:
+        evidence["readiness_incomplete"] = capture.readiness_incomplete
+    (output / "title-band.json").write_text(json.dumps(evidence, indent=2, ensure_ascii=False) + "\n")
     for failure in capture.failures:
         print(f"FAIL {failure}")
     for sample in capture.samples:
         if sample["status"] in ("N/A", "incomplete"):
             print(f"{sample['status']} {sample['screenshot']}")
-    result, verdict = matrix_verdict(capture.samples, capture.failures)
+    result, verdict = matrix_verdict(capture.samples, capture.failures, capture.readiness_incomplete)
     if verdict:
         print(verdict)
     return result
