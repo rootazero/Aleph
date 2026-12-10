@@ -3,7 +3,7 @@ import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
 import test from 'node:test';
 
-function fixture(flush = true, routerDelay = 0, inputDelay = 0, originDrift = false, message = 'probe') {
+function fixture(flush = true, routerDelay = 0, inputDelay = 0, originDrift = false, message = 'probe', page = {}) {
   const events = [], callbacks = [], timers = [];
   let clock = 0;
   let originReads = 0;
@@ -23,7 +23,7 @@ function fixture(flush = true, routerDelay = 0, inputDelay = 0, originDrift = fa
     removeEventListener(kind, callback) { const index = listeners.findIndex(item => item.kind === kind && item.callback === callback); if (index >= 0) listeners.splice(index, 1); },
     dispatchEvent(event) { [...listeners].sort((a, b) => Number(b.capture) - Number(a.capture)).filter(item => item.kind === event.type).forEach(item => item.callback(event)); },
   };
-  const location = {protocol: 'http:', hostname: '127.0.0.1', pathname: '/'};
+  const location = {protocol: 'http:', hostname: '127.0.0.1', pathname: '/', ...page.location};
   let composerLabel = message === 'qa:title-band:v1' ? null : 'Message';
   const composer = selector => location.pathname === '/' && composerLabel &&
     selector.split(', ').includes(`textarea[aria-label="${composerLabel}"]`) ? input : null;
@@ -35,12 +35,18 @@ function fixture(flush = true, routerDelay = 0, inputDelay = 0, originDrift = fa
     pushState(_state, _title, path) { location.pathname = path; },
   },
     document: {
+      readyState: page.readyState,
+      body: page.body,
       querySelector: selector => {
         if (selector === '.chat-scroll-fade') return {textContent: 'applied transcript'};
-        if (selector === 'main, [role="main"]') return main;
+        if (selector === 'main, [role="main"]') return page.hasMain === false ? null : main;
         return composer(selector);
       },
-      querySelectorAll: selector => composerLabel && selector === '[aria-label]' ? [sidebarButton] : [],
+      querySelectorAll: selector => {
+        if (selector === 'input, textarea') return page.fields ?? [];
+        if (selector === '[aria-label]') return [...(composerLabel ? [sidebarButton] : []), ...(page.labels ?? [])];
+        return [];
+      },
     },
     HTMLTextAreaElement: Textarea, getComputedStyle: () => ({visibility: 'visible'}),
     performance: {now: () => clock, get timeOrigin() { return 1000000 + (originDrift ? originReads++ : 0); }},
@@ -65,6 +71,44 @@ test('title band mode preserves the socket and emits only scoped QA markers', as
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(events.map(event => event.kind), ['title-band-ready', 'title-band-error', 'close-requested']);
   assert.match(events[1].payload.message, /mounted Chat panel/);
+});
+
+test('title band timeout attaches a bounded page snapshot with credentials and field values redacted', async () => {
+  const pairingTicket = ['aleph', 'bt', '01234567-abcd'].join('-');
+  const deviceToken = ['aleph', 'dt', '01234567-abcd'].join('-');
+  const legacyToken = ['aleph', '01234567-abcd'].join('-');
+  const fieldValue = 'value-copied-from-input';
+  const element = (attributes, value = '') => ({getAttribute: name => attributes[name] ?? null, value});
+  const {events, timers, advance} = fixture(true, 0, 0, false, 'qa:title-band:v1', {
+    location: {href: `http://127.0.0.1/?ticket=${pairingTicket}#/${deviceToken}`, hash: `#/${deviceToken}`},
+    readyState: 'complete',
+    hasMain: false,
+    labels: [element({'aria-label': `${fieldValue} ${legacyToken}`}),
+      ...Array.from({length: 40}, () => element({'aria-label': 'Visible control'}))],
+    fields: [element({placeholder: `Owner ${pairingTicket}`, 'aria-label': fieldValue}, fieldValue),
+      element({'aria-label': 'Secondary field'}, deviceToken)],
+    body: {innerText: `${fieldValue} ${deviceToken} ${'x'.repeat(450)}`},
+  });
+  advance(15001);
+  timers.shift()();
+  await new Promise(resolve => setImmediate(resolve));
+  const {payload} = events.find(event => event.kind === 'title-band-error');
+  const serialized = JSON.stringify(payload);
+  for (const secret of [pairingTicket, deviceToken, legacyToken, fieldValue]) assert.ok(!serialized.includes(secret));
+  assert.deepEqual(JSON.parse(serialized).snapshot, {
+    href: 'http://127.0.0.1/?ticket=[redacted]#/[redacted]',
+    hash: '#/[redacted]',
+    readyState: 'complete',
+    hasMain: false,
+    ariaLabelCount: 41,
+    ariaLabels: ['[redacted] [redacted]', ...Array(39).fill('Visible control')],
+    fieldCount: 2,
+    fields: [{placeholder: 'Owner [redacted]', ariaLabel: '[redacted]'},
+      {placeholder: null, ariaLabel: 'Secondary field'}],
+    hasSidebarButton: false,
+    hasComposer: false,
+    bodyText: `[redacted] [redacted] ${'x'.repeat(378)}`,
+  });
 });
 
 for (const label of ['Message', '消息']) {

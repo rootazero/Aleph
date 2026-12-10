@@ -28,7 +28,7 @@ function installAlephPanelQa(settings, deliver) {
     connection_epoch: epoch, browser_time_origin_ms: browserTimeOrigin, payload, ...identity});
   if (settings.message === "qa:title-band:v1") {
     runAlephTitleBandQa(emit).catch(error => {
-      emit("title-band-error", {message: String(error)});
+      emit("title-band-error", {message: String(error), ...(error.snapshot && {snapshot: error.snapshot})});
       emit("close-requested");
     });
     return;
@@ -244,7 +244,9 @@ async function runAlephTitleBandQa(emit) {
       if (result) return result;
       await delay(50);
     }
-    throw new Error(`Timed out waiting for ${label}`);
+    const error = new Error(`Timed out waiting for ${label}`);
+    error.snapshot = pageSnapshot();
+    throw error;
   }
   const label = element => element.getAttribute("aria-label") || element.title || element.textContent.trim().slice(0, 80);
   const rectangle = ({x, y, width, height}) => ({x, y, width, height});
@@ -282,6 +284,34 @@ async function runAlephTitleBandQa(emit) {
   }
   const mainPane = () => document.querySelector('main, [role="main"]');
   const pageMarker = selector => [...(mainPane()?.querySelectorAll(selector) ?? [])].find(visible);
+  function pageSnapshot() {
+    const labeledElements = document.querySelectorAll('[aria-label]');
+    const fields = [...document.querySelectorAll('input, textarea')];
+    const fieldValues = [...new Set(fields.map(field => field.value).filter(Boolean))]
+      .sort((left, right) => right.length - left.length);
+    const redact = (text, limit = 200) => {
+      if (text == null) return null;
+      let safe = text.replace(/aleph-(bt|dt)?-?[0-9a-f-]{8,}/gi, '[redacted]');
+      for (const value of fieldValues) safe = safe.replaceAll(value, '[redacted]');
+      return safe.slice(0, limit);
+    };
+    return {
+      href: redact(location.href),
+      hash: redact(location.hash),
+      readyState: document.readyState,
+      hasMain: Boolean(mainPane()),
+      ariaLabelCount: labeledElements.length,
+      ariaLabels: Array.from(labeledElements).slice(0, 40).map(element => redact(element.getAttribute('aria-label'))),
+      fieldCount: fields.length,
+      fields: fields.slice(0, 40).map(field => ({
+        placeholder: redact(field.getAttribute('placeholder')),
+        ariaLabel: redact(field.getAttribute('aria-label')),
+      })),
+      hasSidebarButton: Boolean(sidebarButton()),
+      hasComposer: Boolean(document.querySelector(ALEPH_CHAT_COMPOSER)),
+      bodyText: redact(document.body?.innerText, 400),
+    };
+  }
   function scroller() {
     const main = mainPane();
     if (!main) throw new Error("Panel main region missing");
