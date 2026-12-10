@@ -58,7 +58,7 @@
 
 后面每张前后对照表的「之前」列都来自这里，必须在改代码前做。/ Every "before" column comes from here.
 
-- [ ] **Step 1:** 在 worktree 用 `just nsh-dev` 启动原生 Panel（QA 模式走 webview 并保留系统标题栏，见 `desktop/nsh-shell/src/app.rs:79,685`，不能代表原生顶部），用 `screencapture -l <windowid>` 逐页签截图，记录：每个页签（`aleph:chat`、`overview`、`terminal`、`agents`、`sessions`、`projects`、`teams`、`memory-nebula`、设置）首屏内容起点 y 值（宿主色带 34pt + 聊天工具行实测高度）。
+- [ ] **Step 1:** 在 worktree 按[运行记录「原生内容起点」的启动步骤](../runs/2026-12-10-nsh-panel-frameless.md)（`tsx-panel` 构建、`ALEPH_SHELL_PANEL=tsx`；`just nsh-dev` 不挂载原生 Panel）启动原生 Panel（QA 模式走 webview 并保留系统标题栏，见 `desktop/nsh-shell/src/app.rs:79,685`，不能代表原生顶部），用 `screencapture -l <windowid>` 逐页签截图，记录：每个页签（`aleph:chat`、`overview`、`terminal`、`agents`、`sessions`、`projects`、`teams`、`memory-nebula`、设置）首屏内容起点 y 值（宿主色带 34pt + 聊天工具行实测高度）。
 - [ ] **Step 2:** 记录代码量基线：`git diff --stat` 不适用，改为对 File Structure 表中每个现有文件执行 `wc -l`，写进运行记录。
 - [ ] **Step 3:** 记录性能基线：macOS 原生下聊天长对话滚动 5 秒的帧时间（沿用 `docs/superpowers/runs/2026-12-08-nsh-panel-altitude.md:285` 的做法：`nsh run --target macos --release --fps` 跑一个驱动真实 `ui/` 控件包的基准小应用），Solid / Frosted / Clear 三档各一次；Panel 首帧时间。
 - [ ] **Step 4:** 记录测试基线：`nsh test interfaces/panel`、`cargo test -p aleph-panel-ui --test style_guard`、`cargo test -p aleph-nsh-shell` 的通过数。
@@ -285,7 +285,7 @@ test("parseWindowChrome rejects bad payloads", () => {
 - Modify: `docs/superpowers/runs/2026-12-10-nsh-panel-frameless.md`、`docs/reference/FEATURE_LOCATOR.md`、`docs/reference/DESKTOP_SHELL.md`，以及 `rg -l "windowTop|window_top" docs/reference` 列出的其他文件
 
 - [ ] **Step 1: 写 QA 脚本** `qa/nsh_panel_titleband.py`，复用 `qa/nsh_panel_launcher.py` 启动与 `qa/nsh_panel_driver.js` 驱动（webview 路径，几何为 `{0,0,0}`）：对每个页签 × 静止/滚动到中段 × 浅/深 × 侧栏展开/折叠截图；对每张静止截图，用驱动读取顶栏矩形（`y < 40`）内除顶栏按钮外的可交互元素，数量必须为 0，否则脚本以非零退出并列出页签与元素。
-- [ ] **Step 1b: 原生截图**（与 Task 0 Step 1 同法：`just nsh-dev` + `screencapture -l`）：每个页签静止/滚动、全屏、系统浅色 + Panel 深色、系统深色 + Panel 浅色，存入运行记录目录。
+- [ ] **Step 1b: 原生截图**（与 Task 0 Step 1 同法：按[运行记录「原生内容起点」的启动步骤](../runs/2026-12-10-nsh-panel-frameless.md)（`tsx-panel` 构建、`ALEPH_SHELL_PANEL=tsx`；`just nsh-dev` 不挂载原生 Panel）启动，再用 `screencapture -l`）：每个页签静止/滚动、全屏、系统浅色 + Panel 深色、系统深色 + Panel 浅色，存入运行记录目录。
 - [ ] **Step 2:** 运行脚本 → 全部通过；人工核对：红绿灯位置与参考截图 `截屏2026-11-27 上午9.51.17.png` 的按钮位置误差 ≤ 2pt；空白处拖动窗口；双击空白处执行系统缩放（若嵌入视图的双击未触发，按设计稿第 8 节由宿主提供调用并补测试）；Review Focus 第 4 条在 macOS 上的行为。
 - [ ] **Step 3:** 测量并填表（与 Task 0 同方法）：每页签首屏可用高度、各区域增删行数（`git diff --stat main...HEAD` 按目录汇总）、三档透明度下滚动帧时间（含/不含边缘薄纱）、首帧时间。
 - [ ] **Step 4:** 全量验证：`just panel-tsx-test`、`cargo test -p aleph-panel-ui --test style_guard`、`cargo test -p aleph-nsh-shell --features tsx-panel`、Task 0 Step 5 的两条交叉检查；`rg -n "aleph.windowTop" --glob '!docs/superpowers/**'` 无结果；`git diff --check`。
