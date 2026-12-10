@@ -490,7 +490,20 @@ Hooks allow plugins to intercept and respond to system events.
 | Type | Execution | Behavior |
 |------|-----------|----------|
 | **Interceptor** | Sequential | Can modify context or block execution. Each hook receives the result of the previous one. |
-| **Observer** | Parallel | Fire-and-forget. Errors are logged but don't affect execution. Used for telemetry/logging. |
+| **Observer / 观察器** | Parallel within the phase, awaited by the caller / 同阶段并行，调用方等待结束 | Decisions are discarded and failures are logged / 丢弃决策，记录失败。 |
+
+At dual-phase producers, `HookExecutor::execute_phase` runs observers with the
+original context, then passes that context into the interceptor chain. `BeforeAgentStart`,
+`UserPromptSubmit` and `BeforeToolCall` follow this order. Each publication builds
+an event index and sorts interceptors by priority with registration order as the
+stable tie-breaker. A dispatch snapshot shares that immutable plan. Ownership
+and consent are checked at execution time, including when a snapshot predates a
+revocation. Typed Hook Capability dispatch is planned separately.
+
+双阶段生产者通过 `HookExecutor::execute_phase` 先用原始上下文运行观察器，再将其交给拦截链。
+`BeforeAgentStart`、`UserPromptSubmit` 和 `BeforeToolCall` 均采用该顺序。每次发布时建立事件索引，
+拦截器按优先级排序，同优先级保持注册顺序。派发快照共享不可变计划。执行时仍检查所有权与 consent，
+有效范围包括撤销前取得的快照。类型化 Hook Capability 派发另行设计。
 
 > A third `Resolver` kind (first-win competition) existed on paper but never
 > gained a production fire-site and was removed under YAGNI. Configs that still
@@ -498,7 +511,7 @@ Hooks allow plugins to intercept and respond to system events.
 
 **What a `matcher` is tested against, and which events accept each kind.**
 The single sources are `HookEvent::match_subject()` / `supports_interceptor()`
-(`src/extension/types/hooks.rs`); both are surfaced per hook by
+(`crates/aleph-slot-api/src/hooks.rs`); both are surfaced per hook by
 `hooks_manage(action="list")` and as a catalogue by
 `hooks_manage(action="events")`. A matcher is tested against the event's
 subject: the tool name on tool and permission events (the Aleph name and
@@ -529,7 +542,7 @@ hook as `reachable: false` with an `issue` string by the runtime inventory.
 
 #### Available Hook Events
 
-The exhaustive list is `HookEvent::ALL`. Frequently used:
+The exhaustive list is `HookEvent::ALL` (24 events). / `HookEvent::ALL` 列出全部 24 个事件。
 
 | Event | Description |
 |-------|-------------|
@@ -543,6 +556,19 @@ The exhaustive list is `HookEvent::ALL`. Frequently used:
 | `message_received` / `message_sending` / `message_sent` | Channel I/O (observer-only) |
 | `before_compaction` / `after_compaction` | Around history compaction |
 | `pre_api_request` / `post_api_request` | Around a provider call (observer-only) |
+
+#### Runtime inventory / 运行时清单
+
+`aleph hooks list` and `hooks.list` show the user file. `hooks.registry` and
+`hooks_manage(action="list")` show the runtime registrations. `reachable` and
+`issue` describe the declaration's event, kind and matcher eligibility. Consent
+is reported separately. The producer census checks observer and interceptor
+paths in the production source independently and runs in the Core test suite.
+
+`aleph hooks list` 和 `hooks.list` 展示用户文件；`hooks.registry` 和
+`hooks_manage(action="list")` 展示运行时注册。`reachable` 和 `issue` 说明声明的事件、kind
+和 matcher 是否可派发，consent 单独报告。生产者 census 纳入 Core 测试套件，分别检查生产源码中的
+observer 与 interceptor 路径。
 
 #### Limits enforced on every hook
 

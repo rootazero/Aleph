@@ -14,8 +14,8 @@ impl SessionCompactor {
     /// is actually compacted (summaries replace raw turns), `BeforeCompaction`
     /// fires just before the summaries are assembled and `AfterCompaction`
     /// fires once the compacted history is ready. `AfterCompaction` is
-    /// observer-only; `BeforeCompaction` fires observers (fire-and-forget,
-    /// back-compat) *and* Interceptor-kind hooks, whose `context:` lines are
+    /// observer-only; `BeforeCompaction` awaits observers and runs
+    /// interceptor hooks, whose `context:` lines are
     /// pinned into the compacted history so operator-defined facts survive
     /// every compaction (mirrors opencode's `experimental.session.compacting`).
     /// Turns that fall through without compaction (compaction disabled, short
@@ -212,7 +212,7 @@ async fn fire_compaction_hook(
     let Some(executor) = hooks else {
         return;
     };
-    if executor.hook_count() == 0 {
+    if !executor.has_hooks_for(event) {
         return;
     }
     let mut ctx = HookContext::new(session_id);
@@ -226,9 +226,7 @@ async fn fire_compaction_hook(
 /// compacted history.
 ///
 /// Dual-dispatch mirrors the tool-call seam in `tools::scoped::dispatch`:
-/// Observer-kind hooks run in parallel, fire-and-forget (unchanged
-/// back-compat behaviour — observers can never steer compaction); then
-/// Interceptor-kind hooks run sequentially in priority order and their
+/// Await parallel observers before running interceptors in priority order. Their
 /// `context:` lines / `additionalContext` JSON are returned so the caller can
 /// pin them ahead of the summaries. This is the Rust analogue of opencode's
 /// `experimental.session.compacting` (`context: string[]`).
@@ -244,20 +242,16 @@ async fn fire_before_compaction(
     let Some(executor) = hooks else {
         return Vec::new();
     };
-    if executor.hook_count() == 0 {
+    if !executor.has_hooks_for(HookEvent::BeforeCompaction) {
         return Vec::new();
     }
     let mut ctx = HookContext::new(session_id);
     for (key, value) in stats {
         ctx = ctx.with_env(key, value);
     }
-    // Observers: unchanged fire-and-forget behaviour (back-compat).
-    executor
-        .execute_observers(HookEvent::BeforeCompaction, &ctx)
-        .await;
-    // Interceptors: new — harvest pinned context for the compacted history.
+    // Collect interceptor context for the compacted history after observers finish.
     match executor
-        .execute_interceptors(HookEvent::BeforeCompaction, ctx)
+        .execute_phase(HookEvent::BeforeCompaction, ctx)
         .await
     {
         // Pinned context survives compaction by definition, so an unbounded
@@ -372,7 +366,7 @@ mod tests {
     }
 
     /// Back-compat: an Observer-kind `BeforeCompaction` hook still fires
-    /// (fire-and-forget) but pins NOTHING — observers can never steer
+    /// but pins NOTHING — observers can never steer
     /// compaction, so the compacted history stays byte-identical.
     #[tokio::test]
     #[cfg(unix)] // POSIX-only: shell observer hook uses sh / touch fixtures
