@@ -350,18 +350,23 @@ async function runAlephTitleBandQa(emit) {
     return {rect: rectangle(band.getBoundingClientRect()), controls: controls.filter(element => band.contains(element)).map(describe),
       overlap: overlap.map(describe), sidebarExpanded: isExpanded(button), scheme: getComputedStyle(document.documentElement).colorScheme};
   }
+  const navigate = hash => {
+    history.replaceState(null, "", hash);
+    window.dispatchEvent(new PopStateEvent("popstate", {state: null}));
+  };
   emit("title-band-ready");
-  const mounted = () => pageMarker(ALEPH_CHAT_COMPOSER) && sidebarButton();
+  const mounted = () => mainPane() && sidebarButton();
   const pairing = () => document.querySelector('input[placeholder="Pairing ticket or device token"], input[placeholder="aleph-bt-… or aleph-…"]');
-  await waitFor(() => mounted() || pairing(), "mounted Chat panel or pairing form");
+  await waitFor(() => mounted() || pairing(), "mounted Panel or pairing form");
   if (!mounted()) emit("title-band-pairing");
-  await waitFor(mounted, "mounted Chat panel", 45000);
+  await waitFor(mounted, "mounted Panel", 45000);
+  navigate("#/chat");
+  await waitFor(() => pageMarker(ALEPH_CHAT_COMPOSER), "rendered chat page");
   emit("title-band-mounted");
   for (const scheme of ["light", "dark"]) {
     await setScheme(scheme);
     for (const [tab, hash, marker] of tabs) {
-      history.replaceState(null, "", hash);
-      window.dispatchEvent(new PopStateEvent("popstate", {state: null}));
+      navigate(hash);
       await waitFor(() => pageMarker(marker), `rendered ${tab} page`);
       for (const expanded of [true, false]) {
         await sidebar(expanded);
