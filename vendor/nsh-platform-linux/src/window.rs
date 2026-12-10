@@ -2780,7 +2780,6 @@ mod tests {
             let surface = crate::gtk_test::surface();
             crate::system::watch_environment(&surface);
             let settings = gtk::Settings::default().expect("GTK settings");
-            let original_layout = settings.property_value("gtk-decoration-layout");
             settings.set_property("gtk-decoration-layout", "close,minimize:");
 
             let id = 40;
@@ -2807,7 +2806,8 @@ mod tests {
             });
 
             let closed = removed(&surface, &view);
-            settings.set_property_from_value("gtk-decoration-layout", &original_layout);
+            // Hand the setting back to GTK so later desktop changes reach it again.
+            settings.reset_property("gtk-decoration-layout");
             assert!(closed);
             assert!(follows_initial_layout, "the window opens with left buttons");
             assert!(
