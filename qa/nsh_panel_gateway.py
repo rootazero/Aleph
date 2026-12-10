@@ -36,8 +36,14 @@ def panel_asset_names(index):
     return "index.html", wasm, code
 
 
-def panel_entry_digest(raw, csp):
+def panel_entry_digest(raw, csp_headers):
     """Hash the served entry with its one CSP-bound boot nonce normalised."""
+    # Old receipts stored a single header string.
+    if isinstance(csp_headers, str):
+        csp_headers = [csp_headers]
+    if not isinstance(csp_headers, list) or not all(isinstance(header, str) for header in csp_headers):
+        raise ValueError("panel_asset_entry_csp_invalid")
+
     class NonceTags(HTMLParser):
         def __init__(self):
             super().__init__()
@@ -60,15 +66,22 @@ def panel_entry_digest(raw, csp):
             or len(base64.b64decode(nonce, validate=True)) != 24):
         raise ValueError("panel_asset_entry_nonce_invalid")
     token = f"'nonce-{nonce}'"
-    for policy in csp.split(","):
+    nonce_bound = False
+    for policy in ",".join(csp_headers).split(","):
         directives = {}
         for directive in policy.split(";"):
             fields = re.findall(r"[^ \t\r\n\f]+", directive)
             if fields:
                 # CSP uses the first occurrence of a directive in each policy.
                 directives.setdefault(fields[0].lower(), fields[1:])
-        if token not in directives.get("script-src", directives.get("default-src", [])):
+        script_sources = directives.get("script-src", directives.get("default-src"))
+        if script_sources is None:
+            continue
+        if token not in script_sources:
             raise ValueError("panel_asset_entry_nonce_csp_mismatch")
+        nonce_bound = True
+    if not nonce_bound:
+        raise ValueError("panel_asset_entry_nonce_csp_mismatch")
     attributes = re.finditer(r'''\s+([^\s=/>]+)(?:\s*=\s*("[^"]*"|'[^']*'|[^\s>]+))?''', source)
     match = next((item for item in attributes if item[1].lower() == "nonce"), None)
     if not match or match[2] != f'"{nonce}"' or raw.count(source.encode()) != 1:
@@ -97,11 +110,11 @@ def capture_panel_assets(url, output=None, *, open_url=urlopen):
         index = response.read(1048577)
         if len(index) > 1048576:
             raise ValueError("panel_asset_index_too_large")
-        csp = response.headers.get("Content-Security-Policy", "")
+        csp_headers = response.headers.get_all("Content-Security-Policy", [])
     entry, *resources = panel_asset_names(index)
-    sha256, nonce = panel_entry_digest(index, csp)
+    sha256, nonce = panel_entry_digest(index, csp_headers)
     assets = {entry: {"sha256": sha256, "bytes": len(index), "raw_sha256": hashlib.sha256(index).hexdigest(),
-                     "nonce": nonce, "csp": csp}}
+                     "nonce": nonce, "csp": csp_headers}}
     if output is not None:
         (output / entry).write_bytes(index)
         assets[entry]["capture"] = str(output / entry)

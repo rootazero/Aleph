@@ -438,13 +438,10 @@ def verified_capture(document):
     from nsh_panel_gateway import panel_asset_names, panel_entry_digest
     try:
         entry = assets["index.html"]
-        csp = entry["csp"]
-        if not isinstance(csp, str):
-            return False
         index = Path(entry["capture"]).read_bytes()
         if set(assets) != set(panel_asset_names(index)) or hashlib.sha256(index).hexdigest() != entry["raw_sha256"]:
             return False
-        if panel_entry_digest(index, csp) != (entry["sha256"], entry["nonce"]):
+        if panel_entry_digest(index, entry["csp"]) != (entry["sha256"], entry["nonce"]):
             return False
     except (KeyError, OSError, TypeError, ValueError):
         return False

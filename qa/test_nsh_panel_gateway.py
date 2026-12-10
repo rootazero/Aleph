@@ -53,6 +53,8 @@ class ServedArtifactTests(unittest.TestCase):
                 if self.path.endswith("/index.html"):
                     nonce = entry["nonce"]()
                     self.send_header("Content-Security-Policy", entry["csp"].replace("NONCE", nonce))
+                    for policy in entry.get("additional_csp", []):
+                        self.send_header("Content-Security-Policy", policy.replace("NONCE", nonce))
                     data = ('<script type="application/json" id="nsh-app">'
                             '{"id":"com.aleph.panel","wasm":"nsh.abcdef.wasm","code":"app.abcd12.js"}'
                             '</script>' + entry["markup"].replace("NONCE", nonce)).encode()
@@ -99,6 +101,26 @@ class ServedArtifactTests(unittest.TestCase):
                     else:
                         with self.assertRaisesRegex(ValueError, "panel_asset_entry_nonce_csp_mismatch"):
                             gateway.capture_panel_assets(url)
+
+    def test_every_script_restricting_header_must_bind_the_nonce(self):
+        with self.nonce_fixture() as (url, entry):
+            entry["additional_csp"] = ["default-src 'self'"]
+            with self.assertRaisesRegex(ValueError, "panel_asset_entry_nonce_csp_mismatch"):
+                gateway.capture_panel_assets(url)
+
+    def test_additional_image_only_header_is_retained_and_does_not_restrict_scripts(self):
+        with self.nonce_fixture() as (url, entry):
+            entry["additional_csp"] = ["img-src 'self'"]
+            captured = gateway.capture_panel_assets(url)["index.html"]
+            self.assertEqual(captured["csp"], [f"script-src 'self' 'nonce-{captured['nonce']}'", "img-src 'self'"])
+
+    def test_comma_joined_policies_still_need_at_least_one_script_policy(self):
+        with self.nonce_fixture() as (url, entry):
+            entry["csp"] = "img-src 'self', script-src 'nonce-NONCE'"
+            self.assertIsNotNone(gateway.capture_panel_assets(url)["index.html"]["nonce"])
+            entry["csp"] = "img-src 'nonce-NONCE', style-src 'self'"
+            with self.assertRaisesRegex(ValueError, "panel_asset_entry_nonce_csp_mismatch"):
+                gateway.capture_panel_assets(url)
 
     def test_malformed_or_unbound_response_nonces_fail_closed(self):
         with self.nonce_fixture() as (url, entry):
