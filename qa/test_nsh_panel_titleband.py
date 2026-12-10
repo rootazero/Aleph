@@ -53,8 +53,18 @@ class TitleBandPixelTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.output = Path(directory.name)
         self.capture = TitleBandCapture(self.output, self.helper, None, None)
-        self.capture.window = {"id": 42, "height": 80}
+        self.capture.window = {"id": 42, "height": 88}
         self.capture.paired = True
+
+    def frame(self, native, band, body):
+        # A 2x window: 32pt native bar, 40pt WebView band, 16pt page content.
+        rows = [native * 96] * 64 + [band * 96] * 80 + list(body)
+        rows[-1] = bytes(4) * 12 + rows[-1][48:-48] + bytes(4) * 12
+        return rows
+
+    def painted_body(self, background, detail):
+        detail_row = background * 18 + detail * 32 + background * 46
+        return [background * 96] * 8 + [detail_row] * 16 + [background * 96] * 8
 
     def screenshot(self, name, rows, compression=6):
         def chunk(name, data):
@@ -77,40 +87,59 @@ class TitleBandPixelTests(unittest.TestCase):
 
         payload = {"tab": "chat", "hash": "#/chat", "renderedTab": "chat", "scheme": scheme,
                    "expanded": expanded, "position": position, "scrollTop": 0, "scrollMax": 0,
-                   "band": {"sidebarExpanded": expanded, "overlap": []}}
+                   "viewportHeight": 56,
+                   "band": {"rect": {"y": 0, "height": 40}, "sidebarExpanded": expanded, "overlap": []}}
         with patch("nsh_panel_titleband.subprocess.run", side_effect=capture):
             self.capture.event(42, {"kind": "title-band-sample", "payload": payload})
 
-    def test_rejects_flat_content_with_a_visible_title_bar_and_transparent_corners(self):
-        title = bytes((0, 0, 0, 255)) * 3
+    def test_rejects_painted_native_bar_and_band_over_blank_content(self):
+        native = bytes((0, 0, 0, 255))
+        band = bytes((100, 110, 120, 255))
         for expanded, flat in ((True, bytes((255, 255, 255, 255))), (False, bytes((31, 32, 33, 255)))):
             with self.subTest(flat=flat):
-                pixels = [title, title, flat * 3, flat * 2 + bytes(4)]
+                pixels = self.frame(native, band, [flat * 96] * 32)
                 self.sample("light", self.screenshot("flat.png", pixels), expanded=expanded, position="middle")
                 self.assertEqual(self.capture.samples[-1]["status"], "fail")
-                self.assertIn("uniform content pixels below the title band", self.capture.failures[-1])
+                self.assertIn("insufficient content pixel variation below the title band", self.capture.failures[-1])
                 self.assertEqual(matrix_verdict(self.capture.samples, self.capture.failures)[0], 1)
 
-    def test_rejects_identical_light_and_dark_pixels_even_when_png_encodings_differ(self):
-        black, white = bytes((0, 0, 0, 255)), bytes((255, 255, 255, 255))
-        pixels = [white * 2, white * 2, white + black, black + white]
-        light = self.screenshot("light.png", pixels, compression=0)
-        dark = self.screenshot("dark.png", pixels, compression=9)
-        self.assertNotEqual(light.read_bytes(), dark.read_bytes())
-        self.sample("light", light)
-        self.sample("dark", dark)
-        self.assertEqual([sample["status"] for sample in self.capture.samples], ["pass", "fail"])
-        self.assertIn("identical light and dark pixels", self.capture.failures[-1])
-        self.assertEqual(matrix_verdict(self.capture.samples, self.capture.failures)[0], 1)
+    def test_rejects_near_uniform_content_with_one_outlier_or_low_contrast(self):
+        background = bytes((255, 255, 255, 255))
+        black = bytes((0, 0, 0, 255))
+        outlier = [background * 96] * 32
+        outlier[14] = background * 30 + black + background * 65
+        low_contrast = self.painted_body(background, bytes((254, 254, 254, 255)))
+        for expanded, body in ((True, outlier), (False, low_contrast)):
+            with self.subTest(expanded=expanded):
+                pixels = self.frame(background, background, body)
+                self.sample("light", self.screenshot("near-uniform.png", pixels), expanded=expanded)
+                self.assertEqual(self.capture.samples[-1]["status"], "fail")
+                self.assertIn("insufficient content pixel variation below the title band", self.capture.failures[-1])
 
-    def test_accepts_different_theme_pixels_and_compares_only_matching_states(self):
+    def test_rejects_light_and_dark_crops_that_differ_only_in_the_native_bar(self):
         black, white = bytes((0, 0, 0, 255)), bytes((255, 255, 255, 255))
-        light = self.screenshot("light.png", [white * 2, white * 2, white + black, white * 2])
-        dark = self.screenshot("dark.png", [white * 2, white * 2, black + white, white * 2])
+        for expanded, dark_native in ((True, black), (False, white)):
+            with self.subTest(expanded=expanded):
+                body = self.painted_body(white, black)
+                light = self.screenshot("light.png", self.frame(white, white, body), compression=0)
+                dark = self.screenshot("dark.png", self.frame(dark_native, white, body), compression=9)
+                self.assertNotEqual(light.read_bytes(), dark.read_bytes())
+                self.sample("light", light, expanded=expanded)
+                self.sample("dark", dark, expanded=expanded)
+                self.assertEqual([sample["status"] for sample in self.capture.samples[-2:]], ["pass", "fail"])
+                self.assertIn("identical light and dark content pixels", self.capture.failures[-1])
+                self.assertEqual(matrix_verdict(self.capture.samples, self.capture.failures)[0], 1)
+
+    def test_accepts_painted_content_and_compares_only_matching_states(self):
+        black, white = bytes((0, 0, 0, 255)), bytes((255, 255, 255, 255))
+        light = self.screenshot("light.png", self.frame(white, white, self.painted_body(white, black)))
+        dark = self.screenshot("dark.png", self.frame(white, white, self.painted_body(black, white)))
         self.sample("light", light)
         self.sample("dark", light, expanded=False)
         self.sample("dark", dark)
         self.assertEqual([sample["status"] for sample in self.capture.samples], ["pass", "pass", "pass"])
+        pixels = self.capture.samples[0]["contentPixels"]
+        self.assertEqual((pixels["scale"], pixels["bandBottomPx"], pixels["crop"]), (2, 144, [8, 152, 80, 16]))
         self.assertEqual(self.capture.failures, [])
 
 

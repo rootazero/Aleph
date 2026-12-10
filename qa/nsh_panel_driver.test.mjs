@@ -189,6 +189,7 @@ test('title band mode detects a connected Sessions start and mounts Chat', async
 test('title band samples wait for loading to finish and scrollMax to stabilize', async () => {
   const panel = fixture(true, 0, 0, false, 'qa:title-band:v1', {sampleLayout: true});
   const {window, events, timers, callbacks, main, area} = panel;
+  window.innerHeight = 800;
   const tick = () => new Promise(resolve => setImmediate(resolve));
   const draw = async () => { callbacks.shift()(); await tick(); };
   const samples = () => events.filter(event => event.kind === 'title-band-sample');
@@ -210,6 +211,7 @@ test('title band samples wait for loading to finish and scrollMax to stabilize',
   for (let frame = 0; frame < 5 && !samples().length; frame++) await draw();
   assert.equal(samples()[0].payload.position, 'rest');
   assert.equal(samples()[0].payload.scrollMax, 30);
+  assert.equal(samples()[0].payload.viewportHeight, 800);
 
   main.innerText = 'Sessions刷新团队群聊正在加载会话…New conversation';
   area.scrollHeight = 100;

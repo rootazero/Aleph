@@ -40,37 +40,75 @@ import ImageIO
 
 if CommandLine.arguments[2] == "pixels" {
     let file = URL(fileURLWithPath: CommandLine.arguments[3])
-    guard let windowHeight = Double(CommandLine.arguments[4]), windowHeight > 0,
+    guard let windowHeight = Double(CommandLine.arguments[4]), windowHeight.isFinite,
+          let viewportHeight = Double(CommandLine.arguments[5]),
+          let bandBottom = Double(CommandLine.arguments[6]),
+          bandBottom > 0, bandBottom < viewportHeight, viewportHeight <= windowHeight,
           let source = CGImageSourceCreateWithURL(file as CFURL, nil),
           let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
           let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) else { exit(7) }
     let width = image.width, height = image.height
+    let scale = Double(height) / windowHeight
+    // The WebView reaches the window bottom. Its viewport height excludes the native title bar.
+    let bandBottomPx = Double(height) - (viewportHeight - bandBottom) * scale
+    let inset = Int(ceil(4 * scale))
+    let top = Int(ceil(bandBottomPx)) + inset
+    let bottom = height - inset
+    let cropWidth = width - 2 * inset
+    guard cropWidth > 0, top < bottom else { exit(7) }
+
     let rowBytes = width * 4
     let format = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
     guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
                                   bytesPerRow: rowBytes, space: colorSpace, bitmapInfo: format),
           let storage = context.data else { exit(7) }
     context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
-    let contentTop = Int(ceil(40 * Double(height) / windowHeight))
-    withExtendedLifetime(context) {
+    let measurement: [String: Any] = withExtendedLifetime(context) {
         let pixels = storage.assumingMemoryBound(to: UInt32.self)
         let opaque = UInt32(bigEndian: 0xff)
-        var firstOpaque: UInt32?
-        // Transparent rounded corners are outside the content area.
-        if contentTop < height {
-            for index in (contentTop * width)..<(width * height) {
+        var counts: [UInt32: Int] = [:]
+        var opaquePixels = 0
+        var hasher = SHA256()
+        for y in top..<bottom {
+            let start = y * width + inset
+            for index in start..<(start + cropWidth) {
                 let pixel = pixels[index]
-                if pixel & opaque != opaque { continue }
-                if let firstOpaque, pixel != firstOpaque {
-                    let bytes = Data(bytesNoCopy: storage, count: rowBytes * height, deallocator: .none)
-                    print("\(width)x\(height) \(SHA256.hash(data: bytes))")
-                    return
+                if pixel & opaque == opaque {
+                    counts[pixel, default: 0] += 1
+                    opaquePixels += 1
+                } else {
+                    // Ignore translucent rounded corners in the histogram and theme comparison.
+                    pixels[index] = 0
                 }
-                firstOpaque = pixel
+            }
+            hasher.update(bufferPointer: UnsafeRawBufferPointer(start: pixels + start, count: cropWidth * 4))
+        }
+        // Resolve ties consistently if two colours cover the same area.
+        guard let dominant = counts.max(by: { lhs, rhs in
+            lhs.value == rhs.value ? lhs.key > rhs.key : lhs.value < rhs.value
+        })?.key else { exit(7) }
+        func rgb(_ pixel: UInt32) -> (Int, Int, Int) {
+            let rgba = UInt32(bigEndian: pixel)
+            return (Int(rgba >> 24), Int((rgba >> 16) & 255), Int((rgba >> 8) & 255))
+        }
+        let (red, green, blue) = rgb(dominant)
+        let minChannelDelta = 16
+        let minDifferingShare = 0.001
+        var differingPixels = 0
+        for (pixel, count) in counts {
+            let (r, g, b) = rgb(pixel)
+            if max(abs(r - red), abs(g - green), abs(b - blue)) >= minChannelDelta {
+                differingPixels += count
             }
         }
-        print("uniform")
+        return ["scale": scale, "bandBottomPx": bandBottomPx,
+                "crop": [inset, top, cropWidth, bottom - top], "opaquePixels": opaquePixels,
+                "differingPixels": differingPixels,
+                "varied": Double(differingPixels) / Double(opaquePixels) >= minDifferingShare,
+                "fingerprint": "\(cropWidth)x\(bottom - top) \(hasher.finalize())"]
     }
+    let encoded = try JSONSerialization.data(withJSONObject: measurement)
+    print(String(decoding: encoded, as: UTF8.self))
     exit(0)
 }
 
@@ -188,6 +226,19 @@ def matrix_verdict(samples, failures, readiness_incomplete=None):
     return 0, f"PASS {len(samples) - skipped} applicable captures ({skipped} N/A); all stationary samples have zero foreign title-band controls"
 
 
+def content_pixels(helper, pid, screenshot, window_height, payload):
+    rect = payload.get("band", {}).get("rect", {})
+    y, height = rect.get("y"), rect.get("height")
+    viewport_height = payload.get("viewportHeight")
+    if any(type(value) not in (int, float) for value in (y, height, viewport_height)):
+        raise ValueError("missing viewport height or title band bounds")
+    result = subprocess.run([helper, str(pid), "pixels", screenshot, str(window_height),
+                             str(viewport_height), str(y + height)], capture_output=True, text=True, timeout=5)
+    if result.returncode:
+        raise ValueError(f"could not measure content pixels and geometry (exit {result.returncode})")
+    return json.loads(result.stdout)
+
+
 class TitleBandCapture:
     def __init__(self, output, helper, gateway_binary, gateway_fixture):
         self.output = output
@@ -258,6 +309,7 @@ class TitleBandCapture:
         result = subprocess.run(["/usr/sbin/screencapture", "-x", "-o", "-l", str(self.window["id"]), screenshot],
                                 capture_output=True, text=True, timeout=5)
         elapsed_ms = round((time.monotonic() - started) * 1000)
+        sample = payload | {"screenshot": name, "capture_ms": elapsed_ms}
         if result.returncode or not screenshot.is_file() or screenshot.stat().st_size <= 8:
             self.failures.append(f"{name}: capture failed ({result.returncode}): {result.stderr.strip()}")
             status = "fail"
@@ -265,23 +317,22 @@ class TitleBandCapture:
             self.failures.append(f"{name}: elapsed {elapsed_ms} ms exceeded the capture window")
             status = "fail"
         else:
-            pixels = subprocess.run([self.helper, str(pid), "pixels", screenshot, str(self.window["height"])],
-                                    capture_output=True, text=True, timeout=5)
-            fingerprint = pixels.stdout.strip()
-            if pixels.returncode or not fingerprint:
-                self.failures.append(f"{name}: could not decode capture pixels (exit {pixels.returncode})")
-                status = "fail"
-            elif fingerprint == "uniform":
-                self.failures.append(f"{name}: uniform content pixels below the title band")
-                status = "fail"
-            else:
+            try:
+                pixels = content_pixels(self.helper, pid, screenshot, self.window["height"], payload)
+                sample["contentPixels"] = pixels
+                if not pixels["varied"]:
+                    raise ValueError("insufficient content pixel variation below the title band "
+                                     f"({pixels['differingPixels']}/{pixels['opaquePixels']} pixels)")
                 other_scheme = "dark" if scheme == "light" else "light"
                 other_key = (tab, other_scheme, expanded, position)
+                fingerprint = pixels["fingerprint"]
                 if fingerprint == self.pixel_fingerprints.get(other_key):
-                    self.failures.append(f"{name}: identical light and dark pixels for {tab}/{sidebar}/{position}")
-                    status = "fail"
+                    raise ValueError(f"identical light and dark content pixels for {tab}/{sidebar}/{position}")
                 self.pixel_fingerprints[key] = fingerprint
-        self.samples.append(payload | {"screenshot": name, "capture_ms": elapsed_ms, "status": status})
+            except ValueError as error:
+                self.failures.append(f"{name}: {error}")
+                status = "fail"
+        self.samples.append(sample | {"status": status})
 
 
 def main():
