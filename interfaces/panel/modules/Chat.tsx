@@ -157,9 +157,12 @@ export function Chat(props: {
   const voiceOpen = signal(false);
   const voiceStatus = signal<import("./voiceTurn").VoiceTurnStatus | null>(null);
   const voiceHold = signal<(ComposerVoiceHold & { end: (submit: boolean) => void }) | null>(null);
-  const closeVoice = () => batch(() => {
+  const releaseVoiceHold = () => {
     voiceHold()?.end(false);
     voiceHold.set(null);
+  };
+  const closeVoice = () => batch(() => {
+    releaseVoiceHold();
     voiceStatus.set(null);
     voiceOpen.set(false);
   });
@@ -1547,7 +1550,8 @@ export function Chat(props: {
     }
   };
   effect(() => {
-    if (voiceOpen() && !props.voiceAvailable()) closeVoice();
+    // Availability loss unmounts Voice and disposes its turn while leaving the explanation visible.
+    if (!props.voiceAvailable() && voiceHold()) releaseVoiceHold();
     if (fullscreen() || workspaceOpen() || thoughtTarget() || team()) {
       closeVoice();
       conversationActionsOpen.set(false);
@@ -1615,7 +1619,7 @@ export function Chat(props: {
     if (voiceHold()?.phase() === "held") closeVoice();
   };
   const voiceIconState = () => {
-    const phase = voiceStatus()?.phase;
+    const phase = voiceStatus()?.phase ?? "idle";
     if (phase === "listening") return "recording";
     return voiceOpen() && phase !== "error" && (phase !== "idle" || voiceHold()?.phase() === "held") ? "busy" : "idle";
   };
@@ -1635,9 +1639,14 @@ export function Chat(props: {
     </PanelAction>
   }>
     <If when={voiceOpen()}>
-      <If when={props.voiceAvailable()} else={<Text class="text-xs text-muted-foreground">{
-        chinese() ? "语音服务不可用" : "Voice service is unavailable"
-      }</Text>}>
+      <If when={props.voiceAvailable()} else={<View class="gap-1">
+        <Text class="text-xs text-muted-foreground">{
+          chinese() ? "语音服务不可用" : "Voice service is unavailable"
+        }</Text>
+        <Text class="text-xs text-muted-foreground">{
+          chinese() ? "请前往「设置 → 执行」开启语音。" : "Turn on Voice in Settings → Execution."
+        }</Text>
+      </View>}>
         <Voice sdk={sdk} compact composerScope={composerVoiceScope} chinese={chinese()} hold={voiceHold} onStatus={voiceStatus.set} />
       </If>
     </If>
@@ -2162,7 +2171,6 @@ export function Chat(props: {
           ? `${panelCard()} gap-1.5 px-3 py-2` : "flex-row items-end gap-2"}>
           <If when={!wideComposer()}>{companion}</If>
           <If when={!wideComposer()}>{attach}</If>
-          <If when={!wideComposer() && props.voiceAvailable()}>{voice}</If>
           <If when={showCommands()}>
             <ChatCommands sdk={sdk} draft={draft} load={commands}
               chinese={chinese} modeIds={() => modeCatalog()?.ids ?? []}
@@ -2199,11 +2207,15 @@ export function Chat(props: {
             appearance={wideComposer() ? "plain" : undefined}
             class={wideComposer() ? "min-h-9 px-1 py-1.5" : "flex-1"}
           />
-          <If when={wideComposer()} else={<View class="flex-row items-center gap-1">{conversationActions()}{submitFollowUp()}{sendButton()}</View>}>
+          <If when={wideComposer()} else={<View class="flex-row items-center gap-1">
+            {conversationActions()}
+            {submitFollowUp()}
+            {voice()}
+            {sendButton()}
+          </View>}>
             <View class="flex-row items-end gap-2">
               <View class="min-w-0 flex-1 flex-row flex-wrap items-center gap-1.5">
                 {attach()}
-                <If when={props.voiceAvailable()}>{voice}</If>
                 {companion()}
                 {pickWorkingDirectory()}
                 {pickModel()}
@@ -2214,6 +2226,7 @@ export function Chat(props: {
               </View>
               {conversationActions()}
               {submitFollowUp()}
+              {voice()}
               {sendButton()}
             </View>
           </If>
