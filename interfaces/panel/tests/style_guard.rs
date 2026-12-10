@@ -16,6 +16,9 @@ const EXEMPT_MARK: &str = "style-guard-exempt ";
 /// A reason short enough to be a placeholder (`ok`, `todo`) is no reason.
 const MIN_REASON_CHARS: usize = 12;
 
+/// A retired host channel that may not be used by the Panel or its host.
+const WINDOW_TOP_CHANNEL: (&str, &str) = ("window-top-channel", r"\baleph\.windowTop\b");
+
 /// `(rule, pattern)`: what each rule counts in a page's source.
 const RULES: &[(&str, &str)] = &[
     // A text size outside the type scale.
@@ -50,6 +53,10 @@ const RULES: &[(&str, &str)] = &[
     // `PanelCheck`, `PanelSlider`, `PanelInput`): it misses the kit's sizing,
     // labels and optimistic writes.
     ("raw-control", r"<(Switch|Checkbox|Slider|Input)\b"),
+    WINDOW_TOP_CHANNEL,
+    // The title band owns its geometry and desktop drag region.
+    ("band-geometry", r"\bTITLE_BAND_HEIGHT\b|\bwindowChrome\s*\("),
+    ("raw-window-drag", r"\bwindowDrag\b"),
 ];
 
 /// The checkout being tested. Read at run time: every worktree shares one
@@ -65,37 +72,48 @@ fn panel_root() -> PathBuf {
 fn page_sources(root: &Path) -> Vec<PathBuf> {
     let mut files = vec![root.join("App.tsx")];
     for dir in ["shell", "modules"] {
-        collect(&root.join(dir), &mut files);
+        collect(&root.join(dir), &mut files, |name| {
+            (name.ends_with(".ts") || name.ends_with(".tsx")) && !name.contains(".test.")
+        });
     }
     files.sort();
     files
 }
 
-fn collect(dir: &Path, files: &mut Vec<PathBuf>) {
-    for entry in fs::read_dir(dir).expect("read a Panel source directory") {
+fn collect(dir: &Path, files: &mut Vec<PathBuf>, is_source: fn(&str) -> bool) {
+    for entry in fs::read_dir(dir).expect("read a source directory") {
         let path = entry.expect("read a directory entry").path();
         if path.is_dir() {
-            collect(&path, files);
+            collect(&path, files, is_source);
             continue;
         }
-        let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
-        let source = name.ends_with(".ts") || name.ends_with(".tsx");
-        if source && !name.contains(".test.") {
+        if path.file_name().and_then(|name| name.to_str()).is_some_and(is_source) {
             files.push(path);
         }
     }
 }
 
-/// Every unexempted match, as `path:line: rule: source line`.
 fn violations(root: &Path) -> Vec<String> {
-    let rules: Vec<(&str, Regex)> = RULES
+    let mut found = violations_in(root, page_sources(root), RULES);
+    let mut extra_sources = vec![root.join("nsh.json")];
+    collect(&root.join("../../desktop/nsh-shell/src"), &mut extra_sources, |name| {
+        name.ends_with(".rs")
+    });
+    extra_sources.sort();
+    found.extend(violations_in(root, extra_sources, &[WINDOW_TOP_CHANNEL]));
+    found
+}
+
+/// Every unexempted match, as `path:line: rule: source line`.
+fn violations_in(root: &Path, paths: Vec<PathBuf>, rules: &[(&str, &str)]) -> Vec<String> {
+    let rules: Vec<(&str, Regex)> = rules
         .iter()
         .map(|(name, pattern)| (*name, Regex::new(pattern).expect("a valid rule pattern")))
         .collect();
     let mut found = Vec::new();
-    for path in page_sources(root) {
-        let text = fs::read_to_string(&path).expect("read a Panel source");
-        let relative = path.strip_prefix(root).expect("a path under the Panel").to_string_lossy().replace('\\', "/");
+    for path in paths {
+        let text = fs::read_to_string(&path).expect("read a source file");
+        let relative = path.strip_prefix(root).expect("a path relative to the Panel").to_string_lossy().replace('\\', "/");
         let line_starts: Vec<usize> = std::iter::once(0)
             .chain(text.match_indices('\n').map(|(index, _)| index + 1))
             .collect();
@@ -157,18 +175,35 @@ fn exemptions_name_a_rule_and_a_reason() {
 #[test]
 fn rules_catch_known_escapes() {
     let rule = |name: &str| {
-        let (_, pattern) = RULES.iter().find(|(rule, _)| *rule == name).expect("a known rule");
-        Regex::new(pattern).expect("a valid rule pattern")
+        RULES.iter().find(|(rule, _)| *rule == name)
+            .map(|(_, pattern)| Regex::new(pattern).expect("a valid rule pattern"))
     };
-    let button = rule("raw-button-style");
+    let button = rule("raw-button-style").expect("a known rule");
     assert!(button.is_match(r#"<Button testID="x" class="rounded border px-2">"#));
     assert!(button.is_match(r#"<Button class={`bg-muted ${size}`}>"#));
     assert!(!button.is_match(r#"<Button class="flex-1" onPress={go}>"#));
 
-    let import = rule("raw-kit-import");
+    let import = rule("raw-kit-import").expect("a known rule");
     assert!(import.is_match(r#"import { Radio, RadioGroup } from "nsh/base";"#));
     assert!(import.is_match("import {\n  Dialog,\n} from \"nsh/base\";"));
     assert!(import.is_match(r#"import { Progress, Tabs } from "nsh/base";"#));
     assert!(!import.is_match(r#"import { Progress, TextView } from "nsh/base";"#));
     assert!(!import.is_match(r#"import { PanelDialog, PanelRadio } from "../ui";"#));
+
+    let title_band_samples = [
+        ("window-top-channel", r#"host.call("aleph.windowTop", x)"#, true),
+        ("window-top-channel", r#"host.call("aleph.windowChrome", x)"#, false),
+        ("band-geometry", "paddingTop: TITLE_BAND_HEIGHT", true),
+        ("band-geometry", "windowChrome()", true),
+        ("band-geometry", "watchWindowChrome()", false),
+        ("raw-window-drag", "<View windowDrag>", true),
+    ];
+    let mut mismatches = Vec::new();
+    for (name, sample, expected) in title_band_samples {
+        let actual = rule(name).is_some_and(|pattern| pattern.is_match(sample));
+        if actual != expected {
+            mismatches.push(format!("{name}: expected match={expected} for {sample}"));
+        }
+    }
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
 }
