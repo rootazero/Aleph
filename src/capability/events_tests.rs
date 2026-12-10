@@ -55,8 +55,8 @@ fn legacy_event_envelope_has_operator_only_audience() {
 #[test]
 fn legacy_faces_fail_closed_for_unsupported_scoped_events() {
     use crate::capability::facade::{
-        BackendLease, CapabilityChangeStream, CapabilitySnapshot, Cursor, Projection, Reference,
-        ResolveError, Scope, TransportTarget, Zahir,
+        BackendLease, CapabilityChangeStream, CapabilitySnapshot, Cursor, Reference, ResolveError,
+        Scope, Zahir,
     };
     struct LegacyFace;
     impl Zahir for LegacyFace {
@@ -76,9 +76,6 @@ fn legacy_faces_fail_closed_for_unsupported_scoped_events() {
             unreachable!("not used by scoped default")
         }
         fn subscribe(&self, _: Scope, _: Cursor) -> CapabilityChangeStream {
-            unreachable!("not used by scoped default")
-        }
-        fn project(&self, _: TransportTarget, _: Scope) -> Projection {
             unreachable!("not used by scoped default")
         }
     }

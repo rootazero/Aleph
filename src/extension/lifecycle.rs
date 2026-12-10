@@ -3127,8 +3127,11 @@ handler = "handler"
 
     #[tokio::test]
     async fn stage_g_production_host_reuses_canonical_authorities_for_cold_and_activation() {
-        use crate::capability::facade::{Scope, TransportTarget, Zahir};
-        use crate::capability::provider::ProviderState;
+        use crate::capability::{
+            backend::TOOL_NAMESPACE,
+            facade::{Scope, Zahir},
+            provider::ProviderState,
+        };
         use crate::extension::plugin_state::PluginRuntimeOutcome;
 
         let tmp = tempfile::tempdir().unwrap();
@@ -3151,12 +3154,11 @@ handler = "handler"
 
         let row = manager.get_plugin_record("lazy-wasm").await.unwrap();
         assert_eq!(row.status, PluginStatus::Cold);
-        // The cold declaration published at discovery IS a describable
-        // capability: the tool surface is advertised before the guest is
-        // ready, so the description is not empty any more.
-        assert!(!facade.describe(Scope::default()).capabilities.is_empty());
-        let projected = facade.project(TransportTarget::Mcp, Scope::default());
-        assert!(!projected.capabilities.is_empty());
+        assert!(facade
+            .describe(Scope::default())
+            .capabilities
+            .iter()
+            .any(|tool| tool.id.namespace == TOOL_NAMESPACE && tool.id.name == "lazy_tool"));
         let loader = manager.plugin_loader.read().await;
         let probe = loader.wasm_load_probe();
         assert_eq!(probe.guest_byte_reads(), 0);
@@ -3196,10 +3198,13 @@ handler = "handler"
 
     #[tokio::test]
     async fn stage_f_cold_provider_surfaces_do_not_read_or_create_guest() {
-        use crate::capability::facade::{Scope, TransportTarget, Zahir};
-        use crate::capability::ownership::OwnershipTree;
-        use crate::capability::provider::ProviderState;
-        use crate::capability::zahir_facade::ZahirFacade;
+        use crate::capability::{
+            backend::TOOL_NAMESPACE,
+            facade::{Scope, Zahir},
+            ownership::OwnershipTree,
+            provider::ProviderState,
+            zahir_facade::ZahirFacade,
+        };
 
         let tmp = tempfile::tempdir().unwrap();
         let _home = isolated_home(tmp.path());
@@ -3231,11 +3236,11 @@ handler = "handler"
         assert!(canonical
             .capture_entry("lazy_tool")
             .is_some_and(|lease| lease.is_cold_declaration()));
-        assert!(!facade.describe(Scope::default()).capabilities.is_empty());
-        assert!(!facade
-            .project(TransportTarget::Mcp, Scope::default())
+        assert!(facade
+            .describe(Scope::default())
             .capabilities
-            .is_empty());
+            .iter()
+            .any(|tool| tool.id.namespace == TOOL_NAMESPACE && tool.id.name == "lazy_tool"));
 
         let loader = manager.plugin_loader.read().await;
         let probe = loader.wasm_load_probe();

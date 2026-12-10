@@ -19,7 +19,7 @@ use crate::capability::descriptor::{
 };
 use crate::capability::facade::{
     BackendLease, BackendSourceEvidence, CapabilityChange, CapabilityChangeStream,
-    CapabilitySnapshot, Cursor, Projection, Reference, ResolveError, Scope, TransportTarget, Zahir,
+    CapabilitySnapshot, Cursor, Reference, ResolveError, Scope, Zahir,
 };
 use crate::capability::ownership::{
     BindingValidationError, CapturedBinding, LifetimeScope, OwnerGeneration, OwnerRef,
@@ -2701,16 +2701,6 @@ impl Zahir for ZahirFacade {
         stream
     }
 
-    fn project(&self, target: TransportTarget, scope: Scope) -> Projection {
-        // Projection shares the dispatch generation: one `describe` read.
-        let snapshot = self.describe(scope);
-        Projection {
-            target,
-            metadata: ProjectionMetadata::default(),
-            capabilities: snapshot.capabilities.iter().map(|d| d.id.clone()).collect(),
-        }
-    }
-
     fn activate(&self, reference: Reference) -> Result<BackendLease, ActivationError> {
         if reference.id.namespace == SKILL_NAMESPACE
             || reference.id == crate::gateway::channel_registry::capability::channel_service_id()
@@ -2951,16 +2941,6 @@ mod tests {
         let snapshot = host.describe(scope_all());
 
         assert!(snapshot.capabilities.is_empty());
-        assert_eq!(provider.snapshot(), (ProviderState::Cold, 0));
-    }
-
-    #[test]
-    fn project_does_not_start_a_cold_provider() {
-        let (host, provider) = cold_host();
-
-        let projection = host.project(TransportTarget::AcpJson, scope_all());
-
-        assert!(projection.capabilities.is_empty());
         assert_eq!(provider.snapshot(), (ProviderState::Cold, 0));
     }
 
@@ -3470,7 +3450,7 @@ mod tests {
         )
         .expect("register b under ws");
 
-        let snapshot = host.describe(ws_scope.clone());
+        let snapshot = host.describe(ws_scope);
         assert_eq!(snapshot.capabilities.len(), 1);
         assert_eq!(snapshot.capabilities[0].id, id_b);
         assert_eq!(snapshot.capabilities[0].visibility, ws);
@@ -3483,9 +3463,6 @@ mod tests {
             .expect("resolve b under ws");
         assert_eq!(lease.descriptor.visibility, ws);
         assert_eq!(host.validate_lease(&lease), Ok(()));
-
-        let projection = host.project(TransportTarget::AcpJson, ws_scope);
-        assert_eq!(projection.capabilities, vec![id_b]);
     }
 
     #[test]
