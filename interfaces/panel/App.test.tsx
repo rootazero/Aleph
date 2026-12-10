@@ -1870,7 +1870,7 @@ test("panel reports its scheme to the host", async () => {
   expect(scheme()).toEqual({ scheme: "light" });
 });
 
-test("wide Web band alerts preserve a Settings draft", async () => {
+async function openWideWebSettingsDraft() {
   const provider = { id: "ollama", name: "Ollama", preset: "ollama", models: ["saved"],
     api_base: "http://localhost:11434/v1", dimensions: 3, enabled: true,
     verified: true, is_active: true, has_api_key: false };
@@ -1881,6 +1881,11 @@ test("wide Web band alerts preserve a Settings draft", async () => {
   const field = "label:Embedding provider models";
   await app.waitFor(field);
   await app.type(field, ", draft");
+  return { app, field };
+}
+
+test("wide Web band alerts preserve a Settings draft", async () => {
+  const { app, field } = await openWideWebSettingsDraft();
   await app.press("label:Alerts");
   await app.waitFor("label:Close alerts");
   expect(app.shows(field)).toBe(true);
@@ -1889,6 +1894,31 @@ test("wide Web band alerts preserve a Settings draft", async () => {
   expect(app.shows("label:Close alerts")).toBe(false);
   expect(app.value(field)).toBe("saved, draft");
   expect(app.host.calls().filter(({ name }) => name === "aleph.navigate")).toEqual([]);
+});
+
+test("Web band bell over More keeps the Settings draft and route", async () => {
+  const { app, field } = await openWideWebSettingsDraft();
+  const navigations = () => app.host.calls().filter(({ name }) => name === "aleph.navigate");
+  await app.setViewport(390, 844);
+  await app.press("label:More");
+  await app.waitFor("label:Close more");
+  expect(navigations()).toEqual([]);
+
+  await app.setViewport(1320, 844);
+  // The More drawer covers the band bell for pointer input.
+  await app.keyboard.press("shift+tab");
+  await app.keyboard.press("enter");
+  await app.waitFor("label:Close alerts");
+  expect(app.shows("label:Close more")).toBe(false);
+  expect(app.shows(field)).toBe(true);
+  expect(app.value(field)).toBe("saved, draft");
+  expect(navigations()).toEqual([]);
+
+  await app.press("label:Close alerts");
+  expect(app.shows("label:Close alerts")).toBe(false);
+  expect(app.shows("label:Close more")).toBe(false);
+  expect(app.value(field)).toBe("saved, draft");
+  expect(navigations()).toEqual([]);
 });
 
 async function openWideWebAgentDeepLink() {
