@@ -223,9 +223,10 @@ function installAlephPanelQa(settings, deliver) {
 }
 
 async function runAlephTitleBandQa(emit) {
+  const overviewMarker = '[aria-label="Open Heartbeat"], [aria-label="打开 Heartbeat"]';
   const tabs = [
     ["chat", "#/chat", ALEPH_CHAT_COMPOSER],
-    ["overview", "#/dashboard/overview", '[aria-label="Open Heartbeat"], [aria-label="打开 Heartbeat"]'],
+    ["overview", "#/dashboard/overview", overviewMarker],
     ["terminal", "#/terminal", '[aria-label="Terminal"], [aria-label="终端"]'],
     ["agents", "#/agents", '[aria-label="Agents"], [aria-label="智能体"]'],
     ["sessions", "#/dashboard/sessions", '[aria-label="Search conversations"], [aria-label="搜索对话"]'],
@@ -362,11 +363,22 @@ async function runAlephTitleBandQa(emit) {
     window.dispatchEvent(new PopStateEvent("popstate", {state: null}));
   };
   emit("title-band-ready");
-  const mounted = () => mainPane() && sidebarButton();
+  // The default Dashboard module is rendered in Shell's connected branch.
+  const connected = () => sidebarButton() && pageMarker(overviewMarker);
   const pairing = () => document.querySelector('input[placeholder="Pairing ticket or device token"], input[placeholder="aleph-bt-… or aleph-…"]');
-  await waitFor(() => mounted() || pairing(), "mounted Panel or pairing form");
-  if (!mounted()) emit("title-band-pairing");
-  await waitFor(mounted, "mounted Panel", 45000);
+  let pairingSeen = false;
+  const checkConnection = () => {
+    if (pairing()) {
+      if (!pairingSeen) {
+        pairingSeen = true;
+        emit("title-band-pairing");
+      }
+      return false;
+    }
+    return connected();
+  };
+  await waitFor(() => checkConnection() || pairingSeen, "connected Panel or pairing form");
+  await waitFor(checkConnection, "connected Panel", 45000);
   navigate("#/chat");
   await waitFor(() => pageMarker(ALEPH_CHAT_COMPOSER), "rendered chat page");
   emit("title-band-mounted");
