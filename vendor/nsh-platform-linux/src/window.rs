@@ -1123,12 +1123,7 @@ fn update_header(surface: &Rc<Surface>, id: NodeId) {
     } else {
         Header::System
     };
-    // Aleph keeps the controls on the right in its custom title bar.
-    let layout = if want == Header::Hidden {
-        ":minimize,maximize,close".to_owned()
-    } else {
-        system_layout()
-    };
+    let layout = header_layout(want, system_layout());
     let layout = decoration_layout(
         &layout,
         allowed.minimizable,
@@ -1283,6 +1278,12 @@ fn place_controls(controls: &(gtk::WindowControls, gtk::WindowControls), bar: Ti
     for c in [&controls.0, &controls.1] {
         c.set_visible(!c.is_empty());
         c.set_margin_top(((top - controls_height(c) as f32) / 2.0).round().max(0.0) as i32);
+    }
+}
+
+fn header_layout(want: Header, system: String) -> String {
+    match want {
+        Header::System | Header::Bar | Header::Hidden => system,
     }
 }
 
@@ -2764,6 +2765,18 @@ mod tests {
         let mut maximized = state(500.0);
         maximized.mode = WindowMode::Maximized;
         assert!(!moved_only(&last, &maximized));
+    }
+
+    #[test]
+    fn hidden_header_follows_system_layout() {
+        let layout = "close,minimize:";
+        assert_eq!(header_layout(Header::Hidden, layout.to_owned()), layout);
+    }
+
+    #[test]
+    fn visible_header_follows_system_layout() {
+        let layout = "close,minimize:";
+        assert_eq!(header_layout(Header::Bar, layout.to_owned()), layout);
     }
 
     #[test]
