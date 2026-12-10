@@ -1,4 +1,4 @@
-import { Overlay, Scroll, Text, View } from "nsh";
+import { Overlay, platform, Scroll, Text, View } from "nsh";
 import { PanelAction, PanelEmpty, PanelFloat, PanelHeading, PanelMeta } from "../ui";
 import { type createExecutionApprovals, ExecutionApprovalList } from "../modules/chat/ExecutionApprovals";
 import type { PanelSdk } from "./sdk";
@@ -17,6 +17,10 @@ export function PhoneAlerts(props: {
 }) {
   return (
     <Overlay class="inset-0 items-center justify-center bg-black/30 p-4" onPressOutside={props.close} onCancel={props.close}>
+      {/* NSH's outside press excludes the entire overlay, including its scrim. */}
+      <If when={platform.os === "macos"}>
+        <View class="absolute inset-0" accessibilityElementsHidden testID="alerts-scrim" onPress={props.close} />
+      </If>
       <PanelFloat class="w-full max-w-sm gap-3 p-4">
         <View class="flex-row items-center justify-between gap-2">
           <If when={props.back}>
