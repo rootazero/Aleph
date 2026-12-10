@@ -7,6 +7,7 @@
 | 你要动的目录 | 先读 | 判据 | 真机 QA |
 |---|---|---|---|
 | `src/harness/` | [HARNESS_PHILOSOPHY.md](HARNESS_PHILOSOPHY.md) · [`src/harness/CLAUDE.md`](../../src/harness/CLAUDE.md) · FL §3.1 | E.0 | — |
+| `src/capability/` · scoped Tool discovery / Tool 作用域发现 | [Capability Plane](ARCHITECTURE.md#capability-plane) · [Capability module map / 能力模块](FEATURE_LOCATOR.md#capability-module-map--capability-模块现状) | E.0 E.4 | `cargo test --locked -p alephcore --example zahir_projection_probe` · `cargo test --locked -p alephcore --lib capability::zahir_facade` |
 | `src/thinker/` `src/context/` | FL §2.1 §2.3 §2.18 §2.19 §2.20 | E.1 | — |
 | `src/tool_output/` | FL §2.7 §3.14 | E.2 | — |
 | `src/tools/` `src/builtin_tools/` | [TOOL_SYSTEM.md](TOOL_SYSTEM.md) · [SECURITY.md](SECURITY.md) · FL §3.2–§3.14 | E.3 | — |

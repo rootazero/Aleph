@@ -407,8 +407,8 @@ Reclassified as declared leftovers (see §6): `src/bin/aleph-server/commands/sta
 
 ---
 
-## Capability Phase 4 module boundary
+## Capability source boundary / 能力来源边界
 
-`src/capability/{descriptor,facade,backend,ownership,effect_claim}.rs` is the Zahir contract layer. `ToolBackendAdapter` wraps the existing Tool registry; deferred kinds do not receive placeholder registries. Recovery facts remain in `src/session/{store,events,call_log,replay}.rs`; `StateDatabase`, ACP JSON, MCP views, and `GlobalBus` are explicitly projection or notification surfaces. Keep the facade out of `src/harness/` and preserve `src/tools/service.rs::to_metadata_form` as a compatibility wrapper.
+`src/capability/{descriptor,facade,backend,ownership}.rs` describes, resolves, and validates source-owned capabilities. `ToolBackendAdapter` reads the live Tool registry. The scoped Tool execution path revalidates its captured registration and lease. Recovery facts are recorded in the Tool execution journal and session store. `ProjectionHost` serves scoped live Tool views, and each protocol adapter reads its mounted sources. `src/harness/` contains the Agent execution loop. [Capability Plane](ARCHITECTURE.md#capability-plane) · [Routing](SUBSYSTEM_ROUTING.md)
 
-*Last updated: 2026-10-06 (Capability Phase 4 boundary record).*
+`src/capability/{descriptor,facade,backend,ownership}.rs` 对生产来源持有的能力提供描述、解析和校验。`ToolBackendAdapter` 读取实时 Tool 注册表，作用域执行入口重新校验捕获的注册和租约。恢复事实由 Tool 执行日志与会话存储记录。`ProjectionHost` 提供 Tool 实时作用域视图，各协议适配器读取自身已挂载的来源。`src/harness/` 承载 Agent 执行循环。 [能力平面](ARCHITECTURE.md#capability-plane) · [路由](SUBSYSTEM_ROUTING.md)
