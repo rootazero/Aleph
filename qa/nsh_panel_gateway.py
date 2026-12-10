@@ -149,7 +149,11 @@ def panel_assets_unchanged(url, before):
 
 def panel_fixture_config(port, provider_port, *, mid_turn_steering=True, ping_interval_secs=None, panel_web_dir=None):
     ping_interval = "" if ping_interval_secs is None else f"ping_interval_secs = {ping_interval_secs}\n"
-    panel_dir = "" if panel_web_dir is None else f"panel_web_dir = {json.dumps(str(panel_web_dir), ensure_ascii=False)}\n"
+    panel_dir = ""
+    if panel_web_dir is not None:
+        # JSON escapes C0 controls, but TOML basic strings also require escaping DEL.
+        quoted_dir = json.dumps(str(panel_web_dir), ensure_ascii=False).replace("\x7f", r"\u007F")
+        panel_dir = f"panel_web_dir = {quoted_dir}\n"
     return f'''[execution]
 mid_turn_steering = {str(mid_turn_steering).lower()}
 [general]
