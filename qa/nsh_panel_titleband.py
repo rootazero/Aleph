@@ -17,8 +17,9 @@ from nsh_panel_gateway import isolated_gateway
 from nsh_panel_launcher import collect_process
 
 
-# Only the default agent's detail is expected to overflow in the empty fixture.
-# Each entry contains the route and whether a middle scroll sample is required.
+# Only the default agent's detail must overflow in both sidebar states of the empty fixture.
+# Settings also has an inline directory when the sidebar is hidden.
+# Each entry contains the route and whether zero overflow makes a middle sample incomplete.
 TABS = {
     "chat": ("#/chat", False),
     "overview": ("#/dashboard/overview", False),
@@ -126,10 +127,8 @@ def sample_status(payload):
         if (type(top) not in (int, float) or type(maximum) not in (int, float)
                 or not 0 <= top <= maximum < float("inf")):
             raise ValueError(f"Invalid scroll measurements: {key}: {top=}, {maximum=}")
-        if not middle_required:
-            return "N/A"
         if maximum == 0:
-            return "incomplete"
+            return "incomplete" if middle_required else "N/A"
         if not 0 < top < maximum:
             raise ValueError(f"Page did not scroll to the middle: {key}: {top=}, {maximum=}")
     return "pass"

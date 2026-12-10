@@ -199,11 +199,11 @@ The driver waited for Chat or pairing before its matrix loop navigated to `#/cha
 
 #### 隔离矩阵的中段采样 / Middle samples in the isolated matrix
 
-空数据矩阵保留九页的静止采样。Agents 的默认智能体详情预期可滚动，达到 `0 < scrollTop < scrollMax` 时中段才通过，无溢出时报 `INCOMPLETE` 并退出 `1`。以下页面在默认隔离场景预计没有可采的中段，记录为 `N/A`。使用真实数据在 1180×800 pt 窗口手动停在中段，检查顶栏按键位置不变且内容没有盖住顶栏。
+空数据矩阵保留九页的静止采样。任一页面有溢出时，中段必须满足 `0 < scrollTop < scrollMax`。Agents 的默认智能体详情预期在两种侧栏状态下均可滚动，零溢出时报 `INCOMPLETE` 并退出 `1`。下表页面仅在零溢出时记录 `N/A`。Settings 侧栏打开时显示设置概览，隐藏时在主滚动区增加内联目录，仍须采到有效中段。使用真实数据在 1180×800 pt 窗口手动停在中段，检查顶栏按键位置不变且内容没有盖住顶栏。
 
-The empty-data matrix retains rest samples on all nine pages. The default agent detail in Agents is expected to scroll. Its middle sample passes at `0 < scrollTop < scrollMax`. Zero overflow yields `INCOMPLETE` and exit `1`. The following pages are expected to lack a middle sample in the default isolated fixture and are recorded as `N/A`. Use real data and pause at mid-scroll in a 1180×800 pt window to verify that the title-band controls stay in place and content remains below the band.
+The empty-data matrix retains rest samples on all nine pages. Every page with overflow must reach `0 < scrollTop < scrollMax` for its middle sample. The default agent detail in Agents is expected to scroll in both sidebar states. Zero overflow there yields `INCOMPLETE` and exit `1`. The tabs below are `N/A` only with zero overflow. Settings shows the overview with the sidebar open and adds an inline directory to the main scroll area when it is hidden, which still requires a valid middle sample. Use real data and pause at mid-scroll in a 1180×800 pt window to verify that the title-band controls stay in place and content remains below the band.
 
-| `N/A` 页签 / Tab | 手动滚动场景 / Manual scroll scenario |
+| 零溢出可记为 `N/A` 的页签 / Tab eligible for `N/A` at zero overflow | 手动滚动场景 / Manual scroll scenario |
 |---|---|
 | Chat | 多页对话记录并触发一次历史加载 / Multi-page transcript with one history load |
 | Overview | 有任务和近期运行的活动区 / Activity with jobs and recent runs |
@@ -212,7 +212,7 @@ The empty-data matrix retains rest samples on all nine pages. The default agent 
 | Projects | 有足够详情可滚动的项目 / Project with enough detail to scroll |
 | Teams | 有足够成员或任务可滚动的团队详情 / Team detail with enough members or tasks to scroll |
 | Memory Nebula | 笔记充足时打开可滚动的笔记列表或详情 / Scrollable note list or detail with populated memory |
-| Settings | 配置实际 Gateway 后打开超出一屏的设置分区 / Settings section taller than one viewport with a configured Gateway |
+| Settings | 隐藏侧栏后滚动内联目录，或打开超出一屏的设置分区 / Scroll the inline directory with the sidebar hidden or open a section taller than one viewport |
 
 ### 原生内容位置 / Native content positions
 
