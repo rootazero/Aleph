@@ -194,7 +194,7 @@ test('title band samples wait for loading to finish and scrollMax to stabilize',
   const samples = () => events.filter(event => event.kind === 'title-band-sample');
   window.addEventListener('popstate', () => panel.renderChat('Message'));
   panel.renderDashboard();
-  main.innerText = 'Loading conversation…';
+  main.innerText = 'New conversationLoading conversation…Message';
   timers.shift()();
   await tick();
   for (let frame = 0; frame < 4 && callbacks.length; frame++) await draw();
@@ -211,7 +211,7 @@ test('title band samples wait for loading to finish and scrollMax to stabilize',
   assert.equal(samples()[0].payload.position, 'rest');
   assert.equal(samples()[0].payload.scrollMax, 30);
 
-  main.innerText = 'Loading conversation…';
+  main.innerText = 'Sessions刷新团队群聊正在加载会话…New conversation';
   area.scrollHeight = 100;
   timers.shift()();
   await tick();
