@@ -3,7 +3,7 @@ import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
 import test from 'node:test';
 
-function fixture(flush = true, routerDelay = 0, inputDelay = 0, originDrift = false) {
+function fixture(flush = true, routerDelay = 0, inputDelay = 0, originDrift = false, message = 'probe') {
   const events = [], callbacks = [], timers = [];
   let clock = 0;
   let originReads = 0;
@@ -33,11 +33,24 @@ function fixture(flush = true, routerDelay = 0, inputDelay = 0, originDrift = fa
     requestAnimationFrame: fn => callbacks.push(fn), setTimeout: fn => timers.push(fn),
     Event: class { constructor(type) { this.type = type; } }, PopStateEvent: class { constructor(type) { this.type = type; } }, KeyboardEvent: class {}, deliver: event => events.push(event)};
   runInNewContext(readFileSync(new URL('./nsh_panel_driver.js', import.meta.url), 'utf8') +
-    '\ninstallAlephPanelQa({nonce:"n",qa_run_id:"qa",message:"probe"},deliver);', context);
+    `\ninstallAlephPanelQa({nonce:"n",qa_run_id:"qa",message:${JSON.stringify(message)}},deliver);`, context);
   window.addEventListener('popstate', () => { if (location.pathname === '/') { clock += routerDelay; events.push({kind: 'route-work'}); } });
   if (flush) while (callbacks.length) callbacks.shift()();
   return {window, events, callbacks, timers, location, advance: amount => { clock += amount; }};
 }
+
+test('title band mode preserves the socket and emits only scoped QA markers', async () => {
+  const {window, events, timers, advance} = fixture(true, 0, 0, false, 'qa:title-band:v1');
+  assert.equal(window.WebSocket.name, 'Socket');
+  assert.deepEqual(events.map(event => event.kind), ['title-band-ready']);
+  assert.equal(events[0].nonce, 'n');
+  assert.equal(events[0].qa_run_id, 'qa');
+  advance(15001);
+  timers.shift()();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(events.map(event => event.kind), ['title-band-ready', 'title-band-error', 'close-requested']);
+  assert.match(events[1].payload.message, /mounted Chat panel/);
+});
 
 test('one document retains its captured origin when the WebKit getter drifts', () => {
   const {window, events} = fixture(true, 0, 0, true);

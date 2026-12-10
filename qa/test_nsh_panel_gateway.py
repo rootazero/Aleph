@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 from functools import partial
 import hashlib
+import json
 from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import base64
@@ -11,9 +12,36 @@ import threading
 import unittest
 
 import nsh_panel_gateway as gateway
+from test_nsh_panel_gateway_exit import write_server
 
 
 class ServedArtifactTests(unittest.TestCase):
+    def test_isolated_gateway_exposes_pairing_environment_only_to_caller(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            binary = root / "http-gateway"
+            write_server(binary)
+            fixture = {}
+            outputs = (root / "default", root / "with-fixture")
+            reports = []
+            for output, options in zip(outputs, ({}, {"fixture": fixture})):
+                with gateway.isolated_gateway(binary, output, **options) as receipt:
+                    reports.append(json.loads(receipt.read_text()))
+                    if options:
+                        fixture_root = fixture["root"]
+                        self.assertTrue(fixture_root.is_dir())
+                        self.assertEqual(fixture["env"]["TMPDIR"], str(fixture_root))
+                        self.assertEqual(fixture["env"]["HOME"], str(fixture_root / "home"))
+                        self.assertEqual(fixture["env"]["ALEPH_HOME"], str(fixture_root / "aleph"))
+                        self.assertNotIn(str(fixture_root), receipt.read_text())
+            self.assertFalse(fixture["root"].exists())
+            for report in reports:
+                report.pop("url")
+                report.pop("pid")
+                for asset in report["panel_assets"].values():
+                    asset.pop("capture")
+            self.assertEqual(reports[0], reports[1])
+
     @contextmanager
     def nonce_fixture(self):
         entry = {"markup": '<script type="module" nonce="NONCE" data-aleph-nsh-boot src="nsh-start.js"></script>',

@@ -1,0 +1,239 @@
+#!/usr/bin/env python3
+"""Capture and inspect the debug macOS Panel WebView's title-band matrix."""
+
+import argparse
+from itertools import product
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import tempfile
+import time
+import uuid
+
+from nsh_panel_gateway import isolated_gateway
+from nsh_panel_launcher import collect_process
+
+
+TABS = {
+    "chat": "#/chat",
+    "overview": "#/dashboard/overview",
+    "terminal": "#/terminal",
+    "agents": "#/agents",
+    "sessions": "#/dashboard/sessions",
+    "projects": "#/projects",
+    "teams": "#/teams",
+    "memory-nebula": "#/memory",
+    "settings": "#/settings",
+}
+MATRIX = set(product(TABS, ("light", "dark"), (True, False), ("rest", "middle")))
+MACOS_WINDOW = """
+import ApplicationServices
+import Foundation
+let pid = pid_t(CommandLine.arguments[1])!
+func value(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
+    var result: CFTypeRef?
+    AXUIElementCopyAttributeValue(element, key as CFString, &result)
+    return result
+}
+func descendants(_ element: AXUIElement, depth: Int = 0) -> [AXUIElement] {
+    if depth >= 25 { return [] }
+    let children = value(element, "AXChildren") as? [AXUIElement] ?? []
+    return [element] + children.flatMap { descendants($0, depth: depth + 1) }
+}
+func labels(_ element: AXUIElement) -> [String] {
+    ["AXTitle", "AXDescription"].compactMap { value(element, $0) as? String }
+}
+func pairingForm() -> (AXUIElement, AXUIElement)? {
+    let app = AXUIElementCreateApplication(pid)
+    let elements = descendants(app)
+    let fields = elements.filter { element in
+        let role = value(element, "AXRole") as? String
+        return role == "AXTextField" || role == "AXSecureTextField"
+    }
+    let buttons = elements.filter { element in
+        value(element, "AXRole") as? String == "AXButton" && labels(element).contains {
+            $0 == "Pair with ticket" || $0 == "Authorize"
+        }
+    }
+    if fields.count == 1, buttons.count == 1 { return (fields[0], buttons[0]) }
+    return nil
+}
+if CommandLine.arguments[2] == "pair" {
+    guard AXIsProcessTrusted(), CGPreflightPostEventAccess() else { exit(2) }
+    var form: (AXUIElement, AXUIElement)?
+    for _ in 0..<150 {
+        form = pairingForm()
+        if form != nil { break }
+        usleep(100_000)
+    }
+    guard let (field, button) = form, let ticket = readLine(), !ticket.isEmpty else { exit(3) }
+    guard AXUIElementSetAttributeValue(field, "AXFocused" as CFString, kCFBooleanTrue) == .success else { exit(4) }
+    let keys = Array(ticket.utf16)
+    for down in [true, false] {
+        guard let event = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: down) else { exit(5) }
+        event.keyboardSetUnicodeString(stringLength: keys.count, unicodeString: keys)
+        event.postToPid(pid)
+    }
+    for _ in 0..<50 {
+        if value(button, "AXEnabled") as? Bool == true { break }
+        usleep(100_000)
+    }
+    guard value(button, "AXEnabled") as? Bool == true,
+          AXUIElementPerformAction(button, kAXPressAction as CFString) == .success else { exit(6) }
+    exit(0)
+}
+let windows = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+let matches = windows.compactMap { window -> (Int, Double)? in
+    guard window[kCGWindowOwnerPID as String] as? Int == Int(pid),
+          window[kCGWindowLayer as String] as? Int == 0,
+          let id = window[kCGWindowNumber as String] as? Int,
+          let bounds = window[kCGWindowBounds as String] as? [String: Double],
+          let width = bounds["Width"], let height = bounds["Height"] else { return nil }
+    return (id, width * height)
+}
+if let largest = matches.max(by: { $0.1 < $1.1 }) { print(largest.0) }
+"""
+
+
+def pairing_ticket(binary, fixture):
+    # Same owner pairing command as qa/nsh_s2_shell/run.py::pairing_ticket.
+    result = subprocess.run([binary, "pair", "--user", "u-owner"], cwd=fixture["root"], env=fixture["env"],
+                            capture_output=True, text=True, timeout=30)
+    match = re.search(r"aleph-bt-[0-9a-f-]{36}", result.stdout)
+    if result.returncode or not match:
+        raise ValueError("Could not mint a one-time ticket for the isolated gateway")
+    return match.group()
+
+
+class TitleBandCapture:
+    def __init__(self, output, helper, gateway_binary, gateway_fixture):
+        self.output = output
+        self.helper = helper
+        self.gateway_binary = gateway_binary
+        self.gateway_fixture = gateway_fixture
+        self.window = None
+        self.samples = []
+        self.seen = set()
+        self.failures = []
+        self.complete = False
+        self.paired = False
+
+    def event(self, pid, event):
+        kind, payload = event["kind"], event["payload"]
+        if kind == "title-band-ready":
+            return
+        if kind == "title-band-pairing":
+            ticket = pairing_ticket(self.gateway_binary, self.gateway_fixture)
+            result = subprocess.run([self.helper, str(pid), "pair"], input=ticket + "\n", capture_output=True,
+                                    text=True, timeout=25)
+            if result.returncode:
+                raise ValueError(f"WebView AX pairing form submission failed (exit {result.returncode})")
+            print(f"pairing_submitted=true credential_length={len(ticket)}", flush=True)
+            return
+        if kind == "title-band-mounted":
+            result = subprocess.run([self.helper, str(pid), "window"], capture_output=True, text=True, check=True)
+            self.window = int(result.stdout.strip())
+            self.paired = True
+            print(f"paired=true window={self.window} pid={pid}", flush=True)
+            return
+        if kind == "title-band-error":
+            self.failures.append(payload["message"])
+            return
+        if kind == "title-band-complete":
+            self.complete = True
+            return
+        if kind != "title-band-sample":
+            return
+
+        tab, scheme, expanded, position = key = (payload["tab"], payload["scheme"], payload["expanded"], payload["position"])
+        if key not in MATRIX or key in self.seen:
+            self.failures.append(f"Unexpected or duplicate sample: {key}")
+            return
+        self.seen.add(key)
+        sidebar = "open" if expanded else "closed"
+        name = f"web-{tab}-{scheme}-sidebar-{sidebar}-{position}.png"
+        if payload["hash"] != TABS[tab] or payload["band"]["sidebarExpanded"] != expanded:
+            self.failures.append(f"Route or sidebar mismatch: {key}")
+        if position == "rest" and payload["band"]["overlap"]:
+            self.failures.append(f"{tab} ({scheme}, {sidebar}) controls above y=40: {payload['band']['overlap']}")
+
+        if not self.paired:
+            raise ValueError("A title band sample arrived before the paired Chat marker")
+        started = time.monotonic()
+        screenshot = self.output / name
+        result = subprocess.run(["/usr/sbin/screencapture", "-x", "-o", "-l", str(self.window), screenshot],
+                                capture_output=True, text=True, timeout=5)
+        elapsed_ms = round((time.monotonic() - started) * 1000)
+        if result.returncode or not screenshot.is_file() or screenshot.stat().st_size <= 8:
+            self.failures.append(f"{name}: capture failed ({result.returncode}): {result.stderr.strip()}")
+        elif elapsed_ms >= 1600:
+            self.failures.append(f"{name}: elapsed {elapsed_ms} ms exceeded the capture window")
+        self.samples.append(payload | {"screenshot": name, "capture_ms": elapsed_ms})
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--gateway", type=Path, default=Path("target/debug/aleph-server"))
+    parser.add_argument("--shell", type=Path, default=Path("target/debug/aleph-nsh-shell"))
+    parser.add_argument("--output", type=Path, required=True, help="Dedicated directory for screenshots and JSON evidence")
+    parser.add_argument("--timeout", type=float, default=220)
+    args = parser.parse_args()
+    output = args.output.resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    shell = args.shell.resolve()
+    document = None
+    capture = None
+
+    def terminate(signum, _frame):
+        raise SystemExit(128 + signum)
+
+    signal.signal(signal.SIGTERM, terminate)
+    try:
+        with tempfile.TemporaryDirectory(prefix="aleph-titleband-", dir="/tmp") as directory:
+            root = Path(directory)
+            source = root / "window.swift"
+            source.write_text(MACOS_WINDOW)
+            helper = root / "macos-window"
+            subprocess.run(["/usr/bin/swiftc", source, "-o", helper], check=True)
+            gateway_fixture = {}
+            gateway_binary = args.gateway.resolve()
+            capture = TitleBandCapture(output, helper, gateway_binary, gateway_fixture)
+            home = root / "home"
+            data = root / "data"
+            home.mkdir()
+            data.mkdir()
+            with isolated_gateway(gateway_binary, output / "gateway", fixture=gateway_fixture) as receipt:
+                gateway = json.loads(receipt.read_text())
+                run_id, nonce = uuid.uuid4().hex, os.urandom(32).hex()
+                env = {
+                    "HOME": str(home), "ALEPH_HOME": str(data), "TMPDIR": str(root),
+                    "ALEPH_NSH_QA_URL": gateway["url"], "ALEPH_NSH_QA_NONCE": nonce,
+                    "ALEPH_PANEL_QA_RUN_ID": run_id, "ALEPH_PANEL_QA_MESSAGE": "qa:title-band:v1",
+                }
+                document = collect_process([str(shell)], Path(__file__).resolve().parent.parent, env, run_id, nonce,
+                                           "nsh", gateway, output / "webview", args.timeout, on_event=capture.event)
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+        if capture is None:
+            parser.exit(1, f"{error}\n")
+        capture.failures.append(str(error))
+
+    if not capture.complete or capture.seen != MATRIX:
+        capture.failures.append(f"Incomplete screenshot matrix: {len(capture.seen)}/{len(MATRIX)} samples")
+    if document:
+        (output / "webview-runtime.json").write_text(json.dumps(document, indent=2) + "\n")
+        if document["direct_child"] != {"exit_code": 0, "forced": False} or document["capture"]["cleanup_error"]:
+            capture.failures.append(f"WebView termination: {document['direct_child']}; {document['capture']['cleanup_error']}")
+    (output / "title-band.json").write_text(json.dumps({"samples": capture.samples, "failures": capture.failures}, indent=2, ensure_ascii=False) + "\n")
+    for failure in capture.failures:
+        print(f"FAIL {failure}")
+    if capture.failures:
+        return 1
+    print(f"PASS {len(capture.samples)} captures; all stationary samples have zero foreign title-band controls")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
