@@ -18,7 +18,6 @@ const MODULE_ICONS: Readonly<Record<string, WorkbenchIconName>> = {
   "aleph:projects": "projects",
   "aleph:teams": "teams",
   "aleph:terminal": "terminal",
-  "aleph:voice": "voice",
 };
 
 const CONNECTION_LABELS: Record<ConnectionState["state"], string> = {
