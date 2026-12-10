@@ -1440,6 +1440,9 @@ fn handle(
         WM_NCHITTEST if data.top_level || data.window.is_some() => {
             return crate::chrome::nc_hit_test(surface, hwnd, lparam);
         }
+        WM_NCHITTEST if !data.top_level && data.window.is_none() => {
+            return crate::chrome::embedded_hit_test(surface, hwnd, lparam);
+        }
         WM_NCMOUSEMOVE | WM_NCMOUSELEAVE | WM_NCLBUTTONDOWN | WM_NCLBUTTONUP
         | WM_NCLBUTTONDBLCLK => {
             return crate::chrome::nc_mouse(surface, hwnd, msg, wparam, lparam);
