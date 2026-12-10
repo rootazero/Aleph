@@ -405,8 +405,11 @@ async function runAlephTitleBandQa(emit) {
     window.dispatchEvent(new PopStateEvent("popstate", {state: null}));
   };
   emit("title-band-ready");
-  // The default Dashboard module is rendered in Shell's connected branch.
-  const connected = () => sidebarButton() && pageMarker(overviewMarker);
+  // Shell enables the title-band Alerts control only after the connection and live slots are ready.
+  const connected = () => {
+    const alerts = labeled(/^(Alerts|通知)$/);
+    return sidebarButton() && alerts && !alerts.disabled && alerts.getAttribute("aria-disabled") !== "true";
+  };
   const pairing = () => document.querySelector('input[placeholder="Pairing ticket or device token"], input[placeholder="aleph-bt-… or aleph-…"]');
   let pairingSeen = false;
   const checkConnection = () => {

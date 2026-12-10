@@ -27,6 +27,8 @@ function fixture(flush = true, routerDelay = 0, inputDelay = 0, originDrift = fa
   let composerLabel = message === 'qa:title-band:v1' ? null : 'Message';
   let panelMounted = Boolean(composerLabel);
   let connected = panelMounted;
+  let overviewVisible = false;
+  let sessionsVisible = false;
   let pairingVisible = false;
   const composer = selector => location.pathname === '/' && composerLabel &&
     selector.split(', ').includes(`textarea[aria-label="${composerLabel}"]`) ? input : null;
@@ -40,9 +42,12 @@ function fixture(flush = true, routerDelay = 0, inputDelay = 0, originDrift = fa
     ...input,
     innerText: '',
     querySelectorAll: selector => selector === '*' ? [area] : [composer(selector),
-      connected && selector.includes('[aria-label="Open Heartbeat"]') ? input : null,
+      overviewVisible && selector.includes('[aria-label="Open Heartbeat"]') ? input : null,
+      sessionsVisible && selector.includes('[aria-label="Search conversations"]') ? input : null,
     ].filter(Boolean),
   };
+  const alerts = {...input, get disabled() { return !connected; },
+    getAttribute: name => name === 'aria-label' ? 'Alerts' : null};
   const theme = {...input, focus() {}, dispatchEvent() {},
     getAttribute: name => name === 'aria-label' ? 'Panel theme' : 'false'};
   const lightOption = {...input, checked: true};
@@ -63,7 +68,7 @@ function fixture(flush = true, routerDelay = 0, inputDelay = 0, originDrift = fa
       },
       querySelectorAll: selector => {
         if (selector === 'input, textarea') return page.fields ?? [];
-        if (selector === '[aria-label]') return [...(panelMounted ? [sidebarButton] : []),
+        if (selector === '[aria-label]') return [...(panelMounted ? [sidebarButton, alerts] : []),
           ...(page.sampleLayout ? [theme] : []), ...(page.labels ?? [])];
         return [];
       },
@@ -85,8 +90,12 @@ function fixture(flush = true, routerDelay = 0, inputDelay = 0, originDrift = fa
   return {window, events, callbacks, timers, location, main, area, advance: amount => { clock += amount; },
     renderShell: () => { panelMounted = true; },
     renderPairing: () => { pairingVisible = true; },
-    renderDashboard: () => { panelMounted = true; connected = true; pairingVisible = false; },
-    renderChat: label => { panelMounted = true; connected = true; composerLabel = label; }};
+    renderDashboard: () => { panelMounted = true; connected = true; pairingVisible = false; overviewVisible = true;
+      sessionsVisible = false; composerLabel = null; },
+    renderSessions: () => { panelMounted = true; connected = true; pairingVisible = false; sessionsVisible = true;
+      overviewVisible = false; composerLabel = null; },
+    renderChat: label => { panelMounted = true; connected = true; pairingVisible = false; composerLabel = label;
+      overviewVisible = false; sessionsVisible = false; }};
 }
 
 test('title band mode preserves the socket and emits only scoped QA markers', async () => {
@@ -153,6 +162,22 @@ test('title band mode navigates from the mounted default dashboard to Chat', asy
   timers.shift()();
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(routedToChat, true);
+  assert.deepEqual(events.map(event => event.kind), ['title-band-ready']);
+
+  renderChat('Message');
+  timers.shift()();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(events.map(event => event.kind), ['title-band-ready', 'title-band-mounted']);
+});
+
+test('title band mode detects a connected Sessions start and mounts Chat', async () => {
+  const {events, timers, location, renderSessions, renderChat} = fixture(
+    true, 0, 0, false, 'qa:title-band:v1', {location: {hash: '#/dashboard/sessions'}},
+  );
+  renderSessions();
+  timers.shift()();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(location.hash, '#/chat');
   assert.deepEqual(events.map(event => event.kind), ['title-band-ready']);
 
   renderChat('Message');
