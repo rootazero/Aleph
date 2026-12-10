@@ -1,103 +1,160 @@
-//! The single content gate a **pre-scrub** live snapshot must clear before
-//! anything is allowed to read it.
-//!
-//! [`LiveTail`](crate::sandbox::live_tail::LiveTail) holds raw pipe bytes: the
-//! drain loops tee them straight off the child, before
-//! [`scrub_and_gate_output`](crate::sandbox::scrub::scrub_and_gate_output) has
-//! seen them. Three surfaces want those bytes —
-//!
-//! * `bash`'s `poll` / `wait`, rendering a mid-run progress view;
-//! * the registry's `kill` / shutdown paths, recording what a job had produced
-//!   before Aleph aborted it;
-//! * the periodic flusher, so a job the daemon died under still has an answer
-//!   to "and what had it printed?";
-//!
-//! — and all three owe the same floor. It lives here rather than in whichever
-//! of them was written first: the moment there are two copies of "may these
-//! bytes be shown", the strict one and the lax one drift, and the lax one is
-//! the one that ships.
-//!
-//! ## The invariant
-//!
-//! **Nothing durable, and nothing rendered, may contain bytes the live poll
-//! path would have refused.** That is what makes persisting a live tail safe at
-//! all: without it, "restart the daemon and read the recovered row" becomes a
-//! way to read output the finished path fails the whole call over.
-//!
-//! ## The residual, stated rather than hidden
-//!
-//! The gate sees only the bytes read *so far*, so a secret straddling the
-//! current read frontier can still leak its **prefix** — the pattern cannot
-//! match a value whose second half has not arrived. The completed path catches
-//! the whole value and fails the call; a snapshot taken mid-write does not.
-//! Shrinking that window would mean holding back the tail of every snapshot,
-//! which is the same freeze this whole side channel exists to remove.
+//! Publish bounded, pre-scrub Shell output using original byte coordinates.
 
-use crate::sandbox::live_tail::LiveSnapshot;
+use std::borrow::Cow;
+use std::sync::LazyLock;
+
+use crate::pii::engine::PiiEngine;
+use crate::sandbox::{SandboxOutput, live_tail::LiveSnapshot, scrub::scrub_and_gate_output};
+use crate::secrets::leak_detector::{default_patterns_bytes, is_block_class_secret};
 use crate::tool_output::sanitize::sanitize_command_output;
+
+/// The mounted privacy engine is optional. The Shell secret floor always runs.
+#[derive(Clone, Copy)]
+pub(crate) enum PublicationPolicy<'a> {
+    SecretFloor,
+    Pii(&'a PiiEngine),
+}
+
+impl<'a> PublicationPolicy<'a> {
+    pub(crate) fn with_pii(engine: &'a PiiEngine) -> Self {
+        Self::Pii(engine)
+    }
+
+    fn requires_whole_output(self) -> bool {
+        match self {
+            Self::SecretFloor => false,
+            Self::Pii(engine) => engine.requires_whole_output(),
+        }
+    }
+}
+
+/// A content safety failure. Error details never carry command output.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PublicationError;
 
 /// What a live partial snapshot is allowed to show.
 pub(crate) enum PartialView {
-    /// Nothing captured yet — the child has not written a byte.
     Empty,
-    /// Cleared the same content floor the finished path enforces.
     Text { stdout: String, stderr: String },
-    /// Block-class secret material in the raw bytes. The finished path fails
-    /// the whole call on this; every partial surface refuses to render it.
     Withheld,
 }
 
-/// Text substituted for a withheld snapshot. Silence would read as "it printed
-/// nothing", which is the opposite of what happened.
-pub(crate) const WITHHELD_NOTE: &str =
-    "[output withheld: the content safety check found block-class material or could not verify a clipped line, so \
-     Aleph refuses to show or store this snapshot]";
+pub(crate) const WITHHELD_NOTE: &str = "[output withheld: the content safety check found sensitive material or lacked complete source context]";
 
-/// Run the completed path's content floor over a PRE-scrub live snapshot.
-///
-/// Runs exactly what `WorkspaceSandbox::execute` runs on a finished command —
-/// [`scrub_and_gate_output`](crate::sandbox::scrub::scrub_and_gate_output)
-/// (secret redaction + block-class gate + invisible/bidi neutralisation) via a
-/// throwaway [`SandboxOutput`](crate::sandbox::SandboxOutput), then
-/// [`sanitize_command_output`] for ANSI/control bytes. A block-class hit makes
-/// the finished call fail closed, so the partial is withheld rather than shown
-/// redacted.
+fn blocked(bytes: &[u8]) -> bool {
+    default_patterns_bytes()
+        .iter()
+        .any(|(name, pattern)| is_block_class_secret(name) && pattern.is_match(bytes))
+}
+
+/// Sanitize a complete bounded source unit. Callers choose its boundaries
+/// before filtering, since replacements cannot be mapped back to raw bytes.
+pub(crate) fn sanitize_output(
+    bytes: &[u8],
+    policy: PublicationPolicy<'_>,
+) -> Result<String, PublicationError> {
+    let text = sanitize_secret_floor(bytes)?;
+    let PublicationPolicy::Pii(engine) = policy else {
+        return Ok(text);
+    };
+    let result = engine.filter(&text);
+    if result.skipped_count != 0 {
+        return Err(PublicationError);
+    }
+    if result.text == text {
+        return Ok(text);
+    }
+    sanitize_secret_floor(result.text.as_bytes())
+}
+
+fn sanitize_secret_floor(bytes: &[u8]) -> Result<String, PublicationError> {
+    if bytes.is_empty() {
+        return Ok(String::new());
+    }
+    fn scrub(bytes: &[u8]) -> Result<Vec<u8>, PublicationError> {
+        let mut probe = SandboxOutput {
+            stdout: bytes.to_vec(),
+            ..Default::default()
+        };
+        if !scrub_and_gate_output(&mut probe).is_empty() {
+            return Err(PublicationError);
+        }
+        Ok(probe.stdout)
+    }
+
+    let scrubbed = scrub(bytes)?;
+    let text = String::from_utf8_lossy(&scrubbed);
+    // A replacement may consume an ANSI terminator, invalidating the original
+    // framing. Refuse escape forms the shared sanitizer cannot verify.
+    if (bytes.contains(&0x1b) && scrubbed != bytes) || !supported_terminal_controls(&text) {
+        return Err(PublicationError);
+    }
+    let normalized = sanitize_command_output(&text);
+    // Unicode/control removal or UTF-8 repair can create a new match.
+    if scrubbed == bytes
+        && matches!(text, Cow::Borrowed(_))
+        && matches!(normalized, Cow::Borrowed(_))
+    {
+        return Ok(text.into_owned());
+    }
+    Ok(String::from_utf8_lossy(&scrub(normalized.as_bytes())?).into_owned())
+}
+
+fn supported_terminal_controls(text: &str) -> bool {
+    // String introducers and CSI also have C1 encodings. The shared sanitizer
+    // drops those controls without interpreting their payloads.
+    if text.contains([
+        '\u{0090}', '\u{0098}', '\u{009b}', '\u{009d}', '\u{009e}', '\u{009f}',
+    ]) {
+        return false;
+    }
+    if !text.contains('\x1b') {
+        return true;
+    }
+    static SUPPORTED: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x1b\x07]*(?:\x07|\x1b\\))")
+            .expect("static terminal escape pattern compiles")
+    });
+    !SUPPORTED.replace_all(text, "").contains('\x1b')
+}
+
+/// Legacy running view. Supply the untrimmed source snapshot to all views.
 pub(crate) fn gate(snapshot: &LiveSnapshot) -> PartialView {
+    gate_with_policy(snapshot, false, PublicationPolicy::SecretFloor)
+}
+
+pub(crate) fn gate_with_policy(
+    snapshot: &LiveSnapshot,
+    terminal: bool,
+    policy: PublicationPolicy<'_>,
+) -> PartialView {
     if snapshot.withhold {
         return PartialView::Withheld;
     }
-    if snapshot.stdout.is_empty() && snapshot.stderr.is_empty() {
+    if snapshot.stdout_total == 0 && snapshot.stderr_total == 0 {
         return PartialView::Empty;
     }
-    let mut probe = crate::sandbox::SandboxOutput {
-        stdout: snapshot.stdout.clone(),
-        stderr: snapshot.stderr.clone(),
-        ..Default::default()
-    };
-    if !crate::sandbox::scrub::scrub_and_gate_output(&mut probe).is_empty() {
+    let project =
+        |bytes, total| project_cursor_stream_with_policy(bytes, total, 0, terminal, false, policy);
+    let stdout = project(&snapshot.stdout, snapshot.stdout_total);
+    let stderr = project(&snapshot.stderr, snapshot.stderr_total);
+    if stdout.lost.is_some()
+        || stderr.lost.is_some()
+        || !stdout.withheld.is_empty()
+        || !stderr.withheld.is_empty()
+    {
         return PartialView::Withheld;
     }
-    // BT-D-R4-18 (partial fix): detect known secret prefixes at the tail
-    // of either stream. The full pattern matcher needs the second half of
-    // the secret to be in the snapshot before it can identify the
-    // whole value; for live output the second half has not arrived yet
-    // and the prefix would otherwise leak. Refuse the snapshot when a
-    // recognised provider's key prefix is in the trailing bytes; the
-    // finished path's scrub-and-gate still runs on the full output
-    // and withholds the same way. The list of prefixes mirrors what
-    // the scrubber already detects for the finished path; extending
-    // either list updates both call sites.
-    if ends_with_secret_prefix(&probe.stdout) || ends_with_secret_prefix(&probe.stderr) {
+    if stdout.text.is_empty() && stderr.text.is_empty() && (stdout.pending || stderr.pending) {
         return PartialView::Withheld;
     }
     PartialView::Text {
-        stdout: sanitize_command_output(&String::from_utf8_lossy(&probe.stdout)).into_owned(),
-        stderr: sanitize_command_output(&String::from_utf8_lossy(&probe.stderr)).into_owned(),
+        stdout: stdout.text,
+        stderr: stderr.text,
     }
 }
 
-/// One stream's projection in source-byte coordinates. The text may be
-/// absent even though the cursor advances over a lost or withheld interval.
+/// One stream's projection in source-byte coordinates.
 #[derive(Default, serde::Serialize)]
 pub(crate) struct CursorStream {
     pub text: String,
@@ -108,6 +165,15 @@ pub(crate) struct CursorStream {
     pub next: u64,
 }
 
+impl CursorStream {
+    fn withhold_through(&mut self, end: u64) {
+        if self.next < end {
+            self.withheld.push([self.next, end]);
+            self.next = end;
+        }
+    }
+}
+
 pub(crate) fn project_cursor_stream(
     bytes: &[u8],
     total: u64,
@@ -115,119 +181,139 @@ pub(crate) fn project_cursor_stream(
     terminal: bool,
     withhold: bool,
 ) -> CursorStream {
-    let retained_start = total - bytes.len() as u64;
+    project_cursor_stream_with_policy(
+        bytes,
+        total,
+        offset,
+        terminal,
+        withhold,
+        PublicationPolicy::SecretFloor,
+    )
+}
+
+pub(crate) fn project_cursor_stream_with_policy(
+    bytes: &[u8],
+    total: u64,
+    offset: u64,
+    terminal: bool,
+    withhold: bool,
+    policy: PublicationPolicy<'_>,
+) -> CursorStream {
     let mut view = CursorStream {
         next: offset,
         ..Default::default()
+    };
+    let Some(retained_start) = total.checked_sub(bytes.len() as u64) else {
+        view.withhold_through(total);
+        return view;
     };
     if view.next < retained_start {
         view.lost = Some([view.next, retained_start]);
         view.next = retained_start;
     }
-    if view.next == total {
+    if view.next >= total {
         return view;
     }
-    if withhold {
-        view.withheld.push([view.next, total]);
-        view.next = total;
+    // The unknown prefix could include the opening of a multiline regex or
+    // ANSI string. A visible newline is insufficient to recover that context.
+    if withhold || retained_start != 0 || blocked(bytes) {
+        view.withhold_through(total);
         return view;
     }
-
-    // Once a line's prefix has scrolled away, it cannot be screened safely.
-    // Use line boundaries because the output floor's token patterns do not
-    // span lines. Never release an open line before its right context arrives.
-    let start = if retained_start == 0 {
-        0
+    let result = if policy.requires_whole_output() {
+        project_remainder(&mut view, bytes, 0, total, terminal, policy)
     } else {
-        bytes
-            .iter()
-            .position(|&byte| byte == b'\n')
-            .map_or(bytes.len(), |i| i + 1)
+        project_lines(&mut view, bytes, total, terminal, policy)
     };
-    let end = bytes
-        .iter()
-        .rposition(|&byte| byte == b'\n')
-        .map_or(start, |i| (i + 1).max(start));
-    let source_start = retained_start + start as u64;
-    if view.next < source_start {
-        view.withheld.push([view.next, source_start]);
-        view.next = source_start;
-    }
-    let source_end = retained_start + end as u64;
-    if view.next < source_end {
-        let complete = &bytes[start..end];
-        let snapshot = LiveSnapshot {
-            stdout: complete.to_vec(),
-            ..Default::default()
-        };
-        let relative = (view.next - source_start) as usize;
-        match gate(&snapshot) {
-            PartialView::Text { stdout, .. } if stdout.as_bytes() == complete => {
-                if let Some(text) = stdout.get(relative..) {
-                    view.text = text.to_owned();
-                } else {
-                    view.withheld.push([view.next, source_end]);
-                }
-            }
-            _ => view.withheld.push([view.next, source_end]),
-        }
-        view.next = source_end;
-    }
-    if view.next < total {
-        if terminal {
-            view.withheld.push([view.next, total]);
-            view.next = total;
-        } else {
-            view.pending = true;
-        }
+    if result.is_err() {
+        view.text.clear();
+        view.withheld.clear();
+        view.next = offset;
+        view.withhold_through(total);
     }
     view
 }
 
-/// BT-D-R4-18 (partial fix): known-secret-prefix check applied to the
-/// tail of a live partial snapshot. The list is the same set of
-/// provider prefixes the finished-path scrubber redacts. A prefix
-/// match at the tail means a key is being written out one byte at a
-/// time and the remainder has not yet arrived; the partial is
-/// withheld so the model's context window never sees a half-key.
-fn ends_with_secret_prefix(bytes: &[u8]) -> bool {
-    const PREFIXES: &[&[u8]] = &[
-        b"sk-ant-",    // Anthropic admin / project
-        b"sk-ant-api", // Anthropic API key
-        b"sk-proj-",   // OpenAI project key
-        b"sk-",        // OpenAI classic (less specific; used as fallback)
-        b"AKIA",       // AWS access key id
-        b"ASIA",       // AWS session token
-        b"ghp_",       // GitHub personal access token
-        b"gho_",       // GitHub OAuth token
-        b"ghs_",       // GitHub server token
-        b"glpat-",     // GitLab personal access token
-        b"xoxb-",      // Slack bot token
-        b"xoxp-",      // Slack user token
-    ];
-    // Search the trailing 80 bytes only — secrets are written out
-    // sequentially, so the prefix is always near the tail. Bounding
-    // the search keeps the cost trivial on a multi-KB snapshot.
-    const TAIL: usize = 80;
-    let tail = if bytes.len() > TAIL {
-        &bytes[bytes.len() - TAIL..]
-    } else {
-        bytes
-    };
-    PREFIXES
-        .iter()
-        .any(|p| tail.windows(p.len()).any(|w| w == *p))
+fn project_lines(
+    view: &mut CursorStream,
+    bytes: &[u8],
+    total: u64,
+    terminal: bool,
+    policy: PublicationPolicy<'_>,
+) -> Result<(), PublicationError> {
+    let mut start = 0;
+    for line in bytes.split_inclusive(|&byte| byte == b'\n') {
+        let (start_here, end) = (start, start + line.len());
+        start = end;
+        let Some(body) = line
+            .strip_suffix(b"\n")
+            .filter(|body| line_scoped_ansi(body))
+        else {
+            return project_remainder(
+                view,
+                &bytes[start_here..],
+                start_here as u64,
+                total,
+                terminal,
+                policy,
+            );
+        };
+        if view.next == start_here as u64 {
+            view.text.push_str(&sanitize_output(body, policy)?);
+            view.text.push('\n');
+            view.next = end as u64;
+        } else {
+            // A cursor inside a frame has no trustworthy text offset, including
+            // when the supplied offset cuts a UTF-8 code point or replacement.
+            view.withhold_through(end as u64);
+        }
+    }
+    Ok(())
 }
 
-/// The gated snapshot as one block of durable text, or `None` when there is
-/// nothing worth writing.
-///
-/// `Withheld` deliberately returns [`WITHHELD_NOTE`] rather than `None`: the
-/// durable file is rewritten in place, so returning `None` would leave an older
-/// (safe, but now misleading) capture sitting there as if it were current,
-/// while returning the note replaces it fail-closed and says why.
+/// Complete SGR (color/style) escapes cannot carry state across a newline.
+/// Other escapes require the remainder's complete context before publication.
+fn line_scoped_ansi(bytes: &[u8]) -> bool {
+    bytes.split(|&b| b == 0x1b).skip(1).all(|escape| {
+        escape.strip_prefix(b"[").is_some_and(|parameters| {
+            parameters
+                .iter()
+                .copied()
+                .find(|b| !b.is_ascii_digit() && !matches!(b, b';' | b':'))
+                == Some(b'm')
+        })
+    })
+}
+
+fn project_remainder(
+    view: &mut CursorStream,
+    bytes: &[u8],
+    start: u64,
+    total: u64,
+    terminal: bool,
+    policy: PublicationPolicy<'_>,
+) -> Result<(), PublicationError> {
+    if !terminal {
+        view.pending = true;
+    } else if view.next == start {
+        view.text.push_str(&sanitize_output(bytes, policy)?);
+        view.next = total;
+    } else {
+        view.withhold_through(total);
+    }
+    Ok(())
+}
+
 pub(crate) fn durable_text(snapshot: &LiveSnapshot) -> Option<String> {
-    match gate(snapshot) {
+    durable_text_with_policy(snapshot, false, PublicationPolicy::SecretFloor)
+}
+
+pub(crate) fn durable_text_with_policy(
+    snapshot: &LiveSnapshot,
+    terminal: bool,
+    policy: PublicationPolicy<'_>,
+) -> Option<String> {
+    match gate_with_policy(snapshot, terminal, policy) {
         PartialView::Empty => None,
         PartialView::Withheld => Some(WITHHELD_NOTE.to_string()),
         PartialView::Text { stdout, stderr } => {
@@ -249,6 +335,7 @@ pub(crate) fn durable_text(snapshot: &LiveSnapshot) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::{CustomPiiRule, CustomPiiSeverity, PiiAction, PrivacyConfig};
 
     fn snap(stdout: &str, stderr: &str) -> LiveSnapshot {
         LiveSnapshot {
@@ -298,6 +385,216 @@ mod tests {
 
     /// ANSI escapes and control bytes are stripped on the way out, so a stored
     /// capture cannot repaint a later terminal that renders it.
+    #[test]
+    fn cursor_waits_at_open_frame_then_advances_over_redacted_source_bytes() {
+        let token = format!("ghp_{}", "a".repeat(36));
+        let stdout = format!("ready\n{token}\nnext");
+        let start = "ready\n".len() as u64;
+        let end = start + token.len() as u64 + 1;
+        for split in start as usize + 1..end as usize {
+            let view = project_cursor_stream(
+                &stdout.as_bytes()[..split],
+                split as u64,
+                start,
+                false,
+                false,
+            );
+            assert!(view.pending, "at split {split}");
+            assert_eq!(view.next, start);
+            assert!(view.text.is_empty());
+        }
+        let view =
+            project_cursor_stream(stdout.as_bytes(), stdout.len() as u64, start, false, false);
+        assert!(view.pending);
+        assert_eq!(view.next, end);
+        assert!(view.withheld.is_empty());
+        assert_eq!(view.text, "[REDACTED:github_pat]\n");
+        let view = project_cursor_stream(stdout.as_bytes(), stdout.len() as u64, end, true, false);
+        assert!(!view.pending);
+        assert_eq!(view.next, stdout.len() as u64);
+        assert_eq!(view.text, "next");
+    }
+
+    #[test]
+    fn every_utf8_split_is_held_and_an_interior_cursor_omits_its_frame() {
+        let source = "🧪测试\nnext\n";
+        let first = "🧪测试\n".len();
+        for split in 1..first {
+            let live =
+                project_cursor_stream(&source.as_bytes()[..split], split as u64, 0, false, false);
+            assert!(live.pending, "at split {split}");
+            assert_eq!(live.next, 0);
+            assert!(live.text.is_empty());
+            let forged = project_cursor_stream(
+                source.as_bytes(),
+                source.len() as u64,
+                split as u64,
+                false,
+                false,
+            );
+            assert_eq!(forged.withheld, [[split as u64, first as u64]]);
+            assert_eq!(forged.text, "next\n");
+            assert_eq!(forged.next, source.len() as u64);
+        }
+        let live = project_cursor_stream(source.as_bytes(), source.len() as u64, 0, false, false);
+        assert_eq!(live.text, source);
+        let terminal = project_cursor_stream(b"done\xf0\x9f", 6, 0, true, false);
+        assert_eq!(terminal.text, "done\u{fffd}");
+        assert_eq!(terminal.next, 6);
+    }
+
+    #[test]
+    fn durable_and_live_wait_for_osc_and_omit_clipped_context() {
+        let initial = "ready\n\x1b]0;fixture-opaque\n";
+        let complete = format!("{initial}fixture-continuation\x1b\\\ndone\n");
+        let ready = "ready\n".len() as u64;
+        let total = complete.len() as u64;
+        let live = project_cursor_stream(complete.as_bytes(), total, 0, false, false);
+        assert_eq!(live.text, "ready\n");
+        assert!(live.pending);
+        assert_eq!(live.next, ready);
+        let terminal = project_cursor_stream(complete.as_bytes(), total, ready, true, false);
+        assert_eq!(terminal.text, "\ndone\n");
+        assert_eq!(terminal.next, total);
+        assert!(terminal.withheld.is_empty());
+        assert_eq!(
+            durable_text(&snap(&complete, "")).unwrap(),
+            "[stdout]\nready\n"
+        );
+        let cut = initial.len();
+        let retained = &complete.as_bytes()[cut..];
+        let clipped = project_cursor_stream(retained, total, ready, true, false);
+        assert_eq!(clipped.lost, Some([ready, cut as u64]));
+        assert_eq!(clipped.withheld, [[cut as u64, total]]);
+        assert_eq!(clipped.next, total);
+        assert!(clipped.text.is_empty());
+        let mut snapshot = snap(&complete[cut..], "");
+        snapshot.stdout_total = total;
+        assert_eq!(durable_text(&snapshot).as_deref(), Some(WITHHELD_NOTE));
+        for unknown in [
+            "\x1bPfixture-opaque\x1b\\",
+            "\u{009d}fixture-opaque",
+            "\x1b]fixture-opaque",
+        ] {
+            let view =
+                project_cursor_stream(unknown.as_bytes(), unknown.len() as u64, 0, true, false);
+            assert!(view.text.is_empty());
+            assert_eq!(view.withheld, [[0, unknown.len() as u64]]);
+        }
+    }
+
+    #[test]
+    fn removing_controls_cannot_reveal_a_new_secret_match() {
+        for control in ["\x08", "\u{202e}"] {
+            let source = format!("ghp{control}_{}\n", "a".repeat(36));
+            let view =
+                project_cursor_stream(source.as_bytes(), source.len() as u64, 0, false, false);
+            assert_eq!(view.text, "[REDACTED:github_pat]\n");
+            assert_eq!(view.next, source.len() as u64);
+        }
+    }
+
+    #[test]
+    fn pii_policy_redacts_block_matches_and_preserves_warn_policy() {
+        let source = "fixture@aleph-fixture.internal\n";
+        let snapshot = snap(source, "");
+        for (action, visible) in [(PiiAction::Block, "[EMAIL]\n"), (PiiAction::Warn, source)] {
+            let engine = PiiEngine::new(PrivacyConfig {
+                email: action,
+                api_key: PiiAction::Off,
+                ssh_key: PiiAction::Off,
+                phone: PiiAction::Off,
+                ..PrivacyConfig::default()
+            });
+            let policy = PublicationPolicy::with_pii(&engine);
+            let view = project_cursor_stream_with_policy(
+                source.as_bytes(),
+                source.len() as u64,
+                0,
+                false,
+                false,
+                policy,
+            );
+            assert_eq!(view.text, visible);
+            assert_eq!(view.next, source.len() as u64);
+            assert_eq!(
+                durable_text_with_policy(&snapshot, true, policy).unwrap(),
+                format!("[stdout]\n{visible}")
+            );
+        }
+    }
+
+    #[test]
+    fn built_in_bearer_rule_keeps_its_multiline_context() {
+        let engine = PiiEngine::new(PrivacyConfig::default());
+        let policy = PublicationPolicy::with_pii(&engine);
+        let source = format!("Bearer\n{}", "fixture".repeat(4));
+        let total = source.len() as u64;
+        let running =
+            project_cursor_stream_with_policy(source.as_bytes(), total, 0, false, false, policy);
+        assert!(running.pending);
+        assert_eq!(running.next, 0);
+        assert!(running.text.is_empty());
+        let terminal =
+            project_cursor_stream_with_policy(source.as_bytes(), total, 0, true, false, policy);
+        assert_eq!(terminal.text, "[REDACTED]");
+        assert_eq!(terminal.next, total);
+    }
+
+    #[test]
+    fn multiline_custom_pii_never_publishes_an_unverified_prefix() {
+        let engine = PiiEngine::new(PrivacyConfig {
+            custom_rules: vec![CustomPiiRule {
+                name: "fixture_multiline".into(),
+                pattern: r"(?s)^fixture-alpha\n.+fixture-beta$".into(),
+                placeholder: "[FIXTURE]".into(),
+                severity: CustomPiiSeverity::High,
+                action: PiiAction::Block,
+            }],
+            ..PrivacyConfig::default()
+        });
+        let policy = PublicationPolicy::with_pii(&engine);
+        let source = "fixture-alpha\nvisible context fixture-beta";
+        for split in 1..=source.len() {
+            let view = project_cursor_stream_with_policy(
+                &source.as_bytes()[..split],
+                split as u64,
+                0,
+                false,
+                false,
+                policy,
+            );
+            assert!(view.pending, "at split {split}");
+            assert_eq!(view.next, 0);
+            assert!(view.text.is_empty());
+        }
+        let snapshot = snap(source, "");
+        assert_eq!(
+            durable_text_with_policy(&snapshot, false, policy).as_deref(),
+            Some(WITHHELD_NOTE)
+        );
+        assert_eq!(
+            durable_text_with_policy(&snapshot, true, policy).as_deref(),
+            Some("[stdout]\n[FIXTURE]")
+        );
+        let total = source.len() as u64;
+        let terminal =
+            project_cursor_stream_with_policy(source.as_bytes(), total, 0, true, false, policy);
+        assert_eq!(terminal.text, "[FIXTURE]");
+        assert_eq!(terminal.next, total);
+        let clipped = project_cursor_stream_with_policy(
+            &source.as_bytes()[1..],
+            total,
+            0,
+            true,
+            false,
+            policy,
+        );
+        assert_eq!(clipped.lost, Some([0, 1]));
+        assert_eq!(clipped.withheld, [[1, total]]);
+        assert!(clipped.text.is_empty());
+    }
+
     #[test]
     fn control_bytes_are_neutralised_before_the_text_is_handed_over() {
         let text = durable_text(&snap("\u{1b}[31mred\u{1b}[0m\n", "")).expect("some output");
