@@ -224,20 +224,18 @@ function installAlephPanelQa(settings, deliver) {
 
 async function runAlephTitleBandQa(emit) {
   const overviewMarker = '[aria-label="Open Heartbeat"], [aria-label="打开 Heartbeat"]';
-  // NSH can concatenate adjacent labels in innerText, so match the complete
-  // status message without assuming line breaks around it.
   const tabs = [
-    ["chat", "#/chat", ALEPH_CHAT_COMPOSER, /(?:Loading (?:conversation|sessions|teams|team chats)|正在加载(?:会话|群聊))…/],
+    ["chat", "#/chat", ALEPH_CHAT_COMPOSER, /^(?:Loading (?:conversation|sessions|teams|team chats)|正在加载(?:会话|群聊))…$/],
     // interfaces/panel/modules/DashboardScheduledActivity.tsx:50,71 can show loading after metrics finish.
-    ["overview", "#/dashboard/overview", overviewMarker, /(?:checking|正在读取|Loading scheduled activity|正在加载定时任务活动|Loading run history|正在加载运行历史)…/i],
-    ["terminal", "#/terminal", '[aria-label="Terminal"], [aria-label="终端"]', /(?:Loading history|正在加载历史记录)…/],
+    ["overview", "#/dashboard/overview", overviewMarker, /^(?:checking|正在读取|Loading scheduled activity|正在加载定时任务活动|Loading run history|正在加载运行历史)…$/i],
+    ["terminal", "#/terminal", '[aria-label="Terminal"], [aria-label="终端"]', /^(?:Loading history|正在加载历史记录)…$/],
     // interfaces/panel/modules/AgentSettings.tsx:259,268 can show loading after agent details finish.
-    ["agents", "#/agents", '[aria-label="Agents"], [aria-label="智能体"]', /(?:Loading agents|Loading agent details|正在加载智能体(?:详情)?|Loading configured models|正在加载已配置模型|Loading users|正在加载用户)…/],
-    ["sessions", "#/dashboard/sessions", '[aria-label="Search conversations"], [aria-label="搜索对话"]', /(?:Loading (?:sessions|teams|team chats)|正在加载(?:会话|群聊))…/],
-    ["projects", "#/projects", '[aria-label="Projects"], [aria-label="项目"]', /(?:Loading projects|正在加载项目)…/],
-    ["teams", "#/teams", '[data-testid="teams-workspace"]', /(?:Loading (?:teams|tasks)|正在加载(?:团队|任务))…/],
-    ["memory-nebula", "#/memory", '[aria-label="Curated memory"]', /(?:Loading (?:graph|curated memory)|正在加载星图)…/],
-    ["settings", "#/settings", '[aria-label="Settings overview"], [aria-label="设置概览"]', /(?:Checking|正在检查)…/],
+    ["agents", "#/agents", '[aria-label="Agents"], [aria-label="智能体"]', /^(?:Loading agents|Loading agent details|正在加载智能体(?:详情)?|Loading configured models|正在加载已配置模型|Loading users|正在加载用户)…$/],
+    ["sessions", "#/dashboard/sessions", '[aria-label="Search conversations"], [aria-label="搜索对话"]', /^(?:Loading (?:sessions|teams|team chats)|正在加载(?:会话|群聊))…$/],
+    ["projects", "#/projects", '[aria-label="Projects"], [aria-label="项目"]', /^(?:Loading projects|正在加载项目)…$/],
+    ["teams", "#/teams", '[data-testid="teams-workspace"]', /^(?:Loading (?:teams|tasks)|正在加载(?:团队|任务))…$/],
+    ["memory-nebula", "#/memory", '[aria-label="Curated memory"]', /^(?:Loading (?:graph|curated memory)|正在加载星图)…$/],
+    ["settings", "#/settings", '[aria-label="Settings overview"], [aria-label="设置概览"]', /^(?:Checking|正在检查)…$/],
   ];
   const height = 40;
   const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -296,6 +294,12 @@ async function runAlephTitleBandQa(emit) {
   }
   const mainPane = () => document.querySelector('main, [role="main"]');
   const pageMarker = selector => [...(mainPane()?.querySelectorAll(selector) ?? [])].find(visible);
+  function hasLoadingLabel(pattern) {
+    // NSH puts each Text's runs and their line-break characters in one wrapper.
+    const runs = mainPane()?.querySelectorAll('.nsh-run') ?? [];
+    const labels = new Set(Array.from(runs, run => run.parentElement));
+    return [...labels].some(element => pattern.test(element.textContent.trim()) && visible(element));
+  }
   function pageSnapshot() {
     const labeledElements = document.querySelectorAll('[aria-label]');
     const fields = [...document.querySelectorAll('input, textarea')];
@@ -344,7 +348,7 @@ async function runAlephTitleBandQa(emit) {
       while (!stopped) {
         await frame();
         if (stopped) return null;
-        if (!pageMarker(marker) || loading?.test(mainPane()?.innerText ?? "")) {
+        if (!pageMarker(marker) || (loading && hasLoadingLabel(loading))) {
           previous = undefined;
           placed = false;
           settledFrames = 0;
