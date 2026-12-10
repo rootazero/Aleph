@@ -143,7 +143,7 @@ export function Shell() {
   cleanup(() => general.connect(null));
   const settingsOpen = () => settingsSection() !== null;
   const phoneOverlay = signal<PhoneOverlay | null>(null);
-  let localBandAlerts = false;
+  let bandAlerts: "local" | "routed" | null = null;
   const prefs = signal<Prefs | null>(null);
   const typingSpeedDraft = signal<number | null>(null);
   const typingSpeed = computed(() => typingSpeedDraft() ?? (prefs() ?? readPrefs(null)).typingSpeed);
@@ -235,7 +235,7 @@ export function Shell() {
 
   function applyWebRoute(value: unknown): boolean {
     if (platform.os !== "web") return false;
-    localBandAlerts = false;
+    bandAlerts = null;
     const cleared = value == null || (value as { section?: unknown }).section === null;
     const route = cleared ? null : readWebRoute(value) ?? { section: "overview" };
     if (route && "settings" in route) {
@@ -353,7 +353,7 @@ export function Shell() {
         alertModel = new AlertModel();
         alerts.set([]);
         traceWarnings.set([]);
-        localBandAlerts = false;
+        bandAlerts = null;
         phoneOverlay.set(null);
         snapshot = null;
         storageKey = null;
@@ -710,7 +710,7 @@ export function Shell() {
     } else applyWebRoute(value);
   }
 
-  const routedOverlayOpen = () => phoneOverlay() !== null && !localBandAlerts;
+  const routedOverlayOpen = () => phoneOverlay() !== null && bandAlerts !== "local";
 
   const openModule = (key: string) => navigateFromSettings(() => {
     const replaceRoute = settingsOpen() || routedOverlayOpen();
@@ -727,7 +727,7 @@ export function Shell() {
           dashboardMountEpoch.update((epoch) => epoch + 1);
         }
         settingsSection.set(null);
-        localBandAlerts = false;
+        bandAlerts = null;
         phoneOverlay.set(null);
       });
       return;
@@ -738,7 +738,7 @@ export function Shell() {
       access.navigate(key);
       navigateWeb({ section: null }, replaceRoute);
     } else access.navigate(key);
-    localBandAlerts = false;
+    bandAlerts = null;
     phoneOverlay.set(null);
   });
 
@@ -746,7 +746,7 @@ export function Shell() {
     if (open === settingsOpen()) return;
     navigateFromSettings(() => {
       const replace = routedOverlayOpen() || !open;
-      localBandAlerts = false;
+      bandAlerts = null;
       phoneOverlay.set(null);
       const section = "all";
       settingsSection.set(open ? section : null);
@@ -769,12 +769,12 @@ export function Shell() {
   }
 
   function showPhoneOverlay(overlay: PhoneOverlay | null, replace = overlay === null) {
-    if (localBandAlerts && overlay === null) {
+    if (bandAlerts === "local" && overlay === null) {
       closeAlerts();
       return;
     }
-    if (!localBandAlerts && phoneOverlay() === overlay) return;
-    localBandAlerts = false;
+    if (bandAlerts !== "local" && phoneOverlay() === overlay) return;
+    bandAlerts = null;
     const moreOverSettings = settingsOpen() && (overlay ?? phoneOverlay()) === "more";
     phoneOverlay.set(overlay);
     if (!moreOverSettings && platform.os === "web" && host.available()) {
@@ -792,26 +792,29 @@ export function Shell() {
     // On web, More opened above Settings has no route of its own.
     if (overlay !== null && !(platform.os === "web" && overlay === "more" && settingsOpen())) {
       showPhoneOverlay("alerts");
+      bandAlerts = "routed";
       return;
     }
-    localBandAlerts = true;
+    bandAlerts = "local";
     phoneOverlay.set("alerts");
   }
 
   function closeAlerts() {
-    if (!localBandAlerts) {
+    const returnToBand = bandAlerts !== null;
+    if (bandAlerts === "local") {
+      bandAlerts = null;
+      phoneOverlay.set(null);
+    } else {
       showPhoneOverlay(null);
-      return;
     }
-    localBandAlerts = false;
-    phoneOverlay.set(null);
+    if (!returnToBand) return;
     requestAnimationFrame(() => {
       if (phoneOverlay() === null && !touchLayout()) bandAlertsTrigger?.focus();
     });
   }
 
   function backFromAlerts() {
-    if (localBandAlerts) closeAlerts();
+    if (bandAlerts === "local") closeAlerts();
     else showPhoneOverlay("more", true);
   }
 
