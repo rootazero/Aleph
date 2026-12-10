@@ -13,7 +13,6 @@ import { WorkbenchIcon, type WorkbenchIconName } from "./WorkbenchIcon";
 const MODULE_ICONS: Readonly<Record<string, WorkbenchIconName>> = {
   "aleph:overview": "overview",
   "aleph:chat": "chat",
-  "aleph:capabilities": "capabilities",
   "aleph:agents": "agents",
   "aleph:memory-nebula": "memory",
   "aleph:projects": "projects",

@@ -38,7 +38,6 @@ export const CHINESE_TABS: Record<string, string> = {
   "aleph:agents": "智能体",
   "aleph:teams": "团队",
   "aleph:memory-nebula": "记忆",
-  "aleph:capabilities": "能力",
   "aleph:terminal": "终端",
   "aleph:voice": "语音",
 };

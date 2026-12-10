@@ -6,7 +6,7 @@
 
 use std::collections::HashSet;
 
-use aleph_protocol::panel::PanelTabKey;
+use aleph_protocol::panel::{PanelTabKey, PANEL_BUILTIN_NAMESPACE};
 use serde::{Deserialize, Serialize};
 
 use super::registry::TabRegistry;
@@ -126,6 +126,14 @@ impl PanelLayout {
     }
 }
 
+/// Built-in tabs the shell retired. A retired tab is gone from discovery and
+/// from saved layouts: restoring a layout forgets it, while a temporarily
+/// unavailable plugin tab keeps its place.
+pub fn is_retired_tab(key: &PanelTabKey) -> bool {
+    key.plugin_id == PANEL_BUILTIN_NAMESPACE
+        && matches!(key.tab_id.as_str(), "sessions" | "capabilities")
+}
+
 /// Restore a stored layout against the current registry. A damaged or
 /// unknown layout resets to the default and reports why; it never touches
 /// sessions, plugins or anything outside presentation.
@@ -141,6 +149,7 @@ pub fn restore(raw: Option<&str>, registry: &TabRegistry) -> RestoredLayout {
         .ordered()
         .into_iter()
         .map(|descriptor| descriptor.key)
+        .filter(|key| !is_retired_tab(key))
         .collect();
 
     let live_keys: HashSet<_> = live.iter().collect();
@@ -149,6 +158,7 @@ pub fn restore(raw: Option<&str>, registry: &TabRegistry) -> RestoredLayout {
         .order
         .iter()
         .chain(&live)
+        .filter(|key| !is_retired_tab(key))
         .filter(|key| seen.insert(*key))
         .cloned()
         .collect();
@@ -156,6 +166,7 @@ pub fn restore(raw: Option<&str>, registry: &TabRegistry) -> RestoredLayout {
     let hidden: Vec<_> = stored
         .hidden
         .iter()
+        .filter(|key| !is_retired_tab(key))
         .filter(|key| hidden_keys.insert(*key))
         .cloned()
         .collect();

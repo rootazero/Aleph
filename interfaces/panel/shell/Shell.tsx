@@ -6,7 +6,6 @@ import { batch, cleanup, colorScheme, computed, effect, horizontalSizeClass, hos
 import { Button } from "nsh/base";
 import { AlertModel, PanelModel } from "aleph/panel";
 import { Agents } from "../modules/Agents";
-import { Capabilities } from "../modules/Capabilities";
 import type { DraftFile } from "../modules/chat/draftAttachments";
 import { Chat } from "../modules/Chat";
 import { createExecutionApprovals } from "../modules/chat/ExecutionApprovals";
@@ -1272,8 +1271,6 @@ function ModuleSlot(props: {
       return workspace(<Terminal sdk={sdk} chinese={props.chinese} setSidebarContent={props.setSidebarContent} />);
     case "aleph:voice":
       return <Voice sdk={sdk} />;
-    case "aleph:capabilities":
-      return workspace(<Capabilities tabs={props.tabs} chinese={props.chinese} />);
     case "aleph:memory-nebula":
       return <MemoryNebula sdk={sdk} route={props.route} chinese={props.chinese}
         registerFilterFocus={props.registerFilterFocus} setSidebarContent={props.setSidebarContent}

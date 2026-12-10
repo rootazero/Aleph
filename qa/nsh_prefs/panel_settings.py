@@ -46,9 +46,10 @@ def exercise(args, desktop, gateway, report):
     move_up = ('Move Sessions up', '上移 会话') if args.baseline else ('Move Chat up', '上移 对话')
     storage = desktop.storage if args.baseline else desktop.storage.with_name('tab-layouts.json')
     move_down = ('Move Sessions down', '下移 会话') if args.baseline else ('Move Chat down', '下移 对话')
-    hide = ('Hide Capabilities', '隐藏 能力')
-    show = ('Show Capabilities', '显示 能力')
-    hidden = lambda entry: 'aleph:capabilities' in tab_keys(entry, 'hidden')
+    hide = ('Hide Capabilities', '隐藏 能力') if args.baseline else ('Hide Chat', '隐藏 对话')
+    show = ('Show Capabilities', '显示 能力') if args.baseline else ('Show Chat', '显示 对话')
+    hidden = ((lambda entry: 'aleph:capabilities' in tab_keys(entry, 'hidden')) if args.baseline
+              else (lambda entry: 'aleph:chat' in tab_keys(entry, 'hidden')))
     initial_order = None
     moved_order = None
 
