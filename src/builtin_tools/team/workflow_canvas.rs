@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tracing::info;
 
-use crate::agents::swarm::tasks::{CoordTaskFilter, CoordTaskStatus, CoordTaskStore};
+use crate::tasks::coordination::{CoordTaskFilter, CoordTaskStatus, CoordTaskStore};
 use crate::error::{AlephError, Result};
 use crate::sync_primitives::Arc;
 use crate::teams::workflow_canvas::{canvas_to_new_tasks, tasks_to_canvas};
@@ -202,14 +202,14 @@ impl AlephTool for TeamWorkflowCanvasTool {
                     .collect();
                 let mut node_to_task: std::collections::HashMap<String, String> =
                     std::collections::HashMap::new();
-                let mut work: Vec<crate::agents::swarm::tasks::NewCoordTask> = planned;
+                let mut work: Vec<crate::tasks::coordination::NewCoordTask> = planned;
                 let mut created: Vec<Value> = Vec::with_capacity(work.len());
                 let max_passes = work.len() + 1;
                 for _ in 0..max_passes {
                     if work.is_empty() {
                         break;
                     }
-                    let mut remaining: Vec<crate::agents::swarm::tasks::NewCoordTask> = Vec::new();
+                    let mut remaining: Vec<crate::tasks::coordination::NewCoordTask> = Vec::new();
                     for mut task in work.into_iter() {
                         let mut ready = true;
                         let mut rewritten = Vec::with_capacity(task.blocked_by.len());

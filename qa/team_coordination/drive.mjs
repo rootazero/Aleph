@@ -1,0 +1,156 @@
+import assert from 'node:assert/strict';
+import { setTimeout as delay } from 'node:timers/promises';
+import { normalizeFrame } from '../lib/ws.mjs';
+
+const [address, roundsText, boardSizeText, personaMode, priorTeam, priorTask, priorPersona] = process.argv.slice(2);
+const rounds = Number(roundsText);
+const boardSize = Number(boardSizeText);
+const socket = new WebSocket(address);
+const events = [];
+const replies = new Map();
+let nextId = 0;
+
+socket.addEventListener('message', ({ data }) => {
+  const frame = JSON.parse(data);
+  if (replies.has(frame.id)) replies.get(frame.id)(frame);
+  else events.push(normalizeFrame(frame));
+});
+await new Promise((resolve, reject) => {
+  socket.addEventListener('open', resolve, { once: true });
+  socket.addEventListener('error', reject, { once: true });
+});
+async function request(method, params = {}) {
+  const id = ++nextId;
+  let timer;
+  try {
+    return await new Promise((resolve, reject) => {
+      replies.set(id, resolve);
+      timer = setTimeout(() => reject(Error(`${method} timed out`)), 15_000);
+      socket.send(JSON.stringify({ jsonrpc: '2.0', id, method, params }));
+    });
+  } finally {
+    clearTimeout(timer);
+    replies.delete(id);
+  }
+}
+async function rpc(method, params) {
+  const reply = await request(method, params);
+  assert.ok(!reply.error, `${method}: ${JSON.stringify(reply.error)}`);
+  return reply.result;
+}
+async function until(fn) {
+  const deadline = performance.now() + 15_000;
+  while (performance.now() < deadline) {
+    const result = await fn();
+    if (result) return result;
+    await delay(5);
+  }
+  throw Error('Expected live event did not arrive');
+}
+
+try {
+  await rpc('connect', { client_type: 'cli' });
+  if (personaMode === 'unavailable') {
+    for (const action of ['start', 'continue', 'mention', 'history', 'list', 'end']) {
+      const response = await request(`group_chat.${action}`);
+      assert.equal(response.error?.code, -32603);
+      assert.match(response.error.message, /no group-chat runtime is configured/);
+    }
+    console.log(JSON.stringify({ unavailable_methods: 6 }));
+  } else if (priorTeam && priorTask) {
+    const { tasks } = await rpc('teams.list_tasks', { team_id: priorTeam });
+    assert.equal(tasks.length, boardSize);
+    assert.ok(tasks.some(task => task.id === priorTask && task.status === 'pending' && task.metadata.seed === 0));
+    const history = await rpc('teams.chat.history', { team_id: priorTeam });
+    const memberReplies = history.items.filter(item => item.kind === 'agent' && item.content === 'QA_COORDINATION_REPLY').length;
+    assert.equal(memberReplies, rounds + 2);
+    assert.ok(!(await rpc('group_chat.list')).sessions.some(session => session.session_id === priorPersona));
+    console.log(JSON.stringify({ reopened: true, team_id: priorTeam, task_id: priorTask,
+      board_rows: tasks.length, member_replies: memberReplies }));
+  } else {
+    const { team_id } = await rpc('teams.create', { name: 'Coordination QA', leader_id: 'main' });
+    const taskIds = [];
+    for (let i = 0; i < boardSize; i++) {
+      const { task } = await rpc('teams.create_task', {
+        team_id, subject: `Task ${i}`, description: 'A'.repeat(256), metadata: { seed: i },
+      });
+      assert.equal(typeof task?.id, 'string');
+      taskIds.push(task.id);
+    }
+    const task_id = taskIds[0];
+    const controls = [];
+    const boards = [];
+    const fanout = [];
+    let memberReplies = 0;
+    for (let i = 0; i < rounds + 2; i++) {
+      const eventStart = events.length;
+      let start = performance.now();
+      assert.deepEqual(await rpc('teams.task.pause', { task_id }), { status: 'paused' });
+      assert.deepEqual(await rpc('teams.task.resume', { task_id }), { status: 'pending' });
+      if (i >= 2) controls.push(performance.now() - start);
+      await until(() => events.slice(eventStart).some(frame => frame.topic === `team.${team_id}.task.updated`
+        && frame.data?.task_id === task_id && frame.data.status === 'pending'));
+      assert.equal(events.slice(eventStart).filter(frame => frame.topic === `team.${team_id}.task.paused`
+        && frame.data?.task_id === task_id).length, 1);
+
+      start = performance.now();
+      const { tasks } = await rpc('teams.list_tasks', { team_id });
+      if (i >= 2) boards.push(performance.now() - start);
+      assert.equal(tasks.length, boardSize);
+      assert.ok(tasks.some(task => task.id === task_id && task.status === 'pending' && task.metadata.seed === 0));
+
+      const chatEventStart = events.length;
+      start = performance.now();
+      const sent = await rpc('teams.chat.send', { team_id, message: `@main QA coordination turn ${i}` });
+      assert.ok(sent.run_id && sent.observed === false);
+      await until(() => events.slice(chatEventStart).find(frame => frame.topic === `team.${team_id}.message`
+        && JSON.stringify(frame.data).includes('QA_COORDINATION_REPLY')));
+      if (i >= 2) fanout.push(performance.now() - start);
+      memberReplies = await until(async () => {
+        const history = await rpc('teams.chat.history', { team_id });
+        const count = history.items.filter(item => item.kind === 'agent' && item.content === 'QA_COORDINATION_REPLY').length;
+        return count > i ? count : undefined;
+      });
+      assert.equal(memberReplies, i + 1);
+    }
+    const invoke = action => rpc('tools.invoke', { tool_name: 'team_task_control', arguments: { action, task_id }, agent_id: 'main' });
+    const duplicatePauseStart = events.length;
+    assert.equal((await invoke('pause')).result.status, 'paused');
+    assert.deepEqual(await rpc('teams.task.pause', { task_id }), { status: 'paused' });
+    assert.deepEqual(await rpc('teams.task.resume', { task_id }), { status: 'pending' });
+    await until(() => events.slice(duplicatePauseStart).some(frame => frame.topic === `team.${team_id}.task.updated`
+      && frame.data?.task_id === task_id && frame.data.status === 'pending'));
+    assert.equal(events.slice(duplicatePauseStart).filter(frame => frame.topic === `team.${team_id}.task.paused`
+      && frame.data?.task_id === task_id).length, 1);
+    assert.deepEqual(await rpc('teams.task.pause', { task_id }), { status: 'paused' });
+    assert.equal((await invoke('resume')).result.status, 'pending');
+    const invalid = await request('teams.task.resume', { task_id });
+    assert.equal(invalid.error?.code, -32602);
+    const missingId = { task_id: '00000000-0000-0000-0000-000000000000' };
+    const absentPause = await request('teams.task.pause', missingId);
+    const absentResume = await request('teams.task.resume', missingId);
+    assert.ok(absentPause.error?.message.includes('not found'));
+    assert.deepEqual(absentPause.error, absentResume.error);
+    let persona;
+    if (personaMode === 'enabled') {
+      const roundtable = await rpc('group_chat.start', {
+        personas: [{ type: 'preset', value: 'reviewer' }], initial_message: 'First QA round',
+      });
+      const { session_id } = roundtable;
+      assert.ok(roundtable.messages.some(message => JSON.stringify(message).includes('QA_COORDINATION_REPLY')));
+      await rpc('group_chat.continue', { session_id, message: 'Second QA round' });
+      await rpc('group_chat.mention', { session_id, message: '@reviewer Third QA round', targets: ['reviewer'] });
+      const history = await rpc('group_chat.history', { session_id });
+      assert.equal(history.current_round, 3);
+      assert.equal(history.history.filter(row => row.content === 'QA_COORDINATION_REPLY').length, 3);
+      assert.ok((await rpc('group_chat.list')).sessions.some(session => session.session_id === session_id));
+      await rpc('group_chat.end', { session_id });
+      assert.ok(!(await rpc('group_chat.list')).sessions.some(session => session.session_id === session_id));
+      persona = { session_id, rounds: history.current_round };
+    }
+    console.log(JSON.stringify({ team_id, task_id, persona, controls, boards, fanout, board_rows: boardSize,
+      manual_control_round_trips: rounds + 4, member_replies: memberReplies, rpc_requests: nextId }));
+  }
+} finally {
+  socket.close();
+}

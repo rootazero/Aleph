@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::agents::swarm::tasks::{CoordTask, CoordTaskFilter, CoordTaskStatus, CoordTaskStore};
+use crate::tasks::coordination::{CoordTask, CoordTaskFilter, CoordTaskStatus, CoordTaskStore};
 use crate::error::Result;
 use crate::sync_primitives::Arc;
 use crate::tools::AlephTool;

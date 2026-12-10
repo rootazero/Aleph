@@ -26,7 +26,7 @@ use std::collections::{HashMap, VecDeque};
 use aleph_protocol::json_canvas::{facing_sides, Document, Edge, EndShape, Node, NodeCommon};
 use serde_json::Value;
 
-use crate::agents::swarm::tasks::{CoordTask, CoordTaskStatus, NewCoordTask, Priority};
+use crate::tasks::coordination::{CoordTask, CoordTaskStatus, NewCoordTask, Priority};
 
 // ---------------------------------------------------------------------------
 // Layout constants — picked to keep cards readable in the panel
@@ -350,7 +350,7 @@ pub fn extract_canvas_task_id(metadata: &Value) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agents::swarm::tasks::{CoordTask, CoordTaskStatus, Priority};
+    use crate::tasks::coordination::{CoordTask, CoordTaskStatus, Priority};
 
     fn mk_task(id: &str, deps: Vec<&str>, status: CoordTaskStatus) -> CoordTask {
         CoordTask {

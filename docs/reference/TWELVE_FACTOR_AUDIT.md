@@ -30,7 +30,7 @@
 ### F5 · Unify Execution & Business State — ⚠️（→ 采纳 A3，与 F12 合并）
 - 原则：执行状态与业务状态统一、可从单一源（理想为 context window）推断。
 - 现状：harness `TurnState` 为逐轮执行态；业务态分散——`src/looping/` 纯内存（重启即丢）、`src/goal/` 持久、`tasks/store/` 持久。**无单一 event-log 状态源**。
-- 锚点：`src/harness/trait_def.rs::TurnState`、`src/looping/`、`src/goal/store.rs`、`src/agents/swarm/tasks/store/`。
+- 锚点：`src/harness/trait_def.rs::TurnState`、`src/looping/`、`src/goal/store.rs`、`src/tasks/coordination/store/`。
 - 缺口：架构性，最深。落地需评估（B §P2-1），预判很可能 YAGNI。
 
 ### F6 · Launch / Pause / Resume — ⚠️（→ 采纳 A4）
@@ -141,7 +141,7 @@
 **A3 · 状态可重建，趋向纯 Reducer (F5+F12)**
 > **方向性承诺**：执行状态应尽量可从**单一持久源**重建；每轮 Think 趋向"对持久 context 的纯 reduce"。新增有状态机件时，优先让其状态可观测、可重建。
 > **硬约束**：**不得**为此让 `src/harness/` 越过 R10 的 12 文件 / `budget.rs::CEILING` 棘轮，或把业务状态搬进笨循环。
-> 锚点：`src/harness/trait_def.rs::TurnState`、`src/looping/`、`src/goal/`、`src/agents/swarm/tasks/store/`。
+> 锚点：`src/harness/trait_def.rs::TurnState`、`src/looping/`、`src/goal/`、`src/tasks/coordination/store/`。
 
 **A4 · 统一 Launch / Pause / Resume 契约 (F6)**
 > 取消（`cancellation.rs`）、续跑（`resume_coordinator.rs`）、打断/注入（`steering.rs` 三态 Steer/Interrupt/Queue）、workflow resume 合称**一组生命周期契约**：任何长跑单元（goal / loop / workflow / team task）都应可被一致地启动、暂停、恢复、取消。

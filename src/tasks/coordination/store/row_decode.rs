@@ -152,7 +152,7 @@ pub(super) fn has_live_unresolved_deps(conn: &Connection, task_id: &str) -> rusq
 /// `Blocked`.
 ///
 /// `metadata` is the task's own row metadata: a task stamped
-/// [`TOLERATE_FAILED_DEPS_METADATA_KEY`](crate::agents::swarm::tasks::acceptance::TOLERATE_FAILED_DEPS_METADATA_KEY)
+/// [`TOLERATE_FAILED_DEPS_METADATA_KEY`](crate::tasks::coordination::acceptance::TOLERATE_FAILED_DEPS_METADATA_KEY)
 /// opts out of the dead-dependency rule — a failed/cancelled upstream stops
 /// blocking it (and can never make it `Unsatisfiable`), while any dep still
 /// capable of delivering keeps it `Blocked`. The flag is per-task and covers
@@ -164,7 +164,7 @@ pub(super) fn derive_status(
     metadata: &serde_json::Value,
 ) -> rusqlite::Result<CoordTaskStatus> {
     if stored == CoordTaskStatus::Pending && has_unresolved_deps(conn, task_id)? {
-        if crate::agents::swarm::tasks::acceptance::tolerate_failed_deps(metadata) {
+        if crate::tasks::coordination::acceptance::tolerate_failed_deps(metadata) {
             if has_live_unresolved_deps(conn, task_id)? {
                 Ok(CoordTaskStatus::Blocked)
             } else {

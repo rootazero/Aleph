@@ -5,7 +5,7 @@ use rusqlite::params;
 
 use super::helpers::{db_err, now_epoch};
 use super::SqliteCoordTaskStore;
-use crate::agents::swarm::tasks::{CoordTaskRun, ReviewVerdict, ReviewerKind, TaskRunStatus};
+use crate::tasks::coordination::{CoordTaskRun, ReviewVerdict, ReviewerKind, TaskRunStatus};
 
 /// Maximum number of run rows one `list_task_runs` call may materialise.
 ///
@@ -127,7 +127,7 @@ pub(super) async fn abandon_orphaned_runs(
             format!(" AND task_id NOT IN ({placeholders})")
         }
     );
-    let janitor_error = crate::agents::swarm::tasks::RUN_ABANDONED_BY_JANITOR_ERROR;
+    let janitor_error = crate::tasks::coordination::RUN_ABANDONED_BY_JANITOR_ERROR;
     let mut params: Vec<&dyn rusqlite::ToSql> = vec![&now, &janitor_error];
     for id in live_task_ids {
         params.push(id);

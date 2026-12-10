@@ -19,7 +19,7 @@
 
 use serde_json::Value;
 
-use crate::agents::swarm::tasks::{CoordTask, CoordTaskStore};
+use crate::tasks::coordination::{CoordTask, CoordTaskStore};
 use crate::gateway::protocol::{JsonRpcResponse, RESOURCE_NOT_FOUND};
 use crate::sync_primitives::Arc;
 use crate::teams::{Team, TeamStore};
