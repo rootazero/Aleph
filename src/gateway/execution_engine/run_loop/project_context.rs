@@ -39,8 +39,8 @@ pub(crate) fn lifecycle_hook_context(
 ///
 /// Builds the context — [`lifecycle_hook_context`] plus how the session
 /// began, which a SessionStart `matcher` is tested against and the stdin
-/// JSON's `source` says — then runs both of the seam's dispatches: observers
-/// fire-and-forget, then interceptors, whose output is harvested as context
+/// JSON's `source` says — then awaits the observers before running the
+/// interceptors, whose output is harvested as context
 /// (`context:` lines / JSON `additionalContext` AND plain stdout lines,
 /// Claude Code's convention on this event). Block / deny is ignored here,
 /// as in Claude Code: SessionStart does not stop a run. Returns the raw
@@ -60,13 +60,7 @@ pub(crate) async fn fire_session_start(
 ) -> Vec<String> {
     let ctx = lifecycle_hook_context(session_id, run_id, agent, Some(permission_mode))
         .with_session_source(crate::extension::SESSION_SOURCE_STARTUP);
-    executor
-        .execute_observers(HookEvent::SessionStart, &ctx)
-        .await;
-    match executor
-        .execute_interceptors(HookEvent::SessionStart, ctx)
-        .await
-    {
+    match executor.execute_phase(HookEvent::SessionStart, ctx).await {
         Ok((_ctx, hr)) => {
             let mut blocks = hr.additional_contexts;
             blocks.extend(join_messages(&hr.messages));

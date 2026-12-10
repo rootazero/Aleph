@@ -881,11 +881,9 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
 
         // SessionStart — the first turn of a brand-new session (or of one
         // emptied by `reset_session`) has no prior history. Firing here (not inside `src/harness/`) keeps the dumb
-        // loop free of lifecycle logic (R10). Observers run fire-and-forget;
-        // interceptor-kind hooks are harvested for context (Claude Code /
-        // codex parity: a SessionStart hook's stdout is injected into the
-        // session context). SessionStart is deliberately non-blocking —
-        // block/deny from a hook here is ignored, matching Claude Code.
+        // loop free of lifecycle logic (R10). Observers complete before
+        // interceptors contribute context. SessionStart ignores block/deny,
+        // matching Claude Code.
         let mut session_start_blocks: Vec<String> = Vec::new();
         if history.is_empty() {
             if let Some(executor) = hook_executor.as_ref() {
@@ -952,7 +950,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             );
             ctx = ctx.with_tool_input(request.input.clone());
             match executor
-                .execute_interceptors(HookEvent::UserPromptSubmit, ctx)
+                .execute_phase(HookEvent::UserPromptSubmit, ctx)
                 .await
             {
                 Ok((_ctx, hr)) if hr.denied || hr.blocked => {

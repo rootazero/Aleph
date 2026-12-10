@@ -358,10 +358,7 @@ impl ScopedToolService {
         cancel: CancellationToken,
     ) -> (Result<ToolOutput, ToolError>, Option<Value>) {
         let for_hook = self
-            .hook_executor
-            .as_ref()
-            .filter(|e| e.has_hooks_for(HookEvent::PermissionDenied))
-            .and_then(|_| self.hook_executor_for_memo("permission_denied"))
+            .hook_executor_for_memo(HookEvent::PermissionDenied, "permission_denied")
             .map(|executor| (executor, input.clone()));
         let mut capture: Option<Value> = None;
         let result = self.execute_gated(name, input, cancel, &mut capture).await;
@@ -2799,14 +2796,15 @@ impl ScopedToolService {
         input: Value,
         already_authorized: bool,
     ) -> Result<(Value, Vec<String>, bool), ToolError> {
-        let executor = match self.hook_executor_for_memo("before_tool_call") {
-            Some(executor) => executor,
-            None => return Ok((input, Vec::new(), false)),
-        };
+        let executor =
+            match self.hook_executor_for_memo(HookEvent::BeforeToolCall, "before_tool_call") {
+                Some(executor) => executor,
+                None => return Ok((input, Vec::new(), false)),
+            };
 
         let ctx = self.build_hook_context(name, &input, None, None);
         let (_ctx, hook_result) = executor
-            .execute_interceptors(HookEvent::BeforeToolCall, ctx)
+            .execute_phase(HookEvent::BeforeToolCall, ctx)
             .await
             .map_err(|e| ToolError::Refused {
                 name: name.to_string(),
@@ -2958,7 +2956,12 @@ impl ScopedToolService {
         result: &mut Result<ToolOutput, ToolError>,
         pre_contexts: Vec<String>,
     ) {
-        let executor = match self.hook_executor_for_memo("after_tool_call") {
+        let event = if result.is_ok() {
+            HookEvent::AfterToolCall
+        } else {
+            HookEvent::AfterToolCallFailure
+        };
+        let executor = match self.hook_executor_for_memo(event, "after_tool_call") {
             Some(executor) => executor,
             None => {
                 if !pre_contexts.is_empty() {
@@ -2979,17 +2982,11 @@ impl ScopedToolService {
             Ok(output) => {
                 let output_str = output.value.to_string();
                 let ctx = self.build_hook_context(name, input, Some(&output_str), Some(false));
-                // Fire fire-and-forget Observer-kind hooks in parallel first.
-                executor
-                    .execute_observers(HookEvent::AfterToolCall, &ctx)
-                    .await;
-                // Then run Interceptor-kind hooks to harvest `update_output:`
+                // After observers complete, interceptors can produce `update_output:`
                 // — the only post-execution mutation we honor. block / deny
                 // semantics make no sense post-hoc and are ignored.
                 let mut all_contexts = pre_contexts;
-                if let Ok((_ctx, hr)) = executor
-                    .execute_interceptors(HookEvent::AfterToolCall, ctx)
-                    .await
+                if let Ok((_ctx, hr)) = executor.execute_phase(HookEvent::AfterToolCall, ctx).await
                 {
                     if let Some(text) = hr.updated_output {
                         output.value = Value::String(text);
@@ -3009,9 +3006,6 @@ impl ScopedToolService {
             Err(err) => {
                 let err_str = err.to_string();
                 let ctx = self.build_hook_context(name, input, Some(&err_str), Some(true));
-                executor
-                    .execute_observers(HookEvent::AfterToolCallFailure, &ctx)
-                    .await;
                 // Symmetry with the success path: let Interceptor-kind hooks
                 // fire too (e.g., for structured logging), but the failure
                 // path is read-only — `update_output:` is ignored because
@@ -3019,7 +3013,7 @@ impl ScopedToolService {
                 // intentionally dropped on failure; they referenced an input
                 // that never produced a result for the LLM to attach them to.
                 let _ = executor
-                    .execute_interceptors(HookEvent::AfterToolCallFailure, ctx)
+                    .execute_phase(HookEvent::AfterToolCallFailure, ctx)
                     .await;
             }
         }
@@ -3029,8 +3023,15 @@ impl ScopedToolService {
     /// recording this call's hook outcomes into the ambient session log under
     /// `phase`. Clones the shared executor so the sink never leaks back into
     /// the service's long-lived executor.
-    fn hook_executor_for_memo(&self, phase: &'static str) -> Option<Arc<HookExecutor>> {
-        let base = self.hook_executor.as_ref().filter(|e| e.hook_count() > 0)?;
+    fn hook_executor_for_memo(
+        &self,
+        event: HookEvent,
+        phase: &'static str,
+    ) -> Option<HookExecutor> {
+        let base = self
+            .hook_executor
+            .as_ref()
+            .filter(|e| e.has_hooks_for(event))?;
         let session = self
             .turn_context
             .as_ref()
@@ -3038,9 +3039,7 @@ impl ScopedToolService {
             .unwrap_or_else(|| {
                 crate::routing::session_key::SessionKey::main(self.hook_session_id.clone())
             });
-        Some(Arc::new(
-            (**base).clone().with_session_memo_sink(session, phase),
-        ))
+        Some((**base).clone().with_session_memo_sink(session, phase))
     }
 
     fn build_hook_context(
