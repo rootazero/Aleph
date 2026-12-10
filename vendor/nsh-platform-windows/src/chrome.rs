@@ -305,8 +305,12 @@ fn custom_caption(hwnd: HWND) -> bool {
 /// The hidden title bar's height, in points: the app's, else Windows'.
 fn caption_height(hwnd: HWND) -> f32 {
     crate::window::shell(hwnd)
-        .and_then(|s| s.attrs().title_bar.height)
-        .map_or(DEFAULT_CAPTION_HEIGHT, |h| h.0)
+        .map(|s| s.attrs())
+        .map_or(DEFAULT_CAPTION_HEIGHT, caption_height_for)
+}
+
+fn caption_height_for(attrs: crate::shell::Attrs) -> f32 {
+    attrs.title_bar.height.map_or(DEFAULT_CAPTION_HEIGHT, |h| h.0)
 }
 
 /// The resize border's thickness in pixels (also what a maximized window
@@ -346,14 +350,18 @@ fn client_width(surface: &Surface, hwnd: HWND) -> f32 {
 /// The area of window `hwnd`'s title bar while the app's: its height and
 /// the width the drawn caption buttons take; nothing while the system's.
 pub(crate) fn title_bar_area(hwnd: HWND) -> Edges<Points> {
-    match framed_attrs(hwnd) {
-        Some(attrs) if attrs.hidden_title_bar() => Edges {
-            top: Points(caption_height(hwnd)),
-            right: Points(crate::shell::caption_buttons(&attrs).len() as f32 * BUTTON_WIDTH),
-            bottom: Points(0.0),
-            left: Points(0.0),
-        },
-        _ => Edges::default(),
+    framed_attrs(hwnd).map_or_else(Edges::default, title_bar_area_for)
+}
+
+fn title_bar_area_for(attrs: crate::shell::Attrs) -> Edges<Points> {
+    if !attrs.hidden_title_bar() {
+        return Edges::default();
+    }
+    Edges {
+        top: Points(caption_height_for(attrs)),
+        right: Points(crate::shell::caption_buttons(&attrs).len() as f32 * BUTTON_WIDTH),
+        bottom: Points(0.0),
+        left: Points(0.0),
     }
 }
 
@@ -1578,8 +1586,34 @@ fn window_buttons_area(surface: &Surface, hwnd: HWND) -> WindowRect {
     buttons_area(title_bar_area(hwnd), client_width(surface, hwnd))
 }
 
+pub(crate) fn previous_window_buttons_area(
+    surface: &Surface,
+    hwnd: HWND,
+    attrs: crate::shell::Attrs,
+) -> Option<WindowRect> {
+    framed_attrs(hwnd).map(|_| buttons_area(title_bar_area_for(attrs), client_width(surface, hwnd)))
+}
+
+fn has_button_area(area: WindowRect) -> bool {
+    area.left < area.right && area.top < area.bottom
+}
+
+fn button_damage(before: Option<WindowRect>, after: WindowRect) -> [Option<WindowRect>; 2] {
+    [
+        before.filter(|&area| area != after && has_button_area(area)),
+        has_button_area(after).then_some(after),
+    ]
+}
+
+pub(crate) fn embedded_buttons_changed(surface: &Surface, hwnd: HWND, before: Option<WindowRect>) {
+    let after = window_buttons_area(surface, hwnd);
+    for area in button_damage(before, after).into_iter().flatten() {
+        invalidate_embedded_buttons(surface, hwnd, area);
+    }
+}
+
 fn invalidate_embedded_buttons(surface: &Surface, hwnd: HWND, area: WindowRect) {
-    if area.left >= area.right || area.top >= area.bottom {
+    if !has_button_area(area) {
         return;
     }
     let host_scale = scale_of(surface, hwnd);
@@ -3232,6 +3266,28 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn caption_button_damage_covers_old_and_new_bounds() {
+        let width = 400.0;
+        let area = |right| {
+            buttons_area(
+                Edges {
+                    top: Points(32.0),
+                    right: Points(right),
+                    ..Edges::default()
+                },
+                width,
+            )
+        };
+        let before = area(92.0);
+        let after = area(46.0);
+        let hidden = area(0.0);
+        assert_eq!(button_damage(Some(before), after), [Some(before), Some(after)]);
+        assert_eq!(button_damage(Some(after), after), [None, Some(after)]);
+        assert_eq!(button_damage(Some(after), hidden), [Some(after), None]);
+        assert_eq!(button_damage(None, after), [None, Some(after)]);
     }
 
     #[test]
