@@ -6,8 +6,6 @@ use crate::connect_form::{self, Switch, View};
 use crate::deep_link::{deep_link_action, DeepLink};
 #[cfg(feature = "embedded-core")]
 use crate::local_service::{LocalService, ServerPhase};
-#[cfg(feature = "tsx-panel")]
-use crate::panel_surface::WindowTop;
 use crate::shell_host::HostSettings;
 use crate::update::{self, InstallStep, Updater};
 use crate::{autostart, credentials, launch, menu, panel_bridge};
@@ -250,24 +248,11 @@ fn window_content(launch: launch::Launch) -> impl IntoElement {
             }
         });
     }
-    #[cfg(feature = "tsx-panel")]
-    let top = signal(None);
     // A QA run shows its isolated endpoint as it is: no probe, no form.
     if launch.qa.is_some() {
-        return panel(
-            &launch,
-            bridge_window,
-            #[cfg(feature = "tsx-panel")]
-            top,
-        );
+        return panel(&launch, bridge_window);
     }
     let content = view().flex_1();
-    #[cfg(feature = "tsx-panel")]
-    let content = if crate::panel_surface::registered() {
-        content.child(crate::panel_surface::window_top(bridge_window.clone(), top))
-    } else {
-        content
-    };
     match switch.view.get_untracked() {
         View::Starting => {
             #[cfg(feature = "embedded-core")]
@@ -279,12 +264,7 @@ fn window_content(launch: launch::Launch) -> impl IntoElement {
     let shown = switch.view;
     content
         .child(dynamic(move || match shown.get() {
-            View::Starting => local(
-                &switch,
-                bridge_window.clone(),
-                #[cfg(feature = "tsx-panel")]
-                top,
-            ),
+            View::Starting => local(&switch, bridge_window.clone()),
             View::Checking => status_screen()
                 .child(muted("正在连接服务器…"))
                 .into_element(),
@@ -301,8 +281,6 @@ fn window_content(launch: launch::Launch) -> impl IntoElement {
                         rejected_address: None,
                     },
                     bridge_window.clone(),
-                    #[cfg(feature = "tsx-panel")]
-                    top,
                 ),
                 Err(error) => connect_form::form(String::new(), Some(error), None, switch.clone()),
             },
@@ -548,11 +526,7 @@ fn notify(id: &str, title: String, body: String) {
 
 /// This computer's server: the bundled one once it is ready, or, in a build
 /// without it, whatever already listens on the local port.
-fn local(
-    switch: &Switch,
-    window: WindowRef,
-    #[cfg(feature = "tsx-panel")] top: Signal<Option<WindowTop>>,
-) -> AnyElement {
+fn local(switch: &Switch, window: WindowRef) -> AnyElement {
     let settings = HostSettings::for_target(aleph_client::ConnectionTarget::Local, None)
         .expect("the local target is a loopback HTTP origin");
     let launch = launch::Launch {
@@ -563,21 +537,11 @@ fn local(
     #[cfg(feature = "embedded-core")]
     if switch.start_bundled {
         return local_panel(switch.service.clone(), switch.operation, move || {
-            panel(
-                &launch,
-                window.clone(),
-                #[cfg(feature = "tsx-panel")]
-                top,
-            )
+            panel(&launch, window.clone())
         });
     }
     let _ = switch;
-    panel(
-        &launch,
-        window,
-        #[cfg(feature = "tsx-panel")]
-        top,
-    )
+    panel(&launch, window)
 }
 
 fn status_screen() -> nsh_core::prelude::View {
@@ -673,11 +637,7 @@ fn local_status(
 }
 
 /// Mounts the Panel for the current connection target.
-fn panel(
-    launch: &launch::Launch,
-    window: WindowRef,
-    #[cfg(feature = "tsx-panel")] top: Signal<Option<WindowTop>>,
-) -> AnyElement {
+fn panel(launch: &launch::Launch, window: WindowRef) -> AnyElement {
     #[cfg(all(
         feature = "tsx-panel",
         any(target_os = "linux", target_os = "macos", target_os = "windows")
@@ -685,7 +645,7 @@ fn panel(
     if crate::panel_surface::registered() && launch.qa.is_none() {
         let gateway = matches!(launch.settings.target, ConnectionTarget::Remote(_))
             .then(|| launch.settings.gateway.clone());
-        return crate::panel_surface::render(gateway, top);
+        return crate::panel_surface::render(gateway);
     }
     if launch.qa.is_none() {
         return muted("Native Panel is unavailable in this build.").into_element();
