@@ -1,6 +1,6 @@
 import { Scroll, signal, Text, View, type JSX, type ViewRef } from "nsh";
 import { MoreModules, type MoreModulesProps } from "./MoreDrawer";
-import { NavigationRow, PaneFrame, PanelAction, PanelPopover } from "../ui";
+import { NavigationRow, PaneFrame, PanelAction, PanelPopover, touchLayout } from "../ui";
 import { ThemePicker, type ThemePickerProps } from "./ThemePicker";
 import { WorkbenchIcon } from "./WorkbenchIcon";
 
@@ -11,6 +11,25 @@ export type ChatSidebarContent = {
   newConversation: () => void;
   disabled: () => boolean;
 };
+
+export function WorkbenchAlertsButton(props: Pick<MoreModulesProps, "chinese" | "openAlerts" | "pendingApprovals" | "alertCount"> & {
+  disabled?: boolean;
+}) {
+  const label = () => props.chinese() ? "通知" : "Alerts";
+  const count = () => props.pendingApprovals() + props.alertCount();
+  return <PanelAction tone="quiet" icon accessibilityLabel={label()} tooltip={label()} disabled={props.disabled}
+    onPress={props.openAlerts} accessibilityDescription={props.chinese()
+      ? `${props.pendingApprovals()} 项待批准，${props.alertCount()} 条提醒`
+      : `${props.pendingApprovals()} pending approvals, ${props.alertCount()} alerts`} class="relative">
+    <WorkbenchIcon name="alerts" />
+    <If when={count() > 0}>
+      <Text accessibilityElementsHidden
+        class="absolute -right-0.5 -top-0.5 min-w-3.5 rounded-full bg-primary px-1 text-center text-2xs font-semibold tabular-nums text-primary-foreground">
+        {count()}
+      </Text>
+    </If>
+  </PanelAction>;
+}
 
 export function ChatSidebar(props: MoreModulesProps & {
   chat: () => ChatSidebarContent | null;
@@ -35,18 +54,10 @@ export function ChatSidebar(props: MoreModulesProps & {
           <Text class="text-sm text-primary-foreground" accessibilityElementsHidden>א</Text>
         </View>
         <Text class="flex-1 text-base font-semibold text-sidebar-foreground">Aleph</Text>
-        <PanelAction tone="quiet" icon accessibilityLabel={label("通知", "Alerts")} onPress={props.openAlerts}
-          accessibilityDescription={label(`${props.pendingApprovals()} 项待批准，${props.alertCount()} 条提醒`,
-            `${props.pendingApprovals()} pending approvals, ${props.alertCount()} alerts`)} class="relative">
-          <WorkbenchIcon name="alerts" />
-          <If when={props.pendingApprovals() + props.alertCount() > 0}>
-            {/* A count badge on the bell's corner, so the bell keeps its square. */}
-            <Text accessibilityElementsHidden
-              class="absolute -right-0.5 -top-0.5 min-w-3.5 rounded-full bg-primary px-1 text-center text-2xs font-semibold tabular-nums text-primary-foreground">
-              {props.pendingApprovals() + props.alertCount()}
-            </Text>
-          </If>
-        </PanelAction>
+        <If when={touchLayout()}>
+          <WorkbenchAlertsButton chinese={props.chinese} openAlerts={props.openAlerts}
+            pendingApprovals={props.pendingApprovals} alertCount={props.alertCount} />
+        </If>
         <ThemePicker {...props.theme} />
         <PanelAction tone="quiet" icon accessibilityLabel={label("外观与设置", "Settings")} onPress={props.toggleSettings}>
           <WorkbenchIcon name="settings" />

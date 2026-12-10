@@ -17,6 +17,8 @@ const paths = {
   logs: "M4 2.5h5l3 3v8H4zM9 2.5v3h3M6 8h4m-4 3h4",
   runtimes: "M2.5 3h11v7.5h-11zM8 10.5v2.5m-3 0h6",
   chat: "M2.5 4a1 1 0 0 1 1-1h9a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H7l-3 2.5V11h-.5a1 1 0 0 1-1-1V4Z",
+  sidebar: "M2 3h12v10H2zm4 0v10",
+  workspace: "M2 3h12v10H2zm8 0v10",
   capabilities: "M2.5 2.5h4v4h-4zm7 0h4v4h-4zm-7 7h4v4h-4zm7 0h4v4h-4z",
   agents: "M3 5h10v8H3zM8 5V2.5m-2.5 6h.1m4.8 0h.1M6 11h4",
   memory: "M8 2.5c3 0 5 1 5 2.5v6c0 1.5-2 2.5-5 2.5s-5-1-5-2.5V5c0-1.5 2-2.5 5-2.5ZM3 5c0 1.5 2 2.5 5 2.5s5-1 5-2.5M3 8c0 1.5 2 2.5 5 2.5s5-1 5-2.5",

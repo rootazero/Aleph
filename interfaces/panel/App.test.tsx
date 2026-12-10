@@ -5,6 +5,7 @@ import { expect, open, type OpenOptions, test } from "nsh/test";
 import { createAgentSettingsState } from "./modules/AgentSettings";
 import { DEVICE_TOKEN_KEY, GATEWAY_TOKEN_KEY } from "./shell/auth";
 import { formatMemoryValue, matchesMemoryValues, memoryPatch, memorySections, readMemoryValues } from "./shell/memorySettings";
+import { bandLayout } from "./ui";
 
 const ENDPOINT = "https://aleph.test";
 const SUBJECT = "0123456789abcdef0123456789abcdef";
@@ -1761,6 +1762,125 @@ test("desktop tabs keep the sidebar and switcher in place across modules", async
   await app.press("label:More: Chat");
   await app.waitFor("Open Canvas library");
   expect(app.shows("label:Shortcut for Settings")).toBe(false);
+});
+
+test("title band holds the sidebar toggle, workspace toggle and alerts", async () => {
+  const app = await openPanel({ host: { handlers: {
+    ...gateway({ "browser.workspace": () => ({ type: "tabs", tabs: [] }) }),
+    "aleph.connection": () => ({ ...CONNECTED, native_browser_workspace: true }),
+  } }, storage: {} });
+  await app.waitFor("label:Open Canvas library");
+  const labels = ["Hide sidebar", "Open workspace", "Alerts"];
+  const main = "id:panel-main-pane";
+  for (const label of labels) {
+    const selector = `label:${label}`;
+    expect(app.count(selector)).toBe(1);
+    const button = app.layout(selector)!;
+    expect(button.y).toBeGreaterThanOrEqual(0);
+    expect(button.y + button.height).toBeLessThanOrEqual(40);
+    expect(app.shows(`${main} >> ${selector}`)).toBe(false);
+  }
+  const positions = labels.map((label) => app.layout(`label:${label}`)!.x);
+  expect(positions[0]).toBeLessThan(positions[1]);
+  expect(positions[1]).toBeLessThan(positions[2]);
+  expect(app.count("id:panel-workspace-toggle")).toBe(1);
+  expect(app.shows(`${main} >> text:Alerts`)).toBe(false);
+  await app.waitFor("label:Browser");
+  for (const label of ["Browser", "Open Canvas library"]) {
+    expect(app.count(`label:${label}`)).toBe(1);
+    expect(app.shows(`${main} >> label:${label}`)).toBe(true);
+  }
+});
+
+test("sidebar toggle collapses the sidebar on every tab", async () => {
+  const app = await openPanel({ host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([{
+      ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor,
+        key: { plugin_id: "aleph", tab_id: "agents" }, label: "Agents", entry: "shell/agents" },
+    }]),
+  }) } });
+  await openModuleTab(app, "Agents");
+  await app.waitFor("label:Agent directory");
+  const sidebar = "id:desktop-chat-sidebar";
+  expect(app.shows(sidebar)).toBe(true);
+  await app.press("label:Hide sidebar");
+  expect(app.shows(sidebar)).toBe(false);
+  expect(app.shows("label:Show sidebar")).toBe(true);
+});
+
+test("sidebar toggle also collapses the wide Web sidebar", async () => {
+  const app = await openPanel({ platform: "web", host: { handlers: gateway() } });
+  await openModuleTab(app, "Notes");
+  await app.waitFor("label:Search tabs");
+  expect(app.shows("id:desktop-chat-sidebar")).toBe(false);
+  await app.press("label:Hide sidebar");
+  expect(app.shows("label:Search tabs")).toBe(false);
+  expect(app.shows("label:Show sidebar")).toBe(true);
+  await app.press("label:Show sidebar");
+  await openModuleTab(app, "Chat");
+  const toggle = "id:panel-workspace-toggle";
+  const localToggle = `id:panel-main-pane >> ${toggle}`;
+  await app.waitFor(toggle);
+  expect(app.count(toggle)).toBe(1);
+  expect(app.shows(localToggle)).toBe(false);
+  await app.setViewport(390, 844);
+  expect(app.count(toggle)).toBe(1);
+  expect(app.shows(localToggle)).toBe(true);
+  await app.setViewport(1024, 768);
+  expect(app.count(toggle)).toBe(1);
+  expect(app.shows(localToggle)).toBe(false);
+});
+
+test("band reacts to window chrome events", async () => {
+  const initial = { top: 28, left: 78, right: 0 };
+  const changed = { top: 28, left: 0, right: 0 };
+  const app = await openPanel({ host: { handlers: { ...gateway(), "aleph.windowChrome": () => initial } } });
+  await app.waitFor("Gateway: healthy");
+  expect(app.host.calls().filter((call) => call.name === "aleph.windowChrome")).toHaveLength(1);
+  await app.host.send("aleph.windowChrome.changed", changed);
+  // The headless driver reads layout before translateX. Check the two targets.
+  const clusters = { left: 28, right: 64 };
+  expect(bandLayout(initial, 1024, clusters).left).toBe(86);
+  expect(bandLayout(changed, 1024, clusters).left).toBe(8);
+});
+
+test("panel reports its scheme to the host", async () => {
+  const app = await openPanel({ host: { handlers: { ...gateway(), "aleph.windowScheme": () => null } } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Appearance");
+  await app.press("id:Scheme dark");
+  await app.waitFor("Dark ✓");
+  const scheme = () => app.host.calls().filter((call) => call.name === "aleph.windowScheme").at(-1)?.data;
+  expect(scheme()).toEqual({ scheme: "dark" });
+  await app.press("id:Scheme light");
+  await app.waitFor("Light ✓");
+  expect(scheme()).toEqual({ scheme: "light" });
+});
+
+test("band buttons keep their accessible names", async () => {
+  const app = await openPanel({ host: { handlers: gateway({
+    "exec.approvals.pending": () => ({ pending: [{
+      record: { id: "approval-one", session_key: "s-1", command: "Fixture action", allowed_decisions: ["deny"] }, remaining_ms: 60_000,
+    }] }),
+  }) } });
+  await app.waitFor("Gateway: healthy");
+  const label = "label:Alerts";
+  await app.host.send("aleph.event", { topic: "alerts.system.health", data: { severity: "warning", message: "Fixture warning" } });
+  expect(app.shows(`id:desktop-chat-sidebar >> ${label}`)).toBe(false);
+  expect(app.accessibility(label)?.description).toBe("0 pending approvals, 1 alerts");
+  await app.press(label);
+  await app.waitFor("Fixture action");
+  expect(app.accessibility(label)?.description).toBe("1 pending approvals, 1 alerts");
+});
+
+test("tablet Dashboard keeps the sidebar alerts button", async () => {
+  const app = await openPanel({ platform: "ios", host: { handlers: gateway() } });
+  await app.waitFor("Gateway: healthy");
+  expect(app.shows("id:desktop-chat-sidebar")).toBe(true);
+  expect(app.shows("id:desktop-chat-sidebar >> label:Alerts")).toBe(true);
+  expect(app.count("label:Alerts")).toBe(1);
+  expect(app.shows("label:Hide sidebar")).toBe(false);
+  expect(app.shows("label:Show sidebar")).toBe(false);
 });
 
 test("desktop Overview and Agents keep one scoped navigation above the tab menu", async () => {
