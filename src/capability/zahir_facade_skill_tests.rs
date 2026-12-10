@@ -130,8 +130,7 @@ fn skill_catalog_diagnostics_do_not_start_a_cold_provider() {
     let mut transitions = provider.subscribe_changes();
     facade.register_skills_provider(provider.clone()).unwrap();
     let visibility = VisibilityScope::default();
-    let scope = describe_scope(&visibility);
-    let capabilities = facade.describe(scope.clone()).capabilities;
+    let capabilities = facade.describe(describe_scope(&visibility)).capabilities;
     assert_eq!(capabilities.len(), 1);
     let catalog = &capabilities[0];
     assert_eq!(catalog.id, skill_catalog_id());
@@ -147,10 +146,6 @@ fn skill_catalog_diagnostics_do_not_start_a_cold_provider() {
     assert_eq!(
         facade.activate(reference(catalog)),
         Err(ActivationError::Rejected)
-    );
-    assert_eq!(
-        facade.project(TransportTarget::AcpJson, scope).capabilities,
-        vec![catalog.id.clone()]
     );
     assert_eq!(provider.snapshot(), (ProviderState::Cold, 0));
     assert!(matches!(transitions.try_recv(), Err(TryRecvError::Empty)));

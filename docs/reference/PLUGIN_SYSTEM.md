@@ -290,9 +290,9 @@ Reload/unmount 继续使用既有 generation、identity 和 binding fences。sta
 
 `ensure_loaded()` 与显式 enable/reload/control 操作仍是 activation boundary，继续使用既有 owner、generation、admission、disposer 和 `ToolHandlerRegistry` publication 路径；projection、snapshot 或新 registry 都不是 activation authority。本 Stage H 只覆盖 ExtensionManager 管理的 tool-only WASM；channel、PTY、memory、MCP 与其他 provider kind 仍 deferred，也不声明 RSS、thread、engine/JIT、executable page 或 OS mapping reclamation。
 
-`Current closure (2026-11-03):` discovery still performs no guest read or provider authentication, but it now publishes metadata-only Cold tool declarations in the existing canonical registry. An exact permitted canonical Tool call may activate that retained owner through the existing single-flight path; it rebinds to the Ready publication before guest execution. Read-side catalog/describe/resolve/project/observer/doctor calls never activate, and transport compatibility remains mounted-only. The dated Stage H paragraphs above are historical boundary evidence where they say that no callable metadata entry exists.
+`Current closure (2026-11-03):` discovery still performs no guest read or provider authentication, but it now publishes metadata-only Cold tool declarations in the existing canonical registry. An exact permitted canonical Tool call may activate that retained owner through the existing single-flight path; it rebinds to the Ready publication before guest execution. Catalog, scoped `describe` and `resolve`, hosted Tool views, observer, and doctor read published provider state, and transport compatibility remains mounted-only. The dated Stage H paragraphs above are historical boundary evidence where they say that no callable metadata entry exists.
 
-`当前闭合（2026-11-03）：` discovery 仍不读取 guest 或认证 provider，但现在会在既有 canonical registry 中发布只含 metadata 的 Cold tool declaration。只有通过权限与 scope 的 exact canonical Tool call 才可能经既有 single-flight 路径激活 retained owner，并在 guest 执行前重新绑定到 Ready publication。catalog/describe/resolve/project/observer/doctor 等读侧永不激活，transport compatibility 仍保持 mounted-only。上方 Stage H 的日期段落属于历史边界证据，其中“没有 callable metadata entry”的表述不代表当前状态。
+`当前闭合（2026-11-03）：` discovery 仍不读取 guest 或认证 provider，但现在会在既有 canonical registry 中发布只含 metadata 的 Cold tool declaration。只有通过权限与 scope 的 exact canonical Tool call 才可能经既有 single-flight 路径激活 retained owner，并在 guest 执行前重新绑定到 Ready publication。catalog、作用域 `describe` 与 `resolve`、实时 Tool 视图、observer、doctor 等读侧读取 Provider 发布状态，transport compatibility 仍保持 mounted-only。上方 Stage H 的日期段落属于历史边界证据，其中“没有 callable metadata entry”的表述不代表当前状态。
 
 Runtime 与 **origin** 是两个轴。origin（`PluginOrigin`）多了一个值：`ClaudeCache`——`~/.claude/plugins/`
 里 Claude Code 已装的插件（读 `installed_plugins.json`，解析到 `cache/<marketplace>/<plugin>/<version>/`）。
@@ -1038,6 +1038,10 @@ R8/R9 的自我改进条款）。给它加 allowlist，要么自动放行模型�
 生命周期通过 `Views::after_transition()` 同步 Hook 和派生贡献。挂载、卸载、实例重载及控制迁移共用 `publish_runtime_transition_views()`，每次只重建一次兼容 Tool 缓存。独立 watcher 更新可通过其现有入口触发刷新。迁移沿既有 `load_guard` 串行，作用域实例由 `PluginInstanceKey` 标识。
 
 `Views::after_transition()` synchronizes Hooks and derived contributions. Mount, unmount, instance reload, and control transitions share `publish_runtime_transition_views()` and perform one compatibility Tool cache rebuild per transition. Independent watcher updates retain their refresh entry point. Transitions serialize under the existing `load_guard`, and `PluginInstanceKey` identifies scoped instances.
+
+符合条件的 WASM Tool 和已批准的 Pi command Tool 由插件实例发布到 `ToolHandlerRegistry`。Agent 与 MCP 从该注册表读取可见 Tool，插件运行时保留实例生命周期和撤销职责。Skill、Hook、MCP 声明等其他贡献使用各自的生产发布入口。 [能力平面](ARCHITECTURE.md#capability-plane) · [插件 Tool 验收](../superpowers/runs/2026-12-09-plugin-capability-convergence.md)
+
+Plugin instances publish eligible WASM Tools and approved Pi command Tools to `ToolHandlerRegistry`. Agent and MCP read the visible Tools from the registry, and the plugin runtime manages its instance lifecycle and withdrawal. Other contributions, including Skills, Hooks, and MCP declarations, use their respective production publishers. [Capability Plane](ARCHITECTURE.md#capability-plane) · [Plugin Tool verification](../superpowers/runs/2026-12-09-plugin-capability-convergence.md)
 
 守卫：G1 census（`registrar/` `service_ops.rs` `src/extension/loader.rs` `src/memory/extensions/` 里产生运行时副作用的
 `pub fn` 必须返回 `Disposer`）· G2 往返（夹具插件覆盖六种效果，`mount` → 六面快照 → `unmount` → 快照 == mount 前）·
