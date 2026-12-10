@@ -224,16 +224,17 @@ function installAlephPanelQa(settings, deliver) {
 
 async function runAlephTitleBandQa(emit) {
   const overviewMarker = '[aria-label="Open Heartbeat"], [aria-label="打开 Heartbeat"]';
-  // These messages are rendered by the corresponding page while its content loads.
+  // NSH can concatenate adjacent labels in innerText, so match the complete
+  // status message without assuming line breaks around it.
   const tabs = [
-    ["chat", "#/chat", ALEPH_CHAT_COMPOSER, /^Loading conversation…$/m],
-    ["overview", "#/dashboard/overview", overviewMarker],
-    ["terminal", "#/terminal", '[aria-label="Terminal"], [aria-label="终端"]', /^(Loading history|正在加载历史记录)…$/m],
-    ["agents", "#/agents", '[aria-label="Agents"], [aria-label="智能体"]', /^(Loading agents|Loading agent details|正在加载智能体(?:详情)?)…$/m],
-    ["sessions", "#/dashboard/sessions", '[aria-label="Search conversations"], [aria-label="搜索对话"]', /^(Loading (?:sessions|teams|team chats)|正在加载(?:会话|群聊))…$/m],
-    ["projects", "#/projects", '[aria-label="Projects"], [aria-label="项目"]', /^(Loading projects|正在加载项目)…$/m],
-    ["teams", "#/teams", '[data-testid="teams-workspace"]', /^(Loading (?:teams|tasks)|正在加载(?:团队|任务))…$/m],
-    ["memory-nebula", "#/memory", '[aria-label="Curated memory"]', /^(Loading (?:graph|curated memory)|正在加载星图)…$/m],
+    ["chat", "#/chat", ALEPH_CHAT_COMPOSER, /(?:Loading (?:conversation|sessions|teams|team chats)|正在加载(?:会话|群聊))…/],
+    ["overview", "#/dashboard/overview", overviewMarker, /(?:checking|正在读取)…/i],
+    ["terminal", "#/terminal", '[aria-label="Terminal"], [aria-label="终端"]', /(?:Loading history|正在加载历史记录)…/],
+    ["agents", "#/agents", '[aria-label="Agents"], [aria-label="智能体"]', /(?:Loading agents|Loading agent details|正在加载智能体(?:详情)?)…/],
+    ["sessions", "#/dashboard/sessions", '[aria-label="Search conversations"], [aria-label="搜索对话"]', /(?:Loading (?:sessions|teams|team chats)|正在加载(?:会话|群聊))…/],
+    ["projects", "#/projects", '[aria-label="Projects"], [aria-label="项目"]', /(?:Loading projects|正在加载项目)…/],
+    ["teams", "#/teams", '[data-testid="teams-workspace"]', /(?:Loading (?:teams|tasks)|正在加载(?:团队|任务))…/],
+    ["memory-nebula", "#/memory", '[aria-label="Curated memory"]', /(?:Loading (?:graph|curated memory)|正在加载星图)…/],
     ["settings", "#/settings", '[aria-label="Settings overview"], [aria-label="设置概览"]', /(?:Checking|正在检查)…/],
   ];
   const height = 40;
