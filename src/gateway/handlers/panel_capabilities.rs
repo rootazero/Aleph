@@ -99,13 +99,6 @@ pub(crate) fn project_projects(result: &mut serde_json::Value) {
     });
 }
 
-pub(crate) fn project_voice(result: &mut serde_json::Value) {
-    use aleph_protocol::panel_voice::VOICE_TAB_ID;
-    project_declaration(result, |snapshot| {
-        with_builtin_shell_tab(snapshot, VOICE_TAB_ID, "Voice", "mic", &[])
-    });
-}
-
 pub(crate) const TERMINAL_PANEL_METHODS: &[&str] = &[
     aleph_protocol::pty::PTY_LIST_METHOD,
     "pty.history",

@@ -16,7 +16,7 @@ use nsh_core::prelude::*;
 use nsh_core::JsonValue;
 use serde_json::json;
 use shared_ui_logic::panel::layout::{
-    layout_storage_key, restore, LayoutRepair, LayoutSlot, PanelLayout,
+    is_retired_tab, layout_storage_key, restore, LayoutRepair, LayoutSlot, PanelLayout,
 };
 use shared_ui_logic::panel::projection::PanelProjection;
 use shared_ui_logic::panel::registry::BUILTIN_NAMESPACE;
@@ -369,7 +369,7 @@ fn is_shell_module(key: &PanelTabKey) -> bool {
         && (key.tab_id == aleph_protocol::memory_graph::NEBULA_TAB_ID
             || matches!(
                 key.tab_id.as_str(),
-                "voice" | "teams" | "agents" | "projects" | "terminal"
+                "teams" | "agents" | "projects" | "terminal"
             )
             || SHELL_MODULES
                 .iter()
@@ -382,6 +382,7 @@ fn is_shell_module(key: &PanelTabKey) -> bool {
 fn with_shell_modules(snapshot: PanelUiCapabilitySnapshot) -> PanelUiCapabilitySnapshot {
     let revision = snapshot.revision;
     let mut declarations = snapshot.declarations;
+    declarations.retain(|declaration| !is_retired_tab(&declaration.descriptor.key));
     for module in &SHELL_MODULES {
         let key = PanelTabKey {
             plugin_id: BUILTIN_NAMESPACE.into(),
@@ -921,13 +922,14 @@ impl PanelModel {
     }
 
     /// The shell's whole view model for one snapshot and one stored layout:
-    /// `{ revision, tabs, slots, layout, stored, repair, projectionError }`.
+    /// `{ revision, projectGeneration, voiceAvailable, tabs, slots, layout, stored, repair, projectionError }`.
     /// `stored` is what the shell writes back to storage.
     pub fn view(snapshot: JsonValue, stored_layout: Option<String>) -> JsonValue {
         let project_generation = snapshot
             .pointer("/project_context/generation")
             .and_then(JsonValue::as_u64)
             .unwrap_or_default();
+        let voice_available = snapshot["voice_available"].as_bool().unwrap_or_default();
         let (projection, projection_error) = project(snapshot);
         let registry = projection.registry();
         let restored = restore(stored_layout.as_deref(), &registry);
@@ -973,6 +975,7 @@ impl PanelModel {
         json!({
             "revision": registry.source_revision(),
             "projectGeneration": project_generation,
+            "voiceAvailable": projection_error.is_none() && voice_available,
             "tabs": tabs,
             "slots": slots,
             "layout": layout_json(&restored.layout),
@@ -1459,18 +1462,20 @@ mod tests {
     }
 
     #[test]
-    fn voice_projects_as_tsx_only_from_a_live_core_declaration() {
-        let live_voice = |view: &JsonValue| {
-            view["slots"].as_array().unwrap().iter().any(|slot| {
-                slot["key"] == "aleph:voice" && slot["state"] == "live" && slot["renderer"] == "tsx"
-            })
-        };
+    fn retired_voice_tab_is_removed_without_losing_core_availability() {
         let blank = PanelModel::view(JsonValue::Null, None);
-        assert!(!blank["tabs"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|tab| tab["key"] == "aleph:voice"));
+        assert_eq!(blank["voiceAvailable"], false);
+
+        let stored = json!({
+            "version": 1,
+            "order": [
+                { "plugin_id": "aleph", "tab_id": "voice" },
+                { "plugin_id": "aleph", "tab_id": "chat" },
+                { "plugin_id": "community.fixture", "tab_id": "voice" }
+            ],
+            "hidden": [{ "plugin_id": "aleph", "tab_id": "voice" }],
+            "active": { "plugin_id": "aleph", "tab_id": "voice" }
+        });
         let mut snapshot = community(3);
         let declaration = &mut snapshot["declarations"][0];
         declaration["origin"] = json!("builtin");
@@ -1479,9 +1484,36 @@ mod tests {
         declaration["descriptor"]["key"] = json!({ "plugin_id": "aleph", "tab_id": "voice" });
         declaration["descriptor"]["entry"] = json!("shell/voice");
         declaration["descriptor"]["trust"] = json!("verified");
-        assert!(live_voice(&PanelModel::view(snapshot.clone(), None)));
-        snapshot["declarations"][0]["descriptor"]["status"] = json!("disabled");
-        assert!(!live_voice(&PanelModel::view(snapshot, None)));
+        assert_eq!(
+            PanelModel::view(snapshot.clone(), None)["voiceAvailable"],
+            false
+        );
+
+        snapshot["voice_available"] = json!(true);
+        let view = PanelModel::view(snapshot, Some(stored.to_string()));
+        assert_eq!(view["voiceAvailable"], true);
+        assert_eq!(view["layout"]["active"], "aleph:chat");
+        let persisted: PanelLayout =
+            serde_json::from_str(view["stored"].as_str().unwrap()).unwrap();
+        assert!(!persisted
+            .order
+            .iter()
+            .chain(&persisted.hidden)
+            .any(is_retired_tab));
+        for list in [&view["slots"], &view["tabs"]] {
+            assert!(!list
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["key"] == "aleph:voice"));
+        }
+        assert!(view["slots"].as_array().unwrap().iter().any(|slot| {
+            slot["key"] == "community.fixture:voice" && slot["state"] == "unavailable"
+        }));
+        assert_eq!(
+            PanelModel::view(json!({ "voice_available": true }), None)["voiceAvailable"],
+            false
+        );
     }
 
     #[test]

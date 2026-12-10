@@ -1518,7 +1518,7 @@ impl HandlerRegistry {
             ) {
                 panel_capabilities::project_agents(result);
             }
-            if voice_events_live
+            let voice_available = voice_events_live
                 && self
                     .voice
                     .as_ref()
@@ -1531,9 +1531,9 @@ impl HandlerRegistry {
                     "chat.abort",
                 ]
                 .into_iter()
-                .all(|method| self.has_method(method))
-            {
-                panel_capabilities::project_voice(result);
+                .all(|method| self.has_method(method));
+            if let Some(fields) = result.as_object_mut() {
+                fields.insert("voice_available".into(), serde_json::json!(voice_available));
             }
         }
         response

@@ -1548,7 +1548,7 @@ export function Chat(props: {
     }
   };
   effect(() => {
-    if (voiceHold() && !props.voiceAvailable()) closeVoice();
+    if (voiceOpen() && !props.voiceAvailable()) closeVoice();
     if (fullscreen() || workspaceOpen() || thoughtTarget() || team()) {
       closeVoice();
       conversationActionsOpen.set(false);
@@ -2210,7 +2210,7 @@ export function Chat(props: {
             <View class="flex-row items-end gap-2">
               <View class="min-w-0 flex-1 flex-row flex-wrap items-center gap-1.5">
                 {attach()}
-                {voice()}
+                <If when={props.voiceAvailable()}>{voice}</If>
                 {companion()}
                 {pickWorkingDirectory()}
                 {pickModel()}
