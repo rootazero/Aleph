@@ -42,8 +42,18 @@ function fixture(flush = true, routerDelay = 0, inputDelay = 0, originDrift = fa
   const area = {...input, clientHeight: 100, clientWidth: 100, scrollTop: 0, scrollHeight: 100};
   const main = {
     ...input,
-    innerText: '',
-    querySelectorAll: selector => selector === '*' ? [area] : [composer(selector),
+    labels: [],
+    get innerText() { return this.labels.map(label => label.textContent).join(''); },
+    setTextLabels(...labels) {
+      this.labels = labels.map(label => {
+        const texts = Array.isArray(label) ? label : [label];
+        const wrapper = {...input, textContent: texts.join(' ')};
+        wrapper.runs = texts.map(textContent => ({...input, parentElement: wrapper, textContent}));
+        return wrapper;
+      });
+    },
+    querySelectorAll: selector => selector === '.nsh-run' ? main.labels.flatMap(label => label.runs)
+      : selector === '*' ? [area] : [composer(selector),
       overviewVisible && selector.includes('[aria-label="Open Heartbeat"]') ? input : null,
       sessionsVisible && selector.includes('[aria-label="Search conversations"]') ? input : null,
       page.mainMarker?.(selector, location.hash) ? input : null,
@@ -198,14 +208,14 @@ test('title band samples wait for loading to finish and scrollMax to stabilize',
   const samples = () => events.filter(event => event.kind === 'title-band-sample');
   window.addEventListener('popstate', () => panel.renderChat('Message'));
   panel.renderDashboard();
-  main.innerText = 'New conversationLoading conversation…Message';
+  main.setTextLabels('New conversation', 'Loading conversation…', 'Message');
   timers.shift()();
   await tick();
   for (let frame = 0; frame < 4 && callbacks.length; frame++) await draw();
 
   assert.equal(samples().length, 0, 'do not sample a page that is still loading');
 
-  main.innerText = 'Conversation ready';
+  main.setTextLabels('Conversation ready');
   area.scrollHeight = 110;
   await draw();
   area.scrollHeight = 130;
@@ -216,14 +226,14 @@ test('title band samples wait for loading to finish and scrollMax to stabilize',
   assert.equal(samples()[0].payload.scrollMax, 30);
   assert.equal(samples()[0].payload.viewportHeight, 800);
 
-  main.innerText = 'Sessions刷新团队群聊正在加载会话…New conversation';
+  main.setTextLabels('Sessions', '刷新', '团队群聊', '正在加载会话…', 'New conversation');
   area.scrollHeight = 100;
   timers.shift()();
   await tick();
   for (let frame = 0; frame < 4 && callbacks.length; frame++) await draw();
 
   assert.equal(samples().length, 1, 'wait again before the middle sample');
-  main.innerText = 'Conversation ready';
+  main.setTextLabels('Conversation ready');
   area.scrollHeight = 140;
   for (let frame = 0; frame < 5 && samples().length === 1; frame++) await draw();
   assert.equal(samples()[1].payload.position, 'middle');
@@ -238,7 +248,7 @@ async function drawSettlingFrames(callbacks) {
   }
 }
 
-test('title band waits for Overview scheduled activity after metrics load', async () => {
+test('title band waits for Overview status labels and samples a loaded job with a loading phrase in its name', async () => {
   const panel = fixture(true, 0, 0, false, 'qa:title-band:v1', {sampleLayout: true});
   const {window, events, timers, callbacks, main, location} = panel;
   const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -246,10 +256,10 @@ test('title band waits for Overview scheduled activity after metrics load', asyn
   window.addEventListener('popstate', () => {
     if (location.hash === '#/dashboard/overview') {
       panel.renderDashboard();
-      main.innerText = 'GatewayChecking…Open Heartbeat';
+      main.setTextLabels('Gateway', 'Checking…', 'Open Heartbeat');
     } else {
       panel.renderChat('Message');
-      main.innerText = 'Conversation ready';
+      main.setTextLabels('Conversation ready');
     }
   });
   panel.renderDashboard();
@@ -265,20 +275,20 @@ test('title band waits for Overview scheduled activity after metrics load', asyn
 
   assert.equal(location.hash, '#/dashboard/overview');
   for (const status of ['Checking…', 'Loading scheduled activity…', '正在加载定时任务活动…',
-    'Loading run history…', '正在加载运行历史…']) {
-    main.innerText = `Gateway${status}Open Heartbeat`;
+    ['Loading run', 'history…'], '正在加载运行历史…']) {
+    main.setTextLabels('Gateway', status, 'Open Heartbeat');
     await drawSettlingFrames(callbacks);
     assert.equal(samples().length, 4, `wait while Overview shows ${status}`);
   }
 
-  main.innerText = 'GatewayScheduled activityNo recent scheduled activityOpen Heartbeat';
+  main.setTextLabels('Gateway', 'Scheduled activity', ['Loading run history…', 'audit'], 'Open Heartbeat');
   await drawSettlingFrames(callbacks);
-  assert.equal(samples().length, 5);
+  assert.equal(samples().length, 5, 'sample Overview when the loading phrase is part of a job name');
   assert.equal(samples().at(-1).payload.tab, 'overview');
   assert.equal(samples().at(-1).payload.position, 'rest');
 });
 
-test('title band waits for Agent settings after agent details load', async () => {
+test('title band waits for Agents status labels and samples a loaded agent with a loading phrase in its name', async () => {
   const panel = fixture(true, 0, 0, false, 'qa:title-band:v1', {
     sampleLayout: true,
     mainMarker: (selector, hash) => hash === '#/terminal' && selector.includes('[aria-label="Terminal"]')
@@ -290,7 +300,7 @@ test('title band waits for Agent settings after agent details load', async () =>
   window.addEventListener('popstate', () => {
     if (location.hash === '#/chat') panel.renderChat('Message');
     if (location.hash === '#/dashboard/overview') panel.renderDashboard();
-    main.innerText = '';
+    main.setTextLabels();
   });
   panel.renderDashboard();
   timers.shift()();
@@ -309,14 +319,14 @@ test('title band waits for Agent settings after agent details load', async () =>
   assert.equal(location.hash, '#/agents');
   for (const status of ['Loading agent details…', 'Loading configured models…', '正在加载已配置模型…',
     'Loading users…', '正在加载用户…']) {
-    main.innerText = `Agents${status}Model Configuration`;
+    main.setTextLabels('Agents', status, 'Model Configuration');
     await drawSettlingFrames(callbacks);
     assert.equal(samples().length, 12, `wait while Agents shows ${status}`);
   }
 
-  main.innerText = 'AgentsModel Configuration';
+  main.setTextLabels('Agents', 'Loading users… demo', 'Model Configuration');
   await drawSettlingFrames(callbacks);
-  assert.equal(samples().length, 13);
+  assert.equal(samples().length, 13, 'sample Agents when the loading phrase is part of an agent name');
   assert.equal(samples().at(-1).payload.tab, 'agents');
 });
 
@@ -326,7 +336,7 @@ test('title band reports incomplete when the layout never settles even without f
   const tick = () => new Promise(resolve => setImmediate(resolve));
   window.addEventListener('popstate', () => panel.renderChat('Message'));
   panel.renderDashboard();
-  main.innerText = 'Loading conversation…';
+  main.setTextLabels('Loading conversation…');
   timers.shift()();
   await tick();
 
