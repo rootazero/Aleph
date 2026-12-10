@@ -37,6 +37,12 @@ use std::rc::Rc;
 use std::sync::Mutex;
 use std::time::Instant;
 
+// Caption buttons (up to about 138 points on Windows and 136 on Linux), both
+// Panel clusters, and their gaps need about 250 points. A 320-point window
+// leaves room for one more title band button.
+const MIN_WINDOW_WIDTH: f32 = 320.0;
+const MIN_WINDOW_HEIGHT: f32 = 240.0;
+
 // This single-window debug trace is not a Chat or Artifacts projection.
 static LAST_QA_EVENT: Mutex<Option<serde_json::Value>> = Mutex::new(None);
 
@@ -77,6 +83,7 @@ pub fn App() -> impl IntoElement {
     if crate::panel_surface::registered() && launch.qa.is_none() {
         attributes.title_bar = Some(crate::panel_surface::title_bar());
     }
+    attributes.min_size = Some(Some(Size::new(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT))));
     // Route the close button through hide so the mounted Panel keeps its session.
     attributes.close_on_press = Some(false);
     app_window()

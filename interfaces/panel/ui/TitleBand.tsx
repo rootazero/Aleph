@@ -7,8 +7,7 @@ export function PanelTitleBand(props: { left: JSX.Element; right: JSX.Element })
   const width = signal(0);
   const leftWidth = signal(0);
   const rightWidth = signal(0);
-  const layout = () => bandLayout(windowChrome(), width(), { left: leftWidth(), right: rightWidth() });
-  const overlaps = () => layout().left + leftWidth() > width() - layout().right - rightWidth();
+  const layout = computed(() => bandLayout(windowChrome(), width(), { left: leftWidth(), right: rightWidth() }));
   const leftTarget = computed(() => layout().left);
   const rightTarget = computed(() => -layout().right);
   const left = createAnimatedValue(leftTarget());
@@ -26,12 +25,13 @@ export function PanelTitleBand(props: { left: JSX.Element; right: JSX.Element })
       onLayout={({ bounds }) => width.set(bounds.size.width)}
       desktop={{ windowDrag: layout().draggable }}>
       <View class="absolute bottom-0 left-0 top-0 flex-row items-center"
-        onLayout={({ bounds }) => leftWidth.set(bounds.size.width)} style={{ transform: [{ translateX: left }] }}>
+        onLayout={({ bounds }) => leftWidth.set(bounds.size.width)}
+        style={{ transform: [{ translateX: left }], pointerEvents: "box-none", zIndex: layout().leftOnTop ? 1 : undefined }}>
         {props.left}
       </View>
       <View class="absolute bottom-0 right-0 top-0 flex-row items-center"
         onLayout={({ bounds }) => rightWidth.set(bounds.size.width)}
-        style={{ transform: [{ translateX: right }], zIndex: overlaps() ? 1 : undefined }}>
+        style={{ transform: [{ translateX: right }], pointerEvents: "box-none" }}>
         {props.right}
       </View>
     </View>

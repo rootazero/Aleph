@@ -19,11 +19,14 @@ export function parseWindowChrome(value: unknown): WindowChrome | null {
   return chromePoints(top) && chromePoints(left) && chromePoints(right) ? { top, left, right } : null;
 }
 
-export function bandLayout(chrome: WindowChrome, _width: number, _clusters: { left: number; right: number }): {
-  left: number; right: number; draggable: boolean;
+export function bandLayout(chrome: WindowChrome, width: number, clusters: { left: number; right: number }): {
+  left: number; right: number; draggable: boolean; leftOnTop: boolean;
 } {
-  // The left cluster stays at its minimum safe inset even if the right cluster overlaps it.
-  return { left: chrome.left + BAND_EDGE_GAP, right: chrome.right + BAND_EDGE_GAP, draggable: chrome.top > 0 };
+  const left = chrome.left + BAND_EDGE_GAP;
+  const right = chrome.right + BAND_EDGE_GAP;
+  // Keep the sidebar toggle reachable if the host allows the clusters to overlap.
+  const leftOnTop = left + clusters.left > width - right - clusters.right;
+  return { left, right, draggable: chrome.top > 0, leftOnTop };
 }
 
 const chromeState = signal<WindowChrome>(ZERO_CHROME);
