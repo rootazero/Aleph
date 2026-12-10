@@ -216,6 +216,7 @@ class TitleBandCapture:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--gateway", type=Path, default=Path("target/debug/aleph-server"))
+    parser.add_argument("--panel-web-dir", type=Path, help="Serve this packaged Panel from the isolated Gateway")
     parser.add_argument("--shell", type=Path, default=Path("target/debug/aleph-nsh-shell"))
     parser.add_argument("--output", type=Path, required=True, help="Dedicated directory for screenshots and JSON evidence")
     parser.add_argument("--timeout", type=float, default=220)
@@ -244,7 +245,9 @@ def main():
             data = root / "data"
             home.mkdir()
             data.mkdir()
-            with isolated_gateway(gateway_binary, output / "gateway", fixture=gateway_fixture) as receipt:
+            panel_web_dir = args.panel_web_dir.resolve() if args.panel_web_dir is not None else None
+            with isolated_gateway(gateway_binary, output / "gateway", fixture=gateway_fixture,
+                                  panel_web_dir=panel_web_dir) as receipt:
                 gateway = json.loads(receipt.read_text())
                 run_id, nonce = uuid.uuid4().hex, os.urandom(32).hex()
                 env = {

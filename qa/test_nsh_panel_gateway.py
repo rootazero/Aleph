@@ -9,6 +9,7 @@ import base64
 import secrets
 import tempfile
 import threading
+import tomllib
 import unittest
 
 import nsh_panel_gateway as gateway
@@ -16,6 +17,24 @@ from test_nsh_panel_gateway_exit import write_server
 
 
 class ServedArtifactTests(unittest.TestCase):
+    def test_isolated_gateway_configures_only_the_requested_panel_directory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            binary = root / "http-gateway"
+            write_server(binary)
+            panel_dir = root / '分支 "Panel"'
+            for configured in (None, panel_dir):
+                with self.subTest(configured=configured):
+                    options = {} if configured is None else {"panel_web_dir": configured}
+                    fixture = {}
+                    with gateway.isolated_gateway(binary, root / "out", fixture=fixture, **options):
+                        config = (fixture["root"] / "aleph" / "config.toml").read_text(encoding="utf-8")
+                        gateway_config = tomllib.loads(config)["gateway"]
+                        if configured is None:
+                            self.assertNotIn("panel_web_dir", gateway_config)
+                        else:
+                            self.assertEqual(gateway_config["panel_web_dir"], str(configured))
+
     def test_isolated_gateway_exposes_pairing_environment_only_to_caller(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

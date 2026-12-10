@@ -147,8 +147,9 @@ def panel_assets_unchanged(url, before):
     return comparable(capture_panel_assets(url)) == comparable(before)
 
 
-def panel_fixture_config(port, provider_port, *, mid_turn_steering=True, ping_interval_secs=None):
+def panel_fixture_config(port, provider_port, *, mid_turn_steering=True, ping_interval_secs=None, panel_web_dir=None):
     ping_interval = "" if ping_interval_secs is None else f"ping_interval_secs = {ping_interval_secs}\n"
+    panel_dir = "" if panel_web_dir is None else f"panel_web_dir = {json.dumps(str(panel_web_dir), ensure_ascii=False)}\n"
     return f'''[execution]
 mid_turn_steering = {str(mid_turn_steering).lower()}
 [general]
@@ -164,7 +165,7 @@ timeout_seconds = 30
 [gateway]
 host = "127.0.0.1"
 port = {port}
-{ping_interval}[agents]
+{ping_interval}{panel_dir}[agents]
 [[agents.list]]
 id = "main"
 default = true
@@ -194,7 +195,7 @@ enabled = false
 
 
 @contextmanager
-def isolated_gateway(binary, output, *, mid_turn_steering=True, fixture=None):
+def isolated_gateway(binary, output, *, mid_turn_steering=True, fixture=None, panel_web_dir=None):
     from nsh_panel_launcher import file_sha256
 
     output.mkdir(parents=True, exist_ok=True)
@@ -214,7 +215,8 @@ def isolated_gateway(binary, output, *, mid_turn_steering=True, fixture=None):
         if 18790 in (port, provider_port):
             raise RuntimeError("fixture_must_not_use_default_gateway_port")
         (aleph / "config.toml").write_text(
-            panel_fixture_config(port, provider_port, mid_turn_steering=mid_turn_steering)
+            panel_fixture_config(port, provider_port, mid_turn_steering=mid_turn_steering, panel_web_dir=panel_web_dir),
+            encoding="utf-8",
         )
         try:
             commands = [
