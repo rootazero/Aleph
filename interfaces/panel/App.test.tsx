@@ -7177,7 +7177,7 @@ test("An inline project conversation retains the project and sends to the claime
   let persistedMode: string | null = null;
   let visible = true;
   const { handlers } = chatGateway({
-    "panel.capabilities.snapshot": () => ({ ...nebulaSnapshot([tab]), voice_available: true }),
+    "panel.capabilities.snapshot": () => nebulaSnapshot([tab]),
     "projects.list": () => ({ projects: [project] }),
     "projects.get": () => visible ? { project } : new FixtureRefusal("Project unavailable", -32009),
     "projects.room_session": () => ({ id: project.id, session_key: key }),
@@ -7196,6 +7196,13 @@ test("An inline project conversation retains the project and sends to the claime
   await app.waitFor("label:Message");
   await app.waitFor("Release project");
   expect(app.count("label:Voice conversation")).toBe(1);
+  await app.press("label:Voice conversation");
+  const hint = "Turn on Voice in Settings → Execution.";
+  await app.waitFor(hint);
+  const hintFrame = app.layout(hint)!;
+  expect(hintFrame.x).toBeGreaterThanOrEqual(0);
+  expect(hintFrame.x + hintFrame.width).toBeLessThanOrEqual(390);
+  await app.keyboard.press("escape");
   expect(app.shows("All projects")).toBe(true);
   expect(app.shows("New conversation")).toBe(false);
   await app.type("label:Message", "Draft in the room");
