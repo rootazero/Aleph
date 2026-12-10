@@ -24,11 +24,25 @@ function fixture(flush = true, routerDelay = 0, inputDelay = 0, originDrift = fa
     dispatchEvent(event) { [...listeners].sort((a, b) => Number(b.capture) - Number(a.capture)).filter(item => item.kind === event.type).forEach(item => item.callback(event)); },
   };
   const location = {protocol: 'http:', hostname: '127.0.0.1', pathname: '/'};
+  let composerLabel = message === 'qa:title-band:v1' ? null : 'Message';
+  const composer = selector => location.pathname === '/' && composerLabel &&
+    selector.split(', ').includes(`textarea[aria-label="${composerLabel}"]`) ? input : null;
+  input.closest = () => null;
+  const sidebarButton = {...input, getAttribute: name => name === 'aria-label' ? 'Hide sidebar' : 'true'};
+  const main = {querySelectorAll: selector => [composer(selector)].filter(Boolean)};
   const context = {window, location, history: {
     back() { location.pathname = '/'; window.dispatchEvent({type: 'popstate'}); },
     pushState(_state, _title, path) { location.pathname = path; },
   },
-    document: {querySelector: selector => selector === '.chat-scroll-fade' ? {textContent: 'applied transcript'} : selector === '.aleph-composer textarea' && location.pathname === '/' ? input : null, querySelectorAll: () => []}, HTMLTextAreaElement: Textarea,
+    document: {
+      querySelector: selector => {
+        if (selector === '.chat-scroll-fade') return {textContent: 'applied transcript'};
+        if (selector === 'main, [role="main"]') return main;
+        return composer(selector);
+      },
+      querySelectorAll: selector => composerLabel && selector === '[aria-label]' ? [sidebarButton] : [],
+    },
+    HTMLTextAreaElement: Textarea, getComputedStyle: () => ({visibility: 'visible'}),
     performance: {now: () => clock, get timeOrigin() { return 1000000 + (originDrift ? originReads++ : 0); }},
     requestAnimationFrame: fn => callbacks.push(fn), setTimeout: fn => timers.push(fn),
     Event: class { constructor(type) { this.type = type; } }, PopStateEvent: class { constructor(type) { this.type = type; } }, KeyboardEvent: class {}, deliver: event => events.push(event)};
@@ -36,7 +50,8 @@ function fixture(flush = true, routerDelay = 0, inputDelay = 0, originDrift = fa
     `\ninstallAlephPanelQa({nonce:"n",qa_run_id:"qa",message:${JSON.stringify(message)}},deliver);`, context);
   window.addEventListener('popstate', () => { if (location.pathname === '/') { clock += routerDelay; events.push({kind: 'route-work'}); } });
   if (flush) while (callbacks.length) callbacks.shift()();
-  return {window, events, callbacks, timers, location, advance: amount => { clock += amount; }};
+  return {window, events, callbacks, timers, location, advance: amount => { clock += amount; },
+    renderChat: label => { composerLabel = label; }};
 }
 
 test('title band mode preserves the socket and emits only scoped QA markers', async () => {
@@ -51,6 +66,17 @@ test('title band mode preserves the socket and emits only scoped QA markers', as
   assert.deepEqual(events.map(event => event.kind), ['title-band-ready', 'title-band-error', 'close-requested']);
   assert.match(events[1].payload.message, /mounted Chat panel/);
 });
+
+for (const label of ['Message', '消息']) {
+  test(`title band mode detects the mounted ${label} composer`, async () => {
+    const {events, timers, renderChat} = fixture(true, 0, 0, false, 'qa:title-band:v1');
+    assert.deepEqual(events.map(event => event.kind), ['title-band-ready']);
+    renderChat(label);
+    timers.shift()();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(events.map(event => event.kind), ['title-band-ready', 'title-band-mounted']);
+  });
+}
 
 test('one document retains its captured origin when the WebKit getter drifts', () => {
   const {window, events} = fixture(true, 0, 0, true);

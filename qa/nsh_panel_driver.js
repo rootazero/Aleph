@@ -1,4 +1,6 @@
 /* Debug QA observer shared by both native hosts. It never supplies RPC results. */
+const ALEPH_CHAT_COMPOSER = 'textarea[aria-label="Message"], textarea[aria-label="消息"]';
+
 function installAlephPanelQa(settings, deliver) {
   "use strict";
   if (location.protocol !== "http:" || location.hostname !== "127.0.0.1") return;
@@ -39,7 +41,7 @@ function installAlephPanelQa(settings, deliver) {
     reconnectRequestEpoch = null;
   };
   setTimeout(() => emit("qa-diagnostic", {path: location.pathname, ready: document.readyState,
-    body: document.body?.innerText?.slice(0, 1200), composer: !!document.querySelector(".aleph-composer textarea"),
+    body: document.body?.innerText?.slice(0, 1200), composer: !!document.querySelector(ALEPH_CHAT_COMPOSER),
     artifacts: !!document.querySelector('[data-testid="workspace-tab-artifacts"]')}), 15000);
   const nextFrame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   function projection() {
@@ -170,7 +172,7 @@ function installAlephPanelQa(settings, deliver) {
   }
   window.WebSocket = ObservedSocket;
   function rendered() {
-    const input = document.querySelector(".aleph-composer textarea");
+    const input = document.querySelector(ALEPH_CHAT_COMPOSER);
     if (!input || !input.getClientRects().length) { requestAnimationFrame(rendered); return; }
     requestAnimationFrame(() => {
       emit("rendered");
@@ -180,7 +182,7 @@ function installAlephPanelQa(settings, deliver) {
       history.pushState(null, "", "/dashboard");
       window.dispatchEvent(new PopStateEvent("popstate", {state: null}));
       const returnToChat = () => {
-        if (location.pathname !== "/dashboard" || document.querySelector(".aleph-composer textarea")?.getClientRects().length) {
+        if (location.pathname !== "/dashboard" || document.querySelector(ALEPH_CHAT_COMPOSER)?.getClientRects().length) {
           requestAnimationFrame(returnToChat); return;
         }
         requestAnimationFrame(() => {
@@ -189,7 +191,7 @@ function installAlephPanelQa(settings, deliver) {
             window.removeEventListener("popstate", returned, true);
             emit("route-requested", {from: "/dashboard", to: original});
             const awaitChat = () => {
-              const composer = document.querySelector(".aleph-composer textarea");
+              const composer = document.querySelector(ALEPH_CHAT_COMPOSER);
               if (!composer?.getClientRects().length) { requestAnimationFrame(awaitChat); return; }
               requestAnimationFrame(() => {
               emit("route-ready", {from: "/dashboard", via: "/dashboard", to: location.pathname});
@@ -222,7 +224,7 @@ function installAlephPanelQa(settings, deliver) {
 
 async function runAlephTitleBandQa(emit) {
   const tabs = [
-    ["chat", "#/chat", '.aleph-composer textarea'],
+    ["chat", "#/chat", ALEPH_CHAT_COMPOSER],
     ["overview", "#/dashboard/overview", '[aria-label="Open Heartbeat"], [aria-label="打开 Heartbeat"]'],
     ["terminal", "#/terminal", '[aria-label="Terminal"], [aria-label="终端"]'],
     ["agents", "#/agents", '[aria-label="Agents"], [aria-label="智能体"]'],
@@ -319,7 +321,7 @@ async function runAlephTitleBandQa(emit) {
       overlap: overlap.map(describe), sidebarExpanded: isExpanded(button), scheme: getComputedStyle(document.documentElement).colorScheme};
   }
   emit("title-band-ready");
-  const mounted = () => document.querySelector('.aleph-composer textarea') && sidebarButton();
+  const mounted = () => pageMarker(ALEPH_CHAT_COMPOSER) && sidebarButton();
   const pairing = () => document.querySelector('input[placeholder="Pairing ticket or device token"], input[placeholder="aleph-bt-… or aleph-…"]');
   await waitFor(() => mounted() || pairing(), "mounted Chat panel or pairing form");
   if (!mounted()) emit("title-band-pairing");
