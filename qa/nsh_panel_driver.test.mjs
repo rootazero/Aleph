@@ -46,6 +46,7 @@ function fixture(flush = true, routerDelay = 0, inputDelay = 0, originDrift = fa
     querySelectorAll: selector => selector === '*' ? [area] : [composer(selector),
       overviewVisible && selector.includes('[aria-label="Open Heartbeat"]') ? input : null,
       sessionsVisible && selector.includes('[aria-label="Search conversations"]') ? input : null,
+      page.mainMarker?.(selector, location.hash) ? input : null,
     ].filter(Boolean),
   };
   const alerts = {...input, get disabled() { return !connected; },
@@ -230,17 +231,18 @@ test('title band samples wait for loading to finish and scrollMax to stabilize',
   assert.equal(samples()[1].payload.scrollMax, 40);
 });
 
+async function drawSettlingFrames(callbacks) {
+  for (let frame = 0; frame < 4 && callbacks.length; frame++) {
+    callbacks.shift()();
+    await new Promise(resolve => setImmediate(resolve));
+  }
+}
+
 test('title band waits for Overview scheduled activity after metrics load', async () => {
   const panel = fixture(true, 0, 0, false, 'qa:title-band:v1', {sampleLayout: true});
   const {window, events, timers, callbacks, main, location} = panel;
   const tick = () => new Promise(resolve => setImmediate(resolve));
   const samples = () => events.filter(event => event.kind === 'title-band-sample');
-  const drawSettlingFrames = async () => {
-    for (let frame = 0; frame < 4 && callbacks.length; frame++) {
-      callbacks.shift()();
-      await tick();
-    }
-  };
   window.addEventListener('popstate', () => {
     if (location.hash === '#/dashboard/overview') {
       panel.renderDashboard();
@@ -254,7 +256,7 @@ test('title band waits for Overview scheduled activity after metrics load', asyn
   timers.shift()();
   await tick();
   for (let sample = 1; sample <= 4; sample++) {
-    await drawSettlingFrames();
+    await drawSettlingFrames(callbacks);
     assert.equal(samples().length, sample);
     assert.equal(samples().at(-1).payload.tab, 'chat');
     timers.shift()();
@@ -265,15 +267,57 @@ test('title band waits for Overview scheduled activity after metrics load', asyn
   for (const status of ['Checking…', 'Loading scheduled activity…', '正在加载定时任务活动…',
     'Loading run history…', '正在加载运行历史…']) {
     main.innerText = `Gateway${status}Open Heartbeat`;
-    await drawSettlingFrames();
+    await drawSettlingFrames(callbacks);
     assert.equal(samples().length, 4, `wait while Overview shows ${status}`);
   }
 
   main.innerText = 'GatewayScheduled activityNo recent scheduled activityOpen Heartbeat';
-  await drawSettlingFrames();
+  await drawSettlingFrames(callbacks);
   assert.equal(samples().length, 5);
   assert.equal(samples().at(-1).payload.tab, 'overview');
   assert.equal(samples().at(-1).payload.position, 'rest');
+});
+
+test('title band waits for Agent settings after agent details load', async () => {
+  const panel = fixture(true, 0, 0, false, 'qa:title-band:v1', {
+    sampleLayout: true,
+    mainMarker: (selector, hash) => hash === '#/terminal' && selector.includes('[aria-label="Terminal"]')
+      || hash === '#/agents' && selector.includes('[aria-label="Agents"]'),
+  });
+  const {window, events, timers, callbacks, main, location} = panel;
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  const samples = () => events.filter(event => event.kind === 'title-band-sample');
+  window.addEventListener('popstate', () => {
+    if (location.hash === '#/chat') panel.renderChat('Message');
+    if (location.hash === '#/dashboard/overview') panel.renderDashboard();
+    main.innerText = '';
+  });
+  panel.renderDashboard();
+  timers.shift()();
+  await tick();
+  for (const tab of ['chat', 'overview', 'terminal']) {
+    for (let sample = 0; sample < 4; sample++) {
+      const count = samples().length;
+      await drawSettlingFrames(callbacks);
+      assert.equal(samples().length, count + 1);
+      assert.equal(samples().at(-1).payload.tab, tab);
+      timers.shift()();
+      await tick();
+    }
+  }
+
+  assert.equal(location.hash, '#/agents');
+  for (const status of ['Loading agent details…', 'Loading configured models…', '正在加载已配置模型…',
+    'Loading users…', '正在加载用户…']) {
+    main.innerText = `Agents${status}Model Configuration`;
+    await drawSettlingFrames(callbacks);
+    assert.equal(samples().length, 12, `wait while Agents shows ${status}`);
+  }
+
+  main.innerText = 'AgentsModel Configuration';
+  await drawSettlingFrames(callbacks);
+  assert.equal(samples().length, 13);
+  assert.equal(samples().at(-1).payload.tab, 'agents');
 });
 
 test('title band reports incomplete when the layout never settles even without frames', async () => {
