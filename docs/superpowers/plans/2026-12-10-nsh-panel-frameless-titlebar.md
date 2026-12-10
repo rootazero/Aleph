@@ -288,6 +288,6 @@ test("parseWindowChrome rejects bad payloads", () => {
 - [ ] **Step 1b: 原生截图**（与 Task 0 Step 1 同法：按[运行记录「原生内容起点」的启动步骤](../runs/2026-12-10-nsh-panel-frameless.md)（`tsx-panel` 构建、`ALEPH_SHELL_PANEL=tsx`；`just nsh-dev` 不挂载原生 Panel）启动，再用 `screencapture -l`）：每个页签静止/滚动、全屏、系统浅色 + Panel 深色、系统深色 + Panel 浅色，存入运行记录目录。
 - [ ] **Step 2:** 运行脚本 → 全部通过；人工核对：红绿灯位置与参考截图 `截屏2026-11-27 上午9.51.17.png` 的按钮位置误差 ≤ 2pt；空白处拖动窗口；双击空白处执行系统缩放（若嵌入视图的双击未触发，按设计稿第 8 节由宿主提供调用并补测试）；Review Focus 第 4 条在 macOS 上的行为。
 - [ ] **Step 3:** 测量并填表（与 Task 0 同方法）：每页签首屏可用高度、各区域增删行数（`git diff --stat main...HEAD` 按目录汇总）、三档透明度下滚动帧时间（含/不含边缘薄纱）、首帧时间。
-- [ ] **Step 4:** 全量验证：`just panel-tsx-test`、`cargo test -p aleph-panel-ui --test style_guard`、`cargo test -p aleph-nsh-shell --features tsx-panel`、Task 0 Step 5 的两条交叉检查；`rg -n "aleph.windowTop" --glob '!docs/superpowers/**'` 无结果；`git diff --check`。
+- [ ] **Step 4:** 全量验证：`just panel-tsx-test`、`cargo test -p aleph-panel-ui --test style_guard`、`cargo test -p aleph-nsh-shell --features tsx-panel`、Task 0 Step 5 的两条交叉检查；`rg -n -F "aleph.windowTop" --glob '!docs/superpowers/**'` 无结果（退出码 1）；`git diff --check`。
 - [ ] **Step 5:** 更新文档（中英双语）：FEATURE_LOCATOR 加「顶栏 / Title band」条目指向 `interfaces/panel/ui/TitleBand.tsx`、`ui/titleBandModel.ts`、`desktop/nsh-shell/src/panel_surface.rs`；DESKTOP_SHELL 改写标题栏一节（`aleph.windowChrome`、`aleph.windowScheme`、vendor 补丁及其只能交叉检查的事实）。
 - [ ] **Step 6:** 提交 `docs(panel): measure and document the frameless title band`。
