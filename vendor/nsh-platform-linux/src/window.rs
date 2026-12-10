@@ -1101,6 +1101,19 @@ fn size_request(
     content.set_size_request(width, height);
 }
 
+/// The desktop's button layout changed: refresh the app's header overrides.
+pub(crate) fn decoration_layout_changed(surface: &Rc<Surface>) {
+    let ids: Vec<NodeId> = surface
+        .windows
+        .borrow()
+        .iter()
+        .filter_map(|(&id, w)| (w.header != Header::System).then_some(id))
+        .collect();
+    for id in ids {
+        update_header(surface, id);
+    }
+}
+
 /// Gives window `id` the header its title bar, frame and buttons ask for,
 /// and the window buttons over a hidden title bar.
 fn update_header(surface: &Rc<Surface>, id: NodeId) {
@@ -1123,7 +1136,7 @@ fn update_header(surface: &Rc<Surface>, id: NodeId) {
     } else {
         Header::System
     };
-    let layout = header_layout(want, system_layout());
+    let layout = system_layout();
     let layout = decoration_layout(
         &layout,
         allowed.minimizable,
@@ -1278,12 +1291,6 @@ fn place_controls(controls: &(gtk::WindowControls, gtk::WindowControls), bar: Ti
     for c in [&controls.0, &controls.1] {
         c.set_visible(!c.is_empty());
         c.set_margin_top(((top - controls_height(c) as f32) / 2.0).round().max(0.0) as i32);
-    }
-}
-
-fn header_layout(want: Header, system: String) -> String {
-    match want {
-        Header::System | Header::Bar | Header::Hidden => system,
     }
 }
 
@@ -2769,14 +2776,45 @@ mod tests {
 
     #[test]
     fn hidden_header_follows_system_layout() {
-        let layout = "close,minimize:";
-        assert_eq!(header_layout(Header::Hidden, layout.to_owned()), layout);
-    }
+        crate::gtk_test::run(|| {
+            let surface = crate::gtk_test::surface();
+            crate::system::watch_environment(&surface);
+            let settings = gtk::Settings::default().expect("GTK settings");
+            let original_layout = settings.property_value("gtk-decoration-layout");
+            settings.set_property("gtk-decoration-layout", "close,minimize:");
 
-    #[test]
-    fn visible_header_follows_system_layout() {
-        let layout = "close,minimize:";
-        assert_eq!(header_layout(Header::Bar, layout.to_owned()), layout);
+            let id = 40;
+            let view = NshView::new(id, nsh_core::ViewKind::View);
+            let mut title_bar = TitleBarOptions::default();
+            title_bar.style = TitleBarStyle::Hidden;
+            let mut open_window = OpenWindow::default();
+            open_window.options.attributes.title_bar = Some(title_bar);
+            open(&surface, &view, &open_window);
+            let window = surface.windows.borrow()[&id].window.clone();
+            show(&surface, id);
+            let reported_area = || {
+                let area = title_bar_area(&surface, id);
+                (surface.windows.borrow()[&id].title_bar == Some(area)).then_some(area)
+            };
+            let follows_initial_layout = crate::gtk_test::wait_until(|| {
+                window.is_mapped()
+                    && reported_area().is_some_and(|area| area.left.0 > 0.0 && area.right.0 == 0.0)
+            });
+
+            settings.set_property("gtk-decoration-layout", ":minimize,maximize,close");
+            let follows_changed_layout = crate::gtk_test::wait_until(|| {
+                reported_area().is_some_and(|area| area.left.0 == 0.0 && area.right.0 > 0.0)
+            });
+
+            let closed = removed(&surface, &view);
+            settings.set_property_from_value("gtk-decoration-layout", &original_layout);
+            assert!(closed);
+            assert!(follows_initial_layout, "the window opens with left buttons");
+            assert!(
+                follows_changed_layout,
+                "the open window moves its buttons to the right"
+            );
+        });
     }
 
     #[test]
