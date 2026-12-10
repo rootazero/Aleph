@@ -105,7 +105,7 @@ if CommandLine.arguments[2] == "pixels" {
                 "crop": [inset, top, cropWidth, bottom - top], "opaquePixels": opaquePixels,
                 "differingPixels": differingPixels,
                 "varied": Double(differingPixels) / Double(opaquePixels) >= minDifferingShare,
-                "fingerprint": "\(cropWidth)x\(bottom - top) \(hasher.finalize())"]
+                "fingerprint": "\(hasher.finalize())"]
     }
     let encoded = try JSONSerialization.data(withJSONObject: measurement)
     print(String(decoding: encoded, as: UTF8.self))
@@ -248,11 +248,28 @@ class TitleBandCapture:
         self.window = None
         self.samples = []
         self.seen = set()
-        self.pixel_fingerprints = {}
+        self.content_measurements = {}
         self.failures = []
         self.readiness_incomplete = None
         self.complete = False
         self.paired = False
+
+    def check_content_pixels(self, key, pixels):
+        if not pixels["varied"]:
+            raise ValueError("insufficient content pixel variation below the title band "
+                             f"({pixels['differingPixels']}/{pixels['opaquePixels']} pixels)")
+        tab, scheme, expanded, position = key
+        other_scheme = "dark" if scheme == "light" else "light"
+        other = self.content_measurements.get((tab, other_scheme, expanded, position))
+        if other is not None:
+            sidebar = "open" if expanded else "closed"
+            pair = f"{tab}/{sidebar}/{position}"
+            if pixels["crop"] != other["crop"]:
+                raise ValueError(f"mismatched light and dark content crops for {pair} "
+                                 f"({other_scheme} {other['crop']}, {scheme} {pixels['crop']})")
+            if pixels["fingerprint"] == other["fingerprint"]:
+                raise ValueError(f"identical light and dark content pixels for {pair}")
+        self.content_measurements[key] = pixels
 
     def event(self, pid, event):
         kind, payload = event["kind"], event["payload"]
@@ -320,15 +337,7 @@ class TitleBandCapture:
             try:
                 pixels = content_pixels(self.helper, pid, screenshot, self.window["height"], payload)
                 sample["contentPixels"] = pixels
-                if not pixels["varied"]:
-                    raise ValueError("insufficient content pixel variation below the title band "
-                                     f"({pixels['differingPixels']}/{pixels['opaquePixels']} pixels)")
-                other_scheme = "dark" if scheme == "light" else "light"
-                other_key = (tab, other_scheme, expanded, position)
-                fingerprint = pixels["fingerprint"]
-                if fingerprint == self.pixel_fingerprints.get(other_key):
-                    raise ValueError(f"identical light and dark content pixels for {tab}/{sidebar}/{position}")
-                self.pixel_fingerprints[key] = fingerprint
+                self.check_content_pixels(key, pixels)
             except ValueError as error:
                 self.failures.append(f"{name}: {error}")
                 status = "fail"
