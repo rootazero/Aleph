@@ -24,6 +24,13 @@ class TitleBandSampleTests(unittest.TestCase):
                 sample_status(self.sample(scrollTop=top))
         self.assertEqual(sample_status(self.sample()), "pass")
 
+    def test_expected_short_middle_requires_scroll_between_endpoints_when_scrollable(self):
+        terminal = self.sample(tab="terminal", hash="#/terminal", renderedTab="terminal")
+        for top in (0, 40):
+            with self.subTest(top=top), self.assertRaisesRegex(ValueError, "did not scroll to the middle"):
+                sample_status(terminal | {"scrollTop": top})
+        self.assertEqual(sample_status(terminal), "pass")
+
     def test_expected_short_middle_is_not_applicable_and_rest_still_passes(self):
         empty_terminal = self.sample(tab="terminal", hash="#/terminal", renderedTab="terminal",
                                      scrollTop=0, scrollMax=0)
