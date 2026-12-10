@@ -82,6 +82,24 @@ class ServedArtifactTests(unittest.TestCase):
             entry["markup"] += "changed outside nonce"
             self.assertFalse(gateway.panel_assets_unchanged(url, before))
 
+    def test_response_nonce_requires_the_effective_script_directive(self):
+        with self.nonce_fixture() as (url, entry):
+            cases = [
+                ("script-src 'self'; img-src 'nonce-NONCE'", False),
+                ("default-src 'nonce-NONCE'; script-src", False),
+                ("script-src 'self'; script-src 'nonce-NONCE'", False),
+                ("default-src 'nonce-NONCE'; img-src 'self'", True),
+                ("default-src 'self'; SCRIPT-SRC 'nonce-NONCE'", True),
+            ]
+            for csp, allowed in cases:
+                with self.subTest(csp=csp):
+                    entry["csp"] = csp
+                    if allowed:
+                        self.assertIsNotNone(gateway.capture_panel_assets(url)["index.html"]["nonce"])
+                    else:
+                        with self.assertRaisesRegex(ValueError, "panel_asset_entry_nonce_csp_mismatch"):
+                            gateway.capture_panel_assets(url)
+
     def test_malformed_or_unbound_response_nonces_fail_closed(self):
         with self.nonce_fixture() as (url, entry):
             original = entry.copy()

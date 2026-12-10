@@ -60,8 +60,15 @@ def panel_entry_digest(raw, csp):
             or len(base64.b64decode(nonce, validate=True)) != 24):
         raise ValueError("panel_asset_entry_nonce_invalid")
     token = f"'nonce-{nonce}'"
-    if token not in re.split(r"[\s;]+", csp):
-        raise ValueError("panel_asset_entry_nonce_csp_mismatch")
+    for policy in csp.split(","):
+        directives = {}
+        for directive in policy.split(";"):
+            fields = re.findall(r"[^ \t\r\n\f]+", directive)
+            if fields:
+                # CSP uses the first occurrence of a directive in each policy.
+                directives.setdefault(fields[0].lower(), fields[1:])
+        if token not in directives.get("script-src", directives.get("default-src", [])):
+            raise ValueError("panel_asset_entry_nonce_csp_mismatch")
     attributes = re.finditer(r'''\s+([^\s=/>]+)(?:\s*=\s*("[^"]*"|'[^']*'|[^\s>]+))?''', source)
     match = next((item for item in attributes if item[1].lower() == "nonce"), None)
     if not match or match[2] != f'"{nonce}"' or raw.count(source.encode()) != 1:

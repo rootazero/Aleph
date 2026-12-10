@@ -384,7 +384,12 @@ class RuntimeBoundaryTests(unittest.TestCase):
                                         "launcher_stderr": str(launcher_stderr),
                                         "launcher_stderr_sha256": launcher.file_sha256(launcher_stderr)})
             self.assertTrue(launcher.verified_capture(document))
-            for key, invalid in [("sha256", "0" * 64), ("nonce", "B" * 32), ("csp", "script-src 'self'")]:
+            for key, invalid in [
+                ("sha256", "0" * 64),
+                ("nonce", "B" * 32),
+                ("csp", "script-src 'self'"),
+                ("csp", f"script-src 'self'; img-src 'nonce-{nonce}'"),
+            ]:
                 with self.subTest(invalid=key):
                     original = entry[key]
                     entry[key] = invalid
