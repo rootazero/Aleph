@@ -3249,6 +3249,32 @@ test("Desktop opens Canvas HTML in the browser without reading the HTML asset", 
   expect(app.count("label:Canvas HTML frame")).toBe(0);
 });
 
+test("Chat workspace restores focus to the opener only for its own view", async () => {
+  const app = await openPanel({ host: { handlers: {
+    ...gateway({ "browser.workspace": () => ({ type: "tabs", tabs: [] }) }),
+    "aleph.connection": () => ({ ...CONNECTED, native_browser_workspace: true }),
+  } } });
+  await openModuleTab(app, "Chat");
+  await app.setViewport(1320, 844);
+  const browser = "id:panel-main-pane >> label:Browser";
+  await app.press(browser);
+  await app.press("label:Back to Chat");
+  await app.waitFor("label:Open workspace");
+  // The first chat starter follows the Browser opener in the Tab order.
+  await app.keyboard.press("tab");
+  await app.keyboard.press("enter");
+  expect(app.value("label:Message")).toContain("Search today's tech headlines");
+
+  await app.press(browser);
+  await app.press("label:Workspace views >> Canvas");
+  await app.press("label:Close Canvas library");
+  await app.waitFor("label:Open workspace");
+  // The band toggle reopens the selected view. The Browser opener would reopen Browser.
+  await app.keyboard.press("enter");
+  await app.waitFor("label:Collapse workspace");
+  expect(app.shows("label:Close Canvas library")).toBe(true);
+});
+
 test("Settings confirms Gateway reply delivery and clears the value on denied reread", async () => {
   let mode = "typewriter";
   let denied = false;

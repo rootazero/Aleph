@@ -213,6 +213,7 @@ export function Chat(props: {
   const rememberOpener = (view: WorkspaceView) => (node: ViewRef) => { workspaceOpeners.set(view, node); };
   const selectWorkspace = (view: WorkspaceView) => {
     ++workspaceRevision;
+    if (workspaceOpener !== view) workspaceOpener = null;
     if (view === "canvas") canvasMounted.set(true);
     workspace.set(view);
     workspaceOpen.set(true);
