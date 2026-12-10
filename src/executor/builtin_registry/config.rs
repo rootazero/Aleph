@@ -93,7 +93,7 @@ pub struct BuiltinToolConfig {
     /// Shared token manager for `vault_store` tool
     pub shared_token_manager: Option<Arc<crate::gateway::security::SharedTokenManager>>,
     /// Coordination task store for task/team management tools
-    pub coord_task_store: Option<Arc<dyn crate::agents::swarm::tasks::CoordTaskStore>>,
+    pub coord_task_store: Option<Arc<dyn crate::tasks::coordination::CoordTaskStore>>,
     /// Team snapshot store (sibling to `coord_task_store`; shares its connection).
     /// Populated alongside `coord_task_store` in the boot path so the
     /// `team_snapshot` builtin tool can capture/restore state bundles.

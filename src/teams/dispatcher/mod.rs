@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use tokio::sync::{Mutex, Notify, Semaphore};
 
-use crate::agents::swarm::tasks::{CoordTaskId, CoordTaskStore};
+use crate::tasks::coordination::{CoordTaskId, CoordTaskStore};
 use crate::gateway::channel_registry::ChannelRegistry;
 use crate::gateway::context::GatewayContext;
 use crate::sync_primitives::Arc;
@@ -44,7 +44,7 @@ pub use schedule::{is_dispatcher_managed, MANAGED_BY_DISPATCHER, MANAGED_BY_KEY}
 /// re-dispatch — so `zombie_ttl_secs` can never see the age accumulate and a
 /// task that reliably kills its worker was re-dispatched without any bound at
 /// all. Counted by
-/// [`recovery_abandons_since`](crate::agents::swarm::tasks::retry::recovery_abandons_since),
+/// [`recovery_abandons_since`](crate::tasks::coordination::retry::recovery_abandons_since),
 /// which shares the `retry_budget_reset_at` anchor, so an operator hard-retry
 /// re-arms this ceiling exactly as it re-arms the retry ladder.
 ///
@@ -107,7 +107,7 @@ pub struct DispatcherConfig {
     pub default_max_retries: u32,
     /// Base delay (seconds) for **exponential retry backoff**. The delay before
     /// the Nth retry is `base * 2^(N-1)`, capped at [`Self::retry_backoff_cap_secs`]
-    /// (see [`backoff_secs`](crate::agents::swarm::tasks::retry::backoff_secs)).
+    /// (see [`backoff_secs`](crate::tasks::coordination::retry::backoff_secs)).
     ///
     /// Without backoff a reset task is re-claimed on the very next tick and a
     /// transient failure (rate-limit / overload) spends the whole retry budget

@@ -6,7 +6,7 @@
 //! - Store input/output types for CRUD operations
 //!
 //! Task tracking is handled by the unified `CoordTask` system
-//! (see `agents::swarm::tasks`).
+//! (see `tasks::coordination`).
 
 use serde::{Deserialize, Serialize};
 

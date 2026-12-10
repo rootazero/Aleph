@@ -156,7 +156,7 @@ impl SpendLedger for SqliteSpendLedger {
         //
         // Requires SQLite >= 3.35 for RETURNING in an UPSERT. `Cargo.toml`
         // pulls rusqlite with `bundled`, and the existing `GROUP_CONCAT(x
-        // ORDER BY y)` site in `agents/swarm/tasks/store/crud.rs` already
+        // ORDER BY y)` site in `tasks/coordination/store/crud.rs` already
         // assumes >= 3.44, so the bundled SQLite covers us here.
         let (usd, unpriced_calls, partial_calls): (f64, i64, i64) = conn.query_row(
             "INSERT INTO spend_ledger \

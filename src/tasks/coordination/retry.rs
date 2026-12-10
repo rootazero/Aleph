@@ -29,7 +29,7 @@
 //! * **Immutability.** [`with_max_retries`] returns a *new* metadata value.
 //!
 //! [`build_recovery_section`]: crate::teams::dispatcher
-//! [`coord_task_runs`]: crate::agents::swarm::tasks::CoordTaskRun
+//! [`coord_task_runs`]: crate::tasks::coordination::CoordTaskRun
 
 use serde_json::Value;
 
@@ -536,10 +536,10 @@ mod tests {
     }
 
     fn run(
-        status: crate::agents::swarm::tasks::TaskRunStatus,
+        status: crate::tasks::coordination::TaskRunStatus,
         started_at: u64,
-    ) -> crate::agents::swarm::tasks::CoordTaskRun {
-        crate::agents::swarm::tasks::CoordTaskRun {
+    ) -> crate::tasks::coordination::CoordTaskRun {
+        crate::tasks::coordination::CoordTaskRun {
             id: format!("run-{started_at}"),
             task_id: "t1".into(),
             agent_id: "a".into(),
@@ -576,7 +576,7 @@ mod tests {
     /// kill its own tasks at the recovery ceiling.
     #[test]
     fn recoveries_count_only_janitor_closed_abandons() {
-        use crate::agents::swarm::tasks::{TaskRunStatus::*, RUN_ABANDONED_BY_JANITOR_ERROR};
+        use crate::tasks::coordination::{TaskRunStatus::*, RUN_ABANDONED_BY_JANITOR_ERROR};
 
         let crashed = |at: u64| {
             let mut r = run(Abandoned, at);
@@ -607,7 +607,7 @@ mod tests {
     /// ladder: an operator hard-retry re-arms both, inclusively.
     #[test]
     fn recoveries_respect_the_manual_retry_anchor() {
-        use crate::agents::swarm::tasks::{TaskRunStatus::*, RUN_ABANDONED_BY_JANITOR_ERROR};
+        use crate::tasks::coordination::{TaskRunStatus::*, RUN_ABANDONED_BY_JANITOR_ERROR};
         let crashed = |at: u64| {
             let mut r = run(Abandoned, at);
             r.error = Some(RUN_ABANDONED_BY_JANITOR_ERROR.to_string());
@@ -621,7 +621,7 @@ mod tests {
 
     #[test]
     fn budget_counts_all_failures_without_anchor() {
-        use crate::agents::swarm::tasks::TaskRunStatus::*;
+        use crate::tasks::coordination::TaskRunStatus::*;
         let runs = vec![
             run(Failed, 10),
             run(Completed, 20),
@@ -634,7 +634,7 @@ mod tests {
 
     #[test]
     fn budget_counts_only_failures_at_or_after_anchor() {
-        use crate::agents::swarm::tasks::TaskRunStatus::*;
+        use crate::tasks::coordination::TaskRunStatus::*;
         // Three failures exhausted the old budget; a manual retry at t=100
         // re-arms it — only the post-anchor failure counts.
         let runs = vec![
@@ -651,7 +651,7 @@ mod tests {
 
     #[test]
     fn budget_failures_since_excludes_interrupted_rows() {
-        use crate::agents::swarm::tasks::{CoordTaskRun, TaskRunStatus};
+        use crate::tasks::coordination::{CoordTaskRun, TaskRunStatus};
         let run = |status: TaskRunStatus| CoordTaskRun {
             id: String::new(),
             task_id: String::new(),

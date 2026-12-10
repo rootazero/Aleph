@@ -5,7 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tracing::info;
 
-use crate::agents::swarm::tasks::{CoordTaskStatus, CoordTaskStore, CoordTaskUpdate};
+use crate::tasks::coordination::{CoordTaskStatus, CoordTaskStore, CoordTaskUpdate};
 use crate::error::Result;
 use crate::sync_primitives::Arc;
 use crate::tools::AlephTool;
@@ -144,7 +144,7 @@ impl AlephTool for TaskUpdateTool {
                     .map(|t| t.metadata)
                     .unwrap_or(serde_json::Value::Null);
                 // Boundary merge: the task author is pinned (round 11) — see merge_boundary_metadata_patch.
-                Some(crate::agents::swarm::tasks::merge_boundary_metadata_patch(
+                Some(crate::tasks::coordination::merge_boundary_metadata_patch(
                     &existing, patch,
                 ))
             }

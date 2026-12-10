@@ -7,7 +7,7 @@
 //! Aleph has no structured-output channel on `RunRequest` (adding one is a
 //! harness change, R10's 12-file budget), so until then the honest contract is
 //! "the model was asked". This module turns the ask into a check at the point
-//! the member run is about to land as [`Completed`](crate::agents::swarm::tasks::CoordTaskStatus::Completed):
+//! the member run is about to land as [`Completed`](crate::tasks::coordination::CoordTaskStatus::Completed):
 //! a member reply that is not a single JSON document matching the schema
 //! fails the step with a retry hint instead, surfacing the violation through
 //! the same dispatcher reopen / retry pipeline every other failure uses.
@@ -18,7 +18,7 @@
 
 use serde_json::Value as JsonValue;
 
-use crate::agents::swarm::tasks::CoordTask;
+use crate::tasks::coordination::CoordTask;
 use crate::workflow::WORKFLOW_SCHEMA_KEY;
 
 /// Outcome of validating a member run's final text against a step's pinned
@@ -29,7 +29,7 @@ use crate::workflow::WORKFLOW_SCHEMA_KEY;
 ///   when no schema was stamped; `Pass` is reserved for callers that want to
 ///   distinguish "schema present and validated" from "schema absent").
 /// - `InvalidJson` / `SchemaMismatch` → the step lands as
-///   [`Failed`](crate::agents::swarm::tasks::CoordTaskStatus::Failed) with
+///   [`Failed`](crate::tasks::coordination::CoordTaskStatus::Failed) with
 ///   the carried `reason` as the retry hint.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SchemaOutcome {
@@ -169,7 +169,7 @@ fn strip_code_fence(s: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agents::swarm::tasks::{CoordTaskStatus, Priority};
+    use crate::tasks::coordination::{CoordTaskStatus, Priority};
     use serde_json::json;
 
     fn task_with_schema(schema: Option<JsonValue>) -> CoordTask {

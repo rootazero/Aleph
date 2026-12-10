@@ -4,7 +4,7 @@ use crate::sync_primitives::Arc;
 use serde::Serialize;
 use serde_json::json;
 
-use crate::agents::swarm::tasks::{CoordTaskFilter, CoordTaskStatus, CoordTaskStore};
+use crate::tasks::coordination::{CoordTaskFilter, CoordTaskStatus, CoordTaskStore};
 use crate::gateway::execution_adapter::ExecutionAdapter;
 use crate::gateway::protocol::JsonRpcRequest;
 use crate::gateway::protocol::JsonRpcResponse;

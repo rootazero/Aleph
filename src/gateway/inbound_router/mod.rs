@@ -189,7 +189,7 @@ pub struct InboundMessageRouter {
     /// Unlike `ask_user` (in-memory), a clarify step's awaiting record is the
     /// durable `coord_task` row, so resolution is a stateless lookup that
     /// survives a restart. `None` → workflow clarify resolution disabled.
-    pub(super) workflow_clarify_store: Option<Arc<dyn crate::agents::swarm::tasks::CoordTaskStore>>,
+    pub(super) workflow_clarify_store: Option<Arc<dyn crate::tasks::coordination::CoordTaskStore>>,
     /// Wakes the team dispatcher after a clarify reply completes its task, so the
     /// now-unblocked dependents are picked up without waiting for the next tick.
     pub(super) dispatch_signal: Option<Arc<tokio::sync::Notify>>,
@@ -324,7 +324,7 @@ impl InboundMessageRouter {
     /// step's dependents.
     pub fn with_workflow_clarify(
         mut self,
-        coord_store: Arc<dyn crate::agents::swarm::tasks::CoordTaskStore>,
+        coord_store: Arc<dyn crate::tasks::coordination::CoordTaskStore>,
         dispatch_signal: Arc<tokio::sync::Notify>,
     ) -> Self {
         self.workflow_clarify_store = Some(coord_store);
@@ -1769,11 +1769,11 @@ impl InboundMessageRouter {
     /// answer into the downstream steps.
     async fn try_resolve_workflow_clarify(
         &self,
-        store: &dyn crate::agents::swarm::tasks::CoordTaskStore,
+        store: &dyn crate::tasks::coordination::CoordTaskStore,
         session_key: &str,
         reply: &str,
     ) -> bool {
-        use crate::agents::swarm::tasks::{CoordTaskFilter, CoordTaskStatus, CoordTaskUpdate};
+        use crate::tasks::coordination::{CoordTaskFilter, CoordTaskStatus, CoordTaskUpdate};
         use crate::workflow::clarify::ClarifyTaskMeta;
 
         if session_key.is_empty() {
@@ -1803,7 +1803,7 @@ impl InboundMessageRouter {
         // other's answers, silently. Criterion 12: the ordering that decides
         // which question an answer belongs to must derive from the ordering
         // that decided which question was ASKED — the delivery stamp.
-        let mut candidates: Vec<(crate::agents::swarm::tasks::CoordTask, ClarifyTaskMeta)> =
+        let mut candidates: Vec<(crate::tasks::coordination::CoordTask, ClarifyTaskMeta)> =
             Vec::new();
         for task in paused {
             let Some(meta) = ClarifyTaskMeta::from_metadata(&task.metadata) else {
@@ -1854,7 +1854,7 @@ impl InboundMessageRouter {
         // manual pause) sorts oldest and is only chosen when nothing else is
         // standing.
         let Some((task, meta)) = candidates.into_iter().max_by(|(a, _), (b, _)| {
-            let key = |t: &crate::agents::swarm::tasks::CoordTask| {
+            let key = |t: &crate::tasks::coordination::CoordTask| {
                 (
                     crate::workflow::clarify::clarify_delivered_at(&t.metadata).unwrap_or(0),
                     t.created_at,
@@ -2607,8 +2607,8 @@ mod tests {
     /// first-match selection consumed.
     #[tokio::test]
     async fn clarify_reply_completes_the_last_delivered_question() {
-        use crate::agents::swarm::tasks::store::SqliteCoordTaskStore;
-        use crate::agents::swarm::tasks::{
+        use crate::tasks::coordination::store::SqliteCoordTaskStore;
+        use crate::tasks::coordination::{
             CoordTaskStatus, CoordTaskStore, CoordTaskUpdate, NewCoordTask, Priority,
         };
         use crate::workflow::clarify::{
