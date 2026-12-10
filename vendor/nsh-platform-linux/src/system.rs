@@ -337,6 +337,11 @@ fn install() {
     SYSTEM.with(|s| s.borrow_mut().initial_dark = initial_dark);
     settings.connect_gtk_xft_dpi_notify(|_| system_changed());
     settings.connect_gtk_enable_animations_notify(|_| system_changed());
+    settings.connect_notify_local(Some("gtk-decoration-layout"), |_, _| {
+        for surface in surfaces() {
+            crate::window::decoration_layout_changed(&surface);
+        }
+    });
     watch_portal();
     watch_screen_reader();
     watch_time_zone();

@@ -153,3 +153,9 @@ Time from spawning the shell until the chat toolbar button appears in the access
 
 这是挂载时间，不是第一个像素的时间；release 构建未测（超出本任务时间预算）。前后对比须用同一方法和 debug 构建。
 This is time to mounted UI, not to first pixel; a release build was not measured. Compare only with the same method and a debug build.
+
+## 任务 3：Linux 窗口按钮 / Task 3: Linux window controls
+
+- 拖动：`press` 和 `begin_move` 通过 `event_window` 从嵌入视图的 `root()` 取得外层 `gtk::Window`。指针越过 GTK 阈值后，`begin_move` 请求该窗口的 GDK toplevel 开始移动。/ Dragging works through `event_window`, which resolves the embedded view's `root()` to the outer `gtk::Window` for both `press` and `begin_move`. Once the pointer crosses GTK's drag threshold, `begin_move` starts moving that window's GDK toplevel. `vendor/nsh-platform-linux/src/input.rs:559`, `vendor/nsh-platform-linux/src/input.rs:759`, `vendor/nsh-platform-linux/src/chrome.rs:445`, `vendor/nsh-platform-linux/src/chrome.rs:502`
+- 配色：Panel 宿主调用 `set_color_scheme` 后，`schemes_applied` 为两组按钮重新应用 `controls_scheme(main_dark(surface))`。/ When the Panel host calls `set_color_scheme`, `schemes_applied` reapplies `controls_scheme(main_dark(surface))` to both groups of buttons. `desktop/nsh-shell/src/panel_surface/linux.rs:59`, `vendor/nsh-platform-linux/src/window.rs:984`, `vendor/nsh-platform-linux/src/window.rs:1031`
+- Linux 测试机结果待补充。/ Linux test-host result pending.
