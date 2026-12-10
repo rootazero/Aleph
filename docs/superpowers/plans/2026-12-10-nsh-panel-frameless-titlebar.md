@@ -41,7 +41,7 @@
 | `desktop/nsh-shell/src/app.rs` | 窗口属性、渲染 Panel | 改：删色带与 `top` 信号、QA 也隐藏标题栏、把 `title_bar()` 作为 `chrome` 属性传入 |
 | `vendor/nsh-platform-windows/src/{chrome,window,render}.rs` | 嵌入子窗口命中测试、父窗口按钮在子窗口里绘制 | 改 |
 | `vendor/nsh-platform-linux/src/window.rs` | 隐藏标题栏时的按钮布局 | 改：删强制右置 |
-| `interfaces/panel/ui/titleBand.ts` | 纯几何、`windowChrome` 信号、宿主监听、配色上报、工作区按钮登记 | 建 |
+| `interfaces/panel/ui/titleBandModel.ts`（不与 `TitleBand.tsx` 同名：大小写不敏感的卷上会混淆 / not `titleBand.ts`: it would collide with `TitleBand.tsx` on case-insensitive volumes） | 纯几何、`windowChrome` 信号、宿主监听、配色上报、工作区按钮登记 | 建 |
 | `interfaces/panel/ui/TitleBand.tsx` | `PanelTitleBand`、`PanelBleed`、滚动边缘薄纱 | 建 |
 | `interfaces/panel/ui/{Surface,Layout}.tsx`、`ui/index.ts` | `PaneFrame column` 顶部间距、`PanelScroll reachTop` | 改 |
 | `interfaces/panel/shell/{Shell,ChatSidebar,WorkspacePane,PanelRightWorkspace}.tsx`、`modules/Chat.tsx`、`modules/chat/TeamConversation.tsx`、`modules/MemoryNebula.tsx` | 接线与删除旧顶栏 | 改 |
@@ -183,7 +183,7 @@ fn parent_buttons_map_into_child_coordinates() {
 ### Task 4: 控件包顶栏模块 / The kit's title band
 
 **Files:**
-- Create: `interfaces/panel/ui/titleBand.ts`、`interfaces/panel/ui/TitleBand.tsx`、`interfaces/panel/ui/titleBand.test.ts`
+- Create: `interfaces/panel/ui/titleBandModel.ts`、`interfaces/panel/ui/TitleBand.tsx`、`interfaces/panel/ui/titleBandModel.test.ts`
 - Modify: `interfaces/panel/ui/Surface.tsx:60-95`（`PaneFrame`）、`interfaces/panel/ui/Layout.tsx:201-226`（`PanelScroll`）、`interfaces/panel/ui/index.ts`
 
 **Interfaces:**
@@ -202,7 +202,7 @@ fn parent_buttons_map_into_child_coordinates() {
   - `PanelScroll` 新增可选 `reachTop?: boolean`：为真时上拉 `bandInset()`，`contentInset.top` 与 `scrollbarInset.top` 设为 `bandInset()`，并在顶部叠边缘薄纱；薄纱不透明度 = `min(offsetY / EDGE_FADE_DISTANCE, 1)`，Solid 只用面板色渐变不模糊，Frosted / Clear 用渐变遮罩 `maskImage` + `backdropFilter`（数值留给实现者按截图调）。
   - `PaneFrame` 的 `column` 列在非触屏布局下加 `paddingTop: bandInset()`：所有页面默认从顶栏下方开始，任何页面都不会被遮挡（默认安全）；只有 `PanelScroll reachTop` 和 `PanelBleed` 才能进入顶栏下方。
 
-- [ ] **Step 1: 写失败测试**（`ui/titleBand.test.ts`）
+- [ ] **Step 1: 写失败测试**（`ui/titleBandModel.test.ts`）
 
 ```ts
 test("bandLayout follows the reported caption buttons", () => {
@@ -289,5 +289,5 @@ test("parseWindowChrome rejects bad payloads", () => {
 - [ ] **Step 2:** 运行脚本 → 全部通过；人工核对：红绿灯位置与参考截图 `截屏2026-11-27 上午9.51.17.png` 的按钮位置误差 ≤ 2pt；空白处拖动窗口；双击空白处执行系统缩放（若嵌入视图的双击未触发，按设计稿第 8 节由宿主提供调用并补测试）；Review Focus 第 4 条在 macOS 上的行为。
 - [ ] **Step 3:** 测量并填表（与 Task 0 同方法）：每页签首屏可用高度、各区域增删行数（`git diff --stat main...HEAD` 按目录汇总）、三档透明度下滚动帧时间（含/不含边缘薄纱）、首帧时间。
 - [ ] **Step 4:** 全量验证：`just panel-tsx-test`、`cargo test -p aleph-panel-ui --test style_guard`、`cargo test -p aleph-nsh-shell --features tsx-panel`、Task 0 Step 5 的两条交叉检查；`rg -n "aleph.windowTop" --glob '!docs/superpowers/**'` 无结果；`git diff --check`。
-- [ ] **Step 5:** 更新文档（中英双语）：FEATURE_LOCATOR 加「顶栏 / Title band」条目指向 `interfaces/panel/ui/TitleBand.tsx`、`ui/titleBand.ts`、`desktop/nsh-shell/src/panel_surface.rs`；DESKTOP_SHELL 改写标题栏一节（`aleph.windowChrome`、`aleph.windowScheme`、vendor 补丁及其只能交叉检查的事实）。
+- [ ] **Step 5:** 更新文档（中英双语）：FEATURE_LOCATOR 加「顶栏 / Title band」条目指向 `interfaces/panel/ui/TitleBand.tsx`、`ui/titleBandModel.ts`、`desktop/nsh-shell/src/panel_surface.rs`；DESKTOP_SHELL 改写标题栏一节（`aleph.windowChrome`、`aleph.windowScheme`、vendor 补丁及其只能交叉检查的事实）。
 - [ ] **Step 6:** 提交 `docs(panel): measure and document the frameless title band`。
