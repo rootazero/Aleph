@@ -712,40 +712,13 @@ impl ToolServer {
 
 ---
 
-## MCP Integration
+## MCP Integration / MCP 集成
 
-**Location**: `src/mcp/`
+插件声明 MCP Server 时，Gateway 将其配置装配到精确的插件作用域。出站连接发布目录时，MCP bridge 将已绑定工具登记到 Core Tool Registry。生产来源持有 Capability 契约，Zahir 提供带作用域的描述、解析与租约。Harness 在构造模型请求时按运行上下文筛选工具，`/mcp` 再按客户端授权、可见性和 `expose` 投影工具。两条路径均通过现有 scoped dispatch 重新校验调用资格。
 
-Model Context Protocol for external tool servers:
+When a plugin declares an MCP server, Gateway mounts the configuration in that plugin's scope. When the outbound connection publishes a catalog, the MCP bridge registers the bound tools in Core's Tool Registry. The production source owns the Capability contract, and Zahir provides scoped description, resolution, and leases. Harness filters the model's tools by run context. `/mcp` projects tools through client authorization, visibility, and `expose`. Both paths recheck admission through scoped dispatch.
 
-```rust
-pub struct McpClient {
-    transport: Transport,  // Stdio, WebSocket, or HTTP
-    tools: Vec<ToolDefinition>,
-}
-
-impl McpClient {
-    pub async fn list_tools(&self) -> Result<Vec<ToolDefinition>>;
-    pub async fn call_tool(&self, name: &str, args: Value) -> Result<Value>;
-}
-```
-
-### MCP Configuration
-
-```json5
-{
-  "mcp": {
-    "servers": [
-      {
-        "name": "filesystem",
-        "command": "npx",
-        "args": ["-y", "@anthropic/mcp-server-filesystem"],
-        "env": { "HOME": "/Users/user" }
-      }
-    ]
-  }
-}
-```
+[Plugin server identity](../../src/extension/mcp_config/mod.rs) · [Tool bridge](../../src/mcp/tool_bridge.rs) · [Harness Act](../../src/harness/agent/act.rs) · [MCP face](../../src/gateway/mcp_face/mod.rs) · [MCP lifecycle and configuration](MCP_CAPABILITY.md) · [Cross-interface QA](../../qa/mcp_provider/README.md)
 
 ---
 

@@ -23,6 +23,7 @@ uv run --no-project --with 'websockets>=15' qa/mcp_provider/run.sh \
 - Pass `--replacement-provider` with a distinct staged revision to additionally check live selection, new process ownership, incumbent retirement, and a successful invocation after re-publication. / 传入不同暂存版本的 `--replacement-provider`，额外验证在线切换、新进程归属、旧代际回收和重新发布后的调用结果。
 
 - Boot a separate HOME with a real MCP plugin. Require passive mount and remount, discovery through the operator RPC, withdrawal on disable, one stdio initialization per mount, and complete process cleanup at Gateway shutdown. / 使用独立 HOME 启动真实 MCP 插件，验证挂载和重新挂载保持冷态、经管理 RPC 发起发现、禁用时撤回目录、每次挂载只完成一次 stdio 初始化，以及 Gateway 退出时完整回收进程。
+- In one separate Gateway lifetime, follow the global `qa-scope` Tool from its source catalog to the first Harness model request and one authorized MCP session. Set the inbound allowlist at boot. The passive catalog, SSE subscription, and plan turn leave the plugin cold. The first authorized `tools/list` discovers it. Require one SSE notice and re-list on discovery, disable, and restoration. Match independent Harness and MCP markers to the stdio trace across disable and cold remount. / 在另一个 Gateway 生命周期里，从来源目录追踪全局 `qa-scope` Tool 到 Harness 首个模型请求与同一个授权 MCP 会话。入站白名单在启动时配置。被动目录读取、SSE 订阅和计划回合保持冷态，首次获准的 `tools/list` 触发发现。发现、停用、恢复各验证一条 SSE 通知并重读列表。用独立的 Harness 和 MCP marker 对照停用及冷重挂载前后的 stdio 记录。
 
 - Patch the live inbound whitelist, then restore it. Require an authorized SSE notification for each change and zero stdio dispatches while the tool is hidden. Resolve a confirmation through the canonical operator approval RPC and verify that denial prevents dispatch. / 在线修改并恢复入站白名单。验证两次变更都通知授权 SSE 订阅者，隐藏期间没有 stdio 派发。经统一操作员审批 RPC 解决一次确认请求，验证拒绝后不派发。
 
@@ -34,6 +35,17 @@ The local suite checks actual fixture stdio, loopback HTTP/SSE framing, model-re
 
 ```sh
 uv run --no-project --with 'websockets>=15' python -B -m unittest discover -s qa/mcp_provider -v
+```
+
+## Windows protocol compatibility / Windows 协议兼容
+
+Run the same cross-interface assertions against a staged Windows Gateway and MCP Provider with Python 3.11+ and `websockets` 15+. The Provider must sit next to its manifest under the Gateway installation at `aleph-providers/mcp/<revision>/`, with a trusted Windows DACL and `default-revision` pointing to that revision. Use a new work directory for each run. The Windows adapter retains the model requests, raw SSE data frames, stdio traffic, and Gateway logs. The full Linux suite additionally verifies the sandbox, Provider and guardian process ownership, and descendant cleanup. / 使用 Python 3.11+ 和 `websockets` 15+，针对已暂存的 Windows Gateway 与 MCP Provider 运行同一组跨接口断言。Provider 及其 manifest 放在 Gateway 安装目录下的 `aleph-providers/mcp/<revision>/`，安装目录需通过 Windows DACL 检查，`default-revision` 指向该版本。每次使用新工作目录。Windows 适配器保留模型请求、原始 SSE 数据帧、stdio 流量和 Gateway 日志。完整 Linux 套件还检查沙箱、Provider 与 guardian 进程归属及子进程回收。
+
+```sh
+uv run --no-project --with 'websockets>=15' python -B qa/mcp_provider/drive_windows.py \
+  --gateway C:/path/to/debug/aleph-server.exe \
+  --provider C:/path/to/debug/aleph-providers/mcp/REVISION/aleph-mcp-provider.exe \
+  --work-dir .superpowers/plugin-tool-cross-interface/windows-run
 ```
 
 ## Outbound HTTP and OAuth / 出站 HTTP 与 OAuth
