@@ -1925,6 +1925,16 @@ test("Web band bell over More keeps the Settings draft and route", async () => {
   expect(navigations()).toEqual([]);
 });
 
+test("macOS alerts have a pressable scrim that closes the overlay", async () => {
+  const app = await openPanel({ host: { handlers: gateway() } });
+  await app.waitFor("Gateway: healthy");
+  await app.press("label:Alerts");
+  await app.waitFor("label:Close alerts");
+  await app.press("id:alerts-scrim", { position: { x: 100, y: 8 } });
+  expect(app.shows("label:Close alerts")).toBe(false);
+  expect(app.shows("label:Settings page: Appearance")).toBe(false);
+});
+
 test("native compact band bell over Settings returns to More", async () => {
   const app = await openPanel({ width: 390, height: 844, host: { handlers: gateway() } });
   await app.waitFor("Gateway: healthy");
