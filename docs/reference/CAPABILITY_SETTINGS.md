@@ -4,6 +4,12 @@ Rust Core provides the activation settings consumed by `aleph config capabilitie
 
 Rust Core 提供 `aleph config capabilities` 与共享 NSH 设置页使用的启停设置。操作员可以查看已禁用的条目，在终端用名称或别名搜索，并按稳定 ID 切换。CLI 也支持脚本使用 `--list` 和 `--set <id> <true|false>`。Gateway 的 `capabilities.settings.list` 和 `capabilities.settings.set` 需要操作员权限，并按当前连接的项目可见性筛选有作用域的资源。
 
+## NSH extension settings / NSH 扩展设置
+
+Capability 框架提供发现、准入与启停契约。共享 Panel 按扩展类型显示启停设置。插件和提供完整 Panel 页面的插件归「设置 → 插件」，MCP 服务归「设置 → MCP」，Skills 归「设置 → 技能」。页面插件通过显式声明把完整页面加入导航。
+
+The Capability framework supplies discovery, admission and activation contracts. Shared Panel settings organize switches by extension type. Settings → Plugins manages plugins, including those that supply complete Panel pages. Settings → MCP manages MCP servers, and Settings → Skills manages skills. Page plugins explicitly declare their pages for navigation. [插件启停 / Plugin activation](../../interfaces/panel/shell/GatewayPlugins.tsx) · [MCP](../../interfaces/panel/shell/GatewayMcp.tsx) · [Skills](../../interfaces/panel/shell/GatewaySkills.tsx) · [页面声明 / Page declarations](PLUGIN_SYSTEM.md#panel-页面插件--panel-page-plugins)
+
 | Capability / 能力 | Durable configuration / 持久配置 | Runtime handling / 运行时处理 |
 | --- | --- | --- |
 | Terminal | `policies.terminal.enabled` | The Terminal owner applies the policy and reports its observed state. / Terminal owner 应用策略并报告观察状态。 |

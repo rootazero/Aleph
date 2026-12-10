@@ -58,6 +58,12 @@ Git, local directory, and marketplace installs stage under the destination root,
 
 Desktop and Web Settings → Plugins read the installed inventory, source registrations, and catalog separately. Catalog installs identify the marketplace and catalog name. The Panel confirms the exact selector from the Core receipt in a fresh inventory. Initial sync uses the canonical marketplace name returned at registration and can be retried on its own. Activation uses the Capability settings API and falls back to the legacy toggle methods on an explicit `-32601`. Core owns state, authorization, and write outcomes. [验收回执 / Verification](../superpowers/runs/2026-12-05-nsh-panel-plugin-settings-verification.md)
 
+### Panel 页面插件 / Panel page plugins
+
+插件可以提供一个完整的 Panel 页面。原生 `aleph.plugin.toml` 使用可选的 `[panel]` 段显式声明页签、包内入口、API 主版本、权限与入口资源完整性。Core 按插件可见性公布验证通过的声明。Web Panel 在隔离的 DOM 框架中加载页面，桌面 Panel 提供在浏览器中打开该页面的入口。页面插件的启停位于「设置 → 插件」。
+
+A plugin can supply a complete Panel page. The optional `[panel]` section of the native `aleph.plugin.toml` declares the tab, package-local entry, API major, permissions and entry asset integrity. Core publishes validated declarations according to plugin visibility. Web Panel opens the page in an isolated DOM frame, and Desktop Panel offers to open it in the browser. Settings → Plugins manages activation. [清单字段 / Manifest fields](../../src/extension/manifest/types.rs) · [发布验证 / Publication tests](../../src/extension/lifecycle/tests/panel_publication.rs) · [桌面与 Web 路由 / Desktop and Web routing](../../interfaces/panel/shell/Shell.tsx)
+
 ## Provider lifecycle foundation / Provider 生命周期基础（2026-10-21）
 
 > Cross-subsystem current-state entry: [`FEATURE_LOCATOR.md`](FEATURE_LOCATOR.md#current-state--当前现状). This document owns plugin discovery and activation semantics; the locator owns the compact cross-subsystem map. / 跨子系统当前现状入口：[`FEATURE_LOCATOR.md`](FEATURE_LOCATOR.md#current-state--当前现状)。本文档拥有插件 discovery 与 activation 语义；locator 拥有紧凑的跨子系统地图。
