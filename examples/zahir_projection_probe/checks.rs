@@ -2,8 +2,10 @@ use super::*;
 use aleph_slot_api::descriptor::canonicalize_json;
 use alephcore::capability::backend::{CapabilityBackend, ToolBackendAdapter, TOOL_NAMESPACE};
 use alephcore::capability::descriptor::{CapabilityId, CapabilityKind, CapabilityRevision};
+use alephcore::capability::events::InMemoryEventStream;
 use alephcore::capability::facade::{CapabilityChange, Cursor};
 use alephcore::capability::ownership::{LifetimeScope, OwnerRef};
+use alephcore::capability::policy::PolicyEngine;
 use alephcore::capability::projection_host::{
     HostSnapshot, ProjectionHandle, DEFAULT_PENDING_CAPACITY,
 };
@@ -14,6 +16,7 @@ use alephcore::capability::special::{
     CapabilityDispatchError, CapabilityHandler, CapabilityHandlerCall, CapabilityHandlerRegistry,
     SpecialRegistration,
 };
+use alephcore::memory::runtime::{MemoryRuntime, MemoryRuntimeConfig};
 use alephcore::session::store::{migrate_add_session_events, SqliteEventStore};
 use alephcore::session::{
     reduce_recovery_run, repair_boundary, InProcessActorSessionService, SessionEvent,
@@ -88,10 +91,6 @@ async fn discovery_and_host_agree_on_scopes_and_descriptors() {
             Vec::new()
         };
         assert_eq!(adapter.enumerate(&scope), expected);
-        assert_eq!(
-            adapter.snapshot_capabilities(&scope),
-            (expected.clone(), 10)
-        );
         let described = facade.describe(scope.clone());
         assert_eq!(described.capabilities, expected);
         assert_eq!(described.committed_cursor, Cursor(10));
@@ -303,8 +302,8 @@ impl CapabilityHandler for SpecialProbe {
     }
 }
 
-#[test]
-fn special_shadowing_respects_the_requested_scope() {
+#[tokio::test]
+async fn special_shadowing_respects_the_requested_scope() {
     let schema = json!({"type": "object"});
     let registry = registry(1, &schema);
     let adapter = ToolBackendAdapter {
@@ -329,8 +328,33 @@ fn special_shadowing_respects_the_requested_scope() {
             provider,
         ))
         .unwrap();
-    let facade = ZahirFacade::new_with_specials(registry, Arc::new(OwnershipTree::new()), specials);
-    let published = facade.describe(Scope::default());
+    let scratch = tempfile::tempdir().unwrap();
+    let tree = Arc::new(OwnershipTree::new());
+    let memory = MemoryRuntime::new(
+        MemoryRuntimeConfig {
+            metadata_path: scratch.path().join("memory.sqlite"),
+            note_memory_dir: scratch.path().join("notes"),
+            retrieval_tuning: Default::default(),
+        },
+        tree.clone(),
+    );
+    let policy = Arc::new(PolicyEngine::with_shared_tree(tree.clone(), Default::default()).unwrap());
+    let host = ProjectionHost::mount_with_runtime_and_events(
+        registry,
+        tree,
+        memory,
+        specials,
+        policy,
+        Arc::new(InMemoryEventStream::default()),
+        false,
+        None,
+    );
+    assert!(host.wait_until_ready().await);
+    let facade = host.facade();
+    let published = facade.describe(Scope {
+        namespace: Some(TOOL_NAMESPACE.into()),
+        ..Scope::default()
+    });
     assert_eq!(published.committed_cursor, Cursor(1));
     assert_eq!(published.capabilities.len(), 1);
     assert_eq!(published.capabilities[0].id, original.id);
@@ -344,6 +368,8 @@ fn special_shadowing_respects_the_requested_scope() {
             .capabilities,
         vec![original]
     );
+    let stopped = host.close_and_await().await;
+    assert!(stopped.source_joined && stopped.applier_joined);
 }
 
 #[test]

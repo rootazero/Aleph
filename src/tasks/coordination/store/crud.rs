@@ -12,11 +12,13 @@ use super::row_decode::{load_task, read_task_row};
 use super::SqliteCoordTaskStore;
 use crate::error::{AlephError, Result};
 use crate::tasks::coordination::{
-    merge_metadata_patch, paused_from, CoordTask, CoordTaskFilter, CoordTaskStatus,
-    CoordTaskUpdate, NewCoordTask, ScheduledClaim, TaskControl, PAUSED_FROM_KEY,
-    PAUSED_FROM_WAITING_REVIEW,
+    managed_by_dispatcher, merge_boundary_metadata_patch, merge_metadata_patch, paused_from,
+    CoordTask, CoordTaskFilter, CoordTaskStatus, CoordTaskUpdate, NewCoordTask, ScheduledClaim,
+    TaskControl, PAUSED_FROM_KEY, PAUSED_FROM_WAITING_REVIEW,
 };
-use crate::workflow::clarify::{CLARIFY_DELIVERY_PENDING_KEY, CLARIFY_OWNER};
+use crate::workflow::clarify::{
+    CLARIFY_DELIVERED_AT_KEY, CLARIFY_DELIVERY_PENDING_KEY, CLARIFY_META_KEY, CLARIFY_OWNER,
+};
 use crate::workflow::compile::{
     WORKFLOW_DEFINITION_REVISION_KEY, WORKFLOW_RUN_ID_KEY, WORKFLOW_STEP_KEY,
 };
@@ -304,26 +306,122 @@ pub(super) async fn get_task(
     load_task(&conn, id).map_err(db_err)
 }
 
+pub(super) enum TaskWrite<'a> {
+    Internal,
+    Boundary,
+    IfCurrent(&'a CoordTask),
+    CompleteClaim(&'a CoordTask),
+    Retry(&'a CoordTask),
+}
+
 pub(super) async fn update_task(
     store: &SqliteCoordTaskStore,
     id: &str,
-    update: CoordTaskUpdate,
-) -> crate::error::Result<CoordTask> {
-    // All synchronous SQL work happens inside this block so the non-`Send`
-    // `Vec<Box<dyn ToSql>>` scratch state (and the rusqlite connection
-    // guard) cannot escape into the `.await` below — the outer trait impl
-    // demands a `Send` future.
+    mut update: CoordTaskUpdate,
+    write: TaskWrite<'_>,
+) -> Result<Option<CoordTask>> {
     let (previous, task) = {
-        let conn = store.conn.lock().await;
-        let previous = load_task(&conn, id)
-            .map_err(db_err)?
-            .ok_or_else(|| db_err(format!("task not found: {id}")))?;
-        let now = now_epoch();
+        let mut conn = store.conn.lock().await;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(db_err)?;
+        let Some(previous) = load_task(&tx, id).map_err(db_err)? else {
+            return match write {
+                TaskWrite::IfCurrent(_) | TaskWrite::CompleteClaim(_) | TaskWrite::Retry(_) => {
+                    Ok(None)
+                }
+                _ => Err(not_found_err(id)),
+            };
+        };
+        let retry = matches!(write, TaskWrite::Retry(_));
+        let boundary = matches!(write, TaskWrite::Boundary);
+        let complete_claim = matches!(write, TaskWrite::CompleteClaim(_));
+        if let TaskWrite::IfCurrent(observed)
+        | TaskWrite::CompleteClaim(observed)
+        | TaskWrite::Retry(observed) = write
+        {
+            let queue_status =
+                |status| matches!(status, CoordTaskStatus::Pending | CoordTaskStatus::Blocked);
+            let status_matches = previous.status == observed.status
+                || (!retry && queue_status(previous.status) && queue_status(observed.status));
+            let lock_matches = previous.locked_by == observed.locked_by
+                && previous.locked_at == observed.locked_at;
+            // The lease sweeper can unlock a still-running attempt. Its status,
+            // start timestamp, and owner must still match below.
+            let expired_run_lock = !retry
+                && observed.status == CoordTaskStatus::InProgress
+                && observed.locked_by.is_some()
+                && previous.locked_by.is_none()
+                && previous.locked_at.is_none();
+            let orphan_pause_changed = complete_claim
+                && matches!(
+                    update.status,
+                    Some(CoordTaskStatus::Pending | CoordTaskStatus::Paused)
+                )
+                && previous.metadata.get(PAUSED_FROM_KEY) != observed.metadata.get(PAUSED_FROM_KEY);
+            if previous.team_id != observed.team_id
+                || previous.created_at != observed.created_at
+                || previous.owner != observed.owner
+                || !status_matches
+                || !(lock_matches || expired_run_lock)
+                || orphan_pause_changed
+                || previous.started_at != observed.started_at
+                || [
+                    CLARIFY_META_KEY,
+                    CLARIFY_DELIVERY_PENDING_KEY,
+                    CLARIFY_DELIVERED_AT_KEY,
+                ]
+                .iter()
+                .any(|key| previous.metadata.get(*key) != observed.metadata.get(*key))
+            {
+                return Ok(None);
+            }
+        }
 
-        // Build dynamic SET clauses
+        if retry && previous.status == CoordTaskStatus::InProgress {
+            return Err(AlephError::invalid_input(
+                "Cannot retry an in-progress task",
+            ));
+        }
+        let now = now_epoch();
+        let metadata = if retry {
+            update.status = Some(CoordTaskStatus::Pending);
+            update.result = Some(String::new());
+            Some(super::super::retry::with_retry_budget_reset_at(
+                previous.metadata.clone(),
+                now,
+            ))
+        } else {
+            update.metadata.take().map(|edit| {
+                if boundary {
+                    merge_boundary_metadata_patch(&previous.metadata, edit.0)
+                } else {
+                    merge_metadata_patch(&previous.metadata, edit.0)
+                }
+            })
+        };
+        if boundary {
+            let managed = managed_by_dispatcher(&previous.metadata);
+            if update.status == Some(CoordTaskStatus::InProgress) && managed {
+                return Err(AlephError::invalid_input(
+                    "Dispatcher-managed tasks are started by the scheduler",
+                ));
+            }
+            if metadata
+                .as_ref()
+                .is_some_and(|value| managed_by_dispatcher(value) != managed)
+            {
+                return Err(AlephError::invalid_input(
+                    "Task updates cannot change dispatcher ownership",
+                ));
+            }
+        }
         let mut sets: Vec<String> = Vec::new();
         let mut values: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
         let mut idx = 1usize;
+        if retry || complete_claim {
+            sets.push("locked_by = NULL, locked_at = NULL".to_string());
+        }
 
         if let Some(ref status) = update.status {
             // Never store 'blocked' or 'unsatisfiable' (both derived at
@@ -362,44 +460,14 @@ pub(super) async fn update_task(
             idx += 1;
         }
 
-        if let Some(ref metadata) = update.metadata {
-            let json = serde_json::to_string(metadata)
-                .map_err(|e| db_err(format!("failed to serialize metadata: {e}")))?;
-            // LOST-UPDATE WINDOW (known, deferred to a follow-up pass):
-            // `metadata` is a single TEXT column written as a whole-blob
-            // replacement, with no version/etag to compare against. The ~37
-            // call sites that patch it do read-modify-write against a
-            // snapshot they fetched OUTSIDE this connection lock, so two
-            // concurrent producers can interleave and the later write
-            // silently drops the earlier one's key. The real fix is
-            // optimistic concurrency — a `metadata_version` column plus
-            // `WHERE metadata_version = ?` — which touches every metadata
-            // writer outside this module and is therefore not done here.
-            //
-            // What this write can still do cheaply and STRICTLY safer:
-            // never rewrite a value that is already stored. When the
-            // incoming blob is byte-identical to the stored text, leaving
-            // the column out of the SET list preserves a concurrent
-            // writer's newer metadata instead of restoring our (identical)
-            // snapshot over it.
-            let stored: Option<String> = conn
-                .query_row(
-                    "SELECT metadata FROM coord_tasks WHERE id = ?1",
-                    params![id],
-                    |row| row.get::<_, String>(0),
-                )
-                .optional()
-                .map_err(db_err)?;
-            if stored.as_deref() != Some(json.as_str()) {
-                sets.push(format!("metadata = ?{idx}"));
-                values.push(Box::new(json));
-                idx += 1;
-            }
+        if let Some(metadata) = metadata.filter(|value| value != &previous.metadata) {
+            sets.push(format!("metadata = ?{idx}"));
+            values.push(Box::new(serde_json::to_string(&metadata).map_err(db_err)?));
+            idx += 1;
         }
 
         if sets.is_empty() {
-            // Nothing to update — no emit, no await.
-            return Ok(previous);
+            return Ok(Some(previous));
         }
 
         let sql = format!(
@@ -409,13 +477,11 @@ pub(super) async fn update_task(
         values.push(Box::new(id.to_string()));
         let params_ref: Vec<&dyn rusqlite::types::ToSql> =
             values.iter().map(|v| v.as_ref()).collect();
-        let affected = conn.execute(&sql, params_ref.as_slice()).map_err(db_err)?;
-        if affected == 0 {
-            return Err(db_err(format!("task not found: {id}")));
-        }
-        let task = load_task(&conn, id)
+        tx.execute(&sql, params_ref.as_slice()).map_err(db_err)?;
+        let task = load_task(&tx, id)
             .map_err(db_err)?
-            .ok_or_else(|| db_err(format!("task not found after update: {id}")))?;
+            .ok_or_else(|| not_found_err(id))?;
+        tx.commit().map_err(db_err)?;
         (previous, task)
     };
     // The broadcast verb reflects the TRANSITION, not the row's resting state:
@@ -439,7 +505,7 @@ pub(super) async fn update_task(
         "updated"
     };
     store.emit_task_topic(&task, Some(&previous), verb).await;
-    Ok(task)
+    Ok(Some(task))
 }
 
 pub(super) async fn control_task(

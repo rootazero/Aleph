@@ -19,16 +19,4 @@ pub use trace_sink::{NoopTraceSink, TraceSink};
 pub use trait_def::{HarnessError, TurnState};
 
 #[cfg(test)]
-mod tests {
-    mod act;
-    mod agent;
-    mod budget;
-    mod guardrails;
-    mod harness_ext;
-    mod prompt;
-    mod reactive_compaction;
-    mod stability;
-    mod task10_wiring;
-    mod think;
-    mod tools_surface;
-}
+mod tests;

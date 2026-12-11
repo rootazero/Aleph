@@ -69,12 +69,6 @@ fn legacy_faces_fail_closed_for_unsupported_scoped_events() {
         fn validate_lease(&self, _: &BackendLease) -> Result<(), ResolveError> {
             unreachable!("not used by scoped default")
         }
-        fn activate(
-            &self,
-            _: Reference,
-        ) -> Result<BackendLease, crate::capability::provider_registry::ActivationError> {
-            unreachable!("not used by scoped default")
-        }
         fn subscribe(&self, _: Scope, _: Cursor) -> CapabilityChangeStream {
             unreachable!("not used by scoped default")
         }
@@ -410,68 +404,4 @@ fn failing_sink_preserves_the_original_policy_denial() {
         Err(crate::capability::policy::PolicyDenial::NotFound),
     );
     assert_eq!(stream.snapshot().unwrap().records().len(), 1);
-}
-
-#[test]
-fn provider_activation_fault_is_failed_not_denied() {
-    use crate::capability::facade::{Reference, Zahir};
-    use crate::capability::provider::{
-        ProviderHandle, ProviderId, ProviderLifecycle, ProviderTransport,
-    };
-    use crate::capability::provider_registry::{
-        ActivationError, ProviderActivator, ProviderRegistration, ProviderRegistry,
-    };
-    use crate::capability::zahir_facade::ZahirFacade;
-    use crate::tools::registry::ToolHandlerRegistry;
-
-    struct FailingActivator(ActivationError);
-    impl ProviderActivator for FailingActivator {
-        fn activate(&self) -> Result<(), ActivationError> {
-            Err(self.0.clone())
-        }
-    }
-
-    for error in [
-        ActivationError::Failed,
-        ActivationError::Rejected,
-        ActivationError::NotVisible,
-        ActivationError::Unknown,
-    ] {
-        let stream = Arc::new(InMemoryEventStream::new(4).unwrap());
-        let providers = ProviderRegistry::new();
-        let desc = descriptor();
-        let provider = ProviderHandle::new(ProviderLifecycle::new(
-            ProviderId::new("test/audit-activation").unwrap(),
-            ProviderTransport::InProcess,
-        ));
-        providers
-            .register(
-                ProviderRegistration::new(desc.clone(), provider)
-                    .with_activator(Arc::new(FailingActivator(error.clone()))),
-            )
-            .unwrap();
-        let inner = ZahirFacade::new_with_providers(
-            ToolHandlerRegistry::new(),
-            Arc::new(OwnershipTree::new()),
-            providers,
-        );
-        let facade = AuditedZahir::new(inner, OwnerRef::Runtime, emitter(&stream));
-        assert_eq!(
-            facade.activate(Reference {
-                id: desc.id.clone(),
-                visibility: desc.visibility.clone()
-            }),
-            Err(error.clone())
-        );
-        let snapshot = stream.snapshot().unwrap();
-        assert_eq!(snapshot.records().len(), 1);
-        let event = snapshot.records()[0].event();
-        if error == ActivationError::Failed {
-            assert!(
-                matches!(event, CapabilityEvent::ExecutionFailed { operation, .. } if operation == "activate")
-            );
-        } else {
-            assert!(matches!(event, CapabilityEvent::PolicyViolation { .. }));
-        }
-    }
 }

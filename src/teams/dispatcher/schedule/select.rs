@@ -8,22 +8,11 @@ use crate::tasks::coordination::acceptance::lead_review_required;
 use crate::tasks::coordination::timeout::read_task_timeout;
 use crate::tasks::coordination::{CoordTask, CoordTaskStatus};
 
-/// Task metadata key marking a task as managed by the autonomous dispatcher.
-///
-/// Only tasks carrying `{"managed_by": "dispatcher"}` are scheduled or
-/// reclaimed. Tasks created by the synchronous `team_delegate` tool omit it,
-/// so the two execution paths never contend over the same row.
-pub const MANAGED_BY_KEY: &str = "managed_by";
-/// Value of [`MANAGED_BY_KEY`] for dispatcher-managed tasks.
-pub const MANAGED_BY_DISPATCHER: &str = "dispatcher";
+pub use crate::tasks::coordination::{MANAGED_BY_DISPATCHER, MANAGED_BY_KEY};
 
-/// Returns whether `task` is owned by the autonomous dispatcher.
 #[must_use]
 pub fn is_dispatcher_managed(task: &CoordTask) -> bool {
-    task.metadata
-        .get(MANAGED_BY_KEY)
-        .and_then(|v| v.as_str())
-        .is_some_and(|s| s == MANAGED_BY_DISPATCHER)
+    crate::tasks::coordination::managed_by_dispatcher(&task.metadata)
 }
 
 /// Terminal status for a successful member run: review-gated tasks

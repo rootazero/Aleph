@@ -637,9 +637,6 @@ impl ProjectionHost {
     /// `false` leaves the ordinary source/delivery path unchanged while
     /// omitting all diagnostic hold/timer machinery.
     ///
-    /// Test fixture: production mounts through `mount_with_memory` /
-    /// `mount_with_runtime_and_events`, so this stays out of the runtime
-    /// surface (severed-wire audit 2026-11-20).
     #[cfg(test)]
     #[must_use]
     pub fn mount_with_diagnostics(
@@ -675,7 +672,8 @@ impl ProjectionHost {
 
     /// Mount the startup Policy on the same canonical Tool and Memory sources.
     #[must_use]
-    pub fn mount_with_policy(
+    #[cfg(test)]
+    pub(crate) fn mount_with_policy(
         registry: ToolHandlerRegistry,
         tree: Arc<OwnershipTree>,
         memory: Arc<crate::memory::runtime::MemoryRuntime>,
@@ -871,9 +869,6 @@ impl ProjectionHost {
     /// `MIN_PENDING_CAPACITY` because `Invalidated` + replacement `Snapshot`
     /// must fit as one atomic pair.
     ///
-    /// Test fixture: production mounts through `mount_with_memory` /
-    /// `mount_with_runtime_and_events`, so this stays out of the runtime
-    /// surface (severed-wire audit 2026-11-20).
     #[cfg(test)]
     #[must_use]
     pub fn mount_with_capacity(
@@ -2764,10 +2759,6 @@ mod tests {
         let initial = discover(scope.clone());
         assert_eq!(initial.len(), 1);
         assert!(host.mount_channels(channels.clone()).is_err());
-        assert!(matches!(
-            facade.activate(reference.clone()),
-            Err(crate::capability::provider_registry::ActivationError::Rejected)
-        ));
         let lease = facade.resolve(reference.clone()).unwrap();
         facade.validate_lease(&lease).unwrap();
         assert!(discover(Scope {

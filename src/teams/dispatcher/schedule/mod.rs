@@ -499,20 +499,20 @@ impl TeamDispatcher {
                         (CoordTaskStatus::Failed, hint)
                     }
                 };
-                if let Err(e) = self
+                let updated = self
                     .coord_store
-                    .update_task(
-                        &task_id,
+                    .update_task_if_current(
+                        &task,
                         CoordTaskUpdate {
                             status: Some(final_status),
                             result: Some(final_result.clone()),
                             ..Default::default()
                         },
                     )
-                    .await
-                {
+                    .await;
+                if let Err(e) = &updated {
                     tracing::warn!(task_id = %task_id, error = %e, "dispatcher: failed to persist task completion state; skipping artifact persistence");
-                } else {
+                } else if matches!(updated, Ok(Some(_))) {
                     // The work product exists regardless of the verdict, so
                     // the artifact persists on both paths — reviewers read it.
                     // Schema failures still get an artifact (the raw reply)
@@ -553,8 +553,8 @@ impl TeamDispatcher {
                 let err = outcome.error.unwrap_or_else(|| "run cancelled".to_string());
                 if let Err(e) = self
                     .coord_store
-                    .update_task(
-                        &task_id,
+                    .update_task_if_current(
+                        &task,
                         crate::tasks::coordination::CoordTaskUpdate {
                             status: Some(crate::tasks::coordination::CoordTaskStatus::Cancelled),
                             result: Some(format!("cancelled: {err}")),
