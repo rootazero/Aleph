@@ -1,31 +1,19 @@
 // core/src/gateway/security/mod.rs
 
-//! Security Module — secret vault + cluster device records.
+//! Gateway authorization, secret vault, and device records.
 //!
-//! The device-auth layer (auth tokens, HTTP sessions, device pairing,
-//! brute-force tracking, guest sessions, invitations, policy engine,
-//! identity map, activity logs) was removed in the LAN-trust
-//! architecture revert (2026-06). What remains:
+//! `GatewayAuthorization` connects transport adapters to shared tokens and
+//! paired-device credentials. `DeviceTokenManager` and `SecurityStore` persist
+//! device identity, credentials and pairing tickets; `SharedTokenManager`
+//! coordinates the legacy shared token with the encrypted secret vault.
+//! The store also holds Cluster records, channel approvals and security audit
+//! data. See `store/mod.rs` for the tables and migration compatibility.
 //!
-//! ```text
-//! SharedTokenManager (vault manager; token doubles as vault master key)
-//!   ├── SecretVault (encrypted secrets file)
-//!   └── SecurityStore (SQLite)
-//! crypto (HMAC / Ed25519 / pairing-code primitives — consumed by
-//!         secrets vault, Feishu webhook, WhatsApp vault store)
-//! token_readonly (read-only shared-token lookup for the admin IPC client)
-//! artifact_caps (session-scoped capabilities for the /artifact byte route)
-//! canvas_caps (canvas-scoped capabilities for the /canvas-asset byte route)
-//! ```
-//!
-//! `SecurityStore` persists the vault master key / HMAC secret **plus**
-//! cluster-node device records — the `devices` CRUD is alive and
-//! load-bearing for cluster federation (`handlers/cluster.rs`, WS node
-//! enrollment) — as well as approved senders, channel DM policies, and
-//! the security audit log. See `store/mod.rs` for per-table status,
-//! including the legacy tables kept only for migration compatibility.
+//! Artifact and canvas capabilities authorize their own scoped byte routes.
+//! The local admin client reads the shared token through `token_readonly`.
 
 pub mod artifact_caps;
+pub mod authorization;
 pub mod canvas_caps;
 pub mod crypto;
 pub mod device_token_manager;
@@ -35,6 +23,7 @@ pub mod token_readonly;
 
 // Re-export commonly used types
 pub use artifact_caps::ArtifactCapabilities;
+pub use authorization::GatewayAuthorization;
 pub use canvas_caps::CanvasCapabilities;
 pub use crypto::{
     generate_keypair, generate_secret, hmac_sign, hmac_verify, sign_message, verify_signature,

@@ -34,38 +34,7 @@ pub(crate) fn schema() -> &'static serde_json::Value {
 }
 
 pub(crate) fn registration() -> crate::capability::provider_registry::ProviderRegistration {
-    use crate::capability::descriptor::{
-        CapabilityDescriptor, CapabilityKind, CapabilityRevision, SchemaRef,
-    };
-    use crate::capability::ownership::{LifetimeScope, OwnerRef};
-    use crate::capability::provider::{
-        ProviderHandle, ProviderId, ProviderLifecycle, ProviderTransport,
-    };
-    use crate::capability::provider_registry::ProviderRegistration;
-
-    ProviderRegistration::new(
-        CapabilityDescriptor {
-            id: capability_id(),
-            kind: CapabilityKind::Resource,
-            schema: SchemaRef {
-                version: 1,
-                fingerprint: super::channel_registry::binding::canonical_schema_fingerprint(
-                    schema(),
-                ),
-            },
-            revision: CapabilityRevision(0),
-            lifetime: LifetimeScope::Runtime,
-            owner: OwnerRef::Runtime,
-            visibility: Default::default(),
-            facets: Default::default(),
-            services: Vec::new(),
-            metadata: Default::default(),
-        },
-        ProviderHandle::new(ProviderLifecycle::ready(
-            ProviderId::new("aleph/gateway/network").expect("static Gateway network provider id"),
-            ProviderTransport::InProcess,
-        )),
-    )
+    super::resource_registration(capability_id(), schema())
 }
 
 /// The launch entry point determines how an absent setting is interpreted.
@@ -195,6 +164,16 @@ impl GatewayNetworkAccess {
                 Some(addr)
             }
             _ => None,
+        }
+    }
+
+    pub(crate) fn advertised_address(&self, configured: Option<SocketAddr>) -> Option<SocketAddr> {
+        if !self.ready.load(Ordering::Acquire) {
+            return None;
+        }
+        match self.listeners {
+            NetworkPolicy::Fixed(true) => configured,
+            _ => self.bound_address(),
         }
     }
 

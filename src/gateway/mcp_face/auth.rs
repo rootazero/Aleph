@@ -17,15 +17,7 @@ use crate::gateway::openai_api::auth::extract_bearer_token;
 use crate::gateway::security::{DeviceTokenManager, SecurityStore};
 use crate::gateway::server::connection::auth::wall_admits;
 use crate::gateway::trusted_proxy::ResolvedClient;
-use crate::sync_primitives::Arc;
 use axum::http::HeaderMap;
-
-/// An opaque validator for the shared-token credential.
-///
-/// Wraps
-/// [`SharedTokenManager::global_validate`](crate::gateway::security::SharedTokenManager::global_validate)
-/// so callers can store and clone it without knowing the concrete type.
-pub type SharedTokenValidator = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
 /// The resolved identity of an authorized MCP caller.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -139,21 +131,11 @@ pub fn authorize(
     })
 }
 
-/// Build the shared-token validator used in production.
-///
-/// Delegates to `SharedTokenManager::global_validate`, the ONE derivation of
-/// "is this the shared gateway token". The WebSocket `connect` arm calls that
-/// function directly at both of its dispatch stations, so this closure is not a
-/// third copy of the predicate — it is the same predicate behind an
-/// [`Arc`]-erased handle the MCP route state can own.
-pub fn production_shared_token_validator() -> SharedTokenValidator {
-    Arc::new(|t: &str| crate::gateway::security::SharedTokenManager::global_validate(t))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::gateway::security::store::{UserRole, UserStatus, OWNER_USER_ID};
+    use crate::sync_primitives::Arc;
     use axum::http::header::AUTHORIZATION;
 
     fn store() -> Arc<SecurityStore> {

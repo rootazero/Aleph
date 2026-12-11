@@ -54,7 +54,13 @@ Agent 请求读取一份已应用的 `ProjectionHost` 快照，其中包含 Tool
 
 ### Gateway network access / Gateway 网络接入
 
-Gateway network ingress is a Runtime Resource at `aleph/gateway/network`. Settings uses `gateway:network` to save `[gateway] network_enabled`, then reports the actual HTTP/WebSocket listener separately. The Core control plane and private desktop IPC keep serving when network ingress is disabled. / Gateway 网络入口是 Runtime Resource `aleph/gateway/network`。设置使用 `gateway:network` 保存 `[gateway] network_enabled`，并单独报告 HTTP/WebSocket 的实际监听状态。禁用网络入口后，Core 控制面和桌面私有 IPC 继续运行。 [Core](../../src/gateway/network_access.rs) · [设置契约 / Settings contract](CAPABILITY_SETTINGS.md#gateway-network-access--gateway-网络接入) · [进程夹具 / Process fixture](../../qa/gateway_network_access.py)
+Gateway mounts `aleph/gateway/network` as a Runtime Resource. Settings writes `[gateway] network_enabled` via `gateway:network` and reports the network listener's observed state. Normal Desktop IPC launches can switch the network listener while Core and private desktop IPC continue serving.
+
+Gateway 挂载 Runtime Resource `aleph/gateway/network`。设置通过 `gateway:network` 写入 `[gateway] network_enabled`，并报告实际网络监听状态。常规桌面 IPC 启动可实时启停网络监听，Core 与桌面私有 IPC 保持运行。 [Core](../../src/gateway/network_access.rs) · [监听契约 / Listener contract](GATEWAY.md#serving-lifecycle--监听生命周期) · [进程夹具 / Process fixture](../../qa/gateway_network_live.py)
+
+### Gateway authorization / Gateway 授权
+
+Core publishes `aleph/gateway/authorization` for the operator credential RPCs. The shared service handles Gateway credentials used by network adapters and holds browser bindings across network generations. Desktop IPC uses OS peer identity and the Core method allowlist. / Core 发布 `aleph/gateway/authorization` 供操作者发现凭据 RPC。共享服务处理网络适配器使用的 Gateway 凭据，浏览器绑定可跨网络监听代接续。Desktop IPC 使用 OS 对端身份和 Core 方法允许列表。 [契约 / Contract](GATEWAY.md#gateway-凭据授权--gateway-credential-authorization) · [Core](../../src/gateway/security/authorization.rs) · [进程夹具 / Process fixture](../../qa/gateway_authorization.py)
 
 ### Channel Capability / 频道 Capability
 

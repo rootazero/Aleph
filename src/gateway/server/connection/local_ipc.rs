@@ -214,7 +214,10 @@ async fn serve_peer(
     // Subscribed before the hello reply is written, so no frame published
     // after the client learns it may expect events is missed.
     let mut events = granted.contains(&Feature::LiveEvents).then(|| {
-        V1EventFeed::subscribe(&ctx, id.clone(), None, MAX_FRAME_BYTES as usize, &granted)
+        let mut feed =
+            V1EventFeed::subscribe(&ctx, id.clone(), None, MAX_FRAME_BYTES as usize, &granted);
+        feed.desktop_ipc = true;
+        feed
     });
     let peer = DispatchPeer::desktop(
         state.connections.clone(),

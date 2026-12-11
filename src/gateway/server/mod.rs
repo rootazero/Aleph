@@ -12,6 +12,7 @@ mod browser_workspace;
 mod byte_range;
 mod canvas_asset_route;
 pub mod connection;
+mod credential_rpc;
 mod design_preview;
 mod flood_guard;
 pub(crate) mod handler;
@@ -49,7 +50,7 @@ use super::lane::{LaneConfig, LaneManager};
 use super::middleware::MiddlewareChain;
 use super::presence::PresenceTracker;
 use super::rate_limiter::{RateLimitConfig, RateLimiter};
-use super::security::SharedTokenManager;
+use super::security::{authorization::GatewayAuthorization, SharedTokenManager};
 use super::state_version::StateVersionTracker;
 use crate::providers::protocols::ProtocolLoader;
 use crate::security::headers::SecurityHeadersLayer;
@@ -266,6 +267,7 @@ pub struct GatewaySharedState {
     /// Hard-require an `idempotency_key` on mutating RPCs. See
     /// `GatewayConfig::require_idempotency_key`.
     pub require_idempotency_key: bool,
+    pub(crate) authorization: GatewayAuthorization,
     /// Vault handle (`SharedTokenManager`). The WS path no longer reads it
     /// (the cookie-bootstrap auto-inject died with the LAN-trust revert),
     /// but the handle is retained alongside the process-global installed by
@@ -504,18 +506,9 @@ pub struct GatewayServer {
     /// what lets a channel started or created after `serve()` become
     /// reachable without a restart. An empty table 404s every webhook path.
     webhook_mounts: Arc<crate::gateway::webhook_receiver::WebhookMountTable>,
-    /// Vault handle. Installed by [`GatewayServer::set_shared_token_manager`],
-    /// which also publishes the process-global used by vault consumers
-    /// (e.g. the WhatsApp vault store's crypto lookup).
-    shared_token_mgr: Option<Arc<SharedTokenManager>>,
-    /// Device-token manager for bootstrap-ticket / per-device-token auth.
-    /// Populated at boot by [`GatewayServer::set_device_token_manager`].
-    device_token_mgr: Option<Arc<crate::gateway::security::DeviceTokenManager>>,
+    authorization: GatewayAuthorization,
     /// One device selection map shared by RPC discovery and HTTP delivery.
     panel_projects: Option<Arc<crate::gateway::panel_project_context::PanelProjectSelector>>,
-    /// Security store handle for the node `last_seen_at` stamping in the
-    /// WS connect/disconnect paths. See `GatewaySharedState::security_store`.
-    security_store: Option<Arc<crate::gateway::security::SecurityStore>>,
     /// Whiteboard canvas store, installed by [`GatewayServer::set_canvas_store`]
     /// — the SAME Arc the `canvas.*` handlers hold (a second instance would
     /// split the per-canvas critical sections in two). `Some` mounts the
@@ -631,9 +624,7 @@ impl GatewayServer {
             orchestrator: None,
             admin_router: None,
             webhook_mounts: Arc::new(crate::gateway::webhook_receiver::WebhookMountTable::new()),
-            shared_token_mgr: None,
-            device_token_mgr: None,
-            security_store: None,
+            authorization: GatewayAuthorization::default(),
             canvas_store: None,
             mcp_face: None,
             browser_viewer: None,
@@ -891,11 +882,11 @@ impl GatewayServer {
     /// consumers resolve outside the request path.
     pub fn set_shared_token_manager(&mut self, manager: Arc<SharedTokenManager>) {
         SharedTokenManager::set_global(manager.clone());
-        self.shared_token_mgr = Some(manager);
+        self.authorization.shared_token = Some(manager);
     }
 
-    /// Install the `DeviceTokenManager` for bootstrap-ticket / per-device-token
-    /// authentication in the WebSocket `connect` handshake.
+    /// Install the device credential manager and its authoritative store
+    /// before publishing handlers that capture the authorization service.
     pub fn set_device_token_manager(
         &mut self,
         manager: Arc<crate::gateway::security::DeviceTokenManager>,
@@ -906,13 +897,18 @@ impl GatewayServer {
                 manager.store().clone(),
             ),
         ));
-        self.device_token_mgr = Some(manager);
+        self.authorization.store = Some(manager.store().clone());
+        self.authorization.devices = Some(manager);
     }
 
     /// Install the `SecurityStore` so the WS node connect/disconnect paths
     /// can stamp enrolled-node `last_seen_at` (offline fleet view honesty).
     pub fn set_security_store(&mut self, store: Arc<crate::gateway::security::SecurityStore>) {
-        self.security_store = Some(store);
+        self.authorization.store = Some(store);
+    }
+
+    pub fn authorization(&self) -> &GatewayAuthorization {
+        &self.authorization
     }
 
     /// Install the whiteboard `CanvasStore` (enables the `/canvas-asset/...`
@@ -1148,9 +1144,10 @@ impl GatewayServer {
             ping_interval_secs: self.config.ping_interval_secs,
             idle_timeout_secs: self.config.idle_timeout_secs,
             require_idempotency_key: self.config.require_idempotency_key,
-            shared_token_mgr: self.shared_token_mgr.clone(),
-            device_token_mgr: self.device_token_mgr.clone(),
-            security_store: self.security_store.clone(),
+            authorization: self.authorization.clone(),
+            shared_token_mgr: self.authorization.shared_token.clone(),
+            device_token_mgr: self.authorization.devices.clone(),
+            security_store: self.authorization.store.clone(),
             middleware_chain,
             origin_policy: Arc::new(if self.config.allow_any_origin {
                 crate::gateway::origin_policy::OriginPolicy::allow_any()
@@ -1182,8 +1179,8 @@ impl GatewayServer {
             // at boot and `/v1/*` would accept the rotated-out token
             // indefinitely.
             api_token: {
-                let mgr = self.shared_token_mgr.clone();
-                Arc::new(move || mgr.as_ref().and_then(|m| m.get_current_token()))
+                let authorization = self.authorization.clone();
+                Arc::new(move || authorization.current_token())
                     as Arc<dyn Fn() -> Option<String> + Send + Sync>
             },
             execution_adapter: self.execution_adapter.clone(),
@@ -1240,8 +1237,7 @@ impl GatewayServer {
                     .session_store
                     .clone()
                     .expect("session store must be installed before attachment routes"),
-                device_tokens: self.device_token_mgr.clone(),
-                shared_token: self.shared_token_mgr.clone(),
+                authorization: self.authorization.clone(),
                 trusted_proxy_enabled: shared.trusted_proxy_enabled,
                 trusted_proxy_ips: shared.trusted_proxy_ips.clone(),
             }))
@@ -1258,9 +1254,9 @@ impl GatewayServer {
         // Panel assets are a separate authenticated HTTP ingress. Mount even
         // before a Core manager is available; absence refuses instead of SPA HTML.
         router = router.merge(panel_asset_route::panel_asset_routes(
-            self.device_token_mgr.as_ref().map(|tokens| {
+            self.authorization.devices.as_ref().map(|_| {
                 panel_asset_route::production_state(
-                    tokens.clone(),
+                    self.authorization.clone(),
                     shared.origin_policy.clone(),
                     shared.trusted_proxy_enabled,
                     shared.trusted_proxy_ips.clone(),
@@ -1306,8 +1302,13 @@ impl GatewayServer {
         // guards, like the artifact and canvas routes. Needs the two auth
         // handles the `connect` rules read — without them the route is not
         // mounted rather than mounted open.
-        match (&self.mcp_face, &self.device_token_mgr, &self.security_store) {
-            (Some(face), Some(device_tokens), Some(store)) => {
+        match (
+            &self.mcp_face,
+            &self.authorization.devices,
+            &self.authorization.store,
+        ) {
+            (Some(face), Some(_), Some(_)) => {
+                let authorization = self.authorization.clone();
                 let mcp = crate::gateway::mcp_face::http::mcp_routes(Arc::new(
                     crate::gateway::mcp_face::http::McpRouteState::new(
                         face.clone(),
@@ -1316,9 +1317,9 @@ impl GatewayServer {
                         shared.trusted_proxy_ips.clone(),
                         shared.allow_insecure_remote,
                         shared.tls_enabled,
-                        device_tokens.clone(),
-                        store.clone(),
-                        crate::gateway::mcp_face::auth::production_shared_token_validator(),
+                        Arc::new(move |headers, client| {
+                            authorization.mcp_identity(headers, client)
+                        }),
                     ),
                 ));
                 router = router.merge(mcp);

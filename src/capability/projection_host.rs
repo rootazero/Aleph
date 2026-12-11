@@ -602,7 +602,7 @@ struct HostInner {
     source_task: Mutex<Option<JoinHandle<()>>>,
     applier_task: Mutex<Option<JoinHandle<()>>>,
     channels: Mutex<Option<MountedChannels>>,
-    gateway_network: Mutex<Option<crate::capability::ownership::RegistrationToken>>,
+    gateway_resources: Mutex<Option<[crate::capability::ownership::RegistrationToken; 2]>>,
     completion: Mutex<CompletionState>,
     completion_notify: Notify,
     #[cfg(test)]
@@ -816,7 +816,7 @@ impl ProjectionHost {
             source_task: Mutex::new(None),
             applier_task: Mutex::new(None),
             channels: Mutex::new(None),
-            gateway_network: Mutex::new(None),
+            gateway_resources: Mutex::new(None),
             completion: Mutex::new(CompletionState {
                 started: false,
                 outcome: None,
@@ -973,8 +973,8 @@ impl ProjectionHost {
         Ok(())
     }
 
-    /// Mount the network settings contract independently of Channel ownership.
-    pub fn mount_gateway_network(&self) -> Result<(), String> {
+    /// Mount the owned Gateway resource contracts.
+    pub fn mount_gateway_resources(&self) -> Result<(), String> {
         let _publish = self
             .inner
             .publish
@@ -982,17 +982,25 @@ impl ProjectionHost {
             .unwrap_or_else(PoisonError::into_inner);
         let mut mounted = self
             .inner
-            .gateway_network
+            .gateway_resources
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         if self.inner.closed.load(Ordering::Acquire) || mounted.is_some() {
-            return Err("Gateway network access already mounted or host closed".into());
+            return Err("Gateway resources already mounted or host closed".into());
         }
-        *mounted = Some(
-            self.inner
-                .facade
-                .register_owned_resource(crate::gateway::network_access::registration())?,
-        );
+        let facade = &self.inner.facade;
+        let network =
+            facade.register_owned_resource(crate::gateway::network_access::registration())?;
+        let authorization = match facade
+            .register_owned_resource(crate::gateway::security::authorization::registration())
+        {
+            Ok(binding) => binding,
+            Err(error) => {
+                facade.withdraw_owned_resource(network);
+                return Err(error);
+            }
+        };
+        *mounted = Some([network, authorization]);
         Ok(())
     }
 
@@ -1582,13 +1590,15 @@ fn request_local_close(inner: &Arc<HostInner>) {
         if let Some(channels) = mounted {
             inner.facade.withdraw_owned_resource(channels.binding);
         }
-        if let Some(binding) = inner
-            .gateway_network
+        if let Some(bindings) = inner
+            .gateway_resources
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take()
         {
-            inner.facade.withdraw_owned_resource(binding);
+            for binding in bindings {
+                inner.facade.withdraw_owned_resource(binding);
+            }
         }
         let consumers = inner
             .consumers

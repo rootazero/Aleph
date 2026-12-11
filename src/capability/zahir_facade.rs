@@ -13,7 +13,7 @@
 //! pretending it delivered every event.
 
 use crate::capability::backend::{
-    CapabilityBackend, TOOL_NAMESPACE, ToolBackendAdapter, project_tool_entry,
+    project_tool_entry, CapabilityBackend, ToolBackendAdapter, TOOL_NAMESPACE,
 };
 use crate::capability::descriptor::{
     CapabilityDescriptor, CapabilityId, CapabilityKind, CapabilityRevision, ProjectionMetadata,
@@ -2074,10 +2074,12 @@ impl ZahirFacade {
         let channel_service = crate::gateway::channel_registry::capability::channel_service_id();
         let sandbox = crate::sandbox::provider::capability_id();
         let gateway_network = crate::gateway::network_access::capability_id();
+        let gateway_authorization = crate::gateway::security::authorization::capability_id();
         capabilities.retain(|descriptor| {
             (descriptor.id != sandbox
                 && descriptor.id != channel_service
-                && descriptor.id != gateway_network)
+                && descriptor.id != gateway_network
+                && descriptor.id != gateway_authorization)
                 || self
                     .tree
                     .generation(&descriptor.id, &scope.visibility)
@@ -2530,6 +2532,7 @@ impl Zahir for ZahirFacade {
         } else if let Some(entry) = self.provider_adapter.entry(&reference.id) {
             if reference.id == crate::sandbox::provider::capability_id()
                 || reference.id == crate::gateway::network_access::capability_id()
+                || reference.id == crate::gateway::security::authorization::capability_id()
                 || reference.id
                     == crate::gateway::channel_registry::capability::channel_service_id()
             {

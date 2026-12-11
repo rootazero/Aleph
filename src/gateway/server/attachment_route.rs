@@ -5,11 +5,9 @@
 use std::net::{IpAddr, SocketAddr};
 
 use crate::gateway::caller_identity::with_caller_identity;
-use crate::gateway::handlers::connect::resolve_connection_identity;
 use crate::gateway::openai_api::auth::extract_bearer_token;
 use crate::gateway::router::SessionKey;
-use crate::gateway::security::store::OWNER_USER_ID;
-use crate::gateway::security::{DeviceTokenManager, SharedTokenManager};
+use crate::gateway::security::GatewayAuthorization;
 use crate::gateway::session_store::SessionStore;
 use crate::gateway::visibility;
 use crate::memory::store::markdown::MarkdownSessionStore;
@@ -25,10 +23,7 @@ use axum::Router;
 pub struct AttachmentRouteState {
     pub store: Arc<MarkdownSessionStore>,
     pub gateway_store: Arc<dyn SessionStore>,
-    /// Device tokens, when boot installed the manager. `None` ⇒ only the
-    /// shared token is accepted.
-    pub device_tokens: Option<Arc<DeviceTokenManager>>,
-    pub shared_token: Option<Arc<SharedTokenManager>>,
+    pub authorization: GatewayAuthorization,
     pub trusted_proxy_enabled: bool,
     pub trusted_proxy_ips: Vec<IpAddr>,
 }
@@ -43,17 +38,10 @@ pub fn attachment_routes(state: Arc<AttachmentRouteState>) -> Router {
         .with_state(state)
 }
 
-/// Resolve the HTTP credential into the identity this download runs under.
-///
-/// `None` ⇒ no usable credential, so the caller is denied. A shared token is
-/// the operator's own credential (single-user deployments carry the implicit
-/// owner); a device token resolves through that device's user binding, using
-/// the same resolution the socket handshake uses so an HTTP download and a
-/// socket see the same owner.
+/// Read the download bearer from a single unambiguous Authorization header.
 fn authenticate(
     headers: &HeaderMap,
-    device_tokens: Option<&DeviceTokenManager>,
-    shared_token: Option<&SharedTokenManager>,
+    authorization: &GatewayAuthorization,
     client_is_local: bool,
 ) -> Option<(String, &'static str)> {
     let mut values = headers.get_all(header::AUTHORIZATION).iter();
@@ -65,21 +53,7 @@ fn authenticate(
     if token.is_empty() || token.chars().any(char::is_whitespace) {
         return None;
     }
-    if let Some(manager) = shared_token {
-        if manager.validate(token).unwrap_or(false) {
-            // The shared token IS the operator's credential: it carries no device
-            // binding, so it resolves to the implicit owner.
-            return Some((OWNER_USER_ID.to_string(), "operator"));
-        }
-    }
-    let manager = device_tokens?;
-    let row = manager.validate_device_token(token).ok().flatten()?;
-    let (user, role) = resolve_connection_identity(
-        client_is_local,
-        Some(row.device_id.as_str()),
-        manager.store().as_ref(),
-    );
-    Some((user?, role))
+    authorization.attachment_identity(token, client_is_local)
 }
 
 /// Serve an attachment by ID.
@@ -126,19 +100,12 @@ async fn serve_attachment(
         state.trusted_proxy_enabled,
         &state.trusted_proxy_ips,
     );
-    let device_tokens = state.device_tokens.clone();
-    let shared_token = state.shared_token.clone();
-    let identity = tokio::task::spawn_blocking(move || {
-        authenticate(
-            &headers,
-            device_tokens.as_deref(),
-            shared_token.as_deref(),
-            client.local,
-        )
-    })
-    .await
-    .ok()
-    .flatten();
+    let authorization = state.authorization.clone();
+    let identity =
+        tokio::task::spawn_blocking(move || authenticate(&headers, &authorization, client.local))
+            .await
+            .ok()
+            .flatten();
     let Some((caller_user, caller_role)) = identity else {
         return (StatusCode::UNAUTHORIZED, "Authentication required").into_response();
     };
@@ -228,15 +195,21 @@ fn attachment_response(attachment: crate::memory::store::session::Attachment) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gateway::security::store::{SecurityStore, UserRole};
+    use crate::gateway::security::store::{SecurityStore, UserRole, OWNER_USER_ID};
+    use crate::gateway::security::SharedTokenManager;
     use crate::memory::store::session::Attachment;
 
     #[test]
     fn attachment_auth_uses_instance_credentials_and_device_identity() {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(SecurityStore::in_memory().unwrap());
-        let manager = SharedTokenManager::new(store.clone(), dir.path().join("vault"));
+        let manager = Arc::new(SharedTokenManager::new(
+            store.clone(),
+            dir.path().join("vault"),
+        ));
         let token = manager.generate_token().unwrap();
+        let mut authorization = GatewayAuthorization::from_local_store(store.clone());
+        authorization.shared_token = Some(manager.clone());
         let foreign = SharedTokenManager::new(
             Arc::new(SecurityStore::in_memory().unwrap()),
             dir.path().join("other-vault"),
@@ -250,20 +223,20 @@ mod tests {
             );
             headers
         };
-        assert!(authenticate(&HeaderMap::new(), None, Some(&manager), true).is_none());
-        assert!(authenticate(&headers(&foreign_token), None, Some(&manager), false).is_none());
-        assert!(authenticate(&headers(&token), None, None, false).is_none());
+        assert!(authenticate(&HeaderMap::new(), &authorization, true).is_none());
+        assert!(authenticate(&headers(&foreign_token), &authorization, false).is_none());
+        assert!(authenticate(&headers(&token), &GatewayAuthorization::default(), false).is_none());
         assert_eq!(
-            authenticate(&headers(&token), None, Some(&manager), false),
+            authenticate(&headers(&token), &authorization, false),
             Some((OWNER_USER_ID.to_string(), "operator"))
         );
         manager.generate_token().unwrap();
-        assert!(authenticate(&headers(&token), None, Some(&manager), false).is_none());
+        assert!(authenticate(&headers(&token), &authorization, false).is_none());
 
         store
             .create_user("u-alice", "Alice", UserRole::Member)
             .unwrap();
-        let devices = DeviceTokenManager::new(store.clone());
+        let devices = authorization.devices.as_ref().unwrap();
         let ticket = devices
             .create_bootstrap_ticket(None, Some("u-alice"))
             .unwrap();
@@ -273,23 +246,12 @@ mod tests {
         // A credential-validated local device still resolves to its bound user.
         for local in [false, true] {
             assert_eq!(
-                authenticate(
-                    &headers(&device.device_token),
-                    Some(&devices),
-                    Some(&manager),
-                    local
-                ),
+                authenticate(&headers(&device.device_token), &authorization, local),
                 Some(("u-alice".to_string(), "member"))
             );
         }
         devices.revoke_panel_device("panel-alice").unwrap();
-        assert!(authenticate(
-            &headers(&device.device_token),
-            Some(&devices),
-            Some(&manager),
-            false
-        )
-        .is_none());
+        assert!(authenticate(&headers(&device.device_token), &authorization, false).is_none());
     }
 
     #[tokio::test]
