@@ -405,7 +405,14 @@ impl CoordTaskStore for SqliteCoordTaskStore {
     }
 
     async fn list_task_runs(&self, task_id: &str) -> crate::error::Result<Vec<CoordTaskRun>> {
-        runs::list_task_runs(self, task_id).await
+        runs::list_task_runs(self, task_id, None).await
+    }
+
+    async fn list_prior_task_runs(
+        &self,
+        attempt: &CoordTask,
+    ) -> crate::error::Result<Vec<CoordTaskRun>> {
+        runs::list_task_runs(self, &attempt.id, attempt.claim_id.as_ref()).await
     }
 
     async fn abandon_orphaned_runs(&self, live_run_ids: &[String]) -> crate::error::Result<usize> {

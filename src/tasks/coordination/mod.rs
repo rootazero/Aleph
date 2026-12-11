@@ -1020,16 +1020,16 @@ pub trait CoordTaskStore: Send + Sync {
     /// List all runs for a task, oldest first.
     async fn list_task_runs(&self, task_id: &str) -> crate::error::Result<Vec<CoordTaskRun>>;
 
-    /// Close `running` run rows whose task is NOT in `live_task_ids` as
-    /// [`TaskRunStatus::Abandoned`]. Keyed on the runs table (not task
-    /// status) so cancel-then-crash orphans — terminal tasks with a stuck
-    /// `running` row that no status-keyed janitor can see — also close.
-    ///
-    /// Correctness contract: the dispatcher is the sole producer of run
-    /// rows, and every live row's task id is in the dispatcher's in-process
-    /// running set for the row's whole lifetime (insert before spawn,
-    /// removal after finish). A future producer outside the dispatcher must
-    /// register its live task ids here or its rows will be swept.
+    /// List recent runs before the supplied attempt, oldest first.
+    async fn list_prior_task_runs(
+        &self,
+        attempt: &CoordTask,
+    ) -> crate::error::Result<Vec<CoordTaskRun>>;
+
+    /// Close `running` rows absent from `live_run_ids` as [`TaskRunStatus::Abandoned`].
+    /// The dispatcher registers each claim before spawning its worker and removes
+    /// it after settlement. The runs table also exposes orphaned attempts on
+    /// tasks that are already terminal.
     ///
     /// Returns the number of rows closed.
     async fn abandon_orphaned_runs(&self, live_run_ids: &[String]) -> crate::error::Result<usize>;

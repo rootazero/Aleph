@@ -1,4 +1,4 @@
-//! Run-history methods for `SqliteCoordTaskStore` (start/finish/list runs, record review).
+//! Run history and review queries for `SqliteCoordTaskStore`.
 //! Free functions delegated to by the thin `impl CoordTaskStore` in `mod.rs`.
 
 use rusqlite::{params, Connection, OptionalExtension};
@@ -6,8 +6,8 @@ use rusqlite::{params, Connection, OptionalExtension};
 use super::helpers::{db_err, now_epoch};
 use super::SqliteCoordTaskStore;
 use crate::tasks::coordination::{
-    verdict_admissible, CoordTask, CoordTaskRun, ReviewTarget, ReviewVerdict, ReviewerKind,
-    TaskRunStatus,
+    verdict_admissible, ClaimId, CoordTask, CoordTaskRun, ReviewTarget, ReviewVerdict,
+    ReviewerKind, TaskRunStatus,
 };
 
 /// Maximum number of run rows one `list_task_runs` call may materialise.
@@ -179,6 +179,7 @@ pub(super) async fn stamp_abandoned_run_summary(
 pub(super) async fn list_task_runs(
     store: &SqliteCoordTaskStore,
     task_id: &str,
+    before: Option<&ClaimId>,
 ) -> crate::error::Result<Vec<CoordTaskRun>> {
     let conn = store.conn.lock().await;
     // `started_at` has whole-second granularity, so two attempts of the same
@@ -186,9 +187,9 @@ pub(super) async fn list_task_runs(
     // deterministic tiebreak that makes "the latest attempt" and the listing
     // order unambiguous instead of SQLite's scan order.
     //
-    // The window keeps the newest `RUN_HISTORY_ROW_CAP` attempts (bounded
-    // read) and returns them ascending, so `runs.last()` is still the latest
-    // attempt.
+    // For recovery context, apply the current attempt's insertion boundary
+    // before the cap so its own row and successors never enter prior history.
+    // The outer query emits the selected attempts oldest first.
     let cap = RUN_HISTORY_ROW_CAP as i64;
     let mut stmt = conn
         .prepare_cached(
@@ -199,6 +200,7 @@ pub(super) async fn list_task_runs(
                AND rowid IN ( \
                    SELECT rowid FROM coord_task_runs \
                    WHERE task_id = ?1 \
+                     AND (?3 IS NULL OR rowid < (SELECT rowid FROM coord_task_runs WHERE id = ?3)) \
                    ORDER BY started_at DESC, rowid DESC \
                    LIMIT ?2 \
                ) \
@@ -206,7 +208,7 @@ pub(super) async fn list_task_runs(
         )
         .map_err(db_err)?;
     let rows = stmt
-        .query_map(params![task_id, cap], |row| {
+        .query_map(params![task_id, cap, before.map(ClaimId::as_str)], |row| {
             let status_str: String = row.get(5)?;
             let status = TaskRunStatus::from_stored(&status_str).ok_or_else(|| {
                 rusqlite::Error::FromSqlConversionFailure(

@@ -343,19 +343,9 @@ impl TeamDispatcher {
         }
     }
 
-    /// Close `running` run rows whose worker is gone as `Abandoned`.
-    ///
-    /// The task-status janitors above ([`Self::reclaim_zombies`] /
-    /// [`Self::reclaim_orphaned`]) recover the TASK, but neither closes the
-    /// stuck `running` row in `coord_task_runs` — and both are keyed on
-    /// `InProgress`, so a cancel-then-crash orphan (task already terminal,
-    /// row still `running`) is invisible to them forever. This pass keys on
-    /// the runs table instead: any `running` row whose task id is not in
-    /// this process's `running` set can never finish (its tokio worker died
-    /// with a previous daemon incarnation). Race-free because the running-set
-    /// insert precedes the spawn and removal follows `finish_task_run`, so a
-    /// live row is always covered. The startup `dispatch_once` gives a free
-    /// boot-time full sweep while the set is empty.
+    /// Close interrupted runs by run ID, including runs on terminal tasks.
+    /// The sweep runs before this turn claims new work. Workers register their
+    /// attempt IDs before spawning and clear those entries after settlement.
     pub(super) async fn abandon_orphaned_runs(self: &Arc<Self>) {
         let live: Vec<String> = self
             .running
