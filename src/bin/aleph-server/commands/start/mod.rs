@@ -20,7 +20,9 @@ use alephcore::extension::{hooks::fire_global_observer, HookEvent};
 use alephcore::gateway::network_access::{GatewayLaunchMode, GatewayNetworkAccess};
 use alephcore::gateway::pairing_store::SqlitePairingStore;
 use alephcore::gateway::router::AgentRouter;
-use alephcore::gateway::server::{GatewayListeners, GatewayReady, GatewayRunControl};
+#[cfg(test)]
+use alephcore::gateway::server::GatewayListeners;
+use alephcore::gateway::server::{GatewayReady, GatewayRunControl};
 use alephcore::gateway::session_store::SessionStore;
 use alephcore::gateway::{can_create_provider_from_env, create_provider_registry_from_env};
 use alephcore::gateway::{GatewayConfig as FullGatewayConfig, GatewayServer};
