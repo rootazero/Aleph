@@ -1799,13 +1799,19 @@ async fn voice_turn_ipc_adapter_retains_slot_and_clip_until_release_during_shutd
         assert_eq!(reply["id"], 1002);
         assert_eq!(reply["result"]["cancelled"], false);
 
-        // Force the live feed's clean Close, not the listener stop/error
-        // path that unconditionally disconnects the pipe. No outbound frame
-        // is needed, so the assertion cannot race unread pipe data.
+        // Token rotation leaves the OS-authenticated desktop peer connected.
         bus.publish(json!({"topic": super::super::TOKEN_ROTATED_TOPIC}).to_string());
-        assert_closed(&mut stream).await;
+        send(
+            &mut stream,
+            json!({"jsonrpc":"2.0","method":"health","id":1003}),
+        )
+        .await;
+        let reply = receive(&mut stream).await;
+        assert_eq!(reply["id"], 1003);
+        assert_eq!(reply["result"]["status"], "healthy");
         assert_eq!(clip_count(), 1);
         assert_eq!(available(), capacity - 1);
+        drop(stream);
 
         let mut healthy = connect(&endpoint).await;
         send(&mut healthy, hello(1, 1)).await;

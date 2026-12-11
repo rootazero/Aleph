@@ -445,7 +445,7 @@ pub(super) async fn next_received(feed: &mut Option<V1EventFeed>) -> Result<Stri
 /// move; a change here is a change for every connection kind at once.
 #[cfg(test)]
 mod tests {
-    use super::{admit_event, EventVerdict};
+    use super::{admit_event, admit_with_presentation, EventVerdict};
     use crate::gateway::handlers::HandlerRegistry;
     use crate::gateway::lane::ChannelClass;
     use crate::gateway::middleware::MiddlewareChain;
@@ -617,7 +617,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn token_rotation_closes_remote_and_is_swallowed_on_loopback() {
+    async fn token_rotation_closes_remote_and_preserves_loopback_and_desktop_ipc() {
         let frame = json!({"topic": "gateway.token.rotated", "data": {"type": "token_rotated"}});
         let remote = fixture(false);
         assert_eq!(
@@ -626,6 +626,11 @@ mod tests {
         );
         let loopback = fixture(true);
         assert_eq!(admit(&loopback, "alice", &frame).await, EventVerdict::Skip);
+        assert_eq!(
+            admit_with_presentation(&remote.ctx, "alice", None, frame.to_string(), false, true)
+                .await,
+            EventVerdict::Skip
+        );
     }
 
     #[tokio::test]
