@@ -5,24 +5,8 @@ use crate::capability::descriptor::{
     CapabilityRevision, ProjectionMetadata, SchemaRef,
 };
 use crate::capability::ownership::{LifetimeScope, OwnerRef, VisibilityScope};
-use crate::capability::provider::{ProviderHandle, ProviderState};
-use crate::capability::provider_registry::{
-    ActivationError, ProviderActivator, ProviderRegistration,
-};
-use crate::sync_primitives::Arc;
-
-/// The synchronous registry can issue leases for a ready provider. Launching
-/// a worker requires the async child ingress, where the owner is authorized.
-struct ReadyOnly(ProviderHandle);
-
-impl ProviderActivator for ReadyOnly {
-    fn activate(&self) -> Result<(), ActivationError> {
-        match self.0.snapshot().0 {
-            ProviderState::Ready => Ok(()),
-            _ => Err(ActivationError::Rejected),
-        }
-    }
-}
+use crate::capability::provider::ProviderHandle;
+use crate::capability::provider_registry::ProviderRegistration;
 
 pub(super) fn registration(provider: ProviderHandle) -> ProviderRegistration {
     ProviderRegistration::new(
@@ -44,7 +28,6 @@ pub(super) fn registration(provider: ProviderHandle) -> ProviderRegistration {
             metadata: ProjectionMetadata::default(),
             facets: CapabilityFacets::new().with(CapabilityFacet::ProviderLifecycle),
         },
-        provider.clone(),
+        provider,
     )
-    .with_activator(Arc::new(ReadyOnly(provider)))
 }

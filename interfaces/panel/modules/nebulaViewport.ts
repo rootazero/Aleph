@@ -3,7 +3,7 @@ import type { CanvasRenderingContext2D } from "nsh";
 export type Point = [number, number];
 export type Point3 = [number, number, number];
 export type ProjectedPoint = { x: number; y: number; depth: number };
-export type Edge = { from: number; to: number; kind: string | null; surprising?: boolean; confidence?: number };
+export type Edge = { from: number; to: number; kind: string | null; surprising?: boolean };
 export type Scene = { points: (Point3 | null)[]; edges: Edge[]; communities?: (number | null)[]; bridges?: boolean[] };
 export type Viewport = { scale: number; x: number; y: number };
 export type Camera = Viewport & { yaw: number; pitch: number; distance?: number };
@@ -12,7 +12,8 @@ export type DragState = { x: number; y: number; startX: number; startY: number; 
 const MIN_SCALE = 0.2;
 const MAX_SCALE = 8;
 const DRAG_THRESHOLD = 5;
-const ARROW_TIP_GAP = Math.sqrt(40);
+const MAX_CURVE_BEND = 18;
+const EDGE_COLORS = ["#354660", "#745c90", "#f9a8d4", "#7dd3fc", "#d8b4fe"];
 
 export function relationBudget(density: number, edgeCount: number): number {
   const level = Math.max(0, Math.min(10, Math.round(density)));
@@ -185,9 +186,6 @@ export function drawSlots(edges: Edge[], selected: number, budget: number): Edge
   return background.concat(emphasized);
 }
 
-type EdgePen = Pick<CanvasRenderingContext2D, "strokeStyle" | "beginPath" | "moveTo" | "lineTo" | "stroke"> &
-  Partial<Pick<CanvasRenderingContext2D, "quadraticCurveTo">>;
-
 export function clipEdge(points: ProjectedPoint[], edge: Edge, width: number, height: number, margin = 12): [Point, Point] | null {
   const start = points[edge.from];
   const end = points[edge.to];
@@ -224,73 +222,90 @@ export function clipEdge(points: ProjectedPoint[], edge: Edge, width: number, he
   return [[start.x + low * dx, start.y + low * dy], [start.x + high * dx, start.y + high * dy]];
 }
 
-export function drawSegment(pen: EdgePen, start: Point, end: Point, kind: string | null, emphasized: boolean, surprising = false, control?: Point): void {
-  const [x, y] = start;
-  const [endX, endY] = end;
-  const dx = endX - x;
-  const dy = endY - y;
-  const lengthSquared = dx * dx + dy * dy;
-  const similarity = kind === "related_similarity";
-  const curve = pen.quadraticCurveTo ? control : undefined;
-  let startX = x;
-  let startY = y;
-  let tipX = endX;
-  let tipY = endY;
-  let controlX = curve?.[0] ?? 0;
-  let controlY = curve?.[1] ?? 0;
-  let ux = 0;
-  let uy = 0;
+type EdgeCurve = { start: Point; control: Point; end: Point; arrow?: Point };
+type EdgeGroup = { color: string; curves: EdgeCurve[] };
+type EdgePen = Pick<CanvasRenderingContext2D, "strokeStyle" | "beginPath" | "moveTo" | "lineTo" | "quadraticCurveTo" | "stroke">;
+type ViewportFrame = { points: ProjectedPoint[]; order: number[]; neighbors: Set<number>; edges: EdgeGroup[] };
 
-  if (!similarity && curve) {
-    const controlDx = controlX - x;
-    const controlDy = controlY - y;
-    if (lengthSquared < 100) {
-      const visible = lengthSquared === 0
-        ? controlDx * controlDx + controlDy * controlDy > 0.25
-        : (dx * controlDy - dy * controlDx) ** 2 > 0.25 * lengthSquared;
-      if (!visible) return;
-    } else {
-      const tangentX = endX - controlX;
-      const tangentY = endY - controlY;
-      const tangentLength = Math.hypot(tangentX, tangentY);
-      if (tangentLength > 0) {
-        const t = 1 - Math.min(0.3, ARROW_TIP_GAP / (2 * tangentLength));
-        const inverse = 1 - t;
-        const arrowX = inverse * controlDx + t * tangentX;
-        const arrowY = inverse * controlDy + t * tangentY;
-        const arrowLength = Math.hypot(arrowX, arrowY);
-        if (arrowLength > 0) {
-          ux = arrowX / arrowLength;
-          uy = arrowY / arrowLength;
-          tipX = inverse * inverse * x + 2 * inverse * t * controlX + t * t * endX;
-          tipY = inverse * inverse * y + 2 * inverse * t * controlY + t * t * endY;
-          controlX = x + t * controlDx;
-          controlY = y + t * controlDy;
+export function createViewportFrame() {
+  let projection: { scene: Scene; camera: Camera; points: ProjectedPoint[]; order: number[] } | undefined;
+  let selection: { scene: Scene; index: number; budget: number; neighbors: Set<number>; slots: Edge[] } | undefined;
+  let frame: { width: number; height: number; selected: number; budget: number; value: ViewportFrame } | undefined;
+  return (scene: Scene, camera: Camera, width: number, height: number, selected: number, budget: number): ViewportFrame => {
+    if (projection?.scene !== scene || projection.camera !== camera) {
+      const points = projectScene(scene.points, camera);
+      const order = points.map((_, index) => index).sort((a, b) => points[a].depth - points[b].depth);
+      projection = { scene, camera, points, order };
+      frame = undefined;
+    }
+    if (frame?.width === width && frame.height === height && frame.selected === selected && frame.budget === budget) {
+      return frame.value;
+    }
+    if (selection?.scene !== scene || selection.index !== selected) {
+      const neighbors = new Set<number>();
+      if (selected >= 0) {
+        for (const { from, to } of scene.edges) {
+          if (from === selected) neighbors.add(to);
+          if (to === selected) neighbors.add(from);
         }
       }
+      selection = { scene, index: selected, neighbors, budget, slots: drawSlots(scene.edges, selected, budget) };
+    } else if (selection.budget !== budget) {
+      selection.budget = budget;
+      selection.slots = drawSlots(scene.edges, selected, budget);
     }
-  } else if (!similarity) {
-    if (lengthSquared < 100) return;
-    const length = Math.sqrt(lengthSquared);
-    ux = dx / length;
-    uy = dy / length;
-    startX -= uy * 2;
-    startY += ux * 2;
-    tipX -= ux * 6 + uy * 2;
-    tipY -= uy * 6 - ux * 2;
-  }
+    const { points } = projection;
+    const order = projection.order.filter((index) => isVisible(points[index], width, height));
+    const edges = EDGE_COLORS.map((color): EdgeGroup => ({ color, curves: [] }));
+    for (const edge of selection.slots) {
+      // Account for the bow of a curve whose chord is just outside the viewport.
+      const clipped = clipEdge(points, edge, width, height, -MAX_CURVE_BEND / 2);
+      if (!clipped) continue;
+      const similarity = edge.kind === "related_similarity";
+      const incident = isIncident(edge, selected);
+      const highlight = incident && !(similarity && edge.surprising);
+      const group = highlight ? (similarity ? 4 : 3) : edge.surprising ? 2 : similarity ? 1 : 0;
+      const target = points[edge.to];
+      const [start, end] = clipped;
+      const tipGap = incident && !similarity && isVisible(target, width, height, 0) &&
+        end[0] === target.x && end[1] === target.y ? (edge.to === selected ? 9 : 5) : 0;
+      edges[group].curves.push(edgeCurve(start, end, tipGap));
+    }
+    const value = { points, order, neighbors: selection.neighbors, edges };
+    frame = { width, height, selected, budget, value };
+    return value;
+  };
+}
 
-  pen.strokeStyle = similarity
-    ? surprising ? "#f9a8d4" : emphasized ? "#d8b4fe" : "#745c90"
-    : surprising && !emphasized ? "#f9a8d4" : emphasized ? "#7dd3fc" : "#3e506d";
-  pen.beginPath();
-  pen.moveTo(startX, startY);
-  if (curve) pen.quadraticCurveTo?.(controlX, controlY, tipX, tipY);
-  else pen.lineTo(tipX, tipY);
-  if (ux !== 0 || uy !== 0) {
-    pen.moveTo(tipX - ux * 5 - uy * 2, tipY - uy * 5 + ux * 2);
-    pen.lineTo(tipX, tipY);
-    pen.lineTo(tipX - ux * 5 + uy * 2, tipY - uy * 5 - ux * 2);
+function edgeCurve(start: Point, end: Point, tipGap: number): EdgeCurve {
+  const dx = end[0] - start[0];
+  const dy = end[1] - start[1];
+  const bend = Math.min(0.16, MAX_CURVE_BEND / Math.max(1, Math.abs(dx), Math.abs(dy)));
+  const control: Point = [(start[0] + end[0]) / 2 - dy * bend, (start[1] + end[1]) / 2 + dx * bend];
+  if (!tipGap || dx * dx + dy * dy < (tipGap + 5) ** 2) return { start, control, end };
+  const t = 1 - Math.min(0.5, tipGap / (2 * Math.hypot(end[0] - control[0], end[1] - control[1])));
+  const first: Point = [start[0] + t * (control[0] - start[0]), start[1] + t * (control[1] - start[1])];
+  const second: Point = [control[0] + t * (end[0] - control[0]), control[1] + t * (end[1] - control[1])];
+  const tip: Point = [first[0] + t * (second[0] - first[0]), first[1] + t * (second[1] - first[1])];
+  const length = Math.hypot(second[0] - first[0], second[1] - first[1]);
+  return { start, control: first, end: tip, arrow: [(second[0] - first[0]) / length, (second[1] - first[1]) / length] };
+}
+
+export function drawEdges(pen: EdgePen, groups: EdgeGroup[]): void {
+  for (const { color, curves } of groups) {
+    if (!curves.length) continue;
+    pen.strokeStyle = color;
+    pen.beginPath();
+    for (const { start, control, end: [x, y], arrow } of curves) {
+      pen.moveTo(...start);
+      pen.quadraticCurveTo(...control, x, y);
+      if (arrow) {
+        const [ux, uy] = arrow;
+        pen.moveTo(x - ux * 5 - uy * 2, y - uy * 5 + ux * 2);
+        pen.lineTo(x, y);
+        pen.lineTo(x - ux * 5 + uy * 2, y - uy * 5 - ux * 2);
+      }
+    }
+    pen.stroke();
   }
-  pen.stroke();
 }

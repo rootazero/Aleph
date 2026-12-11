@@ -16,9 +16,11 @@ use crate::capability::descriptor::{
 use crate::capability::facade::Scope;
 use crate::capability::ownership::{LifetimeScope, OwnerRef, VisibilityScope};
 use crate::tools::descriptor::{
-    canonicalize_json, canonicalize_services, ReplayPolicy, ToolCapabilityDescriptor, ToolSource,
+    ReplayPolicy, ToolCapabilityDescriptor, ToolSource, canonicalize_json, canonicalize_services,
 };
+use crate::tools::registry::RegistryEntry;
 use sha2::{Digest, Sha256};
+use std::sync::{Arc, OnceLock, Weak};
 
 /// Namespace under which the tool backend registers its capabilities.
 pub const TOOL_NAMESPACE: &str = "aleph/tools";
@@ -92,6 +94,7 @@ impl ToolBackendAdapter {
     /// rather than from `enumerate` + a separate `revision()` read (two loads
     /// can tear). NOTE: `ZahirFacade::describe` does not go through this
     /// method — it reads its own registry snapshot and filters it itself.
+    #[cfg(test)]
     #[must_use]
     pub fn snapshot_capabilities(&self, scope: &Scope) -> (Vec<CapabilityDescriptor>, u64) {
         let snap = self.registry.canonical_publication();
@@ -102,7 +105,7 @@ impl ToolBackendAdapter {
             .filter(|entry| Self::source_allowed(&entry.descriptor.source, &visibility))
             .filter(|entry| Self::tool_in_scope(&entry.descriptor, scope))
             .map(|entry| {
-                let mut descriptor = to_descriptor(&entry.descriptor);
+                let mut descriptor = project_tool_entry(entry);
                 // The registry descriptor is identity-level; the facade binds
                 // the returned descriptor to the requested visibility scope.
                 descriptor.visibility = scope.visibility.clone();
@@ -119,37 +122,80 @@ impl CapabilityBackend for ToolBackendAdapter {
             return None;
         }
         self.registry
-            .descriptor(&id.name)
-            .filter(|desc| {
+            .resolve_entry(&id.name)
+            .filter(|entry| {
                 Self::source_allowed(
-                    &desc.source,
+                    &entry.descriptor.source,
                     &crate::extension::visibility::VisibilityCtx::for_authorized_run(),
                 )
             })
-            .map(|desc| to_descriptor(&desc))
+            .map(|entry| project_tool_entry(&entry))
     }
 
     fn enumerate(&self, scope: &Scope) -> Vec<CapabilityDescriptor> {
-        let snapshot = self.registry.descriptor_snapshot();
+        let snapshot = self.registry.entries_snapshot();
         let visibility = crate::extension::visibility::VisibilityCtx::for_authorized_run();
         snapshot
             .values()
-            .filter(|desc| Self::source_allowed(&desc.source, &visibility))
-            .filter(|desc| Self::tool_in_scope(desc, scope))
-            .map(|desc| to_descriptor(desc))
+            .filter(|entry| Self::source_allowed(&entry.descriptor.source, &visibility))
+            .filter(|entry| Self::tool_in_scope(&entry.descriptor, scope))
+            .map(project_tool_entry)
             .collect()
     }
 }
 
-/// Fold a tool descriptor into the kind-agnostic [`CapabilityDescriptor`].
+/// The lazy schema fingerprint belongs to the exact published descriptor.
+/// The weak reference also prevents in-place mutation through Arc::get_mut.
+pub(crate) struct PublishedToolSchema {
+    descriptor: Weak<ToolCapabilityDescriptor>,
+    fingerprint: OnceLock<[u8; 32]>,
+}
+
+impl PublishedToolSchema {
+    pub(crate) fn new(descriptor: &Arc<ToolCapabilityDescriptor>) -> Self {
+        Self {
+            descriptor: Arc::downgrade(descriptor),
+            fingerprint: OnceLock::new(),
+        }
+    }
+}
+
+pub(super) fn project_tool_entry(entry: &RegistryEntry) -> CapabilityDescriptor {
+    let tool = &entry.descriptor;
+    let fingerprint = entry
+        .projection_schema
+        .as_ref()
+        .filter(|schema| std::ptr::eq(schema.descriptor.as_ptr(), Arc::as_ptr(tool)))
+        .map_or_else(
+            || tool_schema_fingerprint(tool),
+            |schema| {
+                *schema
+                    .fingerprint
+                    .get_or_init(|| tool_schema_fingerprint(tool))
+            },
+        );
+    with_fingerprint(tool, fingerprint)
+}
+
+#[cfg(test)]
 pub(super) fn to_descriptor(tool: &ToolCapabilityDescriptor) -> CapabilityDescriptor {
+    with_fingerprint(tool, tool_schema_fingerprint(tool))
+}
+
+fn tool_schema_fingerprint(tool: &ToolCapabilityDescriptor) -> [u8; 32] {
     let mut schema_bytes = Vec::new();
     canonicalize_json(&tool.input_schema, &mut schema_bytes);
     canonicalize_services(&tool.services, &mut schema_bytes);
     let digest = Sha256::digest(&schema_bytes);
     let mut fingerprint = [0u8; 32];
     fingerprint.copy_from_slice(&digest);
+    fingerprint
+}
 
+fn with_fingerprint(
+    tool: &ToolCapabilityDescriptor,
+    fingerprint: [u8; 32],
+) -> CapabilityDescriptor {
     CapabilityDescriptor {
         id: CapabilityId {
             namespace: TOOL_NAMESPACE.to_string(),
@@ -228,6 +274,26 @@ mod tests {
             name: name.to_string(),
         }
     }
+    #[test]
+    fn published_schema_fingerprint_tracks_descriptor_identity() {
+        let registry = ToolHandlerRegistry::new();
+        let definition = fake_def("probe");
+        let descriptor = ToolCapabilityDescriptor::from_definition(&definition, 0);
+        registry
+            .register(descriptor, Arc::new(fake_handler("probe")))
+            .unwrap();
+        let original = registry.resolve_entry("probe").unwrap();
+        let first = project_tool_entry(&original);
+        assert_eq!(first, to_descriptor(&original.descriptor));
+
+        let mut changed = original.clone();
+        Arc::make_mut(&mut changed.descriptor).input_schema = json!({"type": "boolean"});
+        let projected = project_tool_entry(&changed);
+        assert_eq!(projected, to_descriptor(&changed.descriptor));
+        assert_ne!(projected.schema.fingerprint, first.schema.fingerprint);
+        assert_eq!(project_tool_entry(&original), first);
+    }
+
     #[test]
     fn required_resource_roundtrips_canonical_metadata() {
         let dependency = json!([{

@@ -18,8 +18,10 @@
 //! fence reads `ambient_actor()` from the same task-locals — so the grant has
 //! to be re-established around the spawn, not stamped.
 
-use crate::tasks::coordination::{CoordTask, CoordTaskStatus, CoordTaskStore, CoordTaskUpdate};
 use crate::scope::authority::{FireAuthority, FireSubject, RefusalReason};
+use crate::tasks::coordination::{
+    CoordTask, CoordTaskStatus, CoordTaskStore, CoordTaskUpdate, TaskMetadataUpdate,
+};
 
 /// The persisted facts one task's authority is resolved from.
 pub(super) struct TaskFireFacts {
@@ -235,16 +237,14 @@ pub(super) async fn pause_for_refused_authority(
     let update = CoordTaskUpdate {
         status: Some(CoordTaskStatus::Paused),
         result: Some(text.clone()),
-        metadata: Some(crate::tasks::coordination::merge_metadata_patch(
-            &task.metadata,
-            serde_json::json!({
-                crate::tasks::coordination::PAUSED_FROM_KEY: serde_json::Value::Null,
-            }),
-        )),
+        metadata: Some(TaskMetadataUpdate(serde_json::json!({
+            crate::tasks::coordination::PAUSED_FROM_KEY: serde_json::Value::Null,
+        }))),
         ..Default::default()
     };
-    match tasks.update_task(&task.id, update).await {
-        Ok(_) => tracing::warn!(task_id = %task.id, reason = %text,
+    match tasks.update_task_if_current(task, update).await {
+        Ok(None) => {}
+        Ok(Some(_)) => tracing::warn!(task_id = %task.id, reason = %text,
             "dispatcher: task authority refused at claim time; task paused"),
         Err(e) => tracing::warn!(task_id = %task.id, error = %e,
             "dispatcher: failed to pause a task whose authority was refused"),

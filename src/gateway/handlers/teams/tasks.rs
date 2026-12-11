@@ -134,12 +134,13 @@ pub async fn handle_update_task(
         Ok(p) => p,
         Err(resp) => return resp,
     };
-    let current = match gate_task(request.id.clone(), &store, &coord_store, &params.task_id).await {
-        Ok(task) => task,
-        Err(response) => return response,
-    };
+    if let Err(response) =
+        gate_task(request.id.clone(), &store, &coord_store, &params.task_id).await
+    {
+        return response;
+    }
 
-    use crate::tasks::coordination::{CoordTaskStatus, CoordTaskUpdate};
+    use crate::tasks::coordination::{CoordTaskStatus, CoordTaskUpdate, TaskMetadataUpdate};
 
     let status = params.status.as_deref().and_then(|s| match s {
         "pending" => Some(CoordTaskStatus::Pending),
@@ -162,46 +163,18 @@ pub async fn handle_update_task(
         );
     }
 
-    use crate::teams::dispatcher::{is_dispatcher_managed, MANAGED_BY_DISPATCHER, MANAGED_BY_KEY};
-
-    let dispatcher_managed = is_dispatcher_managed(&current);
-    if status == Some(CoordTaskStatus::InProgress) && dispatcher_managed {
-        return JsonRpcResponse::error(
-            request.id,
-            INVALID_PARAMS,
-            "Dispatcher-managed tasks are started by the scheduler",
-        );
-    }
-
-    // Updating ordinary metadata must preserve scheduler ownership. Letting a
-    // client attach or remove the marker would let it bypass the scheduler's
-    // atomic claim, even through a separate metadata-only request.
-    let metadata = params.metadata.map(|patch| {
-        crate::tasks::coordination::merge_boundary_metadata_patch(&current.metadata, patch)
-    });
-    if metadata.as_ref().is_some_and(|updated| {
-        let managed = updated
-            .get(MANAGED_BY_KEY)
-            .and_then(serde_json::Value::as_str)
-            == Some(MANAGED_BY_DISPATCHER);
-        managed != dispatcher_managed
-    }) {
-        return JsonRpcResponse::error(
-            request.id,
-            INVALID_PARAMS,
-            "Task updates cannot change dispatcher ownership",
-        );
-    }
-
     let update = CoordTaskUpdate {
         status,
-        owner: params.owner.clone(),
-        result: params.result.clone(),
-        metadata,
+        owner: params.owner,
+        result: params.result,
+        metadata: params.metadata.map(TaskMetadataUpdate),
     };
 
-    match coord_store.update_task(&params.task_id, update).await {
+    match coord_store.edit_task(&params.task_id, update).await {
         Ok(task) => JsonRpcResponse::success(request.id, json!({ "task": task })),
+        Err(crate::error::AlephError::InvalidConfig { message, .. }) => {
+            JsonRpcResponse::error(request.id, INVALID_PARAMS, message)
+        }
         Err(e) => JsonRpcResponse::error(
             request.id,
             INTERNAL_ERROR,

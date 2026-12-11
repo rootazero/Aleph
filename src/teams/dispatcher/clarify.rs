@@ -11,11 +11,9 @@
 use super::TeamDispatcher;
 use crate::gateway::channel::{ChannelId, OutboundMessage};
 use crate::sync_primitives::Arc;
-use crate::tasks::coordination::{
-    merge_metadata_patch, CoordTask, CoordTaskUpdate, ScheduledClaim,
-};
+use crate::tasks::coordination::{CoordTask, CoordTaskUpdate, ScheduledClaim, TaskMetadataUpdate};
 use crate::workflow::clarify::{
-    ClarifyTaskMeta, CLARIFY_DELIVERED_AT_KEY, CLARIFY_DELIVERY_PENDING_KEY, CLARIFY_OWNER,
+    ClarifyTaskMeta, CLARIFY_DELIVERED_AT_KEY, CLARIFY_DELIVERY_PENDING_KEY,
 };
 
 impl TeamDispatcher {
@@ -79,33 +77,15 @@ impl TeamDispatcher {
                 // stamp. The inbound router only consumes a session reply as
                 // the answer when the question was actually asked, so an
                 // undelivered question can never eat the user's next message.
-                // Merge onto a FRESH read (not the pre-park snapshot) with an
-                // explicit null-delete of the pending key: the coord lock
-                // only excludes lock-acquiring dispatcher paths — a
-                // concurrent `task_update` / `teams.update_task` merge-patch
-                // never takes it, and a stale-snapshot base would clobber
-                // such an edit (and could resurrect the pending stamp). A
-                // failed stamp is logged: the janitor then re-delivers after
-                // the grace window (duplicate question, never a stall).
-                let fresh_meta = self
-                    .coord_store
-                    .get_task(&task.id)
-                    .await
-                    .ok()
-                    .flatten()
-                    .map_or_else(|| task.metadata.clone(), |t| t.metadata);
                 if let Err(e) = self
                     .coord_store
-                    .update_task(
-                        &task.id,
+                    .complete_claim(
+                        task,
                         CoordTaskUpdate {
-                            metadata: Some(merge_metadata_patch(
-                                &fresh_meta,
-                                serde_json::json!({
-                                    CLARIFY_DELIVERED_AT_KEY: Self::now_epoch(),
-                                    CLARIFY_DELIVERY_PENDING_KEY: serde_json::Value::Null,
-                                }),
-                            )),
+                            metadata: Some(TaskMetadataUpdate(serde_json::json!({
+                                CLARIFY_DELIVERED_AT_KEY: Self::now_epoch(),
+                                CLARIFY_DELIVERY_PENDING_KEY: serde_json::Value::Null,
+                            }))),
                             ..Default::default()
                         },
                     )
@@ -117,7 +97,7 @@ impl TeamDispatcher {
             Err(e) => {
                 // Nobody can ever answer — fail so dependents stop waiting.
                 tracing::warn!(task_id = %task.id, error = %e, "dispatcher: clarify delivery failed");
-                self.fail_task(
+                self.fail_claim(
                     task,
                     &format!(
                         "clarify: failed to deliver the question to channel '{}': {e}",
@@ -126,10 +106,6 @@ impl TeamDispatcher {
                 )
                 .await;
             }
-        }
-
-        if let Err(e) = self.coord_store.release_lock(&task.id, CLARIFY_OWNER).await {
-            tracing::debug!(task_id = %task.id, error = %e, "dispatcher: clarify lock release failed after delivery");
         }
     }
 }

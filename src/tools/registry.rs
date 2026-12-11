@@ -19,6 +19,7 @@ use std::sync::Weak;
 use crate::capability::versioned_registry::{VersionedRegistry, VersionedSnapshot};
 use tokio::sync::{broadcast, Notify};
 
+use crate::capability::backend::PublishedToolSchema;
 use crate::capability::provider::{
     ProviderHandle, ProviderId, ProviderLifecycle, ProviderState, ProviderTransport,
 };
@@ -39,6 +40,7 @@ pub struct RegistryEntry {
     pub(crate) published_handler: Option<Weak<dyn ToolHandler>>,
     pub(crate) plugin_tool: Option<Arc<PluginToolIdentity>>,
     pub descriptor: Arc<ToolCapabilityDescriptor>,
+    pub(crate) projection_schema: Option<Arc<PublishedToolSchema>>,
     /// The producer-owned result budget admitted with this handler/descriptor pair.
     pub max_result_tokens: Option<usize>,
     /// Constructed only by the crate-private atomic plugin producer.
@@ -545,6 +547,7 @@ impl RegistryEntry {
             published_handler: Some(Arc::downgrade(&self.handler)),
             plugin_tool: self.plugin_tool.clone(),
             descriptor: Arc::clone(&self.descriptor),
+            projection_schema: self.projection_schema.clone(),
             max_result_tokens: self.max_result_tokens,
             ready: self.ready.clone(),
             native_admission: self.native_admission.clone(),
@@ -568,6 +571,7 @@ impl RegistryEntry {
             }),
             published_handler: None,
             plugin_tool: None,
+            projection_schema: Some(Arc::new(PublishedToolSchema::new(&descriptor))),
             descriptor,
             max_result_tokens,
             ready: None,
@@ -1955,7 +1959,7 @@ impl ToolHandlerRegistry {
                     ..RegistryEntry::admitted(Arc::clone(&handler), normalized, max_result_tokens)
                 };
                 if let Some(factory) = self.observations.get() {
-                    let observation = factory.tool(&entry.descriptor);
+                    let observation = factory.tool(&entry);
                     observation.mark_committed();
                     entry.observation = Some(observation.clone());
                     observations.push(observation);
@@ -2110,7 +2114,7 @@ impl ToolHandlerRegistry {
                 entry.plugin_tool = native.as_ref().map(|tool| tool.identity.clone());
                 entry.native_admission = native.as_ref().map(|tool| tool.admission.clone());
                 if let Some(factory) = self.observations.get() {
-                    let observation = factory.tool(&entry.descriptor);
+                    let observation = factory.tool(&entry);
                     observation.mark_committed();
                     entry.observation = Some(observation.clone());
                     observations.push(observation);
@@ -4552,6 +4556,7 @@ mod tests {
                 plugin_tool: None,
                 native_admission: None,
                 descriptor: Arc::new(desc("injected")),
+                projection_schema: None,
                 max_result_tokens: Some(1),
                 ready: None,
                 cold: None,
