@@ -8,6 +8,7 @@ use tracing::warn;
 
 const ENDPOINT_FILENAME: &str = ".ipc-endpoint.json";
 const CURRENT_ENDPOINT_VERSION: u32 = 1;
+const DESKTOP_ONLY_ENDPOINT_VERSION: u32 = 2;
 
 /// Build the IPC endpoint URL for a server bound on `addr`.
 ///
@@ -42,7 +43,8 @@ pub fn build_endpoint_url(addr: SocketAddr, tls: bool) -> String {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct IpcEndpoint {
     pub version: u32,
-    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
     pub pid: u32,
     pub started_at: String,
     /// Wall-clock start time of the process that wrote this record, in seconds
@@ -66,10 +68,22 @@ pub struct IpcEndpoint {
 
 impl IpcEndpoint {
     pub fn current(url: impl Into<String>) -> Self {
+        Self::for_listeners(Some(url.into()), None)
+    }
+
+    pub fn for_listeners(
+        url: Option<String>,
+        desktop_ipc: Option<aleph_protocol::gateway_probe::DesktopIpcEndpoint>,
+    ) -> Self {
+        let version = if url.is_some() {
+            CURRENT_ENDPOINT_VERSION
+        } else {
+            DESKTOP_ONLY_ENDPOINT_VERSION
+        };
         let pid = std::process::id();
         Self {
-            version: CURRENT_ENDPOINT_VERSION,
-            url: url.into(),
+            version,
+            url,
             pid,
             started_at: chrono::Utc::now().to_rfc3339(),
             // The writer binds its own PID to its own start time, so the record
@@ -78,7 +92,15 @@ impl IpcEndpoint {
             start_time: i32::try_from(pid)
                 .ok()
                 .and_then(crate::utils::process_alive::process_start_time),
-            desktop_ipc: None,
+            desktop_ipc,
+        }
+    }
+
+    fn supported_listener_set(&self) -> bool {
+        match self.version {
+            CURRENT_ENDPOINT_VERSION => self.url.is_some(),
+            DESKTOP_ONLY_ENDPOINT_VERSION => self.url.is_none() && self.desktop_ipc.is_some(),
+            _ => false,
         }
     }
 
@@ -120,6 +142,12 @@ fn endpoint_path(data_dir: &Path) -> PathBuf {
 }
 
 pub fn write_endpoint(data_dir: &Path, endpoint: &IpcEndpoint) -> std::io::Result<()> {
+    if !endpoint.supported_listener_set() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "invalid endpoint listener set",
+        ));
+    }
     let path = endpoint_path(data_dir);
     let bytes = serde_json::to_vec_pretty(endpoint)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
@@ -189,14 +217,10 @@ pub fn read_endpoint(data_dir: &Path) -> std::io::Result<Option<IpcEndpoint>> {
     }
     let ep: IpcEndpoint = serde_json::from_slice(&bytes)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    if ep.version != CURRENT_ENDPOINT_VERSION {
-        // A version bump makes an old endpoint file unreadable, not invalid:
-        // treat it as "no endpoint" so the next `start` recreates it cleanly,
-        // instead of hard-erroring every status/IPC call during an upgrade.
+    if !ep.supported_listener_set() {
         tracing::debug!(
-            found = ep.version,
-            expected = CURRENT_ENDPOINT_VERSION,
-            ".ipc-endpoint.json has unsupported version; treating as missing"
+            version = ep.version,
+            ".ipc-endpoint.json has an unsupported listener set; treating as missing"
         );
         return Ok(None);
     }
@@ -237,7 +261,7 @@ mod tests {
         let ep = IpcEndpoint::current("http://127.0.0.1:9000");
         write_endpoint(dir.path(), &ep).unwrap();
         let read = read_endpoint(dir.path()).unwrap().unwrap();
-        assert_eq!(read.url, "http://127.0.0.1:9000");
+        assert_eq!(read.url.as_deref(), Some("http://127.0.0.1:9000"));
         assert_eq!(read.pid, std::process::id());
     }
 
@@ -266,6 +290,23 @@ mod tests {
     /// in-flight upgrade. `read_endpoint` returns Ok(None) so the next
     /// `start` overwrites the file cleanly rather than every status/IPC
     /// call hard-erroring during the transition.
+    #[test]
+    fn desktop_only_round_trips_without_a_network_url() {
+        let dir = tempfile::tempdir().unwrap();
+        let desktop = aleph_protocol::gateway_probe::DesktopIpcEndpoint {
+            instance_id: "example-instance".into(),
+            path: dir.path().join("aleph.sock"),
+        };
+        let record = IpcEndpoint::for_listeners(None, Some(desktop));
+        assert_eq!(record.version, 2);
+        write_endpoint(dir.path(), &record).unwrap();
+        let json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(endpoint_path(dir.path())).unwrap()).unwrap();
+        assert!(json.get("url").is_none());
+        assert_eq!(read_endpoint(dir.path()).unwrap(), Some(record.clone()));
+        assert!(remove_endpoint_if_matches(dir.path(), &record).unwrap());
+    }
+
     #[test]
     fn read_returns_none_for_unsupported_version() {
         let dir = tempfile::tempdir().unwrap();

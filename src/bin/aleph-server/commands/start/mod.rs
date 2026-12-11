@@ -19,7 +19,7 @@ use alephcore::executor::BuiltinToolRegistry;
 use alephcore::extension::{hooks::fire_global_observer, HookEvent};
 use alephcore::gateway::pairing_store::SqlitePairingStore;
 use alephcore::gateway::router::AgentRouter;
-use alephcore::gateway::server::{GatewayReady, GatewayRunControl};
+use alephcore::gateway::server::{GatewayListeners, GatewayReady, GatewayRunControl};
 use alephcore::gateway::session_store::SessionStore;
 use alephcore::gateway::{can_create_provider_from_env, create_provider_registry_from_env};
 use alephcore::gateway::{GatewayConfig as FullGatewayConfig, GatewayServer};
@@ -114,37 +114,63 @@ impl<'a> StartedGateway<'a> {
     async fn observe_readiness(
         ready: tokio::sync::oneshot::Receiver<GatewayReady>,
         data_dir: Option<&'a Path>,
-        private_ipc: Option<DesktopIpcEndpoint>,
+        instance_id: &str,
         config: &FullGatewayConfig,
-        announce: impl FnOnce(SocketAddr, &str),
+        announce: impl FnOnce(Option<(SocketAddr, &str)>, Option<&Path>),
         observe: impl AsyncFnOnce(Vec<(&'static str, String)>),
-    ) -> Option<Self> {
-        let ready = ready.await.ok()?;
-        let addr = ready.addr();
-        let endpoint_url = build_endpoint_url(addr, config.gateway.tls.enabled);
+    ) -> std::io::Result<Option<Self>> {
+        let Ok(ready) = ready.await else {
+            return Ok(None);
+        };
+        let addr = ready.network_addr();
+        let endpoint_url = addr.map(|addr| build_endpoint_url(addr, config.gateway.tls.enabled));
+        let desktop_ipc = ready.desktop_ipc().map(Path::to_path_buf);
         let endpoint = data_dir.map(|dir| {
-            let mut endpoint = IpcEndpoint::current(&endpoint_url);
-            endpoint.desktop_ipc = private_ipc;
-            (dir, endpoint)
+            let desktop = desktop_ipc.as_ref().map(|path| DesktopIpcEndpoint {
+                instance_id: instance_id.to_owned(),
+                path: path.clone(),
+            });
+            (
+                dir,
+                IpcEndpoint::for_listeners(endpoint_url.clone(), desktop),
+            )
         });
-        let publication = ready.publish(|| {
-            announce(addr, &endpoint_url);
-            endpoint
+        let Some(publication) = ready.publish(|| {
+            let publication = endpoint
                 .map(|(dir, endpoint)| write_endpoint(dir, &endpoint).map(|()| (dir, endpoint)))
-                .transpose()
-        })?;
-        let publication = publication.unwrap_or_else(|error| {
-            tracing::warn!(%error, "failed to write IPC endpoint discovery file");
-            None
-        });
-        observe(vec![
+                .transpose();
+            if addr.is_some() || matches!(&publication, Ok(Some(_))) {
+                announce(addr.zip(endpoint_url.as_deref()), desktop_ipc.as_deref());
+            }
+            publication
+        }) else {
+            return Ok(None);
+        };
+        let publication = if addr.is_none() {
+            Some(publication?.ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "Desktop IPC requires a data directory for endpoint discovery",
+                )
+            })?)
+        } else {
+            publication.unwrap_or_else(|error| {
+                tracing::warn!(%error, "failed to write IPC endpoint discovery file");
+                None
+            })
+        };
+        let mut hook_env = vec![
             ("GATEWAY_VERSION", env!("ALEPH_VERSION").to_string()),
-            ("GATEWAY_BIND", addr.ip().to_string()),
-            ("GATEWAY_PORT", addr.port().to_string()),
             ("GATEWAY_PID", std::process::id().to_string()),
-        ])
-        .await;
-        Some(Self { publication })
+        ];
+        if let Some(addr) = addr {
+            hook_env.extend([
+                ("GATEWAY_BIND", addr.ip().to_string()),
+                ("GATEWAY_PORT", addr.port().to_string()),
+            ]);
+        }
+        observe(hook_env).await;
+        Ok(Some(Self { publication }))
     }
 
     async fn observe_stop(self, observe: impl AsyncFnOnce(Vec<(&'static str, String)>)) {
@@ -274,18 +300,14 @@ async fn start_server_body(
     tokio::spawn(runtime_startup_warmup());
 
     let (full_config, final_bind, final_port, final_max_connections) = load_gateway_config(args)?;
-    // Probe the address the server will ACTUALLY bind (config host/port after
-    // CLI overrides), not the hardcoded 127.0.0.1:18790 defaults. Otherwise a
-    // config-file `[gateway] host`/`port` override with no matching CLI flag is
-    // validated against the wrong address, so the pre-flight probe misses the
-    // real collision (or refuses to start over an irrelevant one).
-    validate_bind_address(&final_bind, final_port, args.force).await?;
-
-    let addr = {
+    let addr = if args.desktop_ipc_only {
+        None
+    } else {
+        validate_bind_address(&final_bind, final_port, args.force).await?;
         let ip: std::net::IpAddr = final_bind
             .parse()
             .map_err(|e| format!("Invalid bind address '{final_bind}': {e}"))?;
-        SocketAddr::new(ip, final_port)
+        Some(SocketAddr::new(ip, final_port))
     };
 
     alephcore::pii::PiiEngine::init(full_config.privacy.clone());
@@ -315,7 +337,10 @@ async fn start_server_body(
         panel_web_preview_bookmarks: full_config.gateway.panel_web_preview_bookmarks,
         panel_web_root: full_config.gateway.panel_web_root,
     };
-    let mut server = GatewayServer::with_config(addr, server_config);
+    let mut server = match addr {
+        Some(addr) => GatewayServer::with_config(addr, server_config),
+        None => GatewayServer::with_desktop_ipc_config(server_config),
+    };
 
     // Load app config early so we can pick the session store backend
     let mut loaded_app_config = load_app_config()?;
@@ -759,7 +784,7 @@ async fn start_server_body(
     // Security store + vault construction (early — vault needed for API key
     // resolution).
     let auth_bundle = initialize_vault(
-        final_port,
+        addr.map(|addr| addr.port()),
         server.node_registry.clone(),
         server.event_bus().clone(),
     )?;
@@ -929,12 +954,21 @@ async fn start_server_body(
         let bind_host = full_config.gateway.host.clone();
         let bind_port = full_config.gateway.port;
         let tls_enabled = full_config.gateway.tls.enabled;
+        let network_enabled = addr.is_some();
         server
             .handlers_mut()
             .register("gateway.ticket.create", move |req| {
                 let mgr = mgr.clone();
                 let bind_host = bind_host.clone();
                 async move {
+                    if !network_enabled {
+                        use alephcore::gateway::protocol::{JsonRpcResponse, SERVICE_UNAVAILABLE};
+                        return JsonRpcResponse::error(
+                            req.id,
+                            SERVICE_UNAVAILABLE,
+                            "Enable the Gateway network listener to create a pairing ticket",
+                        );
+                    }
                     let ctx = Arc::new(
                         alephcore::gateway::handlers::gateway_ticket::TicketHandlerContext {
                             device_token_mgr: mgr,
@@ -2863,21 +2897,20 @@ async fn start_server_body(
                     a2a_config.server.security.tokens.clone(),
                 ));
 
-                // 4. Build agent card
-                let card = CardBuilder::build(&a2a_config.server, &format!("{addr}"));
-
-                // 5. Build A2AServerState and set on server (shares the same
-                // notification service the StreamHub fans out to)
-                let a2a_server_state = Arc::new(A2AServerState {
-                    task_manager: task_store,
-                    message_handler,
-                    streaming: stream_hub,
-                    authenticator,
-                    notification,
-                    card,
-                });
-                server.set_a2a_state(a2a_server_state);
-                config_patcher.record_a2a_mount();
+                if let Some(addr) = addr {
+                    // Build the inbound face only when a network listener will serve it.
+                    let card = CardBuilder::build(&a2a_config.server, &addr.to_string());
+                    let a2a_server_state = Arc::new(A2AServerState {
+                        task_manager: task_store,
+                        message_handler,
+                        streaming: stream_hub,
+                        authenticator,
+                        notification,
+                        card,
+                    });
+                    server.set_a2a_state(a2a_server_state);
+                    config_patcher.record_a2a_mount();
+                }
 
                 let outbound = Arc::new(A2AProviderRuntime::new(std::env::current_exe()?));
                 alephcore::gateway::handlers::a2a_outbound::register(
@@ -4217,21 +4250,22 @@ async fn start_server_body(
         }
     };
     #[cfg(unix)]
-    let private_ipc = private_ipc_dir.as_ref().map(|dir| DesktopIpcEndpoint {
-        instance_id: server.instance_id.clone(),
-        path: dir.path().join("gw.sock"),
-    });
+    let private_ipc = private_ipc_dir
+        .as_ref()
+        .map(|dir| dir.path().join("gw.sock"));
     #[cfg(windows)]
-    let private_ipc = args.desktop_ipc_auto.then(|| DesktopIpcEndpoint {
-        instance_id: server.instance_id.clone(),
-        path: PathBuf::from(format!(r"\\.\pipe\aleph-{}", uuid::Uuid::new_v4().simple())),
-    });
+    let private_ipc = args
+        .desktop_ipc_auto
+        .then(|| PathBuf::from(format!(r"\\.\pipe\aleph-{}", uuid::Uuid::new_v4().simple())));
     #[cfg(not(any(unix, windows)))]
-    let private_ipc: Option<DesktopIpcEndpoint> = None;
-    let desktop_ipc = args
-        .desktop_ipc
-        .as_deref()
-        .or_else(|| private_ipc.as_ref().map(|endpoint| endpoint.path.as_path()));
+    let private_ipc: Option<PathBuf> = None;
+    let desktop_ipc = args.desktop_ipc.as_deref().or(private_ipc.as_deref());
+    let listeners = match (args.desktop_ipc_only, desktop_ipc) {
+        (true, Some(endpoint)) => GatewayListeners::DesktopIpc(endpoint),
+        (false, Some(endpoint)) => GatewayListeners::Dual(endpoint),
+        (false, None) => GatewayListeners::Network,
+        (true, None) => return Err("IPC-only startup requires a Desktop IPC endpoint".into()),
+    };
 
     // Long-running RSS observability — single grep-friendly `[MEMORY]` line
     // every `gateway.memory_monitor_secs` seconds. `0` disables. The common
@@ -4251,23 +4285,35 @@ async fn start_server_body(
     let (run_result, started_gateway) = tokio::join!(
         startup_resources.run_gateway(
             &server,
-            desktop_ipc,
+            listeners,
             (shutdown, control),
             args,
-            daemon_shutdown
+            daemon_shutdown.clone()
         ),
-        StartedGateway::observe_readiness(
-            ready,
-            ipc_data_dir.as_deref(),
-            private_ipc.clone(),
-            &full_config,
-            |addr, endpoint_url| {
-                if !args.daemon {
-                    announce_gateway_startup(addr, endpoint_url, &full_config);
-                }
-            },
-            async |env| fire_global_observer(HookEvent::GatewayStart, "gateway", env).await,
-        ),
+        async {
+            let result = StartedGateway::observe_readiness(
+                ready,
+                ipc_data_dir.as_deref(),
+                &server.instance_id,
+                &full_config,
+                |network, desktop_ipc| {
+                    if !args.daemon {
+                        if let Some((addr, endpoint_url)) = network {
+                            announce_gateway_startup(addr, endpoint_url, &full_config);
+                        }
+                        if let Some(endpoint) = desktop_ipc {
+                            println!("Desktop IPC: {}", endpoint.display());
+                        }
+                    }
+                },
+                async |env| fire_global_observer(HookEvent::GatewayStart, "gateway", env).await,
+            )
+            .await;
+            if result.is_err() {
+                daemon_shutdown.notify_one();
+            }
+            result
+        },
     );
     let quiesce_producers = async {
         // Cancel config watcher background task if it was spawned
@@ -4329,6 +4375,10 @@ async fn start_server_body(
         if let Some(broadcaster) = auth_bundle.mdns_broadcaster {
             broadcaster.shutdown();
         }
+    };
+    let (started_gateway, publication_result) = match started_gateway {
+        Ok(started) => (started, Ok(())),
+        Err(error) => (None, Err(error)),
     };
     let gateway_stop = async {
         #[cfg(unix)]
@@ -4422,6 +4472,8 @@ async fn start_server_body(
     }
 
     run_result?;
+    publication_result
+        .map_err(|error| format!("Desktop IPC endpoint publication failed: {error}"))?;
     startup_cleanup?;
 
     Ok(())
@@ -4475,7 +4527,7 @@ mod tests {
                 StartedGateway::observe_readiness(
                     ready,
                     Some(dir.path()),
-                    None,
+                    "test-instance",
                     &config,
                     |_, _| panic!("cancelled startup printed a banner"),
                     async |_| panic!("cancelled startup emitted start observer"),
@@ -4485,7 +4537,7 @@ mod tests {
         .await
         .expect("desktop ingress must stop serving without polling the shutdown notification");
         served.unwrap();
-        assert!(started.is_none());
+        assert!(started.unwrap().is_none());
         assert_eq!(read_endpoint(dir.path()).unwrap(), None);
         assert!(std::path::Path::new(&args.pid_file).exists());
         assert!(request.finish_serving());
@@ -4535,7 +4587,7 @@ mod tests {
             let started = StartedGateway::observe_readiness(
                 ready,
                 Some(dir.path()),
-                None,
+                "test-instance",
                 &config,
                 |_, _| announced = true,
                 async |_| dispatched = true,
@@ -4544,7 +4596,7 @@ mod tests {
             assert_eq!(read_endpoint(dir.path()).unwrap(), None);
             assert!(!announced, "withdrawn startup printed a banner");
             assert!(!dispatched, "withdrawn startup dispatched GatewayStart");
-            assert!(started.is_none());
+            assert!(started.unwrap().is_none());
             if let Some(serving) = serving {
                 tokio::time::timeout(Duration::from_secs(5), serving)
                     .await
@@ -4585,7 +4637,7 @@ mod tests {
             let start = StartedGateway::observe_readiness(
                 ready,
                 Some(dir.path()),
-                None,
+                "test-instance",
                 &config,
                 |_, _| {},
                 async |env| {
@@ -4599,7 +4651,7 @@ mod tests {
                     assert_ne!(port, 0);
                     let expected_live_url = format!("http://127.0.0.1:{port}");
                     let published = read_endpoint(dir.path()).unwrap().unwrap();
-                    assert_eq!(published.url, expected_live_url);
+                    assert_eq!(published.url.as_deref(), Some(expected_live_url.as_str()));
                     assert_eq!(published.pid, std::process::id());
                     assert!(published.writer_is_live());
                     let response = client
@@ -4618,7 +4670,7 @@ mod tests {
                 tokio::join!(
                     resources.run_gateway(
                         &gateway,
-                        None,
+                        GatewayListeners::Network,
                         (stop, control),
                         &args,
                         daemon_shutdown.clone()
@@ -4631,7 +4683,12 @@ mod tests {
             result.unwrap();
             resources.cleanup().await.unwrap();
             let previous = read_endpoint(dir.path()).unwrap().unwrap();
-            let stopped_addr = previous.url.strip_prefix("http://").unwrap();
+            let stopped_addr = previous
+                .url
+                .as_deref()
+                .unwrap()
+                .strip_prefix("http://")
+                .unwrap();
             let rebound = std::net::TcpListener::bind(stopped_addr).unwrap();
             let replacement = replace_publication.then(|| {
                 let mut replacement = previous.clone();
@@ -4641,6 +4698,7 @@ mod tests {
             });
             let mut stops = 0;
             started
+                .unwrap()
                 .unwrap()
                 .observe_stop(async |_| {
                     assert_eq!(read_endpoint(dir.path()).unwrap(), replacement);
@@ -4664,11 +4722,17 @@ mod tests {
             }
             let mut resources = builder::StartupResources::new();
             let (result, started) = tokio::join!(
-                resources.run_gateway(&gateway, None, (stop, control), &args, daemon_shutdown),
+                resources.run_gateway(
+                    &gateway,
+                    GatewayListeners::Network,
+                    (stop, control),
+                    &args,
+                    daemon_shutdown
+                ),
                 StartedGateway::observe_readiness(
                     ready,
                     Some(dir.path()),
-                    None,
+                    "test-instance",
                     &config,
                     |_, _| panic!("unready startup printed a banner"),
                     async |_| panic!("unexpected start observer before readiness"),
@@ -4680,7 +4744,7 @@ mod tests {
                 assert!(matches!(result, Err(GatewayError::BindFailed { .. })));
             }
             resources.cleanup().await.unwrap();
-            assert!(started.is_none());
+            assert!(started.unwrap().is_none());
             assert_eq!(
                 read_endpoint(dir.path()).unwrap().as_ref(),
                 Some(&incumbent)
@@ -4703,7 +4767,7 @@ mod tests {
                 let started = StartedGateway::observe_readiness(
                     ready,
                     Some(&missing_data_dir),
-                    None,
+                    "test-instance",
                     &config,
                     |_, _| {},
                     async |_| {
@@ -4718,6 +4782,7 @@ mod tests {
             });
         result.unwrap();
         started
+            .unwrap()
             .unwrap()
             .observe_stop(async |_| {
                 assert_eq!(

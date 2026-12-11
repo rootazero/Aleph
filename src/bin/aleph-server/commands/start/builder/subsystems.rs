@@ -165,7 +165,7 @@ pub(in crate::commands::start) struct VaultBundle {
 /// unconditionally: it is the vault master key and the `/v1/admin` IPC
 /// bearer, both of which outlive the removed device-auth machinery.
 pub(in crate::commands::start) fn initialize_vault(
-    port: u16,
+    network_port: Option<u16>,
     node_registry: Arc<alephcore::cluster::NodeRegistry>,
     event_bus: Arc<alephcore::gateway::GatewayEventBus>,
 ) -> Result<VaultBundle, Box<dyn std::error::Error>> {
@@ -194,19 +194,18 @@ pub(in crate::commands::start) fn initialize_vault(
             ),
     );
 
-    let mdns_broadcaster = match alephcore::gateway::MdnsBroadcaster::new(port, "aleph") {
-        Ok(broadcaster) => {
-            info!("mDNS service discovery enabled");
-            Some(broadcaster)
+    let mdns_broadcaster = network_port.and_then(|port| {
+        match alephcore::gateway::MdnsBroadcaster::new(port, "aleph") {
+            Ok(broadcaster) => {
+                info!("mDNS service discovery enabled");
+                Some(broadcaster)
+            }
+            Err(error) => {
+                warn!(%error, "Failed to start mDNS broadcaster; discovery disabled");
+                None
+            }
         }
-        Err(e) => {
-            warn!(
-                "Failed to start mDNS broadcaster: {} (discovery disabled)",
-                e
-            );
-            None
-        }
-    };
+    });
 
     let vault_bundle = {
         let data_dir = paths::get_data_dir()

@@ -82,7 +82,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     let mut args = Args::parse();
-    if args.desktop_ipc.is_some() || args.desktop_ipc_auto {
+    if args.desktop_ipc.is_some() || args.desktop_ipc_auto || args.desktop_ipc_only {
         if !aleph_client::local_ipc::AVAILABLE {
             return Err("Desktop IPC is unavailable on this platform".into());
         }

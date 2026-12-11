@@ -315,6 +315,7 @@ dependencies = [
 name = "aleph-desktop-host"
 version = "0.1.0"
 dependencies = [
+ "aleph-client",
  "aleph-protocol",
  "reqwest 0.13.5",
  "semver",

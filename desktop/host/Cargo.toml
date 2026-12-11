@@ -5,14 +5,16 @@ edition = "2021"
 publish = false
 
 [features]
-gateway-admission = ["dep:aleph-protocol", "dep:reqwest", "dep:serde", "dep:serde_json"]
+gateway-admission = ["dep:aleph-client", "dep:aleph-protocol", "dep:reqwest", "dep:serde", "dep:serde_json", "dep:tempfile"]
 
 [dependencies]
+aleph-client = { path = "../../shared/client", optional = true }
 aleph-protocol = { path = "../../shared/protocol", optional = true }
 reqwest = { version = "0.13", default-features = false, optional = true }
 semver = "1.0"
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
+tempfile = { version = "3.8", optional = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["net"] }
 tracing = { workspace = true }

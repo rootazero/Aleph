@@ -106,13 +106,16 @@ impl PipeAccount {
     }
 }
 
-pub async fn connect(endpoint: &Path) -> io::Result<NamedPipeClient> {
+pub async fn connect_for_pid(
+    endpoint: &Path,
+    expected_pid: Option<u32>,
+) -> io::Result<NamedPipeClient> {
     validate_endpoint(endpoint)?;
     let account = PipeAccount::current()?;
     let mut stream = ClientOptions::new()
         .security_qos_flags(SECURITY_IDENTIFICATION)
         .open(endpoint)?;
-    require_server_account(&stream, &account)?;
+    require_server_account(&stream, &account, expected_pid)?;
     stream.write_u8(AUTH_BYTE).await?;
     if stream.read_u8().await? != AUTH_BYTE {
         return Err(account_rejected());
@@ -120,7 +123,11 @@ pub async fn connect(endpoint: &Path) -> io::Result<NamedPipeClient> {
     Ok(stream)
 }
 
-fn require_server_account(stream: &NamedPipeClient, account: &PipeAccount) -> io::Result<()> {
+fn require_server_account(
+    stream: &NamedPipeClient,
+    account: &PipeAccount,
+    expected_pid: Option<u32>,
+) -> io::Result<()> {
     let pipe = stream.as_raw_handle();
     // PID lookup alone is insufficient: the creator could have exited and its PID
     // could already have been recycled. Bind the SID to the OPEN pipe object too.
@@ -150,6 +157,12 @@ fn require_server_account(stream: &NamedPipeClient, account: &PipeAccount) -> io
     let mut pid = 0;
     // SAFETY: pipe remains open and pid is valid writable storage.
     check(unsafe { GetNamedPipeServerProcessId(pipe, &mut pid) })?;
+    if expected_pid.is_some_and(|expected| expected != pid) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "IPC peer process mismatch",
+        ));
+    }
     // SAFETY: OpenProcess checks the PID; successful handles belong to this function.
     let process = owned_handle(unsafe {
         OpenProcess(
@@ -421,10 +434,10 @@ mod tests {
         let account = PipeAccount::current().unwrap();
         let server = account.create(&name, true, 8).unwrap();
         let client = ClientOptions::new().open(&name).unwrap();
-        require_server_account(&client, &account).unwrap();
+        require_server_account(&client, &account, Some(std::process::id())).unwrap();
         let wrong_owner = PipeAccount("S-1-0-0".to_owned());
         assert_eq!(
-            require_server_account(&client, &wrong_owner)
+            require_server_account(&client, &wrong_owner, None)
                 .unwrap_err()
                 .kind(),
             io::ErrorKind::PermissionDenied
@@ -442,7 +455,7 @@ mod tests {
         let err = account.create(&name, true, 8).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
         tokio::time::timeout(HELLO_TIMEOUT, async {
-            let (client, ()) = tokio::join!(connect(&name), async {
+            let (client, ()) = tokio::join!(connect_for_pid(&name, None), async {
                 server.connect().await.unwrap();
                 account.authenticate_client(&mut server).await.unwrap();
                 assert_no_impersonation();

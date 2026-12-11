@@ -287,7 +287,13 @@ mod tests {
         let gateway = server.clone();
         let running = tokio::spawn(async move {
             resources
-                .run_gateway(&gateway, None, (stop, control), &args, daemon_shutdown)
+                .run_gateway(
+                    &gateway,
+                    alephcore::gateway::server::GatewayListeners::Network,
+                    (stop, control),
+                    &args,
+                    daemon_shutdown,
+                )
                 .await
                 .unwrap();
             resources.cleanup().await.unwrap();

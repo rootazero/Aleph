@@ -25,17 +25,26 @@ const CONNECT_TIMEOUT: Duration = if cfg!(windows) {
 
 #[cfg(feature = "gateway-admission")]
 mod admission;
+#[cfg(all(any(unix, windows), feature = "gateway-admission"))]
+mod desktop;
+#[cfg(all(any(unix, windows), feature = "gateway-admission"))]
+pub use desktop::{bundled_desktop, ensure_desktop_ready};
+
+#[cfg(feature = "gateway-admission")]
+#[derive(Clone, Copy)]
+pub enum BundledMode {
+    Http,
+    #[cfg(any(unix, windows))]
+    DesktopIpc,
+}
 
 /// Admit an existing listener or start the sibling binary on a refused port.
 /// Keep the child handle even if the subsequent readiness check fails.
 #[cfg(feature = "gateway-admission")]
-pub async fn ensure_compatible_ready(
-    owned: &mut Option<BundledServer>,
-    desktop_ipc: bool,
-) -> Result<(), String> {
+pub async fn ensure_compatible_ready(owned: &mut Option<BundledServer>) -> Result<(), String> {
     admission::ensure(DAEMON_PORT, async || {
         if let Some(previous) = owned {
-            match previous.0.try_wait() {
+            match previous.child.try_wait() {
                 Ok(Some(_)) => {}
                 Ok(None) => {
                     return Err("bundled Aleph is still running without a ready listener".into())
@@ -45,49 +54,10 @@ pub async fn ensure_compatible_ready(
         }
         let bin = bundled_daemon_binary()
             .ok_or_else(|| "could not locate the bundled aleph-server binary".to_string())?;
-        *owned = Some(BundledServer::spawn(&bin, desktop_ipc)?);
+        *owned = Some(BundledServer::spawn(&bin, BundledMode::Http)?);
         Ok(())
     })
     .await
-}
-
-/// Resolve the same live instance admitted on the desktop's loopback port.
-/// The bundled status command checks the discovery record's process identity.
-#[cfg(all(any(unix, windows), feature = "gateway-admission"))]
-pub async fn bundled_desktop_endpoint() -> Result<PathBuf, String> {
-    bundled_desktop_identity().await.map(|(path, _)| path)
-}
-
-#[cfg(all(any(unix, windows), feature = "gateway-admission"))]
-pub async fn bundled_desktop_identity() -> Result<(PathBuf, Option<u32>), String> {
-    use aleph_protocol::gateway_probe::DesktopIpcEndpoint;
-
-    #[derive(serde::Deserialize)]
-    struct Status {
-        pid: Option<u32>,
-        desktop_ipc: Option<DesktopIpcEndpoint>,
-    }
-
-    let binary =
-        bundled_daemon_binary().ok_or("could not locate the bundled aleph-server binary")?;
-    let mut command = tokio::process::Command::new(binary);
-    command.args(["status", "--json"]).kill_on_drop(true);
-    let output = tokio::time::timeout(PROBE_TIMEOUT, command.output())
-        .await
-        .map_err(|_| "bundled Aleph status timed out")?
-        .map_err(|error| format!("could not read bundled Aleph status: {error}"))?;
-    if !output.status.success() {
-        return Err("bundled Aleph status failed".into());
-    }
-    let status: Status = serde_json::from_slice(&output.stdout)
-        .map_err(|_| "bundled Aleph status returned invalid JSON")?;
-    let endpoint = status.desktop_ipc.ok_or(
-        "the local Gateway has no managed Desktop IPC endpoint; stop it and retry, or select an explicit endpoint",
-    )?;
-    if endpoint.instance_id != admission::current_instance().await? {
-        return Err("local Gateway and Desktop IPC instance do not match".into());
-    }
-    Ok((endpoint.path, status.pid))
 }
 
 // Some(false) proves refusal; None is unknown and must not grant a launch.
@@ -126,23 +96,40 @@ fn bundled_daemon_binary() -> Option<PathBuf> {
 /// The child and the write end of its private stop pipe belong to the host
 /// that spawned it. Ordinary Quit closes the pipe without requesting stop.
 #[cfg(feature = "gateway-admission")]
-pub struct BundledServer(std::process::Child);
+pub struct BundledServer {
+    child: std::process::Child,
+    stderr: Option<std::fs::File>,
+}
 
 #[cfg(feature = "gateway-admission")]
 impl BundledServer {
-    fn spawn(bin: &Path, desktop_ipc: bool) -> Result<Self, String> {
+    fn spawn(bin: &Path, mode: BundledMode) -> Result<Self, String> {
         use std::process::{Command, Stdio};
 
         let mut command = Command::new(bin);
         command.args(["--bundled-content-only", "--desktop-shutdown-stdin"]);
-        if desktop_ipc {
-            command.arg("--desktop-ipc-auto");
-        }
+        let stderr = match mode {
+            BundledMode::Http => None,
+            #[cfg(any(unix, windows))]
+            BundledMode::DesktopIpc => {
+                command.args(["--desktop-ipc-auto", "--desktop-ipc-only"]);
+                Some(tempfile::tempfile().map_err(|error| {
+                    format!("could not capture Aleph startup diagnostics: {error}")
+                })?)
+            }
+        };
+        let stderr_target =
+            match &stderr {
+                Some(file) => Stdio::from(file.try_clone().map_err(|error| {
+                    format!("could not open Aleph startup diagnostics: {error}")
+                })?),
+                None => Stdio::null(),
+            };
         command
             .arg("start")
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
-            .stderr(Stdio::null());
+            .stderr(stderr_target);
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
@@ -155,17 +142,20 @@ impl BundledServer {
             const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
             command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
         }
-        command.spawn().map(Self).map_err(|error| {
-            format!(
-                "could not start bundled Aleph at {}: {error}",
-                bin.display()
-            )
-        })
+        command
+            .spawn()
+            .map(|child| Self { child, stderr })
+            .map_err(|error| {
+                format!(
+                    "could not start bundled Aleph at {}: {error}",
+                    bin.display()
+                )
+            })
     }
 
     pub fn running_pid(&mut self) -> Result<Option<u32>, String> {
-        match self.0.try_wait() {
-            Ok(None) => Ok(Some(self.0.id())),
+        match self.child.try_wait() {
+            Ok(None) => Ok(Some(self.child.id())),
             Ok(Some(_)) => Ok(None),
             Err(error) => Err(format!("could not check bundled Aleph: {error}")),
         }
@@ -176,15 +166,15 @@ impl BundledServer {
         use std::io::Write;
         let deadline = std::time::Instant::now() + Duration::from_secs(20);
         let mut pipe_error = None;
-        if let Some(mut stdin) = self.0.stdin.take() {
+        if let Some(mut stdin) = self.child.stdin.take() {
             let request = [aleph_protocol::panel_shell::DESKTOP_SHUTDOWN_BYTE];
             if let Err(error) = stdin.write_all(&request) {
                 pipe_error = Some(error);
-                self.0.stdin = Some(stdin);
+                self.child.stdin = Some(stdin);
             }
         }
         loop {
-            match self.0.try_wait() {
+            match self.child.try_wait() {
                 Ok(Some(_)) => return Ok(()),
                 Ok(None) => {}
                 Err(error) => return Err(format!("could not wait for bundled Aleph: {error}")),
@@ -269,8 +259,11 @@ mod tests {
             .stdin(Stdio::piped())
             .spawn()
             .unwrap();
-        let mut server = BundledServer(child);
+        let mut server = BundledServer {
+            child,
+            stderr: None,
+        };
         server.stop().unwrap();
-        assert!(server.0.try_wait().unwrap().unwrap().success());
+        assert!(server.child.try_wait().unwrap().unwrap().success());
     }
 }

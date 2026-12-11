@@ -34,7 +34,7 @@ def fixture_port():
             return port
 
 
-def smoke(server, host, log):
+def smoke(server, host, log, *, ipc_only):
     with tempfile.TemporaryDirectory(prefix='aleph-ipc-', dir='/tmp') as directory:
         root = Path(directory)
         home, aleph = root / 'home', root / 'aleph'
@@ -100,8 +100,11 @@ enabled = false
 
         server_argv = [
             str(server), '--bind', '127.0.0.1', '--port', str(port),
-            '--bundled-content-only', '--desktop-ipc', str(endpoint), 'start',
+            '--bundled-content-only', '--desktop-ipc', str(endpoint),
         ]
+        if ipc_only:
+            server_argv.append('--desktop-ipc-only')
+        server_argv.append('start')
         child = subprocess.Popen(
             server_argv, cwd=root, env=env, stdout=log, stderr=subprocess.STDOUT,
             start_new_session=True,
@@ -141,6 +144,7 @@ def main():
     parser.add_argument('server', type=Path)
     parser.add_argument('host', type=Path)
     parser.add_argument('log', type=Path, help='new file for the isolated server log')
+    parser.add_argument('--ipc-only', action='store_true', help='start without Gateway TCP')
     args = parser.parse_args()
     if sys.platform != 'darwin' and not sys.platform.startswith('linux'):
         parser.error('Desktop IPC smoke requires native macOS or Linux')
@@ -150,7 +154,7 @@ def main():
         'server_sha256': sha256(server), 'host_sha256': sha256(host), 'platform': sys.platform,
     }), flush=True)
     with args.log.open('x', encoding='utf-8') as log:
-        smoke(server, host, log)
+        smoke(server, host, log, ipc_only=args.ipc_only)
 
 
 if __name__ == '__main__':

@@ -31,7 +31,7 @@ use crate::sync_primitives::{Arc, AtomicBool, Mutex, Ordering, PoisonError};
 use axum::{routing::get, Router};
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use tokio::{
     sync::{oneshot, RwLock},
@@ -427,7 +427,7 @@ impl Default for GatewayConfig {
 /// }
 /// ```
 pub struct GatewayServer {
-    addr: SocketAddr,
+    addr: Option<SocketAddr>,
     config: GatewayConfig,
     terminal_source: Option<Arc<TerminalCapabilitySource>>,
     subagents: Option<Arc<super::subagents::SubagentsCapability>>,
@@ -568,72 +568,20 @@ pub struct GatewayServer {
 impl GatewayServer {
     /// Create a new Gateway server with default configuration
     pub fn new(addr: SocketAddr) -> Self {
-        // Start protocol file watcher for hot-reload
-        // If it fails (e.g., no ~/.aleph/protocols), log and continue without watching
-        let protocol_watcher = match ProtocolLoader::start_watching() {
-            Ok(watcher) => watcher,
-            Err(e) => {
-                warn!("Failed to start protocol watcher: {}", e);
-                None
-            }
-        };
-
-        Self {
-            addr,
-            config: GatewayConfig::default(),
-            panel_projects: None,
-            terminal_source: None,
-            subagents: None,
-            sandbox_owner: None,
-            handlers: Arc::new(HandlerRegistry::new()),
-            event_bus: Arc::new(GatewayEventBus::new()),
-            connections: Arc::new(RwLock::new(HashMap::new())),
-            subscription_manager: Arc::new(SubscriptionManager::new()),
-            protocol_watcher,
-            presence: Arc::new(PresenceTracker::new()),
-            state_versions: Arc::new(StateVersionTracker::new()),
-            rate_limiter: Arc::new(RateLimiter::new(RateLimitConfig::default())),
-            lane_manager: Arc::new(LaneManager::new(LaneConfig::default())),
-            idempotency_guard: Arc::new(crate::gateway::idempotency::IdempotencyGuard::new(
-                std::time::Duration::from_secs(300), // 5 minute TTL
-            )),
-            event_scope_guard: Arc::new(EventScopeGuard::default_rules()),
-            start_time: Instant::now(),
-            instance_id: uuid::Uuid::new_v4().to_string(),
-            started_at_unix: chrono::Utc::now().timestamp(),
-            ready: Arc::new(AtomicBool::new(false)),
-            run_slot: Arc::default(),
-            a2a_state: None,
-            execution_adapter: None,
-            openai_agent_registry: None,
-            openai_provider_map: Arc::new(HashMap::new()),
-            openai_provider_configs: Vec::new(),
-            memory_runtime: None,
-            orchestrator: None,
-            admin_router: None,
-            webhook_mounts: Arc::new(crate::gateway::webhook_receiver::WebhookMountTable::new()),
-            shared_token_mgr: None,
-            device_token_mgr: None,
-            security_store: None,
-            canvas_store: None,
-            mcp_face: None,
-            browser_viewer: None,
-            browser_viewer_grants: Default::default(),
-            node_registry: Arc::new(crate::cluster::NodeRegistry::new()),
-            exec_approval_manager: None,
-            audit_log: None,
-            session_store: None,
-            thought_translation: None,
-            markdown_session_store: None,
-            team_store: None,
-            event_visibility: Arc::new(
-                crate::gateway::event_visibility::EventVisibilityIndex::new(),
-            ),
-        }
+        Self::with_config(addr, GatewayConfig::default())
     }
 
-    /// Create a Gateway server with custom configuration
+    /// Create a Gateway server with custom configuration.
     pub fn with_config(addr: SocketAddr, config: GatewayConfig) -> Self {
+        Self::with_listener_config(Some(addr), config)
+    }
+
+    /// Create a server configured to run without a network endpoint.
+    pub fn with_desktop_ipc_config(config: GatewayConfig) -> Self {
+        Self::with_listener_config(None, config)
+    }
+
+    fn with_listener_config(addr: Option<SocketAddr>, config: GatewayConfig) -> Self {
         // Start protocol file watcher for hot-reload
         let protocol_watcher = match ProtocolLoader::start_watching() {
             Ok(watcher) => watcher,
@@ -1222,7 +1170,10 @@ impl GatewayServer {
     fn router_from_shared(&self, shared: Arc<GatewaySharedState>) -> Router {
         // OpenAI-compatible API routes (/v1/models, /v1/health, /v1/chat/completions)
         let openai_state = Arc::new(OpenAiApiState {
-            server_id: format!("aleph-{}", self.addr),
+            server_id: self.addr.map_or_else(
+                || format!("aleph-{}", self.instance_id),
+                |addr| format!("aleph-{addr}"),
+            ),
             // Live read of the current bearer token from SharedTokenManager.
             // Using a closure (rather than a snapshot `Option<String>`)
             // means `SharedTokenManager::rotate` immediately revokes the
@@ -1464,9 +1415,9 @@ impl GatewayServer {
     /// A TLS-enabled LAN bind clears the first and still earns the second —
     /// encryption is not reachability, and the operator handing out a credential
     /// is handing out full operator authority.
-    fn check_network_exposure(&self) -> Result<(), GatewayError> {
+    fn check_network_exposure(&self, addr: SocketAddr) -> Result<(), GatewayError> {
         if let Some(msg) = insecure_exposure_refused(
-            self.addr.ip().is_loopback(),
+            addr.ip().is_loopback(),
             self.config.tls_enabled,
             self.config.trusted_proxy_enabled,
             self.config.allow_insecure_remote,
@@ -1474,7 +1425,7 @@ impl GatewayServer {
             return Err(GatewayError::ConnectionError(msg));
         }
         if let Some(msg) = network_exposure_warning(
-            &self.addr,
+            &addr,
             self.config.tls_enabled,
             self.config.trusted_proxy_enabled,
             self.config.allow_insecure_remote,
@@ -1527,7 +1478,7 @@ impl GatewayServer {
         self.run_with_desktop_ipc(shutdown, None).await
     }
 
-    /// Serve the network routes and an explicitly enabled, read-only local endpoint.
+    /// Serve the network routes and an explicitly enabled Desktop IPC endpoint.
     pub async fn run_with_desktop_ipc(
         &self,
         shutdown: oneshot::Receiver<()>,
@@ -1537,43 +1488,56 @@ impl GatewayServer {
             .await
     }
 
-    /// Notify the caller of the actual network address once every required listener is ready.
+    /// Serve the network and optionally Desktop IPC. Report actual bound endpoints.
     pub async fn run_with_desktop_ipc_ready(
         &self,
         control: GatewayRunControl,
         endpoint: Option<&Path>,
     ) -> Result<(), GatewayError> {
+        let listeners = endpoint.map_or(GatewayListeners::Network, GatewayListeners::Dual);
+        self.serve_listeners(control, listeners).await
+    }
+
+    /// Run the selected listeners with one readiness and shutdown lifecycle.
+    pub async fn serve_listeners(
+        &self,
+        mut control: GatewayRunControl,
+        listeners: GatewayListeners<'_>,
+    ) -> Result<(), GatewayError> {
+        let (network_enabled, endpoint) = match listeners {
+            GatewayListeners::Network => (true, None),
+            GatewayListeners::Dual(path) => (true, Some(path)),
+            GatewayListeners::DesktopIpc(path) => (false, Some(path)),
+        };
         if endpoint.is_some() && !aleph_client::local_ipc::AVAILABLE {
             return Err(GatewayError::ConnectionError(
                 "Desktop IPC is unavailable on this platform".into(),
             ));
         }
-        self.serve_listeners(control, endpoint).await
-    }
-
-    async fn serve_listeners(
-        &self,
-        mut control: GatewayRunControl,
-        endpoint: Option<&Path>,
-    ) -> Result<(), GatewayError> {
         let run_slot = Arc::new(
             self.run_slot
                 .clone()
                 .try_lock_owned()
                 .map_err(|_| GatewayError::ConnectionError("Gateway is already running".into()))?,
         );
-        self.check_network_exposure()?;
-        let tls = tokio::select! {
+        let (listener, tls) = tokio::select! {
             biased;
             _ = &mut control.shutdown => return Ok(()),
-            tls = self.prepare_network_tls() => tls?,
+            result = async {
+                if !network_enabled {
+                    return Ok((None, None));
+                }
+                let addr = self.addr.ok_or_else(|| {
+                    GatewayError::ConnectionError("No Gateway bind address configured".into())
+                })?;
+                self.check_network_exposure(addr)?;
+                let tls = self.prepare_network_tls().await?;
+                let listener = tokio::net::TcpListener::bind(addr)
+                    .await
+                    .map_err(|source| GatewayError::BindFailed { addr, source })?;
+                Ok::<_, GatewayError>((Some(listener), tls))
+            } => result?,
         };
-        let listener = tokio::net::TcpListener::bind(self.addr)
-            .await
-            .map_err(|source| GatewayError::BindFailed {
-                addr: self.addr,
-                source,
-            })?;
         #[cfg(any(unix, windows))]
         let local = endpoint
             .map(connection::local_ipc::bind)
@@ -1587,11 +1551,16 @@ impl GatewayServer {
         let stop = CancellationToken::new();
         let handle = axum_server::Handle::new();
         let state = self.build_shared_state();
-        let listen_addr = listener.local_addr().map_err(|error| {
-            GatewayError::ConnectionError(format!("Gateway bound address: {error}"))
-        })?;
-        let router = self.network_router(state.clone(), stop.clone(), tls.is_some(), listen_addr);
+        let network_state = state.clone();
         let network = async {
+            let Some(listener) = listener else {
+                return Ok(());
+            };
+            let listen_addr = listener.local_addr().map_err(|error| {
+                GatewayError::ConnectionError(format!("Gateway bound address: {error}"))
+            })?;
+            let router =
+                self.network_router(network_state, stop.clone(), tls.is_some(), listen_addr);
             let server =
                 axum_server::Server::<SocketAddr>::from_listener(listener).handle(handle.clone());
             let router = router.into_make_service_with_connect_info::<SocketAddr>();
@@ -1620,14 +1589,19 @@ impl GatewayServer {
             maintenance: JoinSet::new(),
         };
         // Watch listening before polling serve so a newly bound socket returns to the shutdown check.
-        let addr = tokio::select! {
-            biased;
-            _ = &mut control.shutdown => return Ok(()),
-            addr = handle.listening() => addr,
-            result = &mut network => return result,
-        };
-        let Some(addr) = addr else {
-            return network.await;
+        let addr = if network_enabled {
+            let addr = tokio::select! {
+                biased;
+                _ = &mut control.shutdown => return Ok(()),
+                addr = handle.listening() => addr,
+                result = &mut network => return result,
+            };
+            if addr.is_none() {
+                return network.await;
+            }
+            addr
+        } else {
+            None
         };
         #[cfg(test)]
         if let Some(before_commit) = control.before_ready_commit.take() {
@@ -1635,7 +1609,7 @@ impl GatewayServer {
             let _ = before_commit.send((addr, resume));
             let _ = resumed.await;
         }
-        if !control.commit_readiness(&run.readiness.ready, addr) {
+        if !control.commit_readiness(&run.readiness.ready, addr, endpoint) {
             return Ok(());
         }
 
@@ -1662,20 +1636,25 @@ impl GatewayServer {
             None
         };
 
-        if let Some((_, fingerprint)) = &tls {
-            info!("Aleph listening on https://{addr}");
-            info!("  WebSocket: wss://{addr}/ws");
-            info!("  TLS cert SHA-256 fingerprint: {fingerprint}");
-        } else {
-            info!("Aleph listening on http://{addr}");
-            info!("  WebSocket: ws://{addr}/ws");
-            info!("  Panel UI:  http://{addr}/");
+        if let Some(addr) = addr {
+            if let Some((_, fingerprint)) = &tls {
+                info!("Aleph listening on https://{addr}");
+                info!("  WebSocket: wss://{addr}/ws");
+                info!("  TLS cert SHA-256 fingerprint: {fingerprint}");
+            } else {
+                info!("Aleph listening on http://{addr}");
+                info!("  WebSocket: ws://{addr}/ws");
+                info!("  Panel UI:  http://{addr}/");
+            }
+        }
+        if let Some(endpoint) = endpoint {
+            info!(path = %endpoint.display(), "Desktop IPC listening");
         }
 
         let (network_result, ipc_exited_first) = tokio::select! {
             biased;
             _ = &mut control.shutdown => (None, false),
-            result = &mut network => (Some(result), false),
+            result = &mut network, if network_enabled => (Some(result), false),
             _ = ipc_exit, if ipc_task.is_some() => (None, true),
         };
         run.cancel();
@@ -1724,6 +1703,14 @@ impl GatewayServer {
     }
 }
 
+/// The transport endpoints required by one serving run.
+#[derive(Clone, Copy, Debug)]
+pub enum GatewayListeners<'a> {
+    Network,
+    Dual(&'a Path),
+    DesktopIpc(&'a Path),
+}
+
 /// Control consumed by the Gateway's readiness-reporting serving entry point.
 pub struct GatewayRunControl {
     shutdown: oneshot::Receiver<()>,
@@ -1741,16 +1728,21 @@ struct ReadinessCommit {
     notify: oneshot::Sender<GatewayReady>,
 }
 
-/// A run's bound address and its single opportunity to publish startup.
+/// A run's bound endpoints and its single opportunity to publish startup.
 pub struct GatewayReady {
-    addr: SocketAddr,
+    addr: Option<SocketAddr>,
+    desktop_ipc: Option<PathBuf>,
     withdrawn: Arc<Mutex<bool>>,
 }
 
 impl GatewayReady {
-    /// The bound address reported by the listener, including the assigned port.
-    pub fn addr(&self) -> SocketAddr {
+    /// The actual bound network address, including the assigned port.
+    pub fn network_addr(&self) -> Option<SocketAddr> {
         self.addr
+    }
+
+    pub fn desktop_ipc(&self) -> Option<&Path> {
+        self.desktop_ipc.as_deref()
     }
 
     /// Publish startup synchronously while this run still holds the publication right.
@@ -1769,7 +1761,7 @@ impl GatewayReady {
 }
 
 #[cfg(test)]
-type BeforeReadyCommit = oneshot::Sender<(SocketAddr, oneshot::Sender<()>)>;
+type BeforeReadyCommit = oneshot::Sender<(Option<SocketAddr>, oneshot::Sender<()>)>;
 
 impl GatewayRunControl {
     fn legacy(shutdown: oneshot::Receiver<()>) -> Self {
@@ -1810,7 +1802,12 @@ impl GatewayRunControl {
         )
     }
 
-    fn commit_readiness(&mut self, ready: &AtomicBool, addr: SocketAddr) -> bool {
+    fn commit_readiness(
+        &mut self,
+        ready: &AtomicBool,
+        addr: Option<SocketAddr>,
+        desktop_ipc: Option<&Path>,
+    ) -> bool {
         let readiness = self.readiness.take();
         let withdrawn = readiness
             .as_ref()
@@ -1830,7 +1827,11 @@ impl GatewayRunControl {
             before_notify();
         }
         if let Some(ReadinessCommit { withdrawn, notify }) = readiness {
-            let _ = notify.send(GatewayReady { addr, withdrawn });
+            let _ = notify.send(GatewayReady {
+                addr,
+                desktop_ipc: desktop_ipc.map(Path::to_path_buf),
+                withdrawn,
+            });
         }
         true
     }
@@ -2338,7 +2339,8 @@ mod tests {
                 .await
                 .unwrap()
                 .unwrap()
-                .addr();
+                .network_addr()
+                .unwrap();
             assert!(addr.ip().is_loopback());
             assert_ne!(addr.port(), 0);
             let url = format!("{scheme}://{addr}");
@@ -2411,6 +2413,37 @@ mod tests {
         tokio::time::resume();
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn desktop_only_readiness_ignores_occupied_tcp_and_unusable_tls() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (_occupied, addr) = loopback_port();
+        let dir = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap();
+        let endpoint = dir.path().join("aleph.sock");
+        let gateway = GatewayServer::with_config(
+            addr,
+            write_serving_tls_material(dir.path(), "invalid PEM", "invalid key"),
+        );
+        let (stop, control, receipt) = GatewayRunControl::channel();
+        let (result, ()) = tokio::join!(
+            gateway.serve_listeners(control, GatewayListeners::DesktopIpc(&endpoint)),
+            async {
+                let ready = receipt.await.unwrap();
+                assert_eq!(ready.network_addr(), None);
+                assert_eq!(ready.desktop_ipc(), Some(endpoint.as_path()));
+                assert!(tokio::net::UnixStream::connect(&endpoint).await.is_ok());
+                stop.cancel();
+                assert!(ready.publish(|| ()).is_none());
+            },
+        );
+        result.unwrap();
+        assert!(!gateway.ready.load(Ordering::Acquire));
+    }
+
     #[tokio::test]
     async fn serving_failures_and_early_shutdown_never_report_ready() {
         let (occupied, addr) = loopback_port();
@@ -2459,7 +2492,7 @@ mod tests {
             let (_stop, control, ready) = GatewayRunControl::channel();
             let endpoint = Path::new("not-an-absolute-ipc-endpoint");
             let error = gateway
-                .serve_listeners(control, Some(endpoint))
+                .run_with_desktop_ipc_ready(control, Some(endpoint))
                 .await
                 .unwrap_err();
             assert!(
@@ -2534,6 +2567,7 @@ mod tests {
                 result = &mut serving => panic!("serving ended before readiness: {result:?}"),
                 pause = paused => pause.unwrap(),
             };
+            let addr = addr.unwrap();
             assert!(!gateway.ready.load(Ordering::Acquire));
             assert!(matches!(
                 ready.try_recv(),
@@ -2550,7 +2584,7 @@ mod tests {
                 resume.send(()).unwrap();
                 let published = tokio::select! {
                     result = &mut serving => panic!("serving ended before readiness: {result:?}"),
-                    addr = ready => addr.unwrap().addr(),
+                    addr = ready => addr.unwrap().network_addr().unwrap(),
                 };
                 assert_eq!(published, addr);
                 assert!(gateway.ready.load(Ordering::Acquire));
@@ -2580,7 +2614,8 @@ mod tests {
                 .await
                 .unwrap()
                 .unwrap()
-                .addr();
+                .network_addr()
+                .unwrap();
             let url = format!("http://{addr}/ready");
             assert_serving_readiness(client.get(&url).send().await.unwrap(), true).await;
 
@@ -2662,7 +2697,7 @@ mod tests {
         );
         let (stop, control, ready) = GatewayRunControl::channel();
         let (result, ()) = tokio::join!(gateway.run_with_desktop_ipc_ready(control, None), async {
-            assert_ne!(ready.await.unwrap().addr().port(), 0);
+            assert_ne!(ready.await.unwrap().network_addr().unwrap().port(), 0);
             stop.cancel();
         });
         result.unwrap();

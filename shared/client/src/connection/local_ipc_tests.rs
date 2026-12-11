@@ -115,7 +115,9 @@ async fn local_client_uses_hello_and_correlates_out_of_order() {
         })).unwrap();
         // Exercise the shared socket state machine even while Windows stays opt-out.
         #[cfg(windows)]
-        let (client, _events) = AlephClient::open_local(&endpoint, &hello).await.unwrap();
+        let (client, _events) = AlephClient::open_local(&endpoint, None, &hello)
+            .await
+            .unwrap();
         #[cfg(unix)]
         let (client, _events) = AlephClient::connect_local(&endpoint, &hello).await.unwrap();
         let (first, second) = tokio::join!(
@@ -416,7 +418,7 @@ async fn local_panel_voice_abort_uses_exact_wire_lane_and_timeout_retires_socket
         "features":[],
     })).unwrap();
     tokio::time::timeout(HELLO_TIMEOUT, async {
-        let (client, mut peer) = tokio::join!(AlephClient::open_local(&endpoint, &hello), peer);
+        let (client, mut peer) = tokio::join!(AlephClient::open_local(&endpoint, None, &hello), peer);
         let (client, _events) = client.unwrap();
         let mut send = std::pin::pin!(client.call_panel_voice("chat.send", None, HELLO_TIMEOUT, || Ok(())));
         let outbound = read_while_sending(&mut peer, send.as_mut()).await;

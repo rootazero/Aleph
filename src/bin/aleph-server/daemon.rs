@@ -284,6 +284,16 @@ fn verify_endpoint_identity(
 /// forced kill. Unix: SIGTERM (≤5s) → SIGKILL (≤2s).
 #[cfg(unix)]
 fn stop_running_process(pid: i32) -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(target_os = "macos")]
+    let Some(exit) = MacProcessExit::watch(pid)?
+    else {
+        return Ok(());
+    };
+    #[cfg(target_os = "macos")]
+    let exited = || exit.exited();
+    #[cfg(not(target_os = "macos"))]
+    let exited = || !is_process_running(pid) || alephcore::utils::process_alive::is_zombie(pid);
+
     println!("Sending SIGTERM to gateway process (PID {pid})");
     // SAFETY: kill() with SIGTERM is the standard graceful-termination request
     // on Unix. PID was validated by is_process_running() in the caller.
@@ -293,7 +303,7 @@ fn stop_running_process(pid: i32) -> Result<(), Box<dyn std::error::Error>> {
             std::io::Error::last_os_error()
         );
     }
-    if wait_for_exit(pid, 50) {
+    if wait_for_exit(exited, 50) {
         return Ok(());
     }
 
@@ -307,10 +317,79 @@ fn stop_running_process(pid: i32) -> Result<(), Box<dyn std::error::Error>> {
         )
         .into());
     }
-    if wait_for_exit(pid, 20) {
+    if wait_for_exit(exited, 20) {
         return Ok(());
     }
     Err(format!("Gateway process (PID {pid}) did not exit even after SIGKILL").into())
+}
+
+#[cfg(target_os = "macos")]
+struct MacProcessExit(std::os::fd::OwnedFd);
+
+#[cfg(target_os = "macos")]
+impl MacProcessExit {
+    fn watch(pid: i32) -> std::io::Result<Option<Self>> {
+        use std::io;
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+        use std::ptr;
+
+        // SAFETY: kqueue takes no pointers and returns a fresh descriptor.
+        let queue = unsafe { libc::kqueue() };
+        if queue < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: the successful descriptor returned above is owned here.
+        let queue = unsafe { OwnedFd::from_raw_fd(queue) };
+        let change = libc::kevent {
+            ident: pid as usize,
+            filter: libc::EVFILT_PROC,
+            flags: libc::EV_ADD | libc::EV_ONESHOT,
+            fflags: libc::NOTE_EXIT,
+            data: 0,
+            udata: ptr::null_mut(),
+        };
+        // SAFETY: the change is initialized and there is no output buffer.
+        if unsafe {
+            libc::kevent(
+                queue.as_raw_fd(),
+                &change,
+                1,
+                ptr::null_mut(),
+                0,
+                ptr::null(),
+            )
+        } < 0
+        {
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() == Some(libc::ESRCH) {
+                return Ok(None);
+            }
+            return Err(error);
+        }
+        Ok(Some(Self(queue)))
+    }
+
+    fn exited(&self) -> bool {
+        use std::os::fd::AsRawFd;
+        use std::ptr;
+
+        let mut event = std::mem::MaybeUninit::uninit();
+        let timeout = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: the output buffer has space for one event and we only use the count.
+        unsafe {
+            libc::kevent(
+                self.0.as_raw_fd(),
+                ptr::null(),
+                0,
+                event.as_mut_ptr(),
+                1,
+                &timeout,
+            ) == 1
+        }
+    }
 }
 
 /// Terminate a running gateway process on Windows. The bundled daemon is spawned
@@ -339,22 +418,21 @@ fn stop_running_process(pid: i32) -> Result<(), Box<dyn std::error::Error>> {
         )
         .into());
     }
-    if wait_for_exit(pid, 20) {
+    if wait_for_exit(|| !is_process_running(pid), 20) {
         return Ok(());
     }
     Err(format!("Gateway process (PID {pid}) did not exit after taskkill /F").into())
 }
 
-/// Poll until `pid` is no longer alive, up to `max_attempts` × 100ms. Returns
-/// true if it exited within the window.
-fn wait_for_exit(pid: i32, max_attempts: u32) -> bool {
+/// Poll for exit for up to `max_attempts` × 100ms.
+fn wait_for_exit(exited: impl Fn() -> bool, max_attempts: u32) -> bool {
     for _ in 0..max_attempts {
-        if !is_process_running(pid) {
+        if exited() {
             return true;
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
-    false
+    exited()
 }
 
 /// Consolidated daemon liveness, assembled from the PID file AND the IPC
@@ -376,6 +454,7 @@ pub struct StatusReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub uptime_seconds: Option<u64>,
     pub version: &'static str,
+    pub endpoint_verified: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub desktop_ipc: Option<aleph_protocol::gateway_probe::DesktopIpcEndpoint>,
 }
@@ -416,7 +495,7 @@ fn resolve_status(
                 .map(|s| (now - s.with_timezone(&chrono::Utc)).num_seconds())
                 .filter(|secs| *secs >= 0)
                 .map(|secs| secs as u64);
-            (Some(ep.url.clone()), Some(ep.started_at.clone()), uptime)
+            (ep.url.clone(), Some(ep.started_at.clone()), uptime)
         }
         None => (None, None, None),
     };
@@ -428,6 +507,7 @@ fn resolve_status(
         started_at,
         uptime_seconds,
         version: env!("ALEPH_VERSION"),
+        endpoint_verified: false,
         desktop_ipc: None,
     }
 }
@@ -471,6 +551,7 @@ pub fn handle_status(pid_file: &str, json: bool) -> Result<(), Box<dyn std::erro
         is_process_running,
     );
     if let Some(endpoint) = endpoint.filter(IpcEndpoint::writer_is_live) {
+        report.endpoint_verified = true;
         report.desktop_ipc = endpoint.desktop_ipc;
     }
 
@@ -962,7 +1043,7 @@ mod status_tests {
     fn endpoint(pid: u32, started_at: &str) -> IpcEndpoint {
         IpcEndpoint {
             version: 1,
-            url: "http://127.0.0.1:18790".to_string(),
+            url: Some("http://127.0.0.1:18790".to_string()),
             pid,
             started_at: started_at.to_string(),
             start_time: Some(1_700_000_000),
@@ -1050,10 +1131,24 @@ mod stop_identity_tests {
 
     const RECORDED_START: u64 = 1_700_000_000;
 
+    #[cfg(unix)]
+    #[test]
+    fn stop_wait_recognizes_exited_child_before_its_parent_reaps_it() {
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "read -r line; exit 0"])
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pid = i32::try_from(child.id()).unwrap();
+        assert!(stop_running_process(pid).is_ok());
+        assert!(is_process_running(pid));
+        child.wait().unwrap();
+    }
+
     fn endpoint_with_start(start_time: Option<u64>) -> IpcEndpoint {
         IpcEndpoint {
             version: 1,
-            url: "http://127.0.0.1:18790".to_string(),
+            url: Some("http://127.0.0.1:18790".to_string()),
             pid: 4321,
             started_at: "2026-06-17T00:00:00Z".to_string(),
             start_time,

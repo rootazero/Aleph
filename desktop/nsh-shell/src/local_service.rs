@@ -28,6 +28,12 @@ pub(crate) struct LocalService {
     running: Arc<(Mutex<bool>, Condvar)>,
 }
 
+pub(crate) enum BundledMode {
+    Http,
+    #[cfg(all(any(unix, windows), feature = "tsx-panel"))]
+    DesktopIpc(aleph_protocol::system_hello::HelloParams),
+}
+
 impl LocalService {
     pub(crate) fn new(launcher: Launcher, stopper: Stopper) -> Self {
         Self {
@@ -41,7 +47,7 @@ impl LocalService {
 
     /// The `aleph-server` next to this executable, as the packaged app
     /// ships it; a compatible server already listening is used as it is.
-    pub(crate) fn bundled(desktop_ipc: bool) -> Self {
+    pub(crate) fn bundled(mode: BundledMode) -> Self {
         use aleph_desktop_host::local_server::{ensure_compatible_ready, BundledServer};
 
         #[derive(Default)]
@@ -62,21 +68,26 @@ impl LocalService {
                     .block_on(async {
                         let mut bundled = child.lock().unwrap();
                         bundled.owns_listener = false;
-                        ensure_compatible_ready(&mut bundled.child, desktop_ipc).await?;
-                        let mut child_pid = match bundled.child.as_mut() {
+                        let listener_pid = match &mode {
+                            BundledMode::Http => {
+                                ensure_compatible_ready(&mut bundled.child).await?;
+                                None
+                            }
+                            #[cfg(all(any(unix, windows), feature = "tsx-panel"))]
+                            BundledMode::DesktopIpc(hello) => Some(
+                                aleph_desktop_host::local_server::ensure_desktop_ready(
+                                    &mut bundled.child,
+                                    hello,
+                                )
+                                .await?,
+                            ),
+                        };
+                        let child_pid = match bundled.child.as_mut() {
                             Some(server) => server.running_pid()?,
                             None => None,
                         };
-                        #[cfg(any(unix, windows))]
-                        if desktop_ipc {
-                            let (_, listener_pid) =
-                                aleph_desktop_host::local_server::bundled_desktop_identity()
-                                    .await?;
-                            if listener_pid != child_pid {
-                                child_pid = None;
-                            }
-                        }
-                        bundled.owns_listener = child_pid.is_some();
+                        bundled.owns_listener = child_pid
+                            .is_some_and(|pid| listener_pid.is_none_or(|listener| listener == pid));
                         Ok(bundled.owns_listener)
                     })
             }),

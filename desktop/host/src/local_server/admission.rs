@@ -89,14 +89,6 @@ async fn read_admission(client: &Client, port: u16) -> Option<Admission> {
 }
 
 #[cfg(any(unix, windows))]
-pub(super) async fn current_instance() -> Result<String, String> {
-    let client = loopback_client().map_err(|_| "could not initialize local Gateway probe")?;
-    read_health(&client, super::DAEMON_PORT)
-        .await
-        .map(|health| health.instance_id)
-        .ok_or_else(|| INCOMPATIBLE.to_owned())
-}
-
 async fn read_health(client: &Client, port: u16) -> Option<Health> {
     let (status, _, health) = document::<Health>(client, port, "/health").await?;
     (status == StatusCode::OK
