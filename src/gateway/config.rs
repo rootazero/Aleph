@@ -116,10 +116,20 @@ impl Default for TrustedProxyConfig {
     }
 }
 
+/// Persisted network listener intent shared by the startup and settings loaders.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct GatewayNetworkConfig {
+    /// Absent inherits the launch entry point's network default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network_enabled: Option<bool>,
+}
+
 /// Gateway server configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GatewayServerConfig {
+    #[serde(flatten)]
+    pub network: GatewayNetworkConfig,
     /// Bind address
     pub host: String,
     /// Port number
@@ -261,6 +271,7 @@ fn use_bundled_web_entry() -> bool {
 impl Default for GatewayServerConfig {
     fn default() -> Self {
         Self {
+            network: GatewayNetworkConfig::default(),
             host: "127.0.0.1".to_string(),
             port: 18790,
             max_connections: 100,

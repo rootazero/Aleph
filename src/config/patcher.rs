@@ -289,6 +289,7 @@ pub struct ConfigPatcher {
     memory_runtime: Option<Arc<crate::memory::runtime::MemoryRuntime>>,
     sandbox_owner: Option<Arc<crate::sandbox::provider::SandboxProvider>>,
     group_runtime: Option<Arc<crate::capability::group::GroupRuntime>>,
+    gateway_network: Option<crate::gateway::network_access::GatewayNetworkAccess>,
     a2a_mounted: std::sync::atomic::AtomicBool,
     acp_mounted: std::sync::atomic::AtomicBool,
     settings_channels: std::sync::OnceLock<std::sync::Weak<crate::gateway::ChannelRegistry>>,
@@ -313,6 +314,7 @@ impl ConfigPatcher {
             memory_runtime: None,
             sandbox_owner: None,
             group_runtime: None,
+            gateway_network: None,
             a2a_mounted: std::sync::atomic::AtomicBool::new(false),
             acp_mounted: std::sync::atomic::AtomicBool::new(false),
             settings_channels: std::sync::OnceLock::new(),
@@ -660,6 +662,20 @@ impl ConfigPatcher {
     pub fn record_acp_mount(&self) {
         self.acp_mounted
             .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    pub fn with_gateway_network(
+        mut self,
+        access: crate::gateway::network_access::GatewayNetworkAccess,
+    ) -> Self {
+        self.gateway_network = Some(access);
+        self
+    }
+
+    pub(crate) fn gateway_network(
+        &self,
+    ) -> Option<&crate::gateway::network_access::GatewayNetworkAccess> {
+        self.gateway_network.as_ref()
     }
 
     pub(crate) fn a2a_mounted(&self) -> bool {
@@ -1083,6 +1099,15 @@ impl ConfigPatcher {
         // persisted and installed live under concurrency.
         let final_config = self.validate_candidate(re_patched.clone())?;
         ensure_offline_stt_unchanged(&config.desktop, &final_config.desktop)?;
+        if config.gateway.network_enabled != final_config.gateway.network_enabled
+            && !(precondition.is_some()
+                && request.path == crate::gateway::network_access::CONFIG_PATH)
+        {
+            return Err(AlephError::invalid_config(
+                "Use capabilities.settings.set to change Gateway network access",
+            )
+            .into());
+        }
         if let Some(capability) = &self.subagents {
             capability
                 .preflight_settings(&config.execution, &final_config.execution)
