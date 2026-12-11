@@ -518,10 +518,23 @@ Baseline `4352331923` and candidate `12f1451cc7` both built as debug `tsx-panel`
 | `cargo test -p aleph-panel-ui --test style_guard` | 4/4 |
 | `cargo test -p aleph-nsh-shell` | 116/116 |
 | `cargo test -p aleph-nsh-shell --features tsx-panel` | 123/123 |
-| `/Users/zouguojun/.uv/.venv/bin/python3 -m unittest discover -s qa -p 'test_nsh_panel_*.py'` | 72/72 |
+| `python3 -m unittest discover -s qa -p 'test_nsh_panel_*.py'`（在已安装 `jsonschema==4.25.1` 的 QA Python 环境运行 / Run in the QA Python environment with `jsonschema==4.25.1` installed） | 72/72 |
 | `node --test qa/nsh_panel_driver.test.mjs` | 25/25 |
 | `cargo check -p aleph-nsh-shell --features tsx-panel --target x86_64-pc-windows-gnu` | GNU 宿主通过 / GNU host check passed |
 | `cargo check --tests -p nsh-platform-windows --target x86_64-pc-windows-gnu` | GNU 测试交叉检查通过 / GNU test cross-check passed |
 | `cargo test --no-run -p nsh-platform-windows --target x86_64-pc-windows-gnu caption_button_damage_covers_old_and_new_bounds` | GNU 测试编译并链接 / GNU test compiled and linked |
 
 归档链接全部可解析，基线和候选滚动应用通过 `nsh check`，主题生成器的 Cargo 元数据校验通过。归档文本和验证日志的凭据模式扫描无命中。/ All archived links resolve, both scroll apps pass `nsh check`, and the theme generator's Cargo metadata check passed. The credential pattern scan found no matches in the archived text and validation logs. [基准源码 / Bench sources](2026-12-10-nsh-panel-frameless/bench/README.md)
+
+### PVE 最终候选验证 / PVE final candidate verification
+
+Debian-test 和 Windows-test 使用 `fa8cbbbb55` 的源码和同一份 NSH 0.8.0 原生 Panel bundle，Rust 工具链均为 1.99.1。宿主以 `--locked --features tsx-panel` 构建并测试，Windows 使用 `x86_64-pc-windows-msvc`。平台库在各自带锁文件的独立目录内测试。/ Debian-test and Windows-test used the source at `fa8cbbbb55`, the same native NSH 0.8.0 Panel bundle, and Rust 1.99.1. The host was built and tested with `--locked --features tsx-panel`, targeting `x86_64-pc-windows-msvc` on Windows. Each platform library was tested in its own lockfile-backed directory.
+
+| 平台 / Platform | 宿主 / Host | 平台库 / Platform library |
+|---|---|---|
+| Debian 13 · GTK 4.18.6 | Debug 构建通过，117 项通过（109 单测、8 集成）/ Debug build passed, 117 tests passed (109 unit, 8 integration) | Xvfb 与 D-Bus 会话中 GTK 按钮布局专项 1/1。补齐与 NSH 源码版本一致的上游图片夹具后，同一测试二进制整套复跑 268 通过、0 失败、15 忽略。/ GTK button layout 1/1 under Xvfb and D-Bus. The same library test binary passed 268 tests with 0 failures and 15 ignored after restoring the image fixtures from the matching NSH revision. |
+| Windows 11 · MSVC | Debug 构建通过，109 项通过（103 单测、6 集成）/ Debug build passed, 109 tests passed (103 unit, 6 integration) | 标题按钮新旧区域重绘专项 1/1。交互控制台会话中，候选和基线 `4352331923` 各为 464 通过、2 失败、3 忽略。/ Caption button damage coverage 1/1. In the interactive console session, the candidate and baseline `4352331923` each had 464 passes, 2 failures and 3 ignored tests. |
+
+Windows 经 SSH 启动的 Session 0 首轮为 447 通过、19 失败、3 忽略，其中有 DirectComposition `0x80070005` 等错误。通过现有交互登录会话，以普通权限和 `--test-threads=1` 分别运行候选和基线，两边均在 `presenting::tests::a_main_thread_function_finds_its_surfaces_elements`（主线程回调未运行）与 `window::tests::a_paint_asked_for_while_drawing_comes`（`WM_PAINT` 绘制次数为 0）失败。两个临时计划任务已注销。/ The initial Windows SSH Session 0 run had 447 passes, 19 failures and 3 ignored tests, including DirectComposition `0x80070005` errors. In the existing interactive session, the candidate and baseline were each run with standard privileges and `--test-threads=1`. Both failed `presenting::tests::a_main_thread_function_finds_its_surfaces_elements` (the main-thread callback never ran) and `window::tests::a_paint_asked_for_while_drawing_comes` (zero `WM_PAINT` draws). Both temporary scheduled tasks were unregistered.
+
+合并前仍需核验 Windows 的 Snap Layouts、拖动、混合 DPI 与按钮重绘，Linux 左右按钮布局下的实点与拖动，以及两端验收清单中的其余桌面操作。macOS 待补 Settings 滚动薄纱截图与 390 pt 通知关闭后的铃焦点。首帧 A/B 仍为两版各 0 个样本，历史挂载代理指标由 541.5 ms 升至 574.5 ms，验收结果待定。/ Merge still requires desktop checks for Windows Snap Layouts, dragging, mixed DPI and caption redraw, and for Linux clicks and dragging with left and right button layouts, along with the remaining desktop acceptance checklist. On macOS, the Settings scroll-edge screenshot and bell focus after closing alerts at 390 pt are still pending. First-frame A/B still has zero samples per build. The historical mount proxy rose from 541.5 ms to 574.5 ms, and the performance gate remains open.
