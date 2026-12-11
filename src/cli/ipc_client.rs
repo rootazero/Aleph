@@ -54,11 +54,14 @@ where
             "refusing to send the admin bearer token to {}: the IPC endpoint record (PID {}) \
              does not belong to a live Aleph server (no usable process start time, or the PID \
              was recycled). Restart the server and retry.",
-            endpoint.url,
+            endpoint.url.as_deref().unwrap_or("the recorded endpoint"),
             endpoint.pid
         );
     }
-    let base = url::Url::parse(&endpoint.url).context("endpoint URL is not a parseable URL")?;
+    let network_url = endpoint.url.as_deref().context(
+        "Gateway network listener is disabled. Restart Aleph with a network listener to use this admin command.",
+    )?;
+    let base = url::Url::parse(network_url).context("endpoint URL is not a parseable URL")?;
     // The admin channel is local-only: the endpoint file is written by the
     // daemon on this host, and the bearer token is read from this host's
     // `security.db` — a remote deployment has no local token to send. A

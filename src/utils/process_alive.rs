@@ -47,6 +47,19 @@ fn is_alive_impl(pid: i32) -> bool {
     with_process(pid_u32, |_| ()).is_some()
 }
 
+/// Returns whether an exited process is still awaiting reaping.
+#[cfg(all(unix, not(target_os = "macos")))]
+#[must_use]
+pub fn is_zombie(pid: i32) -> bool {
+    u32::try_from(pid).ok().is_some_and(|pid| {
+        with_process_specifics(
+            pid,
+            sysinfo::ProcessRefreshKind::nothing(),
+            sysinfo::Process::status,
+        ) == Some(sysinfo::ProcessStatus::Zombie)
+    })
+}
+
 /// Wall-clock start time (seconds since the Unix epoch) of the process with
 /// `pid`, or `None` if it isn't running or the platform won't report it.
 ///

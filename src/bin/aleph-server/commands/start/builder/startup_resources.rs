@@ -1,10 +1,11 @@
 use alephcore::capability::projection_host::ProjectionHost;
 use alephcore::error::AlephError;
-use alephcore::gateway::server::{GatewayError, GatewayRunControl, GatewayServer, GatewayShutdown};
+use alephcore::gateway::server::{
+    GatewayError, GatewayListeners, GatewayRunControl, GatewayServer, GatewayShutdown,
+};
 use alephcore::memory::runtime::MemoryRuntime;
 use alephcore::sync_primitives::Arc;
 use std::future::Future;
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::Notify;
 
@@ -274,12 +275,12 @@ impl StartupResources {
     pub(in crate::commands::start) async fn run_gateway(
         &mut self,
         server: &GatewayServer,
-        desktop_ipc: Option<&Path>,
+        listeners: GatewayListeners<'_>,
         (shutdown, control): (GatewayShutdown, GatewayRunControl),
         args: &Args,
         daemon_shutdown: Arc<Notify>,
     ) -> Result<(), GatewayError> {
-        let gateway = server.run_with_desktop_ipc_ready(control, desktop_ipc);
+        let gateway = server.serve_listeners(control, listeners);
         let request = Arc::new(ShutdownRequest::new(
             shutdown,
             self.policy(),

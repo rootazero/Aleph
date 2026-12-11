@@ -147,7 +147,19 @@ pub(crate) struct Handle {
 
 // The single native surface lives on the platform thread. Its outer NSH
 // event listener runs on the engine thread and only upgrades the live host.
-static AUTOSTART_HOST: Mutex<Weak<Shared>> = Mutex::new(Weak::new());
+static ACTIVE_HOST: Mutex<Weak<Shared>> = Mutex::new(Weak::new());
+
+pub(crate) fn active_local_browser_origin() -> Option<String> {
+    let shared = ACTIVE_HOST
+        .lock()
+        .expect("active Panel host lock")
+        .upgrade()?;
+    if !shared.target.uses_desktop_ipc() {
+        return None;
+    }
+    let link = shared.link();
+    link.local_browser_origin().map(str::to_owned)
+}
 
 #[derive(Default)]
 pub(crate) struct AutostartTasks(std::cell::RefCell<Option<AutostartTask>>);
@@ -195,6 +207,7 @@ fn take_rpc_fields(mut data: Value) -> (String, Option<Value>) {
 struct Link {
     state: &'static str,
     subject: Option<String>,
+    browser_origin: Option<String>,
     client: Option<Arc<AlephClient>>,
     /// Bumped when ownership changes, so an older attempt's late outcome is ignored.
     attempt: u64,
@@ -206,6 +219,12 @@ struct Link {
 }
 
 impl Link {
+    fn local_browser_origin(&self) -> Option<&str> {
+        self.browser_origin
+            .as_deref()
+            .filter(|_| !self.closed && self.client.is_some())
+    }
+
     fn install_client(
         &mut self,
         client: Arc<AlephClient>,
@@ -250,6 +269,7 @@ impl Handle {
             link: Mutex::new(Link {
                 state,
                 subject: None,
+                browser_origin: None,
                 client: None,
                 attempt: 0,
                 manually_disconnected: false,
@@ -368,7 +388,7 @@ impl Handle {
     }
 
     pub(crate) fn bind_autostart(&self, emit: impl Fn(Value) + Send + Sync + 'static) {
-        *AUTOSTART_HOST.lock().expect("autostart host lock") = Arc::downgrade(&self.shared);
+        *ACTIVE_HOST.lock().expect("active Panel host lock") = Arc::downgrade(&self.shared);
         let emit = Arc::new(emit);
         for name in [AUTOSTART_STATUS, AUTOSTART_SET] {
             let shared = Arc::downgrade(&self.shared);
@@ -431,9 +451,9 @@ impl Handle {
 
 impl AutostartTasks {
     pub(crate) fn apply(&self, id: Uuid) {
-        let shared = AUTOSTART_HOST
+        let shared = ACTIVE_HOST
             .lock()
-            .expect("autostart host lock")
+            .expect("active Panel host lock")
             .upgrade();
         let Some(shared) = shared else { return };
         let pending = {
@@ -475,7 +495,7 @@ impl AutostartTasks {
 impl Drop for Handle {
     fn drop(&mut self) {
         {
-            let mut host = AUTOSTART_HOST.lock().expect("autostart host lock");
+            let mut host = ACTIVE_HOST.lock().expect("active Panel host lock");
             if host.ptr_eq(&Arc::downgrade(&self.shared)) {
                 *host = Weak::new();
             }
@@ -623,10 +643,8 @@ impl Shared {
                 }
             }
         }
-        #[cfg(all(any(unix, windows), feature = "embedded-core"))]
-        if matches!(self.target, Target::Bundled) {
-            let browser = aleph_client::ConnectionTarget::Local.panel_url();
-            state["browser_origin"] = json!(browser.trim_end_matches('/'));
+        if let Some(origin) = link.local_browser_origin() {
+            state["browser_origin"] = json!(origin);
         }
         if let Some(binding) = link.voice_binding {
             state["voice_binding"] = json!(binding);
@@ -712,10 +730,11 @@ impl Shared {
                 return;
             }
             let answer = match outcome {
-                Ok((client, events, subject, issued_device)) => {
+                Ok((client, events, subject, issued_device, browser_origin)) => {
                     let topics = client.take_topic_events();
                     let client = Arc::new(client);
                     link.install_client(client.clone(), subject, shared.voice_available);
+                    link.browser_origin = browser_origin;
                     shared.playback_admission.connected(attempt, client.clone());
                     shared.runtime.spawn(forward_events(
                         Arc::downgrade(&shared),
@@ -755,6 +774,7 @@ impl Shared {
             mpsc::Receiver<StreamEvent>,
             Option<String>,
             Option<remote::IssuedDevice>,
+            Option<String>,
         ),
         (i32, String),
     > {
@@ -768,15 +788,25 @@ impl Shared {
                             connection.events,
                             connection.subject,
                             connection.issued_device,
+                            None,
                         )
                     })
                     .map_err(|error| (error.code, error.message.to_owned()));
             }
             Target::Local(path) => path.clone(),
             #[cfg(all(any(unix, windows), feature = "embedded-core"))]
-            Target::Bundled => aleph_desktop_host::local_server::bundled_desktop_endpoint()
-                .await
-                .map_err(|error| (PANEL_HOST_UNAVAILABLE, error))?,
+            Target::Bundled => {
+                let desktop = aleph_desktop_host::local_server::bundled_desktop()
+                    .await
+                    .map_err(|error| (PANEL_HOST_UNAVAILABLE, error))?;
+                let (client, events) = desktop
+                    .connect(&hello())
+                    .await
+                    .map_err(|error| (PANEL_HOST_UNAVAILABLE, error))?;
+                let origin = desktop.network_url().and_then(bundled_browser_origin);
+                let subject = client.hello_subject();
+                return Ok((client, events, subject, None, origin));
+            }
             Target::Unavailable(reason) => {
                 return Err((PANEL_HOST_UNAVAILABLE, (*reason).to_owned()));
             }
@@ -785,7 +815,7 @@ impl Shared {
             .await
             .map_err(|error| (PANEL_HOST_UNAVAILABLE, error.to_string()))?;
         let subject = client.hello_subject();
-        Ok((client, events, subject, None))
+        Ok((client, events, subject, None, None))
     }
 
     /// The client is gone: report `disconnected` once (unless a newer
@@ -984,7 +1014,19 @@ fn topic_event_payload(event: TopicEvent) -> Value {
     json!({ "topic": event.topic, "data": event.data })
 }
 
-fn hello() -> HelloParams {
+#[cfg(all(any(unix, windows), feature = "embedded-core"))]
+fn bundled_browser_origin(value: &str) -> Option<String> {
+    let mut url = url::Url::parse(value).ok()?;
+    let scheme = match url.scheme() {
+        "http" | "ws" => "http",
+        "https" | "wss" => "https",
+        _ => return None,
+    };
+    url.set_scheme(scheme).ok()?;
+    Some(url.origin().ascii_serialization())
+}
+
+pub(crate) fn hello() -> HelloParams {
     HelloParams {
         protocol: ProtocolVersion { major: 1, minor: 0 },
         client: ClientHello {
@@ -1031,6 +1073,20 @@ mod voice_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(any(unix, windows), feature = "embedded-core"))]
+    #[test]
+    fn bundled_browser_origin_uses_the_discovered_scheme_and_port() {
+        assert_eq!(
+            bundled_browser_origin("ws://127.0.0.1:52119/ws").as_deref(),
+            Some("http://127.0.0.1:52119"),
+        );
+        assert_eq!(
+            bundled_browser_origin("wss://[::1]:52119/ws").as_deref(),
+            Some("https://[::1]:52119"),
+        );
+        assert_eq!(bundled_browser_origin("file:///tmp/panel"), None);
+    }
 
     #[test]
     fn rpc_handler_maps_client_error_to_error_reply() {

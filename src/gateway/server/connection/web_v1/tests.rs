@@ -73,7 +73,7 @@ async fn exchange_requires_an_https_listener() {
         gateway.build_shared_state(),
         CancellationToken::new(),
         true,
-        gateway.addr,
+        gateway.addr.unwrap(),
     );
     let ticket = manager
         .create_bootstrap_ticket(None, Some("member-fixture"))
@@ -155,7 +155,7 @@ async fn web_pairing_requires_an_explicit_active_user_without_changing_legacy_pa
         gateway.build_shared_state(),
         CancellationToken::new(),
         true,
-        gateway.addr,
+        gateway.addr.unwrap(),
     );
     let origin = Some("https://localhost:8443");
     let unbound = manager.create_bootstrap_ticket(None, None).unwrap();
@@ -196,7 +196,7 @@ async fn legacy_handoff_cannot_rebind_a_live_cookie() {
         gateway.build_shared_state(),
         CancellationToken::new(),
         true,
-        gateway.addr,
+        gateway.addr.unwrap(),
     );
     let legacy_ticket = manager
         .create_bootstrap_ticket(None, Some("old-device-user"))
@@ -474,7 +474,7 @@ async fn web_socket_requires_hello_and_keeps_member_scope() {
             gateway.build_shared_state(),
             stop.clone(),
             true,
-            gateway.addr,
+            gateway.addr.unwrap(),
         )
         .layer(axum::middleware::from_fn({
             let observed = observed.clone();
@@ -640,7 +640,7 @@ async fn unconfigured_web_panel_uses_only_bundled_assets() {
         gateway.build_shared_state(),
         CancellationToken::new(),
         true,
-        gateway.addr,
+        gateway.addr.unwrap(),
     );
     let response = get_panel(app, "/v1/panel/index.html").await;
     let expected = if cfg!(feature = "bundled-web-panel") {
@@ -661,7 +661,7 @@ async fn web_root_requires_enabled_entry_and_an_installed_panel_index() {
             gateway.build_shared_state(),
             CancellationToken::new(),
             native_tls,
-            gateway.addr,
+            gateway.addr.unwrap(),
         )
     };
     let has_redirect =
@@ -736,7 +736,7 @@ async fn bookmarks_respect_disabled_entry_and_hand_off_queries_to_nsh() {
             gateway.build_shared_state(),
             CancellationToken::new(),
             true,
-            gateway.addr,
+            gateway.addr.unwrap(),
         )
     };
     let default = get_panel(build_router(&gateway), "/dashboard/logs").await;
@@ -925,7 +925,7 @@ async fn panel_route_serves_index_with_csp() {
         gateway.build_shared_state(),
         CancellationToken::new(),
         true,
-        gateway.addr,
+        gateway.addr.unwrap(),
     );
     for path in ["/v1/panel/", "/v1/panel/index.html"] {
         let response = get_panel(app.clone(), path).await;
@@ -1071,7 +1071,7 @@ async fn proxy_panel_requires_tls_from_a_configured_peer() {
         gateway.build_shared_state(),
         stop.clone(),
         false,
-        gateway.addr,
+        gateway.addr.unwrap(),
     );
     let response = get_panel(unconfigured.clone(), "/v1/panel/").await;
     let fallback = axum::body::to_bytes(response.into_body(), 1_048_576)
@@ -1084,7 +1084,12 @@ async fn proxy_panel_requires_tls_from_a_configured_peer() {
         .unwrap();
     assert!(!response.headers().contains_key(header::SET_COOKIE));
     gateway.config.panel_web_dir = Some(root.path().to_path_buf());
-    let app = gateway.network_router(gateway.build_shared_state(), stop, false, gateway.addr);
+    let app = gateway.network_router(
+        gateway.build_shared_state(),
+        stop,
+        false,
+        gateway.addr.unwrap(),
+    );
     let ticket = manager
         .create_bootstrap_ticket(None, Some("member-fixture"))
         .unwrap();
@@ -1154,7 +1159,7 @@ async fn panel_route_rejects_traversal() {
         gateway.build_shared_state(),
         CancellationToken::new(),
         true,
-        gateway.addr,
+        gateway.addr.unwrap(),
     );
     for path in ["/v1/panel/../secret.txt", "/v1/panel/%2e%2e/secret.txt"] {
         let response = get_panel(app.clone(), path).await;
@@ -1213,7 +1218,7 @@ async fn voice_turn_v1_ingress_is_server_derived() {
         gateway.build_shared_state(),
         stop.clone(),
         true,
-        gateway.addr,
+        gateway.addr.unwrap(),
     );
     let ticket = manager
         .create_bootstrap_ticket(None, Some("member-fixture"))
@@ -1525,7 +1530,7 @@ async fn blocked_voice_turn_web(cancel: bool) {
         gateway.build_shared_state(),
         stop.clone(),
         true,
-        gateway.addr,
+        gateway.addr.unwrap(),
     );
     let origin = "https://localhost:8443";
     let ticket = manager
@@ -1601,7 +1606,7 @@ async fn v1_event_bus_overflow_warns_and_closes() {
         gateway.build_shared_state(),
         stop.clone(),
         true,
-        gateway.addr,
+        gateway.addr.unwrap(),
     );
     let origin = "https://localhost:8443";
     let ticket = manager
@@ -1715,7 +1720,7 @@ async fn legacy_ws_event_bus_overflow_warns_and_closes() {
         gateway.build_shared_state(),
         stop.clone(),
         false,
-        gateway.addr,
+        gateway.addr.unwrap(),
     );
     let ticket = manager
         .create_bootstrap_ticket(None, Some("member-fixture"))

@@ -96,17 +96,8 @@ pub fn App() -> impl IntoElement {
 }
 
 fn window_content(launch: launch::Launch) -> impl IntoElement {
-    #[cfg(feature = "embedded-core")]
-    let desktop_ipc = {
-        #[cfg(feature = "tsx-panel")]
-        {
-            crate::panel_surface::uses_bundled_gateway()
-        }
-        #[cfg(not(feature = "tsx-panel"))]
-        {
-            false
-        }
-    };
+    #[cfg(all(feature = "embedded-core", feature = "tsx-panel"))]
+    let desktop_ipc = crate::panel_surface::uses_bundled_gateway();
     let switch = Switch {
         view: signal(connect_form::initial_view(
             &launch.settings.target,
@@ -116,7 +107,18 @@ fn window_content(launch: launch::Launch) -> impl IntoElement {
         operation: signal(false),
         home: std::env::home_dir(),
         #[cfg(feature = "embedded-core")]
-        service: LocalService::bundled(desktop_ipc),
+        service: LocalService::bundled({
+            use crate::local_service::BundledMode;
+            #[cfg(all(any(unix, windows), feature = "tsx-panel"))]
+            let mode = if desktop_ipc {
+                BundledMode::DesktopIpc(crate::panel_host::hello())
+            } else {
+                BundledMode::Http
+            };
+            #[cfg(not(all(any(unix, windows), feature = "tsx-panel")))]
+            let mode = BundledMode::Http;
+            mode
+        }),
         #[cfg(feature = "embedded-core")]
         start_bundled: {
             #[cfg(feature = "tsx-panel")]
@@ -186,7 +188,24 @@ fn window_content(launch: launch::Launch) -> impl IntoElement {
     let open_in_browser = {
         let switch = switch.clone();
         move || {
-            let opened = open_url(switch.current_target().panel_url());
+            let target = switch.current_target();
+            #[cfg(feature = "tsx-panel")]
+            let url = if crate::panel_surface::registered() && target == ConnectionTarget::Local {
+                let Some(origin) = crate::panel_host::active_local_browser_origin() else {
+                    notify(
+                        "aleph.browser-unavailable",
+                        "Browser access unavailable".into(),
+                        "This Local connection requires the Gateway network listener to open the browser Panel.".into(),
+                    );
+                    return;
+                };
+                format!("{origin}/")
+            } else {
+                target.panel_url()
+            };
+            #[cfg(not(feature = "tsx-panel"))]
+            let url = target.panel_url();
+            let opened = open_url(url);
             spawn(async move {
                 if !opened.await {
                     eprintln!("could not open the Panel in the browser");

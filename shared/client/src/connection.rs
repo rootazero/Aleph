@@ -578,13 +578,30 @@ impl AlephClient {
         endpoint: &std::path::Path,
         hello: &aleph_protocol::system_hello::HelloParams,
     ) -> CliResult<(Self, mpsc::Receiver<StreamEvent>)> {
+        Self::connect_local_checked(endpoint, None, hello).await
+    }
+
+    /// Open Desktop IPC for a process discovered and verified by the local host.
+    pub async fn connect_local_for_pid(
+        endpoint: &std::path::Path,
+        expected_pid: u32,
+        hello: &aleph_protocol::system_hello::HelloParams,
+    ) -> CliResult<(Self, mpsc::Receiver<StreamEvent>)> {
+        Self::connect_local_checked(endpoint, Some(expected_pid), hello).await
+    }
+
+    async fn connect_local_checked(
+        endpoint: &std::path::Path,
+        expected_pid: Option<u32>,
+        hello: &aleph_protocol::system_hello::HelloParams,
+    ) -> CliResult<(Self, mpsc::Receiver<StreamEvent>)> {
         #[cfg(not(any(unix, windows)))]
-        let _ = (endpoint, hello);
+        let _ = (endpoint, expected_pid, hello);
         #[cfg(any(unix, windows))]
         if local_ipc::AVAILABLE {
             return tokio::time::timeout(
                 local_ipc::HELLO_TIMEOUT,
-                Self::open_local(endpoint, hello),
+                Self::open_local(endpoint, expected_pid, hello),
             )
             .await
             .map_err(|_| CliError::Timeout("IPC handshake timed out".into()))?;
@@ -597,14 +614,18 @@ impl AlephClient {
     #[cfg(any(unix, windows))]
     async fn open_local(
         endpoint: &std::path::Path,
+        expected_pid: Option<u32>,
         hello: &aleph_protocol::system_hello::HelloParams,
     ) -> CliResult<(Self, mpsc::Receiver<StreamEvent>)> {
         use aleph_protocol::system_hello::{Feature, HelloResult};
 
         #[cfg(unix)]
-        let (read, write) = local_ipc::unix::connect(endpoint).await?.into_split();
+        let (read, write) = local_ipc::unix::connect_for_pid(endpoint, expected_pid)
+            .await?
+            .into_split();
         #[cfg(windows)]
-        let (read, write) = tokio::io::split(local_ipc::windows::connect(endpoint).await?);
+        let (read, write) =
+            tokio::io::split(local_ipc::windows::connect_for_pid(endpoint, expected_pid).await?);
         let socket = Socket::new(SocketWriter::Local(write));
         let live_events = hello.features.contains(&Feature::LiveEvents);
         let (grant_tx, chat_grant) = tokio::sync::oneshot::channel();

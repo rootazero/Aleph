@@ -51,11 +51,10 @@ pub struct Args {
     #[arg(long)]
     pub port: Option<u16>,
 
-    /// Opt in to read-only Desktop IPC at an explicit local endpoint
+    /// Opt in to Desktop IPC at an explicit local endpoint
     ///
     /// Unix requires a fresh absolute socket path in a caller-owned 0700 directory.
-    /// The server leaves the Unix socket entry after exit.
-    #[arg(long, value_name = "ENDPOINT")]
+    #[arg(long, value_name = "ENDPOINT", group = "desktop_ipc_endpoint")]
     pub desktop_ipc: Option<PathBuf>,
 
     /// Let the bundled Gateway own its private Desktop IPC endpoint.
@@ -63,9 +62,14 @@ pub struct Args {
         long,
         hide = true,
         requires = "desktop_shutdown_stdin",
+        group = "desktop_ipc_endpoint",
         conflicts_with = "desktop_ipc"
     )]
     pub desktop_ipc_auto: bool,
+
+    /// Serve only Desktop IPC. Requires an automatic or explicit IPC endpoint.
+    #[arg(long, requires = "desktop_ipc_endpoint")]
+    pub desktop_ipc_only: bool,
 
     /// Force start even if port appears to be in use
     #[arg(long)]
@@ -633,6 +637,31 @@ mod tests {
         ]);
         assert_eq!(args.desktop_ipc, Some(PathBuf::from("/tmp/gateway.sock")));
         assert!(!args.desktop_ipc_auto);
+    }
+
+    #[test]
+    fn desktop_only_requires_exactly_one_ipc_endpoint() {
+        assert!(Args::try_parse_from(["aleph-server", "--desktop-ipc-only", "start"]).is_err());
+        assert!(
+            parse(&[
+                "aleph-server",
+                "--desktop-ipc-only",
+                "--desktop-ipc",
+                "/tmp/aleph.sock",
+                "start",
+            ])
+            .desktop_ipc_only
+        );
+        assert!(
+            parse(&[
+                "aleph-server",
+                "--desktop-shutdown-stdin",
+                "--desktop-ipc-auto",
+                "--desktop-ipc-only",
+                "start",
+            ])
+            .desktop_ipc_only
+        );
     }
 
     #[test]

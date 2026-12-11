@@ -301,7 +301,10 @@ pub mod unix {
         Ok(())
     }
 
-    pub async fn connect(endpoint: &Path) -> io::Result<UnixStream> {
+    pub async fn connect_for_pid(
+        endpoint: &Path,
+        expected_pid: Option<u32>,
+    ) -> io::Result<UnixStream> {
         let endpoint = private_endpoint(endpoint)?;
         let socket = fs::symlink_metadata(&endpoint)?;
         if !socket.file_type().is_socket() || socket.uid() != effective_uid() {
@@ -311,7 +314,22 @@ pub mod unix {
             ));
         }
         let stream = UnixStream::connect(endpoint).await?;
-        require_same_user(&stream)?;
+        let peer = stream.peer_cred()?;
+        if peer.uid() != effective_uid() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "IPC peer account mismatch",
+            ));
+        }
+        if let Some(expected_pid) = expected_pid {
+            let peer_pid = peer.pid().and_then(|pid| u32::try_from(pid).ok());
+            if peer_pid != Some(expected_pid) {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "IPC peer process mismatch",
+                ));
+            }
+        }
         Ok(stream)
     }
 
@@ -365,6 +383,26 @@ pub mod unix {
 mod tests {
     use super::*;
     use tokio::io::AsyncWriteExt;
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[tokio::test]
+    async fn local_connection_requires_the_discovered_peer_pid() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap();
+        let endpoint = dir.path().join("aleph.sock");
+        let _listener = tokio::net::UnixListener::bind(&endpoint).unwrap();
+        let pid = std::process::id();
+        assert!(unix::connect_for_pid(&endpoint, Some(pid)).await.is_ok());
+        let error = unix::connect_for_pid(&endpoint, Some(pid + 1))
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(error.to_string(), "IPC peer process mismatch");
+    }
 
     #[tokio::test]
     async fn frames_split_and_coalesce() {
