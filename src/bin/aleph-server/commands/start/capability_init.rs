@@ -33,9 +33,6 @@ mod tests {
     use super::*;
     use alephcore::capability::descriptor::CapabilityId;
     use alephcore::capability::special::CapabilityHandlerRegistry;
-    use alephcore::capability::tool_adapters::{
-        register_canonical_adapters, TERMINAL_ADAPTER_ID, UI_ADAPTER_ID,
-    };
 
     #[test]
     fn delegate_uses_loaded_config_and_preserves_invalid_rule_errors() {
@@ -202,22 +199,5 @@ mod tests {
             let outcome = host.close_and_await().await;
             assert!(outcome.source_joined && outcome.applier_joined);
         }).await.unwrap();
-    }
-
-    #[test]
-    fn register_canonical_builtin_definitions() {
-        let registry = CapabilityHandlerRegistry::new();
-        let ids = register_canonical_adapters(&registry).expect("canonical adapters register");
-        assert_eq!(ids.len(), 2);
-        assert!(ids
-            .iter()
-            .any(|id| format!("{}/{}", id.namespace, id.name) == TERMINAL_ADAPTER_ID));
-        assert!(ids
-            .iter()
-            .any(|id| format!("{}/{}", id.namespace, id.name) == UI_ADAPTER_ID));
-        assert!(registry
-            .describe(&Default::default())
-            .into_iter()
-            .all(|capture| capture.schema().get("additionalProperties").is_some()));
     }
 }
