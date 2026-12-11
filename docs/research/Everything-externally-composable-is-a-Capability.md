@@ -62,6 +62,8 @@ The Reference documents define the current contract. A Capability is the semanti
 
 ### 1.2 Aleph 是什么，Zahir 是什么
 
+> 本节记录早期提案的命名与职责。现行实现由 Harness 驱动回合，Zahir 提供作用域访问与租约，生产来源持有生命周期。 / This section records the original proposal. In the current implementation, Harness drives turns, Zahir provides scoped access and leases, and each source owns its lifecycle. [现行架构 / Current architecture](../reference/ARCHITECTURE.md#capability-plane)
+
 **Aleph 不是白纸，而是一个完整的 agent runtime。** 抽样探索看到的现有实现：
 
 - Agent loop：`src/harness/`（约 19.6k 行含测试；`AgentHarness::run()` 在 `src/harness/agent.rs`）
@@ -738,6 +740,8 @@ dsh 不需要成为 Aleph · Pi 不需要成为 Aleph · Aleph 也不需要成�
 ---
 
 ## 最后：压缩成五句话
+
+> 以下是原始研究结论。现行开发入口与验证位置见架构和功能索引。 / These are the original research conclusions. Current entry points and verification are documented in the architecture and feature locator. [架构 / Architecture](../reference/ARCHITECTURE.md#capability-plane) · [当前现状 / Current state](../reference/FEATURE_LOCATOR.md#current-state--当前现状)
 
 1. **Zahir 是 Aleph 的 harness**：注册一次，处处投影；所有权可撤销，效果可追溯。它由现有注册表收敛而成，不是新建内核。
 2. **从 Cordis 学所有权纪律**（Scope + Reversible Effects + 依赖声明），Aleph 已在插件维度做了第一块；不引 DI 容器、Proxy context、级联重启。
