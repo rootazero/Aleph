@@ -163,8 +163,8 @@ email = "author@example.com"
 
 # === Aleph 扩展字段（Claude Code 会忽略）===
 [aleph]
-runtime = "mcp"                             # "mcp" | "wasm" | "static"
-entry = "target/wasm32-wasi/release/x.wasm" # 仅 WASM
+runtime = "wasm"                           # "mcp" | "wasm" | "static"
+entry = "target/wasm32-wasip1/release/x.wasm" # WASM runtime only
 
 [aleph.permissions]
 network = true
@@ -654,15 +654,17 @@ id + 插件的可见性键；其它 skill——**用户自己写的也算**—�
 
 Packages hold deployment and lifecycle state. Independently discoverable and callable Tools are published through the Capability contract. `RuntimeOwner` writes Cold WASM declarations and Ready handlers to `ToolHandlerRegistry`. The same registry publishes approved Pi commands. Each Tool carries a `PluginInstanceKey` and logical name. Installed project package placement travels in the same registry revision.
 
-Agent 从 `ProjectionHost` 读取一个完整修订。在授权项目中，已安装的同 ID 项目包遮蔽整个全局包，包括项目包停用或没有 Tool 的情况。逻辑名冲突时保留内置工具优先和插件排序规则。一次请求共用 Agent 和 slash-skill 的名称限制，派发校验快照中的规范名与注册身份。同一 Cold owner 可以在首次调用时晋升到 Ready。重载更换注册身份后，旧请求必须重新投影。精确 selector RPC 与 mounted-only MCP face 继续使用各自的适配入口。
+Agent 从 `ProjectionHost` 读取一个完整修订。在授权项目中，已安装的同 ID 项目包遮蔽整个全局包，包括项目包停用或没有 Tool 的情况。逻辑名冲突时保留内置工具优先和插件排序规则。一次请求共用 Agent 和 slash-skill 的名称限制，派发校验快照中的规范名与注册身份。同一 Cold owner 可以在首次调用时晋升到 Ready。重载更换注册身份后，旧请求必须重新投影。精确 selector RPC 保有独立入口。入站 `/mcp` 可列出显式 expose 且调用者可见的 Cold Tool，获准的首次调用进入同一执行准入并触发 WASM 装载。
 
-The Agent reads one complete revision from `ProjectionHost`. An installed package shadows the whole global package with the same ID in its authorized project, including when disabled or without Tools. Logical name collisions retain builtin precedence and plugin ordering. Agent and slash-skill restrictions govern the same request names. Dispatch checks the canonical name and registration identity captured in the snapshot. A Cold owner can promote to Ready on its first call. A reload that replaces the registration requires a fresh request projection. Exact-selector RPC and the mounted-only MCP face retain their respective adapters.
+The Agent reads one complete revision from `ProjectionHost`. An installed package shadows the whole global package with the same ID in its authorized project, including when disabled or without Tools. Logical name collisions retain builtin precedence and plugin ordering. Agent and slash-skill restrictions govern the same request names. Dispatch checks the canonical name and registration identity captured in the snapshot. A Cold owner can promote to Ready on its first call. A reload that replaces the registration requires a fresh request projection. Exact-selector RPC uses its own adapter. Inbound `/mcp` can list Cold Tools explicitly exposed to the caller. The first admitted call follows the same execution gate and can load the WASM provider.
 
 项目包卸载时，目录投影保留提交前的完整 Tool 与遮蔽状态，实时准入在停止时拒绝调用。卸载扫描直接检查授权项目的两个托管目录。成功后，撤销 Tool 与更新遮蔽状态在同一修订生效。若清理失败，已停止的 Tool 撤销，项目包继续遮蔽。Pi 停止准入时同步处理精确命令回执，调用前校验进程代际。
 
 During project uninstall, the catalog retains the complete pre-commit Tool and shadowing state. Live admission refuses calls as the producer stops. The uninstall scan checks both managed directories of the authorized project directly. On success, Tool withdrawal and the resulting placement take effect in one revision. If cleanup fails, stopped Tools are withdrawn and the project package continues to shadow. Pi handles the exact command receipt when closing admission and checks its process generation before dispatch.
 
 [发布 / Publication](../../src/tools/registry.rs) · [读取 / Capture](../../src/capability/projection_host.rs) · [Agent 投影 / Agent projection](../../src/gateway/execution_engine/run_loop/inner.rs) · [派发校验 / Dispatch check](../../src/tools/scoped/dispatch.rs) · [卸载 / Uninstall](../../src/extension/lifecycle.rs) · [Pi 准入 / Pi admission](../../src/gateway/native_plugin/process.rs)
+
+入站 MCP 回环覆盖 Cold 目录、首次调用、停用撤回与拒绝。 / The inbound MCP loopback covers the Cold catalog, first call, withdrawal on disablement, and denied calls. [QA](../../qa/mcp_face/README.md)
 
 ## Gateway RPC 方法
 
