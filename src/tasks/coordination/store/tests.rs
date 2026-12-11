@@ -532,6 +532,57 @@ async fn submitted_attempt_keeps_its_finished_run_reviewable() {
 }
 
 #[tokio::test]
+async fn an_explicit_submission_can_be_reviewed_before_the_member_exits() {
+    use crate::tasks::coordination::{
+        ReviewDisposition, ReviewerKind, TaskReviewDecision, TaskReviewVerdict, TaskRunStatus,
+    };
+    let store = setup_store().await;
+    let task = new_attempt_task(&store).await;
+    let claim = store
+        .claim_scheduled_task(&task, ScheduledClaim::Run)
+        .await
+        .unwrap()
+        .unwrap();
+    let waiting = store
+        .update_task_if_current(
+            &claim,
+            CoordTaskUpdate {
+                status: Some(CoordTaskStatus::WaitingReview),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        store
+            .submit_review(
+                &waiting,
+                TaskReviewDecision {
+                    verdict: TaskReviewVerdict::Approve,
+                    reviewer_kind: ReviewerKind::User,
+                    reviewer_id: None,
+                }
+            )
+            .await
+            .unwrap(),
+        ReviewDisposition::Applied
+    );
+    store
+        .settle_scheduled_run(&claim, completed_outcome(CoordTaskStatus::Failed))
+        .await
+        .unwrap();
+    let after = store.get_task(&task.id).await.unwrap().unwrap();
+    assert_eq!(after.status, CoordTaskStatus::Completed);
+    let run = &store.list_task_runs(&task.id).await.unwrap()[0];
+    assert_eq!(run.status, TaskRunStatus::Completed);
+    assert_eq!(
+        run.review_verdict,
+        Some(crate::tasks::coordination::ReviewVerdict::Approved)
+    );
+}
+
+#[tokio::test]
 async fn normal_retry_can_settle_after_workflow_pause_intent() {
     use crate::tasks::coordination::{SettlementDisposition, TaskRunStatus, PAUSED_FROM_KEY};
     let store = setup_store().await;

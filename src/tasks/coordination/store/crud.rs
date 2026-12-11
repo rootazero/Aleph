@@ -483,7 +483,11 @@ pub(super) async fn update_task(
                             || (previous.status == CoordTaskStatus::Paused
                                 && paused_from(&previous.metadata)
                                     == Some(PAUSED_FROM_WAITING_REVIEW)));
-                    record.close(&tx, claim, !member_submitted)?;
+                    record.close(
+                        &tx,
+                        claim,
+                        !(member_submitted || super::runs::has_review(&tx, claim)?),
+                    )?;
                     tx.commit().map_err(db_err)?;
                 }
                 return Ok(None);
