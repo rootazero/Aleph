@@ -1621,22 +1621,80 @@ mod tests {
     #[tokio::test]
     async fn a_destructive_shell_command_dispatches_only_after_single_use_approval() {
         use crate::sandbox::command_policy::{CommandPolicy, CommandPolicyHook, EnforcementMode};
+        use crate::session::events::SessionEvent;
+        use crate::session::service::SessionService as _;
 
+        struct InspectPark {
+            sessions: Arc<crate::session::InProcessActorSessionService>,
+            session: SessionId,
+            identity: crate::approval::CallIdentity,
+            outcome: ApprovalOutcome,
+        }
+
+        #[async_trait]
+        impl ApprovalRequester for InspectPark {
+            async fn request_approval(
+                &self,
+                action: &crate::sandbox::exec_approval::ApprovalAction,
+            ) -> crate::sandbox::exec_approval::ApprovalResponse {
+                assert_eq!(
+                    action.allowed_decisions,
+                    crate::exec::allowed_decisions::once_only()
+                );
+                assert!(action.grant_key.is_none());
+                let rows = self
+                    .sessions
+                    .get_events(&self.session, None, None)
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    rows.len(),
+                    1,
+                    "requester must observe its park before answering"
+                );
+                assert!(matches!(
+                    &rows[0].event,
+                    SessionEvent::ToolCallParked { turn_id, call_id, reason: crate::session::events::ParkReason::Approval }
+                        if *turn_id == self.identity.turn_id && *call_id == self.identity.call_id
+                ));
+                self.outcome.into()
+            }
+        }
+
+        let sessions = crate::session::in_process::install_test_session_service();
         for outcome in [
             ApprovalOutcome::Denied,
+            ApprovalOutcome::Timeout,
+            ApprovalOutcome::Unavailable,
             ApprovalOutcome::ApprovedForSession,
+            ApprovalOutcome::ApprovedAlways,
             ApprovalOutcome::Approved,
         ] {
             let tmp = tempfile::tempdir().unwrap();
-            let driver = Arc::new(FakeDriver::new());
+            let session = sid();
+            let identity = crate::approval::CallIdentity {
+                turn_id: uuid::Uuid::new_v4(),
+                call_id: "one-shot-shell".into(),
+            };
+            let driver = Arc::new(LogReadingDriver {
+                sessions: sessions.clone(),
+                session: session.clone(),
+                seen_at_spawn: Mutex::new(None),
+            });
             let hooks = SandboxHooks::new().with_before(Arc::new(CommandPolicyHook::new(
                 CommandPolicy::defaults(EnforcementMode::Block),
             )));
-            let allowed = outcome == ApprovalOutcome::Approved;
-            let sandbox = build_sandbox(&tmp, driver.clone(), build_gate_with(outcome), hooks);
-            let result = sandbox
-                .execute(SandboxCommand {
-                    session_id: sid(),
+            let gate = Arc::new(ApprovalGate::new(Some(Arc::new(InspectPark {
+                sessions: sessions.clone(),
+                session: session.clone(),
+                identity: identity.clone(),
+                outcome,
+            }))));
+            let sandbox = build_sandbox(&tmp, driver.clone(), gate, hooks);
+            let result = crate::approval::with_call_identity(
+                Some(identity.clone()),
+                sandbox.execute(SandboxCommand {
+                    session_id: session.clone(),
                     tool_name: "bash".into(),
                     program: "bash".into(),
                     args: vec!["-s".into()],
@@ -1645,10 +1703,42 @@ mod tests {
                     cwd: None,
                     capabilities: SandboxCapabilities::strict(),
                     timeout: None,
-                })
-                .await;
-            assert_eq!(result.is_ok(), allowed);
-            assert_eq!(*driver.run_count.read().await, u32::from(allowed));
+                }),
+            )
+            .await;
+            let rows = sessions.get_events(&session, None, None).await.unwrap();
+            assert_eq!(rows.len(), 2, "{outcome:?}: park and release: {rows:?}");
+            assert!(matches!(
+                &rows[0].event,
+                SessionEvent::ToolCallParked { turn_id, call_id, reason: crate::session::events::ParkReason::Approval }
+                    if *turn_id == identity.turn_id && *call_id == identity.call_id
+            ));
+            if outcome == ApprovalOutcome::Approved {
+                result.expect("a one-shot approval runs the command");
+                assert_eq!(driver.seen(), ["tool_call_parked", "tool_call_approved"]);
+                assert!(matches!(
+                    &rows[1].event,
+                    SessionEvent::ToolCallApproved { turn_id, call_id, .. }
+                        if *turn_id == identity.turn_id && *call_id == identity.call_id
+                ));
+            } else {
+                assert!(matches!(result, Err(SandboxError::CapabilityDenied { .. })));
+                assert!(driver.seen_at_spawn.lock().unwrap().is_none());
+                let SessionEvent::ToolCallDenied {
+                    turn_id,
+                    call_id,
+                    reason,
+                    ..
+                } = &rows[1].event
+                else {
+                    panic!("{outcome:?}: missing denied release: {rows:?}");
+                };
+                assert_eq!((*turn_id, call_id), (identity.turn_id, &identity.call_id));
+                assert_eq!(
+                    reason.starts_with("user did not approve"),
+                    outcome == ApprovalOutcome::Denied
+                );
+            }
         }
     }
 
