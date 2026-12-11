@@ -26,8 +26,8 @@
 set -uo pipefail
 
 STAGE="${1:-handshake}"
-case "$STAGE" in handshake|tools|auth|list_changed|deny|cold_wasm) ;; *)
-  echo "unknown stage '$STAGE' (handshake|tools|auth|list_changed|deny|cold_wasm)" >&2; exit 64;;
+case "$STAGE" in handshake|tools|exposure|auth|list_changed|deny|cold_wasm) ;; *)
+  echo "unknown stage '$STAGE' (handshake|tools|exposure|auth|list_changed|deny|cold_wasm)" >&2; exit 64;;
 esac
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -98,7 +98,11 @@ case "$STAGE" in
   deny)         EXPOSE="$EXPOSE,agent_delete" ;;   # confirmation-gated (CONFIRMATION_REQUIRED_TOOLS)
   auth)         LAN_FLAG="--lan" ;;
 esac
-python3 "$HERE/patch_mcp.py" "$CONFIG" --expose "$EXPOSE" $LAN_FLAG || exit 1
+if [ "$STAGE" = "exposure" ]; then
+  python3 "$HERE/patch_mcp.py" "$CONFIG" || exit 1
+else
+  python3 "$HERE/patch_mcp.py" "$CONFIG" --expose "$EXPOSE" $LAN_FLAG || exit 1
+fi
 
 if [ "$STAGE" = "list_changed" ]; then
   say "plant exposed and unexposed static plugin tools"

@@ -11,7 +11,7 @@ import re
 
 p = argparse.ArgumentParser()
 p.add_argument("path")
-p.add_argument("--expose", required=True, help="comma-separated tool names")
+p.add_argument("--expose", help="comma-separated tool names (omitted: use the server default)")
 p.add_argument("--lan", action="store_true", help='[gateway] host="0.0.0.0" + allow_insecure_remote=true')
 args = p.parse_args()
 
@@ -51,8 +51,11 @@ def set_key(text, section, key, value):
 
 
 src = drop_section(src, "mcp_server")
-names = [n.strip() for n in args.expose.split(",") if n.strip()]
-src += "\n[mcp_server]\nenabled = true\nexpose = [" + ", ".join(f'"{n}"' for n in names) + "]\n"
+names = None
+src += "\n[mcp_server]\nenabled = true\n"
+if args.expose is not None:
+    names = [n.strip() for n in args.expose.split(",") if n.strip()]
+    src += "expose = [" + ", ".join(f'"{n}"' for n in names) + "]\n"
 
 if args.lan:
     src = set_key(src, "gateway", "host", '"0.0.0.0"')

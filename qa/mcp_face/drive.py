@@ -245,6 +245,40 @@ def stage_tools():
     L.check("the text names the main agent", "main" in text_of(body), text_of(body)[:200])
 
 
+def stage_exposure():
+    name = "code_worker_status"
+    c = Mcp(LOCAL)
+    status, session, _ = c.initialize()
+    L.check("initialize returns an MCP session", status == 200 and bool(session))
+    config = rpc("config.get", {"section": "mcp_server"}).get("result", {})
+    defaults = config.get("expose", [])
+    status, _, tools = c.tools()
+    L.check("default tools/list stays within the effective allowlist",
+            status == 200 and "agent_list" in tools and tools.keys() <= set(defaults), sorted(tools))
+    L.check("worker status is absent from default config and discovery",
+            name not in defaults and name not in tools, sorted(defaults))
+
+    args = {"name": name, "arguments": {"operation_id": "qa-mcp-exposure"}}
+    status, _, body = c.call("tools/call", args)
+    L.check("default worker call is rejected at the exposure boundary",
+            status == 200 and (body or {}).get("error", {}).get("code") == -32602, body)
+
+    reply = rpc("config.patch", {"path": "mcp_server", "patch": {"expose": sorted(set(defaults) | {name})}})
+    L.check("config.patch applies explicit exposure live",
+            "mcp_server.expose" in reply.get("result", {}).get("live_applied", []), reply)
+    status, _, explicit = c.tools()
+    L.check("explicit exposure adds only worker status",
+            status == 200 and explicit.keys() == tools.keys() | {name}, sorted(explicit))
+
+    status, _, body = c.call("tools/call", {"name": "agent_list", "arguments": {}})
+    L.check("an ordinary default tool remains callable",
+            status == 200 and (body or {}).get("result", {}).get("isError") is False, body)
+    status, _, body = c.call("tools/call", args)
+    L.check("explicit exposure still requires an admitted Code turn",
+            status == 200 and (body or {}).get("result", {}).get("isError") is True
+            and "Code Mode requires an admitted Code session turn" in text_of(body), body)
+
+
 def stage_auth():
     if not LAN_IP:
         print("SKIP  auth: no non-loopback address on this host (every remote assertion is UNRUN, not PASS)")
@@ -446,6 +480,7 @@ def stage_cold_wasm():
 STAGES = {
     "handshake": stage_handshake,
     "tools": stage_tools,
+    "exposure": stage_exposure,
     "auth": stage_auth,
     "list_changed": stage_list_changed,
     "deny": stage_deny,
