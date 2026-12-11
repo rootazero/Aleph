@@ -42,7 +42,7 @@ pub use super::connection::{
     is_token_rotated_frame, node_connect_claim, overflow_warning_frame, parse_trusted_ips,
     process_request, refuse_insecure_remote, resolve_stamped_identity, revalidate_for_dispatch,
     rotated_should_close_remote, viewer_denied_response, viewer_principal, wall_admits,
-    ws_upgrade_handler, CallerSnapshot, DEVICE_REVOKED_TOPIC, TOKEN_ROTATED_TOPIC,
+    CallerSnapshot, DEVICE_REVOKED_TOPIC, TOKEN_ROTATED_TOPIC,
 };
 
 #[cfg(test)]

@@ -943,7 +943,8 @@ pub use forward::{
     forward_bus_to_client, is_token_rotated_frame, overflow_warning_frame,
     rotated_should_close_remote, DEVICE_REVOKED_TOPIC, TOKEN_ROTATED_TOPIC,
 };
-pub use upgrade::{parse_trusted_ips, refuse_insecure_remote, ws_upgrade_handler};
+pub(crate) use upgrade::ws_upgrade_handler;
+pub use upgrade::{parse_trusted_ips, refuse_insecure_remote};
 
 // `cleanup::run_cleanup` is invoked by name only, no import needed.
 
@@ -1107,6 +1108,7 @@ pub async fn handle_connection(
     socket: WebSocket,
     peer_addr: SocketAddr,
     ctx: ConnectionContext,
+    network_stop: &tokio_util::sync::CancellationToken,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let (mut write, mut read) = socket.split();
     let conn_id = format!("{peer_addr}");
@@ -1214,10 +1216,15 @@ pub async fn handle_connection(
         client_is_local: ctx.client_is_local,
     };
 
-    loop {
+    drain_network_traffic(network_stop, async {
+        while !network_stop.is_cancelled() {
         tokio::select! {
+            _ = network_stop.cancelled() => break,
             // Handle incoming messages
             msg = read.next() => {
+                if network_stop.is_cancelled() {
+                    break;
+                }
                 if matches!(msg, Some(Ok(_))) {
                     last_activity_at = Instant::now();
                 }
@@ -2107,8 +2114,8 @@ pub async fn handle_connection(
                             }
                         };
 
-                        if let Err(e) = write.send(WsMessage::Text(response.into())).await {
-                            error!("Failed to send response to {}: {}", conn_id, e);
+                        if let Err(error) = write.send(WsMessage::Text(response.into())).await {
+                            error!(%conn_id, %error, "Failed to send Gateway response");
                             break;
                         }
                     }
@@ -2294,6 +2301,15 @@ pub async fn handle_connection(
                 }
             }
         }
+        }
+    }).await;
+
+    if network_stop.is_cancelled() {
+        let _ = tokio::time::timeout(
+            super::NETWORK_DRAIN_TIMEOUT / 3,
+            write.send(network_close()),
+        )
+        .await;
     }
 
     // Drop queued and abort active off-loop RPCs BEFORE cleanup, waiting at most
@@ -2308,6 +2324,26 @@ pub async fn handle_connection(
     off_loop_rpcs.shutdown().await;
     cleanup::run_cleanup(&conn_id, &ctx, &rpc_pending).await;
     Ok(())
+}
+
+async fn drain_network_traffic(
+    stop: &tokio_util::sync::CancellationToken,
+    traffic: impl std::future::Future,
+) {
+    tokio::pin!(traffic);
+    tokio::select! {
+        _ = &mut traffic => {},
+        _ = stop.cancelled() => {
+            let _ = tokio::time::timeout(super::NETWORK_DRAIN_TIMEOUT / 2, traffic).await;
+        }
+    }
+}
+
+fn network_close() -> WsMessage {
+    WsMessage::Close(Some(CloseFrame {
+        code: 1001,
+        reason: "Gateway network stopped".into(),
+    }))
 }
 
 #[cfg(test)]

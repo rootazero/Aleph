@@ -998,6 +998,7 @@ async fn upgrade(
     ws: WebSocketUpgrade,
     State(state): State<Arc<WebIngress>>,
     Extension(access): Extension<WebRequest>,
+    lifetime: Option<Extension<super::super::network_listener::NetworkConnections>>,
     OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
 ) -> Result<Response, StatusCode> {
@@ -1028,11 +1029,13 @@ async fn upgrade(
         }
     };
     let wire_limit = MAX_MESSAGE as usize + HEADER_BYTES;
+    let admission = lifetime.map(|Extension(lifetime)| lifetime.upgrades.token());
     Ok(ws
         .protocols([SUBPROTOCOL])
         .max_message_size(wire_limit)
         .max_frame_size(wire_limit)
         .on_upgrade(move |mut socket| async move {
+            let _admission = admission;
             let _permit = permit;
             let mut reservation = reservation;
             serve(
@@ -1044,7 +1047,14 @@ async fn upgrade(
                 &mut reservation,
             )
             .await;
-            // Finish normal teardown before the peer observes socket closure.
+            if state.stop.is_cancelled() {
+                let _ = timeout(
+                    super::super::NETWORK_DRAIN_TIMEOUT / 3,
+                    socket.send(super::network_close()),
+                )
+                .await;
+            }
+            // Finish normal teardown before dropping the transport.
             reservation.release().await;
         }))
 }
@@ -1169,7 +1179,7 @@ async fn serve(
             &granted,
         )
     });
-    let cancellation = stop.child_token();
+    let cancellation = CancellationToken::new();
     let _cancel_on_close = cancellation.clone().drop_guard();
     let peer = DispatchPeer::web(
         gateway.connections.clone(),
@@ -1209,6 +1219,7 @@ async fn serve(
                 // Admission runs in the branch body; events still run between jobs.
                 let (text, request) = tokio::select! {
                     biased;
+                    _ = stop.cancelled() => break,
                     received = next_received(&mut events) => {
                         let feed = events.as_mut().expect("only a feed yields frames");
                         match feed.admit(&ctx, received).await {
@@ -1362,14 +1373,13 @@ async fn serve(
     };
     tokio::select! {
         biased;
-        _ = stop.cancelled() => {},
         _ = revoked => {},
-        _ = async {
+        _ = super::drain_network_traffic(stop, async {
             match expires {
                 Some(deadline) => { let _ = timeout_at(deadline, traffic).await; }
                 None => { let _ = traffic.await; }
             }
-        } => {},
+        }) => {},
     }
     cleanup::run_cleanup(&conn_id, &ctx, &Arc::new(PendingInvokes::new())).await;
     reservation.conn_id = None;

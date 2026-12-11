@@ -837,6 +837,7 @@ impl ConfigPatcher {
                 let config = self.config.read().await;
                 self.check_conflict().await?;
                 check_precondition(&config, precondition)?;
+                self.submit_gateway_network(&request, &config);
             }
             let health_check = if request.health_check {
                 Some(self.run_provider_health_check(&request.path).await)
@@ -1145,6 +1146,9 @@ impl ConfigPatcher {
             return Err(e.into());
         }
         config.inherit_feishu_intent(&previous);
+        if precondition.is_some() {
+            self.submit_gateway_network(request, &config);
+        }
         self.apply_mcp_server_activation(&config);
         discovery_authority::config_replaced(&previous, &config);
         let expose_applied = (dotted_prefix_matches(&request.path, MCP_EXPOSE_TARGET)
@@ -1168,6 +1172,16 @@ impl ConfigPatcher {
             expose_applied,
             webhook_activation_changes,
         ))
+    }
+
+    fn submit_gateway_network(&self, request: &PatchRequest, config: &Config) {
+        if request.path == crate::gateway::network_access::CONFIG_PATH {
+            if let (Some(access), Some(enabled)) =
+                (&self.gateway_network, config.gateway.network_enabled)
+            {
+                access.set_committed_intent(enabled);
+            }
+        }
     }
 
     fn apply_terminal_change(
