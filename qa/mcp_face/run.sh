@@ -12,6 +12,8 @@
 #                                      # the plugin's tool leaves/re-enters tools/list
 #   ./qa/mcp_face/run.sh deny          # unexposed tool → -32602; a confirmation-gated tool with
 #                                      # NO operator surface → isError:true naming the Panel
+#   ./qa/mcp_face/run.sh cold_wasm     # discover an allowlisted WASM tool, call the real guest,
+#                                      # then disable the plugin and check refusal
 #
 # Why real-machine: the unit tests drive a stub registry through the router
 # in-process. Only a booted daemon can show that the face was actually
@@ -24,8 +26,8 @@
 set -uo pipefail
 
 STAGE="${1:-handshake}"
-case "$STAGE" in handshake|tools|auth|list_changed|deny) ;; *)
-  echo "unknown stage '$STAGE' (handshake|tools|auth|list_changed|deny)" >&2; exit 64;;
+case "$STAGE" in handshake|tools|auth|list_changed|deny|cold_wasm) ;; *)
+  echo "unknown stage '$STAGE' (handshake|tools|auth|list_changed|deny|cold_wasm)" >&2; exit 64;;
 esac
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -92,6 +94,7 @@ EXPOSE="agent_list,agent_info,grep,find,file_read,session_list,skill_list"
 LAN_FLAG=""
 case "$STAGE" in
   list_changed) EXPOSE="$EXPOSE,qa_mcp_probe" ;;
+  cold_wasm)    EXPOSE="$EXPOSE,qa_cold_probe" ;;
   deny)         EXPOSE="$EXPOSE,agent_delete" ;;   # confirmation-gated (CONFIRMATION_REQUIRED_TOOLS)
   auth)         LAN_FLAG="--lan" ;;
 esac
@@ -115,6 +118,25 @@ description = "a tool whose only job is to appear and disappear in tools/list"
 handler = "probe"
 TOML
     printf '# QA probe\n' >"$INSTALLED/$plugin/SKILL.md"
+  done
+elif [ "$STAGE" = "cold_wasm" ]; then
+  say "plant exposed and unexposed WASM plugin tools"
+  for plugin in qa-cold-probe qa-cold-hidden; do
+    mkdir -p "$INSTALLED/$plugin" || exit 1
+    python3 "$HERE/cold_guest.py" "$INSTALLED/$plugin/plugin.wasm" || exit 1
+    cat >"$INSTALLED/$plugin/aleph.plugin.toml" <<TOML || exit 1
+[plugin]
+id = "$plugin"
+name = "$plugin"
+version = "0.0.1"
+kind = "wasm"
+entry = "plugin.wasm"
+
+[[tools]]
+name = "${plugin//-/_}"
+description = "Cold WASM discovery fixture"
+handler = "handler"
+TOML
   done
 fi
 

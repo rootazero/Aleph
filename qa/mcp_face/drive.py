@@ -7,8 +7,8 @@ Every assertion reads a WIRE effect — a status code, a header, a JSON-RPC body
 an SSE frame — never "the call returned". `Ledger` prints PASS/FAIL as it goes
 so a run that dies half-way still shows what was settled.
 
-Only `list_changed` and `auth` open a WebSocket, and only for the RPCs that
-have no HTTP face (plugin toggling, fetching the shared token). `deny` opens
+`list_changed`, `cold_wasm` and `auth` open a WebSocket only for the RPCs
+that have no HTTP face (plugin toggling, fetching the shared token). `deny` opens
 none on purpose: a loopback WS client is an operator surface, and the claim is
 about what happens when there is none.
 """
@@ -376,12 +376,57 @@ def stage_deny():
     L.check("…and names the Aleph Panel as where to grant it", "Aleph Panel" in text_of(body), text_of(body)[:300])
 
 
+def stage_cold_wasm():
+    visible = "qa_cold_probe"
+    hidden = "qa_cold_hidden"
+    c = Mcp(LOCAL)
+    st, sid, _ = c.initialize("2025-11-25")
+    L.check("initialize returns 200 with a session id", st == 200 and bool(sid), f"status={st}")
+    st, _, _ = c.notify("notifications/initialized")
+    L.check("notifications/initialized returns 202", st == 202, f"status={st}")
+
+    def check_catalog(phase, exposed):
+        st, _, tools = c.tools()
+        L.check(f"{phase}: tools/list returns 200", st == 200, f"status={st}")
+        L.check(f"{phase}: {visible} {'listed' if exposed else 'withdrawn'}",
+                st == 200 and (visible in tools) is exposed, sorted(tools))
+        L.check(f"{phase}: {hidden} excluded by the allowlist",
+                st == 200 and hidden not in tools, sorted(tools))
+
+    def check_refusal(name, reason):
+        st, _, body = c.call("tools/call", {"name": name, "arguments": {}})
+        error = (body or {}).get("error") or {}
+        L.check(f"{reason}: tools/call returns JSON-RPC -32602",
+                st == 200 and error.get("code") == -32602 and "result" not in body,
+                f"status={st} body={body}")
+
+    check_catalog("before first admitted call", exposed=True)
+    check_refusal(hidden, "unexposed tool")
+    st, _, body = c.call("tools/call", {"name": visible, "arguments": {}})
+    result = (body or {}).get("result", {})
+    L.check("first admitted call returns the real WASM guest's text with isError false",
+            st == 200 and result.get("isError") is False
+            and result.get("content") == [{"type": "text", "text": "cold-probe-ok"}],
+            f"status={st} body={body}")
+    check_catalog("after first admitted call", exposed=True)
+
+    reply = rpc("tools.invoke", {"tool_name": "plugin_manage",
+                                 "arguments": {"action": "disable", "name": "qa-cold-probe"}})
+    data = reply.get("result", {}).get("result", {}).get("data", {})
+    L.check("plugin_manage disable reports changed=true and enabled=false",
+            data.get("ok") is True and data.get("changed") is True and data.get("enabled") is False,
+            json.dumps(data)[:300])
+    check_catalog("after disable", exposed=False)
+    check_refusal(visible, "disabled tool")
+
+
 STAGES = {
     "handshake": stage_handshake,
     "tools": stage_tools,
     "auth": stage_auth,
     "list_changed": stage_list_changed,
     "deny": stage_deny,
+    "cold_wasm": stage_cold_wasm,
 }
 STAGES[STAGE]()
 sys.exit(len(L.failures))
