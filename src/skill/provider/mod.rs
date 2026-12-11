@@ -342,13 +342,19 @@ pub struct SkillsProvider {
     stopped: watch::Receiver<bool>,
 }
 
-static INSTALLED: OnceLock<Weak<SkillsProvider>> = OnceLock::new();
+static INSTALLED: CapabilitySlot<Weak<SkillsProvider>> =
+    CapabilitySlot::new("skills/provider", MissingSemantics::ConsumerDecides);
+
+pub(crate) const fn global_skills_provider_slot() -> &'static dyn SlotStatus {
+    &INSTALLED
+}
 
 /// Install the Gateway process owner for paths that also run in CLI or tests.
 pub fn install(provider: &Arc<SkillsProvider>) -> Result<(), &'static str> {
     INSTALLED
-        .set(Arc::downgrade(provider))
-        .map_err(|_| "Skills provider already installed")
+        .install(Arc::downgrade(provider))
+        .then_some(())
+        .ok_or("Skills provider already installed")
 }
 
 pub(crate) fn passive_usage_roots() -> Vec<PathBuf> {
@@ -363,6 +369,69 @@ pub(crate) fn passive_usage_roots() -> Vec<PathBuf> {
 
 pub(crate) fn current() -> Option<Arc<SkillsProvider>> {
     INSTALLED.get().and_then(Weak::upgrade)
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn gateway_slot_tracks_installation_without_owning_the_provider() {
+    const CHILD: &str = "ALEPH_TEST_SKILLS_PROVIDER_SLOT";
+    if std::env::var_os(CHILD).is_none() {
+        let home = tempfile::tempdir().unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                concat!(
+                    module_path!(),
+                    "::gateway_slot_tracks_installation_without_owning_the_provider"
+                )
+                .strip_prefix(concat!(env!("CARGO_CRATE_NAME"), "::"))
+                .unwrap(),
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("HOME", home.path())
+            .env("USERPROFILE", home.path())
+            .env("ALEPH_HOME", home.path())
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("skills provider slot verified"),
+            "{stdout}{}",
+            String::from_utf8_lossy(&output.stderr),
+        );
+        return;
+    }
+
+    use crate::capability::{ALL_SLOTS, Outcome};
+
+    let slot = ALL_SLOTS
+        .iter()
+        .find(|slot| slot.id() == "skills/provider")
+        .unwrap();
+    assert_eq!(slot.missing(), MissingSemantics::ConsumerDecides);
+    assert_eq!(slot.outcome(), None);
+    assert!(current().is_none());
+    let legacy_roots = passive_usage_roots();
+    let provider = SkillsProvider::boot(
+        SkillsProviderConfig {
+            enabled: false,
+            ..Default::default()
+        },
+        PathBuf::from(std::env::var_os("ALEPH_HOME").unwrap()),
+        true,
+    )
+    .await;
+    install(&provider).unwrap();
+    assert_eq!(slot.outcome(), Some(&Outcome::Installed));
+    assert!(Arc::ptr_eq(&current().unwrap(), &provider));
+    assert_eq!(install(&provider), Err("Skills provider already installed"));
+    assert!(passive_usage_roots().is_empty());
+    provider.stop().await.unwrap();
+    drop(provider);
+    assert!(current().is_none());
+    assert_eq!(passive_usage_roots(), legacy_roots);
+    println!("skills provider slot verified");
 }
 
 impl SkillsProvider {
