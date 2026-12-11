@@ -557,7 +557,7 @@ jobs:
           export PATH="$HOME/.nsh/bin:$PATH"
           nsh test interfaces/panel --junit "$RUNNER_TEMP/panel-junit.xml"
           nsh check interfaces/panel
-          node --test interfaces/panel/web/host.test.mjs
+          node --test interfaces/panel/web/host.test.mjs interfaces/panel/modules/nebulaViewport.test.mjs
 
   desktop-shell:
     name: Desktop Shell Check (${{ matrix.os }})

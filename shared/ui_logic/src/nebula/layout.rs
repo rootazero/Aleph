@@ -82,22 +82,18 @@ impl ForceLayout {
         self.alpha += (0.0 - self.alpha) * ALPHA_DECAY;
         let mut force = vec![Vec3::zero(); self.n];
         // Repulsion (all pairs).
-        for i in 0..self.n {
-            for j in (i + 1)..self.n {
-                let (Some(&pos_i), Some(&pos_j)) = (pos.get(i), pos.get(j)) else {
-                    continue;
-                };
-                let d = pos_i.sub(&pos_j);
+        let points = &pos[..pos.len().min(force.len())];
+        for (i, pos_i) in points.iter().enumerate() {
+            let (head, rest) = force.split_at_mut(i + 1);
+            let force_i = &mut head[i];
+            for (pos_j, force_j) in points[i + 1..].iter().zip(rest) {
+                let d = pos_i.sub(pos_j);
                 let dist2 = d.dot(&d).max(1.0);
                 let f = REPULSION / dist2;
                 let dir = d.scale(1.0 / dist2.sqrt());
                 let force_delta = dir.scale(f);
-                if let Some(fi) = force.get_mut(i) {
-                    *fi = fi.add(&force_delta);
-                }
-                if let Some(fj) = force.get_mut(j) {
-                    *fj = fj.sub(&force_delta);
-                }
+                *force_i = force_i.add(&force_delta);
+                *force_j = force_j.sub(&force_delta);
             }
         }
         // Springs (edges).

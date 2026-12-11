@@ -188,19 +188,29 @@ async function sampleHoverFrames(page, canvas) {
 async function sampleIdleDraws(canvas, ms) {
   return canvas.evaluate(async (element, duration) => {
     const context = element.getContext('2d');
-    const clearRect = context.clearRect;
+    const { arc, clearRect } = context;
+    const nodeFrames = [];
+    let centers;
     let draws = 0;
     const started = performance.now();
     context.clearRect = function (...args) {
       draws += 1;
+      centers = [];
+      nodeFrames.push(centers);
       return clearRect.apply(this, args);
+    };
+    context.arc = function (...args) {
+      centers?.push(`${args[0]},${args[1]}`);
+      return arc.apply(this, args);
     };
     try {
       await new Promise((resolve) => setTimeout(resolve, duration));
-      return { elapsedMs: performance.now() - started, draws,
+      const distinctNodeFrames = new Set(nodeFrames.filter((frame) => frame.length).map((frame) => frame.join('|'))).size;
+      return { elapsedMs: performance.now() - started, draws, distinctNodeFrames,
         focused: document.hasFocus(), visibility: document.visibilityState,
         reducedMotion: matchMedia('(prefers-reduced-motion: reduce)').matches };
     } finally {
+      delete context.arc;
       delete context.clearRect;
     }
   }, ms);
@@ -266,7 +276,7 @@ async function verifyNebula(page, fixture, frames, graphRequests, vaultFrames, s
     const active = await sampleIdleDraws(canvas, 1200);
     assert.equal(active.visibility, 'visible');
     assert.ok(active.focused && !active.reducedMotion);
-    assert.ok(active.draws >= 2, 'expected recurring ambient draws on the active graph');
+    assert.ok(active.draws >= 2, `expected recurring ambient draws on the active graph: ${JSON.stringify(active)}`);
     const bounds = await canvas.boundingBox();
     assert.ok(bounds);
     const x = bounds.x + bounds.width * 0.4;
@@ -4248,6 +4258,25 @@ async function run(fixturePath) {
       name: cookie.name, httpOnly: cookie.httpOnly, secure: cookie.secure, sameSite: cookie.sameSite,
     }));
     step('paired_overview_healthy', { cookies });
+    async function replayNebula() {
+      try {
+        await verifyNebula(page, fixture, graphFrames, graphRequests, vaultFrames, step, shot);
+      } catch (error) {
+        report.graphFrames = graphFrames.map(({ request, response, bytes }) => ({
+          method: request.method, params: request.params, bytes,
+          error: response.error, returnedAddress: response.result?.node && {
+            agent_id: response.result.node.agent_id, node_id: response.result.node.id,
+          },
+        }));
+        await page.screenshot({ path: shot('nebula-failure') }).catch(() => {});
+        throw error;
+      }
+    }
+    if (fixture.nebula_only) {
+      await replayNebula();
+      report.ok = true;
+      return;
+    }
     if (dashboardFrames) {
       await verifyDashboard(page, dashboardFrames, fixture, browser, step, shot);
       // Count section-specific RPCs from the start of their dedicated checks.
@@ -4669,20 +4698,7 @@ async function run(fixturePath) {
     await page.getByText('enabled').first().waitFor({ timeout: 15000 });
     await page.screenshot({ path: shot('capabilities') });
     step('capabilities_open', { texts: (await page.locator('body').innerText()).split('\n').filter(Boolean) });
-    if (fixture.nebula) {
-      try {
-        await verifyNebula(page, fixture, graphFrames, graphRequests, vaultFrames, step, shot);
-      } catch (error) {
-        report.graphFrames = graphFrames.map(({ request, response, bytes }) => ({
-          method: request.method, params: request.params, bytes,
-          error: response.error, returnedAddress: response.result?.node && {
-            agent_id: response.result.node.agent_id, node_id: response.result.node.id,
-          },
-        }));
-        await page.screenshot({ path: shot('nebula-failure') }).catch(() => {});
-        throw error;
-      }
-    }
+    if (fixture.nebula) await replayNebula();
 
     if (fixture.memory_raw) {
       const nebula = rawCapabilityFrames.at(-1)?.response.result?.declarations.find(({ descriptor }) =>

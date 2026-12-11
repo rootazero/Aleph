@@ -10748,6 +10748,28 @@ test("Nebula keeps its graph after refresh fails and discards a late detail", as
   await app.waitFor("Retry graph", { state: "gone" });
 });
 
+test("Nebula drops a failed neighborhood when its note is closed", async () => {
+  const note = { id: "concept/first", path: "concept/first", tags: [], link_count: 0, agent_id: "main", name: "First note", category: "concept" };
+  const app = await open("./App.tsx", { width: 1280, height: 900, host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([NEBULA_TAB]),
+    "graph.query": (params) => {
+      if ((params as { focus?: unknown }).focus) throw new Error("Neighborhood unavailable");
+      return { nodes: [note], edges: [] };
+    },
+    "graph.node_detail": () => ({ node: note, content: "First body", backlinks: [] }),
+  }) } });
+  await openModuleTab(app, "Memory Nebula");
+  await app.press("label:Graph notes");
+  await app.waitFor("First note");
+  await app.press("First note");
+  await app.waitFor("First body");
+  await app.press("Show neighborhood");
+  await app.waitFor("Retry graph");
+  await app.press("Close note");
+  expect(app.texts()).not.toContain("Retry graph");
+  expect(app.texts()).toContain("1 of 1 graph notes");
+});
+
 test("Nebula discovery is not carried across connection identities", async () => {
   let declarations: unknown[] = [NEBULA_TAB];
   const note = { id: "concept/private", path: "concept/private", tags: [], link_count: 0, agent_id: "org-a", name: "Original note", category: "concept" };
