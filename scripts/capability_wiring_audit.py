@@ -27,9 +27,10 @@ a later phase). The baseline may only **shrink**: an entry whose declaration
 disappears from the tree is a stale baseline entry and fails the run, so a
 fixed seam cannot stay pinned forever.
 
-Test code, standalone fixtures and test-only module files do not count toward
-production uses. The scanner matches identifier tokens, so it flags missing
-references and leaves semantic reachability to compiler and runtime checks.
+Test code, standalone fixtures, comments and string literals do not count
+as production references. The scanner catches missing identifier references.
+Same-name identifiers, macro expansion and downstream callers require compiler
+or runtime evidence.
 
 Usage
 -----
@@ -55,13 +56,18 @@ CONSUMER_ROOTS = ("src", "crates", "desktop", "interfaces")
 # crate-internal and therefore not part of the external surface this guard
 # watches.
 DECL_RE = re.compile(
-    r"^[ \t]*pub (?:async )?(?:unsafe )?(?:fn|struct|enum|trait|const|static|type|mod)\s+"
-    r"(?P<name>[A-Za-z_][A-Za-z0-9_]*)"
+    r"^[ \t]*pub\s+(?:(?:async|unsafe)\s+)*(?:fn|struct|enum|trait|const|static|type|mod)\s+"
+    r"(?P<name>[A-Za-z_][A-Za-z0-9_]*)",
+    re.MULTILINE,
 )
 
 # Reviewed, deliberately unmounted seams. Each entry is pinned so that the
 # surface cannot grow silently; deleting the declaration fails the run.
 KNOWN_SEVERED: dict[str, str] = {
+    "src/capability/projection_host.rs:mount_with_runtime_and_events": (
+        "The Gateway UI ingress integration test and aleph-server startup tests "
+        "compose a real host through the library compiled without cfg(test)."
+    ),
     "src/capability/tool_adapters.rs:apply_terminal_config": (
         "The aleph-server binary shutdown test probes the terminal admission fence "
         "through the library compiled without cfg(test)."
@@ -69,25 +75,9 @@ KNOWN_SEVERED: dict[str, str] = {
 }
 
 
-def production_lines(path: Path) -> list[str]:
-    """Return the file's lines with every `#[cfg(test)]` region removed."""
-    text = path.read_text()
-    stripped = wiring_strip.strip_tests(text)
-    original = text.split("\n")
-    kept = stripped.split("\n")
-    out: list[str] = []
-    idx = 0
-    for line in original:
-        if idx < len(kept) and kept[idx] == line:
-            out.append(line)
-            idx += 1
-        else:
-            out.append("")
-    if idx != len(kept):
-        # Alignment failed: fall back to the stripped text so the run reports
-        # something rather than silently dropping declarations.
-        return kept
-    return out
+def production_source(path: Path) -> str:
+    source = wiring_strip.strip_tests(path.read_text(), preserve_lines=True)
+    return wiring_strip.strip_noncode(source)
 
 
 def production_files(files: list[Path]) -> list[Path]:
@@ -106,10 +96,9 @@ def declarations(files: list[Path]) -> dict[tuple[str, str], dict]:
     found: dict[tuple[str, str], dict] = {}
     for path in files:
         rel = path.relative_to(ROOT).as_posix()
-        for lineno, line in enumerate(production_lines(path), start=1):
-            match = DECL_RE.match(line)
-            if not match:
-                continue
+        source = production_source(path)
+        for match in DECL_RE.finditer(source):
+            lineno = source.count("\n", 0, match.start("name")) + 1
             found[(rel, match.group("name"))] = {
                 "file": rel,
                 "line": lineno,
@@ -122,7 +111,7 @@ def production_corpus(files: list[Path]) -> dict[str, list[tuple[str, int]]]:
     corpus: dict[str, list[tuple[str, int]]] = {}
     for path in files:
         rel = path.relative_to(ROOT).as_posix()
-        for lineno, line in enumerate(production_lines(path), start=1):
+        for lineno, line in enumerate(production_source(path).splitlines(), start=1):
             if not line:
                 continue
             for token in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", line):
