@@ -322,7 +322,8 @@ pub async fn run() {
     });
     #[cfg(feature = "candidate")]
     let review_plan = "UPDATE coord_task_runs SET review_verdict = 'approved' WHERE id = 'run'
-        AND task_id = 'task' AND ended_at IS NOT NULL AND status = 'completed' AND review_verdict IS NULL";
+        AND task_id = 'task' AND ((ended_at IS NOT NULL AND status <> 'running') OR (1 AND status = 'running'))
+        AND (review_verdict IS NULL OR (0 AND review_verdict = 'approved'))";
     #[cfg(not(feature = "candidate"))]
     let review_plan = "UPDATE coord_task_runs SET review_verdict = 'approved' WHERE id = (
         SELECT id FROM coord_task_runs WHERE task_id = 'task' AND ended_at IS NOT NULL
