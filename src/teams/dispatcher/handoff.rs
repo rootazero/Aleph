@@ -5,11 +5,11 @@
 //! context" pattern: instead of a background sensing loop, everything the
 //! member needs is gathered once, at launch, from the task DAG and team state.
 
+use crate::sync_primitives::Arc;
 use crate::tasks::coordination::acceptance::{
     lead_review_required, read_acceptance_criteria, render_acceptance_section,
 };
 use crate::tasks::coordination::{CoordTask, CoordTaskStatus, CoordTaskStore, TaskRunStatus};
-use crate::sync_primitives::Arc;
 use crate::teams::artifacts::ArtifactStore;
 use crate::teams::context::InboxContextProvider;
 use crate::teams::store::TeamStore;
@@ -87,7 +87,7 @@ fn truncate_utf8(s: &str, max: usize) -> String {
 ///
 /// Returns an empty string for a task's first attempt (no prior run records).
 /// On a retry — bounded automatic re-dispatch on `Failed`/`Timeout`
-/// ([`fail_or_retry`](super::schedule), the common case), an orphan reclaim, or a
+/// (atomic run settlement, the common case), an orphan reclaim, or a
 /// leader-driven `Failed`/`Cancelled` → `Pending` reset — it surfaces the durable
 /// hand-off that earlier attempts produced but which, until now, only the panel
 /// ever read: the per-attempt run log (`coord_task_runs`) and the structured exit
@@ -114,7 +114,7 @@ async fn build_recovery_section(coord_store: &Arc<dyn CoordTaskStore>, task: &Co
     // complete" to a member whose work was turned down is not a wording
     // quibble: it tells it to resume and reuse, when the actual instruction is
     // to change what the reviewer objected to. The verdict is written by five
-    // producers (`record_run_review` from both review tools and both RPCs) and,
+    // producers (atomic review from both tools and both RPCs) and,
     // until now, read by none.
     let rejected = runs
         .iter()
@@ -609,9 +609,7 @@ pub async fn build_handoff_context(
 mod tests {
     use super::*;
     use crate::tasks::coordination::store::SqliteCoordTaskStore;
-    use crate::tasks::coordination::{
-        CoordTaskUpdate, NewCoordTask, NewTaskExitJournal, Priority,
-    };
+    use crate::tasks::coordination::{CoordTaskUpdate, NewCoordTask, NewTaskExitJournal, Priority};
     use crate::teams::store::SqliteTeamStore;
     use crate::teams::types::{NewTeam, NewTeamMember};
     use rusqlite::Connection;

@@ -13,8 +13,10 @@ use super::SqliteCoordTaskStore;
 use crate::error::{AlephError, Result};
 use crate::tasks::coordination::{
     managed_by_dispatcher, merge_boundary_metadata_patch, merge_metadata_patch, paused_from,
-    CoordTask, CoordTaskFilter, CoordTaskStatus, CoordTaskUpdate, NewCoordTask, ScheduledClaim,
-    TaskControl, PAUSED_FROM_KEY, PAUSED_FROM_WAITING_REVIEW,
+    ClaimId, ClaimedTask, CoordTask, CoordTaskFilter, CoordTaskStatus, CoordTaskUpdate,
+    NewCoordTask, ReviewDisposition, ReviewTarget, ReviewVerdict, ScheduledClaim,
+    ScheduledRunOutcome, SettlementDisposition, TaskControl, TaskReviewDecision, TaskReviewVerdict,
+    PAUSED_FROM_KEY, PAUSED_FROM_WAITING_REVIEW,
 };
 use crate::workflow::clarify::{
     CLARIFY_DELIVERED_AT_KEY, CLARIFY_DELIVERY_PENDING_KEY, CLARIFY_META_KEY, CLARIFY_OWNER,
@@ -312,6 +314,100 @@ pub(super) enum TaskWrite<'a> {
     IfCurrent(&'a CoordTask),
     CompleteClaim(&'a CoordTask),
     Retry(&'a CoordTask),
+    Settle(&'a ClaimedTask, RunRecord),
+    Review(
+        ReviewTarget,
+        ReviewVerdict,
+        super::super::ReviewerKind,
+        Option<String>,
+    ),
+}
+
+pub(super) struct RunRecord {
+    status: super::super::TaskRunStatus,
+    summary: Option<String>,
+    error: Option<String>,
+}
+
+impl RunRecord {
+    fn close(&self, tx: &Connection, claim: &ClaimedTask, stale: bool) -> Result<bool> {
+        let status = if stale {
+            super::super::TaskRunStatus::Abandoned
+        } else {
+            self.status
+        };
+        tx.execute(
+            "UPDATE coord_task_runs SET status = ?1, ended_at = ?2, summary = ?3, error = ?4 \
+             WHERE id = ?5 AND task_id = ?6 AND status = 'running'",
+            params![
+                status.as_str(),
+                now_epoch(),
+                self.summary,
+                self.error,
+                claim.claim_id().as_str(),
+                claim.task.id
+            ],
+        )
+        .map(|rows| rows != 0)
+        .map_err(db_err)
+    }
+}
+
+pub(super) async fn settle_scheduled_run(
+    store: &SqliteCoordTaskStore,
+    claim: &ClaimedTask,
+    outcome: ScheduledRunOutcome,
+) -> Result<SettlementDisposition> {
+    let record = RunRecord {
+        status: outcome.status,
+        summary: outcome.summary,
+        error: outcome.error,
+    };
+    Ok(
+        match update_task(
+            store,
+            &claim.id,
+            outcome.update,
+            TaskWrite::Settle(claim, record),
+        )
+        .await?
+        {
+            Some(_) => SettlementDisposition::Applied,
+            None => SettlementDisposition::Stale,
+        },
+    )
+}
+
+pub(super) async fn review_task_attempt(
+    store: &SqliteCoordTaskStore,
+    target: ReviewTarget,
+    decision: TaskReviewDecision,
+) -> Result<ReviewDisposition> {
+    let (verdict, status, result) = match decision.verdict {
+        TaskReviewVerdict::Approve => (ReviewVerdict::Approved, CoordTaskStatus::Completed, None),
+        TaskReviewVerdict::Fail { replacement_result } => (
+            ReviewVerdict::Rejected,
+            CoordTaskStatus::Failed,
+            replacement_result,
+        ),
+        TaskReviewVerdict::Requeue => (ReviewVerdict::Rejected, CoordTaskStatus::Pending, None),
+    };
+    let update = CoordTaskUpdate {
+        status: Some(status),
+        result,
+        ..Default::default()
+    };
+    let id = target.task.id.clone();
+    let write = TaskWrite::Review(
+        target,
+        verdict,
+        decision.reviewer_kind,
+        decision.reviewer_id,
+    );
+    Ok(match update_task(store, &id, update, write).await? {
+        Some(_) => ReviewDisposition::Applied,
+        None => ReviewDisposition::Stale,
+    })
 }
 
 pub(super) async fn update_task(
@@ -327,29 +423,34 @@ pub(super) async fn update_task(
             .map_err(db_err)?;
         let Some(previous) = load_task(&tx, id).map_err(db_err)? else {
             return match write {
-                TaskWrite::IfCurrent(_) | TaskWrite::CompleteClaim(_) | TaskWrite::Retry(_) => {
-                    Ok(None)
-                }
+                TaskWrite::IfCurrent(_)
+                | TaskWrite::CompleteClaim(_)
+                | TaskWrite::Retry(_)
+                | TaskWrite::Settle(..)
+                | TaskWrite::Review(..) => Ok(None),
                 _ => Err(not_found_err(id)),
             };
         };
         let retry = matches!(write, TaskWrite::Retry(_));
         let boundary = matches!(write, TaskWrite::Boundary);
-        let complete_claim = matches!(write, TaskWrite::CompleteClaim(_));
-        if let TaskWrite::IfCurrent(observed)
-        | TaskWrite::CompleteClaim(observed)
-        | TaskWrite::Retry(observed) = write
-        {
+        let complete_claim = matches!(write, TaskWrite::CompleteClaim(_) | TaskWrite::Settle(..));
+        let observed = match &write {
+            TaskWrite::IfCurrent(task)
+            | TaskWrite::CompleteClaim(task)
+            | TaskWrite::Retry(task) => Some(*task),
+            TaskWrite::Settle(claim, _) => Some(&claim.task),
+            TaskWrite::Review(target, ..) => Some(&target.task),
+            _ => None,
+        };
+        if let Some(observed) = observed {
             let queue_status =
                 |status| matches!(status, CoordTaskStatus::Pending | CoordTaskStatus::Blocked);
             let status_matches = previous.status == observed.status
                 || (!retry && queue_status(previous.status) && queue_status(observed.status));
             let lock_matches = previous.locked_by == observed.locked_by
                 && previous.locked_at == observed.locked_at;
-            // The lease sweeper can unlock a still-running attempt. Its status,
-            // start timestamp, and owner must still match below.
-            let expired_run_lock = !retry
-                && observed.status == CoordTaskStatus::InProgress
+            let expired_claim_lock = !retry
+                && (observed.claim_id.is_some() || observed.status == CoordTaskStatus::InProgress)
                 && observed.locked_by.is_some()
                 && previous.locked_by.is_none()
                 && previous.locked_at.is_none();
@@ -363,7 +464,8 @@ pub(super) async fn update_task(
                 || previous.created_at != observed.created_at
                 || previous.owner != observed.owner
                 || !status_matches
-                || !(lock_matches || expired_run_lock)
+                || previous.claim_id != observed.claim_id
+                || !(lock_matches || expired_claim_lock)
                 || orphan_pause_changed
                 || previous.started_at != observed.started_at
                 || [
@@ -373,6 +475,24 @@ pub(super) async fn update_task(
                 ]
                 .iter()
                 .any(|key| previous.metadata.get(*key) != observed.metadata.get(*key))
+            {
+                if let TaskWrite::Settle(claim, record) = &write {
+                    record.close(&tx, claim, true)?;
+                    tx.commit().map_err(db_err)?;
+                }
+                return Ok(None);
+            }
+        }
+        if let TaskWrite::Settle(claim, record) = &write {
+            if !record.close(&tx, claim, false)? {
+                return Ok(None);
+            }
+        }
+
+        if let TaskWrite::Review(target, verdict, kind, reviewer_id) = &write {
+            if super::super::acceptance::require_grounding(&previous.metadata)
+                != super::super::acceptance::require_grounding(&target.task.metadata)
+                || !super::runs::apply_review(&tx, target, *verdict, *kind, reviewer_id.as_deref())?
             {
                 return Ok(None);
             }
@@ -419,8 +539,18 @@ pub(super) async fn update_task(
         let mut sets: Vec<String> = Vec::new();
         let mut values: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
         let mut idx = 1usize;
-        if retry || complete_claim {
+        let exits_claim = previous.claim_id.is_some()
+            && update.status.is_some_and(|status| {
+                status != previous.status && status != CoordTaskStatus::InProgress
+            });
+        if retry || complete_claim || exits_claim {
             sets.push("locked_by = NULL, locked_at = NULL".to_string());
+        }
+        if update
+            .status
+            .is_some_and(|status| status == CoordTaskStatus::Pending || status.is_blocked_like())
+        {
+            sets.push("claim_id = NULL".to_string());
         }
 
         if let Some(ref status) = update.status {
@@ -540,7 +670,8 @@ pub(super) async fn control_task(
         let metadata = merge_metadata_patch(&previous.metadata, json!({ PAUSED_FROM_KEY: null }));
         let metadata = serde_json::to_string(&metadata).map_err(db_err)?;
         tx.execute(
-            "UPDATE coord_tasks SET status = ?1, metadata = ?2 WHERE id = ?3",
+            "UPDATE coord_tasks SET status = ?1, metadata = ?2, \
+             claim_id = CASE WHEN ?1 = 'pending' THEN NULL ELSE claim_id END WHERE id = ?3",
             params![target.as_str(), metadata, id],
         )
         .map_err(db_err)?;
@@ -563,10 +694,20 @@ pub(super) async fn claim_scheduled_task(
     store: &SqliteCoordTaskStore,
     selected: &CoordTask,
     claim: ScheduledClaim,
-) -> Result<Option<CoordTask>> {
+) -> Result<Option<ClaimedTask>> {
+    claim_scheduled_task_at(store, selected, claim, now_epoch()).await
+}
+
+pub(super) async fn claim_scheduled_task_at(
+    store: &SqliteCoordTaskStore,
+    selected: &CoordTask,
+    claim: ScheduledClaim,
+    now: u64,
+) -> Result<Option<ClaimedTask>> {
     let Some(owner) = selected.owner.as_deref() else {
         return Ok(None);
     };
+    let claim_id = ClaimId(uuid::Uuid::new_v4().to_string());
     let (previous, task) = {
         let mut conn = store.conn.lock().await;
         let tx = conn
@@ -583,7 +724,6 @@ pub(super) async fn claim_scheduled_task(
         {
             return Ok(None);
         }
-        let now = now_epoch();
         let (target, started_at, lock_owner, metadata) = match claim {
             ScheduledClaim::Run => (CoordTaskStatus::InProgress, Some(now), owner, None),
             ScheduledClaim::Clarification => {
@@ -600,15 +740,24 @@ pub(super) async fn claim_scheduled_task(
                 )
             }
         };
+        if matches!(claim, ScheduledClaim::Run) {
+            tx.execute(
+                "INSERT INTO coord_task_runs (id, task_id, agent_id, started_at, status) \
+                 VALUES (?1, ?2, ?3, ?4, 'running')",
+                params![claim_id.as_str(), selected.id, owner, now],
+            )
+            .map_err(db_err)?;
+        }
         tx.execute(
             "UPDATE coord_tasks SET status = ?1, started_at = ?2, locked_by = ?3, \
-             locked_at = ?4, metadata = COALESCE(?5, metadata) WHERE id = ?6",
+             locked_at = ?4, metadata = COALESCE(?5, metadata), claim_id = ?6 WHERE id = ?7",
             params![
                 target.as_str(),
                 started_at,
                 lock_owner,
                 now,
                 metadata,
+                claim_id.as_str(),
                 selected.id
             ],
         )
@@ -624,7 +773,10 @@ pub(super) async fn claim_scheduled_task(
         ScheduledClaim::Clarification => "paused",
     };
     store.emit_task_topic(&task, Some(&previous), verb).await;
-    Ok(Some(task))
+    Ok(Some(ClaimedTask {
+        task,
+        claim: claim_id,
+    }))
 }
 
 pub(super) async fn list_tasks(
@@ -728,7 +880,7 @@ pub(super) fn list_tasks_at(
         SELECT
             t.id, t.team_id, t.subject, t.description, t.status, t.owner,
             t.priority, t.result, t.metadata, t.created_at, t.started_at,
-            t.completed_at, t.locked_by, t.locked_at,
+            t.completed_at, t.locked_by, t.locked_at, t.claim_id,
             COALESCE(SUM(CASE WHEN dep.status IS NOT NULL AND dep.status NOT IN ('completed', 'skipped') THEN 1 ELSE 0 END), 0) AS unresolved_parents,
             COALESCE(SUM(CASE WHEN dep.status IN ('failed', 'cancelled') THEN 1 ELSE 0 END), 0) AS dead_parents,
             -- Ordered by insertion, which IS the declared order: `create_task`
@@ -766,9 +918,9 @@ pub(super) fn list_tasks_at(
     let rows = stmt
         .query_map(params_ref.as_slice(), |row| {
             let mut task = read_task_row(row)?;
-            let unresolved: i64 = row.get(14)?;
-            let dead: i64 = row.get(15)?;
-            let dep_csv: Option<String> = row.get(16)?;
+            let unresolved: i64 = row.get("unresolved_parents")?;
+            let dead: i64 = row.get("dead_parents")?;
+            let dep_csv: Option<String> = row.get("dep_ids")?;
             task.dependencies = dep_csv
                 .map(|s| {
                     s.split(',')
