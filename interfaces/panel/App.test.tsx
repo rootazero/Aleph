@@ -6145,6 +6145,37 @@ test("Network settings show live nodes and enrollment on a narrow viewport", asy
   expect(app.shows("label:Copy join command")).toBe(false);
 });
 
+test("Network settings show saved intent and keep enrollment gated by the actual listener", async () => {
+  const initial = {
+    id: "gateway:network", kind: "resource", category: "network", label: "Gateway network access",
+    origin: "Core", aliases: ["aleph/gateway/network"], configured_enabled: false,
+    effective_enabled: false, runtime_state: "disabled", editable: true, revision: "net-1",
+  };
+  let item = initial;
+  const app = await openPanel({ host: { handlers: gateway({
+    "environments.list": () => ({ environments: [] }),
+    "capabilities.settings.list": () => ({ items: [item] }),
+    "capabilities.settings.set": () => {
+      item = { ...initial, configured_enabled: true, runtime_state: "restart_required", revision: "net-2" };
+      return { item, outcome: "restart_required" };
+    },
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Network & Cluster");
+  await app.waitFor("No cluster nodes");
+  await app.waitFor("label:Gateway network access");
+  await app.type("label:Node name", "Gateway QA");
+  expect(app.enabled("label:Enroll node")).toBe(false);
+  await app.press("label:Gateway network access");
+  await app.waitFor("Saved. Restart the Gateway to apply this change.");
+  expect(app.accessibility("label:Gateway network access")?.checked).toBe("true");
+  expect(app.shows("Core · aleph/gateway/network · restart required · Currently disabled")).toBe(true);
+  expect(app.enabled("label:Enroll node")).toBe(false);
+  expect(rpcParams(app, "capabilities.settings.set").map(({ idempotency_key, ...params }) => params)).toEqual([
+    { id: item.id, revision: "net-1", enabled: true },
+  ]);
+});
+
 test("Workspace settings safely reconcile live changes to an open draft", async () => {
   const timestamp = "2026-12-06T00:00:00Z";
   let workspace = { id: "design", name: "Design", description: "Original", icon: null as string | null,
