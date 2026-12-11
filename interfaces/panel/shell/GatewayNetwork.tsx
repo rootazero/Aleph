@@ -71,7 +71,8 @@ export function GatewayServiceConnection(props: {
   </PanelSection>;
 }
 
-export function GatewayNetwork(props: { sdk: PanelSdk; chinese: () => boolean }) {
+export function GatewayNetwork(props: { sdk: PanelSdk; chinese: () => boolean; networkAvailable?: () => boolean }) {
+  const canEnroll = () => props.networkAvailable?.() ?? true;
   const { sdk } = props;
   const nodes = signal<Environment[] | null>(null);
   const connection = signal(sdk.connection());
@@ -94,7 +95,7 @@ export function GatewayNetwork(props: { sdk: PanelSdk; chinese: () => boolean })
   const joinCommand = () => {
     const node = confirmedNode();
     const url = centerUrl();
-    if (!url || !node || refreshRequired()) return "";
+    if (!canEnroll() || !url || !node || refreshRequired()) return "";
     const base = `${url.protocol}//${url.host}${url.pathname.replace(/\/+$/, "")}`;
     return `aleph-server node --center=${quoteArgument(base, format())} --name=${quoteArgument(node.name, format())}`;
   };
@@ -186,7 +187,7 @@ export function GatewayNetwork(props: { sdk: PanelSdk; chinese: () => boolean })
 
   function enroll() {
     const nodeName = name().trim();
-    if (!nodeName || removal() !== null) return;
+    if (!canEnroll() || !nodeName || removal() !== null) return;
     void perform(false, async () => {
       const result = await sdk.invoke("cluster.enroll", { node_name: nodeName, idempotency_key: newIdempotencyKey() }) as Enrollment | null;
       if (!result?.node_id) throw new Error(tr("Gateway returned an unreadable enrollment result.", "网关返回了无法读取的登记结果。"));
@@ -248,7 +249,7 @@ export function GatewayNetwork(props: { sdk: PanelSdk; chinese: () => boolean })
         <PanelInput placeholder={tr("Node name", "节点名称")} accessibilityLabel={tr("Node name", "节点名称")} value={name()}
           disabled={pending() || refreshRequired() || removal() !== null} onChange={({ value }) => name.set(value)} onSubmit={enroll} />
         <PanelAction class="self-start" label={tr("Enroll node", "登记节点")} tone="primary"
-          disabled={pending() || refreshRequired() || removal() !== null || !name().trim()} onPress={enroll} />
+          disabled={!canEnroll() || pending() || refreshRequired() || removal() !== null || !name().trim()} onPress={enroll} />
       </>}</If>
       <If when={enrolled()}>{(enrollment) => <View class="gap-2 border-t border-border pt-3">
         <PanelHeading level={2}>{tr("Join command", "接入命令")}</PanelHeading>
