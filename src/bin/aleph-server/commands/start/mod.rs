@@ -17,6 +17,7 @@ use alephcore::cli::endpoint::{
 };
 use alephcore::executor::BuiltinToolRegistry;
 use alephcore::extension::{hooks::fire_global_observer, HookEvent};
+use alephcore::gateway::network_access::{GatewayLaunchMode, GatewayNetworkAccess};
 use alephcore::gateway::pairing_store::SqlitePairingStore;
 use alephcore::gateway::router::AgentRouter;
 use alephcore::gateway::server::{GatewayListeners, GatewayReady, GatewayRunControl};
@@ -300,7 +301,26 @@ async fn start_server_body(
     tokio::spawn(runtime_startup_warmup());
 
     let (full_config, final_bind, final_port, final_max_connections) = load_gateway_config(args)?;
-    let addr = if args.desktop_ipc_only {
+    #[cfg(unix)]
+    let private_ipc = private_ipc_dir
+        .as_ref()
+        .map(|dir| dir.path().join("gw.sock"));
+    #[cfg(windows)]
+    let private_ipc = args
+        .desktop_ipc_auto
+        .then(|| PathBuf::from(format!(r"\\.\pipe\aleph-{}", uuid::Uuid::new_v4().simple())));
+    #[cfg(not(any(unix, windows)))]
+    let private_ipc: Option<PathBuf> = None;
+    let desktop_ipc = args.desktop_ipc.as_deref().or(private_ipc.as_deref());
+    let launch = if args.desktop_ipc_only {
+        GatewayLaunchMode::DesktopIpcOnly
+    } else if args.desktop_local {
+        GatewayLaunchMode::NativeLocal
+    } else {
+        GatewayLaunchMode::Server
+    };
+    let listeners = launch.listeners(full_config.gateway.network.network_enabled, desktop_ipc)?;
+    let addr = if !listeners.has_network() {
         None
     } else {
         validate_bind_address(&final_bind, final_port, args.force).await?;
@@ -341,6 +361,8 @@ async fn start_server_body(
         Some(addr) => GatewayServer::with_config(addr, server_config),
         None => GatewayServer::with_desktop_ipc_config(server_config),
     };
+
+    let gateway_network = GatewayNetworkAccess::new(launch, listeners, server.ready.clone());
 
     // Load app config early so we can pick the session store backend
     let mut loaded_app_config = load_app_config()?;
@@ -497,6 +519,7 @@ async fn start_server_body(
         Some(sandbox_provider.clone()),
     );
     startup_resources.install_projection_host(projection_host.clone());
+    projection_host.mount_gateway_network()?;
     skills_provider
         .mount(projection_host.facade())
         .map_err(|error| error.to_string())?;
@@ -852,6 +875,7 @@ async fn start_server_body(
             ping_interval_secs: full_config.gateway.ping_interval_secs,
             idle_timeout_secs: full_config.gateway.idle_timeout_secs,
         },
+        gateway_network.clone(),
     );
 
     // Publish the vault handle (also installs the process-global used by
@@ -951,17 +975,18 @@ async fn start_server_body(
         // Bind address + port + scheme decide which URLs the QR may honestly
         // advertise. Snapshotted here (config is immutable for the process); the
         // interface IPs behind them are re-discovered per call.
-        let bind_host = full_config.gateway.host.clone();
-        let bind_port = full_config.gateway.port;
+        let bind_host = final_bind.clone();
+        let bind_port = final_port;
         let tls_enabled = full_config.gateway.tls.enabled;
-        let network_enabled = addr.is_some();
+        let network = gateway_network.clone();
         server
             .handlers_mut()
             .register("gateway.ticket.create", move |req| {
                 let mgr = mgr.clone();
                 let bind_host = bind_host.clone();
+                let network = network.clone();
                 async move {
-                    if !network_enabled {
+                    if !network.is_enabled() {
                         use alephcore::gateway::protocol::{JsonRpcResponse, SERVICE_UNAVAILABLE};
                         return JsonRpcResponse::error(
                             req.id,
@@ -1376,6 +1401,7 @@ async fn start_server_body(
             alephcore::ConfigPatcher::new(app_config.clone(), config_path, backup)
                 .with_vault(auth_bundle.auth_ctx.shared_token_mgr.clone())
                 .with_event_bus(event_bus.clone())
+                .with_gateway_network(gateway_network)
                 .with_terminal_capability_source(terminal_source.clone())
                 .with_browser_capability_source(browser_source.clone())
                 .with_mcp_provider(mcp_runtime.clone())
@@ -4249,24 +4275,6 @@ async fn start_server_body(
             None
         }
     };
-    #[cfg(unix)]
-    let private_ipc = private_ipc_dir
-        .as_ref()
-        .map(|dir| dir.path().join("gw.sock"));
-    #[cfg(windows)]
-    let private_ipc = args
-        .desktop_ipc_auto
-        .then(|| PathBuf::from(format!(r"\\.\pipe\aleph-{}", uuid::Uuid::new_v4().simple())));
-    #[cfg(not(any(unix, windows)))]
-    let private_ipc: Option<PathBuf> = None;
-    let desktop_ipc = args.desktop_ipc.as_deref().or(private_ipc.as_deref());
-    let listeners = match (args.desktop_ipc_only, desktop_ipc) {
-        (true, Some(endpoint)) => GatewayListeners::DesktopIpc(endpoint),
-        (false, Some(endpoint)) => GatewayListeners::Dual(endpoint),
-        (false, None) => GatewayListeners::Network,
-        (true, None) => return Err("IPC-only startup requires a Desktop IPC endpoint".into()),
-    };
-
     // Long-running RSS observability — single grep-friendly `[MEMORY]` line
     // every `gateway.memory_monitor_secs` seconds. `0` disables. The common
     // shutdown path emits the final "[MEMORY] reason=shutdown" line.
