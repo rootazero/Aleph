@@ -61,6 +61,10 @@ pub const DEFAULT_EXPOSE_EXCLUDES: &[(&str, &str)] = &[
         "discloses the operator's personal profile; a foreign agent gets it only when the \
          operator adds it to `expose`",
     ),
+    (
+        crate::capability::code_workers::STATUS,
+        "reports worker state for an admitted Code session turn",
+    ),
 ];
 
 /// The default exposure, DERIVED from the tables that already answer "is this
@@ -169,6 +173,12 @@ mod tests {
         assert_eq!(
             derived, pinned,
             "default_expose() drifted from the pinned list"
+        );
+        let legacy: McpFaceConfig = toml::from_str("expose = ['agent_list', 'code_worker_status']")
+            .expect("an existing Config may contain an explicit worker entry");
+        assert_eq!(
+            legacy.expose,
+            ["agent_list", crate::capability::code_workers::STATUS]
         );
     }
 
