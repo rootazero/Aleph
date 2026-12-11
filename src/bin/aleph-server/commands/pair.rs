@@ -17,8 +17,8 @@
 
 use alephcore::gateway::handlers::gateway_ticket::{pairing_urls, reachable_hosts};
 use alephcore::gateway::security::{
+    authorization::GatewayAuthorization,
     store::{OutstandingBootstrapTicket, SecurityStore, UserStatus},
-    DeviceTokenManager,
 };
 use alephcore::gateway::tls::discover_interface_ips;
 use alephcore::gateway::GatewayConfig;
@@ -61,20 +61,16 @@ pub fn handle_pair(
     let store = Arc::new(
         SecurityStore::open(&db_path).map_err(|e| format!("open {}: {e}", db_path.display()))?,
     );
-    let mgr = DeviceTokenManager::new(Arc::clone(&store));
+    let authority = GatewayAuthorization::from_local_store(Arc::clone(&store));
 
     if let Some(ticket_id) = revoke.as_deref() {
-        let (_, line) = revoke_outstanding(&store, ticket_id)?;
+        let (_, line) = revoke_outstanding(&authority, ticket_id)?;
         print!("{line}");
         return Ok(());
     }
     if list {
-        // Opportunistic hygiene, same as the RPC chokepoints — an expired row
-        // would be filtered out of the listing anyway, but pruning here keeps
-        // the table from being the one place nothing ever cleans.
-        let _ = mgr.prune_now();
-        let tickets = store
-            .list_bootstrap_tickets()
+        let tickets = authority
+            .list_pairing_tickets()
             .map_err(|e| format!("list pairing tickets: {e}"))?;
         print!("{}", render_outstanding(&tickets, current_timestamp_ms()));
         return Ok(());
@@ -118,12 +114,12 @@ pub fn handle_pair(
 
     // An unbound ticket (`--user` omitted) is the zero-config path: the paired
     // device defaults to the owner, which is what pairing your own phone means.
-    let ticket = mgr
-        .create_bootstrap_ticket(ttl_ms, user_id.as_deref())
+    let ticket = authority
+        .issue_pairing_ticket(ttl_ms, user_id.as_deref())
         .map_err(|e| format!("mint pairing ticket: {e}"))?;
 
     // Opportunistic hygiene, same as the RPC chokepoints.
-    let _ = mgr.prune_now();
+    authority.prune_pairing_credentials();
 
     let cfg = load_gateway_config(config);
     let hosts = reachable_hosts(&cfg.gateway.host, &discover_interface_ips());
@@ -215,12 +211,12 @@ fn render_outstanding(tickets: &[OutstandingBootstrapTicket], now_ms: i64) -> St
 /// an unknown id, an already-burned ticket and an already-redeemed one all cut
 /// nothing and must say so rather than reporting a success no-op.
 fn revoke_outstanding(
-    store: &SecurityStore,
+    authority: &GatewayAuthorization,
     ticket_id: &str,
 ) -> Result<(usize, String), Box<dyn Error>> {
     let cut = usize::from(
-        store
-            .revoke_bootstrap_ticket(ticket_id)
+        authority
+            .revoke_pairing_ticket(ticket_id)
             .map_err(|e| format!("revoke {ticket_id}: {e}"))?,
     );
     let line = if cut == 0 {
@@ -294,20 +290,21 @@ mod tests {
             .create_bootstrap_ticket("aleph-bt-live", 600_000, None)
             .unwrap();
 
-        let (cut, line) = revoke_outstanding(&store, &id).unwrap();
+        let authority = GatewayAuthorization::from_local_store(Arc::new(store));
+        let (cut, line) = revoke_outstanding(&authority, &id).unwrap();
         assert_eq!(cut, 1);
         assert!(line.contains('1') && line.contains(&id), "{line}");
-        assert!(store.list_bootstrap_tickets().unwrap().is_empty());
+        assert!(authority.list_pairing_tickets().unwrap().is_empty());
 
-        let (cut, line) = revoke_outstanding(&store, &id).unwrap();
+        let (cut, line) = revoke_outstanding(&authority, &id).unwrap();
         assert_eq!(cut, 0, "a second burn cut no credential");
         assert!(line.contains("not outstanding"), "{line}");
     }
 
     #[test]
     fn revoking_an_unknown_id_reports_zero_rather_than_a_success_no_op() {
-        let store = store();
-        let (cut, line) = revoke_outstanding(&store, "bt-nobody").unwrap();
+        let authority = GatewayAuthorization::from_local_store(Arc::new(store()));
+        let (cut, line) = revoke_outstanding(&authority, "bt-nobody").unwrap();
         assert_eq!(cut, 0);
         assert!(line.contains("not outstanding"), "{line}");
     }

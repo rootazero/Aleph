@@ -525,7 +525,7 @@ async fn start_server_body(
         Some(sandbox_provider.clone()),
     );
     startup_resources.install_projection_host(projection_host.clone());
-    projection_host.mount_gateway_network()?;
+    projection_host.mount_gateway_resources()?;
     skills_provider
         .mount(projection_host.facade())
         .map_err(|error| error.to_string())?;
@@ -884,9 +884,8 @@ async fn start_server_body(
     // vault consumers outside the request path).
     server.set_shared_token_manager(auth_bundle.auth_ctx.shared_token_mgr.clone());
 
-    // Device-token manager for bootstrap-ticket / per-device-token auth.
-    // Wired early so the `connect` handshake and `gateway.ticket.create` can
-    // use it as soon as handlers are installed.
+    // Install the device manager and its security store before credential RPCs
+    // and network ingress capture the authority.
     let device_token_mgr = Arc::new(alephcore::gateway::security::DeviceTokenManager::new(
         auth_bundle.security_store.clone(),
     ));
@@ -931,169 +930,8 @@ async fn start_server_body(
         }
     };
 
-    // Gateway-token RPCs: read the shared token (display / QR) and rotate it
-    // (revoke all authorized remotes). Authorized-only — the WS login wall
-    // refuses every non-`connect` method to an unauthorized caller. Both
-    // resolve the token via `SharedTokenManager::global()` (installed above).
-    server
-        .handlers_mut()
-        .register("gateway.token.current", |req| async move {
-            alephcore::gateway::handlers::gateway_token::handle_token_current(req).await
-        });
-    {
-        let rotate_bus = event_bus.clone();
-        let rotate_devices = device_token_mgr.clone();
-        let rotate_connections = server.connections.clone();
-        server
-            .handlers_mut()
-            .register("gateway.token.rotate", move |req| {
-                let bus = rotate_bus.clone();
-                let devices = rotate_devices.clone();
-                let conns = rotate_connections.clone();
-                let kick_bus = bus.clone();
-                async move {
-                    let resp = alephcore::gateway::handlers::gateway_token::handle_token_rotate(
-                        req,
-                        Some(devices),
-                        conns,
-                        kick_bus,
-                    )
-                    .await;
-                    // Only broadcast when rotation succeeded — don't kick sessions on failure.
-                    if resp.error.is_none() {
-                        let _ = bus.publish_frame(
-                            &alephcore::gateway::events::GatewayEventFrame::TokenRotated,
-                        );
-                    }
-                    resp
-                }
-            });
-    }
+    server.register_gateway_authorization(gateway_network.clone())?;
 
-    // Bootstrap ticket RPC: generate a short-lived, single-use ticket that a
-    // remote Panel can exchange for a per-device token. Authorized-only.
-    {
-        let mgr = device_token_mgr.clone();
-        // Bind address + port + scheme decide which URLs the QR may honestly
-        // advertise. Snapshotted here (config is immutable for the process); the
-        // interface IPs behind them are re-discovered per call.
-        let bind_host = final_bind.clone();
-        let bind_port = final_port;
-        let tls_enabled = full_config.gateway.tls.enabled;
-        let network = gateway_network.clone();
-        server
-            .handlers_mut()
-            .register("gateway.ticket.create", move |req| {
-                let mgr = mgr.clone();
-                let bind_host = bind_host.clone();
-                let network = network.clone();
-                async move {
-                    if !network.is_enabled() {
-                        use alephcore::gateway::protocol::{JsonRpcResponse, SERVICE_UNAVAILABLE};
-                        return JsonRpcResponse::error(
-                            req.id,
-                            SERVICE_UNAVAILABLE,
-                            "Enable the Gateway network listener to create a pairing ticket",
-                        );
-                    }
-                    let ctx = Arc::new(
-                        alephcore::gateway::handlers::gateway_ticket::TicketHandlerContext {
-                            device_token_mgr: mgr,
-                            bind_host: network
-                                .bound_address()
-                                .map_or(bind_host, |addr| addr.ip().to_string()),
-                            port: network
-                                .bound_address()
-                                .map_or(bind_port, |addr| addr.port()),
-                            tls_enabled,
-                        },
-                    );
-                    alephcore::gateway::handlers::gateway_ticket::handle_ticket_create(req, ctx)
-                        .await
-                }
-            });
-    }
-
-    // The other two thirds of a bootstrap ticket's lifecycle: enumerate the
-    // outstanding ones and cancel one by its non-secret id. Authorized-only via
-    // the `gateway.` admin prefix, same as `ticket.create`. Neither needs the
-    // bind host — no URL is built — so they take the manager directly rather
-    // than a context with three fields they would never read.
-    {
-        let list_mgr = device_token_mgr.clone();
-        server
-            .handlers_mut()
-            .register("gateway.ticket.list", move |req| {
-                let mgr = list_mgr.clone();
-                async move {
-                    alephcore::gateway::handlers::gateway_ticket::handle_ticket_list(req, mgr).await
-                }
-            });
-        let revoke_mgr = device_token_mgr.clone();
-        server
-            .handlers_mut()
-            .register("gateway.ticket.revoke", move |req| {
-                let mgr = revoke_mgr.clone();
-                async move {
-                    alephcore::gateway::handlers::gateway_ticket::handle_ticket_revoke(req, mgr)
-                        .await
-                }
-            });
-    }
-
-    // Paired-device management RPCs: list / revoke remote Panel devices paired
-    // via the bootstrap-ticket flow. Authorized-only (login wall). Scope-guarded
-    // to `device_type = "panel"` so they never touch cluster nodes.
-    //
-    // Both handlers now own the full revoke+kick pipeline internally (see
-    // `revoke_device_and_kick` in `gateway_devices.rs`), so this registration
-    // only has to build the context; the connection map and event bus are
-    // just two more fields on it, alongside the same store `users.update`'s
-    // deactivation path is wired with below.
-    {
-        let list_mgr = device_token_mgr.clone();
-        let list_presence = server.presence.clone();
-        let list_conns = server.connections.clone();
-        let list_bus = event_bus.clone();
-        server
-            .handlers_mut()
-            .register("gateway.devices.list", move |req| {
-                let ctx = Arc::new(
-                    alephcore::gateway::handlers::gateway_devices::DevicesHandlerContext {
-                        device_token_mgr: list_mgr.clone(),
-                        presence: list_presence.clone(),
-                        connections: list_conns.clone(),
-                        event_bus: list_bus.clone(),
-                    },
-                );
-                async move {
-                    alephcore::gateway::handlers::gateway_devices::handle_devices_list(req, ctx)
-                        .await
-                }
-            });
-    }
-    {
-        let revoke_mgr = device_token_mgr.clone();
-        let revoke_bus = event_bus.clone();
-        let revoke_conns = server.connections.clone();
-        let revoke_presence = server.presence.clone();
-        server
-            .handlers_mut()
-            .register("gateway.devices.revoke", move |req| {
-                let ctx = Arc::new(
-                    alephcore::gateway::handlers::gateway_devices::DevicesHandlerContext {
-                        device_token_mgr: revoke_mgr.clone(),
-                        presence: revoke_presence.clone(),
-                        connections: revoke_conns.clone(),
-                        event_bus: revoke_bus.clone(),
-                    },
-                );
-                async move {
-                    alephcore::gateway::handlers::gateway_devices::handle_devices_revoke(req, ctx)
-                        .await
-                }
-            });
-    }
     // Channel pairing store — one Arc shared by `users.update`'s deactivation
     // path (just below), the `channel.pairing.*` RPC handlers and the
     // `InboundMessageRouter` (both far below). It is constructed here rather
@@ -1193,9 +1031,6 @@ async fn start_server_body(
             alephcore::gateway::handlers::spend::handle_query,
         );
     }
-    // Wire the security store so the WS node connect/disconnect paths can
-    // stamp enrolled-node last_seen_at (offline fleet view honesty).
-    server.set_security_store(auth_bundle.security_store.clone());
     // Wire the session store so the WS event-delivery loop can resolve
     // session ownership for the owner-scoped event filter (P1 data
     // isolation, spec §5.4 — `event_visibility::EventVisibilityIndex`).
@@ -2279,38 +2114,11 @@ async fn start_server_body(
     // can reject mismatched bearers with 401 before they reach the
     // per-agent busy-lock or upstream LLM.
     //
-    // ⚠️ KNOWN GAP — the trade-off recorded here until 2026-08-29 read "token
-    // rotation requires a server restart — acceptable trade-off for
-    // single-user self-hosted deployments", and it stated only the harmless
-    // half. Being a snapshot has TWO directions, and the one that was never
-    // written down is the expensive one:
-    //   · the operator's NEW token 401s on `/v1/*` until restart (the half the
-    //     old note described — annoying, reads as "the OpenAI API broke");
-    //   · the LEAKED OLD token keeps running full agent turns through
-    //     `ExecutionAdapter` on `/v1/chat/completions` until restart — i.e.
-    //     `gateway.token.rotate`, which `handlers/gateway_token.rs` and
-    //     `SECURITY.md` both describe without qualification as the "revoke all
-    // Snapshot removed: `OpenAiApiState::api_token` is now a closure that
-    // reads `SharedTokenManager::get_current_token()` at request time, so a
-    // `gateway.token.rotate` immediately revokes the previous bearer for
-    // `/v1/*` routes (previously the snapshot was taken at boot and the
-    // rotated-out token remained valid indefinitely). The `openai_api_token`
-    // field on `GatewayServer` is kept around only as a debug-time sanity
-    // check; the auth path does not read it.
-    tracing::debug!(
-        current_token_present = auth_bundle
-            .auth_ctx
-            .shared_token_mgr
-            .get_current_token()
-            .is_some(),
-        "OpenAI compat routes now read bearer from SharedTokenManager closure"
-    );
-
-    // Spec C: mount /v1/admin IPC router for CLI subcommands routed via
-    // LockOrIpc when this server holds the singleton lock. Bearer auth is
-    // enforced by the existing OpenAI-compat handler upstream.
+    // The OpenAI-compatible API reads the current Gateway credential on each request.
+    // The local admin router uses the same vault and security store.
     {
         let admin_state = alephcore::gateway::admin_api::AdminApiState {
+            authorization: server.authorization().clone(),
             shared_token: auth_bundle.auth_ctx.shared_token_mgr.clone(),
             agent_manager: agent_manager.clone(),
             session_store: session_store.clone(),

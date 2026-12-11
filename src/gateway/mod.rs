@@ -76,6 +76,43 @@ pub mod config;
 pub mod execution_engine;
 pub mod health_prober;
 pub mod network_access;
+
+pub(crate) fn resource_registration(
+    id: crate::capability::descriptor::CapabilityId,
+    schema: &serde_json::Value,
+) -> crate::capability::provider_registry::ProviderRegistration {
+    use crate::capability::descriptor::{
+        CapabilityDescriptor, CapabilityKind, CapabilityRevision, SchemaRef,
+    };
+    use crate::capability::ownership::{LifetimeScope, OwnerRef};
+    use crate::capability::provider::{
+        ProviderHandle, ProviderId, ProviderLifecycle, ProviderTransport,
+    };
+    use crate::capability::provider_registry::ProviderRegistration;
+
+    let provider_id = format!("{}/{}", id.namespace, id.name);
+    ProviderRegistration::new(
+        CapabilityDescriptor {
+            id,
+            kind: CapabilityKind::Resource,
+            schema: SchemaRef {
+                version: 1,
+                fingerprint: channel_registry::binding::canonical_schema_fingerprint(schema),
+            },
+            revision: CapabilityRevision(0),
+            lifetime: LifetimeScope::Runtime,
+            owner: OwnerRef::Runtime,
+            visibility: Default::default(),
+            facets: Default::default(),
+            services: Vec::new(),
+            metadata: Default::default(),
+        },
+        ProviderHandle::new(ProviderLifecycle::ready(
+            ProviderId::new(provider_id).expect("static Gateway resource provider id"),
+            ProviderTransport::InProcess,
+        )),
+    )
+}
 pub mod session_manager;
 pub mod session_model_pin;
 pub mod session_projector;

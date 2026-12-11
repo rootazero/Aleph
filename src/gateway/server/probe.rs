@@ -97,6 +97,7 @@ mod tests {
             require_idempotency_key: false,
             shared_token_mgr: None,
             device_token_mgr: None,
+            authorization: Default::default(),
             security_store: None,
             middleware_chain: MiddlewareChain::new(handlers, rate_limiter),
             origin_policy: Arc::new(crate::gateway::origin_policy::OriginPolicy::loopback_only()),

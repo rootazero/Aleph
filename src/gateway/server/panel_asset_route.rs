@@ -18,123 +18,81 @@ use crate::gateway::panel_project_context::{PanelCallerContext, PanelProjectSele
 use crate::gateway::rate_limiter::{
     RateLimitConfig, RateLimitKey, RateLimitScope, RateLimiter, WindowConfig,
 };
-use crate::gateway::security::SharedTokenManager;
 use crate::gateway::trusted_proxy::resolve_client;
 use crate::sync_primitives::Arc;
 
-use crate::gateway::handlers::connect::resolve_connection_identity;
 use crate::gateway::openai_api::auth::extract_bearer_token;
-use crate::gateway::security::{DeviceTokenManager, SecurityStore};
-use crate::gateway::server::connection::auth::wall_admits;
-use crate::gateway::trusted_proxy::ResolvedClient;
-
-/// Fields are private: request values cannot manufacture an authenticated caller.
-#[derive(Debug, PartialEq, Eq)]
-pub(super) struct PanelHttpAuthContext {
-    user: String,
-    role: &'static str,
-    device_id: Option<String>,
-    verified_user: Option<String>,
-}
-
-impl PanelHttpAuthContext {
-    #[cfg(test)]
-    pub(super) fn user(&self) -> &str {
-        &self.user
-    }
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub(super) enum PanelHttpAuthError {
-    MissingCredential,
-    InvalidCredential,
-    Walled,
-}
+use crate::gateway::security::authorization::{
+    GatewayAuthorization, PanelHttpAuthError, PanelHttpIdentity,
+};
 
 /// Require a live credential on every HTTP request, including loopback.
-/// Bootstrap exchange and credential-less WebSocket compatibility are not HTTP grants.
-pub(super) fn authenticate(
-    headers: &HeaderMap,
-    client: ResolvedClient,
-    device_tokens: &DeviceTokenManager,
-    store: &SecurityStore,
-    validate_shared: &dyn Fn(&str) -> bool,
-) -> Result<PanelHttpAuthContext, PanelHttpAuthError> {
+fn bearer_credential(headers: &HeaderMap) -> Result<&str, PanelHttpAuthError> {
     let mut values = headers.get_all(header::AUTHORIZATION).iter();
     let value = values.next().ok_or(PanelHttpAuthError::MissingCredential)?;
     if values.next().is_some() {
         return Err(PanelHttpAuthError::InvalidCredential);
     }
-    let token = value
+    value
         .to_str()
         .ok()
         .and_then(extract_bearer_token)
         .filter(|token| !token.chars().any(char::is_whitespace))
-        .ok_or(PanelHttpAuthError::InvalidCredential)?;
+        .ok_or(PanelHttpAuthError::InvalidCredential)
+}
 
-    let device_id = match device_tokens.validate_device_token(token) {
-        Ok(Some(row)) => Some(row.device_id),
-        Ok(None) if validate_shared(token) => None,
-        _ => return Err(PanelHttpAuthError::InvalidCredential),
-    };
-    let (user, role) = resolve_connection_identity(client.local, device_id.as_deref(), store);
-    if !wall_admits(Some(role), "") {
-        return Err(PanelHttpAuthError::Walled);
-    }
-    let user = user.ok_or(PanelHttpAuthError::Walled)?;
-    let verified_user = match device_id.as_deref() {
-        Some(id) => store
-            .get_device(id)
-            .map_err(|_| PanelHttpAuthError::Walled)?
-            .and_then(|device| device.user_id)
-            .filter(|bound| bound == &user),
-        None => None,
-    };
-    Ok(PanelHttpAuthContext {
-        user,
-        role,
-        device_id,
-        verified_user,
-    })
+#[cfg(test)]
+pub(super) fn authenticate(
+    headers: &HeaderMap,
+    client: crate::gateway::trusted_proxy::ResolvedClient,
+    devices: &crate::gateway::security::DeviceTokenManager,
+    store: &crate::gateway::security::SecurityStore,
+    accepts_shared: &dyn Fn(&str) -> bool,
+) -> Result<PanelHttpIdentity, PanelHttpAuthError> {
+    GatewayAuthorization::resolve_panel_http_identity(
+        bearer_credential(headers)?,
+        client.local,
+        devices,
+        store,
+        accepts_shared,
+    )
 }
 
 // These handles are ingress dependencies, never a second publication registry.
 type ManagerReader = dyn Fn() -> Option<Arc<ExtensionManager>> + Send + Sync;
-type SharedValidator = dyn Fn(&str) -> bool + Send + Sync;
+pub(super) type CredentialResolver =
+    dyn Fn(&str, bool) -> Result<PanelHttpIdentity, PanelHttpAuthError> + Send + Sync;
 
 pub(super) struct PanelAssetRouteState {
-    device_tokens: Arc<DeviceTokenManager>,
+    resolve_credential: Arc<CredentialResolver>,
     origin_policy: Arc<OriginPolicy>,
     trusted_proxy_enabled: bool,
     trusted_proxy_ips: Vec<IpAddr>,
     allow_insecure_remote: bool,
     tls_enabled: bool,
     manager: Arc<ManagerReader>,
-    validate_shared: Arc<SharedValidator>,
     rate_limiter: RateLimiter,
     panel_projects: Option<Arc<PanelProjectSelector>>,
 }
 
 impl PanelAssetRouteState {
     pub(super) fn new(
-        device_tokens: Arc<DeviceTokenManager>,
+        resolve_credential: Arc<CredentialResolver>,
         origin_policy: Arc<OriginPolicy>,
         trusted_proxy_enabled: bool,
         trusted_proxy_ips: Vec<IpAddr>,
         allow_insecure_remote: bool,
         tls_enabled: bool,
         manager: Arc<ManagerReader>,
-        validate_shared: Arc<SharedValidator>,
     ) -> Self {
         Self {
-            device_tokens,
+            resolve_credential,
             origin_policy,
             trusted_proxy_enabled,
             trusted_proxy_ips,
             allow_insecure_remote,
             tls_enabled,
             manager,
-            validate_shared,
             panel_projects: None,
             rate_limiter: RateLimiter::new(RateLimitConfig {
                 // Authentication and byte reads cannot consume RPC budgets.
@@ -149,7 +107,7 @@ impl PanelAssetRouteState {
         }
     }
 
-    fn asset(&self, caller: PanelHttpAuthContext, uri: &Uri) -> Option<(PublishedPanelAsset, u64)> {
+    fn asset(&self, caller: PanelHttpIdentity, uri: &Uri) -> Option<(PublishedPanelAsset, u64)> {
         // Match the raw URI, not a percent-decoded client path or filesystem path.
         if uri.query().is_some() || uri.path().contains('%') {
             return None;
@@ -190,7 +148,7 @@ impl PanelAssetRouteState {
 }
 
 pub(super) fn production_state(
-    device_tokens: Arc<DeviceTokenManager>,
+    authorization: GatewayAuthorization,
     origin_policy: Arc<OriginPolicy>,
     trusted_proxy_enabled: bool,
     trusted_proxy_ips: Vec<IpAddr>,
@@ -199,14 +157,13 @@ pub(super) fn production_state(
     panel_projects: Option<Arc<PanelProjectSelector>>,
 ) -> Arc<PanelAssetRouteState> {
     let mut state = PanelAssetRouteState::new(
-        device_tokens,
+        Arc::new(move |token, local| authorization.panel_http_identity(token, local)),
         origin_policy,
         trusted_proxy_enabled,
         trusted_proxy_ips,
         allow_insecure_remote,
         tls_enabled,
         Arc::new(|| crate::extension::try_extension_manager().cloned()),
-        Arc::new(SharedTokenManager::global_validate),
     );
     state.panel_projects = panel_projects;
     Arc::new(state)
@@ -283,13 +240,9 @@ async fn serve_asset(
     {
         return denied();
     }
-    let caller = match authenticate(
-        &headers,
-        client,
-        &state.device_tokens,
-        state.device_tokens.store(),
-        state.validate_shared.as_ref(),
-    ) {
+    let caller = match bearer_credential(&headers)
+        .and_then(|token| (state.resolve_credential)(token, client.local))
+    {
         Ok(caller) => caller,
         Err(_) => return denied(),
     };

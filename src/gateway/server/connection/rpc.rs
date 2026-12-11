@@ -14,7 +14,7 @@ use tracing::{debug, warn};
 
 use super::dispatch::{self, CallerSnapshot, DispatchPeer};
 use crate::gateway::handlers::graph::note_mutation_partition_allowed;
-use crate::gateway::idempotency::{AcquireResult, IdempotencyGuard};
+use crate::gateway::idempotency::{AcquireResult, IdempotencyGuard, IdempotencySlot};
 use crate::gateway::lane::{ChannelClass, Lane, LaneManager};
 use crate::gateway::middleware::MiddlewareChain;
 use crate::gateway::protocol::{
@@ -175,6 +175,73 @@ pub(super) fn prepare(
 }
 
 impl RpcExecutor {
+    async fn dispatch(
+        &self,
+        text: &str,
+        req: &JsonRpcRequest,
+        peer: &DispatchPeer,
+        start: &CallerSnapshot,
+    ) -> String {
+        // Only bound v1 transports schedule this control separately. It
+        // still runs the same live authority and middleware checks.
+        if (req.method == VOICE_TURN_CANCEL_METHOD && peer.is_voice_bound())
+            || (is_capture_control(&req.method) && peer.is_desktop_voice_bound())
+        {
+            return dispatch::dispatch_for_peer(text, &self.middleware, peer, req, start, None)
+                .await;
+        }
+        match self.lanes.acquire(&req.method, self.class).await {
+            // Identity is read again after the permit, not inferred from the request.
+            Ok(permit) => {
+                dispatch::dispatch_for_peer(text, &self.middleware, peer, req, start, Some(permit))
+                    .await
+            }
+            Err(_) => serde_json::to_string(&JsonRpcResponse::error(
+                req.id.clone(),
+                INTERNAL_ERROR,
+                "Service congested, try again later",
+            ))
+            .unwrap_or_default(),
+        }
+    }
+
+    async fn execute_rotation(
+        &self,
+        text: &str,
+        req: &JsonRpcRequest,
+        peer: &DispatchPeer,
+        start: &CallerSnapshot,
+        slot: Option<IdempotencySlot>,
+    ) -> String {
+        let executor = self.clone();
+        let (text, request, peer, start) =
+            (text.to_owned(), req.clone(), peer.clone(), start.clone());
+        // Rotation can close the socket that requested it. Keep its completion
+        // and replay slot in the same task so a disconnect cannot release the key early.
+        let task = tokio::spawn(async move {
+            let response = executor.dispatch(&text, &request, &peer, &start).await;
+            if let Some(slot) = slot {
+                if let Ok(parsed) = serde_json::from_str::<JsonRpcResponse>(&response) {
+                    if parsed.is_success() {
+                        if let Some(result) = parsed.result {
+                            slot.complete(result);
+                        }
+                    }
+                }
+            }
+            response
+        });
+        match task.await {
+            Ok(response) => response,
+            Err(error) => serde_json::to_string(&JsonRpcResponse::error(
+                req.id.clone(),
+                INTERNAL_ERROR,
+                format!("Gateway token rotation task failed: {error}"),
+            ))
+            .unwrap_or_default(),
+        }
+    }
+
     pub(super) async fn execute(
         &self,
         text: &str,
@@ -183,43 +250,18 @@ impl RpcExecutor {
         peer: &DispatchPeer,
         start: &CallerSnapshot,
     ) -> String {
-        let dispatch = || async {
-            // Only bound v1 transports schedule this control separately. It
-            // still runs the same live authority and middleware checks.
-            if (req.method == VOICE_TURN_CANCEL_METHOD && peer.is_voice_bound())
-                || (is_capture_control(&req.method) && peer.is_desktop_voice_bound())
-            {
-                return dispatch::dispatch_for_peer(text, &self.middleware, peer, req, start, None)
-                    .await;
-            }
-            match self.lanes.acquire(&req.method, self.class).await {
-                // Identity is read again after the permit, not inferred from the request.
-                Ok(permit) => {
-                    dispatch::dispatch_for_peer(
-                        text,
-                        &self.middleware,
-                        peer,
-                        req,
-                        start,
-                        Some(permit),
-                    )
-                    .await
-                }
-                Err(_) => serde_json::to_string(&JsonRpcResponse::error(
-                    req.id.clone(),
-                    INTERNAL_ERROR,
-                    "Service congested, try again later",
-                ))
-                .unwrap_or_default(),
-            }
-        };
+        let rotation = req.method == "gateway.token.rotate";
         // Selection re-applies a process-local assignment even if the same key
         // was used before an intervening switch.
         let Some(key) = plan.key.filter(|_| {
             plan.lane.needs_idempotency()
                 && req.method != aleph_protocol::panel::PANEL_PROJECT_SELECT_METHOD
         }) else {
-            return dispatch().await;
+            return if rotation {
+                self.execute_rotation(text, req, peer, start, None).await
+            } else {
+                self.dispatch(text, req, peer, start).await
+            };
         };
         if plan.roster_fingerprint.is_some()
             && dispatch::revalidate_peer(peer, &req.method, start)
@@ -246,8 +288,13 @@ impl RpcExecutor {
                 ))
                 .unwrap_or_default();
             }
+            AcquireResult::Proceed(slot) if rotation => {
+                return self
+                    .execute_rotation(text, req, peer, start, Some(slot))
+                    .await;
+            }
             AcquireResult::Proceed(slot) => {
-                let response = dispatch().await;
+                let response = self.dispatch(text, req, peer, start).await;
                 if let Ok(mut parsed) = serde_json::from_str::<JsonRpcResponse>(&response) {
                     if let Some(operation) = &plan.note_mutation {
                         let applied_partial = parsed

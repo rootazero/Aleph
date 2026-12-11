@@ -1023,6 +1023,7 @@ pub struct ConnectionContext {
     /// paths to stamp the enrolled device's `last_seen_at` so the offline
     /// view in `environments.list` stays honest. `None` in probe/legacy
     /// wiring — stamping is then skipped.
+    authorization: crate::gateway::security::authorization::GatewayAuthorization,
     security_store: Option<Arc<SecurityStore>>,
     /// Device-token manager for bootstrap-ticket / per-device-token auth.
     device_token_mgr: Option<Arc<crate::gateway::security::DeviceTokenManager>>,
@@ -1089,6 +1090,7 @@ impl ConnectionContext {
             ping_interval_secs: state.ping_interval_secs,
             idle_timeout_secs: state.idle_timeout_secs,
             require_idempotency_key: state.require_idempotency_key,
+            authorization: state.authorization.clone(),
             security_store: state.security_store.clone(),
             device_token_mgr: state.device_token_mgr.clone(),
             client_ip,
@@ -1560,33 +1562,16 @@ pub async fn handle_connection(
                                                         .and_then(|p| p.get("device_name"))
                                                         .and_then(|v| v.as_str());
 
-                                                    let auth_outcome = if let Some(mgr) = ctx.device_token_mgr.as_ref() {
-                                                        crate::gateway::handlers::connect::resolve_connect_auth(
-                                                            ctx.client_is_local,
-                                                            presented_token,
+                                                    let auth_outcome = ctx.authorization.connect(
+                                                        ctx.client_is_local,
+                                                        crate::gateway::security::authorization::HandshakeCredentials {
+                                                            shared_token: presented_token,
                                                             device_token,
                                                             bootstrap_ticket,
                                                             device_id,
                                                             device_name,
-                                                            crate::gateway::security::SharedTokenManager::global_validate,
-                                                            mgr,
-                                                        )
-                                                    } else {
-                                                        // Device-token manager not wired: fall back to
-                                                        // the legacy shared-token-only behavior for
-                                                        // credential-less connects ONLY. An explicit
-                                                        // device_token / bootstrap_ticket cannot be
-                                                        // validated here, so it fails closed.
-                                                        auth::connect_auth_without_device_manager(
-                                                            device_token,
-                                                            bootstrap_ticket,
-                                                            || crate::gateway::handlers::connect::connect_authorized(
-                                                                ctx.client_is_local,
-                                                                presented_token,
-                                                                crate::gateway::security::SharedTokenManager::global_validate,
-                                                            ),
-                                                        )
-                                                    };
+                                                        },
+                                                    );
 
                                                     // Credential verdict only — "did this connection
                                                     // present something valid". The *role* it maps to
@@ -1670,10 +1655,11 @@ pub async fn handle_connection(
                                                     let (authorized, resolved_user, resolved_role, verified_user, token_id) =
                                                         if conns.contains_key(&conn_id) {
                                                             let (fresh_ok, fresh_credential) =
-                                                                auth::revalidate_connect_credential(
+                                                                ctx.authorization.revalidate_connect(
                                                                     &auth_outcome,
                                                                     req.params.as_ref(),
-                                                                    ctx.device_token_mgr.as_deref(),
+                                                                    presented_token,
+                                                                    ctx.client_is_local,
                                                                 );
                                                             let authorized = authorized && fresh_ok;
                                                             let (u, r, v) = auth::finalize_handshake_identity(
