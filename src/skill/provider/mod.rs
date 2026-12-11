@@ -30,6 +30,7 @@ use crate::capability::descriptor::{
 };
 use crate::capability::facade::{Reference, ResolveError, Zahir};
 use crate::capability::ownership::{LifetimeScope, OwnerRef};
+use crate::capability::{CapabilitySlot, MissingSemantics, SlotStatus};
 use crate::capability::provider::{
     ProviderCallError, ProviderHandle, ProviderId, ProviderLifecycle, ProviderLifecycleError,
     ProviderState, ProviderTransport,

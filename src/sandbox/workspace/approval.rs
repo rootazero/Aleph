@@ -6,7 +6,6 @@ use crate::sandbox::capabilities::SandboxCapabilities;
 use crate::sandbox::exec_approval::ApprovalAction;
 use crate::sandbox::exec_approval::denial_ledger::DenialReason;
 use crate::sandbox::exec_approval::gate::{ApprovalGate, ApprovalOutcome};
-use crate::sandbox::exec_approval::ApprovalAction;
 use crate::sandbox::{SandboxCommand, SandboxError};
 use crate::session::{call_log::emit_for_ambient_call, events};
 
