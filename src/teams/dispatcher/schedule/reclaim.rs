@@ -244,7 +244,7 @@ impl TeamDispatcher {
         };
         if let Err(e) = self
             .coord_store
-            .stamp_abandoned_run_summary(&task.id, &summary)
+            .stamp_abandoned_run_summary(task, &summary)
             .await
         {
             tracing::warn!(task_id = %task.id, error = %e,
@@ -357,7 +357,13 @@ impl TeamDispatcher {
     /// live row is always covered. The startup `dispatch_once` gives a free
     /// boot-time full sweep while the set is empty.
     pub(super) async fn abandon_orphaned_runs(self: &Arc<Self>) {
-        let live: Vec<String> = self.running.lock().await.keys().cloned().collect();
+        let live: Vec<String> = self
+            .running
+            .lock()
+            .await
+            .values()
+            .map(|(_, id)| id.as_str().to_owned())
+            .collect();
         match self.coord_store.abandon_orphaned_runs(&live).await {
             Ok(0) => {}
             Ok(n) => {
@@ -372,71 +378,41 @@ impl TeamDispatcher {
         }
     }
 
-    /// Stop the member runs of tasks that went terminal while still running.
-    ///
-    /// `workflow(action='cancel')` and `team_task_control(action='cancel')`
-    /// write `Cancelled` on the task row — and that is all they could do: the
-    /// run is a live agent loop owned by the execution engine, which neither
-    /// tool holds. So a cancelled step kept burning tokens (and tool calls) for
-    /// up to `task_timeout_secs`, on some deployments 24 hours, while the panel
-    /// showed it cancelled.
-    ///
-    /// Deliberately a **janitor here**, not an `ExecutionAdapter` injected into
-    /// the two cancel tools. There are already two cancel faces and the panel
-    /// RPCs make more; wiring each one to the engine means the third and fourth
-    /// silently miss it. The dispatcher is the one place that knows which runs
-    /// are actually in flight (`self.running`), so it is the one place the
-    /// answer can be complete. Mechanical throughout (R10): "the task is
-    /// terminal but its run is live" is a structural fact, not a judgement.
-    ///
-    /// Fail-soft on a store error: a run is only stopped on a **positive**
-    /// reading of a terminal status, never on an unreadable one. A benign race
-    /// exists at the tail of a healthy run (status written Completed, entry not
-    /// yet evicted from `self.running`) — by then the engine run has already
-    /// deregistered, so `cancel_session` finds nothing and returns `Ok(None)`.
+    /// Stop an exact member attempt after its task becomes terminal or is replaced.
     pub(super) async fn cancel_runs_of_terminal_tasks(self: &Arc<Self>) {
-        let running: Vec<(String, String)> = self
+        use crate::gateway::execution_engine::ExecutionError;
+        let running: Vec<_> = self
             .running
             .lock()
             .await
             .iter()
-            .map(|(id, owner)| (id.clone(), owner.clone()))
+            .map(|(id, (_, claim))| (id.clone(), claim.clone()))
             .collect();
-
-        for (task_id, owner) in running {
-            // `is_terminal`, not `is_settled`: an `Unsatisfiable` row is a
-            // dependency corpse, and a task that is actually running cannot be
-            // one — widening the predicate here would only add a way to be
-            // wrong.
-            let terminal = match self.coord_store.get_task(&task_id).await {
-                Ok(Some(t)) => t.status.is_terminal(),
-                // The row is gone entirely — nothing this run can still land on.
+        for (task_id, claim) in running {
+            let should_stop = match self.coord_store.get_task(&task_id).await {
+                Ok(Some(task)) => {
+                    task.status.is_terminal() || task.claim_id.as_ref() != Some(&claim)
+                }
                 Ok(None) => true,
-                Err(e) => {
-                    tracing::warn!(task_id = %task_id, error = %e, "dispatcher: cancel sweep get_task failed; leaving the run alone");
+                Err(error) => {
+                    tracing::warn!(%task_id, %error, "dispatcher: cancel sweep could not read task");
                     continue;
                 }
             };
-            if !terminal {
-                continue;
-            }
-            let session_key = crate::routing::session_key::SessionKey::task(
-                &owner,
-                crate::teams::run_mode::TEAM_TASK_TASK_TYPE,
-                &task_id,
-            );
-            match self
-                .context
-                .execution_adapter()
-                .cancel_session(&session_key)
-                .await
-            {
-                Ok(Some(run_id)) => {
-                    tracing::info!(task_id = %task_id, run_id = %run_id, "dispatcher: task went terminal mid-run; cancelled its member run");
-                }
-                Ok(None) => {}
-                Err(e) => {
-                    tracing::warn!(task_id = %task_id, error = %e, "dispatcher: could not cancel the member run of a terminal task");
+            if should_stop {
+                match self
+                    .context
+                    .execution_adapter()
+                    .cancel(claim.as_str())
+                    .await
+                {
+                    Ok(()) => {
+                        tracing::info!(%task_id, run_id = %claim.as_str(), "dispatcher: cancelled member run")
+                    }
+                    Err(ExecutionError::RunNotFound(_)) => {}
+                    Err(error) => {
+                        tracing::warn!(%task_id, %error, "dispatcher: could not cancel member run")
+                    }
                 }
             }
         }

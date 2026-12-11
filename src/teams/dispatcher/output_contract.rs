@@ -193,6 +193,7 @@ mod tests {
             completed_at: None,
             locked_by: None,
             locked_at: None,
+            claim_id: None,
         }
     }
 

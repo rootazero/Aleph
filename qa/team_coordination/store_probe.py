@@ -13,12 +13,13 @@ import tempfile
 
 
 HERE = Path(__file__).resolve().parent
-CASES = ("lost_keys", "stale_outcomes", "stale_retries")
+PASS2_CASES = ("lost_keys", "stale_outcomes", "stale_retries")
+PASS3_CASES = ("stale_settlements", "stale_unlocks", "stale_reviews")
 
 
 def build_probe(workspace, source, side, offline):
     shutil.copyfile(source / "Cargo.lock", workspace / "Cargo.lock")
-    features = ["--features", "candidate"] if side == "candidate" else []
+    features = ["--features", "candidate,store-experiment" if side == "candidate" else "store-experiment"]
     cargo = ["cargo", "--offline"] if offline else ["cargo"]
     env = dict(os.environ, ALEPH_PROBE_SOURCE=str(source), CARGO_TARGET_DIR=str(workspace / "target"))
     subprocess.run([*cargo, "test", "-j", "1", "--lib", *features], cwd=workspace, env=env, check=True)
@@ -31,13 +32,17 @@ def build_probe(workspace, source, side, offline):
 
 
 def summarize(runs):
-    summary = {key: sum(run[key] for run in runs) for key in (*CASES, "cases_each")}
-    for key in ("edit_ns", "settlement_ns"):
+    summary = {key: sum(run[key] for run in runs)
+               for key in (*PASS2_CASES, *PASS3_CASES, "same_second", "cases_each")}
+    summary["query_plans"] = runs[0]["query_plans"]
+    for key in ("edit_ns", "claim_ns", "settlement_ns", "review_ns"):
         samples = sorted(sample for run in runs for sample in run[key])
         summary[key] = {
             "n": len(samples),
             "p50": statistics.median(samples),
             "p95": samples[math.ceil(len(samples) * 0.95) - 1],
+            "p50_by_run": [statistics.median(run[key]) for run in runs],
+            "failures": 0,  # A failed operation aborts the run before it returns any timings.
         }
     return summary
 
@@ -64,15 +69,17 @@ def main():
                 raw = subprocess.check_output([str(binaries[side])], text=True)
                 (args.output / f"{side}-{index + 1}.json").write_text(raw, encoding="utf-8")
                 runs[side].append(json.loads(raw))
-        boundaries = subprocess.check_output([str(binaries["candidate"]), "--boundaries"], text=True)
-        (args.output / "candidate-boundaries.json").write_text(boundaries, encoding="utf-8")
     summary = {side: summarize(samples) for side, samples in runs.items()}
     encoded = json.dumps(summary, indent=2) + "\n"
     (args.output / "summary.json").write_text(encoded, encoding="utf-8")
     print(encoded, end="")
-    for key in CASES:
-        if summary["baseline"][key] != summary["baseline"]["cases_each"] or summary["candidate"][key] != 0:
+    for key in (*PASS2_CASES, *PASS3_CASES):
+        expected_baseline = summary["baseline"]["cases_each"] if key in PASS3_CASES else 0
+        if summary["baseline"][key] != expected_baseline or summary["candidate"][key] != 0:
             raise SystemExit(f"Unexpected result for {key}; see {args.output / 'summary.json'}")
+    for results in summary.values():
+        if results["same_second"] != results["cases_each"]:
+            raise SystemExit("A stale-claim sample did not exercise equal timestamps")
 
 
 if __name__ == "__main__":

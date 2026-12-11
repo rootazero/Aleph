@@ -188,6 +188,7 @@ pub(super) fn migrate(conn: &Connection) -> crate::error::Result<()> {
     // next boot self-heal whatever the previous one left behind.
     add_column_if_missing(conn, "coord_tasks", "locked_by", "TEXT")?;
     add_column_if_missing(conn, "coord_tasks", "locked_at", "INTEGER")?;
+    add_column_if_missing(conn, "coord_tasks", "claim_id", "TEXT")?;
 
     // --- Per-attempt run history (additive) ---
     // Captures each dispatcher claim so the panel drawer can show what

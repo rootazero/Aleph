@@ -25,7 +25,7 @@ pub(super) async fn acquire_lock(
     let affected = conn
         .execute(
             "UPDATE coord_tasks SET locked_by = ?1, locked_at = ?2 \
-             WHERE id = ?3 AND locked_by IS NULL",
+             WHERE id = ?3 AND locked_by IS NULL AND claim_id IS NULL",
             params![agent_id, now, task_id],
         )
         .map_err(db_err)?;
@@ -37,7 +37,8 @@ pub(super) async fn acquire_lock(
         // domain rejections instead of one opaque failure.
         let holder: Option<String> = conn
             .query_row(
-                "SELECT locked_by FROM coord_tasks WHERE id = ?1",
+                "SELECT COALESCE(locked_by, CASE WHEN claim_id IS NOT NULL THEN owner END)
+                 FROM coord_tasks WHERE id = ?1",
                 params![task_id],
                 |row| row.get(0),
             )
@@ -63,7 +64,7 @@ pub(super) async fn release_lock(
     let affected = conn
         .execute(
             "UPDATE coord_tasks SET locked_by = NULL, locked_at = NULL \
-             WHERE id = ?1 AND locked_by = ?2",
+             WHERE id = ?1 AND locked_by = ?2 AND claim_id IS NULL",
             params![task_id, agent_id],
         )
         .map_err(db_err)?;
