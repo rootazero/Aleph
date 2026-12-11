@@ -55,7 +55,7 @@ fn open_sync(root: &Path, input: &Path) -> std::io::Result<(PathBuf, std::fs::Fi
                 parent.as_raw_fd(),
                 name.as_ptr(),
                 flags,
-                0o600 as libc::mode_t,
+                0o600 as libc::c_uint,
             )
         };
         if fd < 0 {
