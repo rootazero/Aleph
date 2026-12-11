@@ -99,10 +99,8 @@ fn truncate_utf8(s: &str, max: usize) -> String {
 /// mechanical retry ceiling (R7/R10); *how* to recover stays the model's call,
 /// expressed through this injected context.
 async fn build_recovery_section(coord_store: &Arc<dyn CoordTaskStore>, task: &CoordTask) -> String {
-    // `build_handoff_context` runs before `start_task_run`, so every row here
-    // belongs to an *earlier* attempt — the current claim is not yet recorded.
     let runs = coord_store
-        .list_task_runs(&task.id)
+        .list_prior_task_runs(task)
         .await
         .unwrap_or_default();
     if runs.is_empty() {
@@ -113,9 +111,7 @@ async fn build_recovery_section(coord_store: &Arc<dyn CoordTaskStore>, task: &Co
     // A rejected run DID complete — a reviewer sent it back. Saying "did not
     // complete" to a member whose work was turned down is not a wording
     // quibble: it tells it to resume and reuse, when the actual instruction is
-    // to change what the reviewer objected to. The verdict is written by five
-    // producers (atomic review from both tools and both RPCs) and,
-    // until now, read by none.
+    // to change what the reviewer objected to.
     let rejected = runs
         .iter()
         .any(|r| r.review_verdict == Some(crate::tasks::coordination::ReviewVerdict::Rejected));
@@ -155,10 +151,8 @@ async fn build_recovery_section(coord_store: &Arc<dyn CoordTaskStore>, task: &Co
             (Some(err), None) => truncate_utf8(err, MAX_SECTION_BYTES),
             (None, Some(sum)) => truncate_utf8(sum, MAX_SECTION_BYTES),
             (None, None) => match run.status {
-                // A run still marked Running here never reached `finish_task_run`
-                // — the process died mid-task and was reclaimed. Abandoned is
-                // the same fate after the run-row janitor closed it (it
-                // normally carries an error string; this arm is defense).
+                // Old running attempts can still be visible before orphan recovery.
+                // Abandoned attempts normally carry an error string.
                 TaskRunStatus::Running | TaskRunStatus::Abandoned => {
                     "interrupted before a clean exit".to_string()
                 }
@@ -609,7 +603,10 @@ pub async fn build_handoff_context(
 mod tests {
     use super::*;
     use crate::tasks::coordination::store::SqliteCoordTaskStore;
-    use crate::tasks::coordination::{CoordTaskUpdate, NewCoordTask, NewTaskExitJournal, Priority};
+    use crate::tasks::coordination::{
+        CoordTaskUpdate, NewCoordTask, NewTaskExitJournal, Priority, ScheduledClaim,
+        ScheduledRunOutcome, SettlementDisposition,
+    };
     use crate::teams::store::SqliteTeamStore;
     use crate::teams::types::{NewTeam, NewTeamMember};
     use rusqlite::Connection;
@@ -956,10 +953,15 @@ mod tests {
         let cs = coord_store().await;
         let ts = team_store().await;
         let task = cs.create_task(plain_task("Fresh task")).await.unwrap();
+        let claim = cs
+            .claim_scheduled_task(&task, ScheduledClaim::Run)
+            .await
+            .unwrap()
+            .unwrap();
 
-        let ctx = build_handoff_context(&cs, &ts, None, None, &task).await;
-        // A first-pass task with no run history / comments is byte-identical to
-        // the legacy envelope — neither additive section appears.
+        let ctx = build_handoff_context(&cs, &ts, None, None, &claim).await;
+        // The current attempt is visible in run history and excluded from recovery.
+        assert_eq!(cs.list_task_runs(&task.id).await.unwrap().len(), 1);
         assert!(!ctx.contains("## Recovery Context"));
         assert!(!ctx.contains("## Notes"));
     }
@@ -973,17 +975,24 @@ mod tests {
             .await
             .unwrap();
 
-        // Simulate a failed first attempt: a finished run + an exit journal the
-        // prior self wrote via the task_exit_journal tool.
-        let run_id = cs.start_task_run(&task.id, "worker").await.unwrap();
-        cs.finish_task_run(
-            &run_id,
-            TaskRunStatus::Failed,
-            None,
-            Some("panic: index out of bounds in lexer".into()),
-        )
-        .await
-        .unwrap();
+        let first = cs
+            .claim_scheduled_task(&task, ScheduledClaim::Run)
+            .await
+            .unwrap()
+            .unwrap();
+        let outcome = ScheduledRunOutcome {
+            status: TaskRunStatus::Failed,
+            summary: None,
+            error: Some("panic: index out of bounds in lexer".into()),
+            update: CoordTaskUpdate {
+                status: Some(CoordTaskStatus::Pending),
+                ..Default::default()
+            },
+        };
+        assert_eq!(
+            cs.settle_scheduled_run(&first, outcome).await.unwrap(),
+            SettlementDisposition::Applied
+        );
         cs.upsert_task_journal(NewTaskExitJournal {
             task_id: task.id.clone(),
             agent_id: "worker".into(),
@@ -996,9 +1005,17 @@ mod tests {
         .await
         .unwrap();
 
-        let ctx = build_handoff_context(&cs, &ts, None, None, &task).await;
+        let pending = cs.get_task(&task.id).await.unwrap().unwrap();
+        let second = cs
+            .claim_scheduled_task(&pending, ScheduledClaim::Run)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(cs.list_prior_task_runs(&first).await.unwrap().is_empty());
+        let ctx = build_handoff_context(&cs, &ts, None, None, &second).await;
         assert!(ctx.contains("## Recovery Context"));
         assert!(ctx.contains("This is attempt 2"));
+        assert!(!ctx.contains("interrupted before a clean exit"));
         assert!(ctx.contains("panic: index out of bounds"));
         assert!(ctx.contains("Rewrote the tokenizer"));
         assert!(ctx.contains("src/parser/lexer.rs"));
