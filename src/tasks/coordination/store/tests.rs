@@ -250,6 +250,63 @@ fn completed_outcome(status: CoordTaskStatus) -> crate::tasks::coordination::Sch
 }
 
 #[tokio::test]
+async fn run_history_records_each_claim_outcome_and_summary() {
+    use crate::tasks::coordination::{ScheduledRunOutcome, SettlementDisposition, TaskRunStatus};
+
+    let store = setup_store().await;
+    let mut task = new_attempt_task(&store).await;
+    let now = now_epoch();
+    for (status, error, next_owner) in [
+        (TaskRunStatus::Failed, "backend timeout", Some("agent-b")),
+        (TaskRunStatus::Timeout, "slow tool", None),
+    ] {
+        let claim = crud::claim_scheduled_task_at(&store, &task, ScheduledClaim::Run, now)
+            .await
+            .unwrap()
+            .unwrap();
+        let outcome = ScheduledRunOutcome {
+            status,
+            summary: None,
+            error: Some(error.into()),
+            update: CoordTaskUpdate {
+                status: Some(CoordTaskStatus::Pending),
+                owner: next_owner.map(String::from),
+                ..Default::default()
+            },
+        };
+        assert_eq!(
+            store.settle_scheduled_run(&claim, outcome).await.unwrap(),
+            SettlementDisposition::Applied
+        );
+        task = store.get_task(&task.id).await.unwrap().unwrap();
+    }
+    let last = crud::claim_scheduled_task_at(&store, &task, ScheduledClaim::Run, now)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        store
+            .settle_scheduled_run(&last, completed_outcome(CoordTaskStatus::Completed))
+            .await
+            .unwrap(),
+        SettlementDisposition::Applied
+    );
+
+    let runs = store.list_task_runs(&task.id).await.unwrap();
+    assert_eq!(runs.len(), 3);
+    assert!(runs.iter().all(|run| run.ended_at.is_some()));
+    assert_eq!(runs[0].status, TaskRunStatus::Failed);
+    assert_eq!(runs[0].error.as_deref(), Some("backend timeout"));
+    assert_eq!(runs[0].agent_id, "worker");
+    assert_eq!(runs[1].status, TaskRunStatus::Timeout);
+    assert_eq!(runs[1].error.as_deref(), Some("slow tool"));
+    assert_eq!(runs[1].agent_id, "agent-b");
+    assert_eq!(runs[2].id, last.claim_id().as_str());
+    assert_eq!(runs[2].status, TaskRunStatus::Completed);
+    assert_eq!(runs[2].summary.as_deref(), Some("output"));
+}
+
+#[tokio::test]
 async fn successor_claim_survives_same_second_stale_settlement_and_cleanup() {
     use crate::gateway::event_bus::GatewayEventBus;
     use crate::tasks::coordination::{SettlementDisposition, TaskRunStatus};
