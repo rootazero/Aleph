@@ -1,30 +1,9 @@
 //! R10 checks the Harness production source inventory, its line ceiling, and
 //! references to concrete backends. The standalone tests also run in CI.
 //!
-//! The inventory below caps this directory and holds the
-//! line count with a ratchet ([`CEILING`]), not a fixed floor. It defines the
-//! measurement precisely: *lines from the start of each file up to its first
-//! `#[cfg(test)]`* — inline tests do not count, and `tests/` (where this file
-//! lives) is outside the budget entirely.
-//!
-//! Two things were missing, and together they let the budget drift unnoticed:
-//!
-//! 1. The one automated check that existed (`scripts/graph-audit.mjs`, check
-//!    `redline-r10`) counted only the **file count** — the single number that
-//!    has been exactly 12 since the rule was written and therefore can never
-//!    move. It never counted lines. It also needs a generated knowledge-graph
-//!    artifact to run, and is wired into no gate.
-//! 2. The line count was being measured by hand, and the obvious reading of
-//!    "up to the first `#[cfg(test)]`" is **wrong** — see [`budgeted_lines`].
-//!    It cut `agent.rs` at line 215 (a `#[cfg(test)]` on a test-only accessor
-//!    sitting in the middle of a production `impl`) and threw away the 846
-//!    lines after it. That is the entire gap between the recorded status —
-//!    "2026-07-04: 5077 lines, 177 over ceiling" — and reality: the harness was ~1100
-//!    lines over, not 177.
-//!
-//! A redline whose status line is computed by hand, from an ambiguous rule, is
-//! decoration. This test pins the measurement in code and runs it inside the
-//! gate everyone already runs (`cargo test -p alephcore --lib`).
+//! Every line in the inventoried sources counts, including test module
+//! declarations. Test implementations live under `tests/`, outside the budget.
+//! The full-file count prevents a test attribute from hiding production code.
 //!
 //! ## The ratchet IS the redline (2026-07-15)
 //!
@@ -826,28 +805,12 @@ const BUDGETED: [&str; 15] = [
 /// Stage 5 removes concrete backend references from protected input handling.
 /// Model usage reuses the typed accumulator and adds the settled attempt facts.
 /// With prompt measurement reused across Think phases, the combined surface is 5077 lines.
-const CEILING: usize = 5758;
+/// 2026-12-11 — Include the local and companion control adapters. Move inline
+/// tests to `tests/` so the line and backend checks read complete source files.
+const CEILING: usize = 5784;
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-}
-
-/// Production lines: everything before the file's inline test module.
-///
-/// The cut must be the **top-level** (column-0) `#[cfg(test)]` — the one that
-/// opens `mod tests`. Matching *any* `#[cfg(test)]`, including an indented one,
-/// is the bug that hid the overrun for months: `agent.rs` carries a `#[cfg(test)]`
-/// on a 4-line test-only accessor at line 215 of 1060, and cutting there
-/// silently excluded **846 lines of production harness code** — the whole file
-/// past that point. It reported the harness as 177 lines over budget when it was
-/// really ~1100 over.
-///
-/// A file with no inline test module (as `agent.rs` now is — its tests moved to
-/// `tests/agent.rs` in `448ce1c03`) counts whole.
-fn budgeted_lines(body: &str) -> usize {
-    body.lines()
-        .position(|l| l.starts_with("#[cfg(test)]"))
-        .unwrap_or(body.lines().count())
 }
 
 /// Recursively discover production Rust sources outside the test tree.
@@ -908,7 +871,7 @@ fn the_harness_line_budget_does_not_grow() {
     for rel in BUDGETED {
         let body = std::fs::read_to_string(root.join(rel))
             .unwrap_or_else(|e| panic!("cannot read {rel}: {e}"));
-        let n = budgeted_lines(&body);
+        let n = body.lines().count();
         per_file.push((rel, n));
         total += n;
     }
@@ -934,7 +897,6 @@ fn backend_mentions(body: &str) -> usize {
         "crate::extension",
     ];
     body.lines()
-        .take(budgeted_lines(body))
         .filter(|line| !line.trim_start().starts_with("//"))
         .map(|line| {
             BACKENDS

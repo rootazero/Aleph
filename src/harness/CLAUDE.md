@@ -4,4 +4,4 @@
 
 ## 生产清单与行数预算 / Production inventory and line budget
 
-文件名单、行数计法和依赖检查由预算测试定义。若需要扩大上限，在变更说明中回答上面的三个问题。 / The budget tests define the file set, line count and dependency checks. Explain any increase by answering the three questions above. [Budget tests / 预算测试](tests/budget.rs)
+预算测试读取完整生产源文件，测试实现放在 `tests/`。若需要扩大上限，在变更说明中回答上面的三个问题。 / The budget tests read complete production source files. Test implementations live under `tests/`. Explain any increase by answering the three questions above. [Budget tests / 预算测试](tests/budget.rs)
