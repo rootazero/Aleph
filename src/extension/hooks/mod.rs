@@ -43,7 +43,7 @@
 //!     return Err("Tool blocked by hook");
 //! }
 //!
-//! // Observer-kind hooks (parallel, fire-and-forget):
+//! // Observer-kind hooks (awaited in parallel):
 //! executor.execute_observers(HookEvent::AfterToolCall, &ctx).await;
 //! ```
 
@@ -61,6 +61,9 @@ pub mod producer_census;
 mod registry;
 mod session_facts;
 mod user_settings;
+
+#[cfg(test)]
+mod dispatch_bench;
 
 pub(crate) use cc_tool_aliases::{cc_spellings, normalize_cc_tool_entry, scoped_tool_head};
 pub use consent::{
@@ -748,9 +751,8 @@ async fn fire_observer(
 /// Fire an observer hook against the process-global extension manager.
 ///
 /// For fire-sites that do not already hold a per-run [`HookExecutor`] — gateway
-/// lifecycle, channel I/O, provider calls. Best-effort and fire-and-forget: a
-/// silent no-op when the manager is unregistered or carries no hooks, so hot
-/// paths can call it unconditionally.
+/// lifecycle, channel I/O, provider calls. Awaits best-effort observer execution.
+/// It is a silent no-op when the manager is unregistered or carries no hooks.
 pub async fn fire_global_observer(
     event: crate::extension::HookEvent,
     session_id: &str,

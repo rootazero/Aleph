@@ -10,10 +10,11 @@
 //!
 //! `HookEvent::<Variant>` inside the argument list of a call to a hook
 //! DISPATCHER, in a file outside `src/extension/`. The dispatcher set is
-//! derived as well: the executor's two dispatch methods, closed over "a fn
-//! that takes a `HookEvent` parameter and calls a dispatcher" — which is how
-//! `fire_global_observer` and `fire_compaction_hook` get in without being
-//! named here. A variant merely NAMED in production code is not fired: a
+//! derived for each phase: the observer or interceptor dispatch method and
+//! the combined phase method, closed over functions that take a `HookEvent`
+//! parameter and call a dispatcher. This recognizes `fire_global_observer`
+//! and `fire_compaction_hook` without listing their names here. A variant merely
+//! NAMED in production code is not fired: a
 //! gate read (`has_hooks_for(HookEvent::Stop)`) or a fallback value
 //! (`unwrap_or(HookEvent::BeforeToolCall)`) both exist today, and a census
 //! that counted any mention stays green with `Stop`'s two real fire lines
@@ -29,7 +30,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
-#[cfg(test)]
 use crate::extension::types::HookEvent;
 use crate::utils::source_scan::{
     code_keeping_literals, code_text, production_prefix, production_text, rust_sources_under_root,
@@ -37,7 +37,7 @@ use crate::utils::source_scan::{
 
 /// The executor's own dispatch methods: every fire path ends in one of them.
 /// Checked against `executor.rs` below, so a rename is red, not silent.
-const DISPATCH_SEEDS: [&str; 2] = ["execute_observers", "execute_interceptors"];
+const DISPATCH_SEEDS: [&str; 3] = ["execute_observers", "execute_interceptors", "execute_phase"];
 
 const fn is_ident(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
@@ -67,6 +67,26 @@ pub struct ProducerReport {
     pub files_scanned: usize,
     pub dispatchers: BTreeSet<String>,
     pub producers: BTreeMap<String, Vec<String>>,
+    pub observer_producers: BTreeMap<String, Vec<String>>,
+    pub interceptor_producers: BTreeMap<String, Vec<String>>,
+}
+
+impl ProducerReport {
+    pub fn missing_phases(&self, event: &str, supports_interceptor: bool) -> Vec<&'static str> {
+        let mut missing = Vec::new();
+        if self.observer_producers.get(event).is_none_or(Vec::is_empty) {
+            missing.push("observer");
+        }
+        if supports_interceptor
+            && self
+                .interceptor_producers
+                .get(event)
+                .is_none_or(Vec::is_empty)
+        {
+            missing.push("interceptor");
+        }
+        missing
+    }
 }
 
 /// Byte offsets of `word` in `code` where neither neighbour is an identifier
@@ -184,14 +204,14 @@ fn fns(code: &str) -> Vec<(&str, &str, &str)> {
 
 /// The seeds, closed over "takes a `HookEvent` parameter and calls a
 /// dispatcher" until nothing new joins.
-fn dispatchers(corpus: &[(String, String)]) -> BTreeSet<String> {
+fn dispatchers(corpus: &[(String, String)], seed: &str) -> BTreeSet<String> {
     let candidates: Vec<(String, String)> = corpus
         .iter()
         .flat_map(|(_, code)| fns(code))
         .filter(|(_, params, _)| !word_at(params, "HookEvent").is_empty())
         .map(|(name, _, body)| (name.to_string(), body.to_string()))
         .collect();
-    let mut set: BTreeSet<String> = DISPATCH_SEEDS.iter().map(ToString::to_string).collect();
+    let mut set = BTreeSet::from([seed.to_owned(), "execute_phase".to_owned()]);
     loop {
         let grown: Vec<String> = candidates
             .iter()
@@ -366,18 +386,28 @@ fn derive_hook_producers(
     if !code.iter().any(|(_, text)| !text.trim().is_empty()) {
         return Err(fail("empty production corpus".into()));
     }
-    let set = dispatchers(&code);
-    let producers = inventory
-        .variants
-        .iter()
-        .map(|v| (v.clone(), producers_of(v, &set, &code)))
-        .collect();
+    let observer = dispatchers(&code, DISPATCH_SEEDS[0]);
+    let interceptor = dispatchers(&code, DISPATCH_SEEDS[1]);
+    let dispatchers = observer.union(&interceptor).cloned().collect();
+    let mut producers = BTreeMap::new();
+    let mut observer_producers = BTreeMap::new();
+    let mut interceptor_producers = BTreeMap::new();
+    for event in &inventory.variants {
+        let observations = producers_of(event, &observer, &code);
+        let interceptions = producers_of(event, &interceptor, &code);
+        let union: BTreeSet<_> = observations.iter().chain(&interceptions).cloned().collect();
+        producers.insert(event.clone(), union.into_iter().collect());
+        observer_producers.insert(event.clone(), observations);
+        interceptor_producers.insert(event.clone(), interceptions);
+    }
     Ok(ProducerReport {
         root: root.to_path_buf(),
         inventory,
         files_scanned: code.len(),
-        dispatchers: set,
+        dispatchers,
         producers,
+        observer_producers,
+        interceptor_producers,
     })
 }
 
@@ -441,10 +471,25 @@ pub fn scan_hook_fixture(root: &Path, authority: &Path) -> Result<ProducerReport
 }
 
 pub fn scan_production_hook_producers() -> Result<ProducerReport, GuardError> {
-    scan_hook_fixture(
+    let report = scan_hook_fixture(
         Path::new(env!("CARGO_MANIFEST_DIR")),
         Path::new("crates/aleph-slot-api/src/hooks.rs"),
-    )
+    )?;
+    let mut silent = Vec::new();
+    for event in HookEvent::ALL {
+        let variant = format!("{event:?}");
+        for phase in report.missing_phases(&variant, event.supports_interceptor()) {
+            silent.push(format!("{variant}/{phase}"));
+        }
+    }
+    if !silent.is_empty() {
+        return Err(GuardError(format!(
+            "declared HookEvent phases with no dispatch outside src/extension/: {silent:?} \
+             (dispatchers: {:?})",
+            report.dispatchers
+        )));
+    }
+    Ok(report)
 }
 
 #[cfg(test)]
@@ -459,20 +504,7 @@ fn production_report() -> ProducerReport {
 #[cfg(test)]
 #[test]
 fn every_hook_event_has_a_producer_outside_src_extension() {
-    let report = production_report();
-    let dispatchers = &report.dispatchers;
-    let mut silent = Vec::new();
-    for event in HookEvent::ALL {
-        let variant = format!("{event:?}");
-        if report.producers[&variant].is_empty() {
-            silent.push(variant);
-        }
-    }
-    assert!(
-        silent.is_empty(),
-        "declared hook events with no dispatch outside src/extension/: {silent:?} \
-         (dispatchers: {dispatchers:?})"
-    );
+    scan_production_hook_producers().expect("production hook coverage");
 }
 
 #[cfg(test)]
@@ -557,9 +589,8 @@ fn the_dispatcher_derivation_sees_its_seeds_and_the_wrappers_they_reach() {
     for seed in DISPATCH_SEEDS {
         assert!(defined.contains(&seed), "no `fn {seed}` in executor.rs");
     }
-    let set = dispatchers(&corpus);
-    assert!(
-        set.contains("fire_global_observer"),
-        "derived dispatchers: {set:?}"
-    );
+    let observers = dispatchers(&corpus, DISPATCH_SEEDS[0]);
+    let interceptors = dispatchers(&corpus, DISPATCH_SEEDS[1]);
+    assert!(observers.contains("fire_global_observer"));
+    assert!(!interceptors.contains("fire_global_observer"));
 }

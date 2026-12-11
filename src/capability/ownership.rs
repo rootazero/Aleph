@@ -692,6 +692,41 @@ impl OwnershipTree {
         Self::source_binding(&inner, token).map(|binding| binding.generation)
     }
 
+    /// Live generation of this exact registration incarnation.
+    pub(crate) fn registration_generation(
+        &self,
+        token: &RegistrationToken,
+    ) -> Option<OwnerGeneration> {
+        let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        Self::source_binding(&inner, token).map(|binding| binding.generation)
+    }
+
+    /// Commit admission against the exact registration under the tree lock.
+    /// The callback only captures local data. Handler execution happens outside.
+    pub(crate) fn with_current_registration<R>(
+        &self,
+        token: &RegistrationToken,
+        generation: OwnerGeneration,
+        commit: impl FnOnce() -> R,
+    ) -> Option<R> {
+        let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let binding = Self::source_binding(&inner, token)?;
+        (binding.generation == generation).then(commit)
+    }
+
+    /// Revoke a source-owned registration without revoking a replacement binding.
+    pub(crate) fn revoke_registration(&self, token: &RegistrationToken) -> BoundRevoke {
+        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        if inner.revoked.contains(&token.capability) {
+            return BoundRevoke::AlreadyRevoked;
+        }
+        if Self::source_binding(&inner, token).is_none() {
+            return BoundRevoke::NotBound;
+        }
+        Self::revoke_locked(&mut inner, &token.capability);
+        BoundRevoke::Revoked
+    }
+
     fn source_binding<'a>(
         inner: &'a OwnershipInner,
         token: &RegistrationToken,

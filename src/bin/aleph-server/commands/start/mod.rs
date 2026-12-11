@@ -117,7 +117,7 @@ impl<'a> StartedGateway<'a> {
         private_ipc: Option<DesktopIpcEndpoint>,
         config: &FullGatewayConfig,
         announce: impl FnOnce(SocketAddr, &str),
-        observe: impl AsyncFnOnce(HookEvent, Vec<(&'static str, String)>),
+        observe: impl AsyncFnOnce(Vec<(&'static str, String)>),
     ) -> Option<Self> {
         let ready = ready.await.ok()?;
         let addr = ready.addr();
@@ -137,20 +137,17 @@ impl<'a> StartedGateway<'a> {
             tracing::warn!(%error, "failed to write IPC endpoint discovery file");
             None
         });
-        observe(
-            HookEvent::GatewayStart,
-            vec![
-                ("GATEWAY_VERSION", env!("ALEPH_VERSION").to_string()),
-                ("GATEWAY_BIND", addr.ip().to_string()),
-                ("GATEWAY_PORT", addr.port().to_string()),
-                ("GATEWAY_PID", std::process::id().to_string()),
-            ],
-        )
+        observe(vec![
+            ("GATEWAY_VERSION", env!("ALEPH_VERSION").to_string()),
+            ("GATEWAY_BIND", addr.ip().to_string()),
+            ("GATEWAY_PORT", addr.port().to_string()),
+            ("GATEWAY_PID", std::process::id().to_string()),
+        ])
         .await;
         Some(Self { publication })
     }
 
-    async fn observe_stop(self, observe: impl AsyncFnOnce(HookEvent, Vec<(&'static str, String)>)) {
+    async fn observe_stop(self, observe: impl AsyncFnOnce(Vec<(&'static str, String)>)) {
         if let Some((dir, published)) = self.publication {
             // The CLI holds the singleton lock through publication and teardown.
             if let Err(error) = remove_endpoint_if_matches(dir, &published) {
@@ -161,13 +158,10 @@ impl<'a> StartedGateway<'a> {
                 );
             }
         }
-        observe(
-            HookEvent::GatewayStop,
-            vec![
-                ("GATEWAY_VERSION", env!("ALEPH_VERSION").to_string()),
-                ("GATEWAY_PID", std::process::id().to_string()),
-            ],
-        )
+        observe(vec![
+            ("GATEWAY_VERSION", env!("ALEPH_VERSION").to_string()),
+            ("GATEWAY_PID", std::process::id().to_string()),
+        ])
         .await;
     }
 }
@@ -4272,7 +4266,7 @@ async fn start_server_body(
                     announce_gateway_startup(addr, endpoint_url, &full_config);
                 }
             },
-            async |event, env| fire_global_observer(event, "gateway", env).await,
+            async |env| fire_global_observer(HookEvent::GatewayStart, "gateway", env).await,
         ),
     );
     let quiesce_producers = async {
@@ -4341,7 +4335,9 @@ async fn start_server_body(
         drop(private_ipc_dir);
         if let Some(started_gateway) = started_gateway {
             started_gateway
-                .observe_stop(async |event, env| fire_global_observer(event, "gateway", env).await)
+                .observe_stop(async |env| {
+                    fire_global_observer(HookEvent::GatewayStop, "gateway", env).await;
+                })
                 .await;
         }
     };
@@ -4482,7 +4478,7 @@ mod tests {
                     None,
                     &config,
                     |_, _| panic!("cancelled startup printed a banner"),
-                    async |event, _| panic!("cancelled startup emitted {event:?}"),
+                    async |_| panic!("cancelled startup emitted start observer"),
                 ),
             )
         })
@@ -4542,7 +4538,7 @@ mod tests {
                 None,
                 &config,
                 |_, _| announced = true,
-                async |_, _| dispatched = true,
+                async |_| dispatched = true,
             )
             .await;
             assert_eq!(read_endpoint(dir.path()).unwrap(), None);
@@ -4592,8 +4588,7 @@ mod tests {
                 None,
                 &config,
                 |_, _| {},
-                async |event, env| {
-                    assert_eq!(event, HookEvent::GatewayStart);
+                async |env| {
                     let port = env
                         .iter()
                         .find(|(key, _)| *key == "GATEWAY_PORT")
@@ -4647,8 +4642,7 @@ mod tests {
             let mut stops = 0;
             started
                 .unwrap()
-                .observe_stop(async |event, _| {
-                    assert_eq!(event, HookEvent::GatewayStop);
+                .observe_stop(async |_| {
                     assert_eq!(read_endpoint(dir.path()).unwrap(), replacement);
                     stops += 1;
                 })
@@ -4677,7 +4671,7 @@ mod tests {
                     None,
                     &config,
                     |_, _| panic!("unready startup printed a banner"),
-                    async |event, _| panic!("unexpected observer {event:?} before readiness"),
+                    async |_| panic!("unexpected start observer before readiness"),
                 ),
             );
             if cancel_before_bind {
@@ -4712,8 +4706,7 @@ mod tests {
                     None,
                     &config,
                     |_, _| {},
-                    async |event, _| {
-                        assert_eq!(event, HookEvent::GatewayStart);
+                    async |_| {
                         assert!(!missing_data_dir.exists());
                         std::fs::create_dir(&missing_data_dir).unwrap();
                         write_endpoint(&missing_data_dir, &incumbent).unwrap();
@@ -4726,8 +4719,7 @@ mod tests {
         result.unwrap();
         started
             .unwrap()
-            .observe_stop(async |event, _| {
-                assert_eq!(event, HookEvent::GatewayStop);
+            .observe_stop(async |_| {
                 assert_eq!(
                     read_endpoint(&missing_data_dir).unwrap(),
                     Some(incumbent.clone())

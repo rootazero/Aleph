@@ -1556,6 +1556,26 @@ mod task9_producer_guards {
     }
 
     #[test]
+    fn a_live_observer_cannot_cover_a_missing_interceptor() {
+        let root = fixture("clean");
+        let raw = std::fs::read_to_string(root.join(AUTHORITY)).unwrap();
+        let mut corpus = rust_sources_under_root(&root, Path::new("src")).unwrap();
+        let clean = scan_hook_producers(&root, &raw, &corpus).unwrap();
+        assert!(clean.missing_phases("BeforeToolCall", true).is_empty());
+        for (_, text) in &mut corpus {
+            *text = text.replace(
+                "executor.execute_interceptors(HookEvent::BeforeToolCall, &ctx);",
+                "",
+            );
+        }
+        let report = scan_hook_producers(&root, &raw, &corpus).unwrap();
+        assert_eq!(
+            report.missing_phases("BeforeToolCall", true),
+            ["interceptor"]
+        );
+    }
+
+    #[test]
     fn mutations_fail_for_missing_event_authority_alias_and_dispatch_reachability() {
         for (name, expected) in [
             ("missing_producer", "SessionStart"),

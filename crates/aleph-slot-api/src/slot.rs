@@ -1,11 +1,8 @@
 //! Slot identity and typed Hook@1 trait (Task 6).
 //!
-//! This module is a NEW pure contract; it is not a migration of the legacy
-//! Core `HookContext` / `HookResult` / `HookConfig` / hook executor. The
-//! runtime dispatch path, permission gates, lease/grant policy, and Core
-//! `HookExecutor` continue to live in `alephcore` and own those distinct
-//! legacy types. Production wiring of the new trait belongs to P0.5 / P2 and
-//! is out of scope for this module.
+//! This module defines the typed contract. Core owns dispatch, admission and
+//! the distinct legacy `HookContext`, `HookResult`, `HookConfig` and executor.
+//! The SessionStart observer adapter lives in `alephcore`.
 //!
 //! ## Authority
 //!
@@ -142,10 +139,9 @@ impl std::error::Error for HookError {}
 /// Typed hook contract.
 ///
 /// Implementors describe themselves via [`HookDescriptor`] and produce
-/// [`HookResponse`]s in response to a [`HookContext`]. The trait is
-/// `Send + Sync` so a `Box<dyn Hook>` is itself `Send + Sync`, which is
-/// the property the runtime dispatch layer requires once P0.5/P2 wires
-/// it up.
+/// [`HookResponse`]s in response to a [`HookContext`].
+/// The `Send + Sync` bound allows Core to share the handler across async
+/// dispatches.
 ///
 /// The trait has no default implementation for `execute`: every hook is
 /// expected to construct its own response (or fail). A missing
@@ -157,8 +153,7 @@ pub trait Hook: Send + Sync {
     fn descriptor(&self) -> &HookDescriptor;
 
     /// Run the hook against the typed context. The returned response is
-    /// untrusted until the protocol's `validate_response` accepts it; a
-    /// test-only call boundary in this module performs that check.
+    /// untrusted until the caller applies the protocol's `validate_response`.
     async fn execute(&self, ctx: &HookContext) -> Result<HookResponse, HookError>;
 }
 
@@ -181,9 +176,8 @@ pub trait Hook: Send + Sync {
 ///    turn-id matrix, mismatched lifecycle context ids, …) are rejected.
 ///
 /// This guard performs no serialization / re-parsing and duplicates no
-/// lifecycle / pair / schema rules — those live in the protocol module.
-/// The guard exists so the test-only call boundary and any future
-/// dispatcher can call the same pre-execute check by name.
+/// lifecycle / pair / schema rules. The Core dispatcher and test fixtures
+/// use the same protocol validation.
 pub fn validate_hook_request(
     descriptor: &HookDescriptor,
     envelope: &HookEnvelope,

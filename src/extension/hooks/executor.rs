@@ -445,39 +445,83 @@ impl HookMemoSink for SessionHookMemoSink {
     }
 }
 
-/// Hook executor - runs hook actions based on events
+#[derive(Clone, Default)]
+struct EventDispatch {
+    observers: Vec<usize>,
+    interceptors: Vec<usize>,
+}
+
+#[derive(Clone, Default)]
+struct HookPlan {
+    hooks: Vec<HookConfig>,
+    metadata: Vec<Option<super::registry::HookMetadata>>,
+    rejected: Vec<(HookConfig, super::registry::HookMetadata)>,
+    regex_cache: HashMap<String, CompiledMatcher>,
+    events: HashMap<HookEvent, EventDispatch>,
+}
+
+impl HookPlan {
+    fn new(
+        hooks: Vec<HookConfig>,
+        metadata: Vec<Option<super::registry::HookMetadata>>,
+        rejected: Vec<(HookConfig, super::registry::HookMetadata)>,
+        previous: &HashMap<String, CompiledMatcher>,
+    ) -> Self {
+        debug_assert_eq!(hooks.len(), metadata.len());
+        let mut plan = Self {
+            hooks,
+            metadata,
+            rejected,
+            ..Self::default()
+        };
+        for matcher in plan.hooks.iter().filter_map(|hook| hook.matcher.as_ref()) {
+            plan.regex_cache.entry(matcher.clone()).or_insert_with(|| {
+                previous
+                    .get(matcher)
+                    .cloned()
+                    .unwrap_or_else(|| compile_matcher(matcher))
+            });
+        }
+        plan.index_events();
+        plan
+    }
+
+    fn index_events(&mut self) {
+        self.events.clear();
+        for (index, hook) in self.hooks.iter().enumerate() {
+            let event = self.events.entry(hook.event).or_default();
+            match hook.kind {
+                HookKind::Observer => event.observers.push(index),
+                HookKind::Interceptor => event.interceptors.push(index),
+            }
+        }
+        for event in self.events.values_mut() {
+            event
+                .interceptors
+                .sort_by_key(|&index| self.hooks[index].priority.as_i32());
+        }
+    }
+}
+
+/// A cheap handle to one dispatch plan and the live execution policies.
 #[derive(Clone)]
 pub struct HookExecutor {
-    pub(super) hooks: Vec<HookConfig>,
-    /// Command timeout in seconds
+    plan: Arc<HookPlan>,
     pub(super) command_timeout: Duration,
-    /// Compiled matcher cache: matcher string -> its one compilation
-    /// ([`compile_matcher`]).
-    regex_cache: HashMap<String, CompiledMatcher>,
-    /// Optional shell-hook consent allowlist. When set, `HookAction::Command`
-    /// hooks only run if their command is operator-approved; un-approved
-    /// commands are skipped (fail-safe) and recorded as `pending`. `None`
-    /// disables the gate entirely (the default, so tests run commands freely).
+    /// Operator approval gate for command and HTTP actions, when configured.
     consent: Option<Arc<ShellHookConsent>>,
     memo_sink: Option<Arc<dyn HookMemoSink>>,
     plugin_visibility: Option<Arc<std::sync::RwLock<crate::extension::PluginRuntimeView>>>,
-    /// Metadata follows config insertion order, before any execution/view sort.
-    metadata: Vec<Option<super::registry::HookMetadata>>,
-    rejected: Vec<(HookConfig, super::registry::HookMetadata)>,
 }
 
 impl HookExecutor {
     /// Create a new hook executor
     #[must_use]
     pub fn new(hooks: Vec<HookConfig>) -> Self {
-        let regex_cache = Self::build_regex_cache(&hooks);
         let metadata = vec![None; hooks.len()];
         Self {
-            hooks,
-            metadata,
-            rejected: Vec::new(),
+            plan: Arc::new(HookPlan::new(hooks, metadata, Vec::new(), &HashMap::new())),
             command_timeout: Duration::from_secs(DEFAULT_COMMAND_TIMEOUT_SECS),
-            regex_cache,
             consent: None,
             memo_sink: None,
             plugin_visibility: None,
@@ -533,11 +577,15 @@ impl HookExecutor {
 
     /// Add a hook to the executor
     pub fn add_hook(&mut self, hook: HookConfig) {
-        if let Some(ref matcher) = hook.matcher {
-            self.cache_regex(matcher);
+        let plan = Arc::make_mut(&mut self.plan);
+        if let Some(matcher) = &hook.matcher {
+            plan.regex_cache
+                .entry(matcher.clone())
+                .or_insert_with(|| compile_matcher(matcher));
         }
-        self.hooks.push(hook);
-        self.metadata.push(None);
+        plan.hooks.push(hook);
+        plan.metadata.push(None);
+        plan.index_events();
     }
 
     /// Derive a registered immutable projection while preserving shared resources
@@ -548,17 +596,15 @@ impl HookExecutor {
         metadata: Vec<Option<super::registry::HookMetadata>>,
         rejected: Vec<(HookConfig, super::registry::HookMetadata)>,
     ) -> Self {
-        debug_assert_eq!(hooks.len(), metadata.len());
-        let mut next = self.clone();
-        next.hooks.clear();
-        next.metadata.clear();
-        next.rejected.clear();
-        for hook in hooks {
-            next.add_hook(hook);
+        Self {
+            plan: Arc::new(HookPlan::new(
+                hooks,
+                metadata,
+                rejected,
+                &self.plan.regex_cache,
+            )),
+            ..self.clone()
         }
-        next.metadata = metadata;
-        next.rejected = rejected;
-        next
     }
 
     /// Remove every hook whose `plugin_name` starts with `prefix`.
@@ -568,49 +614,28 @@ impl HookExecutor {
     ///
     /// Returns the number of hooks removed.
     pub fn remove_by_plugin_prefix(&mut self, prefix: &str) -> usize {
-        let before = self.hooks.len();
-        let mut metadata = self.metadata.drain(..);
-        let mut retained_metadata = Vec::new();
-        self.hooks.retain(|h| {
-            let entry = metadata.next().flatten();
-            if h.plugin_name.starts_with(prefix) {
+        let plan = Arc::make_mut(&mut self.plan);
+        let before = plan.hooks.len();
+        let mut metadata = std::mem::take(&mut plan.metadata).into_iter();
+        plan.hooks.retain(|hook| {
+            let entry = metadata.next().expect("one metadata slot per hook");
+            if hook.plugin_name.starts_with(prefix) {
                 false
             } else {
-                retained_metadata.push(entry);
+                plan.metadata.push(entry);
                 true
             }
         });
-        drop(metadata);
-        self.metadata = retained_metadata;
-        self.rejected
-            .retain(|(h, _)| !h.plugin_name.starts_with(prefix));
-        // Regex cache is keyed by matcher, not plugin — entries become
-        // harmlessly orphaned, not stale; cleanup on the next compile is
-        // sufficient. Re-building the whole cache here would be wasted work.
-        before - self.hooks.len()
-    }
-
-    /// Build the matcher cache from all hooks
-    fn build_regex_cache(hooks: &[HookConfig]) -> HashMap<String, CompiledMatcher> {
-        hooks
-            .iter()
-            .filter_map(|hook| hook.matcher.as_ref())
-            .map(|m| (m.clone(), compile_matcher(m)))
-            .collect()
-    }
-
-    /// Cache a single matcher
-    fn cache_regex(&mut self, pattern: &str) {
-        if !self.regex_cache.contains_key(pattern) {
-            self.regex_cache
-                .insert(pattern.to_string(), compile_matcher(pattern));
-        }
+        plan.rejected
+            .retain(|(hook, _)| !hook.plugin_name.starts_with(prefix));
+        plan.index_events();
+        before - plan.hooks.len()
     }
 
     /// Get the number of hooks
     #[must_use]
-    pub const fn hook_count(&self) -> usize {
-        self.hooks.len()
+    pub fn hook_count(&self) -> usize {
+        self.plan.hooks.len()
     }
 
     /// Whether any registered hook targets `event`. Cheap pre-flight so
@@ -618,7 +643,7 @@ impl HookExecutor {
     /// entirely on the common no-hooks path.
     #[must_use]
     pub fn has_hooks_for(&self, event: HookEvent) -> bool {
-        self.hooks.iter().any(|h| h.event == event)
+        self.plan.events.contains_key(&event)
     }
 
     /// Tool recovery cannot reproduce extension-controlled dispatch or delivery.
@@ -637,7 +662,7 @@ impl HookExecutor {
     /// field `inventory()` deliberately does not show (`declared_event`).
     #[cfg(test)]
     pub(crate) fn hook_configs_for_test(&self) -> &[HookConfig] {
-        &self.hooks
+        &self.plan.hooks
     }
 
     /// Check if a hook's matcher selects this occurrence of its event.
@@ -655,7 +680,7 @@ impl HookExecutor {
         // Compiled when the hook was added; compiled here only for a hook
         // that bypassed `add_hook`.
         let compiled_here;
-        let compiled = match self.regex_cache.get(matcher.as_str()) {
+        let compiled = match self.plan.regex_cache.get(matcher.as_str()) {
             Some(compiled) => compiled,
             None => {
                 compiled_here = compile_matcher(matcher);
@@ -720,6 +745,7 @@ impl HookExecutor {
         authorized: &crate::extension::visibility::VisibilityCtx,
     ) -> bool {
         let owner = self
+            .plan
             .metadata
             .get(index)
             .and_then(Option::as_ref)
@@ -1266,6 +1292,25 @@ impl HookExecutor {
         }
     }
 
+    /// Run observers on the original context, then apply interceptor decisions.
+    pub(crate) async fn execute_phase(
+        &self,
+        event: HookEvent,
+        context: HookContext,
+    ) -> Result<(HookContext, super::HookResult), ExtensionError> {
+        let Some(dispatch) = self.plan.events.get(&event) else {
+            return Ok((context, super::HookResult::default()));
+        };
+        // Keep both action futures out of the caller's tool-dispatch state.
+        if !dispatch.observers.is_empty() {
+            Box::pin(self.execute_observers(event, &context)).await;
+        }
+        if dispatch.interceptors.is_empty() {
+            return Ok((context, super::HookResult::default()));
+        }
+        Box::pin(self.execute_interceptors(event, context)).await
+    }
+
     /// Execute interceptor hooks for an event.
     ///
     /// Interceptors run sequentially in priority order and can:
@@ -1284,22 +1329,19 @@ impl HookExecutor {
     ) -> Result<(HookContext, super::HookResult), ExtensionError> {
         let mut accumulated = super::HookResult::default();
 
-        // Filter hooks by event and kind == Interceptor
-        let mut interceptors: Vec<_> = self
-            .hooks
-            .iter()
-            .enumerate()
-            .filter(|(_, h)| h.event == event && h.kind == HookKind::Interceptor)
-            .collect();
-
-        // Sort by priority (lower value = earlier execution)
-        interceptors.sort_by_key(|(_, h)| h.priority.as_i32());
-
+        let Some(dispatch) = self
+            .plan
+            .events
+            .get(&event)
+            .filter(|plan| !plan.interceptors.is_empty())
+        else {
+            return Ok((context, accumulated));
+        };
         let mut current_context = context;
         let visibility = crate::extension::visibility::VisibilityCtx::for_session();
         let authorized = crate::extension::visibility::VisibilityCtx::for_authorized_run();
-
-        for (index, hook) in interceptors {
+        for &index in &dispatch.interceptors {
+            let hook = &self.plan.hooks[index];
             // Check matcher pattern
             if !self.matches_pattern(hook, &current_context) {
                 continue;
@@ -1323,6 +1365,7 @@ impl HookExecutor {
             // Execute all actions for this hook
             for action in &hook.actions {
                 if let Some(reason) = self
+                    .plan
                     .metadata
                     .get(index)
                     .and_then(Option::as_ref)
@@ -1464,18 +1507,19 @@ impl HookExecutor {
     #[must_use]
     pub fn inventory(&self) -> Vec<super::HookInventoryEntry> {
         let mut out: Vec<_> = self
+            .plan
             .hooks
             .iter()
-            .enumerate()
-            .map(|(index, hook)| {
+            .zip(&self.plan.metadata)
+            .map(|(hook, metadata)| {
                 let mut row = self.describe(hook);
-                if let Some(Some(metadata)) = self.metadata.get(index) {
+                if let Some(metadata) = metadata {
                     metadata.decorate(&mut row);
                 }
                 row
             })
             .collect();
-        out.extend(self.rejected.iter().map(|(hook, metadata)| {
+        out.extend(self.plan.rejected.iter().map(|(hook, metadata)| {
             let mut row = self.describe(hook);
             metadata.decorate(&mut row);
             row
@@ -1571,18 +1615,23 @@ impl HookExecutor {
     /// run sequentially. Observers cannot block or modify the context.
     /// Errors are logged but do not propagate.
     pub async fn execute_observers(&self, event: HookEvent, context: &HookContext) {
+        let Some(dispatch) = self
+            .plan
+            .events
+            .get(&event)
+            .filter(|plan| !plan.observers.is_empty())
+        else {
+            return;
+        };
         let visibility = crate::extension::visibility::VisibilityCtx::for_session();
         let authorized = crate::extension::visibility::VisibilityCtx::for_authorized_run();
-        // Filter hooks by event and kind == Observer
-        let observers: Vec<_> = self
-            .hooks
+        let observers: Vec<_> = dispatch
+            .observers
             .iter()
-            .enumerate()
-            .filter(|(_, h)| h.event == event && h.kind == HookKind::Observer)
-            .filter(|(_, h)| self.matches_pattern(h, context))
+            .map(|&index| (index, &self.plan.hooks[index]))
+            .filter(|(_, hook)| self.matches_pattern(hook, context))
             .filter(|(index, hook)| self.hook_visible(*index, hook, &visibility, &authorized))
             .collect();
-
         if observers.is_empty() {
             return;
         }
@@ -1592,8 +1641,7 @@ impl HookExecutor {
             observers.len(),
             event
         );
-
-        // Execute all observers in parallel
+        // Filter small references first so collecting the action futures has an exact size.
         let futures: Vec<_> = observers
             .into_iter()
             .map(|(index, hook)| async move {
@@ -1603,6 +1651,7 @@ impl HookExecutor {
                 let event_name = hook.event_name();
                 for action in &hook.actions {
                     if let Some(reason) = self
+                        .plan
                         .metadata
                         .get(index)
                         .and_then(Option::as_ref)
@@ -1670,7 +1719,7 @@ impl HookExecutor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::extension::types::HookEvent;
+    use crate::extension::types::{HookEvent, HookPriority};
     use crate::extension::visibility::{canonical_root, ScopeKey, VisibilityCtx};
     use std::path::PathBuf;
 
@@ -1976,7 +2025,29 @@ mod tests {
         let removed = exec.remove_by_plugin_prefix("user:");
         assert_eq!(removed, 2);
         assert_eq!(exec.hook_count(), 1);
-        assert_eq!(exec.hooks[0].plugin_name, "plugin:foo");
+        assert_eq!(exec.plan.hooks[0].plugin_name, "plugin:foo");
+    }
+
+    #[test]
+    fn shared_plan_keeps_stable_ties_and_detaches_on_mutation() {
+        let mut first = dummy_hook("plugin:first");
+        first.kind = HookKind::Interceptor;
+        let mut early = first.clone();
+        early.plugin_name = "plugin:early".into();
+        early.priority = HookPriority::High;
+        let mut second = first.clone();
+        second.plugin_name = "plugin:second".into();
+        let event = first.event;
+        let mut executor = HookExecutor::new(vec![first, early, second]);
+        let prior = executor.clone();
+        assert!(Arc::ptr_eq(&executor.plan, &prior.plan));
+        assert_eq!(prior.plan.events[&event].interceptors, [1, 0, 2]);
+
+        executor.add_hook(dummy_hook("plugin:added"));
+        assert!(!Arc::ptr_eq(&executor.plan, &prior.plan));
+        assert_eq!(executor.remove_by_plugin_prefix("plugin:first"), 1);
+        assert_eq!(prior.hook_count(), 3);
+        assert_eq!(executor.plan.events[&event].interceptors, [0, 1]);
     }
 
     #[test]

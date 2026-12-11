@@ -881,33 +881,24 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
 
         // SessionStart — the first turn of a brand-new session (or of one
         // emptied by `reset_session`) has no prior history. Firing here (not inside `src/harness/`) keeps the dumb
-        // loop free of lifecycle logic (R10). Observers run fire-and-forget;
-        // interceptor-kind hooks are harvested for context (Claude Code /
-        // codex parity: a SessionStart hook's stdout is injected into the
-        // session context). SessionStart is deliberately non-blocking —
-        // block/deny from a hook here is ignored, matching Claude Code.
+        // loop free of lifecycle logic (R10). Observers complete before
+        // interceptors contribute context. SessionStart ignores block/deny,
+        // matching Claude Code.
         let mut session_start_blocks: Vec<String> = Vec::new();
         if history.is_empty() {
-            if let Some(executor) = hook_executor.as_ref() {
-                // Context build + both dispatches live in one function, so
-                // the test that drives superpowers' real hook through it
-                // drives this seam.
-                let blocks = fire_session_start(
-                    executor,
-                    &hook_session_id,
-                    run_id,
-                    &agent,
-                    exec_tier.cc_permission_mode(),
-                )
-                .await;
-                // Everything this seam injects rides in the session context
-                // for the REST OF THE SESSION, so it goes through the shared
-                // hook-context budget — over-budget blocks spill to disk and
-                // are replaced by a recoverable preview.
-                if !blocks.is_empty() {
-                    session_start_blocks
-                        .extend(budget_hook_contexts(&hook_session_id, blocks).await);
-                }
+            let blocks = fire_session_start(
+                extension_manager.as_deref(),
+                hook_executor.as_deref(),
+                &hook_session_id,
+                run_id,
+                &agent,
+                exec_tier.cc_permission_mode(),
+            )
+            .await;
+            // These blocks persist as session context. Spill excess to disk
+            // and retain a recoverable preview in the shared hook budget.
+            if !blocks.is_empty() {
+                session_start_blocks.extend(budget_hook_contexts(&hook_session_id, blocks).await);
             }
         }
 
@@ -952,7 +943,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             );
             ctx = ctx.with_tool_input(request.input.clone());
             match executor
-                .execute_interceptors(HookEvent::UserPromptSubmit, ctx)
+                .execute_phase(HookEvent::UserPromptSubmit, ctx)
                 .await
             {
                 Ok((_ctx, hr)) if hr.denied || hr.blocked => {
