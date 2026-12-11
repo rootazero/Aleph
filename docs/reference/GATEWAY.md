@@ -1253,9 +1253,17 @@ opening many idle sockets.
 
 ### Serving lifecycle / 监听生命周期
 
-`GatewayServer` gives HTTP, TLS, and private IPC a common serving lifecycle. `/health` reports liveness and `/ready` reports acceptance after the requested listeners are bound. Readiness and shutdown contend under one lock. The CLI publishes the actual bound address, including an OS-assigned port. Startup publication and withdrawal share the run's readiness lock. When shutdown or listener exit wins, the CLI skips publication and `GatewayStart`. When publication wins, the hook runs outside the lock and later shutdown can overlap its execution. Shutdown withdraws readiness before drain, joins serving and maintenance workers, and removes the matching discovery record. `GatewayStop` runs after worker cleanup and before Runtime capability withdrawal so its hook still has authority. Cron and heartbeat timer loops are joined; already dispatched work can outlive the hook.
+| 启动方式 / Startup | 服务 / Listeners |
+| --- | --- |
+| `aleph-server start` | HTTP、WebSocket 和配置的网络入口 / HTTP, WebSocket, and configured network ingress |
+| `aleph-server --desktop-ipc <socket> start` | 网络与 Desktop IPC / Network and Desktop IPC |
+| `aleph-server --desktop-ipc <socket> --desktop-ipc-only start` | 仅 Desktop IPC / Desktop IPC only |
 
-`GatewayServer` 为 HTTP、TLS 与私有 IPC 共用监听生命周期。`/health` 报告存活，`/ready` 在请求的监听器完成绑定后报告就绪。就绪提交与关停使用同一把锁。CLI 发布实际绑定地址，包括操作系统分配的端口。启动发布与撤销共用本轮就绪锁。关停或监听退出先取得锁时，CLI 跳过发布和 `GatewayStart`。发布先取得锁时，Hook 在锁外执行，其运行可与后续关停重叠。关停先撤销就绪，再排空请求、等待监听和维护任务退出，并移除匹配的发现记录。`GatewayStop` 在任务收尾后、Runtime 能力撤回前执行，保留 Hook 的授权。Cron 和 heartbeat 定时循环会退出，已派发的任务可能晚于 Hook 结束。
+macOS 和 Linux 的原生 Local 使用仅 IPC 模式及自动生成的私有端点。`status --json` 验证记录写入者的进程启动时间后报告端点。带网络地址的发现记录继续使用 v1，仅 IPC 使用无 URL 的 v2。`aleph-server stop` 核验进程身份后停止实例。`/v1/admin/*` 管理命令、新建浏览器配对票据、Web、Remote 和入站 Webhook 依赖网络监听。 / Native Local on macOS and Linux uses IPC-only mode and an automatically allocated private endpoint. `status --json` verifies the writer process start time before reporting a Desktop IPC endpoint. Network discovery records remain v1, while IPC-only records use v2 without a URL. `aleph-server stop` verifies process identity before requesting shutdown. HTTP admin commands, creation of browser pairing tickets, Web, Remote, and inbound webhooks require a network listener.
+
+`GatewayServer` gives HTTP, TLS, and private IPC a common serving lifecycle. `/health` reports liveness and `/ready` reports acceptance after the requested listeners are bound. Readiness and shutdown contend under one lock. The CLI publishes the actual bound endpoints, including an OS-assigned port when applicable. Dual mode requires both listeners and withdraws readiness if either exits. Startup publication and withdrawal share the run's readiness lock. When shutdown or listener exit wins, the CLI skips publication and `GatewayStart`. When publication wins, the hook runs outside the lock and later shutdown can overlap its execution. Shutdown withdraws readiness before drain, joins serving and maintenance workers, and removes the matching discovery record. `GatewayStop` runs after worker cleanup and before Runtime capability withdrawal so its hook still has authority. Cron and heartbeat timer loops are joined; already dispatched work can outlive the hook.
+
+`GatewayServer` 为 HTTP、TLS 与私有 IPC 共用监听生命周期。`/health` 报告存活，`/ready` 在请求的监听器完成绑定后报告就绪。就绪提交与关停使用同一把锁。CLI 发布实际绑定的端点，启用网络时包括操作系统分配的端口。双监听要求两边都就绪，任一退出都会撤销整轮就绪。启动发布与撤销共用本轮就绪锁。关停或监听退出先取得锁时，CLI 跳过发布和 `GatewayStart`。发布先取得锁时，Hook 在锁外执行，其运行可与后续关停重叠。关停先撤销就绪，再排空请求、等待监听和维护任务退出，并移除匹配的发现记录。`GatewayStop` 在任务收尾后、Runtime 能力撤回前执行，保留 Hook 的授权。Cron 和 heartbeat 定时循环会退出，已派发的任务可能晚于 Hook 结束。
 
 [Serving owner](../../src/gateway/server/mod.rs) · [CLI bind observer and discovery](../../src/bin/aleph-server/commands/start/mod.rs) · [CLI cleanup](../../src/bin/aleph-server/commands/start/builder/startup_resources.rs)
 
