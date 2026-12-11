@@ -1114,6 +1114,7 @@ verified = true'''), encoding='utf-8')
                     'team_details': args.team_details,
                     'team_task_activity': args.team_task_activity,
                     'memory_raw': args.memory_raw,
+                    'nebula_only': args.nebula_only,
                 }
                 if args.overview_baseline:
                     fixture['overview_benchmark'] = {
@@ -1505,6 +1506,7 @@ def main():
     parser.add_argument('--session-tool-outputs', action='store_true', help='also verify an archived tool output preview')
     parser.add_argument('--nebula', choices=('normal', 'dense', 'off'), help='exercise Memory Nebula with isolated files')
     parser.add_argument('--nebula-conflict', action='store_true', help='change the fixture note between draft creation and save in the normal case')
+    parser.add_argument('--nebula-only', action='store_true', help='after pairing, run the selected Nebula scenario directly')
     parser.add_argument('--web', type=Path, required=True, help='interfaces/panel/out-web/Aleph Panel')
     parser.add_argument('--web-source-sha', help='source SHA used when building --web, to record with the asset digests')
     parser.add_argument('--web-source-dirty', action='store_true', help='the --web build included uncommitted source changes')
@@ -1529,6 +1531,8 @@ def main():
         parser.error('--legacy-credentials requires --web-only and --preview-bookmarks')
     if args.nebula_conflict and args.nebula != 'normal':
         parser.error('--nebula-conflict requires --nebula normal')
+    if args.nebula_only and (not args.web_only or not args.nebula or args.memory_raw):
+        parser.error('--nebula-only requires --web-only and --nebula, without --memory-raw')
     if args.desktop_memory_menu and (args.web_only or not (args.nebula and args.native_view)):
         parser.error('--desktop-memory-menu requires desktop, --nebula and --native-view')
     if not args.web_only and (sys.platform != 'darwin' or not (args.shell and args.winlist)):

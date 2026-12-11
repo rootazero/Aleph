@@ -20,6 +20,7 @@ type NoteAddress = { agent_id: string; node_id: string };
 export type NoteRow = { id: string; agent_id?: string; name: string; category: string; path?: string; tags?: string[]; updated_at?: number; link_count?: number };
 type GraphWindow = { nodes: NoteRow[]; total?: number; focus?: NoteAddress; truncated?: boolean };
 type GraphView = GraphWindow & { scene: Scene; labels: string[]; prominence: number[]; index: Map<string, number>; windowKey: string };
+type GraphLoad = { status: "loading"; target?: NoteAddress } | { status: "failed"; target?: NoteAddress; message: string };
 type Detail = {
   node: NoteRow;
   content: string;
@@ -113,18 +114,20 @@ export function MemoryNebula(props: {
     resetSearch();
     appliedQuery.set(null);
     query.set("");
-    graphRequest += 1;
+    graphLoad.set(null);
     graph.set(null);
-    graphLoading.set(false);
-    graphError.set(null);
     partition.set(id);
     if (!vault()) void loadGraph();
   }
 
   const vaultRevision = signal(0);
   const graph = signal<GraphView | null>(null);
-  const graphLoading = signal(false);
-  const graphError = signal<string | null>(null);
+  const graphLoad = signal<GraphLoad | null>(null);
+  const graphLoading = () => graphLoad()?.status === "loading";
+  const graphError = () => {
+    const load = graphLoad();
+    return load?.status === "failed" ? load.message : null;
+  };
   const query = signal("");
   const hits = signal<NoteRow[] | null>(null);
   const searching = signal(false);
@@ -139,12 +142,10 @@ export function MemoryNebula(props: {
   const mutationError = signal<string | null>(null);
   const affected = signal<{ address: NoteAddress; failedSource?: NoteAddress } | null>(null);
   const focusRequest = signal<{ index: number; revision: number } | null>(null);
-  let graphRequest = 0;
   let searchRequest = 0;
   let detailRequest = 0;
   let wikiRequest = 0;
   let cameraRevision = 0;
-  let pendingGraphTarget: NoteAddress | undefined;
   let disposed = false;
   cleanup(() => { disposed = true; });
   const connected = () => props.sdk.connection().state === "connected";
@@ -186,15 +187,14 @@ export function MemoryNebula(props: {
   async function loadGraph(target?: NoteAddress, center = false) {
     const agentId = partition();
     if (!agentId || !current()) return;
-    const request = ++graphRequest;
-    pendingGraphTarget = target;
+    const load: GraphLoad = { status: "loading", target };
     focusRequest.set(null);
-    graphLoading.set(true);
-    graphError.set(null);
+    graphLoad.set(load);
+    const isCurrent = () => current() && graphLoad() === load;
     try {
       const params = target ? { limit: 500, focus: target } : { limit: 100, agent_id: agentId };
       const response = await props.sdk.invoke("graph.query", params) as GraphWindow;
-      if (!current() || request !== graphRequest) return;
+      if (!isCurrent()) return;
       if (target && (!response.focus || addressKey(response.focus) !== addressKey(target))) {
         throw new Error("The gateway cannot open this note’s neighborhood.");
       }
@@ -215,10 +215,15 @@ export function MemoryNebula(props: {
         if (position !== undefined) focusIndex(position);
       }
     } catch (error) {
-      if (current() && request === graphRequest) graphError.set(errorMessage(error));
+      if (isCurrent()) graphLoad.set({ status: "failed", target, message: errorMessage(error) });
     } finally {
-      if (current() && request === graphRequest) graphLoading.set(false);
+      if (isCurrent()) graphLoad.set(null);
     }
+  }
+
+  function retryGraph() {
+    const load = graphLoad();
+    if (load?.status === "failed") void loadGraph(load.target, !!load.target);
   }
 
   async function search(term = query().trim()) {
@@ -253,12 +258,10 @@ export function MemoryNebula(props: {
 
   async function select(target: NoteAddress, name: string) {
     if (!current()) return;
-    // A neighborhood request belongs to the selection that opened it.
-    if (graphLoading() && pendingGraphTarget && addressKey(pendingGraphTarget) !== addressKey(target)) {
-      graphRequest += 1;
-      graphLoading.set(false);
-      graphError.set(null);
-    }
+    // The selection owns both the in-flight neighborhood and its retry.
+    const pending = graphLoad()?.target;
+    if (pending && addressKey(pending) !== addressKey(target)) graphLoad.set(null);
+    focusRequest.set(null);
     const request = ++detailRequest;
     selected.set({ address: target, name });
     detail.set(null);
@@ -288,9 +291,11 @@ export function MemoryNebula(props: {
     const snapshot = graph();
     const index = snapshot?.index.get(addressKey(target));
     if (index !== undefined && snapshot?.scene.points[index]) focusIndex(index);
-    else if ((!snapshot?.focus || addressKey(snapshot.focus) !== addressKey(target)) &&
-      (!graphLoading() || !pendingGraphTarget || addressKey(pendingGraphTarget) !== addressKey(target))) {
-      void loadGraph(target, true);
+    else if (!snapshot?.focus || addressKey(snapshot.focus) !== addressKey(target)) {
+      const load = graphLoad();
+      if (load?.status !== "loading" || !load.target || addressKey(load.target) !== addressKey(target)) {
+        void loadGraph(target, true);
+      }
     }
   }
 
@@ -391,10 +396,8 @@ export function MemoryNebula(props: {
 
   function clearSelection() {
     detailRequest += 1;
-    if (graphLoading() && pendingGraphTarget) {
-      graphRequest += 1;
-      graphLoading.set(false);
-    }
+    if (graphLoad()?.target) graphLoad.set(null);
+    focusRequest.set(null);
     selected.set(null);
     detail.set(null);
     detailError.set(null);
@@ -471,6 +474,7 @@ export function MemoryNebula(props: {
 
   function centerSelected() {
     const position = selectedIndex();
+    if (detailOnly()) clearSelection();
     if (position >= 0) focusIndex(position);
   }
 
@@ -637,7 +641,7 @@ export function MemoryNebula(props: {
                 <Text class={connected() && hasStars() ? "text-foreground" : "text-center text-slate-200"}>{graphStatus()}</Text>
                 <If when={graphError()}>
                   {/* The status may sit on the dark canvas, so the action keeps an opaque fill. */}
-                  <PanelAction class="bg-background" onPress={() => void loadGraph(pendingGraphTarget, !!pendingGraphTarget)}
+                  <PanelAction class="bg-background" onPress={retryGraph}
                     disabled={!connected() || graphLoading()} label={label("重试星图", "Retry graph")} />
                 </If>
               </View>
@@ -709,10 +713,7 @@ export function MemoryNebula(props: {
                     label={detailOnly() ? label("返回笔记", "Back to notes") : label("关闭详情", "Close note")} />
                   <Text class="flex-1 text-base font-medium text-foreground">{note().name}</Text>
                   <If when={!vault() && selectedIndex() >= 0}>
-                    <PanelAction onPress={() => {
-                      centerSelected();
-                      if (detailOnly()) clearSelection();
-                    }} disabled={!connected() || graphLoading() || !!draft()} label="Center note" />
+                    <PanelAction onPress={centerSelected} disabled={!connected() || graphLoading() || !!draft()} label="Center note" />
                   </If>
                   <If when={!vault()}>
                     <PanelAction onPress={() => showView("vault")} disabled={!!draft()}

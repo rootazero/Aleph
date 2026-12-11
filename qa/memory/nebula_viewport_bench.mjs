@@ -5,7 +5,10 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
-const { values } = parseArgs({ options: { baseline: { type: "string", default: "673504549d2d49912beb8cf693c05491c3e692bc" } } });
+const { values } = parseArgs({ options: {
+  baseline: { type: "string", default: "673504549d2d49912beb8cf693c05491c3e692bc" },
+  "ambient-drift-baseline": { type: "boolean" },
+} });
 const source = "interfaces/panel/modules/nebulaViewport.ts";
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const baseline = execFileSync("git", ["rev-parse", "--verify", "--end-of-options", `${values.baseline}^{commit}`], { cwd: root, encoding: "utf8" }).trim();
@@ -51,6 +54,42 @@ function buildFrame(api, graph, spatial) {
   };
 }
 
+function stationaryFrame(api, graph) {
+  const camera = api.fitCamera(graph.points, width, height);
+  const selected = 0;
+  if (api.createViewportFrame) {
+    const frame = api.createViewportFrame();
+    return () => {
+      const { edges, order } = frame(graph, camera, width, height, selected, budget);
+      return { visibleEdges: edges.reduce((count, group) => count + group.curves.length, 0), visibleNodes: order.length };
+    };
+  }
+
+  const base = api.projectScene(graph.points, camera);
+  const slots = api.drawSlots(graph.edges, selected, budget);
+  // The old Canvas rebuilt drift coordinates and curves on every ambient tick.
+  return (frame) => {
+    const phase = frame % 48;
+    const angle = phase / 48 * Math.PI * 2;
+    const dx = Math.sin(angle);
+    const dy = Math.cos(angle) - 1;
+    const points = phase === 0 ? base : base.map((point, index) => ({
+      ...point, x: point.x + (index % 7 - 3) / 3 * dx * 1.6, y: point.y + (index % 5 - 2) / 2 * dy * 0.8,
+    }));
+    const curves = [];
+    for (const edge of slots) {
+      const clipped = api.clipEdge(points, edge, width, height, -9);
+      if (!clipped) continue;
+      const [start, end] = clipped;
+      const x = end[0] - start[0];
+      const y = end[1] - start[1];
+      const bend = Math.min(0.16, 18 / Math.max(1, Math.abs(x), Math.abs(y)));
+      curves.push({ edge, start, end, control: [(start[0] + end[0]) / 2 - y * bend, (start[1] + end[1]) / 2 + x * bend] });
+    }
+    return { visibleEdges: curves.length, visibleNodes: points.filter((point) => api.isVisible(point, width, height)).length };
+  };
+}
+
 function summarize(values) {
   const sorted = values.toSorted((a, b) => a - b);
   return { p50_ms: sorted[Math.ceil(sorted.length * 0.5) - 1], p95_ms: sorted[Math.ceil(sorted.length * 0.95) - 1] };
@@ -60,11 +99,11 @@ try {
   const referenceFile = join(temp, "baseline.mts");
   writeFileSync(referenceFile, execFileSync("git", ["show", `${baseline}:${source}`], { cwd: root }));
   const reference = await import(pathToFileURL(referenceFile).href);
-  const sizes = [100, 500].map((nodes) => {
+  function measure(nodes, build) {
     const graph = fixture(nodes);
     const runs = {
-      baseline: { render: buildFrame(reference, graph, typeof reference.projectScene === "function"), durations: [], edgeTotal: 0, nodeTotal: 0 },
-      candidate: { render: buildFrame(candidate, graph, true), durations: [], edgeTotal: 0, nodeTotal: 0 },
+      baseline: { render: build(reference, graph), durations: [], edgeTotal: 0, nodeTotal: 0 },
+      candidate: { render: build(candidate, graph), durations: [], edgeTotal: 0, nodeTotal: 0 },
     };
     let clockStepMs = Infinity;
     for (let frame = 0; frame < warmup; frame++) {
@@ -90,7 +129,12 @@ try {
       ...summarize(run.durations), visible_edges: run.edgeTotal, visible_nodes: run.nodeTotal,
     }]));
     return { nodes, fixture_edges: graph.edges.length, smallest_observed_clock_step_ms: clockStepMs, ...results };
-  });
+  }
+  const sizes = [100, 500].map((nodes) => measure(nodes, (api, graph) => buildFrame(api, graph, !!api.projectScene)));
+  if (values["ambient-drift-baseline"] && (!reference.projectScene || reference.createViewportFrame)) {
+    throw new Error("The ambient drift benchmark requires the earlier 3D viewport without a frame cache.");
+  }
+  const stationary = values["ambient-drift-baseline"] ? [100, 500].map((nodes) => measure(nodes, stationaryFrame)) : undefined;
   console.log(JSON.stringify({
     baseline,
     candidate_head: execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim(),
@@ -99,6 +143,7 @@ try {
     stage: "CPU-only projection, edge budget, clipping, and node visibility; no Canvas submission or sorting",
     width, height, budget, warmup_frames_per_revision: warmup, samples, frames_per_sample: framesPerSample,
     discarded_samples: 0, rpc_requests: 0, sizes,
+    stationary_geometry: stationary,
   }, null, 2));
 } finally {
   rmSync(temp, { recursive: true, force: true });
