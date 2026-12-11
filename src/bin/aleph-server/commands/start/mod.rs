@@ -128,7 +128,8 @@ impl<'a> StartedGateway<'a> {
         let addr = ready.network_addr();
         let endpoint_url = addr.map(|addr| build_endpoint_url(addr, config.gateway.tls.enabled));
         let desktop_ipc = ready.desktop_ipc().map(Path::to_path_buf);
-        let endpoint = data_dir.map(|dir| {
+        let discovery_owned = ready.owns_discovery();
+        let endpoint = data_dir.filter(|_| !discovery_owned).map(|dir| {
             let desktop = desktop_ipc.as_ref().map(|path| DesktopIpcEndpoint {
                 instance_id: instance_id.to_owned(),
                 path: path.clone(),
@@ -142,14 +143,14 @@ impl<'a> StartedGateway<'a> {
             let publication = endpoint
                 .map(|(dir, endpoint)| write_endpoint(dir, &endpoint).map(|()| (dir, endpoint)))
                 .transpose();
-            if addr.is_some() || matches!(&publication, Ok(Some(_))) {
+            if discovery_owned || addr.is_some() || matches!(&publication, Ok(Some(_))) {
                 announce(addr.zip(endpoint_url.as_deref()), desktop_ipc.as_deref());
             }
             publication
         }) else {
             return Ok(None);
         };
-        let publication = if addr.is_none() {
+        let publication = if addr.is_none() && !discovery_owned {
             Some(publication?.ok_or_else(|| {
                 std::io::Error::new(
                     std::io::ErrorKind::NotFound,
@@ -322,13 +323,16 @@ async fn start_server_body(
         GatewayLaunchMode::Server
     };
     let listeners = launch.listeners(full_config.gateway.network.network_enabled, desktop_ipc)?;
-    let addr = if !listeners.has_network() {
+    let addr = if launch == GatewayLaunchMode::DesktopIpcOnly {
         None
+    } else if desktop_ipc.is_some() {
+        final_bind
+            .parse()
+            .ok()
+            .map(|ip| SocketAddr::new(ip, final_port))
     } else {
         validate_bind_address(&final_bind, final_port, args.force).await?;
-        let ip: std::net::IpAddr = final_bind
-            .parse()
-            .map_err(|e| format!("Invalid bind address '{final_bind}': {e}"))?;
+        let ip = final_bind.parse()?;
         Some(SocketAddr::new(ip, final_port))
     };
 
@@ -808,11 +812,7 @@ async fn start_server_body(
 
     // Security store + vault construction (early — vault needed for API key
     // resolution).
-    let auth_bundle = initialize_vault(
-        addr.map(|addr| addr.port()),
-        server.node_registry.clone(),
-        server.event_bus().clone(),
-    )?;
+    let auth_bundle = initialize_vault(server.node_registry.clone(), server.event_bus().clone())?;
 
     // Install the durable per-principal spend ledger on the same
     // `SecurityStore` every other durable consumer shares — see
@@ -999,8 +999,12 @@ async fn start_server_body(
                     let ctx = Arc::new(
                         alephcore::gateway::handlers::gateway_ticket::TicketHandlerContext {
                             device_token_mgr: mgr,
-                            bind_host,
-                            port: bind_port,
+                            bind_host: network
+                                .bound_address()
+                                .map_or(bind_host, |addr| addr.ip().to_string()),
+                            port: network
+                                .bound_address()
+                                .map_or(bind_port, |addr| addr.port()),
                             tls_enabled,
                         },
                     );
@@ -1403,7 +1407,7 @@ async fn start_server_body(
             alephcore::ConfigPatcher::new(app_config.clone(), config_path, backup)
                 .with_vault(auth_bundle.auth_ctx.shared_token_mgr.clone())
                 .with_event_bus(event_bus.clone())
-                .with_gateway_network(gateway_network)
+                .with_gateway_network(gateway_network.clone())
                 .with_terminal_capability_source(terminal_source.clone())
                 .with_browser_capability_source(browser_source.clone())
                 .with_mcp_provider(mcp_runtime.clone())
@@ -4292,6 +4296,7 @@ async fn start_server_body(
     );
 
     let (shutdown, control, ready) = GatewayRunControl::channel();
+    let control = control.with_network_discovery(&gateway_network, ipc_data_dir.clone());
     let (run_result, started_gateway) = tokio::join!(
         startup_resources.run_gateway(
             &server,
@@ -4381,9 +4386,6 @@ async fn start_server_body(
             if stopped > 0 {
                 tracing::info!(count = stopped, "plugin services stopped at shutdown");
             }
-        }
-        if let Some(broadcaster) = auth_bundle.mdns_broadcaster {
-            broadcaster.shutdown();
         }
     };
     let (started_gateway, publication_result) = match started_gateway {

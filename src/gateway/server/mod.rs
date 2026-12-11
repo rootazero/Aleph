@@ -16,6 +16,7 @@ mod design_preview;
 mod flood_guard;
 pub(crate) mod handler;
 mod metrics_endpoint;
+mod network_listener;
 #[cfg(test)]
 mod panel_asset_http_tests;
 mod panel_asset_route;
@@ -1247,7 +1248,7 @@ impl GatewayServer {
         });
 
         let mut router = Router::new()
-            .route("/ws", get(handler::ws_upgrade_handler))
+            .route("/ws", get(connection::ws_upgrade_handler))
             .route("/health", get(probe::handle_health))
             .route("/ready", get(probe::handle_ready))
             .route("/metrics", get(metrics_endpoint::handle_metrics))
@@ -1498,7 +1499,7 @@ impl GatewayServer {
         self.serve_listeners(control, listeners).await
     }
 
-    /// Run the selected listeners with one readiness and shutdown lifecycle.
+    /// Run the selected listeners. Native desktop launches can supply a managed network owner.
     pub async fn serve_listeners(
         &self,
         mut control: GatewayRunControl,
@@ -1520,22 +1521,17 @@ impl GatewayServer {
                 .try_lock_owned()
                 .map_err(|_| GatewayError::ConnectionError("Gateway is already running".into()))?,
         );
-        let (listener, tls) = tokio::select! {
+        let managed = control.managed_network.take();
+        let network_enabled = network_enabled && managed.is_none();
+        let socket = tokio::select! {
             biased;
             _ = &mut control.shutdown => return Ok(()),
             result = async {
-                if !network_enabled {
-                    return Ok((None, None));
+                if network_enabled {
+                    network_listener::NetworkSocket::bind(self).await.map(Some)
+                } else {
+                    Ok(None)
                 }
-                let addr = self.addr.ok_or_else(|| {
-                    GatewayError::ConnectionError("No Gateway bind address configured".into())
-                })?;
-                self.check_network_exposure(addr)?;
-                let tls = self.prepare_network_tls().await?;
-                let listener = tokio::net::TcpListener::bind(addr)
-                    .await
-                    .map_err(|source| GatewayError::BindFailed { addr, source })?;
-                Ok::<_, GatewayError>((Some(listener), tls))
             } => result?,
         };
         #[cfg(any(unix, windows))]
@@ -1552,30 +1548,59 @@ impl GatewayServer {
         let handle = axum_server::Handle::new();
         let state = self.build_shared_state();
         let network_state = state.clone();
+        let network_connections = network_listener::NetworkConnections::default();
         let network = async {
-            let Some(listener) = listener else {
-                return Ok(());
-            };
-            let listen_addr = listener.local_addr().map_err(|error| {
-                GatewayError::ConnectionError(format!("Gateway bound address: {error}"))
-            })?;
-            let router =
-                self.network_router(network_state, stop.clone(), tls.is_some(), listen_addr);
-            let server =
-                axum_server::Server::<SocketAddr>::from_listener(listener).handle(handle.clone());
-            let router = router.into_make_service_with_connect_info::<SocketAddr>();
-            match &tls {
-                Some((config, _)) => {
-                    server
-                        .acceptor(axum_server::tls_rustls::RustlsAcceptor::new(config.clone()))
-                        .serve(router)
+            match socket {
+                Some(socket) => {
+                    socket.announce(socket.local_addr()?);
+                    socket
+                        .serve(
+                            self,
+                            network_state,
+                            network_connections.clone(),
+                            handle.clone(),
+                        )
                         .await
                 }
-                None => server.serve(router).await,
+                None => Ok(()),
             }
-            .map_err(|error| GatewayError::ConnectionError(error.to_string()))
         };
         tokio::pin!(network);
+        let managed = managed
+            .map(|(access, dir)| {
+                let endpoint = endpoint.ok_or_else(|| {
+                    GatewayError::ConnectionError(
+                        "A live network listener requires Desktop IPC".into(),
+                    )
+                })?;
+                let dir = dir.ok_or_else(|| {
+                    GatewayError::ConnectionError(
+                        "Desktop IPC requires a data directory for endpoint discovery".into(),
+                    )
+                })?;
+                let discovery = network_listener::DesktopDiscovery::publish_ipc(
+                    dir,
+                    endpoint,
+                    &self.instance_id,
+                    self.config.tls_enabled,
+                )
+                .map_err(|error| {
+                    GatewayError::ConnectionError(format!(
+                        "Desktop IPC discovery publication failed: {error}"
+                    ))
+                })?;
+                Ok::<_, GatewayError>((access, discovery))
+            })
+            .transpose()?;
+        let discovery_owned = managed.is_some();
+        let owner_state = state.clone();
+        let owner_stop = stop.clone();
+        let owner = async {
+            if let Some((access, discovery)) = managed {
+                network_listener::run(self, owner_state, &owner_stop, access, discovery).await;
+            }
+        };
+        tokio::pin!(owner);
         let mut run = ServingRun {
             readiness: ServingReadiness {
                 ready: self.ready.clone(),
@@ -1609,10 +1634,13 @@ impl GatewayServer {
             let _ = before_commit.send((addr, resume));
             let _ = resumed.await;
         }
-        if !control.commit_readiness(&run.readiness.ready, addr, endpoint) {
+        if !control.commit_readiness(&run.readiness.ready, addr, endpoint, discovery_owned) {
             return Ok(());
         }
 
+        let legacy_advertisement = addr
+            .filter(|_| control.advertise_network)
+            .and_then(network_listener::advertise);
         run.maintenance = self.spawn_background_tasks(stop.clone(), run_slot.clone());
         let (ipc_exited, ipc_exit) = oneshot::channel::<()>();
         #[cfg(any(unix, windows))]
@@ -1636,17 +1664,6 @@ impl GatewayServer {
             None
         };
 
-        if let Some(addr) = addr {
-            if let Some((_, fingerprint)) = &tls {
-                info!("Aleph listening on https://{addr}");
-                info!("  WebSocket: wss://{addr}/ws");
-                info!("  TLS cert SHA-256 fingerprint: {fingerprint}");
-            } else {
-                info!("Aleph listening on http://{addr}");
-                info!("  WebSocket: ws://{addr}/ws");
-                info!("  Panel UI:  http://{addr}/");
-            }
-        }
         if let Some(endpoint) = endpoint {
             info!(path = %endpoint.display(), "Desktop IPC listening");
         }
@@ -1656,10 +1673,13 @@ impl GatewayServer {
             _ = &mut control.shutdown => (None, false),
             result = &mut network, if network_enabled => (Some(result), false),
             _ = ipc_exit, if ipc_task.is_some() => (None, true),
+            _ = &mut owner, if discovery_owned => (None, false),
         };
         run.cancel();
+        drop(legacy_advertisement);
+        network_connections.stop();
         handle.graceful_shutdown(Some(NETWORK_DRAIN_TIMEOUT));
-        let (network_result, ipc_result, ()) = tokio::join!(
+        let (network_result, ipc_result, (), (), _) = tokio::join!(
             async {
                 match network_result {
                     Some(result) => result,
@@ -1668,6 +1688,8 @@ impl GatewayServer {
             },
             join_ipc(ipc_task),
             run.join_maintenance(),
+            owner,
+            tokio::time::timeout(NETWORK_DRAIN_TIMEOUT, network_connections.upgrades.wait()),
         );
         if ipc_exited_first {
             ipc_result.and(network_result)
@@ -1721,6 +1743,11 @@ impl GatewayListeners<'_> {
 pub struct GatewayRunControl {
     shutdown: oneshot::Receiver<()>,
     readiness: Option<ReadinessCommit>,
+    advertise_network: bool,
+    managed_network: Option<(
+        tokio::sync::watch::Sender<super::network_access::NetworkSnapshot>,
+        Option<PathBuf>,
+    )>,
     #[cfg(test)]
     before_ready_commit: Option<BeforeReadyCommit>,
     #[cfg(test)]
@@ -1738,6 +1765,7 @@ struct ReadinessCommit {
 pub struct GatewayReady {
     addr: Option<SocketAddr>,
     desktop_ipc: Option<PathBuf>,
+    discovery_owned: bool,
     withdrawn: Arc<Mutex<bool>>,
 }
 
@@ -1749,6 +1777,10 @@ impl GatewayReady {
 
     pub fn desktop_ipc(&self) -> Option<&Path> {
         self.desktop_ipc.as_deref()
+    }
+
+    pub fn owns_discovery(&self) -> bool {
+        self.discovery_owned
     }
 
     /// Publish startup synchronously while this run still holds the publication right.
@@ -1774,6 +1806,8 @@ impl GatewayRunControl {
         Self {
             shutdown,
             readiness: None,
+            advertise_network: false,
+            managed_network: None,
             #[cfg(test)]
             before_ready_commit: None,
             #[cfg(test)]
@@ -1797,6 +1831,8 @@ impl GatewayRunControl {
             Self {
                 shutdown,
                 readiness: Some(ReadinessCommit { withdrawn, notify }),
+                advertise_network: false,
+                managed_network: None,
                 #[cfg(test)]
                 before_ready_commit: None,
                 #[cfg(test)]
@@ -1808,11 +1844,22 @@ impl GatewayRunControl {
         )
     }
 
+    pub fn with_network_discovery(
+        mut self,
+        access: &super::network_access::GatewayNetworkAccess,
+        discovery_dir: Option<PathBuf>,
+    ) -> Self {
+        self.advertise_network = true;
+        self.managed_network = access.managed().map(|owner| (owner, discovery_dir));
+        self
+    }
+
     fn commit_readiness(
         &mut self,
         ready: &AtomicBool,
         addr: Option<SocketAddr>,
         desktop_ipc: Option<&Path>,
+        discovery_owned: bool,
     ) -> bool {
         let readiness = self.readiness.take();
         let withdrawn = readiness
@@ -1836,6 +1883,7 @@ impl GatewayRunControl {
             let _ = notify.send(GatewayReady {
                 addr,
                 desktop_ipc: desktop_ipc.map(Path::to_path_buf),
+                discovery_owned,
                 withdrawn,
             });
         }
