@@ -568,9 +568,9 @@ pub(crate) struct SourceEventFactory {
 impl SourceEventFactory {
     pub(crate) fn tool(
         &self,
-        descriptor: &crate::tools::descriptor::ToolCapabilityDescriptor,
+        entry: &crate::tools::registry::RegistryEntry,
     ) -> Arc<SourceObservation> {
-        self.system(crate::capability::backend::to_descriptor(descriptor))
+        self.system(crate::capability::backend::project_tool_entry(entry))
     }
 
     pub(crate) fn system(
@@ -852,34 +852,6 @@ impl crate::capability::facade::Zahir for AuditedZahir {
         self.inner
             .validate_lease(lease)
             .inspect_err(|reason| self.denied(&lease.descriptor.id, format!("{reason:?}")))
-    }
-
-    fn activate(
-        &self,
-        reference: crate::capability::facade::Reference,
-    ) -> Result<
-        crate::capability::facade::BackendLease,
-        crate::capability::provider_registry::ActivationError,
-    > {
-        use crate::capability::provider_registry::ActivationError;
-        let id = reference.id.clone();
-        self.inner
-            .activate(reference)
-            .inspect_err(|reason| match reason {
-                ActivationError::Failed => self.events.emit(
-                    self.actor.clone(),
-                    CapabilityEvent::ExecutionFailed {
-                        id: id.clone(),
-                        operation: "activate".into(),
-                        reason: reason.to_string(),
-                    },
-                ),
-                ActivationError::Rejected
-                | ActivationError::NotVisible
-                | ActivationError::Unknown => {
-                    self.denied(&id, reason.to_string());
-                }
-            })
     }
 
     fn subscribe(
