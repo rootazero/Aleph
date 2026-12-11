@@ -641,6 +641,32 @@ pub(super) fn list_tasks_at(
     filter: CoordTaskFilter,
     row_cap: usize,
 ) -> crate::error::Result<(Vec<CoordTask>, bool)> {
+    list_tasks_in_window(conn, filter, TaskListWindow::General(row_cap))
+}
+
+pub(super) fn list_workflow_tasks_at(
+    conn: &Connection,
+    run_id: &str,
+) -> crate::error::Result<Vec<CoordTask>> {
+    list_tasks_in_window(
+        conn,
+        CoordTaskFilter::default(),
+        TaskListWindow::Workflow(run_id),
+    )
+    .map(|(tasks, _)| tasks)
+}
+
+#[derive(Clone, Copy)]
+enum TaskListWindow<'a> {
+    General(usize),
+    Workflow(&'a str),
+}
+
+fn list_tasks_in_window(
+    conn: &Connection,
+    filter: CoordTaskFilter,
+    window: TaskListWindow<'_>,
+) -> crate::error::Result<(Vec<CoordTask>, bool)> {
     let mut where_clauses: Vec<String> = Vec::new();
     let mut values: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
     let mut idx = 1usize;
@@ -669,6 +695,16 @@ pub(super) fn list_tasks_at(
         idx += 1;
     }
 
+    let row_cap = match window {
+        TaskListWindow::General(cap) => cap as i64,
+        TaskListWindow::Workflow(run_id) => {
+            let run_id_sql = super::workflow_settlement::run_id_sql("t.metadata");
+            where_clauses.push(format!("({run_id_sql}) = ?{idx}"));
+            values.push(Box::new(run_id.to_string()));
+            idx += 1;
+            -1 // SQLite imposes no row limit.
+        }
+    };
     let where_sql = if where_clauses.is_empty() {
         String::new()
     } else {
@@ -710,7 +746,7 @@ pub(super) fn list_tasks_at(
     };
 
     // Row cap, bound as a parameter (never interpolated into the SQL).
-    values.push(Box::new(row_cap as i64));
+    values.push(Box::new(row_cap));
     let limit_idx = idx;
 
     // Single pass: tasks + unresolved-parent count + a CSV of dependency ids.
@@ -761,7 +797,7 @@ pub(super) fn list_tasks_at(
     );
 
     let params_ref: Vec<&dyn rusqlite::types::ToSql> = values.iter().map(|v| v.as_ref()).collect();
-    let mut stmt = conn.prepare(&sql).map_err(db_err)?;
+    let mut stmt = conn.prepare_cached(&sql).map_err(db_err)?;
 
     let rows = stmt
         .query_map(params_ref.as_slice(), |row| {
@@ -824,7 +860,8 @@ pub(super) fn list_tasks_at(
 
     // Truncation is never silent: a full window means the SQL LIMIT cut
     // the result set, so callers that need every task must be told.
-    if window_rows >= row_cap && row_cap == TASK_LIST_ROW_CAP {
+    let capped = matches!(window, TaskListWindow::General(cap) if window_rows >= cap);
+    if capped && matches!(window, TaskListWindow::General(TASK_LIST_ROW_CAP)) {
         tracing::warn!(
             cap = row_cap,
             team_id = filter.team_id.as_deref().unwrap_or("<all teams>"),
@@ -834,7 +871,7 @@ pub(super) fn list_tasks_at(
         );
     }
 
-    Ok((tasks, window_rows >= row_cap))
+    Ok((tasks, capped))
 }
 
 pub(super) async fn delete_team_tasks(

@@ -300,7 +300,7 @@ pub(super) fn migrate(conn: &Connection) -> crate::error::Result<()> {
     // could not be told from the age of a fresh one.
     add_column_if_missing(conn, "coord_task_journals", "updated_at", "INTEGER")?;
 
-    Ok(())
+    super::workflow_settlement::migrate(conn)
 }
 
 /// Idempotently add a column to an existing table.
