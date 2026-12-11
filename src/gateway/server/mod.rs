@@ -1711,6 +1711,12 @@ pub enum GatewayListeners<'a> {
     DesktopIpc(&'a Path),
 }
 
+impl GatewayListeners<'_> {
+    pub fn has_network(self) -> bool {
+        matches!(self, Self::Network | Self::Dual(_))
+    }
+}
+
 /// Control consumed by the Gateway's readiness-reporting serving entry point.
 pub struct GatewayRunControl {
     shutdown: oneshot::Receiver<()>,

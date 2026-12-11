@@ -79,8 +79,8 @@ const TOLERATED: &[Tolerated] = &[
     // ---- Foreign-owned: another parser reads this section from the same file.
     Tolerated {
         path: "gateway",
-        why: "read by GatewayConfig::load_default (src/gateway/config.rs) out of this same file; \
-              `Config` has no `gateway` field by design",
+        why: "GatewayConfig::load_default (src/gateway/config.rs) owns the startup keys; \
+              the application Config only owns gateway.network_enabled",
         retired: false,
     },
     Tolerated {

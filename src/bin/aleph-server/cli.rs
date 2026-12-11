@@ -71,6 +71,15 @@ pub struct Args {
     #[arg(long, requires = "desktop_ipc_endpoint")]
     pub desktop_ipc_only: bool,
 
+    /// Use the native Local network default with the bundled private endpoint.
+    #[arg(
+        long,
+        hide = true,
+        requires = "desktop_ipc_auto",
+        conflicts_with = "desktop_ipc_only"
+    )]
+    pub desktop_local: bool,
+
     /// Force start even if port appears to be in use
     #[arg(long)]
     pub force: bool,
