@@ -124,7 +124,7 @@ fn measure_publication_and_lease(schema_name: &str, schema: &Value) {
             .expect("validate the published tool");
         let lease_ns = start.elapsed().as_nanos();
         assert_eq!(lease.descriptor, initial);
-        evidence.update(serde_json::to_vec(&initial).expect("encode the tool descriptor"));
+        evidence.update(format!("{initial:?}"));
         assert!(registration.dispose());
         assert!(facade.validate_lease(&lease).is_err());
         if sample >= WARMUP {
@@ -134,8 +134,8 @@ fn measure_publication_and_lease(schema_name: &str, schema: &Value) {
         }
     }
     eprintln!(
-        "publication-and-lease {schema_name} {:x}",
-        evidence.finalize()
+        "publication-and-lease {schema_name} {}",
+        hex::encode(evidence.finalize())
     );
     for (path, samples) in [
         ("publish", publication),
