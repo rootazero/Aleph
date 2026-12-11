@@ -127,10 +127,15 @@ export function CapabilityToggle(props: {
   disabled?: boolean;
   onApplied?: () => void;
 }) {
-  const label = () => props.label ?? (props.chinese && props.item.kind === "memory" ? "记忆与 Nebula" : props.item.label);
+  const label = () => {
+    if (props.label) return props.label;
+    if (props.chinese && props.item.kind === "memory") return "记忆与 Nebula";
+    if (props.chinese && props.item.id === "gateway:network") return "Gateway 网络接入";
+    return props.item.label;
+  };
   const state = () => {
     const item = props.item;
-    const observed = item.configured_enabled === item.effective_enabled ? undefined
+    const observed = item.id !== "gateway:network" || item.configured_enabled === item.effective_enabled ? undefined
       : item.effective_enabled ? (props.chinese ? "当前已启用" : "Currently enabled")
       : (props.chinese ? "当前已停用" : "Currently disabled");
     const runtime = (props.chinese ? chineseRuntime[item.runtime_state] : undefined) ?? item.runtime_state.replaceAll("_", " ");
