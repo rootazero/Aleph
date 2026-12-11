@@ -667,6 +667,12 @@ pub(crate) fn sync(surface: &Surface, hwnd: HWND, before: Option<Attrs>, after: 
             || b.minimizable != after.minimizable
             || b.maximizable != after.maximizable
     });
+    let button_properties = changed(&|b| b.closable != after.closable || b.minimizable != after.minimizable);
+    let previous_buttons = if frame || button_properties {
+        before.and_then(|attrs| crate::chrome::previous_window_buttons_area(surface, hwnd, attrs))
+    } else {
+        None
+    };
     restyle(hwnd, shell, &after);
     if changed(&|b| b.box_none != after.box_none)
         && let Some(id) = crate::window::root_id(hwnd)
@@ -717,8 +723,11 @@ pub(crate) fn sync(surface: &Surface, hwnd: HWND, before: Option<Attrs>, after: 
     if changed(&|b| b.closable != after.closable) {
         set_closable(hwnd, after.closable);
     }
-    if changed(&|b| b.closable != after.closable || b.minimizable != after.minimizable) {
+    if button_properties {
         crate::window::invalidate(hwnd);
+    }
+    if frame || button_properties {
+        crate::chrome::embedded_buttons_changed(surface, hwnd, previous_buttons);
     }
 }
 

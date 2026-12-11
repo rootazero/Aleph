@@ -1,4 +1,4 @@
-import { expect, open, test, type OpenOptions } from "nsh/test";
+import { expect, open, test, type App, type OpenOptions } from "nsh/test";
 import { canvasArrow, canvasExportBounds, canvasLabel } from "./canvasPaint";
 import { canvasSvg } from "./canvasExport";
 import { presentationClip } from "./canvasGeometry";
@@ -64,10 +64,14 @@ function fixture({ deny = false } = {}) {
   return { openPanel, batches, exports };
 }
 
+async function openCanvasWorkspace(app: App) {
+  await app.press("label:Open workspace");
+  await app.press("label:Workspace views >> Canvas");
+}
+
 async function openCanvas(host: ReturnType<typeof fixture>) {
   const app = await host.openPanel();
-  await app.waitFor("Open Canvas library");
-  await app.press("Open Canvas library");
+  await openCanvasWorkspace(app);
   await app.press("label:Open canvas Canvas fixture");
   await app.waitFor("label:Canvas drawing");
   return app;
@@ -148,13 +152,12 @@ test("CanvasEditor saves the selected shape's sketch style and exports that shap
   expect(svg.includes("First slide")).toBe(false);
 });
 
-test("compact Chat opens Canvas from its existing conversation toolbar", async () => {
+test("compact Chat opens Canvas from the workspace tabs", async () => {
   const host = fixture();
   const app = await host.openPanel({ platform: "web", width: 390, height: 844 });
   await app.host.send("aleph.route.changed", { module: "aleph:chat" });
-  await app.waitFor("Open Canvas library");
-  await app.press("Open Canvas library");
+  await openCanvasWorkspace(app);
   await app.waitFor("label:Open canvas Canvas fixture");
   await app.press("Close Canvas library");
-  await app.waitFor("Open Canvas library");
+  await app.waitFor("label:Open workspace");
 });

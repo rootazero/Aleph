@@ -1,4 +1,4 @@
-import { expect, open, test } from "nsh/test";
+import { expect, open, test, type AccessibilityNode } from "nsh/test";
 
 const CONNECTED = {
   state: "connected", endpoint: "https://aleph.test", subject: "0123456789abcdef0123456789abcdef", pairing: false,
@@ -7,6 +7,9 @@ const CONNECTED = {
 const VOICE_BUTTON = "label:Voice conversation";
 const START = "label:Start voice conversation";
 const STOP = "label:Stop voice conversation";
+const UNAVAILABLE = "Voice service is unavailable";
+const SETTINGS_HINT = "Turn on Voice in Settings → Execution.";
+const SEND = "label:Send";
 const TRANSCRIPT = "Fixture transcript never rendered";
 const CHUNK = "Fixture chunk never rendered";
 const REPLY = "Fixture final answer never rendered";
@@ -76,8 +79,8 @@ function fixture({ voiceAvailable = true, available = true, deferSynthesis = fal
         : { error: { code: -32601, message: "Fixture method unavailable" } };
     },
   };
-  const openPanel = () => open("../App.tsx", {
-    platform: "macos", width: 1024, height: 768, host: { handlers },
+  const openPanel = (width = 1024) => open("../App.tsx", {
+    platform: "macos", width, height: 768, host: { handlers },
     storage: {
       [`aleph.panel.layout.v1:${CONNECTED.endpoint}:${CONNECTED.subject}`]: JSON.stringify({
         version: 1, order: [], hidden: [], active: { plugin_id: "aleph", tab_id: "chat" },
@@ -102,13 +105,42 @@ const terminal = (run_id: string) => ({
   topic: "stream.run_complete", data: { run_id, summary: { final_response: REPLY } },
 });
 
-test("Core availability gates voice in chat, with no Voice tab or automatic capture", async () => {
-  const absent = fixture({ voiceAvailable: false });
-  const chat = await absent.openPanel();
-  await chat.waitFor("label:Message");
-  expect(chat.count(VOICE_BUTTON)).toBe(0);
-  chat.dispose();
+test("Unavailable Core voice opens an explanation and Settings hint", async () => {
+  const host = fixture({ voiceAvailable: false });
+  const app = await host.openPanel();
+  await app.waitFor("label:Message");
+  expect(app.count(VOICE_BUTTON)).toBe(1);
+  await app.press(VOICE_BUTTON);
+  await app.waitFor(UNAVAILABLE);
+  await app.waitFor(SETTINGS_HINT);
+  expect(app.shows(UNAVAILABLE)).toBe(true);
+  expect(app.count(START)).toBe(0);
+  expect(host.captured).toEqual([]);
+  await app.keyboard.press("escape");
+  await app.waitFor(UNAVAILABLE, { state: "gone" });
+  expect(app.count(VOICE_BUTTON)).toBe(1);
+});
 
+function accessibilityOrder(node: AccessibilityNode): string[] {
+  return [node.name, ...node.children.flatMap(accessibilityOrder)];
+}
+
+for (const [layout, width] of [["wide", 1024], ["compact", 390]] as const) {
+  test(`Voice is immediately before Send in the ${layout} composer`, async () => {
+    const app = await fixture().openPanel(width);
+    await app.type("label:Message", "Keyboard draft");
+    const names = accessibilityOrder(app.accessibility()!);
+    const voiceIndex = names.indexOf("Voice conversation");
+    expect(names.slice(voiceIndex, voiceIndex + 2)).toEqual(["Voice conversation", "Send"]);
+    const voice = app.layout(VOICE_BUTTON)!;
+    const send = app.layout(SEND)!;
+    expect(voice.x + voice.width).toBeLessThanOrEqual(send.x);
+    expect(voice.y).toBeLessThan(send.y + send.height);
+    expect(send.y).toBeLessThan(voice.y + voice.height);
+  });
+}
+
+test("Core availability gates voice in chat, with no Voice tab or automatic capture", async () => {
   const unavailable = fixture({ available: false });
   const app = await unavailable.openPanel();
   await app.press("label:Chat tools and pages");
@@ -215,7 +247,9 @@ test("Voice disable drops stale synthesis and a later enable requires an explici
     await app.waitUntil(() => host.synthesized.length === 1);
     host.setServiceEnabled(false);
     const invalidation = app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
-    await app.waitFor(VOICE_BUTTON, { state: "gone" });
+    await app.waitFor(UNAVAILABLE);
+    expect(app.count(START)).toBe(0);
+    expect(app.count(VOICE_BUTTON)).toBe(1);
     host.finishSynthesis();
     await invalidation;
   } finally {
@@ -224,7 +258,6 @@ test("Voice disable drops stale synthesis and a later enable requires an explici
   }
   host.setServiceEnabled(true);
   await app.host.send("aleph.event", { topic: "capabilities.changed", data: {} });
-  await app.press(VOICE_BUTTON);
   await app.waitFor(START);
   expect(host.played).toEqual([]);
   expect(host.aborted).toEqual([]);
@@ -249,7 +282,7 @@ for (const change of ["disable", "restart"] as const) {
     expect(host.aborted).toEqual(["voice-run-1"]);
     expect(Array.from(host.activeRuns)).toEqual(["unrelated-chat-run"]);
     if (change === "restart") await app.waitFor(START);
-    else await app.waitFor(VOICE_BUTTON, { state: "gone" });
+    else await app.waitFor(UNAVAILABLE);
     expect(host.captured.length).toBe(1);
     app.dispose();
   });

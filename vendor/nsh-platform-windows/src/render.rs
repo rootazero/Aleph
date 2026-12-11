@@ -2112,6 +2112,7 @@ pub(crate) fn draw_into(
             // The caption buttons, last: in the topmost layer, above web
             // views.
             crate::chrome::draw(surface, hwnd, dc, scale, w);
+            crate::chrome::draw_parent_buttons(surface, hwnd, dc, scale);
         }
         // A partial frame: each area cleared and drawn again, the rest of
         // the back buffer kept.
@@ -2146,6 +2147,7 @@ pub(crate) fn draw_into(
             cx.damage = Some(areas.to_vec());
             draw_view(&mut cx, &root, Mat4::new(), Mat4::new());
             crate::chrome::draw(surface, hwnd, dc, scale, w);
+            crate::chrome::draw_parent_buttons(surface, hwnd, dc, scale);
             cx.damage = None;
             cx.clip_skip = 0;
             cx.set_transform(Mat4::new());

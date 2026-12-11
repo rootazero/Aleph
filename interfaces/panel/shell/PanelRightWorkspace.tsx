@@ -9,7 +9,7 @@ import { ConversationFiles } from "../modules/chat/ConversationFiles";
 import { BrowserWorkspace, type BrowserWorkspaceTab } from "../modules/chat/BrowserWorkspace";
 import { createExecutionApprovals, ExecutionApprovalList } from "../modules/chat/ExecutionApprovals";
 import { WorkspaceTray } from "../modules/chat/WorkspaceTray";
-import { PanelAction, PanelFloat, PanelTabs } from "../ui";
+import { claimBandWorkspace, PanelAction, PanelFloat, PanelTabs, touchLayout } from "../ui";
 import { WorkspacePane, WorkspaceToggle } from "./WorkspacePane";
 import type { PanelSdk } from "./sdk";
 import type { PanelTab } from "./view";
@@ -169,6 +169,12 @@ export function PanelRightWorkspace(props: {
     cancelAnimationFrame(focusFrame);
     focusFrame = requestAnimationFrame(() => openButton?.focus());
   };
+  const workspaceButtonRef = (node: ViewRef) => { openButton = node; };
+  const toggleWorkspace = () => { if (open()) close(); else openOverride.set(true); };
+  effect(() => {
+    if (touchLayout()) return;
+    claimBandWorkspace({ open, unread: () => 0, toggle: toggleWorkspace, buttonRef: workspaceButtonRef });
+  });
   const browserPane = () => (
     <BrowserWorkspace sdk={props.sdk} selectedTab={browserSelection()} onSelectTab={browserSelection.set}
       initialTabs={browserTabs()} onBinding={(available, tabs) => {
@@ -227,10 +233,11 @@ export function PanelRightWorkspace(props: {
       title={slotLabel(selected())} closeLabel={props.chinese() ? "关闭工作区" : "Close workspace"}
       chinese={props.chinese()} close={close}
       main={<View class="min-h-0 min-w-0 flex-1">
-        <View class="shrink-0 flex-row items-center border-b border-border px-3 py-1.5">
-          <WorkspaceToggle buttonRef={(node) => { openButton = node; }} open={open()} chinese={props.chinese()}
-            onPress={() => { if (open()) close(); else openOverride.set(true); }} />
-        </View>
+        <If when={touchLayout()}>
+          <View class="shrink-0 flex-row items-center border-b border-border px-3 py-1.5">
+            <WorkspaceToggle buttonRef={workspaceButtonRef} open={open()} chinese={props.chinese()} onPress={toggleWorkspace} />
+          </View>
+        </If>
         {props.children}
       </View>}>
       {compact() ? <PanelFloat class="min-h-0 min-w-0 flex-1">{activePane()}</PanelFloat> : activePane()}

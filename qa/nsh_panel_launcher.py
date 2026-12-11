@@ -435,14 +435,17 @@ def verified_capture(document):
         paths += [(capture.get("bundle_provenance"), capture.get("bundle_provenance_sha256")),
                   (capture.get("source_binary"), capture.get("source_binary_sha256"))]
     assets = gateway.get("panel_assets", {})
-    from nsh_panel_gateway import panel_asset_names
+    from nsh_panel_gateway import panel_asset_names, panel_entry_digest
     try:
-        index = Path(assets["index.html"]["capture"]).read_bytes()
-        if set(assets) != set(panel_asset_names(index)):
+        entry = assets["index.html"]
+        index = Path(entry["capture"]).read_bytes()
+        if set(assets) != set(panel_asset_names(index)) or hashlib.sha256(index).hexdigest() != entry["raw_sha256"]:
+            return False
+        if panel_entry_digest(index, entry["csp"]) != (entry["sha256"], entry["nonce"]):
             return False
     except (KeyError, OSError, TypeError, ValueError):
         return False
-    paths += [(item.get("capture"), item.get("sha256")) for item in assets.values()]
+    paths += [(item.get("capture"), item.get("sha256")) for name, item in assets.items() if name != "index.html"]
     if not all(path and digest and Path(path).is_file()
                and file_sha256(path) == digest
                for path, digest in paths):
@@ -540,7 +543,7 @@ def verified_capture(document):
     return True
 
 
-def collect_process(argv, cwd, env, qa_run_id, nonce, surface, gateway, prefix, timeout):
+def collect_process(argv, cwd, env, qa_run_id, nonce, surface, gateway, prefix, timeout, *, on_event=None):
     """Collect an owned native process; external daemons are never its children.
 
     POSIX descendants cannot establish ownership of WebKit's XPC processes.
@@ -595,6 +598,8 @@ def collect_process(argv, cwd, env, qa_run_id, nonce, surface, gateway, prefix, 
                             continue
                         event["at_ms"] = (time.monotonic() - started) * 1000
                         events.append(event)
+                        if on_event is not None:
+                            on_event(process.pid, event)
         finally:
             selector.close()
             if process.poll() is None:
