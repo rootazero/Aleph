@@ -8,11 +8,12 @@ import json
 from pathlib import Path
 import shutil
 import socket
+import ssl
 import subprocess
 import tempfile
 import time
 import tomllib
-from urllib.request import ProxyHandler, build_opener
+from urllib.request import HTTPSHandler, ProxyHandler, build_opener
 
 import websockets
 from channels.webhook_provider_lifecycle import (
@@ -195,6 +196,42 @@ def matched_shutdown(binary, evidence, name):
             assert await_socket(process, endpoint, log), log
             assert_listener(binary, home, process, port, True)
             return asyncio.run(observe_process_shutdown(binary, home, process, port))
+
+
+def tls_cli_check(binary, cli, evidence):
+    with tempfile.TemporaryDirectory(prefix='al-tls-', dir='/tmp') as folder:
+        home = Path(folder)
+        cert, key = home / 'gateway.crt', home / 'gateway.key'
+        subprocess.run(['openssl', 'req', '-new', '-x509', '-newkey', 'ec', '-pkeyopt',
+                        'ec_paramgen_curve:prime256v1', '-nodes', '-days', '1',
+                        '-subj', '/CN=127.0.0.1', '-addext', 'subjectAltName=IP:127.0.0.1',
+                        '-addext', 'keyUsage=digitalSignature', '-addext', 'extendedKeyUsage=serverAuth',
+                        '-out', str(cert), '-keyout', str(key)], capture_output=True, check=True, timeout=15)
+        with socket.socket() as reservation:
+            reservation.bind(('127.0.0.1', 0))
+            port = reservation.getsockname()[1]
+        config = CONFIG.format(port=port).replace('[gateway]\n', '[gateway]\nnetwork_enabled = true\n')
+        (home / 'config.toml').write_text(config + f'\n[gateway.tls]\nenabled = true\n'
+            f'cert_path = {json.dumps(str(cert))}\nkey_path = {json.dumps(str(key))}\n')
+        native = ('--desktop-shutdown-stdin', '--desktop-ipc-auto', '--desktop-local')
+        with boot(binary, home, evidence, 'native-tls', *native) as (process, _):
+            endpoint = native_endpoint(binary, home, process)
+            assert len(tcp_listeners(process.pid)) == 1
+            assert status(binary, home)['url'] == f'https://127.0.0.1:{port}'
+            with desktop_rpc(endpoint) as rpc:
+                assert_state(setting(rpc(LIST, {})), True, True, 'ready')
+            context = ssl.create_default_context(cafile=str(cert))
+            opener = build_opener(ProxyHandler({}), HTTPSHandler(context=context))
+            with opener.open(f'https://127.0.0.1:{port}/ready', timeout=5) as response:
+                assert response.status == 200
+            if cli:
+                result = subprocess.check_output([
+                    str(cli), '--server', f'wss://127.0.0.1:{port}/ws', '--ca-cert', str(cert),
+                    'config', 'capabilities', '--list', '--json',
+                ], env=fixture_env(home), timeout=15, text=True)
+                (evidence / 'cli-tls.json').write_text(result)
+                assert SETTING_ID in result, result
+            return {'https_ready': True, 'wss_cli_setting': bool(cli)}
 
 
 def chat(rpc):
@@ -402,14 +439,17 @@ def main():
     parser.add_argument('--evidence', type=Path, required=True)
     parser.add_argument('--companion', type=Path, help='Trusted Webhook Provider fixture')
     parser.add_argument('--baseline', type=Path, help='Compare shutdown with identical launch options')
+    parser.add_argument('--cli', type=Path, help='Existing Aleph CLI for the WSS compatibility check')
     args = parser.parse_args()
     evidence = args.evidence.resolve()
     evidence.mkdir(parents=True, exist_ok=True)
     observations = asyncio.run(exercise(args, evidence))
+    server = args.server.resolve(strict=True)
+    observations['tls'] = tls_cli_check(server, args.cli.resolve(strict=True) if args.cli else None, evidence)
     if args.baseline:
         observations['matched_shutdown'] = {
             'baseline': matched_shutdown(args.baseline.resolve(strict=True), evidence, 'baseline-shutdown'),
-            'candidate': matched_shutdown(args.server.resolve(strict=True), evidence, 'candidate-shutdown'),
+            'candidate': matched_shutdown(server, evidence, 'candidate-shutdown'),
         }
     (evidence / 'report.json').write_text(json.dumps(observations, indent=2) + '\n')
     print(json.dumps(list(observations)))
