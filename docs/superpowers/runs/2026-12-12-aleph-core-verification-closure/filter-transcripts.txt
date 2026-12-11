@@ -1,0 +1,160 @@
+Core filter commands and results / Core 筛选命令与结果
+
+Baseline: capability::
+
+RUST_MIN_STACK=33554432 $WORKTREE/../../target/debug/deps/alephcore-694538e4dd976058 capability:: --test-threads=1
+test capability::census::tests::every_installed_global_is_a_capability_slot ... FAILED
+test capability::special_tests::mounted_facade_admits_and_invokes_only_current_special_capture ... FAILED
+test result: FAILED. 396 passed; 2 failed; 1 ignored; 0 measured; 21352 filtered out; finished in 75.83s
+
+Candidate: capability::
+
+RUST_MIN_STACK=33554432 $REPO/target/debug/deps/alephcore-694538e4dd976058 capability:: --test-threads=1
+test result: ok. 398 passed; 0 failed; 1 ignored; 0 measured; 21353 filtered out; finished in 76.87s
+
+Baseline: tools::registry::
+
+RUST_MIN_STACK=33554432 $WORKTREE/../../target/debug/deps/alephcore-694538e4dd976058 tools::registry:: --test-threads=1
+test result: ok. 61 passed; 0 failed; 0 ignored; 0 measured; 21690 filtered out; finished in 0.45s
+
+Candidate: tools::registry::
+
+RUST_MIN_STACK=33554432 $REPO/target/debug/deps/alephcore-694538e4dd976058 tools::registry:: --test-threads=1
+test result: ok. 61 passed; 0 failed; 0 ignored; 0 measured; 21691 filtered out; finished in 0.47s
+
+Baseline: tools::scoped::
+
+RUST_MIN_STACK=33554432 $WORKTREE/../../target/debug/deps/alephcore-694538e4dd976058 tools::scoped:: --test-threads=1
+test tools::scoped::tests::every_file_that_parks_on_an_approval_also_writes_both_releases ... FAILED
+test tools::scoped::tests::every_production_approval_park_is_stamped_or_named_exempt ... FAILED
+test tools::scoped::tests::r1a::canonical_code_worker_keeps_the_turn_and_workspace_after_admission ... FAILED
+test result: FAILED. 303 passed; 3 failed; 0 ignored; 0 measured; 21445 filtered out; finished in 17.99s
+
+Candidate: tools::scoped::
+
+RUST_MIN_STACK=33554432 $REPO/target/debug/deps/alephcore-694538e4dd976058 tools::scoped:: --test-threads=1
+test result: ok. 306 passed; 0 failed; 0 ignored; 0 measured; 21446 filtered out; finished in 17.72s
+
+Baseline: harness::
+
+RUST_MIN_STACK=33554432 $WORKTREE/../../target/debug/deps/alephcore-694538e4dd976058 harness:: --test-threads=1
+test harness::tests::task10_wiring::per_tool_budget_overrun_recovers_as_tool_error_not_run_abort ... FAILED
+test result: FAILED. 237 passed; 1 failed; 1 ignored; 0 measured; 21512 filtered out; finished in 4.81s
+
+Candidate: harness::
+
+RUST_MIN_STACK=33554432 $REPO/target/debug/deps/alephcore-694538e4dd976058 harness:: --test-threads=1
+test result: ok. 238 passed; 0 failed; 1 ignored; 0 measured; 21513 filtered out; finished in 4.49s
+
+Baseline: session::events::
+
+RUST_MIN_STACK=33554432 $WORKTREE/../../target/debug/deps/alephcore-694538e4dd976058 session::events:: --test-threads=1
+test result: ok. 33 passed; 0 failed; 0 ignored; 0 measured; 21718 filtered out; finished in 0.01s
+
+Candidate: session::events::
+
+RUST_MIN_STACK=33554432 $REPO/target/debug/deps/alephcore-694538e4dd976058 session::events:: --test-threads=1
+test result: ok. 33 passed; 0 failed; 0 ignored; 0 measured; 21719 filtered out; finished in 0.01s
+
+Baseline: clarification::
+
+RUST_MIN_STACK=33554432 $WORKTREE/../../target/debug/deps/alephcore-694538e4dd976058 clarification:: --test-threads=1
+test result: ok. 61 passed; 0 failed; 0 ignored; 0 measured; 21690 filtered out; finished in 0.09s
+
+Candidate: clarification::
+
+RUST_MIN_STACK=33554432 $REPO/target/debug/deps/alephcore-694538e4dd976058 clarification:: --test-threads=1
+test result: ok. 61 passed; 0 failed; 0 ignored; 0 measured; 21691 filtered out; finished in 0.10s
+
+Baseline: gateway::mcp_face::
+
+RUST_MIN_STACK=33554432 $WORKTREE/../../target/debug/deps/alephcore-694538e4dd976058 gateway::mcp_face:: --test-threads=1
+test gateway::mcp_face::config::tests::the_default_exposure_is_exactly_the_pinned_list ... FAILED
+test result: FAILED. 67 passed; 1 failed; 0 ignored; 0 measured; 21683 filtered out; finished in 0.32s
+
+Candidate: gateway::mcp_face::
+
+RUST_MIN_STACK=33554432 $REPO/target/debug/deps/alephcore-694538e4dd976058 gateway::mcp_face:: --test-threads=1
+test result: ok. 68 passed; 0 failed; 0 ignored; 0 measured; 21684 filtered out; finished in 0.26s
+
+Baseline: memory::runtime::
+
+RUST_MIN_STACK=33554432 $WORKTREE/../../target/debug/deps/alephcore-694538e4dd976058 memory::runtime:: --test-threads=1
+test result: ok. 33 passed; 0 failed; 0 ignored; 0 measured; 21718 filtered out; finished in 7.41s
+
+Candidate: memory::runtime::
+
+RUST_MIN_STACK=33554432 $REPO/target/debug/deps/alephcore-694538e4dd976058 memory::runtime:: --test-threads=1
+test result: ok. 33 passed; 0 failed; 0 ignored; 0 measured; 21719 filtered out; finished in 7.20s
+
+Baseline: tool_only_wasm_discovery_stays_cold_without_mounting_a_vm
+
+RUST_MIN_STACK=33554432 $WORKTREE/../../target/debug/deps/alephcore-694538e4dd976058 tool_only_wasm_discovery_stays_cold_without_mounting_a_vm --test-threads=1
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 21750 filtered out; finished in 0.03s
+
+Candidate: tool_only_wasm_discovery_stays_cold_without_mounting_a_vm
+
+RUST_MIN_STACK=33554432 $REPO/target/debug/deps/alephcore-694538e4dd976058 tool_only_wasm_discovery_stays_cold_without_mounting_a_vm --test-threads=1
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 21751 filtered out; finished in 0.02s
+
+Baseline: agents::subagent
+
+RUST_MIN_STACK=33554432 $WORKTREE/../../target/debug/deps/alephcore-694538e4dd976058 agents::subagent --test-threads=1
+test agents::subagent_spawner::fork::tests::fork_kinds_track_the_prompt_builder ... FAILED
+test result: FAILED. 179 passed; 1 failed; 0 ignored; 0 measured; 21571 filtered out; finished in 6.10s
+
+Candidate: agents::subagent
+
+RUST_MIN_STACK=33554432 $REPO/target/debug/deps/alephcore-694538e4dd976058 agents::subagent --test-threads=1
+test result: ok. 180 passed; 0 failed; 0 ignored; 0 measured; 21572 filtered out; finished in 6.00s
+
+Baseline: mcp::manager::
+
+RUST_MIN_STACK=33554432 $WORKTREE/../../target/debug/deps/alephcore-694538e4dd976058 mcp::manager:: --test-threads=1
+test mcp::manager::handle::test_support::persisted_replacement_failure_keeps_old_definition ... FAILED
+test result: FAILED. 48 passed; 1 failed; 1 ignored; 0 measured; 21701 filtered out; finished in 0.30s
+
+Candidate: mcp::manager::
+
+RUST_MIN_STACK=33554432 $REPO/target/debug/deps/alephcore-694538e4dd976058 mcp::manager:: --test-threads=1
+test result: ok. 49 passed; 0 failed; 1 ignored; 0 measured; 21702 filtered out; finished in 0.05s
+
+Baseline: gateway::execution_engine::run_loop::tests::
+
+RUST_MIN_STACK=33554432 $WORKTREE/../../target/debug/deps/alephcore-694538e4dd976058 gateway::execution_engine::run_loop::tests:: --test-threads=1
+test result: ok. 53 passed; 0 failed; 0 ignored; 0 measured; 21698 filtered out; finished in 7.90s
+
+Candidate: gateway::execution_engine::run_loop::tests::
+
+RUST_MIN_STACK=33554432 $REPO/target/debug/deps/alephcore-694538e4dd976058 gateway::execution_engine::run_loop::tests:: --test-threads=1
+test result: ok. 53 passed; 0 failed; 0 ignored; 0 measured; 21699 filtered out; finished in 8.00s
+
+Baseline: sandbox::workspace::
+
+RUST_MIN_STACK=33554432 $WORKTREE/../../target/debug/deps/alephcore-694538e4dd976058 sandbox::workspace:: --test-threads=1
+test result: ok. 59 passed; 0 failed; 1 ignored; 0 measured; 21691 filtered out; finished in 0.26s
+
+Candidate: sandbox::workspace::
+
+RUST_MIN_STACK=33554432 $REPO/target/debug/deps/alephcore-694538e4dd976058 sandbox::workspace:: --test-threads=1
+test result: ok. 59 passed; 0 failed; 1 ignored; 0 measured; 21692 filtered out; finished in 0.38s
+
+Baseline: session::tool_execution::
+
+RUST_MIN_STACK=33554432 $WORKTREE/../../target/debug/deps/alephcore-694538e4dd976058 session::tool_execution:: --test-threads=1
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 21742 filtered out; finished in 0.02s
+
+Candidate: session::tool_execution::
+
+RUST_MIN_STACK=33554432 $REPO/target/debug/deps/alephcore-694538e4dd976058 session::tool_execution:: --test-threads=1
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 21743 filtered out; finished in 0.03s
+
+Baseline: skill::provider::
+
+RUST_MIN_STACK=33554432 $WORKTREE/../../target/debug/deps/alephcore-694538e4dd976058 skill::provider:: --test-threads=1
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 21751 filtered out; finished in 0.00s
+
+Candidate: skill::provider::
+
+RUST_MIN_STACK=33554432 $REPO/target/debug/deps/alephcore-694538e4dd976058 skill::provider:: --test-threads=1
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 21751 filtered out; finished in 0.02s

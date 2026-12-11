@@ -1,0 +1,16 @@
+filter,baseline_pass,baseline_fail,baseline_ignored,baseline_status,baseline_exit,baseline_seconds,candidate_pass,candidate_fail,candidate_ignored,candidate_status,candidate_exit,candidate_seconds,log
+capability::,396,2,1,FAIL,101,75.83,398,0,1,PASS,0,76.87,filter-01.log
+tools::registry::,61,0,0,PASS,0,0.45,61,0,0,PASS,0,0.47,filter-02.log
+tools::scoped::,303,3,0,FAIL,101,17.99,306,0,0,PASS,0,17.72,filter-03.log
+harness::,237,1,1,FAIL,101,4.81,238,0,1,PASS,0,4.49,filter-04.log
+session::events::,33,0,0,PASS,0,0.01,33,0,0,PASS,0,0.01,filter-05.log
+clarification::,61,0,0,PASS,0,0.09,61,0,0,PASS,0,0.10,filter-06.log
+gateway::mcp_face::,67,1,0,FAIL,101,0.32,68,0,0,PASS,0,0.26,filter-07.log
+memory::runtime::,33,0,0,PASS,0,7.41,33,0,0,PASS,0,7.20,filter-08.log
+tool_only_wasm_discovery_stays_cold_without_mounting_a_vm,1,0,0,PASS,0,0.03,1,0,0,PASS,0,0.02,filter-09.log
+agents::subagent,179,1,0,FAIL,101,6.10,180,0,0,PASS,0,6.00,filter-10.log
+mcp::manager::,48,1,1,FAIL,101,0.30,49,0,1,PASS,0,0.05,filter-11.log
+gateway::execution_engine::run_loop::tests::,53,0,0,PASS,0,7.90,53,0,0,PASS,0,8.00,filter-12.log
+sandbox::workspace::,59,0,1,PASS,0,0.26,59,0,1,PASS,0,0.38,filter-13.log
+session::tool_execution::,9,0,0,PASS,0,0.02,9,0,0,PASS,0,0.03,filter-14.log
+skill::provider::,0,0,0,SKIP,,,1,0,0,PASS,0,0.02,filter-15.log
