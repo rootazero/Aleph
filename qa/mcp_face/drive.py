@@ -13,7 +13,9 @@ none on purpose: a loopback WS client is an operator surface, and the claim is
 about what happens when there is none.
 """
 import asyncio
+import csv
 import json
+import os
 import sys
 import threading
 import time
@@ -402,13 +404,34 @@ def stage_cold_wasm():
 
     check_catalog("before first admitted call", exposed=True)
     check_refusal(hidden, "unexposed tool")
-    st, _, body = c.call("tools/call", {"name": visible, "arguments": {}})
+    call = {"name": visible, "arguments": {}}
+    expected_content = [{"type": "text", "text": "cold-probe-ok"}]
+    st, _, body = c.call("tools/call", call)
     result = (body or {}).get("result", {})
     L.check("first admitted call returns the real WASM guest's text with isError false",
             st == 200 and result.get("isError") is False
-            and result.get("content") == [{"type": "text", "text": "cold-probe-ok"}],
+            and result.get("content") == expected_content,
             f"status={st} body={body}")
     check_catalog("after first admitted call", exposed=True)
+
+    if timing_csv := os.environ.get("MCP_QA_TIMING_CSV"):
+        warmup, sample_count = 15, 75
+        samples = []
+        for sample in range(warmup + sample_count):
+            start = time.perf_counter_ns()
+            st, _, body = c.call("tools/call", call)
+            elapsed = time.perf_counter_ns() - start
+            result = (body or {}).get("result", {})
+            if st != 200 or result.get("isError") is not False or result.get("content") != expected_content:
+                L.check("warmed tool call returns the real guest's text", False, f"status={st} body={body}")
+                break
+            if sample >= warmup:
+                samples.append(elapsed)
+        if len(samples) == sample_count:
+            with open(timing_csv, "w", newline="") as file:
+                writer = csv.writer(file)
+                writer.writerow(["sample", "duration_ns"])
+                writer.writerows(enumerate(samples, 1))
 
     reply = rpc("tools.invoke", {"tool_name": "plugin_manage",
                                  "arguments": {"action": "disable", "name": "qa-cold-probe"}})

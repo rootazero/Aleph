@@ -24,6 +24,10 @@ The Rust loader test verifies zero guest initialization during discovery. / Rust
 cargo test --locked -p alephcore --lib tool_only_wasm_discovery_stays_cold_without_mounting_a_vm
 ```
 
+## Warm call timing / 热调用计时
+
+Set `MCP_QA_TIMING_CSV` to an absolute output path for 15 warm-ups and 75 measured `tools/call` requests after the first successful guest call. The clock runs across HTTP request and response on the same MCP session. Each sample verifies the guest text. Compare frozen binaries in alternating order and record their SHA-256 hashes. / 将 `MCP_QA_TIMING_CSV` 设为绝对输出路径，首次成功调用后执行 15 次预热和 75 次计时。同一 MCP 会话的每次计时覆盖 HTTP 请求和响应，每个样本均校验 guest 文本。交替运行冻结产物并记录其 SHA-256。
+
 ## Reproduce the guest / 复现 guest
 
 The runner generates the same Extism guest for both manifests using only the Python standard library. Its `handler` export writes a fixed JSON result through the Extism output ABI. To generate the module separately, pass a destination to the generator. / Runner 仅用 Python 标准库为两份 manifest 生成同一个 Extism guest。其 `handler` 导出函数通过 Extism 输出 ABI 写入固定 JSON 结果。可向生成器传入目标路径以独立生成模块。

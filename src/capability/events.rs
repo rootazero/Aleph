@@ -568,9 +568,9 @@ pub(crate) struct SourceEventFactory {
 impl SourceEventFactory {
     pub(crate) fn tool(
         &self,
-        descriptor: &crate::tools::descriptor::ToolCapabilityDescriptor,
+        entry: &crate::tools::registry::RegistryEntry,
     ) -> Arc<SourceObservation> {
-        self.system(crate::capability::backend::to_descriptor(descriptor))
+        self.system(crate::capability::backend::project_tool_entry(entry))
     }
 
     pub(crate) fn system(

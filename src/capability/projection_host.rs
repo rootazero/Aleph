@@ -637,9 +637,6 @@ impl ProjectionHost {
     /// `false` leaves the ordinary source/delivery path unchanged while
     /// omitting all diagnostic hold/timer machinery.
     ///
-    /// Test fixture: production mounts through `mount_with_memory` /
-    /// `mount_with_runtime_and_events`, so this stays out of the runtime
-    /// surface (severed-wire audit 2026-11-20).
     #[cfg(test)]
     #[must_use]
     pub fn mount_with_diagnostics(
@@ -872,9 +869,6 @@ impl ProjectionHost {
     /// `MIN_PENDING_CAPACITY` because `Invalidated` + replacement `Snapshot`
     /// must fit as one atomic pair.
     ///
-    /// Test fixture: production mounts through `mount_with_memory` /
-    /// `mount_with_runtime_and_events`, so this stays out of the runtime
-    /// surface (severed-wire audit 2026-11-20).
     #[cfg(test)]
     #[must_use]
     pub fn mount_with_capacity(

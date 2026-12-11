@@ -101,7 +101,7 @@ pub struct CapabilityRevision(pub u64);
 /// Versioned schema identity: the schema version plus a SHA-256 fingerprint
 /// of the schema's canonical form.
 ///
-/// The fingerprint is computed by `capability::backend::to_descriptor` over
+/// The fingerprint is computed by `capability::backend` over
 /// the canonicalized input schema.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SchemaRef {

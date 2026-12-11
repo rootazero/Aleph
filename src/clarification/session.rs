@@ -332,7 +332,8 @@ impl ClarificationManager {
 
     /// Whether `session_key` has a live pending clarification — one that is
     /// neither expired nor abandoned by its waiter (see `PendingEntry::is_live`).
-    pub async fn has_pending(&self, session_key: &str) -> bool {
+    #[cfg(test)]
+    pub(crate) async fn has_pending(&self, session_key: &str) -> bool {
         self.pending
             .read()
             .await
@@ -843,9 +844,7 @@ impl ClarificationManager {
     /// Whether an entry is registered for `session_key` at all — live, expired
     /// or abandoned.
     ///
-    /// Tests only. Production faces ask [`has_pending`](Self::has_pending),
-    /// which answers `false` for a zombie as well as for a removed entry and so
-    /// cannot witness a retirement.
+    /// Unlike `has_pending`, this also sees expired or abandoned entries.
     #[cfg(test)]
     pub(crate) async fn is_registered(&self, session_key: &str) -> bool {
         self.pending.read().await.contains_key(session_key)
