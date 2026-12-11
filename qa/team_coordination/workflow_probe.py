@@ -121,7 +121,11 @@ def main():
         "--output", type=lambda value: Path(value).resolve(), required=True
     )
     parser.add_argument("--offline", action="store_true")
+    parser.add_argument("--compare-index", action="store_true",
+                        help="Also compare the candidate large sweep with its index removed")
     args = parser.parse_args()
+    if args.compare_index and not args.candidate:
+        parser.error("--compare-index requires --candidate")
     args.output.mkdir(parents=True, exist_ok=False)
     sources = {"baseline": args.baseline}
     if args.candidate:
@@ -160,6 +164,17 @@ def main():
                     samples[side].append(json.loads(raw))
             for side, runs in samples.items():
                 summary[side][workload] = summarize(runs)
+    if args.compare_index:
+        samples = {"indexed": [], "without-index": []}
+        for index in range(2):
+            order = list(samples) if index == 0 else list(reversed(samples))
+            for side in order:
+                raw = subprocess.check_output(
+                    [binaries["candidate"], "large", "candidate", side], text=True
+                )
+                (args.output / f"index-{side}-{index + 1}.json").write_text(raw)
+                samples[side].append(json.loads(raw))
+        summary["index_comparison"] = {side: summarize(runs) for side, runs in samples.items()}
     raw = json.dumps(summary, indent=2) + "\n"
     (args.output / "summary.json").write_text(raw)
     print(raw, end="")

@@ -297,8 +297,8 @@ pub(super) async fn read_review_target(
     let eligible = conn
         .query_row(
             "SELECT EXISTS (SELECT 1 FROM coord_task_runs WHERE id = ?1 AND task_id = ?2
-         AND ended_at IS NOT NULL AND status = 'completed' AND review_verdict IS NULL)",
-            params![run_id, observed.id],
+         AND ended_at IS NOT NULL AND status <> 'running' AND (review_verdict IS NULL OR ?3))",
+            params![run_id, observed.id, observed.claim_id.is_none()],
             |row| row.get::<_, bool>(0),
         )
         .map_err(db_err)?;
@@ -327,15 +327,18 @@ pub(super) fn apply_review(
         return Ok(false);
     }
     tx.execute(
-        "UPDATE coord_task_runs SET review_verdict = ?1, reviewer_kind = ?2, reviewer_id = ?3
-         WHERE id = ?4 AND task_id = ?5 AND ended_at IS NOT NULL
-         AND status = 'completed' AND review_verdict IS NULL",
+        "UPDATE coord_task_runs SET review_verdict = ?1,
+         reviewer_kind = CASE WHEN review_verdict IS NULL THEN ?2 ELSE reviewer_kind END,
+         reviewer_id = CASE WHEN review_verdict IS NULL THEN ?3 ELSE reviewer_id END
+         WHERE id = ?4 AND task_id = ?5 AND ended_at IS NOT NULL AND status <> 'running'
+         AND (review_verdict IS NULL OR (?6 AND review_verdict = ?1))",
         params![
             verdict.as_str(),
             reviewer_kind.as_str(),
             reviewer_id,
             target.run_id,
-            target.task.id
+            target.task.id,
+            target.task.claim_id.is_none(),
         ],
     )
     .map(|rows| rows != 0)

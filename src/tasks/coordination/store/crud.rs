@@ -454,17 +454,18 @@ pub(super) async fn update_task(
                 && observed.locked_by.is_some()
                 && previous.locked_by.is_none()
                 && previous.locked_at.is_none();
-            let orphan_pause_changed = complete_claim
+            let orphan_pause_changed = matches!(write, TaskWrite::CompleteClaim(_))
                 && matches!(
                     update.status,
                     Some(CoordTaskStatus::Pending | CoordTaskStatus::Paused)
                 )
                 && previous.metadata.get(PAUSED_FROM_KEY) != observed.metadata.get(PAUSED_FROM_KEY);
-            if previous.team_id != observed.team_id
-                || previous.created_at != observed.created_at
-                || previous.owner != observed.owner
+            let same_attempt = previous.team_id == observed.team_id
+                && previous.created_at == observed.created_at
+                && previous.owner == observed.owner
+                && previous.claim_id == observed.claim_id;
+            if !same_attempt
                 || !status_matches
-                || previous.claim_id != observed.claim_id
                 || !(lock_matches || expired_claim_lock)
                 || orphan_pause_changed
                 || previous.started_at != observed.started_at
@@ -477,7 +478,12 @@ pub(super) async fn update_task(
                 .any(|key| previous.metadata.get(*key) != observed.metadata.get(*key))
             {
                 if let TaskWrite::Settle(claim, record) = &write {
-                    record.close(&tx, claim, true)?;
+                    let member_submitted = same_attempt
+                        && (previous.status == CoordTaskStatus::WaitingReview
+                            || (previous.status == CoordTaskStatus::Paused
+                                && paused_from(&previous.metadata)
+                                    == Some(PAUSED_FROM_WAITING_REVIEW)));
+                    record.close(&tx, claim, !member_submitted)?;
                     tx.commit().map_err(db_err)?;
                 }
                 return Ok(None);

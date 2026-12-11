@@ -1,6 +1,6 @@
 use super::helpers::now_epoch;
 use super::*;
-use crate::tasks::coordination::{CoordTaskStatus, Priority};
+use crate::tasks::coordination::{CoordTaskStatus, Priority, TaskMetadataUpdate};
 use rusqlite::params;
 use serde_json::json;
 
@@ -488,6 +488,127 @@ async fn reopened_store_reclaims_runs_and_keeps_clarification_out_of_run_history
     let parked = after.get_task(&question.id).await.unwrap().unwrap();
     assert_eq!(parked.status, CoordTaskStatus::Paused);
     assert_eq!(parked.claim_id.as_ref(), Some(clarification.claim_id()));
+}
+
+#[tokio::test]
+async fn submitted_attempt_keeps_its_finished_run_reviewable() {
+    use crate::tasks::coordination::{
+        ReviewDisposition, ReviewerKind, TaskReviewDecision, TaskReviewVerdict,
+    };
+    let store = setup_store().await;
+    let task = new_attempt_task(&store).await;
+    let claim = store
+        .claim_scheduled_task(&task, ScheduledClaim::Run)
+        .await
+        .unwrap()
+        .unwrap();
+    let waiting = store
+        .update_task_if_current(
+            &claim,
+            CoordTaskUpdate {
+                status: Some(CoordTaskStatus::WaitingReview),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    store
+        .settle_scheduled_run(&claim, completed_outcome(CoordTaskStatus::Completed))
+        .await
+        .unwrap();
+    let result = store
+        .submit_review(
+            &waiting,
+            TaskReviewDecision {
+                verdict: TaskReviewVerdict::Approve,
+                reviewer_kind: ReviewerKind::LeadAgent,
+                reviewer_id: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(result, ReviewDisposition::Applied);
+}
+
+#[tokio::test]
+async fn normal_retry_can_settle_after_workflow_pause_intent() {
+    use crate::tasks::coordination::{SettlementDisposition, TaskRunStatus, PAUSED_FROM_KEY};
+    let store = setup_store().await;
+    let task = new_attempt_task(&store).await;
+    let claim = store
+        .claim_scheduled_task(&task, ScheduledClaim::Run)
+        .await
+        .unwrap()
+        .unwrap();
+    store
+        .update_task(
+            &task.id,
+            CoordTaskUpdate {
+                metadata: Some(TaskMetadataUpdate(json!({PAUSED_FROM_KEY: "in_progress"}))),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let mut outcome = completed_outcome(CoordTaskStatus::Pending);
+    outcome.status = TaskRunStatus::Failed;
+    assert_eq!(
+        store.settle_scheduled_run(&claim, outcome).await.unwrap(),
+        SettlementDisposition::Applied
+    );
+    assert_eq!(
+        store.list_task_runs(&task.id).await.unwrap()[0].status,
+        TaskRunStatus::Failed
+    );
+}
+
+#[tokio::test]
+async fn resumes_a_legacy_review_that_wrote_only_the_verdict() {
+    use crate::tasks::coordination::{
+        ReviewDisposition, ReviewerKind, TaskReviewDecision, TaskReviewVerdict, TaskRunStatus,
+    };
+    let store = setup_store().await;
+    let task = new_attempt_task(&store).await;
+    let run = store.start_task_run(&task.id, "worker").await.unwrap();
+    store
+        .finish_task_run(&run, TaskRunStatus::Completed, None, None)
+        .await
+        .unwrap();
+    store.conn.lock().await.execute(
+        "UPDATE coord_task_runs SET review_verdict = 'approved', reviewer_kind = 'user', reviewer_id = 'original' WHERE id = ?1",
+        [&run],
+    ).unwrap();
+    let waiting = store
+        .update_task(
+            &task.id,
+            CoordTaskUpdate {
+                status: Some(CoordTaskStatus::WaitingReview),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let disposition = store
+        .submit_review(
+            &waiting,
+            TaskReviewDecision {
+                verdict: TaskReviewVerdict::Approve,
+                reviewer_kind: ReviewerKind::User,
+                reviewer_id: Some("retry".into()),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(disposition, ReviewDisposition::Applied);
+    let current = store.get_task(&task.id).await.unwrap().unwrap();
+    assert_eq!(current.status, CoordTaskStatus::Completed);
+    assert_eq!(
+        store.list_task_runs(&task.id).await.unwrap()[0]
+            .reviewer_id
+            .as_deref(),
+        Some("original")
+    );
 }
 
 #[tokio::test]
