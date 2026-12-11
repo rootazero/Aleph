@@ -59,6 +59,18 @@ The 20 `gateway::` failures and two server failures matched by name. The server 
 
 Process tests verified publication and withdrawal in local discovery. A separate `dns-sd -Z _aleph._tcp local.` probe saw no fixture port in either four-second window, leaving end-to-end mDNS advertisement and withdrawal unverified. `graphify update src/gateway` produced 23,616 nodes and 66,273 edges. The repository-wide run completed AST extraction and was stopped after more than an hour without a new graph.
 
+## 同源 PVE 补验 / Same-source PVE follow-up
+
+Windows、Debian 和 macOS 从 `d96db46de0d3e732ccf467dcc16bbf1e69227208` 构建并实测各自的发行资产。PVE 两端核对了提交、gitlink、源码包 SHA-256 和发行资产 SHA-256。Linux 使用固定的 Ubuntu 24.04 amd64 镜像 `sha256:bd3b1d444edb73ca9cd64dffff71a2c41337e9bda92826a4d0f3e0b02733b1f9`，在 Debian 13 x86_64 运行。Windows 使用 x64 MSVC，GUI 在 `zou` 的非提权 Console Session 1 运行。 / Windows, Debian and macOS ran release assets built from `d96db46de0d3e732ccf467dcc16bbf1e69227208`. Both PVE hosts verified revision, gitlinks, source archive and asset SHA-256 values. The Linux artifact was built in the pinned Ubuntu 24.04 amd64 image above and ran on Debian 13 x86_64. Windows used x64 MSVC and `zou`'s unelevated Console Session 1.
+
+| 平台 / Platform | 发行资产 SHA-256 / Release asset SHA-256 | 结果 / Result |
+| --- | --- | --- |
+| Debian | `b54e6c57c118c26224c31e6e88e21ac09fa3662ee2de0c2f171ca0b819ca7dbb` | GTK + IBus 提交 `中国`，SQLite/RPC 读回，设置重启生效，TCP 与 Core 分别回收。Chromium 在 390/1100 px × 直连 TLS/受信代理的 Panel 与会话矩阵共八项通过。 / Native GTK, Chinese IBus, SQLite/RPC readback, restart activation and separate TCP/Core teardown. All eight packaged browser TLS cases passed. |
+| Windows | `3eaf9be34efc4764bc85572c422748d715801badb427d99ef90a96a2e4a367b2` | 原生 Remote、Microsoft Pinyin 与 SQLite、取消和保存原始字节均通过。ZIP Core 与同源无默认特性的状态 CLI 都按守卫拒绝 Named Pipe。两项 UI 夹具强制回收进程，独立网络用例记录正常 Core 退出。发行资产为 ZIP，本轮未产出 Setup。 / Native Remote, Microsoft Pinyin and SQLite, cancel and byte-exact save passed. The ZIP Core and same-source no-default-features CLI refused Named Pipe as expected. UI cleanup forced its processes to exit. Separate network runs recorded clean Core exits. This build emitted a ZIP. |
+| macOS | `f009b98685921d83b84ce4187fcb9629b3817d76647b3fc1bfdabbb2c76fb945` | IPC-only 和双监听的原生窗口、菜单退出及 Core 回收通过。TCP 关闭期间从 IPC 查看、撤销已配对设备，阻止签发票据，重新开放后拒绝已撤销 Token。 / Native window, menu quit and Core teardown passed in IPC-only and dual modes. Offline IPC could list and revoke paired devices, while new tickets were blocked. Reopening TCP rejected the revoked token. |
+
+三端用同一份开发签名清单 `39765c32d87d8ab6e8b99fbe353cf6144b6ea8053c0d2bd701c5c2b045f770cb` 完成整包替换与回退，回读已有对话、配对身份及停机 SQLite 快照。回放命令、原始报告和本地校验表见保留工作树的 `.worktrees/gateway-network-capability/target/gateway-network-evidence/pve-d96db46de0/REPLAY.md` 和同目录 `validation-receipts.sha256`。 / All platforms used the same development-signed manifest for whole-package replacement and rollback, with conversation, paired-identity and stopped SQLite snapshot readback. The retained worktree paths above hold runnable commands, raw reports and verified digests.
+
 ## 复现 / Reproduce
 
 在隔离候选工作树执行。使用从 `598700fb11` 在变更前编译并保存的基线，或通过同级隔离工作树重建。Python 需有 `websockets`，本次版本为 16.0。运行日志与二进制均保存在工作树忽略的证据目录。 / Run inside the isolated candidate worktree. Use the executable built and saved at `598700fb11` before the change, or rebuild it in a sibling isolated worktree. Python needs `websockets`, version 16.0 in this run. Logs and binaries are retained in the worktree’s ignored evidence directory.
