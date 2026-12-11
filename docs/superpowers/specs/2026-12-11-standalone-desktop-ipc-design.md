@@ -25,8 +25,10 @@ Pi Desktop and Codex demonstrate private startup handshakes. Orca uses an adapte
 | 启动参数 / Startup arguments | 监听 / Listeners |
 | --- | --- |
 | `start` 或隐式 `start` / Explicit or implicit `start` | 网络 / Network |
-| `--desktop-ipc-auto start` 或 / or `--desktop-ipc <path> start` | 网络和 Desktop IPC / Network and Desktop IPC |
-| `--desktop-ipc-auto --desktop-ipc-only start` 或 / or `--desktop-ipc <path> --desktop-ipc-only start` | 仅 Desktop IPC，原生 Local 使用自动端点 / Desktop IPC only, with automatic endpoint selection for native Local |
+| `--desktop-ipc <path> start` | 网络和 Desktop IPC / Network and Desktop IPC |
+| `--desktop-ipc <path> --desktop-ipc-only start` | 仅 Desktop IPC / Desktop IPC only |
+
+原生 Local 通过内部 `--desktop-ipc-auto --desktop-ipc-only --desktop-shutdown-stdin start` 启动。自动端点和停止管道一起启用。带停止管道的自动端点同样可以用于双监听。 / Native Local starts Core with the internal `--desktop-ipc-auto --desktop-ipc-only --desktop-shutdown-stdin start` options. Automatic endpoint selection requires the existing stop pipe. Automatic endpoints with that pipe can also serve dual mode.
 
 `--desktop-ipc-only` 要求两个端点选项中的一个。两种端点选项互斥，三个 Desktop IPC 选项都只适用于显式或隐式 `start`，并在初始化前经过现有平台门槛。Windows 的 `AVAILABLE` 当前为 `false`，运行时拒绝这组选项，Remote 与 Windows 发行门槛沿用现状。仅 IPC 模式接受共享配置中的网络参数，监听流程跳过网络暴露检查、TLS、TCP 绑定和 HTTP 路由装配。 / `--desktop-ipc-only` requires one of the two mutually exclusive endpoint options. Desktop IPC options apply to explicit or implicit `start` and use the existing platform check before initialization. Windows currently reports `AVAILABLE` as `false` and rejects these options at runtime. Windows Remote and its release gate retain their behavior. IPC-only accepts the shared network configuration and skips network exposure checks, TLS, TCP bind, and HTTP router construction.
 

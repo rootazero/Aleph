@@ -9,11 +9,11 @@ Aleph 发布 NSH 桌面整包和独立 `aleph-server`。桌面包包含 Core，�
 | Panel | `interfaces/panel/` | NSH 共享桌面与 Web 呈现。 / Shared NSH desktop and Web presentation. |
 | Core | `alephcore` → `aleph-server` | 授权、业务数据、代理和 HTTP/WS Gateway。 / Authorization, business state, agents and Gateway. |
 | Browser Provider | `crates/aleph-browser-provider/` → `aleph-browser-provider` | 由 Gateway 监督的按需浏览器执行进程，随两种发布产物交付。 / Gateway supervises this on-demand browser execution process. Both distributions ship it. [Browser Provider](BROWSER_PROVIDER.md) |
-| Desktop shell | `desktop/nsh-shell/` | NSH 原生宿主、Windows Local WebView2、平台集成和本机服务管理。 / Native host, Windows Local WebView2 and packaged-service lifecycle. |
+| Desktop shell | `desktop/nsh-shell/` | NSH 原生宿主、平台集成和本机服务管理。Windows 提供原生 Remote。 / Native host, platform integration, and packaged-service lifecycle. Windows supports native Remote. |
 
 ## 部署方式 / Deployment
 
-- **Local desktop** 在一台电脑上打开 NSH，随包服务默认监听 `127.0.0.1:18790`。 / The packaged server supplies the UI and data.
+- **Local desktop** 在 macOS 和 Linux 上通过私有 Desktop IPC 启动或接管独立 Core。启用网络监听的 Core 可同时服务浏览器和 Remote。 / On macOS and Linux, the native desktop starts or adopts a separate Core over private Desktop IPC. A Core with a network listener can also serve browsers and Remote. [桌面连接 / Desktop connections](DESKTOP_SHELL.md)
 - **Remote desktop** 在同一个桌面包里选择 Remote。桌面包提供原生 Panel，Gateway 提供业务能力和授权。保存的目标可在重启后复用。 / The package supplies the native Panel, and the remote Gateway supplies business capabilities and authorization. Saving the target carries it across restarts.
 - **Headless server** 在 NAS 或服务器上安装独立 `aleph-server`。客户端通过浏览器或 NSH Remote 接入。 / A browser can open the same Panel directly.
 

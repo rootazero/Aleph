@@ -11,7 +11,7 @@ use crate::{autostart, ipc_status};
 use std::io::Write;
 use std::process::ExitCode;
 
-const HELP: &str = "Usage: aleph-nsh-shell [--connect <origin> | --autostart-status | --desktop-ipc-status <socket>]\n\nConnects to an existing Gateway; does not start, stop or reconfigure a service.\nUse HTTPS for a remote origin. No target or credential URL is persisted.\n--autostart-status reads the current app login item without changing it.\n--desktop-ipc-status reads health over Desktop IPC from an already-running Gateway, without opening the Panel or falling back to WebSocket.";
+const HELP: &str = "Usage: aleph-nsh-shell [--connect <origin> | --autostart-status | --desktop-ipc-status <socket>]\n\nLaunches Aleph. The packaged native Local shell can start or reuse Core over Desktop IPC on macOS and Linux.\n--connect opens an existing Gateway for this launch. Use HTTPS for a remote origin. The override is not saved.\n--autostart-status reads the current app login item without changing it.\n--desktop-ipc-status reads health over Desktop IPC from an already-running Gateway without opening the Panel.";
 
 pub fn run() -> ExitCode {
     let Ok(args) = std::env::args_os()

@@ -41,24 +41,11 @@ export ANTHROPIC_BASE_URL="https://api.anthropic.com"  # 可选
 mkdir -p ~/.aleph
 ```
 
-## First start (LAN-trust, no auth)
+## 首次启动 / First start
 
-Aleph has no authentication step — the trust boundary is the network
-boundary (see [SECURITY.md#auth-ux](SECURITY.md#auth-ux)).
-
-1. Install the desktop app (.dmg / .msi / .deb) and launch it, or install
-   the standalone server via `scripts/install.sh` and run
-   `aleph-server start`. The server binds `127.0.0.1` by default — local
-   access only.
-2. The Panel opens straight into chat; a same-machine browser can hit
-   `http://127.0.0.1:18790` (desktop app menu → "Open in Browser" opens it
-   for you).
-3. To reach the core from a second machine or a phone, set
-   `[gateway] host = "0.0.0.0"` in `~/.aleph/config.toml` and point a
-   browser or the Aleph Panel thin-shell app at the core's LAN IP. This
-   grants every device on the LAN full control of the agent — only enable
-   it on a trusted network, or front the core with your own reverse proxy
-   / VPN for internet exposure.
+1. macOS 或 Linux 上启动原生桌面包即可通过同账户 Desktop IPC 使用 Local。 / Launch the native desktop package on macOS or Linux to use Local over same-account Desktop IPC.
+2. 需要浏览器入口时，以 `aleph-server start` 启用网络监听。默认网络地址为 `http://127.0.0.1:18790`，随包 Web Panel 取决于构建及准入设置。需要桌面与浏览器共用实例时，使用显式双监听。 / Start with `aleph-server start` for browser access. The default network address is `http://127.0.0.1:18790`. Bundled Web Panel availability depends on the build and admission settings. Use explicit dual listeners to share an instance between desktop and browser. [监听生命周期 / Listener lifecycle](GATEWAY.md#serving-lifecycle--监听生命周期)
+3. 从另一台设备访问时，配置可达的监听地址、受信任的 HTTPS 或反向代理，并完成客户端配对。 / For access from a second device, configure a reachable listener and trusted HTTPS or proxy, then pair the client. [授权与网络边界 / Authorization and network boundaries](SECURITY.md#auth-ux)
 
 ## 开发流程
 
