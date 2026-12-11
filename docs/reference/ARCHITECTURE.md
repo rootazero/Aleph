@@ -98,7 +98,7 @@
 | --- | --- |
 | Capability | 架构原则与语义契约。`CapabilityDescriptor` 描述身份、作用域和行为，生产来源决定准入、发布和撤销。 / Architectural principle and semantic contract. `CapabilityDescriptor` describes identity, scope, and behavior. The production source owns admission, publication, and withdrawal. [Descriptor](../../src/capability/descriptor.rs) |
 | Harness | Agent 执行循环。`AgentHarness::run` 驱动 Think 和 Act，模型选定动作，Harness 交由执行入口处理并返回结果。 / The Agent execution loop. `AgentHarness::run` drives Think and Act. The model selects an action and the Harness submits it to execution and returns the outcome. [Agent Harness](../../src/harness/agent.rs) |
-| Zahir | Core 能力访问接口。`Zahir` trait 与 `ZahirFacade` 提供作用域描述、解析、租约校验与受控激活。`ProjectionHost` 接入来源并提供派生的实时视图。 / The Core capability access interface. The `Zahir` trait and `ZahirFacade` provide scoped description, resolution, lease validation, and controlled activation. `ProjectionHost` connects sources and delivers derived live views. [Facade](../../src/capability/facade.rs) · [Host](../../src/capability/projection_host.rs) |
+| Zahir | Core 能力访问接口。`Zahir` trait 与 `ZahirFacade` 提供作用域描述、解析、租约校验和订阅。`ProjectionHost` 接入来源并提供派生的实时视图。 / The Core capability access interface. The `Zahir` trait and `ZahirFacade` provide scoped description, resolution, lease validation, and subscriptions. `ProjectionHost` connects sources and delivers derived live views. [Facade](../../src/capability/facade.rs) · [Host](../../src/capability/projection_host.rs) |
 | Plugin | 扩展包和装配机制。Manifest 记录贡献，`ExtensionManager` 管理已安装实例的发现、准入、装载与撤销，各贡献由相应的运行时来源发布。 / A package and assembly mechanism. The manifest declares contributions, `ExtensionManager` manages instance discovery, admission, loading, and withdrawal, and the appropriate runtime sources publish the contributions. [Plugin system](PLUGIN_SYSTEM.md) |
 
 `ToolHandlerRegistry` owns Tool publication, `ChannelRegistry` owns live Channel registrations, `ProviderHandle` owns provider phase and generation, and `OwnershipTree` owns lifetime and revocation. MCP and Gateway adapters derive their public catalogs from these sources and apply their own protocol access rules. `Zahir::subscribe` anchors its change set to a fresh snapshot. Live Tool watches use `ProjectionHost::attach`. [MCP adapter](../../src/gateway/mcp_face/mod.rs) · [Core startup](../../src/bin/aleph-server/commands/start/mod.rs)
@@ -106,6 +106,23 @@
 `ToolHandlerRegistry` 持有 Tool 发布，`ChannelRegistry` 持有运行中的 Channel 注册，`ProviderHandle` 持有 Provider 状态与代次，`OwnershipTree` 持有生命周期与撤销。MCP 和 Gateway 适配器从这些来源派生各自的公共目录，并应用协议访问规则。`Zahir::subscribe` 以新读到的快照为变更集起点，Tool 实时监听使用 `ProjectionHost::attach`。 [MCP 适配器](../../src/gateway/mcp_face/mod.rs) · [Core 启动](../../src/bin/aleph-server/commands/start/mod.rs)
 
 Start with the independent consumer, then identify the production source that owns publication and revocation. Reuse its descriptor and lease when adding an adapter. An eligible WASM plugin publishes its Tool declaration to `ToolHandlerRegistry`. Agent and MCP derive their visible catalogs from that publication. A permitted call can start an eligible cold provider through existing execution gates. A replaced publication invalidates captures for its previous generation. / 开发时先找出独立消费者，再定位负责发布和撤销的生产来源，增加适配器时复用来源的描述符和租约。符合条件的 WASM 插件把 Tool 声明发布到 `ToolHandlerRegistry`，Agent 和 MCP 从这份发布各自派生可见目录。获准调用可通过现有执行准入启动符合条件的冷态 Provider，发布被替换后旧代次的执行凭据失效。 [Plugin Tool convergence / 插件 Tool 收敛](../superpowers/runs/2026-12-09-plugin-capability-convergence.md)
+
+Source owners handle startup and shutdown at their typed entry points. For example, the admitted Tool call reaches the WASM owner, and `mcp_config.provider_start` reaches the outbound MCP supervisor. Durable Tool attempt settlement and recovery use the execution journal and session event store. [Tool dispatch](../../src/tools/scoped/dispatch.rs) · [MCP lifecycle](MCP_CAPABILITY.md) · [Execution journal](../../src/tools/execution_journal.rs)
+
+启动和停止由生产来源在各自的类型化入口处理。例如，获准调用抵达 WASM Tool owner，`mcp_config.provider_start` 抵达出站 MCP supervisor。Tool 尝试的持久化结算及恢复使用执行日志和会话事件存储。 [Tool 派发](../../src/tools/scoped/dispatch.rs) · [MCP 生命周期](MCP_CAPABILITY.md) · [执行日志](../../src/tools/execution_journal.rs)
+
+以插件发布 Tool 为例，两条消费路径共享同一发布来源和调用准入。 / For a plugin Tool, both consumer paths share the publication source and call admission.
+
+```mermaid
+flowchart LR
+    P[Plugin manifest and runtime owner] -->|publishes Tool| R[ToolHandlerRegistry]
+    R -->|descriptor and revision| Z[Zahir and ProjectionHost]
+    R -->|catalog inputs| M[Inbound MCP face]
+    H[Agent Harness] -->|ToolService| A[Scoped Tool admission]
+    M -->|tools/call| A
+    A -->|resolve and validate lease| Z
+    A -->|admitted invocation| T[Source handler]
+```
 
 A callable Tool is represented by one `ToolCapabilityDescriptor` and one live handler in `ToolHandlerRegistry` once active. Agent metadata, ToolCatalog, MCP, and recovery consume that contract. / 可调用 Tool 激活后由 `ToolHandlerRegistry` 中的一份 `ToolCapabilityDescriptor` 和一个生效的 handler 表示。Agent 元数据、ToolCatalog、MCP 和恢复逻辑均消费该契约。
 
@@ -276,6 +293,8 @@ Terminal 的 companion 可在停止时退出。Memory 在 Core 中回收派生�
 ### Team coordination / 团队协作
 
 `ScopedTeamStore` holds team identity, roster, and access. The team broadcaster runs roster members in Team Chat, and `TeamDispatcher` schedules eligible team tasks. The coordination store under `src/tasks/coordination/` holds the DAG and committed task state for Teams, Workflow, and session wakeups. Teams uses registered Tools for model-facing operations and scoped Gateway methods for client operations. Both adapters use the same Core transition for pause and resume. / `ScopedTeamStore` 管理团队身份、成员和访问。团队广播器在群聊中激活成员，`TeamDispatcher` 调度符合条件的团队任务。`src/tasks/coordination/` 内的协调任务库持有 Teams、Workflow 和会话唤醒使用的 DAG 与已提交任务状态。模型经注册 Tool 调用操作，客户端经受作用域约束的 Gateway 方法访问。暂停与恢复共用同一 Core 状态转换。 [Collaboration and capability ownership](MULTI_AGENT_SYSTEM.md#collaboration-and-capability-ownership--协作与能力归属)
+
+The coordination store applies metadata patches to the current row and checks the observed task state before accepting a dispatcher outcome. A manual retry requeues the task, resets its retry budget, and clears its previous lock in the same transaction. / 协调任务库在当前行应用 metadata patch，并根据观察到的任务状态决定是否接受调度结算。手动重试在同一事务里重排任务、重置重试预算并清除旧锁。 [Write path](../../src/tasks/coordination/store/crud.rs) · [Feature Locator](FEATURE_LOCATOR.md#44-协调任务--coordinated-tasks)
 
 ### Channel Resource and ownership / Channel Resource 与所有权
 

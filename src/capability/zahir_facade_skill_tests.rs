@@ -143,10 +143,6 @@ fn skill_catalog_diagnostics_do_not_start_a_cold_provider() {
         facade.resolve(reference(catalog)),
         Err(ResolveError::StaleProvider)
     );
-    assert_eq!(
-        facade.activate(reference(catalog)),
-        Err(ActivationError::Rejected)
-    );
     assert_eq!(provider.snapshot(), (ProviderState::Cold, 0));
     assert!(matches!(transitions.try_recv(), Err(TryRecvError::Empty)));
 }

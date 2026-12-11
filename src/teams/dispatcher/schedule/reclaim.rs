@@ -3,15 +3,17 @@
 
 use std::collections::HashSet;
 
-use crate::tasks::coordination::acceptance::{
-    read_stale_review_warned_at, with_stale_review_warned_at,
-};
-use crate::tasks::coordination::retry::{read_retry_budget_reset_at, recovery_abandons_since};
-use crate::tasks::coordination::{CoordTask, CoordTaskFilter, CoordTaskStatus, CoordTaskUpdate};
 use crate::session::boundary_repair::repair_and_close_abandoned;
 use crate::session::service::{SessionError, SessionId};
 use crate::session::store::SessionEventStore;
 use crate::sync_primitives::Arc;
+use crate::tasks::coordination::acceptance::{
+    read_stale_review_warned_at, with_stale_review_warned_at,
+};
+use crate::tasks::coordination::retry::{read_retry_budget_reset_at, recovery_abandons_since};
+use crate::tasks::coordination::{
+    CoordTask, CoordTaskFilter, CoordTaskStatus, CoordTaskUpdate, TaskMetadataUpdate,
+};
 
 use super::select::{is_dispatcher_managed, is_stale_review, is_zombie, orphan_reset_status};
 use super::TeamDispatcher;
@@ -65,12 +67,7 @@ impl TeamDispatcher {
                 zombie_ttl_secs = zombie_ttl,
                 "dispatcher: declaring task a zombie (no progress beyond zombie_ttl)"
             );
-            if let Some(holder) = &task.locked_by {
-                if let Err(e) = self.coord_store.release_lock(&task.id, holder).await {
-                    tracing::warn!(task_id = %task.id, error = %e, "dispatcher: release_lock failed during zombie reclaim");
-                }
-            }
-            self.fail_task(
+            self.fail_claim(
                 &task,
                 &format!("zombie timeout: no progress for {elapsed}s (limit {zombie_ttl}s)"),
             )
@@ -154,15 +151,10 @@ impl TeamDispatcher {
                     max_recoveries = MAX_TASK_RECOVERIES,
                     "dispatcher: task worker died repeatedly; abandoning instead of re-dispatching"
                 );
-                if let Some(holder) = &task.locked_by {
-                    if let Err(e) = self.coord_store.release_lock(&task.id, holder).await {
-                        tracing::warn!(task_id = %task.id, error = %e, "dispatcher: release_lock failed during recovery-budget fail");
-                    }
-                }
                 // Attributed on purpose: this string becomes the step's
                 // `result`, which the settle sweep renders into the terminal
                 // summary pushed to the launching user.
-                self.fail_task(
+                self.fail_claim(
                     &task,
                     &format!(
                         "abandoned after {recoveries} crash recovery attempt(s) \
@@ -174,11 +166,6 @@ impl TeamDispatcher {
                 continue;
             }
 
-            if let Some(holder) = &task.locked_by {
-                if let Err(e) = self.coord_store.release_lock(&task.id, holder).await {
-                    tracing::warn!(task_id = %task.id, error = %e, "dispatcher: release_lock failed during orphan reclaim");
-                }
-            }
             // The crash boundary of this step's own session is THIS pass's to
             // repair, because this pass is what re-dispatches the step. The
             // boot resume scan hands every team session back here
@@ -204,15 +191,10 @@ impl TeamDispatcher {
             // `reclaim_zombies` and `abandon_orphaned_runs`, both InProgress-
             // scoped).
             let restore = orphan_reset_status(&task);
-            // Surface a failed reset: a silent drop would loop this orphan
-            // invisibly (it stays InProgress and is retried every tick with
-            // zero log), contradicting the warn-on-error discipline every
-            // sibling path in this file already follows (release_lock above,
-            // list_tasks above, reclaim_zombies) — P7.
             if let Err(e) = self
                 .coord_store
-                .update_task(
-                    &task.id,
+                .complete_claim(
+                    &task,
                     CoordTaskUpdate {
                         status: Some(restore),
                         ..Default::default()
@@ -346,7 +328,10 @@ impl TeamDispatcher {
                 .update_task(
                     &task.id,
                     CoordTaskUpdate {
-                        metadata: Some(with_stale_review_warned_at(task.metadata.clone(), now)),
+                        metadata: Some(TaskMetadataUpdate(with_stale_review_warned_at(
+                            serde_json::Value::Null,
+                            now,
+                        ))),
                         ..Default::default()
                     },
                 )
@@ -510,19 +495,16 @@ impl TeamDispatcher {
                 parked_secs = now.saturating_sub(pending_at),
                 "dispatcher: clarify question parked but never delivered (crash window) — resetting for re-delivery"
             );
-            let cleared = crate::tasks::coordination::merge_metadata_patch(
-                &task.metadata,
-                serde_json::json!({
-                    crate::workflow::CLARIFY_DELIVERY_PENDING_KEY: serde_json::Value::Null
-                }),
-            );
+            let patch = serde_json::json!({
+                crate::workflow::CLARIFY_DELIVERY_PENDING_KEY: serde_json::Value::Null
+            });
             if let Err(e) = self
                 .coord_store
-                .update_task(
-                    &task.id,
+                .complete_claim(
+                    &task,
                     CoordTaskUpdate {
                         status: Some(CoordTaskStatus::Pending),
-                        metadata: Some(cleared),
+                        metadata: Some(TaskMetadataUpdate(patch)),
                         ..Default::default()
                     },
                 )

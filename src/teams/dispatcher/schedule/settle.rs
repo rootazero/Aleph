@@ -41,11 +41,9 @@
 
 use std::collections::HashMap;
 
-use crate::tasks::coordination::{
-    merge_metadata_patch, CoordTask, CoordTaskFilter, CoordTaskUpdate,
-};
 use crate::gateway::channel::{ChannelId, OutboundMessage};
 use crate::sync_primitives::Arc;
+use crate::tasks::coordination::{CoordTask, CoordTaskFilter, CoordTaskUpdate, TaskMetadataUpdate};
 use crate::workflow::{
     workflow_origin, NOTIFIED_BY_CANCEL, WORKFLOW_NAME_KEY, WORKFLOW_NOTIFIED_BY_KEY,
     WORKFLOW_NOTIFIED_KEY, WORKFLOW_RUN_ID_KEY, WORKFLOW_STEP_KEY,
@@ -268,22 +266,19 @@ impl TeamDispatcher {
                 if !all_settled
                     && should_rearm_on_reopen(anchor, Self::now_epoch(), REOPEN_REARM_GRACE_SECS)
                 {
-                    let cleared = merge_metadata_patch(
-                        &anchor.metadata,
-                        serde_json::json!({
-                            WORKFLOW_NOTIFIED_KEY: serde_json::Value::Null,
-                            // Clear the provenance with the stamp it describes;
-                            // a `_by` outliving its marker would answer for the
-                            // NEXT stamper.
-                            crate::workflow::WORKFLOW_NOTIFIED_BY_KEY: serde_json::Value::Null,
-                        }),
-                    );
+                    let patch = serde_json::json!({
+                        WORKFLOW_NOTIFIED_KEY: serde_json::Value::Null,
+                        // Clear the provenance with the stamp it describes;
+                        // a `_by` outliving its marker would answer for the
+                        // NEXT stamper.
+                        crate::workflow::WORKFLOW_NOTIFIED_BY_KEY: serde_json::Value::Null,
+                    });
                     if let Err(e) = self
                         .coord_store
                         .update_task(
                             &anchor.id,
                             CoordTaskUpdate {
-                                metadata: Some(cleared),
+                                metadata: Some(TaskMetadataUpdate(patch)),
                                 ..Default::default()
                             },
                         )
@@ -385,26 +380,23 @@ impl TeamDispatcher {
                     // claim still suppresses re-sends this lifetime; a
                     // restart may then re-notify once (benign).
                     if let Some(anchor) = run_tasks.iter().min_by(|a, b| a.id.cmp(&b.id)) {
-                        let merged = merge_metadata_patch(
-                            &anchor.metadata,
-                            serde_json::json!({
-                                WORKFLOW_NOTIFIED_KEY: Self::now_epoch(),
-                                // Provenance, so the re-arm rule does not have
-                                // to guess it from the clock. This stamp is
-                                // written only after the run was observed fully
-                                // settled — there is no mid-write window to
-                                // protect, so a later unsettled task is a real
-                                // reopen no matter how recent the stamp.
-                                crate::workflow::WORKFLOW_NOTIFIED_BY_KEY:
-                                    crate::workflow::NOTIFIED_BY_SETTLE,
-                            }),
-                        );
+                        let patch = serde_json::json!({
+                            WORKFLOW_NOTIFIED_KEY: Self::now_epoch(),
+                            // Provenance, so the re-arm rule does not have
+                            // to guess it from the clock. This stamp is
+                            // written only after the run was observed fully
+                            // settled — there is no mid-write window to
+                            // protect, so a later unsettled task is a real
+                            // reopen no matter how recent the stamp.
+                            crate::workflow::WORKFLOW_NOTIFIED_BY_KEY:
+                                crate::workflow::NOTIFIED_BY_SETTLE,
+                        });
                         if let Err(e) = self
                             .coord_store
                             .update_task(
                                 &anchor.id,
                                 CoordTaskUpdate {
-                                    metadata: Some(merged),
+                                    metadata: Some(TaskMetadataUpdate(patch)),
                                     ..Default::default()
                                 },
                             )

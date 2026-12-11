@@ -3,12 +3,12 @@
 
 use std::time::Duration;
 
+use crate::sync_primitives::Arc;
 use crate::tasks::coordination::retry::{
     budget_failures_since, jittered_backoff_secs, read_max_retries, read_retry_budget_reset_at,
     retry_decision, with_retry_not_before, RetryDecision,
 };
-use crate::tasks::coordination::{CoordTask, CoordTaskStatus, CoordTaskUpdate};
-use crate::sync_primitives::Arc;
+use crate::tasks::coordination::{CoordTask, CoordTaskStatus, CoordTaskUpdate, TaskMetadataUpdate};
 
 use super::TeamDispatcher;
 
@@ -44,27 +44,13 @@ impl TeamDispatcher {
     /// terminal state mid-flight (cancel, skip, manual complete) is neither
     /// retried nor overwritten with a failure.
     pub(super) async fn fail_or_retry(&self, task: &CoordTask, error: &str) {
-        // One fresh fetch serves two purposes. (1) Terminal-sticky guard: a
-        // task an operator moved to ANY terminal state mid-flight (cancel,
-        // skip, manual complete — fail_task re-checks for the give-up path)
-        // is neither retried nor overwritten with a failure. (2) The metadata
-        // BASE for the backoff stamp below: stamping onto the claim-time
-        // snapshot would silently clobber any metadata written while the run
-        // was in flight (a lost-update race); the fresh row is the current
-        // truth. A fetch failure degrades to the snapshot (P7 — same read
-        // the guard already tolerated).
-        let fresh = self.coord_store.get_task(&task.id).await.unwrap_or_else(|e| {
-            tracing::warn!(task_id = %task.id, error = %e, "dispatcher: fail_or_retry re-fetch failed; using claim-time snapshot");
-            None
-        });
-        if let Some(t) = &fresh {
-            if t.status.is_terminal() {
-                tracing::info!(task_id = %task.id, status = %t.status, "dispatcher: task already terminal; neither retrying nor failing");
-                return;
-            }
-        }
-        let metadata_base = fresh
-            .map(|t| t.metadata)
+        let metadata_base = self
+            .coord_store
+            .get_task(&task.id)
+            .await
+            .ok()
+            .flatten()
+            .map(|current| current.metadata)
             .unwrap_or_else(|| task.metadata.clone());
 
         let max_retries =
@@ -107,7 +93,8 @@ impl TeamDispatcher {
                     seed,
                 );
                 let not_before = Self::now_epoch().saturating_add(backoff);
-                let metadata = with_retry_not_before(metadata_base, not_before);
+                let metadata =
+                    TaskMetadataUpdate(with_retry_not_before(serde_json::Value::Null, not_before));
                 tracing::info!(
                     task_id = %task.id,
                     attempt = failed_attempts,
@@ -119,10 +106,10 @@ impl TeamDispatcher {
                 // last error as the (transient) result keeps the panel honest
                 // until the retry overwrites it; the durable recovery context is
                 // the run log + exit journal, assembled at hand-off time.
-                if let Err(e) = self
+                let updated = self
                     .coord_store
-                    .update_task(
-                        &task.id,
+                    .update_task_if_current(
+                        task,
                         CoordTaskUpdate {
                             status: Some(CoordTaskStatus::Pending),
                             result: Some(format!(
@@ -132,11 +119,11 @@ impl TeamDispatcher {
                             ..Default::default()
                         },
                     )
-                    .await
-                {
+                    .await;
+                if let Err(e) = &updated {
                     tracing::warn!(task_id = %task.id, error = %e, "dispatcher: failed to reset task for retry; marking failed");
                     self.fail_task(task, error).await;
-                } else if backoff > 0 {
+                } else if matches!(updated, Ok(Some(_))) && backoff > 0 {
                     // Precise wake so a short backoff isn't stranded until the
                     // (minute-scale) fallback tick. A detached timer that fires a
                     // single signal is cheap and idiomatic — leaning on Tokio
@@ -170,25 +157,28 @@ impl TeamDispatcher {
     /// already recorded in run history and an externally-decided outcome
     /// must stand.
     pub(in crate::teams::dispatcher) async fn fail_task(&self, task: &CoordTask, error: &str) {
-        if matches!(
-            self.coord_store.get_task(&task.id).await,
-            Ok(Some(t)) if t.status.is_terminal()
-        ) {
-            tracing::info!(task_id = %task.id, "dispatcher: not overwriting terminal task with failure");
+        self.persist_failure(task, error, false).await;
+    }
+
+    pub(in crate::teams::dispatcher) async fn fail_claim(&self, task: &CoordTask, error: &str) {
+        self.persist_failure(task, error, true).await;
+    }
+
+    async fn persist_failure(&self, task: &CoordTask, error: &str, release_claim: bool) {
+        if task.status.is_terminal() {
             return;
         }
-        if let Err(e) = self
-            .coord_store
-            .update_task(
-                &task.id,
-                CoordTaskUpdate {
-                    status: Some(CoordTaskStatus::Failed),
-                    result: Some(error.to_string()),
-                    ..Default::default()
-                },
-            )
-            .await
-        {
+        let update = CoordTaskUpdate {
+            status: Some(CoordTaskStatus::Failed),
+            result: Some(error.to_string()),
+            ..Default::default()
+        };
+        let result = if release_claim {
+            self.coord_store.complete_claim(task, update).await
+        } else {
+            self.coord_store.update_task_if_current(task, update).await
+        };
+        if let Err(e) = result {
             tracing::warn!(task_id = %task.id, error = %e, "dispatcher: failed to persist task failure state");
         }
     }

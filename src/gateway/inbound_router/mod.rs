@@ -1872,9 +1872,9 @@ impl InboundMessageRouter {
             .first()
             .expect("a ClarificationRequest built by a constructor is never empty");
         let answer = crate::clarification::session::interpret_reply(first, reply).value;
-        if let Err(e) = store
-            .update_task(
-                &task.id,
+        match store
+            .update_task_if_current(
+                &task,
                 CoordTaskUpdate {
                     status: Some(CoordTaskStatus::Completed),
                     result: Some(answer),
@@ -1883,8 +1883,12 @@ impl InboundMessageRouter {
             )
             .await
         {
-            warn!(task_id = %task.id, error = %e, "[Router] workflow clarify: complete failed");
-            return false;
+            Ok(Some(_)) => {}
+            Ok(None) => return false,
+            Err(e) => {
+                warn!(task_id = %task.id, error = %e, "[Router] workflow clarify: complete failed");
+                return false;
+            }
         }
         if let Some(ref signal) = self.dispatch_signal {
             signal.notify_one();

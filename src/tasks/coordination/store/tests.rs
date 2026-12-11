@@ -12,6 +12,227 @@ async fn setup_store() -> SqliteCoordTaskStore {
 }
 
 #[tokio::test]
+async fn independent_metadata_edits_merge_and_pin_the_first_author() {
+    use crate::gateway::{caller_identity::CALLER_USER, execution_engine::AUTHOR_USER_KEY};
+    use crate::tasks::coordination::TaskMetadataUpdate;
+
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("shared.sqlite");
+    let first = SqliteCoordTaskStore::new(Connection::open(&db).unwrap());
+    first.migrate().await.unwrap();
+    let second = SqliteCoordTaskStore::new(Connection::open(&db).unwrap());
+    let task = first
+        .create_task(NewCoordTask {
+            team_id: None,
+            subject: "Legacy task".into(),
+            description: String::new(),
+            owner: None,
+            priority: Priority::Normal,
+            blocked_by: Vec::new(),
+            metadata: json!({ "old_marker": true, "untouched": 42 }),
+        })
+        .await
+        .unwrap();
+    let delivered = json!({ "delivered": true });
+
+    for (store, user, patch) in [
+        (&first, "first", json!({ "note": "first edit" })),
+        (
+            &second,
+            "second",
+            json!({ "old_marker": null, "label": "second edit", (AUTHOR_USER_KEY): "forged" }),
+        ),
+    ] {
+        CALLER_USER
+            .scope(
+                Some(user.into()),
+                store.edit_task(
+                    &task.id,
+                    CoordTaskUpdate {
+                        metadata: Some(TaskMetadataUpdate(patch)),
+                        ..Default::default()
+                    },
+                ),
+            )
+            .await
+            .unwrap();
+    }
+
+    let result = second
+        .update_task(
+            &task.id,
+            CoordTaskUpdate {
+                metadata: Some(TaskMetadataUpdate(delivered)),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        result.metadata,
+        json!({
+            "note": "first edit", "label": "second edit", "untouched": 42, "delivered": true,
+            (AUTHOR_USER_KEY): "first",
+        })
+    );
+}
+
+#[tokio::test]
+async fn cancelled_task_rejects_stale_dispatch_outcomes_without_events() {
+    use crate::gateway::event_bus::GatewayEventBus;
+
+    let directory = tempfile::tempdir().unwrap();
+    let db = directory.path().join("shared.sqlite");
+    let bus = Arc::new(GatewayEventBus::new());
+    let writer =
+        SqliteCoordTaskStore::new(Connection::open(&db).unwrap()).with_event_bus(bus.clone());
+    writer.migrate().await.unwrap();
+    let dispatcher =
+        SqliteCoordTaskStore::new(Connection::open(&db).unwrap()).with_event_bus(bus.clone());
+    let task = writer
+        .create_task(NewCoordTask {
+            team_id: Some("team".into()),
+            subject: "Dispatch".into(),
+            description: String::new(),
+            owner: None,
+            priority: Priority::Normal,
+            blocked_by: Vec::new(),
+            metadata: json!({}),
+        })
+        .await
+        .unwrap();
+    let claimed = dispatcher
+        .update_task(
+            &task.id,
+            CoordTaskUpdate {
+                status: Some(CoordTaskStatus::InProgress),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let mut events = bus.subscribe();
+    writer
+        .edit_task(
+            &task.id,
+            CoordTaskUpdate {
+                status: Some(CoordTaskStatus::Cancelled),
+                result: Some("operator cancel".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(events.try_recv().unwrap().contains(".task.cancelled"));
+
+    for status in [
+        CoordTaskStatus::Failed,
+        CoordTaskStatus::Pending,
+        CoordTaskStatus::Completed,
+        CoordTaskStatus::WaitingReview,
+    ] {
+        assert!(dispatcher
+            .update_task_if_current(
+                &claimed,
+                CoordTaskUpdate {
+                    status: Some(status),
+                    result: Some("stale outcome".into()),
+                    ..Default::default()
+                }
+            )
+            .await
+            .unwrap()
+            .is_none());
+    }
+    let current = writer.get_task(&task.id).await.unwrap().unwrap();
+    assert_eq!(current.status, CoordTaskStatus::Cancelled);
+    assert_eq!(current.result.as_deref(), Some("operator cancel"));
+    assert!(events.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn stale_retry_cannot_release_a_successor_claim() {
+    let store = setup_store().await;
+    let task = store
+        .create_task(NewCoordTask {
+            team_id: None,
+            subject: "Retry".into(),
+            description: String::new(),
+            owner: Some("worker".into()),
+            priority: Priority::Normal,
+            blocked_by: Vec::new(),
+            metadata: json!({}),
+        })
+        .await
+        .unwrap();
+    store.acquire_lock(&task.id, "worker").await.unwrap();
+    let failed = store
+        .update_task(
+            &task.id,
+            CoordTaskUpdate {
+                status: Some(CoordTaskStatus::Failed),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let pending = store.retry_task(&failed).await.unwrap().unwrap();
+    assert_eq!(pending.status, CoordTaskStatus::Pending);
+    assert!(pending.locked_by.is_none());
+    let successor = store
+        .claim_scheduled_task(&pending, ScheduledClaim::Run)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(store.retry_task(&failed).await.unwrap().is_none());
+    let current = store.get_task(&task.id).await.unwrap().unwrap();
+    assert_eq!(current.status, CoordTaskStatus::InProgress);
+    assert_eq!(current.locked_by, successor.locked_by);
+}
+
+#[tokio::test]
+async fn an_expired_run_lock_does_not_discard_the_same_attempts_outcome() {
+    let store = setup_store().await;
+    let task = store
+        .create_task(NewCoordTask {
+            team_id: None,
+            subject: "Long run".into(),
+            description: String::new(),
+            owner: Some("worker".into()),
+            priority: Priority::Normal,
+            blocked_by: Vec::new(),
+            metadata: json!({}),
+        })
+        .await
+        .unwrap();
+    let claimed = store
+        .claim_scheduled_task(&task, ScheduledClaim::Run)
+        .await
+        .unwrap()
+        .unwrap();
+    let complete = || CoordTaskUpdate {
+        status: Some(CoordTaskStatus::Completed),
+        ..Default::default()
+    };
+    assert!(store.acquire_lock(&task.id, "successor").await.is_err());
+    store.release_lock(&task.id, "worker").await.unwrap();
+    store.acquire_lock(&task.id, "successor").await.unwrap();
+    assert!(store
+        .complete_claim(&claimed, complete())
+        .await
+        .unwrap()
+        .is_none());
+    store.release_lock(&task.id, "successor").await.unwrap();
+    let settled = store
+        .complete_claim(&claimed, complete())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(settled.status, CoordTaskStatus::Completed);
+    assert_eq!(settled.locked_by, None);
+}
+
+#[tokio::test]
 async fn scheduling_and_manual_pause_respect_the_first_commit() {
     use crate::gateway::event_bus::GatewayEventBus;
     let bus = Arc::new(GatewayEventBus::new());
@@ -97,7 +318,9 @@ async fn scheduling_and_manual_pause_respect_the_first_commit() {
 
 #[tokio::test]
 async fn clarification_claim_rechecks_selection_and_parks_before_delivery() {
-    use crate::workflow::clarify::{CLARIFY_DELIVERY_PENDING_KEY, CLARIFY_META_KEY, CLARIFY_OWNER};
+    use crate::workflow::clarify::{
+        CLARIFY_DELIVERED_AT_KEY, CLARIFY_DELIVERY_PENDING_KEY, CLARIFY_META_KEY, CLARIFY_OWNER,
+    };
 
     let store = setup_store().await;
     let selected = store
@@ -116,7 +339,9 @@ async fn clarification_claim_rechecks_selection_and_parks_before_delivery() {
         .update_task(
             &selected.id,
             CoordTaskUpdate {
-                metadata: Some(json!({CLARIFY_META_KEY: {}, "input_version": 2})),
+                metadata: Some(super::super::TaskMetadataUpdate(
+                    json!({CLARIFY_META_KEY: {}, "input_version": 2}),
+                )),
                 ..Default::default()
             },
         )
@@ -145,6 +370,39 @@ async fn clarification_claim_rechecks_selection_and_parks_before_delivery() {
         .await
         .unwrap()
         .is_none());
+    let delivered = store
+        .complete_claim(
+            &claimed,
+            CoordTaskUpdate {
+                metadata: Some(super::super::TaskMetadataUpdate(json!({
+                    CLARIFY_DELIVERED_AT_KEY: 1,
+                    CLARIFY_DELIVERY_PENDING_KEY: null,
+                }))),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(delivered.locked_by, None);
+    assert_eq!(delivered.metadata[CLARIFY_DELIVERED_AT_KEY], 1);
+    assert!(delivered
+        .metadata
+        .get(CLARIFY_DELIVERY_PENDING_KEY)
+        .is_none());
+    let reply = store
+        .update_task_if_current(
+            &delivered,
+            CoordTaskUpdate {
+                status: Some(CoordTaskStatus::Completed),
+                result: Some("User answer".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(reply.result.as_deref(), Some("User answer"));
 }
 
 #[tokio::test]
@@ -167,7 +425,9 @@ async fn manual_resume_restores_legacy_review_and_retains_metadata() {
             &task.id,
             CoordTaskUpdate {
                 status: Some(CoordTaskStatus::Paused),
-                metadata: Some(json!({"paused_from": "waiting_review", "worker_marker": true})),
+                metadata: Some(super::super::TaskMetadataUpdate(
+                    json!({"paused_from": "waiting_review", "worker_marker": true}),
+                )),
                 ..Default::default()
             },
         )

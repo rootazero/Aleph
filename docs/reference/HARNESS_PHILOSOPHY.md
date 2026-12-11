@@ -12,9 +12,9 @@ The harness leaves task decomposition and collaboration to the main LLM. Runtime
 
 主模型负责拆分任务与协调。运行时提供通用子代理生命周期、隔离、并发和可观察的失败。显式 provider、model、session、`BrainRef` 和命名预设仍是配置引用，失败时才尝试回退。旧 MoA trace 仍可解码，旧路由配置和 AgentDef 路由提示会产生诊断并被忽略。
 
-`NativeControl` drives the local run and the companion advances the same staged turn. The tools layer owns protected-input classification and publication. The harness dependency guard covers all production sources. The worker merge left 15 production files against the R10 limit of 12. See the [local budget rules](../../src/harness/CLAUDE.md#硬边界12-文件--行数棘轮).
+`NativeControl` drives the local run and the companion advances the same staged turn. The tools layer owns protected-input classification and publication. CI checks the full Harness production inventory, line count and concrete backend dependencies. [Budget checks](../../src/harness/tests/budget.rs)
 
-`NativeControl` 驱动本地运行，companion 推进同一分阶段回合。受保护输入的识别和投影由工具层持有。Harness 依赖守卫覆盖全部生产源文件。worker 合并后的基线是 15 个文件，R10 仍要求 12 个。详见[本地预算规则](../../src/harness/CLAUDE.md#硬边界12-文件--行数棘轮)。
+`NativeControl` 驱动本地运行，companion 推进同一分阶段回合。工具层负责识别受保护输入并发布工具。CI 校验 Harness 的生产文件清单、行数与具体后端依赖。 [预算测试](../../src/harness/tests/budget.rs)
 
 
 2026 年初，全球 AI 工程社区正式定义了 **Agent Harness**：包裹大语言模型的一整套操作系统级软件基础设施。它把一个只会输出文本、无状态、容易出错的裸 LLM，变成有目标、会用工具、能纠错、可持久运行的、靠谱的智能体。

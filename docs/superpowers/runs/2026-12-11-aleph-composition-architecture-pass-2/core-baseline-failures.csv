@@ -1,0 +1,10 @@
+test,baseline,candidate
+agents::subagent_spawner::fork::tests::fork_kinds_track_the_prompt_builder,FAIL,FAIL
+capability::census::tests::every_installed_global_is_a_capability_slot,FAIL,FAIL
+capability::special_tests::mounted_facade_admits_and_invokes_only_current_special_capture,FAIL,FAIL
+gateway::mcp_face::config::tests::the_default_exposure_is_exactly_the_pinned_list,FAIL,FAIL
+harness::tests::task10_wiring::per_tool_budget_overrun_recovers_as_tool_error_not_run_abort,FAIL,FAIL
+mcp::manager::handle::test_support::persisted_replacement_failure_keeps_old_definition,FAIL,FAIL
+tools::scoped::tests::every_file_that_parks_on_an_approval_also_writes_both_releases,FAIL,FAIL
+tools::scoped::tests::every_production_approval_park_is_stamped_or_named_exempt,FAIL,FAIL
+tools::scoped::tests::r1a::canonical_code_worker_keeps_the_turn_and_workspace_after_admission,FAIL,FAIL
