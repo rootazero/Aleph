@@ -48,6 +48,10 @@ For Agent requests, one applied `ProjectionHost` snapshot carries the Tool handl
 
 Agent 请求读取一份已应用的 `ProjectionHost` 快照，其中包含 Tool handler、描述符、插件实例身份及已安装的项目包。Agent 和 slash-skill 的允许列表匹配面向模型的逻辑名。派发校验所选注册身份，允许同一 Cold owner 首次晋升到 Ready。[请求投影](../../src/gateway/execution_engine/run_loop/inner.rs) · [派发校验](../../src/tools/scoped/dispatch.rs)
 
+### Gateway network access / Gateway 网络接入
+
+Gateway network ingress is a Runtime Resource at `aleph/gateway/network`. Settings uses `gateway:network` to save `[gateway] network_enabled`, then reports the actual HTTP/WebSocket listener separately. The Core control plane and private desktop IPC keep serving when network ingress is disabled. / Gateway 网络入口是 Runtime Resource `aleph/gateway/network`。设置使用 `gateway:network` 保存 `[gateway] network_enabled`，并单独报告 HTTP/WebSocket 的实际监听状态。禁用网络入口后，Core 控制面和桌面私有 IPC 继续运行。 [Core](../../src/gateway/network_access.rs) · [设置契约 / Settings contract](CAPABILITY_SETTINGS.md#gateway-network-access--gateway-网络接入) · [进程夹具 / Process fixture](../../qa/gateway_network_access.py)
+
 ### Channel Capability / 频道 Capability
 
 Gateway mounts one versioned `Resource` with namespace `aleph/gateway` and name `channels`. Operator `capabilities.describe` advertises existing Channel RPC methods, settings and pairing. Use `channels.list` and `channels.status` for per-instance availability, including disabled declarations and failed platforms. `ChannelRegistry` owns the instances, routes and runtime state. Discovery remains available with zero instances and does not load credentials, open a transport or start a companion. [Contract and migration](GATEWAY.md#channel-capability--频道-capability) · [Core declaration](../../src/gateway/channel_registry/capability.rs)
