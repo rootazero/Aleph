@@ -220,6 +220,7 @@ impl TeamDispatcher {
         };
 
         let mut after = None;
+        let mut ready_runs = Vec::new();
         let mut stale_claims = self.notified_workflow_runs.lock().await.clone();
         loop {
             let run_ids = match self
@@ -261,20 +262,14 @@ impl TeamDispatcher {
                     }
                     continue;
                 }
-                stale_claims.remove(rid);
-                if !all_settled {
-                    continue;
-                }
-                let Some((channel_id, conversation_id)) = tasks
-                    .iter()
-                    .find_map(|task| workflow_origin(&task.metadata))
-                else {
-                    continue;
-                };
-                let claimed = self.notified_workflow_runs.lock().await.insert(rid.clone());
-                if claimed {
-                    self.send_workflow_summary(&channels, rid, tasks, &channel_id, conversation_id)
-                        .await;
+                let claimed = stale_claims.remove(rid);
+                if all_settled
+                    && !claimed
+                    && tasks
+                        .iter()
+                        .any(|task| workflow_origin(&task.metadata).is_some())
+                {
+                    ready_runs.push(rid.clone());
                 }
             }
 
@@ -282,6 +277,34 @@ impl TeamDispatcher {
                 break;
             }
             after = run_ids.into_iter().last();
+        }
+        // Rearm every reopened run before waiting on any external transport.
+        // Read each ready run again so a change during an earlier send cannot use a stale summary.
+        for rid in ready_runs {
+            let snapshot = match self.coord_store.load_workflow_settlement_run(&rid).await {
+                Ok(Some(snapshot)) => snapshot,
+                Ok(None) => continue,
+                Err(error) => {
+                    tracing::warn!(run_id = %rid, %error, "dispatcher: refresh workflow notification snapshot failed");
+                    continue;
+                }
+            };
+            let tasks = &snapshot.tasks;
+            if tasks.iter().any(|task| {
+                !task.status.is_settled() || task.metadata.get(WORKFLOW_NOTIFIED_KEY).is_some()
+            }) {
+                continue;
+            }
+            let Some((channel_id, conversation_id)) = tasks
+                .iter()
+                .find_map(|task| workflow_origin(&task.metadata))
+            else {
+                continue;
+            };
+            if self.notified_workflow_runs.lock().await.insert(rid.clone()) {
+                self.send_workflow_summary(&channels, &rid, tasks, &channel_id, conversation_id)
+                    .await;
+            }
         }
         self.notified_workflow_runs
             .lock()
