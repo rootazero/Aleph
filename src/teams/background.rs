@@ -16,7 +16,8 @@
 
 use super::TeamTaskStores;
 use crate::tasks::coordination::{
-    CoordTaskFilter, CoordTaskStatus, CoordTaskStore, CoordTaskUpdate, PAUSED_FROM_KEY,
+    CoordTaskFilter, CoordTaskStatus, CoordTaskStore, CoordTaskUpdate, TaskMetadataUpdate,
+    PAUSED_FROM_KEY,
 };
 use crate::sync_primitives::Arc;
 
@@ -110,26 +111,17 @@ impl TeamTaskStores {
                         CoordTaskStatus::Pending | CoordTaskStatus::Blocked
                     )
             }) {
-                // Re-verify current task status to avoid TOCTOU race with in-flight worker start
-                if let Ok(Some(current)) = self.tasks.get_task(&task.id).await {
-                    if !matches!(
-                        current.status,
-                        CoordTaskStatus::Pending | CoordTaskStatus::Blocked
-                    ) {
-                        continue;
-                    }
-                }
                 let update = CoordTaskUpdate {
                     status: Some(CoordTaskStatus::Paused),
                     result: Some(reason.clone()),
-                    metadata: Some(crate::tasks::coordination::merge_metadata_patch(
-                        &task.metadata,
+                    metadata: Some(TaskMetadataUpdate(
                         serde_json::json!({ PAUSED_FROM_KEY: serde_json::Value::Null }),
                     )),
                     ..Default::default()
                 };
-                match self.tasks.update_task(&task.id, update).await {
-                    Ok(_) => paused += 1,
+                match self.tasks.update_task_if_current(&task, update).await {
+                    Ok(Some(_)) => paused += 1,
+                    Ok(None) => {}
                     Err(e) => {
                         tracing::warn!(
                             user_id = %user_id,
@@ -316,7 +308,7 @@ pub(crate) mod test_support {
                 id,
                 CoordTaskUpdate {
                     status: Some(status),
-                    metadata,
+                    metadata: metadata.map(TaskMetadataUpdate),
                     ..Default::default()
                 },
             )

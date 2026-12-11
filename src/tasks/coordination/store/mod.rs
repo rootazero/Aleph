@@ -249,7 +249,57 @@ impl CoordTaskStore for SqliteCoordTaskStore {
         id: &str,
         update: CoordTaskUpdate,
     ) -> crate::error::Result<CoordTask> {
-        crud::update_task(self, id, update).await
+        crud::update_task(self, id, update, crud::TaskWrite::Internal)
+            .await?
+            .ok_or_else(|| helpers::not_found_err(id))
+    }
+
+    async fn edit_task(
+        &self,
+        id: &str,
+        update: CoordTaskUpdate,
+    ) -> crate::error::Result<CoordTask> {
+        crud::update_task(self, id, update, crud::TaskWrite::Boundary)
+            .await?
+            .ok_or_else(|| helpers::not_found_err(id))
+    }
+
+    async fn update_task_if_current(
+        &self,
+        observed: &CoordTask,
+        update: CoordTaskUpdate,
+    ) -> crate::error::Result<Option<CoordTask>> {
+        crud::update_task(
+            self,
+            &observed.id,
+            update,
+            crud::TaskWrite::IfCurrent(observed),
+        )
+        .await
+    }
+
+    async fn complete_claim(
+        &self,
+        observed: &CoordTask,
+        update: CoordTaskUpdate,
+    ) -> crate::error::Result<Option<CoordTask>> {
+        crud::update_task(
+            self,
+            &observed.id,
+            update,
+            crud::TaskWrite::CompleteClaim(observed),
+        )
+        .await
+    }
+
+    async fn retry_task(&self, observed: &CoordTask) -> crate::error::Result<Option<CoordTask>> {
+        crud::update_task(
+            self,
+            &observed.id,
+            CoordTaskUpdate::default(),
+            crud::TaskWrite::Retry(observed),
+        )
+        .await
     }
 
     async fn control_task(

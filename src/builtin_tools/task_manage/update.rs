@@ -5,9 +5,11 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tracing::info;
 
-use crate::tasks::coordination::{CoordTaskStatus, CoordTaskStore, CoordTaskUpdate};
 use crate::error::Result;
 use crate::sync_primitives::Arc;
+use crate::tasks::coordination::{
+    CoordTaskStatus, CoordTaskStore, CoordTaskUpdate, TaskMetadataUpdate,
+};
 use crate::tools::AlephTool;
 
 // =============================================================================
@@ -19,7 +21,8 @@ use crate::tools::AlephTool;
 pub struct TaskUpdateArgs {
     /// ID of the task to update
     pub task_id: String,
-    /// New status: pending, `in_progress`, completed, failed, cancelled
+    /// New status: pending, `in_progress`, completed, failed, cancelled.
+    /// Dispatcher-managed tasks enter `in_progress` through the scheduler.
     #[serde(default)]
     pub status: Option<String>,
     /// New owner agent ID
@@ -32,6 +35,7 @@ pub struct TaskUpdateArgs {
     /// given keys are set, a `null` value deletes a key, and keys you do not
     /// mention are preserved (so dispatcher control keys like `managed_by`,
     /// `max_retries`, `timeout_secs` survive unrelated updates).
+    /// The patch must preserve dispatcher ownership.
     #[serde(default)]
     pub metadata: Option<serde_json::Value>,
 }
@@ -128,37 +132,14 @@ impl AlephTool for TaskUpdateTool {
             )));
         }
 
-        // Metadata is a shallow merge-patch, not a wholesale replace: the
-        // store's `update_task` writes the metadata column verbatim, so a
-        // partial patch passed straight through would silently wipe the
-        // dispatcher control keys (`managed_by`, `max_retries`,
-        // `timeout_secs`, review/retry markers) and drop the task out of
-        // scheduling forever. Read-modify-write through the shared
-        // `merge_metadata_patch` (same source the gateway RPC uses).
-        let metadata = match args.metadata {
-            Some(patch) => {
-                let existing = self
-                    .store
-                    .get_task(&args.task_id)
-                    .await?
-                    .map(|t| t.metadata)
-                    .unwrap_or(serde_json::Value::Null);
-                // Boundary merge: the task author is pinned (round 11) — see merge_boundary_metadata_patch.
-                Some(crate::tasks::coordination::merge_boundary_metadata_patch(
-                    &existing, patch,
-                ))
-            }
-            None => None,
-        };
-
         let update = CoordTaskUpdate {
             status: new_status,
             owner: args.owner,
             result: args.result,
-            metadata,
+            metadata: args.metadata.map(TaskMetadataUpdate),
         };
 
-        let task = self.store.update_task(&args.task_id, update).await?;
+        let task = self.store.edit_task(&args.task_id, update).await?;
 
         info!(task_id = %task.id, status = %task.status, "Task updated");
 

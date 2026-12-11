@@ -449,49 +449,17 @@ impl AlephTool for WorkflowStepReviewTool {
             }
             WorkflowStepReviewArgs::Retry { task_id } => {
                 debug!(task_id = %task_id, "workflow_step_review: retry");
-                // Snapshot the leftover lock holder BEFORE the reset so it can
-                // be released below with its actual holder — releasing with ""
-                // never clears a genuinely held lock (the store checks holder
-                // equality) and would leave the retried task
-                // Pending-but-unschedulable until release_stale_locks fires.
-                let locked_by = task_snapshot.as_ref().and_then(|t| t.locked_by.clone());
-                // Re-running an already-settled step invalidates everything
-                // settled below it — read the fan-out BEFORE the reset, while
-                // the graph still describes the state being replaced.
-                let now_stale = if task_snapshot
-                    .as_ref()
-                    .is_some_and(|t| t.status.is_settled())
-                {
+                let task = task_snapshot
+                    .ok_or_else(|| AlephError::invalid_input("Task no longer exists"))?;
+                let now_stale = if task.status.is_settled() {
                     stale_dependents(&self.coord_store, &task_id).await
                 } else {
                     Vec::new()
                 };
-                // A reviewer-driven retry is a deliberate re-queue: stamp the
-                // budget anchor so the automatic retry ladder re-arms instead
-                // of dying on the first new failure (mirrors
-                // `team_task_control.retry`).
-                let metadata = task_snapshot.map(|t| {
-                    crate::tasks::coordination::retry::with_retry_budget_reset_at(
-                        t.metadata,
-                        chrono::Utc::now().timestamp().max(0) as u64,
-                    )
-                });
                 self.coord_store
-                    .update_task(
-                        &task_id,
-                        CoordTaskUpdate {
-                            status: Some(CoordTaskStatus::Pending),
-                            result: Some(String::new()),
-                            metadata,
-                            ..Default::default()
-                        },
-                    )
-                    .await?;
-                if let Some(holder) = locked_by.as_deref() {
-                    if let Err(e) = self.coord_store.release_lock(&task_id, holder).await {
-                        tracing::warn!(task_id = %task_id, holder = %holder, error = %e, "workflow_step_review: retry could not release leftover lock");
-                    }
-                }
+                    .retry_task(&task)
+                    .await?
+                    .ok_or_else(|| AlephError::invalid_input("Task changed before retry"))?;
                 Ok(WorkflowStepReviewOutput {
                     task_id,
                     status: "pending".into(),
