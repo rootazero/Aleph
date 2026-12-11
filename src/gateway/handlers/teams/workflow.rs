@@ -606,35 +606,17 @@ pub async fn handle_task_retry(
             "Cannot retry an in-progress task — cancel it first".to_string(),
         );
     }
-    // Deliberate hard-retry → re-arm the automatic retry budget (see
-    // `team_task_control.retry` — same anchor, same rationale).
-    let metadata = crate::tasks::coordination::retry::with_retry_budget_reset_at(
-        current.metadata,
-        chrono::Utc::now().timestamp().max(0) as u64,
-    );
-    if let Err(e) = coord_store
-        .update_task(
-            &params.task_id,
-            CoordTaskUpdate {
-                status: Some(CoordTaskStatus::Pending),
-                result: Some(String::new()),
-                metadata: Some(metadata),
-                ..Default::default()
-            },
-        )
-        .await
-    {
-        return JsonRpcResponse::error(
-            request.id,
-            INTERNAL_ERROR,
-            format!("Failed to retry task: {e}"),
-        );
-    }
-    // Same actual-holder release as the reviewer retry above — "" can never
-    // clear a genuinely held lock.
-    if let Some(holder) = current.locked_by.as_deref() {
-        if let Err(e) = coord_store.release_lock(&params.task_id, holder).await {
-            tracing::warn!(task_id = %params.task_id, holder = %holder, error = %e, "task retry: could not release leftover lock");
+    match coord_store.retry_task(&current).await {
+        Ok(Some(_)) => {}
+        Ok(None) => {
+            return JsonRpcResponse::error(request.id, INVALID_PARAMS, "Task changed before retry")
+        }
+        Err(e) => {
+            return JsonRpcResponse::error(
+                request.id,
+                INTERNAL_ERROR,
+                format!("Failed to retry task: {e}"),
+            )
         }
     }
     JsonRpcResponse::success(request.id, json!({ "status": "pending" }))

@@ -61,19 +61,13 @@ CONSUMER_GLOBS = "src/**/*.rs,crates/**/*.rs,plugins/**/*.rs,bin/**/*.rs,sdk/**/
 # therefore lives inline in the authenticator, and this helper stays a
 # protocol-surface utility. Deliberately not wired.
 #
-# `check_no_cycle_sync` (src/agents/swarm/tasks/dag.rs): the guard for the
-# FIRST path that mutates the edges of an EXISTING task. Today every
-# `coord_task_dependencies` row is inserted with a freshly minted task id,
-# which makes the check structurally constant-true (it was CUT at that call
-# site as vacuous — see `store/crud.rs::create_task`). Deliberately not wired.
-#
 # Round 2 (2026-11-19, `src/browser` / `src/builtin_tools` / `src/bundled`):
 # every entry below was triaged read-first — the reason for keeping the wire
 # open is recorded next to it.
 KNOWN_SEVERED: dict[str, set[str]] = {
     "a2a-public-api": {"infer_from_addr"},
     "acp-public-api": set(),
-    "agents-public-api": {"check_no_cycle_sync"},
+    "agents-public-api": set(),
     "browser-public-api": set(),
     "builtin-tools-public-api": set(),
     "bundled-public-api": set(),

@@ -20,12 +20,13 @@ use futures::future::join_all;
 use serde_json::json;
 use tracing::warn;
 
-use crate::tasks::coordination::{
-    CoordTaskId, CoordTaskStatus, CoordTaskStore, CoordTaskUpdate, NewCoordTask, Priority,
-};
 use crate::error::{AlephError, Result};
 use crate::json_canvas_io::sanitise_name;
 use crate::strategy::{render_workflow_global_frame, Strategy};
+use crate::tasks::coordination::{
+    CoordTaskId, CoordTaskStatus, CoordTaskStore, CoordTaskUpdate, NewCoordTask, Priority,
+    TaskMetadataUpdate,
+};
 use crate::teams::dispatcher::{MANAGED_BY_DISPATCHER, MANAGED_BY_KEY};
 use crate::workflow::clarify::{ClarifyContext, ClarifyTaskMeta, CLARIFY_META_KEY, CLARIFY_OWNER};
 use crate::workflow::def::{render_prompt, RunInputs, WorkflowDef, WorkflowStepDef};
@@ -821,30 +822,21 @@ async fn cancel_partial(store: &dyn CoordTaskStore, ids: &[CoordTaskId]) {
     // Marked `cancel` for the same reason the `cancel` action is: the status
     // writes below are not atomic with it.
     if let Some(anchor) = ids.iter().min() {
-        if let Ok(Some(task)) = store.get_task(anchor).await {
-            let merged = crate::tasks::coordination::merge_metadata_patch(
-                &task.metadata,
-                serde_json::json!({
-                    WORKFLOW_NOTIFIED_KEY: now_epoch_secs(),
-                    WORKFLOW_NOTIFIED_BY_KEY: NOTIFIED_BY_CANCEL,
-                }),
-            );
-            if let Err(e) = store
-                .update_task(
-                    anchor,
-                    CoordTaskUpdate {
-                        metadata: Some(merged),
-                        ..Default::default()
-                    },
-                )
-                .await
-            {
-                warn!(
-                    anchor = %anchor,
-                    error = %e,
-                    "cancel_partial: anchor notified-stamp failed"
-                );
-            }
+        let patch = serde_json::json!({
+            WORKFLOW_NOTIFIED_KEY: now_epoch_secs(),
+            WORKFLOW_NOTIFIED_BY_KEY: NOTIFIED_BY_CANCEL,
+        });
+        if let Err(e) = store
+            .update_task(
+                anchor,
+                CoordTaskUpdate {
+                    metadata: Some(TaskMetadataUpdate(patch)),
+                    ..Default::default()
+                },
+            )
+            .await
+        {
+            warn!(anchor = %anchor, error = %e, "cancel_partial: anchor notified-stamp failed");
         }
     }
     // Concurrent status updates: the per-task write is independent (no shared
