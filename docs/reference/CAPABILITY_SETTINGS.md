@@ -4,6 +4,12 @@ Rust Core provides the activation settings consumed by `aleph config capabilitie
 
 Rust Core 提供 `aleph config capabilities` 与共享 NSH 设置页使用的启停设置。操作员可以查看已禁用的条目，在终端用名称或别名搜索，并按稳定 ID 切换。CLI 也支持脚本使用 `--list` 和 `--set <id> <true|false>`。Gateway 的 `capabilities.settings.list` 和 `capabilities.settings.set` 需要操作员权限，并按当前连接的项目可见性筛选有作用域的资源。
 
+## Gateway network access / Gateway 网络接入
+
+共享 NSH「设置 → 网络」使用 `gateway:network`，来源为运行时 Resource `aleph/gateway/network`。Core 通过现有 revision 条件写入保存 `[gateway] network_enabled`，保留同节其他配置。`configured_enabled` 表示保存的意图或当前启动入口的默认值，`effective_enabled` 表示当前进程实际提供的 HTTP/WebSocket。保存与监听状态有差异时，`restart_required` 回执显示待重启；再次提交同一意图仍可读到该状态。带旧 revision 的请求会被拒绝。强制 IPC 的启动会显示覆盖原因。
+
+Shared NSH Settings → Network uses `gateway:network`, backed by Runtime Resource `aleph/gateway/network`. Core writes `[gateway] network_enabled` through the existing revision-checked transaction and preserves sibling settings. `configured_enabled` shows saved intent or the current launch default. `effective_enabled` reports whether the current process serves HTTP/WebSocket. A saved change that differs from the active listener returns `restart_required`, including repeat requests for the same pending intent. A stale revision is rejected. A forced IPC launch reports its override. [启动矩阵与恢复 / Startup matrix and recovery](GATEWAY.md#serving-lifecycle--监听生命周期)
+
 ## NSH extension settings / NSH 扩展设置
 
 Capability 框架提供发现、准入与启停契约。共享 Panel 按扩展类型显示启停设置。插件和提供完整 Panel 页面的插件归「设置 → 插件」，MCP 服务归「设置 → MCP」，Skills 归「设置 → 技能」。页面插件通过显式声明把完整页面加入导航。
@@ -18,6 +24,7 @@ The Capability framework supplies discovery, admission and activation contracts.
 | Browser and Computer Use | `policies.browser.enabled`, `policies.computer_use.enabled` | Core reports the observed policy and provider state. / Core 报告观测到的策略与 provider 状态。 |
 | A2A and ACP | `a2a.enabled`, `acp.enabled` | Startup mounts the routes. A saved change requires a restart. / 路由在启动时挂载，保存变更后需要重启。 |
 | Subagents and voice / 子代理与语音 | `execution.subagents_enabled`, `voice.enabled` | Runtime handling follows the respective Core owner. / 由各自的 Core owner 应用运行时变更。 |
+| Gateway network access / Gateway 网络接入 | `gateway.network_enabled` | Core reports the current ingress and returns pending restart for a differing saved intent. / Core 报告当前监听，保存的意图不同时返回待重启。 |
 | Gateway channels / Gateway 通道 | `channels.<instance>.enabled` | Feishu and generic Webhook reconcile through the registry. Other channel providers may need a restart to enable. / 飞书和通用 Webhook 由 registry 协调，其他通道启用时可能需要重启。 |
 | Capability groups / 能力组 | `capability_groups.<group>.enabled` | A member needs both its own switch and its group’s switch enabled. / 成员开关与所属组开关均启用时，成员才获准运行。 |
 | Plugins and Skills | `data/plugins.toml` uses `entries.<plugin-id>.enabled` or `instances.<scoped-key>.enabled`. `data/skills.toml` uses `entries.<skill-id>.enabled`. | The owner applies UI and CLI changes during the session. Restart the Gateway after editing either owner file directly. / UI 和 CLI 修改由 owner 在当前会话中应用。直接编辑这两个 owner 文件后需重启 Gateway。 |

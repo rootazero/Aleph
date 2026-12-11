@@ -1253,13 +1253,18 @@ opening many idle sockets.
 
 ### Serving lifecycle / 监听生命周期
 
-| 启动方式 / Startup | 服务 / Listeners |
-| --- | --- |
-| `aleph-server start` | HTTP、WebSocket 和配置的网络入口 / HTTP, WebSocket, and configured network ingress |
-| `aleph-server --desktop-ipc <socket> start` | 网络与 Desktop IPC / Network and Desktop IPC |
-| `aleph-server --desktop-ipc <socket> --desktop-ipc-only start` | 仅 Desktop IPC / Desktop IPC only |
+| 启动方式 / Startup | 省略 `gateway.network_enabled` / Unset | `true` | `false` |
+| --- | --- | --- | --- |
+| `aleph-server start`（旧 HTTP 壳同默认 / legacy HTTP shell default） | 网络 / Network | 网络 / Network | 启动报错，提示本地恢复 / Startup fails with local recovery instructions |
+| `--desktop-ipc <socket>` 或 / or `--desktop-ipc-auto` | 双监听 / Dual | 双监听 / Dual | 私有 IPC / Private IPC |
+| 原生 / Native Local（macOS、Linux） | 私有 IPC / Private IPC | 双监听 / Dual | 私有 IPC / Private IPC |
+| 带私有端点的 / With a private endpoint, `--desktop-ipc-only` | 私有 IPC / Private IPC | 私有 IPC / Private IPC | 私有 IPC / Private IPC |
 
-macOS 和 Linux 的原生 Local 使用仅 IPC 模式及自动生成的私有端点。`status --json` 验证记录写入者的进程启动时间后报告端点。带网络地址的发现记录继续使用 v1，仅 IPC 使用无 URL 的 v2。`aleph-server stop` 核验进程身份后停止实例。`/v1/admin/*` 管理命令、新建浏览器配对票据、Web、Remote 和入站 Webhook 依赖网络监听。 / Native Local on macOS and Linux uses IPC-only mode and an automatically allocated private endpoint. `status --json` verifies the writer process start time before reporting a Desktop IPC endpoint. Network discovery records remain v1, while IPC-only records use v2 without a URL. `aleph-server stop` verifies process identity before requesting shutdown. HTTP admin commands, creation of browser pairing tickets, Web, Remote, and inbound webhooks require a network listener.
+`src/gateway/` 中的 Core 控制面继续通过授权 IPC 提供聊天、会话与计划任务。HTTP 与 WebSocket 是同一 Core 的网络入口。Web、Remote、入站 Webhook、新建配对票据和登记节点需要实际网络监听。既有 Channel 的配置与生命周期仍由 `ChannelRegistry` 管理。当前 CLI 通过网络连接。关网后的操作员可用原生 Local 恢复，或在本机配置中写入 `[gateway] network_enabled = true` 后启动。双监听遇到端口冲突时启动失败，可用 `--desktop-ipc-only` 和私有端点启动进行本地恢复。Windows Local 仍受发行门槛约束。
+
+The Core control plane under `src/gateway/` continues to serve chat, sessions, and scheduled work through authorized IPC. HTTP and WebSocket are network ingress to the same Core. Web, Remote, inbound webhooks, creation of pairing tickets, and node enrollment require an active network listener. `ChannelRegistry` owns existing channel configuration and lifetime. The current CLI connects over the network. Operators can recover through native Local, or set `[gateway] network_enabled = true` in local configuration and start again. A bind conflict fails dual startup. Use `--desktop-ipc-only` with a private endpoint for local recovery. Windows Local remains subject to the release gate. [能力设置 / Capability settings](CAPABILITY_SETTINGS.md#gateway-network-access--gateway-网络接入)
+
+原生 Local 自动生成私有端点。`status --json` 验证记录写入者的进程启动时间后报告端点。带网络地址的发现记录继续使用 v1，仅 IPC 使用无 URL 的 v2。`aleph-server stop` 核验进程身份后停止实例。 / Native Local allocates its private endpoint automatically. `status --json` verifies the writer’s process start time before reporting the Desktop IPC endpoint. Network discovery records use v1, and IPC-only records use v2 without a URL. `aleph-server stop` verifies process identity before requesting shutdown.
 
 `GatewayServer` gives HTTP, TLS, and private IPC a common serving lifecycle. `/health` reports liveness and `/ready` reports acceptance after the requested listeners are bound. Readiness and shutdown contend under one lock. The CLI publishes the actual bound endpoints, including an OS-assigned port when applicable. Dual mode requires both listeners and withdraws readiness if either exits. Startup publication and withdrawal share the run's readiness lock. When shutdown or listener exit wins, the CLI skips publication and `GatewayStart`. When publication wins, the hook runs outside the lock and later shutdown can overlap its execution. Shutdown withdraws readiness before drain, joins serving and maintenance workers, and removes the matching discovery record. `GatewayStop` runs after worker cleanup and before Runtime capability withdrawal so its hook still has authority. Cron and heartbeat timer loops are joined; already dispatched work can outlive the hook.
 
