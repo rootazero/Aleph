@@ -6,8 +6,8 @@
 
 | 你要动的目录 | 先读 | 判据 | 真机 QA |
 |---|---|---|---|
-| `src/harness/` | [HARNESS_PHILOSOPHY.md](HARNESS_PHILOSOPHY.md) · [`src/harness/CLAUDE.md`](../../src/harness/CLAUDE.md) · FL §3.1 | E.0 | — |
-| `src/capability/` · scoped Tool discovery / Tool 作用域发现 | [Capability Plane](ARCHITECTURE.md#capability-plane) · [Capability module map / 能力模块](FEATURE_LOCATOR.md#capability-module-map--capability-模块现状) | E.0 E.4 | `cargo test --locked -p alephcore --example zahir_projection_probe` · `cargo test --locked -p alephcore --lib capability::zahir_facade` |
+| `src/harness/` | [HARNESS_PHILOSOPHY.md](HARNESS_PHILOSOPHY.md) · [`src/harness/CLAUDE.md`](../../src/harness/CLAUDE.md) · FL §3.1 | E.0 | [Harness CI](../../.github/workflows/repo-contracts.yml) · [预算测试 / Budget tests](../../src/harness/tests/budget.rs) |
+| `src/capability/` · scoped Tool discovery / Tool 作用域发现 | [Capability Plane](ARCHITECTURE.md#capability-plane) · [Capability module map / 能力模块](FEATURE_LOCATOR.md#capability-module-map--capability-模块现状) | E.0 E.4 | `python3 scripts/capability_wiring_audit.py` · `cargo test --locked -p alephcore --example zahir_projection_probe` · `cargo test --locked -p alephcore --lib capability::zahir_facade` |
 | `src/thinker/` `src/context/` | FL §2.1 §2.3 §2.18 §2.19 §2.20 | E.1 | — |
 | `src/tool_output/` | FL §2.7 §3.14 | E.2 | — |
 | `src/tools/` `src/builtin_tools/` | [TOOL_SYSTEM.md](TOOL_SYSTEM.md) · [SECURITY.md](SECURITY.md) · FL §3.2–§3.14 | E.3 | — |
@@ -17,7 +17,7 @@
 | `src/gateway/btw/` | FL §4.14 的机制图 · [SECURITY.md](SECURITY.md) 只读地板 | E.4 | `qa/btw_tui/run.sh {frames,promote}` |
 | `src/gateway/session_store/` `session_manager/` | FL §6.9 | E.0 | `qa/session_order/run.sh` |
 | `src/gateway/pty/` `crates/aleph-terminal-provider/` `interfaces/panel/modules/Terminal.tsx` | FL §6.11 · 判据清单 §0（分派表的静默 no-op · 有损可观测量） | E.0 | [终端验证 / Terminal verification](TERMINAL_RUNTIME.md#终端验证--terminal-verification)：验证 Core 接线、真实 Gateway 与 companion 进程回收 |
-| `src/gateway/mcp_face/` | [GATEWAY.md](GATEWAY.md) MCP 面 · FL §5.27 | E.4 E.9 | `qa/mcp_face/run.sh {handshake,tools,auth,list_changed,deny}`（每阶段证明什么见 [`qa/README.md`](../../qa/README.md)） |
+| `src/gateway/mcp_face/` | [GATEWAY.md](GATEWAY.md) MCP 面 · FL §5.27 | E.4 E.9 | `qa/mcp_face/run.sh {handshake,tools,auth,list_changed,deny,cold_wasm}` · [回环夹具 / Loopback fixtures](../../qa/mcp_face/README.md) |
 | `src/gateway/mcp_provider/` · `src/mcp/manager/` · `crates/aleph-mcp-provider{,-ipc}/` | [MCP Capability](MCP_CAPABILITY.md) · FL §3.9 / §5.20 | E.4 E.9 | `qa/mcp_provider/run.sh` 与 Provider / IPC tests |
 | `src/memory/` `src/memory/notes/` | [MEMORY_SYSTEM.md](MEMORY_SYSTEM.md) + memory/ 三分册 · FL §2.5 §2.9 §2.16 | E.5 | `qa/memory_curated/run.sh` |
 | `interfaces/panel/modules/{MemoryNebula,NebulaCanvas,MemoryVault,MemoryExport}.tsx` · `interfaces/panel/modules/nebulaViewport.ts` · `shared/ui_logic/src/nebula/` · `src/gateway/handlers/{graph,memory}/` · `src/gateway/server/connection/web_v1.rs` · `src/memory/store/{sqlite/notes/query,markdown/raw_memory}.rs` | [Galaxy](FEATURE_LOCATOR.md#63-记忆图谱星系-canvas-memory-graph-galaxy-canvas-) · [Vault](FEATURE_LOCATOR.md#67-记忆-vault-面板-memory-vault-panel-) · [图谱和分页契约 / Graph and page contracts](MEMORY_SYSTEM.md) | E.5 E.6 E.7 | `nsh test interfaces/panel --filter Vault` · `nsh test interfaces/panel --filter Nebula` · `node --test interfaces/panel/modules/nebulaViewport.test.mjs` · [真实网关回放 / Live Gateway replay](../../qa/nsh_s2_shell/README.md#memory-nebula-fixtures--记忆星云夹具) |

@@ -28,7 +28,7 @@ Pi contributes provenance-preserving projections from its session tree. deepseek
 
 Each call has one authoritative lifecycle. Existing approval and trace records retain their observation role. `EffectClaim` remains the ownership contract for capability-managed effects and may correlate with its enclosing invocation when a producer owns a separate effect. Avoid turning it into a second independently advancing tool-call state machine. / 每个调用只有一套权威生命周期。审批和追踪记录保留观察职责。`EffectClaim` 继续表达 Capability 管理的效果所有权。若生产者独立管理某个效果，可关联父调用，工具调用本身只归约一套状态。
 
-Source anchors / 源码锚点. [Session event durability](../../../src/session/events.rs#L861) · [Session actor](../../../src/session/actor.rs#L164) · [Scoped admission](../../../src/tools/scoped/dispatch.rs#L1475) · [Owned handler](../../../src/tools/scoped/dispatch.rs#L1703) · [Act dispatch](../../../src/harness/agent/act.rs#L939) · [Effect claim reducer](../../../src/capability/effect_claim.rs#L134)
+Source anchors / 源码锚点. [Session event durability](../../../src/session/events.rs#L861) · [Session actor](../../../src/session/actor.rs#L164) · [Scoped admission](../../../src/tools/scoped/dispatch.rs#L1475) · [Owned handler](../../../src/tools/scoped/dispatch.rs#L1703) · [Act dispatch](../../../src/harness/agent/act.rs#L939) · [Durable capability event wire](../../../src/session/events.rs#L851)
 
 ## Entry points and ownership / 入口与归属
 

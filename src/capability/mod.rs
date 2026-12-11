@@ -40,7 +40,6 @@ pub mod computer_use;
 pub mod constraints;
 pub mod descriptor;
 pub mod diagnostic_control;
-pub mod effect_claim;
 pub mod event_audience;
 pub mod events;
 #[cfg(test)]

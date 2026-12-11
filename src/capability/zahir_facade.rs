@@ -12,7 +12,9 @@
 //! fresh snapshot and emits [`CapabilityChange::Invalidated`] rather than
 //! pretending it delivered every event.
 
-use crate::capability::backend::{CapabilityBackend, ToolBackendAdapter, TOOL_NAMESPACE};
+use crate::capability::backend::{
+    CapabilityBackend, TOOL_NAMESPACE, ToolBackendAdapter, project_tool_entry,
+};
 use crate::capability::descriptor::{
     CapabilityDescriptor, CapabilityId, CapabilityKind, CapabilityRevision, ProjectionMetadata,
     ServiceRelation,
@@ -31,7 +33,7 @@ use crate::capability::policy_runtime::{
 use crate::capability::provider::{ProviderHandle, ProviderState};
 use crate::capability::provider_backend::ProviderBackendAdapter;
 use crate::capability::provider_registry::{
-    ActivationError, ProviderRegistry, SkillCatalogError, SkillPublication, SKILL_NAMESPACE,
+    ProviderRegistry, SkillCatalogError, SkillPublication, SKILL_NAMESPACE,
 };
 use crate::capability::special::{
     AdmittedSpecialCall, CapabilityHandlerCall, CapabilityHandlerRegistry, CapturedSpecialEntry,
@@ -284,9 +286,8 @@ pub struct ZahirFacade {
 }
 
 impl ZahirFacade {
-    /// No startup scan: bindings are registered lazily by
-    /// `reconcile_registry_bindings()` on the first facade call, so a tool
-    /// registered after construction is visible on the next call.
+    /// Ownership bindings are reconciled from the relevant registry snapshot
+    /// when a caller reads or resolves a tool.
     #[must_use]
     pub fn new(registry: ToolHandlerRegistry, tree: Arc<OwnershipTree>) -> Arc<Self> {
         Self::new_with_providers(registry, tree, ProviderRegistry::new())
@@ -325,7 +326,8 @@ impl ZahirFacade {
 
     /// Compose the special handler source without a second registry.
     #[must_use]
-    pub fn new_with_specials(
+    #[cfg(test)]
+    pub(crate) fn new_with_specials(
         registry: ToolHandlerRegistry,
         tree: Arc<OwnershipTree>,
         specials: CapabilityHandlerRegistry,
@@ -383,7 +385,8 @@ impl ZahirFacade {
 
     /// Compose the same bounded event source used by startup and audit.
     #[must_use]
-    pub fn new_with_memory_and_policy_and_specials_and_events(
+    #[cfg(test)]
+    pub(crate) fn new_with_memory_and_policy_and_specials_and_events(
         registry: ToolHandlerRegistry,
         tree: Arc<OwnershipTree>,
         memory: Arc<MemoryRuntime>,
@@ -1257,15 +1260,14 @@ impl ZahirFacade {
     /// id makes `tree.register_if_absent` return `Err` — treated as a no-op.
     /// Generation exhaustion also leaves the binding absent, so the capability
     /// remains unavailable because this reconciliation API has no error channel.
-    pub fn reconcile_registry_bindings(&self) {
+    #[cfg(test)]
+    pub(crate) fn reconcile_registry_bindings(&self) {
         let snap = self.adapter.registry.snapshot_state();
         self.reconcile_snapshot(&snap);
     }
 
-    /// Reconcile ownership bindings from ONE frozen registry snapshot's
-    /// entries. Shared by `reconcile_registry_bindings` and
-    /// `snapshot_entries_in_scope` so both reconcile from the SAME frozen
-    /// entries rather than two independent loads.
+    /// Reconcile ownership bindings from one frozen registry snapshot.
+    /// The projection filters entries from that same snapshot.
     ///
     /// The bindings are created under the DEFAULT (unrestricted) visibility
     /// envelope: the facade owns the registry tools, and the tree's binding for
@@ -1644,8 +1646,7 @@ impl ZahirFacade {
         }
         self.reconcile_entry_binding(&reference.id.name);
         let provider_generation = canonical_entry.provider_generation();
-        let mut descriptor =
-            crate::capability::backend::to_descriptor(&canonical_entry.entry().descriptor);
+        let mut descriptor = project_tool_entry(canonical_entry.entry());
         // The registry descriptor is identity-level; the facade binds the
         // resolved descriptor to the reference's visibility so `validate_lease`
         // checks against the same binding key (custom visibility never falls
@@ -2207,7 +2208,7 @@ impl ZahirFacade {
             || descriptor.source != crate::tools::service::ToolSource::Builtin
             || !lease.required_resources.is_empty()
             || canonical_entry.provider_generation() != *provider_generation
-            || crate::capability::backend::to_descriptor(descriptor) != lease.descriptor
+            || project_tool_entry(canonical_entry.entry()) != lease.descriptor
         {
             return Err(ShellEffectDenied::Stale);
         }
@@ -2276,8 +2277,7 @@ impl ZahirFacade {
         if canonical_entry.provider_generation() != *provider_generation {
             return Err(ResolveError::StaleProvider);
         }
-        let descriptor =
-            crate::capability::backend::to_descriptor(&canonical_entry.entry().descriptor);
+        let descriptor = project_tool_entry(canonical_entry.entry());
         if descriptor.id != lease.descriptor.id
             || descriptor.revision != lease.descriptor.revision
             || descriptor.schema.fingerprint != lease.descriptor.schema.fingerprint
@@ -2507,7 +2507,7 @@ impl Zahir for ZahirFacade {
         // A generic fallback cannot inherit an earlier Tool probe's evidence.
         let cacheable = tool_entry.is_some();
         let mut descriptor = if let Some(entry) = tool_entry {
-            crate::capability::backend::to_descriptor(&entry.entry().descriptor)
+            project_tool_entry(entry.entry())
         } else if let Some(entry) = self.provider_adapter.entry(&reference.id) {
             if reference.id == crate::sandbox::provider::capability_id()
                 || reference.id
@@ -2563,7 +2563,7 @@ impl Zahir for ZahirFacade {
                     return None;
                 }
                 self.tree.generation(&id, &scope.visibility)?;
-                let mut descriptor = crate::capability::backend::to_descriptor(&entry.descriptor);
+                let mut descriptor = project_tool_entry(entry);
                 descriptor.visibility = scope.visibility.clone();
                 Some(descriptor)
             })
@@ -2699,49 +2699,6 @@ impl Zahir for ZahirFacade {
             }
         }
         stream
-    }
-
-    fn activate(&self, reference: Reference) -> Result<BackendLease, ActivationError> {
-        if reference.id.namespace == SKILL_NAMESPACE
-            || reference.id == crate::gateway::channel_registry::capability::channel_service_id()
-        {
-            return Err(ActivationError::Rejected);
-        }
-        let entry = self
-            .provider_adapter
-            .entry(&reference.id)
-            .ok_or(ActivationError::Unknown)?;
-        if reference.id == crate::sandbox::provider::capability_id() {
-            self.tree
-                .generation(&reference.id, &reference.visibility)
-                .ok_or(ActivationError::NotVisible)?;
-            return Err(ActivationError::Rejected);
-        }
-        if let Some(activator) = &entry.activator {
-            activator.activate()?;
-        }
-        let provider_generation = entry.provider.generation();
-        self.reconcile_provider_entry(&entry);
-        let owner_generation = self
-            .tree
-            .generation(&reference.id, &reference.visibility)
-            .ok_or(ActivationError::NotVisible)?;
-        let owner = self
-            .tree
-            .owner_of(&reference.id, &reference.visibility)
-            .ok_or(ActivationError::NotVisible)?;
-        let mut descriptor = entry.descriptor.clone();
-        descriptor.visibility = reference.visibility.clone();
-        Ok(BackendLease {
-            descriptor,
-            owner_generation,
-            owner,
-            source: BackendSourceEvidence::Provider {
-                provider_id: entry.provider_id.clone(),
-                provider_generation,
-            },
-            required_resources: Vec::new(),
-        })
     }
 }
 

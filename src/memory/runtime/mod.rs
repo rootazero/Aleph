@@ -32,7 +32,6 @@ use crate::capability::provider::{
     ProviderHandle, ProviderId, ProviderLifecycle, ProviderState, ProviderTransport,
 };
 use crate::capability::provider_registry::ProviderRegistration;
-use crate::capability::provider_registry::{ActivationError, ProviderActivator};
 use crate::error::AlephError;
 use crate::sync_primitives::{Arc, Mutex};
 use tokio::sync::Notify;
@@ -269,13 +268,12 @@ impl MemoryRuntime {
             .map(|(_, observation)| observation.clone())
     }
 
-    pub(crate) fn provider_registration(self: &Arc<Self>) -> ProviderRegistration {
+    pub(crate) fn provider_registration(&self) -> ProviderRegistration {
         ProviderRegistration::new(
             self.descriptor(&VisibilityScope::default())
                 .expect("memory ownership must be available at registration"),
             self.provider.clone(),
         )
-        .with_activator(Arc::new(MemoryActivator::new(self)))
     }
 
     pub fn status(&self) -> MemoryStatus {
@@ -846,29 +844,6 @@ impl Drop for DriverCompletion {
     fn drop(&mut self) {
         if let Some(runtime) = self.0.upgrade() {
             runtime.changed.notify_waiters();
-        }
-    }
-}
-
-pub(crate) struct MemoryActivator {
-    runtime: std::sync::Weak<MemoryRuntime>,
-}
-
-impl MemoryActivator {
-    pub(crate) fn new(runtime: &Arc<MemoryRuntime>) -> Self {
-        Self {
-            runtime: Arc::downgrade(runtime),
-        }
-    }
-}
-
-impl ProviderActivator for MemoryActivator {
-    fn activate(&self) -> Result<(), ActivationError> {
-        let runtime = self.runtime.upgrade().ok_or(ActivationError::Failed)?;
-        let state = runtime.status().state;
-        match state {
-            MemoryState::Running => Ok(()),
-            _ => Err(ActivationError::Rejected),
         }
     }
 }
