@@ -413,13 +413,17 @@ async fn gateway_slot_tracks_installation_without_owning_the_provider() {
     assert_eq!(slot.missing(), MissingSemantics::ConsumerDecides);
     assert_eq!(slot.outcome(), None);
     assert!(current().is_none());
+    let home = PathBuf::from(std::env::var_os("ALEPH_HOME").unwrap());
+    let legacy_dir = home.join(".agents").join("skills");
+    std::fs::create_dir_all(&legacy_dir).unwrap();
     let legacy_roots = passive_usage_roots();
+    assert!(legacy_roots.contains(&legacy_dir));
     let provider = SkillsProvider::boot(
         SkillsProviderConfig {
             enabled: false,
             ..Default::default()
         },
-        PathBuf::from(std::env::var_os("ALEPH_HOME").unwrap()),
+        home,
         true,
     )
     .await;
