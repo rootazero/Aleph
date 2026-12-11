@@ -84,7 +84,7 @@
 
 pub(crate) mod gate;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::agents::subagent_spawner::fork::{self, ForkBudget};
 use crate::gateway::session_store::types::SessionPatch;
@@ -207,11 +207,13 @@ pub(crate) async fn ensure_seeded(
         // still yields whatever lives at or above it, where a scan looking for
         // that exact event would find nothing and carry nothing, forever.
         Some(c) => {
-            let delta = session
+            let mut delta = session
                 .get_events(main, Some(c.saturating_add(1)), None)
                 .await
                 .map_err(|e| format!("btw: read main log: {e}"))?;
-            let plan = fork::plan(settled_prefix(&delta), &delta_budget());
+            delta.truncate(settled_prefix(&delta).len());
+            retain_new_turn_replies(&mut delta);
+            let plan = fork::plan(&delta, &delta_budget());
             if plan.is_empty() {
                 None
             } else {
@@ -330,6 +332,48 @@ fn settled_prefix(records: &[SessionEventRecord]) -> &[SessionEventRecord] {
         }
     }
     &records[..cut]
+}
+
+/// A late reply can arrive after its turn was copied, including a child
+/// operation whose tracking row is before the cursor. A warm seed only
+/// carries replies with a conversation or call origin in the settled delta.
+/// A delayed request from an old turn establishes only its own call's origin.
+fn retain_new_turn_replies(records: &mut Vec<SessionEventRecord>) {
+    let mut new_turns = HashSet::new();
+    let mut requested_calls = HashMap::<_, HashSet<_>>::new();
+    for row in records.iter() {
+        match &row.event {
+            SessionEvent::TurnStarted { turn_id, .. }
+            | SessionEvent::UserMessage { turn_id, .. }
+            | SessionEvent::AssistantMessage { turn_id, .. }
+            | SessionEvent::SystemMessage { turn_id, .. } => {
+                new_turns.insert(*turn_id);
+            }
+            SessionEvent::ToolCallRequested {
+                turn_id, call_id, ..
+            } => {
+                requested_calls
+                    .entry(*turn_id)
+                    .or_default()
+                    .insert(call_id.clone());
+            }
+            _ => {}
+        }
+    }
+    records.retain(|row| match &row.event {
+        SessionEvent::ToolResult {
+            turn_id, call_id, ..
+        }
+        | SessionEvent::ToolError {
+            turn_id, call_id, ..
+        } => {
+            new_turns.contains(turn_id)
+                || requested_calls
+                    .get(turn_id)
+                    .is_some_and(|calls| calls.contains(call_id))
+        }
+        _ => true,
+    });
 }
 
 /// The delta's own budget: unbounded.
