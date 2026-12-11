@@ -56,7 +56,7 @@ Agent 请求读取一份已应用的 `ProjectionHost` 快照，其中包含 Tool
 
 Gateway mounts `aleph/gateway/network` as a Runtime Resource. Settings writes `[gateway] network_enabled` via `gateway:network` and reports the network listener's observed state. Normal Desktop IPC launches can switch the network listener while Core and private desktop IPC continue serving.
 
-Gateway 挂载 Runtime Resource `aleph/gateway/network`。设置通过 `gateway:network` 写入 `[gateway] network_enabled`，并报告实际网络监听状态。常规桌面 IPC 启动可实时启停网络监听，Core 与桌面私有 IPC 保持运行。 [Core](../../src/gateway/network_access.rs) · [监听契约 / Listener contract](GATEWAY.md#serving-lifecycle--监听生命周期) · [进程夹具 / Process fixture](../../qa/gateway_network_live.py)
+Gateway 挂载 Runtime Resource `aleph/gateway/network`。设置通过 `gateway:network` 写入 `[gateway] network_enabled`，并报告实际网络监听状态。常规桌面 IPC 启动可实时启停网络监听，Core 与桌面私有 IPC 保持运行。 [Core](../../src/gateway/network_access.rs) · [监听契约 / Listener contract](GATEWAY.md#serving-lifecycle--监听生命周期) · [进程夹具 / Process fixture](../../qa/gateway_network_live.py) · [实测回执 / Replay receipts](../superpowers/runs/2026-12-12-gateway-ipc-lifecycle-and-authorization.md)
 
 ### Gateway authorization / Gateway 授权
 
