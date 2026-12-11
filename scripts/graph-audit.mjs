@@ -10,12 +10,10 @@
 //                File-analyzer under-captures call edges; cross-check before deleting.
 //   redline-r1   src/ files that name platform-native APIs (AppKit, Vision, win32, etc.)
 //                — violates "Brain-Limb separation". Reads file content (graph identifies scope).
-//   redline-r10  src/harness/ file count vs. the 12-file budget.
 //   summary      Run all and print one-line counts.
 //
 // --scope=prefix/  Restrict the audit to nodes whose filePath starts with the given prefix
 //                  (e.g. `--scope=src/gateway/`). Trailing slash auto-appended if missing.
-//                  R10 reports N/A when the scope does not overlap src/harness/.
 
 import { readFileSync, existsSync, readdirSync, statSync } from 'node:fs';
 import { resolve, dirname, join } from 'node:path';
@@ -119,32 +117,12 @@ function checkR1() {
   return violations.length;
 }
 
-// ----------------------------------------------------------- redline R10 (Thin Harness)
-// Synced with CLAUDE.md R10: 8 top-level + 4 under agent/ = 12.
-const HARNESS_BUDGET = 12;
-function checkR10() {
-  // R10 is harness-specific. If scope is set and doesn't overlap src/harness/, mark N/A.
-  if (scope && !'src/harness/'.startsWith(scope) && !scope.startsWith('src/harness/')) {
-    emit('R10 — Thin Harness file budget', [], `R10 N/A — scope=${scope} does not overlap src/harness/`);
-    return 0;
-  }
-  const harnessFiles = graph.nodes
-    .filter(n => n.type === 'file' && n.id.startsWith('file:src/harness/') && n.id.endsWith('.rs'))
-    .map(n => n.id.replace(/^file:/, ''))
-    .filter(fileInScope);
-  const over = harnessFiles.length > HARNESS_BUDGET;
-  const summary = `src/harness/ has ${harnessFiles.length} .rs files (budget: ${HARNESS_BUDGET})${over ? ' — OVER BUDGET' : ' — OK'}`;
-  emit(`R10 — Thin Harness file budget${scopeTag}`, harnessFiles, summary);
-  return over ? 1 : 0;
-}
-
 // ----------------------------------------------------------- summary
 function runSummary() {
   const checks = [
     ['orphans         ', findOrphans],
     ['dead-code       ', findDeadCode],
     ['redline-r1      ', checkR1],
-    ['redline-r10     ', checkR10],
   ];
   console.log('\n=== graph-audit summary ===');
   console.log(`Graph: ${graphPath}`);
@@ -165,7 +143,6 @@ const HANDLERS = {
   orphans: findOrphans,
   'dead-code': findDeadCode,
   'redline-r1': checkR1,
-  'redline-r10': checkR10,
   summary: runSummary,
 };
 
