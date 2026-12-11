@@ -1385,6 +1385,10 @@ token as the transport auth.
 | Desktop IPC | OS 对端身份映射本机所有者，Core 方法表执行 ACL。 / OS peer identity maps to the local owner and the Core method table enforces its ACL. | 网络关闭和 Gateway Token 轮换后，已建立的私有 IPC 仍可使用。 / Established private IPC remains available after network disable and Gateway-token rotation. |
 | 下载能力、入站 Webhook、Cluster / Scoped downloads, incoming Webhooks and Cluster | 下载能力使用会话或 Canvas 范围，入站 Webhook 由 provider 验签，Cluster 使用节点注册和设备记录。 / Download capabilities have session or Canvas scope, incoming Webhooks use provider signature checks, and Cluster uses node enrollment and device records. | 每种专用凭据沿自己的授权和撤销路径处理。 / Each dedicated credential follows its own authorization and revocation contract. |
 
+Classic `/ws` 在 literal loopback 拒绝显式无效设备凭据。在 LAN 或 Remote 上，若同时提供仍有效的旧共享 Token，兼容握手可以使用共享 Token 授权。`/v1/session` 按请求中选择的凭据类型兑换，失效时返回 401。离线 `aleph-server pair` 通过 Core 授权服务操作同一安全存储。启动时的共享 Token 初始化与只读 `bootstrap-token` 使用 Gateway 的 `SharedTokenManager`，供本机进程读取兼容值。
+
+Classic `/ws` refuses explicitly invalid device credentials on literal loopback. On LAN or Remote, a simultaneously presented valid legacy shared token can still authorize the compatibility handshake. `/v1/session` exchanges the selected credential type and returns 401 when it is invalid. Offline `aleph-server pair` uses the Core authorization service and the same security store. Shared-token startup provisioning and the read-only `bootstrap-token` command use Gateway's `SharedTokenManager` for local access to the compatibility value.
+
 ### 方法权限 / Method-level authorization
 
 远端连接通过 `connect` 建立连接身份，Core 按设备绑定用户的当前角色执行方法权限。共享 Token 获取旧版操作者权限。Channel 工具调用还经过 `ScopedToolService` 使用的 `src/gateway/method_authz.rs` 分类器，按该 Channel 的角色限制配置类工具。
