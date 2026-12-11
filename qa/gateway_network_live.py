@@ -10,7 +10,7 @@ import json
 import shutil
 import socket
 import tempfile
-from threading import Event
+from threading import Barrier, Event
 import time
 from urllib.error import HTTPError
 from urllib.request import Request, build_opener, ProxyHandler
@@ -193,6 +193,54 @@ def reenable_during_drain(rpc, port, fixtures):
             fixtures.release.set()
 
 
+def shutdown_during_drain(binary, home, process, endpoint, rpc, port, fixtures):
+    fixtures.admitted.clear()
+    fixtures.release.clear()
+    item = setting(rpc(LIST, {}))
+    token = rpc('gateway.token.current', {})['token']
+    start_writes = Barrier(2, timeout=5)
+
+    def disable(call):
+        start_writes.wait()
+        try:
+            return call(SET, edit(item, False)), None
+        except RuntimeError as error:
+            return None, str(error)
+
+    def competing_write():
+        with desktop_rpc(endpoint) as other:
+            return disable(other)
+
+    with ThreadPoolExecutor(max_workers=2) as clients:
+        held = clients.submit(http_completion, port, token)
+        try:
+            assert fixtures.admitted.wait(timeout=5), 'HTTP fixture did not reach the model'
+            competing = clients.submit(competing_write)
+            outcomes = [disable(rpc), competing.result(timeout=5)]
+            accepted = [result for result, _ in outcomes if result is not None]
+            rejected = [error for _, error in outcomes if error is not None]
+            assert len(accepted) == 1 and len(rejected) == 1, outcomes
+            assert 'revision_conflict' in rejected[0].lower(), outcomes
+            assert_state(accepted[0]['item'], False, False, 'stopping')
+            assert not held.done(), 'The admitted request completed before Core shutdown'
+            assert rpc('health', {})
+            started = time.monotonic()
+            stop_core(process)
+            elapsed = (time.monotonic() - started) * 1000
+            try:
+                held.result(timeout=5)
+            except (http.client.HTTPException, ConnectionError):
+                pass
+            else:
+                raise AssertionError('The held HTTP request completed after Core shutdown')
+            assert not endpoint.exists(), endpoint
+            record = status(binary, home)
+            assert not record['running'] and not record.get('url'), record
+            return elapsed
+        finally:
+            fixtures.release.set()
+
+
 async def cycle(binary, evidence, companion):
     fixtures = HeldHttpFixture()
     model = await asyncio.start_server(fixtures.handle, '127.0.0.1', 0)
@@ -276,10 +324,10 @@ allowed_senders = ["{SENDER}"]
                     assert owned_providers(process.pid) == provider_identity
                     assert http_status(port, DEFAULT_PATH, webhook_payload()) == 200
                 assert rpc('health', {})
-            stop_core(process)
+                shutdown = shutdown_during_drain(binary, home, process, endpoint, rpc, port, fixtures)
             return {'pid': process.pid, 'exit': process.returncode, 'remote_disable': remote,
                     'cron': task, 'ipc_instance': initial['desktop_ipc']['instance_id'],
-                    'bounded_http_drain_and_rebind_ms': deadline}
+                    'bounded_http_drain_and_rebind_ms': deadline, 'shutdown_during_drain_ms': shutdown}
 
 
 def main():
