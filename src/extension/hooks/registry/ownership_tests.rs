@@ -555,15 +555,32 @@ fn startup_and_default_constructors_forward_the_single_runtime_tree() {
             .split_whitespace()
             .collect()
     }
+    fn tree_forwarding_call(source: &str, name: &str) -> usize {
+        let position = source.find(name).expect("startup call");
+        let arguments = &source[position + name.len()..];
+        let mut depth = 1;
+        let end = arguments
+            .find(|character| {
+                match character {
+                    '(' => depth += 1,
+                    ')' => depth -= 1,
+                    _ => {}
+                }
+                depth == 0
+            })
+            .expect("balanced startup call");
+        assert!(arguments[..end].contains("Arc::clone(&ownership_tree)"));
+        position
+    }
     let startup = compact(include_str!(
         "../../../bin/aleph-server/commands/start/mod.rs"
     ));
     let construct = "letownership_tree=Arc::new(OwnershipTree::new());";
-    let install = "initialize_extension_manager(args.daemon,args.bundled_content_only,Arc::clone(&ownership_tree),).await?;";
-    let mount = "ProjectionHost::mount_with_runtime_sources((*tool_registry_phase2).clone(),Arc::clone(&ownership_tree),memory_runtime.clone(),special_registry,Arc::clone(&capability_policy),capability_events,diagnostics_enabled,";
     assert_eq!(startup.matches(construct).count(), 1);
-    assert!(startup.find(construct).unwrap() < startup.find(install).unwrap());
-    assert!(startup.find(install).unwrap() < startup.find(mount).unwrap());
+    let install = tree_forwarding_call(&startup, "initialize_extension_manager(");
+    let mount = tree_forwarding_call(&startup, "ProjectionHost::mount_with_runtime_sources(");
+    assert!(startup.find(construct).unwrap() < install);
+    assert!(install < mount);
     let helper = compact(include_str!(
         "../../../bin/aleph-server/commands/start/helpers.rs"
     ));

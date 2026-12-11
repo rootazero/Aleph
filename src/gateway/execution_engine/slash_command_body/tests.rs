@@ -1009,7 +1009,7 @@ fn the_body_renders_after_the_owner_gate_and_is_pushed_first() {
     );
 
     let inner = strip_comment_lines(&production_prefix(include_str!("../run_loop/inner.rs")));
-    let prompt_seam = once(&inner, "execute_interceptors(HookEvent::UserPromptSubmit");
+    let prompt_seam = once(&inner, "execute_phase(HookEvent::UserPromptSubmit");
     let render = once(&inner, "slash_command_body::render_admitted(");
     let first = once(&inner, "transient_blocks.insert(0, block)");
     let joined = once(&inner, "let transient_context =");

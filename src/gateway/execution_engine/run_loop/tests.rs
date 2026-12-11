@@ -3250,6 +3250,84 @@ async fn the_turn_start_hooks_are_told_the_turns_permission_mode() {
         Arc::new(super::super::tests::EmptyToolRegistry),
     );
 
+    const AGENT_START_HOME: &str = "ALEPH_HOOK_TEST_AGENT_START_HOME";
+    if let Some(home) = std::env::var_os(AGENT_START_HOME) {
+        // The manager is a process-wide, install-once slot. Use a real manager
+        // in the child so the fixture cannot affect parallel tests.
+        use crate::extension::hooks::ShellHookConsent;
+        use crate::extension::visibility::ScopeKey;
+        let home = std::path::PathBuf::from(home).canonicalize().unwrap();
+        let marker = home.join("before_agent_start.json");
+        let observer_script = home.join("observer.sh");
+        let interceptor_script = home.join("interceptor.sh");
+        // Consent binds the immutable scripts. The receipt is created by the observer.
+        std::fs::write(
+            &observer_script,
+            format!(
+                "cat >> '{}'; echo 'observer output' >&2; exit 2",
+                marker.display()
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            &interceptor_script,
+            format!(
+                "test -s '{}' || {{ echo 'observer did not run' >&2; exit 2; }}; echo 'agent start interceptor ran' >&2; exit 2",
+                marker.display()
+            ),
+        )
+        .unwrap();
+        let observer = format!("/bin/sh '{}'", observer_script.display());
+        let interceptor = format!("/bin/sh '{}'", interceptor_script.display());
+        let consent = ShellHookConsent::shared();
+        for command in [&observer, &interceptor] {
+            consent.record_pending(
+                "user:global",
+                &ScopeKey::Global,
+                command,
+                "BeforeAgentStart",
+                &home,
+            );
+            let fingerprint = ShellHookConsent::fingerprint("user:global", None, command);
+            assert!(consent
+                .approve(&fingerprint, Some(&home))
+                .unwrap()
+                .is_some());
+        }
+        let settings = serde_json::json!({"hooks": {"BeforeAgentStart": [
+            {"kind": "observer", "hooks": [{"type": "command", "command": observer}]},
+            {"kind": "interceptor", "hooks": [{"type": "command", "command": interceptor}]}
+        ]}});
+        std::fs::write(home.join("hooks.json"), settings.to_string()).unwrap();
+        let manager = crate::extension::ExtensionManager::with_defaults()
+            .await
+            .unwrap();
+        assert!(crate::extension::init_extension_manager(Arc::new(manager)).is_ok());
+        let result = engine
+            .run_agent_loop(
+                "run-agent-start",
+                &minimal_request(Default::default()),
+                agent,
+                Arc::new(crate::gateway::event_emitter::NoOpEventEmitter::new()),
+                Arc::new(tokio::sync::Mutex::new(
+                    tokio::time::Instant::now() + std::time::Duration::from_secs(60),
+                )),
+                None,
+                CancellationToken::new(),
+                Arc::new(std::sync::Mutex::new(None)),
+                None,
+            )
+            .await;
+        assert!(
+            matches!(result, Err(ExecutionError::Failed(ref reason)) if reason.contains("agent start interceptor ran")),
+            "{result:?}"
+        );
+        let observed: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(marker).unwrap()).unwrap();
+        assert!(observed.is_object());
+        return;
+    }
+
     let hook = |event: HookEvent, kind: HookKind, command: String| HookConfig {
         event,
         kind,
@@ -3265,11 +3343,17 @@ async fn the_turn_start_hooks_are_told_the_turns_permission_mode() {
     };
     let start = temp.path().join("session_start.json");
     let prompt = temp.path().join("user_prompt_submit.json");
+    let observer = temp.path().join("prompt_observer.json");
     let executor = HookExecutor::new(vec![
         hook(
             HookEvent::SessionStart,
             HookKind::Observer,
             format!("cat > '{}'", start.display()),
+        ),
+        hook(
+            HookEvent::UserPromptSubmit,
+            HookKind::Observer,
+            format!("cat >> '{}'", observer.display()),
         ),
         hook(
             HookEvent::UserPromptSubmit,
@@ -3304,6 +3388,65 @@ async fn the_turn_start_hooks_are_told_the_turns_permission_mode() {
         "the fixture must resolve a non-default tier, or this test cannot tell the two apart"
     );
 
+    struct TypedSessionObserver {
+        descriptor: aleph_slot_api::HookDescriptor,
+        envelopes: std::sync::Mutex<Vec<aleph_protocol::hook::HookEnvelope>>,
+    }
+
+    #[async_trait::async_trait]
+    impl aleph_slot_api::Hook for TypedSessionObserver {
+        fn descriptor(&self) -> &aleph_slot_api::HookDescriptor {
+            &self.descriptor
+        }
+
+        async fn execute(
+            &self,
+            context: &aleph_slot_api::HookContext,
+        ) -> Result<aleph_protocol::hook::HookResponse, aleph_slot_api::HookError> {
+            self.envelopes
+                .lock()
+                .unwrap()
+                .push(context.envelope.clone());
+            Ok(aleph_protocol::hook::HookResponse::Observer {
+                ack: aleph_protocol::hook::ObserverAck {
+                    records: vec!["observer record is not prompt context".into()],
+                },
+            })
+        }
+    }
+
+    let manager = Arc::new(
+        crate::extension::ExtensionManager::new(crate::extension::ExtensionConfig {
+            discovery: crate::discovery::DiscoveryConfig {
+                working_dir: temp.path().to_path_buf(),
+                scan_claude_dirs: false,
+                scan_project_dirs: false,
+                ..Default::default()
+            },
+            plugins_config_path: Some(temp.path().join("plugins.toml")),
+            ..Default::default()
+        })
+        .await
+        .unwrap(),
+    );
+    let typed = Arc::new(TypedSessionObserver {
+        descriptor: aleph_slot_api::HookDescriptor {
+            id: "test-session-observer".into(),
+            slot: aleph_slot_api::SlotId("test/session".into()),
+            event: aleph_protocol::hook::HookEventTag::Observer,
+            kind: HookKind::Observer,
+            priority: HookPriority::Normal,
+            contract_version: aleph_slot_api::ContractVersion(
+                aleph_protocol::hook::HOOK_CONTRACT_VERSION,
+            ),
+        },
+        envelopes: std::sync::Mutex::new(Vec::new()),
+    });
+    manager
+        .register_session_start_observer(typed.clone())
+        .await
+        .unwrap();
+
     let result = engine
         .run_agent_loop_inner(
             "run-turn-start",
@@ -3315,7 +3458,7 @@ async fn the_turn_start_hooks_are_told_the_turns_permission_mode() {
             )),
             None,
             CancellationToken::new(),
-            None,
+            Some(manager),
             Some(Arc::new(executor)),
             "turn-start-permission-mode".to_string(),
             Arc::new(std::sync::Mutex::new(None)),
@@ -3327,14 +3470,50 @@ async fn the_turn_start_hooks_are_told_the_turns_permission_mode() {
         "the UserPromptSubmit deny ends the run before any provider call: {result:?}"
     );
 
+    {
+        use aleph_protocol::hook::{HookInput, ObserverLifecycle};
+        let envelopes = typed.envelopes.lock().unwrap();
+        let [envelope] = envelopes.as_slice() else {
+            panic!("expected one typed SessionStart envelope: {envelopes:?}");
+        };
+        assert_eq!(envelope.session_id, "turn-start-permission-mode");
+        assert_eq!(envelope.slot, "test/session");
+        assert!(envelope.turn_id.is_none());
+        assert!(matches!(
+            &envelope.event,
+            HookInput::Observer { lifecycle: ObserverLifecycle::SessionStart { context } }
+                if context.session_id == envelope.session_id
+        ));
+    }
     let read = |path: &std::path::Path| -> serde_json::Value {
         serde_json::from_str(&std::fs::read_to_string(path).expect("the hook ran")).unwrap()
     };
     assert_eq!(read(&start)["permission_mode"], expected, "SessionStart");
+    let observed = read(&observer);
+    assert_eq!(observed["permission_mode"], expected);
+    assert_eq!(observed["tool_input"], "hello");
     assert_eq!(
         read(&prompt)["permission_mode"],
         expected,
         "UserPromptSubmit"
+    );
+
+    let current_test = std::thread::current();
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", current_test.name().unwrap(), "--nocapture"])
+        .current_dir(temp.path())
+        .env("HOME", temp.path())
+        .env("ALEPH_HOME", temp.path())
+        .env(AGENT_START_HOME, temp.path())
+        // The full execution future exceeds libtest's default stack in debug builds.
+        .env("RUST_MIN_STACK", "16777216")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&child.stdout);
+    assert!(
+        child.status.success() && stdout.contains("1 passed"),
+        "agent-start subprocess: {stdout}\n{}",
+        String::from_utf8_lossy(&child.stderr)
     );
 }
 

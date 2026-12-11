@@ -490,7 +490,46 @@ Hooks allow plugins to intercept and respond to system events.
 | Type | Execution | Behavior |
 |------|-----------|----------|
 | **Interceptor** | Sequential | Can modify context or block execution. Each hook receives the result of the previous one. |
-| **Observer** | Parallel | Fire-and-forget. Errors are logged but don't affect execution. Used for telemetry/logging. |
+| **Observer / 观察器** | Parallel within the phase, awaited by the caller / 同阶段并行，调用方等待结束 | Decisions are discarded and failures are logged / 丢弃决策，记录失败。 |
+
+At dual-phase producers, `HookExecutor::execute_phase` runs observers with the
+original context, then passes that context into the interceptor chain. `BeforeAgentStart`,
+`UserPromptSubmit` and `BeforeToolCall` follow this order. Each publication builds
+an event index and sorts interceptors by priority with registration order as the
+stable tie-breaker. A dispatch snapshot shares that immutable plan. Ownership
+and consent are checked at execution time, including when a snapshot predates a
+revocation.
+
+双阶段生产者通过 `HookExecutor::execute_phase` 先用原始上下文运行观察器，再将其交给拦截链。
+`BeforeAgentStart`、`UserPromptSubmit` 和 `BeforeToolCall` 均采用该顺序。每次发布时建立事件索引，
+拦截器按优先级排序，同优先级保持注册顺序。派发快照共享不可变计划。执行时仍检查所有权与 consent，
+有效范围包括撤销前取得的快照。
+
+#### Typed SessionStart observers / 类型化 SessionStart 观察器
+
+Trusted in-process producers register an `aleph_slot_api::Hook` through
+`ExtensionManager::register_session_start_observer`. The existing empty-history
+trigger, including a session reset, dispatches a validated `HookEnvelope` with a
+session ID, the registered slot and no turn ID. Typed observers run concurrently,
+finish before the legacy phase, and return acknowledgments. Errors and timeouts
+are logged. Acknowledgment records do not enter the prompt.
+
+可信的进程内生产者通过 `ExtensionManager::register_session_start_observer`
+注册 `aleph_slot_api::Hook`。现有空历史触发点也涵盖会话重置，派发经校验的
+`HookEnvelope`，包含会话 ID 和注册 slot，`turn_id` 为空。类型化观察器并行执行，
+完成后进入原有阶段。返回值是确认，错误与超时记日志，确认记录不进入 Prompt。
+
+`hooks.registry` and `hooks_manage` show the typed row, including its
+capability ID, descriptor and HookRegistry revision in `source_identity`.
+Invocation checks the captured revision and exact live OwnershipTree binding.
+Revocation makes the selected row unavailable and rejects requests captured
+before it. Other observer registrations remain eligible. The registration API
+accepts SessionStart observers with Runtime lifetime and global visibility.
+
+`hooks.registry` 与 `hooks_manage` 展示类型化注册行，`source_identity`
+包含能力 ID、描述符与 HookRegistry 修订号。调用核对发现时的修订号和
+OwnershipTree 中的精确在用绑定。撤销让对应注册行变为不可用，拒绝撤销前取得的请求。
+其他观察器保持可调用。注册 API 支持 Runtime 生命周期和全局可见的 SessionStart 观察器。
 
 > A third `Resolver` kind (first-win competition) existed on paper but never
 > gained a production fire-site and was removed under YAGNI. Configs that still
@@ -498,7 +537,7 @@ Hooks allow plugins to intercept and respond to system events.
 
 **What a `matcher` is tested against, and which events accept each kind.**
 The single sources are `HookEvent::match_subject()` / `supports_interceptor()`
-(`src/extension/types/hooks.rs`); both are surfaced per hook by
+(`crates/aleph-slot-api/src/hooks.rs`); both are surfaced per hook by
 `hooks_manage(action="list")` and as a catalogue by
 `hooks_manage(action="events")`. A matcher is tested against the event's
 subject: the tool name on tool and permission events (the Aleph name and
@@ -529,7 +568,7 @@ hook as `reachable: false` with an `issue` string by the runtime inventory.
 
 #### Available Hook Events
 
-The exhaustive list is `HookEvent::ALL`. Frequently used:
+The exhaustive list is `HookEvent::ALL` (24 events). / `HookEvent::ALL` 列出全部 24 个事件。
 
 | Event | Description |
 |-------|-------------|
@@ -543,6 +582,19 @@ The exhaustive list is `HookEvent::ALL`. Frequently used:
 | `message_received` / `message_sending` / `message_sent` | Channel I/O (observer-only) |
 | `before_compaction` / `after_compaction` | Around history compaction |
 | `pre_api_request` / `post_api_request` | Around a provider call (observer-only) |
+
+#### Runtime inventory / 运行时清单
+
+`aleph hooks list` and `hooks.list` show the user file. `hooks.registry` and
+`hooks_manage(action="list")` show the runtime registrations. `reachable` and
+`issue` describe the declaration's event, kind and matcher eligibility. Consent
+is reported separately. The producer census checks observer and interceptor
+paths in the production source independently and runs in the Core test suite.
+
+`aleph hooks list` 和 `hooks.list` 展示用户文件；`hooks.registry` 和
+`hooks_manage(action="list")` 展示运行时注册。`reachable` 和 `issue` 说明声明的事件、kind
+和 matcher 是否可派发，consent 单独报告。生产者 census 纳入 Core 测试套件，分别检查生产源码中的
+observer 与 interceptor 路径。
 
 #### Limits enforced on every hook
 

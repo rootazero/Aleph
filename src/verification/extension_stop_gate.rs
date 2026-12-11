@@ -245,13 +245,8 @@ impl ExtensionStopHookVerifier {
             );
         }
 
-        // Observer-kind Stop hooks (kind:"observer") witness every stop
-        // attempt fire-and-forget; only interceptor-kind hooks can veto/halt.
-        // Without this, an observer Stop hook would register but never run
-        // (the gate used to dispatch interceptors only).
-        executor.execute_observers(HookEvent::Stop, &hctx).await;
-
-        let hr = match executor.execute_interceptors(HookEvent::Stop, hctx).await {
+        // Await the observers on every stop attempt before evaluating interceptor vetoes.
+        let hr = match executor.execute_phase(HookEvent::Stop, hctx).await {
             Ok((_ctx, hr)) => hr,
             Err(e) => {
                 tracing::warn!(error = %e, "Stop hook interceptor pass failed; allowing stop");

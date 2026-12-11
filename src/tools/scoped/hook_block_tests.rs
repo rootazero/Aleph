@@ -88,6 +88,44 @@ async fn blocked_by(command: &str, marker: &Path) -> ToolError {
         .expect_err("the hook blocks the call")
 }
 
+#[test]
+fn before_tool_observer_sees_original_input_once_before_a_veto() {
+    // Poll the full dispatch future on a larger stack in debug builds.
+    let completed = std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(assert_observer_before_tool_veto());
+        })
+        .unwrap()
+        .join();
+    if let Err(payload) = completed {
+        std::panic::resume_unwind(payload);
+    }
+}
+
+async fn assert_observer_before_tool_veto() {
+    let dir = tempfile::tempdir().unwrap();
+    let receipt = dir.path().join("observer.json");
+    let observer = command_hook(
+        HookEvent::BeforeToolCall,
+        HookKind::Observer,
+        &format!("cat >> '{}'; exit 2", receipt.display()),
+    );
+    let veto = command_hook(HookEvent::BeforeToolCall, HookKind::Interceptor, "exit 2");
+    let input = json!({ "path": "original.txt" });
+    service(FileRead(None), vec![observer, veto])
+        .execute("file_read", input.clone())
+        .await
+        .expect_err("the interceptor vetoes the call");
+    let recorded = std::fs::read_to_string(receipt).expect("observer completed before the veto");
+    let context: Value = serde_json::from_str(&recorded).expect("exactly one observer payload");
+    assert_eq!(context["tool_input"], input);
+}
+
 /// What the model reads for this failed call (see the module doc).
 fn model_facing(err: &ToolError) -> String {
     format!("{err}{}", render_persistence_hint(err, "file_read"))

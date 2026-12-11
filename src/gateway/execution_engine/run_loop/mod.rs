@@ -677,7 +677,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         if let Some(executor) = hook_executor.as_ref() {
             let ctx = lifecycle_hook_context(&hook_session_id, run_id, &agent, None);
             match executor
-                .execute_interceptors(HookEvent::BeforeAgentStart, ctx)
+                .execute_phase(HookEvent::BeforeAgentStart, ctx)
                 .await
             {
                 Ok((_ctx, hr)) if hr.denied || hr.blocked => {
@@ -877,14 +877,10 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                 Ok(text) => ctx = ctx.with_tool_output(text.clone()),
                 Err(e) => ctx = ctx.with_env("AGENT_ERROR", e.to_string()),
             }
-            executor.execute_observers(HookEvent::AgentEnd, &ctx).await;
-            // Only the success path carries a final text; `update_output:`
-            // on this seam is rejected (the output is already delivered).
+            // Only the success path runs interceptors. The final output has
+            // already been delivered, so a post-run rewrite is ignored.
             if result.is_ok() {
-                if let Ok((_ctx, hr)) = executor
-                    .execute_interceptors(HookEvent::AgentEnd, ctx)
-                    .await
-                {
+                if let Ok((_ctx, hr)) = executor.execute_phase(HookEvent::AgentEnd, ctx).await {
                     if hr.updated_output.is_some() {
                         warn!(
                             run_id = run_id,
@@ -894,6 +890,8 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                         );
                     }
                 }
+            } else {
+                executor.execute_observers(HookEvent::AgentEnd, &ctx).await;
             }
         }
         result
@@ -1282,7 +1280,7 @@ mod hook_stop_tests {
 
     /// The dispatch line is the anchor: a hook-event name inside a comment or
     /// a `warn!` string cannot satisfy it (`code_text` strips both).
-    const DISPATCH: &str = "execute_interceptors(HookEvent::";
+    const DISPATCH: &str = "execute_phase(HookEvent::";
 
     /// Where a file's pre-seed region ends — asserted unique so a moved or
     /// renamed hand-off cannot silently widen or empty the region.

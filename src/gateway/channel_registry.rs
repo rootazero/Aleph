@@ -2935,13 +2935,13 @@ impl ChannelRegistry {
             ("CONVERSATION_ID", conversation_id.to_owned()),
             ("MESSAGE_CHARS", message.text.chars().count().to_string()),
         ];
-        let event = if let Some(sent) = sent {
+        use crate::extension::hooks::fire_global_observer;
+        if let Some(sent) = sent {
             fields.push(("MESSAGE_ID", sent.message_id.as_str().to_owned()));
-            HookEvent::MessageSent
+            fire_global_observer(HookEvent::MessageSent, conversation_id, fields).await;
         } else {
-            HookEvent::MessageSending
-        };
-        crate::extension::hooks::fire_global_observer(event, conversation_id, fields).await;
+            fire_global_observer(HookEvent::MessageSending, conversation_id, fields).await;
+        }
     }
 
     /// Send one explicit attempt through a captured registration in fixtures.

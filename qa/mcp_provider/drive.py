@@ -7,7 +7,6 @@ import http.client
 import json
 import os
 import platform
-import pwd
 import re
 import shutil
 import signal
@@ -18,6 +17,8 @@ import tempfile
 import time
 from contextlib import asynccontextmanager, contextmanager, suppress
 from pathlib import Path
+from queue import Empty, Queue
+from threading import Thread
 
 import tomllib
 
@@ -48,6 +49,10 @@ from provider_lifecycle import (
 HOST = '127.0.0.1'
 SERVER_ID = 'qa_provider'
 ECHO = f'{SERVER_ID}__qa_echo'
+PLUGIN_SELECTOR = 'g:qa-scope'
+PLUGIN_SERVER = 'plugin:qa-scope/mock'
+PLUGIN_ECHO = 'plugin_qa-scope_mock__qa_echo'
+PLUGIN_EXPOSE = ['agent_list', PLUGIN_ECHO]
 RESOURCE_LIST, RESOURCE_READ = 'mcp_list_resources', 'mcp_read_resource'
 PROMPT_LIST, PROMPT_GET = 'mcp_list_prompts', 'mcp_get_prompt'
 EXPOSE = ['agent_list', ECHO, f'{SERVER_ID}__{CATALOG_TOOL}', RESOURCE_LIST, RESOURCE_READ, PROMPT_LIST, PROMPT_GET]
@@ -174,14 +179,15 @@ def free_port():
 
 
 @asynccontextmanager
-async def local_model(root):
-    port = free_port()
+async def local_model(root, *, port=None, tool_spec=None):
+    port = port or free_port()
     requests = root / 'model-requests.jsonl'
     mock = HERE.parent / 'busy_input/mock_anthropic.py'
-    with (root / 'model.log').open('wb') as log:
+    plan = 'scripted' if tool_spec else 'single-shot'
+    with (root / 'model.log').open('ab') as log:
         process = await asyncio.create_subprocess_exec(
-            sys.executable, '-B', str(mock), str(port), str(root / 'unused'), 'single-shot', '',
-            str(requests), cwd=root, stdout=log, stderr=log,
+            sys.executable, '-B', str(mock), str(port), str(root / 'unused'), plan,
+            str(tool_spec) if tool_spec else '', str(requests), cwd=root, stdout=log, stderr=log,
         )
         try:
             await eventually(lambda: listener(process.pid, HOST, port), 'model fixture did not listen', 5)
@@ -234,6 +240,8 @@ def provider_process_path(provider):
 
 
 def gateway_sandbox(root, home, install):
+    import pwd
+
     account = pwd.getpwuid(os.getuid())
     passwd = root / 'passwd'
     lines = []
@@ -383,8 +391,8 @@ class Mcp:
         check(status in (200, 204), ('close MCP session', status, body))
 
     @contextmanager
-    def events(self):
-        conn = http.client.HTTPConnection(HOST, self.port, timeout=12)
+    def events(self, *, timeout=12):
+        conn = http.client.HTTPConnection(HOST, self.port, timeout=timeout)
         try:
             conn.request('GET', '/mcp', headers=self.headers('text/event-stream'))
             with conn.getresponse() as response:
@@ -560,10 +568,11 @@ async def model_demand(port, requests):
     return len(markers)
 
 
-async def verify_echo(mcp, marker):
-    result = await mcp.invoke(ECHO, {'marker': marker})
+async def verify_echo(mcp, marker, *, name=ECHO):
+    result = await mcp.invoke(name, {'marker': marker})
     text = tool_text(result)
     check(not result.get('isError') and LABEL in text and marker in text, ('echo', result))
+    return result
 
 
 async def verify_consumers(mcp, root):
@@ -849,9 +858,7 @@ async def run_base(root, server, model_port, requests):
             return {'cold': cold, 'configured_boot': configured_boot, 'active': active, 'stopped': stopped}
 
 
-async def run_plugin(root, server, provider):
-    port = free_port()
-    configure(root, port, provider, outbound_fixture=False)
+async def plant_plugin(root):
     scripts = HERE.parent / 'plugins'
     installed = root / 'home/.aleph/plugins/installed'
     factory = await asyncio.create_subprocess_exec(
@@ -865,6 +872,12 @@ async def run_plugin(root, server, provider):
         'command': definition['command'], 'args': definition['args'],
     }}}))
 
+
+async def run_plugin(root, server, provider):
+    port = free_port()
+    configure(root, port, provider, outbound_fixture=False)
+    await plant_plugin(root)
+    scripts = HERE.parent / 'plugins'
     async with gateway(root, server, port, 'gateway.log') as pid:
         with (root / 'scope.log').open('wb') as log:
             driver = await asyncio.create_subprocess_exec(
@@ -884,6 +897,183 @@ async def run_plugin(root, server, provider):
         check(len(initializations) == 3, ('plugin mount and remount handshakes', initializations))
     await eventually(lambda: tree.settled(identities), 'plugin processes survived Gateway shutdown')
     report('plugin_scope', initializations=len(initializations), reaped_pids=sorted(identities))
+
+
+def read_list_changes(events, frames, path):
+    try:
+        with path.open('wb') as trace:
+            while line := events.readline():
+                if line.startswith(b'data:'):
+                    trace.write(line)
+                    trace.flush()
+                    frame = json.loads(line.partition(b':')[2])
+                    if frame.get('method') == 'notifications/tools/list_changed':
+                        check(frame.get('jsonrpc') == '2.0' and 'id' not in frame, frame)
+                        frames.put(frame)
+        frames.put(EOFError('MCP SSE closed'))
+    except (AssertionError, OSError, ValueError) as error:
+        frames.put(error)
+
+
+def expect_list_changes(frames, phase, expected):
+    receipts = []
+    try:
+        if expected:
+            receipts.append(frames.get(timeout=12))
+    except Empty as error:
+        raise AssertionError((phase, 'tools/list_changed timeout', expected)) from error
+    deadline = time.monotonic() + 0.3
+    while (remaining := deadline - time.monotonic()) > 0:
+        try:
+            receipts.append(frames.get(timeout=remaining))
+        except Empty:
+            break
+    check(len(receipts) == expected and all(isinstance(frame, dict) for frame in receipts),
+          (phase, 'tools/list_changed count', expected, receipts))
+    return len(receipts)
+
+
+async def plugin_tool_catalog(owner):
+    catalog = await owner.result('tools.catalog', {'source': f'mcp:{PLUGIN_SERVER}'})
+    return {tool['name'] for group in catalog['groups'] for tool in group['tools']}
+
+
+def plugin_initializations(root):
+    return [row['pid'] for row in read_traffic(root) if row['method'] == 'initialize']
+
+
+def check_harness_echo(requests, marker):
+    for line in requests.read_text().splitlines():
+        messages = json.loads(line)['body'].get('messages', [])
+        blocks = [block for message in messages if isinstance(message.get('content'), list)
+                  for block in message['content']]
+        for block in blocks:
+            if (block.get('type') == 'tool_use' and block.get('name') == PLUGIN_ECHO
+                    and block.get('input') == {'marker': marker}):
+                for result in blocks:
+                    if result.get('type') == 'tool_result' and result.get('tool_use_id') == block['id']:
+                        text = json.dumps(result.get('content'))
+                        check(not result.get('is_error') and marker in text and LABEL in text, result)
+                        return result
+    raise AssertionError(('missing Harness tool_result in model requests', marker))
+
+
+async def plugin_tool_round_trip(root, port, provider, model_port):
+    harness_marker, mcp_marker = 'qa-cross-harness', 'qa-cross-mcp'
+    denied_marker, restored_marker = 'qa-cross-withdrawn', 'qa-cross-restored'
+    spec = root / 'tool-spec.json'
+    spec.write_text(json.dumps([{'name': PLUGIN_ECHO, 'input': {'marker': harness_marker}}, None]))
+
+    async with connected(HOST, port, {'client_type': 'cli'}) as owner:
+        inventory = await owner.result('plugins.list')
+        plugin, = [row for row in inventory['plugins'] if row['selector'] == PLUGIN_SELECTOR]
+        check(plugin['status'] == 'loaded' and plugin['mcp_servers_count'] == 1, plugin)
+        await status(owner, 'cold')
+        client = await Mcp(port).open()
+
+        async def snapshot(phase, requests, marker, *, visible, notices, initializations):
+            offered = first_model_tools(requests, marker)
+            listed = await client.tools()
+            catalog = await plugin_tool_catalog(owner)
+            pids = plugin_initializations(root)
+            report('plugin_tool_surface', phase=phase, source=PLUGIN_SERVER, tool=PLUGIN_ECHO,
+                   catalog_tools=sorted(catalog), first_model_tools=sorted(offered),
+                   mcp_tools=sorted(listed), notices=notices, stdio_initializations=pids)
+            expected_mcp = set(PLUGIN_EXPOSE) if visible else {'agent_list'}
+            check((PLUGIN_ECHO in offered) == visible and listed == expected_mcp
+                  and catalog == ({PLUGIN_ECHO} if visible else set())
+                  and len(pids) == initializations, phase)
+            return pids
+
+        def dispatch(marker, pid, result):
+            calls = tool_dispatches(root, marker)
+            report('plugin_tool_dispatch', marker=marker, dispatches=calls, result=result)
+            check([row['pid'] for row in calls] == ([pid] if pid is not None else []), (marker, calls))
+
+        subscribed = False
+        try:
+            frames = Queue()
+            with client.events(timeout=120) as events:
+                subscribed = True
+                reader = Thread(target=read_list_changes, args=(events, frames, root / 'sse.log'), daemon=True)
+                reader.start()
+                try:
+                    async with local_model(root, port=model_port) as (_, requests):
+                        await agent_demand(port, 'qa-cross-cold', exec_tier='plan')
+                        offered = first_model_tools(requests, 'qa-cross-cold')
+                    catalog = await plugin_tool_catalog(owner)
+                    pids = plugin_initializations(root)
+                    quiet = await asyncio.to_thread(expect_list_changes, frames, 'cold subscription', 0)
+                    report('plugin_tool_cold', catalog_tools=sorted(catalog), first_model_tools=sorted(offered),
+                           notices=quiet, stdio_initializations=pids)
+                    check(PLUGIN_ECHO not in offered and not catalog and not read_traffic(root), 'cold plugin warmed')
+                    await status(owner, 'cold')
+                    # The first allowlisted tools/list is an explicit discovery request.
+                    initial_list = await client.tools()
+                    report('plugin_tool_first_mcp_list', mcp_tools=sorted(initial_list),
+                           expected_mcp_tools=sorted(PLUGIN_EXPOSE))
+                    check(initial_list == set(PLUGIN_EXPOSE), ('first MCP list after cold demand', initial_list))
+                    notices = await asyncio.to_thread(expect_list_changes, frames, 'discovered', 1)
+                    async with local_model(root, port=model_port, tool_spec=spec) as (_, requests):
+                        await agent_demand(port, harness_marker)
+                        first_pid, = await snapshot('discovered', requests, harness_marker, visible=True,
+                                                    notices=notices, initializations=1)
+                        dispatch(harness_marker, first_pid, check_harness_echo(requests, harness_marker))
+                    dispatch(mcp_marker, first_pid, await verify_echo(client, mcp_marker, name=PLUGIN_ECHO))
+
+                    disabled = await owner.result('plugins.disable', {'selector': PLUGIN_SELECTOR})
+                    check(disabled.get('ok'), disabled)
+                    notices = await asyncio.to_thread(expect_list_changes, frames, 'disabled', 1)
+                    async with local_model(root, port=model_port) as (_, requests):
+                        await agent_demand(port, 'qa-cross-disabled')
+                        await snapshot('disabled', requests, 'qa-cross-disabled', visible=False,
+                                       notices=notices, initializations=1)
+                        status_code, _, denied = await client.call('tools/call', {
+                            'name': PLUGIN_ECHO, 'arguments': {'marker': denied_marker},
+                        })
+                        check(status_code == 200 and ('error' in denied or denied.get('result', {}).get('isError')),
+                              ('withdrawn tool', status_code, denied))
+                        dispatch(denied_marker, None, denied)
+                        enabled = await owner.result('plugins.enable', {'selector': PLUGIN_SELECTOR})
+                        check(enabled.get('ok'), enabled)
+                        quiet = await asyncio.to_thread(expect_list_changes, frames, 'cold remount', 0)
+                        remount_pids = plugin_initializations(root)
+                        check(not await plugin_tool_catalog(owner) and remount_pids == [first_pid],
+                              ('remount must stay cold', remount_pids))
+                        report('plugin_tool_cold_remount', notices=quiet, stdio_initializations=remount_pids)
+                        await start(owner, provider)
+                        notices = await asyncio.to_thread(expect_list_changes, frames, 'restored', 1)
+                        await agent_demand(port, 'qa-cross-recovered')
+                        _, restored_pid = await snapshot('restored', requests, 'qa-cross-recovered', visible=True,
+                                                         notices=notices, initializations=2)
+                        check(first_pid != restored_pid, ('stdio instance reused', first_pid, restored_pid))
+                        dispatch(restored_marker, restored_pid,
+                                       await verify_echo(client, restored_marker, name=PLUGIN_ECHO))
+                    await asyncio.to_thread(expect_list_changes, frames, 'steady state', 0)
+                    check([row['marker'] for row in read_traffic(root) if row['method'] == 'tools/call']
+                          == [harness_marker, mcp_marker, restored_marker], 'unexpected stdio dispatch sequence')
+                    return first_pid, restored_pid
+                finally:
+                    await client.close()
+                    await asyncio.to_thread(reader.join, 3)
+        finally:
+            if not subscribed:
+                await client.close()
+
+
+async def run_plugin_cross_interface(root, server, provider):
+    port = free_port()
+    model_port = free_port()
+    configure(root, port, provider, model_port=model_port, outbound_fixture=False, expose=PLUGIN_EXPOSE)
+    await plant_plugin(root)
+    async with gateway(root, server, port, 'gateway.log') as pid:
+        retired, restored = await plugin_tool_round_trip(root, port, provider, model_port)
+        tree = Tree(root, pid, [provider])
+        identities = await eventually(lambda: tree.owned(provider), 'restored plugin did not own its stdio')
+        check(restored in identities and retired not in fixture_processes(process_table(), root),
+              ('retired or restored stdio process', retired, restored, identities))
+    await eventually(lambda: tree.settled(identities), 'cross-interface plugin survived Gateway shutdown')
+    report('plugin_tool_reaped', retired_stdio=retired, reaped_pids=sorted(identities))
 
 
 async def run_memory(root, server, provider):
@@ -1019,6 +1209,9 @@ async def run(args, root):
         plugin = root / 'plugin'
         trees.append((plugin, {str(provider)}))
         await run_plugin(plugin, server, provider)
+        cross_interface = root / 'plugin-cross-interface'
+        trees.append((cross_interface, {str(provider)}))
+        await run_plugin_cross_interface(cross_interface, server, provider)
         memory = root / 'memory'
         trees.append((memory, {str(provider)}))
         await run_memory(memory, server, provider)

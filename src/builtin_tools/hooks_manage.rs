@@ -227,7 +227,7 @@ async fn list_registry(args: &HooksManageArgs) -> Result<HooksManageOutput> {
             data: serde_json::json!({ "hooks": [], "total": 0 }),
         });
     };
-    let all = manager.hook_executor_snapshot().await.inventory();
+    let all = manager.hook_inventory().await;
     let total = all.len();
 
     // Normalise the filter through the same parser the loader uses, so
