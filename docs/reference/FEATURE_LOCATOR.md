@@ -100,6 +100,10 @@ Bash、Shell Code Exec 和 Shell 或 PowerShell 自动化共用 Core 命令策�
 | 已挂载来源和实时 Tool 视图 / Mounted sources and live Tool views | [Core startup](../../src/bin/aleph-server/commands/start/mod.rs) · [`ProjectionHost::attach`](../../src/capability/projection_host.rs) |
 | 插件装配与贡献发布 / Plugin assembly and contribution publication | [`ExtensionManager`](../../src/extension/mod.rs) · [Lifecycle](../../src/extension/lifecycle.rs) |
 | 客户端发现入口 / Client discovery | [`capabilities.describe`](../../src/gateway/handlers/capabilities.rs) · [`tools.catalog`](../../src/gateway/handlers/tools_visibility.rs) · [MCP `tools/list`](../../src/gateway/mcp_face/mod.rs) |
+| MCP 默认工具目录及显式暴露 / MCP default tools and opt-in exposure | [Exposure policy and catalog pin](../../src/gateway/mcp_face/config.rs) · [Live exposure QA](../../qa/mcp_face/README.md) |
+| Skills provider 进程查找 / Skills provider process lookup | [Weak Capability slot](../../src/skill/provider/mod.rs) · [Slot roster](../../src/capability/mod.rs) |
+| 子代理 fork 和 `/btw` 的提示词种子 / Subagent and `/btw` prompt seeding | [Fork selection](../../src/agents/subagent_spawner/fork.rs) · [Incremental `/btw` seeding](../../src/gateway/btw/seed/mod.rs) |
+| 破坏性 Shell 审批记录 / Destructive shell approval history | [Workspace approval](../../src/sandbox/workspace/approval.rs) · [Approval integration](../../tests/parked_gate_integration.rs) |
 
 [概念及状态归属 / Concepts and state ownership](ARCHITECTURE.md#capability-plane) · [验证路由 / Verification routing](SUBSYSTEM_ROUTING.md)
 
