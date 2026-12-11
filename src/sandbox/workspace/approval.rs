@@ -3,6 +3,8 @@
 use std::path::Path;
 
 use crate::sandbox::capabilities::SandboxCapabilities;
+use crate::sandbox::exec_approval::ApprovalAction;
+use crate::sandbox::exec_approval::denial_ledger::DenialReason;
 use crate::sandbox::exec_approval::gate::{ApprovalGate, ApprovalOutcome};
 use crate::sandbox::exec_approval::ApprovalAction;
 use crate::sandbox::{SandboxCommand, SandboxError};
@@ -42,24 +44,35 @@ pub(super) async fn confirm_command(
         },
     )
     .await;
-    let response = gate.request_approval_for_action(&action).await;
-    if response.outcome != ApprovalOutcome::Approved {
-        return Err(SandboxError::CapabilityDenied {
-            reason: format!("{reason}. This execution requires explicit approval."),
-        });
-    }
+    let outcome = gate.request_approval_for_action(&action).await.outcome;
     emit_for_ambient_call(
         &command.session_id,
         &command.tool_name,
         "destructive shell command approval",
-        |turn_id, call_id| events::SessionEvent::ToolCallApproved {
-            turn_id,
-            call_id,
-            by: events::ApprovalSource::User,
-            at: events::now_ms(),
+        |turn_id, call_id| match outcome {
+            ApprovalOutcome::Approved => events::SessionEvent::ToolCallApproved {
+                turn_id,
+                call_id,
+                by: events::ApprovalSource::User,
+                at: events::now_ms(),
+            },
+            _ => events::SessionEvent::ToolCallDenied {
+                turn_id,
+                call_id,
+                reason: DenialReason::for_refusal(outcome).map_or_else(
+                    || format!("not authorized — single-use approval required ({outcome:?})"),
+                    |reason| reason.refusal_trail(outcome),
+                ),
+                at: events::now_ms(),
+            },
         },
     )
     .await;
+    if outcome != ApprovalOutcome::Approved {
+        return Err(SandboxError::CapabilityDenied {
+            reason: format!("{reason}. This execution requires explicit approval."),
+        });
+    }
     Ok(())
 }
 
