@@ -854,34 +854,6 @@ impl crate::capability::facade::Zahir for AuditedZahir {
             .inspect_err(|reason| self.denied(&lease.descriptor.id, format!("{reason:?}")))
     }
 
-    fn activate(
-        &self,
-        reference: crate::capability::facade::Reference,
-    ) -> Result<
-        crate::capability::facade::BackendLease,
-        crate::capability::provider_registry::ActivationError,
-    > {
-        use crate::capability::provider_registry::ActivationError;
-        let id = reference.id.clone();
-        self.inner
-            .activate(reference)
-            .inspect_err(|reason| match reason {
-                ActivationError::Failed => self.events.emit(
-                    self.actor.clone(),
-                    CapabilityEvent::ExecutionFailed {
-                        id: id.clone(),
-                        operation: "activate".into(),
-                        reason: reason.to_string(),
-                    },
-                ),
-                ActivationError::Rejected
-                | ActivationError::NotVisible
-                | ActivationError::Unknown => {
-                    self.denied(&id, reason.to_string());
-                }
-            })
-    }
-
     fn subscribe(
         &self,
         scope: crate::capability::facade::Scope,
