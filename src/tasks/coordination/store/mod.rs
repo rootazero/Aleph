@@ -28,6 +28,7 @@ mod row_decode;
 mod runs;
 mod schema;
 mod settlement;
+mod workflow_settlement;
 
 #[cfg(test)]
 mod tests;
@@ -320,6 +321,21 @@ impl CoordTaskStore for SqliteCoordTaskStore {
 
     async fn list_tasks(&self, filter: CoordTaskFilter) -> crate::error::Result<Vec<CoordTask>> {
         crud::list_tasks(self, filter).await
+    }
+
+    async fn list_workflow_settlement_run_ids(
+        &self,
+        after: Option<&str>,
+        limit: std::num::NonZeroUsize,
+    ) -> crate::error::Result<Vec<String>> {
+        workflow_settlement::list_run_ids(self, after, limit).await
+    }
+
+    async fn load_workflow_settlement_run(
+        &self,
+        run_id: &str,
+    ) -> crate::error::Result<Option<super::WorkflowSettlementSnapshot>> {
+        workflow_settlement::load_run(self, run_id).await
     }
 
     async fn read_task_observation(

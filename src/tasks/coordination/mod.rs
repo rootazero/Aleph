@@ -244,6 +244,12 @@ pub struct CoordTask {
     pub locked_at: Option<u64>,
 }
 
+/// All dispatcher steps of one Workflow run, read from one database snapshot.
+#[derive(Debug)]
+pub struct WorkflowSettlementSnapshot {
+    pub tasks: Vec<CoordTask>,
+}
+
 // ---------------------------------------------------------------------------
 // Input / update / filter types
 // ---------------------------------------------------------------------------
@@ -795,6 +801,19 @@ pub trait CoordTaskStore: Send + Sync {
     ) -> crate::error::Result<Option<CoordTask>>;
 
     async fn list_tasks(&self, filter: CoordTaskFilter) -> crate::error::Result<Vec<CoordTask>>;
+
+    /// Page settlement run IDs in ascending order after an exclusive cursor.
+    async fn list_workflow_settlement_run_ids(
+        &self,
+        after: Option<&str>,
+        limit: std::num::NonZeroUsize,
+    ) -> crate::error::Result<Vec<String>>;
+
+    /// Read all dispatcher steps belonging to a run, including notification metadata.
+    async fn load_workflow_settlement_run(
+        &self,
+        run_id: &str,
+    ) -> crate::error::Result<Option<WorkflowSettlementSnapshot>>;
 
     /// Read the team task board and its revision from one database snapshot.
     async fn read_task_observation(
