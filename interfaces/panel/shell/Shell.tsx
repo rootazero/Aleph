@@ -32,13 +32,15 @@ import { createGatewayGeneral } from "./GatewayGeneral";
 import { SettingsSidebar } from "./SettingsSidebar";
 import type { FilterFocusRegistration } from "./ListFilter";
 import { isSettingsSection, type SettingsSection } from "./settingsSections";
-import { ChatSidebar, type ChatSidebarContent } from "./ChatSidebar";
+import { ChatSidebar, WorkbenchAlertsButton, type ChatSidebarContent } from "./ChatSidebar";
 import { createLocalRestart, type LocalRestart, LocalRestartNotice } from "./localRestart";
 import { Sidebar, SidebarModules } from "./Sidebar";
 import { MoreDrawer } from "./MoreDrawer";
-import { groundGradient, groundTop, PaneFrame, PanelWorkspace, touchLayout } from "../ui";
+import { bandWorkspace, groundGradient, PaneFrame, PanelAction, PanelTitleBand, PanelWorkspace, reportWindowScheme, touchLayout, watchWindowChrome } from "../ui";
 import { PhoneAlerts, type SystemAlert } from "./PhoneAlerts";
 import { localizedTabLabel, tabLabel, type LayoutSave, type PanelTab, type PanelView, type Slot } from "./view";
+import { WorkbenchIcon } from "./WorkbenchIcon";
+import { WorkspaceToggle } from "./WorkspacePane";
 
 const INITIAL: ConnectionState = { state: "connecting", endpoint: "", subject: null, pairing: false };
 const OVERVIEW = "aleph:overview";
@@ -141,13 +143,14 @@ export function Shell() {
   cleanup(() => general.connect(null));
   const settingsOpen = () => settingsSection() !== null;
   const phoneOverlay = signal<PhoneOverlay | null>(null);
+  let bandAlerts: "local" | "routed" | null = null;
   const prefs = signal<Prefs | null>(null);
   const typingSpeedDraft = signal<number | null>(null);
   const typingSpeed = computed(() => typingSpeedDraft() ?? (prefs() ?? readPrefs(null)).typingSpeed);
   const fontScaleSupported = signal(true);
   const prefsSaveFailed = signal(false);
   const readerMode = signal(false);
-  const chatSidebarOpen = signal(true);
+  const sidebarOpen = signal(true);
   // Commands the mounted module registered (already prefixed with its key).
   const moduleCommands = signal<CommandSpec[]>([]);
   // Every module command seen this session, kept after its module unmounts
@@ -232,6 +235,7 @@ export function Shell() {
 
   function applyWebRoute(value: unknown): boolean {
     if (platform.os !== "web") return false;
+    bandAlerts = null;
     const cleared = value == null || (value as { section?: unknown }).section === null;
     const route = cleared ? null : readWebRoute(value) ?? { section: "overview" };
     if (route && "settings" in route) {
@@ -349,6 +353,7 @@ export function Shell() {
         alertModel = new AlertModel();
         alerts.set([]);
         traceWarnings.set([]);
+        bandAlerts = null;
         phoneOverlay.set(null);
         snapshot = null;
         storageKey = null;
@@ -705,8 +710,10 @@ export function Shell() {
     } else applyWebRoute(value);
   }
 
+  const routedOverlayOpen = () => phoneOverlay() !== null && bandAlerts !== "local";
+
   const openModule = (key: string) => navigateFromSettings(() => {
-    const replaceRoute = settingsOpen() || phoneOverlay() !== null;
+    const replaceRoute = settingsOpen() || routedOverlayOpen();
     const web = platform.os === "web" && host.available();
     if (key === OVERVIEW) {
       const home = { section: "overview" } as const;
@@ -720,6 +727,7 @@ export function Shell() {
           dashboardMountEpoch.update((epoch) => epoch + 1);
         }
         settingsSection.set(null);
+        bandAlerts = null;
         phoneOverlay.set(null);
       });
       return;
@@ -730,13 +738,15 @@ export function Shell() {
       access.navigate(key);
       navigateWeb({ section: null }, replaceRoute);
     } else access.navigate(key);
+    bandAlerts = null;
     phoneOverlay.set(null);
   });
 
   function setSettingsOpen(open: boolean) {
     if (open === settingsOpen()) return;
     navigateFromSettings(() => {
-      const replace = phoneOverlay() !== null || !open;
+      const replace = routedOverlayOpen() || !open;
+      bandAlerts = null;
       phoneOverlay.set(null);
       const section = "all";
       settingsSection.set(open ? section : null);
@@ -759,7 +769,12 @@ export function Shell() {
   }
 
   function showPhoneOverlay(overlay: PhoneOverlay | null, replace = overlay === null) {
-    if (phoneOverlay() === overlay) return;
+    if (bandAlerts === "local" && overlay === null) {
+      closeAlerts();
+      return;
+    }
+    if (bandAlerts !== "local" && phoneOverlay() === overlay) return;
+    bandAlerts = null;
     const moreOverSettings = settingsOpen() && (overlay ?? phoneOverlay()) === "more";
     phoneOverlay.set(overlay);
     if (!moreOverSettings && platform.os === "web" && host.available()) {
@@ -768,6 +783,39 @@ export function Shell() {
         ? currentRoute : { section: null };
       navigateWeb(overlay ? { overlay } : underlying, replace);
     }
+  }
+
+  let bandAlertsTrigger: ViewRef | undefined;
+  function openBandAlerts() {
+    const overlay = phoneOverlay();
+    if (overlay === "alerts") return;
+    // On web, More opened above Settings has no route of its own.
+    if (overlay !== null && !(platform.os === "web" && overlay === "more" && settingsOpen())) {
+      showPhoneOverlay("alerts");
+      bandAlerts = "routed";
+      return;
+    }
+    bandAlerts = "local";
+    phoneOverlay.set("alerts");
+  }
+
+  function closeAlerts() {
+    const returnToBand = bandAlerts !== null;
+    if (bandAlerts === "local") {
+      bandAlerts = null;
+      phoneOverlay.set(null);
+    } else {
+      showPhoneOverlay(null);
+    }
+    if (!returnToBand) return;
+    requestAnimationFrame(() => {
+      if (phoneOverlay() === null && !touchLayout()) bandAlertsTrigger?.focus();
+    });
+  }
+
+  function backFromAlerts() {
+    if (bandAlerts === "local") closeAlerts();
+    else showPhoneOverlay("more", true);
   }
 
   let moreTrigger: ViewRef | undefined;
@@ -928,9 +976,10 @@ export function Shell() {
     sdk: PanelSdk;
   } | null>(null);
   const phoneApprovalCount = () => phoneApprovals()?.approvals.entries().length ?? 0;
+  const alertCount = () => alerts().length;
+  const alertsAvailable = () => view()?.slots.some((slot) => slot.state === "live") === true && connection().state === "connected";
   const phoneApprovalsEnabled = computed(() =>
-    (horizontalSizeClass() === "compact" || phoneOverlay() !== null) &&
-    view()?.slots.some((slot) => slot.state === "live") === true && connection().state === "connected");
+    (horizontalSizeClass() === "compact" || phoneOverlay() !== null) && alertsAvailable());
   effect(() => {
     if (!phoneApprovalsEnabled()) {
       phoneApprovals.set(null);
@@ -962,8 +1011,8 @@ export function Shell() {
   const wideWorkbench = () => (NATIVE_DESKTOP || dashboardSelected())
     && horizontalSizeClass() !== "compact" && connection().state === "connected";
   const chatSelected = () => !settingsOpen() && view()?.layout.active === CHAT;
-  const showWorkbenchSidebar = () => wideWorkbench() && !readerMode() && (!chatSelected() || chatSidebarOpen());
-  const sidebarShown = () => showWorkbenchSidebar() || (!readerMode() && !wideWorkbench());
+  const sidebarShown = () => !readerMode() && (touchLayout() || sidebarOpen());
+  const showWorkbenchSidebar = () => sidebarShown() && wideWorkbench();
   // The main pane floats 6 px off the ground; its left edge meets the flush
   // sidebar when one shows. Phones keep the full width.
   const mainInset = () => touchLayout() ? "" : sidebarShown() ? "my-1.5 mr-1.5" : "m-1.5";
@@ -981,27 +1030,25 @@ export function Shell() {
   };
   const terminalSelected = () => !settingsOpen() && view()?.layout.active === TERMINAL;
   const terminalSidebar = () => terminalSelected() ? activeModuleSidebar()?.render ?? null : null;
+  let chatSidebarToggle: (() => void) | null = null;
   const desktopChatControls = {
     chinese,
-    showSidebar: chatSidebarOpen,
-    toggleSidebar: () => chatSidebarOpen.update((open) => !open),
-    openAlerts: () => showPhoneOverlay("alerts"),
+    showSidebar: sidebarOpen,
+    toggleSidebar: () => sidebarOpen.update((open) => !open),
+    setSidebarToggle: (toggle: (() => void) | null) => { chatSidebarToggle = toggle; },
     setSidebarContent: (content: ChatSidebarContent | null) => chatSidebarContent.set(content),
     density: () => prefs()?.density ?? "cozy",
   };
+  const toggleBandSidebar = () => (chatSidebarToggle ?? desktopChatControls.toggleSidebar)();
   const currentSidebarLabel = () => {
     if (settingsOpen()) return chinese() ? "设置" : "Settings";
     const active = view()?.layout.active;
     return active && active !== CHAT ? tabLabel(view(), active, chinese()) : undefined;
   };
-  if (platform.os !== "web" && host.available()) {
-    // The title bar is the host's; it paints the top of the ground so the
-    // window reads as one surface.
-    effect(() => {
-      const ground = prefs() ? groundTop() : undefined;
-      if (ground !== undefined) void host.call("aleph.windowTop", { ground }).catch(() => {});
-    });
-  }
+  watchWindowChrome();
+  reportWindowScheme(colorScheme);
+  const sidebarToggleLabel = () => sidebarOpen()
+    ? (chinese() ? "隐藏侧栏" : "Hide sidebar") : (chinese() ? "显示侧栏" : "Show sidebar");
   return (
     <If when={prefs()} else={<View class="flex-1 bg-background" />}>
       {(current) => (
@@ -1014,13 +1061,33 @@ export function Shell() {
           class="flex-1 flex-row text-foreground"
           style={{ backgroundImage: groundGradient() }}
         >
+          <PanelTitleBand
+            left={<If when={!readerMode()}>
+              <PanelAction tone="quiet" icon accessibilityLabel={sidebarToggleLabel()} tooltip={sidebarToggleLabel()}
+                expanded={sidebarOpen()} onPress={toggleBandSidebar}>
+                <WorkbenchIcon name="sidebar" />
+              </PanelAction>
+            </If>}
+            right={<>
+              {/* Key the button by its claim so a new owner receives the focus ref. */}
+              <Each of={[bandWorkspace()].filter((workspace) => workspace !== null)}>
+                {(workspace) => <WorkspaceToggle icon open={workspace().open()} chinese={chinese()}
+                  onPress={workspace().toggle} buttonRef={workspace().buttonRef} unread={workspace().unread()}
+                  openLabel={workspace().openLabel} closeLabel={workspace().closeLabel} />}
+              </Each>
+              <If when={!touchLayout() && !readerMode()}>
+                <WorkbenchAlertsButton chinese={chinese} disabled={!alertsAvailable()} openAlerts={openBandAlerts}
+                  buttonRef={(ref) => { bandAlertsTrigger = ref; }} pendingApprovals={phoneApprovalCount} alertCount={alertCount} />
+              </If>
+            </>}
+          />
           <If when={showWorkbenchSidebar()}>
             <ChatSidebar view={view} chinese={chinese} density={() => current().density}
-              navigate={(key) => { chatSidebarOpen.set(true); openModule(key); }}
+              navigate={openModule}
               chat={() => chatSelected() ? chatSidebarContent() : null} currentLabel={currentSidebarLabel}
               openHub={() => access.navigateSection("extensions")} openSettings={() => setSettingsOpen(true)}
               toggleSettings={toggleSettings} settingsOpen={settingsOpen} theme={themePicker}
-              openAlerts={() => showPhoneOverlay("alerts")} pendingApprovals={phoneApprovalCount} alertCount={() => alerts().length}
+              openAlerts={() => showPhoneOverlay("alerts")} pendingApprovals={phoneApprovalCount} alertCount={alertCount}
               runningSessions={runningSessions()} connected={connection().state === "connected"}>
               <If when={settingsOpen()} else={
                 <If when={terminalSelected() ? null : activeModuleSidebar()} else={
@@ -1038,7 +1105,7 @@ export function Shell() {
               </If>
             </ChatSidebar>
           </If>
-          <If when={!readerMode() && !wideWorkbench()}>
+          <If when={sidebarShown() && !wideWorkbench()}>
             <Sidebar
               view={view}
               connection={connection}
@@ -1115,6 +1182,7 @@ export function Shell() {
                 key={(item) => `${item.section}:${item.generation}:${item.connected}`}>
                 {(item) => <Settings
                 section={() => item().section}
+                belowHeader={localRestart.status().state !== "idle" || localRestart.completed() || (!readerMode() && !!notice())}
                 chinese={chinese}
                 sidebarVisible={showWorkbenchSidebar}
                 registerFilterFocus={settingsFilter}
@@ -1168,7 +1236,7 @@ export function Shell() {
             <MoreDrawer view={view} chinese={chinese} density={() => current().density} navigate={openModule}
               settingsOpen={settingsOpen} openSettings={() => { if (settingsOpen()) closeMore(); else setSettingsOpen(true); }}
               openAlerts={() => showPhoneOverlay("alerts")} pendingApprovals={phoneApprovalCount}
-              alertCount={() => alerts().length} close={closeMore} />
+              alertCount={alertCount} close={closeMore} />
           </If>
           <If when={phoneOverlay() === "alerts" && !readerMode() ? phoneApprovals() : null}>
             {(state) => (
@@ -1176,8 +1244,8 @@ export function Shell() {
                 {(item) => <PhoneAlerts approvals={item().approvals} sdk={item().sdk} alerts={alerts}
                   dismiss={(key) => { alertModel.dismiss(key); publishAlerts(); }}
                   dismissAll={() => { alertModel.dismissAll(); publishAlerts(); }}
-                  back={wideWorkbench() ? undefined : () => showPhoneOverlay("more", true)}
-                  close={() => showPhoneOverlay(null)} />}
+                  back={wideWorkbench() ? undefined : backFromAlerts}
+                  close={closeAlerts} />}
               </Each>
             )}
           </If>

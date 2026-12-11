@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 use std::sync::atomic::Ordering;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use nsh_engine::HostChannel;
 use nsh_platform_macos::objc2::rc::Retained;
@@ -65,9 +65,11 @@ fn make_surface(context: ComponentContext) -> Box<dyn NativeComponent> {
     };
     let channel = HostChannel::default();
     let autostart = context.clone();
-    let window_top = context.clone();
-    super::bind_window_top(&channel, move |data| {
-        window_top.emit(super::WINDOW_TOP, data)
+    let chrome = Arc::<Mutex<super::WindowChrome>>::default();
+    super::bind_window_chrome(&channel, chrome.clone());
+    let window_scheme = context.clone();
+    super::bind_window_scheme(&channel, move |data| {
+        window_scheme.emit(super::WINDOW_SCHEME, data)
     });
     let view = AppView::new(
         mtm,
@@ -81,6 +83,7 @@ fn make_surface(context: ComponentContext) -> Box<dyn NativeComponent> {
         surface_number: 0,
         view,
         channel,
+        chrome,
         host: None,
         target: None,
         autostart,
@@ -170,6 +173,7 @@ struct PanelSurface {
     view: Rc<AppView>,
     /// Kept to remove the surface-owned handlers.
     channel: HostChannel,
+    chrome: Arc<Mutex<super::WindowChrome>>,
     host: Option<Rc<panel_host::Handle>>,
     target: Option<panel_host::Target>,
     autostart: ComponentContext,
@@ -182,6 +186,9 @@ impl NativeComponent for PanelSurface {
     }
 
     fn set_prop(&mut self, name: &str, value: Option<&Value>) {
+        if name == super::CHROME_PROP {
+            super::apply_window_chrome(&self.channel, &self.chrome, value);
+        }
         if let Some(target) = target(name, value) {
             if self.target.as_ref() != Some(&target) {
                 self.unmount();

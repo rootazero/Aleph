@@ -4,7 +4,7 @@ import { batch, cleanup, effect, horizontalSizeClass, Image, platform, reduceMot
 import { Button } from "nsh/base";
 import { ChatModel } from "aleph/panel";
 import type { Density, DiffViewMode } from "../shell/prefs";
-import { PanelAction, panelCard, PanelEmpty, PanelFloat, PanelInput, PanelStatus, PanelTabs } from "../ui";
+import { claimBandWorkspace, PanelAction, panelCard, PanelEmpty, PanelFloat, PanelInput, PanelStatus, PanelTabs, touchLayout } from "../ui";
 import { WorkbenchIcon } from "../shell/WorkbenchIcon";
 import { WorkspacePane, WorkspaceToggle } from "../shell/WorkspacePane";
 import { HOST_UNAVAILABLE, RESOURCE_NOT_FOUND, SESSION_BUSY, type ChatWorkingDirectory, type PanelEvent, type PanelSdk, RpcError } from "../shell/sdk";
@@ -142,7 +142,7 @@ export function Chat(props: {
     chinese: () => boolean;
     showSidebar: () => boolean;
     toggleSidebar: () => void;
-    openAlerts: () => void;
+    setSidebarToggle: (toggle: (() => void) | null) => void;
     setSidebarContent: (content: ChatSidebarContent | null) => void;
     density?: () => Density;
   };
@@ -157,9 +157,12 @@ export function Chat(props: {
   const voiceOpen = signal(false);
   const voiceStatus = signal<import("./voiceTurn").VoiceTurnStatus | null>(null);
   const voiceHold = signal<(ComposerVoiceHold & { end: (submit: boolean) => void }) | null>(null);
-  const closeVoice = () => batch(() => {
+  const releaseVoiceHold = () => {
     voiceHold()?.end(false);
     voiceHold.set(null);
+  };
+  const closeVoice = () => batch(() => {
+    releaseVoiceHold();
     voiceStatus.set(null);
     voiceOpen.set(false);
   });
@@ -203,12 +206,14 @@ export function Chat(props: {
   let pendingCanvasEvents: Map<string, CanvasReveal> | null = null;
   const workspaceOpeners = new Map<WorkspaceView, ViewRef>();
   let workspaceToggle: ViewRef | undefined;
+  const workspaceButtonRef = (node: ViewRef) => { workspaceToggle = node; };
   let workspaceOpener: WorkspaceView | null = null;
   let workspaceRevision = 0;
   let workspaceFocusFrame = 0;
   const rememberOpener = (view: WorkspaceView) => (node: ViewRef) => { workspaceOpeners.set(view, node); };
   const selectWorkspace = (view: WorkspaceView) => {
     ++workspaceRevision;
+    if (workspaceOpener !== view) workspaceOpener = null;
     if (view === "canvas") canvasMounted.set(true);
     workspace.set(view);
     workspaceOpen.set(true);
@@ -1546,7 +1551,8 @@ export function Chat(props: {
     }
   };
   effect(() => {
-    if (voiceOpen() && !props.voiceAvailable()) closeVoice();
+    // Availability loss unmounts Voice and disposes its turn while leaving the explanation visible.
+    if (!props.voiceAvailable() && voiceHold()) releaseVoiceHold();
     if (fullscreen() || workspaceOpen() || thoughtTarget() || team()) {
       closeVoice();
       conversationActionsOpen.set(false);
@@ -1614,7 +1620,7 @@ export function Chat(props: {
     if (voiceHold()?.phase() === "held") closeVoice();
   };
   const voiceIconState = () => {
-    const phase = voiceStatus()?.phase;
+    const phase = voiceStatus()?.phase ?? "idle";
     if (phase === "listening") return "recording";
     return voiceOpen() && phase !== "error" && (phase !== "idle" || voiceHold()?.phase() === "held") ? "busy" : "idle";
   };
@@ -1634,9 +1640,14 @@ export function Chat(props: {
     </PanelAction>
   }>
     <If when={voiceOpen()}>
-      <If when={props.voiceAvailable()} else={<Text class="text-xs text-muted-foreground">{
-        chinese() ? "语音服务不可用" : "Voice service is unavailable"
-      }</Text>}>
+      <If when={props.voiceAvailable()} else={<View class="gap-1">
+        <Text class="text-xs text-muted-foreground">{
+          chinese() ? "语音服务不可用" : "Voice service is unavailable"
+        }</Text>
+        <Text class="text-xs text-muted-foreground">{
+          chinese() ? "请前往「设置 → 执行」开启语音。" : "Turn on Voice in Settings → Execution."
+        }</Text>
+      </View>}>
         <Voice sdk={sdk} compact composerScope={composerVoiceScope} chinese={chinese()} hold={voiceHold} onStatus={voiceStatus.set} />
       </If>
     </If>
@@ -1770,32 +1781,28 @@ export function Chat(props: {
   const companion = () => <If when={props.showPixelCompanion()}>
     <PixelCompanion working={sending() || !!activeRun()} complete={companionComplete() && !activeRun()} />
   </If>;
-  const showAndFocusSessions = (search: boolean) => {
-    if (!desktop() || composing || !props.desktop || fullscreen() || thoughtTarget() || team()) return;
+  const showAndFocusSessions = (search: boolean): boolean => {
+    if (!desktop() || composing || !props.desktop || fullscreen() || thoughtTarget() || team()) return false;
     if (!props.desktop.showSidebar()) props.desktop.toggleSidebar();
     focusSessions.set({ search });
+    return true;
   };
   if (props.desktop) {
     sdk.commands.register({
       id: "find-conversation", label: chinese() ? "搜索对话" : "Find conversation",
-      defaultKey: "mod+shift+k", run: () => showAndFocusSessions(true),
+      defaultKey: "mod+shift+k", run: () => { showAndFocusSessions(true); },
     });
   }
-  const sidebarToggle = () => <Button
-    onPress={() => {
-      if (props.desktop?.showSidebar()) {
-        props.desktop.toggleSidebar();
-        focusComposer();
-      } else showAndFocusSessions(false);
-    }}
-    accessibilityLabel={props.desktop?.showSidebar()
-      ? (chinese() ? "隐藏侧栏" : "Hide sidebar") : (chinese() ? "显示侧栏" : "Show sidebar")}
-    class="size-7 items-center justify-center rounded-md hover:bg-muted focus-visible:bg-muted">
-    <Text class="text-muted-foreground" accessibilityElementsHidden>◫</Text>
-  </Button>;
-
   const desktopControls = props.desktop;
   if (desktopControls) {
+    desktopControls.setSidebarToggle(() => {
+      if (desktopControls.showSidebar()) {
+        desktopControls.toggleSidebar();
+        focusComposer();
+      } else if (!showAndFocusSessions(false)) {
+        desktopControls.toggleSidebar();
+      }
+    });
     desktopControls.setSidebarContent({
       sessions: sessionWorkspace,
       createTeam,
@@ -1811,7 +1818,10 @@ export function Chat(props: {
       newConversation: startConversation,
       disabled: () => !canChangeConversation(),
     });
-    cleanup(() => desktopControls.setSidebarContent(null));
+    cleanup(() => {
+      desktopControls.setSidebarToggle(null);
+      desktopControls.setSidebarContent(null);
+    });
   }
 
   const filesAvailable = () => !!sessionKey() && historyReady() && !waitingForAdmission();
@@ -1849,6 +1859,15 @@ export function Chat(props: {
       if (sdk.active() && epoch === conversationEpoch) notice.set(chinese() ? "无法固定此文件。" : "Could not pin this file.");
     }
   }
+  const resyncingConversation = () => recovering() && !historyFailed();
+  const awaitingApproval = () => approvals.entries().length > 0;
+  const replying = () => !recovering() && !awaitingApproval() && ((activeRun() && !canResume()) || sending());
+  const showNewConversation = () => !props.projectRoom && (!desktop() || !props.desktop?.showSidebar());
+  const showHistoryTools = () => historyReady() && !waitingForAdmission();
+  const showConversationTitleRow = () => roomProjectId() || horizontalSizeClass() === "compact" ||
+    !desktop() || sessionKey() || touchLayout();
+  const showConversationTools = () => resyncingConversation() || trayAvailable() || awaitingApproval() || replying() ||
+    (sessionKey() && (showNewConversation() || showHistoryTools())) || designAvailable() || browserAvailable();
   const workspaceTabs = () => [
     ...filesAvailable() ? [{ key: "files" as const, label: chinese() ? "文件" : "Files" }] : [],
     { key: "canvas" as const, label: chinese() ? "画布" : "Canvas" },
@@ -1872,6 +1891,15 @@ export function Chat(props: {
       selectWorkspace(eligibleWorkspace());
     }
   };
+  effect(() => {
+    if (touchLayout() || team() || fullscreen() || thoughtTarget()) return;
+    claimBandWorkspace({
+      open: () => visibleWorkspace() !== null,
+      unread: unreadFiles,
+      toggle: toggleWorkspace,
+      buttonRef: workspaceButtonRef,
+    });
+  });
   effect(() => {
     const visible = visibleWorkspace();
     if (visible && visible !== workspace()) selectWorkspace(visible);
@@ -1925,10 +1953,9 @@ export function Chat(props: {
         closeText={visibleWorkspace() === "design" || visibleWorkspace() === "browser" ? workspaceCloseLabel() : undefined}
         chinese={chinese()} close={closeWorkspace} main={
       <View class={desktop() ? "flex-1 min-w-0 gap-2 px-3 pb-3" : "flex-1 min-w-0 gap-2 p-4"}>
-        <If when={!fullscreen()}>
+        <If when={!fullscreen() && (showConversationTitleRow() || showConversationTools())}>
           <View class={desktop() ? "gap-1" : "gap-1 border-b border-border pb-2"}>
-            <View class="flex-row items-center gap-2">
-              <If when={desktop()}>{sidebarToggle}</If>
+            <View class={showConversationTitleRow() ? "flex-row items-center gap-2" : "hidden"}>
               <If when={roomProjectId()}>{(id) =>
                 <PanelAction tone="quiet" disabled={!canChangeConversation()}
                   onPress={() => {
@@ -1952,51 +1979,32 @@ export function Chat(props: {
                   </View>
                 </If>
               </View>
-              <WorkspaceToggle open={visibleWorkspace() !== null} chinese={chinese()}
-                buttonRef={(node) => { workspaceToggle = node; }} onPress={toggleWorkspace}
-                unread={unreadFiles()} />
-              <If when={desktop()}>
-                <If when={browserAvailable()}>
-                  <Button ref={rememberOpener("browser")} onPress={() => openWorkspaceFrom("browser")}
-                    accessibilityLabel={chinese() ? "打开浏览器" : "Browser"}
-                    class="rounded-md px-2 py-1 hover:bg-muted focus-visible:bg-muted">
-                    <Text class="text-sm text-muted-foreground" accessibilityElementsHidden>◎</Text>
-                  </Button>
-                </If>
-                <Button ref={rememberOpener("canvas")} onPress={() => openWorkspaceFrom("canvas")}
-                  accessibilityLabel={chinese() ? "打开画布库" : "Open Canvas library"}
-                  class="rounded-md px-2 py-1 hover:bg-muted focus-visible:bg-muted">
-                  <Text class="text-sm text-muted-foreground" accessibilityElementsHidden>▤</Text>
-                </Button>
-                <If when={!props.desktop?.showSidebar()}>
-                  <Button onPress={() => props.desktop?.openAlerts()} accessibilityLabel={chinese() ? "通知" : "Alerts"}
-                    class="rounded-md px-2 py-1 hover:bg-muted focus-visible:bg-muted">
-                    <Text class="text-xs text-muted-foreground">{chinese() ? "通知" : "Alerts"}</Text>
-                  </Button>
-                </If>
+              <If when={touchLayout()}>
+                <WorkspaceToggle open={visibleWorkspace() !== null} chinese={chinese()}
+                  buttonRef={workspaceButtonRef} onPress={toggleWorkspace} unread={unreadFiles()} />
               </If>
             </View>
-            <View class="flex-row flex-wrap items-center gap-2">
-              <If when={recovering() && !historyFailed()}><Text class="text-xs text-muted-foreground">Resyncing conversation…</Text></If>
+            <View class={showConversationTools() ? "flex-row flex-wrap items-center gap-2" : "hidden"}>
+              <If when={resyncingConversation()}><Text class="text-xs text-muted-foreground">Resyncing conversation…</Text></If>
               <If when={trayAvailable()}>
                 <PanelAction ref={rememberOpener("tray")} onPress={() => openWorkspaceFrom("tray")}
                   accessibilityLabel={chinese() ? "打开文件托盘" : "Open file tray"} expanded={visibleWorkspace() === "tray"}
                   label={chinese() ? "托盘" : "Tray"} />
               </If>
-              <If when={approvals.entries().length > 0}>
+              <If when={awaitingApproval()}>
                 <PanelAction ref={rememberOpener("approvals")} onPress={() => openWorkspaceFrom("approvals")}>
                   <Text class="text-xs text-foreground" accessibilityLiveRegion="polite">{chinese() ? "等待审批" : "Waiting for approval"}</Text>
                 </PanelAction>
               </If>
-              <If when={!recovering() && approvals.entries().length === 0 && ((activeRun() && !canResume()) || sending())}>
+              <If when={replying()}>
                 <Text class="text-xs text-primary" accessibilityLiveRegion="polite">Aleph · replying</Text>
               </If>
               <If when={sessionKey()}>
-                <If when={!props.projectRoom && (!desktop() || !props.desktop?.showSidebar())}>
+                <If when={showNewConversation()}>
                   <PanelAction tone="quiet" accessibilityLabel="Start new conversation" disabled={!canChangeConversation()}
                     onPress={startConversation} label="New conversation" />
                 </If>
-                <If when={historyReady() && !waitingForAdmission()}>
+                <If when={showHistoryTools()}>
                   <PanelAction ref={(node) => { contextTrigger = node; }} class="shrink-0 flex-row gap-1.5"
                     accessibilityLabel={chinese() ? "上下文" : "Context"} accessibilityDescription={contextStatus()} tooltip={contextStatus()}
                     expanded={showContext()} onPress={() => showContext.set(!showContext())}>
@@ -2018,13 +2026,9 @@ export function Chat(props: {
                 <PanelAction ref={rememberOpener("design")} class="self-start" onPress={() => openWorkspaceFrom("design")}
                   label={chinese() ? "原型预览" : "Prototype preview"} />
               </If>
-              <If when={!desktop() && browserAvailable()}>
+              <If when={browserAvailable()}>
                 <PanelAction ref={rememberOpener("browser")} onPress={() => openWorkspaceFrom("browser")}
                   label={chinese() ? "打开浏览器" : "Browser"} />
-              </If>
-              <If when={!desktop()}>
-                <PanelAction ref={rememberOpener("canvas")} onPress={() => openWorkspaceFrom("canvas")}
-                  label={chinese() ? "打开画布库" : "Open Canvas library"} />
               </If>
             </View>
           </View>
@@ -2168,7 +2172,6 @@ export function Chat(props: {
           ? `${panelCard()} gap-1.5 px-3 py-2` : "flex-row items-end gap-2"}>
           <If when={!wideComposer()}>{companion}</If>
           <If when={!wideComposer()}>{attach}</If>
-          <If when={!wideComposer() && props.voiceAvailable()}>{voice}</If>
           <If when={showCommands()}>
             <ChatCommands sdk={sdk} draft={draft} load={commands}
               chinese={chinese} modeIds={() => modeCatalog()?.ids ?? []}
@@ -2205,11 +2208,15 @@ export function Chat(props: {
             appearance={wideComposer() ? "plain" : undefined}
             class={wideComposer() ? "min-h-9 px-1 py-1.5" : "flex-1"}
           />
-          <If when={wideComposer()} else={<View class="flex-row items-center gap-1">{conversationActions()}{submitFollowUp()}{sendButton()}</View>}>
+          <If when={wideComposer()} else={<View class="flex-row items-center gap-1">
+            {conversationActions()}
+            {submitFollowUp()}
+            {voice()}
+            {sendButton()}
+          </View>}>
             <View class="flex-row items-end gap-2">
               <View class="min-w-0 flex-1 flex-row flex-wrap items-center gap-1.5">
                 {attach()}
-                <If when={props.voiceAvailable()}>{voice}</If>
                 {companion()}
                 {pickWorkingDirectory()}
                 {pickModel()}
@@ -2220,6 +2227,7 @@ export function Chat(props: {
               </View>
               {conversationActions()}
               {submitFollowUp()}
+              {voice()}
               {sendButton()}
             </View>
           </If>

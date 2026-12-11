@@ -1,0 +1,7 @@
+{
+  "name": "Title Band Bench",
+  "id": "com.aleph.bench.titleband",
+  "version": "0.1.0",
+  "theme": "theme.json",
+  "window": { "title": "Title Band Bench", "defaultSize": { "width": 1180, "height": 800 }, "restoreBounds": false }
+}

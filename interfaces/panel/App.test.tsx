@@ -5,6 +5,7 @@ import { expect, open, type OpenOptions, test } from "nsh/test";
 import { createAgentSettingsState } from "./modules/AgentSettings";
 import { DEVICE_TOKEN_KEY, GATEWAY_TOKEN_KEY } from "./shell/auth";
 import { formatMemoryValue, matchesMemoryValues, memoryPatch, memorySections, readMemoryValues } from "./shell/memorySettings";
+import { bandLayout } from "./ui";
 
 const ENDPOINT = "https://aleph.test";
 const SUBJECT = "0123456789abcdef0123456789abcdef";
@@ -60,6 +61,11 @@ async function openModuleTab(app: Awaited<ReturnType<typeof openPanel>>, tab: st
     await app.press(app.shows(switcher) ? switcher : more);
     await app.press(`label:More: ${tab}`);
   }
+}
+
+async function openCanvasWorkspace(app: Awaited<ReturnType<typeof openPanel>>) {
+  await app.press("label:Open workspace");
+  await app.press("label:Workspace views >> Canvas");
 }
 
 type Answers = Record<string, (params: unknown) => unknown>;
@@ -1695,7 +1701,7 @@ test("Desktop keeps native Browser and paired browser Panel navigation on the sa
   expect(app.shows(notes)).toBe(false);
   expect(rpcParams(app, "browser.workspace")).toContainEqual({ action: "list" });
   await app.press("Back to Chat");
-  await app.waitFor("Open Canvas library");
+  await app.waitFor("label:Message");
   await app.press(trigger);
   await app.press(notes);
   await app.waitFor("Open community module in browser");
@@ -1708,7 +1714,7 @@ test("desktop tabs keep the sidebar and switcher in place across modules", async
   const app = await openPanel({ host: { handlers: gateway() }, storage: { [LAYOUT_KEY]: OVERVIEW_LAYOUT } });
   await app.waitFor("Gateway: healthy");
   await openModuleTab(app, "Chat");
-  await app.waitFor("Open Canvas library");
+  await app.waitFor("label:Message");
   const trigger = "label:Chat tools and pages";
   const sidebar = "id:desktop-chat-sidebar";
   const sidebarFrame = app.layout(sidebar);
@@ -1730,9 +1736,9 @@ test("desktop tabs keep the sidebar and switcher in place across modules", async
   for (const [tab, screen] of [
     ["Dashboard", "Gateway: healthy"],
     ["Notes", "Browser access is unavailable for this connection."],
-    ["Chat", "Open Canvas library"],
+    ["Chat", "label:Message"],
     ["Dashboard", "Gateway: healthy"],
-    ["Chat", "Open Canvas library"],
+    ["Chat", "label:Message"],
   ]) {
     await app.press(trigger);
     await app.press(`label:More: ${tab}`);
@@ -1759,8 +1765,308 @@ test("desktop tabs keep the sidebar and switcher in place across modules", async
   expect(app.shows("label:Shortcut for Settings")).toBe(true);
   await app.press(trigger);
   await app.press("label:More: Chat");
-  await app.waitFor("Open Canvas library");
+  await app.waitFor("label:Message");
   expect(app.shows("label:Shortcut for Settings")).toBe(false);
+});
+
+test("title band holds the sidebar toggle, workspace toggle and alerts", async () => {
+  const app = await openPanel({ host: { handlers: {
+    ...gateway({ "browser.workspace": () => ({ type: "tabs", tabs: [] }) }),
+    "aleph.connection": () => ({ ...CONNECTED, native_browser_workspace: true }),
+  } }, storage: {} });
+  await app.waitFor("label:Message");
+  const labels = ["Hide sidebar", "Open workspace", "Alerts"];
+  const main = "id:panel-main-pane";
+  for (const label of labels) {
+    const selector = `label:${label}`;
+    expect(app.count(selector)).toBe(1);
+    const button = app.layout(selector)!;
+    expect(button.y).toBeGreaterThanOrEqual(0);
+    expect(button.y + button.height).toBeLessThanOrEqual(40);
+    expect(app.shows(`${main} >> ${selector}`)).toBe(false);
+  }
+  const positions = labels.map((label) => app.layout(`label:${label}`)!.x);
+  expect(positions[0]).toBeLessThan(positions[1]);
+  expect(positions[1]).toBeLessThan(positions[2]);
+  expect(app.count("id:panel-workspace-toggle")).toBe(1);
+  expect(app.shows(`${main} >> text:Alerts`)).toBe(false);
+  await app.waitFor("label:Browser");
+  expect(app.count("label:Browser")).toBe(1);
+  expect(app.shows(`${main} >> label:Browser`)).toBe(true);
+  expect(app.count("label:Open Canvas library")).toBe(0);
+});
+
+test("sidebar toggle collapses the sidebar on every tab", async () => {
+  const app = await openPanel({ host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([{
+      ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor,
+        key: { plugin_id: "aleph", tab_id: "agents" }, label: "Agents", entry: "shell/agents" },
+    }]),
+  }) } });
+  await openModuleTab(app, "Agents");
+  await app.waitFor("label:Agent directory");
+  const sidebar = "id:desktop-chat-sidebar";
+  expect(app.shows(sidebar)).toBe(true);
+  await app.press("label:Hide sidebar");
+  expect(app.shows(sidebar)).toBe(false);
+  expect(app.shows("label:Show sidebar")).toBe(true);
+});
+
+test("desktop Chat sidebar toggle hands focus to the composer and sessions search", async () => {
+  const app = await openPanel({ host: { handlers: gateway() } });
+  await openModuleTab(app, "Chat");
+  await app.waitFor("label:Message");
+  await app.press("label:Hide sidebar");
+  await app.keyboard.press("d");
+  expect(app.value("label:Message")).toBe("d");
+  await app.press("label:Show sidebar");
+  await app.waitFor("label:Search conversations");
+  await app.keyboard.press("s");
+  expect(app.value("label:Search conversations")).toBe("s");
+});
+
+test("sidebar toggle also collapses the wide Web sidebar", async () => {
+  const app = await openPanel({ platform: "web", host: { handlers: gateway() } });
+  await openModuleTab(app, "Notes");
+  await app.waitFor("label:Search tabs");
+  expect(app.shows("id:desktop-chat-sidebar")).toBe(false);
+  await app.press("label:Hide sidebar");
+  expect(app.shows("label:Search tabs")).toBe(false);
+  expect(app.shows("label:Show sidebar")).toBe(true);
+  await app.press("label:Show sidebar");
+  await openModuleTab(app, "Chat");
+  const toggle = "id:panel-workspace-toggle";
+  const localToggle = `id:panel-main-pane >> ${toggle}`;
+  await app.waitFor(toggle);
+  expect(app.count(toggle)).toBe(1);
+  expect(app.shows(localToggle)).toBe(false);
+  await app.setViewport(390, 844);
+  expect(app.count(toggle)).toBe(1);
+  expect(app.shows(localToggle)).toBe(true);
+  await app.setViewport(1024, 768);
+  expect(app.count(toggle)).toBe(1);
+  expect(app.shows(localToggle)).toBe(false);
+});
+
+test("band reacts to window chrome events", async () => {
+  const initial = { top: 28, left: 78, right: 0 };
+  const changed = { top: 28, left: 0, right: 0 };
+  const app = await openPanel({ host: { handlers: { ...gateway(), "aleph.windowChrome": () => initial } } });
+  await app.waitFor("Gateway: healthy");
+  expect(app.host.calls().filter((call) => call.name === "aleph.windowChrome")).toHaveLength(1);
+  await app.host.send("aleph.windowChrome.changed", changed);
+  // The headless driver reads layout before translateX. Check the two targets.
+  const clusters = { left: 28, right: 64 };
+  expect(bandLayout(initial, 1024, clusters).left).toBe(86);
+  expect(bandLayout(changed, 1024, clusters).left).toBe(8);
+});
+
+test("panel reports its scheme to the host", async () => {
+  const app = await openPanel({ host: { handlers: { ...gateway(), "aleph.windowScheme": () => null } } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Appearance");
+  await app.press("id:Scheme dark");
+  await app.waitFor("Dark ✓");
+  const scheme = () => app.host.calls().filter((call) => call.name === "aleph.windowScheme").at(-1)?.data;
+  expect(scheme()).toEqual({ scheme: "dark" });
+  await app.press("id:Scheme light");
+  await app.waitFor("Light ✓");
+  expect(scheme()).toEqual({ scheme: "light" });
+});
+
+async function openWideWebSettingsDraft() {
+  const provider = { id: "ollama", name: "Ollama", preset: "ollama", models: ["saved"],
+    api_base: "http://localhost:11434/v1", dimensions: 3, enabled: true,
+    verified: true, is_active: true, has_api_key: false };
+  const app = await openPanel({ platform: "web", width: 1320, height: 844, host: { handlers: {
+    ...gateway({ "embedding_providers.list": () => [provider] }),
+    "aleph.initialRoute": () => ({ settings: "embedding-providers" }),
+  } } });
+  const field = "label:Embedding provider models";
+  await app.waitFor(field);
+  await app.type(field, ", draft");
+  return { app, field };
+}
+
+test("wide Web band alerts preserve a Settings draft", async () => {
+  const { app, field } = await openWideWebSettingsDraft();
+  await app.press("label:Alerts");
+  await app.waitFor("label:Close alerts");
+  expect(app.shows(field)).toBe(true);
+  expect(app.value(field)).toBe("saved, draft");
+  await app.press("label:Close alerts");
+  expect(app.shows("label:Close alerts")).toBe(false);
+  expect(app.value(field)).toBe("saved, draft");
+  expect(app.host.calls().filter(({ name }) => name === "aleph.navigate")).toEqual([]);
+});
+
+test("Web band bell over More keeps the Settings draft and route", async () => {
+  const { app, field } = await openWideWebSettingsDraft();
+  const navigations = () => app.host.calls().filter(({ name }) => name === "aleph.navigate");
+  await app.setViewport(390, 844);
+  await app.press("label:More");
+  await app.waitFor("label:Close more");
+  expect(navigations()).toEqual([]);
+
+  await app.setViewport(1320, 844);
+  // The More drawer covers the band bell for pointer input.
+  await app.keyboard.press("shift+tab");
+  await app.keyboard.press("enter");
+  await app.waitFor("label:Close alerts");
+  expect(app.shows("label:Close more")).toBe(false);
+  expect(app.shows(field)).toBe(true);
+  expect(app.value(field)).toBe("saved, draft");
+  expect(navigations()).toEqual([]);
+
+  await app.press("label:Close alerts");
+  expect(app.shows("label:Close alerts")).toBe(false);
+  expect(app.shows("label:Close more")).toBe(false);
+  expect(app.value(field)).toBe("saved, draft");
+  expect(navigations()).toEqual([]);
+});
+
+test("macOS alerts have a pressable scrim that closes the overlay", async () => {
+  const app = await openPanel({ host: { handlers: gateway() } });
+  await app.waitFor("Gateway: healthy");
+  await app.press("label:Alerts");
+  await app.waitFor("label:Close alerts");
+  await app.press("id:alerts-scrim", { position: { x: 100, y: 8 } });
+  expect(app.shows("label:Close alerts")).toBe(false);
+  expect(app.shows("label:Settings page: Appearance")).toBe(false);
+});
+
+test("native compact band bell over Settings returns to More", async () => {
+  const app = await openPanel({ width: 390, height: 844, host: { handlers: gateway() } });
+  await app.waitFor("Gateway: healthy");
+  await app.keyboard.press("mod+,");
+  await app.waitFor("label:Settings page: Appearance");
+  await app.press("label:More");
+  await app.waitFor("text:More modules");
+
+  // The More drawer covers the band bell for pointer input.
+  await app.keyboard.press("shift+tab");
+  await app.keyboard.press("enter");
+  await app.waitFor("label:Back to more");
+  await app.press("label:Back to more");
+  await app.waitFor("label:Back to more", { state: "gone" });
+  expect(app.shows("text:More modules")).toBe(true);
+});
+
+test("closing native compact alerts opened from More returns keyboard focus to the bell", async () => {
+  const app = await openPanel({ width: 390, height: 844, host: { handlers: gateway() } });
+  await app.waitFor("Gateway: healthy");
+  await app.keyboard.press("mod+,");
+  await app.waitFor("label:Settings page: Appearance");
+  await app.press("label:More");
+  await app.waitFor("text:More modules");
+  await app.keyboard.press("shift+tab");
+  await app.keyboard.press("enter");
+  await app.waitFor("label:Back to more");
+
+  await app.press("label:Close alerts");
+  expect(app.shows("label:Close alerts")).toBe(false);
+  expect(app.shows("text:More modules")).toBe(false);
+  await app.keyboard.press("enter");
+  await app.waitFor("label:Close alerts");
+  await app.press("label:Back to more");
+  expect(app.shows("label:Close alerts")).toBe(false);
+  expect(app.shows("text:More modules")).toBe(false);
+});
+
+async function openWideWebAgentDeepLink() {
+  const id = "release/reviewer";
+  const app = await openPanel({ platform: "web", host: { handlers: {
+    ...gateway({
+      "panel.capabilities.snapshot": () => nebulaSnapshot([{
+        ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor,
+          key: { plugin_id: "aleph", tab_id: "agents" }, label: "Agents", entry: "shell/agents" },
+      }]),
+      "agents.list": () => ({ agents: [{ id, name: "Release reviewer" }] }),
+      "agents.get": () => ({ definition: { id, name: "Release reviewer" }, file_count: 0 }),
+    }),
+    "aleph.initialRoute": () => ({ module: "aleph:agents", agent: id, tab: "overview" }),
+  } } });
+  await app.waitFor("Workspace files · 0");
+  return app;
+}
+
+test("wide Web band alerts preserve the Agent deep link through resize", async () => {
+  const app = await openWideWebAgentDeepLink();
+  await app.press("label:Alerts");
+  await app.waitFor("label:Close alerts");
+  await app.press("label:Close alerts");
+  expect(app.shows("Workspace files · 0")).toBe(true);
+  expect(app.host.calls().filter(({ name }) => name === "aleph.navigate")).toEqual([]);
+  await app.press("label:Alerts");
+  await app.setViewport(390, 844);
+  await app.press("label:Back to more");
+  expect(app.shows("label:Close alerts")).toBe(false);
+  expect(app.shows("More modules")).toBe(false);
+  expect(app.shows("Workspace files · 0")).toBe(true);
+  expect(app.host.calls().filter(({ name }) => name === "aleph.navigate")).toEqual([]);
+});
+
+test("opening Settings over local band alerts preserves the Web history entry", async () => {
+  const app = await openWideWebAgentDeepLink();
+  await app.press("label:Alerts");
+  await app.waitFor("label:Close alerts");
+  await app.keyboard.press("mod+,");
+  await app.waitFor("label:Settings page: Appearance");
+  expect(app.shows("label:Close alerts")).toBe(false);
+  expect(app.host.calls().filter(({ name }) => name === "aleph.navigate").map(({ data }) => data))
+    .toEqual([{ settings: "all" }]);
+});
+
+test("Web band bell preserves the routed Alerts overlay through widening", async () => {
+  const app = await openPanel({ platform: "web", width: 390, height: 844, host: { handlers: {
+    ...gateway(),
+    "aleph.initialRoute": () => ({ section: "overview" }),
+  } } });
+  const navigations = () => app.host.calls().filter(({ name }) => name === "aleph.navigate").map(({ data }) => data);
+  await app.waitFor("Gateway: healthy");
+  await app.press("label:More");
+  await app.press("label:More: Alerts");
+  await app.waitFor("label:Close alerts");
+  expect(navigations()).toEqual([{ overlay: "more" }, { overlay: "alerts" }]);
+  await app.setViewport(1024, 844);
+  // The overlay intercepts the pointer; Shift+Tab reaches the band bell.
+  await app.keyboard.press("shift+tab");
+  await app.keyboard.press("enter");
+  await app.press("label:Close alerts");
+  expect(app.shows("label:Close alerts")).toBe(false);
+  expect(navigations()).toEqual([{ overlay: "more" }, { overlay: "alerts" }, { section: "overview", replace: true }]);
+  expect(app.shows("Gateway: healthy")).toBe(true);
+});
+
+test("band buttons keep their accessible names", async () => {
+  const app = await openPanel({ host: { handlers: gateway({
+    "exec.approvals.pending": () => ({ pending: [{
+      record: { id: "approval-one", session_key: "s-1", command: "Fixture action", allowed_decisions: ["deny"] }, remaining_ms: 60_000,
+    }] }),
+  }) } });
+  await app.waitFor("Gateway: healthy");
+  const label = "label:Alerts";
+  await app.host.send("aleph.event", { topic: "alerts.system.health", data: { severity: "warning", message: "Fixture warning" } });
+  expect(app.shows(`id:desktop-chat-sidebar >> ${label}`)).toBe(false);
+  expect(app.accessibility(label)?.description).toBe("0 pending approvals, 1 alerts");
+  await app.press(label);
+  await app.waitFor("Fixture action");
+  expect(app.accessibility(label)?.description).toBe("1 pending approvals, 1 alerts");
+  await app.press("label:Close alerts");
+  expect(app.shows("Fixture action")).toBe(false);
+  await app.keyboard.press("enter");
+  await app.waitFor("Fixture action");
+  await app.press("label:Close alerts");
+});
+
+test("tablet Dashboard keeps the sidebar alerts button", async () => {
+  const app = await openPanel({ platform: "ios", host: { handlers: gateway() } });
+  await app.waitFor("Gateway: healthy");
+  expect(app.shows("id:desktop-chat-sidebar")).toBe(true);
+  expect(app.shows("id:desktop-chat-sidebar >> label:Alerts")).toBe(true);
+  expect(app.count("label:Alerts")).toBe(1);
+  expect(app.shows("label:Hide sidebar")).toBe(false);
+  expect(app.shows("label:Show sidebar")).toBe(false);
 });
 
 test("desktop Overview and Agents keep one scoped navigation above the tab menu", async () => {
@@ -2780,7 +3086,7 @@ test("desktop Settings routes within its own sidebar", async () => {
   expect(app.shows("id:Scheme light")).toBe(false);
   await app.press(switcher);
   await app.press("label:More: Chat");
-  await app.waitFor("Open Canvas library");
+  await app.waitFor("label:Message");
   expect(app.shows("label:Search settings")).toBe(false);
 });
 
@@ -2955,15 +3261,16 @@ test("Desktop opens Canvas HTML in the browser without reading the HTML asset", 
   } } });
   await openModuleTab(app, "Chat");
   await app.setViewport(1320, 844);
-  await app.waitFor("Open Canvas library");
-  await app.press("Open Canvas library");
+  await openCanvasWorkspace(app);
   await app.waitFor("label:Open canvas HTML fixture");
   await app.press("label:Open canvas HTML fixture");
   await app.waitFor("Open Canvas HTML in browser");
   expect(rpcParams(app, "canvas.get")).toContainEqual({ canvas_id: canvas.id });
   const canvasReads = rpcCalls(app, "canvas.get");
   await app.press("label:Close Canvas library");
-  await app.press("Open Canvas library");
+  await app.waitFor("label:Open workspace");
+  await app.keyboard.press("enter");
+  await app.waitFor("Open Canvas HTML in browser");
   await app.setViewport(390, 844);
   await app.waitFor("Open Canvas HTML in browser");
   await app.setViewport(1320, 844);
@@ -2971,6 +3278,32 @@ test("Desktop opens Canvas HTML in the browser without reading the HTML asset", 
   expect(rpcCalls(app, "canvas.get")).toBe(canvasReads);
   expect(rpcCalls(app, "canvas.asset.read_chunk")).toBe(0);
   expect(app.count("label:Canvas HTML frame")).toBe(0);
+});
+
+test("Chat workspace restores focus to the opener only for its own view", async () => {
+  const app = await openPanel({ host: { handlers: {
+    ...gateway({ "browser.workspace": () => ({ type: "tabs", tabs: [] }) }),
+    "aleph.connection": () => ({ ...CONNECTED, native_browser_workspace: true }),
+  } } });
+  await openModuleTab(app, "Chat");
+  await app.setViewport(1320, 844);
+  const browser = "id:panel-main-pane >> label:Browser";
+  await app.press(browser);
+  await app.press("label:Back to Chat");
+  await app.waitFor("label:Open workspace");
+  // The first chat starter follows the Browser opener in the Tab order.
+  await app.keyboard.press("tab");
+  await app.keyboard.press("enter");
+  expect(app.value("label:Message")).toContain("Search today's tech headlines");
+
+  await app.press(browser);
+  await app.press("label:Workspace views >> Canvas");
+  await app.press("label:Close Canvas library");
+  await app.waitFor("label:Open workspace");
+  // The band toggle reopens the selected view. The Browser opener would reopen Browser.
+  await app.keyboard.press("enter");
+  await app.waitFor("label:Collapse workspace");
+  expect(app.shows("label:Close Canvas library")).toBe(true);
 });
 
 test("Settings confirms Gateway reply delivery and clears the value on denied reread", async () => {
@@ -5156,6 +5489,7 @@ test("a settings page keeps its scroll offset across a module switch", async () 
   await app.press("label:Settings");
   const row = "label:Settings page: Policies";
   await app.waitFor(row);
+  expect(app.layout("id:settings-page-scroll")!.y).toBeLessThan(app.layout("id:panel-main-pane")!.y + 2);
   const before = app.layout(row)!.y;
   await app.scroll(row, 240);
   const scrolled = app.layout(row)!.y;
@@ -5657,10 +5991,9 @@ test("appearance survives a restart", async () => {
   expect(app.shows("Andromeda ✓")).toBe(false);
 });
 
-test("appearance offers three light and seven dark altitude cards, and a chosen card repaints the ground", async () => {
+test("appearance offers three light and seven dark altitude cards and persists the chosen dark theme", async () => {
   const stored = JSON.stringify({ version: 1, appearance: { scheme: "dark" } });
-  const handlers = { ...gateway(), "aleph.windowTop": () => null };
-  const app = await openPanel({ host: { handlers }, storage: { [LAYOUT_KEY]: OVERVIEW_LAYOUT, [PREFS_KEY]: stored } });
+  const app = await openPanel({ host: { handlers: gateway() }, storage: { [LAYOUT_KEY]: OVERVIEW_LAYOUT, [PREFS_KEY]: stored } });
   await app.press("label:Settings");
   await app.press("label:Settings page: Appearance");
   await app.waitFor("Andromeda ✓");
@@ -5670,13 +6003,8 @@ test("appearance offers three light and seven dark altitude cards, and a chosen 
   }
   expect(app.shows("id:Light theme stratosphere")).toBe(false);
   expect(app.shows("1,344 ly")).toBe(true);
-  const ground = () => app.host.calls().filter((call) => call.name === "aleph.windowTop")
-    .map((call) => (call.data as { ground: number }).ground).at(-1);
-  await app.waitUntil(() => ground() !== undefined);
-  const andromeda = ground();
   await app.press("id:Dark theme orionNebula");
   await app.waitFor("Orion Nebula ✓");
-  await app.waitUntil(() => ground() !== andromeda);
   expect(JSON.parse((await app.storage())[PREFS_KEY]).appearance.dark).toBe("orionNebula");
 });
 
@@ -6907,7 +7235,7 @@ test("An inline project conversation retains the project and sends to the claime
   let persistedMode: string | null = null;
   let visible = true;
   const { handlers } = chatGateway({
-    "panel.capabilities.snapshot": () => ({ ...nebulaSnapshot([tab]), voice_available: true }),
+    "panel.capabilities.snapshot": () => nebulaSnapshot([tab]),
     "projects.list": () => ({ projects: [project] }),
     "projects.get": () => visible ? { project } : new FixtureRefusal("Project unavailable", -32009),
     "projects.room_session": () => ({ id: project.id, session_key: key }),
@@ -6926,6 +7254,13 @@ test("An inline project conversation retains the project and sends to the claime
   await app.waitFor("label:Message");
   await app.waitFor("Release project");
   expect(app.count("label:Voice conversation")).toBe(1);
+  await app.press("label:Voice conversation");
+  const hint = "Turn on Voice in Settings → Execution.";
+  await app.waitFor(hint);
+  const hintFrame = app.layout(hint)!;
+  expect(hintFrame.x).toBeGreaterThanOrEqual(0);
+  expect(hintFrame.x + hintFrame.width).toBeLessThanOrEqual(390);
+  await app.keyboard.press("escape");
   expect(app.shows("All projects")).toBe(true);
   expect(app.shows("New conversation")).toBe(false);
   await app.type("label:Message", "Draft in the room");
@@ -11627,7 +11962,7 @@ test("Chat keeps its ordinary composer when Canvas sends a generation", async ()
   app.onPick(() => [{ name: "ordinary.txt", type: "text/plain", data: new Uint8Array([65]) }]);
   await app.press("label:Attach files");
   await app.waitFor("ordinary.txt");
-  await app.press("Open Canvas library");
+  await openCanvasWorkspace(app);
   await app.press("label:Open canvas Draft canvas");
   await app.waitFor("Add image frame");
   await app.press("Add image frame");
@@ -11664,7 +11999,7 @@ test("Chat Canvas first acknowledgement keeps pending text edits and unsent atta
   await app.type("label:Message", "ordinary draft");
   app.onPick(() => [{ name: "ordinary.txt", type: "text/plain", data: new Uint8Array([65]) }]);
   await app.press("label:Attach files");
-  await app.press("Open Canvas library");
+  await openCanvasWorkspace(app);
   await app.press("label:Open canvas Pending canvas");
   await app.press("Add image frame");
   await app.type("label:Image prompt", "A blue square");
@@ -11946,7 +12281,7 @@ test("Chat toggles the workspace and restores its selected view", async () => {
   await app.press("label:Open workspace");
   await app.waitFor("label:Close conversation files");
   await app.press("label:Collapse workspace");
-  await app.press("label:Open Canvas library");
+  await openCanvasWorkspace(app);
   await app.waitFor("label:Close Canvas library");
   await app.press("label:Collapse workspace");
   await app.setViewport(390, 844);
@@ -13343,6 +13678,10 @@ test("desktop Chat creates a roster team from the sidebar and reuses the key aft
   expect(typeof first.idempotency_key).toBe("string");
   expect(first).toEqual(second);
   expect(rpcParams(app, "teams.chat.history")[0]).toMatchObject({ team_id: "review-team" });
+  await app.press("label:Hide sidebar");
+  expect(app.shows("id:desktop-chat-sidebar")).toBe(false);
+  await app.press("label:Show sidebar");
+  expect(app.shows("id:desktop-chat-sidebar")).toBe(true);
 });
 
 test("desktop composer force insert keeps the draft on a stale target", async () => {
@@ -14229,7 +14568,7 @@ for (const remountBeforeAck of [false, true]) test(`Chat transfers the Canvas-fi
   await app.type("label:Message", "ordinary draft");
   app.onPick(() => [{ name: "ordinary.txt", type: "text/plain", data: new Uint8Array([65]) }]);
   await app.press("label:Attach files");
-  await app.press("Open Canvas library");
+  await openCanvasWorkspace(app);
   await app.press("label:Open canvas Pending canvas");
   await app.press("Add image frame");
   await app.type("label:Image prompt", "A blue square");

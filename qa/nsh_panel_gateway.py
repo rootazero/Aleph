@@ -1,6 +1,8 @@
 """Own an isolated production Gateway and deterministic model endpoint for QA."""
+import base64
 from contextlib import contextmanager
 import hashlib
+from html.parser import HTMLParser
 import json
 import os
 from pathlib import Path
@@ -34,6 +36,62 @@ def panel_asset_names(index):
     return "index.html", wasm, code
 
 
+def panel_entry_digest(raw, csp_headers):
+    """Hash the served entry with its one CSP-bound boot nonce normalised."""
+    # Old receipts stored a single header string.
+    if isinstance(csp_headers, str):
+        csp_headers = [csp_headers]
+    if not isinstance(csp_headers, list) or not all(isinstance(header, str) for header in csp_headers):
+        raise ValueError("panel_asset_entry_csp_invalid")
+
+    class NonceTags(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.nonces = []
+
+        def handle_starttag(self, tag, attrs):
+            for name, value in attrs:
+                if name == "nonce":
+                    self.nonces.append((tag, "data-aleph-nsh-boot" in dict(attrs), value, self.get_starttag_text()))
+
+    parser = NonceTags()
+    parser.feed(raw.decode("utf-8"))
+    parser.close()
+    if not parser.nonces:
+        return hashlib.sha256(raw).hexdigest(), None
+    if len(parser.nonces) != 1:
+        raise ValueError("panel_asset_entry_nonce_invalid")
+    tag, boot, nonce, source = parser.nonces[0]
+    if (tag != "script" or not boot or not nonce or not re.fullmatch(r"[A-Za-z0-9+/]{32}", nonce)
+            or len(base64.b64decode(nonce, validate=True)) != 24):
+        raise ValueError("panel_asset_entry_nonce_invalid")
+    token = f"'nonce-{nonce}'"
+    nonce_bound = False
+    for policy in ",".join(csp_headers).split(","):
+        directives = {}
+        for directive in policy.split(";"):
+            fields = re.findall(r"[^ \t\r\n\f]+", directive)
+            if fields:
+                # CSP uses the first occurrence of a directive in each policy.
+                directives.setdefault(fields[0].lower(), fields[1:])
+        script_sources = directives.get("script-src", directives.get("default-src"))
+        if script_sources is None:
+            continue
+        if token not in script_sources:
+            raise ValueError("panel_asset_entry_nonce_csp_mismatch")
+        nonce_bound = True
+    if not nonce_bound:
+        raise ValueError("panel_asset_entry_nonce_csp_mismatch")
+    attributes = re.finditer(r'''\s+([^\s=/>]+)(?:\s*=\s*("[^"]*"|'[^']*'|[^\s>]+))?''', source)
+    match = next((item for item in attributes if item[1].lower() == "nonce"), None)
+    if not match or match[2] != f'"{nonce}"' or raw.count(source.encode()) != 1:
+        raise ValueError("panel_asset_entry_nonce_invalid")
+    start, end = match.span(2)
+    canonical_tag = source[:start + 1] + "ALEPH_QA_NONCE" + source[end - 1:]
+    canonical = raw.replace(source.encode(), canonical_tag.encode(), 1)
+    return hashlib.sha256(canonical).hexdigest(), nonce
+
+
 def capture_panel_assets(url, output=None, *, open_url=urlopen):
     """Capture the canonical NSH entry, engine, and app code as served."""
     base = urljoin(url, "/v1/panel/")
@@ -52,8 +110,11 @@ def capture_panel_assets(url, output=None, *, open_url=urlopen):
         index = response.read(1048577)
         if len(index) > 1048576:
             raise ValueError("panel_asset_index_too_large")
+        csp_headers = response.headers.get_all("Content-Security-Policy", [])
     entry, *resources = panel_asset_names(index)
-    assets = {entry: {"sha256": hashlib.sha256(index).hexdigest(), "bytes": len(index)}}
+    sha256, nonce = panel_entry_digest(index, csp_headers)
+    assets = {entry: {"sha256": sha256, "bytes": len(index), "raw_sha256": hashlib.sha256(index).hexdigest(),
+                     "nonce": nonce, "csp": csp_headers}}
     if output is not None:
         (output / entry).write_bytes(index)
         assets[entry]["capture"] = str(output / entry)
@@ -79,13 +140,20 @@ def capture_panel_assets(url, output=None, *, open_url=urlopen):
 
 
 def panel_assets_unchanged(url, before):
-    after = capture_panel_assets(url)
-    return after == {name: {key: value for key, value in item.items() if key != "capture"}
-                     for name, item in before.items()}
+    def comparable(assets):
+        return {name: {key: value for key, value in item.items() if key not in {"capture", "raw_sha256", "nonce", "csp"}}
+                for name, item in assets.items()}
+
+    return comparable(capture_panel_assets(url)) == comparable(before)
 
 
-def panel_fixture_config(port, provider_port, *, mid_turn_steering=True, ping_interval_secs=None):
+def panel_fixture_config(port, provider_port, *, mid_turn_steering=True, ping_interval_secs=None, panel_web_dir=None):
     ping_interval = "" if ping_interval_secs is None else f"ping_interval_secs = {ping_interval_secs}\n"
+    panel_dir = ""
+    if panel_web_dir is not None:
+        # JSON escapes C0 controls, but TOML basic strings also require escaping DEL.
+        quoted_dir = json.dumps(str(panel_web_dir), ensure_ascii=False).replace("\x7f", r"\u007F")
+        panel_dir = f"panel_web_dir = {quoted_dir}\n"
     return f'''[execution]
 mid_turn_steering = {str(mid_turn_steering).lower()}
 [general]
@@ -101,7 +169,7 @@ timeout_seconds = 30
 [gateway]
 host = "127.0.0.1"
 port = {port}
-{ping_interval}[agents]
+{ping_interval}{panel_dir}[agents]
 [[agents.list]]
 id = "main"
 default = true
@@ -131,26 +199,28 @@ enabled = false
 
 
 @contextmanager
-def isolated_gateway(binary, output, *, mid_turn_steering=True):
+def isolated_gateway(binary, output, *, mid_turn_steering=True, fixture=None, panel_web_dir=None):
     from nsh_panel_launcher import file_sha256
 
     output.mkdir(parents=True, exist_ok=True)
     children = []
     streams = []
     record = {"status": "STARTING", "children": []}
-    fixture = tempfile.TemporaryDirectory(prefix="p9-gateway-", dir="/tmp")
-    with fixture as directory:
+    temporary = tempfile.TemporaryDirectory(prefix="p9-gateway-", dir="/tmp")
+    with temporary as directory:
         root = Path(directory)
         home, aleph = root / "home", root / "aleph"
         home.mkdir()
         aleph.mkdir()
+        env = os.environ | {"HOME": str(home), "ALEPH_HOME": str(aleph), "TMPDIR": str(root)}
         port, provider_port = free_port(), free_port()
         while provider_port == port:
             provider_port = free_port()
         if 18790 in (port, provider_port):
             raise RuntimeError("fixture_must_not_use_default_gateway_port")
         (aleph / "config.toml").write_text(
-            panel_fixture_config(port, provider_port, mid_turn_steering=mid_turn_steering)
+            panel_fixture_config(port, provider_port, mid_turn_steering=mid_turn_steering, panel_web_dir=panel_web_dir),
+            encoding="utf-8",
         )
         try:
             commands = [
@@ -160,7 +230,7 @@ def isolated_gateway(binary, output, *, mid_turn_steering=True):
             for name, argv in zip(["model", "gateway"], commands):
                 stream = (output / f"{name}.log").open("wb")
                 streams.append(stream)
-                child = subprocess.Popen(argv, cwd=root, env=os.environ | {"HOME": str(home), "ALEPH_HOME": str(aleph), "TMPDIR": str(root)}, stdout=stream, stderr=subprocess.STDOUT, start_new_session=True)
+                child = subprocess.Popen(argv, cwd=root, env=env, stdout=stream, stderr=subprocess.STDOUT, start_new_session=True)
                 children.append(child)
                 record["children"].append({"name": name, "argv": argv, "pid": child.pid, "cwd": str(root)})
             deadline = time.monotonic() + 90
@@ -179,6 +249,8 @@ def isolated_gateway(binary, output, *, mid_turn_steering=True):
             receipt = output / "gateway.json"
             receipt.write_text(json.dumps(gateway, indent=2) + "\n")
             record["status"] = "READY"
+            if fixture is not None:
+                fixture.update(root=root, env=env.copy())
             yield receipt
         finally:
             primary_error = sys.exc_info()[0] is not None
@@ -207,7 +279,7 @@ def isolated_gateway(binary, output, *, mid_turn_steering=True):
                 metadata.update(exit_code=child.returncode, forced=forced)
             for stream in streams:
                 stream.close()
-            fixture.cleanup()
+            temporary.cleanup()
             record["fixture_removed"] = not root.exists()
             (output / "gateway-cleanup.json").write_text(json.dumps(record, indent=2) + "\n")
             if not primary_error and record.get("status") == "READY" and not record.get("panel_assets_unchanged"):

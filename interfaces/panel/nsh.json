@@ -13,7 +13,7 @@
       "aleph.artifactSaveBinding", "aleph.autostart.status", "aleph.autostart.set",
       "aleph.rpc", "aleph.pair", "aleph.connect", "aleph.disconnect", "aleph.connection", "aleph.initialRoute", "aleph.navigate", "aleph.fontScale",
       "aleph.layout.read", "aleph.layout.write", "aleph.localRestartStatus", "aleph.localRestart",
-      "aleph.legacyBrowserPrefs", "aleph.appSurface", "aleph.canvasFrameOrigin", "aleph.windowTop",
+      "aleph.legacyBrowserPrefs", "aleph.appSurface", "aleph.canvasFrameOrigin", "aleph.windowChrome", "aleph.windowScheme",
       "aleph.viewer.begin", "aleph.viewer.request", "aleph.viewer.stream",
       "aleph.viewer.authenticated", "aleph.viewer.stop",
       "aleph.downloadArtifact",

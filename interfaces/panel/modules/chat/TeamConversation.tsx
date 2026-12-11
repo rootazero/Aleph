@@ -3,7 +3,7 @@ import { HOST_UNAVAILABLE, RpcError, type PanelSdk } from "../../shell/sdk";
 import { newIdempotencyKey } from "../chatIdempotency";
 import { Teams } from "../Teams";
 import { mostSalientTask, taskStatusLabel, type TeamTask } from "../teamTasks";
-import { PanelAction, PanelEmpty, PanelFloat, PanelInput, PanelStatus, PanelTabs } from "../../ui";
+import { claimBandWorkspace, PanelAction, PanelEmpty, PanelFloat, PanelInput, PanelStatus, PanelTabs, touchLayout } from "../../ui";
 import { WorkspacePane, WorkspaceToggle } from "../../shell/WorkspacePane";
 import { TeamDeliverables } from "./TeamDeliverables";
 
@@ -288,8 +288,28 @@ export function TeamConversationView(props: {
     }
   }
 
+  const workspaceOpen = () => workspace() !== null;
+  const workspaceOpenLabel = () => props.chinese() ? "团队任务" : "Team tasks";
+  const workspaceCloseLabel = () => props.chinese() ? "收起团队任务" : "Collapse team tasks";
+  const workspaceButtonRef = (node: ViewRef) => { workspaceButton = node; };
+  const toggleWorkspace = () => {
+    if (workspace()) closeWorkspace();
+    else workspace.set("tasks");
+  };
+  effect(() => {
+    if (touchLayout()) return;
+    claimBandWorkspace({
+      open: workspaceOpen,
+      unread: () => 0,
+      toggle: toggleWorkspace,
+      buttonRef: workspaceButtonRef,
+      openLabel: workspaceOpenLabel(),
+      closeLabel: workspaceCloseLabel(),
+    });
+  });
+
   return (
-    <WorkspacePane open={workspace() !== null} preferredWidth={props.preferredWorkspaceWidth} onCommitWidth={props.onWorkspaceWidth}
+    <WorkspacePane open={workspaceOpen()} preferredWidth={props.preferredWorkspaceWidth} onCommitWidth={props.onWorkspaceWidth}
       title={props.chinese() ? "团队工作区" : "Team workspace"}
       closeLabel={workspace() === "deliverables"
         ? (props.chinese() ? "关闭团队交付物" : "Close team deliverables")
@@ -298,14 +318,10 @@ export function TeamConversationView(props: {
     <View class="flex-1 min-w-0 gap-2 p-4">
       <View class="flex-row items-center justify-between gap-2">
         <Text class="text-foreground font-medium">{props.team().name}</Text>
-        <WorkspaceToggle buttonRef={(node) => { workspaceButton = node; }} open={workspace() !== null} chinese={props.chinese()}
-          text={props.chinese() ? "团队任务" : "Team tasks"}
-          openLabel={props.chinese() ? "团队任务" : "Team tasks"}
-          closeLabel={props.chinese() ? "收起团队任务" : "Collapse team tasks"}
-          onPress={() => {
-            if (workspace()) closeWorkspace();
-            else workspace.set("tasks");
-          }} />
+        <If when={touchLayout()}>
+          <WorkspaceToggle buttonRef={workspaceButtonRef} open={workspaceOpen()} chinese={props.chinese()}
+            text={workspaceOpenLabel()} openLabel={workspaceOpenLabel()} closeLabel={workspaceCloseLabel()} onPress={toggleWorkspace} />
+        </If>
         <PanelAction disabled={pending()} onPress={props.close} label="Back to conversation" />
       </View>
       <If when={notice()}>{(text) => <PanelStatus message={text()} />}</If>
