@@ -1,6 +1,45 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { beginDrag, clipEdge, drawSegment, drawSlots, endDrag, fitCamera, focusCamera, moveDrag, panBy, pickOnRelease, pickedNode, projectScene, relationBudget, suppressPick, zoomAt } from "./nebulaViewport.ts";
+import { beginDrag, clipEdge, createViewportFrame, drawEdges, drawSlots, endDrag, fitCamera, focusCamera, moveDrag, panBy, pickOnRelease, pickedNode, projectScene, relationBudget, suppressPick, zoomAt } from "./nebulaViewport.ts";
+
+test("stationary redraws reuse projected points and clipped edge groups", () => {
+  let edgeReads = 0;
+  const scene = { points: [[-30, 0, 0], [30, 0, 0]], edges: [{ get from() { edgeReads++; return 0; }, to: 1, kind: "refers" }] };
+  const camera = { x: 100, y: 80, yaw: 0, pitch: 0, scale: 1 };
+  const frame = createViewportFrame();
+  const initial = frame(scene, camera, 200, 160, -1, 1);
+  assert.equal(initial.order.length, 2);
+  assert.ok(edgeReads > 0);
+  edgeReads = 0;
+  for (let phase = 0; phase < 24; phase++) assert.equal(frame(scene, camera, 200, 160, -1, 1), initial);
+  assert.equal(edgeReads, 0);
+  const focused = frame(scene, camera, 200, 160, 1, 1);
+  assert.equal(focused.points, initial.points);
+  assert.notEqual(focused.edges, initial.edges);
+  assert.notEqual(frame(scene, camera, 180, 160, 1, 1), focused);
+  assert.notEqual(frame(scene, panBy(camera, 15, 0), 200, 160, 1, 1).points, initial.points);
+});
+
+test("edge groups batch background curves and draw arrows at visible directed destinations", () => {
+  const scene = { points: [[-30, 0, 0], [30, 0, 0], [15, 25, 0], [200, 0, 0]], edges: [
+    { from: 0, to: 1, kind: "refers" }, { from: 1, to: 2, kind: "related_similarity" },
+    { from: 1, to: 3, kind: "refers" }, { from: 0, to: 2, kind: "refers" },
+  ] };
+  const camera = { x: 100, y: 80, yaw: 0, pitch: 0, scale: 1 };
+  const frame = createViewportFrame();
+  const calls = [];
+  const pen = { beginPath() {}, moveTo() {}, quadraticCurveTo() { calls.push("curve"); },
+    lineTo() { calls.push("arrow"); }, stroke() { calls.push(this.strokeStyle); } };
+  drawEdges(pen, frame(scene, camera, 200, 160, -1, 4).edges);
+  assert.equal(calls.filter((call) => call === "curve").length, 4);
+  assert.equal(calls.filter((call) => call.startsWith("#")).length, 2);
+  assert.equal(calls.filter((call) => call === "arrow").length, 0);
+  calls.length = 0;
+  drawEdges(pen, frame(scene, camera, 200, 160, 1, 4).edges);
+  assert.equal(calls.filter((call) => call === "arrow").length, 2);
+  assert.ok(calls.includes("#7dd3fc"));
+  assert.ok(calls.includes("#d8b4fe"));
+});
 
 test("perspective projects nearer points larger and preserves depth picking", () => {
   const camera = fitCamera([[0, 0, 0], [10, 0, 20], [10, 0, -20]], 500, 300);
@@ -46,51 +85,7 @@ test("focus fits one-hop links outside the drawn edge budget", () => {
   assert.ok(focusCamera({ points: [[5, 6, 7]], edges: [] }, 0, 64, 180, camera));
 });
 
-test("curved drawSegment keeps clipped endpoints and existing relationship styling", () => {
-  const drawn = [];
-  const pen = {
-    beginPath: () => {}, moveTo: (...point) => drawn.push(["move", ...point]),
-    lineTo: (...point) => drawn.push(["line", ...point]),
-    quadraticCurveTo: (...point) => drawn.push(["curve", ...point]), stroke: () => {},
-  };
-  drawSegment(pen, [12, 50], [88, 50], "related_similarity", true, false, [50, 40]);
-  assert.ok(Math.abs(40 - 50) <= Math.hypot(88 - 12, 50 - 50) * 0.16);
-  assert.deepEqual(drawn, [["move", 12, 50], ["curve", 50, 40, 88, 50]]);
-  assert.equal(pen.strokeStyle, "#d8b4fe");
-
-  drawn.length = 0;
-  drawSegment(pen, [12, 50], [88, 50], "refers", true, false, [50, 40]);
-  const curve = drawn.find((call) => call[0] === "curve");
-  const arrowTip = drawn.filter((call) => call[0] === "line")[0];
-  assert.ok(curve && arrowTip);
-  assert.deepEqual(drawn[0], ["move", 12, 50]);
-  assert.deepEqual(curve.slice(3), arrowTip.slice(1));
-  assert.equal(pen.strokeStyle, "#7dd3fc");
-
-  drawn.length = 0;
-  drawSegment(pen, [12, 50], [88, 50], "refers", true);
-  const straightShaftTip = drawn.filter((call) => call[0] === "line")[0];
-  const straightArrowTip = drawn.filter((call) => call[0] === "line")[1];
-  assert.deepEqual(straightShaftTip.slice(1), straightArrowTip.slice(1));
-
-  drawn.length = 0;
-  drawSegment(pen, [10, 10], [16, 10], "refers", false, false, [13, 10.8]);
-  assert.deepEqual(drawn, [["move", 10, 10], ["curve", 13, 10.8, 16, 10]]);
-
-  drawn.length = 0;
-  drawSegment(pen, [10, 10], [10, 10], "refers", false, false, [12, 10]);
-  assert.deepEqual(drawn, [["move", 10, 10], ["curve", 12, 10, 10, 10]]);
-
-  drawn.length = 0;
-  drawSegment(pen, [12, 10], [32, 10], "refers", false, false, [32, 10]);
-  assert.deepEqual(drawn, [["move", 12, 10], ["curve", 32, 10, 32, 10]]);
-
-  drawn.length = 0;
-  drawSegment(pen, [10, 10], [15, 10], "refers", false, false, [12.5, 10]);
-  assert.deepEqual(drawn, []);
-});
-
- test("picking returns the foreground node after orbit", () => {
+test("picking returns the foreground node after orbit", () => {
   const camera = { yaw: Math.PI / 2, pitch: 0, scale: 1, x: 100, y: 80 };
   const projected = projectScene([[30, 0, 0], [-30, 0, 0]], camera);
   assert.equal(pickedNode(projected, 100, 80, 200, 160), 1);
@@ -138,24 +133,6 @@ test("reciprocal incident rows take the drawing budget before background rows", 
   assert.deepEqual(drawSlots(edges, 4, 3), [edges[0], edges[3], edges[4]]);
 });
 
-test("similarity is drawn without an arrow and with a distinct color", () => {
-  const drawn = [];
-  const pen = {
-    beginPath: () => {},
-    moveTo: () => {},
-    lineTo: (...point) => drawn.push(point),
-    stroke: () => {},
-  };
-  const positions = [[10, 10], [100, 10]];
-  drawSegment(pen, positions[0], positions[1], "related_similarity", true);
-  assert.deepEqual(drawn, [[100, 10]]);
-  const similarityColor = pen.strokeStyle;
-  drawn.length = 0;
-  drawSegment(pen, positions[0], positions[1], "refers", true);
-  assert.equal(drawn.length, 3);
-  assert.notEqual(pen.strokeStyle, similarityColor);
-});
-
 test("inverse projection preserves the pointer anchor through zoom", () => {
   const before = { scale: 2, x: -40, y: 30 };
   const anchor = [121, 88];
@@ -187,13 +164,6 @@ test("drag release never picks even when it ends over a node", () => {
   assert.equal(pickedNode(nodes, ...release.point), 0);
   assert.equal(pickOnRelease(drag, nodes, ...release.point), null);
   assert.equal(endDrag(beginDrag(10, 10), 12, 11).dragged, false);
-});
-
-test("drawSegment renders clipped endpoints instead of stale graph indices", () => {
-  const drawn = [];
-  const pen = { beginPath: () => {}, moveTo: (...point) => drawn.push(point), lineTo: (...point) => drawn.push(point), stroke: () => {} };
-  drawSegment(pen, [12, 50], [88, 50], null, false);
-  assert.deepEqual(drawn[0], [12, 52]);
 });
 
 test("picking uses the projected positions at every supported zoom", () => {

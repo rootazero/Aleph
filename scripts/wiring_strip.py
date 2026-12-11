@@ -375,7 +375,44 @@ def _skip_item(text: str, start: int) -> int:
     return n
 
 
-def strip_tests(text: str) -> str:
+def strip_noncode(text: str) -> str:
+    """Blank Rust comments and literals while keeping source positions."""
+    markers = re.compile(r'''//|/\*|\b(?:b|c)?r#*"|["']''')
+    parts: list[str] = []
+    pos = 0
+    while match := markers.search(text, pos):
+        start = match.start()
+        token = match.group()
+        parts.append(text[pos:start])
+        if token == "//":
+            end = text.find("\n", start)
+            if end == -1:
+                end = len(text)
+        elif token == "/*":
+            end = match.end()
+            depth = 1
+            while depth and (boundary := _BLOCK_COMMENT_BOUNDARY.search(text, end)):
+                depth += 1 if boundary.group() == "/*" else -1
+                end = boundary.end()
+            if depth:
+                end = len(text)
+        else:
+            literal = start if token[0] not in "bc" else start + 1
+            end = _skip_string(text, literal)
+            if token == "'" and end == start + 1:
+                parts.append(token)
+                pos = end
+                continue
+        parts.append(re.sub(r"[^\r\n]", " ", text[start:end]))
+        pos = end
+    parts.append(text[pos:])
+    return "".join(parts)
+
+
+_BLOCK_COMMENT_BOUNDARY = re.compile(r"/\*|\*/")
+
+
+def strip_tests(text: str, *, preserve_lines: bool = False) -> str:
     """`text` with every item a PRODUCTION build would not compile removed.
 
     An item is dropped when its `cfg` predicate cannot hold in a production
@@ -397,3 +434,5 @@ def strip_tests(text: str) -> str:
             pos = m.end()
             continue
         pos = _skip_item(text, m.end())
+        if preserve_lines:
+            out.append(re.sub(r"[^\r\n]", " ", text[m.start():pos]))

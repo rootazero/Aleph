@@ -143,7 +143,7 @@ def check_cuts_and_live_wires():
     if "pub fn all(" in filter_rs or "EventType::All" in filter_rs:
         bad("event/cut", "EventFilter::all and wildcard matching must stay removed")
 
-    store = read("src/agents/swarm/tasks/store/mod.rs")
+    store = read("src/tasks/coordination/store/mod.rs")
     notifier = read("src/teams/notifier.rs")
     if "previous_status" not in types or "previous_status" not in store:
         bad("event/live", "TeamTaskUpdated must carry the pre-update status")

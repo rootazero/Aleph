@@ -298,17 +298,22 @@ pub struct CoordTaskUpdate {
     pub status: Option<CoordTaskStatus>,
     pub owner: Option<AgentId>,
     pub result: Option<String>,
-    /// Full replacement value for the task's metadata. The store writes this
-    /// verbatim (`metadata = ?`), so internal callers that own the whole
-    /// object (dispatcher retry stamps, claim pipelines) pass a value they
-    /// built from a fresh read. **Boundary callers** (the `task_update` tool,
-    /// the `teams.update_task` RPC) receive arbitrary partial patches from an
-    /// LLM/panel and must merge via [`merge_metadata_patch`] first — writing a
-    /// patch here directly wipes the dispatcher control keys (`managed_by`,
-    /// `max_retries`, `timeout_secs`, review/retry markers) and silently
-    /// drops the task out of scheduling.
-    pub metadata: Option<serde_json::Value>,
+    pub metadata: Option<TaskMetadataUpdate>,
 }
+
+pub const MANAGED_BY_KEY: &str = "managed_by";
+pub const MANAGED_BY_DISPATCHER: &str = "dispatcher";
+
+pub(crate) fn managed_by_dispatcher(metadata: &serde_json::Value) -> bool {
+    metadata
+        .get(MANAGED_BY_KEY)
+        .and_then(serde_json::Value::as_str)
+        == Some(MANAGED_BY_DISPATCHER)
+}
+
+/// Shallow patch applied to the current stored metadata in a write transaction.
+#[derive(Debug, Clone)]
+pub struct TaskMetadataUpdate(pub serde_json::Value);
 
 /// Shallow JSON merge-patch (RFC 7386 semantics, one level deep) for task
 /// metadata: `patch`'s top-level keys are laid over a clone of `existing`;
@@ -754,6 +759,27 @@ pub trait CoordTaskStore: Send + Sync {
         id: &str,
         update: CoordTaskUpdate,
     ) -> crate::error::Result<CoordTask>;
+    /// Apply a caller edit without transferring ownership of dispatcher work.
+    async fn edit_task(&self, id: &str, update: CoordTaskUpdate)
+        -> crate::error::Result<CoordTask>;
+
+    /// Update a task only while its status and claim still match the observed task.
+    async fn update_task_if_current(
+        &self,
+        observed: &CoordTask,
+        update: CoordTaskUpdate,
+    ) -> crate::error::Result<Option<CoordTask>>;
+
+    /// Update the observed task and release its claim in the same transaction.
+    async fn complete_claim(
+        &self,
+        observed: &CoordTask,
+        update: CoordTaskUpdate,
+    ) -> crate::error::Result<Option<CoordTask>>;
+
+    /// Reset the observed task and release its old claim in one write.
+    async fn retry_task(&self, observed: &CoordTask) -> crate::error::Result<Option<CoordTask>>;
+
     /// Apply a manual transition to the current stored task.
     async fn control_task(
         &self,

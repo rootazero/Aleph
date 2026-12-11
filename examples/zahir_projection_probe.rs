@@ -1,7 +1,7 @@
 //! Measure discovery and initial scoped delivery through the production APIs.
 
-use alephcore::capability::descriptor::CapabilityFacet;
-use alephcore::capability::facade::{Scope, Zahir};
+use alephcore::capability::descriptor::{CapabilityFacet, CapabilityId};
+use alephcore::capability::facade::{Reference, Scope, Zahir};
 use alephcore::capability::ownership::{OwnershipTree, VisibilityScope};
 use alephcore::capability::projection_host::{ProjectionEvent, ProjectionHost};
 use alephcore::capability::zahir_facade::ZahirFacade;
@@ -13,6 +13,7 @@ use alephcore::tools::handlers::ToolHandler;
 use alephcore::tools::{ToolDefinition, ToolError, ToolHandlerRegistry, ToolSource};
 use async_trait::async_trait;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{hint::black_box, sync::Arc, time::Instant};
 
 const WARMUP: usize = 15;
@@ -70,6 +71,81 @@ fn registry(count: usize, schema: &Value) -> ToolHandlerRegistry {
     registry
 }
 
+fn report(
+    path: &str,
+    count: usize,
+    schema: &str,
+    scope: &str,
+    results: usize,
+    mut samples: Vec<u128>,
+) {
+    assert_eq!(samples.len(), SAMPLES);
+    samples.sort_unstable();
+    let p50 = samples[(SAMPLES * 50).div_ceil(100) - 1];
+    let p95 = samples[(SAMPLES * 95).div_ceil(100) - 1];
+    println!("{path},{count},{schema},{scope},{results},{WARMUP},{SAMPLES},{p50},{p95}");
+}
+
+fn measure_publication_and_lease(schema_name: &str, schema: &Value) {
+    let mut publication = Vec::with_capacity(SAMPLES);
+    let mut first_read = Vec::with_capacity(SAMPLES);
+    let mut repeated_lease = Vec::with_capacity(SAMPLES);
+    let reference = Reference {
+        id: CapabilityId {
+            namespace: "aleph/tools".into(),
+            name: "probe".into(),
+        },
+        visibility: VisibilityScope::default(),
+    };
+    let mut evidence = Sha256::new();
+    for sample in 0..WARMUP + SAMPLES {
+        let (descriptor, handler) = probe_tool("probe", schema, ReplayPolicy::Unsafe);
+        let registry = ToolHandlerRegistry::new();
+        let facade = ZahirFacade::new(registry.clone(), Arc::new(OwnershipTree::new()));
+        let start = Instant::now();
+        let registration = registry
+            .register(descriptor, handler)
+            .expect("publish a tool");
+        let publish_ns = start.elapsed().as_nanos();
+
+        let start = Instant::now();
+        let initial = facade
+            .lookup_descriptor(&reference)
+            .expect("read published tool");
+        let read_ns = start.elapsed().as_nanos();
+        assert_eq!(initial.revision.0, registration.revision());
+
+        let start = Instant::now();
+        let lease = facade
+            .resolve(reference.clone())
+            .expect("resolve the published tool");
+        facade
+            .validate_lease(&lease)
+            .expect("validate the published tool");
+        let lease_ns = start.elapsed().as_nanos();
+        assert_eq!(lease.descriptor, initial);
+        evidence.update(format!("{initial:?}"));
+        assert!(registration.dispose());
+        assert!(facade.validate_lease(&lease).is_err());
+        if sample >= WARMUP {
+            publication.push(publish_ns);
+            first_read.push(read_ns);
+            repeated_lease.push(lease_ns);
+        }
+    }
+    eprintln!(
+        "publication-and-lease {schema_name} {}",
+        hex::encode(evidence.finalize())
+    );
+    for (path, samples) in [
+        ("publish", publication),
+        ("first_read", first_read),
+        ("warm_lease", repeated_lease),
+    ] {
+        report(path, 1, schema_name, "full", 1, samples);
+    }
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
     let schemas = [
@@ -96,6 +172,9 @@ async fn main() {
         ),
     ];
     println!("path,tools,schema,scope,results,warmup,samples,p50_ns,p95_ns");
+    for (schema_name, schema) in &schemas {
+        measure_publication_and_lease(schema_name, schema);
+    }
     for count in [100, 1_000] {
         for (schema_name, schema) in &schemas {
             let registry = registry(count, schema);
@@ -153,11 +232,8 @@ async fn main() {
                         attach.push(attach_time.as_nanos());
                     }
                 }
-                for (path, mut samples) in [("describe", describe), ("attach", attach)] {
-                    samples.sort_unstable();
-                    let p50 = samples[(SAMPLES * 50).div_ceil(100) - 1];
-                    let p95 = samples[(SAMPLES * 95).div_ceil(100) - 1];
-                    println!("{path},{count},{schema_name},{scope_name},{expected},{WARMUP},{SAMPLES},{p50},{p95}");
+                for (path, samples) in [("describe", describe), ("attach", attach)] {
+                    report(path, count, schema_name, scope_name, expected, samples);
                 }
             }
             let outcome = host.close_and_await().await;

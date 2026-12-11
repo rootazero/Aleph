@@ -146,36 +146,10 @@ impl AlephTool for TeamTaskControlTool {
                         "cannot retry an in-progress task — cancel it first".to_string(),
                     ));
                 }
-                // A deliberate hard-retry re-arms the automatic retry budget:
-                // stamp the anchor so only failures from here on count against
-                // max_retries (otherwise a budget-exhausted task dies again on
-                // its first new failure).
-                let metadata = crate::tasks::coordination::retry::with_retry_budget_reset_at(
-                    task.metadata,
-                    chrono::Utc::now().timestamp().max(0) as u64,
-                );
                 self.coord_store
-                    .update_task(
-                        &task_id,
-                        CoordTaskUpdate {
-                            status: Some(CoordTaskStatus::Pending),
-                            result: Some(String::new()),
-                            metadata: Some(metadata),
-                            ..Default::default()
-                        },
-                    )
-                    .await?;
-                // Release any leftover claim with its ACTUAL holder — a crash
-                // between the failure write and run_task's teardown leaves
-                // `locked_by` set, and releasing with "" can never clear a
-                // genuinely held lock (the store checks holder equality), so
-                // the retried task would sit Pending-but-locked until
-                // release_stale_locks fires (15 min default).
-                if let Some(holder) = task.locked_by.as_deref() {
-                    if let Err(e) = self.coord_store.release_lock(&task_id, holder).await {
-                        tracing::warn!(task_id = %task_id, holder = %holder, error = %e, "team_task_control: retry could not release leftover lock");
-                    }
-                }
+                    .retry_task(&task)
+                    .await?
+                    .ok_or_else(|| AlephError::invalid_input("Task changed before retry"))?;
                 Ok(TeamTaskControlOutput {
                     task_id,
                     status: "pending".into(),

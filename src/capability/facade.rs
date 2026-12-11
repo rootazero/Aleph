@@ -9,7 +9,6 @@ use crate::capability::descriptor::{
 };
 use crate::capability::ownership::{OwnerGeneration, OwnerRef, VisibilityScope};
 use crate::capability::provider::ProviderId;
-use crate::capability::provider_registry::ActivationError;
 use crate::capability::special::CapturedSpecialEntry;
 use crate::memory::runtime::MemoryRuntime;
 use crate::sync_primitives::Weak;
@@ -377,11 +376,6 @@ pub trait Zahir {
 
     fn resolve(&self, reference: Reference) -> Result<BackendLease, ResolveError>;
     fn validate_lease(&self, lease: &BackendLease) -> Result<(), ResolveError>;
-    /// Activate the provider behind `reference` and mint a lease for it.
-    ///
-    /// The one non-read operation on this trait: it runs the provider's
-    /// activation hook before returning the lease.
-    fn activate(&self, reference: Reference) -> Result<BackendLease, ActivationError>;
     fn subscribe(&self, scope: Scope, cursor: Cursor) -> CapabilityChangeStream;
     /// Independent, live-only observations. Filters cannot supply authorization.
     fn subscribe_events(

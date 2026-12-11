@@ -219,11 +219,8 @@ mod discovery_tests {
     async fn sandbox_capability_reads_are_passive() {
         use crate::builtin_tools::capability_projection_diagnostics::DiagnosticStatusReport;
         use crate::capability::{
-            events::InMemoryEventStream,
-            facade::{Reference, Zahir},
-            policy::PolicyEngine,
+            events::InMemoryEventStream, facade::Zahir, policy::PolicyEngine,
             provider::ProviderState,
-            provider_registry::ActivationError,
         };
         use crate::gateway::caller_identity::CALLER_ROLE;
         use crate::memory::runtime::{MemoryRuntime, MemoryRuntimeConfig};
@@ -268,13 +265,6 @@ mod discovery_tests {
                 .count(),
             1
         );
-        assert!(matches!(
-            facade.activate(Reference {
-                id,
-                visibility: scope.visibility.clone(),
-            }),
-            Err(ActivationError::Rejected)
-        ));
         let response = describe_mounted(Some(json!(1)), scope.clone(), &host);
         let data = response.result.unwrap();
         let rows: Vec<_> = data["capabilities"]

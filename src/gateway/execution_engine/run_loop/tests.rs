@@ -2427,6 +2427,7 @@ fn canonical_test_entry(name: &str, server: &'static str) -> crate::tools::regis
     crate::tools::registry::RegistryEntry {
         handler,
         descriptor: Arc::new(descriptor),
+        projection_schema: None,
         max_result_tokens: None,
         ready: None,
         cold: None,
@@ -2487,6 +2488,7 @@ fn invoking_canonical_test_entry(
     crate::tools::registry::RegistryEntry {
         handler,
         descriptor: Arc::new(descriptor),
+        projection_schema: None,
         max_result_tokens: None,
         ready: None,
         cold: None,

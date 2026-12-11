@@ -17,7 +17,8 @@ jobs:
       - uses: actions/checkout@v4
       - run: python3 scripts/check_repo_contracts.py
       - run: python3 scripts/test_agent_text_ablation.py
-      - name: Check the Harness line ratchet
+      - run: python3 scripts/capability_wiring_audit.py
+      - name: Check Harness inventory, line budget and dependencies
         run: |
           CARGO_MANIFEST_DIR="$GITHUB_WORKSPACE" rustc --edition=2024 --test src/harness/tests/budget.rs -o "$RUNNER_TEMP/harness-budget"
-          "$RUNNER_TEMP/harness-budget" the_harness_line_budget_does_not_grow --exact
+          "$RUNNER_TEMP/harness-budget"

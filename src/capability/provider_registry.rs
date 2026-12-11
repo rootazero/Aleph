@@ -1,8 +1,7 @@
 //! Core-owned registry for provider-shaped capabilities.
 //!
-//! This registry stores descriptors, lifecycle handles and owner-side hooks. It
-//! never performs activation effects; owners implement `ProviderActivator` and
-//! decide how to start their resources.
+//! This registry stores descriptors and lifecycle handles. Source owners run
+//! their resources and publish lifecycle transitions.
 
 use crate::capability::descriptor::{
     CapabilityDescriptor, CapabilityFacet, CapabilityFacets, CapabilityId, CapabilityKind,
@@ -51,31 +50,12 @@ fn is_skill_source_id(id: &CapabilityId) -> bool {
     !root.is_empty() && !skill.is_empty() && *id == skill_source_id(root, skill)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum ActivationError {
-    #[error("provider owner rejected activation")]
-    Rejected,
-    #[error("provider activation failed")]
-    Failed,
-    #[error("provider not found")]
-    Unknown,
-    #[error("provider not visible in requested scope")]
-    NotVisible,
-}
-
-/// Owner-performed activation boundary. Implementations perform effects; Core
-/// only invokes the request and observes the provider handle afterward.
-pub trait ProviderActivator: Send + Sync {
-    fn activate(&self) -> Result<(), ActivationError>;
-}
-
 #[derive(Clone)]
 pub struct ProviderRegistration {
     pub descriptor: CapabilityDescriptor,
     pub provider: ProviderHandle,
     pub owner: OwnerRef,
     pub visibility: VisibilityScope,
-    pub activator: Option<Arc<dyn ProviderActivator>>,
 }
 
 impl ProviderRegistration {
@@ -86,14 +66,7 @@ impl ProviderRegistration {
             visibility: descriptor.visibility.clone(),
             descriptor,
             provider,
-            activator: None,
         }
-    }
-
-    #[must_use]
-    pub fn with_activator(mut self, activator: Arc<dyn ProviderActivator>) -> Self {
-        self.activator = Some(activator);
-        self
     }
 }
 
@@ -140,7 +113,6 @@ pub(crate) struct ProviderEntry {
     pub(crate) owner: OwnerRef,
     pub(crate) visibility: VisibilityScope,
     pub(crate) provider_id: ProviderId,
-    pub(crate) activator: Option<Arc<dyn ProviderActivator>>,
     pub(crate) skill_binding: Option<SkillBinding>,
 }
 
@@ -152,7 +124,6 @@ impl ProviderEntry {
             owner: registration.owner,
             visibility: registration.visibility,
             provider_id,
-            activator: registration.activator,
             skill_binding: None,
         }
     }
