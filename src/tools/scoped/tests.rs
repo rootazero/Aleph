@@ -7304,8 +7304,10 @@ mod r1a {
         )
         .await
         .unwrap();
+        let text = result.value.as_str().expect("canonical tool result text");
+        let decoded: Value = serde_json::from_str(text).expect("structured output encoded as JSON");
         assert_eq!(
-            result.value,
+            decoded,
             json!({
                 "session": session,
                 "run": "worker-carrier-run",
