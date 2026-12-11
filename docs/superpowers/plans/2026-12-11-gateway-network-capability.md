@@ -1,0 +1,51 @@
+# Gateway 网络接入能力实施计划 / Gateway network access capability implementation plan
+
+**起点 / Base.** 从包含 `7f7ae21a13` 和 `0812ffc73a` 的最新 `main` 新建 `.worktrees/` 隔离分支。先核对实际源码与基线测试。本文是下一轮的设计建议和实施计划，产品默认与兼容决策须在开始改代码前复核。 / Branch under `.worktrees/` from current `main` containing `7f7ae21a13` and `0812ffc73a`. Check the source and baseline tests before implementation. This is the proposed design and implementation plan. Review the product defaults and compatibility decisions before changing code.
+
+**交付 / Deliverable.** 操作员在原生 Local 的共享 NSH 设置里可以持久开启或关闭 **Gateway 网络接入**，看到配置值、实际状态、待重启和失败原因。Core 按保存的配置在下次启动选择监听方案。通过本地管理入口可以恢复网络状态。 / A native Local operator can persistently enable or disable **Gateway network access** in shared NSH Settings and see the configured value, effective state, pending restart, and failures. Core selects its listener plan on the next start. The local management path can restore network access.
+
+## 边界与取舍 / Boundaries and trade-offs
+
+| 方案 / Approach | 结论 / Decision |
+| --- | --- |
+| 持久开关，重启生效 / Persist and apply on restart | 建议首批。原生模式选择已类型化，现有能力回执可直接表达 `restart_required`。 / First batch. Native listener selection already has a typed plan and existing receipts support `restart_required`. |
+| Core 内切换独立网络监听 / Switch a separate listener inside Core | 下一批候选。需要真实证明 TCP、HTTP/WS、mDNS 和 Webhook 的子生命周期能独立撤销并重新建立。 / Follow-up candidate. Prove independent retirement and recreation of TCP, HTTP/WS, mDNS, and webhook lifetimes. |
+| 单独 Gateway 进程 / Separate Gateway process | 留作独立设计评估。它会引入新的认证、事件传递、版本和故障边界。 / Leave for a separate design. This would add authentication, event delivery, version, and failure boundaries. |
+
+- Core 继续拥有会话、执行、授权、配置、Desktop IPC、`RpcExecutor` 与 `ChannelRegistry`。开关控制同一个 Core 的网络接入，包括 Web/Remote、入站 Webhook、附着在网络路由上的 API、配对接入与网络发现。出站连接、轮询型通道、已保存的通道配置及配对数据依各自契约保存和运行。入站通道的已配置状态可以保留，有效入口以实际监听为准。 / Core retains sessions, execution, authorization, configuration, Desktop IPC, `RpcExecutor`, and `ChannelRegistry`. The switch controls the same Core's network access, including Web/Remote, inbound webhooks, network-routed APIs, pairing ingress, and network discovery. Outbound connections, polling channels, saved channel configuration, and pairing records follow their own contracts. The listener determines effective inbound reachability.
+- 建议沿现有生产来源和启停投影增加稳定 ID `gateway:network`，拟用 `[gateway] network_enabled` 三态字段，缺省保留入口既有行为。优先复用 `capabilities.settings.list/set`、`ConfigPatcher`、既有授权和修订号。沿现有能力形态发布，核对目录的生产来源，禁止另造 registry、`CapabilityKind`、所有者表或第二份配置。可编辑性属于权限，待重启属于运行状态。 / Propose stable ID `gateway:network` and a presence-aware `[gateway] network_enabled` field, with absent values retaining entry-point defaults. Reuse `capabilities.settings.list/set`, `ConfigPatcher`, authorization, and revisions. Verify the catalog's production source and use the existing capability shape. Avoid a second registry, `CapabilityKind`, owner map, or config store. Keep editability and pending restart distinct.
+
+## 启动兼容矩阵 / Startup compatibility matrix
+
+| 入口 / Entry | 配置缺省 / Absent | `true` | `false` |
+| --- | --- | --- | --- |
+| 支持命名 IPC 的打包原生 Local / Packaged native Local with named IPC | 仅 IPC / IPC only | 双监听 / Dual | 仅 IPC / IPC only |
+| `aleph-server start` 或显式私有端点 / `aleph-server start` or explicit private endpoint | 沿既有网络或双监听行为 / Existing network or dual behavior | 同左 / Same | 有受支持的 IPC 端点则仅 IPC，否则启动前报错并给恢复命令 / IPC only with a supported endpoint; otherwise fail before startup with a recovery command |
+| 显式 `--desktop-ipc-only` / Explicit `--desktop-ipc-only` | 仅 IPC / IPC only | 仅 IPC，投影注明显式覆盖 / IPC only, report explicit override | 仅 IPC / IPC only |
+| 旧 HTTP 壳与当前 Windows 发行 / Legacy HTTP shell and current Windows release | 保留既有模式 / Existing mode | 保留既有模式 / Existing mode | 在发起新实例前给出当前入口或平台限制和恢复方式 / Report the entry-point or platform restriction and recovery before launching a new instance |
+
+由 Core 统一决策。新增或调整一个原生启动意图以表达自动端点和上表的默认值，替换打包宿主硬编码的 `--desktop-ipc-only`。保留显式 IPC-only 的强约束、既有 `--desktop-ipc-auto` 的兼容含义和 Windows 门槛。运行中已有兼容 Core 时继续接管，显示其真实生效状态。 / Resolve this in Core. Introduce or adapt one native launch intent for automatic endpoint selection and the matrix's native default, replacing the packaged host's hard-coded `--desktop-ipc-only`. Preserve the explicit IPC-only restriction, existing `--desktop-ipc-auto` semantics, and Windows gate. Adopt a compatible running Core and show its observed effective state.
+
+## 1. 固化启动决策与基线 / Pin startup resolution and baseline
+
+- [ ] 在 `src/gateway/config.rs` 的公共配置和 `src/bin/aleph-server/{cli.rs,main.rs,commands/start/mod.rs}` 的已有启动决策点落实上表。真正在 Core 合成监听方案和配置适用性，检查在启动监听与网络副作用前完成，并沿用单实例锁。沿用 `GatewayListeners`、v1/v2 发现记录及退出语义。让 `desktop/host/src/local_server.rs` 只表达启动意图。 / Implement the matrix in the canonical config and startup resolver. Validate before TLS, TCP binding, and network side effects, retaining the singleton lock. Reuse `GatewayListeners`, v1/v2 discovery and exit semantics. Pass only launch intent from the host.
+- [ ] 用表驱动测试覆盖缺省、两个显式布尔值、强制 IPC、平台门槛、缺少私有恢复入口及旧守护进程参数。真进程测试验证端口占用时 IPC-only 启动成功，启用网络时端口冲突失败、无虚假发现记录，既有网络 TLS/暴露检查继续执行。 / Table-test defaults, explicit values, forced IPC, platform gating, missing recovery endpoint, and legacy daemon arguments. Verify occupied-port IPC-only success, honest failure and publication for network binds, and existing TLS/exposure checks with real processes.
+- [ ] 跑 `cargo test --locked -p alephcore --bin aleph-server`、Gateway/endpoint 专项和 `qa/standalone_desktop_ipc.py` 对照。记录相同基线与候选的失败集合和监听表。 / Run the binary, Gateway and endpoint suites and compare with `qa/standalone_desktop_ipc.py`. Record matching conditions, failure sets, and listener tables.
+
+## 2. 接通现有能力读写与 NSH / Wire existing capability read/write and NSH
+
+- [ ] 在 `src/capability/settings.rs` 与 `src/gateway/handlers/capability_settings.rs` 复用现有生产来源、配置修改和设置投影。从当前 serving 生命周期取有效事实，覆盖启动中未就绪、启停待重启、显式覆盖与不可用。保存成功只表示配置已提交。配置路径的通用修改和 reload 也要遵循同一生效语义。 / Reuse the existing production source, config mutation, and settings projection. Derive effective state from the serving lifecycle, covering startup, pending restart, explicit override, and unavailability. Persistence confirms saved intent. Generic config-edit and reload paths follow the same apply semantics.
+- [ ] 在 `interfaces/panel/shell/Settings.tsx` 路由到现有网络或服务设置页，复用 `CapabilityActivation` 与 `capabilitySettings.ts`。客户端沿用 revision、幂等键及回执。显示 Web/Remote/入站 Webhook 影响和重启生效，既有本机服务入口处理生命周期。接管实例重启沿用 `aleph-server stop` 的身份校验和操作员指引。 / Wire the existing Network or Services page through `Settings.tsx` and reuse `CapabilityActivation` and the setting client. Preserve revision, idempotency, and receipts. Explain Web/Remote/inbound webhook effects and restart semantics. Use the existing local service lifecycle and identity-checked stop flow for adopted instances.
+- [ ] 提供网络关闭后仍能用的宿主入口并验证双向切换。`interfaces/cli/src/commands/capability_settings.rs` 当前从网络连接进入，CLI 如要支持关闭后的读写，应优先复用项目已有的本机受信入口和相同设置 RPC。若没有合适入口，首批以 IPC Panel 和文档中的受控配置恢复为准，CLI 的本地认证与发现迁移另立验证项。 / Prove both transition directions using a management path that remains reachable while networking is disabled. The current CLI connects over the network. For local CLI access, reuse a trusted local entry point with the same settings RPC. If no suitable entry exists, ship the IPC Panel and documented config recovery first, and track CLI local authentication and discovery separately.
+- [ ] 用现有 Capability Settings 和 Panel 用例覆盖无权、过期 revision、重复写入、持久化失败、`restart_required` 与实际状态分离。在真实 IPC 场景做关闭→重启→开启→重启，检查原生会话恢复、网络连通性、配对和至少一个真实 Webhook。用 `just panel-tsx-test` 和带 `packaged-tsx-panel` 的 NSH 测试验证入口。 / Cover unauthorized writes, stale revisions, duplicate requests, persistence errors, and desired versus effective state. Exercise disable → restart → enable → restart over real IPC and check session recovery, network reachability, pairing, and a real webhook. Run `just panel-tsx-test` and the packaged-feature NSH tests.
+
+## 3. 验证和维护资料 / Verification and reference maintenance
+
+- [ ] 对照开与关的系统监听表、状态记录、mDNS、Web/Remote、Webhook、CLI/Panel，以及出站集成和后台任务。用真实日志和请求保留原始样本，报告启动成功率、首个有效 hello 和同负载 RPC P50/P95。注明平台、样本量、代码增删、已有失败和未覆盖项。 / Compare listener tables, discovery, mDNS, Web/Remote, webhooks, CLI/Panel, outbound integrations, and background work. Retain raw logs and samples. Report startup success, first accepted hello, and matched RPC P50/P95 with platforms, sample sizes, line changes, inherited failures, and gaps.
+- [ ] 更新 `FEATURE_LOCATOR.md`、`CAPABILITY_SETTINGS.md`、`GATEWAY.md`、`DESKTOP_SHELL.md` 及受影响的启动文档。把发现的回归固定到类型或可执行夹具。分别提交 Core、入口连线与验证资料。 / Update the Feature Locator, capability settings, Gateway, Desktop Shell, and affected startup docs. Encode regressions in types or executable fixtures. Commit Core, entry-point wiring, and verification evidence separately.
+
+## 后续候选的准入 / Gate for the live-switch follow-up
+
+另立设计，先验证 `src/gateway/server/mod.rs` 的网络 listener、Axum handle、网络连接清理和发现发布能成为现有 Core 生命周期下的独立子运行，Desktop IPC 期间保持同一 PID 和连接。定义一代监听的 owner、过期完成拒绝、失败回滚、排空期限、mDNS 和 URL 更新，以及远程关闭时如何送达回执、从何处恢复。复用 `OwnershipTree` 和现有来源的执行记账。网络切换成功的门槛包括：拦截新请求、实际释放端口、关闭已有 WS、撤下公开发现、快速反复切换、绑定失败时本机仍可管理，以及同一会话与运行跨切换继续。取得这批证据并审阅后再把回执从待重启升级为即时应用。 / Design this separately. First prove the network listener, Axum handle, connection cleanup, and discovery publication can form a child run under the existing Core lifetime while Desktop IPC keeps its PID and connection. Define the listener generation's owner, stale-completion rejection, rollback, drain deadline, mDNS and URL updates, remote disable receipt delivery, and recovery entry point. Reuse `OwnershipTree` and source-owned bookkeeping. Require next-request refusal, port release, existing WS closure, discovery withdrawal, rapid repeated toggles, local management after bind failure, and continuity of a live session and run. Upgrade the receipt from pending restart to live application only after reviewing that evidence.
+
+[模块化研究 / Modularization research](../../research/aleph_modularization_plan.md) · [Capability 研究 / Capability research](../../research/Everything-externally-composable-is-a-Capability.md) · [红线 / Redlines](../../reference/REDLINES.md) · [Capability 设置 / Capability settings](../../reference/CAPABILITY_SETTINGS.md) · [独立启动实测 / Standalone startup evidence](../runs/2026-12-11-standalone-desktop-ipc.md)
