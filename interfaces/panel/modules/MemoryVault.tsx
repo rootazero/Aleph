@@ -1,10 +1,10 @@
-import { cleanup, effect, List, Scroll, signal, Text, untracked, View, type JSX } from "nsh";
+import { cleanup, effect, List, Scroll, signal, Text, untracked, View, type JSX, type ListRef, type ViewRef } from "nsh";
 import { RpcError, type PanelSdk } from "../shell/sdk";
 import { NavigationRow, PanelAction, PanelDialog, PanelEmpty, PanelStatus, touchLayout } from "../ui";
 import { newIdempotencyKey } from "./chatIdempotency";
 import { MemoryExport, memoryExportStatus, saveMemoryExport } from "./MemoryExport";
 import type { NoteRow } from "./MemoryNebula";
-import { MemoryProvenance } from "./MemoryProvenance";
+import { isMemoryReadRefused, MemoryProvenance } from "./MemoryProvenance";
 
 const PAGE_SIZE = 30;
 const MARKDOWN_EXPORT_MAX = 50;
@@ -46,6 +46,7 @@ export function createMemoryBatchScopes() {
 }
 type MemoryStats = { totalFacts: number; totalMemories: number };
 type VaultFacet = "all" | "facts" | "feedback" | "lessons";
+export type VaultReturnContext = { agentId: string; term: string; facet: VaultFacet; offset: number; address: NoteAddress };
 const FACETS: { id: VaultFacet; label: string }[] = [
   { id: "all", label: "All notes" },
   { id: "facts", label: "Facts" },
@@ -72,7 +73,9 @@ export function MemoryVault(props: {
   raw: () => boolean;
   compact: () => boolean;
   onChangeCollection: (raw: boolean) => void;
-  onSelect: (address: NoteAddress, name: string) => void;
+  onSelect: (origin: VaultReturnContext, name: string) => void;
+  returnContext?: VaultReturnContext;
+  onReadRefused: () => void;
   canDeleteNote: () => boolean;
   canDeleteRaw: () => boolean;
   onDeleteSettled: (agent: string | null, deleted: NoteAddress[]) => void;
@@ -80,8 +83,10 @@ export function MemoryVault(props: {
 }) {
   const label = (zh: string, en: string) => props.chinese() ? zh : en;
   const agentId = () => props.agentId();
+  let restoration = props.returnContext;
+  const original = restoration?.address;
   const page = signal<Page | null>(null);
-  const facet = signal<VaultFacet>("all");
+  const facet = signal<VaultFacet>(restoration?.facet ?? "all");
   const stats = signal<(MemoryStats & { id: string }) | null>(null);
   const rawRecord = signal<Entry | null>(null);
   const offset = signal(0);
@@ -91,6 +96,10 @@ export function MemoryVault(props: {
   let batchScope = 0;
   let request = 0;
   let statsRequest = 0;
+  let list: ListRef | undefined;
+  let refreshButton: ViewRef | undefined;
+  let originalRow: ViewRef | undefined;
+  let restoreFocusRequest: number | null = null;
   cleanup(() => { request += 1; statsRequest += 1; batchScope += 1; });
   const current = (generation: number) => props.sdk.active() && connected() && request === generation;
 
@@ -293,6 +302,32 @@ export function MemoryVault(props: {
     else { statsRequest += 1; stats.set(null); }
   });
 
+  function isOriginalRow(row: Entry) {
+    return original !== undefined && row.id === original.node_id && row.agent_id === original.agent_id;
+  }
+
+  function focusOriginalRow() {
+    if (restoreFocusRequest === null || !current(restoreFocusRequest) || !originalRow) return;
+    restoreFocusRequest = null;
+    originalRow.focus();
+  }
+
+  function restoreFocus(generation: number) {
+    if (!restoration) return;
+    restoration = undefined;
+    requestAnimationFrame(() => {
+      if (!current(generation)) return;
+      const index = visibleRows().findIndex(isOriginalRow);
+      if (index < 0 || busy() || props.editing() || !list) {
+        refreshButton?.focus();
+        return;
+      }
+      restoreFocusRequest = generation;
+      if (originalRow) focusOriginalRow();
+      else list.scrollToIndex({ index, animated: false, viewPosition: 0.5 });
+    });
+  }
+
   async function loadPage(start: number) {
     if (!scope || !connected()) return;
     const { id, readingRaw, term, filter, key } = scope;
@@ -329,11 +364,19 @@ export function MemoryVault(props: {
         rawRecord.set(entries.find((entry) => selected && rowKey(entry) === rowKey(selected)) ?? null);
       }
       page.set({ key, rows: entries, total: count });
-    } catch {
-      if (current(generation)) error.set(showingMatches ? "Unable to search notes."
+    } catch (cause) {
+      if (!current(generation)) return;
+      if (!readingRaw && isMemoryReadRefused(cause)) {
+        page.set(null);
+        props.onReadRefused();
+      }
+      error.set(showingMatches ? "Unable to search notes."
         : readingRaw ? "Unable to read raw records." : "Unable to read notes.");
     } finally {
-      if (current(generation)) loading.set(false);
+      if (current(generation)) {
+        loading.set(false);
+        restoreFocus(generation);
+      }
     }
   }
 
@@ -348,6 +391,8 @@ export function MemoryVault(props: {
     const key = JSON.stringify([id, readingRaw, filter, term]);
     const samePage = scope?.key === key;
     if (!samePage || !online) rawRecord.set(null);
+    if (restoration && (!online || readingRaw || restoration.agentId !== id ||
+      restoration.term !== term || restoration.facet !== filter)) restoration = undefined;
     if (!id || !online) {
       scope = undefined;
       request += 1;
@@ -357,7 +402,7 @@ export function MemoryVault(props: {
       return;
     }
     scope = { id, readingRaw, filter, term, key };
-    untracked(() => void loadPage(samePage ? offset() : 0));
+    untracked(() => void loadPage(samePage ? offset() : restoration?.offset ?? 0));
   });
 
   const visibleRows = () => matches() ? rows().slice(offset(), offset() + PAGE_SIZE) : rows();
@@ -369,7 +414,7 @@ export function MemoryVault(props: {
 
   const actions = (exportAction?: JSX.Element) => <MemoryToolbar>
     {exportAction}
-    <PanelAction disabled={!agentId() || loading() || props.editing()} onPress={() => {
+    <PanelAction ref={(node) => { refreshButton = node; }} disabled={!agentId() || loading() || props.editing()} onPress={() => {
       const id = agentId();
       if (id) {
         void loadPage(offset());
@@ -452,7 +497,7 @@ export function MemoryVault(props: {
       message={page() ? `Refreshing ${collection()}…` : matches() ? "Searching…" : raw() ? "Loading records…" : "Loading notes…"} />
     </If>
     <If when={!rawRecord() || !props.compact()}>
-      <List testID="memory-vault-list" each={visibleRows()} keyExtractor={rowKey} class="flex-1 min-h-0"
+      <List testID="memory-vault-list" ref={(node) => { list = node; }} each={visibleRows()} keyExtractor={rowKey} class="flex-1 min-h-0"
         empty={<If when={page() && !loading() && !error()}>
           <PanelEmpty text={matches() ? "No matching notes" : raw() ? "No records" : "No notes"} />
         </If>}>
@@ -465,13 +510,20 @@ export function MemoryVault(props: {
             const date = Number.isFinite(updated.getTime()) ? updated.toISOString().slice(0, 10) : "";
             return [agent_id, category, date, tags?.join(", ")].filter(Boolean).join(" · ");
           };
+          const returningToRow = isOriginalRow(row());
+          if (returningToRow) cleanup(() => { originalRow = undefined; });
           return <If when={row().agent_id} else={<Text class="py-2 text-sm text-muted-foreground">{title()}</Text>}>
             {(owner) => <NavigationRow label={selecting() ? `Select ${title()}` : title()} disabled={props.editing() || busy() || confirming()}
               selected={selecting() && isSelected(row())}
+              buttonRef={returningToRow ? (node) => { originalRow = node; } : undefined}
+              onLayout={returningToRow ? focusOriginalRow : undefined}
               onPress={() => {
                 if (selecting()) toggleRow(row());
                 else if (raw()) rawRecord.set(row());
-                else props.onSelect({ agent_id: owner(), node_id: row().id }, title());
+                else if (scope) props.onSelect({
+                  agentId: scope.id, term: scope.term, facet: scope.filter, offset: offset(),
+                  address: { agent_id: owner(), node_id: row().id },
+                }, title());
               }}>
               <View class="min-w-0 flex-1 gap-1">
                 <Text class="text-sm text-foreground">{title()}</Text>
