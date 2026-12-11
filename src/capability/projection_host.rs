@@ -675,7 +675,8 @@ impl ProjectionHost {
 
     /// Mount the startup Policy on the same canonical Tool and Memory sources.
     #[must_use]
-    pub fn mount_with_policy(
+    #[cfg(test)]
+    pub(crate) fn mount_with_policy(
         registry: ToolHandlerRegistry,
         tree: Arc<OwnershipTree>,
         memory: Arc<crate::memory::runtime::MemoryRuntime>,
@@ -2764,10 +2765,6 @@ mod tests {
         let initial = discover(scope.clone());
         assert_eq!(initial.len(), 1);
         assert!(host.mount_channels(channels.clone()).is_err());
-        assert!(matches!(
-            facade.activate(reference.clone()),
-            Err(crate::capability::provider_registry::ActivationError::Rejected)
-        ));
         let lease = facade.resolve(reference.clone()).unwrap();
         facade.validate_lease(&lease).unwrap();
         assert!(discover(Scope {

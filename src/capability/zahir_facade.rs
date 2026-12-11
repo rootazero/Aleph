@@ -31,7 +31,7 @@ use crate::capability::policy_runtime::{
 use crate::capability::provider::{ProviderHandle, ProviderState};
 use crate::capability::provider_backend::ProviderBackendAdapter;
 use crate::capability::provider_registry::{
-    ActivationError, ProviderRegistry, SkillCatalogError, SkillPublication, SKILL_NAMESPACE,
+    ProviderRegistry, SkillCatalogError, SkillPublication, SKILL_NAMESPACE,
 };
 use crate::capability::special::{
     AdmittedSpecialCall, CapabilityHandlerCall, CapabilityHandlerRegistry, CapturedSpecialEntry,
@@ -325,7 +325,8 @@ impl ZahirFacade {
 
     /// Compose the special handler source without a second registry.
     #[must_use]
-    pub fn new_with_specials(
+    #[cfg(test)]
+    pub(crate) fn new_with_specials(
         registry: ToolHandlerRegistry,
         tree: Arc<OwnershipTree>,
         specials: CapabilityHandlerRegistry,
@@ -383,7 +384,8 @@ impl ZahirFacade {
 
     /// Compose the same bounded event source used by startup and audit.
     #[must_use]
-    pub fn new_with_memory_and_policy_and_specials_and_events(
+    #[cfg(test)]
+    pub(crate) fn new_with_memory_and_policy_and_specials_and_events(
         registry: ToolHandlerRegistry,
         tree: Arc<OwnershipTree>,
         memory: Arc<MemoryRuntime>,
@@ -2699,49 +2701,6 @@ impl Zahir for ZahirFacade {
             }
         }
         stream
-    }
-
-    fn activate(&self, reference: Reference) -> Result<BackendLease, ActivationError> {
-        if reference.id.namespace == SKILL_NAMESPACE
-            || reference.id == crate::gateway::channel_registry::capability::channel_service_id()
-        {
-            return Err(ActivationError::Rejected);
-        }
-        let entry = self
-            .provider_adapter
-            .entry(&reference.id)
-            .ok_or(ActivationError::Unknown)?;
-        if reference.id == crate::sandbox::provider::capability_id() {
-            self.tree
-                .generation(&reference.id, &reference.visibility)
-                .ok_or(ActivationError::NotVisible)?;
-            return Err(ActivationError::Rejected);
-        }
-        if let Some(activator) = &entry.activator {
-            activator.activate()?;
-        }
-        let provider_generation = entry.provider.generation();
-        self.reconcile_provider_entry(&entry);
-        let owner_generation = self
-            .tree
-            .generation(&reference.id, &reference.visibility)
-            .ok_or(ActivationError::NotVisible)?;
-        let owner = self
-            .tree
-            .owner_of(&reference.id, &reference.visibility)
-            .ok_or(ActivationError::NotVisible)?;
-        let mut descriptor = entry.descriptor.clone();
-        descriptor.visibility = reference.visibility.clone();
-        Ok(BackendLease {
-            descriptor,
-            owner_generation,
-            owner,
-            source: BackendSourceEvidence::Provider {
-                provider_id: entry.provider_id.clone(),
-                provider_generation,
-            },
-            required_resources: Vec::new(),
-        })
     }
 }
 

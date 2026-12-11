@@ -27,9 +27,9 @@ a later phase). The baseline may only **shrink**: an entry whose declaration
 disappears from the tree is a stale baseline entry and fails the run, so a
 fixed seam cannot stay pinned forever.
 
-Test code is stripped before scanning (`scripts/wiring_strip.py`), so a
-`#[cfg(test)]` consumer never keeps a severed wire alive, and a
-`#[cfg(test)]` declaration is never reported.
+Test code, standalone fixtures and test-only module files do not count toward
+production uses. The scanner matches identifier tokens, so it flags missing
+references and leaves semantic reachability to compiler and runtime checks.
 
 Usage
 -----
@@ -49,7 +49,7 @@ import wiring_strip  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 SCAN_DIRS = ("src/capability", "src/canvas", "src/clarification")
-CONSUMER_ROOTS = ("src", "tests", "benches")
+CONSUMER_ROOTS = ("src", "crates", "desktop", "interfaces")
 
 # A declaration is `pub` (public API) - `pub(crate)` / `pub(super)` are
 # crate-internal and therefore not part of the external surface this guard
@@ -62,24 +62,9 @@ DECL_RE = re.compile(
 # Reviewed, deliberately unmounted seams. Each entry is pinned so that the
 # surface cannot grow silently; deleting the declaration fails the run.
 KNOWN_SEVERED: dict[str, str] = {
-    # --- deferred capability phases (kept on purpose) -------------------
-    "src/capability/mod.rs:effect_claim": (
-        "EffectClaim producer integration is deferred (AGENTS.md Capability Phase 4); "
-        "no production SessionEvent::EffectClaim* construction point exists yet"
-    ),
-    "src/capability/effect_claim.rs:reconcile_session_events": (
-        "same deferred EffectClaim phase as the module itself"
-    ),
-    "src/capability/grant.rs:create_grant": "capability-grant phase is not mounted",
-    "src/capability/grant.rs:get_grant": "capability-grant phase is not mounted",
-    "src/capability/grant.rs:grants_by_grantor": "capability-grant phase is not mounted",
-    "src/capability/grant.rs:grants_for_grantee": "capability-grant phase is not mounted",
-    "src/capability/grant.rs:revoke_grant": "capability-grant phase is not mounted",
-    "src/capability/grant.rs:validate_grant_chain": "capability-grant phase is not mounted",
-    "src/capability/grant.rs:migrate_session": "capability-grant phase is not mounted",
-    "src/capability/lifecycle.rs:renew_lease": (
-        "lease TTL renewal has no production renewal policy yet; kept as the "
-        "lifecycle contract"
+    "src/capability/tool_adapters.rs:apply_terminal_config": (
+        "The aleph-server binary shutdown test probes the terminal admission fence "
+        "through the library compiled without cfg(test)."
     ),
 }
 
@@ -103,6 +88,18 @@ def production_lines(path: Path) -> list[str]:
         # something rather than silently dropping declarations.
         return kept
     return out
+
+
+def production_files(files: list[Path]) -> list[Path]:
+    test_modules = set()
+    for path in files:
+        for name in wiring_strip.test_only_module_names(path.read_text()):
+            test_modules.add(path.parent / f"{name}.rs")
+            test_modules.add(path.parent / name)
+    return [
+        path for path in files
+        if path not in test_modules and test_modules.isdisjoint(path.parents)
+    ]
 
 
 def declarations(files: list[Path]) -> dict[tuple[str, str], dict]:
@@ -145,10 +142,16 @@ def main() -> int:
     for directory in CONSUMER_ROOTS:
         root = ROOT / directory
         if root.exists():
-            consumer_files.extend(sorted(root.rglob("*.rs")))
+            consumer_files.extend(
+                path for path in sorted(root.rglob("*.rs"))
+                if "tests" not in path.relative_to(root).parts
+                and "benches" not in path.relative_to(root).parts
+                and "examples" not in path.relative_to(root).parts
+            )
 
-    declared = declarations(scan_files)
-    corpus = production_corpus(consumer_files)
+    production = set(production_files(consumer_files))
+    declared = declarations([path for path in scan_files if path in production])
+    corpus = production_corpus(sorted(production))
 
     severed: list[dict] = []
     internal_only: list[dict] = []

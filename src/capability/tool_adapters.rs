@@ -932,7 +932,8 @@ impl SpecialToolRegistrationBundle {
 }
 
 /// Register both canonical adapter records in the sole special registry.
-pub fn register_canonical_adapters(
+#[cfg(test)]
+pub(crate) fn register_canonical_adapters(
     registry: &CapabilityHandlerRegistry,
 ) -> Result<Vec<CapabilityId>, CapabilityRegistryError> {
     register_canonical_adapters_with_tools_and_source(registry, None, None)
