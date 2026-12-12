@@ -1,13 +1,25 @@
-import { cleanup, Scroll, signal, Text, View } from "nsh";
+import { cleanup, effect, Scroll, signal, Text, View, type Signal } from "nsh";
 import type { PanelSdk } from "../../shell/sdk";
 import { WorkbenchIcon } from "../../shell/WorkbenchIcon";
 import { PanelAction } from "../../ui";
 import { ComposerChoice, ComposerPopover } from "./ComposerPopover";
 import { modeLabel, readModeCatalog } from "./modeCommands";
 
-const LABELS: Record<string, [string, string]> = {
+const TIER_LABELS: Record<string, [string, string]> = {
   plan: ["规划", "Plan"], ask: ["询问", "Ask"], auto: ["自动", "Auto"], full: ["完全访问", "Full access"],
 };
+
+function executionTierLabel(id: string, chinese: boolean) {
+  return Object.hasOwn(TIER_LABELS, id) ? TIER_LABELS[id][chinese ? 0 : 1] : id;
+}
+
+export async function readExecutionTierCatalog(sdk: PanelSdk) {
+  const catalog = await sdk.invoke("config.get_tool_permissions") as {
+    exec_tier?: string; session_tiers?: { id: string }[];
+  } | null;
+  if (!Array.isArray(catalog?.session_tiers)) throw new Error("Missing execution tiers");
+  return { choices: catalog.session_tiers, inherited: catalog.exec_tier ?? null };
+}
 
 const TITLES = { mode: ["模式", "Mode"], exec_tier: ["执行权限", "Execution permissions"] } as const;
 type SessionOption = keyof typeof TITLES;
@@ -41,8 +53,9 @@ export function ChatSessionOptions(props: {
   disabled: boolean;
   fixed?: boolean;
   chinese: boolean;
+  open?: Signal<boolean>;
 }) {
-  const opened = signal(false);
+  const opened = props.open ?? signal(false);
   const options = signal<{ choices: { id: string }[]; inherited: string | null } | null>(null);
   const failed = signal(false);
   let generation = 0;
@@ -57,12 +70,10 @@ export function ChatSessionOptions(props: {
   const name = (value: string | null) => {
     if (!value) return props.chinese ? "默认" : "Default";
     if (props.kind === "mode") return modeLabel(value, props.chinese);
-    return Object.hasOwn(LABELS, value) ? LABELS[value][language()] : value;
+    return executionTierLabel(value, props.chinese);
   };
 
-  async function open() {
-    const request = ++generation;
-    opened.set(true);
+  async function loadOptions(request: number) {
     options.set(null);
     failed.set(false);
     try {
@@ -74,28 +85,24 @@ export function ChatSessionOptions(props: {
         }
         return;
       }
-      const catalog = await props.sdk.invoke("config.get_tool_permissions") as {
-        exec_tier?: string; session_tiers?: { id: string }[];
-      } | null;
-      if (request !== generation || !props.sdk.active()) return;
-      if (!Array.isArray(catalog?.session_tiers)) throw new Error("Missing execution tiers");
-      options.set({ choices: catalog.session_tiers, inherited: catalog.exec_tier ?? null });
+      const catalog = await readExecutionTierCatalog(props.sdk);
+      if (request === generation && props.sdk.active()) options.set(catalog);
     } catch {
       if (request === generation && props.sdk.active()) failed.set(true);
     }
   }
 
-  function close() {
-    generation += 1;
-    opened.set(false);
-  }
+  effect(() => {
+    const request = ++generation;
+    if (opened()) void loadOptions(request);
+  });
 
   async function pick(value: string | null) {
-    if (!props.disabled && await props.select(value) && props.sdk.active()) close();
+    if (!props.disabled && await props.select(value) && props.sdk.active()) opened.set(false);
   }
 
   return (
-    <ComposerPopover open={opened()} change={(next) => { if (next && !props.disabled && !props.fixed) void open(); else close(); }}
+    <ComposerPopover open={opened()} change={(next) => { if (!next || (!props.disabled && !props.fixed)) opened.set(next); }}
       trigger={
         <PanelAction class="self-start flex-row gap-1" disabled={props.disabled || props.fixed}>
           <Text class="text-xs text-foreground">{title()} · {name(props.value)}{props.fixed ? (props.chinese ? "（固定）" : " (fixed)") : ""}</Text>
@@ -115,14 +122,14 @@ export function ChatSessionOptions(props: {
               </Each>
             </If>
             <If when={failed()}>
-              <ComposerChoice title={props.chinese ? "选项读取失败，重试" : "Could not load options. Retry"} onPress={() => void open()} />
+              <ComposerChoice title={props.chinese ? "选项读取失败，重试" : "Could not load options. Retry"} onPress={() => void loadOptions(++generation)} />
             </If>
             <If when={!failed() && options() === null}>
               <Text class="px-2 py-1 text-xs text-muted-foreground">{props.chinese ? "正在读取选项…" : "Loading options…"}</Text>
             </If>
           </Scroll>
           <Text class="border-t border-border px-2 pt-2 text-xs text-muted-foreground">{NOTES[props.kind][language()]}</Text>
-          <PanelAction tone="quiet" class="self-end" onPress={close}>
+          <PanelAction tone="quiet" class="self-end" onPress={() => opened.set(false)}>
             <Text class="text-xs text-foreground">{props.chinese ? "关闭" : "Close"}</Text>
           </PanelAction>
         </View>
