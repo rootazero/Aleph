@@ -205,6 +205,26 @@ async def receipts(local, web, other, turns, events, baseline):
             'other_events': other.socket.receipts.copy(), 'other_account_still_unread': shared_key}
 
 
+async def direct_command(local, web):
+    sent = local('chat.send', {'message': '/rename Activity', 'stream': True})
+    key = sent['session_key']
+    async with asyncio.timeout(10):
+        while True:
+            history = await web.result('chat.history', {'session_key': key})
+            outcome = history.get('outcome')
+            if outcome and not history.get('active_run'):
+                break
+            await asyncio.sleep(.05)
+    assert outcome['kind'] == 'completed' and not history.get('outcome_without_reply'), history
+    result = outcome['result']
+    assert any(row.get('run_id') == result['run_id'] and row['role'] == 'assistant'
+               and 'Activity' in str(row['content']) for row in history['messages']), history
+    turn = {'session_key': key, 'result': result}
+    assert await web.result('sessions.acknowledge', ack(turn)) == {'changed': True}
+    cleared(local, [turn])
+    return turn
+
+
 async def exercise(local, port, provider, events, baseline, report):
     report['same_ipc'] = await pair(provider, local, 'same', baseline)
     network(local, True, 'first')
@@ -225,6 +245,8 @@ async def exercise(local, port, provider, events, baseline, report):
             report['receipts'] = await receipts(local, web, other, pair_report, events, baseline)
     async with panel(port, 'owner', device_token=owner['device_token']) as (web, connected):
         assert connected['user_id'] == owner['user_id']
+        if not baseline:
+            report['direct_command'] = await direct_command(local, web)
         for mode in ('code', 'work'):
             await observe_web(web, pair_report[mode], False)
         network(local, False, 'first')

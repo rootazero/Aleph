@@ -242,6 +242,37 @@ pub struct ChatMessage {
     pub author_user_id: Option<String>,
 }
 
+/// Only a matching log boundary can prove that a turn had no reply. An
+/// absent transcript row can also mean the projector has not caught up yet.
+fn history_outcome_without_reply(
+    events: &[crate::session::events::SessionEventRecord],
+    outcome: &aleph_protocol::SessionOutcome,
+) -> Option<bool> {
+    let seq = outcome.result.seq.parse::<u64>().ok()?;
+    let index = events
+        .binary_search_by_key(&seq, |record| record.seq)
+        .ok()?;
+    let run = &outcome.result.run_id;
+    if !matches!(&events[index].event, SessionEvent::RunFinished { run_id, .. } if run_id == run)
+        || events[index + 1..]
+            .iter()
+            .any(|r| matches!(r.event, SessionEvent::RunStarted { .. }))
+    {
+        return None;
+    }
+    let mut empty = true;
+    for record in events[..index].iter().rev() {
+        match &record.event {
+            SessionEvent::RunStarted { run_id, .. } => return Some(run_id == run && empty),
+            SessionEvent::AssistantMessage { content, .. } if !content.text.trim().is_empty() => {
+                empty = false
+            }
+            _ => {}
+        }
+    }
+    Some(false)
+}
+
 type HistoryCallKey<'a> = (TurnId, &'a str);
 
 struct HistoryCall<'a> {
@@ -1130,20 +1161,12 @@ pub async fn handle_history(
             // (criterion #8). A row this build cannot decode is not an
             // absence: the log was opened and refused, and the refusal is
             // named under its own tag, as the list face and the doctor name it.
-            let mut witnessed = false;
+            let mut without_reply = None;
             session_snapshot.last_run = match events {
                 Some(events_store) => match events_store.load_recovery_events(&session_key).await {
                     Ok(snapshot) => {
-                        witnessed = outcome.as_ref().is_some_and(|value| {
-                            let Ok(seq) = value.result.seq.parse::<u64>() else {
-                                return false;
-                            };
-                            let last_marker = snapshot.events.iter().rev().find(|record| {
-                                matches!(record.event, SessionEvent::RunStarted { .. } | SessionEvent::RunFinished { .. })
-                            });
-                            last_marker.is_some_and(|record| {
-                                record.seq == seq && matches!(&record.event, SessionEvent::RunFinished { run_id, .. } if run_id == &value.result.run_id)
-                            })
+                        without_reply = outcome.as_ref().and_then(|value| {
+                            history_outcome_without_reply(&snapshot.events, value)
                         });
                         if !page_tool_rows.is_empty() {
                             tool_calls = history_tool_calls(&snapshot, &page_tool_rows);
@@ -1262,8 +1285,11 @@ pub async fn handle_history(
                     "plan": plan,
                     "session": session_snapshot,
             });
-            if witnessed {
+            if let Some(empty) = without_reply {
                 result["outcome"] = json!(outcome);
+                if empty {
+                    result["outcome_without_reply"] = json!(true);
+                }
             }
             if let Some(scrollback) = scrollback {
                 result["scrollback"] = json!(scrollback);

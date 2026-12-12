@@ -11326,6 +11326,23 @@ test("Chat activity visible receipt keeps offscreen and unmatched results unread
   await app.waitUntil(() => rpcCalls(app, "sessions.acknowledge") === 1);
 });
 
+test("Chat activity confirms a bodyless success only when Core verifies it", async () => {
+  let confirmed = false;
+  const { handlers } = chatGateway({
+    "chat.history": () => ({ session_key: "s-1", outcome: outcomeA, outcome_without_reply: confirmed,
+      messages: [{ role: "assistant", content: "Earlier answer", timestamp: "t0", run_id: "old" }] }),
+    "sessions.acknowledge": () => ({ changed: true }),
+  });
+  const app = await openChat(handlers, { reducedMotion: true });
+  await app.wait(80);
+  expect(rpcCalls(app, "sessions.acknowledge")).toBe(0);
+  confirmed = true;
+  await app.host.send("aleph.event", { topic: "connection.stale", data: { dropped: 1 } });
+  await app.waitFor("id:chat-outcome-completed");
+  await app.waitUntil(() => rpcCalls(app, "sessions.acknowledge") === 1);
+  expect(rpcParams(app, "sessions.acknowledge")).toEqual([{ session_key: "s-1", result: outcomeA.result }]);
+});
+
 test("Chat activity visible receipt retries a bodyless failure only after recovery", async () => {
   let reads = 0;
   let attempts = 0;
