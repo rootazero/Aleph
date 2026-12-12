@@ -2,6 +2,7 @@ use crate::capability::computer_use::{
     ComputerUseAdmission, ComputerUseCall, ComputerUseError, ComputerUseResidual,
     ComputerUseRuntime, GenerationPin,
 };
+use aleph_desktop::platform::ShellAuthCapability;
 use async_trait::async_trait;
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
@@ -67,6 +68,7 @@ struct Active {
     generation: u64,
     runtime: Arc<dyn ComputerUseRuntime>,
     pins: Arc<AtomicUsize>,
+    native_retired: CancellationToken,
 }
 struct State {
     intent: ComputerUseIntent,
@@ -86,6 +88,8 @@ pub struct ComputerUseProvider {
     state: Mutex<State>,
     transition: AsyncMutex<()>,
     changed: Notify,
+    pub(super) native: super::shell_auth::NativeHandoffs,
+    pub(super) shell_host: Option<Arc<dyn ShellAuthCapability>>,
 }
 /// Explicit ownership for paired sessions; clones share a single reservation.
 #[derive(Clone)]
@@ -98,6 +102,21 @@ struct Pin {
     pins: Arc<AtomicUsize>,
 }
 impl GenerationPin for Pin {
+    fn try_claim_native(&self, release: &mut dyn FnMut() -> bool) -> bool {
+        let Some(provider) = self.provider.upgrade() else {
+            return false;
+        };
+        let Ok(state) = provider.state.try_lock() else {
+            return false;
+        };
+        state.intent.enabled
+            && !state.startup_residual
+            && state.active.as_ref().is_some_and(|active| {
+                active.generation == self.generation && active.runtime.is_native_serving()
+            })
+            && release()
+    }
+
     fn claim_submission(&self, commit: &mut dyn FnMut() -> bool) -> bool {
         let Some(provider) = self.provider.upgrade() else {
             return false;
@@ -145,6 +164,17 @@ impl ComputerUseProvider {
     pub fn bundled(server: std::path::PathBuf, intent: ComputerUseIntent) -> Self {
         Self::new(Arc::new(transport::CompanionDriver::new(server)), intent)
     }
+    /// Attach the verified local helper adapter during trusted host assembly.
+    pub fn bundled_with_shell_auth(
+        server: std::path::PathBuf,
+        intent: ComputerUseIntent,
+        host: Arc<dyn ShellAuthCapability>,
+    ) -> Self {
+        let mut provider = Self::bundled(server, intent);
+        provider.shell_host = Some(host);
+        provider
+    }
+
     pub fn new(driver: Arc<dyn ComputerUseDriver>, intent: ComputerUseIntent) -> Self {
         Self {
             driver,
@@ -163,6 +193,8 @@ impl ComputerUseProvider {
             }),
             transition: AsyncMutex::new(()),
             changed: Notify::new(),
+            native: super::shell_auth::NativeHandoffs::default(),
+            shell_host: None,
         }
     }
     pub fn snapshot(&self) -> ComputerUseStatus {
@@ -246,6 +278,7 @@ impl ComputerUseProvider {
             let mut s = self.state.lock().unwrap();
             if !intent.enabled {
                 if let Some(active) = s.active.take() {
+                    active.native_retired.cancel();
                     s.draining.push(active);
                 }
             }
@@ -280,6 +313,7 @@ impl ComputerUseProvider {
                 .is_some_and(|active| !active.runtime.is_serving())
             {
                 let active = s.active.take().expect("unhealthy active runtime");
+                active.native_retired.cancel();
                 s.draining.push(active);
             }
             (
@@ -436,6 +470,7 @@ impl ComputerUseProvider {
             } else {
                 let old = s.active.take();
                 if let Some(a) = &old {
+                    a.native_retired.cancel();
                     s.retired.push(a.runtime.clone());
                 }
                 old
@@ -465,6 +500,7 @@ impl ComputerUseProvider {
                         generation,
                         runtime: runtime.clone(),
                         pins: Arc::new(AtomicUsize::new(0)),
+                        native_retired: CancellationToken::new(),
                     });
                     self.schedule_idle(&mut s);
                     true
@@ -484,6 +520,14 @@ impl ComputerUseProvider {
         })
         .await
     }
+    pub(super) fn native_retirement(&self, generation: u64) -> Option<CancellationToken> {
+        let state = self.state.lock().unwrap();
+        state.active.as_ref().filter(|active| {
+            state.intent.enabled && !state.startup_residual
+                && active.generation == generation && active.runtime.is_serving()
+        }).map(|active| active.native_retired.clone())
+    }
+
     /// Reserve an already eligible runtime without starting a cold provider.
     pub fn try_acquire_ready(self: &Arc<Self>) -> Option<ComputerUseCall> {
         let mut s = self.state.lock().unwrap();

@@ -1,0 +1,416 @@
+//! Core-owned routing for native consent. The waiting helper owns the effect.
+
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
+
+use aleph_desktop::{
+    platform::{ShellAuthCapability, ShellConsentIsolation},
+    shell_auth::{
+        resolve_operator, HostBinding, NativeRelease, NativeRequest, NativeStatus, OperatorSession,
+    },
+};
+use serde::{Deserialize, Serialize};
+use tokio::{
+    sync::Notify,
+    time::{timeout_at, Instant},
+};
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+use crate::capability::computer_use::{ComputerUseAdmission, ComputerUseCall};
+
+use super::provider::ComputerUseProvider;
+
+const MAX_HANDOFFS: usize = 64;
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum NativeOrigin {
+    PairedPanel,
+    Channel,
+    LocalDesktop,
+}
+
+/// Created only by the live Shell policy route after admission. The requester
+/// is the verified Aleph account eligible to see recovery, if one is known.
+pub(crate) struct NativeHandoffRequest {
+    pub(crate) action_id: String,
+    pub(crate) session_key: String,
+    pub(crate) paired_requester: Option<String>,
+    pub(crate) origin: NativeOrigin,
+    pub(crate) binding: HostBinding,
+    pub(crate) operation: NativeRequest,
+}
+
+#[derive(Default)]
+pub(super) struct NativeHandoffs(Mutex<HashMap<Uuid, Arc<Entry>>>);
+
+struct Entry {
+    id: Uuid,
+    request: NativeHandoffRequest,
+    deadline: Instant,
+    status: Mutex<NativeStatus>,
+    retry: Notify,
+    cancel: CancellationToken,
+}
+
+impl Entry {
+    fn set_status(&self, status: NativeStatus) -> bool {
+        let mut current = self.status.lock().unwrap();
+        if *current == NativeStatus::Denied {
+            return false;
+        }
+        *current = status;
+        true
+    }
+
+    fn visible_to(&self, caller: &str) -> bool {
+        self.deadline > Instant::now() && self.request.paired_requester.as_deref() == Some(caller)
+    }
+
+    fn visible_status(&self) -> NativeStatus {
+        let status = *self.status.lock().unwrap();
+        if self.cancel.is_cancelled()
+            && matches!(
+                status,
+                NativeStatus::NeedsOperator | NativeStatus::AwaitingConsent
+            )
+        {
+            NativeStatus::Denied
+        } else {
+            status
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub(crate) struct NativeApprovalCard {
+    id: Uuid,
+    pub(crate) session_key: String,
+    host: String,
+    operation: &'static str,
+    source: String,
+    scope: String,
+    origin: NativeOrigin,
+    status: &'static str,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum NativeControl {
+    Retry,
+    Cancel,
+}
+
+impl NativeHandoffs {
+    fn insert(
+        &self,
+        request: NativeHandoffRequest,
+        deadline: Instant,
+    ) -> Result<Arc<Entry>, NativeStatus> {
+        let mut entries = self.0.lock().unwrap();
+        entries.retain(|_, entry| entry.deadline > Instant::now() || Arc::strong_count(entry) > 1);
+        if entries.len() >= MAX_HANDOFFS
+            || entries.values().any(|entry| {
+                entry.request.action_id == request.action_id
+                    && entry.request.session_key == request.session_key
+            })
+        {
+            return Err(NativeStatus::Unavailable);
+        }
+        let entry = Arc::new(Entry {
+            id: Uuid::new_v4(),
+            request,
+            deadline,
+            status: Mutex::new(NativeStatus::NeedsOperator),
+            retry: Notify::new(),
+            cancel: CancellationToken::new(),
+        });
+        entries.insert(entry.id, Arc::clone(&entry));
+        Ok(entry)
+    }
+
+    pub(crate) fn cards(&self, caller: &str) -> Vec<NativeApprovalCard> {
+        self.0
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|entry| entry.visible_to(caller))
+            .map(|entry| {
+                let (operation, source, scope) = match &entry.request.operation {
+                    NativeRequest::Install {
+                        source,
+                        package,
+                        version,
+                        ..
+                    } => (
+                        "install",
+                        source.as_str().to_owned(),
+                        format!("{} {}", package.as_str(), version.as_str()),
+                    ),
+                    NativeRequest::GitHubLogin { host, account, .. } => (
+                        "github_login",
+                        host.as_str().to_owned(),
+                        account.as_str().to_owned(),
+                    ),
+                    NativeRequest::Unlock { purpose } => (
+                        "unlock",
+                        "System credential store".to_owned(),
+                        purpose.as_str().to_owned(),
+                    ),
+                };
+                NativeApprovalCard {
+                    id: entry.id,
+                    session_key: entry.request.session_key.clone(),
+                    host: entry.request.binding.host().to_owned(),
+                    operation,
+                    source,
+                    scope,
+                    origin: entry.request.origin,
+                    status: entry.visible_status().as_str(),
+                }
+            })
+            .collect()
+    }
+
+    fn entry_for(&self, caller: &str, id: Uuid) -> Option<Arc<Entry>> {
+        let entry = self.0.lock().unwrap().get(&id)?.clone();
+        entry.visible_to(caller).then_some(entry)
+    }
+
+    pub(crate) fn control(&self, caller: &str, id: Uuid, action: NativeControl) -> bool {
+        let Some(entry) = self.entry_for(caller, id) else {
+            return false;
+        };
+        if entry.cancel.is_cancelled() {
+            return false;
+        }
+        let mut status = entry.status.lock().unwrap();
+        match (action, *status) {
+            (NativeControl::Retry, NativeStatus::NeedsOperator) => entry.retry.notify_one(),
+            (
+                NativeControl::Cancel,
+                NativeStatus::NeedsOperator | NativeStatus::AwaitingConsent,
+            ) => {
+                *status = NativeStatus::Denied;
+                entry.cancel.cancel();
+            }
+            _ => return false,
+        }
+        true
+    }
+}
+
+pub(crate) fn native_cards(caller: &str) -> (Vec<NativeApprovalCard>, bool) {
+    crate::config::live_apply::computer_use_provider().map_or_else(
+        || (Vec::new(), false),
+        |provider| (provider.native.cards(caller), provider.shell_host.is_some()),
+    )
+}
+
+pub(crate) fn native_request_session(caller: &str, id: Uuid) -> Option<String> {
+    let provider = crate::config::live_apply::computer_use_provider()?;
+    Some(
+        provider
+            .native
+            .entry_for(caller, id)?
+            .request
+            .session_key
+            .clone(),
+    )
+}
+
+pub(crate) fn native_control(caller: &str, id: Uuid, action: NativeControl) -> bool {
+    crate::config::live_apply::computer_use_provider()
+        .is_some_and(|provider| provider.native.control(caller, id, action))
+}
+
+/// Wait for native consent without holding policy or generation locks.
+/// Call only after the Shell route admits this exact action and target.
+pub(crate) async fn prepare_native(
+    request: NativeHandoffRequest,
+    deadline: Instant,
+    cancel: CancellationToken,
+) -> Result<ReadyNativeHandoff, NativeStatus> {
+    let provider =
+        crate::config::live_apply::computer_use_provider().ok_or(NativeStatus::Unavailable)?;
+    prepare_for(&provider, request, deadline, cancel).await
+}
+
+async fn prepare_for(
+    provider: &Arc<ComputerUseProvider>,
+    request: NativeHandoffRequest,
+    deadline: Instant,
+    cancel: CancellationToken,
+) -> Result<ReadyNativeHandoff, NativeStatus> {
+    if cancel.is_cancelled() || deadline <= Instant::now() {
+        return Err(NativeStatus::Denied);
+    }
+    let entry = provider.native.insert(request, deadline)?;
+    let cancel_on_drop = entry.cancel.clone().drop_guard();
+    let waiting = prepare(provider, Arc::clone(&entry));
+    let result = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => Err(NativeStatus::Denied),
+        _ = entry.cancel.cancelled() => Err(NativeStatus::Denied),
+        result = timeout_at(deadline, waiting) => result.unwrap_or_else(|_| {
+            Err(match entry.visible_status() {
+                NativeStatus::NeedsOperator => NativeStatus::NeedsOperator,
+                _ => NativeStatus::Denied,
+            })
+        }),
+    };
+    if let Err(status) = &result {
+        entry.set_status(*status);
+    } else {
+        cancel_on_drop.disarm();
+    }
+    result
+}
+
+async fn prepare(
+    provider: &Arc<ComputerUseProvider>,
+    entry: Arc<Entry>,
+) -> Result<ReadyNativeHandoff, NativeStatus> {
+    let host = provider
+        .shell_host
+        .clone()
+        .ok_or(NativeStatus::Unavailable)?;
+    let (operator, call, isolation) = loop {
+        let resolved = match host.verified_sessions().await {
+            Ok(sessions) => resolve_operator(&entry.request.binding, &sessions),
+            Err(status) => Err(status),
+        };
+        match resolved {
+            Ok(operator) => {
+                let call = Arc::clone(provider)
+                    .acquire(entry.cancel.clone(), entry.deadline)
+                    .await
+                    .map_err(|_| NativeStatus::Unavailable)?;
+                let isolation = call
+                    .runtime()
+                    .isolate_shell_consent()
+                    .await
+                    .map_err(|_| NativeStatus::Unavailable)?;
+                // The interactive session may have changed while ordinary work drained.
+                let sessions = host
+                    .verified_sessions()
+                    .await
+                    .map_err(|_| NativeStatus::Unavailable)?;
+                if resolve_operator(&entry.request.binding, &sessions)
+                    .ok()
+                    .as_ref()
+                    == Some(&operator)
+                {
+                    break (operator, call, isolation);
+                }
+            }
+            Err(NativeStatus::NeedsOperator) => {}
+            Err(_) => return Err(NativeStatus::Unavailable),
+        }
+        entry.retry.notified().await;
+    };
+    let retired = provider
+        .native_retirement(call.generation())
+        .ok_or(NativeStatus::Unavailable)?;
+    if !entry.set_status(NativeStatus::AwaitingConsent) {
+        return Err(NativeStatus::Denied);
+    }
+    let release = tokio::select! {
+        biased;
+        _ = retired.cancelled() => return Err(NativeStatus::Unavailable),
+        result = host.prepare(&operator, &entry.request.operation, Arc::clone(&isolation), entry.cancel.clone(), retired.clone()) =>
+            result.map_err(|status| match status {
+                NativeStatus::Denied | NativeStatus::Unknown => status,
+                _ => NativeStatus::Unavailable,
+            })?,
+    };
+    if !release.is_waiting() {
+        return Err(NativeStatus::Unavailable);
+    }
+    Ok(ReadyNativeHandoff {
+        entry,
+        host,
+        operator,
+        call,
+        release,
+        attempted: false,
+        _isolation: isolation,
+    })
+}
+
+pub(crate) struct ReadyNativeHandoff {
+    entry: Arc<Entry>,
+    host: Arc<dyn ShellAuthCapability>,
+    operator: OperatorSession,
+    call: ComputerUseCall,
+    release: NativeRelease,
+    attempted: bool,
+    _isolation: ShellConsentIsolation,
+}
+
+impl ReadyNativeHandoff {
+    pub(crate) fn operator(&self) -> &OperatorSession {
+        &self.operator
+    }
+
+    /// The caller's live Shell attempt checks its external cancellation token.
+    /// This path also checks native cancellation, generation and operator proof.
+    /// It performs no async handoff, blocking lock acquisition or permit buffering.
+    pub(crate) fn try_release(&mut self) -> bool {
+        if std::mem::replace(&mut self.attempted, true) {
+            return false;
+        }
+        let release = &mut self.release;
+        self.call.try_claim_native(&mut || {
+            let Ok(mut status) = self.entry.status.try_lock() else {
+                return false;
+            };
+            if *status != NativeStatus::AwaitingConsent || self.entry.deadline <= Instant::now() {
+                return false;
+            }
+            let mut delivered = false;
+            self.host.try_with_operator(&self.operator, &mut || {
+                delivered |= release.try_release_before(self.entry.deadline.into_std());
+                delivered
+            });
+            if delivered {
+                *status = NativeStatus::Verifying;
+            }
+            delivered
+        })
+    }
+
+    /// Set a terminal receipt only after independently verifying the released effect.
+    pub(crate) fn finish(self, status: NativeStatus) {
+        let mut current = self.entry.status.lock().unwrap();
+        if *current == NativeStatus::Verifying {
+            *current = match status {
+                NativeStatus::Verified => NativeStatus::Verified,
+                _ => NativeStatus::Unknown,
+            };
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "shell_auth/tests.rs"]
+mod tests;
+
+impl Drop for ReadyNativeHandoff {
+    fn drop(&mut self) {
+        let mut status = self.entry.status.lock().unwrap();
+        let cancel = *status == NativeStatus::AwaitingConsent;
+        *status = match *status {
+            NativeStatus::AwaitingConsent => NativeStatus::Denied,
+            NativeStatus::Verifying => NativeStatus::Unknown,
+            terminal => terminal,
+        };
+        drop(status);
+        if cancel {
+            self.entry.cancel.cancel();
+        }
+    }
+}

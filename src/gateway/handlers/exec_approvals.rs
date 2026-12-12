@@ -36,6 +36,7 @@ use super::super::protocol::{JsonRpcRequest, JsonRpcResponse, INVALID_PARAMS};
 use super::super::router::SessionKey;
 use super::HandlerRegistry;
 use crate::exec::{ApprovalDecisionType, ExecApprovalManager, PendingApproval};
+use crate::gateway::desktop_capability::{native_cards, native_control, native_request_session, NativeApprovalCard, NativeControl};
 use crate::gateway::session_store::SessionStore;
 use crate::gateway::visibility;
 
@@ -60,6 +61,10 @@ pub struct ApprovalResolveParams {
 #[derive(Debug, Serialize)]
 pub struct PendingListResponse {
     pub pending: Vec<PendingApproval>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) native: Vec<NativeApprovalCard>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) native_available: Option<bool>,
 }
 
 /// Register all exec-approval methods in the JSON-RPC handler registry.
@@ -92,6 +97,36 @@ pub fn register_handlers(
             async move { handle_approvals_pending(req, m, s).await }
         });
     }
+    registry.register("exec.native.control", move |req| {
+        let sessions = sessions.clone();
+        async move { handle_native_control(req, &*sessions).await }
+    });
+}
+
+#[derive(Deserialize)]
+struct NativeControlParams {
+    id: uuid::Uuid,
+    action: NativeControl,
+}
+
+async fn handle_native_control(request: JsonRpcRequest, sessions: &dyn SessionStore) -> JsonRpcResponse {
+    let params = request.params.and_then(|params| serde_json::from_value::<NativeControlParams>(params).ok());
+    let caller = crate::gateway::caller_identity::current_caller_verified_user();
+    if let (Some(params), Some(caller)) = (params, caller) {
+        if let Some(key) = native_request_session(&caller, params.id) {
+            if native_session_visible(sessions, &key).await && native_control(&caller, params.id, params.action) {
+                return JsonRpcResponse::success(request.id, json!({ "ok": true }));
+            }
+        }
+    }
+    JsonRpcResponse::error(request.id, INVALID_PARAMS, "Native authorization request unavailable")
+}
+
+async fn native_session_visible(sessions: &dyn SessionStore, session_key: &str) -> bool {
+    let Some(key) = SessionKey::from_key_string(session_key) else {
+        return false;
+    };
+    matches!(sessions.get_metadata(&key).await, Ok(Some(meta)) if visibility::session_visible(&meta))
 }
 
 /// Whether the approval raised in `session_key` is addressable by this caller.
@@ -317,7 +352,16 @@ async fn handle_approvals_pending(
         visible
     };
 
-    JsonRpcResponse::success(request.id, json!(PendingListResponse { pending }))
+    let caller = crate::gateway::caller_identity::current_caller_verified_user();
+    let (cards, native_available) = caller.as_deref().map(native_cards).unwrap_or_default();
+    let mut native = Vec::with_capacity(cards.len());
+    for card in cards {
+        if native_session_visible(&*sessions, &card.session_key).await {
+            native.push(card);
+        }
+    }
+    let native_available = native_available.then_some(true);
+    JsonRpcResponse::success(request.id, json!(PendingListResponse { pending, native, native_available }))
 }
 
 #[cfg(test)]

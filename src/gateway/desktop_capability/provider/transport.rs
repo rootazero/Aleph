@@ -10,10 +10,11 @@ use std::{
 
 use aleph_desktop::{
     computer_use_ipc::{
-        read_frame, write_frame, ProviderCapabilities, ProviderFrame, ProviderIdentity,
+        read_frame, write_frame, OperationResult, ProviderCapabilities, ProviderFrame, ProviderIdentity,
         ProviderOperation, ProviderRequest, ProviderResponse, ResponseBuffer,
         COMPUTER_USE_PROVIDER_PROTOCOL,
     },
+    platform::ShellConsentIsolation,
     traits::ax::AxSubmissionGuard,
     DesktopError,
 };
@@ -22,7 +23,7 @@ use async_trait::async_trait;
 use tokio::{
     io::{AsyncWrite, BufReader},
     process::{Child, Command},
-    sync::{mpsc, oneshot, watch},
+    sync::{mpsc, oneshot, watch, OwnedRwLockReadGuard, RwLock},
     time::{self, Duration, Instant},
 };
 use tokio_util::sync::CancellationToken;
@@ -40,6 +41,7 @@ const REAP_TIMEOUT: Duration = Duration::from_secs(3);
 pub(super) struct CompanionDriver {
     server: PathBuf,
     failed_start: Mutex<Option<Arc<Companion>>>,
+    automation: Arc<RwLock<()>>,
 }
 
 impl CompanionDriver {
@@ -47,6 +49,7 @@ impl CompanionDriver {
         Self {
             server,
             failed_start: Mutex::new(None),
+            automation: Arc::new(RwLock::new(())),
         }
     }
 }
@@ -150,6 +153,7 @@ impl ComputerUseDriver for CompanionDriver {
             stop: stop_work,
             settled,
             escape,
+            automation: Arc::clone(&self.automation),
         });
         let failure = tokio::select! { biased;
             _ = stop.cancelled() => ComputerUseError::Cancelled,
@@ -189,12 +193,35 @@ struct Companion {
     stop: CancellationToken,
     settled: watch::Receiver<Option<Result<(), ComputerUseResidual>>>,
     escape: Arc<AtomicU64>,
+    automation: Arc<RwLock<()>>,
+}
+
+enum InvocationProtection {
+    Ordinary { _guard: OwnedRwLockReadGuard<()> },
+    ShellConsent { _guard: ShellConsentIsolation },
 }
 
 struct Invocation {
     request: ProviderRequest,
     authorize: Option<AxSubmissionGuard>,
     reply: oneshot::Sender<Result<ProviderResponse, ComputerUseError>>,
+    protection: InvocationProtection,
+}
+
+impl Companion {
+    async fn send_invocation(
+        &self,
+        request: ProviderRequest,
+        authorize: Option<AxSubmissionGuard>,
+        protection: InvocationProtection,
+    ) -> Result<ProviderResponse, ComputerUseError> {
+        let (reply, outcome) = oneshot::channel();
+        tokio::select! { biased;
+            _ = self.stop.cancelled() => return Err(unavailable("companion is retiring")),
+            result = self.commands.send(Invocation { request, authorize, reply, protection }) => result.map_err(unavailable)?,
+        }
+        outcome.await.map_err(unavailable)?
+    }
 }
 
 #[async_trait]
@@ -231,12 +258,31 @@ impl ComputerUseRuntime for Companion {
         request: ProviderRequest,
         authorize: Option<AxSubmissionGuard>,
     ) -> Result<ProviderResponse, ComputerUseError> {
-        let (reply, outcome) = oneshot::channel();
-        tokio::select! { biased;
-            _ = self.stop.cancelled() => return Err(unavailable("companion is retiring")),
-            result = self.commands.send(Invocation { request, authorize, reply }) => result.map_err(unavailable)?,
+        let guard = Arc::clone(&self.automation)
+            .try_read_owned()
+            .map_err(|_| unavailable("native Shell consent is protected"))?;
+        self.send_invocation(request, authorize, InvocationProtection::Ordinary { _guard: guard })
+            .await
+    }
+
+    fn is_native_serving(&self) -> bool {
+        // The generation guard checks eligibility under the provider lock.
+        !self.commands.is_closed()
+    }
+
+    async fn isolate_shell_consent(&self) -> Result<ShellConsentIsolation, ComputerUseError> {
+        let guard = Arc::new(Arc::clone(&self.automation).write_owned().await);
+        let request = ProviderRequest {
+            call_id: 0,
+            generation: self.identity.generation,
+            session: None,
+            operation: ProviderOperation::ReleaseInputs { session: None },
+        };
+        let protection = InvocationProtection::ShellConsent { _guard: Arc::clone(&guard) };
+        match self.send_invocation(request, None, protection).await? {
+            Ok(OperationResult::Unit) => Ok(guard),
+            _ => Err(unavailable("could not verify release of held desktop inputs")),
         }
-        outcome.await.map_err(unavailable)?
     }
 }
 
@@ -315,6 +361,7 @@ impl<W: AsyncWrite + Unpin> Owner<W> {
             mut request,
             mut authorize,
             reply,
+            protection: _protection,
         } = call;
         self.sequence = self
             .sequence
