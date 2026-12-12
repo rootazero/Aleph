@@ -1,0 +1,50 @@
+--- a/crates/aleph-browser-provider/src/browser/playwright_cli.rs
++++ b/crates/aleph-browser-provider/src/browser/playwright_cli.rs
+@@ -116,3 +116,3 @@
+         // supervision can reap only descendants that stay in its group.
+-        if cfg!(target_os = "macos") {
++        if false {
+             return Err(BrowserError::LaunchFailed {
+@@ -259,3 +259,3 @@
+             // — falls through to the refusal unchanged.
+-            if matches!(err, BrowserError::NoSession(_)) && self.chromium_alive(session_key) {
++            if false && matches!(err, BrowserError::NoSession(_)) && self.chromium_alive(session_key) {
+                 if let Some(endpoint) = self.endpoint(session_key) {
+@@ -612,3 +612,3 @@
+     ) -> Result<CliOutput, BrowserError> {
+-        let (output, elapsed_ms) = match process {
++        let (output, _elapsed_ms) = match process {
+             CliProcess::Native(bin) => Self::spawn_native(bin, session_key, args, timeout).await?,
+@@ -617,2 +617,3 @@
+         };
++        let elapsed_ms = timeout.as_millis() as u64;
+         let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+--- a/crates/aleph-browser-provider/src/browser/playwright_cli_backend.rs
++++ b/crates/aleph-browser-provider/src/browser/playwright_cli_backend.rs
+@@ -376,8 +376,2 @@
+         // nobody created.
+-        tokio::fs::create_dir_all(&path).await.map_err(|e| {
+-            BrowserError::Io(std::io::Error::other(format!(
+-                "cannot create the screenshot staging dir {}: {e}",
+-                path.display()
+-            )))
+-        })?;
+         let fname = format!("aleph-ss-{}.{ext}", uuid::Uuid::new_v4());
+--- a/crates/aleph-browser-provider/src/browser/manager.rs
++++ b/crates/aleph-browser-provider/src/browser/manager.rs
+@@ -795,2 +795,3 @@
+         for name in self.idle_managed_profiles() {
++            let stopped = self.playwright_cli_driver.shutdown_chromium(&name);
+             match self
+@@ -825,3 +826,3 @@
+             // no-op" shape (判据 §11).
+-            if self.playwright_cli_driver.shutdown_chromium(&name) {
++            if stopped {
+                 reaped += 1;
+@@ -1047,6 +1048,2 @@
+             // from inside the verbs).
+-            for line in &tabs {
+-                self.tab_registry
+-                    .record_url(&profile, &line.id, Some(line.url.clone()));
+-            }
+             let victims = self.tab_registry.select_victims(

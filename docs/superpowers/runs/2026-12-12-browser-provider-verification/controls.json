@@ -1,0 +1,208 @@
+{
+  "exact_exits": {
+    "browser::engine::chromium::tests::argv_puts_the_contract_switches_after_the_operator_args": [
+      101,
+      0
+    ],
+    "browser::manager::tests::reap_idle_closes_the_cli_session_then_kills_the_browser_close_left_running": [
+      101,
+      0
+    ],
+    "browser::manager::tests::the_sweep_records_a_managed_profiles_tab_identities": [
+      101,
+      0
+    ],
+    "browser::playwright_cli::attach_tests::a_cli_that_reports_its_own_timeout_gets_its_elapsed_time_not_the_ceiling": [
+      101,
+      0
+    ],
+    "browser::playwright_cli::attach_tests::a_lost_cli_session_does_not_cost_a_live_browser_its_tabs": [
+      101,
+      0
+    ],
+    "browser::playwright_cli::attach_tests::a_no_session_refusal_under_refuse_reattaches_to_the_browser_aleph_already_owns": [
+      101,
+      0
+    ],
+    "browser::playwright_cli_backend::tests::the_screenshot_staging_directory_is_created_before_the_cli_writes_into_it": [
+      101,
+      0
+    ],
+    "runtime::source_scan::tests::no_module_hand_rolls_the_cfg_test_prefix_cut": [
+      101,
+      0
+    ]
+  },
+  "negative_controls": {
+    "browser::playwright_cli::attach_tests::macos_refuses_before_resolution_or_spawn": {
+      "exit": 101,
+      "observed": "PlaywrightCliNotInstalled",
+      "restored": "ok"
+    },
+    "browser::playwright_cli::attach_tests::a_cli_that_reports_its_own_timeout_gets_its_elapsed_time_not_the_ceiling": {
+      "exit": 101,
+      "observed": "reported 120000ms",
+      "restored": "ok"
+    },
+    "browser::playwright_cli::attach_tests::a_no_session_refusal_under_refuse_reattaches_to_the_browser_aleph_already_owns": {
+      "exit": 101,
+      "observed": "NoSession",
+      "restored": "ok"
+    },
+    "browser::playwright_cli_backend::tests::the_screenshot_staging_directory_is_created_before_the_cli_writes_into_it": {
+      "exit": 101,
+      "observed": "write into the backend",
+      "restored": "ok"
+    },
+    "browser::manager::tests::reap_idle_closes_the_cli_session_then_kills_the_browser_close_left_running": {
+      "exit": 101,
+      "observed": "close ran over a live browser",
+      "restored": "ok"
+    },
+    "browser::manager::tests::the_sweep_records_a_managed_profiles_tab_identities": {
+      "exit": 101,
+      "observed": "left: None",
+      "restored": "ok"
+    },
+    "browser::manager::tests::reap_idle_still_reclaims_the_browser_when_managed_cli_close_is_refused": {
+      "exit": 101,
+      "observed": "Ok(CliOutput",
+      "restored": "ok"
+    },
+    "browser::manager::tests::the_sweep_drops_tracking_when_managed_tab_listing_is_refused": {
+      "exit": 101,
+      "observed": "Ok(CliOutput",
+      "restored": "ok"
+    }
+  },
+  "suites": {
+    "ci-gate": {
+      "passed": 964,
+      "failed": 0,
+      "ignored": 5,
+      "filtered": 0,
+      "seconds": 48.44,
+      "exit": 0
+    },
+    "review-gate-budget": {
+      "passed": 3,
+      "failed": 0,
+      "ignored": 0,
+      "filtered": 0,
+      "seconds": 0.01,
+      "exit": 0
+    },
+    "review-gate-cli": {
+      "passed": 91,
+      "failed": 0,
+      "ignored": 0,
+      "filtered": 878,
+      "seconds": 4.36,
+      "exit": 0
+    },
+    "review-gate-argv": {
+      "passed": 11,
+      "failed": 0,
+      "ignored": 0,
+      "filtered": 958,
+      "seconds": 0.07,
+      "exit": 0
+    },
+    "review-live": {
+      "passed": 57,
+      "failed": 0,
+      "ignored": 1,
+      "filtered": 911,
+      "seconds": 3.85,
+      "exit": 0
+    },
+    "review-provider": {
+      "passed": 964,
+      "failed": 0,
+      "ignored": 5,
+      "filtered": 0,
+      "seconds": 48.29,
+      "exit": 0
+    },
+    "review-mcp": {
+      "passed": 4,
+      "failed": 0,
+      "ignored": 0,
+      "filtered": 965,
+      "seconds": 4.74,
+      "exit": 0
+    },
+    "review-chromium": {
+      "passed": 1,
+      "failed": 0,
+      "ignored": 0,
+      "filtered": 968,
+      "seconds": 1.08,
+      "exit": 0
+    },
+    "Debian-test-review": {
+      "passed": 961,
+      "failed": 0,
+      "ignored": 5,
+      "filtered": 0,
+      "seconds": 61.39,
+      "exit": 0
+    },
+    "Windows-test-review": {
+      "passed": 940,
+      "failed": 0,
+      "ignored": 5,
+      "filtered": 0,
+      "seconds": 72.91,
+      "exit": 0
+    },
+    "core-base-128": {
+      "passed": 21713,
+      "failed": 71,
+      "ignored": 40,
+      "filtered": 0,
+      "seconds": 1463.16,
+      "exit": 101
+    },
+    "review-transports": {
+      "passed": 13,
+      "failed": 0,
+      "ignored": 0,
+      "filtered": 21812,
+      "seconds": 0.21,
+      "exit": 0
+    },
+    "review-scan": {
+      "passed": 1,
+      "failed": 0,
+      "ignored": 0,
+      "filtered": 21824,
+      "seconds": 1.72,
+      "exit": 0
+    },
+    "review-screenshot": {
+      "passed": 1,
+      "failed": 0,
+      "ignored": 0,
+      "filtered": 21824,
+      "seconds": 0.25,
+      "exit": 0
+    },
+    "beyond-base": {
+      "passed": 0,
+      "failed": 12,
+      "ignored": 0,
+      "filtered": 21812,
+      "seconds": 19.35,
+      "exit": 101
+    },
+    "beyond-review": {
+      "passed": 0,
+      "failed": 12,
+      "ignored": 0,
+      "filtered": 21813,
+      "seconds": 20.23,
+      "exit": 101
+    }
+  }
+}
