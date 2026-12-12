@@ -32,10 +32,10 @@ pub async fn handle(request: JsonRpcRequest) -> JsonRpcResponse {
             "capability projection host is not mounted",
         );
     };
-    describe_mounted(request.id, scope, host)
+    describe_mounted(request.id, scope, host).await
 }
 
-fn describe_mounted(
+async fn describe_mounted(
     id: Option<serde_json::Value>,
     scope: Scope,
     host: &crate::capability::projection_host::ProjectionHost,
@@ -88,6 +88,28 @@ fn describe_mounted(
                 schema: crate::gateway::network_access::schema().clone(),
             });
         }
+        descriptions.extend(
+            facade
+                .describe_owned_group(crate::search::SEARCH_PROVIDER_NAMESPACE, &scope)
+                .into_iter()
+                .map(|descriptor| CapabilityDescription {
+                    descriptor: wire_descriptor(&descriptor),
+                    schema: crate::search::search_provider_schema().clone(),
+                }),
+        );
+        let channel_instances = host.describe_channel_instances(&scope).await;
+        descriptions.extend(channel_instances.into_iter().map(|(descriptor, instance)| {
+            let mut descriptor = wire_descriptor(&descriptor);
+            descriptor["provider_status"] = json!({
+                "channel_id": instance.id.0,
+                "platform": instance.platform.as_str(),
+                "state": instance.state.as_str(),
+            });
+            CapabilityDescription {
+                descriptor,
+                schema: crate::gateway::channel_registry::capability::instance_schema().clone(),
+            }
+        }));
         if let Some(descriptor) = facade.describe_channel_service(&scope) {
             descriptions.push(CapabilityDescription {
                 descriptor: wire_descriptor(&descriptor),
@@ -142,6 +164,7 @@ fn encode_descriptions(
 fn wire_descriptor(descriptor: &CapabilityDescriptor) -> serde_json::Value {
     json!({
         "id": format!("{}/{}", descriptor.id.namespace, descriptor.id.name),
+        "namespace": descriptor.id.namespace,
         "kind": format!("{:?}", descriptor.kind),
         "revision": descriptor.revision.0,
         "schema": {
@@ -186,7 +209,7 @@ mod discovery_tests {
             namespace: Some("aleph/resources".into()),
             ..Scope::default()
         };
-        let response = describe_mounted(Some(json!(1)), scope.clone(), &host);
+        let response = describe_mounted(Some(json!(1)), scope.clone(), &host).await;
         let rows = response.result.unwrap();
         let descriptor = &rows["capabilities"][0]["descriptor"];
         assert_eq!(descriptor["id"], "aleph/resources/memory.graph.recompute");
@@ -200,16 +223,17 @@ mod discovery_tests {
         assert_eq!(rows["capabilities"][0]["schema"]["type"], "object");
 
         let member = CALLER_ROLE
-            .scope(Some("member".into()), async {
-                describe_mounted(Some(json!(2)), scope, &host)
-            })
+            .scope(
+                Some("member".into()),
+                describe_mounted(Some(json!(2)), scope, &host),
+            )
             .await;
         assert_eq!(member.result.unwrap()["capabilities"], json!([]));
         let wrong_scope = Scope {
             namespace: Some("test".into()),
             ..Scope::default()
         };
-        let filtered = describe_mounted(Some(json!(3)), wrong_scope, &host);
+        let filtered = describe_mounted(Some(json!(3)), wrong_scope, &host).await;
         assert_eq!(filtered.result.unwrap()["capabilities"], json!([]));
         memory.stop().await.unwrap();
         host.close_and_await().await;
@@ -265,7 +289,7 @@ mod discovery_tests {
                 .count(),
             1
         );
-        let response = describe_mounted(Some(json!(1)), scope.clone(), &host);
+        let response = describe_mounted(Some(json!(1)), scope.clone(), &host).await;
         let data = response.result.unwrap();
         let rows: Vec<_> = data["capabilities"]
             .as_array()
@@ -278,9 +302,10 @@ mod discovery_tests {
         assert!(status.get("native").is_none());
         assert_eq!(rows[0]["descriptor"]["provider_status"], status);
         let member = CALLER_ROLE
-            .scope(Some("member".into()), async {
-                describe_mounted(Some(json!(2)), scope, &host)
-            })
+            .scope(
+                Some("member".into()),
+                describe_mounted(Some(json!(2)), scope, &host),
+            )
             .await
             .result
             .unwrap();
@@ -292,6 +317,7 @@ mod discovery_tests {
             },
             &host,
         )
+        .await
         .result
         .unwrap();
         for result in [member, wrong_scope] {
@@ -322,12 +348,12 @@ mod discovery_tests {
             .await
             .unwrap();
         let host = ProjectionHost::mount(Default::default(), ownership);
-        host.mount_channels(channels.clone()).unwrap();
+        host.mount_channels(channels.clone()).await.unwrap();
         let scope = Scope {
             namespace: Some("aleph/gateway".into()),
             ..Scope::default()
         };
-        let response = describe_mounted(Some(json!(1)), scope, &host);
+        let response = describe_mounted(Some(json!(1)), scope, &host).await;
         let data = response.result.unwrap();
         host.close_and_await().await;
         assert!(data.get("channel_cursor").is_none());

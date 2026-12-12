@@ -80,7 +80,7 @@ impl Eq for BackendSourceEvidence {}
 pub struct Scope {
     /// Restrict to one capability kind; `None` = all kinds.
     pub kind: Option<CapabilityKind>,
-    /// Restrict to a namespace prefix; `None` = all namespaces.
+    /// Restrict to an exact namespace. `None` = all namespaces.
     pub namespace: Option<String>,
     /// Restrict to one behavior facet; `None` = all facets.
     pub facet: Option<CapabilityFacet>,

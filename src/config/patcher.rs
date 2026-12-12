@@ -652,6 +652,13 @@ impl ConfigPatcher {
         self.settings_channels.get()?.upgrade()
     }
 
+    // Called under the shared Config write guard, in the same order as disk commits.
+    fn record_channel_declarations(&self, config: &Config) {
+        if let Some(channels) = self.settings_channels() {
+            channels.record_channel_instance_declarations(config);
+        }
+    }
+
     /// Record that Gateway installed its A2A routes during startup.
     pub fn record_a2a_mount(&self) {
         self.a2a_mounted
@@ -1145,6 +1152,9 @@ impl ConfigPatcher {
             return Err(e.into());
         }
         config.inherit_feishu_intent(&previous);
+        if top_section == "channels" {
+            self.record_channel_declarations(&config);
+        }
         self.apply_mcp_server_activation(&config);
         discovery_authority::config_replaced(&previous, &config);
         let expose_applied = (dotted_prefix_matches(&request.path, MCP_EXPOSE_TARGET)
@@ -1555,6 +1565,7 @@ impl ConfigPatcher {
                 return Err(e);
             }
             config.inherit_feishu_intent(&previous);
+            self.record_channel_declarations(&config);
             self.apply_mcp_server_activation(&config);
             discovery_authority::config_replaced(&previous, &config);
             let terminal_settings_changed =

@@ -1,3 +1,4 @@
+mod capability;
 pub(crate) mod error;
 mod factory;
 pub mod handle;
@@ -57,6 +58,8 @@ mod web_fetch_fallback;
 /// }
 /// ```
 // Re-exports
+pub(crate) use capability::search_provider_schema;
+pub use capability::SEARCH_PROVIDER_NAMESPACE;
 pub use factory::{ProviderFactory, ProviderFactoryRegistry};
 pub use handle::{
     decline_global_search_handle, install_global_search_handle, try_global_search_handle,
