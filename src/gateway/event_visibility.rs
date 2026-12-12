@@ -413,10 +413,15 @@ fn str_field(data: Option<&Value>, field: &str) -> Option<String> {
 /// Its session key (`root_session`, a field of `SubagentNode`) sits at a
 /// variant-dependent nesting depth: `Progress`/`Settled` carry it at the
 /// top level of the event payload, but `Spawned { node: SubagentNode }`
-/// nests it one level deeper, under `node`. Check both positions.
+/// nests it one level deeper, under `node`. Use the location for that kind.
 fn subagent_tree_root_session(data: Option<&Value>) -> Option<String> {
-    let d = data?;
-    str_field(Some(d), "root_session").or_else(|| str_field(d.get("node"), "root_session"))
+    let data = data?;
+    let owner = match data.get("kind")?.as_str()? {
+        "spawned" => data.get("node"),
+        "progress" | "settled" => Some(data),
+        _ => None,
+    };
+    str_field(owner, "root_session").filter(|key| !key.trim().is_empty())
 }
 
 /// Classify a delivered event frame's session identity from its wire
@@ -447,6 +452,7 @@ pub(crate) fn classify(topic: &str, data: Option<&Value>) -> Option<SessionIdent
         return Some(SessionIdentity::ByTeamId(team_id.to_string()));
     }
     Some(match topic {
+        t if t.starts_with("team.") && t != "team.changed" => SessionIdentity::Withheld,
         "capability.event" | "capabilities.ui.display" | "thought.translation.update" => SessionIdentity::CapabilityAudience,
         "capability.event.status" => SessionIdentity::CapabilityStatus,
         // The two clarification frames are plain `BySessionKey`: they must
@@ -549,7 +555,7 @@ pub(crate) fn classify(topic: &str, data: Option<&Value>) -> Option<SessionIdent
         // doc in `server::connection::forward`.
         aleph_protocol::subagent_tree::TOPIC => match subagent_tree_root_session(data) {
             Some(k) => SessionIdentity::BySessionKey(k),
-            None => SessionIdentity::Global,
+            None => SessionIdentity::Withheld,
         },
 
         // Live speech-to-text. `delta` is the TEXT OF WHAT THE SPEAKER SAID,
@@ -2095,6 +2101,46 @@ mod tests {
                 )
                 .await
         );
+    }
+
+    #[tokio::test]
+    async fn private_tree_and_team_events_with_no_owner_are_withheld() {
+        let (store, _temp) = test_store();
+        let key = SessionKey::main("private-tree");
+        stamp_owner(&store, &key, "alice").await;
+        let store: Arc<dyn SessionStore> = Arc::new(store);
+        let index = EventVisibilityIndex::new();
+        let root = key.to_key_string();
+        let malformed = [
+            None,
+            Some(serde_json::json!({"kind": "settled", "root_session": 7})),
+            Some(serde_json::json!({"kind": "progress", "root_session": ""})),
+            Some(serde_json::json!({"kind": "spawned", "root_session": root})),
+            Some(serde_json::json!({"kind": "future", "root_session": root})),
+        ];
+        for (caller, admin) in [(Some("alice"), false), (Some("bob"), false), (None, true)] {
+            for data in &malformed {
+                assert!(
+                    !index
+                        .event_admits(
+                            aleph_protocol::subagent_tree::TOPIC,
+                            data.as_ref(),
+                            caller,
+                            admin,
+                            &store,
+                            None
+                        )
+                        .await,
+                    "tree frame without a valid owner reached {caller:?}: {data:?}"
+                );
+                assert!(
+                    !index
+                        .event_admits("team..message", data.as_ref(), caller, admin, &store, None)
+                        .await,
+                    "team frame without an ID reached {caller:?}"
+                );
+            }
+        }
     }
 
     #[tokio::test]
