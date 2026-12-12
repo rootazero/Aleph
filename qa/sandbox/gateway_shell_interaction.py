@@ -1,0 +1,369 @@
+"""Drive the fixed Git dialogue through real, isolated Gateway chat turns."""
+
+import asyncio
+from contextlib import asynccontextmanager
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import time
+import uuid
+
+from websockets.asyncio.client import connect as websocket_connect
+
+from gateway_execution import bash_tool_use
+from gateway_startup import Gateway, HOST, Model, configure, connect, socket_port
+from interaction_fixture import git_repository
+
+
+PROFILE = "git_object_type"
+DEVICE_ID = "shell-interaction-qa"
+CANARY = "CANARY"
+START = {"stdin_profile": PROFILE}
+TURN_TIMEOUT = 25
+
+
+class GatewayProbeError(RuntimeError):
+    pass
+
+
+def require(condition, reason):
+    if not condition:
+        raise GatewayProbeError(reason)
+
+
+class GitDialogueModel(Model):
+    """Replace the model's tool choices while leaving all tool effects to Core."""
+
+    def arm(self, arguments):
+        self.message = f"Shell interaction QA turn {uuid.uuid4().hex}"
+        self.tool_id = f"toolu_{uuid.uuid4().hex}"
+        self.arguments = arguments
+        self.future = asyncio.get_running_loop().create_future()
+        self.schema = None
+        self.bash_description = None
+        self.sent = False
+        return self.message, self.future
+
+    def sse(self, request, text):
+        if not hasattr(self, "future") or self.future.done():
+            return super().sse(request, text)
+        blocks = [block for message in request["messages"] if message.get("role") == "user"
+                  for block in (message["content"] if isinstance(message["content"], list)
+                                else [{"type": "text", "text": message["content"]}])]
+        if not self.sent:
+            if not request.get("tools"):
+                return super().sse(request, text)
+            if not any(block.get("type") == "text" and self.message in block.get("text", "")
+                       for block in blocks):
+                return super().sse(request, text)
+            tool = next((tool for tool in request.get("tools", []) if tool["name"] == "bash"), {})
+            self.schema = tool.get("input_schema", {}).get("properties", {})
+            self.bash_description = tool.get("description")
+            if self.arguments is None or not tool:
+                self.future.set_result(None)
+                return super().sse(request, "Shell interaction QA discovery complete")
+            self.sent = True
+            return bash_tool_use(request, self.tool_id, self.arguments)
+        result = next((block for block in blocks if block.get("type") == "tool_result"
+                       and block.get("tool_use_id") == self.tool_id), None)
+        if result is not None:
+            self.future.set_result(result)
+            return super().sse(request, "Shell interaction QA tool observed")
+        return super().sse(request, text)
+
+
+def has_git_schema(fields):
+    return PROFILE in fields.get("stdin_profile", {}).get("enum", [])
+
+
+def check_git_schema(fields, description):
+    require(has_git_schema(fields), "git_mode_not_discovered")
+    require(all(action in description for action in ("write_stdin", "close_stdin", "git_object_type")),
+            "git_actions_missing")
+    require(fields.get("prompt_id", {}).get("pattern") == r"^[0-9a-f]{32}$", "git_prompt_schema")
+    answer = fields.get("answer", {})
+    require(answer.get("additionalProperties") is False and answer.get("required") == ["line"]
+            and set(answer.get("properties", {})) == {"line"}
+            and answer["properties"]["line"].get("pattern") == r"^([0-9a-fA-F]{40}|[0-9a-fA-F]{64})$",
+            "git_answer_schema")
+
+
+async def paired(rpc, **credential):
+    reply = await rpc.call("connect", {"client_type": "panel", "device_id": DEVICE_ID,
+                                       "device_name": "Shell Interaction QA", **credential})
+    result = reply.get("result", {})
+    require(result.get("authorized") is True, "panel_pairing_rejected")
+    return result
+
+
+async def approve_once(rpc, session, command, future):
+    while not future.done():
+        pending = (await rpc.result("exec.approvals.pending"))["pending"]
+        matching = [item["record"] for item in pending if item["record"].get("session_key") == session
+                    and item["record"].get("command") == command]
+        require(len(matching) <= 1, "ambiguous_approval")
+        if matching:
+            record = matching[0]
+            require(set(record.get("allowed_decisions", [])) == {"allow-once", "deny"}, "approval_not_once_only")
+            result = await rpc.result("exec.approval.resolve", {"id": record["id"], "decision": "allow-once"})
+            require(result.get("ok") is True, "approval_rejected")
+            return
+        await asyncio.sleep(0.05)
+    raise GatewayProbeError("approval_missing")
+
+
+async def turn(rpc, model, arguments=None, *, session=None, approval=None):
+    message, future = model.arm(arguments)
+    params = {"message": message, "mode": "code"}
+    if session is not None:
+        params["session_key"] = session
+    async with asyncio.timeout(TURN_TIMEOUT):
+        sent = await rpc.result("chat.send", params)
+        require(sent.get("run_id") and sent.get("session_key"), "chat_send_receipt")
+        require(session is None or sent["session_key"] == session, "chat_session_changed")
+        if approval is not None:
+            await approve_once(approval[0], sent["session_key"], approval[1], future)
+        result = await future
+        while True:
+            history = await rpc.result("chat.history", {"session_key": sent["session_key"]})
+            if not history["active_run"] and any(
+                row.get("run_id") == sent["run_id"] and row.get("role") == "assistant"
+                for row in history["messages"]
+            ):
+                return sent["session_key"], result
+            await asyncio.sleep(0.05)
+
+
+def tool_value(block, phase):
+    require(block is not None and block.get("is_error") is not True, f"{phase}_tool_error")
+    try:
+        value = json.loads(block["content"])
+        if isinstance(value, dict) and "success" in value:
+            require(value["success"] is True and value["exit_code"] == 0, f"{phase}_failed")
+            value = json.loads(value["stdout"])
+    except (KeyError, TypeError, ValueError):
+        raise GatewayProbeError(f"{phase}_tool_shape") from None
+    require(isinstance(value, dict), f"{phase}_tool_shape")
+    return value
+
+
+def check_prompt(value, process_id, expected, seen):
+    prompt = value.get("prompt_id")
+    require(value.get("process_id") == process_id and value.get("status") == "awaiting_input"
+            and value.get("object_type") == expected and value.get("object_id_hex_len") == 40
+            and isinstance(prompt, str) and re.fullmatch(r"[0-9a-f]{32}", prompt) and prompt not in seen,
+            "git_prompt_or_result")
+    seen.add(prompt)
+    return prompt
+
+
+def answer(process_id, prompt_id, object_id):
+    return {"process_action": "write_stdin", "process_id": process_id,
+            "prompt_id": prompt_id, "answer": {"line": object_id}}
+
+
+def check_refusal(block, phase, *reasons):
+    content = block.get("content") if block else None
+    require(block is not None and block.get("is_error") is True and isinstance(content, str)
+            and CANARY not in content and any(reason in content for reason in reasons), f"{phase}_not_refused")
+
+
+async def check_read(rpc, model, session, process_id, status, cursor=None):
+    arguments = {"process_action": "read", "process_id": process_id}
+    if cursor is not None:
+        arguments["cursor"] = cursor
+    _, read = await turn(rpc, model, arguments, session=session)
+    value = tool_value(read, "read")
+    require(value.get("process_id") == process_id and value.get("status") == status,
+            "read_job_or_status")
+    for stream in ("stdout", "stderr"):
+        require(value[stream]["text"] == "", "git_raw_output_visible")
+    cursor = value.get("next_cursor")
+    require(isinstance(cursor, str) and cursor, "read_cursor_missing")
+    return cursor
+
+
+@asynccontextmanager
+async def start_gateway(server, work, config, port, env):
+    process = await asyncio.create_subprocess_exec(
+        str(server), "--config", str(config), "--port", str(port), "start", cwd=work, env=env,
+        stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+    )
+    try:
+        async with await connect(process, port) as socket:
+            operator = Gateway(socket)
+            await operator.result("connect", {"client_type": "cli"})
+            try:
+                yield operator, process.pid
+            finally:
+                await operator.result("daemon.shutdown")
+        require(await asyncio.wait_for(process.wait(), timeout=15) == 0, "gateway_shutdown_exit")
+    finally:
+        if process.returncode is None:
+            try:
+                process.kill()
+            except ProcessLookupError:
+                pass
+            await process.wait()
+
+
+async def capture_gateway(server, work, evidence):
+    system_path = os.defpath + os.pathsep + os.pathsep.join(("/usr/sbin", "/sbin")) if os.name != "nt" else None
+    git = shutil.which("git", path=system_path)
+    require(git is not None, "fixture_git_missing")
+    model = GitDialogueModel()
+    async with await asyncio.start_server(model.handle, HOST, 0) as fixture:
+        port = socket_port()
+        config, env = configure(work, port, fixture.sockets[0].getsockname()[1])
+        env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_TERMINAL_PROMPT="0")
+        if system_path is not None:
+            env["PATH"] = system_path
+        settings = config.read_text(encoding="utf-8").replace("[cron]\nenabled = false", "[cron]\nenabled = true")
+        config.write_text(settings, encoding="utf-8")
+        with git_repository(Path(git).resolve()) as (repo, _, objects):
+            main = repo.rename(repo.with_name("main")).resolve()
+            with config.open("a", encoding="utf-8") as file:
+                file.write(f"\n[agents.defaults]\nworkspace_root = {json.dumps(str(main.parent))}\n"
+                           "\n[sandbox]\nenabled = true\n\n[policies]\nexec_tier = 'auto'\n"
+                           "\n[policies.tool_permissions]\nbash = 'allow'\n"
+                           "\n[execution]\nmax_iterations = 12\n")
+            await exercise_gateway(server, work, config, port, env, model, objects, evidence)
+
+
+async def check_unattended(operator, model):
+    message, future = model.arm(START)
+    job = await operator.result("cron.create", {"name": "Shell Interaction QA", "prompt": message,
+                                "schedule_kind": {"kind": "at", "at": int(time.time() * 1000) + 86_400_000}})
+    async with asyncio.timeout(75):
+        triggered = await operator.result("cron.run", {"job_id": job["job"]["id"]})
+        require(triggered.get("status") == "queued", "unattended_job_not_queued")
+        refused = await future
+    require(not has_git_schema(model.schema), "unattended_schema_exposed")
+    check_refusal(refused, "unattended_start", "no eligible route", "unattended")
+    require(not (await operator.result("exec.approvals.pending"))["pending"], "unattended_requested_approval")
+
+
+def git_pids(core_pid):
+    rows = subprocess.check_output(["ps", "-axww", "-o", "pid=,ppid=,command="], text=True, timeout=5)
+    processes = {}
+    for line in rows.splitlines():
+        pid, parent, command = line.split(maxsplit=2)
+        processes[int(pid)] = (int(parent), command)
+    matches = []
+    for pid, (parent, command) in processes.items():
+        if not re.fullmatch(r"(?:/\S+/)?git --no-replace-objects cat-file --batch-check=%\(objecttype\)", command):
+            continue
+        while parent > 1 and parent != core_pid and parent in processes:
+            parent = processes[parent][0]
+        if parent == core_pid:
+            matches.append(pid)
+    return matches
+
+
+async def exercise_gateway(server, work, config, port, env, model, objects, evidence):
+    async with start_gateway(server, work, config, port, env) as (operator, core_pid):
+        enrollment = await operator.result("gateway.ticket.create")
+        async with await connect_socket(port) as socket:
+            panel = Gateway(socket)
+            credentials = await paired(panel, bootstrap_ticket=enrollment["ticket"])
+            token = credentials.get("device_token")
+            require(isinstance(token, str) and token, "device_token_missing")
+            evidence["paired"] = True
+            evidence["phase"] = "paired_schema"
+            session, _ = await turn(panel, model)
+            evidence["schema"] = {"bash_available": model.bash_description is not None,
+                                  "git_object_type": has_git_schema(model.schema)}
+            require(evidence["schema"]["bash_available"], "bash_not_discovered")
+            check_git_schema(model.schema, model.bash_description)
+            evidence["schema"]["validated"] = True
+
+            evidence["phase"] = "unpaired"
+            _, denied = await turn(operator, model, START)
+            require(not has_git_schema(model.schema), "unpaired_schema_exposed")
+            check_refusal(denied, "unpaired_start", "no eligible route")
+            evidence["unpaired_start_refused"] = True
+
+            evidence["phase"] = "git_start"
+            _, started = await turn(panel, model, START, session=session)
+            value = tool_value(started, "start")
+            process_id = value.get("process_id")
+            require(type(process_id) is int and process_id > 0, "missing_process_id")
+            seen = set()
+            prompt = check_prompt(value, process_id, None, seen)
+            first_prompt = prompt
+            native_pids = await asyncio.to_thread(git_pids, core_pid) if os.name != "nt" else None
+            require(native_pids is None or len(native_pids) == 1, "expected_one_native_git_child")
+            evidence["phase"] = "git_read_and_answer"
+            cursor = await check_read(panel, model, session, process_id, "running")
+            verified = []
+            for name in ("commit", "tree", "blob", "tag", "missing"):
+                _, reply = await turn(panel, model, answer(process_id, prompt, objects[name]), session=session)
+                prompt = check_prompt(tool_value(reply, name), process_id, name, seen)
+                cursor = await check_read(panel, model, session, process_id, "running", cursor)
+                if native_pids is not None:
+                    require(await asyncio.to_thread(git_pids, core_pid) == native_pids, "native_git_child_changed")
+                verified.append(name)
+                evidence["object_types"] = verified
+            evidence["original_read_answer_process_id"] = process_id
+            if native_pids is not None:
+                evidence["native_git_pid_across_reads"] = native_pids[0]
+
+            evidence["phase"] = "git_refusals"
+            other_session = f"agent:main:shell-qa-{uuid.uuid4().hex}"
+            _, foreign = await turn(panel, model, answer(process_id, prompt, objects["blob"]), session=other_session)
+            check_refusal(foreign, "other_session", "no eligible route", "Git dialogue refused (Stale)")
+            evidence["other_session_input_refused"] = True
+            _, stale = await turn(panel, model, answer(process_id, first_prompt, objects["commit"]), session=session)
+            check_refusal(stale, "superseded_prompt", "Git dialogue refused (NotWritable)")
+            _, invalid = await turn(panel, model, answer(process_id, prompt, CANARY), session=session)
+            check_refusal(invalid, "invalid_line", "Git dialogue refused (NotWritable)", "invalid protected Bash request")
+            _, reply = await turn(panel, model, answer(process_id, prompt, objects["tree"]), session=session)
+            prompt = check_prompt(tool_value(reply, "current_prompt"), process_id, "tree", seen)
+            evidence["superseded_prompt_and_invalid_line_refused"] = True
+
+            evidence["phase"] = "git_close"
+            close = {"process_action": "close_stdin", "process_id": process_id}
+            _, closed = await turn(panel, model, close, session=session,
+                                   approval=(operator, f"Close input to Git job {process_id}"))
+            require(tool_value(closed, "close") == {"status": "closed", "process_id": process_id}, "close_receipt")
+            await check_read(panel, model, session, process_id, "done", cursor)
+            if native_pids is not None:
+                require(not await asyncio.to_thread(git_pids, core_pid), "native_git_child_survived_close")
+            _, late = await turn(panel, model, answer(process_id, prompt, objects["commit"]), session=session)
+            check_refusal(late, "closed_input", "no eligible route", "Git dialogue refused (NotWritable)")
+            evidence["closed_with_real_allow_once"] = True
+
+            evidence["phase"] = "reconnect"
+            _, started = await turn(panel, model, START, session=session)
+            value = tool_value(started, "reconnect_start")
+            reconnect_process = value.get("process_id")
+            require(type(reconnect_process) is int and reconnect_process != process_id, "reconnect_process_id")
+            reconnect_prompt = check_prompt(value, reconnect_process, None, seen)
+            old_input = answer(reconnect_process, reconnect_prompt, objects["commit"])
+
+        async with await connect_socket(port) as socket:
+            panel = Gateway(socket)
+            await paired(panel, device_token=token)
+            _, denied = await turn(panel, model, old_input, session=session)
+            check_refusal(denied, "reconnected_input", "no eligible route", "Git dialogue refused (Stale)")
+            evidence["reconnected_input_refused"] = True
+
+    evidence["phase"] = "restart"
+    async with start_gateway(server, work, config, port, env) as (operator, _):
+        async with await connect_socket(port) as socket:
+            panel = Gateway(socket)
+            await paired(panel, device_token=token)
+            _, denied = await turn(panel, model, old_input, session=session)
+            check_refusal(denied, "restarted_input", "no eligible route", "Git dialogue refused (Stale)")
+            evidence["restarted_input_refused"] = True
+        evidence["phase"] = "unattended"
+        await check_unattended(operator, model)
+        evidence["unattended_start_refused"] = True
+    evidence.pop("phase")
+
+
+def connect_socket(port):
+    return websocket_connect(f"ws://{HOST}:{port}/ws", proxy=None, ping_interval=None)
