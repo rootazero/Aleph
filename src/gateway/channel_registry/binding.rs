@@ -1344,6 +1344,7 @@ impl super::ChannelRegistry {
             }
             if matches!(state, ProviderState::Ready | ProviderState::Starting) {
                 bound.provider.transition(ProviderState::Stopping)?;
+                self.notify_channel_instances();
             }
             runtime.operation = Some(Arc::new(()));
             runtime.retiring = true;
@@ -1513,6 +1514,7 @@ impl super::ChannelRegistry {
         channels.insert(id.clone(), candidate.clone());
         self.allow_bound_ingress_publication_locked(id);
         desired.insert(id.clone(), super::DesiredChannelState::Stopped);
+        self.notify_channel_instances();
         Ok(candidate)
     }
 
@@ -1556,6 +1558,7 @@ impl super::ChannelRegistry {
         }
         channels.remove(id);
         desired.remove(id);
+        self.notify_channel_instance_unregistered(id);
         Ok(())
     }
 
@@ -1612,6 +1615,7 @@ impl super::ChannelRegistry {
         runtime.operation = Some(marker.clone());
         runtime.residual.transport_may_be_live = true;
         drop(runtime);
+        self.notify_channel_instances();
         Ok((entry, marker, generation))
     }
 
@@ -1624,7 +1628,9 @@ impl super::ChannelRegistry {
             let _source = self.lifecycle_sync.lock().await;
             self.admit_bound_start(id, None).await?
         };
-        self.activate_bound(id, &entry, &marker, generation).await
+        let result = self.activate_bound(id, &entry, &marker, generation).await;
+        self.notify_channel_instances();
+        result
     }
 
     pub(crate) async fn start_bound_channel(
@@ -1664,6 +1670,7 @@ impl super::ChannelRegistry {
             let result = source
                 .activate_bound(&id, &original, &marker, generation)
                 .await;
+            source.notify_channel_instances();
             let succeeded = result.is_ok();
             let _ = sender.send(result);
             succeeded
@@ -2089,6 +2096,7 @@ impl super::ChannelRegistry {
         self.invalidate_bound_ingress_locked(id);
         self.webhook_mounts.unmount_channel(id).await;
         *status.write().await = super::ChannelStatus::Error;
+        self.notify_channel_instances();
     }
 
     async fn admit_bound_stop(
@@ -2134,6 +2142,7 @@ impl super::ChannelRegistry {
             let state = bound.provider.state();
             if matches!(state, ProviderState::Ready | ProviderState::Starting) {
                 bound.provider.transition(ProviderState::Stopping)?;
+                self.notify_channel_instances();
             }
             let marker = Arc::new(());
             runtime.operation = Some(marker.clone());
@@ -2290,6 +2299,7 @@ impl super::ChannelRegistry {
         match bound.provider.state() {
             ProviderState::Stopping | ProviderState::Failed => {
                 bound.provider.transition(ProviderState::Stopped)?;
+                self.notify_channel_instances();
             }
             _ => {}
         }
