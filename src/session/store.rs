@@ -3108,6 +3108,10 @@ pub(crate) const SESSION_EVENT_STORE_READERS: &[(&str, &str)] = &[
          clean answer",
     ),
     (
+        "src/gateway/handlers/observation.rs",
+        "run observation answers `unavailable` without projecting an empty snapshot",
+    ),
+    (
         "src/gateway/handlers/session/db_handlers/query.rs",
         "`sessions.list` leaves every row's `last_run` at `None` — \"we did not find out\"",
     ),

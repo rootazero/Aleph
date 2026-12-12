@@ -428,91 +428,194 @@ mod tests {
         );
     }
 
-    /// Plugin removal has three independent writers (the `plugins.uninstall`
-    /// RPC, the hub/extensions lifecycle path, and the `aleph plugins
-    /// uninstall` CLI), each deleting the directory itself. Nothing forces a
-    /// fourth to drop the usage row, so this counts them instead: the row
-    /// would otherwise survive, and a reinstall under the same id is never an
-    /// orphan, so the sweep never catches it either.
-    ///
-    /// (MCP needs no equivalent: all six `remove_server` call sites funnel
-    /// through one actor method, which is where the forget lives.)
-    ///
-    /// The scan reads intent from the function name, which only sees the
-    /// spellings it was taught — so it also asserts it still matches at least
-    /// the three known sites. A rename that drops a site out of the scan turns
-    /// this red rather than leaving it quietly green.
+    /// Gateway uninstall entry points converge on the scoped manager. The
+    /// standalone CLI still owns a separate filesystem removal path.
     #[test]
     fn every_plugin_removal_site_forgets_its_usage_row() {
-        fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
-            let Ok(entries) = std::fs::read_dir(dir) else {
-                return;
-            };
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    walk(&path, out);
-                } else if path.extension().is_some_and(|e| e == "rs") {
-                    out.push(path);
-                }
-            }
-        }
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut files = Vec::new();
-        walk(&root, &mut files);
+        use crate::utils::source_scan::{
+            production_code_text, production_text, rust_sources_under_root,
+        };
+        use std::path::Path;
+
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let files = rust_sources_under_root(root, Path::new("src")).unwrap();
         assert!(files.len() > 100, "walk found suspiciously few sources");
 
-        let mut checked = 0usize;
-        let mut offenders: Vec<String> = Vec::new();
-        for file in files {
-            let Ok(text) = std::fs::read_to_string(&file) else {
+        let mut checked = 0;
+        let mut offenders = Vec::new();
+        for (file, raw) in files {
+            let path = root.join(&file);
+            let code = production_code_text(&path, &raw);
+            if !code.contains("default_plugins_dir") || !code.contains("remove_dir_all") {
                 continue;
-            };
-            let production = crate::utils::source_scan::production_prefix(&text);
-            for chunk in production.split("fn ").skip(1) {
-                if !chunk.contains("default_plugins_dir()") || !chunk.contains("remove_dir_all") {
-                    continue;
-                }
-                // Install paths delete a plugin directory too — to overwrite an
-                // existing copy, or to clean up a failed download. Those must
-                // NOT forget: an in-place upgrade is the same plugin, and
-                // wiping its history would report a long-serving plugin as
-                // brand new. Only removal-by-intent qualifies, and intent is
-                // legible only in the name.
-                let signature = chunk.lines().next().unwrap_or("");
-                if !signature.contains("uninstall") && !signature.contains("remove_plugin") {
-                    continue;
-                }
+            }
+            for (function, forgets) in plugin_directory_removals(&production_text(&path, &raw)) {
                 checked += 1;
-                // Must go through the chokepoint, not a bare `forget_plugin`:
-                // a plugin owns more than one sidecar row now (its usage
-                // record *and* its durable activation preference in
-                // `plugins.toml`), and a site that remembers one and forgets
-                // the other fails silently in both directions — a same-id
-                // reinstall either inherits `enabled = false`, or arrives
-                // looking like a long-serving idle plugin.
-                if !chunk.contains("forget_plugin_sidecars") {
-                    offenders.push(format!(
-                        "{}: {}",
-                        file.file_name().unwrap_or_default().to_string_lossy(),
-                        chunk.lines().next().unwrap_or("?").trim()
-                    ));
+                if !forgets {
+                    offenders.push(format!("{file}: {function}"));
                 }
             }
         }
-
         assert!(
-            checked >= 3,
-            "expected at least the three known plugin removal sites; found \
-             {checked} — the scan stopped matching, so its green means nothing"
+            checked >= 2,
+            "expected the manager and CLI removal sites; found {checked}"
         );
         assert!(
             offenders.is_empty(),
-            "these delete a plugin's directory without going through \
-             `extension::plugin_state::forget_plugin_sidecars`, so a reinstall \
-             under the same id inherits the old call counts, idle age, or \
-             disabled flag: {offenders:?}"
+            "plugin removals missing usage or preference cleanup: {offenders:?}"
         );
+
+        // The former in-handler remover and the extensions surface now share
+        // delegation. Keep both entry points covered after their convergence.
+        for (path, source, entry, delegate) in [
+            (
+                "src/gateway/handlers/plugins/handlers/manage.rs",
+                include_str!("../../gateway/handlers/plugins/handlers/manage.rs"),
+                "handle_uninstall",
+                "uninstall_via_registry",
+            ),
+            (
+                "src/gateway/handlers/extensions/lifecycle.rs",
+                include_str!("../../gateway/handlers/extensions/lifecycle.rs"),
+                "handle_uninstall",
+                "uninstall_via_registry",
+            ),
+            (
+                "src/gateway/handlers/plugins/handlers/manage.rs",
+                include_str!("../../gateway/handlers/plugins/handlers/manage.rs"),
+                "uninstall_via_registry",
+                "uninstall_plugin_target",
+            ),
+            (
+                "src/extension/lifecycle.rs",
+                include_str!("../../extension/lifecycle.rs"),
+                "uninstall_plugin_target",
+                "uninstall_plugin_instance_locked",
+            ),
+        ] {
+            let code = production_text(&root.join(path), source);
+            assert!(
+                calls_by_function(&code)
+                    .iter()
+                    .any(|(name, calls)| name == entry && calls.contains(delegate)),
+                "uninstall delegation missing in {path}::{entry}"
+            );
+        }
+    }
+
+    fn plugin_directory_removals(source: &str) -> Vec<(String, bool)> {
+        calls_by_function(source)
+            .into_iter()
+            .filter_map(|(name, calls)| {
+                let uninstall = name.contains("uninstall") || name.contains("remove_plugin");
+                // Install rollback and in-place upgrades preserve the sidecars.
+                (uninstall
+                    && calls.contains("default_plugins_dir")
+                    && calls.contains("remove_dir_all"))
+                .then(|| {
+                    let forgets = calls.contains("forget_plugin_sidecars")
+                        || (calls.contains("forget_plugin_instance_preference_locked")
+                            && calls.contains("forget_plugin"));
+                    (name, forgets)
+                })
+            })
+            .collect()
+    }
+
+    fn calls_by_function(source: &str) -> Vec<(String, std::collections::BTreeSet<String>)> {
+        use std::collections::BTreeSet;
+        use syn::visit::{self, Visit};
+        use syn::Expr;
+
+        #[derive(Default)]
+        struct Calls(BTreeSet<String>);
+
+        impl<'ast> Visit<'ast> for Calls {
+            fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+                if let Expr::Path(path) = &*call.func {
+                    if let Some(segment) = path.path.segments.last() {
+                        self.0.insert(segment.ident.to_string());
+                    }
+                }
+                visit::visit_expr_call(self, call);
+            }
+
+            fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+                self.0.insert(call.method.to_string());
+                visit::visit_expr_method_call(self, call);
+            }
+
+            fn visit_macro(&mut self, invocation: &'ast syn::Macro) {
+                // The manager wraps its global install root in `vec![...]`.
+                if invocation.path.is_ident("vec") {
+                    use syn::parse::Parser;
+                    let parse =
+                        syn::punctuated::Punctuated::<Expr, syn::Token![,]>::parse_terminated;
+                    if let Ok(elements) = parse.parse2(invocation.tokens.clone()) {
+                        for expr in &elements {
+                            self.visit_expr(expr);
+                        }
+                    }
+                }
+            }
+        }
+
+        #[derive(Default)]
+        struct Functions(Vec<(String, BTreeSet<String>)>);
+
+        impl Functions {
+            fn inspect(&mut self, function: &syn::Signature, body: &syn::Block) {
+                let mut calls = Calls::default();
+                calls.visit_block(body);
+                self.0.push((function.ident.to_string(), calls.0));
+            }
+        }
+
+        impl<'ast> Visit<'ast> for Functions {
+            fn visit_item_fn(&mut self, function: &'ast syn::ItemFn) {
+                self.inspect(&function.sig, &function.block);
+                visit::visit_item_fn(self, function);
+            }
+
+            fn visit_impl_item_fn(&mut self, method: &'ast syn::ImplItemFn) {
+                self.inspect(&method.sig, &method.block);
+                visit::visit_impl_item_fn(self, method);
+            }
+        }
+
+        let file = syn::parse_file(source).expect("plugin uninstall source parses");
+        let mut functions = Functions::default();
+        functions.visit_file(&file);
+        functions.0
+    }
+
+    #[test]
+    fn plugin_removal_guard_requires_both_sidecars_on_the_scoped_path() {
+        let source = r#"
+            impl Manager {
+                async fn uninstall(&self) {
+                    let root = default_plugins_dir();
+                    fs::remove_dir_all (root).await?;
+                    self.forget_plugin_instance_preference_locked(instance).await;
+                    usage::forget_plugin(&instance.plugin_id);
+                }
+                async fn install(&self) {
+                    fs::remove_dir_all(default_plugins_dir()).await?;
+                }
+            }
+        "#;
+        assert_eq!(
+            plugin_directory_removals(source),
+            [("uninstall".to_owned(), true)]
+        );
+        for cleanup in ["forget_plugin_instance_preference_locked", "forget_plugin"] {
+            let dropped = source.replace(&format!("{cleanup}("), "unrelated(");
+            assert_ne!(dropped, source);
+            assert_eq!(
+                plugin_directory_removals(&dropped),
+                [("uninstall".to_owned(), false)]
+            );
+        }
     }
 
     #[test]

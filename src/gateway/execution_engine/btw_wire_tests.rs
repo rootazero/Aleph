@@ -545,64 +545,82 @@ fn a_seeding_failure_cannot_return_without_announcing_itself() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("src/gateway/execution_engine/execute.rs");
     let text = std::fs::read_to_string(&path).expect("execute.rs");
-    let production = crate::utils::source_scan::production_prefix(&text);
+    let production = crate::utils::source_scan::production_code_text(&path, &text);
+    assert!(seeding_failure_announces_itself(&production));
+}
 
-    assert!(
-        !production.contains("self.seed_side_session(main, &request).await?"),
-        "a bare `?` here returns from `execute()` before `RunAccepted` with \
-         nothing on the wire — the failure is invisible on every surface"
-    );
-
-    // The handling block, bounded by its own braces rather than by a character
-    // window: a fixed-width scan reads into whatever happens to sit after it.
-    let call = production
-        .find("if let Err(e) = self.seed_side_session(")
-        .expect("the seed call moved; this guard's green would mean nothing");
-    let open = production[call..]
-        .find('{')
-        .expect("the handling block opens")
-        + call;
-    let mut depth = 0usize;
-    let mut end = open;
-    for (i, c) in production[open..].char_indices() {
+fn seeding_failure_announces_itself(production: &str) -> bool {
+    let code: String = production.split_whitespace().collect();
+    if code.contains(".seed_side_session(main,&request).await?") {
+        return false;
+    }
+    let Some((wrapper, seed)) =
+        code.split_once("ifletErr(e)=self.seed_side_session(main,&request).await{")
+    else {
+        return false;
+    };
+    let mut depth = 1;
+    let Some(end) = seed.char_indices().find_map(|(index, c)| {
         match c {
             '{' => depth += 1,
-            '}' => {
-                depth -= 1;
-                if depth == 0 {
-                    end = open + i;
-                    break;
-                }
-            }
+            '}' => depth -= 1,
             _ => {}
         }
+        (depth == 0).then_some(index)
+    }) else {
+        return false;
+    };
+    let block = &seed[..end];
+    let Some((finish, returned)) = block.split_once("returnErr(e);") else {
+        return false;
+    };
+    if !returned.is_empty() || finish.contains("request.session_key") {
+        return false;
     }
-    let block = &production[open..=end];
-    assert!(
-        block.contains("emit_pre_admission_run_error"),
-        "the seeding-failure path must emit its terminal frame before it \
-         returns; block was:\n{block}"
-    );
-    // ...and charged to the MAIN session. The producer guard above supplies
-    // `&main` itself, so it pins the producer's contract and not this call
-    // site's argument — which leaves the one thing the whole fix is about
-    // unpinned. A one-token "simplification" to `&request.session_key` keeps
-    // every other assertion green while sending the receipt to a derived
-    // session the client has never heard of and the delivery filter cannot
-    // resolve: the invisible failure, fully reinstated. Same lesson as
-    // `execute_redirects_before_it_admits`, one function down — the placement
-    // is correct and well commented, and a comment is not a guard.
-    assert!(
-        block.contains("&run_id, main,"),
-        "the terminal frame must be charged to the MAIN session (`main`), not \
-         to the side session the run was redirected onto; block was:\n{block}"
-    );
-    assert!(
-        !block.contains("request.session_key"),
-        "by the time this block runs, `request.session_key` IS the side \
-         session — charging the receipt to it puts the only notice of a \
-         permanently sticky failure where nobody is looking; block was:\n{block}"
-    );
+    // The unmanaged arm emits against `main`. The managed arm returns to
+    // the wrapper, which kept the request from before the side-session redirect.
+    let Some((_, wrapper)) = wrapper.split_once("fnexecute_with_chat_cancellation<") else {
+        return false;
+    };
+    let Some((wrapper, _)) = wrapper.split_once("fnexecute_inner<") else {
+        return false;
+    };
+    finish.contains("ifletSome(cancellation)=chat_cancellation{cancellation.finish::<()>(Err(e)).unwrap_err()}else{")
+        && finish.contains("self.emit_pre_admission_run_error(emitter.as_ref(),&run_id,main,&request,&e")
+        && wrapper.contains(".execute_inner(request.clone(),agent,emitter.clone(),Some(cancellation)")
+        && wrapper.contains("ifletErr(error)=&result{self.emit_pre_admission_run_error(emitter.as_ref(),&request.run_id,&request.session_key,&request,error")
+}
+
+#[test]
+fn the_seed_failure_guard_rejects_wrong_session_and_missing_receipt() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/gateway/execution_engine/execute.rs");
+    let source = include_str!("execute.rs");
+    let code = |source: &str| crate::utils::source_scan::production_code_text(&path, source);
+    for (original, replacement) in [
+        (
+            "&run_id,\n                        main,",
+            "&run_id,\n                        &request.session_key,",
+        ),
+        (
+            "if let Err(error) = &result {",
+            "if let Ok(error) = &result {",
+        ),
+        (
+            "if let Err(e) = self.seed_side_session(main, &request).await {",
+            "self.seed_side_session(main, &request).await?; {",
+        ),
+    ] {
+        let changed = source.replacen(original, replacement, 1);
+        assert_ne!(
+            changed, source,
+            "the mutation must reach the seed error path"
+        );
+        assert!(!seeding_failure_announces_itself(&code(&changed)));
+    }
+    assert!(seeding_failure_announces_itself(&code(
+        &source.replace("&request.run_id,", "&request\n    .run_id ,",)
+    )));
 }
 
 // ---------------------------------------------------------------------------

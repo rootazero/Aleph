@@ -2631,70 +2631,80 @@ mod tests {
         assert_eq!(decision.strategy.to_string(), rows[0].pipeline_type);
     }
 
-    async fn check_missing_dependencies(forced: bool) {
-        for (provider, embedder) in [(false, false), (true, false), (false, true)] {
-            let (_temp_guard, temp) = scratch_root();
-            let store = Arc::new(SqliteMemoryBackend::new(&temp).unwrap());
-            let previous = DreamStatus {
-                last_run_at: Some(1),
-                last_status: Some("timeout".to_owned()),
-                last_duration_ms: Some(2468),
-            };
-            store.set_dream_status(previous.clone()).await.unwrap();
-            let mut daemon = DreamDaemon::from_config(store.clone(), &MemoryConfig::default())
-                .unwrap()
-                .with_note_memory_dir(temp.clone())
-                .with_activity_probe(Arc::new(|| false));
-            daemon.window_start = NaiveTime::from_hms_opt(0, 0, 0).unwrap();
-            daemon.window_end = NaiveTime::from_hms_nano_opt(23, 59, 59, 999_999_999).unwrap();
-            if provider {
-                daemon = daemon.with_provider(Arc::new(MockProvider::new("")));
-            }
-            if embedder {
-                daemon = daemon.with_embedder(Arc::new(StubEmbedder));
-            }
+    const MISSING_DEPENDENCIES: [(bool, bool); 3] = [(false, false), (true, false), (false, true)];
 
-            if forced {
-                let error = daemon
-                    .run_now()
-                    .await
-                    .expect_err("a force trigger cannot run without all dependencies")
-                    .to_string()
-                    .to_lowercase();
-                if !provider {
-                    assert!(error.contains("provider"), "missing provider: {error}");
-                }
-                if !embedder {
-                    assert!(error.contains("embed"), "missing embedder: {error}");
-                }
-            } else {
-                daemon.check_and_run().await.unwrap();
-            }
-
-            let actual = store.get_dream_status().await.unwrap();
-            assert_eq!(actual.last_run_at, previous.last_run_at);
-            assert_eq!(actual.last_status, previous.last_status);
-            assert_eq!(actual.last_duration_ms, previous.last_duration_ms);
-            assert!(store
-                .recent_dream_reports(Some(DEFAULT_AGENT_ID), 10)
-                .unwrap()
-                .is_empty());
-            assert!(!temp
-                .join(DEFAULT_AGENT_ID)
-                .join("dream_events.jsonl")
-                .exists());
-            assert!(!daemon.is_running.load(Ordering::SeqCst));
+    async fn check_missing_dependencies(
+        temp: std::path::PathBuf,
+        provider: bool,
+        embedder: bool,
+        forced: bool,
+    ) {
+        let store = Arc::new(SqliteMemoryBackend::new(&temp).unwrap());
+        let previous = DreamStatus {
+            last_run_at: Some(1),
+            last_status: Some("timeout".to_owned()),
+            last_duration_ms: Some(2468),
+        };
+        store.set_dream_status(previous.clone()).await.unwrap();
+        let mut daemon = DreamDaemon::from_config(store.clone(), &MemoryConfig::default())
+            .unwrap()
+            .with_note_memory_dir(temp.clone())
+            .with_activity_probe(Arc::new(|| false));
+        daemon.window_start = NaiveTime::from_hms_opt(0, 0, 0).unwrap();
+        daemon.window_end = NaiveTime::from_hms_nano_opt(23, 59, 59, 999_999_999).unwrap();
+        if provider {
+            daemon = daemon.with_provider(Arc::new(MockProvider::new("")));
         }
+        if embedder {
+            daemon = daemon.with_embedder(Arc::new(StubEmbedder));
+        }
+
+        if forced {
+            let error = daemon
+                .run_now()
+                .await
+                .expect_err("a force trigger cannot run without all dependencies")
+                .to_string()
+                .to_lowercase();
+            if !provider {
+                assert!(error.contains("provider"), "missing provider: {error}");
+            }
+            if !embedder {
+                assert!(error.contains("embed"), "missing embedder: {error}");
+            }
+        } else {
+            daemon.check_and_run().await.unwrap();
+        }
+
+        let actual = store.get_dream_status().await.unwrap();
+        assert_eq!(actual.last_run_at, previous.last_run_at);
+        assert_eq!(actual.last_status, previous.last_status);
+        assert_eq!(actual.last_duration_ms, previous.last_duration_ms);
+        assert!(store
+            .recent_dream_reports(Some(DEFAULT_AGENT_ID), 10)
+            .unwrap()
+            .is_empty());
+        assert!(!temp
+            .join(DEFAULT_AGENT_ID)
+            .join("dream_events.jsonl")
+            .exists());
+        assert!(!daemon.is_running.load(Ordering::SeqCst));
     }
 
     #[tokio::test]
     async fn scheduled_check_without_dependencies_preserves_actual_run() {
-        check_missing_dependencies(false).await;
+        for (provider, embedder) in MISSING_DEPENDENCIES {
+            let (_temp_guard, temp) = scratch_root();
+            check_missing_dependencies(temp, provider, embedder, false).await;
+        }
     }
 
     #[tokio::test]
     async fn forced_check_without_dependencies_returns_error_and_preserves_actual_run() {
-        check_missing_dependencies(true).await;
+        for (provider, embedder) in MISSING_DEPENDENCIES {
+            let (_temp_guard, temp) = scratch_root();
+            check_missing_dependencies(temp, provider, embedder, true).await;
+        }
     }
 
     // -----------------------------------------------------------------------

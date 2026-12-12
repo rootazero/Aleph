@@ -327,13 +327,18 @@ fn module_file_declares_under_cfg_test(dir: &std::path::Path, line: &str) -> boo
 /// declares `foo::tests::y` in a directory `foo/` that has no `mod.rs` or
 /// `foo.rs` to ask, so the climb finds no declarer for it.
 fn cfg_test_item_heads(src: &str) -> Vec<String> {
-    let portion = cfg_test_portion(src);
-    let lines: Vec<&str> = portion.lines().collect();
+    let lines: Vec<&str> = src.lines().collect();
     let mut heads = Vec::new();
     let mut i = 0usize;
     while i < lines.len() {
-        if !lines[i].trim().starts_with("#[cfg(test)]") {
+        let Some(after_attr) = after_test_cfg(lines[i]) else {
             i += 1;
+            continue;
+        };
+        let inline = after_attr.trim();
+        if !inline.is_empty() && !inline.starts_with("//") {
+            heads.push(inline.to_owned());
+            i = end_of_item(&lines, i);
             continue;
         }
         let mut j = i + 1;
@@ -426,6 +431,34 @@ enum Removed {
 }
 
 /// One walk, both halves: `(production, cfg-test)`.
+/// Read a one-line cfg that requires a test build. A `test` predicate in an
+/// `all` is sufficient, while one buried inside an `any` is not.
+fn after_test_cfg(line: &str) -> Option<&str> {
+    let (predicate, rest) = line.trim_start().strip_prefix("#[cfg(")?.split_once(")]")?;
+    let predicate = predicate.trim();
+    if predicate == "test" {
+        return Some(rest);
+    }
+    let all = predicate.strip_prefix("all(")?.strip_suffix(')')?;
+    let mut depth = 0;
+    let mut start = 0;
+    let code = code_only(all, &mut LexState::default(), Payloads::Stripped);
+    for (index, ch) in code.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            ',' if depth == 0 => {
+                if code[start..index].trim() == "test" {
+                    return Some(rest);
+                }
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    (code[start..].trim() == "test").then_some(rest)
+}
+
 fn partition_on_cfg_test(src: &str, removed: Removed) -> (String, String) {
     let normalized = src.replace('\r', "");
     let lines: Vec<&str> = normalized.split('\n').collect();
@@ -433,13 +466,17 @@ fn partition_on_cfg_test(src: &str, removed: Removed) -> (String, String) {
     let mut test: Vec<&str> = Vec::new();
     let mut i = 0usize;
     while i < lines.len() {
-        if !lines[i].trim_start().starts_with("#[cfg(test)]") {
+        let Some(after_attr) = lines[i].trim_start().strip_prefix("#[cfg(test)]") else {
             out.push(lines[i]);
             i += 1;
             continue;
-        }
-        // The attribute applies to the next non-blank line's item.
-        let mut item = i + 1;
+        };
+        // Inline items start on the attribute line. A comment after the
+        // attribute still leaves the item on a following line.
+        let inline_item = !code_only(after_attr, &mut LexState::default(), Payloads::Stripped)
+            .trim()
+            .is_empty();
+        let mut item = if inline_item { i } else { i + 1 };
         while item < lines.len() && lines[item].trim().is_empty() {
             item += 1;
         }
@@ -466,6 +503,7 @@ fn partition_on_cfg_test(src: &str, removed: Removed) -> (String, String) {
 fn end_of_item(lines: &[&str], start: usize) -> usize {
     let mut depth: i32 = 0;
     let mut opened = false;
+    let mut delimiters = 0isize;
     let mut k = start;
     // Carried across every line of this one item scan, so a string literal
     // or block comment that spans physical lines is tracked correctly
@@ -481,8 +519,12 @@ fn end_of_item(lines: &[&str], start: usize) -> usize {
         if opened && depth <= 0 {
             return k + 1;
         }
-        // One-line item (`mod tests;`, `static X: T = v;`) — no block opened.
-        if !opened && code.trim_end().ends_with(';') {
+        // Comma-terminated variants, fields and match arms are also gated
+        // independently. Keep commas inside argument lists and attributes
+        // from terminating the item.
+        delimiters += code.matches(['(', '[']).count() as isize;
+        delimiters -= code.matches([')', ']']).count() as isize;
+        if !opened && delimiters == 0 && code.trim_end().ends_with([';', ',']) {
             return k + 1;
         }
         k += 1;
@@ -2351,6 +2393,37 @@ pub fn after() {}
         );
     }
 
+    #[test]
+    fn test_cfg_items_keep_adjacent_production_code() {
+        let source = r#"
+            #[cfg(all(test, windows))] mod conditional_tests;
+            #[cfg(any(test, windows))] mod windows_code;
+            enum Mode {
+                #[cfg(test)]
+                Fixture,
+                Production,
+            }
+            fn check() {
+                match mode {
+                    #[cfg(test)]
+                    Mode::Fixture => fixture(),
+                    Mode::Production => production(),
+                }
+            }
+            #[cfg(test)] fn only_test_here() {}
+            fn retained() {}
+        "#;
+        let path = std::path::Path::new("src/utils/source_scan.rs");
+        let production = production_code_text(path, source);
+        for test_only in ["Fixture", "only_test_here"] {
+            assert!(!production.contains(test_only), "kept {test_only}");
+        }
+        for shipped in ["windows_code", "Production", "production()", "retained"] {
+            assert!(production.contains(shipped), "lost {shipped}");
+        }
+        assert!(cfg_test_item_heads(source).contains(&"mod conditional_tests;".to_owned()));
+    }
+
     /// [`cfg_test_item_heads`] yields the head line of each attributed item
     /// and nothing nested: the `mod agent;` inside an inline `mod tests { … }`
     /// block is not a declaration of a sibling `agent` module. Fixture first
@@ -2672,21 +2745,13 @@ pub fn after() {}
     /// Files that still hand-roll the cut, and why each is still here.
     ///
     /// Unregistered cuts fail the scan. Each remaining file must match exactly once.
-    const KNOWN_UNMIGRATED_CUTS: &[(&str, &str)] = &[
-        (
-            "src/gateway/btw/guard_tests.rs",
-            "const ATTR + find(ATTR), but it requires the attribute to be \
+    const KNOWN_UNMIGRATED_CUTS: &[(&str, &str)] = &[(
+        "src/gateway/btw/guard_tests.rs",
+        "const ATTR + find(ATTR), but it requires the attribute to be \
              followed by `mod` (stepping over a visibility qualifier), so it \
              deliberately does NOT stop at a `#[cfg(test)] use`. That is a \
              different rule from production_prefix's, argued in its own doc.",
-        ),
-        (
-            "src/gateway/continuation_lifecycle.rs",
-            "the same const-ATTR shape as guard_tests.rs, minus the visibility \
-             handling — two copies of one idea, already drifted. Converging \
-             them is worth doing and is not a rename.",
-        ),
-    ];
+    )];
 
     /// Guard 3 — no second author.
     ///

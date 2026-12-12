@@ -88,7 +88,7 @@ impl ReplayAdapter {
 
 impl ReplayPreparer for ReplayAdapter {
     fn prepare(&self, session: &SessionId, candidate: &ReplayCandidate) -> ReplayPrepare {
-        let Some(lease) = self.registry.capture_entry(&candidate.tool_name) else {
+        let Some(lease) = self.registry.capture_replay_entry(&candidate.tool_name) else {
             return ReplayPrepare::Refused;
         };
         let entry = lease.entry();
@@ -165,7 +165,9 @@ struct PermitInvoker {
 
 impl PermitInvoker {
     fn authority_is_current(&self) -> bool {
-        self.lease.validate(&self.registry.canonical_publication())
+        self.registry
+            .capture_replay_entry(&self.lease.entry().descriptor.name)
+            .is_some_and(|current| self.lease.validate_capture(&current))
             && self
                 .authority
                 .as_ref()
@@ -264,7 +266,9 @@ impl ReplayInvoker for PermitInvoker {
             Ok(ReplayInvocation::Outcome(ReplayOutcome::new(
                 event,
                 move || {
-                    lease.validate(&registry.canonical_publication())
+                    registry
+                        .capture_replay_entry(&lease.entry().descriptor.name)
+                        .is_some_and(|current| lease.validate_capture(&current))
                         && authority
                             .as_ref()
                             .is_none_or(|(facade, lease)| facade.validate_lease(lease).is_ok())
@@ -506,16 +510,21 @@ pub(crate) mod tests {
         }
     }
 
-    #[test]
-    fn closed_registry_is_refused() {
+    #[tokio::test]
+    async fn closed_registry_is_refused() {
         let (registry, identity) = register_safe("safe_tool");
+        let adapter = ReplayAdapter::fixture(registry.clone());
+        let (store, req) = admit(request("safe_tool", identity, Some(serde_json::json!({})))).await;
+        let ReplayPrepare::Ready(permit) = adapter.prepare(&session(), &req) else {
+            panic!("the open registry must prepare this Safe replay");
+        };
         registry.close();
-        let adapter = ReplayAdapter::fixture(registry);
-        let req = request("safe_tool", identity, Some(serde_json::json!({})));
+        assert!(registry.capture_entry("safe_tool").is_some());
         assert!(matches!(
             adapter.prepare(&session(), &req),
             ReplayPrepare::Refused
         ));
+        assert!(invoke(permit, &store, &req).await.is_none());
     }
 
     #[test]
