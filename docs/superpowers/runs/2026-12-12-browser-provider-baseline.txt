@@ -1,0 +1,58 @@
+macOS arm64, rustc 1.99.1, aleph-browser-provider --lib --test-threads=1
+1da04e12d6 test result: FAILED. 950 passed; 8 failed; 5 ignored; 0 measured; 0 filtered out; finished in 50.82s
+8998dd701a test result: FAILED. 950 passed; 8 failed; 5 ignored; 0 measured; 0 filtered out; finished in 47.27s
+
+相同的失败段，仅替换线程号。 / Identical failure section after replacing thread IDs only.
+
+---- browser::engine::chromium::tests::argv_puts_the_contract_switches_after_the_operator_args stdout ----
+
+thread 'browser::engine::chromium::tests::argv_puts_the_contract_switches_after_the_operator_args' (thread) panicked at crates/aleph-browser-provider/src/browser/engine/chromium.rs:588:9:
+assertion `left == right` failed
+  left: ["--disable-gpu", "--no-first-run", "--no-default-browser-check", "--use-mock-keychain", "--password-store=basic", "--disable-breakpad", "--disable-crash-reporter", "--headless=new", "--proxy-server=socks5://127.0.0.1:1080", "--user-data-dir=/tmp/udd", "--remote-debugging-port=0", "about:blank"]
+ right: ["--disable-gpu", "--no-first-run", "--no-default-browser-check", "--use-mock-keychain", "--password-store=basic", "--headless=new", "--proxy-server=socks5://127.0.0.1:1080", "--user-data-dir=/tmp/udd", "--remote-debugging-port=0", "about:blank"]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- browser::manager::tests::reap_idle_closes_the_cli_session_then_kills_the_browser_close_left_running stdout ----
+
+thread 'browser::manager::tests::reap_idle_closes_the_cli_session_then_kills_the_browser_close_left_running' (thread) panicked at crates/aleph-browser-provider/src/browser/manager.rs:2409:9:
+the cli `close` either did not run or ran after the kill
+
+---- browser::manager::tests::the_sweep_records_a_managed_profiles_tab_identities stdout ----
+
+thread 'browser::manager::tests::the_sweep_records_a_managed_profiles_tab_identities' (thread) panicked at crates/aleph-browser-provider/src/browser/manager.rs:2158:9:
+assertion `left == right` failed: the listing's URL observation reached the registry
+  left: None
+ right: Some("https://example.com/")
+
+---- browser::playwright_cli::attach_tests::a_cli_that_reports_its_own_timeout_gets_its_elapsed_time_not_the_ceiling stdout ----
+
+thread 'browser::playwright_cli::attach_tests::a_cli_that_reports_its_own_timeout_gets_its_elapsed_time_not_the_ceiling' (thread) panicked at crates/aleph-browser-provider/src/browser/playwright_cli.rs:1777:22:
+expected Timeout, got LaunchFailed { stage: "provider-containment", detail: "managed Playwright sessions require detached process containment; use the CDP driver on macOS" }
+
+---- browser::playwright_cli::attach_tests::a_lost_cli_session_does_not_cost_a_live_browser_its_tabs stdout ----
+
+thread 'browser::playwright_cli::attach_tests::a_lost_cli_session_does_not_cost_a_live_browser_its_tabs' (thread) panicked at crates/aleph-browser-provider/src/browser/playwright_cli.rs:1545:9:
+the verb must succeed by re-attaching to the live browser, got Some(LaunchFailed { stage: "provider-containment", detail: "managed Playwright sessions require detached process containment; use the CDP driver on macOS" })
+
+---- browser::playwright_cli::attach_tests::a_no_session_refusal_under_refuse_reattaches_to_the_browser_aleph_already_owns stdout ----
+
+thread 'browser::playwright_cli::attach_tests::a_no_session_refusal_under_refuse_reattaches_to_the_browser_aleph_already_owns' (thread) panicked at crates/aleph-browser-provider/src/browser/playwright_cli.rs:1686:9:
+Refuse must re-attach to the owned browser rather than dead-end on NoSession, got Some(LaunchFailed { stage: "provider-containment", detail: "managed Playwright sessions require detached process containment; use the CDP driver on macOS" })
+
+---- browser::playwright_cli_backend::tests::the_screenshot_staging_directory_is_created_before_the_cli_writes_into_it stdout ----
+
+thread 'browser::playwright_cli_backend::tests::the_screenshot_staging_directory_is_created_before_the_cli_writes_into_it' (thread) panicked at crates/aleph-browser-provider/src/browser/playwright_cli_backend.rs:847:14:
+the staging directory must exist by the time the CLI writes into it: LaunchFailed { stage: "provider-containment", detail: "managed Playwright sessions require detached process containment; use the CDP driver on macOS" }
+
+---- runtime::source_scan::tests::no_module_hand_rolls_the_cfg_test_prefix_cut stdout ----
+
+thread 'runtime::source_scan::tests::no_module_hand_rolls_the_cfg_test_prefix_cut' (thread) panicked at crates/aleph-browser-provider/src/../../../src/utils/source_scan.rs:2831:9:
+the registered-cut list no longer describes the tree:
+  src/harness/tests/budget.rs: 0 matching line(s), expected exactly 1
+0 means that site was migrated onto `production_prefix` — delete its row, the list may only shrink and it can only shrink if someone is made to notice. More than 1 means a registered file grew a SECOND hand-rolled cut: migrate that one, do not let the file's existing row cover it. Matched lines were: ["src/gateway/btw/guard_tests.rs:154", "src/gateway/continuation_lifecycle.rs:691"]
+
+test browser::chrome_mcp::integration_tests::test_chrome_mcp_list_tabs ... ignored, requires Chrome + npx chrome-devtools-mcp installed
+test browser::chrome_mcp::integration_tests::test_chrome_mcp_list_tabs_raw ... ignored, requires Chrome + npx chrome-devtools-mcp installed
+test browser::chrome_mcp::integration_tests::test_chrome_mcp_list_tools ... ignored, requires Chrome + npx chrome-devtools-mcp installed
+test browser::chrome_mcp::integration_tests::test_chrome_mcp_snapshot ... ignored, requires Chrome + npx chrome-devtools-mcp installed
+test browser::live::selection::tests::chromium_selection_crops_the_painted_element_and_refuses_a_changed_page ... ignored, requires an isolated Chromium and the local Design selection fixture
