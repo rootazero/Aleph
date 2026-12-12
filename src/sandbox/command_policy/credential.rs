@@ -14,7 +14,7 @@ macro_rules! private_commands {
 pub(crate) const PATTERN: &str = concat!(
     private_commands!(),
     r#"
-    | \bsudo\b[^\n;|&]*?-(?:-(?:stdin|askpass)\b|[a-z]*?(?-i:[SA]))
+    | \bsudo\b[^\n]*?-(?:-(?:stdin|askpass)\b|[a-z]*?(?-i:[SA]))
     | --password(?:-stdin)?(?:=|\s|['"]|$)
 "#
 );
@@ -113,6 +113,25 @@ fn argument_transport(segment: &str, depth: usize) -> bool {
     false
 }
 
+fn segments(line: &str) -> impl Iterator<Item = &str> {
+    let mut quote = None;
+    let mut escaped = false;
+    line.split(move |ch| {
+        if escaped {
+            escaped = false;
+            return false;
+        }
+        match ch {
+            '\\' if quote != Some('\'') => escaped = true,
+            '\'' | '"' if quote == Some(ch) => quote = None,
+            '\'' | '"' if quote.is_none() => quote = Some(ch),
+            ';' | '|' | '&' if quote.is_none() => return true,
+            _ => (),
+        }
+        false
+    })
+}
+
 pub(super) fn matches(view: &str) -> bool {
     static RULE: LazyLock<regex::Regex> =
         LazyLock::new(|| regex::Regex::new(PATTERN).expect("credential transport pattern"));
@@ -121,7 +140,8 @@ pub(super) fn matches(view: &str) -> bool {
     RULE.is_match(view)
         && (PRIVATE.is_match(view)
             || view
-                .split(['\n', ';', '|', '&'])
+                .lines()
+                .flat_map(segments)
                 .any(|segment| RULE.is_match(segment) && argument_transport(segment, 0)))
 }
 
@@ -133,6 +153,8 @@ mod tests {
     fn recognizes_private_channels_without_confusing_wrapped_arguments() {
         for command in [
             "sudo --prompt='two words' --stdin true",
+            "sudo --prompt='A | B' --stdin true",
+            "sudo --prompt='A & B' --stdin true",
             r#"bash -c 'sudo -S id'"#,
             r#"echo "$(sudo -S id)""#,
             "tool echo --password=CANARY",
@@ -164,6 +186,7 @@ mod tests {
             "printf '%s' '--password'",
             "printf '%s' '--password' | wc -c",
             r#"print("Usage: --password=PLACEHOLDER")"#,
+            "printf '%s' 'Usage: --password=PLACEHOLDER | --token=PLACEHOLDER'",
             "sudo -s",
             "sudo -u user git log -S word",
             "sudo apt-get -s install jq",
