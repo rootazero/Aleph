@@ -555,23 +555,24 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             });
             let task = if let Some(request) = scoped_request {
                 // These controls read the caller scope and delivery route on the owner task.
-                tokio::spawn(crate::memory::runtime::carry(async move {
+                tokio::spawn(crate::memory::runtime::carry(Box::pin(async move {
                     let root = request.workspace_path().map(std::path::Path::to_path_buf);
                     let workspace = request.workspace_override.clone();
                     super::run_loop::with_request_scope(
                         &request,
-                        crate::tools::turn_context::TURN_CONTEXT.scope(
+                        Box::pin(crate::tools::turn_context::TURN_CONTEXT.scope(
                             turn,
                             crate::projects::with_project_root(
                                 root,
                                 crate::sandbox::context::with_exec_workspace_binding(
-                                    workspace, owner,
+                                    workspace,
+                                    Box::pin(owner),
                                 ),
                             ),
-                        ),
+                        )),
                     )
                     .await
-                }))
+                })))
             } else {
                 tokio::spawn(crate::memory::runtime::carry(owner))
             };
