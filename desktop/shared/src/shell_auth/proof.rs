@@ -79,20 +79,21 @@ struct Account {
     _refresh_expiry: Option<DateTime<Utc>>,
 }
 
+pub(super) fn github_login(account: &str) -> bool {
+    !account.is_empty()
+        && account.len() <= 39
+        && !account.starts_with('-')
+        && !account.ends_with('-')
+        && !account.contains("--")
+        && account
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
 /// Check the private output of gh auth status --active --no-refresh --json hosts.
 /// gh can exit successfully for an empty host map or a failed authentication check.
 pub fn verify_account(status: &[u8], host: &str, account: &str, required: &[&str]) -> bool {
-    if status.len() > 16384
-        || host != "github.com"
-        || required.is_empty()
-        || account.is_empty()
-        || account.len() > 39
-        || account.starts_with('-')
-        || account.ends_with('-')
-        || account.contains("--")
-        || !account
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    if status.len() > 16384 || host != "github.com" || required.is_empty() || !github_login(account)
     {
         return false;
     }

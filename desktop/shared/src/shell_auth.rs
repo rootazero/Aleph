@@ -245,14 +245,7 @@ impl NativeTarget {
                 scopes,
             } => {
                 host.as_str() == "github.com"
-                    && account.as_str().len() <= 39
-                    && account
-                        .as_str()
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-                    && !account.as_str().starts_with('-')
-                    && !account.as_str().ends_with('-')
-                    && !account.as_str().contains("--")
+                    && proof::github_login(account.as_str())
                     && *profile_digest != [0; 32]
                     && (1..=32).contains(&scopes.len())
             }

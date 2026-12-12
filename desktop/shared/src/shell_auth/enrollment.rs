@@ -59,7 +59,7 @@ impl EnrollmentChallenge {
                 account,
                 scopes,
             } if host == "github.com"
-                && valid(account)
+                && super::proof::github_login(account)
                 && !scopes.is_empty()
                 && scopes.len() <= 32
                 && scopes.iter().all(valid)
@@ -100,6 +100,25 @@ mod tests {
             purpose: EnrollmentPurpose::Unlock {
                 purpose: "demo".into(),
             },
+        }
+    }
+
+    #[test]
+    fn shell_operator_login_challenge_cannot_bind_an_invalid_account() {
+        let mut challenge = fixture();
+        for login in [
+            "alice@example.com",
+            "-alice",
+            "a--b",
+            "alice-",
+            &"a".repeat(40),
+        ] {
+            challenge.purpose = EnrollmentPurpose::Login {
+                host: "github.com".into(),
+                account: login.into(),
+                scopes: vec!["read:user".into()],
+            };
+            assert!(challenge.signing_bytes().is_none(), "{login}");
         }
     }
 
