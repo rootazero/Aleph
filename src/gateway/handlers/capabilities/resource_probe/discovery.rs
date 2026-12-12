@@ -34,9 +34,10 @@ async fn mixed_catalog_matches_the_rpc_contract() {
         .await
         .unwrap();
     let facade = host.facade();
-    let (cursor, _) = facade.describe_special(&Scope::default());
     host.mount_channels(channels.clone()).await.unwrap();
     host.mount_gateway_resources().unwrap();
+    let (cursor, entries) = facade.describe_special(&Scope::default());
+    let specials = special_descriptions(entries);
     let names = [search(2, SPARSE), search(1, SPARSE)];
     let expected = [
         network_access::registration(),
@@ -58,8 +59,10 @@ async fn mixed_catalog_matches_the_rpc_contract() {
     assert_eq!(data["cursor"], cursor.0);
     let rows: Vec<CapabilityDescription> =
         serde_json::from_value(data["capabilities"].clone()).unwrap();
-    assert_eq!(rows.len(), expected.len());
-    for (row, registration) in rows.into_iter().zip(expected) {
+    let (prefix, resources) = rows.split_at(specials.len());
+    assert_eq!(prefix, specials);
+    assert_eq!(resources.len(), expected.len());
+    for (row, registration) in resources.iter().zip(expected) {
         let source = &registration.registration().descriptor;
         let schema = registration.contract.schema;
         let mut descriptor = wire_descriptor(source.clone());
@@ -82,12 +85,14 @@ async fn mixed_catalog_matches_the_rpc_contract() {
         .result
         .unwrap();
     assert_eq!(after["cursor"], cursor.0);
-    assert_eq!(after["capabilities"].as_array().unwrap().len(), 5);
-    assert!(after["capabilities"]
-        .as_array()
-        .unwrap()
+    let remaining: Vec<CapabilityDescription> =
+        serde_json::from_value(after["capabilities"].clone()).unwrap();
+    let (prefix, resources) = remaining.split_at(specials.len());
+    assert_eq!(prefix, specials);
+    assert_eq!(resources.len(), 5);
+    assert!(resources
         .iter()
-        .all(|row| row["descriptor"]["provider_status"].is_null()));
+        .all(|row| row.descriptor["provider_status"].is_null()));
     facade
         .replace_owned_resources(&tokens, vec![], |_, _| {})
         .unwrap();
