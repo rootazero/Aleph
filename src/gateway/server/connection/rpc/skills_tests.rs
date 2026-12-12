@@ -20,34 +20,7 @@ use crate::skill::provider::{self, SkillsProvider, SkillsProviderConfig};
 
 #[tokio::test]
 async fn skills_status_and_refresh_respect_live_authority_and_mutation_replay() {
-    const CHILD: &str = "ALEPH_TEST_SKILLS_REFRESH_RPC";
-    if std::env::var_os(CHILD).is_none() {
-        // The Gateway provider slot is one-shot. Run the mounted handlers in
-        // a fresh process with a disposable home.
-        let home = tempfile::tempdir().unwrap();
-        let name = concat!(
-            module_path!(),
-            "::skills_status_and_refresh_respect_live_authority_and_mutation_replay"
-        );
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                name.strip_prefix(concat!(env!("CARGO_CRATE_NAME"), "::"))
-                    .unwrap(),
-                "--nocapture",
-            ])
-            .env(CHILD, "1")
-            .env("HOME", home.path())
-            .env("USERPROFILE", home.path())
-            .env("ALEPH_HOME", home.path())
-            .output()
-            .unwrap();
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(
-            output.status.success() && stdout.contains("skills refresh authority verified"),
-            "{stdout}{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+    if !crate::utils::test_process::in_fresh_test_process().await {
         return;
     }
 
@@ -177,5 +150,4 @@ async fn skills_status_and_refresh_respect_live_authority_and_mutation_replay() 
     assert!(revoked.get("result").is_none());
     assert_eq!(provider.status(), disabled);
     provider.stop().await.unwrap();
-    println!("skills refresh authority verified");
 }

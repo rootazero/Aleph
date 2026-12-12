@@ -8,7 +8,7 @@ use tokio::sync::{Notify, RwLock};
 use super::*;
 use crate::gateway::handlers::{self, HandlerRegistry};
 use crate::gateway::panel_project_context::{PanelCallerContext, PanelProjectSelector};
-use crate::gateway::protocol::{AUTH_REQUIRED, INVALID_PARAMS, RATE_LIMITED};
+use crate::gateway::protocol::{INVALID_PARAMS, RATE_LIMITED};
 use crate::gateway::rate_limiter::RateLimitConfig;
 use crate::gateway::security::store::{DeviceUpsertData, SecurityStore, UserRole};
 use crate::gateway::server::ConnectionState;
