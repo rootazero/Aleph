@@ -1,5 +1,236 @@
 use super::*;
 
+fn shell_operator_key() -> BindingKey {
+    BindingKey {
+        installation: [7; 32],
+        requester: "requester".into(),
+        purpose: Purpose::Install,
+    }
+}
+
+fn shell_operator_test_proof(key: &BindingKey, actor: &str) -> VerifiedEnrollment {
+    VerifiedEnrollment::new_for_test(key.clone(), actor.into(), "os-account-incarnation".into())
+}
+
+fn shell_operator_add_users(store: &SecurityStore) {
+    for (id, role) in [
+        ("operator", UserRole::Admin),
+        ("other-operator", UserRole::Admin),
+        ("requester", UserRole::Member),
+    ] {
+        store.create_user(id, id, role).unwrap();
+    }
+}
+
+#[test]
+fn shell_operator_unique_after_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("security.db");
+    for path in [None, Some(path)] {
+        let open = || match &path {
+            Some(path) => SecurityStore::open(path).unwrap(),
+            None => SecurityStore::in_memory().unwrap(),
+        };
+        let mut store = open();
+        shell_operator_add_users(&store);
+        let key = shell_operator_key();
+        for actor in ["requester", "unknown"] {
+            assert_eq!(
+                store.enroll_operator(shell_operator_test_proof(&key, actor)),
+                Err(BindingError::Unauthorized)
+            );
+        }
+        let first = store
+            .enroll_operator(shell_operator_test_proof(&key, "operator"))
+            .unwrap();
+        if path.is_some() {
+            drop(store);
+            store = open();
+        }
+        let second = store.enroll_operator(shell_operator_test_proof(&key, "other-operator"));
+        assert_eq!(second, Err(BindingError::Occupied));
+        for actor in ["requester", "other-operator", "unknown"] {
+            assert_eq!(
+                store.revoke_operator(&key, first.generation, actor),
+                Err(BindingError::Unauthorized)
+            );
+        }
+        store
+            .revoke_operator(&key, first.generation, "operator")
+            .unwrap();
+        if path.is_some() {
+            drop(store);
+            store = open();
+        }
+        let reenrolled = store
+            .enroll_operator(shell_operator_test_proof(&key, "other-operator"))
+            .unwrap();
+        assert!(reenrolled.generation > first.generation);
+        assert_eq!(
+            store.revoke_operator(&key, first.generation, "other-operator"),
+            Err(BindingError::Stale)
+        );
+        assert_eq!(
+            store.revoke_operator(&key, reenrolled.generation, "operator"),
+            Err(BindingError::Unauthorized)
+        );
+        assert_eq!(
+            store.enroll_operator(shell_operator_test_proof(&key, "operator")),
+            Err(BindingError::Occupied)
+        );
+        let conn = store.conn.lock().unwrap();
+        let old_revoked: bool = conn
+            .query_row(
+                "SELECT revoked_at_ms IS NOT NULL FROM shell_operator_bindings WHERE generation = ?1",
+                [first.generation],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(old_revoked);
+    }
+}
+
+#[test]
+fn shell_operator_unique_principal_changes_revoke_across_connections() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("security.db");
+    let store = SecurityStore::open(&path).unwrap();
+    let admin = SecurityStore::open(&path).unwrap();
+    shell_operator_add_users(&store);
+    let key = shell_operator_key();
+    for (principal, role, status) in [
+        ("operator", None, Some(UserStatus::Deactivated)),
+        ("requester", None, Some(UserStatus::Deactivated)),
+        ("operator", Some(UserRole::Member), None),
+    ] {
+        let first = store
+            .enroll_operator(shell_operator_test_proof(&key, "operator"))
+            .unwrap();
+        admin.update_user(principal, None, role, status).unwrap();
+        assert_eq!(
+            store.enroll_operator(shell_operator_test_proof(&key, "operator")),
+            Err(BindingError::Unauthorized)
+        );
+        admin
+            .update_user(
+                principal,
+                None,
+                role.map(|_| UserRole::Admin),
+                status.map(|_| UserStatus::Active),
+            )
+            .unwrap();
+        assert_eq!(
+            store.revoke_operator(&key, first.generation, "operator"),
+            Err(BindingError::Stale)
+        );
+    }
+}
+
+#[test]
+fn shell_operator_unique_login_account_scope_and_canonical_grant() {
+    let store = SecurityStore::in_memory().unwrap();
+    shell_operator_add_users(&store);
+    let key = |account: &str, scopes: &[&str]| BindingKey {
+        purpose: Purpose::Login {
+            host: "github.com".into(),
+            account: account.into(),
+            scopes: scopes.iter().map(|scope| (*scope).to_owned()).collect(),
+        },
+        ..shell_operator_key()
+    };
+    let first = store
+        .enroll_operator(shell_operator_test_proof(
+            &key("alice", &["repo", "read:user", "repo"]),
+            "operator",
+        ))
+        .unwrap();
+    assert_eq!(first.key, key("alice", &["read:user", "repo"]));
+    let persisted: String = store
+        .conn
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT scopes FROM shell_operator_bindings WHERE generation = ?1",
+            [first.generation],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(persisted, r#"["read:user","repo"]"#);
+    assert_eq!(
+        store.enroll_operator(shell_operator_test_proof(
+            &key("alice", &["read:user"]),
+            "other-operator"
+        )),
+        Err(BindingError::Occupied)
+    );
+    assert!(store
+        .enroll_operator(shell_operator_test_proof(
+            &key("bob", &["read:user", "repo"]),
+            "operator"
+        ))
+        .is_ok());
+}
+
+#[test]
+fn shell_operator_unique_concurrent_revocation() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("security.db");
+    let store = SecurityStore::open(&path).unwrap();
+    shell_operator_add_users(&store);
+    let key = shell_operator_key();
+    let generation = store
+        .enroll_operator(shell_operator_test_proof(&key, "operator"))
+        .unwrap()
+        .generation;
+    let other = SecurityStore::open(&path).unwrap();
+    let barrier = std::sync::Barrier::new(2);
+    let (first, second) = std::thread::scope(|scope| {
+        let revoke = |handle: &SecurityStore| {
+            barrier.wait();
+            handle.revoke_operator(&key, generation, "operator")
+        };
+        let first = scope.spawn(move || revoke(&store));
+        let second = revoke(&other);
+        (first.join().unwrap(), second)
+    });
+    assert!(matches!(
+        (first, second),
+        (Ok(()), Err(BindingError::Stale)) | (Err(BindingError::Stale), Ok(()))
+    ));
+}
+
+#[test]
+fn shell_operator_unique_migrates_existing_v19_users() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("security.db");
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "PRAGMA user_version = 19;
+         CREATE TABLE users (
+             user_id TEXT PRIMARY KEY, display_name TEXT NOT NULL,
+             role TEXT NOT NULL, status TEXT NOT NULL, created_at INTEGER NOT NULL
+         );
+         INSERT INTO users VALUES ('operator', 'Existing Operator', 'admin', 'active', 1);
+         INSERT INTO users VALUES ('requester', 'Existing Requester', 'member', 'active', 2);
+         CREATE TABLE devices (user_id TEXT, device_type TEXT);",
+    )
+    .unwrap();
+    drop(conn);
+
+    let store = SecurityStore::open(&path).unwrap();
+    let key = shell_operator_key();
+    let first = store
+        .enroll_operator(shell_operator_test_proof(&key, "operator"))
+        .unwrap();
+    assert_eq!(store.get_schema_version().unwrap(), 20);
+    assert_eq!(store.get_user("operator").unwrap().unwrap().created_at, 1);
+    store.set_schema_version(19).unwrap();
+    store.migrate().unwrap();
+    store
+        .revoke_operator(&key, first.generation, "operator")
+        .unwrap();
+}
+
 #[test]
 fn v14_retry_preserves_master_token_when_identity_columns_already_exist() {
     let store = SecurityStore::in_memory().unwrap();
