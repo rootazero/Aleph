@@ -242,7 +242,8 @@ export function Sessions(props: {
     if (topic === "stream.running_set_changed" || topic === "stream.ask_user" || topic === "stream.clarification_ended") return invalidate();
     if (topic !== "stream.session_updated" && topic !== "stream.session_receipt_changed") return;
     const key = (data as { session_key?: unknown } | null)?.session_key;
-    if (typeof key === "string" && key) invalidate();
+    if (typeof key !== "string" || !key) return;
+    if ((props.workspace && topic === "stream.session_updated") || sessions()?.some((row) => row.key === key)) invalidate();
   });
   const stopApprovals = props.sdk.on("approval.", invalidate);
   // Frames are not replayed: after a gap, a rename made meanwhile is only
