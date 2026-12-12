@@ -10,7 +10,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tracing::info;
 
+use crate::config::types::policies::SessionMode;
 use crate::error::Result;
+use crate::tasks::cron::service::ops::deserialize_execution_mode;
 use crate::tasks::cron::{
     CronJob, CronJobView, FailureAlertConfig, JobChain, ScheduleKind, SharedCronService,
 };
@@ -167,6 +169,15 @@ pub struct CronManageArgs {
     /// Prompt/instruction to send to the agent when the task fires (required for create)
     #[serde(default)]
     pub prompt: Option<String>,
+
+    /// Concrete mode for new runs. On update, omit to keep or pass null to clear.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_execution_mode",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "Option<SessionMode>")]
+    pub execution_mode: Option<Option<SessionMode>>,
 
     /// Schedule definition (required for create)
     #[serde(default)]
@@ -326,6 +337,7 @@ impl AlephTool for CronManageTool {
                 let schedule_kind: ScheduleKind = schedule.into();
 
                 let mut job = CronJob::new(&name, &agent_id, &prompt, schedule_kind);
+                job.execution_mode = args.execution_mode.flatten();
                 job.failure_alert = args.failure_alert;
                 // Validated inside `service.add_job` (missing target / cycle /
                 // self-link) — the same check the `cron.create` RPC gets.
@@ -546,6 +558,7 @@ impl AlephTool for CronManageTool {
                     name: args.name,
                     agent_id: args.agent_id,
                     prompt: args.prompt,
+                    execution_mode: args.execution_mode,
                     enabled: args.enabled,
                     schedule_kind: args.schedule.map(ScheduleKind::from),
                     tags: None,
@@ -570,5 +583,57 @@ impl AlephTool for CronManageTool {
                 })
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::types::policies::SessionMode::{Code, Design};
+    use crate::tasks::cron::{CronConfig, CronService};
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn cron_manage_execution_mode_set_omit_and_clear() {
+        let dir = tempfile::tempdir().unwrap();
+        let service = CronService::new(CronConfig {
+            db_path: dir.path().join("cron.db").to_string_lossy().into_owned(),
+            ..Default::default()
+        })
+        .unwrap();
+        let cron = std::sync::Arc::new(tokio::sync::Mutex::new(service));
+        let tool = CronManageTool::new(cron.clone());
+        let create = json!({
+            "action": "create", "name": "brief", "prompt": "summarise",
+            "schedule": {"type": "every", "every_ms": 60_000}, "execution_mode": "code"
+        });
+        let created = tool
+            .call(serde_json::from_value(create).unwrap())
+            .await
+            .unwrap();
+        let id = created.job_id.unwrap();
+        let update = json!({"action": "update", "job_id": id, "name": "renamed"});
+        for (mode, expected) in [
+            (None, Some(Code)),
+            (Some(json!("design")), Some(Design)),
+            (Some(json!(null)), None),
+        ] {
+            let mut args = update.clone();
+            if let Some(value) = mode {
+                args["execution_mode"] = value;
+            }
+            let args = serde_json::from_value::<CronManageArgs>(args).unwrap();
+            let wire = serde_json::to_value(args).unwrap();
+            tool.call(serde_json::from_value(wire).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(
+                cron.lock().await.get_job(&id).await.unwrap().execution_mode,
+                expected
+            );
+        }
+        let mut invalid = update;
+        invalid["execution_mode"] = json!("auto");
+        assert!(serde_json::from_value::<CronManageArgs>(invalid).is_err());
     }
 }

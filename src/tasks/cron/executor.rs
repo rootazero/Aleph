@@ -12,7 +12,7 @@ use crate::gateway::channel_registry::ChannelRegistry;
 use crate::gateway::event_emitter::CollectingEventEmitter;
 use crate::gateway::event_emitter::StreamEvent;
 use crate::gateway::execution_adapter::ExecutionAdapter;
-use crate::gateway::execution_engine::{ExecutionError, RunRequest};
+use crate::gateway::execution_engine::{ExecutionError, RunRequest, TaskMode};
 use crate::gateway::reply_emitter::extract_final_response;
 use crate::gateway::router::SessionKey;
 use crate::scope::authority::{FireAuthority, FireSubject, Granted};
@@ -558,6 +558,11 @@ fn build_cron_metadata(snapshot: &JobSnapshot, granted: &Granted) -> HashMap<Str
     // pair is empty, so nothing is stamped: the run stays unscoped, zero
     // behaviour change.
     granted.stamp(&mut metadata);
+    TaskMode {
+        declared: snapshot.execution_mode,
+        inherited: None,
+    }
+    .stamp(&mut metadata);
     metadata
 }
 
@@ -758,12 +763,76 @@ mod tests {
             source_channel_id: Some("discord:general".to_string()),
             source_conversation_id: Some("123456".to_string()),
             prompt: "Check the weather".to_string(),
+            execution_mode: None,
             timeout_ms: Some(300_000),
             session_target: SessionTarget::Isolated,
             marked_at: 1_000_000,
             trigger_source: TriggerSource::Schedule,
             owner_user_id: None,
             scope_id: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn cron_reloads_mode_on_new_fire() {
+        use crate::config::types::policies::SessionMode::{Design, Work};
+        use crate::tasks::cron::service::concurrency::{phase1_mark_due_jobs, phase3_writeback};
+        use crate::tasks::cron::service::ops::CronJobUpdates;
+        use crate::tasks::cron::{CronConfig, CronJob, CronService, ScheduleKind};
+
+        let dir = tempfile::tempdir().unwrap();
+        let service = CronService::new(CronConfig {
+            db_path: dir.path().join("cron.db").to_string_lossy().into_owned(),
+            ..Default::default()
+        })
+        .unwrap();
+        let schedule = ScheduleKind::Every {
+            every_ms: 60_000,
+            anchor_ms: None,
+        };
+        let mut job = CronJob::new("brief", "main", "summarise", schedule);
+        job.execution_mode = Some(Work);
+        let id = service.add_job(job).await.unwrap();
+        let state = service.state();
+        let clock = state.clock.as_ref();
+        for mode in [Work, Design] {
+            service.run_job(&id).await.unwrap();
+            let snapshots = phase1_mark_due_jobs(&state.store, clock, 300_000)
+                .await
+                .unwrap();
+            let [snapshot] = snapshots.as_slice() else {
+                panic!("expected one fire")
+            };
+            if mode == Work {
+                let edit = CronJobUpdates {
+                    execution_mode: Some(Some(Design)),
+                    ..Default::default()
+                };
+                service.update_job(&id, edit).await.unwrap();
+            }
+            let metadata = admit_cron_fire(snapshot, FireAuthority::Legacy, snapshot.marked_at)
+                .await
+                .unwrap();
+            assert_eq!(
+                metadata.get("task_execution_mode").map(String::as_str),
+                Some(mode.id())
+            );
+            let result = ExecutionResult {
+                status: RunStatus::Ok,
+                started_at: snapshot.marked_at,
+                ended_at: snapshot.marked_at,
+                duration_ms: 0,
+                output: None,
+                error: None,
+                error_reason: None,
+                delivery_status: None,
+                trigger_source: snapshot.trigger_source,
+                retry_hint: None,
+                unadmitted: false,
+            };
+            phase3_writeback(&state.store, clock, &[(id.clone(), result)], false)
+                .await
+                .unwrap();
         }
     }
 

@@ -4,6 +4,9 @@
 //! Write operations (`add_job`, `update_job`, `toggle_job`, `delete_job`)
 //! modify the store and recompute next run times as needed.
 
+use serde::{Deserialize, Deserializer};
+
+use crate::config::types::policies::SessionMode;
 use crate::tasks::cron::config::{
     CronJob, CronJobView, ErrorReason, FailureAlertConfig, JobChain, ScheduleKind, SessionTarget,
 };
@@ -192,6 +195,21 @@ pub fn add_job<C: Clock>(store: &mut CronStore, mut job: CronJob, clock: &C) -> 
     id
 }
 
+/// Decode a present RPC or tool field. Missing fields bypass this decoder.
+pub(crate) fn deserialize_execution_mode<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Option<SessionMode>>, D::Error> {
+    let Some(id) = Option::<String>::deserialize(deserializer)? else {
+        return Ok(Some(None));
+    };
+    let mode = SessionMode::from_id(&id).ok_or_else(|| {
+        serde::de::Error::custom(format!(
+            "Invalid execution_mode: {id:?} is not a concrete mode"
+        ))
+    })?;
+    Ok(Some(Some(mode)))
+}
+
 /// Partial update fields for a cron job.
 ///
 /// Every field here must have a reader in `gateway::handlers::cron::real` —
@@ -203,6 +221,8 @@ pub struct CronJobUpdates {
     pub name: Option<String>,
     pub agent_id: Option<String>,
     pub prompt: Option<String>,
+    /// Omit to preserve the declaration, pass null to clear it.
+    pub execution_mode: Option<Option<SessionMode>>,
     pub enabled: Option<bool>,
     pub schedule_kind: Option<ScheduleKind>,
     pub tags: Option<Vec<String>>,
@@ -244,6 +264,9 @@ pub fn update_job<C: Clock>(
     }
     if let Some(prompt) = updates.prompt {
         job.prompt = prompt;
+    }
+    if let Some(mode) = updates.execution_mode {
+        job.execution_mode = mode;
     }
     if let Some(enabled) = updates.enabled {
         job.enabled = enabled;

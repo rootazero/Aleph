@@ -31,16 +31,12 @@ const ROUTER: &str = "mode.route";
 const CORE: &str = "aleph.core.mode";
 
 // Embedders without a projection host still use the same typed capabilities.
-fn active() -> &'static ModeHost {
+pub(crate) fn active() -> &'static ModeHost {
     static STANDALONE: LazyLock<ModeHost> = LazyLock::new(ModeHost::new);
     match super::projection_host::projection_host() {
         Some(runtime) => runtime.modes(),
         None => &STANDALONE,
     }
-}
-
-pub(crate) async fn instruction(mode: SessionMode) -> Result<Option<String>, String> {
-    active().instruction(mode).await
 }
 
 pub fn installed_modes() -> Vec<SessionMode> {
@@ -49,13 +45,6 @@ pub fn installed_modes() -> Vec<SessionMode> {
 
 pub fn require_mode(mode: SessionMode) -> Result<SessionMode, String> {
     active().require_mode(mode)
-}
-
-pub(crate) async fn route(
-    context: &str,
-    model: &dyn ModeModel,
-) -> Result<(SessionMode, Option<String>), RouteError> {
-    active().route(context, model).await
 }
 
 #[async_trait::async_trait]
@@ -103,7 +92,7 @@ pub struct ModeHost {
 }
 
 impl ModeHost {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let tree = Arc::new(OwnershipTree::new());
         let host = Self::attached(ZahirFacade::new(ToolHandlerRegistry::new(), tree.clone()));
         host.mount(&tree).expect("standalone built-in modes");
@@ -132,19 +121,7 @@ impl ModeHost {
         }))
         .map_err(|error| format!("mode ownership: {error:?}"))?;
         for preset in SessionMode::ALL {
-            let purpose = match preset {
-                SessionMode::Chat => {
-                    "Conversation, explanations and questions. Choose this mode to clarify uncertain intent."
-                }
-                SessionMode::Work => {
-                    "Office documents, spreadsheets, reports, schedules and correspondence."
-                }
-                SessionMode::Code => "Develop, debug, test and ship software.",
-                SessionMode::Design => {
-                    "Visual proposals, prototypes, previews and element feedback."
-                }
-            };
-            self.install_mode(preset, purpose)
+            self.install_mode(preset, preset.profile().purpose)
                 .map_err(|e| e.to_string())?;
         }
         self.install_router(Arc::new(ModelRouter))
@@ -308,7 +285,7 @@ impl ModeHost {
         self.resolve_mode(mode).map(|_| mode)
     }
 
-    async fn instruction(&self, mode: SessionMode) -> Result<Option<String>, String> {
+    pub(crate) async fn instruction(&self, mode: SessionMode) -> Result<Option<String>, String> {
         let lease = self.resolve_mode(mode)?;
         let unavailable = || format!("Session mode '{}' is unavailable", mode.id());
         let declaration = self
@@ -346,7 +323,7 @@ impl ModeHost {
         .map_err(|_| RouteError::Unavailable)
     }
 
-    async fn route(
+    pub(crate) async fn route(
         &self,
         context: &str,
         model: &dyn ModeModel,

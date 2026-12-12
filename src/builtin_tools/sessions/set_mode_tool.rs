@@ -82,19 +82,10 @@ impl AlephTool for SessionSetModeTool {
             ))
         })?;
 
-        // A team run re-stamps its mode into every request, and a
-        // request-carried mode outranks the stored one — so a write here would
-        // be overridden on the member's very next turn while this tool reported
-        // success. Refuse with the reason instead of shipping that lie
-        // (same R8 honesty contract as `agent_switch`).
         if crate::teams::run_mode::is_team_session(&legacy_key) {
             return Err(crate::error::AlephError::tool(format!(
-                "session_set_mode: `{session_key_str}` is a team session — team runs pin their \
-                 mode to `{}` on every turn, so a switch here would be silently overridden. \
-                 Tell the user the mode cannot be switched inside a team; a team's tool surface \
-                 is narrowed per member with the `tools` declaration at member creation, not \
-                 with a session mode.",
-                crate::teams::run_mode::TEAM_RUN_MODE.id()
+                "session_set_mode: `{session_key_str}` is a team session. Each run controls its \
+                 mode. To restrict a member's tools, use the `tools` declaration at member creation."
             )));
         }
 
@@ -189,9 +180,6 @@ mod tests {
         );
     }
 
-    /// A team run re-stamps its mode onto every turn, so a member that "set"
-    /// the mode here would be told it worked and then silently overridden.
-    /// The call must be refused, and refused before anything is written.
     #[tokio::test]
     async fn test_team_session_is_rejected_and_writes_nothing() {
         let (_scratch, sm) = test_session_manager();
@@ -212,6 +200,7 @@ mod tests {
             .await;
 
         let err = format!("{}", result.expect_err("team session must be refused"));
+        assert!(!err.contains("`work`"), "{err}");
         assert!(
             err.contains("tools"),
             "error must point at the real narrowing knob: {err}"
