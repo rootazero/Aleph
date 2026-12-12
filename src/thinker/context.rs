@@ -130,6 +130,8 @@ pub struct TurnEnvelope {
     pub session_mode: Option<crate::config::types::policies::SessionMode>,
     /// Persisted only with the run marker, never included in the model prompt.
     pub mode_route_reason: Option<String>,
+    /// Gateway ingress fact, bound to the actual seed ID by the harness bridge.
+    pub human_turn: bool,
     /// Live binding only. Resumed turns restore the saved model directive.
     pub mode_binding: Option<crate::orchestrator::harness_bridge::ModeBindingGuard>,
     pub mode_instruction: Option<String>,

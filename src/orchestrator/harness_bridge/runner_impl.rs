@@ -209,7 +209,7 @@ impl HarnessRunner for AgentHarnessRunner {
         if cancel.is_cancelled() {
             return Err(FlowError::Cancelled);
         }
-        session_seed::seed_session(
+        let seeded_turn_id = session_seed::seed_session(
             self.session_service.as_ref(),
             &session_id,
             input,
@@ -268,8 +268,12 @@ impl HarnessRunner for AgentHarnessRunner {
         // a re-derivation of it. Always `Some` from this writer: an empty
         // snapshot means "the gateway resolved nothing", which is a different
         // fact from the `None` a legacy marker carries.
-        let run_envelope_snapshot =
-            run_envelope_snapshot(&envelope, think_level, snapshot_model.as_ref());
+        let run_envelope_snapshot = run_envelope_snapshot(
+            &envelope,
+            think_level,
+            snapshot_model.as_ref(),
+            seeded_turn_id,
+        );
 
         let context_window = self.bound_context_window(&gauge_model, &cost_provider);
         let refined_context_budget = self.bound_context_budget(&gauge_model, &cost_provider);
@@ -1408,11 +1412,13 @@ fn run_envelope_snapshot(
     envelope: &crate::thinker::TurnEnvelope,
     think_level: Option<crate::agents::thinking::ThinkLevel>,
     model: Option<&(Option<String>, String)>,
+    seeded_turn_id: Option<crate::session::events::TurnId>,
 ) -> crate::session::events::RunEnvelopeSnapshot {
     crate::session::events::RunEnvelopeSnapshot {
         model: model.map(|(_, m)| m.clone()),
         model_provider: model.and_then(|(p, _)| p.clone()),
         mode_route_reason: envelope.mode_route_reason.clone(),
+        human_turn_id: seeded_turn_id.filter(|_| envelope.human_turn),
         allowed_tools: envelope.allowed_tools.clone(),
         btw: envelope.btw.clone(),
         ..crate::session::events::RunEnvelopeSnapshot::from_knobs(
@@ -1482,14 +1488,18 @@ mod run_envelope_snapshot_tests {
         let env = TurnEnvelope {
             exec_tier: Some(ExecTier::Ask),
             session_mode: Some(SessionMode::Code),
+            human_turn: true,
             memory_mode: Some(MemoryMode::Off),
             ..TurnEnvelope::default()
         };
+        let turn_id = uuid::Uuid::new_v4();
         let snap = run_envelope_snapshot(
             &env,
             Some(ThinkLevel::High),
             Some(&(Some("openai".to_string()), "gpt-5.6".to_string())),
+            Some(turn_id),
         );
+        assert_eq!(snap.human_turn_id, Some(turn_id));
         assert_eq!(snap.exec_tier.as_deref(), Some(ExecTier::Ask.id()));
         assert_eq!(snap.session_mode.as_deref(), Some(SessionMode::Code.id()));
         assert_eq!(snap.think_level.as_deref(), Some(ThinkLevel::High.id()));
@@ -1508,7 +1518,8 @@ mod run_envelope_snapshot_tests {
             btw: Some("why?".into()),
             ..TurnEnvelope::default()
         };
-        let snap = run_envelope_snapshot(&env, None, None);
+        let snap = run_envelope_snapshot(&env, None, None, Some(uuid::Uuid::new_v4()));
+        assert_eq!(snap.human_turn_id, None);
         assert_eq!(
             snap.allowed_tools.as_deref(),
             Some(&["file_read".to_string()][..])
@@ -1522,7 +1533,7 @@ mod run_envelope_snapshot_tests {
     /// carries, which is "no writer captured one at all".
     #[test]
     fn a_turn_that_resolved_nothing_snapshots_nothing_rather_than_a_default() {
-        let snap = run_envelope_snapshot(&TurnEnvelope::default(), None, None);
+        let snap = run_envelope_snapshot(&TurnEnvelope::default(), None, None, None);
         assert!(snap.is_empty());
         assert_eq!(snap.exec_tier, None);
         assert_eq!(snap.model, None);
@@ -1537,6 +1548,7 @@ mod run_envelope_snapshot_tests {
             &TurnEnvelope::default(),
             None,
             Some(&(None, "kimi-k2".to_string())),
+            None,
         );
         assert_eq!(snap.model.as_deref(), Some("kimi-k2"));
         assert_eq!(snap.model_provider, None);

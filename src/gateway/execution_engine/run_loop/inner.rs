@@ -1483,6 +1483,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                     exec_tier: Some(exec_tier),
                     session_mode: Some(session_mode),
                     mode_route_reason: decision.reason.clone(),
+                    human_turn: super::super::turn_mode::is_human_turn(request),
                     mode_binding: decision.binding.clone(),
                     mode_instruction: decision.instruction.clone(),
                     //   - `memory_mode` is the mode `prompt_build` gates the

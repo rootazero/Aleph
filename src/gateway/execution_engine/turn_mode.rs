@@ -10,7 +10,7 @@ use crate::gateway::router::SessionKey;
 use crate::gateway::session_store::SessionStore;
 use crate::gateway::visibility::ambient_transcript_visible;
 use crate::orchestrator::harness_bridge::ModeBindingGuard;
-use crate::session::events::SessionEvent;
+use crate::session::events::{SessionEvent, SessionEventRecord};
 use crate::session::store::{global_session_event_store, SessionEventStore};
 use crate::thinker::ProviderRegistry as ThinkerProviderRegistry;
 use std::collections::HashMap;
@@ -24,6 +24,16 @@ pub(super) const INHERITED_MODE: &str = "inherited_session_mode";
 /// Only human ingress paths opt in. Queue serialization preserves this marker.
 pub(crate) fn mark_user_turn(metadata: &mut HashMap<String, String>) {
     metadata.insert(USER_TURN.into(), "true".into());
+}
+
+pub(super) fn is_human_turn(request: &RunRequest) -> bool {
+    request.metadata.get(USER_TURN).map(String::as_str) == Some("true")
+        && !request.is_resume()
+        && !super::is_unattended(&request.metadata)
+        && !matches!(
+            request.session_key,
+            SessionKey::Subagent { .. } | SessionKey::Task { .. }
+        )
 }
 
 fn resolve_session_mode(
@@ -206,13 +216,7 @@ async fn decide(
     if request.is_resume() {
         return Decision::checked(SessionMode::Chat, Some("legacy".into())).await;
     }
-    if !request.metadata.contains_key(USER_TURN)
-        || super::is_unattended(&request.metadata)
-        || matches!(
-            request.session_key,
-            SessionKey::Subagent { .. } | SessionKey::Task { .. }
-        )
-    {
+    if !is_human_turn(request) {
         return Decision::checked(SessionMode::Work, None).await;
     }
     if request.input.trim().is_empty() {
@@ -256,35 +260,56 @@ async fn decide(
 }
 
 fn latest_exchange(
-    history: impl Iterator<Item = SessionEvent>,
-    current: &str,
-) -> (Option<String>, Option<String>) {
+    history: &[SessionEventRecord],
+    current_run: &str,
+) -> (Option<String>, Option<String>, Option<SessionMode>) {
     let text = |s: &str| s.chars().take(768).collect::<String>();
-    let mut assistant = None;
-    let mut skip_current = true;
-    for event in history {
-        match event {
+    // Newest first. The seed precedes RunStarted, its replies follow it.
+    // A later run (including a resume) may reuse the same turn ID.
+    let mut end = 0;
+    for (index, record) in history.iter().enumerate() {
+        let SessionEvent::RunStarted {
+            run_id, envelope, ..
+        } = &record.event
+        else {
+            continue;
+        };
+        let replies = &history[end..index];
+        end = index + 1;
+        let Some(envelope) = envelope.as_ref().filter(|_| run_id != current_run) else {
+            continue;
+        };
+        let Some(id) = envelope.human_turn_id else {
+            continue;
+        };
+        let question = history[end..].iter().find_map(|row| match &row.event {
             SessionEvent::UserMessage {
+                turn_id,
                 synthetic: false,
                 content,
                 ..
-            } if !content.text.trim().is_empty() => {
-                if skip_current && content.text == current {
-                    skip_current = false;
-                    continue;
-                }
-                return (Some(text(&content.text)), assistant);
-            }
-            SessionEvent::AssistantMessage { content, .. }
-                if assistant.is_none() && !content.text.trim().is_empty() =>
-            {
-                assistant = Some(text(&content.text));
-                skip_current = false;
-            }
-            _ => {}
+            } if *turn_id == id && !content.text.trim().is_empty() => Some(text(&content.text)),
+            _ => None,
+        });
+        if question.is_none() {
+            continue;
         }
+        let answer = replies.iter().find_map(|row| match &row.event {
+            SessionEvent::AssistantMessage {
+                turn_id, content, ..
+            } if *turn_id == id && !content.text.trim().is_empty() => Some(text(&content.text)),
+            _ => None,
+        });
+        return (
+            question,
+            answer,
+            envelope
+                .session_mode
+                .as_deref()
+                .and_then(SessionMode::from_id),
+        );
     }
-    (None, assistant)
+    (None, None, None)
 }
 
 async fn route_context(
@@ -293,28 +318,16 @@ async fn route_context(
     events: Option<&dyn SessionEventStore>,
 ) -> String {
     let key = &request.session_key;
-    // The transcript projection loses `synthetic`. Never use it as a fallback.
+    // The transcript projection loses turn provenance. Never use it as a fallback.
     let (user, assistant, previous) = match (sessions, events) {
         (Some(sessions), Some(events))
             if ambient_transcript_visible(sessions, &key.to_key_string()).await =>
         {
             let history = events
-                .recent_message_events(key, 12)
+                .recent_routing_events(key, 12)
                 .await
                 .unwrap_or_default();
-            let (user, assistant) =
-                latest_exchange(history.into_iter().map(|r| r.event), &request.input);
-            let previous = if user.is_some() || assistant.is_some() {
-                events
-                    .last_run_envelope(key)
-                    .await
-                    .ok()
-                    .flatten()
-                    .and_then(|env| SessionMode::from_id(env.session_mode.as_deref()?))
-            } else {
-                None
-            };
-            (user, assistant, previous)
+            latest_exchange(&history, &request.run_id)
         }
         _ => (None, None, None),
     };
