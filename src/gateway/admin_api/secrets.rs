@@ -132,21 +132,149 @@ mod tests {
         (crate::gateway::admin_api::router(state), dir, token)
     }
 
-    #[tokio::test]
-    async fn generation_vault_rotation_and_deletion_fence_cached_aliases_on_both_transports() {
-        use crate::config::types::generation::GenerationProviderConfig;
-        use crate::gateway::handlers::{auth::AuthContext, secret_migration, secrets};
-        use crate::gateway::protocol::JsonRpcRequest;
-        use crate::generation::{GenerationError, GenerationProviderRegistry};
-        let (state, _dir, token) = test_state();
-        let vault = state.shared_token.clone();
-        let app = crate::gateway::admin_api::router(state);
-        let ctx = Arc::new(AuthContext {
+    fn rpc_context(
+        vault: &Arc<crate::gateway::security::SharedTokenManager>,
+    ) -> Arc<crate::gateway::handlers::auth::AuthContext> {
+        Arc::new(crate::gateway::handlers::auth::AuthContext {
             shared_token_mgr: vault.clone(),
             security_store: Arc::new(crate::gateway::security::SecurityStore::in_memory().unwrap()),
             node_registry: Arc::new(crate::cluster::NodeRegistry::new()),
             event_bus: None,
-        });
+        })
+    }
+
+    async fn change_via(
+        app: &Router,
+        token: &str,
+        ctx: &Arc<crate::gateway::handlers::auth::AuthContext>,
+        http: bool,
+        key: &str,
+        value: Option<&str>,
+    ) {
+        use crate::gateway::handlers::secrets;
+        use crate::gateway::protocol::JsonRpcRequest;
+        let params = serde_json::json!({"key": key, "value": value});
+        if http {
+            let request = Request::builder()
+                .method(if value.is_some() { "POST" } else { "DELETE" })
+                .uri(if value.is_some() {
+                    "/secrets".to_owned()
+                } else {
+                    format!("/secrets/{key}")
+                })
+                .header("content-type", "application/json")
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::from(params.to_string()))
+                .unwrap();
+            assert!(app
+                .clone()
+                .oneshot(request)
+                .await
+                .unwrap()
+                .status()
+                .is_success());
+        } else {
+            let method = if value.is_some() {
+                "secrets.set"
+            } else {
+                "secrets.delete"
+            };
+            let request = JsonRpcRequest::with_id(method, Some(params), serde_json::json!(1));
+            let response = if value.is_some() {
+                secrets::handle_secrets_set(request, ctx.clone()).await
+            } else {
+                secrets::handle_secrets_delete(request, ctx.clone()).await
+            };
+            assert!(response.error.is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn llm_vault_changes_fence_cached_clients_on_both_transports() {
+        use crate::capability::{ownership::OwnershipTree, zahir_facade::ZahirFacade};
+        use crate::gateway::handlers::fetch_config::FetchContext;
+        use crate::providers::{adapter::RequestPayload, create_provider, DefaultProviderHandle};
+        use crate::thinker::MultiProviderRegistry;
+        let (state, _dir, token) = test_state();
+        let vault = state.shared_token.clone();
+        let ctx = rpc_context(&vault);
+        let app = crate::gateway::admin_api::router(state);
+        let mut cfg = crate::Config::default();
+        let mut provider = crate::ProviderConfig::test_config("gpt-4o");
+        provider.protocol = Some("openai".into());
+        provider.base_url = Some("http://127.0.0.1:1/v1".into());
+        provider.api_key = Some("initial".into());
+        vault.store_secret("ai:fixture", "initial").unwrap();
+        let registry = Arc::new(MultiProviderRegistry::new(
+            "fixture".into(),
+            create_provider("fixture", provider.clone()).unwrap(),
+        ));
+        registry.register("other".into(), crate::providers::create_mock_provider());
+        let other = registry.provider_binding("other").unwrap().revision;
+        cfg.general.default_provider = Some("fixture".into());
+        cfg.providers.insert("fixture".into(), provider);
+        let facade = ZahirFacade::new(Default::default(), Arc::new(OwnershipTree::new()));
+        let fetch = FetchContext::mount(&mut cfg, vault.clone(), facade).unwrap();
+        let config = Arc::new(tokio::sync::RwLock::new(cfg));
+        fetch
+            .bind_config_with_llm(&config, Some(&registry))
+            .unwrap();
+        for (http, value) in [
+            (true, Some("rotated")),
+            (false, Some("rotated-again")),
+            (false, None),
+            (true, Some("restored")),
+            (true, None),
+        ] {
+            let old = registry.provider_binding("fixture");
+            change_via(&app, &token, &ctx, http, "ai:fixture", value).await;
+            if let Some(old) = old {
+                assert!(matches!(
+                    old.provider.process(RequestPayload::new(&[])).await,
+                    Err(crate::error::AlephError::PermissionDenied { .. })
+                ));
+            }
+            let mut input = config.read().await.providers["fixture"].clone();
+            assert!(input.api_key.is_none());
+            assert_eq!(registry.provider_binding("other").unwrap().revision, other);
+            assert_eq!(
+                registry.provider_binding("fixture").is_some(),
+                value.is_some()
+            );
+            if let Some(value) = value {
+                input.api_key = Some(value.into());
+                let expected = create_provider("fixture", input).unwrap();
+                assert!(registry.bind_transport("fixture", expected).is_some());
+                let current = registry.provider_binding("fixture").unwrap();
+                assert!(Arc::ptr_eq(&registry.current(), &current.provider));
+                change_via(&app, &token, &ctx, !http, "ai:fixture", Some(value)).await;
+                assert_eq!(
+                    registry.provider_binding("fixture").unwrap().revision,
+                    current.revision
+                );
+            }
+        }
+        drop(config);
+        let result = crate::gateway::handlers::secrets::change_secret(
+            &vault,
+            "ai:fixture",
+            Some("late".into()),
+        )
+        .await;
+        assert!(result.is_err());
+        assert!(vault.get_secret("ai:fixture").unwrap().is_none());
+        assert!(registry.provider_binding("fixture").is_none());
+    }
+
+    #[tokio::test]
+    async fn generation_vault_rotation_and_deletion_fence_cached_aliases_on_both_transports() {
+        use crate::config::types::generation::GenerationProviderConfig;
+        use crate::gateway::handlers::secret_migration;
+        use crate::generation::{GenerationError, GenerationProviderRegistry};
+        let (state, _dir, token) = test_state();
+        let vault = state.shared_token.clone();
+        let app = crate::gateway::admin_api::router(state);
+        let ctx = rpc_context(&vault);
         let mut cfg = crate::Config::default();
         cfg.generation
             .image_providers
@@ -188,45 +316,7 @@ mod tests {
             (true, None),
         ] {
             let old = alias();
-            let params = serde_json::json!({"key": "gen:fixture", "value": value});
-            if http {
-                let request = Request::builder()
-                    .method(if value.is_some() { "POST" } else { "DELETE" })
-                    .uri(if value.is_some() {
-                        "/secrets"
-                    } else {
-                        "/secrets/gen:fixture"
-                    })
-                    .header("content-type", "application/json")
-                    .header("authorization", format!("Bearer {token}"))
-                    .body(Body::from(params.to_string()))
-                    .unwrap();
-                assert!(app
-                    .clone()
-                    .oneshot(request)
-                    .await
-                    .unwrap()
-                    .status()
-                    .is_success());
-            } else {
-                let request = JsonRpcRequest {
-                    jsonrpc: "2.0".into(),
-                    id: Some(serde_json::json!(1)),
-                    params: Some(params),
-                    method: if value.is_some() {
-                        "secrets.set"
-                    } else {
-                        "secrets.delete"
-                    }
-                    .into(),
-                };
-                let response = if value.is_some() {
-                    secrets::handle_secrets_set(request, ctx.clone()).await
-                } else {
-                    secrets::handle_secrets_delete(request, ctx.clone()).await
-                };
-                assert!(response.error.is_none());
-            }
+            change_via(&app, &token, &ctx, http, "gen:fixture", value).await;
             if let Some(old) = old {
                 assert!(matches!(
                     old.cancel("stale").await,

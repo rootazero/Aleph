@@ -81,9 +81,23 @@ impl Source {
 pub(crate) struct SavedConnections {
     config: std::sync::Weak<tokio::sync::RwLock<Config>>,
     source: std::sync::Weak<Source>,
+    llm: std::sync::Weak<crate::thinker::MultiProviderRegistry>,
 }
 
 impl SavedConnections {
+    pub(crate) async fn lock_llm_config(
+        &self,
+    ) -> Result<
+        (
+            tokio::sync::OwnedRwLockWriteGuard<Config>,
+            Option<Arc<crate::thinker::MultiProviderRegistry>>,
+        ),
+        &'static str,
+    > {
+        let config = self.config.upgrade().ok_or("LLM configuration closed")?;
+        Ok((config.write_owned().await, self.llm.upgrade()))
+    }
+
     pub(crate) async fn reconcile(
         &self,
         vault: &Arc<SharedTokenManager>,
@@ -117,9 +131,18 @@ impl FetchContext {
         &self,
         config: &Arc<tokio::sync::RwLock<Config>>,
     ) -> Result<(), &'static str> {
+        self.bind_config_with_llm(config, None)
+    }
+
+    pub fn bind_config_with_llm(
+        &self,
+        config: &Arc<tokio::sync::RwLock<Config>>,
+        registry: Option<&Arc<crate::thinker::MultiProviderRegistry>>,
+    ) -> Result<(), &'static str> {
         let saved = SavedConnections {
             config: Arc::downgrade(config),
             source: Arc::downgrade(self.source.as_ref().ok_or(UNAVAILABLE)?),
+            llm: registry.map(Arc::downgrade).unwrap_or_default(),
         };
         self.vault
             .connections
