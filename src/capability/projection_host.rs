@@ -37,6 +37,7 @@ use crate::capability::diagnostic_control::{
     DiagnosticError, DiagnosticLifecycle, DiagnosticStatus,
 };
 use crate::capability::facade::{CapabilityChange, Cursor, Scope};
+use crate::capability::owned_resource::OwnedDelta;
 use crate::capability::ownership::{
     OwnerGeneration, OwnershipChange, OwnershipTree, RegistrationToken,
 };
@@ -580,20 +581,19 @@ impl MountedChannels {
             .collect();
         next.retain(|id, _| !tree.is_revoked(id));
         next.insert(channel_capability::channel_service_id(), None);
-        let retiring: Vec<_> =
-            self.bindings
-                .iter()
-                .filter_map(|(id, (current, binding))| {
-                    if next.get(id).is_some_and(|row| {
-                        row.as_ref().map(|instance| instance.generation) == *current
-                    }) {
-                        next.remove(id);
-                        None
-                    } else {
-                        Some(binding.clone())
-                    }
-                })
-                .collect();
+        let mut retained = Vec::new();
+        let mut retiring = Vec::new();
+        for (id, (current, binding)) in &self.bindings {
+            if next
+                .get(id)
+                .is_some_and(|row| row.as_ref().map(|instance| instance.generation) == *current)
+            {
+                next.remove(id);
+                retained.push(binding.clone());
+            } else {
+                retiring.push(binding.clone());
+            }
+        }
         let bindings = loop {
             if next.is_empty() && retiring.is_empty() {
                 return Ok(());
@@ -609,7 +609,12 @@ impl MountedChannels {
                     None => channel_capability::registration(),
                 })
                 .collect();
-            match facade.replace_owned_resources(&retiring, registrations, |_, _| {}) {
+            let delta = OwnedDelta {
+                retained: &retained,
+                retiring: &retiring,
+                installing: registrations,
+            };
+            match facade.replace_owned_resources(delta, |_, _| {}) {
                 Ok(bindings) => break bindings,
                 Err(error) => {
                     // A revocation can race the prefilter and reject the whole batch.
@@ -1125,11 +1130,14 @@ impl ProjectionHost {
         }
         self.modes.mount(&self.inner.tree)?;
         *mounted = Some(self.inner.facade.replace_owned_resources(
-            &[],
-            vec![
-                crate::gateway::network_access::registration(),
-                crate::gateway::security::authorization::registration(),
-            ],
+            OwnedDelta {
+                retained: &[],
+                retiring: &[],
+                installing: vec![
+                    crate::gateway::network_access::registration(),
+                    crate::gateway::security::authorization::registration(),
+                ],
+            },
             |_, _| {},
         )?);
         Ok(())
@@ -1751,10 +1759,14 @@ async fn project_channel_instances(
 }
 
 fn withdraw_resources(inner: &HostInner, bindings: &[RegistrationToken]) {
-    if let Err(error) = inner
-        .facade
-        .replace_owned_resources(bindings, Vec::new(), |_, _| {})
-    {
+    if let Err(error) = inner.facade.replace_owned_resources(
+        OwnedDelta {
+            retained: &[],
+            retiring: bindings,
+            installing: Vec::new(),
+        },
+        |_, _| {},
+    ) {
         tracing::error!(%error, "Resource withdrawal failed");
     }
 }

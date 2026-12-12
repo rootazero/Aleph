@@ -33,6 +33,7 @@ use super::capability::{
     registrations, BoundSearchProvider, SearchPublication, SEARCH_LEASE, SEARCH_PROVIDER_NAMESPACE,
 };
 use crate::capability::facade::{BackendLease, Zahir};
+use crate::capability::owned_resource::OwnedDelta;
 use crate::capability::ownership::RegistrationToken;
 use crate::capability::zahir_facade::ZahirFacade;
 use crate::capability::{CapabilitySlot, MissingSemantics, SlotStatus};
@@ -146,8 +147,13 @@ impl SearchHandle {
             .unwrap_or_else(PoisonError::into_inner);
         registry.publication = Some(SearchPublication::new(Arc::clone(&self.publication_gate)));
         let mut pending = Some(registry);
+        let delta = OwnedDelta {
+            retained: &[],
+            retiring: bindings,
+            installing: registrations,
+        };
         *bindings = facade
-            .replace_owned_resources(bindings, registrations, |tree, tokens| {
+            .replace_owned_resources(delta, |tree, tokens| {
                 let mut registry = pending.take().expect("single route publication");
                 for token in tokens {
                     let id = token.capability();

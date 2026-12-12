@@ -264,27 +264,8 @@ impl ProviderRegistry {
         Ok(())
     }
 
-    #[cfg(test)]
-    fn replace_owned_resources(
-        &self,
-        tree: &OwnershipTree,
-        retiring: &[RegistrationToken],
-        installing: Vec<crate::capability::owned_resource::OwnedResource>,
-        publish: impl FnOnce(&[RegistrationToken]),
-    ) -> Result<Vec<RegistrationToken>, String> {
-        self.replace_owned_delta(
-            tree,
-            OwnedDelta {
-                retained: &[],
-                retiring,
-                installing,
-            },
-            publish,
-        )
-    }
-
     /// Commit host-owned Resources and their bindings as one publication.
-    pub(crate) fn replace_owned_delta(
+    pub(crate) fn replace_owned_resources(
         &self,
         tree: &OwnershipTree,
         delta: OwnedDelta<'_>,
@@ -734,8 +715,11 @@ mod tests {
         let old = registry
             .replace_owned_resources(
                 &tree,
-                &[],
-                vec![network::registration(), auth::registration()],
+                OwnedDelta {
+                    retained: &[],
+                    retiring: &[],
+                    installing: vec![network::registration(), auth::registration()],
+                },
                 |_| {},
             )
             .unwrap();
@@ -751,7 +735,15 @@ mod tests {
         let added_id = added.registration.descriptor.id.clone();
         let mut events = tree.subscribe_changes();
         let current = registry
-            .replace_owned_resources(&tree, &old, vec![moved, added], |_| {})
+            .replace_owned_resources(
+                &tree,
+                OwnedDelta {
+                    retained: &[],
+                    retiring: &old,
+                    installing: vec![moved, added],
+                },
+                |_| {},
+            )
             .unwrap();
         assert_eq!(
             registry
@@ -766,7 +758,15 @@ mod tests {
             .iter()
             .all(|token| tree.registration_generation(token).is_none()));
         registry
-            .replace_owned_resources(&tree, &old, vec![], |_| {})
+            .replace_owned_resources(
+                &tree,
+                OwnedDelta {
+                    retained: &[],
+                    retiring: &old,
+                    installing: vec![],
+                },
+                |_| {},
+            )
             .unwrap();
         assert!(current
             .iter()
@@ -797,13 +797,24 @@ mod tests {
             let keep = registry
                 .replace_owned_resources(
                     &tree,
-                    &[],
-                    vec![network::registration().with_expiry(expiry.clone())],
+                    OwnedDelta {
+                        retained: &[],
+                        retiring: &[],
+                        installing: vec![network::registration().with_expiry(expiry.clone())],
+                    },
                     |_| {},
                 )
                 .unwrap();
             let old = registry
-                .replace_owned_resources(&tree, &[], vec![auth::registration()], |_| {})
+                .replace_owned_resources(
+                    &tree,
+                    OwnedDelta {
+                        retained: &keep,
+                        retiring: &[],
+                        installing: vec![auth::registration()],
+                    },
+                    |_| {},
+                )
                 .unwrap();
             let mut retained = keep.clone();
             let mut installing = vec![auth::registration()];
@@ -835,7 +846,7 @@ mod tests {
             let generation = tree.registration_generation(&old[0]);
             let events = tree.subscribe_changes();
             let mut publishes = 0;
-            let result = registry.replace_owned_delta(
+            let result = registry.replace_owned_resources(
                 &tree,
                 OwnedDelta {
                     retained: &retained,
@@ -861,14 +872,25 @@ mod tests {
         let old = registry
             .replace_owned_resources(
                 &tree,
-                &[],
-                vec![network::registration(), auth::registration()],
+                OwnedDelta {
+                    retained: &[],
+                    retiring: &[],
+                    installing: vec![network::registration(), auth::registration()],
+                },
                 |_| {},
             )
             .unwrap();
         assert!(tree.revoke(&network::capability_id()));
         let current = registry
-            .replace_owned_resources(&tree, &old, vec![auth::registration()], |_| {})
+            .replace_owned_resources(
+                &tree,
+                OwnedDelta {
+                    retained: &[],
+                    retiring: &old,
+                    installing: vec![auth::registration()],
+                },
+                |_| {},
+            )
             .unwrap();
         assert!(tree.is_revoked(&network::capability_id()));
         assert!(registry.entry(&network::capability_id()).is_none());
@@ -883,10 +905,26 @@ mod tests {
         let registry = ProviderRegistry::new();
         let tree = OwnershipTree::new();
         let keep = registry
-            .replace_owned_resources(&tree, &[], vec![network::registration()], |_| {})
+            .replace_owned_resources(
+                &tree,
+                OwnedDelta {
+                    retained: &[],
+                    retiring: &[],
+                    installing: vec![network::registration()],
+                },
+                |_| {},
+            )
             .unwrap();
         let old = registry
-            .replace_owned_resources(&tree, &[], vec![auth::registration()], |_| {})
+            .replace_owned_resources(
+                &tree,
+                OwnedDelta {
+                    retained: &keep,
+                    retiring: &[],
+                    installing: vec![auth::registration()],
+                },
+                |_| {},
+            )
             .unwrap();
         let before = registry.revision();
         let mut changes = tree.subscribe_changes();
@@ -905,7 +943,7 @@ mod tests {
             .map(|item| item.registration().descriptor.id.clone())
             .collect();
         let current = registry
-            .replace_owned_delta(
+            .replace_owned_resources(
                 &tree,
                 OwnedDelta {
                     retained: &keep,
@@ -943,7 +981,7 @@ mod tests {
         );
         let before = registry.revision();
         let routes = registry
-            .replace_owned_delta(
+            .replace_owned_resources(
                 &tree,
                 OwnedDelta {
                     retained: &keep,
@@ -974,7 +1012,15 @@ mod tests {
             let registry = ProviderRegistry::new();
             let tree = OwnershipTree::new();
             let old = registry
-                .replace_owned_resources(&tree, &[], vec![network::registration()], |_| {})
+                .replace_owned_resources(
+                    &tree,
+                    OwnedDelta {
+                        retained: &[],
+                        retiring: &[],
+                        installing: vec![network::registration()],
+                    },
+                    |_| {},
+                )
                 .unwrap();
             let mut batch = vec![network::registration(), auth::registration()];
             match case {
@@ -998,8 +1044,15 @@ mod tests {
             }
             let previous = tree.registration_generation(&old[0]);
             let mut events = tree.subscribe_changes();
-            let result = registry
-                .replace_owned_resources(&tree, &old, batch, |_| assert_eq!(case, "replace"));
+            let result = registry.replace_owned_resources(
+                &tree,
+                OwnedDelta {
+                    retained: &[],
+                    retiring: &old,
+                    installing: batch,
+                },
+                |_| assert_eq!(case, "replace"),
+            );
             if case != "replace" {
                 let message = result.unwrap_err();
                 if case == "conflict" {
@@ -1012,7 +1065,15 @@ mod tests {
                 let current = result.unwrap();
                 events.try_recv().unwrap();
                 registry
-                    .replace_owned_resources(&tree, &old, vec![], |_| {})
+                    .replace_owned_resources(
+                        &tree,
+                        OwnedDelta {
+                            retained: &[],
+                            retiring: &old,
+                            installing: vec![],
+                        },
+                        |_| {},
+                    )
                     .unwrap();
                 assert_eq!(registry.revision(), 2);
                 assert_eq!(registry.entries().len(), 2);
@@ -1040,15 +1101,18 @@ mod tests {
         let tokens = other
             .replace_owned_resources(
                 &tree,
-                &[],
-                vec![crate::gateway::network_access::registration()],
+                OwnedDelta {
+                    retained: &[],
+                    retiring: &[],
+                    installing: vec![crate::gateway::network_access::registration()],
+                },
                 |_| {},
             )
             .unwrap();
         let before = tree.registration_generation(&tokens[0]).unwrap();
         let changes = tree.subscribe_changes();
         assert!(registry
-            .replace_owned_delta(
+            .replace_owned_resources(
                 &tree,
                 OwnedDelta {
                     retained: &tokens,
@@ -1059,15 +1123,26 @@ mod tests {
             )
             .is_err());
         registry
-            .replace_owned_resources(&tree, &tokens, vec![], |_| {})
+            .replace_owned_resources(
+                &tree,
+                OwnedDelta {
+                    retained: &[],
+                    retiring: &tokens,
+                    installing: vec![],
+                },
+                |_| {},
+            )
             .unwrap();
         assert_eq!(tree.registration_generation(&tokens[0]), Some(before));
         assert!(changes.is_empty());
         assert!(registry
             .replace_owned_resources(
                 &tree,
-                &tokens,
-                vec![crate::gateway::network_access::registration()],
+                OwnedDelta {
+                    retained: &[],
+                    retiring: &tokens,
+                    installing: vec![crate::gateway::network_access::registration()]
+                },
                 |_| panic!("foreign replacement")
             )
             .is_err());
@@ -1088,14 +1163,28 @@ mod tests {
             ]
         };
         let tokens = registry
-            .replace_owned_resources(&tree, &[], batch(), |_| {})
+            .replace_owned_resources(
+                &tree,
+                OwnedDelta {
+                    retained: &[],
+                    retiring: &[],
+                    installing: batch(),
+                },
+                |_| {},
+            )
             .unwrap();
         assert_eq!(registry.revision(), u64::MAX);
         let mut events = tree.subscribe_changes();
         assert!(registry
-            .replace_owned_resources(&tree, &tokens, batch(), |_| panic!(
-                "published exhausted revision"
-            ))
+            .replace_owned_resources(
+                &tree,
+                OwnedDelta {
+                    retained: &[],
+                    retiring: &tokens,
+                    installing: batch()
+                },
+                |_| panic!("published exhausted revision")
+            )
             .is_err());
         assert!(events.is_empty());
         assert!(tokens
@@ -1103,9 +1192,15 @@ mod tests {
             .all(|token| tree.registration_generation(token).is_some()));
         for attempt in 0..2 {
             registry
-                .replace_owned_resources(&tree, &tokens, vec![], |_| {
-                    panic!("republished the final catalog")
-                })
+                .replace_owned_resources(
+                    &tree,
+                    OwnedDelta {
+                        retained: &[],
+                        retiring: &tokens,
+                        installing: vec![],
+                    },
+                    |_| panic!("republished the final catalog"),
+                )
                 .unwrap();
             assert_eq!(registry.entries().len(), tokens.len());
             for token in &tokens {
