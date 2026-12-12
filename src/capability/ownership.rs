@@ -10,7 +10,7 @@
 
 use crate::acp::manager::SessionKey;
 use crate::capability::descriptor::CapabilityId;
-use crate::sync_primitives::{Mutex, PoisonError};
+use crate::sync_primitives::{Arc, AtomicBool, Mutex, Ordering as AtomicOrdering, PoisonError};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use tokio::sync::broadcast;
@@ -287,6 +287,8 @@ pub(crate) enum SourceBindingError {
     Rejected(CapabilityId, RegisterError),
     #[error("Resource ownership generation exhausted")]
     Exhausted,
+    #[error("Resource expired during publication")]
+    Expired,
 }
 
 /// Why a runtime-owned group could not be bound atomically.
@@ -319,11 +321,40 @@ impl RegistrationToken {
     }
 }
 
+#[cfg(test)]
+std::thread_local! {
+    // One-shot interleaving after source preflight, scoped to this synchronous caller.
+    pub(crate) static BEFORE_SOURCE_LOCK: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// A source-owned retirement marker for an owned Resource publication.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct OwnedResourceExpiry(Arc<AtomicBool>);
+
+impl OwnedResourceExpiry {
+    pub(crate) fn expire(&self) {
+        self.0.store(true, AtomicOrdering::Release);
+    }
+
+    pub(crate) fn is_expired(&self) -> bool {
+        self.0.load(AtomicOrdering::Acquire)
+    }
+}
+
+impl PartialEq for OwnedResourceExpiry {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for OwnedResourceExpiry {}
+
 /// Lifecycle callers tolerate independently replaced old entries. A resource
 /// delta must also prove every retirement unless it is only cleaning up.
 pub(crate) enum SourcePrerequisites<'a> {
     Lifecycle(Option<&'a RegistrationToken>),
-    Retained(&'a [RegistrationToken]),
+    Retained(&'a [RegistrationToken], &'a [OwnedResourceExpiry]),
 }
 
 #[derive(Debug)]
@@ -649,7 +680,7 @@ impl OwnershipTree {
             |_| {},
         ) {
             Ok((tokens, _)) => Ok(Some(tokens)),
-            Err(SourceBindingError::Conflict(_)) => Ok(None),
+            Err(SourceBindingError::Conflict(_) | SourceBindingError::Expired) => Ok(None),
             Err(SourceBindingError::Rejected(_, error)) => Err(error),
             Err(SourceBindingError::Exhausted) => Err(RegisterError::GenerationExhausted),
         }
@@ -684,14 +715,18 @@ impl OwnershipTree {
                 return Err(SourceBindingError::Conflict(key.capability.clone()));
             }
         }
-        let (required, check_retiring) = match required {
+        let (required, check_retiring, expiries) = match required {
             SourcePrerequisites::Lifecycle(token) => {
-                (token.map_or(&[][..], std::slice::from_ref), false)
+                (token.map_or(&[][..], std::slice::from_ref), false, &[][..])
             }
-            SourcePrerequisites::Retained(tokens) => {
-                (tokens, !tokens.is_empty() || !pending.is_empty())
+            SourcePrerequisites::Retained(tokens, expiries) => {
+                (tokens, !tokens.is_empty() || !pending.is_empty(), expiries)
             }
         };
+        #[cfg(test)]
+        if let Some(before_lock) = BEFORE_SOURCE_LOCK.take() {
+            before_lock();
+        }
         let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         for token in required {
             if Self::source_binding(&inner, token).is_none() {
@@ -716,6 +751,11 @@ impl OwnershipTree {
             if !retiring.remove(key) && inner.bindings.contains_key(key) {
                 return Err(SourceBindingError::Conflict(key.capability.clone()));
             }
+        }
+        // Source retirement is independent of the tree mutex. Recheck the
+        // selected inputs after waiting for authority and before any mutation.
+        if expiries.iter().any(OwnedResourceExpiry::is_expired) {
+            return Err(SourceBindingError::Expired);
         }
         if !pending.is_empty() {
             let generation = inner
@@ -2112,7 +2152,7 @@ mod tests {
         assert!(tree.rollback_if_matches(&old[1]));
         let result = tree.replace_source_bindings_checked(
             old[2..].iter(),
-            SourcePrerequisites::Retained(&old[..2]),
+            SourcePrerequisites::Retained(&old[..2], &[]),
             [batch("change")],
             |_| panic!("stale publication"),
         );
@@ -2141,7 +2181,7 @@ mod tests {
         let (old, withdrew) = tree
             .replace_source_bindings_checked(
                 [].iter(),
-                SourcePrerequisites::Retained(&[]),
+                SourcePrerequisites::Retained(&[], &[]),
                 batch(),
                 |_| {},
             )
@@ -2154,7 +2194,7 @@ mod tests {
         let (current, withdrew) = tree
             .replace_source_bindings_checked(
                 old.iter(),
-                SourcePrerequisites::Retained(&[]),
+                SourcePrerequisites::Retained(&[], &[]),
                 batch(),
                 |_| {},
             )
@@ -2166,7 +2206,7 @@ mod tests {
         assert!(matches!(
             tree.replace_source_bindings_checked(
                 old.iter(),
-                SourcePrerequisites::Retained(&[]),
+                SourcePrerequisites::Retained(&[], &[]),
                 batch(),
                 |_| {}
             ),
