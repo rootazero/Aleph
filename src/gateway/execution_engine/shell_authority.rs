@@ -317,26 +317,40 @@ impl Attempt<'_> {
             binding: target.binding,
             operation: target.operation,
         };
-        let mut ready =
-            match prepare_native(host, request, deadline.into(), cancellation.clone()).await {
-                Ok(ready) => ready,
-                Err(status) => return Ok(status),
-            };
-        let check = Self {
-            authority,
-            session: route.session_guard(Some(&authority.session)).await?,
-            cancellation,
-            deadline,
-            current,
-            approved,
+        use aleph_desktop::shell_auth::NativeStatus;
+        let recheck = || async {
+            Ok::<_, ShellEffectDenied>(Self {
+                authority,
+                session: route.session_guard(Some(&authority.session)).await?,
+                cancellation,
+                deadline,
+                current,
+                approved,
+            })
         };
-        check.commit(|| {
-            ready
-                .try_release()
-                .then_some(())
-                .ok_or(ShellEffectDenied::Stale)
-        })?;
-        Ok(ready.verify().await)
+        let result =
+            match prepare_native(host, request, deadline.into(), cancellation.clone()).await {
+                Ok(mut ready) => {
+                    recheck().await?.commit(|| {
+                        ready
+                            .try_release()
+                            .then_some(())
+                            .ok_or(ShellEffectDenied::Stale)
+                    })?;
+                    ready.verify().await
+                }
+                Err(status) => status,
+            };
+        if result == NativeStatus::Verified {
+            // The operation may have completed. A stale requester cannot resume it.
+            let Ok(current) = recheck().await else {
+                return Ok(NativeStatus::Unknown);
+            };
+            if current.commit(|| Ok(())).is_err() {
+                return Ok(NativeStatus::Unknown);
+            }
+        }
+        Ok(result)
     }
 
     pub(crate) fn commit<T>(
