@@ -1491,21 +1491,9 @@ mod arg_mapping_tests {
     fn every_run_start_handler_stamps_the_slash_mode_before_the_busy_lane() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("src/bin/aleph-server/server_init.rs");
-        let text = production_prefix(&std::fs::read_to_string(&path).expect("server_init.rs"));
-
-        let mut checked = 0usize;
-        let mut offenders: Vec<String> = Vec::new();
-        for chunk in text.split("pub async fn handle_").skip(1) {
-            let Some(spawn) = chunk.find("spawn_queued_run(") else {
-                continue;
-            };
-            checked += 1;
-            let name = chunk.lines().next().unwrap_or("?").trim().to_string();
-            match chunk.find("stamp_slash_mode_in_workspace(") {
-                Some(stamp) if stamp < spawn => {}
-                _ => offenders.push(name),
-            }
-        }
+        let raw = std::fs::read_to_string(&path).expect("server_init.rs");
+        let text = crate::utils::source_scan::production_text(&path, &raw);
+        let (checked, offenders) = unstamped_run_start_handlers(&text);
 
         assert!(
             checked >= 2,
@@ -1517,6 +1505,92 @@ mod arg_mapping_tests {
             "these start a run without resolving slash input first, so any \
              slash command they carry is folded into a running sibling as \
              plain text and never executes: {offenders:?}"
+        );
+    }
+
+    fn unstamped_run_start_handlers(source: &str) -> (usize, Vec<String>) {
+        use syn::visit::{self, Visit};
+        use syn::{Expr, Item, Stmt};
+
+        #[derive(Default)]
+        struct QueueStarts(usize);
+
+        impl<'ast> Visit<'ast> for QueueStarts {
+            fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+                const ENTRY_POINTS: [&str; 4] = [
+                    "spawn_queued_run",
+                    "spawn_panel_draft",
+                    "spawn_queued_chat_run",
+                    "spawn_panel_queued_run",
+                ];
+                if let Expr::Path(path) = &*call.func {
+                    if path.path.segments.last().is_some_and(|segment| {
+                        ENTRY_POINTS.contains(&segment.ident.to_string().as_str())
+                    }) {
+                        self.0 += 1;
+                    }
+                }
+                visit::visit_expr_call(self, call);
+            }
+        }
+
+        let file = syn::parse_file(source).expect("run-start source parses");
+        let mut checked = 0;
+        let mut offenders = Vec::new();
+        for item in file.items {
+            let Item::Fn(function) = item else { continue };
+            let mut stamped = false;
+            let mut starts = 0;
+            let mut early = 0;
+            for stmt in &function.block.stmts {
+                let mut queued = QueueStarts::default();
+                queued.visit_stmt(stmt);
+                starts += queued.0;
+                if !stamped {
+                    early += queued.0;
+                }
+                if let Stmt::Expr(Expr::Await(call), _) = stmt {
+                    stamped |= matches!(&*call.base, Expr::MethodCall(method)
+                        if method.method == "stamp_slash_mode_in_workspace");
+                }
+            }
+            checked += usize::from(starts > 0);
+            if early != 0 {
+                offenders.push(function.sig.ident.to_string());
+            }
+        }
+        (checked, offenders)
+    }
+
+    #[test]
+    fn slash_stamp_guard_rejects_early_and_conditionally_stamped_queueing() {
+        let source = r#"
+            async fn start() {
+                engine.stamp_slash_mode_in_workspace(
+                    &input, &mut request.metadata, workspace, agent,
+                ).await;
+                if draft { queue::spawn_panel_draft(request).await; }
+                else { queue::spawn_panel_queued_run(request); }
+            }
+        "#;
+        assert_eq!(unstamped_run_start_handlers(source), (1, vec![]));
+        let early = source.replace(
+            "engine.stamp_slash_mode_in_workspace(",
+            "spawn_queued_run(request); engine.stamp_slash_mode_in_workspace(",
+        );
+        assert_eq!(
+            unstamped_run_start_handlers(&early),
+            (1, vec!["start".to_owned()])
+        );
+        let conditional = source
+            .replace(
+                "engine.stamp_slash_mode_in_workspace(",
+                "if draft { engine.stamp_slash_mode_in_workspace(",
+            )
+            .replacen(").await;", ").await; }", 1);
+        assert_eq!(
+            unstamped_run_start_handlers(&conditional),
+            (1, vec!["start".to_owned()])
         );
     }
 
