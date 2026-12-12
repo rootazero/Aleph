@@ -50,7 +50,7 @@ impl BuiltinToolRegistry {
         // off the swap cell. Without one (CLI, tests) the registry is resolved
         // once, from the bare key if there is one — `SearchRegistry::for_tool`.
         let search_tool = match config.search_handle.as_ref() {
-            Some(handle) => SearchTool::with_registry_cell(handle.registry_cell()),
+            Some(handle) => SearchTool::with_handle(Arc::clone(handle)),
             None => SearchTool::with_registry(crate::search::SearchRegistry::for_tool(
                 None,
                 config.tavily_api_key.as_deref(),

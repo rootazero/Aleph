@@ -1308,17 +1308,6 @@ async fn start_server_body(
             }
         }
 
-        // Search backends: vault key "search:<name>"
-        if let Some(ref mut search) = loaded_app_config.search {
-            for (name, backend_cfg) in &mut search.backends {
-                if backend_cfg.api_key.is_none() {
-                    if let Ok(Some(secret)) = vault.get_secret(&format!("search:{name}")) {
-                        backend_cfg.api_key = Some(secret.expose().to_string());
-                    }
-                }
-            }
-        }
-
         // NOTE: no vault hydration for `policies.web_fetch.crawl4ai.token`
         // here — that struct field has no reader (the legacy section only
         // feeds `Config::migrate_fetch`, which carries no secret). The fetch

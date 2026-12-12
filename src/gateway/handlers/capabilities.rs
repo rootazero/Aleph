@@ -88,18 +88,31 @@ async fn describe_mounted(
                 schema: crate::gateway::network_access::schema().clone(),
             });
         }
-        descriptions.extend(
-            facade
-                .describe_owned_group(crate::search::SEARCH_PROVIDER_NAMESPACE, &scope)
-                .into_iter()
-                .map(|descriptor| CapabilityDescription {
-                    descriptor: wire_descriptor(&descriptor),
+        let search_providers = crate::search::try_global_search_handle()
+            .and_then(|handle| handle.describe_providers(&facade, &scope));
+        if let Some(providers) = search_providers {
+            descriptions.extend(providers.into_iter().map(|(descriptor, status)| {
+                let mut descriptor = grouped_descriptor(&descriptor);
+                descriptor["provider_status"] = status;
+                CapabilityDescription {
+                    descriptor,
                     schema: crate::search::search_provider_schema().clone(),
-                }),
-        );
+                }
+            }));
+        } else {
+            descriptions.extend(
+                facade
+                    .describe_owned_group(crate::search::SEARCH_PROVIDER_NAMESPACE, &scope)
+                    .into_iter()
+                    .map(|descriptor| CapabilityDescription {
+                        descriptor: grouped_descriptor(&descriptor),
+                        schema: crate::search::search_provider_schema().clone(),
+                    }),
+            );
+        }
         let channel_instances = host.describe_channel_instances(&scope).await;
         descriptions.extend(channel_instances.into_iter().map(|(descriptor, instance)| {
-            let mut descriptor = wire_descriptor(&descriptor);
+            let mut descriptor = grouped_descriptor(&descriptor);
             descriptor["provider_status"] = json!({
                 "channel_id": instance.id.0,
                 "platform": instance.platform.as_str(),
@@ -161,10 +174,15 @@ fn encode_descriptions(
     }
 }
 
+fn grouped_descriptor(descriptor: &CapabilityDescriptor) -> Value {
+    let mut entry = wire_descriptor(descriptor);
+    entry["namespace"] = json!(descriptor.id.namespace);
+    entry
+}
+
 fn wire_descriptor(descriptor: &CapabilityDescriptor) -> serde_json::Value {
     json!({
         "id": format!("{}/{}", descriptor.id.namespace, descriptor.id.name),
-        "namespace": descriptor.id.namespace,
         "kind": format!("{:?}", descriptor.kind),
         "revision": descriptor.revision.0,
         "schema": {
