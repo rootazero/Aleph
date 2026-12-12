@@ -13,7 +13,7 @@ use crate::capability::ownership::{
 };
 use crate::capability::provider::{ProviderCallError, ProviderHandle, ProviderId};
 use crate::sync_primitives::{Arc, PoisonError, RwLock};
-use std::collections::{HashMap, HashSet};
+use std::collections::{hash_map::Entry, HashMap, HashSet};
 use tokio::sync::broadcast;
 
 pub(crate) const SKILL_NAMESPACE: &str = "skill";
@@ -232,20 +232,20 @@ impl ProviderRegistry {
         registrations: Vec<crate::capability::owned_resource::OwnedResource>,
         publish: impl FnOnce(&[RegistrationToken]),
     ) -> Result<Vec<RegistrationToken>, String> {
-        let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
-        let retiring: HashMap<_, _> = previous
-            .iter()
-            .filter(|token| {
-                state
-                    .entries
-                    .get(&ProviderKey::global(token.capability()))
-                    .and_then(|entry| entry.resource_binding.as_ref())
-                    .map(|binding| &binding.token)
-                    == Some(*token)
-            })
-            .map(|token| (token.capability(), token))
-            .collect();
+        let mut retiring = HashMap::with_capacity(previous.len());
         let mut pending = HashMap::with_capacity(registrations.len());
+        let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
+        for token in previous {
+            if state
+                .entries
+                .get(&ProviderKey::global(token.capability()))
+                .and_then(|entry| entry.resource_binding.as_ref())
+                .map(|binding| &binding.token)
+                == Some(token)
+            {
+                retiring.insert(token.capability(), token);
+            }
+        }
         for resource in registrations {
             let descriptor = &resource.registration.descriptor;
             if descriptor.kind != CapabilityKind::Resource
@@ -253,15 +253,21 @@ impl ProviderRegistry {
             {
                 return Err("Invalid owned Resource descriptor".into());
             }
-            if pending.contains_key(&descriptor.id)
-                || (state
+            if !retiring.contains_key(&descriptor.id)
+                && state
                     .entries
                     .contains_key(&ProviderKey::global(&descriptor.id))
-                    && !retiring.contains_key(&descriptor.id))
             {
                 return Err(ProviderRegistryError::Duplicate(descriptor.id.clone()).to_string());
             }
-            pending.insert(descriptor.id.clone(), resource);
+            match pending.entry(descriptor.id.clone()) {
+                Entry::Vacant(slot) => {
+                    slot.insert(resource);
+                }
+                Entry::Occupied(slot) => {
+                    return Err(ProviderRegistryError::Duplicate(slot.key().clone()).to_string())
+                }
+            }
         }
         let changed = !retiring.is_empty() || !pending.is_empty();
         let next = state.revision.checked_add(1);
@@ -295,27 +301,30 @@ impl ProviderRegistry {
         }
         let revision = CapabilityRevision(state.revision);
         for id in retiring.into_keys() {
-            state.entries.remove(&ProviderKey::global(id));
+            if !pending.contains_key(id) {
+                state.entries.remove(&ProviderKey::global(id));
+            }
         }
         for binding in &bindings {
-            let crate::capability::owned_resource::OwnedResource {
-                mut registration,
-                contract,
-                source,
-            } = pending
-                .remove(binding.capability())
+            let (id, resource) = pending
+                .remove_entry(binding.capability())
                 .expect("registered Resource");
+            let mut registration = resource.registration;
             registration.descriptor.revision = revision;
-            let id = registration.provider.provider_id();
-            let mut entry = ProviderEntry::new(registration, id);
+            let provider_id = registration.provider.provider_id();
+            let mut entry = ProviderEntry::new(registration, provider_id);
             entry.resource_binding = Some(crate::capability::owned_resource::ResourceBinding {
                 token: binding.clone(),
-                contract,
-                source,
+                contract: resource.contract,
+                source: resource.source,
             });
-            state
-                .entries
-                .insert(ProviderKey::global(binding.capability()), entry);
+            state.entries.insert(
+                ProviderKey {
+                    id,
+                    skill_scope: None,
+                },
+                entry,
+            );
         }
         publish(&bindings);
         drop(state);
@@ -628,6 +637,56 @@ mod tests {
         pub(crate) fn exhaust_revision_for_test(&self) {
             self.state.write().unwrap().revision = u64::MAX;
         }
+    }
+
+    #[test]
+    fn mixed_replacement_retires_old_scope_and_preserves_new_bindings() {
+        use crate::gateway::{network_access as network, security::authorization as auth};
+        let registry = ProviderRegistry::new();
+        let tree = OwnershipTree::new();
+        let old = registry
+            .replace_owned_resources(
+                &tree,
+                &[],
+                vec![network::registration(), auth::registration()],
+                |_| {},
+            )
+            .unwrap();
+        let mut moved = network::registration();
+        let scope = VisibilityScope {
+            principal: Some("new".into()),
+            ..Default::default()
+        };
+        moved.registration.descriptor.visibility = scope.clone();
+        moved.registration.visibility = scope.clone();
+        let mut added = auth::registration();
+        added.registration.descriptor.id.name = "new-item".into();
+        let added_id = added.registration.descriptor.id.clone();
+        let mut events = tree.subscribe_changes();
+        let current = registry
+            .replace_owned_resources(&tree, &old, vec![moved, added], |_| {})
+            .unwrap();
+        assert_eq!(
+            registry
+                .entry(&network::capability_id())
+                .unwrap()
+                .visibility,
+            scope
+        );
+        assert!(registry.entry(&auth::capability_id()).is_none());
+        assert!(registry.entry(&added_id).is_some());
+        assert!(old
+            .iter()
+            .all(|token| tree.registration_generation(token).is_none()));
+        registry
+            .replace_owned_resources(&tree, &old, vec![], |_| {})
+            .unwrap();
+        assert!(current
+            .iter()
+            .all(|token| tree.registration_generation(token).is_some()));
+        assert_eq!(registry.revision(), 2);
+        events.try_recv().unwrap();
+        assert!(events.is_empty());
     }
 
     #[test]
