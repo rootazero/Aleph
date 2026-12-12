@@ -156,6 +156,7 @@ mod tests {
                 "s'ud'o -S id",
                 "sudo --prompt '' --stdin id",
                 "sudo --prompt '--' --stdin id",
+                "s'ud'o --prompt '' --stdin id",
                 "sudo -p -- -S id",
                 r#"sudo -p "" -S id"#,
                 "sh -c 'printf ok; tool --password=CANARY'",
