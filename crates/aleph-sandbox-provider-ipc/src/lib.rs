@@ -27,7 +27,8 @@ pub mod workspace_fd;
 pub use framing::{packet, read_frame, write_frame, MAX_PAYLOAD_BYTES};
 
 pub const PROVIDER_ID: &str = "aleph-sandbox-provider";
-pub const PROTOCOL_VERSION: u16 = 3;
+// v4 sends Git's reader from Core. v3 providers sent the writer in the opposite direction.
+pub const PROTOCOL_VERSION: u16 = 4;
 pub const OBSERVATIONS_ENV: &str = "ALEPH_SANDBOX_OBSERVATIONS";
 pub const MAX_STREAM_BYTES: usize = 64 * 1024;
 pub const QUEUE_FRAMES: usize = 16;

@@ -78,7 +78,7 @@ contains spawn/reap facts, a failure category and any available native evidence.
 Linux foreground and controlled shell can report the Landlock result from trusted
 init. Windows can report that its launcher was assigned to a Job Object. Windows
 token tier remains unknown. Closing admission withdraws the snapshot. Discovery
-does not start the provider. Core requires protocol 3 and rejects older peers before admission. Native observations remain an
+does not start the provider. Core requires protocol 4 and rejects older peers before admission. Native observations remain an
 optional extension to the current protocol.
 
 `Ready` 表示配置已确认、连接可准入。现有运维可见域下的 `provider_status.native`
@@ -86,7 +86,7 @@ optional extension to the current protocol.
 阻塞或未知。Core 校验终态后可添加 `last_terminal`，其中有创建、回收、失败类别及已取得的
 原生证据。Linux 前台与受控 Shell 可报告可信初始化进程取得的 Landlock 结果。Windows 可报告
 启动器已分配至 Job Object，目标 token 档位仍未知。关闭准入会撤下快照，查询不会启动 provider。
-Core 要求协议 3，在准入前拒绝旧版 Provider。原生观测仍是当前协议的可选扩展。
+Core 要求协议 4，在准入前拒绝旧版 Provider。原生观测仍是当前协议的可选扩展。
 
 ## Shell safety / Shell 安全
 
