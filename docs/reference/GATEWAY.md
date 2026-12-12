@@ -424,13 +424,13 @@ same manual step as the registration.
 
 ### Channel Capability / 频道 Capability
 
-An operator can call `capabilities.describe` with `{"namespace":"aleph/gateway"}` and select `aleph/gateway/channels`. Its `schema.contract_version` is `1`, and `schema.operations`, `schema.settings` and `schema.pairing` list the existing RPC methods. The Resource is present whenever the Channel service is mounted, including with zero instances. Instance IDs, configuration and credentials stay out of discovery. Core checks access on each operation.
+Operators can filter `capabilities.describe` by namespace. In `aleph/gateway` the `channels` service advertises operations, settings and pairing (contract version 1). `aleph/gateway/channel-types` lists configurable platforms, including platforms with dedicated startup paths. Both remain discoverable without instances. A type does not indicate a running transport.
 
-操作员可用 `{"namespace":"aleph/gateway"}` 调用 `capabilities.describe`，查找 `aleph/gateway/channels`。`schema.contract_version` 为 `1`，`schema.operations`、`schema.settings`、`schema.pairing` 列出现有 RPC 方法。服务挂载后零实例也可发现，发现结果不携带实例 ID、配置或凭据。Core 在各操作入口校验权限。
+操作员可按命名空间过滤 `capabilities.describe`。`aleph/gateway` 下的 `channels` 服务列出操作、设置和配对方法（契约版本 1）。`aleph/gateway/channel-types` 列出可配置平台，包含有专用启动路径的平台。零实例时两者均可发现。平台可配置不代表已启动。
 
-Discovery clients migrating from the per-instance `aleph/gateway/channels` namespace and `channel_cursor` now query `aleph/gateway`. Call `channels.list` for the instance inventory and `channels.status` with `channel_id` for current state. Existing `channel.start`, `channel.stop`, `channel.send`, settings and pairing keep their request and effect semantics. Agents use `channel_directory` for supported directory reads and `channel_message` for writes.
+In the `aleph/gateway/channels` namespace, each instance has a hashed resource name. Read `provider_status.channel_id`, `platform` and `state`. Pass the original ID to `channels.status` and channel operations. Use `channels.list` for inventory. Discovery omits credentials and configuration. Core checks each operation. Agents still use `channel_directory` and `channel_message`.
 
-调用方从旧逐实例命名空间 `aleph/gateway/channels` 与 `channel_cursor` 迁移时，改查 `aleph/gateway`。实例目录用 `channels.list`，状态用带 `channel_id` 的 `channels.status`。原有 `channel.start`、`channel.stop`、`channel.send`、设置和配对保留请求及执行语义。Agent 通过 `channel_directory` 执行支持的目录查询，通过 `channel_message` 执行写操作。 [Core declaration](../../src/gateway/channel_registry/capability.rs) · [Architecture and ownership](ARCHITECTURE.md#channel-resource-and-ownership--channel-resource-与所有权)
+`aleph/gateway/channels` 命名空间内每个实例的资源名取摘要。操作员可从 `provider_status` 读取原始 `channel_id`、`platform` 和 `state`。调用 `channels.status` 和通道操作时传原始 ID。实例清单用 `channels.list` 查询。发现结果不含凭据和配置，Core 在各操作入口校验权限。Agent 继续使用 `channel_directory` 和 `channel_message`。 [Core declaration](../../src/gateway/channel_registry/capability.rs) · [Architecture and ownership](ARCHITECTURE.md#channel-resource-and-ownership--channel-resource-与所有权)
 
 ### Cold declarations / 冷声明
 
