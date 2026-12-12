@@ -2036,6 +2036,41 @@ mod tests {
     }
 
     #[test]
+    fn source_replacement_uses_registration_nonce_across_bumps() {
+        let tree = OwnershipTree::new();
+        let id = cap_id("replace");
+        let scope = VisibilityScope::default();
+        let batch = || {
+            [(
+                id.clone(),
+                OwnerRef::Runtime,
+                LifetimeScope::Runtime,
+                scope.clone(),
+            )]
+        };
+        let (old, withdrew) = tree
+            .replace_source_bindings_checked([].iter(), None, batch())
+            .unwrap();
+        assert!(!withdrew);
+        tree.bump(LifetimeScope::Runtime).unwrap();
+        let claim = tree
+            .claim(&id, &scope, OwnerRef::Runtime, "reader".into())
+            .unwrap();
+        let (current, withdrew) = tree
+            .replace_source_bindings_checked(old.iter(), None, batch())
+            .unwrap();
+        assert!(withdrew);
+        assert_eq!(tree.claim_state(&claim, &id, &scope), ClaimState::Unknown);
+        assert!(tree.registration_generation(&old[0]).is_none());
+        let generation = tree.registration_generation(&current[0]).unwrap();
+        assert!(matches!(
+            tree.replace_source_bindings_checked(old.iter(), None, batch()),
+            Err(SourceBindingError::Conflict(_))
+        ));
+        assert_eq!(tree.registration_generation(&current[0]), Some(generation));
+    }
+
+    #[test]
     fn bump_invalidates_child_claims() {
         let tree = OwnershipTree::new();
         let cap = cap_id("foo");

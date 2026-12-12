@@ -21,6 +21,39 @@ fn static_resource(id: CapabilityId) -> OwnedResource {
 }
 
 #[test]
+fn wire_fields_preserve_protocol_bytes() {
+    use crate::capability::{
+        descriptor::{CapabilityFacets, CapabilityKind, CapabilityRevision},
+        ownership::LifetimeScope,
+    };
+    let mut descriptor = network_access::registration()
+        .registration()
+        .descriptor
+        .clone();
+    descriptor.id = CapabilityId {
+        namespace: "租户/a".into(),
+        name: "x/β".into(),
+    };
+    descriptor.kind = CapabilityKind::EventSource;
+    descriptor.lifetime = LifetimeScope::External;
+    descriptor.revision = CapabilityRevision(u64::MAX);
+    descriptor.schema.version = u32::MAX;
+    descriptor.schema.fingerprint = [0xab; 32];
+    descriptor.facets = CapabilityFacets::new()
+        .with(CapabilityFacet::Callable)
+        .with(CapabilityFacet::ProviderLifecycle);
+    let expected = json!({
+        "id": "租户/a/x/β", "namespace": "租户/a", "kind": "EventSource", "revision": u64::MAX,
+        "schema": {"version": u32::MAX, "fingerprint": "ab".repeat(32)}, "lifetime": "External",
+        "facets": {"callable": true, "external_effect": false, "provider_lifecycle": true}
+    });
+    assert_eq!(
+        serde_json::to_vec(&wire_descriptor(&descriptor)).unwrap(),
+        serde_json::to_vec(&expected).unwrap()
+    );
+}
+
+#[test]
 fn descriptions_preserve_protocol_bytes() {
     let rows = vec![
         CapabilityDescription {
