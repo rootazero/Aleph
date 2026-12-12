@@ -205,9 +205,16 @@ impl Connection {
     }
 
     fn retire(&self) {
+        self.retire_with(|| ());
+    }
+
+    fn retire_with(&self, on_contention: impl FnOnce()) {
         // Serialize retirement with Git card publication and actual pipe writes.
         // Failed descriptor and packet sends already hold this same lock.
-        let mut jobs = self.jobs.lock().unwrap_or_else(|error| error.into_inner());
+        let mut jobs = self.jobs.try_lock().unwrap_or_else(|_| {
+            on_contention();
+            self.jobs.lock().unwrap_or_else(|error| error.into_inner())
+        });
         self.closed.cancel();
         self.capacity.close();
         jobs.clear();
@@ -944,15 +951,10 @@ mod tests {
         let (started, ready) = std::sync::mpsc::sync_channel(0);
         let closing = connection.clone();
         let retirement = std::thread::spawn(move || {
-            started.send(()).unwrap();
-            closing.retire();
+            closing.retire_with(|| started.send(()).unwrap());
         });
-        ready.recv().unwrap();
-        // The old implementation changed the token before acquiring jobs.
-        for _ in 0..1024 {
-            assert!(!connection.closed.is_cancelled());
-            std::thread::yield_now();
-        }
+        ready.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert!(!connection.closed.is_cancelled());
         drop(guard);
         retirement.join().unwrap();
         assert!(connection.closed.is_cancelled());
