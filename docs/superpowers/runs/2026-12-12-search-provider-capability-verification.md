@@ -106,6 +106,51 @@ Windows 通过 `cargo check --locked -j 1 -p alephcore --profile test --lib` 和
 
 受控返回来自本机 SearXNG 替身。`order` 会用无效凭据尝试 Exa，只校验选路。未测九家在线服务的可用性，未测社交平台真实收发，也未运行全部 Core 测试。 / The controlled answers came from local SearXNG doubles. The order phase attempts Exa with an invalid key to check routing. This run does not establish live availability across nine services, live social messaging, or a full Core suite result.
 
+## Desktop IPC 与 Gateway 补验 / Desktop IPC and Gateway follow-up
+
+`bash qa/web_search/run.sh catalogue desktop` 使用 [Desktop 宿主夹具](../../../desktop/host/examples/search_ipc.rs) 的 `ensure_desktop_ready` 启动随包 Core。它再次请求就绪并核对 PID，调用 `bundled_desktop().connect` 绑定已验证 PID，检查 `gateway:network` 处于 `disabled`，最后通过宿主私有管道关停。测试使用临时配置，无图形窗口。另一次独立进程检查在改动前后都记录到零个 Core TCP 监听。 / The [host fixture](../../../desktop/host/examples/search_ipc.rs) starts a bundled Core through `ensure_desktop_ready`, repeats readiness to check PID reuse, connects with the verified PID and checks that `gateway:network` is disabled. The owner shuts Core down through its private pipe. This headless test uses a disposable profile. Separate process inspection found no Core TCP listeners before or after the change.
+
+| 检查 / Check | 改动前 / Before | 改动后 / After |
+| --- | --- | --- |
+| `search_config.get` · `channels.list` | 成功 / OK | 成功 / OK |
+| `capabilities.describe` | 两组均返回 `-32601` / Both groups unmounted | 精确匹配两组、聚合兼容、热增删互不影响 / Exact groups, aggregate compatibility and isolated hot changes |
+| `channels.status` | `-32601` | 两个声明均为 `disabled` / Both declarations disabled |
+| `channel.send` | `-32601` | 缺少 `to` 时处理器返回 `-32602` / Handler rejects a missing recipient |
+| 3 秒慢启动夹具 / Three-second cold status fixture | 2.01 秒超时 / Timed out at 2.01 s | 正确识别已验证但没有 IPC 的进程，不重复启动 / Identifies verified Core without IPC and refuses a second launch |
+
+实测两次冷 `status --json` 用时 7.01 秒和 4.31 秒，随后两次为 0.040 秒和 0.039 秒。旧宿主对冷进程套用 HTTP 的 2 秒限制。现在启动发现与握手复用原 40 秒总期限，单独发现上限 40 秒，HTTP 探测仍限 2 秒。三个新增的本机方法继续经过 Core 身份与授权校验，未改动 Web v1 方法表。 / Two cold status processes took 7.01 s and 4.31 s, followed by 0.040 s and 0.039 s. The previous host applied a two-second HTTP probe timeout to process startup. Discovery and handshake now share the existing 40-second startup deadline. Standalone discovery is bounded at 40 seconds and HTTP probes at two seconds. The three local mounts retain Core identity and authorization checks. The Web v1 method list is unchanged.
+
+### macOS arm64
+
+| 入口 / Path | `catalogue` | `reach` | `order` | `degrade` | `empty` | `fanout` | `demote` |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Desktop IPC | PASS | PASS | PASS | PASS | PASS | PASS | PASS |
+| Gateway `/ws` | PASS | PASS | PASS | PASS | PASS | PASS | PASS |
+
+七次本机回放均验证 PID 复用及退出。两条路径都在两个禁用 Webhook 实例之外增删禁用的 Telegram 声明，并核对搜索目录。`reach` 还通过 IPC 验证草稿与已保存连接的 `verified` 分别为 `false` 和 `true`。未向真实频道发送消息。 / All seven local runs checked PID reuse and shutdown. Both paths added and removed a disabled Telegram declaration alongside two disabled Webhooks and checked the Search catalogue. Desktop `reach` confirmed `verified=false` for drafts and `verified=true` for saved connections. No live channel message was sent.
+
+回放前后 SHA-256 一致，Core 为 `c659447c50bbb8cd7c10365adc69e8f7606777b41c0005135b197e4b4d6ed6f5`，宿主夹具为 `24af1ba6a8c6067782992e5368419adb8b319f8a25d5d193a8479f5a818f67ab`。另核验 40 个源文件、清单及脚本的 LF 归一化摘要。 / Digests for Core and the host example matched before and after replay. LF-normalized digests matched across 40 source files, manifests and scripts.
+
+`cargo test --locked -p aleph-desktop-host --features gateway-admission` 通过 12 项，忽略 4 项。单独用 `ALEPH_QA_SERVER` 对本次 Core 运行默认忽略的双宿主共用实例测试，通过。另用现有 NSH 二进制跑 `qa/nsh_desktop_ipc_smoke.py --ipc-only`，通过端点拒绝、健康检查和关停检查。 / Host tests passed 12 with four ignored. The ignored two-host sharing case passed separately against the candidate using `ALEPH_QA_SERVER`. The existing NSH binary also passed endpoint refusal, health and shutdown checks in the IPC-only smoke test.
+
+macOS Core 测试二进制 SHA-256 为 `d078cec4d4dc6b46052dcd28812d015cf283bac4c4d4b6a4636174ce6cfb6a36`。在上文 374 项的过滤器后追加以下三项，使用 `RUST_MIN_STACK=268435456` 和 `--test-threads=1`。共 406 项通过、0 项失败、3 项忽略，用时 10.25 秒，其中 Desktop IPC 22 项通过。 / The macOS Core test binary above ran the original filters plus these three with a 256 MiB Rust thread stack and one test thread. In 10.25 seconds, 406 passed, zero failed and three were ignored. All 22 Desktop IPC tests passed.
+
+```text
+gateway::server::connection::local_ipc::
+gateway::server::connection::v1_
+gateway::server::connection::dispatch::v1_channel_agent_binding_respects_admin_authority
+```
+
+另跑扩展 RPC 组合时，默认线程栈在 `shell_origin_cannot_be_replayed_or_rebound` 溢出。增大线程栈后 422 项通过、1 项失败、3 项忽略。旧二进制 `0dc55ef8b0734e1eb4cb4184f47ed7994034c97bffb8d71ea009bc19c61966d7` 和本次二进制单跑 `panel_raw_delete_requires_bound_visible_owner` 都在 [同一处](../../../src/gateway/server/connection/rpc/tests.rs#L1057)返回 `PERMISSION_DENIED`（`-32008`），预期 `AUTH_REQUIRED`（`-32000`）。未绑定的 `memory.delete` 先被连接校验拒绝，绑定端又只接受成员或操作员。[既有回执](2026-12-11-standalone-desktop-ipc.md)同样记录了此项失败。本次没有修改 Memory 删除授权或断言。 / The broader RPC selection overflowed the default thread stack in `shell_origin_cannot_be_replayed_or_rebound`. With the larger stack it passed 422 tests with one failure and three ignored. Both the earlier binary and the current binary independently reproduced the same raw Memory deletion error-code mismatch at the linked assertion. An unbound delete is refused before the login check, and bound peers require a member or operator. The [earlier receipt](2026-12-11-standalone-desktop-ipc.md) records the same failure. Memory authorization and its assertion remain unchanged.
+
+### Windows x64
+
+默认 `cargo build --locked -j 1 -p alephcore --bin aleph-server` 用时 42 分 43 秒。交付构建 SHA-256 为 `939e85ad76662acaccc49ad4671b93597c27ee014b511108fd30e2165f2eeb34`，Gateway `/ws` 七个场景全部通过。桌面宿主 10 项通过、1 项忽略。`cargo test --locked -p aleph-client local_ipc::windows` 通过 4 项。默认 `catalogue desktop` 返回 `Desktop IPC is unavailable on this platform`，符合[现有 Windows 发行限制](2026-11-23-nsh-panel-s1b-windows-named-pipe-verification.md)。 / The default server build took 42m 43s with one Cargo job. All seven Gateway phases passed against the indicated digest. Host tests passed ten with one ignored, and all four Windows IPC client tests passed. The default desktop launch refused IPC as required by the [existing Windows release guard](2026-11-23-nsh-panel-s1b-windows-named-pipe-verification.md).
+
+另在独立 Windows 诊断检出中临时启用命名管道。40 个交付相关文件与检出一致，唯一额外改动是诊断检出中 `shared/client/src/local_ipc.rs` 的 `AVAILABLE`。按 [QA 命令](../../../qa/web_search/README.md#running) 跑完 `catalogue`、`reach`、`order`、`degrade`、`empty`、`fanout`、`demote`，七项通过。每次验证同一 PID 复用、Gateway 网络关闭及宿主关停。回放前后 Core SHA-256 均为 `5ff293671553903b6ecbd3268e79182061313d16c412961c9e7d3a983a8dee6f`，宿主夹具均为 `b475e0e7257f860c6d55f19300ff82995a64edcba254febd14b959c635468063`。结束后恢复诊断检出的开关并隔离产物。未执行异账户测试，Windows 发行保护保持原状。 / A separate Windows diagnostic checkout temporarily enabled Named Pipes. The 40 delivery files matched. The only extra change was the diagnostic availability switch. All seven desktop phases passed on a real Named Pipe, including PID reuse, disabled Gateway ingress and owner shutdown on every run. Core and host digests above matched before and after replay. The switch was restored and artifacts isolated. Cross-account testing remains outstanding and the Windows release guard is unchanged.
+
+更新后的局部 Graphify 图有 2,812 个节点、8,151 条边和 93 个社区。 / The refreshed scoped Graphify graph contains 2,812 nodes, 8,151 edges and 93 communities.
+
 ## 文档校对 / Documentation reconciliation
 
 `qa/web_search` 原先将 SearXNG 绑定在 `127.0.0.1`，原生回放收到 `blocked address: 127.0.0.1`，后端记录 0 次请求。现有 SSRF 策略即使允许私网也会拒绝回环；夹具改用测试机的 RFC 1918 地址，保留生产安全策略。 / `qa/web_search` originally bound the SearXNG fixture to `127.0.0.1`. Native replay reported `blocked address: 127.0.0.1` and recorded zero backend requests. The current SSRF policy refuses loopback even with private networks enabled. The fixture uses the test machine's RFC 1918 address under the existing production policy. [夹具说明 / Fixture notes](../../../qa/web_search/README.md)

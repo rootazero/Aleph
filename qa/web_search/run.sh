@@ -8,6 +8,7 @@
 #   ./qa/web_search/run.sh fanout    # two named backends are both asked and their answers merge
 #   ./qa/web_search/run.sh demote    # a backend that just failed is not asked again on the next search
 #
+#   ./qa/web_search/run.sh catalogue desktop  # host-owned Core over Desktop IPC
 #   KEEP=1 ./qa/web_search/run.sh reach     # keep the scratch dir for post-mortem
 #
 # ## Why this needs a booted server and a real turn
@@ -31,6 +32,11 @@
 set -uo pipefail
 
 PHASE="${1:-reach}"
+TRANSPORT="${2:-gateway}"
+case "$TRANSPORT" in
+  desktop|gateway) ;;
+  *) echo 'expected desktop or gateway' >&2; exit 64 ;;
+esac
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
 BUSY="$HERE/../busy_input"
@@ -81,7 +87,7 @@ esac
 . "$HERE/../lib/scratch_home.sh"
 . "$HERE/../lib/build.sh"
 qa_redirect_home "$QA_ROOT"
-mkdir -p "$ALEPH_HOME"
+mkdir -p "$ALEPH_HOME" || exit 1
 CONFIG="$ALEPH_HOME/config.toml"
 SEARX_A_LOG="$QA_ROOT/searxng-a.log"
 SEARX_B_LOG="$QA_ROOT/searxng-b.log"
@@ -109,29 +115,36 @@ trap cleanup EXIT
 say "build ($PHASE)"
 if [ "${SKIP_BUILD:-0}" != "1" ]; then
   qa_build --bin aleph-server || { echo "build failed" >&2; exit 1; }
+  if [ "$TRANSPORT" = desktop ]; then
+    (cd "$REPO" && HOME="$REAL_HOME" cargo build --locked -p aleph-desktop-host \
+      --features gateway-admission --example search_ipc) || exit 1
+  fi
 fi
 # Ask cargo where its target dir really is: a shared absolute target-dir makes
 # `$REPO/target` wrong from any git worktree.
 TARGET_DIR="$(cd "$REPO" && HOME="$REAL_HOME" cargo metadata --format-version 1 --no-deps 2>/dev/null \
   | python3 -c 'import json,sys;print(json.load(sys.stdin)["target_directory"])')"
 BIN="$TARGET_DIR/debug/aleph-server"
+SUFFIX=""
+if [ -f "$BIN.exe" ]; then SUFFIX=.exe; BIN="$BIN.exe"; fi
 [ -x "$BIN" ] || { echo "no binary at $BIN" >&2; exit 1; }
 # The one trace a swallowed build failure leaves behind. See qa/lib/build.sh.
 echo "binary: $BIN ($(date -r "$BIN" '+%Y-%m-%d %H:%M:%S'))"
 
-say "generate a baseline config"
-# `--port` on the GENERATION boot. The config does not exist yet, so without
-# it this boot binds the built-in default port — and if anything already holds
-# that port (another fixture, a dev server, the operator's own daemon) the
-# process exits before writing a config at all. The symptom is
-# `no config generated at …`, which reads like a permissions or path problem;
-# the cause is one line further up the log. Binding the port this run already
-# owns makes the generation boot as isolated as the real one.
-timeout 25 "$BIN" --port "$GATEWAY_PORT" start >"$QA_ROOT/gen.log" 2>&1 &
-GEN_PID=$!
-for _ in $(seq 1 50); do [ -f "$CONFIG" ] && break; sleep 0.5; done
-kill "$GEN_PID" 2>/dev/null; wait "$GEN_PID" 2>/dev/null
-[ -f "$CONFIG" ] || { echo "no config generated at $CONFIG"; tail -20 "$QA_ROOT/gen.log"; exit 1; }
+if [ "$TRANSPORT" = desktop ]; then
+  # Start only through the native Desktop launcher. Even config preparation
+  # must work with the Gateway port already occupied.
+  export QA_CORE_BINARY="$BIN"
+  export QA_DESKTOP_HOST="${QA_DESKTOP_HOST:-$TARGET_DIR/debug/examples/search_ipc$SUFFIX}"
+  printf '[gateway]\nnetwork_enabled = false\n' > "$CONFIG" || exit 1
+else
+  say "generate a baseline config"
+  timeout 25 "$BIN" --port "$GATEWAY_PORT" start >"$QA_ROOT/gen.log" 2>&1 &
+  GEN_PID=$!
+  for _ in $(seq 1 50); do [ -f "$CONFIG" ] && break; sleep 0.5; done
+  kill "$GEN_PID" 2>/dev/null; wait "$GEN_PID" 2>/dev/null
+  [ -f "$CONFIG" ] || { echo "no config generated at $CONFIG"; tail -20 "$QA_ROOT/gen.log"; exit 1; }
+fi
 
 say "patch config"
 python3 "$BUSY/patch_config.py" "$CONFIG" \
@@ -184,9 +197,13 @@ if [ "$PHASE" = "catalogue" ]; then
   for channel in qa-alpha qa-beta; do
     printf '\n[channels.%s]\ntype = "webhook"\nenabled = false\n' "$channel" >> "$CONFIG"
   done
-  "$BIN" start >"$QA_ROOT/server.log" 2>&1 &
-  SERVER_PID=$!
-  python3 "$HERE/drive_catalogue.py" "$GATEWAY_PORT" "$SEARX_A_PORT"
+  endpoint=desktop
+  if [ "$TRANSPORT" = gateway ]; then
+    "$BIN" start >"$QA_ROOT/server.log" 2>&1 &
+    SERVER_PID=$!
+    endpoint="$GATEWAY_PORT"
+  fi
+  python3 "$HERE/drive_catalogue.py" "$endpoint" "$SEARX_A_PORT"
   exit $?
 fi
 
@@ -270,32 +287,27 @@ python3 "$BUSY/mock_anthropic.py" "$MOCK_PORT" /etc/hostname tool-chain \
 MOCK_PID=$!
 sleep 1
 
-say "start server"
-"$BIN" start >"$QA_ROOT/server.log" 2>&1 &
-SERVER_PID=$!
-
-for _ in $(seq 1 90); do
-  curl -sf -o /dev/null "http://127.0.0.1:$GATEWAY_PORT/health" 2>/dev/null && break
-  kill -0 "$SERVER_PID" 2>/dev/null || { echo "server died"; tail -40 "$QA_ROOT/server.log"; exit 1; }
-  sleep 1
-done
-echo "gateway up on $GATEWAY_PORT"
-
-say "drive: $PHASE"
-RC=0
-if [ "$PHASE" = "empty" ]; then
-  QA_EXPECT_TAG="port$SEARX_B_PORT" python3 "$HERE/drive_search.py" \
-    "ws://127.0.0.1:$GATEWAY_PORT/ws" "$PHASE" "$QA_ROOT/requests.jsonl" \
-    "$SEARX_A_LOG" "$SEARX_B_LOG" || RC=$?
-elif [ "$PHASE" = "fanout" ] || [ "$PHASE" = "demote" ]; then
-  python3 "$HERE/drive_search.py" \
-    "ws://127.0.0.1:$GATEWAY_PORT/ws" "$PHASE" "$QA_ROOT/requests.jsonl" \
-    "$SEARX_A_LOG" "$SEARX_B_LOG" || RC=$?
-else
-  python3 "$HERE/drive_search.py" \
-    "ws://127.0.0.1:$GATEWAY_PORT/ws" "$PHASE" "$QA_ROOT/requests.jsonl" \
-    "$SEARX_A_LOG" || RC=$?
+endpoint=desktop
+if [ "$TRANSPORT" = gateway ]; then
+  say "start server"
+  "$BIN" start >"$QA_ROOT/server.log" 2>&1 &
+  SERVER_PID=$!
+  for _ in $(seq 1 90); do
+    curl -sf -o /dev/null "http://127.0.0.1:$GATEWAY_PORT/health" 2>/dev/null && break
+    kill -0 "$SERVER_PID" 2>/dev/null || { echo "server died"; tail -40 "$QA_ROOT/server.log"; exit 1; }
+    sleep 1
+  done
+  endpoint="ws://127.0.0.1:$GATEWAY_PORT/ws"
 fi
+
+say "drive: $PHASE over $TRANSPORT"
+RC=0
+logs=("$SEARX_A_LOG")
+if [ -n "$SEARX_B_PID" ]; then logs+=("$SEARX_B_LOG"); fi
+if [ "$PHASE" = empty ]; then export QA_EXPECT_TAG="port$SEARX_B_PORT"; fi
+python3 "$HERE/drive_search.py" "$endpoint" "$PHASE" "$QA_ROOT/requests.jsonl" \
+  "${logs[@]}" || RC=$?
+
 
 say "backend request log"
 echo "--- searxng A ---"; cat "$SEARX_A_LOG" 2>/dev/null | head -10

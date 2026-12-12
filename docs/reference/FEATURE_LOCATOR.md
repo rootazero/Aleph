@@ -2267,6 +2267,8 @@ SSOT（`unicode_guard::is_invisible_char`）长出了零宽与方向标记，补
 
 #### Search provider Capability / 搜索供应商 Capability
 
+本机 Desktop 经 IPC 调用 `capabilities.describe`、`search_config.*` 与 `chat.send`。Web 和远程连接使用 Gateway。两条路径的验收入口见[搜索回放](../../qa/web_search/README.md#running)。 / Native Desktop uses IPC for discovery, Search settings and chat. Web and remote clients connect through the Gateway. See the [replay instructions](../../qa/web_search/README.md#running) for both paths.
+
 Operator `capabilities.describe` with `{"namespace":"aleph/search/providers"}` lists each live search provider by configured name, implementation type, readiness and supported dimensions for default options. `SearchHandle` publishes the matching routes together with the Resources. The existing `search` Tool carries the authorized invocation scope into named requests, fallback and fan-out. Each dispatch checks the current provider binding, lease and provider-specific Core constraints. A rule for `aleph/search/providers/office` can separately limit that instance’s active calls. [Core binding](../../src/search/capability.rs) · [Core router](../../src/search/handle.rs) · [Gateway discovery](../../src/gateway/handlers/capabilities.rs)
 
 操作员可以用 `{"namespace":"aleph/search/providers"}` 调用 `capabilities.describe`，查看各运行中供应商的配置名、实现类型、就绪状态和默认选项下支持的维度。`SearchHandle` 同时发布对应路由和 Resource。现有 `search` 工具的显式选取、回退和扇出沿用已授权调用的作用域，各供应商在派发时校验当前绑定、租约和 Core 约束。`aleph/search/providers/office` 可单独设置该实例的在途调用上限。

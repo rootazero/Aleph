@@ -424,6 +424,8 @@ same manual step as the registration.
 
 ### Channel Capability / 频道 Capability
 
+Desktop IPC 和 Gateway `/ws` 都可用 `capabilities.describe` 读取分组目录。Desktop IPC 还接通了 `channels.status` 和 `channel.send`，这两项沿用管理员授权。三项方法均未加入 Web v1 共用方法表。 / Desktop IPC and Gateway `/ws` both support grouped discovery via `capabilities.describe`. Desktop IPC also mounts the existing admin operations `channels.status` and `channel.send`. All three stay outside the shared Web v1 method list.
+
 Operator `capabilities.describe` matches an exact namespace. Query `aleph/gateway` for the Channel service, which is present even with zero instances. Query `aleph/gateway/channels` for independently registered `ChannelInstance` Resources. Each instance reports `provider_status.channel_id`, `platform` and current `state`. The Capability ID uses a stable digest of the channel key; use the reported `channel_id` with `channels.status`, `channel.start`, `channel.stop` and `channel.send`. Core checks access at each operation. `channels.list` also reports the instance inventory. Agents use `channel_directory` for supported directory reads and `channel_message` for writes.
 
 操作员用 `capabilities.describe` 按命名空间精确查询。`aleph/gateway` 下的频道服务挂载后始终可发现。`aleph/gateway/channels` 下每个频道独立注册为 `ChannelInstance` Resource，并返回 `provider_status.channel_id`、`platform` 和当前 `state`。Capability ID 取自频道键的稳定摘要。调用 `channels.status`、`channel.start`、`channel.stop` 和 `channel.send` 时使用返回的 `channel_id`，Core 在各入口校验权限。`channels.list` 也提供实例目录。Agent 通过 `channel_directory` 查询支持的目录，通过 `channel_message` 执行写入。 [Core declaration](../../src/gateway/channel_registry/capability.rs) · [Architecture and ownership](ARCHITECTURE.md#channel-resource-and-ownership--channel-resource-与所有权)

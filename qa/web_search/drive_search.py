@@ -23,8 +23,6 @@ import os
 import sys
 import time
 
-import websockets
-
 URL, PHASE, LLM_LOG = sys.argv[1], sys.argv[2], sys.argv[3]
 SEARX_LOGS = sys.argv[4:]
 BUDGET = float(60 if PHASE in ("reach", "degrade", "empty") else 120)  # two-arm phases get 120
@@ -124,6 +122,7 @@ def requests_to(path):
 
 async def ask(message):
     """One real message, through the surface a Panel uses."""
+    import websockets
     async with websockets.connect(URL, max_size=None) as ws:
         await ws.send(
             json.dumps(
@@ -156,8 +155,17 @@ async def ask(message):
     return False
 
 
-def main():
-    if not asyncio.run(ask(f"search please ({PHASE})")):
+def main(desktop_call=None):
+    message = f"search please ({PHASE})"
+    if desktop_call:
+        if PHASE == 'reach':
+            for mode in ('draft', 'saved'):
+                probe = desktop_call('search_config.test', {'name': 'searxng', 'mode': mode})
+                check(probe['success'] and probe['verified'] == (mode == 'saved'),
+                      f'Desktop {mode} probe returned the expected verification flag', str(probe))
+        reply = desktop_call('chat.send', {'message': message, 'mode': 'chat'})
+        check(bool(reply.get('session_key')), 'Desktop chat.send accepted the turn')
+    elif not asyncio.run(ask(message)):
         check(False, "chat.send was accepted")
         return
 
@@ -388,6 +396,11 @@ def main():
     check(False, f"unknown phase {PHASE}")
 
 
-main()
+if URL == 'desktop':
+    from desktop import desktop_rpc
+    with desktop_rpc() as call:
+        main(call)
+else:
+    main()
 print(f"\n{'PASS' if rc == 0 else 'FAIL'} ({PHASE})")
 sys.exit(rc)
