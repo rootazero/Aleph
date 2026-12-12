@@ -51,8 +51,6 @@ pub struct StrategyTool {
     session_key: Option<Arc<RwLock<String>>>,
     #[cfg(test)]
     test_session: Option<String>,
-    #[cfg(test)]
-    test_loop_registry: Option<Arc<crate::looping::LoopRegistry>>,
 }
 
 impl StrategyTool {
@@ -63,8 +61,6 @@ impl StrategyTool {
             session_key: None,
             #[cfg(test)]
             test_session: None,
-            #[cfg(test)]
-            test_loop_registry: None,
         }
     }
 
@@ -125,18 +121,10 @@ impl StrategyTool {
             &self.store,
             session,
             crate::orchestrator::harness_bridge::goal_tier_live(session),
-            self.loop_tier_live(session),
+            crate::orchestrator::harness_bridge::loop_tier_live(session),
             team_id.as_deref(),
         )
         .map_err(|e| e.to_string())
-    }
-
-    fn loop_tier_live(&self, session: &str) -> bool {
-        #[cfg(test)]
-        if let Some(registry) = &self.test_loop_registry {
-            return registry.get_active(session).is_some();
-        }
-        crate::orchestrator::harness_bridge::loop_tier_live(session)
     }
 
     /// Core dispatch — public so tests call it directly without the trait.
@@ -346,7 +334,10 @@ mod tests {
     async fn revise_writes_loop_key_when_only_loop_strategy_exists() {
         use crate::looping::types::{Cadence, LoopState};
 
-        let (mut tool, _d) = tool_with_session("sess-loop-only");
+        if !crate::utils::test_process::in_fresh_test_process().await {
+            return;
+        }
+        let (tool, _d) = tool_with_session("sess-loop-only");
         let registry = crate::looping::LoopRegistry::default();
         registry.put(LoopState::new(
             "sess-loop-only",
@@ -354,7 +345,11 @@ mod tests {
             Cadence::Fixed { interval_ms: 1_000 },
             0,
         ));
-        tool.test_loop_registry = Some(Arc::new(registry));
+        crate::looping::init_global(Arc::new(registry));
+        assert!(crate::looping::global()
+            .unwrap()
+            .get_active("sess-loop-only")
+            .is_some());
         let store = tool.store.clone();
         store
             .put(
