@@ -1490,6 +1490,12 @@ mod tests {
     async fn ws_frames_require_frames_permission() {
         for (permissions, expects_frame) in [
             (&[ViewerPermission::HumanInput][..], false),
+            (&[ViewerPermission::Navigate][..], false),
+            (
+                &[ViewerPermission::HumanInput, ViewerPermission::Navigate][..],
+                false,
+            ),
+            (&[ViewerPermission::Frames][..], true),
             (&PERMS[..], true),
         ] {
             tokio::time::timeout(Duration::from_secs(5), async {

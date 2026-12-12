@@ -450,12 +450,16 @@ mod tests {
             control_epoch: 0,
         };
         let jpeg = vec![0xFF, 0xD8, 0xFF, 0xD9];
-        let (bulk, control_only) = broadcast::channel(1);
-        let mut control_only = ProviderFrames::new(control_only, &[ViewerPermission::HumanInput]);
-        let mut with_frames = ProviderFrames::new(
-            bulk.subscribe(),
-            &[ViewerPermission::HumanInput, ViewerPermission::Frames],
-        );
+        use ViewerPermission::{Frames, HumanInput, Navigate};
+        let (bulk, _) = broadcast::channel(1);
+        let mut controls = [
+            &[HumanInput][..],
+            &[Navigate][..],
+            &[HumanInput, Navigate][..],
+        ]
+        .map(|permissions| ProviderFrames::new(bulk.subscribe(), permissions));
+        let viewers = [&[Frames][..], &[HumanInput, Frames][..]]
+            .map(|permissions| ProviderFrames::new(bulk.subscribe(), permissions));
         bulk.send(BulkMessage::Frame {
             frame: ViewerFrame {
                 attachment: attachment.clone(),
@@ -475,24 +479,24 @@ mod tests {
         })
         .unwrap();
 
-        let mut last_frame = None;
-        assert!(
-            control_only
-                .recv(&attachment, &state, &mut last_frame)
-                .now_or_never()
-                .is_none(),
-            "a control-only viewer received a ready provider frame"
-        );
+        for control in &mut controls {
+            assert!(
+                control
+                    .recv(&attachment, &state, &mut None)
+                    .now_or_never()
+                    .is_none(),
+                "a control-only viewer received a ready provider frame"
+            );
+        }
 
-        let mut last_frame = None;
-        let Some(Ok(Some(bytes))) = with_frames
-            .recv(&attachment, &state, &mut last_frame)
-            .now_or_never()
-        else {
-            panic!("a viewer with Frames did not receive the ready provider frame");
-        };
-        let frame = ViewerWsFrame::decode_for(&bytes, "res-1", &binding, 7, 3).unwrap();
-        assert_eq!(frame.header.seq, 1);
-        assert_eq!(frame.jpeg_payload, jpeg);
+        for mut viewer in viewers {
+            let Some(Ok(Some(bytes))) = viewer.recv(&attachment, &state, &mut None).now_or_never()
+            else {
+                panic!("a viewer with Frames did not receive the ready provider frame");
+            };
+            let frame = ViewerWsFrame::decode_for(&bytes, "res-1", &binding, 7, 3).unwrap();
+            assert_eq!(frame.header.seq, 1);
+            assert_eq!(frame.jpeg_payload, jpeg);
+        }
     }
 }
