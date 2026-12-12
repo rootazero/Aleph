@@ -1100,54 +1100,8 @@ async fn start_server_body(
         }
     }
 
-    // Resolve API keys from vault into runtime Config (api_key is #[serde(skip_serializing)], never persisted)
-    {
-        let vault = &auth_bundle.auth_ctx.shared_token_mgr;
-
-        // AI providers hydrate only transport-local copies. The shared Config
-        // must retain vault provenance for credential changes and discovery.
-        // Generation providers: vault key "gen:<name>"
-        // Legacy flat map
-        for (name, provider_cfg) in &mut loaded_app_config.generation.providers {
-            if provider_cfg.api_key.is_none() {
-                if let Ok(Some(secret)) = vault.get_secret(&format!("gen:{name}")) {
-                    provider_cfg.api_key = Some(secret.expose().to_string());
-                }
-            }
-        }
-        // Typed provider maps (image, video, speech)
-        for (name, provider_cfg) in &mut loaded_app_config.generation.image_providers {
-            if provider_cfg.api_key.is_none() {
-                if let Ok(Some(secret)) = vault.get_secret(&format!("gen:{name}")) {
-                    provider_cfg.api_key = Some(secret.expose().to_string());
-                }
-            }
-        }
-        for (name, provider_cfg) in &mut loaded_app_config.generation.video_providers {
-            if provider_cfg.api_key.is_none() {
-                if let Ok(Some(secret)) = vault.get_secret(&format!("gen:{name}")) {
-                    provider_cfg.api_key = Some(secret.expose().to_string());
-                }
-            }
-        }
-        for (name, provider_cfg) in &mut loaded_app_config.generation.speech_providers {
-            if provider_cfg.api_key.is_none() {
-                if let Ok(Some(secret)) = vault.get_secret(&format!("gen:{name}")) {
-                    provider_cfg.api_key = Some(secret.expose().to_string());
-                }
-            }
-        }
-
-        // Embedding credentials are resolved by the source at activation.
-
-        // NOTE: no vault hydration for `policies.web_fetch.crawl4ai.token`
-        // here — that struct field has no reader (the legacy section only
-        // feeds `Config::migrate_fetch`, which carries no secret). The fetch
-        // provider path resolves `fetch:crawl4ai` / legacy `web_fetch:crawl4ai`
-        // straight from the vault where it builds the backend
-        // (`fetch_config.test` RPC); materializing the secret into a config
-        // struct nobody reads only widened its in-memory footprint.
-    }
+    // Provider sources resolve their vault credentials privately at activation.
+    // Keep the shared config free of copies that could shadow later revocations.
 
     // Resolve agent definitions from config (initializes workspace directories)
     let mut agent_resolver = alephcore::AgentDefinitionResolver::new();
