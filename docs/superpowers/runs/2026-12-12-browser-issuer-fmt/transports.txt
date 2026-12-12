@@ -10,4 +10,4 @@ test gateway::server::browser_viewer_route::tests::ws_origin_mismatch_is_unautho
 test gateway::server::browser_viewer_route::tests::ws_rejects_malformed_binary_and_oversize_hello ... ok
 test gateway::server::browser_viewer_route::tests::ws_unknown_grant_is_unauthorized ... ok
 test gateway::server::browser_viewer_route::tests::ws_without_hello_times_out ... ok
-test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 21769 filtered out; finished in 0.17s
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 21769 filtered out; finished in 0.18s
