@@ -53,8 +53,9 @@ where
         Err(e) => return e,
     };
 
-    // The merged rows are owned, so the read guard can end before provider I/O.
-    let providers = config.read().await.generation.merged_providers();
+    // Pin the lease from this exact snapshot before allowing a writer to replace it.
+    let current = config.read().await;
+    let providers = current.generation.merged_providers();
     let provider_info = providers
         .into_iter()
         .find(|(name, _, _)| name == &params.provider_id);
@@ -82,6 +83,15 @@ where
             .or_else(|| resolve_api_key(&params.provider_id, &writer.vault))
     });
 
+    let lease = writer.registry.as_ref().and_then(|registry| {
+        let (_, provider, _) = provider_info.as_ref()?;
+        registry
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .voices_lease(&params.provider_id, provider, api_key.as_deref())
+    });
+    drop(current);
+
     // Step 1: Try dynamic fetch from provider API. Gated on having a URL, NOT on
     // having a key — unauthenticated BYO endpoints are the common local case.
     if let Some((_, pcfg, _)) = &provider_info {
@@ -100,18 +110,7 @@ where
         };
 
         if !voices_url.is_empty()
-            && writer.registry.as_ref().is_none_or(|registry| {
-                registry
-                    .read()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .admit_endpoint(
-                        &params.provider_id,
-                        &pcfg.provider_type,
-                        pcfg.base_url.as_deref(),
-                        pcfg.voices_url.as_deref(),
-                        api_key.as_deref(),
-                    )
-            })
+            && (writer.registry.is_none() || lease.is_some_and(|lease| lease.admit().is_ok()))
         {
             match fetch_voices(voices_url, api_key.unwrap_or_default()).await {
                 Ok(voices) if !voices.is_empty() => {
@@ -296,6 +295,87 @@ mod tests {
     use crate::config::types::generation::GenerationProviderConfig;
     use crate::gateway::handlers::generation_providers::build_generation_provider_for_persistence;
     use crate::gateway::security::SecurityStore;
+
+    #[tokio::test]
+    async fn generation_voices_derived_endpoint_cannot_borrow_a_replacement_lease() {
+        use crate::generation::GenerationProviderRegistry;
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Arc::new(SharedTokenManager::new(
+            Arc::new(SecurityStore::in_memory().unwrap()),
+            dir.path().join("test.vault"),
+        ));
+        vault.generate_token().unwrap();
+        vault.store_secret("gen:fixture", "fixture-key").unwrap();
+        let mut cfg = Config::default();
+        let mut provider = GenerationProviderConfig::new("openai_tts");
+        provider.base_url = Some("http://127.0.0.1:12345/v1".into());
+        cfg.generation
+            .speech_providers
+            .insert("fixture".into(), provider.clone());
+        let config = Arc::new(RwLock::new(cfg));
+        let snapshot = config.read().await;
+        let facade = crate::capability::zahir_facade::ZahirFacade::new(
+            Default::default(),
+            Arc::new(crate::capability::ownership::OwnershipTree::new()),
+        );
+        let registry =
+            GenerationProviderRegistry::mount(&config, &snapshot.generation, &vault, facade)
+                .unwrap();
+        let lease = || {
+            registry
+                .read()
+                .unwrap()
+                .voices_lease("fixture", &provider, Some("fixture-key"))
+        };
+        let pending = lease().unwrap();
+        pending.admit().unwrap();
+        const EXPLICIT: &str = "http://127.0.0.1:12345/explicit";
+        let replacement = tokio::spawn({
+            let config = config.clone();
+            let vault = vault.clone();
+            async move {
+                let mut current = config.write().await;
+                current
+                    .generation
+                    .speech_providers
+                    .get_mut("fixture")
+                    .unwrap()
+                    .voices_url = Some(EXPLICIT.into());
+                vault
+                    .generation
+                    .get()
+                    .unwrap()
+                    .reconcile(&current, &vault)
+                    .unwrap();
+            }
+        });
+        drop(snapshot);
+        replacement.await.unwrap();
+        assert!(pending.admit().is_err());
+        assert!(
+            lease().is_none(),
+            "a stale derived endpoint cannot use the new explicit target"
+        );
+        let request = JsonRpcRequest {
+            jsonrpc: "2.0".into(),
+            method: "generation_providers.voices".into(),
+            params: Some(serde_json::json!({"provider_id": "fixture"})),
+            id: Some(serde_json::json!(1)),
+        };
+        let mut called = false;
+        handle_voices_with(
+            request,
+            config,
+            GenerationWriter::new(vault, registry),
+            |url, _| {
+                assert_eq!(url, EXPLICIT);
+                called = true;
+                std::future::ready(Ok(Vec::new()))
+            },
+        )
+        .await;
+        assert!(called);
+    }
 
     #[tokio::test]
     async fn voice_fetch_does_not_hold_config_read_lock() {

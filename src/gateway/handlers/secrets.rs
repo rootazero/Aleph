@@ -30,6 +30,41 @@ const INVALID_PARAMS: i32 = -32602;
 const INTERNAL_ERROR: i32 = -32603;
 const NOT_FOUND: i32 = -32004;
 
+/// Both admin transports take the same config guard as Generation management.
+/// Move it into the blocking task so a disconnected caller cannot interrupt
+/// publication after the vault mutation has committed.
+pub(crate) async fn change_secret(
+    vault: &Arc<crate::gateway::security::SharedTokenManager>,
+    key: &str,
+    value: Option<String>,
+) -> Result<bool, String> {
+    let config = match vault.generation.get() {
+        Some(source) if key.starts_with("gen:") => Some(source.lock_config().await?),
+        _ => None,
+    };
+    let name = key.to_owned();
+    let manager = vault.clone();
+    let changed = tokio::task::spawn_blocking(move || -> Result<bool, String> {
+        let changed = match value {
+            Some(value) => manager.store_secret(&name, &value).map(|()| true),
+            None => manager.delete_secret(&name),
+        }
+        .map_err(|e| e.to_string())?;
+        if let (Some(config), Some(source)) = (config, manager.generation.get()) {
+            source
+                .reconcile(&config, &manager)
+                .map_err(|_| "Generation credential committed but publication failed")?;
+        }
+        Ok(changed)
+    })
+    .await
+    .map_err(|_| "Secret mutation task failed")??;
+    if changed {
+        reconcile_secret(vault, key).await?;
+    }
+    Ok(changed)
+}
+
 pub(crate) async fn reconcile_secret(
     vault: &Arc<crate::gateway::security::SharedTokenManager>,
     key: &str,
@@ -96,11 +131,8 @@ pub async fn handle_secrets_set(request: JsonRpcRequest, ctx: Arc<AuthContext>) 
         return JsonRpcResponse::error(request.id, INVALID_PARAMS, "value cannot be empty");
     }
 
-    match ctx.shared_token_mgr.store_secret(&key, &params.value) {
-        Ok(()) => {
-            if let Err(message) = reconcile_secret(&ctx.shared_token_mgr, &key).await {
-                return JsonRpcResponse::error(request.id, INTERNAL_ERROR, message);
-            }
+    match change_secret(&ctx.shared_token_mgr, &key, Some(params.value)).await {
+        Ok(_) => {
             // Vault writes are the highest-privilege mutation on the admin
             // surface; they used to leave no forensic row. The audit entry
             // records the key NAME only — never the value.
@@ -150,11 +182,8 @@ pub async fn handle_secrets_delete(
         Err(e) => return JsonRpcResponse::error(request.id, INVALID_PARAMS, e),
     };
 
-    match ctx.shared_token_mgr.delete_secret(&key) {
+    match change_secret(&ctx.shared_token_mgr, &key, None).await {
         Ok(true) => {
-            if let Err(message) = reconcile_secret(&ctx.shared_token_mgr, &key).await {
-                return JsonRpcResponse::error(request.id, INTERNAL_ERROR, message);
-            }
             if let Some(log) = crate::security::audit::global() {
                 log.log(crate::security::audit::AuditEntry::authority_change(
                     crate::gateway::caller_identity::current_caller_user(),

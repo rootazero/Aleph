@@ -1,4 +1,4 @@
-//! Real write surfaces share one Terminal source and the existing Gateway bus.
+//! Real config write surfaces share the service-owned sources and existing Gateway bus.
 use super::{handle_get_full_config, reload_with_terminal_source};
 use crate::builtin_tools::self_config::SelfConfigArgs;
 use crate::capability::provider::ProviderState;
@@ -66,6 +66,160 @@ fn watcher() -> Arc<ConfigWatcher> {
         })
         .unwrap(),
     )
+}
+
+#[tokio::test]
+async fn generation_and_embedding_revoked_before_patch_rollback_and_reload_return() {
+    use crate::config::types::memory::{EmbeddingProviderConfig, EmbeddingSettings};
+    use crate::generation::{GenerationError, GenerationProviderRegistry};
+    use crate::memory::embedding_manager::EmbeddingManager;
+    const MARKER: &str = "ALEPH_PROVIDER_SURFACES_CHILD";
+    if !child_only("gateway::handlers::config::terminal_tests::generation_and_embedding_revoked_before_patch_rollback_and_reload_return", MARKER) {
+        return;
+    }
+    let home = std::path::PathBuf::from(std::env::var_os("ALEPH_HOME").unwrap());
+    let path = home.join("config.toml");
+    let vault = Arc::new(SharedTokenManager::new(
+        Arc::new(SecurityStore::in_memory().unwrap()),
+        home.join("fixture.vault"),
+    ));
+    vault.generate_token().unwrap();
+    vault.store_secret("gen:fixture", "test-key").unwrap();
+    let endpoint = wiremock::MockServer::start().await;
+    let mut provider = EmbeddingProviderConfig::ollama();
+    provider.api_base = endpoint.uri();
+    let mut enabled = Config::default();
+    enabled.memory.embedding = EmbeddingSettings {
+        active_provider_id: provider.id.clone(),
+        providers: vec![provider],
+    };
+    enabled.generation.image_providers.insert(
+        "fixture".into(),
+        crate::GenerationProviderConfig::new("openai"),
+    );
+    let mut disabled = enabled.clone();
+    disabled
+        .generation
+        .image_providers
+        .get_mut("fixture")
+        .unwrap()
+        .enabled = false;
+    disabled.memory.embedding.providers[0].enabled = false;
+    let backup = ConfigBackup::new(home.join("backups"), 10);
+    disabled.save_to_file(&path).unwrap();
+    backup.create_snapshot(&path).unwrap();
+    let timestamp = backup.resolve(None).unwrap().timestamp;
+    enabled.save_to_file(&path).unwrap();
+    let config = Arc::new(RwLock::new(enabled.clone()));
+    let facade = crate::capability::zahir_facade::ZahirFacade::new(
+        Default::default(),
+        Arc::new(crate::capability::ownership::OwnershipTree::new()),
+    );
+    let registry = GenerationProviderRegistry::mount(
+        &config,
+        &config.read().await.generation,
+        &vault,
+        facade.clone(),
+    )
+    .unwrap();
+    let manager =
+        EmbeddingManager::mounted(enabled.memory.embedding.clone(), facade, &vault).unwrap();
+    let patcher = Arc::new(
+        ConfigPatcher::new(config.clone(), path.clone(), backup).with_vault(vault.clone()),
+    );
+    let mut server = crate::gateway::server::GatewayServer::new("127.0.0.1:0".parse().unwrap());
+    server.register_config_reload_handler_with_patcher(
+        watcher(),
+        config.clone(),
+        None,
+        None,
+        None,
+        Some(patcher.clone()),
+    );
+    server.register_config_patch_handler(patcher.clone(), vault);
+    let _router = server.build_router();
+    let reload = || async {
+        let result = server
+            .handlers()
+            .handle(&rpc("config.reload"))
+            .await
+            .result
+            .unwrap();
+        assert!(result["reloaded"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|target| target == "app_config"));
+    };
+    for surface in ["patch", "rollback", "reload"] {
+        if surface != "patch" {
+            enabled.save_to_file(&path).unwrap();
+            reload().await;
+        }
+        manager.init().await.unwrap();
+        let image = registry.read().unwrap().get("openai-image").unwrap();
+        let embedding = manager.require_active_provider().await.unwrap();
+        match surface {
+            "patch" => {
+                for (key, value) in [
+                    ("generation.image_providers.fixture.enabled", json!(false)),
+                    (
+                        "memory.embedding.providers",
+                        json!(disabled.memory.embedding.providers),
+                    ),
+                ] {
+                    let mut request = rpc("config.patch");
+                    request.params = Some(json!({"path": key, "patch": value}));
+                    let result = server.handlers().handle(&request).await;
+                    assert_eq!(result.result.unwrap()["success"], true);
+                    if key.starts_with("generation.") {
+                        assert!(matches!(
+                            image.cancel("stale").await,
+                            Err(GenerationError::ProviderError {
+                                status_code: Some(403),
+                                ..
+                            })
+                        ));
+                    }
+                }
+            }
+            "rollback" => assert!(
+                patcher
+                    .rollback(Some(&timestamp), false)
+                    .await
+                    .unwrap()
+                    .success
+            ),
+            _ => {
+                disabled.save_to_file(&path).unwrap();
+                reload().await;
+            }
+        }
+        assert!(
+            matches!(
+                image.cancel("stale").await,
+                Err(GenerationError::ProviderError {
+                    status_code: Some(403),
+                    ..
+                })
+            ),
+            "{surface}"
+        );
+        assert!(
+            registry.read().unwrap().get("fixture").is_none(),
+            "{surface}"
+        );
+        assert!(
+            manager.require_active_provider().await.is_err(),
+            "{surface}"
+        );
+        assert!(embedding.embed("stale").await.is_err());
+        assert!(
+            endpoint.received_requests().await.unwrap().is_empty(),
+            "{surface}"
+        );
+    }
+    println!("{MARKER}:completed");
 }
 
 fn tool_update(enabled: bool) -> serde_json::Value {
