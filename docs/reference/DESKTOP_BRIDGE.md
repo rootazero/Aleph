@@ -28,6 +28,10 @@ The provider starts cold. Set `[policies.computer_use] enabled = false` to retir
 
 Core checks the paired requester, target machine, live operator session and provider generation. The requester can see status, retry desktop discovery or cancel. Consent remains with the local operator. The handoff holds exclusive access against ordinary Computer Use operations. The bundled provider has no registered consent executor. Desktop access alone cannot enable installation, key unlock or browser login. See [Shell policy](SECURITY.md#exec-tier-plan--ask--auto--full).
 
+[登记校验](SECURITY.md#exec-tier-plan--ask--auto--full)需要可信的发行归档、系统核验的运行进程、受保护的安装密钥及当前交互账户。桌面 IPC 配对和临时签名都不足以建立本机操作员身份。`python3 qa/sandbox/native_identity.py /Applications/Aleph.app` 只检查本地签名，不启动应用。它能排除无效安装，无法单独确认资格。
+
+The desktop must establish release provenance, running process identity, protected key possession and the active OS account. A paired IPC connection or an ad hoc signature is insufficient. The offline signature probe can rule an installation out. It cannot establish eligibility on its own.
+
 ### Process topology
 
 ```text
