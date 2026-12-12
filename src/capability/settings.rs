@@ -17,6 +17,10 @@ use crate::gateway::event_bus::GatewayEventBus;
 use crate::{config::GroupId, error::AlephError, ChannelInstanceConfig, Config};
 
 use crate::config::reload_impact::ReloadImpact;
+use crate::gateway::network_access::{
+    CONFIG_PATH as GATEWAY_NETWORK_PATH, LABEL as GATEWAY_NETWORK_LABEL,
+    SETTING_ID as GATEWAY_NETWORK_ID,
+};
 use crate::memory::runtime::MemoryState;
 
 const TERMINAL_ID: &str = "terminal:native";
@@ -32,6 +36,14 @@ struct NativeSetting {
 }
 
 const NATIVE: &[NativeSetting] = &[
+    NativeSetting {
+        id: GATEWAY_NETWORK_ID,
+        kind: "resource",
+        category: "network",
+        label: GATEWAY_NETWORK_LABEL,
+        path: GATEWAY_NETWORK_PATH,
+        enabled: |config| config.gateway.network_enabled.unwrap_or(false),
+    },
     NativeSetting {
         id: "memory:native",
         kind: "memory",
@@ -99,10 +111,25 @@ const NATIVE: &[NativeSetting] = &[
 ];
 
 impl NativeSetting {
+    fn revision(&self, config: &Config, configured: bool) -> String {
+        if self.id == GATEWAY_NETWORK_ID && config.gateway.network_enabled.is_none() {
+            return revision("gateway:network:inherited", configured);
+        }
+        revision(self.id, configured)
+    }
+
     fn project(&self, patcher: &ConfigPatcher, config: &Config) -> CapabilitySetting {
-        let configured = (self.enabled)(config);
+        let mut configured = (self.enabled)(config);
         let mut blocked_reason = None;
         let (effective, state) = match self.kind {
+            "resource" => patcher
+                .gateway_network()
+                .map_or((false, "unavailable"), |access| {
+                    configured = access.configured_enabled(config.gateway.network_enabled);
+                    let (effective, state, reason) = access.project(config.gateway.network_enabled);
+                    blocked_reason = reason.map(str::to_owned);
+                    (effective, state)
+                }),
             "memory" => {
                 if configured && !config.effective_memory_enabled() {
                     blocked_reason = group_block(config, GroupMember::Memory);
@@ -177,13 +204,17 @@ impl NativeSetting {
             label: self.label.into(),
             origin: "Aleph".into(),
             scope: None,
-            aliases: Vec::new(),
+            aliases: if self.id == GATEWAY_NETWORK_ID {
+                vec!["aleph/gateway/network".into()]
+            } else {
+                Vec::new()
+            },
             configured_enabled: configured,
             effective_enabled: effective,
             runtime_state: state.into(),
             blocked_reason,
-            editable: true,
-            revision: revision(self.id, configured),
+            editable: self.id != GATEWAY_NETWORK_ID || patcher.gateway_network().is_some(),
+            revision: self.revision(config, configured),
             description: None,
             param_hint: None,
             group: None,
@@ -264,7 +295,12 @@ pub(crate) async fn list(patcher: &ConfigPatcher) -> Vec<CapabilitySetting> {
     }
     let config = patcher.config_for_settings().await;
     let mut items = vec![terminal_setting(patcher, &config).0];
-    items.extend(NATIVE.iter().map(|target| target.project(patcher, &config)));
+    items.extend(
+        NATIVE
+            .iter()
+            .filter(|target| target.id != GATEWAY_NETWORK_ID || patcher.gateway_network().is_some())
+            .map(|target| target.project(patcher, &config)),
+    );
     items.extend(builtins.iter().map(|tool| builtin_setting(&config, tool)));
     items.extend(
         plugins
@@ -333,12 +369,42 @@ pub(crate) async fn set(
     } else {
         return Err(SettingError::Unknown);
     };
-    let check = |config: &Config| Some(revision(&edit.id, configured(config)));
+    if edit.id == GATEWAY_NETWORK_ID && patcher.gateway_network().is_none() {
+        return Err(SettingError::Unknown);
+    }
+    let check = |config: &Config| {
+        Some(if let Some(target) = native {
+            let desired = if target.id == GATEWAY_NETWORK_ID {
+                patcher
+                    .gateway_network()?
+                    .configured_enabled(config.gateway.network_enabled)
+            } else {
+                configured(config)
+            };
+            target.revision(config, desired)
+        } else {
+            revision(&edit.id, configured(config))
+        })
+    };
     let result = apply(patcher, event_bus, &edit, path, json!(edit.enabled), check).await?;
     let config = patcher.config_for_settings().await;
     if let Some(target) = native {
         let item = target.project(patcher, &config);
         let changed = !result.diff.is_empty();
+        if target.id == GATEWAY_NETWORK_ID {
+            let outcome = if item.configured_enabled != item.effective_enabled {
+                CapabilitySettingOutcome::RestartRequired
+            } else if changed {
+                CapabilitySettingOutcome::Applied
+            } else {
+                CapabilitySettingOutcome::Unchanged
+            };
+            return Ok(CapabilitySettingReceipt {
+                item,
+                outcome,
+                message: None,
+            });
+        }
         let applied =
             live_apply::classify_verified(path, &result.live_applied) == ReloadImpact::Live;
         let (outcome, message) = match (changed, ReloadImpact::classify(path), applied) {

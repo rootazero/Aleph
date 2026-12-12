@@ -6145,6 +6145,37 @@ test("Network settings show live nodes and enrollment on a narrow viewport", asy
   expect(app.shows("label:Copy join command")).toBe(false);
 });
 
+test("Network settings show saved intent and keep enrollment gated by the actual listener", async () => {
+  const initial = {
+    id: "gateway:network", kind: "resource", category: "network", label: "Gateway network access",
+    origin: "Core", aliases: ["aleph/gateway/network"], configured_enabled: false,
+    effective_enabled: false, runtime_state: "disabled", editable: true, revision: "net-1",
+  };
+  let item = initial;
+  const app = await openPanel({ host: { handlers: gateway({
+    "environments.list": () => ({ environments: [] }),
+    "capabilities.settings.list": () => ({ items: [item] }),
+    "capabilities.settings.set": () => {
+      item = { ...initial, configured_enabled: true, runtime_state: "restart_required", revision: "net-2" };
+      return { item, outcome: "restart_required" };
+    },
+  }) } });
+  await app.press("label:Settings");
+  await app.press("label:Settings page: Network & Cluster");
+  await app.waitFor("No cluster nodes");
+  await app.waitFor("label:Gateway network access");
+  await app.type("label:Node name", "Gateway QA");
+  expect(app.enabled("label:Enroll node")).toBe(false);
+  await app.press("label:Gateway network access");
+  await app.waitFor("Saved. Restart the Gateway to apply this change.");
+  expect(app.accessibility("label:Gateway network access")?.checked).toBe("true");
+  expect(app.shows("Core · aleph/gateway/network · restart required · Currently disabled")).toBe(true);
+  expect(app.enabled("label:Enroll node")).toBe(false);
+  expect(rpcParams(app, "capabilities.settings.set").map(({ idempotency_key, ...params }) => params)).toEqual([
+    { id: item.id, revision: "net-1", enabled: true },
+  ]);
+});
+
 test("Workspace settings safely reconcile live changes to an open draft", async () => {
   const timestamp = "2026-12-06T00:00:00Z";
   let workspace = { id: "design", name: "Design", description: "Original", icon: null as string | null,
@@ -10043,20 +10074,29 @@ test("Vault pages by Agent and opens the exact partition returned by Core", asyn
     id: `reference/note-${index}`, agent_id: "main__u-owner", content: `Vault note ${index}`, category: "reference",
   }));
   const last = { ...rows[0], id: "reference/last", content: "Last vault note" };
+  let lastPageExists = true;
+  const target = { agent_id: last.agent_id, node_id: last.id };
+  const graph = { nodes: [{ ...last, path: last.id, tags: [], name: last.content, link_count: 0 }], edges: [], focus: target };
+  const tab = { ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor, permissions: ["graph.mutate_note"] } };
   const app = await open("./App.tsx", { host: { handlers: gateway({
-    "panel.capabilities.snapshot": () => nebulaSnapshot([NEBULA_TAB]),
-    "graph.query": () => ({ nodes: [], edges: [] }),
+    "panel.capabilities.snapshot": () => nebulaSnapshot([tab]),
+    "graph.query": (params) => (params as { focus?: unknown }).focus ? graph : { nodes: [], edges: [] },
     "agents.list": () => ({ agents: [
       { id: "main", name: "Primary Agent", is_default: true },
       { id: "other", name: "Other Agent", is_default: false },
     ] }),
     "memory.listFacts": (params) => {
       const { agent_id, offset } = params as { agent_id: string; offset: number };
-      return agent_id === "main" ? { facts: offset ? [last] : rows, total: 31 } : { facts: [], total: 0 };
+      if (agent_id !== "main") return { facts: [], total: 0 };
+      return lastPageExists ? { facts: offset ? [last] : rows, total: 31 } : { facts: offset ? [] : rows, total: 30 };
     },
     "graph.node_detail": () => ({
-      node: { ...last, name: last.content }, content: "Private vault body", backlinks: [], outgoing: [],
+      node: { ...last, name: last.content }, content: "Private vault body", revision: "last-revision", backlinks: [], outgoing: [],
     }),
+    "graph.mutate_note": () => {
+      lastPageExists = false;
+      return { address: target, status: "deleted" };
+    },
     "memory.trace": () => ({
       target: last.id, notes: [last.id],
       note_sources: [{ note_path: last.id, source_path: "reference/source-note", status: "available" }],
@@ -10086,17 +10126,131 @@ test("Vault pages by Agent and opens the exact partition returned by Core", asyn
   expect(rpcParams(app, "memory.trace")).toEqual([
     { agent_id: last.agent_id, target: last.id, kind: "note", max_results: 20, exact_partition: true },
   ]);
+  await app.press("Show neighborhood");
+  await app.waitFor("1 notes in this neighborhood");
+  expect(rpcParams(app, "graph.query")).toEqual([
+    { agent_id: "main", limit: 100 }, { focus: target, limit: 500 },
+  ]);
   await app.press("Back to notes");
+  await app.waitFor("31–31 of 31");
+  await app.press("Last vault note");
+  await app.waitFor("Private vault body");
+  await app.setViewport(1100, 844);
+  await app.press("Show neighborhood");
+  await app.waitFor("1 notes in this neighborhood");
+  await app.press("Delete");
+  await app.press("Confirm delete");
+  await app.waitFor("Private vault body", { state: "gone" });
+  expect(rpcCalls(app, "graph.mutate_note")).toBe(1);
+  expect(rpcParams(app, "graph.mutate_note")[0]).toMatchObject({ address: target, revision: "last-revision", action: { type: "delete" } });
+  await app.press("Back to notes");
+  await app.waitFor("1–30 of 30");
+  expect(app.shows("Last vault note")).toBe(false);
   await app.press("Primary Agent");
   await app.press("Other Agent");
   await app.waitFor("0 notes");
   expect(app.shows("Private vault body")).toBe(false);
   expect(app.shows("Scoped evidence excerpt")).toBe(false);
   expect(rpcParams(app, "memory.listFacts")).toEqual([
-    { agent_id: "main", offset: 0, limit: 30 },
-    { agent_id: "main", offset: 30, limit: 30 },
+    ...[0, 30, 30, 30, 0].map((offset) => ({ agent_id: "main", offset, limit: 30 })),
     { agent_id: "other", offset: 0, limit: 30 },
   ]);
+});
+
+test("Vault returns to the submitted facet and query after a focused neighborhood", async () => {
+  const node_id = "reference/shared";
+  const org = { id: node_id, path: node_id, tags: [], name: "Shared title", agent_id: "main", category: "reference", link_count: 0 };
+  const personal = { ...org, name: "Personal shared title", agent_id: "main__u-owner" };
+  const target = { agent_id: personal.agent_id, node_id };
+  const tab = { ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor, permissions: ["graph.mutate_note"] } };
+  const app = await openPanel({ width: 1100, height: 720, platform: "web", host: { handlers: {
+    ...gateway({
+      "panel.capabilities.snapshot": () => nebulaSnapshot([tab]),
+      "agents.list": () => ({ agents: [{ id: "main", name: "Primary Agent" }] }),
+      "memory.listFacts": () => ({ facts: [], total: 0 }),
+      "graph.search": () => ({ results: [org, personal] }),
+      "graph.node_detail": (params) => ({ node: (params as typeof target).agent_id === org.agent_id ? org : personal,
+        content: "Exact note body", revision: "first", backlinks: [] }),
+      "graph.query": (params) => (params as { focus?: unknown }).focus
+        ? { nodes: [personal], edges: [], focus: target } : { nodes: [], edges: [] },
+    }),
+    "aleph.initialRoute": () => ({ module: "aleph:memory-nebula", view: "table" }),
+  } } });
+  await app.waitFor("No notes");
+  await app.press("label:Facts");
+  await app.type("label:Search notes", "shared");
+  await app.submit("label:Search notes");
+  await app.waitFor("1–2 of 2 returned matches");
+  await app.press("Personal shared title");
+  await app.waitFor("Exact note body");
+  await app.press("Edit Markdown");
+  await app.type("label:Note Markdown", " draft");
+  await app.press("Show neighborhood").catch(() => {});
+  expect(app.shows("label:Note Markdown")).toBe(true);
+  expect(rpcCalls(app, "graph.query")).toBe(0);
+  await app.press("Cancel");
+  await app.type("label:Search notes", " draft input");
+  await app.press("Show neighborhood");
+  await app.waitFor("1 notes in this neighborhood");
+  expect(rpcParams(app, "graph.node_detail")).toEqual([target]);
+  expect(rpcParams(app, "graph.query")).toEqual([{ focus: target, limit: 500 }]);
+  await app.press("Back to notes");
+  await app.waitFor("1–2 of 2 returned matches");
+  expect(rpcParams(app, "graph.search")).toEqual(Array.from({ length: 2 }, () => ({
+    agent_id: "main", query: "shared", facet: "facts",
+  })));
+  await app.press("label:Galaxy");
+  expect(app.shows("Back to notes")).toBe(false);
+  await app.press("Browse notes");
+  await app.waitFor("No notes");
+  expect(rpcCalls(app, "graph.search")).toBe(2);
+});
+
+test("Vault drops the return context when sources or the exact neighborhood cannot be read", async () => {
+  const target = { agent_id: "private", node_id: "reference/withdrawn" };
+  const note = { id: target.node_id, path: target.node_id, tags: [], agent_id: target.agent_id, name: "Withdrawn note", category: "reference", link_count: 0 };
+  let readable = true;
+  let focusReadable = true;
+  const app = await openPanel({ width: 1100, height: 720, platform: "web", host: { handlers: {
+    ...gateway({
+      "panel.capabilities.snapshot": () => nebulaSnapshot([NEBULA_TAB]),
+      "memory.listFacts": () => ({ facts: [], total: 0 }),
+      "graph.search": () => ({ results: readable ? [note] : [] }),
+      "graph.node_detail": () => ({ node: note, content: "Old authorized detail", backlinks: [] }),
+      "memory.trace": () => new FixtureRefusal("Permission denied", -32008),
+      "graph.query": (params) => {
+        if (!(params as { focus?: unknown }).focus) return { nodes: [], edges: [] };
+        if (focusReadable) return { nodes: [note], edges: [], focus: target };
+        readable = false;
+        return new FixtureRefusal(`Note not found: ${note.id}`, -32602);
+      },
+    }),
+    "aleph.initialRoute": () => ({ module: "aleph:memory-nebula", view: "table" }),
+  } } });
+  async function openNote() {
+    await app.waitFor("No notes");
+    await app.type("label:Search notes", "withdrawn");
+    await app.submit("label:Search notes");
+    await app.press("Withdrawn note");
+    await app.waitFor("Old authorized detail");
+  }
+  await openNote();
+  await app.press("Show sources");
+  await app.waitFor("Unable to read sources.");
+  await app.press("Show neighborhood");
+  await app.waitFor("1 notes in this neighborhood");
+  expect(app.shows("Back to notes")).toBe(false);
+  await app.press("Browse notes");
+
+  focusReadable = false;
+  await openNote();
+  await app.press("Show neighborhood");
+  await app.waitFor(`Note not found: ${note.id}`);
+  expect(app.shows("Back to notes")).toBe(false);
+  expect(app.shows("Old authorized detail")).toBe(false);
+  await app.press("Browse notes");
+  await app.waitFor("No notes");
+  expect(rpcCalls(app, "graph.search")).toBe(2);
 });
 
 test("Vault batch delete retains only retryable failures", async () => {
@@ -10748,21 +10902,60 @@ test("Nebula keeps its graph after refresh fails and discards a late detail", as
   await app.waitFor("Retry graph", { state: "gone" });
 });
 
-test("Nebula discovery is not carried across connection identities", async () => {
-  let declarations: unknown[] = [NEBULA_TAB];
-  const note = { id: "concept/private", path: "concept/private", tags: [], link_count: 0, agent_id: "org-a", name: "Original note", category: "concept" };
-  const app = await open("./App.tsx", { host: { handlers: gateway({
-    "panel.capabilities.snapshot": () => nebulaSnapshot(declarations),
-    "graph.query": () => ({ nodes: [note], edges: [] }),
+test("Nebula drops a failed neighborhood when its note is closed", async () => {
+  const note = { id: "concept/first", path: "concept/first", tags: [], link_count: 0, agent_id: "main", name: "First note", category: "concept" };
+  const app = await open("./App.tsx", { width: 1280, height: 900, host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([NEBULA_TAB]),
+    "graph.query": (params) => {
+      if ((params as { focus?: unknown }).focus) throw new Error("Neighborhood unavailable");
+      return { nodes: [note], edges: [] };
+    },
+    "graph.node_detail": () => ({ node: note, content: "First body", backlinks: [] }),
   }) } });
   await openModuleTab(app, "Memory Nebula");
   await app.press("label:Graph notes");
-  await app.waitFor("Original note");
-  declarations = [];
-  await app.host.send("aleph.connection", { ...CONNECTED, subject: "fedcba9876543210fedcba9876543210" });
-  await app.waitFor("label:Open Memory Nebula", { state: "gone" });
-  await app.waitFor("Gateway: healthy");
-  expect(rpcCalls(app, "graph.query")).toBe(1);
+  await app.waitFor("First note");
+  await app.press("First note");
+  await app.waitFor("First body");
+  await app.press("Show neighborhood");
+  await app.waitFor("Retry graph");
+  await app.press("Close note");
+  expect(app.texts()).not.toContain("Retry graph");
+  expect(app.texts()).toContain("1 of 1 graph notes");
+});
+
+test("Nebula discovery and Vault return are not carried across connection identities", async () => {
+  let declarations: unknown[] = [NEBULA_TAB];
+  const note = { id: "concept/private", path: "concept/private", tags: [], link_count: 0, agent_id: "org-a", name: "Original note", category: "concept", content: "Original note" };
+  const target = { agent_id: note.agent_id, node_id: note.id };
+  const focusedGraph = { nodes: [note], edges: [], focus: target };
+  let resolveFocus!: (result: typeof focusedGraph) => void;
+  const delayedFocus = new Promise<typeof focusedGraph>((resolve) => { resolveFocus = resolve; });
+  const app = await open("./App.tsx", { host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot(declarations),
+    "memory.listFacts": () => ({ facts: [note], total: 1 }),
+    "graph.query": (params) => (params as { focus?: unknown }).focus ? delayedFocus : { nodes: [], edges: [] },
+    "graph.node_detail": () => ({ node: note, content: "Old private body", backlinks: [] }),
+  }) } });
+  await openModuleTab(app, "Memory Nebula");
+  await app.press("Browse notes");
+  await app.press("Original note");
+  await app.waitFor("Old private body");
+  const openFocus = app.press("Show neighborhood");
+  try {
+    await app.waitUntil(() => rpcCalls(app, "graph.query") === 2);
+    declarations = [];
+    await app.host.send("aleph.connection", { ...CONNECTED, subject: "fedcba9876543210fedcba9876543210" });
+    await app.waitFor("label:Open Memory Nebula", { state: "gone" });
+    await app.waitFor("Gateway: healthy");
+  } finally {
+    resolveFocus(focusedGraph);
+    await openFocus;
+  }
+  expect(rpcParams(app, "graph.query").at(-1)).toEqual({ focus: target, limit: 500 });
+  expect(app.shows("Back to notes")).toBe(false);
+  expect(app.shows("1 notes in this neighborhood")).toBe(false);
+  expect(app.shows("Old private body")).toBe(false);
 });
 
 

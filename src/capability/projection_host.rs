@@ -602,6 +602,7 @@ struct HostInner {
     source_task: Mutex<Option<JoinHandle<()>>>,
     applier_task: Mutex<Option<JoinHandle<()>>>,
     channels: Mutex<Option<MountedChannels>>,
+    gateway_network: Mutex<Option<crate::capability::ownership::RegistrationToken>>,
     completion: Mutex<CompletionState>,
     completion_notify: Notify,
     #[cfg(test)]
@@ -815,6 +816,7 @@ impl ProjectionHost {
             source_task: Mutex::new(None),
             applier_task: Mutex::new(None),
             channels: Mutex::new(None),
+            gateway_network: Mutex::new(None),
             completion: Mutex::new(CompletionState {
                 started: false,
                 outcome: None,
@@ -968,6 +970,29 @@ impl ProjectionHost {
             binding,
             _registry: registry,
         });
+        Ok(())
+    }
+
+    /// Mount the network settings contract independently of Channel ownership.
+    pub fn mount_gateway_network(&self) -> Result<(), String> {
+        let _publish = self
+            .inner
+            .publish
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut mounted = self
+            .inner
+            .gateway_network
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if self.inner.closed.load(Ordering::Acquire) || mounted.is_some() {
+            return Err("Gateway network access already mounted or host closed".into());
+        }
+        *mounted = Some(
+            self.inner
+                .facade
+                .register_owned_resource(crate::gateway::network_access::registration())?,
+        );
         Ok(())
     }
 
@@ -1555,7 +1580,15 @@ fn request_local_close(inner: &Arc<HostInner>) {
             .unwrap_or_else(PoisonError::into_inner)
             .take();
         if let Some(channels) = mounted {
-            inner.facade.withdraw_channel_service(channels.binding);
+            inner.facade.withdraw_owned_resource(channels.binding);
+        }
+        if let Some(binding) = inner
+            .gateway_network
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        {
+            inner.facade.withdraw_owned_resource(binding);
         }
         let consumers = inner
             .consumers
