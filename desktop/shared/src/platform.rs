@@ -2,7 +2,9 @@
 
 use std::sync::Arc;
 
-use crate::shell_auth::{NativeRelease, NativeRequest, NativeStatus, OperatorSession};
+use crate::shell_auth::{
+    NativeProof, NativeRelease, NativeRequest, NativeStatus, NativeTarget, OperatorSession,
+};
 use tokio::sync::OwnedRwLockWriteGuard;
 use tokio_util::sync::CancellationToken;
 
@@ -36,6 +38,16 @@ pub type ShellConsentIsolation = Arc<OwnedRwLockWriteGuard<()>>;
 
 #[async_trait::async_trait]
 pub trait ShellAuthCapability: Send + Sync {
+    /// Snapshot of verified, immutable targets available to this paired requester.
+    fn targets(&self, _requester: &str) -> Vec<NativeTarget> {
+        Vec::new()
+    }
+
+    /// Read the result independently, without triggering another consent or effect.
+    async fn observe(&self, _target: &NativeTarget) -> Option<NativeProof> {
+        None
+    }
+
     /// Return only OS-verified, live interactive sessions on this execution host.
     async fn verified_sessions(&self) -> Result<Vec<OperatorSession>, NativeStatus>;
 
@@ -51,9 +63,16 @@ pub trait ShellAuthCapability: Send + Sync {
         generation_retired: CancellationToken,
     ) -> Result<NativeRelease, NativeStatus>;
 
-    /// Try to hold live, unique OS-session proof through the synchronous release.
+    /// Hold the authenticated session and the exact, freshly resolved requester target
+    /// through release. The waiting installer must retain the verified immutable artifacts.
     /// Return false on contention, user switch, ambiguity or unavailable proof.
-    fn try_with_operator(&self, operator: &OperatorSession, release: &mut dyn FnMut() -> bool) -> bool;
+    fn try_with_operator(
+        &self,
+        operator: &OperatorSession,
+        requester: &str,
+        operation: &NativeRequest,
+        release: &mut dyn FnMut() -> bool,
+    ) -> bool;
 }
 
 /// Aggregator that provides access to all desktop capabilities on a given platform.

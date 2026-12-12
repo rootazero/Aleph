@@ -406,6 +406,13 @@ impl ScopedToolService {
             if self.can_offer_git_dialogue() {
                 crate::builtin_tools::bash_interaction::extend_definition(bash);
             }
+            if matches!(
+                self.config_approval_requester,
+                Some(ConfigApprovalRequester::Operator(_))
+            ) && self.turn_context.is_some()
+            {
+                crate::gateway::execution_engine::shell_native::advertise(self, bash);
+            }
         }
     }
 }

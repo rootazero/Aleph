@@ -205,7 +205,22 @@ impl ShellAuthority {
                 (format!("Query one object type in Git job {id}"), false)
             }
             Interaction::Close { id } => (format!("Close input to Git job {id}"), true),
-            _ => return Err(ShellEffectDenied::UnverifiedPolicy),
+            Interaction::Install {
+                source,
+                package,
+                version,
+            } => (
+                format!("Install {package} {version} from {source} on the bound desktop"),
+                true,
+            ),
+            Interaction::Login { account } => (
+                format!("Authorize GitHub CLI for {account} on github.com"),
+                true,
+            ),
+            Interaction::Unlock { purpose } => (
+                format!("Request system credential access for {purpose}"),
+                true,
+            ),
         };
         if !self.route.same_owners(service.shell_route()?) {
             return Err(ShellEffectDenied::Stale);
@@ -255,6 +270,59 @@ impl ShellAuthority {
 }
 
 impl Attempt<'_> {
+    /// Drop the session lock while the local operator responds. Neither the original
+    /// approval nor this later handoff survives the original deadline.
+    pub(super) async fn native(
+        self,
+        host: &Arc<dyn aleph_desktop::platform::ShellAuthCapability>,
+        target: aleph_desktop::shell_auth::NativeTarget,
+    ) -> Result<aleph_desktop::shell_auth::NativeStatus, ShellEffectDenied> {
+        use crate::gateway::desktop_capability::{
+            prepare_native, NativeHandoffRequest, NativeOrigin,
+        };
+        let Self {
+            authority,
+            cancellation,
+            deadline,
+            current,
+            approved,
+            ..
+        } = self;
+        let route = &authority.route;
+        if !approved || !target.valid() {
+            return Err(ShellEffectDenied::UnverifiedPolicy);
+        }
+        self.commit(|| Ok(()))?;
+        let request = NativeHandoffRequest {
+            action_id: uuid::Uuid::new_v4().to_string(),
+            session_key: route.session.to_key_string(),
+            paired_requester: Some(route.origin.user_id().to_owned()),
+            origin: NativeOrigin::PairedPanel,
+            binding: target.binding,
+            operation: target.operation,
+        };
+        let mut ready =
+            match prepare_native(host, request, deadline.into(), cancellation.clone()).await {
+                Ok(ready) => ready,
+                Err(status) => return Ok(status),
+            };
+        let check = Self {
+            authority,
+            session: route.session_guard(Some(&authority.session)).await?,
+            cancellation,
+            deadline,
+            current,
+            approved,
+        };
+        check.commit(|| {
+            ready
+                .try_release()
+                .then_some(())
+                .ok_or(ShellEffectDenied::Stale)
+        })?;
+        Ok(ready.verify().await)
+    }
+
     pub(crate) fn commit<T>(
         self,
         effect: impl FnOnce() -> Result<T, ShellEffectDenied>,

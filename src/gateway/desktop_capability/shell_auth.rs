@@ -149,15 +149,21 @@ impl NativeHandoffs {
             .filter(|entry| entry.visible_to(caller))
             .map(|entry| {
                 let (operation, source, scope) = match &entry.request.operation {
-                    NativeRequest::Install {
-                        source,
-                        package,
-                        version,
-                        ..
-                    } => (
+                    NativeRequest::Install(plan) => (
                         "install",
-                        source.as_str().to_owned(),
-                        format!("{} {}", package.as_str(), version.as_str()),
+                        plan.source.as_str().to_owned(),
+                        format!(
+                            "{} {} · {} dependencies · {} scripts",
+                            plan.package.name.as_str(),
+                            plan.package.version.as_str(),
+                            plan.dependencies.len(),
+                            plan.package.scripts.len()
+                                + plan
+                                    .dependencies
+                                    .iter()
+                                    .map(|p| p.scripts.len())
+                                    .sum::<usize>()
+                        ),
                     ),
                     NativeRequest::GitHubLogin { host, account, .. } => (
                         "github_login",
@@ -239,12 +245,20 @@ pub(crate) fn native_control(caller: &str, id: Uuid, action: NativeControl) -> b
 /// Wait for native consent without holding policy or generation locks.
 /// Call only after the Shell route admits this exact action and target.
 pub(crate) async fn prepare_native(
+    expected: &Arc<dyn ShellAuthCapability>,
     request: NativeHandoffRequest,
     deadline: Instant,
     cancel: CancellationToken,
 ) -> Result<ReadyNativeHandoff, NativeStatus> {
     let provider =
         crate::config::live_apply::computer_use_provider().ok_or(NativeStatus::Unavailable)?;
+    if !provider
+        .shell_host
+        .as_ref()
+        .is_some_and(|host| Arc::ptr_eq(host, expected))
+    {
+        return Err(NativeStatus::Unavailable);
+    }
     prepare_for(&provider, request, deadline, cancel).await
 }
 
@@ -361,6 +375,26 @@ pub(crate) struct ReadyNativeHandoff {
 }
 
 impl ReadyNativeHandoff {
+    pub(crate) async fn verify(self) -> NativeStatus {
+        use aleph_desktop::shell_auth::NativeTarget;
+        let target = NativeTarget {
+            binding: self.entry.request.binding.clone(),
+            operation: self.entry.request.operation.clone(),
+        };
+        let proof = timeout_at(self.entry.deadline, self.host.observe(&target))
+            .await
+            .ok()
+            .flatten();
+        let status = if proof.is_some_and(|value| target.verifies(&value)) {
+            NativeStatus::Verified
+        } else {
+            NativeStatus::Unknown
+        };
+        self.finish(status);
+        status
+    }
+
+    #[cfg(test)]
     pub(crate) fn operator(&self) -> &OperatorSession {
         &self.operator
     }
@@ -381,10 +415,18 @@ impl ReadyNativeHandoff {
                 return false;
             }
             let mut delivered = false;
-            self.host.try_with_operator(&self.operator, &mut || {
-                delivered |= release.try_release_before(self.entry.deadline.into_std());
-                delivered
-            });
+            let Some(requester) = self.entry.request.paired_requester.as_deref() else {
+                return false;
+            };
+            self.host.try_with_operator(
+                &self.operator,
+                requester,
+                &self.entry.request.operation,
+                &mut || {
+                    delivered |= release.try_release_before(self.entry.deadline.into_std());
+                    delivered
+                },
+            );
             if delivered {
                 *status = NativeStatus::Verifying;
             }
