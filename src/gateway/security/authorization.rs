@@ -55,8 +55,14 @@ pub(crate) fn schema() -> &'static serde_json::Value {
     &SCHEMA
 }
 
-pub(crate) fn registration() -> crate::capability::provider_registry::ProviderRegistration {
-    crate::gateway::resource_registration(capability_id(), schema())
+pub(crate) fn registration() -> crate::capability::owned_resource::OwnedResource {
+    use crate::capability::owned_resource::{
+        OwnedResource, ResourceContract, ResourceOrder, ResourceSource,
+    };
+    static CONTRACT: std::sync::LazyLock<ResourceContract> = std::sync::LazyLock::new(|| {
+        ResourceContract::operator(schema(), ResourceOrder::Authorization)
+    });
+    OwnedResource::new(capability_id(), &CONTRACT, ResourceSource::Static)
 }
 
 #[derive(Clone, Default)]

@@ -105,7 +105,7 @@ impl SearchHandle {
 
     fn publish(
         &self,
-        mut registry: SearchRegistry,
+        registry: SearchRegistry,
         bindings: &mut Vec<RegistrationToken>,
     ) -> Result<(), SearchApplyError> {
         let Some(facade) = &self.facade else {
@@ -115,15 +115,18 @@ impl SearchHandle {
         let registrations = registrations(&registry);
         let providers: std::collections::HashMap<_, _> = registrations
             .iter()
-            .map(|registration| {
+            .map(|resource| {
+                let registration = resource.registration();
                 (
                     registration.descriptor.id.clone(),
                     registration.provider.clone(),
                 )
             })
             .collect();
+        let mut pending = Some(registry);
         *bindings = facade
             .replace_owned_resources(bindings, registrations, |tree, tokens| {
+                let mut registry = pending.take().expect("single route publication");
                 for token in tokens {
                     let id = token.capability();
                     let inner = registry
@@ -148,6 +151,11 @@ impl SearchHandle {
                 self.registry.store(Arc::new(registry));
             })
             .map_err(SearchApplyError::Publication)?;
+        if let Some(empty) = pending {
+            // At revision exhaustion only authority withdrawal can succeed.
+            debug_assert!(empty.provider_names().next().is_none());
+            self.registry.store(Arc::new(empty));
+        }
         Ok(())
     }
 
@@ -395,7 +403,10 @@ mod tests {
         let lease = facade.resolve(reference.clone()).unwrap();
         assert_eq!(
             facade
-                .describe_owned_group(SEARCH_PROVIDER_NAMESPACE, &scope)
+                .describe_owned_resources(
+                    &scope,
+                    crate::capability::owned_resource::ResourceAudience::Operator
+                )
                 .len(),
             1
         );
@@ -416,17 +427,54 @@ mod tests {
                     .is_err());
                 let retired = previous.get_provider("office").unwrap();
                 assert!(retired.search("stale route", &opts).await.is_err());
-                let current = facade.describe_owned_group(SEARCH_PROVIDER_NAMESPACE, &scope);
+                let current = facade.describe_owned_resources(
+                    &scope,
+                    crate::capability::owned_resource::ResourceAudience::Operator,
+                );
                 assert_eq!(
                     current
                         .iter()
-                        .map(|item| item.id.name.as_str())
+                        .map(|item| item.descriptor.id.name.as_str())
                         .collect::<Vec<_>>(),
                     ["ddg"]
                 );
                 provider.finish.notify_one();
             });
         assert_eq!(result.unwrap().results[0].title, "in flight");
+    }
+
+    #[test]
+    fn exhausted_catalog_withdrawal_clears_search_routes_and_authority() {
+        use crate::capability::facade::Scope;
+        use crate::capability::owned_resource::ResourceAudience;
+        use crate::capability::ownership::OwnershipTree;
+        use crate::capability::provider_registry::ProviderRegistry;
+
+        let providers = ProviderRegistry::new();
+        let facade = ZahirFacade::new_with_providers(
+            Default::default(),
+            Arc::new(OwnershipTree::new()),
+            providers.clone(),
+        );
+        let (_dir, vault) = vault_with_token();
+        let handle = SearchHandle::new_projected(
+            SearchRegistry::unconfigured(Some("fixture-secret")),
+            vault,
+            facade.clone(),
+        )
+        .unwrap();
+        let visible =
+            || facade.describe_owned_resources(&Scope::default(), ResourceAudience::Operator);
+        assert_eq!(visible().len(), 1);
+        providers.exhaust_revision_for_test();
+        let mut bindings = handle.bindings.lock().unwrap();
+        handle
+            .publish(SearchRegistry::new("none"), &mut bindings)
+            .unwrap();
+        assert!(bindings.is_empty());
+        assert!(visible().is_empty());
+        assert_eq!(providers.entries().len(), 1);
+        assert!(handle.snapshot().get_provider("tavily").is_none());
     }
 
     #[test]
@@ -454,6 +502,10 @@ mod tests {
             visibility: Default::default(),
         };
         let lease = facade.resolve(tavily.clone()).unwrap();
+        use sha2::{Digest, Sha256};
+        let schema = serde_json::to_vec(crate::search::search_provider_schema()).unwrap();
+        let legacy: [u8; 32] = Sha256::digest(schema).into();
+        assert_eq!(lease.descriptor.schema.fingerprint, legacy);
         tree.register(
             id("ddg"),
             OwnerRef::Runtime,
@@ -468,7 +520,14 @@ mod tests {
         assert!(Arc::ptr_eq(&original, &handle.snapshot()));
         assert_eq!(facade.resolve(tavily).unwrap(), lease);
         assert_eq!(
-            facade.describe_owned_group(SEARCH_PROVIDER_NAMESPACE, &Scope::default()),
+            facade
+                .describe_owned_resources(
+                    &Scope::default(),
+                    crate::capability::owned_resource::ResourceAudience::Operator
+                )
+                .into_iter()
+                .map(|row| row.descriptor)
+                .collect::<Vec<_>>(),
             [lease.descriptor]
         );
     }

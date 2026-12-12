@@ -9,6 +9,7 @@ use crate::capability::descriptor::{
     CapabilityDescriptor, CapabilityFacet, CapabilityKind, ProjectionMetadata, SchemaRef,
     ServiceRelation,
 };
+pub(crate) use crate::capability::owned_resource::canonical_schema_fingerprint;
 use crate::capability::ownership::{
     BindingValidationError, LifetimeScope, OwnerGeneration, OwnerRef, OwnershipTree,
     VisibilityScope,
@@ -17,7 +18,6 @@ use crate::capability::provider::{ProviderCallError, ProviderHandle, ProviderLif
 use crate::sync_primitives::{Arc, AtomicBool, MutexGuard, Ordering};
 use crate::tools::descriptor::canonicalize_json;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::time::Duration;
 use tracing::warn;
 
@@ -304,12 +304,6 @@ pub(crate) enum ChannelBindingError {
         error: String,
         residual: ChannelCleanupResidual,
     },
-}
-
-pub(crate) fn canonical_schema_fingerprint(schema: &Value) -> [u8; 32] {
-    let mut bytes = Vec::new();
-    canonicalize_json(schema, &mut bytes);
-    Sha256::digest(bytes).into()
 }
 
 /// Explicit wire tags, arrays and nulls preserve all descriptor distinctions.
