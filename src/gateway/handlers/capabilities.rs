@@ -54,8 +54,12 @@ async fn describe_mounted(
         });
     }
     use crate::capability::owned_resource::ResourceAudience;
-    let member = crate::gateway::caller_identity::caller_is_member();
-    if !member {
+    let audience = if crate::gateway::caller_identity::caller_is_member() {
+        ResourceAudience::Member
+    } else {
+        ResourceAudience::Operator
+    };
+    if audience == ResourceAudience::Operator {
         if let Some((descriptor, status)) = facade.describe_graph_recompute(&scope) {
             let mut descriptor = wire_descriptor(descriptor);
             descriptor["provider_status"] = json!(status);
@@ -83,11 +87,6 @@ async fn describe_mounted(
             });
         }
     }
-    let audience = if member {
-        ResourceAudience::Member
-    } else {
-        ResourceAudience::Operator
-    };
     descriptions.extend(
         host.describe_owned_resources(&scope, audience)
             .await
@@ -112,7 +111,7 @@ async fn describe_mounted(
             }),
     );
     let mut response = encode_descriptions(id, cursor, descriptions);
-    if !member
+    if audience == ResourceAudience::Operator
         && scope
             .namespace
             .as_deref()
