@@ -1010,7 +1010,7 @@ impl OsSandboxDriverTrait for SeatbeltDriver {
         root: &Path,
         workspace: &std::fs::File,
         lifecycle: &crate::sandbox::shell_lifecycle::ShellLifecycle,
-    ) -> Result<crate::sandbox::managed::ManagedChild, SandboxError> {
+    ) -> Result<(crate::sandbox::managed::ManagedChild, std::fs::File), SandboxError> {
         use crate::sandbox::{
             git,
             managed::{ManagedChild, TokioManagedProcess},
@@ -1037,6 +1037,8 @@ impl OsSandboxDriverTrait for SeatbeltDriver {
                 reason: format!("fixed Git directory refused: {err}"),
             })?;
         let profile = format!("{profile}\n(allow file-read* (literal \"{executable}\"))\n(deny file-write* (subpath \"{root_literal}\"))\n(deny file-read* (regex #\"/objects/info/alternates$\"))");
+        let (stdin, writer) =
+            git::stdin_pipe().map_err(|err| SandboxError::ExecutionFailed(err.to_string()))?;
         let mut cmd = Command::new(SANDBOX_EXEC_PATH);
         cmd.arg("-p")
             .arg(profile)
@@ -1044,7 +1046,7 @@ impl OsSandboxDriverTrait for SeatbeltDriver {
             .args(git::ARGS)
             .env_clear()
             .envs(git::environment(".".into()))
-            .stdin(std::process::Stdio::piped())
+            .stdin(stdin)
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
             .kill_on_drop(true);
@@ -1064,10 +1066,13 @@ impl OsSandboxDriverTrait for SeatbeltDriver {
             cmd.spawn()
                 .map_err(|err| SandboxError::ExecutionFailed(err.to_string()))
         })?;
-        Ok(ManagedChild {
-            process: Box::new(TokioManagedProcess::new(child)?),
-            keepalive: None,
-        })
+        Ok((
+            ManagedChild {
+                process: Box::new(TokioManagedProcess::new(child)?),
+                keepalive: None,
+            },
+            writer,
+        ))
     }
 
     fn profile_for(

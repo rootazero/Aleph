@@ -23,7 +23,7 @@ pub struct Reports {
     pub observe_native: bool,
     pub out: Outbound<SandboxEvent>,
     pub disconnected: CancellationToken,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub descriptors: std::sync::Arc<
         tokio::sync::Mutex<
             std::sync::Arc<aleph_sandbox_provider_ipc::workspace_fd::DescriptorSocket>,
@@ -137,7 +137,7 @@ impl ShellLifecycle {
         }
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub async fn ready_with_input(&self, writer: std::fs::File) -> std::io::Result<()> {
         use aleph_sandbox_provider_ipc::workspace_fd::RecordKind;
         let interrupted =
