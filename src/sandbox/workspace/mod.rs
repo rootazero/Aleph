@@ -2774,6 +2774,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn fixed_git_provider_failure_precedes_command_confirmation() {
+        struct Confirm;
+        #[async_trait]
+        impl crate::sandbox::hooks::SandboxBeforeHook for Confirm {
+            async fn before(&self, _: SandboxHookContext<'_>) -> SandboxHookResult {
+                SandboxHookResult::Confirm {
+                    reason: "fixed query".into(),
+                }
+            }
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let requester = Arc::new(FixedRequester::new(ApprovalOutcome::Approved));
+        let calls = requester.calls.clone();
+        let mut driver = FakeDriver::new();
+        let started = Arc::new(tokio::sync::Notify::new());
+        driver.startup = Some(started.clone());
+        let sandbox = build_sandbox(
+            &tmp,
+            Arc::new(driver),
+            Arc::new(ApprovalGate::new(Some(requester))),
+            SandboxHooks::new().with_before(Arc::new(Confirm)),
+        );
+        let mut command = managed_command(SandboxCapabilities::strict());
+        command.program = "git".into();
+        command.tool_name = "bash".into();
+        command.timeout = Some(Duration::from_millis(30));
+        let mut pending = None;
+        let result = sandbox
+            .prepare_command(command, None, Admission::FixedGit(&mut pending))
+            .await;
+        assert!(matches!(result, Err(SandboxError::Timeout { .. })));
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), started.notified())
+                .await
+                .is_ok()
+        );
+        assert_eq!(pending.as_deref(), Some("fixed query"));
+        assert_eq!(*calls.read().await, 0);
+    }
+
+    #[tokio::test]
     async fn sandbox_denied_before_driver_dispatch() {
         use crate::sandbox::shell_lifecycle::ShellLifecycle;
 
