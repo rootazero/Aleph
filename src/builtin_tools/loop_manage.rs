@@ -415,6 +415,7 @@ impl LoopTool {
             state.owner_user_id = binding.owner;
             state.scope_id = binding.scope;
             state.creator_principal = Some(binding.principal);
+            state.inherited_mode = binding.inherited_mode;
             state.creator_role = binding.role;
             state.channel_tool_permissions = binding.channel_tool_permissions;
             state.project_root = binding.project_root;

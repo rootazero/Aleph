@@ -327,6 +327,7 @@ impl LoopRegistry {
                     next.owner_user_id = owner_user_id;
                     next.scope_id = scope_id;
                     next.telecom_origin = telecom_origin;
+                    next.inherited_mode = live.inherited_mode;
                     next.instance = instance;
                     if reschedule && next.creator_principal.is_some() {
                         let same_sources = next.task_watch == live.task_watch
