@@ -165,7 +165,11 @@
 +            drop(build);
              let barrier = std::sync::Barrier::new(2);
              let runtime = tokio::runtime::Handle::current();
-@@ -220,10 +233,14 @@
+@@ -217,16 +230,20 @@
+                     ))
+                 });
+-                let (next, first, last) = if let Some(batch) = batch {
++                let (next, old, first, last) = if let Some(batch) = batch {
                      barrier.wait();
                      let start = Instant::now();
 +                    crate::contention::start(None);
@@ -180,18 +184,31 @@
 +                        crate::contention::finish("writer", sample);
                          println!("WRITE,{sample},{elapsed}");
                      }
-@@ -250,5 +267,10 @@
+-                    (next, start, end)
++                    (next, Some(tokens), start, end)
+                 } else {
+                     let other = threads
+@@ -244,11 +261,18 @@
+                         .unwrap();
+                     assert_eq!(other.0, Some(revision));
+-                    (tokens, other.1, other.2)
++                    (tokens, None, other.1, other.2)
+                 };
+                 let (read, start, end) = peer.join().unwrap();
+                 let window = (end.max(last) - start.min(first)).as_nanos();
++                if let Some(old) = old {
++                    let _cleanup = crate::trace::phase("tokens");
++                    drop(old);
++                }
                  (next, read.unwrap(), window)
              });
-+            let cleanup = crate::trace::phase("tokens");
              tokens = next;
-+            drop(cleanup);
 +            if replace && sample >= WARMUP {
 +                crate::trace::finish("writer", sample);
 +            }
              let previous = revision;
              if replace {
-@@ -291,2 +313,197 @@
+@@ -291,2 +315,197 @@
      host.close_and_await().await;
  }
 +

@@ -177,6 +177,8 @@ def diagnostics(path, mounted):
         if case == 'during_write':
             writer = locks['writer', i][0]
             if modern:
+                if stages['writer', i]['tokens'][4] == 0:
+                    raise ValueError('old token storage was not released in the cleanup span')
                 add_intervals(metrics, spans['writer', i], writer, intervals, writes[i])
             if 'during_write/observed_revision' in matrix:
                 index = i - SAMPLES.start

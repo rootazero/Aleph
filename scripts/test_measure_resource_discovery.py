@@ -26,6 +26,27 @@ class Measurement(unittest.TestCase):
         self.assertEqual(timing.quantile(values, 95), 29)
         self.assertEqual(timing.quantile(values, 99), 30)
 
+    def test_distinct_pooled_and_round_statistics(self):
+        import csv
+        output = StringIO()
+        pairs = [{'a': {'reader/window': values}, 'b': {'reader/window': [1, 1, 1]}}
+                 for values in ([1, 1, 2], [2, 3, 3], [2, 4, 4])]
+        with redirect_stdout(output):
+            timing.compare(pairs)
+        row = next(csv.DictReader(output.getvalue().splitlines()))
+        self.assertEqual(float(row['a']), 2)
+        self.assertEqual(float(row['a_round_median']), 3)
+        self.assertEqual(int(row['ties']), 1)
+        self.assertEqual(int(row['faster_pairs']), 2)
+        self.assertEqual(float(row['b_reads_s']), 2e9)
+        self.assertEqual(row['b_writes_s'], '')
+        output = StringIO()
+        with redirect_stdout(output):
+            timing.compare([{arm: {'during_write/window': [1000]} for arm in 'ab'}])
+        row = next(csv.DictReader(output.getvalue().splitlines()))
+        self.assertEqual(float(row['b_reads_s']), 1e6)
+        self.assertEqual(float(row['b_writes_s']), 1e6)
+
     def test_wrong_size_at_same_revision(self):
         with self.assertRaises(ValueError):
             timing.validate_wire_sizes([(9, 428866), (9, 429866), (10, 429866)])
@@ -126,6 +147,40 @@ class Measurement(unittest.TestCase):
                 with self.subTest(old=old):
                     path.write_text(text.replace(old, new))
                     self.assertRaises(ValueError, diagnostics, path, True)
+
+    def test_modern_matrix_requires_real_cleanup(self):
+        from analyze_resource_contention import diagnostics, HELD
+        lines = []
+        for i in timing.SAMPLES:
+            for case, count in timing.CASES.items():
+                rev = i + 2 if case == 'during_write' else 1
+                size = 123 + 1000 * (len(str(rev)) - 1) if count == 1000 else 123
+                lines.extend([
+                    f'DISCOVERY,{case},{i},{count},{size},10,1',
+                    f'LOCK,{case},{i},1:r,0,browser,21,22,23,24,25,{rev},1,0,0,0,32',
+                    f'LOCK,{case},{i},1:r,1,scan,21,26,27,28,29,{rev},1000,0,0,0,32',
+                    f'SPAN,{case},{i},0,describe,21,31,0,0,0,0',
+                    f'SPAN,{case},{i},1,encode,31,32,0,0,0,0',
+                ])
+            lines.extend([f'WRITE,{i},18', f'RACE,reader,{i},1,1,10',
+                          f'RACE,during_write,{i},{i+2},{i+2},30',
+                          f'LOCK,writer,{i},1:w,0,write,1,3,4,16,17,{i+2},2000,15,0,0,19'])
+            phases = [('build', 0, 1), ('prepare', 1, 2)]
+            phases.extend((name, t, t+1) for t, name in enumerate(HELD, 4))
+            phases.extend([('notify', 17, 18), ('call', 1, 19), ('tokens', 33, 34)])
+            for j, (name, a, b) in enumerate(phases):
+                lines.append(f'SPAN,writer,{i},{j},{name},{a},{b},0,0,1,16')
+        lines.extend(['test result: ok. 1 passed; 0 failed;', 'PROBES_OK'])
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / 'modern'
+            text = '\n'.join(lines)
+            path.write_text(text)
+            self.assertEqual(diagnostics(path, False)['writer/stage_tokens_free_count'], [1]*30)
+            for before, after in [('tokens,33,34,0,0,1,16', 'tokens,33,34,0,0,0,0'),
+                                  ('0,build', '1,build'), ('1:w', '2:w'), ('1,scan,21', '2,scan,21')]:
+                with self.subTest(before=before), self.assertRaises(ValueError):
+                    path.write_text(text.replace(before, after, 1))
+                    diagnostics(path, False)
 
     def test_impossible_writer_intervals(self):
         from analyze_resource_contention import validate_spans
