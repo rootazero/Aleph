@@ -113,6 +113,10 @@ pub trait OsSandboxDriverTrait: Send + Sync + 'static {
 
     /// Cheap, side-effect-free answer to "can this driver ever hand the live
     /// service child to an owner?" - asked BEFORE any approval card is raised.
+    fn can_run_git(&self) -> bool {
+        false
+    }
+
     fn prepare_git(
         self: std::sync::Arc<Self>,
         _policy: ExecutionPolicy,

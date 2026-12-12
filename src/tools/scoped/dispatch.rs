@@ -520,8 +520,15 @@ impl ScopedToolService {
     }
 
     pub(super) fn can_offer_git_dialogue(&self) -> bool {
-        self.paired_shell.is_some()
-            && self.turn_context.is_some()
+        self.paired_shell.as_ref().is_some_and(|route| {
+            route.sandbox.can_run_git()
+                && route
+                    .agent
+                    .workspace()
+                    .join(".git")
+                    .symlink_metadata()
+                    .is_ok_and(|m| m.is_dir())
+        }) && self.turn_context.is_some()
             && matches!(
                 self.config_approval_requester,
                 Some(super::ConfigApprovalRequester::Operator(_))
