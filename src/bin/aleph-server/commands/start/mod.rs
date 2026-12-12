@@ -2130,6 +2130,10 @@ async fn start_server_body(
         terminal_source.clone(),
         event_bus.clone(),
         agent_result.multi_registry.clone(),
+        agent_result
+            .generation_registry
+            .clone()
+            .ok_or("Generation registry unavailable")?,
         auth_bundle.auth_ctx.shared_token_mgr.clone(),
         acp_manager.clone(),
         mcp_handle.clone(),
