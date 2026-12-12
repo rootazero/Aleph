@@ -740,17 +740,10 @@ per-run `TeamFanoutEmitter` calls it too):
 
 Contract notes (2026-07-25):
 
-- **One parse point.** The Panel resolves the topic exactly once, in
-  `views::chat::team_events::parse_team_topic`, which returns `(team_id, kind)`.
-  Team ids are opaque and may contain dots, so the kind is matched as a suffix,
-  not by positional split; `team.changed` (the global team-list invalidation)
-  deliberately does not match. Any new consumer must go through it rather than
-  re-testing `topic.starts_with("team.")` — that shortcut is what leaked a
-  background team's bubbles into whatever conversation happened to be open.
-- **Scope before projecting.** Gateway subscription is the `team.*` wildcard, so
-  every team the daemon runs is delivered. Consumers filter on the team the user
-  is actually viewing. The sidebar uses the same parse to badge *other* groups as
-  unread instead of dropping their activity on the floor.
+- **团队列表刷新 / Team list invalidation**. Core 对 `team.changed` 的创建和更新按当前团队归属授权，删除按删除前捕获的归属授权。归属信息仅在 Core 内部使用。Panel 的 `interfaces/panel/modules/chat/TeamConversation.tsx` 收到本团队的刷新或无 ID 的刷新后重新读取当前团队。
+  Core checks current ownership for creates and updates and captures ownership before deletion. The ownership snapshot stays inside Core. The Panel reloads the active team on a matching or id-free invalidation.
+- **团队事件范围 / Team event scope**. Core 在投递前检查团队可见性。Panel 按当前团队筛选已获准的消息，通配订阅不会扩大授权范围。
+  Core checks team visibility before delivery. Panel filters admitted events for the active team. Wildcard subscriptions do not expand access.
 - **`fanout` owns the run slot.** `started`/`settled` is the only writer of
   `active_run_id` in team mode, which is what gives group chat a Stop button
   (routed to `teams.chat.cancel`, not `chat.abort` — a fan-out tree is not an

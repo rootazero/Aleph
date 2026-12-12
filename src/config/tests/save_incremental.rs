@@ -222,89 +222,101 @@ fn removing_the_last_routing_rule_reaches_the_file() {
 // Every section a caller names must be writable
 // =============================================================================
 
-/// Walk `src/` and hand back each `.rs` file's contents with `//` comment
-/// lines dropped and CRLF normalised.
-///
-/// Both chores are load-bearing for a source-level scan in this repo: a
-/// commented-out call site would otherwise be counted as a real one, and this
-/// tree is checked out with CRLF on Windows, where a separator anchored to
-/// `\n` matches nothing and the scan silently covers nothing.
-fn production_sources() -> Vec<(String, String)> {
-    fn walk(dir: &std::path::Path, out: &mut Vec<(String, String)>) {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                walk(&path, out);
-            } else if path.extension().is_some_and(|e| e == "rs") {
-                if let Ok(text) = std::fs::read_to_string(&path) {
-                    // Cut at the `#[cfg(test)]` boundary FIRST, then strip
-                    // comment lines. Both halves matter and neither is
-                    // optional:
-                    //
-                    // ⚠️ This function is named `production_sources` and, until
-                    // 2026-08-29, read every test module in `src/` too. That is
-                    // not a wider net, it is a BLIND one: a source-level census
-                    // that reads test code takes the string literals inside
-                    // other tests' assertions as call sites. Two real
-                    // false hits existed — `live_apply.rs`'s own census builds
-                    // `format!("save_incremental(&[\"{section}\"])")` to search
-                    // for these very calls, and this file's own assertion text
-                    // contains the pattern — so one guard was reporting another
-                    // guard's search string as a config section that cannot be
-                    // written.
-                    //
-                    // `production_prefix` is the repo's single answer to "where
-                    // does test code begin"; re-deriving it here would be a
-                    // second one (see its own doc on why the two halves share
-                    // one walk).
-                    let stripped = crate::utils::source_scan::strip_comment_lines(
-                        &crate::utils::source_scan::production_prefix(&text.replace('\r', "")),
-                    );
-                    out.push((path.display().to_string(), stripped));
+/// Read literal section paths in the section-array argument of a real save call.
+fn harvest_literal_sections(source: &str, names: &mut std::collections::BTreeSet<String>) {
+    use syn::visit::{self, Visit};
+    use syn::{Expr, Lit};
+
+    struct Harvest<'a>(&'a mut std::collections::BTreeSet<String>);
+
+    impl Harvest<'_> {
+        fn sections(&mut self, arg: Option<&Expr>) {
+            let Some(Expr::Reference(reference)) = arg else {
+                return;
+            };
+            let Expr::Array(array) = &*reference.expr else {
+                return;
+            };
+            for element in &array.elems {
+                if let Expr::Lit(literal) = element {
+                    if let Lit::Str(name) = &literal.lit {
+                        self.0.insert(name.value());
+                    }
                 }
             }
         }
     }
-    let mut out = Vec::new();
-    walk(
-        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
-        &mut out,
-    );
-    out
+
+    impl<'ast> Visit<'ast> for Harvest<'_> {
+        fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+            match call.method.to_string().as_str() {
+                "save_incremental" => self.sections(call.args.first()),
+                "save_incremental_to_file" => self.sections(call.args.iter().nth(1)),
+                _ => {}
+            }
+            visit::visit_expr_method_call(self, call);
+        }
+
+        fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+            if let Expr::Path(path) = &*call.func {
+                match path
+                    .path
+                    .segments
+                    .last()
+                    .map(|segment| segment.ident.to_string())
+                    .as_deref()
+                {
+                    Some("save_incremental") => self.sections(call.args.iter().nth(1)),
+                    Some("save_incremental_to_file") => self.sections(call.args.iter().nth(2)),
+                    _ => {}
+                }
+            }
+            visit::visit_expr_call(self, call);
+        }
+    }
+
+    Harvest(names).visit_file(&syn::parse_file(source).expect("save call source parses"));
 }
 
-/// Every dot-path any `save_incremental` / `save_incremental_to_file` call in
-/// `src/` names.
-/// The harvest, plus the brace-shaped captures it deliberately skipped.
-///
-/// Returned rather than discarded so the caller can assert every skip is a
-/// `format!` template. A silent skip in a census is the census's own failure
-/// mode: it turns "I could not read this" into "there is nothing here".
 fn harvested_section_names() -> std::collections::BTreeSet<String> {
+    use crate::utils::source_scan::{
+        production_code_text, production_text, rust_sources_under_root,
+    };
+    use std::path::Path;
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut names = std::collections::BTreeSet::new();
-    for (_, text) in production_sources() {
-        for (idx, _) in text.match_indices("save_incremental") {
-            let Some(open) = text[idx..].find("(&[") else {
-                continue;
-            };
-            let start = idx + open + 3;
-            let Some(close) = text[start..].find(']') else {
-                continue;
-            };
-            let args = &text[start..start + close];
-            let mut rest = args;
-            while let Some(q) = rest.find('"') {
-                let after = &rest[q + 1..];
-                let Some(end) = after.find('"') else { break };
-                names.insert(after[..end].to_string());
-                rest = &after[end + 1..];
-            }
+    for (path, source) in rust_sources_under_root(root, Path::new("src")).unwrap() {
+        let path = root.join(path);
+        if production_code_text(&path, &source).contains("save_incremental") {
+            harvest_literal_sections(&production_text(&path, &source), &mut names);
         }
     }
     names
+}
+
+#[test]
+fn incremental_section_scan_uses_the_section_argument_of_real_calls() {
+    let source = r##"
+        fn persist(cfg: &Config) {
+            cfg.save_incremental_to_file /* note */ ("path", &["first", "second"]);
+            cfg.save_incremental(
+                &["third.part"],
+            );
+            Config::save_incremental(cfg, &["fourth"]);
+            cfg.save_incremental_later(&["other_call"]);
+            let _ = r#"cfg.save_incremental(&["in_string"])"#;
+            // cfg.save_incremental(&["in_comment"]);
+        }
+    "##;
+    let mut names = std::collections::BTreeSet::new();
+    harvest_literal_sections(source, &mut names);
+    assert_eq!(
+        names,
+        ["first", "second", "third.part", "fourth"]
+            .map(String::from)
+            .into()
+    );
 }
 
 /// Sections `save.rs` guards explicitly against the empty case.

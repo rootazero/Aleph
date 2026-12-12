@@ -38,6 +38,7 @@ pub const RUNTIME_INSTALL_PROGRESS_TOPIC: &str = "runtimes.install.progress";
 
 /// Internal bus envelope field consumed by the connection admission gate.
 pub(crate) const DELETED_SESSION_OWNERSHIP: &str = "_deleted_session_ownership";
+pub(crate) const DELETED_TEAM_OWNERSHIP: &str = "_deleted_team_ownership";
 
 /// Runtime install progress event.
 ///
@@ -444,10 +445,24 @@ impl GatewayEventBus {
         )
     }
 
+    pub(crate) fn publish_team_deleted(
+        &self,
+        team_id: &str,
+        ownership: crate::gateway::event_visibility::SessionOwnership,
+    ) -> Result<usize, serde_json::Error> {
+        self.publish_frame_inner(
+            &GatewayEventFrame::TeamChanged {
+                team_id: team_id.to_owned(),
+                change: crate::gateway::events::ChangeKind::Deleted,
+            },
+            Some(ownership),
+        )
+    }
+
     fn publish_frame_inner(
         &self,
         frame: &GatewayEventFrame,
-        deleted_session: Option<crate::gateway::event_visibility::SessionOwnership>,
+        deleted_owner: Option<crate::gateway::event_visibility::SessionOwnership>,
     ) -> Result<usize, serde_json::Error> {
         // Truncate on a char boundary (frame Debug embeds user/model text which
         // is frequently multibyte UTF-8); byte-slicing would panic mid-char.
@@ -474,8 +489,12 @@ impl GatewayEventBus {
                 "data": frame_value,
             })
         };
-        if let Some(ownership) = deleted_session {
-            wire_json[DELETED_SESSION_OWNERSHIP] = serde_json::to_value(ownership)?;
+        if let Some(ownership) = deleted_owner {
+            let key = match frame {
+                GatewayEventFrame::TeamChanged { .. } => DELETED_TEAM_OWNERSHIP,
+                _ => DELETED_SESSION_OWNERSHIP,
+            };
+            wire_json[key] = serde_json::to_value(ownership)?;
         }
         let json = serde_json::to_string(&wire_json)?;
         let typed_count = self.typed_sender.send(frame.clone()).unwrap_or_else(|e| {

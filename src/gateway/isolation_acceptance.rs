@@ -515,7 +515,11 @@ async fn two_users_cannot_see_each_others_teams() {
     assert_eq!(board["status"], "snapshot");
     assert_eq!(
         board["tasks"],
-        json!([{ "id": task_id, "subject": "ship it", "status": "pending" }])
+        json!([{
+            "id": task_id, "subject": "ship it", "status": "pending",
+            "description": "", "owner": null, "priority": "normal",
+            "dependency_count": 0, "dispatcher_managed": false, "require_grounding": false,
+        }])
     );
     let cursor = board["cursor"].as_str().expect("scoped cursor");
     let resumed = as_caller(
@@ -610,6 +614,41 @@ async fn two_users_cannot_see_each_others_teams() {
     let err = skip.error.as_ref().expect("bob must be refused");
     assert_eq!(err.code, RESOURCE_NOT_FOUND);
     assert_eq!(err.message, format!("Task '{task_id}' not found"));
+    let missing_task = uuid::Uuid::new_v4().to_string();
+    let absent = as_caller(
+        "u-bob",
+        handle_task_skip(
+            req("teams.task.skip", Some(json!({ "task_id": missing_task }))),
+            teams.clone(),
+            coord.clone(),
+        ),
+    )
+    .await
+    .error
+    .expect("absent task must be refused");
+    assert_eq!(absent.code, err.code);
+    assert_eq!(absent.message, err.message.replace(&task_id, &missing_task));
+    let missing_team = uuid::Uuid::new_v4().to_string();
+    let absent = as_caller(
+        "u-bob",
+        handle_get(
+            req(
+                "teams.get",
+                Some(json!({ "team_id": missing_team, "include_tasks": false })),
+            ),
+            teams.clone(),
+            coord.clone(),
+        ),
+    )
+    .await
+    .error
+    .expect("absent team must be refused");
+    let hidden = by_team[0].error.as_ref().unwrap();
+    assert_eq!(absent.code, hidden.code);
+    assert_eq!(
+        absent.message,
+        hidden.message.replace(&team.id, &missing_team)
+    );
 
     // --- and alice's team is untouched --------------------------------------
     let alice_get = as_caller(
@@ -628,6 +667,7 @@ async fn two_users_cannot_see_each_others_teams() {
         1,
         "alice's task survived bob's skip attempt"
     );
+    assert_eq!(result["tasks"][0]["status"], "pending");
 
     // --- ...and bob sees nothing on the EVENT plane either -------------------
     // The `teams.*` RPC family above was tightened; the `team.<id>.*` event
@@ -654,13 +694,21 @@ async fn two_users_cannot_see_each_others_teams() {
         "text": "ship it before friday",
         "final": true,
     });
-    for suffix in ["message", "activity", "system", "fanout", "task.created"] {
-        let topic = format!("team.{}.{suffix}", team.id);
+    let changed = serde_json::to_value(crate::gateway::events::GatewayEventFrame::TeamChanged {
+        team_id: team.id.clone(),
+        change: crate::gateway::events::ChangeKind::Updated,
+    })
+    .unwrap();
+    for (topic, payload) in ["message", "activity", "system", "fanout", "task.created"]
+        .map(|suffix| (format!("team.{}.{suffix}", team.id), &bubble))
+        .into_iter()
+        .chain([("team.changed".to_owned(), &changed)])
+    {
         assert!(
             events
                 .event_admits(
                     &topic,
-                    Some(&bubble),
+                    Some(payload),
                     Some("u-alice"),
                     false,
                     &sessions,
@@ -673,7 +721,7 @@ async fn two_users_cannot_see_each_others_teams() {
             !events
                 .event_admits(
                     &topic,
-                    Some(&bubble),
+                    Some(payload),
                     Some("u-bob"),
                     false,
                     &sessions,

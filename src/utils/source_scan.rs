@@ -24,10 +24,8 @@
 
 /// The production half of a Rust source file.
 ///
-/// Removes each `#[cfg(test)]`-attributed *item* (by brace matching, or to the
-/// terminating `;` for one-line items) and each `#[cfg(test)] mod <name>;`
-/// declaration, keeping everything else — including production code that
-/// follows a mid-file test item.
+/// Removes each test-only *item* by brace matching or to its terminating
+/// semicolon, keeping production code that follows a mid-file test item.
 ///
 /// Deliberately orthogonal to [`strip_comment_lines`]: a guard decides for
 /// itself whether comments are in scope. Call this function first if you
@@ -38,12 +36,11 @@
 ///
 /// # Known gap (F2, review round 4, unfixed)
 ///
-/// The `#[cfg(test)]` attribute is detected below by a raw
-/// `trim_start().starts_with("#[cfg(test)]")` scan over `lines[i]` — not by
-/// lexing. So a line whose TEXT begins with `#[cfg(test)]` but which is
-/// really string-literal or comment-block payload is read as a live
-/// attribute, and `end_of_item` is then started on the following line
-/// with a fresh `LexState` that does not inherit the enclosing
+/// Test-only attributes are detected by [`after_test_cfg`] on the raw line,
+/// without checking the surrounding lexer state. So a line beginning with
+/// a test-only attribute that is really string-literal or comment-block
+/// payload is read as a live attribute. `end_of_item` then starts on the
+/// following line with a fresh `LexState` that does not inherit the enclosing
 /// string/comment state — which can discard the whole tail of a file. This
 /// is the under-see direction (a guard silently approves what it cannot
 /// see), and it predates this module: it is not something this round
@@ -61,7 +58,7 @@ pub fn production_prefix(src: &str) -> String {
 }
 
 /// The other half: every line [`production_prefix`] removes — each
-/// `#[cfg(test)]` attribute line, the item it applies to, and the blank
+/// test-only attribute line, the item it applies to, and the blank
 /// lines between them.
 ///
 /// # Why this shares one walk with `production_prefix`
@@ -327,13 +324,18 @@ fn module_file_declares_under_cfg_test(dir: &std::path::Path, line: &str) -> boo
 /// declares `foo::tests::y` in a directory `foo/` that has no `mod.rs` or
 /// `foo.rs` to ask, so the climb finds no declarer for it.
 fn cfg_test_item_heads(src: &str) -> Vec<String> {
-    let portion = cfg_test_portion(src);
-    let lines: Vec<&str> = portion.lines().collect();
+    let lines: Vec<&str> = src.lines().collect();
     let mut heads = Vec::new();
     let mut i = 0usize;
     while i < lines.len() {
-        if !lines[i].trim().starts_with("#[cfg(test)]") {
+        let Some(after_attr) = after_test_cfg(lines[i]) else {
             i += 1;
+            continue;
+        };
+        let inline = after_attr.trim();
+        if !inline.is_empty() && !inline.starts_with("//") {
+            heads.push(inline.to_owned());
+            i = end_of_item(&lines, i);
             continue;
         }
         let mut j = i + 1;
@@ -425,6 +427,34 @@ enum Removed {
     Blanked,
 }
 
+/// Read a one-line cfg that requires a test build. A `test` predicate in an
+/// `all` is sufficient, while one buried inside an `any` is not.
+fn after_test_cfg(line: &str) -> Option<&str> {
+    let (predicate, rest) = line.trim_start().strip_prefix("#[cfg(")?.split_once(")]")?;
+    let predicate = predicate.trim();
+    if predicate == "test" {
+        return Some(rest);
+    }
+    let all = predicate.strip_prefix("all(")?.strip_suffix(')')?;
+    let mut depth = 0;
+    let mut start = 0;
+    let code = code_only(all, &mut LexState::default(), Payloads::Stripped);
+    for (index, ch) in code.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            ',' if depth == 0 => {
+                if code[start..index].trim() == "test" {
+                    return Some(rest);
+                }
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    (code[start..].trim() == "test").then_some(rest)
+}
+
 /// One walk, both halves: `(production, cfg-test)`.
 fn partition_on_cfg_test(src: &str, removed: Removed) -> (String, String) {
     let normalized = src.replace('\r', "");
@@ -433,27 +463,43 @@ fn partition_on_cfg_test(src: &str, removed: Removed) -> (String, String) {
     let mut test: Vec<&str> = Vec::new();
     let mut i = 0usize;
     while i < lines.len() {
-        if !lines[i].trim_start().starts_with("#[cfg(test)]") {
+        let Some(after_attr) = after_test_cfg(lines[i]) else {
             out.push(lines[i]);
             i += 1;
             continue;
-        }
-        // The attribute applies to the next non-blank line's item.
-        let mut item = i + 1;
+        };
+        // Inline items start on the attribute line. A comment after the
+        // attribute still leaves the item on a following line.
+        // Outer doc comments belong to the item too. Leaving these behind
+        // can attach them to the next item or leave a dangling attribute.
+        let doc_lines = lines[..i]
+            .iter()
+            .rev()
+            .take_while(|line| {
+                let line = line.trim_start();
+                line.starts_with("///") && !line.starts_with("////")
+            })
+            .count();
+        out.truncate(out.len() - doc_lines);
+        let start = i - doc_lines;
+        let inline_item = !code_only(after_attr, &mut LexState::default(), Payloads::Stripped)
+            .trim()
+            .is_empty();
+        let mut item = if inline_item { i } else { i + 1 };
         while item < lines.len() && lines[item].trim().is_empty() {
             item += 1;
         }
         if item >= lines.len() {
             // Dangling attribute at EOF. It is not production; it applies to
             // no item, so the test half is where it belongs.
-            test.extend_from_slice(&lines[i..]);
+            test.extend_from_slice(&lines[start..]);
             if removed == Removed::Blanked {
                 out.resize(lines.len(), "");
             }
             break;
         }
         let end = end_of_item(&lines, item);
-        test.extend_from_slice(&lines[i..end]);
+        test.extend_from_slice(&lines[start..end]);
         if removed == Removed::Blanked {
             out.resize(end, "");
         }
@@ -466,6 +512,7 @@ fn partition_on_cfg_test(src: &str, removed: Removed) -> (String, String) {
 fn end_of_item(lines: &[&str], start: usize) -> usize {
     let mut depth: i32 = 0;
     let mut opened = false;
+    let mut delimiters = 0isize;
     let mut k = start;
     // Carried across every line of this one item scan, so a string literal
     // or block comment that spans physical lines is tracked correctly
@@ -481,8 +528,12 @@ fn end_of_item(lines: &[&str], start: usize) -> usize {
         if opened && depth <= 0 {
             return k + 1;
         }
-        // One-line item (`mod tests;`, `static X: T = v;`) — no block opened.
-        if !opened && code.trim_end().ends_with(';') {
+        // Comma-terminated variants, fields and match arms are also gated
+        // independently. Keep commas inside argument lists and attributes
+        // from terminating the item.
+        delimiters += code.matches(['(', '[']).count() as isize;
+        delimiters -= code.matches([')', ']']).count() as isize;
+        if !opened && delimiters == 0 && code.trim_end().ends_with([';', ',']) {
             return k + 1;
         }
         k += 1;
@@ -883,7 +934,7 @@ pub fn production_code_lines(src: &str) -> String {
         .join("\n")
 }
 
-/// [`production_code_lines`]'s question — comments and `#[cfg(test)]` items
+/// [`production_code_lines`]'s question — comments and test-only items
 /// gone, line numbers kept — answered in ONE lexer pass, so a block comment
 /// that closes mid-line is not re-lexed from a fresh `LexState` and read as
 /// code. Also blanks every literal's payload, so a census's own message
@@ -2351,6 +2402,57 @@ pub fn after() {}
         );
     }
 
+    #[test]
+    fn test_cfg_items_keep_adjacent_production_code() {
+        let source = r#"
+            #[cfg(all(test, windows))] mod conditional_tests;
+            /// Documents the test-only function.
+            #[cfg(all(unix, test))]
+            fn conditional_test_body() {}
+            #[cfg(any(test, windows))] mod windows_code;
+            #[cfg(any(test, unix))] fn also_ships() {}
+            enum Mode {
+                #[cfg(test)]
+                Fixture,
+                Production,
+            }
+            fn check() {
+                match mode {
+                    #[cfg(test)]
+                    Mode::Fixture => fixture(),
+                    Mode::Production => production(),
+                }
+            }
+            #[cfg(test)] fn only_test_here() {}
+            /// Documents the production function.
+            fn retained() {}
+        "#;
+        let path = std::path::Path::new("src/utils/source_scan.rs");
+        let production = production_code_text(path, source);
+        let production_with_docs = production_text(path, source);
+        assert!(!production_with_docs.contains("Documents the test-only function"));
+        assert!(production_with_docs.contains("Documents the production function"));
+        assert!(cfg_test_portion(source).contains("Documents the test-only function"));
+        for test_only in [
+            "conditional_tests",
+            "conditional_test_body",
+            "Fixture",
+            "only_test_here",
+        ] {
+            assert!(!production.contains(test_only), "kept {test_only}");
+        }
+        for shipped in [
+            "windows_code",
+            "also_ships",
+            "Production",
+            "production()",
+            "retained",
+        ] {
+            assert!(production.contains(shipped), "lost {shipped}");
+        }
+        assert!(cfg_test_item_heads(source).contains(&"mod conditional_tests;".to_owned()));
+    }
+
     /// [`cfg_test_item_heads`] yields the head line of each attributed item
     /// and nothing nested: the `mod agent;` inside an inline `mod tests { … }`
     /// block is not a declaration of a sibling `agent` module. Fixture first
@@ -2481,6 +2583,12 @@ pub fn after() {}
         let mut compared = 0usize;
         for (rel, text) in all_sources() {
             let old = old_prefix_cut(&text);
+            // The literal cut can retain compound test-only items before its
+            // first #[cfg(test)] marker. Its length is not a production floor
+            // for those files.
+            if old.lines().any(|line| after_test_cfg(line).is_some()) {
+                continue;
+            }
             // "old cut was right" == nothing but whitespace follows the test
             // module, i.e. the new extractor found no extra code.
             let new = production_prefix(&text);
@@ -2489,7 +2597,7 @@ pub fn after() {}
                 continue;
             }
             assert!(
-                new.len() >= old.trim_end().len(),
+                code_text(&new).trim_end().len() >= code_text(&old).trim_end().len(),
                 "{rel}: new extraction is SHORTER than the old prefix cut — the \
                  extractor is dropping production code"
             );
@@ -2671,48 +2779,19 @@ pub fn after() {}
 
     /// Files that still hand-roll the cut, and why each is still here.
     ///
-    /// Task 3 migrated 36 sites onto [`production_prefix`] and closed with
-    /// "zero offenders". That was true of the three spellings it searched for.
-    /// Widening the search to the rule (above) found five, all older
-    /// than that round (r11 T01 migrated `session/steer_signal.rs`, and r11
-    /// T09's fix round migrated `execution_engine/run_loop/tests.rs` onto
-    /// `production_text`). The rest are registered rather than migrated because
-    /// migrating each is a behaviour question of its own, not a rename:
-    ///
-    /// **This list may only shrink**, and the assertion below pins its size so
-    /// that shrinking is the only silent direction — a sixth site fails loudly
-    /// as an offender, and removing a row without migrating fails too.
-    const KNOWN_UNMIGRATED_CUTS: &[(&str, &str)] = &[
-        (
-            "src/gateway/btw/guard_tests.rs",
-            "const ATTR + find(ATTR), but it requires the attribute to be \
+    /// Unregistered cuts fail the scan. Each remaining file must match exactly once.
+    const KNOWN_UNMIGRATED_CUTS: &[(&str, &str)] = &[(
+        "src/gateway/btw/guard_tests.rs",
+        "const ATTR + find(ATTR), but it requires the attribute to be \
              followed by `mod` (stepping over a visibility qualifier), so it \
              deliberately does NOT stop at a `#[cfg(test)] use`. That is a \
              different rule from production_prefix's, argued in its own doc.",
-        ),
-        (
-            "src/gateway/continuation_lifecycle.rs",
-            "the same const-ATTR shape as guard_tests.rs, minus the visibility \
-             handling — two copies of one idea, already drifted. Converging \
-             them is worth doing and is not a rename.",
-        ),
-        (
-            "src/harness/tests/budget.rs",
-            "counts budgeted LINES for the R10 harness ratchet rather than \
-             extracting text. Swapping the cut moves that ratchet's number, \
-             which is a decision for whoever owns the ratchet.",
-        ),
-    ];
+    )];
 
     /// Guard 3 — no second author.
     ///
-    /// The detector is a rule ([`opens_a_cfg_test_literal`]), not a list of
-    /// spellings; the list it does carry ([`KNOWN_UNMIGRATED_CUTS`]) is the
-    /// registered sites the rule found and Task 3's three-spelling search never
-    /// could, size-pinned so it cannot grow into a licence. Read both docs
-    /// before touching either: the previous version of this comment claimed
-    /// "the rule, not an exemption list" while the code was three literals, and
-    /// that is the direction this file exists to make impossible.
+    /// [`opens_a_cfg_test_literal`] detects cuts regardless of their spelling.
+    /// [`KNOWN_UNMIGRATED_CUTS`] records the files with distinct semantics.
     ///
     /// Scans WHOLE files on purpose — not [`production_prefix`]. 25 of the 32
     /// offending files hold their occurrence inside a same-file

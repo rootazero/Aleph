@@ -2286,7 +2286,24 @@ impl ToolHandlerRegistry {
     /// as `canonical_publication`, without wrapping or hashing unrelated entries.
     #[must_use]
     pub fn capture_entry(&self, name: &str) -> Option<CanonicalEntryLease> {
+        self.capture_callable_entry(name, false)
+    }
+
+    /// Replay requires the writer to still accept registrations. Check that
+    /// condition against the same frozen cut used to capture the tool.
+    pub(crate) fn capture_replay_entry(&self, name: &str) -> Option<CanonicalEntryLease> {
+        self.capture_callable_entry(name, true)
+    }
+
+    fn capture_callable_entry(
+        &self,
+        name: &str,
+        require_open: bool,
+    ) -> Option<CanonicalEntryLease> {
         let read = self.canonical_read();
+        if require_open && read.state.closed {
+            return None;
+        }
         let entry = read.callable_entry(self, read.state.value.entry(name)?)?;
         Some(CanonicalEntryLease {
             entry,

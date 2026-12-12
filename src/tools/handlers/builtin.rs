@@ -607,6 +607,7 @@ mod builtin_handler_tests {
     async fn memory_status_replay_is_published_as_safe_and_does_not_start_memory() {
         use crate::executor::builtin_registry::{BuiltinToolConfig, BuiltinToolRegistry};
         use crate::memory::runtime::{MemoryRuntime, MemoryRuntimeConfig};
+        use crate::orchestrator::harness_bridge::replay_adapter::tests::replay_registered_tool;
         use crate::tools::descriptor::ReplayPolicy;
 
         let _home = crate::utils::paths::IsolatedAlephHome::new();
@@ -634,7 +635,7 @@ mod builtin_handler_tests {
         ];
         let mut first_fingerprint = None;
         for _ in 0..2 {
-            let registry = ToolHandlerRegistry::new();
+            let registry = Arc::new(ToolHandlerRegistry::new());
             let scope = register_builtin_routers(
                 &registry,
                 builtins.clone(),
@@ -653,18 +654,21 @@ mod builtin_handler_tests {
                     ReplayPolicy::Unsafe
                 );
             }
-            let value = status
-                .handler
-                .invoke(serde_json::json!({}))
+            assert!(matches!(
+                status.handler.invoke(serde_json::json!({})).await,
+                Err(ToolError::PermissionDenied { .. })
+            ));
+            let value = replay_registered_tool(registry.clone(), config[0], serde_json::json!({}))
                 .await
-                .unwrap()
-                .value;
+                .unwrap();
             assert_eq!(value["state"], "off");
-            assert!(status
-                .handler
-                .invoke(serde_json::json!({"start": true}))
-                .await
-                .is_err());
+            assert!(replay_registered_tool(
+                registry.clone(),
+                config[0],
+                serde_json::json!({"start": true})
+            )
+            .await
+            .is_err());
             assert_eq!(
                 serde_json::to_value(runtime.status()).unwrap()["state"],
                 "off"

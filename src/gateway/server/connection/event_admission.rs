@@ -22,7 +22,7 @@ use super::{
     visibility_payload, wall_admits, ConnectionContext,
 };
 
-use crate::gateway::event_bus::DELETED_SESSION_OWNERSHIP;
+use crate::gateway::event_bus::{DELETED_SESSION_OWNERSHIP, DELETED_TEAM_OWNERSHIP};
 use crate::gateway::event_visibility::SessionOwnership;
 use crate::gateway::handlers::chat_presentation::{is_tool_source_topic, project_live_tool};
 
@@ -94,10 +94,21 @@ async fn admit_with_presentation(
     // whether to wrap, which is what paid for the payload
     // projection now folded in here.
     let mut parsed = serde_json::from_str::<serde_json::Value>(&event_json).ok();
-    let deleted_ownership = parsed
+    let (session, team) = parsed
         .as_mut()
         .and_then(Value::as_object_mut)
-        .and_then(|frame| frame.remove(DELETED_SESSION_OWNERSHIP));
+        .map(|frame| {
+            (
+                frame.remove(DELETED_SESSION_OWNERSHIP),
+                frame.remove(DELETED_TEAM_OWNERSHIP),
+            )
+        })
+        .unwrap_or_default();
+    if session.is_some() && team.is_some() {
+        return EventVerdict::Skip;
+    }
+    let deleted_team = team.is_some();
+    let deleted_ownership = session.or(team);
     let deleted_ownership = match deleted_ownership {
         Some(ownership) => match serde_json::from_value::<SessionOwnership>(ownership) {
             Ok(ownership) => Some(ownership),
@@ -108,7 +119,16 @@ async fn admit_with_presentation(
     // Try to extract topic from event for filtering
     let (should_forward, projected_payload) = if let Some(event_obj) = parsed.as_ref() {
         let (topic, event_data) = extract_topic_and_data(event_obj);
-        if deleted_ownership.is_some() && topic != "stream.session_updated" {
+        if deleted_team {
+            if topic != "team.changed"
+                || !event_data.is_some_and(|data| {
+                    data["change"] == "deleted"
+                        && data["team_id"].as_str().is_some_and(|id| !id.is_empty())
+                })
+            {
+                return EventVerdict::Skip;
+            }
+        } else if deleted_ownership.is_some() && topic != "stream.session_updated" {
             return EventVerdict::Skip;
         }
         let presenting_tool = chat_transcript && is_tool_source_topic(topic);
@@ -196,6 +216,20 @@ async fn admit_with_presentation(
                 (Some(ownership), _) => event_caller_user
                     .as_deref()
                     .is_some_and(|caller| ownership.visible_to(caller)),
+                (None, _) if topic == "team.changed" => {
+                    use crate::gateway::event_visibility::{session_identity_of, SessionIdentity};
+                    match (
+                        session_identity_of(topic, visibility_payload),
+                        ctx.team_store.as_ref(),
+                        event_caller_user.as_deref(),
+                    ) {
+                        (SessionIdentity::ByTeamId(id), Some(store), Some(caller)) => {
+                            // Directory events can outlive the row cached for team chat.
+                            matches!(store.get_team(&id).await, Ok(Some(team)) if SessionOwnership::from(&team).visible_to(caller))
+                        }
+                        _ => false,
+                    }
+                }
                 (None, Some(store)) => {
                     ctx.event_visibility
                         .event_admits_for(
@@ -209,6 +243,7 @@ async fn admit_with_presentation(
                         .await
                 }
                 // Operator-only events need the connection role but no store lookup.
+                (None, None) if topic.starts_with("team.") => false,
                 (None, None)
                     if crate::gateway::event_visibility::session_identity_of(
                         topic,
@@ -225,6 +260,7 @@ async fn admit_with_presentation(
             };
         if admits
             && (deleted_ownership.is_some()
+                || topic == "team.changed"
                 || matches!(topic, "presence.joined" | "presence.left")
                 || presenting_tool
                 || topic == THOUGHT_TRANSLATION_TOPIC
@@ -540,6 +576,145 @@ mod tests {
             ctx,
             store,
             _root: root,
+        }
+    }
+
+    #[tokio::test]
+    async fn deleted_team_frame_retains_only_its_original_audience() {
+        use crate::gateway::{
+            events::{ChangeKind, GatewayEventFrame},
+            handlers::teams::{handle_delete, handle_delete_basic},
+            protocol::JsonRpcRequest,
+        };
+        use crate::scope::{with_scope, ScopeAttribution, ScopeId};
+        use crate::teams::{ScopedTeamStore, SqliteTeamStore};
+        if !crate::utils::test_process::in_fresh_test_process().await {
+            return;
+        }
+        let db = || rusqlite::Connection::open_in_memory().unwrap();
+        let projects = crate::projects::ProjectStore::new(db());
+        projects.create_schema().unwrap();
+        let room = projects.create("shared", Some("alice"), None).unwrap();
+        projects.add_member(&room.id, "bob").unwrap();
+        let raw = SqliteTeamStore::new(db());
+        raw.migrate().await.unwrap();
+        let teams = ScopedTeamStore::wrap(Arc::new(raw));
+        let mut fixture = fixture(true);
+        fixture.ctx.session_store = None;
+        fixture.ctx.team_store = Some(teams.clone());
+        let bus = fixture.ctx.event_bus.clone();
+        let mut events = bus.subscribe();
+        for shared in [false, true] {
+            let mut scope = ScopeAttribution::personal("alice");
+            if shared {
+                scope.scope = ScopeId::Project(room.id.clone());
+            }
+            let team = with_scope(
+                Some(scope),
+                teams.create_team(crate::teams::NewTeam {
+                    name: format!("team-{shared}"),
+                    description: String::new(),
+                    leader_id: "agent-main".into(),
+                }),
+            )
+            .await
+            .unwrap();
+            let id = team.id;
+            for change in [ChangeKind::Created, ChangeKind::Updated] {
+                bus.publish_frame(&GatewayEventFrame::TeamChanged {
+                    team_id: id.clone(),
+                    change,
+                })
+                .unwrap();
+                let frame: Value = serde_json::from_str(&events.try_recv().unwrap()).unwrap();
+                assert!(matches!(
+                    admit(&fixture, "alice", &frame).await,
+                    EventVerdict::Send(_)
+                ));
+                assert_eq!(
+                    matches!(admit(&fixture, "bob", &frame).await, EventVerdict::Send(_)),
+                    shared
+                );
+            }
+            teams.disband_team(&id).await.unwrap();
+            let mut handlers = HandlerRegistry::new();
+            let (store, publisher) = (teams.clone(), bus.clone());
+            handlers.register("teams.delete", move |request| {
+                let (store, publisher) = (store.clone(), publisher.clone());
+                async move {
+                    if !shared {
+                        return handle_delete_basic(request, store, publisher).await;
+                    }
+                    let coord = Arc::new(
+                        crate::tasks::coordination::store::SqliteCoordTaskStore::new(db()),
+                    );
+                    coord.migrate().await.unwrap();
+                    let snap = Arc::new(crate::teams::SqliteSnapshotStore::new_from_shared(
+                        coord.connection_handle(),
+                    ));
+                    handle_delete(
+                        request,
+                        store,
+                        coord,
+                        Arc::new(
+                            crate::teams::messages::store::SqliteMessageStore::new_in_memory()
+                                .await,
+                        ),
+                        Arc::new(crate::teams::SqliteEventLogStore::new_in_memory().await),
+                        Arc::new(
+                            crate::teams::artifacts::SqliteArtifactStore::new_in_memory().await,
+                        ),
+                        snap,
+                        publisher,
+                    )
+                    .await
+                }
+            });
+            let request = JsonRpcRequest {
+                jsonrpc: "2.0".into(),
+                method: "teams.delete".into(),
+                params: Some(json!({"team_id":id})),
+                id: Some(json!(1)),
+            };
+            let delete_as = |user: &str| {
+                with_scope(
+                    Some(ScopeAttribution::personal(user)),
+                    handlers.handle(&request),
+                )
+            };
+            let denied = delete_as("eve").await.error.unwrap();
+            assert!(teams.get_team(&id).await.unwrap().is_some());
+            assert!(matches!(
+                events.try_recv(),
+                Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+            ));
+            assert!(delete_as("alice").await.error.is_none());
+            assert!(teams.get_team(&id).await.unwrap().is_none());
+            let frame: Value = serde_json::from_str(&events.try_recv().unwrap()).unwrap();
+            let missing = delete_as("eve").await.error.unwrap();
+            assert_eq!(
+                (denied.code, denied.message),
+                (missing.code, missing.message)
+            );
+            assert!(matches!(
+                events.try_recv(),
+                Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+            ));
+            assert_eq!(
+                matches!(admit(&fixture, "bob", &frame).await, EventVerdict::Send(_)),
+                shared
+            );
+            let EventVerdict::Send(wire) = admit(&fixture, "alice", &frame).await else {
+                panic!("owner lost deletion")
+            };
+            let mut wire: Value = serde_json::from_str(&wire).unwrap();
+            assert_eq!(
+                wire["params"],
+                json!({"topic":"team.changed","data":{"type":"team_changed","team_id":id,"change":"deleted"}})
+            );
+            assert_eq!(admit(&fixture, "alice", &wire).await, EventVerdict::Skip);
+            wire["params"]["data"]["change"] = json!("updated");
+            assert_eq!(admit(&fixture, "alice", &wire).await, EventVerdict::Skip);
         }
     }
 

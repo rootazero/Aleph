@@ -1,0 +1,671 @@
+{
+  "cli-final": {
+    "sha256": "06ea44a37fd5c9dc5af3f0a9d9795cf7f1e7edb8154d6e56dfb6144f3a3861c1",
+    "summaries": [
+      "test result: ok. 259 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.33s",
+      "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+      "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+      "test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.69s",
+      "test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.25s",
+      "test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.26s"
+    ]
+  },
+  "aleph-cdp": {
+    "sha256": "4e8db921f462b5f94bd98fd851fe51afe285837d3eee380322690b6a9a77c0ee",
+    "summaries": [
+      "test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+      "test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.11s",
+      "test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+      "test result: ok. 51 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s",
+      "test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+      "test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.23s",
+      "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
+    ]
+  },
+  "aleph-browser-provider-ipc": {
+    "sha256": "7fc36d6e7c6741ccb4c50d5c1c59b005a9aa2a14904becf8e244b518a0870b98",
+    "summaries": [
+      "test result: ok. 26 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+      "test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+      "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
+    ]
+  },
+  "aleph-generation-api": {
+    "sha256": "ad20ade747f6c7382f643ed3a601d101e2a24f94d75488842ef4f49510edde26",
+    "summaries": [
+      "test result: ok. 91 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s",
+      "test result: ok. 17 passed; 0 failed; 7 ignored; 0 measured; 0 filtered out; finished in 6.91s"
+    ]
+  },
+  "aleph-voice-provider": {
+    "sha256": "359e85182d605481468138a42e188ac325e04bb1ac999392c20329c3523307d3",
+    "summaries": [
+      "test result: ok. 216 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 2.70s"
+    ]
+  },
+  "last-budget": {
+    "sha256": "b7925c82211b8f93c85f791ae09b6ef7f654932670ffd8888a1e1bdf574b3816",
+    "summaries": [
+      "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 21856 filtered out; finished in 0.01s"
+    ]
+  },
+  "last-cron2": {
+    "sha256": "f3b9504c409a1d74e64521ead952bd87db2daff385dbb764216a99098881c61a",
+    "summaries": [
+      "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 21856 filtered out; finished in 0.32s"
+    ]
+  },
+  "last-cron32": {
+    "sha256": "0c5c83e93ab08c0c98a573abb8089cec154f41fac3eaeaae740a6eafaedf9c38",
+    "summaries": [
+      "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 21856 filtered out; finished in 0.02s"
+    ]
+  },
+  "last-stack0": {
+    "sha256": "1c13d0fd568b4ed5b65ab0a0906f126fdfda4b5f1f6e681e840174992c937a88",
+    "summaries": [
+      "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 21856 filtered out; finished in 0.12s"
+    ]
+  },
+  "last-stack1": {
+    "sha256": "93aa8c07fb1cb45980e112109c348363dfb6becfd3c2a01dcd215851327940ad",
+    "summaries": [
+      "test result: ok. 42 passed; 0 failed; 0 ignored; 0 measured; 21815 filtered out; finished in 0.06s"
+    ]
+  },
+  "last-stack2": {
+    "sha256": "eeb02a271a2682f51218afee51d9b7c6242e048100e0e70077c40fd736f483de",
+    "summaries": [
+      "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 21856 filtered out; finished in 0.12s"
+    ]
+  },
+  "last-stack3": {
+    "sha256": "bcd7d1f4a860e97aefb97ef00b8a2dd105808621147901a6ea343122ebb1ef72",
+    "summaries": [
+      "test result: ok. 77 passed; 0 failed; 0 ignored; 0 measured; 21780 filtered out; finished in 57.24s"
+    ]
+  },
+  "last-stack4": {
+    "sha256": "da7c4ac46af9bdd4a690c8073abbfa1449cefb6b350d4bb3a02731acba32912b",
+    "summaries": [
+      "test result: ok. 20 passed; 0 failed; 1 ignored; 0 measured; 21836 filtered out; finished in 0.28s"
+    ]
+  },
+  "last-stack5": {
+    "sha256": "46291ef87bd85d3403a9424d47036ca8db47f64bf339d20f37fee0a08fca9e98",
+    "summaries": [
+      "test result: ok. 307 passed; 0 failed; 0 ignored; 0 measured; 21550 filtered out; finished in 26.05s"
+    ]
+  },
+  "last-stack6": {
+    "sha256": "6eaa0329dadcd1cad2aac88b1a47f4441312a97a1893d58c1373a4811c2e39b1",
+    "summaries": [
+      "test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 21839 filtered out; finished in 0.20s"
+    ]
+  },
+  "last-stack7": {
+    "sha256": "bc8bada04517309407ceb45905f3ec386c2449777ed0d1d203aa6acafbe2adbc",
+    "summaries": [
+      "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 21856 filtered out; finished in 0.02s"
+    ]
+  },
+  "last-stack8": {
+    "sha256": "a4f67c178b85a9d5480dcd44280d5bd5eaee01513e792f3e71e5b5bd8f1b109b",
+    "summaries": [
+      "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 21856 filtered out; finished in 0.01s"
+    ]
+  },
+  "fixed-oauth-handlers": [
+    {
+      "name": "fixed-oauth-handlers-1.log",
+      "sha256": "ad9c79b2b3fceb5355a8f059e5db939b36db6fa54522df24758f7d1ae2a0884e",
+      "summary": "test result: FAILED. 87 passed; 2 failed; 0 ignored; 0 measured; 21768 filtered out; finished in 0.67s",
+      "failed": [
+        "gateway::handlers::oauth::tests::renewed_vault_token_keeps_live_exact_binding_retryable_but_cannot_revive_logout",
+        "gateway::handlers::providers::handlers::default_promotion_tests::waiting_renewal_observes_promotion_before_installing_new_bearer"
+      ]
+    },
+    {
+      "name": "fixed-oauth-handlers-2.log",
+      "sha256": "105cfb79f53b394e64ddaeb1fd430b24ab572655fb522de9b2b3f3748fe0e53b",
+      "summary": "test result: FAILED. 88 passed; 1 failed; 0 ignored; 0 measured; 21768 filtered out; finished in 0.53s",
+      "failed": [
+        "gateway::handlers::providers::handlers::default_promotion_tests::waiting_renewal_observes_promotion_before_installing_new_bearer"
+      ]
+    },
+    {
+      "name": "fixed-oauth-handlers-3.log",
+      "sha256": "28d83a2fec5c9b34544ea80ea6724d4bc78ec31dcf787533cecd7fcdef9bc0ba",
+      "summary": "test result: FAILED. 87 passed; 2 failed; 0 ignored; 0 measured; 21768 filtered out; finished in 0.58s",
+      "failed": [
+        "gateway::handlers::oauth::tests::renewed_vault_token_keeps_live_exact_binding_retryable_but_cannot_revive_logout",
+        "gateway::handlers::providers::handlers::default_promotion_tests::waiting_renewal_observes_promotion_before_installing_new_bearer"
+      ]
+    },
+    {
+      "name": "fixed-oauth-handlers-4.log",
+      "sha256": "57c4729b131b9077c7dbd6f94070214a465bfda58e42af6d3ea9dc5737501f47",
+      "summary": "test result: FAILED. 88 passed; 1 failed; 0 ignored; 0 measured; 21768 filtered out; finished in 0.58s",
+      "failed": [
+        "gateway::handlers::providers::handlers::default_promotion_tests::waiting_renewal_observes_promotion_before_installing_new_bearer"
+      ]
+    },
+    {
+      "name": "fixed-oauth-handlers-5.log",
+      "sha256": "3114d47f1bbde2632789881c50482168a63f70bdf92a5bf29a70edc2cfc53eeb",
+      "summary": "test result: FAILED. 87 passed; 2 failed; 0 ignored; 0 measured; 21768 filtered out; finished in 0.59s",
+      "failed": [
+        "gateway::handlers::providers::handlers::default_promotion_tests::waiting_renewal_observes_promotion_before_installing_new_bearer",
+        "gateway::handlers::oauth::tests::renewed_vault_token_keeps_live_exact_binding_retryable_but_cannot_revive_logout"
+      ]
+    },
+    {
+      "name": "fixed-oauth-handlers-6.log",
+      "sha256": "569b44e6a1ea40f180e15e2bcd6b9096e916dab7490ae4b1dc8b5f1eaa8791a0",
+      "summary": "test result: FAILED. 87 passed; 2 failed; 0 ignored; 0 measured; 21768 filtered out; finished in 0.71s",
+      "failed": [
+        "gateway::handlers::oauth::tests::renewed_vault_token_keeps_live_exact_binding_retryable_but_cannot_revive_logout",
+        "gateway::handlers::providers::handlers::default_promotion_tests::waiting_renewal_observes_promotion_before_installing_new_bearer"
+      ]
+    }
+  ],
+  "last-oauth-handlers": [
+    {
+      "name": "last-oauth-handlers-1.log",
+      "sha256": "2ff9508aac1442ac42c50c536b1f568e315632f23870ac0506208f8b6f5e9178",
+      "summary": "test result: ok. 89 passed; 0 failed; 0 ignored; 0 measured; 21768 filtered out; finished in 0.73s",
+      "failed": []
+    },
+    {
+      "name": "last-oauth-handlers-2.log",
+      "sha256": "9385926cb11684280e203178feb6991ff84b71bd182a6440b42bb416015f87d5",
+      "summary": "test result: ok. 89 passed; 0 failed; 0 ignored; 0 measured; 21768 filtered out; finished in 0.72s",
+      "failed": []
+    },
+    {
+      "name": "last-oauth-handlers-3.log",
+      "sha256": "2e88a843e04856fcc7c0e6bfe2eaabb433a140de4e5d5f092164826eef1b7005",
+      "summary": "test result: ok. 89 passed; 0 failed; 0 ignored; 0 measured; 21768 filtered out; finished in 0.76s",
+      "failed": []
+    },
+    {
+      "name": "last-oauth-handlers-4.log",
+      "sha256": "a76cc4513e9434c23bfa7cfe25b4fd4f3b36cea97f0abe003cb29d24835151bb",
+      "summary": "test result: ok. 89 passed; 0 failed; 0 ignored; 0 measured; 21768 filtered out; finished in 0.69s",
+      "failed": []
+    },
+    {
+      "name": "last-oauth-handlers-5.log",
+      "sha256": "2b1adc2707fd4bb4783e605973ed16e3b7aa2dc7a2e08eb91c52b406444f0fc1",
+      "summary": "test result: ok. 89 passed; 0 failed; 0 ignored; 0 measured; 21768 filtered out; finished in 0.98s",
+      "failed": []
+    },
+    {
+      "name": "last-oauth-handlers-6.log",
+      "sha256": "db6750fd050898c705f4ff3326e7a7bc7c1d1009790b2e52a84aea7bc5d5e241",
+      "summary": "test result: ok. 89 passed; 0 failed; 0 ignored; 0 measured; 21768 filtered out; finished in 0.76s",
+      "failed": []
+    }
+  ],
+  "last-fixtures": [
+    {
+      "name": "last-fixtures-1.log",
+      "sha256": "d48c8dfee7822b01b2dda55aa0ecef644fe5754a18b6d43ee019a9bf6164ae83",
+      "summary": "test result: ok. 36 passed; 0 failed; 0 ignored; 0 measured; 21821 filtered out; finished in 0.97s",
+      "failed": []
+    },
+    {
+      "name": "last-fixtures-10.log",
+      "sha256": "f394aeef825fb21388bc74588a8f6721f927b7990320b145bae10f5ec50deb15",
+      "summary": "test result: ok. 36 passed; 0 failed; 0 ignored; 0 measured; 21821 filtered out; finished in 0.70s",
+      "failed": []
+    },
+    {
+      "name": "last-fixtures-11.log",
+      "sha256": "83248674f83d462becc8c16a65e007836e0d8ba0bff56a60c1fb1695026d00fe",
+      "summary": "test result: ok. 36 passed; 0 failed; 0 ignored; 0 measured; 21821 filtered out; finished in 0.74s",
+      "failed": []
+    },
+    {
+      "name": "last-fixtures-12.log",
+      "sha256": "b884f7ecbe170ebe45d95c3435a949f9c548ffdd7e58b8f12ed31f29c9c56fd9",
+      "summary": "test result: ok. 36 passed; 0 failed; 0 ignored; 0 measured; 21821 filtered out; finished in 0.65s",
+      "failed": []
+    },
+    {
+      "name": "last-fixtures-2.log",
+      "sha256": "ebfe0b643b8478a0bcc8b97c96d57676e3f87b15267278a13678d8a10a637119",
+      "summary": "test result: ok. 36 passed; 0 failed; 0 ignored; 0 measured; 21821 filtered out; finished in 0.91s",
+      "failed": []
+    },
+    {
+      "name": "last-fixtures-3.log",
+      "sha256": "3a71100377e0ae392f33d7ec7afc4a13726f8ad0e4ca375475a7b90ce049a3b6",
+      "summary": "test result: ok. 36 passed; 0 failed; 0 ignored; 0 measured; 21821 filtered out; finished in 0.79s",
+      "failed": []
+    },
+    {
+      "name": "last-fixtures-4.log",
+      "sha256": "e65cf6719cacddf97596f8364bd39512dceb4fdad13b3dcd91adb6dba3f8e1f2",
+      "summary": "test result: ok. 36 passed; 0 failed; 0 ignored; 0 measured; 21821 filtered out; finished in 0.71s",
+      "failed": []
+    },
+    {
+      "name": "last-fixtures-5.log",
+      "sha256": "7820aef82870eed3e20da6e62eb68ea90cab3359a49b0249f2d401249037a2ae",
+      "summary": "test result: ok. 36 passed; 0 failed; 0 ignored; 0 measured; 21821 filtered out; finished in 0.62s",
+      "failed": []
+    },
+    {
+      "name": "last-fixtures-6.log",
+      "sha256": "8387e91ce9d061aba0573fd9e8ffff04fc136aab5541d5371944ffa3dd90df94",
+      "summary": "test result: ok. 36 passed; 0 failed; 0 ignored; 0 measured; 21821 filtered out; finished in 0.61s",
+      "failed": []
+    },
+    {
+      "name": "last-fixtures-7.log",
+      "sha256": "6b6d814b6dcbcf2fedeba7ddf77590e213a0eb35a4282343def25f0dd1c6d98f",
+      "summary": "test result: ok. 36 passed; 0 failed; 0 ignored; 0 measured; 21821 filtered out; finished in 0.68s",
+      "failed": []
+    },
+    {
+      "name": "last-fixtures-8.log",
+      "sha256": "253b03bb27f4e054b18672670fe4ec9dbd534483f1cdcb348cfd2f82e7a51381",
+      "summary": "test result: ok. 36 passed; 0 failed; 0 ignored; 0 measured; 21821 filtered out; finished in 0.61s",
+      "failed": []
+    },
+    {
+      "name": "last-fixtures-9.log",
+      "sha256": "150c61692319a75c21bb247546f0fd816d7d63b89aca89ca633f40d5c26565cc",
+      "summary": "test result: ok. 36 passed; 0 failed; 0 ignored; 0 measured; 21821 filtered out; finished in 0.68s",
+      "failed": []
+    }
+  ],
+  "last-oauth-alone": [
+    {
+      "name": "last-oauth-alone-1.log",
+      "sha256": "f00509fa7f7a07971caada6fcdff4d285b5c228146c0dbda60ddc3fbcc763d30",
+      "summary": "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 21856 filtered out; finished in 0.34s",
+      "failed": []
+    },
+    {
+      "name": "last-oauth-alone-2.log",
+      "sha256": "f00509fa7f7a07971caada6fcdff4d285b5c228146c0dbda60ddc3fbcc763d30",
+      "summary": "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 21856 filtered out; finished in 0.34s",
+      "failed": []
+    },
+    {
+      "name": "last-oauth-alone-3.log",
+      "sha256": "a6600f1c67c7424f18477bd8f541e207d4a6e377b2ba36b93404074baf96548b",
+      "summary": "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 21856 filtered out; finished in 0.31s",
+      "failed": []
+    },
+    {
+      "name": "last-oauth-alone-4.log",
+      "sha256": "ad8a7e7805b779122367980d27b4475940aa42708e41250f62f3de2bbc52951c",
+      "summary": "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 21856 filtered out; finished in 0.30s",
+      "failed": []
+    },
+    {
+      "name": "last-oauth-alone-5.log",
+      "sha256": "387c961534a155eee0ab8b0b166ed0507b2994ff924b3a490c8b38798a8e34f0",
+      "summary": "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 21856 filtered out; finished in 0.26s",
+      "failed": []
+    },
+    {
+      "name": "last-oauth-alone-6.log",
+      "sha256": "78674a00abf383e120a8318121593947187f382f32d53398a11f6e77958b0f57",
+      "summary": "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 21856 filtered out; finished in 0.32s",
+      "failed": []
+    }
+  ],
+  "warn-last": [
+    {
+      "name": "warn-last-1.log",
+      "sha256": "9e5e8958d20650cf06cc2b482f98480ee26ea160688f8a5046e7a58148861c9d",
+      "summary": "test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 21851 filtered out; finished in 0.14s",
+      "failed": []
+    },
+    {
+      "name": "warn-last-10.log",
+      "sha256": "96061b6391229171eeb16733cc85c516529261f627f93398fa4ef87dd9998855",
+      "summary": "test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 21851 filtered out; finished in 0.08s",
+      "failed": []
+    },
+    {
+      "name": "warn-last-11.log",
+      "sha256": "1c36b05cc23a5bfb2551657203ce633d7130c2200ada2049fc0f74f95760d2b4",
+      "summary": "test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 21851 filtered out; finished in 0.08s",
+      "failed": []
+    },
+    {
+      "name": "warn-last-12.log",
+      "sha256": "552b47456d2f1df6022f282943c0632b98503b1dd22e788e74354c416c8e2fd4",
+      "summary": "test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 21851 filtered out; finished in 0.08s",
+      "failed": []
+    },
+    {
+      "name": "warn-last-13.log",
+      "sha256": "cb53049a2492f92e709ae0f46561068bf70de657835bba7077fe521c634e4002",
+      "summary": "test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 21851 filtered out; finished in 0.09s",
+      "failed": []
+    },
+    {
+      "name": "warn-last-14.log",
+      "sha256": "54ec8004f94e3ff8cbf732644c1c3c560ab9f657e051b0fab38e7adf4323d958",
+      "summary": "test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 21851 filtered out; finished in 0.08s",
+      "failed": []
+    },
+    {
+      "name": "warn-last-15.log",
+      "sha256": "2fbce6c1d96270af2e6064dc0d2411376d1bb9f3e69545c08e7999b580adbc2a",
+      "summary": "test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 21851 filtered out; finished in 0.08s",
+      "failed": []
+    },
+    {
+      "name": "warn-last-16.log",
+      "sha256": "58ef641b990073a02262f85489773785dd21d569d0be901a7fb64cec99192d68",
+      "summary": "test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 21851 filtered out; finished in 0.10s",
+      "failed": []
+    },
+    {
+      "name": "warn-last-17.log",
+      "sha256": "1c36b05cc23a5bfb2551657203ce633d7130c2200ada2049fc0f74f95760d2b4",
+      "summary": "test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 21851 filtered out; finished in 0.08s",
+      "failed": []
+    },
+    {
+      "name": "warn-last-18.log",
+      "sha256": "1c36b05cc23a5bfb2551657203ce633d7130c2200ada2049fc0f74f95760d2b4",
+      "summary": "test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 21851 filtered out; finished in 0.08s",
+      "failed": []
+    },
+    {
+      "name": "warn-last-19.log",
+      "sha256": "2fbce6c1d96270af2e6064dc0d2411376d1bb9f3e69545c08e7999b580adbc2a",
+      "summary": "test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 21851 filtered out; finished in 0.08s",
+      "failed": []
+    },
+    {
+      "name": "warn-last-2.log",
+      "sha256": "f869edb58b9ae27009cc8a8bd91aadb435a3d3887d543a0f8dc0e7dbb7d2c71f",
+      "summary": "test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 21851 filtered out; finished in 0.09s",
+      "failed": []
+    },
+    {
+      "name": "warn-last-20.log",
+      "sha256": "54ec8004f94e3ff8cbf732644c1c3c560ab9f657e051b0fab38e7adf4323d958",
+      "summary": "test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 21851 filtered out; finished in 0.08s",
+      "failed": []
+    },
+    {
+      "name": "warn-last-21.log",
+      "sha256": "63234c7349c5ddcc1f218ee9c78af68b410ae1224fcd185f365ab791b14b1076",
+      "summary": "test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 21851 filtered out; finished in 0.09s",
+      "failed": []
+    },
+    {
+      "name": "warn-last-22.log",
+      "sha256": "07852d9b9eb936c87d8537d6416107e74c3d6d2a788609708c536e86e5939659",
+      "summary": "test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 21851 filtered out; finished in 0.09s",
+      "failed": []
+    },
+    {
+      "name": "warn-last-23.log",
+      "sha256": "d83bda601f779ab354a000534c313e8a61fc761d735b74afb5848ea820b514f3",
+      "summary": "test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 21851 filtered out; finished in 0.09s",
+      "failed": []
+    },
+    {
+      "name": "warn-last-24.log",
+      "sha256": "bc06e1fc208c852309bf40469cc616ea04d86ad580776b61cb7f72a95587b58a",
+      "summary": "test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 21851 filtered out; finished in 0.10s",
+      "failed": []
+    },
+    {
+      "name": "warn-last-25.log",
+      "sha256": "d18b5621b3a24507c12dc9cc3635c8977db52014fc0b2633f9b82734fc8de3bc",
+      "summary": "test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 21851 filtered out; finished in 0.08s",
+      "failed": []
+    },
+    {
+      "name": "warn-last-26.log",
+      "sha256": "2fbce6c1d96270af2e6064dc0d2411376d1bb9f3e69545c08e7999b580adbc2a",
+      "summary": "test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 21851 filtered out; finished in 0.08s",
+      "failed": []
+    },
+    {
+      "name": "warn-last-27.log",
+      "sha256": "8cc75322b1f5abd5cfaa4ccd03e29feadee466598c18f7a1e1995917075ef158",
+      "summary": "test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 21851 filtered out; finished in 0.08s",
+      "failed": []
+    },
+    {
+      "name": "warn-last-28.log",
+      "sha256": "9d126edc881ceafc5833a3dc3b870eec4cb57dd1b74c650dceb02f40dfc639ba",
+      "summary": "test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 21851 filtered out; finished in 0.09s",
+      "failed": []
+    },
+    {
+      "name": "warn-last-29.log",
+      "sha256": "d83bda601f779ab354a000534c313e8a61fc761d735b74afb5848ea820b514f3",
+      "summary": "test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 21851 filtered out; finished in 0.09s",
+      "failed": []
+    },
+    {
+      "name": "warn-last-3.log",
+      "sha256": "206a1e5aa2ce8f82c3dc25e3e83a61dee772158871390061843a16d84ac03f0c",
+      "summary": "test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 21851 filtered out; finished in 0.08s",
+      "failed": []
+    },
+    {
+      "name": "warn-last-30.log",
+      "sha256": "3f592c7535cee317ec2ab54f6365e2c0ef7c4665751860ce84d688d569d8ce7a",
+      "summary": "test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 21851 filtered out; finished in 0.08s",
+      "failed": []
+    },
+    {
+      "name": "warn-last-31.log",
+      "sha256": "f19db8e78ed52ad36a9ee933c62106fb612804e9dc02ac8d0b5208c1157b8b61",
+      "summary": "test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 21851 filtered out; finished in 0.07s",
+      "failed": []
+    },
+    {
+      "name": "warn-last-32.log",
+      "sha256": "ec33bc7c04011ea35b9993f5f4daa3de17acd16076bd971ba62bb7d20ea5c9d4",
+      "summary": "test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 21851 filtered out; finished in 0.07s",
+      "failed": []
+    },
+    {
+      "name": "warn-last-4.log",
+      "sha256": "d065a337e2f84aee989d3905b7c095bc4893ae0c444c72ffd75f881a1f833e90",
+      "summary": "test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 21851 filtered out; finished in 0.07s",
+      "failed": []
+    },
+    {
+      "name": "warn-last-5.log",
+      "sha256": "bca8a820e5a22b66ada83be82de071da92b20e0dbdaa30219463c844143cc10e",
+      "summary": "test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 21851 filtered out; finished in 0.07s",
+      "failed": []
+    },
+    {
+      "name": "warn-last-6.log",
+      "sha256": "bc06e1fc208c852309bf40469cc616ea04d86ad580776b61cb7f72a95587b58a",
+      "summary": "test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 21851 filtered out; finished in 0.10s",
+      "failed": []
+    },
+    {
+      "name": "warn-last-7.log",
+      "sha256": "17563b193f84c2f15c3d9f7e048b761912588e3718a4963b64af49e891002d8a",
+      "summary": "test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 21851 filtered out; finished in 0.08s",
+      "failed": []
+    },
+    {
+      "name": "warn-last-8.log",
+      "sha256": "1c36b05cc23a5bfb2551657203ce633d7130c2200ada2049fc0f74f95760d2b4",
+      "summary": "test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 21851 filtered out; finished in 0.08s",
+      "failed": []
+    },
+    {
+      "name": "warn-last-9.log",
+      "sha256": "1af5d71ff5210784a1ec89c9a6c9f81d81e557449ed06cc7b0188a7aaafdbafc",
+      "summary": "test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 21851 filtered out; finished in 0.07s",
+      "failed": []
+    }
+  ],
+  "native.status": {
+    "sha256": "6f1555f6b971f3a3182fb257c030ad6f834187e7441ff45c88d34a07f24b762a",
+    "records": [
+      "chromium (Chrome/158.0.8127.109): snapshot before=['first', 'frame', 'hidden', 'host', 'light', 'second'] after=['fallback', 'first', 'frame', 'hidden', 'host', 'shadow']",
+      "chromium: DOM.describeNode still describes detached node directly",
+      "chromium: document subtree contains light=True, frame=True, detached=False",
+      "chromium: retained node inside template content remains excluded",
+      "chromium: native read preserved page state [0, 'original'], getter control [1, 'getter ran'], DOM events=[]",
+      "obscura (Chrome/145.0.0.0): snapshot before=['first', 'hidden', 'host', 'light', 'second'] after=['first', 'hidden', 'host', 'light']",
+      "obscura: tail missing from capped snapshot, 3 subtree calls found tail=20594; detached=False",
+      "obscura: native read preserved page state [0, 'original'], getter control [1, 'getter ran'], DOM events=[]",
+      "NATIVE-PASS"
+    ]
+  },
+  "fill-new.log": {
+    "sha256": "54f0353a18106442ee30c35d89424ad5c7ea097fa0de89870c66c9bba47a9023",
+    "records": [
+      "Detached second input: ['initial', []]",
+      "Live inputs: ['ALPHA', 'BETA'] 2"
+    ]
+  },
+  "voice-new.log": {
+    "sha256": "16923fc4b9e73e1fd0b19ba736cd26520ff61c82cc4df58d164f4a012243a07d",
+    "records": [
+      "URL mismatch: False draft requests: 0",
+      "Type mismatch: False saved requests: 0",
+      "Alias verified: True saved requests: 1"
+    ]
+  },
+  "server.status": {
+    "sha256": "c7c637478acf806e3b1ace814c4928c3ff71a0b85554a1317a867f886468a2d8",
+    "records": [
+      {
+        "unbound": "denied",
+        "conflicting_targets": "denied",
+        "missing_endpoint": "failed_before_send",
+        "bound": "deleted",
+        "lost_reply": "committed_once_and_reported_unknown"
+      }
+    ]
+  },
+  "authorization.log": {
+    "sha256": "116434428c55bb548d9eff9932af146521f9bae2ea99891530650c5eac42c752",
+    "records": [
+      {
+        "check": "fixture_ready",
+        "paired_owner": true,
+        "sibling_open": true
+      },
+      {
+        "check": "publication",
+        "provider_generation": 1,
+        "redaction": "safe",
+        "revision": 2
+      },
+      {
+        "check": "overlap",
+        "connection_epoch": 1,
+        "control_binary": 0,
+        "control_ws_generation": 1,
+        "permissions": [
+          "human_input"
+        ],
+        "sequence": [
+          3,
+          4,
+          5
+        ],
+        "source_ws_generation": 1,
+        "stream_epoch": 0
+      },
+      {
+        "check": "overlap",
+        "connection_epoch": 1,
+        "control_binary": 0,
+        "control_ws_generation": 1,
+        "permissions": [
+          "navigate"
+        ],
+        "sequence": [
+          6,
+          7,
+          8
+        ],
+        "source_ws_generation": 1,
+        "stream_epoch": 0
+      },
+      {
+        "check": "overlap",
+        "connection_epoch": 1,
+        "control_binary": 0,
+        "control_ws_generation": 1,
+        "permissions": [
+          "human_input",
+          "navigate"
+        ],
+        "sequence": [
+          9,
+          10,
+          11
+        ],
+        "source_ws_generation": 1,
+        "stream_epoch": 0
+      },
+      {
+        "acknowledged": true,
+        "check": "revoke",
+        "credentials_denied": true,
+        "stream_ended": true
+      },
+      {
+        "agent_error": "HumanHasControl",
+        "attach_epoch": 3,
+        "check": "take",
+        "control_epoch": 4,
+        "page_unchanged": true
+      },
+      {
+        "agent_retry": true,
+        "check": "disconnect_handback",
+        "mutation": 1
+      },
+      {
+        "check": "navigation",
+        "demoted_revision": 3,
+        "new_connection_epoch": 1,
+        "new_first_sequence": 1,
+        "new_last_sequence": 3,
+        "new_stream_epoch": 2,
+        "new_ws_generation": 1,
+        "old_connection_epoch": 1,
+        "old_credentials_denied": true,
+        "old_first_sequence": 1,
+        "old_last_sequence": 5,
+        "old_stream_ended": true,
+        "old_stream_epoch": 1,
+        "old_ws_generation": 1,
+        "tool_to_close_ms": 20.972
+      },
+      {
+        "check": "target_destroyed",
+        "ipc_evaluate_error": null,
+        "lifecycle": "target_closed",
+        "sibling_mutation": 1,
+        "switch_error": "TabNotFound"
+      },
+      {
+        "check": "internal_epochs",
+        "verified": false
+      },
+      {
+        "check": "authorization_passed"
+      }
+    ]
+  }
+}

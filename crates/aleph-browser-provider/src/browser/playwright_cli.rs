@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{Output, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -46,12 +46,23 @@ pub(crate) struct PageMeta {
     pub snapshot_file: Option<PathBuf>,
 }
 
+#[cfg(all(test, unix))]
+type CliOutputFixture = dyn Fn(&str, &[&str], Duration) -> (Output, u64) + Send + Sync;
+
+enum CliProcess {
+    Native(PathBuf),
+    #[cfg(all(test, unix))]
+    Fixture(Arc<CliOutputFixture>),
+}
+
 /// Lazily resolves + caches the `playwright-cli` binary path, then serializes
 /// concurrent invocations per session key.
 pub struct PlaywrightCliDriver {
     binary_path: RwLock<Option<PathBuf>>,
     config: PlaywrightCliConfig,
     runtime: BrowserRuntimeConfig,
+    #[cfg(all(test, unix))]
+    output_fixture: Option<Arc<CliOutputFixture>>,
     per_session_locks: RwLock<HashMap<String, Arc<Mutex<()>>>>,
     binary_resolve_lock: tokio::sync::Mutex<()>,
     /// The Chromium this driver launched, per session key.
@@ -74,10 +85,42 @@ impl PlaywrightCliDriver {
             binary_path: RwLock::new(None),
             config,
             runtime,
+            #[cfg(all(test, unix))]
+            output_fixture: None,
             per_session_locks: RwLock::new(HashMap::new()),
             binary_resolve_lock: tokio::sync::Mutex::new(()),
             chromium: crate::sync_primitives::Mutex::new(HashMap::new()),
         }
+    }
+
+    #[cfg(all(test, unix))]
+    pub(crate) fn with_output_fixture(
+        fixture: impl Fn(&str, &[&str], Duration) -> (Output, u64) + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            output_fixture: Some(Arc::new(fixture)),
+            ..Self::new(
+                PlaywrightCliConfig::default(),
+                BrowserRuntimeConfig::default(),
+            )
+        }
+    }
+
+    async fn resolve_process(&self) -> Result<CliProcess, BrowserError> {
+        #[cfg(all(test, unix))]
+        if let Some(fixture) = &self.output_fixture {
+            return Ok(CliProcess::Fixture(fixture.clone()));
+        }
+
+        // The CLI starts its session daemon in a new process group. macOS
+        // supervision can reap only descendants that stay in its group.
+        if cfg!(target_os = "macos") {
+            return Err(BrowserError::LaunchFailed {
+                stage: "provider-containment",
+                detail: "managed Playwright sessions require detached process containment; use the CDP driver on macOS".into(),
+            });
+        }
+        self.resolve_binary().await.map(CliProcess::Native)
     }
 
     /// Resolve (or re-resolve) the CLI binary path. Caches on success.
@@ -173,15 +216,7 @@ impl PlaywrightCliDriver {
         args: &[&str],
         timeout: Duration,
     ) -> Result<CliOutput, BrowserError> {
-        // The CLI starts its session daemon in a new process group. macOS
-        // supervision can reap only descendants that stay in its group.
-        if cfg!(target_os = "macos") {
-            return Err(BrowserError::LaunchFailed {
-                stage: "provider-containment",
-                detail: "managed Playwright sessions require detached process containment; use the CDP driver on macOS".into(),
-            });
-        }
-        let bin = self.resolve_binary().await?;
+        let process = self.resolve_process().await?;
         let lock = self.session_lock(session_key);
         let _guard = lock.lock().await;
 
@@ -194,11 +229,11 @@ impl PlaywrightCliDriver {
         if self.chromium_died(session_key) {
             if let Some(launch) = policy.launch() {
                 tracing::info!(session = %session_key, "chromium exited; relaunching before the verb");
-                self.attach_session(&bin, session_key, launch).await?;
+                self.attach_session(&process, session_key, launch).await?;
             }
         }
 
-        let first = self.spawn(&bin, session_key, args, timeout).await;
+        let first = self.spawn(&process, session_key, args, timeout).await;
         let Err(err) = first else {
             return first;
         };
@@ -224,13 +259,13 @@ impl PlaywrightCliDriver {
             // — falls through to the refusal unchanged.
             if matches!(err, BrowserError::NoSession(_)) && self.chromium_alive(session_key) {
                 if let Some(endpoint) = self.endpoint(session_key) {
-                    self.reattach_to_owned_chromium(&bin, session_key, &endpoint)
+                    self.reattach_to_owned_chromium(&process, session_key, &endpoint)
                         .await?;
                     // One retry only, same discipline as the `OpenIfNeeded`
                     // arm below: if the verb still fails after a successful
                     // re-attach, that is a real failure and must surface
                     // rather than loop.
-                    return self.spawn(&bin, session_key, args, timeout).await;
+                    return self.spawn(&process, session_key, args, timeout).await;
                 }
             }
             return Err(err);
@@ -244,10 +279,10 @@ impl PlaywrightCliDriver {
         // round's costume. `ensure_chromium` already decides correctly and is
         // the ONLY place that decides: it re-uses a live child's endpoint, and
         // removes-and-kills a dead one before respawning.
-        self.attach_session(&bin, session_key, launch).await?;
+        self.attach_session(&process, session_key, launch).await?;
         // One retry only. If the verb still fails after a successful attach,
         // that is a real failure and must surface rather than loop.
-        self.spawn(&bin, session_key, args, timeout).await
+        self.spawn(&process, session_key, args, timeout).await
     }
 
     /// Give this session a browser: make sure Aleph's Chromium for the profile
@@ -265,15 +300,15 @@ impl PlaywrightCliDriver {
     /// unreachable endpoint surfaces instead of looping.
     async fn attach_session(
         &self,
-        bin: &Path,
+        process: &CliProcess,
         session_key: &str,
         launch: &SessionLaunch,
     ) -> Result<(), BrowserError> {
-        match self.attach_once(bin, session_key, launch).await {
+        match self.attach_once(process, session_key, launch).await {
             Err(BrowserError::AttachFailed(detail)) => {
                 tracing::warn!(session = %session_key, %detail, "attach refused; relaunching chromium");
                 self.forget_chromium(session_key);
-                self.attach_once(bin, session_key, launch).await
+                self.attach_once(process, session_key, launch).await
             }
             other => other,
         }
@@ -281,11 +316,11 @@ impl PlaywrightCliDriver {
 
     async fn attach_once(
         &self,
-        bin: &Path,
+        process: &CliProcess,
         session_key: &str,
         launch: &SessionLaunch,
     ) -> Result<(), BrowserError> {
-        let endpoint = self.ensure_chromium(bin, session_key, launch).await?;
+        let endpoint = self.ensure_chromium(process, session_key, launch).await?;
         let config_path = write_launch_config(session_key).await?;
         let argv = attach_argv(&endpoint, &config_path);
         let args: Vec<&str> = argv.iter().map(String::as_str).collect();
@@ -293,7 +328,7 @@ impl PlaywrightCliDriver {
         // budget. Same reasoning, and the same number, the `open` path used.
         let timeout =
             Duration::from_secs(self.config.nav_timeout_secs.max(SESSION_START_TIMEOUT_SECS));
-        self.spawn(bin, session_key, &args, timeout).await?;
+        self.spawn(process, session_key, &args, timeout).await?;
         tracing::info!(
             session = %session_key,
             endpoint = %endpoint.http_url,
@@ -315,7 +350,7 @@ impl PlaywrightCliDriver {
     /// single caller's narrower need.
     async fn reattach_to_owned_chromium(
         &self,
-        bin: &Path,
+        process: &CliProcess,
         session_key: &str,
         endpoint: &CdpEndpoint,
     ) -> Result<(), BrowserError> {
@@ -326,7 +361,7 @@ impl PlaywrightCliDriver {
         // must not borrow the navigation timeout.
         let timeout =
             Duration::from_secs(self.config.nav_timeout_secs.max(SESSION_START_TIMEOUT_SECS));
-        self.spawn(bin, session_key, &args, timeout).await?;
+        self.spawn(process, session_key, &args, timeout).await?;
         tracing::info!(
             session = %session_key,
             endpoint = %endpoint.http_url,
@@ -342,12 +377,11 @@ impl PlaywrightCliDriver {
     /// lock from [`Self::run`]. The `chromium` mutex is taken twice, briefly,
     /// and never across the `await`s in between.
     ///
-    /// `bin` is passed in rather than re-resolved: `run` already resolved it
-    /// three lines up, and a second call site for the same fact is how two
-    /// answers get created even when both are cached.
+    /// The native process carries the CLI path resolved by `run` for Chromium
+    /// discovery. An output fixture can only reuse an already-owned child.
     async fn ensure_chromium(
         &self,
-        bin: &Path,
+        process: &CliProcess,
         session_key: &str,
         launch: &SessionLaunch,
     ) -> Result<CdpEndpoint, BrowserError> {
@@ -372,6 +406,16 @@ impl PlaywrightCliDriver {
             }
         }
 
+        let bin = match process {
+            CliProcess::Native(bin) => bin,
+            #[cfg(all(test, unix))]
+            CliProcess::Fixture(_) => {
+                return Err(BrowserError::LaunchFailed {
+                    stage: "test-output-fixture",
+                    detail: "a CLI output fixture cannot launch Chromium".into(),
+                });
+            }
+        };
         let resolved =
             super::chromium_resolve::resolve_binary(&self.runtime, &launch.browser, Some(bin))
                 .await?;
@@ -561,11 +605,54 @@ impl PlaywrightCliDriver {
     /// its output. Assumes the per-session lock is already held.
     async fn spawn(
         &self,
-        bin: &Path,
+        process: &CliProcess,
         session_key: &str,
         args: &[&str],
         timeout: Duration,
     ) -> Result<CliOutput, BrowserError> {
+        let (output, elapsed_ms) = match process {
+            CliProcess::Native(bin) => Self::spawn_native(bin, session_key, args, timeout).await?,
+            #[cfg(all(test, unix))]
+            CliProcess::Fixture(fixture) => fixture(session_key, args, timeout),
+        };
+        let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+        let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+        let exit_code = output.status.code().unwrap_or(-1);
+
+        if !output.status.success() {
+            return Err(classify_failure(
+                &stdout,
+                &stderr,
+                exit_code,
+                session_key,
+                elapsed_ms,
+            ));
+        }
+        // A clean exit status is not a success claim on this CLI — see
+        // [`parse_error_section`]. Routed through the same classifier as a
+        // non-zero exit so "the browser is not open" keeps producing
+        // `NoSession` (and therefore the lazy launch) no matter which channel
+        // the CLI chose to say it on.
+        if let Some(err) = parse_error_section(&stdout) {
+            return Err(classify_failure(
+                &stdout,
+                &err,
+                exit_code,
+                session_key,
+                elapsed_ms,
+            ));
+        }
+
+        let page_meta = parse_page_meta(&stdout);
+        Ok(CliOutput { stdout, page_meta })
+    }
+
+    async fn spawn_native(
+        bin: &Path,
+        session_key: &str,
+        args: &[&str],
+        timeout: Duration,
+    ) -> Result<(Output, u64), BrowserError> {
         let session_flag = format!("-s={session_key}");
         let mut cmd = Command::new(bin);
         cmd.arg(&session_flag)
@@ -607,42 +694,61 @@ impl PlaywrightCliDriver {
         // before the ceiling (its own internal action/nav timeout), and a
         // classifier that named the ceiling anyway reports a duration nothing
         // in this process measured (see `classify_failure`'s doc).
-        let elapsed_ms = started.elapsed().as_millis() as u64;
-
-        let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-        let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-        let exit_code = output.status.code().unwrap_or(-1);
-
-        if !output.status.success() {
-            return Err(classify_failure(
-                &stdout,
-                &stderr,
-                exit_code,
-                session_key,
-                elapsed_ms,
-            ));
-        }
-        // A clean exit status is not a success claim on this CLI — see
-        // [`parse_error_section`]. Routed through the same classifier as a
-        // non-zero exit so "the browser is not open" keeps producing
-        // `NoSession` (and therefore the lazy launch) no matter which channel
-        // the CLI chose to say it on.
-        if let Some(err) = parse_error_section(&stdout) {
-            return Err(classify_failure(
-                &stdout,
-                &err,
-                exit_code,
-                session_key,
-                elapsed_ms,
-            ));
-        }
-
-        let page_meta = parse_page_meta(&stdout);
-        Ok(CliOutput { stdout, page_meta })
+        Ok((output, started.elapsed().as_millis() as u64))
     }
 
     pub const fn config(&self) -> &PlaywrightCliConfig {
         &self.config
+    }
+}
+
+#[cfg(all(test, unix))]
+pub(crate) fn test_cli_output(
+    exit_code: i32,
+    stdout: &str,
+    stderr: &str,
+    elapsed_ms: u64,
+) -> (Output, u64) {
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::ExitStatus;
+
+    (
+        Output {
+            status: ExitStatus::from_raw(exit_code << 8),
+            stdout: stdout.as_bytes().to_vec(),
+            stderr: stderr.as_bytes().to_vec(),
+        },
+        elapsed_ms,
+    )
+}
+
+#[cfg(all(test, unix))]
+pub(crate) fn write_test_cli(dir: &Path, script: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+
+    let cli = dir.join("fake-playwright-cli");
+    std::fs::write(&cli, script).expect("write fake CLI");
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).expect("chmod fake CLI");
+    cli
+}
+
+#[cfg(all(test, unix))]
+pub(crate) struct TestChromiumCleanup<'a> {
+    driver: &'a PlaywrightCliDriver,
+    session: &'a str,
+}
+
+#[cfg(all(test, unix))]
+impl<'a> TestChromiumCleanup<'a> {
+    pub(crate) fn new(driver: &'a PlaywrightCliDriver, session: &'a str) -> Self {
+        Self { driver, session }
+    }
+}
+
+#[cfg(all(test, unix))]
+impl Drop for TestChromiumCleanup<'_> {
+    fn drop(&mut self) {
+        self.driver.shutdown_chromium(self.session);
     }
 }
 
@@ -1442,74 +1548,26 @@ Call log:
         assert!(!driver.chromium_died("default"));
     }
 
-    /// **The C1 guard.** A `playwright-cli` daemon restart loses the CLI session
-    /// while Aleph's Chromium keeps running, so `NoSession` arrives over a
-    /// perfectly live browser. The relaunch arm used to `forget_chromium` first,
-    /// which kills that browser and every tab in it to recover a CLI session —
-    /// D.9.10's double-`open` in this round's costume, in the one path no test
-    /// could reach. `needs_relaunch`'s own mutation sweep could not catch it:
-    /// that predicate's contract is "a relaunch is needed", and the bug was in
-    /// what the wiring did on the way to the relaunch.
-    ///
-    /// The browser here is a `sleep`, and the CLI is a shell script that refuses
-    /// once and then succeeds — nothing reaches the network or a real browser.
-    /// The runtime config pins a Chromium that does not exist **on purpose**: if
-    /// the child is ever torn down, `ensure_chromium` has to resolve a binary,
-    /// and that pin makes the resulting failure instant and loud instead of a
-    /// real Chrome launch inside a unit test.
-    ///
-    /// **R72:** `driver.run()` below writes a real `--config` file under
-    /// `aleph_home_dir()` (via `attach_once` -> `write_launch_config`), and the
-    /// cleanup at the end resolves the same path again. Neither this test nor
-    /// its C4 sibling used to hold `AlephHomeEnvGuard`, so each read whatever
-    /// home some other test in the binary had installed — and when that
-    /// test's `TempDir` dropped mid-run, the directory vanished underneath
-    /// (`cannot create the browser launch-config dir ... os error 22`, seen on
-    /// a clean tree with no relation to either test's own change).
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_lost_cli_session_does_not_cost_a_live_browser_its_tabs() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let home = tempfile::tempdir().expect("tempdir");
-        let _guard = crate::utils::paths::AlephHomeEnvGuard::acquire_and_set(home.path());
-
-        let session = "aleph-unit-c1-guard";
-        let tmp = tempfile::TempDir::new().expect("tempdir");
-        let marker = tmp.path().join("verb-was-refused-once");
-        let cli = tmp.path().join("fake-playwright-cli");
-
-        // Refuses the first verb the way playwright-cli 0.1.8 does (stdout,
-        // exit 1), answers `attach` with a clean exit, then serves the verb.
-        std::fs::write(
-            &cli,
-            format!(
-                "#!/bin/sh\n\
-                 case \" $* \" in\n\
-                 *\" attach \"*) exit 0 ;;\n\
-                 esac\n\
-                 if [ -e {marker:?} ]; then\n\
-                 echo '### Page'\n\
-                 echo '- Page URL: about:blank'\n\
-                 exit 0\n\
-                 fi\n\
-                 : > {marker:?}\n\
-                 echo \"The browser '{session}' is not open, please run open first\"\n\
-                 exit 1\n",
-                marker = marker.to_string_lossy(),
-            ),
-        )
-        .expect("write fake cli");
-        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))
-            .expect("chmod fake cli");
-
-        // The "browser": a process we can observe, that outlives the call.
-        let sleeper = std::process::Command::new("sleep")
-            .arg("30")
-            .spawn()
-            .expect("spawn the stand-in browser");
-        let pid = sleeper.id();
-        let driver = PlaywrightCliDriver::new(
+    #[cfg(all(unix, not(target_os = "macos")))]
+    fn native_reattach_driver(dir: &Path) -> PlaywrightCliDriver {
+        let cli = write_test_cli(
+            dir,
+            r#"#!/bin/sh
+set -e
+dir=${0%/*}
+printf '%s\n' "$@" >> "$dir/cli-calls"
+case "$2" in attach) exit 0 ;; esac
+if [ -e "$dir/verb-was-refused-once" ]; then
+    printf '%s\n' '### Page' '- Page URL: about:blank'
+    exit 0
+fi
+: > "$dir/verb-was-refused-once"
+session=${1#-s=}
+echo "The browser '$session' is not open, please run open first"
+exit 1
+"#,
+        );
+        PlaywrightCliDriver::new(
             PlaywrightCliConfig {
                 binary_path: Some(cli.to_string_lossy().into_owned()),
                 ..PlaywrightCliConfig::default()
@@ -1518,13 +1576,61 @@ Call log:
                 binary_path: Some("/nonexistent/aleph-test-chromium".into()),
                 ..BrowserRuntimeConfig::default()
             },
-        );
+        )
+    }
+
+    #[cfg(unix)]
+    async fn assert_reattaches_to_live_browser(session: &str, policy: LaunchPolicy<'_>) {
+        let home = tempfile::tempdir().expect("tempdir");
+        let _guard = crate::utils::paths::AlephHomeEnvGuard::acquire_and_set(home.path());
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let calls = tmp.path().join("cli-calls");
+        let config =
+            super::super::playwright_launch::config_path_for(session).expect("home resolves");
+        let url = "http://127.0.0.1:1";
+
+        #[cfg(not(target_os = "macos"))]
+        let driver = native_reattach_driver(tmp.path());
+        #[cfg(target_os = "macos")]
+        let driver = {
+            let calls = calls.clone();
+            let first_verb = std::sync::atomic::AtomicBool::new(true);
+            PlaywrightCliDriver::with_output_fixture(move |session, args, timeout| {
+                use std::io::Write;
+
+                let mut log = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&calls)
+                    .expect("open call log");
+                writeln!(log, "-s={session}\n{}", args.join("\n")).expect("record call");
+                if args[0] == "attach" {
+                    assert_eq!(timeout, Duration::from_secs(SESSION_START_TIMEOUT_SECS));
+                    return test_cli_output(0, "", "", 0);
+                }
+                assert_eq!(timeout, Duration::from_secs(10));
+                if first_verb.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                    let message =
+                        format!("The browser '{session}' is not open, please run open first\n");
+                    test_cli_output(1, &message, "", 0)
+                } else {
+                    test_cli_output(0, "### Page\n- Page URL: about:blank\n", "", 0)
+                }
+            })
+        };
+
+        let _cleanup = TestChromiumCleanup::new(&driver, session);
+        let sleeper = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .expect("spawn the stand-in browser");
+        let pid = sleeper.id();
         driver.insert_test_child(
             session,
             ChromiumChild::from_parts(
                 sleeper,
                 CdpEndpoint {
-                    http_url: "http://127.0.0.1:1".into(),
+                    http_url: url.into(),
                     ws_url: "ws://127.0.0.1:1/devtools/browser/x".into(),
                     pid,
                 },
@@ -1533,191 +1639,151 @@ Call log:
             ),
         );
 
-        let launch = SessionLaunch::headless_default();
-        let out = driver
-            .run(
-                session,
-                LaunchPolicy::OpenIfNeeded(&launch),
-                &["tab-list"],
-                Duration::from_secs(10),
-            )
-            .await;
-        assert!(
-            out.is_ok(),
-            "the verb must succeed by re-attaching to the live browser, got {:?}",
-            out.err()
-        );
-
-        // The three facts, in increasing order of how hard they are to fake:
-        // the record survived, the driver still calls it alive, and the OS
-        // still has that pid (`shutdown` kills AND reaps, so a torn-down child
-        // is gone rather than a zombie `kill -0` would still accept).
+        let output = driver
+            .run(session, policy, &["tab-list"], Duration::from_secs(10))
+            .await
+            .expect("the verb must succeed by re-attaching to the live browser");
+        assert_eq!(output.page_meta.expect("page metadata").url, "about:blank");
         assert_eq!(
-            driver.endpoint(session).map(|e| e.pid),
-            Some(pid),
-            "the live browser was torn down and replaced"
+            std::fs::read_to_string(calls).expect("read CLI call log"),
+            format!("-s={session}\ntab-list\n-s={session}\nattach\n--cdp\n{url}\n--config\n{}\n-s={session}\ntab-list\n", config.display()),
         );
+        assert_eq!(driver.endpoint(session).map(|e| e.pid), Some(pid));
         assert!(driver.chromium_alive(session));
-        let still_there = std::process::Command::new("kill")
-            .args(["-0", &pid.to_string()])
-            .status()
-            .expect("kill -0");
-        assert!(still_there.success(), "pid {pid} is gone: it was killed");
-
+        assert!(crate::utils::process_alive::is_process_alive(pid as i32));
         assert_eq!(
             driver.shutdown_all_chromium(),
             1,
             "cleanup killed the child"
         );
-        // `attach_once` writes a real `--config` under the aleph home; this
-        // session key exists only for this test, so take its state with it.
-        let _ = tokio::fs::remove_file(
-            super::super::playwright_launch::config_path_for(session).expect("home resolves"),
-        )
-        .await;
-        let _ = tokio::fs::remove_dir_all(
-            super::super::playwright_launch::output_dir_for(session).expect("home resolves"),
+        assert!(!crate::utils::process_alive::is_process_alive(pid as i32));
+    }
+
+    /// A CLI daemon restart must preserve the already-owned browser and its tabs.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_lost_cli_session_does_not_cost_a_live_browser_its_tabs() {
+        let launch = SessionLaunch::headless_default();
+        assert_reattaches_to_live_browser(
+            "aleph-unit-c1-guard",
+            LaunchPolicy::OpenIfNeeded(&launch),
         )
         .await;
     }
 
-    /// Piece 4: under `LaunchPolicy::Refuse` (27 of 28 subcommands, per the
-    /// root-cause report), a `NoSession` refusal must RE-ATTACH to a Chromium
-    /// Aleph already owns rather than dead-end. Before this fix, every one of
-    /// those 27 subcommands treated "the CLI's own session is gone" as "I
-    /// cannot reach this browser" even when the browser was sitting right
-    /// there in `self.chromium`'s map with its endpoint on record — exactly
-    /// the state a `close` (a DISCONNECT, not a shutdown — measured
-    /// elsewhere in this file) leaves behind.
-    ///
-    /// The browser here is a `sleep`, standing in for a real Chromium the
-    /// same way the sibling test above does, and the assertion that matters
-    /// most is that its pid is UNCHANGED afterward — proving the fix
-    /// re-attached rather than relaunched. Relaunching (or killing) here is
-    /// exactly the shortcut this fix must not take: `Refuse` means "do not
-    /// launch a browser for this call", and re-attaching to one Aleph already
-    /// owns is not that.
-    ///
-    /// **R72:** same reason as the C1 sibling above — `driver.run()` writes a
-    /// real `--config` under `aleph_home_dir()`, and the cleanup at the end
-    /// resolves it again. Without its own `AlephHomeEnvGuard` this reads
-    /// whatever home another test in the binary installed and races that
-    /// test's `TempDir` drop (`cannot write the browser launch config ...
-    /// os error 2`, seen on a clean tree with no relation to either test's
-    /// own change).
+    /// Refuse still permits re-attachment to a live, already-owned browser.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_no_session_refusal_under_refuse_reattaches_to_the_browser_aleph_already_owns() {
-        use std::os::unix::fs::PermissionsExt;
+        assert_reattaches_to_live_browser("aleph-unit-c4-reattach", LaunchPolicy::Refuse).await;
+    }
 
-        let home = tempfile::tempdir().expect("tempdir");
-        let _guard = crate::utils::paths::AlephHomeEnvGuard::acquire_and_set(home.path());
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn refuse_without_a_live_browser_returns_no_session_without_attaching() {
+        let driver = PlaywrightCliDriver::with_output_fixture(|session, args, _| {
+            assert_eq!(session, "no-live-browser");
+            assert_eq!(args, ["tab-list"], "Refuse must never issue attach here");
+            test_cli_output(
+                1,
+                "The browser 'no-live-browser' is not open, please run open first",
+                "",
+                0,
+            )
+        });
 
-        let session = "aleph-unit-c4-reattach";
-        let tmp = tempfile::TempDir::new().expect("tempdir");
-        let marker = tmp.path().join("verb-was-refused-once");
-        let cli = tmp.path().join("fake-playwright-cli");
-
-        // Same shape as the sibling test's fake CLI: refuses the first verb
-        // the way playwright-cli 0.1.8 does (stdout, exit 1), answers
-        // `attach` with a clean exit, then serves the verb.
-        std::fs::write(
-            &cli,
-            format!(
-                "#!/bin/sh\n\
-                 case \" $* \" in\n\
-                 *\" attach \"*) exit 0 ;;\n\
-                 esac\n\
-                 if [ -e {marker:?} ]; then\n\
-                 echo '### Page'\n\
-                 echo '- Page URL: about:blank'\n\
-                 exit 0\n\
-                 fi\n\
-                 : > {marker:?}\n\
-                 echo \"The browser '{session}' is not open, please run open first\"\n\
-                 exit 1\n",
-                marker = marker.to_string_lossy(),
-            ),
-        )
-        .expect("write fake cli");
-        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))
-            .expect("chmod fake cli");
-
-        let sleeper = std::process::Command::new("sleep")
-            .arg("30")
-            .spawn()
-            .expect("spawn the stand-in browser");
-        let pid = sleeper.id();
-        let driver = PlaywrightCliDriver::new(
-            PlaywrightCliConfig {
-                binary_path: Some(cli.to_string_lossy().into_owned()),
-                ..PlaywrightCliConfig::default()
-            },
-            BrowserRuntimeConfig {
-                binary_path: Some("/nonexistent/aleph-test-chromium".into()),
-                ..BrowserRuntimeConfig::default()
-            },
-        );
-        driver.insert_test_child(
-            session,
-            ChromiumChild::from_parts(
-                sleeper,
-                CdpEndpoint {
-                    http_url: "http://127.0.0.1:1".into(),
-                    ws_url: "ws://127.0.0.1:1/devtools/browser/x".into(),
-                    pid,
-                },
-                tmp.path().join("udd"),
-                session,
-            ),
-        );
-
-        // `Refuse`: the caller here is one of the 27 subcommands that must
-        // never launch a browser — the whole point is that this still
-        // succeeds by re-attaching, not by relaunching.
-        let out = driver
+        let result = driver
             .run(
-                session,
+                "no-live-browser",
                 LaunchPolicy::Refuse,
                 &["tab-list"],
                 Duration::from_secs(10),
             )
             .await;
         assert!(
-            out.is_ok(),
-            "Refuse must re-attach to the owned browser rather than dead-end on NoSession, got {:?}",
-            out.err()
+            matches!(result, Err(BrowserError::NoSession(_))),
+            "{result:?}"
         );
+        assert!(!driver.chromium_alive("no-live-browser"));
+    }
 
-        // The three facts that distinguish a re-attach from a relaunch: the
-        // pid is unchanged, the driver still calls it alive, and the OS still
-        // has that exact process (a torn-down-and-replaced child would be a
-        // different pid; a killed one would fail `kill -0`).
-        assert_eq!(
-            driver.endpoint(session).map(|e| e.pid),
-            Some(pid),
-            "the owned browser was replaced instead of re-attached to"
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_cli_output_fixture_cannot_start_chromium() {
+        let driver = PlaywrightCliDriver::with_output_fixture(|_, args, _| {
+            assert_eq!(args, ["tab-list"]);
+            test_cli_output(
+                1,
+                "The browser 'no-live-browser' is not open, please run open first",
+                "",
+                0,
+            )
+        });
+        let launch = SessionLaunch::headless_default();
+        let result = driver
+            .run(
+                "no-live-browser",
+                LaunchPolicy::OpenIfNeeded(&launch),
+                &["tab-list"],
+                Duration::from_secs(10),
+            )
+            .await;
+        assert!(
+            matches!(
+                result,
+                Err(BrowserError::LaunchFailed {
+                    stage: "test-output-fixture",
+                    ..
+                })
+            ),
+            "{result:?}"
         );
-        assert!(driver.chromium_alive(session));
-        let still_there = std::process::Command::new("kill")
-            .args(["-0", &pid.to_string()])
+        assert!(!driver.chromium_alive("no-live-browser"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn macos_refuses_before_resolution_or_spawn() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let marker = tmp.path().join("cli-was-executed");
+        let cli = write_test_cli(tmp.path(), "#!/bin/sh\n: > \"${0%/*}/cli-was-executed\"\n");
+        for path in [tmp.path().join("missing-cli"), cli.clone()] {
+            let driver = PlaywrightCliDriver::new(
+                PlaywrightCliConfig {
+                    binary_path: Some(path.to_string_lossy().into_owned()),
+                    ..PlaywrightCliConfig::default()
+                },
+                BrowserRuntimeConfig::default(),
+            );
+            let result = driver
+                .run(
+                    "macos-containment",
+                    LaunchPolicy::Refuse,
+                    &["tab-list"],
+                    Duration::from_secs(10),
+                )
+                .await;
+            assert!(
+                matches!(
+                    result,
+                    Err(BrowserError::LaunchFailed {
+                        stage: "provider-containment",
+                        ..
+                    })
+                ),
+                "{path:?}: {result:?}"
+            );
+        }
+        assert!(!marker.exists());
+
+        let status = std::process::Command::new(&cli)
             .status()
-            .expect("kill -0");
-        assert!(still_there.success(), "pid {pid} is gone: it was killed");
-
-        assert_eq!(
-            driver.shutdown_all_chromium(),
-            1,
-            "cleanup killed the child"
+            .expect("run marker control");
+        assert!(status.success());
+        assert!(
+            marker.is_file(),
+            "the executable must be able to leave a marker"
         );
-        let _ = tokio::fs::remove_file(
-            super::super::playwright_launch::config_path_for(session).expect("home resolves"),
-        )
-        .await;
-        let _ = tokio::fs::remove_dir_all(
-            super::super::playwright_launch::output_dir_for(session).expect("home resolves"),
-        )
-        .await;
     }
 
     /// The hang-rootcause report's integration-level guard: the number in
@@ -1738,25 +1804,30 @@ Call log:
     #[cfg(unix)]
     #[tokio::test]
     async fn a_cli_that_reports_its_own_timeout_gets_its_elapsed_time_not_the_ceiling() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let tmp = tempfile::TempDir::new().expect("tempdir");
-        let cli = tmp.path().join("fake-playwright-cli");
-        std::fs::write(
-            &cli,
-            "#!/bin/sh\necho 'Error: Timeout 60000ms exceeded' >&2\nexit 1\n",
-        )
-        .expect("write fake cli");
-        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))
-            .expect("chmod fake cli");
-
+        #[cfg(not(target_os = "macos"))]
+        let tmp = tempfile::tempdir().expect("tempdir");
+        #[cfg(not(target_os = "macos"))]
         let driver = PlaywrightCliDriver::new(
             PlaywrightCliConfig {
-                binary_path: Some(cli.to_string_lossy().into_owned()),
+                binary_path: Some(
+                    write_test_cli(
+                        tmp.path(),
+                        "#!/bin/sh\necho 'Error: Timeout 60000ms exceeded' >&2\nexit 1\n",
+                    )
+                    .to_string_lossy()
+                    .into_owned(),
+                ),
                 ..PlaywrightCliConfig::default()
             },
             BrowserRuntimeConfig::default(),
         );
+        #[cfg(target_os = "macos")]
+        let driver = PlaywrightCliDriver::with_output_fixture(|session, args, timeout| {
+            assert_eq!(session, "aleph-unit-elapsed-guard");
+            assert_eq!(args, ["tab-list"]);
+            assert_eq!(timeout, Duration::from_secs(120));
+            test_cli_output(1, "", "Error: Timeout 60000ms exceeded\n", 13)
+        });
 
         let err = driver
             .run(
@@ -1769,11 +1840,14 @@ Call log:
             .expect_err("the fake CLI always fails");
 
         match err {
-            BrowserError::Timeout(ms) => assert!(
-                ms < 5_000,
-                "reported {ms}ms — looks like the 120_000ms ceiling was echoed \
-                 instead of the (near-instant) elapsed time"
-            ),
+            BrowserError::Timeout(ms) => {
+                assert!(
+                    ms < 5_000,
+                    "reported {ms}ms instead of the near-instant elapsed time"
+                );
+                #[cfg(target_os = "macos")]
+                assert_eq!(ms, 13);
+            }
             other => panic!("expected Timeout, got {other:?}"),
         }
     }

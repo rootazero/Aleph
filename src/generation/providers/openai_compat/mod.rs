@@ -698,21 +698,26 @@ mod tests {
 
     #[test]
     fn test_supports_image_editing_needs_an_edit_endpoint() {
-        // Without an explicit edit endpoint the derived URL is a guess: for
-        // an endpoint that does not expose `/edits` it silently resolves to
-        // the GENERATE url. Claiming editing support would promise a
-        // capability the provider may not have.
-        let provider =
-            OpenAiCompatProvider::new("proxy", "key", "https://api.example.com", None).unwrap();
-        assert!(!provider.supports_image_editing());
-
-        let provider = OpenAiCompatProvider::new(
-            "proxy",
-            "key",
+        // Neither a model nor a URL from which edits_url() can derive a path
+        // establishes that the provider offers image editing.
+        for base_url in [
             "https://api.example.com",
-            Some("https://api.example.com/v1/images/edits".to_string()),
-        )
-        .unwrap();
+            "https://api.example.com/v1/images/generations",
+        ] {
+            let provider = OpenAiCompatProvider::new(
+                "proxy",
+                "key",
+                base_url,
+                Some("image-model".to_string()),
+            )
+            .unwrap();
+            assert!(!provider.supports_image_editing(), "{base_url}");
+        }
+
+        let provider = OpenAiCompatProvider::builder("proxy", "key", "https://api.example.com")
+            .edit_endpoint("https://api.example.com/v1/images/edits")
+            .build()
+            .unwrap();
         assert!(provider.supports_image_editing());
     }
 

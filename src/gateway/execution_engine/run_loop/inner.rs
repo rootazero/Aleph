@@ -596,7 +596,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                     Some(agent.id().to_owned()),
                     crate::projects::with_project_root(
                         project_root,
-                        with_exec_workspace_binding(Some(workspace), launch),
+                        with_exec_workspace_binding(Some(workspace), Box::pin(launch)),
                     ),
                 ),
             ),

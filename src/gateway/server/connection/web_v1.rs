@@ -1087,7 +1087,7 @@ async fn serve(
         idempotency: ctx.idempotency_guard.clone(),
         class: ctx.channel_class,
     };
-    let traffic = async {
+    let traffic = Box::pin(async {
         send_response(socket, &hello).await?;
         cleanup::join_v1_presence(&ctx, &conn_id, device_id, "web");
         let (mut sink, mut incoming) = (&mut *socket).split();
@@ -1252,7 +1252,7 @@ async fn serve(
             result = writer => result,
             result = requests => result,
         }
-    };
+    });
     let revoked = async {
         let mut ticks = tokio::time::interval(Duration::from_secs(1));
         ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);

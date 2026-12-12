@@ -23,7 +23,7 @@
 //! Whisper enforces a 25 MB upload cap; we reject larger files locally to
 //! avoid wasting an upload round-trip.
 
-use super::url_normalize::ResolvedUrl;
+use super::url_normalize::{ResolvedUrl, OPENAI_VOICE_DEFAULT_BASE_URL};
 use crate::generation::{
     GenerationData, GenerationError, GenerationMetadata, GenerationOutput, GenerationProvider,
     GenerationRequest, GenerationResult, GenerationType,
@@ -40,9 +40,6 @@ mod tests;
 pub mod types;
 
 pub use types::{OpenAiError, OpenAiErrorResponse, WhisperResponse};
-
-/// Default API endpoint for `OpenAI`.
-const DEFAULT_ENDPOINT: &str = "https://api.openai.com";
 
 /// Default Whisper model.
 const DEFAULT_MODEL: &str = "whisper-1";
@@ -101,8 +98,9 @@ impl OpenAiWhisperProvider {
             .map_err(|e| GenerationError::network(format!("Failed to build HTTP client: {e}")))?;
 
         let resolved = resolved_url.unwrap_or_else(|| {
-            let url = base_url.unwrap_or_else(|| DEFAULT_ENDPOINT.to_string());
-            super::url_normalize::resolve_base_url(&url)
+            super::url_normalize::resolve_base_url(
+                base_url.as_deref().unwrap_or(OPENAI_VOICE_DEFAULT_BASE_URL),
+            )
         });
         let endpoint = resolved.primary_endpoint(GenerationType::Transcription);
 

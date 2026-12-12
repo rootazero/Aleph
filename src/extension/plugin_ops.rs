@@ -570,10 +570,7 @@ impl ExtensionManager {
         // No loader guard crosses this await. load_guard excludes lifecycle
         // replacement; re-check the live registry status at the write boundary.
         let mut registry = self.plugin_registry.write().await;
-        if !registry
-            .get_plugin(plugin_id)
-            .is_some_and(|record| record.status.is_active())
-        {
+        if registry.active_plugin(plugin_id).is_none() {
             return Err(reject("plugin is no longer active"));
         }
         registry
