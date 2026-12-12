@@ -76,14 +76,14 @@ impl ShellAuthCapability for Host {
         Ok(self.sessions.lock().unwrap().clone())
     }
 
-    async fn prepare(
+    fn begin_consent(
         &self,
         operator: &OperatorSession,
         request: &NativeRequest,
         isolation: ShellConsentIsolation,
         _cancel: CancellationToken,
         _generation_retired: CancellationToken,
-    ) -> Result<NativeRelease, NativeStatus> {
+    ) -> ConsentResponse {
         assert_eq!(operator.binding().operator(), "os-operator");
         assert!(matches!(request, NativeRequest::Unlock { .. }));
         self.requested.fetch_add(1, Ordering::SeqCst);
@@ -97,10 +97,12 @@ impl ShellAuthCapability for Host {
             drop(isolation);
             settled.store(true, Ordering::SeqCst);
         });
-        while !release.is_waiting() {
-            tokio::task::yield_now().await;
-        }
-        Ok(release)
+        Box::pin(async move {
+            while !release.is_waiting() {
+                tokio::task::yield_now().await;
+            }
+            Ok(release)
+        })
     }
 
     fn try_with_operator(
@@ -157,6 +159,44 @@ async fn wait_for(predicate: impl Fn() -> bool) {
     })
     .await
     .unwrap();
+}
+
+async fn prepare_for(
+    provider: &Arc<ComputerUseProvider>,
+    request: NativeHandoffRequest,
+    deadline: Instant,
+    cancel: CancellationToken,
+) -> Result<ReadyNativeHandoff, NativeStatus> {
+    let pending = super::prepare_for(provider, request, deadline, cancel.clone()).await?;
+    pending.begin()?.wait(&cancel).await
+}
+
+#[tokio::test]
+async fn shell_operator_revoke_before_consent_does_not_prompt() {
+    let host = Arc::new(Host::default());
+    let provider = provider(host.clone());
+    let route = provider.clone();
+    let task = tokio::spawn(async move {
+        super::prepare_for(
+            &route,
+            request(),
+            Instant::now() + Duration::from_secs(5),
+            CancellationToken::new(),
+        )
+        .await
+    });
+    wait_for(|| !provider.native.cards("u-requester").is_empty()).await;
+    let id = provider.native.cards("u-requester")[0].id;
+    *host.sessions.lock().unwrap() = vec![OperatorSession::new(request().binding, "new").unwrap()];
+    assert!(provider
+        .native
+        .control("u-requester", id, NativeControl::Retry));
+    let pending = task.await.unwrap().unwrap();
+    assert_eq!(host.requested.load(Ordering::SeqCst), 0);
+    host.sessions.lock().unwrap().clear();
+    assert!(pending.begin().is_err());
+    assert_eq!(host.requested.load(Ordering::SeqCst), 0);
+    assert_eq!(host.delivered.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]

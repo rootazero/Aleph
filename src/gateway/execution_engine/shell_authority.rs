@@ -368,11 +368,22 @@ impl Attempt<'_> {
                 approved,
             })
         };
-        let mut ready =
+        let pending =
             match prepare_native(host, request, deadline.into(), cancellation.clone()).await {
                 Ok(ready) => ready,
                 Err(status) => return Ok(status),
             };
+        let waiting = match recheck()
+            .await?
+            .commit_native(binding, || Ok(pending.begin()))?
+        {
+            Ok(waiting) => waiting,
+            Err(status) => return Ok(status),
+        };
+        let mut ready = match waiting.wait(cancellation).await {
+            Ok(ready) => ready,
+            Err(status) => return Ok(status),
+        };
         if ready.requires_release() {
             recheck().await?.commit_native(binding, || {
                 ready

@@ -45,6 +45,7 @@ impl ShellAccountGuard<'_> {
         (current_timestamp_ms() < self.expires_at_ms).then_some(self.role)
     }
 
+    #[cfg(target_os = "linux")]
     pub(crate) fn expiry(&self) -> Option<std::time::SystemTime> {
         let millis = u64::try_from(self.expires_at_ms).ok()?;
         std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_millis(millis))

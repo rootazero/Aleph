@@ -36,6 +36,11 @@ pub trait EscapeAbort: Send + Sync {
 /// Retain it until the surface and any private observations are gone.
 pub type ShellConsentIsolation = Arc<OwnedRwLockWriteGuard<()>>;
 
+/// Only waiting for the result may be deferred past the protected launch.
+pub type ConsentResponse = std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<NativeRelease, NativeStatus>> + Send>,
+>;
+
 #[async_trait::async_trait]
 pub trait ShellAuthCapability: Send + Sync {
     /// Snapshot of verified, immutable targets available to this paired requester.
@@ -49,17 +54,17 @@ pub trait ShellAuthCapability: Send + Sync {
     /// Return only OS-verified, live interactive sessions on this execution host.
     async fn verified_sessions(&self) -> Result<Vec<OperatorSession>, NativeStatus>;
 
-    /// Obtain native consent and authenticate the waiting executor before
-    /// returning its one-use release. Retain isolation until the UI closes,
-    /// including if this future is cancelled or the provider retires.
-    async fn prepare(
+    /// Start consent synchronously inside the caller's live operator guard.
+    /// Return only the response future. Retain isolation until the surface closes,
+    /// even on cancellation, and authenticate the executor before returning a release.
+    fn begin_consent(
         &self,
         operator: &OperatorSession,
         request: &NativeRequest,
         isolation: ShellConsentIsolation,
         cancel: CancellationToken,
         generation_retired: CancellationToken,
-    ) -> Result<NativeRelease, NativeStatus>;
+    ) -> ConsentResponse;
 
     /// Hold the authenticated session and the exact, freshly resolved requester target
     /// through release. The waiting installer must retain the verified immutable artifacts.

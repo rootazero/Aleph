@@ -8,7 +8,7 @@ use std::{
 };
 
 use aleph_desktop::{
-    platform::{ShellAuthCapability, ShellConsentIsolation},
+    platform::{ConsentResponse, ShellAuthCapability, ShellConsentIsolation},
     shell_auth::{
         resolve_operator, HostBinding, NativeRelease, NativeRequest, NativeStatus, OperatorSession,
     },
@@ -242,14 +242,14 @@ pub(crate) fn native_control(caller: &str, id: Uuid, action: NativeControl) -> b
         .is_some_and(|provider| provider.native.control(caller, id, action))
 }
 
-/// Wait for native consent without holding policy or generation locks.
+/// Resolve the operator and preflight the target without starting consent.
 /// Call only after the Shell route admits this exact action and target.
 pub(crate) async fn prepare_native(
     expected: &Arc<dyn ShellAuthCapability>,
     request: NativeHandoffRequest,
     deadline: Instant,
     cancel: CancellationToken,
-) -> Result<ReadyNativeHandoff, NativeStatus> {
+) -> Result<PendingConsent, NativeStatus> {
     let provider =
         crate::config::live_apply::computer_use_provider().ok_or(NativeStatus::Unavailable)?;
     if !provider
@@ -267,7 +267,7 @@ async fn prepare_for(
     request: NativeHandoffRequest,
     deadline: Instant,
     cancel: CancellationToken,
-) -> Result<ReadyNativeHandoff, NativeStatus> {
+) -> Result<PendingConsent, NativeStatus> {
     if cancel.is_cancelled() || deadline <= Instant::now() {
         return Err(NativeStatus::Denied);
     }
@@ -296,7 +296,7 @@ async fn prepare_for(
 async fn prepare(
     provider: &Arc<ComputerUseProvider>,
     entry: Arc<Entry>,
-) -> Result<ReadyNativeHandoff, NativeStatus> {
+) -> Result<PendingConsent, NativeStatus> {
     let host = provider
         .shell_host
         .clone()
@@ -353,39 +353,125 @@ async fn prepare(
     if !operator_current(&call, &*host, &operator, &entry) {
         return Err(NativeStatus::Unavailable);
     }
-    let release = match target.preflight(observed) {
+    let needs_consent = match target.preflight(observed) {
         std::ops::ControlFlow::Break(NativeStatus::Verified) => {
             if !entry.set_status(NativeStatus::Verifying) {
                 return Err(NativeStatus::Denied);
             }
-            None
+            false
         }
         std::ops::ControlFlow::Break(status) => return Err(status),
-        std::ops::ControlFlow::Continue(()) => {
-            let release = tokio::select! {
-                biased;
-                _ = retired.cancelled() => return Err(NativeStatus::Unavailable),
-                result = host.prepare(&operator, &entry.request.operation, Arc::clone(&isolation), entry.cancel.clone(), retired.clone()) =>
-                    result.map_err(|status| match status {
-                        NativeStatus::Denied | NativeStatus::Unknown => status,
-                        _ => NativeStatus::Unavailable,
-                    })?,
-            };
-            if !release.is_waiting() {
+        std::ops::ControlFlow::Continue(()) => true,
+    };
+    Ok(PendingConsent {
+        ready: ReadyNativeHandoff {
+            entry,
+            host,
+            operator,
+            call,
+            release: None,
+            attempted: false,
+            _isolation: isolation,
+        },
+        retired,
+        needs_consent,
+    })
+}
+
+pub(crate) struct PendingConsent {
+    ready: ReadyNativeHandoff,
+    retired: CancellationToken,
+    needs_consent: bool,
+}
+
+pub(crate) struct ConsentWait {
+    ready: ReadyNativeHandoff,
+    retired: CancellationToken,
+    response: Option<ConsentResponse>,
+}
+
+impl PendingConsent {
+    /// Only called synchronously inside the live requester and binding transaction.
+    pub(crate) fn begin(self) -> Result<ConsentWait, NativeStatus> {
+        let Self {
+            ready,
+            retired,
+            needs_consent,
+        } = self;
+        let entry = &ready.entry;
+        let mut response = None;
+        if needs_consent {
+            let started = ready.call.try_claim_native(&mut || {
+                let Ok(status) = entry.status.try_lock() else {
+                    return false;
+                };
+                if *status != NativeStatus::AwaitingConsent {
+                    return false;
+                }
+                ready.host.try_with_operator(
+                    &ready.operator,
+                    &entry.request.paired_requester,
+                    &entry.request.operation,
+                    &mut || {
+                        if response.is_some()
+                            || retired.is_cancelled()
+                            || entry.cancel.is_cancelled()
+                            || Instant::now() >= entry.deadline
+                        {
+                            return false;
+                        }
+                        response = Some(ready.host.begin_consent(
+                            &ready.operator,
+                            &entry.request.operation,
+                            Arc::clone(&ready._isolation),
+                            entry.cancel.clone(),
+                            retired.clone(),
+                        ));
+                        true
+                    },
+                )
+            });
+            if !started || response.is_none() {
                 return Err(NativeStatus::Unavailable);
             }
-            Some(release)
         }
-    };
-    Ok(ReadyNativeHandoff {
-        entry,
-        host,
-        operator,
-        call,
-        release,
-        attempted: false,
-        _isolation: isolation,
-    })
+        Ok(ConsentWait {
+            ready,
+            retired,
+            response,
+        })
+    }
+}
+
+impl ConsentWait {
+    pub(crate) async fn wait(
+        mut self,
+        cancel: &CancellationToken,
+    ) -> Result<ReadyNativeHandoff, NativeStatus> {
+        if let Some(response) = self.response.take() {
+            let entry = &self.ready.entry;
+            let result = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => Err(NativeStatus::Denied),
+                _ = entry.cancel.cancelled() => Err(NativeStatus::Denied),
+                _ = self.retired.cancelled() => Err(NativeStatus::Unavailable),
+                result = timeout_at(entry.deadline, response) => result.unwrap_or(Err(NativeStatus::Denied)),
+            };
+            match result {
+                Ok(release) if release.is_waiting() => self.ready.release = Some(release),
+                other => {
+                    let status = match other {
+                        Err(status @ (NativeStatus::Denied | NativeStatus::Unknown)) => status,
+                        _ => NativeStatus::Unavailable,
+                    };
+                    entry.set_status(status);
+                    entry.cancel.cancel();
+                    return Err(status);
+                }
+            }
+        }
+        Ok(self.ready)
+    }
 }
 
 // A private observation for one OS login cannot certify a later login.
