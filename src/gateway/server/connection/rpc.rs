@@ -383,3 +383,7 @@ impl RpcExecutor {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "rpc/skills_tests.rs"]
+mod skills_tests;
