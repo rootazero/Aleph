@@ -347,6 +347,12 @@ jobs:
           python qa/subagents/provider_lifecycle.py --server "$install/aleph-server$SUFFIX" \
             --companion "target/release-assets/aleph-subagents-provider-$TRIPLE$SUFFIX"
 
+      - name: Verify Shell dialogue framing with the system Git
+        shell: bash
+        run: |
+          git --version
+          python -m unittest discover -s qa/sandbox -p test_interaction_fixture.py
+
       - name: Exercise the packaged Sandbox provider
         shell: bash
         env:
