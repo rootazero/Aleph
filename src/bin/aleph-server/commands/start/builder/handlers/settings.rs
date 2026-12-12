@@ -750,16 +750,13 @@ pub(in crate::commands::start) fn register_config_handlers(
         stream_registry
     );
 
-    // AI speech-formatting: fast-model pass cleaning a raw transcript into
-    // written text for display (does NOT gate the agent). Same ctx as
-    // voice.transcribe (config + vault for provider/api_key resolution).
-    register_handler!(
-        server,
-        "voice.format",
-        voice::handle_format,
-        config,
-        shared_token_mgr
-    );
+    // Keep the RPC available for raw passthrough even without an LLM registry.
+    {
+        let config = Arc::clone(&config);
+        server.handlers_mut().register("voice.format", move |req| {
+            voice::handle_format(req, config.clone(), multi_registry.clone())
+        });
+    }
 
     // Embedding providers (vault-backed API key storage)
     register_handler!(

@@ -24,7 +24,6 @@ use alephcore::gateway::router::AgentRouter;
 use alephcore::gateway::server::GatewayListeners;
 use alephcore::gateway::server::{GatewayReady, GatewayRunControl};
 use alephcore::gateway::session_store::SessionStore;
-use alephcore::gateway::{can_create_provider_from_env, create_provider_registry_from_env};
 use alephcore::gateway::{GatewayConfig as FullGatewayConfig, GatewayServer};
 use alephcore::group_chat::{GroupChatExecutor, GroupChatOrchestrator};
 use alephcore::tasks::cron::executor::build_cron_executor_fn;
@@ -33,7 +32,6 @@ use alephcore::tasks::cron::service::timer::run_timer_loop;
 use alephcore::tasks::cron::{CronService, SharedCronService};
 use alephcore::tasks::heartbeat::store::HeartbeatStore;
 use alephcore::tasks::heartbeat::{HeartbeatService, SharedHeartbeatService};
-use alephcore::ProviderRegistry as _; // trait needed for .default_provider()
 
 mod builder;
 mod capability_init;
@@ -3459,40 +3457,20 @@ async fn start_server_body(
         let shared_orch: alephcore::gateway::handlers::group_chat::SharedOrchestrator =
             Arc::new(tokio::sync::Mutex::new(orchestrator));
 
-        // Create executor with default provider (if available)
-        let gc_executor: Option<Arc<GroupChatExecutor>> = if can_create_provider_from_env() {
-            create_provider_registry_from_env().ok().map(|reg| {
-                // Env-only path: SingleProviderRegistry is immutable, so a
-                // StaticDefault snapshot matches its semantics. Step 5
-                // hot-reload only meaningfully applies when a multi-registry
-                // exists (file-config webchat path).
-                let snapshot = reg.default_provider();
-                let handle: Arc<dyn alephcore::providers::DefaultProviderHandle> =
-                    Arc::new(alephcore::providers::StaticDefault::new(snapshot));
-                let mut executor = GroupChatExecutor::new(handle)
-                    .with_coordinator_visible(coordinator_visible)
-                    .with_history_window(history_window_rounds);
-                // Persona provider overrides (`[group_chat.personas].provider`)
-                // resolve against the shared multi-provider registry by name.
-                // Without this handle the field was inert: the executor had no
-                // registry to look in and every persona silently ran on the
-                // default provider.
-                if let Some(multi_registry) = agent_result.multi_registry.clone() {
-                    executor = executor.with_provider_registry(multi_registry);
-                }
-                if let Some(db) = agent_result.state_db.clone() {
-                    executor = executor.with_database(db);
-                }
-                Arc::new(executor)
-            })
-        } else {
-            None
-        };
+        let gc_executor = agent_result.multi_registry.clone().map(|registry| {
+            let mut executor = GroupChatExecutor::from_registry(registry)
+                .with_coordinator_visible(coordinator_visible)
+                .with_history_window(history_window_rounds);
+            if let Some(db) = agent_result.state_db.clone() {
+                executor = executor.with_database(db);
+            }
+            Arc::new(executor)
+        });
 
         if let Some(ref executor) = gc_executor {
             register_group_chat_handlers(&mut server, &shared_orch, executor, args.daemon);
         } else if !args.daemon {
-            println!("Group Chat: Disabled (requires ANTHROPIC_API_KEY or OPENAI_API_KEY)");
+            println!("Group Chat: Disabled (no active LLM provider registry)");
             println!();
         }
 
