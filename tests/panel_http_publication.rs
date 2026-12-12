@@ -2,7 +2,6 @@
 #[path = "panel_http/common.rs"]
 mod common;
 #[path = "panel_http/live.rs"]
-
 use std::net::SocketAddr;
 use std::sync::Arc;
 

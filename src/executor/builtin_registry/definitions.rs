@@ -972,7 +972,7 @@ pub fn create_tool_boxed(
             // to be written out here and again in `builder/constructor/mod.rs`,
             // under a comment saying the two must mirror each other.
             let tool = match config.and_then(|cfg| cfg.search_handle.as_ref()) {
-                Some(handle) => SearchTool::with_registry_cell(handle.registry_cell()),
+                Some(handle) => SearchTool::with_handle(Arc::clone(handle)),
                 None => SearchTool::with_registry(crate::search::SearchRegistry::for_tool(
                     None,
                     config.and_then(|cfg| cfg.tavily_api_key.as_deref()),

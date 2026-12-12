@@ -6,12 +6,12 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::tasks::coordination::{CoordTaskStore, TaskObservation, TaskObservationCut};
 use crate::gateway::caller_identity::{current_caller_role, current_caller_user};
 use crate::gateway::security::crypto::{generate_secret, hmac_sign, hmac_verify};
 use crate::session::events::{RunOutcome, SessionEvent, SessionEventRecord};
 use crate::session::service::SessionId;
 use crate::session::store::{global_session_event_store, RunObservation, RunObservationCut};
+use crate::tasks::coordination::{CoordTaskStore, TaskObservation, TaskObservationCut};
 
 const MAX_CURSOR_BYTES: usize = 256;
 static CURSOR_KEY: OnceLock<[u8; 32]> = OnceLock::new();

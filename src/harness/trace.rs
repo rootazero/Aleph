@@ -269,8 +269,8 @@ pub struct ToolCallEndEvent {
 }
 
 #[cfg(test)]
-#[path = "tests/trace.rs"]
-mod tests;
-#[cfg(test)]
 #[path = "tests/trace_stage_h.rs"]
 mod p3_stage_h_tests;
+#[cfg(test)]
+#[path = "tests/trace.rs"]
+mod tests;

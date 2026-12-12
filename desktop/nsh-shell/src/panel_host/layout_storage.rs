@@ -7,7 +7,7 @@ use std::path::Path;
 
 use nsh_engine::HostCall;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 pub(super) const READ: &str = "aleph.layout.read";
 pub(super) const WRITE: &str = "aleph.layout.write";

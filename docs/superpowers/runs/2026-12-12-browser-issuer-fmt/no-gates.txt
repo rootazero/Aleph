@@ -1,0 +1,9 @@
+test gateway::server::browser_provider_viewer::tests::provider_bulk_frames_require_frames_permission ... FAILED
+test gateway::server::browser_viewer_route::tests::ws_frames_require_frames_permission ... FAILED
+thread 'gateway::server::browser_provider_viewer::tests::provider_bulk_frames_require_frames_permission' (94450378) panicked at src/gateway/server/browser_provider_viewer.rs:479:9:
+a control-only viewer received a ready provider frame
+thread 'gateway::server::browser_viewer_route::tests::ws_frames_require_frames_permission' (94450404) panicked at src/gateway/server/browser_viewer_route.rs:1534:17:
+assertion `left == right` failed: permissions: [HumanInput]
+  left: true
+ right: false
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 21779 filtered out; finished in 0.28s

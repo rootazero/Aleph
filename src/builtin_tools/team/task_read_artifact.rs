@@ -5,10 +5,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tracing::debug;
 
-use crate::tasks::coordination::CoordTaskStore;
 use crate::builtin_tools::acting_agent::acting_agent_id;
 use crate::error::{AlephError, Result};
 use crate::sync_primitives::Arc;
+use crate::tasks::coordination::CoordTaskStore;
 use crate::teams::artifacts::{ArtifactStore, TaskArtifact};
 use crate::teams::{task_team_reachable, TeamStore};
 use crate::tools::AlephTool;

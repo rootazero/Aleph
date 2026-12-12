@@ -30,13 +30,13 @@ use crate::capability::descriptor::{
 };
 use crate::capability::facade::{Reference, ResolveError, Zahir};
 use crate::capability::ownership::{LifetimeScope, OwnerRef};
-use crate::capability::{CapabilitySlot, MissingSemantics, SlotStatus};
 use crate::capability::provider::{
     ProviderCallError, ProviderHandle, ProviderId, ProviderLifecycle, ProviderLifecycleError,
     ProviderState, ProviderTransport,
 };
 use crate::capability::provider_registry::{skill_source_id, SkillCatalogError};
 use crate::capability::zahir_facade::ZahirFacade;
+use crate::capability::{CapabilitySlot, MissingSemantics, SlotStatus};
 use crate::gateway::pty::provider_install::{
     resolve_skills_provider, InstalledTerminalProvider, ProviderInstallError,
 };
@@ -404,7 +404,7 @@ async fn gateway_slot_tracks_installation_without_owning_the_provider() {
         return;
     }
 
-    use crate::capability::{ALL_SLOTS, Outcome};
+    use crate::capability::{Outcome, ALL_SLOTS};
 
     let slot = ALL_SLOTS
         .iter()

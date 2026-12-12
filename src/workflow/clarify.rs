@@ -19,8 +19,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::tasks::coordination::CoordTask;
 use crate::clarification::{ClarificationOption, ClarificationRequest};
+use crate::tasks::coordination::CoordTask;
 
 /// Sentinel `coord_task.owner` for clarify steps. Never a real team member —
 /// the dispatcher branches on [`is_clarify_task`] before owner resolution, so a

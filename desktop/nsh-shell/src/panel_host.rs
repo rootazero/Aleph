@@ -30,14 +30,14 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
 use aleph_client::{AlephClient, CliError, CliResult, TopicEvent};
-use aleph_protocol::StreamEvent;
 use aleph_protocol::panel::PANEL_HOST_UNAVAILABLE;
 use aleph_protocol::panel_shell::AutostartStatus;
 use aleph_protocol::system_hello::{ClientHello, Feature, HelloParams, ProtocolVersion};
+use aleph_protocol::StreamEvent;
 use nsh_engine::{HostCall, HostChannel};
 use serde::Deserialize;
-use serde_json::{Value, json};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
+use serde_json::{json, Value};
+use tokio::sync::{mpsc, OwnedSemaphorePermit, Semaphore};
 use uuid::Uuid;
 
 pub(crate) mod artifact_save;
@@ -624,7 +624,11 @@ impl Shared {
         }
         if self.target.uses_desktop_ipc() {
             state["native_browser_workspace"] = json!(true);
-            if link.client.as_ref().is_some_and(|client| client.hello_workspace_tray()) {
+            if link
+                .client
+                .as_ref()
+                .is_some_and(|client| client.hello_workspace_tray())
+            {
                 state["workspace_tray"] = json!(true);
             }
         }
@@ -1035,7 +1039,11 @@ pub(crate) fn hello() -> HelloParams {
             platform: std::env::consts::OS.into(),
             ui_runtime: "nsh".into(),
         },
-        features: vec![Feature::LiveEvents, Feature::ChatTranscript, Feature::WorkspaceTray],
+        features: vec![
+            Feature::LiveEvents,
+            Feature::ChatTranscript,
+            Feature::WorkspaceTray,
+        ],
     }
 }
 
@@ -1147,12 +1155,10 @@ mod tests {
     #[test]
     fn rich_tools_use_the_same_typed_notification_as_text() {
         let offered = serde_json::to_value(hello()).unwrap();
-        assert!(
-            offered["features"]
-                .as_array()
-                .unwrap()
-                .contains(&json!("chat_transcript"))
-        );
+        assert!(offered["features"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("chat_transcript")));
         let payload = json!({
             "type": "chat_tool", "run_id": "r-1", "seq": 2,
             "tool_call_id": "call-1", "change": {"kind": "working"}

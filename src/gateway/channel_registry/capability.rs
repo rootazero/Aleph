@@ -4,6 +4,7 @@ use crate::capability::descriptor::CapabilityId;
 use crate::capability::owned_resource::{
     OwnedResource, ResourceContract, ResourceOrder, ResourceSource,
 };
+use crate::capability::provider_registry::OwnedResourceExpiry;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::sync::LazyLock;
@@ -38,11 +39,12 @@ pub(crate) fn instance_schema() -> &'static Value {
 pub(crate) fn instance_registration(
     id: CapabilityId,
     generation: super::ChannelInstanceGeneration,
+    expiry: OwnedResourceExpiry,
 ) -> OwnedResource {
     static CONTRACT: LazyLock<ResourceContract> = LazyLock::new(|| {
         ResourceContract::operator(instance_schema(), ResourceOrder::ChannelInstance)
     });
-    OwnedResource::new(id, &CONTRACT, ResourceSource::Channel(generation))
+    OwnedResource::new(id, &CONTRACT, ResourceSource::Channel(generation)).with_expiry(expiry)
 }
 
 pub(crate) fn channel_service_id() -> CapabilityId {

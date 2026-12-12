@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Rewrite `[search]` so the stack talks to this fixture's mocks and nothing else.
+"""Rewrite `[search]` for the fixture's configured search providers.
 
 Every existing `[search…]` table is dropped first rather than edited. A
 generated config already carries `[search]`, and appending a second header of
@@ -16,15 +16,12 @@ production, and it is the one branch that would take a phase off this machine:
 2s apart — tuned for a real instance's upstream engines, and pure latency
 against a mock that has none.
 
-`[ssrf] allow_private_network = true` because every mock binds 127.0.0.1, and
-the construction-time SSRF check on a provider's `base_url` refuses
-loopback/private targets unless the operator opts in. This is the operator
-switch, set the way a real self-hosted LAN deployment sets it — the fixture
-proves the wiring works under the configuration that makes it legal, not by
-disabling the check. Any pre-existing `[ssrf]` table is dropped first, same
-reason as `[search]`: a duplicated header is a config error at load.
+`[ssrf] allow_private_network = true` lets the SearXNG mocks use the local RFC
+1918 address in `QA_SEARX_HOST`. Search request validation still blocks loopback.
+Any pre-existing `[ssrf]` table is dropped to avoid a duplicate header.
 """
 import argparse
+import os
 import re
 
 p = argparse.ArgumentParser()
@@ -34,7 +31,7 @@ p.add_argument(
     action="append",
     default=[],
     metavar="NAME=PORT",
-    help="a mock SearXNG backend, named NAME, on 127.0.0.1:PORT",
+    help="a mock SearXNG backend, named NAME, on QA_SEARX_HOST:PORT",
 )
 p.add_argument(
     "--exa",
@@ -87,11 +84,12 @@ block = [
 
 for spec in args.searxng:
     name, port = spec.split("=", 1)
+    host = os.environ["QA_SEARX_HOST"]
     block += [
         "",
         f"[search.backends.{name}]",
         'provider_type = "searxng"',
-        f'base_url = "http://127.0.0.1:{port}"',
+        f'base_url = "http://{host}:{port}"',
         # Required since the boot-time SSRF host check landed: without it
         # every backend here is refused at construction, `from_config` reports
         # "no provider was constructable", and the whole fixture silently

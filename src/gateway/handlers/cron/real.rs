@@ -725,7 +725,8 @@ pub async fn handle_toggle(request: JsonRpcRequest, cron: SharedCronService) -> 
 mod tests {
     use super::*;
 
-    const PANEL_CRON_EDITOR: &str = include_str!("../../../../interfaces/panel/modules/ScheduledJobEditor.tsx");
+    const PANEL_CRON_EDITOR: &str =
+        include_str!("../../../../interfaces/panel/modules/ScheduledJobEditor.tsx");
     const THIS_HANDLER: &str = include_str!("real.rs");
 
     #[test]
@@ -734,12 +735,19 @@ mod tests {
             .lines()
             .find(|line| line.starts_with("type Fields = Partial<Pick<Job, "))
             .expect("the NSH editor defines the editable job fields");
-        let fields = declaration.split('"').skip(1).step_by(2).collect::<Vec<_>>();
+        let fields = declaration
+            .split('"')
+            .skip(1)
+            .step_by(2)
+            .collect::<Vec<_>>();
         assert!(fields.len() >= 8, "extracted too few fields: {fields:?}");
         assert!(fields.contains(&"failure_alert"));
         for field in fields {
             let probe = format!("params.get(\"{field}\")");
-            assert!(THIS_HANDLER.contains(&probe), "the editor sends {field} but the handler does not read it");
+            assert!(
+                THIS_HANDLER.contains(&probe),
+                "the editor sends {field} but the handler does not read it"
+            );
         }
     }
 

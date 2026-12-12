@@ -48,9 +48,10 @@ impl ResourceContract {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) enum ResourceSource {
     Static,
+    Search(crate::sync_primitives::Arc<Value>),
     Channel(ChannelInstanceGeneration),
 }
 
@@ -61,6 +62,14 @@ pub(crate) struct OwnedResource {
 }
 
 impl OwnedResource {
+    pub(crate) fn with_expiry(
+        mut self,
+        expiry: super::provider_registry::OwnedResourceExpiry,
+    ) -> Self {
+        self.registration = self.registration.with_owned_resource_expiry(expiry);
+        self
+    }
+
     pub(crate) fn registration(&self) -> &ProviderRegistration {
         &self.registration
     }

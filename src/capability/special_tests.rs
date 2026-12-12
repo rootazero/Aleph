@@ -262,7 +262,7 @@ async fn mounted_facade_admits_and_invokes_only_current_special_capture() {
     let withdrawn = invoke_counted_special(&facade, &replacement).await;
     let final_writes = writes.load(Ordering::SeqCst);
 
-    use crate::session::events::{SessionEvent, TurnId, now_ms};
+    use crate::session::events::{now_ms, SessionEvent, TurnId};
     use crate::session::service::{SessionId, SessionService};
     use crate::session::tool_execution::{ToolExecutionKey, ToolExecutionSettlement};
     use crate::tools::execution_journal::ExecutionJournal;
@@ -282,11 +282,9 @@ async fn mounted_facade_admits_and_invokes_only_current_special_capture() {
     )
     .await
     .expect_err("terminal execution requires a journal");
-    assert!(
-        no_journal
-            .to_string()
-            .contains("terminal execution journal failed")
-    );
+    assert!(no_journal
+        .to_string()
+        .contains("terminal execution journal failed"));
 
     let sessions = crate::session::in_process::new_test_session_service();
     let session = SessionId::main("special-terminal-fixture");

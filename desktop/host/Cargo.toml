@@ -7,6 +7,10 @@ publish = false
 [features]
 gateway-admission = ["dep:aleph-client", "dep:aleph-protocol", "dep:reqwest", "dep:serde", "dep:serde_json", "dep:tempfile"]
 
+[[example]]
+name = "search_ipc"
+required-features = ["gateway-admission"]
+
 [dependencies]
 aleph-client = { path = "../../shared/client", optional = true }
 aleph-protocol = { path = "../../shared/protocol", optional = true }

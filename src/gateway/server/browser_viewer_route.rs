@@ -1012,7 +1012,7 @@ mod tests {
                         &self.binding.target.target_id,
                     ),
                     resource_id: self.resource_id.clone(),
-                    permissions: PERMS.to_vec(),
+                    permissions: grant.permissions.clone(),
                     expires_at_ms: self.expires_at_ms,
                     attachment: None,
                 })
@@ -1057,6 +1057,14 @@ mod tests {
 
     /// Mint a grant the honest way; returns (grant_id, plaintext nonce).
     fn issue(store: &ViewerGrantStore, origin: &ViewerOrigin) -> (String, String) {
+        issue_with_permissions(store, origin, &PERMS)
+    }
+
+    fn issue_with_permissions(
+        store: &ViewerGrantStore,
+        origin: &ViewerOrigin,
+        permissions: &[ViewerPermission],
+    ) -> (String, String) {
         let issued = store
             .issue(
                 IssuerIdentity::User {
@@ -1064,7 +1072,7 @@ mod tests {
                 },
                 test_binding("target-1"),
                 "res-1",
-                &PERMS,
+                permissions,
                 origin.clone(),
                 Duration::from_secs(600),
             )
@@ -1399,8 +1407,9 @@ mod tests {
         app: &Router,
         store: &ViewerGrantStore,
         origin: &ViewerOrigin,
+        permissions: &[ViewerPermission],
     ) -> (String, String) {
-        let (grant_id, nonce) = issue(store, origin);
+        let (grant_id, nonce) = issue_with_permissions(store, origin, permissions);
         let origin = origin_header(origin);
         let resp = app
             .clone()
@@ -1455,7 +1464,7 @@ mod tests {
         let (state, store, _backend) = test_state(Duration::from_secs(2));
         let app = browser_viewer_routes(state.clone());
         let server = spawn_ws(state).await;
-        let (grant_id, s0) = handshake_http(&app, &store, &server.origin).await;
+        let (grant_id, s0) = handshake_http(&app, &store, &server.origin, &PERMS).await;
         // The socket arrives from a loopback-but-foreign origin: another
         // loopback host on the same port. Its `Host` matches its OWN
         // authority, so the coarse OriginPolicy accepts the handshake and
@@ -1478,11 +1487,94 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn ws_frames_require_frames_permission() {
+        for (permissions, expects_frame) in [
+            (&[ViewerPermission::HumanInput][..], false),
+            (&[ViewerPermission::Navigate][..], false),
+            (
+                &[ViewerPermission::HumanInput, ViewerPermission::Navigate][..],
+                false,
+            ),
+            (&[ViewerPermission::Frames][..], true),
+            (&PERMS[..], true),
+        ] {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                let (state, store, backend) = test_state(Duration::from_secs(2));
+                let app = browser_viewer_routes(state.clone());
+                let server = spawn_ws(state).await;
+                let (grant_id, s0) =
+                    handshake_http(&app, &store, &server.origin, permissions).await;
+                let mut socket = connect(&server.url, &server.origin).await;
+
+                // The biased live loop sees this queued frame before it can handle Attach.
+                let jpeg = vec![0xFF, 0xD8, 0xFF, 0xD9];
+                backend
+                    .hub
+                    .lock()
+                    .unwrap()
+                    .publish(3, jpeg.clone(), Some(123.0), 42);
+                send_hello(&mut socket, &grant_id, 0, &s0).await;
+                let auth =
+                    serde_json::from_str::<ViewerAuthServerMessage>(&recv_text(&mut socket).await)
+                        .unwrap();
+                assert!(matches!(auth, ViewerAuthServerMessage::AuthOk { .. }));
+
+                let attach = ViewerClientMessage::Attach {
+                    request: AttachRequest {
+                        last_frame_seq: None,
+                    },
+                };
+                socket
+                    .send(TungsteniteMessage::Text(
+                        serde_json::to_string(&attach).unwrap().into(),
+                    ))
+                    .await
+                    .unwrap();
+
+                let first = socket
+                    .next()
+                    .await
+                    .expect("live viewer")
+                    .expect("viewer message");
+                let received_frame = matches!(first, TungsteniteMessage::Binary(_));
+                assert_eq!(
+                    received_frame, expects_frame,
+                    "permissions: {permissions:?}"
+                );
+                let snapshot = match first {
+                    TungsteniteMessage::Binary(bytes) => {
+                        let frame = ViewerWsFrame::decode_for(
+                            &bytes,
+                            "res-1",
+                            &test_binding("target-1"),
+                            7,
+                            3,
+                        )
+                        .unwrap();
+                        assert_eq!(frame.jpeg_payload, jpeg);
+                        recv_text(&mut socket).await
+                    }
+                    TungsteniteMessage::Text(text) => text.to_string(),
+                    other => panic!("expected a frame or Snapshot, got {other:?}"),
+                };
+                let snapshot = serde_json::from_str::<ViewerServerMessage>(&snapshot).unwrap();
+                assert!(matches!(snapshot, ViewerServerMessage::Snapshot { .. }));
+                let state =
+                    serde_json::from_str::<ViewerServerMessage>(&recv_text(&mut socket).await)
+                        .unwrap();
+                assert!(matches!(state, ViewerServerMessage::State { .. }));
+            })
+            .await
+            .expect("viewer frame and Attach response");
+        }
+    }
+
+    #[tokio::test]
     async fn ws_full_session_frames_input_and_revoke() {
         let (state, store, backend) = test_state(Duration::from_secs(2));
         let app = browser_viewer_routes(state.clone());
         let server = spawn_ws(state).await;
-        let (grant_id, s0) = handshake_http(&app, &store, &server.origin).await;
+        let (grant_id, s0) = handshake_http(&app, &store, &server.origin, &PERMS).await;
         let mut socket = connect(&server.url, &server.origin).await;
         send_hello(&mut socket, &grant_id, 0, &s0).await;
 

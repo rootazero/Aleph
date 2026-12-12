@@ -111,7 +111,13 @@ pub(crate) const TERMINAL_PANEL_METHODS: &[&str] = &[
 
 pub(crate) fn project_terminal(result: &mut serde_json::Value) {
     project_declaration(result, |snapshot| {
-        with_builtin_shell_tab(snapshot, "terminal", "Terminal", "terminal", TERMINAL_PANEL_METHODS)
+        with_builtin_shell_tab(
+            snapshot,
+            "terminal",
+            "Terminal",
+            "terminal",
+            TERMINAL_PANEL_METHODS,
+        )
     });
 }
 
@@ -184,7 +190,9 @@ struct SelectParams {
 pub(crate) fn is_context_method(method: &str) -> bool {
     matches!(
         method,
-        PANEL_PROJECT_SELECT_METHOD | PANEL_UI_CAPABILITY_SNAPSHOT_METHOD | PANEL_MODULE_CHUNK_METHOD
+        PANEL_PROJECT_SELECT_METHOD
+            | PANEL_UI_CAPABILITY_SNAPSHOT_METHOD
+            | PANEL_MODULE_CHUNK_METHOD
     )
 }
 
@@ -232,8 +240,15 @@ fn module_chunk(request: JsonRpcRequest, context: &PanelRequestContext) -> JsonR
     ) else {
         return denied(request);
     };
-    let end = params.offset.saturating_add(PANEL_MODULE_CHUNK_BYTES).min(asset.bytes.len());
-    let Some(bytes) = asset.bytes.get(params.offset..end).filter(|bytes| !bytes.is_empty()) else {
+    let end = params
+        .offset
+        .saturating_add(PANEL_MODULE_CHUNK_BYTES)
+        .min(asset.bytes.len());
+    let Some(bytes) = asset
+        .bytes
+        .get(params.offset..end)
+        .filter(|bytes| !bytes.is_empty())
+    else {
         return denied(request);
     };
     let chunk = PanelModuleChunk {
@@ -404,7 +419,10 @@ mod tests {
             ("memory.delete", vec!["memory.delete"]),
             (
                 aleph_protocol::memory_graph::GRAPH_MUTATE_NOTE_METHOD,
-                vec![aleph_protocol::memory_graph::GRAPH_MUTATE_NOTE_METHOD, "memory.delete"],
+                vec![
+                    aleph_protocol::memory_graph::GRAPH_MUTATE_NOTE_METHOD,
+                    "memory.delete",
+                ],
             ),
         ] {
             registry.register(method, |request| async move {
@@ -412,7 +430,9 @@ mod tests {
             });
             let snapshot: PanelUiCapabilitySnapshot =
                 serde_json::from_value(registry.handle(&request).await.result.unwrap()).unwrap();
-            let memory = snapshot.declarations.iter()
+            let memory = snapshot
+                .declarations
+                .iter()
                 .find(|declaration| declaration.descriptor.key.qualified() == "aleph:memory-nebula")
                 .expect("the Memory tab remains available");
             assert_eq!(memory.descriptor.permissions, expected);
@@ -449,7 +469,9 @@ mod tests {
                 .into_iter()
                 .find(|value| value.descriptor.key.qualified() == "aleph:terminal")
         }
-        assert!(terminal_tab(&registry, &request, "operator").await.is_none());
+        assert!(terminal_tab(&registry, &request, "operator")
+            .await
+            .is_none());
         for &method in super::TERMINAL_PANEL_METHODS {
             registry.register(method, |request| async move {
                 JsonRpcResponse::success(request.id, json!({}))
@@ -457,9 +479,14 @@ mod tests {
         }
         assert!(terminal_tab(&registry, &request, "member").await.is_none());
         let terminal = terminal_tab(&registry, &request, "operator").await.unwrap();
-        assert_eq!(terminal.descriptor.permissions, super::TERMINAL_PANEL_METHODS);
+        assert_eq!(
+            terminal.descriptor.permissions,
+            super::TERMINAL_PANEL_METHODS
+        );
         assert!(registry.unregister("pty.attach"));
-        assert!(terminal_tab(&registry, &request, "operator").await.is_none());
+        assert!(terminal_tab(&registry, &request, "operator")
+            .await
+            .is_none());
     }
 
     use crate::gateway::protocol::{JsonRpcRequest, JsonRpcResponse};

@@ -8,9 +8,7 @@ use tokio::{
     time::{self, Instant},
 };
 
-use super::{
-    bundled_daemon_binary, BundledMode, BundledServer, POLL_INTERVAL, PROBE_TIMEOUT, READY_TIMEOUT,
-};
+use super::{bundled_daemon_binary, BundledMode, BundledServer, POLL_INTERVAL, READY_TIMEOUT};
 
 const SINGLETON_CONTENTION: i32 = 64;
 const NO_IPC: &str = "The running Aleph Core has no Desktop IPC endpoint. Stop it with aleph-server stop and retry, or start it with Desktop IPC enabled.";
@@ -69,9 +67,11 @@ impl Status {
 async fn discover(binary: &Path) -> Result<Option<BundledDesktop>, String> {
     let mut command = tokio::process::Command::new(binary);
     command.args(["status", "--json"]).kill_on_drop(true);
-    let output = time::timeout(PROBE_TIMEOUT, command.output())
+    // Cold process startup can exceed the HTTP probe timeout. The caller
+    // bounds this command and the following handshake by its readiness deadline.
+    let output = command
+        .output()
         .await
-        .map_err(|_| "bundled Aleph status timed out")?
         .map_err(|error| format!("could not read bundled Aleph status: {error}"))?;
     if !output.status.success() {
         return Err(format!("bundled Aleph status failed ({})", output.status));
@@ -84,8 +84,9 @@ async fn discover(binary: &Path) -> Result<Option<BundledDesktop>, String> {
 pub async fn bundled_desktop() -> Result<BundledDesktop, String> {
     let binary =
         bundled_daemon_binary().ok_or("could not locate the bundled aleph-server binary")?;
-    discover(&binary)
-        .await?
+    time::timeout(READY_TIMEOUT, discover(&binary))
+        .await
+        .map_err(|_| "bundled Aleph status timed out")??
         .ok_or_else(|| "no published local Desktop IPC endpoint".into())
 }
 
@@ -227,6 +228,42 @@ mod tests {
         assert_eq!(endpoint.pid, 123);
         assert_eq!(endpoint.path, Path::new("/opt/aleph/desktop.sock"));
         assert_eq!(endpoint.network_url(), Some("http://127.0.0.1:19042"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cold_status_can_outlast_the_http_probe_without_spawning_a_second_core() {
+        use aleph_protocol::system_hello::{ClientHello, ProtocolVersion};
+        use std::{fs, os::unix::fs::PermissionsExt};
+
+        let profile = tempfile::tempdir().unwrap();
+        let binary = profile.path().join("core");
+        fs::write(
+            &binary,
+            r#"#!/bin/sh
+[ "$1" = status ] || exit 1
+sleep 3
+echo '{"pid":123,"endpoint_verified":true}'
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+        let hello = HelloParams {
+            protocol: ProtocolVersion { major: 1, minor: 0 },
+            client: ClientHello {
+                name: "aleph-desktop-host-qa".into(),
+                version: "1".into(),
+                platform: std::env::consts::OS.into(),
+                ui_runtime: "nsh".into(),
+            },
+            features: vec![],
+        };
+        let mut owned = None;
+        assert_eq!(
+            ensure(&binary, &mut owned, &hello).await.unwrap_err(),
+            NO_IPC
+        );
+        assert!(owned.is_none());
     }
 
     #[cfg(unix)]

@@ -251,14 +251,15 @@ impl ViewerGrantStore {
         origin: ViewerOrigin,
         ttl: Duration,
     ) -> Result<IssuedGrant, GrantDenied> {
-        let ttl_ms = i64::try_from(ttl.as_millis()).unwrap_or(i64::MAX);
+        let ttl_ms = i64::try_from(ttl.as_millis()).map_err(|_| GrantDenied)?;
+        let expires_at_ms = now_ms().checked_add(ttl_ms).ok_or(GrantDenied)?;
         self.issue_until(
             issuer,
             binding,
             resource_id,
             permissions,
             origin,
-            now_ms().saturating_add(ttl_ms),
+            expires_at_ms,
         )
     }
 

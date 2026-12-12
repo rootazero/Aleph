@@ -93,6 +93,18 @@ pub struct VisibilityScope {
     pub approval: Option<String>,
 }
 
+impl VisibilityScope {
+    pub(crate) fn permits(&self, kind: &str, name: &str) -> bool {
+        self.allowed_kinds
+            .as_ref()
+            .is_none_or(|kinds| kinds.iter().any(|value| value == kind))
+            && self
+                .allowed_ids
+                .as_ref()
+                .is_none_or(|ids| ids.iter().any(|value| value == name))
+    }
+}
+
 /// Opaque fence token, issued by the owner layer.
 ///
 /// The field is deliberately private and `Copy`: a fence is an unforgeable
@@ -752,18 +764,6 @@ impl OwnershipTree {
         let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         let binding = Self::source_binding(&inner, token)?;
         (binding.generation == generation).then(commit)
-    }
-
-    /// Admit work against this exact binding incarnation. A scope restamp may
-    /// issue fresh admissions; retiring this binding always closes admission.
-    pub(crate) fn with_active_registration<R>(
-        &self,
-        token: &RegistrationToken,
-        commit: impl FnOnce() -> R,
-    ) -> Option<R> {
-        let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        Self::source_binding(&inner, token)?;
-        Some(commit())
     }
 
     /// Revoke a source-owned registration without revoking a replacement binding.
