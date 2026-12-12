@@ -14,6 +14,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
+use crate::config::types::policies::SessionMode;
 use crate::error::{AlephError, Result};
 
 /// A reusable multi-step workflow template.
@@ -128,6 +129,9 @@ pub struct WorkflowStepDef {
     /// may be omitted) for a [`Clarify`](WorkflowStepKind::Clarify) step.
     #[serde(default)]
     pub agent: String,
+    /// Concrete Aleph mode for an agent step. Omit for the task default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_mode: Option<SessionMode>,
     /// Prompt for this step. `{input}` is substituted with the run input at
     /// materialisation time. Outputs of upstream (`depends_on`) steps are
     /// injected automatically by `build_handoff_context` at run time, so the
@@ -274,6 +278,15 @@ impl WorkflowDef {
         for step in &self.steps {
             if step.id.trim().is_empty() {
                 return Err(AlephError::invalid_input("step id must not be empty"));
+            }
+            if let Some(mode) = step.execution_mode {
+                if step.kind.runs_no_agent() {
+                    return Err(AlephError::invalid_input(format!(
+                        "step '{}' cannot set execution_mode without an agent run",
+                        step.id
+                    )));
+                }
+                crate::capability::mode::require_mode(mode).map_err(AlephError::invalid_input)?;
             }
             match step.kind {
                 WorkflowStepKind::Agent => {
@@ -687,6 +700,7 @@ mod tests {
             require_grounding: false,
             tolerate_failed_deps: false,
             timeout_seconds: None,
+            execution_mode: None,
             max_retries: None,
             parallel_group: None,
             collect_from: Vec::new(),
@@ -706,6 +720,7 @@ mod tests {
             require_grounding: false,
             tolerate_failed_deps: false,
             timeout_seconds: None,
+            execution_mode: None,
             max_retries: None,
             parallel_group: None,
             collect_from: Vec::new(),
@@ -729,6 +744,7 @@ mod tests {
             require_grounding: false,
             tolerate_failed_deps: false,
             timeout_seconds: None,
+            execution_mode: None,
             max_retries: None,
             parallel_group: None,
             collect_from: collect_from.iter().map(|s| (*s).to_string()).collect(),
@@ -956,6 +972,30 @@ mod tests {
         // A template with no `{{...}}` references nothing — the byte-identical
         // path for every workflow written before named args existed.
         assert!(def(vec![step("a", &[])]).referenced_vars().is_empty());
+    }
+
+    #[test]
+    fn execution_mode_is_optional_and_only_for_agent_steps() {
+        let legacy = serde_json::json!({"id":"work", "agent":"a", "prompt":"build"});
+        let agent: WorkflowStepDef = serde_json::from_value(legacy.clone()).unwrap();
+        assert_eq!(agent.execution_mode, None);
+        assert!(serde_json::to_value(&agent)
+            .unwrap()
+            .get("execution_mode")
+            .is_none());
+        for invalid in ["auto", "unknown"] {
+            let mut json = legacy.clone();
+            json["execution_mode"] = invalid.into();
+            assert!(serde_json::from_value::<WorkflowStepDef>(json).is_err());
+        }
+        for mut step in [
+            clarify_step("ask", "which?", &[], &[]),
+            collect_step("collect", &["work"], None),
+        ] {
+            def(vec![agent.clone(), step.clone()]).validate().unwrap();
+            step.execution_mode = Some(SessionMode::Code);
+            assert!(def(vec![agent.clone(), step]).validate().is_err());
+        }
     }
 
     #[test]

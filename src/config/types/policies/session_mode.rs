@@ -268,205 +268,159 @@ fn choices_for(modes: &[SessionMode]) -> impl Iterator<Item = ModeChoice> + '_ {
     std::iter::once(ModeChoice::Auto).chain(modes.iter().copied().map(ModeChoice::Fixed))
 }
 
-/// Concrete mode for one execution. Background work defaults to Work.
+/// One executable workflow. Auto is a choice, never an execution mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionMode {
-    /// Lightweight conversation: minimal schema-resident core, heavy tool
-    /// families deferred (still `tool_search`-reachable).
-    Chat,
-    /// Multi-step productivity work. The identity partition
-    /// for every family but one: the `browser_*` satellites defer here too
-    /// (see `BROWSER_RESIDENT_CORE`), because 26 listed browser tools charge
-    /// every request ~8.9 KB for a capability most turns never touch.
     #[default]
+    Chat,
     Work,
-    /// Software development: dev tools schema-resident, desktop/media
-    /// families deferred.
     Code,
-    /// Design briefs, prototype review, and deliverables.
     Design,
 }
 
+pub(crate) struct ModeProfile {
+    id: &'static str,
+    pub(crate) purpose: &'static str,
+    primary: &'static str,
+    delegated: &'static str,
+    add: &'static [&'static str],
+    subtract: &'static [&'static str],
+    defer_families: &'static [&'static str],
+    defer_exact: &'static [&'static str],
+}
+
+/// A task keeps its caller's configured tools regardless of the workflow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ToolPresentation {
+    Profile(SessionMode),
+    PreserveConfigured,
+}
+
+impl ToolPresentation {
+    pub(crate) fn includes_code_tools(self) -> bool {
+        matches!(self, Self::Profile(SessionMode::Code))
+    }
+
+    pub(crate) fn effective_core_tools(self, configured: &[String]) -> Vec<String> {
+        let Self::Profile(mode) = self else {
+            return configured.to_vec();
+        };
+        if configured.is_empty() || configured.iter().any(|c| c == "*") {
+            return configured.to_vec();
+        }
+        let profile = mode.profile();
+        let mut core: Vec<_> = configured
+            .iter()
+            .filter(|c| !profile.subtract.contains(&c.as_str()))
+            .cloned()
+            .collect();
+        // An empty core disables disclosure. Only the operator may opt out.
+        if core.is_empty() {
+            return configured.to_vec();
+        }
+        for extra in profile.add {
+            if !core.iter().any(|c| c == extra) {
+                core.push((*extra).to_owned());
+            }
+        }
+        core
+    }
+
+    pub(crate) fn defers_tool(self, name: &str) -> bool {
+        if NEVER_DEFER.contains(&name) || name.contains("__") {
+            return false;
+        }
+        let Self::Profile(mode) = self else {
+            return is_browser_satellite(name);
+        };
+        let profile = mode.profile();
+        !profile.add.contains(&name)
+            && (is_browser_satellite(name)
+                || profile.defer_exact.contains(&name)
+                || profile
+                    .defer_families
+                    .iter()
+                    .any(|f| matches_family(f, name)))
+    }
+}
+
 impl SessionMode {
-    /// Built-in modes in display order.
     pub const ALL: [Self; 4] = [Self::Chat, Self::Work, Self::Code, Self::Design];
 
-    /// Parse a mode from its serialized id.
     #[must_use]
     pub fn from_id(id: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|mode| mode.id() == id)
     }
 
-    /// Serialized id of this mode.
     #[must_use]
     pub const fn id(self) -> &'static str {
+        self.profile().id
+    }
+
+    pub(crate) const fn profile(self) -> &'static ModeProfile {
         match self {
-            Self::Chat => "chat",
-            Self::Work => "work",
-            Self::Code => "code",
-            Self::Design => "design",
+            Self::Chat => &ModeProfile {
+                id: "chat",
+                purpose: "Conversation, explanations and questions. Choose this mode to clarify uncertain intent.",
+                primary: "Usage mode: chat — answer the question or clarify the desired outcome. \
+                    Discover additional tools through `tool_search` when needed. Avoid unsolicited long jobs. \
+                    Call `session_set_mode` only when the user asks to switch.",
+                delegated: "Usage mode: chat — answer the delegated question. Use `tool_search` as needed.",
+                add: &[], subtract: CHAT_CORE_SUBTRACT,
+                defer_families: CHAT_DEFER_FAMILIES, defer_exact: CHAT_DEFER_EXACT,
+            },
+            Self::Work => &ModeProfile {
+                id: "work",
+                purpose: "Office documents, spreadsheets, reports, schedules and correspondence.",
+                primary: "Usage mode: work — prepare office documents, spreadsheets, reports, schedules or correspondence. \
+                    Check sources and flag missing inputs. Deliver the requested text or file. \
+                    Call `session_set_mode` only when the user asks to switch.",
+                delegated: "Usage mode: work — check the sources and return the requested office deliverable or identify gaps.",
+                add: &[], subtract: &[], defer_families: &[], defer_exact: &[],
+            },
+            Self::Code => &ModeProfile {
+                id: "code",
+                purpose: "Develop, debug, test and ship software.",
+                primary: "Usage mode: code — inspect the project, implement, debug or review as requested. \
+                    Use `codemode` to compose authorized calls when useful. Verify changes and report results and limits. \
+                    Call `session_set_mode` only when the user asks to switch.",
+                delegated: "Usage mode: code — inspect the project, verify the requested change and report results. Discover additional tools via `tool_search`.",
+                add: CODE_CORE_ADD, subtract: &[],
+                defer_families: CODE_DEFER_FAMILIES, defer_exact: CODE_DEFER_EXACT,
+            },
+            Self::Design => &ModeProfile {
+                id: "design",
+                purpose: "Visual proposals, prototypes, previews and element feedback.",
+                primary: "Usage mode: design — develop a brief with the user, build a prototype, \
+                    review the actual preview and element feedback, then publish the agreed deliverable. \
+                    Use the canvas for shared drafts and revise the current artifact. Discover tools through `tool_search`. \
+                    Call `session_set_mode` only when the user asks to switch.",
+                delegated: "Usage mode: design — follow the brief, work on the prototype or canvas, and verify revisions against the current preview or artifact. Discover additional tools through `tool_search`.",
+                add: DESIGN_CORE_ADD, subtract: &[],
+                defer_families: DESIGN_DEFER_FAMILIES, defer_exact: CHAT_DEFER_EXACT,
+            },
         }
     }
 
-    /// The schema-resident core set for this mode, derived from the
-    /// configured `[tools] core` list. Work returns it unchanged (the
-    /// backward-compatible default); Chat subtracts the dev-focused names;
-    /// Code and Design add tools for their respective workflows.
-    ///
-    /// The progressive-disclosure escape hatch is respected: an empty or
-    /// `["*"]` configured core means collapsing is disabled, and the mode
-    /// must not re-enable it.
     #[must_use]
     pub fn effective_core_tools(self, configured: &[String]) -> Vec<String> {
-        let disabled = configured.is_empty() || configured.iter().any(|c| c == "*");
-        if disabled {
-            return configured.to_vec();
-        }
-        match self {
-            Self::Work => configured.to_vec(),
-            Self::Chat => {
-                let subtracted: Vec<String> = configured
-                    .iter()
-                    .filter(|c| !CHAT_CORE_SUBTRACT.contains(&c.as_str()))
-                    .cloned()
-                    .collect();
-                // A configured core that is a subset of the subtraction list
-                // would drain to empty — which downstream reads as the
-                // "disclosure disabled" sentinel, giving chat MORE resident
-                // schema than work. The escape hatch must stay
-                // operator-explicit: fall back to the configured set.
-                if subtracted.is_empty() {
-                    configured.to_vec()
-                } else {
-                    subtracted
-                }
-            }
-            Self::Code | Self::Design => {
-                let additions = if self == Self::Code {
-                    CODE_CORE_ADD
-                } else {
-                    DESIGN_CORE_ADD
-                };
-                let mut core = configured.to_vec();
-                for extra in additions {
-                    if !core.iter().any(|c| c == extra) {
-                        core.push((*extra).to_string());
-                    }
-                }
-                core
-            }
-        }
+        ToolPresentation::Profile(self).effective_core_tools(configured)
     }
 
-    /// Whether this mode defers `name` out of the model's initial tool list.
-    /// Static, content-blind, name-keyed — and always overridable by the
-    /// model via `tool_search` promotion.
-    ///
-    /// Family entries match at an `_` word boundary (never mid-word), and
-    /// MCP-qualified names (`{server}__{tool}`) are exempt entirely: an
-    /// operator's server id (`goal_tracker`, `media_kit`, …) must not collide
-    /// with a builtin family word. MCP deferral has its own dedicated knob
-    /// (`[tools] defer_mcp_tools`).
-    ///
-    /// Browser satellites defer unless the mode expressly keeps them. Their
-    /// shared resident core is named in exactly one place.
     #[must_use]
     pub fn defers_tool(self, name: &str) -> bool {
-        if NEVER_DEFER.contains(&name) || name.contains("__") {
-            return false;
-        }
-        if self == Self::Design && DESIGN_CORE_ADD.contains(&name) {
-            return false;
-        }
-        if is_browser_satellite(name) {
-            return true;
-        }
-        let (families, exact) = match self {
-            Self::Chat => (CHAT_DEFER_FAMILIES, CHAT_DEFER_EXACT),
-            Self::Work => return false,
-            Self::Code => (CODE_DEFER_FAMILIES, CODE_DEFER_EXACT),
-            Self::Design => (DESIGN_DEFER_FAMILIES, CHAT_DEFER_EXACT),
-        };
-        exact.contains(&name) || families.iter().any(|f| matches_family(f, name))
+        ToolPresentation::Profile(self).defers_tool(name)
     }
 
-    /// One model-facing line describing this mode's register and surface, for
-    /// the system prompt (rendered by `SecurityLayer`, beside the exec tier's
-    /// approval line). The copy lives next to the partition tables — the
-    /// single source of what each mode actually changes — so rule and
-    /// description cannot drift (R9). Mentions `session_set_mode` so the
-    /// switch stays model-drivable (R8).
     #[must_use]
     pub const fn prompt_line(self) -> &'static str {
-        match self {
-            Self::Chat => {
-                "Usage mode: chat — a lightweight conversation session. Heavy tool \
-                 families (desktop, browser, media, teams, automation) are deferred from \
-                 your tool list but discoverable via `tool_search` when genuinely needed. \
-                 Stay conversational; don't start long autonomous jobs unprompted. The user \
-                 picks the mode; call `session_set_mode` only when they ask to switch."
-            }
-            Self::Work => {
-                "Usage mode: work — multi-step productivity work (documents, research, \
-                 channels, scheduling, media). The standard tool surface is available; \
-                 plan visibly, aim for a concrete deliverable, and prefer finished outputs \
-                 in plain language over technical process detail. The user picks the mode; \
-                 call `session_set_mode` only when they ask to switch."
-            }
-            Self::Code => {
-                "Usage mode: code — a software development session. Dev tools (bash, \
-                 code_exec, file editing, apply_patch) carry full schemas; desktop/media/\
-                 browser tool families are deferred but discoverable via `tool_search`. \
-                 Use `codemode` to compose short groups of authorized tool calls when useful. Verify your \
-                 changes with checks or tests where practical; technical detail (diffs, \
-                 commands, logs) is welcome in replies. The user picks the mode; \
-                 call `session_set_mode` only when they ask to switch."
-            }
-            Self::Design => {
-                "Usage mode: design — develop a brief with the user, build a prototype, \
-                 review the actual preview and element feedback, then publish the agreed \
-                 deliverable. Use the canvas for shared drafts and make revisions against \
-                 the current artifact. Other tools are discoverable through `tool_search`. \
-                 The user picks the mode; call `session_set_mode` only when they ask to switch."
-            }
-        }
+        self.profile().primary
     }
 
-    /// Shortened mode line for SUBAGENT prompts: a spawned child inherits the
-    /// parent's partitioned tool surface (same core set, same deferred
-    /// families), so it must be told the register and that `tool_search`
-    /// promotes — but not the user-switching contract (`session_set_mode`
-    /// belongs to the parent conversation, not an ephemeral child session).
-    /// Lives beside [`Self::prompt_line`] so the two cannot drift (R9).
-    /// Callers skip the weld for `Work` (`SpawnRequest::session_mode`): a child
-    /// of a work run inherits the surface its parent already runs under,
-    /// browser subtraction included, so the `Work` line below is kept in step
-    /// with [`Self::prompt_line`] rather than rendered.
     #[must_use]
     pub const fn subagent_prompt_line(self) -> &'static str {
-        match self {
-            Self::Chat => {
-                "Usage mode: chat — a lightweight conversation session. Heavy tool \
-                 families (desktop, browser, media, teams, automation) are deferred from \
-                 your tool list but discoverable via `tool_search` when genuinely needed."
-            }
-            Self::Work => {
-                "Usage mode: work — multi-step productivity work. The standard tool \
-                 surface is available."
-            }
-            Self::Code => {
-                "Usage mode: code — a software development session. Dev tools carry \
-                 full schemas; desktop/media/browser tool families are deferred but \
-                 discoverable via `tool_search`. Verify your changes with checks or \
-                 tests where practical."
-            }
-            Self::Design => {
-                "Usage mode: design — follow the brief, work on the prototype or canvas, \
-                 and verify revisions against the current preview or artifact. Discover \
-                 additional tools through `tool_search`."
-            }
-        }
+        self.profile().delegated
     }
 }
 
@@ -521,8 +475,27 @@ mod tests {
     }
 
     #[test]
-    fn default_mode_is_work() {
-        assert_eq!(SessionMode::default(), SessionMode::Work);
+    fn undeclared_mode_is_chat() {
+        assert_eq!(SessionMode::default(), SessionMode::Chat);
+    }
+
+    #[test]
+    fn only_an_interactive_code_profile_exposes_code_tools() {
+        assert!(!ToolPresentation::PreserveConfigured.includes_code_tools());
+        for mode in SessionMode::ALL {
+            assert_eq!(
+                ToolPresentation::Profile(mode).includes_code_tools(),
+                mode == SessionMode::Code
+            );
+        }
+    }
+
+    #[test]
+    fn work_profile_is_office_only() {
+        let work = SessionMode::Work;
+        assert!(work.prompt_line().contains("spreadsheets"));
+        assert!(!work.prompt_line().contains("channels, scheduling, media"));
+        assert!(work.subagent_prompt_line().contains("office"));
     }
 
     /// Work preserves the core set and only defers browser satellites.
@@ -730,9 +703,15 @@ mod tests {
     #[test]
     fn prompt_line_is_distinct_and_names_the_mode() {
         let mut lines = std::collections::HashSet::new();
+        let mut purposes = std::collections::HashSet::new();
         for mode in SessionMode::ALL {
             let line = mode.prompt_line();
             assert!(lines.insert(line));
+            assert!(mode
+                .subagent_prompt_line()
+                .starts_with(&format!("Usage mode: {}", mode.id())));
+            assert!(purposes.insert(mode.profile().purpose));
+            assert!(!mode.profile().purpose.is_empty());
             assert!(line.starts_with(&format!("Usage mode: {}", mode.id())));
             assert!(line.contains("session_set_mode"));
         }

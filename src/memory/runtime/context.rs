@@ -21,6 +21,7 @@ where
     let actor = crate::identity::current_actor();
     let turn = turn_context::current_turn_context();
     let tier = turn_context::current_exec_tier();
+    let mode = turn_context::current_session_mode();
     let inline_shell = turn_context::TURN_INLINE_SHELL
         .try_with(|value| *value)
         .ok();
@@ -44,6 +45,7 @@ where
         };
         let future = optional_scope(&turn_context::TURN_CONTEXT, turn, future);
         let future = optional_scope(&turn_context::TURN_EXEC_TIER, tier, future);
+        let future = optional_scope(&turn_context::TURN_SESSION_MODE, mode, future);
         let future = optional_scope(&turn_context::TURN_INLINE_SHELL, inline_shell, future);
         let future = turn_context::with_originator(originator, future);
         let future = crate::tools::fs_scope::with_fs_scope(fs, future);

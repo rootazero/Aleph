@@ -1366,18 +1366,18 @@ async fn a_pin_whose_command_is_not_admitted_is_dropped() {
 fn the_command_model_is_pinned_before_the_run_is_admitted() {
     use crate::utils::source_scan::{production_prefix, strip_comment_lines};
     let execute = strip_comment_lines(&production_prefix(include_str!("../execute.rs")));
-    assert_eq!(
-        execute.matches("slash_command_body::pin_model(").count(),
-        1,
-        "`pin_model` must be called exactly once"
-    );
-    let pin = execute.find("slash_command_body::pin_model(&mut request)");
-    let admit = execute.find(".admit_run(");
-    assert!(
-        matches!((pin, admit), (Some(pin), Some(admit)) if pin < admit),
-        "execute.rs must pin the command's model before `admit_run` — positions: pin {pin:?}, \
-         admit {admit:?}"
-    );
+    let (before, after) = execute.split_once(".admit_run(").expect("run admission");
+    let pin = "slash_command_body::pin_model(&mut request)";
+    let (_, paths) = before
+        .rsplit_once("if chat_cancellation.is_some() {")
+        .expect("cancellation guard before admission");
+    let (cancellable, ordinary) = paths
+        .split_once("} else {")
+        .expect("cancellable and ordinary paths");
+    assert_eq!(cancellable.matches(pin).count(), 1);
+    assert_eq!(ordinary.matches(pin).count(), 1);
+    assert_eq!(before.matches("slash_command_body::pin_model(").count(), 2);
+    assert!(!after.contains("slash_command_body::pin_model("));
 }
 
 /// S5. Inline shell runs only for an operator (the `/moa` precedent): a guest

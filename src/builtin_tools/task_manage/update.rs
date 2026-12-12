@@ -35,7 +35,8 @@ pub struct TaskUpdateArgs {
     /// given keys are set, a `null` value deletes a key, and keys you do not
     /// mention are preserved (so dispatcher control keys like `managed_by`,
     /// `max_retries`, `timeout_secs` survive unrelated updates).
-    /// The patch must preserve dispatcher ownership.
+    /// Set `execution_mode` to a concrete Aleph mode ID for the next native
+    /// dispatch, or `null` to clear it. The patch must preserve dispatcher ownership.
     #[serde(default)]
     pub metadata: Option<serde_json::Value>,
 }
