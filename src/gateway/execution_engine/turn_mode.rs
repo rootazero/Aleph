@@ -34,16 +34,31 @@ pub(super) struct Decision {
     pub mode: SessionMode,
     pub reason: Option<String>,
     pub binding: Option<ModeBindingGuard>,
+    pub instruction: Option<String>,
 }
 
 impl Decision {
-    fn checked(mode: SessionMode, reason: Option<String>) -> Result<Self, ExecutionError> {
+    async fn checked(mode: SessionMode, reason: Option<String>) -> Result<Self, ExecutionError> {
         Ok(Self {
-            mode: require_mode(mode).map_err(ExecutionError::Failed)?,
+            mode,
+            instruction: crate::capability::mode::instruction(mode)
+                .await
+                .map_err(ExecutionError::Failed)?,
             reason,
             binding: None,
         })
     }
+}
+
+pub(super) fn direct_mode(
+    choice: ModeChoice,
+    default: SessionMode,
+) -> Result<SessionMode, ExecutionError> {
+    require_mode(match choice {
+        ModeChoice::Auto => default,
+        ModeChoice::Fixed(mode) => mode,
+    })
+    .map_err(ExecutionError::Failed)
 }
 
 struct TurnModel<'a> {
@@ -92,17 +107,6 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             None => ModeChoice::default(),
         };
         resolve_session_mode(global, requested, stored)
-    }
-
-    pub(super) async fn direct_mode(
-        &self,
-        request: &RunRequest,
-        default: SessionMode,
-    ) -> Result<SessionMode, String> {
-        require_mode(match self.resolve_turn_mode(request).await {
-            ModeChoice::Auto => default,
-            ModeChoice::Fixed(mode) => mode,
-        })
     }
 
     pub(super) async fn execution_mode(
@@ -193,10 +197,10 @@ async fn decide(
         } else {
             None
         };
-        return Decision::checked(mode, reason);
+        return Decision::checked(mode, reason).await;
     }
     if request.is_resume() {
-        return Decision::checked(SessionMode::Chat, Some("legacy".into()));
+        return Decision::checked(SessionMode::Chat, Some("legacy".into())).await;
     }
     if !request.metadata.contains_key(USER_TURN)
         || super::is_unattended(&request.metadata)
@@ -205,10 +209,10 @@ async fn decide(
             SessionKey::Subagent { .. } | SessionKey::Task { .. }
         )
     {
-        return Decision::checked(SessionMode::Work, None);
+        return Decision::checked(SessionMode::Work, None).await;
     }
     if request.input.trim().is_empty() {
-        return Decision::checked(SessionMode::Chat, Some("no_text".into()));
+        return Decision::checked(SessionMode::Chat, Some("no_text".into())).await;
     }
 
     let start = Instant::now();
@@ -250,7 +254,7 @@ async fn decide(
         return Err(ExecutionError::Timeout);
     }
     tracing::info!(run_id = %request.run_id, mode = mode.id(), reason, elapsed_ms = start.elapsed().as_millis(), "mode route");
-    Decision::checked(mode, Some(reason.into()))
+    Decision::checked(mode, Some(reason.into())).await
 }
 
 fn route_context(

@@ -546,10 +546,8 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                 None => None,
             };
             let visibility = VisibilityCtx::for_authorized_run();
-            let mode = self
-                .direct_mode(request, SessionMode::Work)
-                .await
-                .map_err(ExecutionError::Failed)?;
+            let choice = self.resolve_turn_mode(request).await;
+            let mode = super::super::turn_mode::direct_mode(choice, SessionMode::Work)?;
             let mut core_tools = mode.effective_core_tools(&self.config.core_tools);
             let (registry, allowed, deferred) = self
                 .project_request_tools(
@@ -1486,6 +1484,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                     session_mode: Some(session_mode),
                     mode_route_reason: decision.reason.clone(),
                     mode_binding: decision.binding.clone(),
+                    mode_instruction: decision.instruction.clone(),
                     //   - `memory_mode` is the mode `prompt_build` gates the
                     //     three injected memory envelopes on, so the prompt's
                     //     statement about what this turn remembers matches what

@@ -46,7 +46,7 @@ pub mod events;
 mod events_scoped_tests;
 pub mod facade;
 pub mod group;
-pub(crate) mod mode;
+pub mod mode;
 pub mod ownership;
 pub mod policy;
 pub mod policy_runtime;

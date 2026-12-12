@@ -1,6 +1,25 @@
 use super::*;
 use SessionMode::{Chat, Code, Design, Work};
 
+#[tokio::test]
+async fn replacement_changes_the_execution_instruction_without_leaking_it_to_the_router() {
+    let host = ModeHost::new();
+    host.install_profile(Code, "Implement firmware", "Use the local test rig")
+        .unwrap();
+    let next = Model(|prompt: &str| {
+        assert!(prompt.contains("Implement firmware"));
+        assert!(!prompt.contains("local test rig"));
+        Ok("code".into())
+    });
+    assert_eq!(host.route("{}", &next).await, Ok(Code));
+    assert_eq!(
+        host.instruction(Code).await.unwrap().as_deref(),
+        Some("Use the local test rig")
+    );
+    host.remove_mode(Code).unwrap();
+    assert!(host.instruction(Code).await.is_err());
+}
+
 struct Model<F>(F);
 
 #[async_trait::async_trait]
