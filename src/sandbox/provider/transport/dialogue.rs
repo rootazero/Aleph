@@ -87,14 +87,19 @@ impl GitLaunch {
 
     /// An operator may leave a rule confirmation open across provider retirement.
     pub(crate) fn check_admission(&self) -> Result<(), SandboxError> {
-        let current = self.provider.connection()?;
+        self.approval_guard().map(drop)
+    }
+
+    pub(crate) fn approval_guard(&self) -> Result<impl Drop + '_, SandboxError> {
+        let owner = self.provider.owner.state();
+        let current = self.provider.admitted_connection(&owner)?;
         if !Arc::ptr_eq(&current, &self.connection) || current.closed.is_cancelled() {
             return Err(execution_error("fixed Git provider retired"));
         }
         if Instant::now() >= self.deadline {
             return Err(execution_error("fixed Git approval expired"));
         }
-        Ok(())
+        Ok(owner)
     }
 
     pub(crate) fn start(

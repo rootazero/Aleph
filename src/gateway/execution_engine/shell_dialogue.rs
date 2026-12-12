@@ -104,7 +104,7 @@ impl Dialogue {
             .map_err(|_| Denied::PolicyBlocked)?;
         repository.current(auth.workspace().path())?;
         let attempt = auth
-            .prepare(service, &Interaction::Start, approval, cancel)
+            .prepare_start(service, &launch, approval, cancel)
             .await?;
         let control = Arc::new(ShellLifecycle::default());
         let registry = process_registry();

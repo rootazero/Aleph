@@ -545,8 +545,11 @@ impl SandboxProvider {
     }
 
     fn connection(&self) -> Result<Arc<Connection>, SandboxError> {
-        let owner = self.owner.state();
-        self.admitted(&owner)?;
+        self.admitted_connection(&self.owner.state())
+    }
+
+    fn admitted_connection(&self, owner: &OwnerState) -> Result<Arc<Connection>, SandboxError> {
+        self.admitted(owner)?;
         let connection = owner
             .launch
             .as_ref()
@@ -1470,9 +1473,32 @@ mod tests {
             provider_generation: Some(generation),
         };
         let launch = GitLaunch::prepare(provider.clone(), policy, Duration::from_secs(15)).unwrap();
+        use crate::approval::operator_requester::OperatorApprovalRequester;
+        use crate::exec::manager::ExecApprovalManager;
+        use crate::gateway::event_bus::GatewayEventBus;
+        use crate::sandbox::exec_approval::{ApprovalAction, ApprovalOutcome};
+        let manager = Arc::new(ExecApprovalManager::new());
+        let bus = Arc::new(GatewayEventBus::new());
+        let mut events = bus.subscribe_typed();
+        let requester = OperatorApprovalRequester::for_config_tier(manager.clone(), bus);
+        let card = ApprovalAction::for_shell_effect("Test fixed Git".into());
+        let cancel = CancellationToken::new();
         launch.check_admission().unwrap();
+        // Registration happens on the first poll, after the earlier check.
+        let request = requester.request_operator_once_guarded(
+            &card,
+            &cancel,
+            Instant::now() + Duration::from_secs(15),
+            || launch.approval_guard().ok(),
+        );
         let mut disable = std::pin::pin!(provider.apply_selection(false, None));
         assert!(futures::poll!(&mut disable).is_pending());
+        let mut request = std::pin::pin!(request);
+        assert!(
+            matches!(futures::poll!(&mut request), Poll::Ready(response) if response.outcome == ApprovalOutcome::Denied)
+        );
+        assert!(manager.list_pending().is_empty());
+        assert!(events.try_recv().is_err());
         assert!(launch.check_admission().is_err());
         finish.send(Ok(())).unwrap();
         disable.await.unwrap();
