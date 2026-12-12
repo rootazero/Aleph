@@ -168,6 +168,7 @@ export type CommandSpec = {
 export type ShellAccess = {
   rpc(method: string, params: Record<string, unknown>, voiceBinding?: string): Promise<unknown>;
   generation(): number;
+  chatForeground?(): boolean;
   connection(): ConnectionState;
   navigate(key: string, intent?: Intent, fromWebRoute?: boolean): boolean;
   /** `from` is the module key that asked; an in-place Overview action queues no landing intent. */
@@ -270,6 +271,7 @@ type VoiceRpcParams = {
 export type PanelSdk = {
   readonly key: string;
   readonly generation: number;
+  chatForeground(): boolean;
   active(): boolean;
   invoke(method: string, params?: Record<string, unknown>): Promise<unknown>;
   /** Stable identity for the live shell connection generation, shared across module remounts. */
@@ -357,6 +359,7 @@ export function createSdk(key: string, generation: number, shell: ShellAccess, r
     key,
     generation,
     active: current,
+    chatForeground: () => current() && (shell.chatForeground?.() ?? false),
     connectionScope: () => scopeForConnection(shell, generation),
     async invoke(method, params = {}) {
       if (!current()) throw new Error("disposed");

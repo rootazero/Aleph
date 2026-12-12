@@ -2,7 +2,7 @@
 // module or Settings on the right), connection, the capability snapshot, the
 // user's layout and personal preferences. Layout, projection and preference
 // rules live in the Rust `aleph/panel` module.
-import { batch, cleanup, colorScheme, computed, effect, horizontalSizeClass, host, locale, platform, signal, Storage, Text, View, type JSX, type Signal, type ViewRef } from "nsh";
+import { batch, cleanup, colorScheme, computed, effect, horizontalSizeClass, host, lifecycle, locale, platform, signal, Storage, Text, View, type JSX, type Signal, type ViewRef } from "nsh";
 import { Button } from "nsh/base";
 import { AlertModel, PanelModel } from "aleph/panel";
 import { Agents } from "../modules/Agents";
@@ -106,26 +106,35 @@ export function Shell() {
   const connection = signal<ConnectionState>(INITIAL);
   const localRestart = createLocalRestart();
   const generation = signal(0);
-  const runningSessions = signal<number | null>(null);
+  const webForeground = signal(true);
+  type Registration = { run_id: string; phase: "running" | "queued" };
+  const runningSessions = signal<Map<string, Registration | null> | null>(null);
   const runningNeedsRead = signal(true);
   let runningSequence: number | null = null;
   let runningRequest = 0;
 
-  function applyRunningSessions(keys: unknown, sequence: unknown) {
+  function applyRunningSessions(keys: unknown, sequence: unknown, registrations: unknown) {
     if (!Array.isArray(keys) || keys.some((key) => typeof key !== "string" || !key)) return;
     if (typeof sequence === "number" && Number.isSafeInteger(sequence) && sequence >= 0) {
       if (runningSequence !== null && sequence <= runningSequence) return;
       runningSequence = sequence;
     } else if (sequence !== undefined || runningSequence !== null) return;
-    runningSessions.set(new Set(keys).size);
+    const index = new Map<string, Registration | null>();
+    for (const key of keys) {
+      const entry = (registrations as Record<string, Partial<Registration>> | undefined)?.[key];
+      index.set(key, entry && typeof entry.run_id === "string" && entry.run_id && (entry.phase === "running" || entry.phase === "queued")
+        ? { run_id: entry.run_id, phase: entry.phase } : null);
+    }
+    runningSessions.set(index);
+    return true;
   }
 
   async function readRunningSessions() {
     const request = ++runningRequest;
     const owner = generation();
     try {
-      const result = await rpc("gateway.metrics.run_concurrency", {}) as { running_sessions?: unknown; running_seq?: unknown };
-      if (owner === generation() && request === runningRequest) applyRunningSessions(result?.running_sessions, result?.running_seq);
+      const result = await rpc("gateway.metrics.run_concurrency", {}) as { running_sessions?: unknown; running_seq?: unknown; registrations?: unknown };
+      if (owner === generation() && request === runningRequest) applyRunningSessions(result?.running_sessions, result?.running_seq, result?.registrations);
     } catch {
       // A live versioned snapshot can still populate the count.
     }
@@ -403,6 +412,7 @@ export function Shell() {
   const access: ShellAccess = {
     rpc,
     generation: () => generation(),
+    chatForeground: () => lifecycle() === "active" && webForeground() && !settingsOpen() && !phoneOverlay(),
     connection: () => connection(),
     navigate(key, intent, fromWebRoute) {
       const current = view();
@@ -604,8 +614,8 @@ export function Shell() {
         reembed.interrupt();
         runningNeedsRead.set(true);
       } else if (event?.topic === "stream.running_set_changed") {
-        const snapshot = event.data as { running?: unknown; seq?: unknown } | null;
-        if (typeof snapshot?.seq === "number") applyRunningSessions(snapshot.running, snapshot.seq);
+        const snapshot = event.data as { running?: unknown; seq?: unknown; registrations?: unknown } | null;
+        if (typeof snapshot?.seq !== "number" || !applyRunningSessions(snapshot.running, snapshot.seq, snapshot.registrations)) return;
       } else if (event?.topic?.startsWith("memory.reembed.")) reembed.receive(event);
       else if (event?.topic === "stream.agent_trace") {
         const trace = event.data as { run_id?: unknown; event?: { kind?: unknown; outcome?: unknown } } | null;
@@ -903,7 +913,8 @@ export function Shell() {
   };
   if (host.available()) {
     cleanup(host.on<unknown>("aleph.route.changed", receiveWebRoute));
-  cleanup(host.on<unknown>("aleph.connection", applyConnection));
+    cleanup(host.on<unknown>("aleph.connection", applyConnection));
+    cleanup(host.on<boolean>("aleph.chat.foreground", (active) => webForeground.set(active === true)));
     cleanup(host.on<PanelEvent>("aleph.event", applyEvent));
     void host.call("aleph.connection", null).then(
       applyInitialConnection,
@@ -1082,7 +1093,7 @@ export function Shell() {
               openHub={() => access.navigateSection("extensions")} openSettings={() => setSettingsOpen(true)}
               toggleSettings={toggleSettings} settingsOpen={settingsOpen} theme={themePicker}
               openAlerts={() => showPhoneOverlay("alerts")} pendingApprovals={phoneApprovalCount} alertCount={alertCount}
-              runningSessions={runningSessions()} connected={connection().state === "connected"}>
+              runningSessions={runningSessions()?.size ?? null} connected={connection().state === "connected"}>
               <If when={settingsOpen()} else={
                 <If when={terminalSelected() ? null : activeModuleSidebar()} else={
                   <If when={!dashboardSelected()}>

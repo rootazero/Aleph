@@ -9,6 +9,7 @@ import { WorkbenchIcon } from "../shell/WorkbenchIcon";
 import { WorkspacePane, WorkspaceToggle } from "../shell/WorkspacePane";
 import { HOST_UNAVAILABLE, RESOURCE_NOT_FOUND, SESSION_BUSY, type ChatWorkingDirectory, type PanelEvent, type PanelSdk, RpcError } from "../shell/sdk";
 import type { ComposerVoiceScope } from "./voiceTurn";
+import { readOutcome, type OutcomeRef, type SessionOutcome } from "./chat/SessionActivity";
 import { TranscriptList } from "./chat/TranscriptList";
 import { ChatAgentPicker } from "./chat/ChatAgentPicker";
 import { ChatCommands, loadChatCommands, type CommandGroup } from "./chat/ChatCommands";
@@ -64,6 +65,7 @@ function isRecoverableDraft(value: Partial<RecoverableDraft> | null): value is R
 }
 
 type History = {
+  outcome?: SessionOutcome | null;
   session_key: string;
   messages: { role: string; run_id?: string; content?: string; context_tokens?: number; context_window?: number; total_tokens?: number }[];
   active_run?: string | null;
@@ -336,6 +338,27 @@ export function Chat(props: {
   const rows = new Map<string, Signal<ChatRow>>();
   const loading = signal(sessionKey() !== null);
   const historyReady = signal(sessionKey() === null);
+  const outcome = signal<{ result: OutcomeRef; row: string | null } | null>(null);
+  const acknowledged = new Map<string, string>();
+  const acknowledging = new Set<string>();
+  const canViewOutcome = () => sdk.chatForeground() && historyReady() && !historyFailed() && !loading() &&
+    !recovering() && !waitingForAdmission() && !fullscreen() && !thoughtTarget() && !showContext() &&
+    !team() && !voiceOpen() && !conversationActionsOpen() && !confirmingClear() && !tierPickerOpen() &&
+    !visibleWorkspace() && !scrolling().needsLatest;
+  const onOutcomeVisible = async (key: string, result: OutcomeRef) => {
+    if (key !== sessionKey() || result !== outcome()?.result || !canViewOutcome()) return;
+    const id = JSON.stringify([key, result.generation, result.run_id, result.seq]);
+    if (acknowledging.has(id) || acknowledged.get(key) === id) return;
+    acknowledging.add(id);
+    try {
+      const receipt = await sdk.invoke("sessions.acknowledge", { session_key: key, result }) as { changed?: unknown } | null;
+      if (typeof receipt?.changed === "boolean" && sdk.active()) acknowledged.set(key, id);
+    } catch {
+      // Leave the outcome unread. Recovery reloads history and measures it again.
+    } finally {
+      acknowledging.delete(id);
+    }
+  };
   const waitingForAdmission = signal(sessionKey() !== null);
   const approvals = createExecutionApprovals(sdk, () => historyReady() && !waitingForAdmission() ? sessionKey() : null);
   const companionComplete = signal(false);
@@ -640,6 +663,7 @@ export function Chat(props: {
     const key = sessionKey();
     if (!key || settling()) return;
     const request = ++historyRequest;
+    outcome.set(null);
     if (firstMode && firstMode.key === key && firstMode.run === terminalRun) firstMode.finished = true;
     const optionRequest = ++sessionOptionRead;
     const revision = liveRevision;
@@ -710,6 +734,11 @@ export function Chat(props: {
         historyFailed.set(false);
         recovering.set(false);
         replace(snapshot);
+        const terminal = liveRevision === revision ? readOutcome(history.outcome) : null;
+        if (terminal) {
+          const row = snapshot.rows.find((row) => row.kind === "text" && row.settled_run_id === terminal.result.run_id && row.text.trim());
+          if (row || terminal.kind === "failed") outcome.set({ result: terminal.result, row: row?.key ?? null });
+        }
         if (recovered) {
           flushReveal();
           void loadChildren(key);
@@ -826,6 +855,10 @@ export function Chat(props: {
       kind?: string; call?: { tool_name?: string }; result?: { Success?: { output?: unknown } };
     } } | undefined;
     const run = activeRun();
+    if (event.topic === "stream.session_receipt_changed" && data?.session_key === sessionKey()) {
+      if (outcome() && !activeRun()) void load();
+      return;
+    }
     const terminal = event.topic === "stream.run_complete";
     const failed = event.topic === "stream.run_error";
     const queued = queuedFollowUps().find((entry) => entry.run_id === data?.run_id);
@@ -985,6 +1018,7 @@ export function Chat(props: {
       keys.set([]);
       resetGroups();
       loading.set(key !== null);
+      outcome.set(null);
       historyReady.set(key === null);
       waitingForAdmission.set(key !== null);
       historyFailed.set(false);
@@ -1059,7 +1093,16 @@ export function Chat(props: {
     void sdk.invoke("chat.history", { session_key: key, limit: 1, ...(room ? { room_project_id: room } : {}) }).then((raw) => {
       const history = raw as History;
       if (!sdk.active() || request !== sessionOptionRead || epoch !== conversationEpoch || historyFailed() ||
-        history?.session_key !== key || !history.session) return;
+        history?.session_key !== key) return;
+      const terminal = readOutcome(history.outcome);
+      if (terminal && !activeRun() && !settling() && !sending()) {
+        const shown = outcome()?.result;
+        if (!shown || shown.generation !== terminal.result.generation || shown.run_id !== terminal.result.run_id || shown.seq !== terminal.result.seq) {
+          void load();
+          return;
+        }
+      }
+      if (!history.session) return;
       hasSessionRecord = true;
       applyModeAndTier(key, history.session);
     }).catch(() => { /* Attach or the next update retries the read. */ });
@@ -1406,7 +1449,10 @@ export function Chat(props: {
       attachments.replace(attachments.files().filter((file) => !submittedFiles.some((submitted) => submitted.id === file.id)));
     }
     lease.clearSubmittedText();
-    if (!queueMode) apply(model.beginSend(message, Date.now()) as Patch);
+    if (!queueMode) {
+      outcome.set(null);
+      apply(model.beginSend(message, Date.now()) as Patch);
+    }
     if (!canvasAttachments && !preserveDraft) draft.set("");
     pendingCanvasEvents = new Map();
     try {
@@ -2155,6 +2201,7 @@ export function Chat(props: {
             else={<TranscriptList keys={visibleKeys} callKeys={keys} group={group} groupAnchor={groupAnchor} row={(key) => rows.get(key)} sdk={sdk} session={sessionKey} revealPhase={revealPhase} typingSpeed={props.typingSpeed}
             onRevealPending={onRevealPending} fullscreen={fullscreen} inspectRequest={inspectTool} dismissInspectRequest={() => inspectTool.set(null)} setFullscreen={setFullscreen}
             liveArrivals={liveArrivals} followRequest={followRequest}
+            outcome={outcome} canViewOutcome={canViewOutcome} onOutcomeVisible={onOutcomeVisible} chinese={chinese}
             canJump={() => !fullscreen() && !thoughtTarget() && !showContext()}
             onThoughts={(run) => {
               const session = sessionKey();
