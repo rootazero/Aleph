@@ -297,6 +297,11 @@ impl MemoryServices {
                 .with_orientation(orientation.clone());
             let provider = build_dream_transport(&snapshot, inputs.provider_secrets.as_deref())
                 .await
+                .and_then(|candidate| {
+                    let mounted = inputs.provider.as_ref()?.as_http_provider()?;
+                    mounted.bind_model_variant(candidate.as_http_provider()?)?;
+                    Some(candidate)
+                })
                 .or_else(|| inputs.provider.clone());
             let daemon = match provider {
                 Some(provider) => daemon.with_provider(provider),

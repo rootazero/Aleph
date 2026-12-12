@@ -301,7 +301,14 @@ pub(in crate::commands::start) async fn register_agent_handlers(
     // (if any) is also published through the outer `multi_reg` Option, which
     // downstream wiring (`fallback_providers`) and the final
     // `AgentHandlersResult` both read. See `provider_registry.rs`.
-    let provider_registry = build_multi_provider_registry(app_config, &shared_token_mgr, daemon);
+    let provider_registry = build_multi_provider_registry(
+        app_config,
+        &shared_token_mgr,
+        daemon,
+        capability_facade
+            .upgrade()
+            .ok_or_else(|| alephcore::AlephError::other("LLM capability authority unavailable"))?,
+    )?;
     multi_reg = provider_registry.clone();
 
     // `[general] fallback_providers` used to be copied onto the registry here.
@@ -454,6 +461,13 @@ pub(in crate::commands::start) async fn register_agent_handlers(
                     &transport_config,
                     &primary_provider_key,
                 )
+                .and_then(|provider| {
+                    alephcore::providers::DefaultProviderHandle::bind_transport(
+                        provider_registry.as_ref(),
+                        &primary_provider_key,
+                        provider,
+                    )
+                })
                 .unwrap_or_else(|| provider_registry.default_provider()),
             )
         } else {

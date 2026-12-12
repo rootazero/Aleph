@@ -175,11 +175,22 @@ impl CodexTokenRefresher {
         refreshed
     }
 
+    pub(crate) fn mount_for(
+        &self,
+        registry: &MultiProviderRegistry,
+    ) -> Option<&crate::providers::CredentialMount> {
+        if !std::ptr::eq(self.registry.as_ref(), registry) {
+            return None;
+        }
+        self.named_route.as_ref()?.mount.as_deref()
+    }
+
     pub(crate) fn prepare_refreshed_transport(
         &self,
         mut config: crate::config::ProviderConfig,
         access_token: &str,
-    ) -> Option<Arc<dyn crate::providers::AiProvider>> {
+    ) -> Option<(uuid::Uuid, Arc<dyn crate::providers::AiProvider>)> {
+        let binding = self.registry.provider_binding(PROVIDER_NAME)?;
         let mounted = self
             .named_route
             .as_ref()?
@@ -188,31 +199,43 @@ impl CodexTokenRefresher {
             .exact_transport(PROVIDER_NAME)?;
         config.api_key = Some(access_token.to_owned());
         let candidate = crate::providers::create_provider(PROVIDER_NAME, config).ok()?;
-        mounted
-            .as_http_provider()?
-            .same_configured_route(candidate.as_http_provider()?)
-            .then_some(candidate)
+        let http = mounted.as_http_provider()?;
+        (http.shares_admission(binding.provider.as_http_provider()?)
+            && http.same_configured_route(candidate.as_http_provider()?))
+        .then_some((binding.revision, candidate))
     }
 
     /// Return true only if the run builder's actual named chain now resolves
     /// to the new handle, not a boot-pinned transport of the same provider name.
     pub(crate) fn install_refreshed_transport(
         &self,
-        transport: Arc<dyn crate::providers::AiProvider>,
+        (revision, transport): (uuid::Uuid, Arc<dyn crate::providers::AiProvider>),
     ) -> bool {
-        self.registry
-            .register(PROVIDER_NAME.to_owned(), Arc::clone(&transport));
         let Some(named_route) = &self.named_route else {
             return false;
         };
-        if let Some(mount) = &named_route.mount {
-            mount.replace(Arc::clone(&transport));
-        }
+        let Ok(installed) = self.registry.install(
+            PROVIDER_NAME.into(),
+            transport,
+            false,
+            Some(revision),
+            named_route.mount.as_deref(),
+        ) else {
+            // The vault committed. Never leave the superseded bearer usable.
+            self.registry.revoke(PROVIDER_NAME, revision);
+            return false;
+        };
         named_route
             .route
             .as_failover_provider()
             .and_then(|chain| chain.exact_transport(PROVIDER_NAME))
-            .is_some_and(|mounted| Arc::ptr_eq(&mounted, &transport))
+            .is_some_and(|mounted| {
+                Arc::ptr_eq(&mounted, &installed)
+                    || mounted
+                        .as_http_provider()
+                        .zip(installed.as_http_provider())
+                        .is_some_and(|(a, b)| a.shares_admission(b))
+            })
     }
 
     /// Spawn the proactive background refresh loop. Ticks every minute and

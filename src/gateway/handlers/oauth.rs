@@ -193,42 +193,57 @@ async fn update_config_api_key(
     vault: &Arc<SharedTokenManager>,
     provider_name: &str,
     token: Option<&str>,
-) {
-    // Store/delete token in vault
+    registry: Option<&crate::MultiProviderRegistry>,
+) -> Result<(), &'static str> {
+    let mut cfg = config.write().await;
     let vault_key = format!("ai:{provider_name}");
     if let Some(token) = token {
-        if let Err(e) = vault.store_secret(&vault_key, token) {
-            warn!(error = %e, "Failed to store OAuth token in vault");
-        }
-    } else {
-        if let Err(e) = vault.delete_secret(&vault_key) {
-            warn!(error = %e, "Failed to delete OAuth token from vault");
-        }
-        // Clear the full blob too so logout fully forgets the refresh token.
-        if let Err(e) = vault.delete_secret(&oauth_blob_key(provider_name)) {
-            warn!(error = %e, "Failed to delete OAuth token blob from vault");
-        }
-    }
-
-    let mut cfg = config.write().await;
-
-    if token.is_some() {
-        let provider = cfg
+        let mut provider = cfg
             .providers
-            .entry(provider_name.to_string())
-            .or_insert_with(|| new_provider_from_preset(provider_name));
-        provider.api_key = None; // Never persist to config — vault is the source
+            .get(provider_name)
+            .cloned()
+            .unwrap_or_else(|| new_provider_from_preset(provider_name));
         provider.enabled = true;
         provider.verified = true;
-    } else if let Some(provider) = cfg.providers.get_mut(provider_name) {
+        provider.api_key = Some(token.into());
+        let prepared = registry
+            .map(|_| crate::providers::create_provider(provider_name, provider.clone()))
+            .transpose()
+            .map_err(|_| "Failed to prepare OAuth provider")?;
+        vault
+            .store_secret(&vault_key, token)
+            .map_err(|_| "Failed to store OAuth token")?;
         provider.api_key = None;
+        cfg.providers.insert(provider_name.into(), provider);
+        if let (Some(registry), Some(transport)) = (registry, prepared) {
+            let owner = crate::gateway::codex_token_refresher::global();
+            let mount = owner.as_ref().and_then(|live| live.mount_for(registry));
+            if registry
+                .install(provider_name.into(), transport, false, None, mount)
+                .is_err()
+            {
+                registry.withdraw(provider_name);
+                return Err("Failed to publish OAuth provider");
+            }
+        }
+    } else {
+        if let Some(registry) = registry {
+            registry.withdraw(provider_name);
+        }
+        let access = vault.delete_secret(&vault_key);
+        let refresh = vault.delete_secret(&oauth_blob_key(provider_name));
+        if let Some(provider) = cfg.providers.get_mut(provider_name) {
+            provider.api_key = None;
+        }
+        if access.is_err() || refresh.is_err() {
+            return Err("Failed to clear OAuth credentials");
+        }
     }
 
     discovery_authority::mutation_fence().provider_changed(provider_name);
-
-    if let Err(e) = cfg.save_incremental(&["providers"]) {
-        warn!(error = %e, "Failed to persist config after OAuth update");
-    }
+    cfg.save_incremental(&["providers"])
+        .map_err(|_| "Failed to persist OAuth provider")?;
+    Ok(())
 }
 
 /// Attempt to refresh an expired token. Returns true on success.
@@ -283,7 +298,7 @@ async fn refresh_with<Fut: Future<Output = Option<OAuthTokenCache>>>(
     let _refresh = REFRESH.lock().await;
     let key = format!("ai:{provider_name}");
     let blob_key = oauth_blob_key(provider_name);
-    let (cache, previous_blob, epoch) = {
+    let (cache, previous_blob, epoch, revision) = {
         let state = oauth_state.read().await;
         let Some(cache) = state.as_ref() else {
             return false;
@@ -306,12 +321,11 @@ async fn refresh_with<Fut: Future<Output = Option<OAuthTokenCache>>>(
         else {
             return false;
         };
-        if live
-            .prepare_refreshed_transport(provider_config.clone(), &cache.access_token)
-            .is_none()
-        {
+        let Some((revision, _)) =
+            live.prepare_refreshed_transport(provider_config.clone(), &cache.access_token)
+        else {
             return false;
-        }
+        };
         let Ok(Some((bearer, previous_blob, epoch))) =
             vault.oauth_refresh_snapshot(&cfg, provider_name, &key, &blob_key)
         else {
@@ -327,7 +341,7 @@ async fn refresh_with<Fut: Future<Output = Option<OAuthTokenCache>>>(
         {
             return false;
         }
-        (cache.clone(), previous_blob, epoch)
+        (cache.clone(), previous_blob, epoch, revision)
     };
 
     if let Some(new_cache) = fetch(cache.clone()).await {
@@ -353,6 +367,9 @@ async fn refresh_with<Fut: Future<Output = Option<OAuthTokenCache>>>(
         else {
             return false;
         };
+        if transport.0 != revision {
+            return false;
+        }
         let result = vault.refresh_secrets_if_current(
             provider_name,
             epoch,
@@ -365,16 +382,22 @@ async fn refresh_with<Fut: Future<Output = Option<OAuthTokenCache>>>(
                 (blob_key.as_str(), blob.as_str()),
             ],
             || {
-                if live.install_refreshed_transport(transport) && was_available {
+                let installed = live.install_refreshed_transport(transport);
+                if installed && was_available {
                     crate::providers::session_model_handle::restore_refreshed_credential(
                         provider_name,
                     );
                 }
+                installed
             },
         );
         match result {
-            Ok(Some(())) => {
+            Ok(Some(installed)) => {
                 *state = Some(new_cache);
+                if !installed {
+                    warn!("OAuth credential saved but provider installation failed");
+                    return false;
+                }
                 info!("OAuth token refreshed successfully");
                 true
             }
@@ -446,9 +469,19 @@ pub fn restore_from_vault(config: &Config, vault: &SharedTokenManager) -> Option
 /// `providers.oauthLogin` — Start browser OAuth flow, store token.
 pub async fn handle_oauth_login(
     request: JsonRpcRequest,
-    oauth_state: Arc<RwLock<Option<OAuthTokenCache>>>,
+    oauth_state: SharedOAuthState,
     config: Arc<RwLock<Config>>,
     vault: Arc<SharedTokenManager>,
+) -> JsonRpcResponse {
+    handle_oauth_login_live(request, oauth_state, config, vault, Arc::new(None)).await
+}
+
+pub async fn handle_oauth_login_live(
+    request: JsonRpcRequest,
+    oauth_state: SharedOAuthState,
+    config: Arc<RwLock<Config>>,
+    vault: Arc<SharedTokenManager>,
+    registry: Arc<Option<Arc<crate::MultiProviderRegistry>>>,
 ) -> JsonRpcResponse {
     let params: OAuthParams = match parse_params(&request) {
         Ok(p) => p,
@@ -487,7 +520,17 @@ pub async fn handle_oauth_login(
 
     // Serialize login persistence with refresh and logout.
     let mut state = oauth_state.write().await;
-    update_config_api_key(&config, &vault, provider_name, Some(&cache.access_token)).await;
+    if let Err(message) = update_config_api_key(
+        &config,
+        &vault,
+        provider_name,
+        Some(&cache.access_token),
+        registry.as_deref(),
+    )
+    .await
+    {
+        return JsonRpcResponse::error(request.id, INTERNAL_ERROR, message);
+    }
     persist_oauth_blob(&vault, provider_name, &cache);
     *state = Some(cache);
     drop(state);
@@ -524,9 +567,19 @@ fn oauth_status_value(
 /// `providers.oauthLogout` — Clear stored OAuth token.
 pub async fn handle_oauth_logout(
     request: JsonRpcRequest,
-    oauth_state: Arc<RwLock<Option<OAuthTokenCache>>>,
+    oauth_state: SharedOAuthState,
     config: Arc<RwLock<Config>>,
     vault: Arc<SharedTokenManager>,
+) -> JsonRpcResponse {
+    handle_oauth_logout_live(request, oauth_state, config, vault, Arc::new(None)).await
+}
+
+pub async fn handle_oauth_logout_live(
+    request: JsonRpcRequest,
+    oauth_state: SharedOAuthState,
+    config: Arc<RwLock<Config>>,
+    vault: Arc<SharedTokenManager>,
+    registry: Arc<Option<Arc<crate::MultiProviderRegistry>>>,
 ) -> JsonRpcResponse {
     let params: OAuthParams = match parse_params(&request) {
         Ok(p) => p,
@@ -551,7 +604,11 @@ pub async fn handle_oauth_logout(
     *state = None;
 
     // Clear vault token + config before a concurrent login may publish.
-    update_config_api_key(&config, &vault, provider_name, None).await;
+    if let Err(message) =
+        update_config_api_key(&config, &vault, provider_name, None, registry.as_deref()).await
+    {
+        return JsonRpcResponse::error(request.id, INTERNAL_ERROR, message);
+    }
     drop(state);
 
     info!(provider = provider_name, "OAuth logout completed");
@@ -763,6 +820,11 @@ mod tests {
             "fixture-primary".into(),
             primary,
         ));
+        registry.register(
+            PROVIDER.into(),
+            crate::providers::create_provider(PROVIDER, config.providers[PROVIDER].clone())
+                .unwrap(),
+        );
         let chain = build_failover_chain(&config, "fixture-primary", registry.clone());
         let route = chain.agent_overrides[PROVIDER].clone();
         let exact_transport = || {
