@@ -90,13 +90,13 @@ pub trait OsSandboxDriverTrait: Send + Sync + 'static {
         false
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn spawn_git_object_type(
         &self,
         _root: &Path,
         _workspace: &std::fs::File,
         _lifecycle: &super::shell_lifecycle::ShellLifecycle,
-    ) -> Result<super::managed::ManagedChild, SandboxError> {
+    ) -> Result<(super::managed::ManagedChild, std::fs::File), SandboxError> {
         Err(SandboxError::UnsupportedPolicy {
             platform: self.platform(),
             feature: "git_object_type".into(),

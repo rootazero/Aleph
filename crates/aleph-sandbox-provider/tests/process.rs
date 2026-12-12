@@ -20,8 +20,8 @@ struct Provider {
     child: Child,
     input: ChildStdin,
     output: ChildStdout,
-    #[cfg(target_os = "linux")]
-    _descriptors: aleph_sandbox_provider_ipc::workspace_fd::DescriptorSocket,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    descriptors: Option<aleph_sandbox_provider_ipc::workspace_fd::DescriptorSocket>,
 }
 
 impl Provider {
@@ -42,7 +42,7 @@ impl Provider {
             .stdout(Stdio::piped())
             .stderr(stderr)
             .kill_on_drop(true);
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         let (descriptors, inherited) = {
             use aleph_sandbox_provider_ipc::workspace_fd::{set_close_on_exec, DescriptorSocket};
             use std::os::fd::{AsRawFd, BorrowedFd};
@@ -56,7 +56,7 @@ impl Provider {
             (parent, inherited)
         };
         let mut child = command.spawn().unwrap();
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         drop(inherited);
         let output = child.stdout.take().unwrap();
         let input = child.stdin.take().unwrap();
@@ -64,8 +64,8 @@ impl Provider {
             child,
             input,
             output,
-            #[cfg(target_os = "linux")]
-            _descriptors: descriptors,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            descriptors: Some(descriptors),
         }
     }
 
@@ -158,7 +158,7 @@ fn plan(mode: ExecutionMode, root: &Path) -> ExecutionPlan {
 }
 
 #[tokio::test]
-async fn v2_wire_shape_without_native_observations() {
+async fn v3_wire_shape_without_native_observations() {
     let mut provider = Provider::spawn(Stdio::inherit(), None);
     let hello = provider.event_json().await;
     assert_eq!(
@@ -166,7 +166,7 @@ async fn v2_wire_shape_without_native_observations() {
         serde_json::json!({
             "event": "hello",
             "provider": "aleph-sandbox-provider",
-            "protocol": 2,
+            "protocol": 3,
             "generation": GENERATION,
             "modes": aleph_sandbox_provider_ipc::execution_modes(),
         })
@@ -577,23 +577,37 @@ async fn git_object_type_rejects_the_generic_execution_envelope() {
     provider.stop().await;
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[tokio::test]
-async fn git_object_type_streams_real_git_before_eof_and_ignores_replays() {
+async fn git_object_type_hands_off_sole_writer_and_drains_on_parent_eof() {
     use aleph_sandbox_provider_ipc::{
-        git_workspace::WorkspaceIdentity, DialogueFrame, StreamChunk,
+        git_workspace::WorkspaceIdentity, workspace_fd::RecordKind, StreamChunk,
     };
-    use std::io::Write;
+    use std::{io::Write, os::fd::AsRawFd};
 
-    let Some(git) = [
+    #[cfg(target_os = "linux")]
+    let candidates = ["/usr/bin/git"];
+    #[cfg(target_os = "macos")]
+    let candidates = [
         "/Library/Developer/CommandLineTools/usr/bin/git",
         "/Applications/Xcode.app/Contents/Developer/usr/bin/git",
-    ]
-    .into_iter()
-    .find(|path| Path::new(path).is_file()) else {
-        eprintln!("native Git test requires Apple Command Line Tools or Xcode Git");
+    ];
+    let Some(git) = candidates
+        .into_iter()
+        .find(|path| Path::new(path).is_file())
+    else {
+        eprintln!("native Git test requires system Git");
         return;
     };
+    #[cfg(target_os = "linux")]
+    if aleph_sandbox_provider_ipc::linux_preflight::check_immutable_system_executable(
+        aleph_sandbox_provider_ipc::linux_preflight::BWRAP,
+    )
+    .is_err()
+    {
+        eprintln!("native Git test requires system bwrap");
+        return;
+    }
     let fixture = tempfile::tempdir().unwrap();
     let root = fixture.path().canonicalize().unwrap();
     let invoke = |args: &[&str], stdin: &[u8]| {
@@ -643,113 +657,94 @@ async fn git_object_type_streams_real_git_before_eof_and_ignores_replays() {
         &["config", "remote.origin.url", "ext::unsupported-transport"],
         b"",
     );
-    let mut provider = Provider::start().await;
+    let (identity, _workspace) = WorkspaceIdentity::open(&root).unwrap();
+    let request = |id| SandboxRequest::ExecuteGitObjectType {
+        id,
+        root: root.clone(),
+        identity,
+        object_id_hex_len: 40,
+        timeout: LIMIT,
+        expires_at: std::time::SystemTime::now() + LIMIT,
+        max_output_bytes: 256,
+    };
     let id = ExecutionId {
         generation: GENERATION,
         sequence: 1,
     };
-    let (identity, _workspace) = WorkspaceIdentity::open(&root).unwrap();
+    let mut provider = Provider::start().await;
+    #[cfg(target_os = "linux")]
     provider
-        .send(SandboxRequest::ExecuteGitObjectType {
+        .descriptors
+        .as_ref()
+        .unwrap()
+        .send(RecordKind::Workspace, id, &_workspace)
+        .unwrap();
+    provider.send(request(id)).await;
+    assert!(matches!(provider.event().await, SandboxEvent::Ready { id: job, .. } if job == id));
+    let descriptors = provider.descriptors.as_ref().unwrap();
+    let mut writer = descriptors.receive(RecordKind::FixedStdin, id).unwrap();
+    // SAFETY: the File owns the descriptor through fcntl.
+    let status_flags = unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_GETFL) };
+    assert!(status_flags >= 0 && status_flags & libc::O_NONBLOCK != 0);
+    assert_eq!(
+        descriptors
+            .receive(RecordKind::FixedStdin, id)
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+
+    provider
+        .send(SandboxRequest::Stdin {
             id,
-            root,
-            identity,
-            object_id_hex_len: 40,
-            timeout: LIMIT,
-            expires_at: std::time::SystemTime::now() + LIMIT,
-            max_output_bytes: 256,
+            chunk: StreamChunk::new(format!("{tree}\n").into_bytes()).unwrap(),
         })
         .await;
-    assert!(matches!(provider.event().await, SandboxEvent::Ready { id: job, .. } if job == id));
-    for (n, (oid, expected)) in [
-        (commit, "commit\n"),
-        (tree, "tree\n"),
-        (blob, "blob\n"),
-        ("0".repeat(40), "missing\n"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let sequence = (n + 1) as u64;
-        let input = || DialogueFrame::Data {
-            chunk: StreamChunk::new(format!("{oid}\n").into_bytes()).unwrap(),
-        };
-        provider
-            .send(SandboxRequest::DialogueInput {
-                id: ExecutionId {
-                    generation: GENERATION - 1,
-                    ..id
-                },
-                sequence,
-                frame: DialogueFrame::Eof,
-            })
-            .await;
-        provider
-            .send(SandboxRequest::DialogueInput {
-                id,
-                sequence,
-                frame: input(),
-            })
-            .await;
-        provider
-            .send(SandboxRequest::DialogueInput {
-                id,
-                sequence,
-                frame: input(),
-            })
-            .await;
-        let mut ack = false;
-        let mut replied = false;
-        while !(ack && replied) {
-            match provider.event().await {
-                SandboxEvent::DialogueInputWritten {
-                    id: job,
-                    sequence: written,
-                } if job == id && !ack => {
-                    assert_eq!(sequence, written);
-                    ack = true;
-                }
-                SandboxEvent::Output {
-                    id: job,
-                    stream: OutputStream::Stdout,
-                    chunk,
-                } if job == id && !replied => {
-                    assert_eq!(chunk.into_bytes(), expected.as_bytes());
-                    replied = true;
-                    provider
-                        .send(SandboxRequest::OutputCredit {
-                            id,
-                            stream: OutputStream::Stdout,
-                        })
-                        .await;
-                }
-                event => panic!("unexpected Git stream event: {event:?}"),
+    provider.send(SandboxRequest::StdinEof { id }).await;
+    for (oid, expected) in [(commit, "commit\n"), (tree, "tree\n"), (blob, "blob\n")] {
+        assert_eq!(writer.write(format!("{oid}\n").as_bytes()).unwrap(), 41);
+        match provider.event().await {
+            SandboxEvent::Output {
+                id: job,
+                stream: OutputStream::Stdout,
+                chunk,
+            } if job == id => {
+                assert_eq!(chunk.into_bytes(), expected.as_bytes());
             }
+            event => panic!("unexpected Git input response: {event:?}"),
         }
-    }
-    for sequence in [5, 5, 6] {
         provider
-            .send(SandboxRequest::DialogueInput {
+            .send(SandboxRequest::OutputCredit {
                 id,
-                sequence,
-                frame: DialogueFrame::Eof,
+                stream: OutputStream::Stdout,
             })
             .await;
     }
-    let mut closed = false;
+    assert_eq!(
+        writer
+            .write(format!("{}\n", "0".repeat(40)).as_bytes())
+            .unwrap(),
+        41
+    );
+    drop(writer);
+    let mut tail = false;
     let mut eofs = Vec::new();
     loop {
         match provider.event().await {
-            SandboxEvent::DialogueInputWritten {
+            SandboxEvent::Output {
                 id: job,
-                sequence: 5,
-            } if job == id && !closed => closed = true,
+                stream: OutputStream::Stdout,
+                chunk,
+            } if job == id && !tail => {
+                assert_eq!(chunk.into_bytes(), b"missing\n");
+                tail = true;
+            }
             SandboxEvent::OutputEof { id: job, stream } if job == id => eofs.push(stream),
             SandboxEvent::Finished {
                 id: job,
                 completion,
             } if job == id => {
-                assert!(closed);
+                assert!(tail);
                 assert_eq!(eofs.len(), 2);
                 assert_ne!(eofs[0], eofs[1]);
                 assert!(completion.spawned && completion.reaped && !completion.stopped);
@@ -761,6 +756,29 @@ async fn git_object_type_streams_real_git_before_eof_and_ignores_replays() {
         }
     }
     provider.stop().await;
+
+    #[cfg(target_os = "macos")]
+    {
+        let mut provider = Provider::start().await;
+        drop(provider.descriptors.take());
+        provider.send(request(id)).await;
+        let completion = loop {
+            match provider.event().await {
+                SandboxEvent::OutputEof { id: job, .. } if job == id => {}
+                SandboxEvent::Finished {
+                    id: job,
+                    completion,
+                } if job == id => break completion,
+                event => panic!("failed Git readiness produced an unexpected event: {event:?}"),
+            }
+        };
+        assert!(completion.spawned && completion.reaped && !completion.stopped);
+        assert!(
+            matches!(completion.error, Some(ExecutionFailure::Io { .. })),
+            "{completion:?}"
+        );
+        provider.stop().await;
+    }
 }
 
 #[tokio::test]
