@@ -533,13 +533,25 @@ impl ToolService for ScopedToolService {
             .0
     }
 
+    async fn in_turn_scope<T>(&self, handler: impl std::future::Future<Output = T>) -> T {
+        let Some(turn) = self.turn_context.clone() else {
+            return handler.await;
+        };
+        crate::sandbox::context::SESSION_ID
+            .scope(
+                turn.session_key.clone(),
+                crate::tools::turn_context::TURN_CONTEXT.scope(turn, handler),
+            )
+            .await
+    }
+
     async fn execute_protected_input(
         &self,
         name: &str,
         input: Value,
         cancel: CancellationToken,
     ) -> Result<ToolOutput, ToolError> {
-        let handler = self.dispatch_protected_shell(name, input, cancel);
+        let handler = self.in_turn_scope(self.dispatch_protected_shell(name, input, cancel));
         if let Some(parent) = crate::tools::execution_journal::ExecutionJournal::in_handler() {
             return parent.dispatch_child(name, handler).await;
         }
@@ -614,23 +626,8 @@ impl ToolService for ScopedToolService {
         // `self` is consumed by the inner `async move` — `effective_exec_tier`
         // would otherwise read self after self was moved.
         let exec_tier_fallback = self.exec_tier;
-        let turn_for_scope = self.turn_context.clone();
         let turn_for_tier = self.turn_context.clone();
-        let fut = async move {
-            match turn_for_scope {
-                Some(turn) => {
-                    let session = turn.session_key.clone();
-                    crate::sandbox::context::SESSION_ID
-                        .scope(
-                            session,
-                            crate::tools::turn_context::TURN_CONTEXT
-                                .scope(turn, self.execute_inner(name, input, cancel)),
-                        )
-                        .await
-                }
-                None => self.execute_inner(name, input, cancel).await,
-            }
-        };
+        let fut = self.in_turn_scope(self.execute_inner(name, input, cancel));
 
         // Publish the turn's resolved exec tier alongside its routing context
         // (`TURN_EXEC_TIER`, consumed by `approval::lift_ask_under_full_tier`).

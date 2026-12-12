@@ -75,7 +75,7 @@ impl AgentManager {
     pub(crate) fn try_workspace_archive_guard(
         &self,
     ) -> std::io::Result<crate::utils::atomic_io::FileLockGuard> {
-        crate::utils::atomic_io::try_existing_file_lock(&self.config_lock_path())
+        crate::utils::atomic_io::try_file_lock(&self.config_lock_path())
     }
 
     /// Find the index of an agent in the [[agents.list]] array by ID

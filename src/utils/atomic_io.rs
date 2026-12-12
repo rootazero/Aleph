@@ -144,14 +144,16 @@ pub(crate) fn is_lock_contended(err: &std::io::Error) -> bool {
     err.raw_os_error() == fs2::lock_contended_error().raw_os_error()
 }
 
-/// Acquire an already provisioned lock without waiting or replacing it.
-pub(crate) fn try_existing_file_lock(lock_path: &Path) -> std::io::Result<FileLockGuard> {
+/// Use the writer's sidecar even before the first config edit. Never truncate or wait.
+pub(crate) fn try_file_lock(lock_path: &Path) -> std::io::Result<FileLockGuard> {
     let mut options = std::fs::OpenOptions::new();
-    options.write(true);
+    options.write(true).create(true).truncate(false);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        options
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
     #[cfg(windows)]
     {
@@ -295,6 +297,26 @@ mod tests {
     /// otherwise a bad ACL on `<data>/*.lock` would turn every caller into
     /// a 5 s stall that then reports `TimedOut` with a misleading "peer
     /// held" message.
+    #[test]
+    fn shell_archive_lock_on_first_use_excludes_writers() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml.lock");
+        let first = try_file_lock(&path).unwrap();
+        let peer = File::options().write(true).open(&path).unwrap();
+        assert!(is_lock_contended(&peer.try_lock_exclusive().unwrap_err()));
+        drop(first);
+        peer.try_lock_exclusive().unwrap();
+        assert!(is_lock_contended(&try_file_lock(&path).err().unwrap()));
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("link");
+            let missing = dir.path().join("missing");
+            std::os::unix::fs::symlink(&missing, &link).unwrap();
+            assert!(try_file_lock(&link).is_err());
+            assert!(!missing.exists());
+        }
+    }
+
     #[test]
     fn is_lock_contended_rejects_non_contention_os_errors() {
         #[cfg(windows)]
