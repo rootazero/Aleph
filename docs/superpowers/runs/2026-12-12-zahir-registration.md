@@ -15,9 +15,13 @@ Gateway publishes its pair as one batch. Channel does the same for its service a
 | 版本耗尽 / Exhaustion | 审阅发现纯撤回仍改写最后一版目录。隔离运行真实注册表和所有权树时触发了 `republished the final catalog`。修正后仅失效授权，不改写目录、不执行发布回调，重复撤回不通知。清空 Search 仍清除本地路由。 / The isolated registry and tree reproduced a final-revision publication on withdrawal. Withdrawal now invalidates authority without changing that catalog or invoking publication. Repeated removal stays silent. Empty Search configuration still clears routes. |
 | 回归 / Regression | 356/356，连续两轮，包括按测试名复核的全部原始 222 项、默认跳过的 Memory 用例和 5 个飞书用例。示例 8/8。 / All 222 baseline names passed within both runs of 356 selected tests, including Memory. Five Feishu cases also passed in that selection. Example tests passed 8/8. |
 | 连线 / Wiring | `python3 scripts/capability_wiring_audit.py` 仍有两个既有例外，无新增断线。 / Two existing exceptions, no new severed wires. |
-| 变更量 / Changed lines | 生产 / production +398 −373 = +25 · 测试含探针 / tests including probes +653 −6 = +647 · 文档含本报告 / docs including this report +279 −3 = +276. 按相对基线的 Git 零上下文差异块分类，测试模块及其声明单列。 / Classified zero-context diff hunks by test modules and their declarations. |
+| 变更量 / Changed lines | 生产 / production +398 −373 = +25 · 测试含探针 / tests including probes +653 −6 = +647 · 文档含本报告 / docs including this report +283 −3 = +280. 按相对基线的 Git 零上下文差异块分类，测试模块及其声明单列。 / Classified zero-context diff hunks by test modules and their declarations. |
 
 未达到 100 倍提速或代码减半。16 个 Resource 场景的 p50 比值为 0.990–1.128。1,000 项安装的五轮 p50 范围分离，发现和撤回的范围重叠。替换 p50 下降，p95 略升。 / Neither target was met. Median p50 ratios span 0.990–1.128 across 16 Resource cases. At 1,000 entries the installation p50 ranges do not overlap. Discovery and withdrawal ranges overlap. Replacement p50 fell while p95 rose slightly.
+
+全库补测使用隔离 HOME 和 6 个测试线程。32 MiB 栈在 `cron_manage_create_is_visible_to_rpc_with_its_creators_scope` 溢出，基线单跑复现。改用 128 MiB 后该项通过。完整库测试 21,664 通过、85 失败、40 跳过。两个程序分别按名称复跑这 85 项，同样的 10 项通过，其余 75 项的名称、报错文件和首行前 45 字符一致。包括诊断工具在 Tokio 运行时外挂载投影宿主。两个程序都在当前工作树读取源码，不能排除源码扫描受工作树影响。 / The unfiltered library run used an isolated HOME and six threads. A cron test overflowed 32 MiB on both builds and passed at 128 MiB on the candidate. The full candidate run passed 21,664, failed 85 and ignored 40. Exact-name replays on both binaries passed the same ten. The other 75 matched by name, panic file and first 45 message characters, including a diagnostics tool mounting a projection host outside Tokio. Source scans shared this checkout.
+
+`RUST_MIN_STACK=134217728 cargo test --locked --offline -p alephcore --lib -- --test-threads=6`
 
 ## 复跑 / Reproduction
 
