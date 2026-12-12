@@ -53,6 +53,31 @@ class ShellMeasurementTests(unittest.TestCase):
             "launch_ack_ms": 3.0, "first_output_ms": 16.0, "incremental_read_ms": 5.0, "first_read_attempts": 2,
         })
 
+    def test_private_output_stays_pending_until_terminal_read(self):
+        workload = Workload("short", "qa-private", "posix", whole_output=True)
+        job = measure_job(workload)
+        next(job)
+        job.send(ToolReceipt(tool_output(json.dumps({"process_id": 7, "status": "starting"})), 0, 1))
+        first = read_output("before")
+        streams = json.loads(first["stdout"])
+        streams["stdout"]["pending"] = True
+        release, _ = job.send(ToolReceipt(tool_output(json.dumps(streams)), 2, 3))
+        self.assertIn(workload.release_file, release["cmd"])
+        job.send(ToolReceipt(tool_output(), 4, 5))
+        complete = workload.first + workload.second
+        final, _ = job.send(ToolReceipt(tool_output(complete), 6, 7))
+        self.assertEqual(final["cursor"], "before")
+        with self.assertRaises(StopIteration) as done:
+            job.send(ToolReceipt(read_output("after", complete, status="done"), 8, 9))
+        self.assertEqual(done.exception.value["first_output_ms"], 7 / 1_000_000)
+
+    def test_private_output_cannot_appear_before_exit(self):
+        job = measure_job(Workload("short", "qa-private", "posix", whole_output=True))
+        next(job)
+        job.send(ToolReceipt(tool_output(json.dumps({"process_id": 7, "status": "starting"})), 0, 1))
+        with self.assertRaisesRegex(MeasurementError, "premature_output"):
+            job.send(ToolReceipt(read_output("first", self.workload.first), 2, 3))
+
     def test_does_not_accept_lost_or_withheld_stream(self):
         reservation = tool_output(json.dumps({"process_id": 7, "status": "starting", "background": True}))
         for damaged in ({"lost": [0, 1]}, {"withheld": [[0, 1]]}):
@@ -146,6 +171,34 @@ class ModelFixtureTests(unittest.IsolatedAsyncioTestCase):
                     if process.returncode is None:
                         process.kill()
                         await process.wait()
+
+    async def test_deferred_read_reuses_cursor_but_issues_fresh_tool_id(self):
+        model = BaselineModel()
+        workload = Workload("short", "qa-defer", "posix")
+        done = model.arm(workload)
+        request = {"model": "qa", "tools": [{"name": "bash"}], "messages": [
+            {"role": "user", "content": workload.prompt},
+        ]}
+
+        async def result(tool_id, value):
+            request["messages"].append({"role": "user", "content": [{"type": "tool_result",
+                "tool_use_id": tool_id, "content": json.dumps(value)}]})
+            return await model.reply(request, "fixture")
+
+        launch, _ = tool_arguments(await model.reply(request, "fixture"))
+        reservation = tool_output(json.dumps({"process_id": 7, "status": "starting"}))
+        read, args = tool_arguments(await result(launch, reservation))
+        deferred = {"deferred": True, "tool": "bash", "reason": "fixture"}
+        retry, same = tool_arguments(await result(read, deferred))
+        self.assertNotEqual(read, retry)
+        self.assertEqual(same, args)
+        self.assertEqual(model.deferrals, 1)
+        release, _ = tool_arguments(await result(retry, read_output("c1", workload.first)))
+        wait, _ = tool_arguments(await result(release, tool_output()))
+        retry_wait, again = tool_arguments(await result(wait, deferred))
+        self.assertEqual(again["process_action"], "wait")
+        self.assertNotEqual(wait, retry_wait)
+        done.cancel()
 
     async def test_ignores_unrelated_prompts_and_correlates_tool_receipts(self):
         model = BaselineModel()

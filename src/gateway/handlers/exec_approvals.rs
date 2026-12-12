@@ -384,12 +384,20 @@ mod tests {
     /// manager's real `create` + `register_pending` pair, so the entry is the
     /// same shape a tool call parks.
     fn park_approval(manager: &Arc<ExecApprovalManager>, session_key: &str) -> String {
+        park_command(manager, session_key, "rm -rf ./build".into())
+    }
+
+    fn park_command(
+        manager: &Arc<ExecApprovalManager>,
+        session_key: &str,
+        command: String,
+    ) -> String {
         let request = ExecApprovalRequest {
             // The id is the CALLER's to mint (`ExecApprovalRecord::from_request`
             // copies it verbatim, and `register_pending` keys the map on it), so
             // reusing one silently collapses two cards into one entry.
             id: uuid::Uuid::new_v4().to_string(),
-            command: "rm -rf ./build".to_string(),
+            command,
             cwd: None,
             // `not_a_command()` mirrors a tool card (file_ops / browser / MCP)
             // — there is no argv to parse, but `ok: true` so the manager's
@@ -542,6 +550,35 @@ mod tests {
         );
     }
 
+    async fn resolution_for_command(
+        rx: &mut tokio::sync::mpsc::Receiver<crate::security::audit::AuditEntry>,
+        command: &str,
+    ) -> Option<crate::security::audit::AuditEntry> {
+        use crate::security::audit::AuditEventType;
+
+        let expected = format!("discord.command.approval.resolved: allow_once {command}");
+        while let Some(row) = rx.recv().await {
+            if matches!(row.event_type, AuditEventType::AuthorityChange) && row.detail == expected {
+                return Some(row);
+            }
+        }
+        None
+    }
+
+    #[tokio::test]
+    async fn unrelated_approval_cannot_replace_missing_resolution() {
+        use crate::security::audit::{AuditEntry, SecurityAuditLog};
+
+        let (log, mut rx) = SecurityAuditLog::new(1);
+        log.log(AuditEntry::authority_change(
+            Some("Panel (u-alice)".into()),
+            "discord.command.approval.resolved: allow_once other",
+        ))
+        .await;
+        drop(log);
+        assert!(resolution_for_command(&mut rx, "missing").await.is_none());
+    }
+
     #[tokio::test]
     #[serial_test::serial(global_audit_log)]
     async fn resolution_audit_ignores_a_spoofed_client_actor() {
@@ -560,10 +597,17 @@ mod tests {
         audit::replace_global_for_test(&log);
         let _reset = ResetAudit;
 
+        // Another resolver can publish to the same process-wide sink first.
+        log.log(audit::AuditEntry::authority_change(
+            None,
+            "discord.command.approval.resolved: allow_once unrelated",
+        ))
+        .await;
         let manager = temp_manager();
         let (_tmp, sess) = sessions();
         create_session(&sess, "agent:main:main", Some("u-alice")).await;
-        let id = park_approval(&manager, "agent:main:main");
+        let command = format!("echo audit-{}", uuid::Uuid::new_v4());
+        let id = park_command(&manager, "agent:main:main", command.clone());
         let request = JsonRpcRequest::new(
             "exec.approval.resolve",
             Some(json!({
@@ -575,10 +619,13 @@ mod tests {
         );
         let response = as_member("u-alice", handle_approval_resolve(request, manager, sess)).await;
         assert!(response.is_success(), "{response:?}");
-        let row = tokio::time::timeout(std::time::Duration::from_secs(2), audit_rx.recv())
-            .await
-            .expect("resolution must reach the audit log")
-            .expect("audit receiver closed");
+        let row = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            resolution_for_command(&mut audit_rx, &command),
+        )
+        .await
+        .expect("resolution must reach the audit log")
+        .expect("audit receiver closed before the matching resolution");
         assert_eq!(row.actor_user.as_deref(), Some("Panel (u-alice)"));
         assert_ne!(row.actor_user.as_deref(), Some("spoofed-admin"));
     }

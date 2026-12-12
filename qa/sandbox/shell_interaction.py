@@ -38,6 +38,7 @@ class Workload:
     name: str
     token: str
     shell: str
+    whole_output: bool = False
 
     @property
     def prompt(self):
@@ -109,7 +110,7 @@ def tool_object(receipt, stage):
     return value
 
 
-def read_result(receipt, stage, process_id):
+def read_result(receipt, stage, process_id, *, allow_pending=False):
     result = tool_object(receipt, stage)
     cursor = result.get("next_cursor")
     if result.get("process_id") != process_id or not isinstance(cursor, str) or not cursor:
@@ -117,12 +118,13 @@ def read_result(receipt, stage, process_id):
     for name in ("stdout", "stderr"):
         stream = result.get(name)
         if (not isinstance(stream, dict) or "lost" not in stream or stream["lost"] is not None
-                or stream.get("withheld") != [] or stream.get("pending") is not False
+                or stream.get("withheld") != [] or type(stream.get("pending")) is not bool
+                or (stream["pending"] and not (allow_pending and name == "stdout"))
                 or not isinstance(stream.get("text"), str)):
             raise MeasurementError(f"{stage}_stream")
     if result["stderr"]["text"]:
         raise MeasurementError(f"{stage}_stderr")
-    return result.get("status"), cursor, result["stdout"]["text"].replace("\r\n", "\n")
+    return result.get("status"), cursor, result["stdout"]["text"].replace("\r\n", "\n"), result["stdout"]["pending"]
 
 
 def measure_job(workload):
@@ -136,10 +138,15 @@ def measure_job(workload):
     read = {"process_action": "read", "process_id": process_id}
     for attempt in range(1, READ_ATTEMPTS + 1):
         first = yield read.copy(), attempt > 1
-        status, cursor, output = read_result(first, "first_read", process_id)
+        status, cursor, output, pending = read_result(first, "first_read", process_id, allow_pending=workload.whole_output)
         if status not in ("starting", "running"):
             raise MeasurementError("first_output_missing")
-        if output == workload.first and cursor != read.get("cursor"):
+        if workload.whole_output:
+            if output:
+                raise MeasurementError("premature_output")
+            if pending:
+                break
+        elif output == workload.first and cursor != read.get("cursor"):
             break
         if output:
             raise MeasurementError("first_output_mismatch")
@@ -153,12 +160,13 @@ def measure_job(workload):
     if tool_stdout(terminal, "wait") != workload.first + workload.second:
         raise MeasurementError("terminal_output_mismatch")
     continuation = yield read | {"cursor": cursor}, False
-    status, next_cursor, output = read_result(continuation, "incremental_read", process_id)
-    if status != "done" or cursor == next_cursor or output != workload.second:
+    status, next_cursor, output, _ = read_result(continuation, "incremental_read", process_id)
+    expected = workload.first + workload.second if workload.whole_output else workload.second
+    if status != "done" or cursor == next_cursor or output != expected:
         raise MeasurementError("incremental_output_mismatch")
     return {
         "launch_ack_ms": launch.elapsed_ms,
-        "first_output_ms": milliseconds(launch.sent_ns, first.received_ns),
+        "first_output_ms": milliseconds(launch.sent_ns, (terminal if workload.whole_output else first).received_ns),
         "incremental_read_ms": continuation.elapsed_ms,
         "first_read_attempts": attempt,
     }
@@ -171,6 +179,7 @@ class BaselineModel(Model):
         self.done = asyncio.get_running_loop().create_future()
         self.pending = None
         self.sequence = 0
+        self.deferrals = 0
         return self.done
 
     async def respond_model(self, writer, request, text):
@@ -192,7 +201,7 @@ class BaselineModel(Model):
                     raise MeasurementError("bash_unavailable")
                 arguments, retry = next(self.job)
             else:
-                tool_id, sent_ns = self.pending
+                tool_id, sent_ns, previous = self.pending
                 block = next((block for block in blocks if block.get("type") == "tool_result"
                               and block.get("tool_use_id") == tool_id), None)
                 if block is None:
@@ -203,7 +212,14 @@ class BaselineModel(Model):
                         output = json.loads(block["content"])
                     except ValueError:
                         pass
-                arguments, retry = self.job.send(ToolReceipt(output, sent_ns, received_ns))
+                if (isinstance(output, dict) and output.get("deferred") is True
+                        and output.get("tool") == "bash" and previous.get("process_action") in ("read", "wait")):
+                    self.deferrals += 1
+                    if self.deferrals > 3:
+                        raise MeasurementError("too_many_deferrals")
+                    arguments, retry = previous, True
+                else:
+                    arguments, retry = self.job.send(ToolReceipt(output, sent_ns, received_ns))
         except StopIteration as complete:
             self.done.set_result(complete.value)
             return self.sse(request, "Shell QA measurement complete")
@@ -212,10 +228,9 @@ class BaselineModel(Model):
             return self.sse(request, "Shell QA measurement failed")
         self.sequence += 1
         tool_id = f"toolu_{self.workload.token}_{self.sequence}"
-        self.pending = tool_id, time.monotonic_ns()
         if retry:
             await asyncio.sleep(RETRY_INTERVAL_S)
-            self.pending = tool_id, time.monotonic_ns()
+        self.pending = tool_id, time.monotonic_ns(), arguments
         return bash_tool_use(request, tool_id, arguments)
 
 
@@ -231,6 +246,8 @@ async def capture(server, root, workloads, warmups, evidence):
         config, env = configure(root, port, fixture.sockets[0].getsockname()[1])
         with config.open("a", encoding="utf-8") as file:
             file.write(f"\n[sandbox]\nenabled = true\n\n[execution]\nmax_iterations = {READ_ATTEMPTS + 6}\n")
+            if not workloads[0].whole_output:
+                file.write("\n[privacy]\npii_filtering = false\n")
         started = time.monotonic_ns()
         process = await asyncio.create_subprocess_exec(
             str(server), "--config", str(config), "--port", str(port), "start", cwd=root, env=env,
@@ -258,6 +275,7 @@ async def capture(server, root, workloads, warmups, evidence):
                         elif not done.cancelled():
                             done.exception()
                     evidence["samples"].append({"workload": workload.name, "trial": workload.token,
+                                                "deferrals": model.deferrals,
                                                 "warmup": index < warmups * len(LOADS),
                                                 "first_job_after_gateway_start": index == 0, **sample})
                 phase = "gateway_shutdown"
@@ -287,7 +305,7 @@ def baseline(args):
     if receipt.exists():
         raise FileExistsError(receipt)
     shell = "powershell" if os.name == "nt" else "posix"
-    workloads = [Workload(name, f"shell-qa-{index:04d}-{name}", shell)
+    workloads = [Workload(name, f"shell-qa-{index:04d}-{name}", shell, whole_output=not args.streaming)
                  for index in range(args.warmups + args.count) for name in LOADS]
     evidence = {
         "schema_version": 1, "status": "failed", "build": {},
@@ -299,9 +317,17 @@ def baseline(args):
         "shell": shell, "count_per_workload": args.count, "warmups_per_workload": args.warmups,
         "retry_interval_ms": RETRY_INTERVAL_S * 1000, "read_attempt_limit": READ_ATTEMPTS,
         "job_timeout_s": JOB_TIMEOUT_S, "turn_timeout_s": TURN_TIMEOUT_S,
-        "metric_definitions": METRICS, "gateway_cold_ready_ms": None, "samples": [],
+        "publication": "streaming_synthetic" if args.streaming else "default_whole_output",
+        "metric_definitions": dict(METRICS), "gateway_cold_ready_ms": None, "samples": [],
         "workloads": {},
     }
+    if args.streaming:
+        evidence["invocation"].append("--streaming")
+    else:
+        evidence["metric_definitions"].update(
+            first_output_ms="launch tool sent to receipt of complete output from wait after release",
+            incremental_read_ms="cursor read tool sent to receipt of both stages after job exit",
+        )
     for name in LOADS:
         template = Workload(name, "TRIAL", shell)
         launch, release = template.commands()
@@ -340,6 +366,8 @@ def main():
     command.add_argument("--out", type=Path, required=True, help="directory for baseline.json")
     command.add_argument("--count", type=int, default=30, help="measured trials per workload")
     command.add_argument("--warmups", type=int, default=5, help="discarded warmup trials per workload")
+    command.add_argument("--streaming", action="store_true",
+                         help="measure live output with PII filtering off only in this isolated synthetic fixture")
     args = parser.parse_args()
     if args.count < 1 or args.warmups < 0:
         command.error("--count must be positive and --warmups must be nonnegative")
