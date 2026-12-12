@@ -136,7 +136,8 @@ def quantile(values, percent):
 
 
 def compare(pairs, diagnostic=False):
-    print('metric,q,n,a,a_min,a_max,b,b_min,b_max,a_over_b,faster_pairs,a_over_2ms,b_over_2ms,a_sum,b_sum')
+    print('metric,q,n,a,a_min,a_max,b,b_min,b_max,a_over_b,faster_pairs,a_over_2ms,b_over_2ms,a_sum,b_sum,'
+          'a_round_median,b_round_median,ties,a_reads_s,b_reads_s,a_writes_s,b_writes_s')
     names = pairs[0]['a'].keys()
     if any(run.keys() != names for pair in pairs for run in pair.values()):
         raise ValueError('inconsistent metrics')
@@ -156,12 +157,19 @@ def compare(pairs, diagnostic=False):
         pooled = [[v for group in arm for v in group] for arm in (a, b)]
         timing = not name.endswith(('/bytes', '/rows', '_bytes', '_count', '_hits', '_revision'))
         tails = [sum(v > 2_000_000 for v in arm) if timing else '' for arm in pooled]
+        rates = [''] * 4
+        if name in ('reader/window', 'during_write/window'):
+            windows = [1e9 * len(values) / sum(values) for values in pooled]
+            rates = ([2 * n for n in windows] + ['', ''] if name == 'reader/window'
+                     else windows + windows)
         for q in (50, 95, 99):
             old, new = [quantile(arm, q) for arm in pooled]
             x, y = [[quantile(group, q) for group in arm] for arm in (a, b)]
             faster = sum(u > v for u, v in zip(x, y, strict=True))
+            ties = sum(u == v for u, v in zip(x, y, strict=True))
             print(name, q, len(pooled[0]), old, min(x), max(x), new, min(y), max(y),
-                  round(old / new, 5) if new else '', faster, *tails, *map(sum, pooled), sep=',')
+                  round(old / new, 5) if new else '', faster, *tails, *map(sum, pooled),
+                  statistics.median(x), statistics.median(y), ties, *rates, sep=',')
 
 
 def run(binary, path, mounted, diagnostic=False):
