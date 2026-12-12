@@ -2108,6 +2108,13 @@ mod tests {
             Err(SourceBindingError::Conflict(_))
         ));
         assert_eq!(tree.registration_generation(&current[0]), Some(generation));
+        tree.inner.lock().unwrap().binding_nonce = u64::MAX;
+        let changes = tree.subscribe_changes();
+        assert!(tree
+            .replace_source_bindings_checked(current.iter(), None, batch())
+            .is_err());
+        assert_eq!(tree.registration_generation(&current[0]), Some(generation));
+        assert!(changes.is_empty());
     }
 
     #[test]

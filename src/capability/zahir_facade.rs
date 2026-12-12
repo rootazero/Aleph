@@ -3828,6 +3828,28 @@ mod tests {
     }
 
     #[test]
+    fn closed_registry_allows_only_owned_withdrawal() {
+        use crate::gateway::network_access::registration;
+        let (host, registry, tree) = host_parts(&[]);
+        let old = host
+            .replace_owned_resources(&[], vec![registration()], |_, _| {})
+            .unwrap();
+        registry.close();
+        let mut callbacks = 0;
+        let error = host
+            .replace_owned_resources(&old, vec![registration(), registration()], |_, _| {
+                callbacks += 1
+            })
+            .unwrap_err();
+        assert_eq!(error, "Capability registry is closed");
+        assert!(tree.registration_generation(&old[0]).is_some());
+        host.replace_owned_resources(&old, vec![], |_, _| callbacks += 1)
+            .unwrap();
+        assert_eq!(callbacks, 1);
+        assert_eq!(tree.registration_generation(&old[0]), None);
+    }
+
+    #[test]
     fn snapshot_captures_registry_closed() {
         let (host, reg, _tree) = host_parts(&["a"]);
         assert!(!host.snapshot_entries_in_scope(&scope_all()).registry_closed);
