@@ -186,7 +186,9 @@ async fn native_handoff_routes_recovery_to_requester_and_consent_to_os_operator(
     let mut ready = task.await.unwrap().unwrap();
     assert!(ready.try_release());
     assert!(!ready.try_release());
-    assert_eq!(ready.verify().await, NativeStatus::Verified);
+    let proof = ready.observe().await.unwrap();
+    assert_eq!(provider.native.cards("u-requester")[0].status, "verifying");
+    assert_eq!(proof.publish(), NativeStatus::Verified);
     wait_for(|| host.settled.load(Ordering::SeqCst)).await;
     assert_eq!(host.requested.load(Ordering::SeqCst), 1);
     assert_eq!(host.delivered.load(Ordering::SeqCst), 1);
@@ -210,7 +212,9 @@ async fn native_handoff_never_confirms_a_previous_operator_session() {
     assert!(ready.try_release());
     *host.sessions.lock().unwrap() =
         vec![OperatorSession::new(request().binding, "second").unwrap()];
-    assert_eq!(ready.verify().await, NativeStatus::Unknown);
+    let proof = ready.observe().await.unwrap();
+    assert_eq!(proof.publish(), NativeStatus::Unknown);
+    drop(proof);
     assert_eq!(
         provider.native.cards("u-requester")[0].status,
         NativeStatus::Unknown.as_str()
@@ -232,8 +236,42 @@ async fn native_handoff_does_not_ask_twice_for_verified_access() {
         CancellationToken::new(),
     )
     .await;
-    assert!(matches!(result, Err(NativeStatus::Verified)));
+    let mut ready = result.unwrap();
+    assert!(!ready.requires_release());
+    assert!(!ready.try_release());
+    let proof = ready.observe().await.unwrap();
+    assert_eq!(provider.native.cards("u-requester")[0].status, "verifying");
+    assert_eq!(proof.publish(), NativeStatus::Verified);
     assert_eq!(host.requested.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn native_handoff_cannot_publish_when_requester_recheck_fails() {
+    for existing in [true, false] {
+        let host = Arc::new(Host::default());
+        host.delivered
+            .store(usize::from(existing), Ordering::SeqCst);
+        *host.sessions.lock().unwrap() =
+            vec![OperatorSession::new(request().binding, "session-1").unwrap()];
+        let provider = provider(host);
+        let mut ready = prepare_for(
+            &provider,
+            request(),
+            Instant::now() + Duration::from_secs(5),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(ready.requires_release(), !existing);
+        if !existing {
+            assert!(ready.try_release());
+        }
+        let proof = ready.observe().await.unwrap();
+        assert_eq!(provider.native.cards("u-requester")[0].status, "verifying");
+        // A failed live guard drops the proof without invoking its commit closure.
+        drop(proof);
+        assert_eq!(provider.native.cards("u-requester")[0].status, "unknown");
+    }
 }
 
 #[tokio::test]

@@ -155,10 +155,10 @@ fn substitution_transport(segment: &str) -> bool {
     false
 }
 
-fn segments(line: &str) -> impl Iterator<Item = &str> {
+fn outside_quotes(mut matches: impl FnMut(char) -> bool) -> impl FnMut(char) -> bool {
     let mut quote = None;
     let mut escaped = false;
-    line.split(move |ch| {
+    move |ch| {
         if escaped {
             escaped = false;
             return false;
@@ -167,11 +167,27 @@ fn segments(line: &str) -> impl Iterator<Item = &str> {
             '\\' if quote != Some('\'') => escaped = true,
             '\'' | '"' if quote == Some(ch) => quote = None,
             '\'' | '"' if quote.is_none() => quote = Some(ch),
-            ';' | '|' | '&' | '\n' if quote.is_none() => return true,
+            _ if quote.is_none() => return matches(ch),
             _ => (),
         }
         false
-    })
+    }
+}
+
+fn segments(line: &str) -> impl Iterator<Item = &str> {
+    line.split(outside_quotes(|ch| matches!(ch, ';' | '|' | '&' | '\n')))
+}
+
+fn may_expand_heredoc(script: &str) -> bool {
+    if !script.contains("<<") || !script.contains('\n') {
+        return false;
+    }
+    // Nested evaluation starts a new quoting context. Keep its body private.
+    script.contains("$(")
+        || script.contains('`')
+        || script
+            .match_indices(outside_quotes(|ch| ch == '<'))
+            .any(|(at, _)| script[at..].starts_with("<<"))
 }
 
 static RULE: LazyLock<regex::Regex> =
@@ -180,7 +196,7 @@ static RULE: LazyLock<regex::Regex> =
 fn script_transport(script: &str, depth: usize) -> bool {
     // Unquoted here-documents expand substitutions even inside literal quotes.
     // Never grant the literal-output exception across that grammar boundary.
-    if script.contains("<<") && script.contains('\n') && RULE.is_match(script) {
+    if may_expand_heredoc(script) && RULE.is_match(script) {
         return true;
     }
     segments(script).any(|segment| {
@@ -226,6 +242,7 @@ mod tests {
 --password=PLACEHOLDER'";
         for (script, expected) in [
             (usage.to_string(), false),
+            (usage.replace("Usage:", "Usage: <<"), false),
             (format!("{usage}; tool --password=CANARY"), true),
         ] {
             let full = format!("bash -c {script}");
