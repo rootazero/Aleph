@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Replay a conversation through an isolated Gateway and loopback Anthropic fixture."""
+"""Replay over standalone Desktop IPC with a loopback Anthropic fixture. Requires websockets >= 15."""
 import argparse
+from contextlib import contextmanager
 import json
-import os
 from pathlib import Path
 import sys
 import tempfile
@@ -12,9 +12,11 @@ import time
 QA = Path(__file__).resolve().parent
 sys.path.insert(0, str(QA / 'nsh_s2_shell'))
 from desktop_ipc import desktop_rpc
-from run import Gateway, fixture_port, write_config
+from run import fixture_port, write_config
 sys.path.insert(0, str(QA / 'nsh_s3_chat'))
 from fixture_provider import install
+from gateway_network_access import boot, native_endpoint
+from gateway_network_live import stop_core, wait_state
 
 # Text, explicit selection, scripted routing answer, expected execution, memory override.
 TURNS = [
@@ -131,8 +133,46 @@ def exercise_interrupts(call, calls, chunks, started, release):
             release.set()
 
 
-def run(server, output, baseline, interrupts):
+@contextmanager
+def desktop_core(server, output, reply, observe=None):
     output.mkdir(parents=True, exist_ok=True)
+    failures = []
+
+    def checked_reply(body):
+        try:
+            return reply(body)
+        except Exception as error:
+            # A request thread cannot fail the driver by raising directly.
+            failures.append(error)
+            return 'fixture error'
+
+    with tempfile.TemporaryDirectory(prefix='aleph-auto-') as folder:
+        root = Path(folder)
+        home = root / 'home'
+        home.mkdir(mode=0o700)
+        port = fixture_port()
+        write_config(home, port, None, tls_enabled=False)
+        config = home / 'config.toml'
+        config.write_text(config.read_text().replace('[gateway]\n', '[gateway]\nnetwork_enabled = false\n'))
+        release = root / 'release'
+        release.touch()
+        provider = install(home, root / 'ready', release, release, output / 'provider.log', reply_for=checked_reply)
+        try:
+            with boot(server, home, output, 'desktop', '--desktop-ipc-auto', '--desktop-local',
+                      '--desktop-shutdown-stdin') as (process, _):
+                endpoint = native_endpoint(server, home, process)
+                with desktop_rpc(endpoint, name='auto-mode-qa', observe_event=observe) as call:
+                    wait_state(call, 'disabled')
+                    yield call, home, process, port
+                stop_core(process)
+        finally:
+            provider.shutdown()
+            provider.server_close()
+            if failures:
+                raise failures[0]
+
+
+def run(server, output, baseline, interrupts):
     calls, chunks, receipts = [], {}, []
     started, unblock = Event(), Event()
 
@@ -150,34 +190,13 @@ def run(server, output, baseline, interrupts):
         if frame['method'] == 'stream.response_chunk' and data.get('delta'):
             chunks.setdefault(data['run_id'], time.monotonic())
 
-    with tempfile.TemporaryDirectory(prefix='aleph-auto-') as directory:
-        root = Path(directory)
-        home, aleph = root / 'home', root / 'aleph'
-        home.mkdir(mode=0o700)
-        aleph.mkdir(mode=0o700)
-        port = fixture_port()
-        write_config(aleph, port, None)
-        release = root / 'release'
-        release.touch()
-        provider = install(aleph, root / 'ready', release, release, output / 'provider.log', reply_for=reply)
-        env = {'PATH': os.environ['PATH'], 'HOME': str(home), 'ALEPH_HOME': str(aleph),
-               'RUST_LOG': 'info', 'NO_PROXY': '127.0.0.1,localhost'}
-        with (output / 'gateway.log').open('w', encoding='utf-8') as log:
-            gateway = Gateway(server, root, env, port, log)
-            try:
-                gateway.start('owner.sock', graceful_shutdown=True)
-                with desktop_rpc(gateway.endpoint, name='auto-mode-qa', observe_event=observe) as call:
-                    for row in replay(call, chunks, calls, baseline):
-                        receipts.append(row)
-                        print(row, flush=True)
-                    if interrupts:
-                        exercise_interrupts(call, calls, chunks, started, unblock)
-                (output / 'receipt.json').write_text(json.dumps(receipts, indent=2))
-            finally:
-                if gateway.child is not None:
-                    gateway.stop()
-                provider.shutdown()
-                provider.server_close()
+    with desktop_core(server, output, reply, observe) as (call, *_):
+        for row in replay(call, chunks, calls, baseline):
+            receipts.append(row)
+            print(row, flush=True)
+        if interrupts:
+            exercise_interrupts(call, calls, chunks, started, unblock)
+    (output / 'receipt.json').write_text(json.dumps(receipts, indent=2))
 
 
 if __name__ == '__main__':
