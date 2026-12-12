@@ -1,11 +1,14 @@
-//! Run-history methods for `SqliteCoordTaskStore` (start/finish/list runs, record review).
+//! Run history and review queries for `SqliteCoordTaskStore`.
 //! Free functions delegated to by the thin `impl CoordTaskStore` in `mod.rs`.
 
-use rusqlite::params;
+use rusqlite::{params, Connection, OptionalExtension};
 
 use super::helpers::{db_err, now_epoch};
 use super::SqliteCoordTaskStore;
-use crate::tasks::coordination::{CoordTaskRun, ReviewVerdict, ReviewerKind, TaskRunStatus};
+use crate::tasks::coordination::{
+    verdict_admissible, ClaimId, CoordTask, CoordTaskRun, ReviewTarget, ReviewVerdict,
+    ReviewerKind, TaskRunStatus,
+};
 
 /// Maximum number of run rows one `list_task_runs` call may materialise.
 ///
@@ -57,6 +60,7 @@ fn read_optional_text_column(
     }
 }
 
+#[cfg(test)]
 pub(super) async fn start_task_run(
     store: &SqliteCoordTaskStore,
     task_id: &str,
@@ -74,6 +78,7 @@ pub(super) async fn start_task_run(
     Ok(id)
 }
 
+#[cfg(test)]
 pub(super) async fn finish_task_run(
     store: &SqliteCoordTaskStore,
     run_id: &str,
@@ -102,34 +107,25 @@ pub(super) async fn finish_task_run(
 
 pub(super) async fn abandon_orphaned_runs(
     store: &SqliteCoordTaskStore,
-    live_task_ids: &[String],
+    live_run_ids: &[String],
 ) -> crate::error::Result<usize> {
     let conn = store.conn.lock().await;
     let now = now_epoch();
-    // Set-based close keyed on the runs table itself: a `running` row whose
-    // task is not currently in flight in-process can never finish (its tokio
-    // worker died with a previous daemon incarnation, or finish_task_run's
-    // UPDATE was lost). Task status is deliberately NOT consulted — that is
-    // what lets cancel-then-crash orphans (terminal task, stuck row) close.
-    // The stamped `error` is bound from the shared
-    // `RUN_ABANDONED_BY_JANITOR_ERROR` constant, not inlined: it is the ONLY
-    // thing that tells a crash-closed row apart from a deliberately-deferred
-    // one (a busy-target attempt is `abandoned` too), and the crash-recovery
-    // budget counts on that distinction.
-    let placeholders = vec!["?"; live_task_ids.len()].join(", ");
+    // Only the exact registered attempts can still finish after this sweep.
+    let placeholders = vec!["?"; live_run_ids.len()].join(", ");
     let sql = format!(
         "UPDATE coord_task_runs \
          SET status = 'abandoned', ended_at = ?1, error = ?2 \
          WHERE status = 'running'{}",
-        if live_task_ids.is_empty() {
+        if live_run_ids.is_empty() {
             String::new()
         } else {
-            format!(" AND task_id NOT IN ({placeholders})")
+            format!(" AND id NOT IN ({placeholders})")
         }
     );
     let janitor_error = crate::tasks::coordination::RUN_ABANDONED_BY_JANITOR_ERROR;
     let mut params: Vec<&dyn rusqlite::ToSql> = vec![&now, &janitor_error];
-    for id in live_task_ids {
+    for id in live_run_ids {
         params.push(id);
     }
     let affected = conn.execute(&sql, params.as_slice()).map_err(db_err)?;
@@ -138,7 +134,7 @@ pub(super) async fn abandon_orphaned_runs(
 
 pub(super) async fn stamp_abandoned_run_summary(
     store: &SqliteCoordTaskStore,
-    task_id: &str,
+    task: &CoordTask,
     summary: &str,
 ) -> crate::error::Result<bool> {
     if summary.trim().is_empty() {
@@ -161,13 +157,20 @@ pub(super) async fn stamp_abandoned_run_summary(
             WHERE id = (
                 SELECT id FROM coord_task_runs
                 WHERE task_id = ?2
+                  AND (id = ?3 OR (?3 IS NULL AND EXISTS (
+                      SELECT 1 FROM coord_tasks WHERE id = ?2 AND claim_id IS NULL
+                  )))
                   AND status IN ('running', 'abandoned')
                   AND (summary IS NULL OR summary = '')
                 ORDER BY started_at DESC, rowid DESC
                 LIMIT 1
             )
             "#,
-            params![summary, task_id],
+            params![
+                summary,
+                task.id,
+                task.claim_id.as_ref().map(|id| id.as_str())
+            ],
         )
         .map_err(db_err)?;
     Ok(affected > 0)
@@ -176,6 +179,7 @@ pub(super) async fn stamp_abandoned_run_summary(
 pub(super) async fn list_task_runs(
     store: &SqliteCoordTaskStore,
     task_id: &str,
+    before: Option<&ClaimId>,
 ) -> crate::error::Result<Vec<CoordTaskRun>> {
     let conn = store.conn.lock().await;
     // `started_at` has whole-second granularity, so two attempts of the same
@@ -183,9 +187,9 @@ pub(super) async fn list_task_runs(
     // deterministic tiebreak that makes "the latest attempt" and the listing
     // order unambiguous instead of SQLite's scan order.
     //
-    // The window keeps the newest `RUN_HISTORY_ROW_CAP` attempts (bounded
-    // read) and returns them ascending, so `runs.last()` is still the latest
-    // attempt.
+    // For recovery context, apply the current attempt's insertion boundary
+    // before the cap so its own row and successors never enter prior history.
+    // The outer query emits the selected attempts oldest first.
     let cap = RUN_HISTORY_ROW_CAP as i64;
     let mut stmt = conn
         .prepare_cached(
@@ -196,6 +200,7 @@ pub(super) async fn list_task_runs(
                AND rowid IN ( \
                    SELECT rowid FROM coord_task_runs \
                    WHERE task_id = ?1 \
+                     AND (?3 IS NULL OR rowid < (SELECT rowid FROM coord_task_runs WHERE id = ?3)) \
                    ORDER BY started_at DESC, rowid DESC \
                    LIMIT ?2 \
                ) \
@@ -203,7 +208,7 @@ pub(super) async fn list_task_runs(
         )
         .map_err(db_err)?;
     let rows = stmt
-        .query_map(params![task_id, cap], |row| {
+        .query_map(params![task_id, cap, before.map(ClaimId::as_str)], |row| {
             let status_str: String = row.get(5)?;
             let status = TaskRunStatus::from_stored(&status_str).ok_or_else(|| {
                 rusqlite::Error::FromSqlConversionFailure(
@@ -266,43 +271,101 @@ pub(super) async fn list_task_runs(
     Ok(runs)
 }
 
-pub(super) async fn record_run_review(
+fn latest_run_id(conn: &Connection, task_id: &str) -> rusqlite::Result<Option<String>> {
+    conn.query_row(
+        "SELECT id FROM coord_task_runs WHERE task_id = ?1
+         ORDER BY started_at DESC, rowid DESC LIMIT 1",
+        [task_id],
+        |row| row.get(0),
+    )
+    .optional()
+}
+
+pub(super) fn has_review(
+    tx: &Connection,
+    claim: &super::super::ClaimedTask,
+) -> crate::error::Result<bool> {
+    tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM coord_task_runs WHERE id = ?1 AND task_id = ?2 AND review_verdict IS NOT NULL)",
+        params![claim.claim_id().as_str(), claim.id],
+        |row| row.get(0),
+    ).map_err(db_err)
+}
+
+fn can_review_open_submission(task: &CoordTask) -> bool {
+    task.claim_id.is_some() && task.status == super::super::CoordTaskStatus::WaitingReview
+}
+
+pub(super) async fn read_review_target(
     store: &SqliteCoordTaskStore,
-    task_id: &str,
+    observed: &CoordTask,
+) -> crate::error::Result<Option<ReviewTarget>> {
+    if !verdict_admissible(observed.status) {
+        return Ok(None);
+    }
+    let conn = store.conn.lock().await;
+    let run_id = match observed.claim_id.as_ref() {
+        Some(claim) => claim.as_str().to_owned(),
+        None => match latest_run_id(&conn, &observed.id).map_err(db_err)? {
+            Some(id) => id,
+            None => return Ok(None),
+        },
+    };
+    let eligible = conn
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM coord_task_runs WHERE id = ?1 AND task_id = ?2
+         AND ((ended_at IS NOT NULL AND status <> 'running') OR (?4 AND status = 'running'))
+         AND (review_verdict IS NULL OR ?3))",
+            params![
+                run_id,
+                observed.id,
+                observed.claim_id.is_none(),
+                can_review_open_submission(observed)
+            ],
+            |row| row.get::<_, bool>(0),
+        )
+        .map_err(db_err)?;
+    Ok(eligible.then(|| ReviewTarget {
+        task: observed.clone(),
+        run_id,
+    }))
+}
+
+pub(super) fn apply_review(
+    tx: &Connection,
+    target: &ReviewTarget,
     verdict: ReviewVerdict,
     reviewer_kind: ReviewerKind,
     reviewer_id: Option<&str>,
-) -> crate::error::Result<()> {
-    let conn = store.conn.lock().await;
-    // Stamp the most recent completed run for this task. We choose the
-    // latest-by-started_at row that has already ended — a still-running
-    // attempt cannot be reviewed.
-    let affected = conn
-        .execute(
-            r#"
-            UPDATE coord_task_runs
-            SET review_verdict = ?1,
-                reviewer_kind  = ?2,
-                reviewer_id    = ?3
-            WHERE id = (
-                SELECT id FROM coord_task_runs
-                WHERE task_id = ?4 AND ended_at IS NOT NULL
-                ORDER BY started_at DESC, rowid DESC
-                LIMIT 1
-            )
-            "#,
-            params![
-                verdict.as_str(),
-                reviewer_kind.as_str(),
-                reviewer_id,
-                task_id,
-            ],
-        )
-        .map_err(db_err)?;
-    if affected == 0 {
-        return Err(db_err(format!(
-            "no finished run to review for task {task_id}"
-        )));
+) -> crate::error::Result<bool> {
+    if !verdict_admissible(target.task.status) {
+        return Ok(false);
     }
-    Ok(())
+    if target.task.claim_id.is_none()
+        && latest_run_id(tx, &target.task.id)
+            .map_err(db_err)?
+            .as_deref()
+            != Some(&target.run_id)
+    {
+        return Ok(false);
+    }
+    tx.execute(
+        "UPDATE coord_task_runs SET review_verdict = ?1,
+         reviewer_kind = CASE WHEN review_verdict IS NULL THEN ?2 ELSE reviewer_kind END,
+         reviewer_id = CASE WHEN review_verdict IS NULL THEN ?3 ELSE reviewer_id END
+         WHERE id = ?4 AND task_id = ?5
+         AND ((ended_at IS NOT NULL AND status <> 'running') OR (?7 AND status = 'running'))
+         AND (review_verdict IS NULL OR (?6 AND review_verdict = ?1))",
+        params![
+            verdict.as_str(),
+            reviewer_kind.as_str(),
+            reviewer_id,
+            target.run_id,
+            target.task.id,
+            target.task.claim_id.is_none(),
+            can_review_open_submission(&target.task),
+        ],
+    )
+    .map(|rows| rows != 0)
+    .map_err(db_err)
 }

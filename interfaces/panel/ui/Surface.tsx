@@ -98,12 +98,13 @@ export function NavigationRow(props: {
   children?: JSX.Element;
   density?: Density;
   buttonRef?: (ref: ViewRef) => void;
+  onLayout?: ViewProps["onLayout"];
   expanded?: boolean;
   accessibilityDescription?: string;
 }) {
   return <Button accessibilityLabel={props.label} accessibilityDescription={props.accessibilityDescription}
     selected={props.selected} disabled={props.disabled}
-    onPress={props.onPress} ref={props.buttonRef}
+    onPress={props.onPress} ref={props.buttonRef} onLayout={props.onLayout}
     accessibilityState={{ selected: props.selected, expanded: props.expanded }}
     class={`relative w-full flex-row items-center justify-start gap-2 ${rowSurface(props.selected)} ${touchLayout() ? "min-h-11" : ""} ${DENSITY_CLASSES[props.density ?? "cozy"].row} ${props.class ?? ""}`}>
     {props.children ?? <Text class="text-sm text-sidebar-foreground">{props.label}</Text>}

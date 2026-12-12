@@ -271,10 +271,10 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tasks::coordination::store::SqliteCoordTaskStore;
-    use crate::tasks::coordination::{NewCoordTask, Priority};
     use crate::gateway::security::store::{SecurityStore, UserRole, UserStatus, OWNER_USER_ID};
     use crate::scope::authority::resolve_with;
+    use crate::tasks::coordination::store::SqliteCoordTaskStore;
+    use crate::tasks::coordination::{NewCoordTask, Priority};
     use crate::teams::store::SqliteTeamStore;
     use crate::teams::types::NewTeam;
     use crate::teams::TeamStore;
@@ -319,6 +319,7 @@ mod tests {
             completed_at: None,
             locked_by: None,
             locked_at: None,
+            claim_id: None,
         }
     }
 
