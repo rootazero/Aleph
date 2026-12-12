@@ -6,11 +6,28 @@ import math
 import os
 from pathlib import Path
 import re
-import statistics
 import subprocess
 
 
-def delta_samples(text, path, candidate):
+def probe_environment(root: Path) -> dict[str, str]:
+    env = {k: os.environ[k] for k in ('PATH', 'LD_LIBRARY_PATH', 'RUSTUP_TOOLCHAIN',
+                                      'SYSTEMROOT', 'LANG') if k in os.environ}
+    env['RUST_MIN_STACK'] = '33554432'
+    for tool in ('CARGO', 'RUSTUP'):
+        key = f'{tool}_HOME'
+        env[key] = os.environ.get(key, str(Path.home() / f'.{tool.lower()}'))
+    root = root.resolve()
+    root.mkdir(mode=0o700)
+    env['HOME'] = str(root)
+    for key in ('TMPDIR', 'ALEPH_HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME'):
+        directory = root / key.lower()
+        directory.mkdir(mode=0o700)
+        env[key] = str(directory)
+    env['TMP'] = env['TEMP'] = env['TMPDIR']
+    return env
+
+
+def delta_samples(text: str, path: Path) -> dict[str, list[int]]:
     expected = {(str(size), mode, str(i)) for size in (1, 100, 1000)
                 for mode in ('noop', 'single', 'all', 'concurrent') for i in range(35)}
     groups = {}
@@ -21,8 +38,8 @@ def delta_samples(text, path, candidate):
             raise ValueError(f'{path}: invalid provider sample {key}')
         expected.remove(key)
         changes = int(size) if mode == 'all' else int(mode != 'noop')
-        if int(errors) or (candidate and (int(builds), int(revisions), int(events)) !=
-                           (changes, changes, int(changes > 0))):
+        if int(errors) or (int(builds), int(revisions), int(events)) != (
+                changes, changes, int(changes > 0)):
             raise ValueError(f'{path}: unexpected provider turnover {line}')
         if int(index) < 5:
             continue
@@ -37,7 +54,7 @@ def delta_samples(text, path, candidate):
     return groups
 
 
-def samples(path, providers=False, candidate=False):
+def samples(path: Path, providers: bool = False) -> dict[str, list[int]]:
     result = {}
 
     def add(key, value):
@@ -73,19 +90,29 @@ def samples(path, providers=False, candidate=False):
     if remaining:
         raise ValueError(f'{path}: missing or repeated samples')
     if providers:
-        result.update(delta_samples(text, path, candidate))
+        result.update(delta_samples(text, path))
     return result
 
 
+def quantile_ns(values: list[int], q: float) -> int:
+    return sorted(values)[math.ceil(q * len(values)) - 1]
+
+
 def summarize(groups):
-    merged = sorted(value for group in groups for value in group)
-    medians = [statistics.median(group) for group in groups]
-    return (statistics.median(merged), merged[math.ceil(len(merged) * .95) - 1],
-            min(medians), max(medians))
+    merged = [value for group in groups for value in group]
+    medians = [quantile_ns(group, .5) for group in groups]
+    return (*(quantile_ns(merged, q) for q in (.5, .95, .99)), min(medians), max(medians),
+            '|'.join(map(str, medians)))
+
+
+def rate(groups):
+    # Service rate within timed sections, excluding gaps and setup between samples.
+    duration = sum(map(sum, groups))
+    return round(1e9 * sum(map(len, groups)) / duration, 3) if duration else None
 
 
 def compare(pairs):
-    print('metric,a50,a95,a_min50,a_max50,b50,b95,b_min50,b_max50,a50_over_b50,faster_pairs')
+    print('metric,a50,a95,a99,a_min50,a_max50,a_pairs,b50,b95,b99,b_min50,b_max50,b_pairs,a50_over_b50,faster_pairs,a_sections_s,b_sections_s')
     for name in sorted(pairs[0]['a']):
         a, b = [[pair[arm][name] for pair in pairs] for arm in 'ab']
         if name == 'during_write/bytes':
@@ -94,8 +121,11 @@ def compare(pairs):
         elif name.endswith(('/bytes', '/rows')) and a != b:
             raise ValueError(f'{name} differs between arms')
         old, new = summarize(a), summarize(b)
-        faster = sum(statistics.median(x) > statistics.median(y) for x, y in zip(a, b, strict=True))
-        print(name, *old, *new, round(old[0] / new[0], 4) if new[0] else '', faster, sep=',')
+        faster = sum(quantile_ns(x, .5) > quantile_ns(y, .5) for x, y in zip(a, b, strict=True))
+        timing = name.endswith(('/install', '/replace', '/describe', '/withdraw', '/serialize',
+                                '/update', '/three_reads'))
+        rates = (rate(a), rate(b)) if timing else ('', '')
+        print(name, *old, *new, round(old[0] / new[0], 4) if new[0] else '', faster, *rates, sep=',')
 
 
 def main():
@@ -123,13 +153,13 @@ def main():
                     subprocess.run([binary, *probes, '--ignored',
                                     '--nocapture', '--test-threads=1'], stdout=log,
                                    stderr=subprocess.STDOUT, check=True,
-                                   env={**os.environ, 'RUST_MIN_STACK': '33554432'})
+                                   env=probe_environment(path.with_suffix('.home')))
                     log.seek(0)
                     output = log.read()
                     if f'test result: ok. {len(probes)} passed;' not in output:
                         raise ValueError(f'{path}: expected {len(probes)} ignored probes to pass')
                     log.write('\nPROBES_OK\n')
-            pair[arm] = samples(path, args.providers, arm == 'b')
+            pair[arm] = samples(path, args.providers)
         pairs.append(pair)
     compare(pairs)
 
