@@ -926,17 +926,19 @@ mod tests {
 
     #[tokio::test]
     async fn old_git_writer_protocol_is_rejected_before_configuration() {
-        let mut wire = Vec::new();
-        let hello = serde_json::json!({
-            "event": "hello", "provider": PROVIDER_ID, "protocol": 3,
-            "generation": 7, "modes": execution_modes(),
-        });
-        write_frame(&mut wire, &hello).await.unwrap();
-        let mut sent = Vec::new();
-        assert!(handshake(&mut &wire[..], &mut sent, 7, Default::default())
-            .await
-            .is_err());
-        assert!(sent.is_empty());
+        for protocol in [3, 4] {
+            let mut wire = Vec::new();
+            let hello = serde_json::json!({
+                "event": "hello", "provider": PROVIDER_ID, "protocol": protocol,
+                "generation": 7, "modes": execution_modes(),
+            });
+            write_frame(&mut wire, &hello).await.unwrap();
+            let mut sent = Vec::new();
+            assert!(handshake(&mut &wire[..], &mut sent, 7, Default::default())
+                .await
+                .is_err());
+            assert!(sent.is_empty());
+        }
     }
 
     #[tokio::test]

@@ -3062,7 +3062,11 @@ mod archive_tests {
             .await
             .unwrap()
             .is_none());
-        drop(guard);
+        let (prepared, ()) = tokio::join!(biased;
+            store.prepare_shell_session(&key, Some(&identity)),
+            async move {tokio::task::yield_now().await; drop(guard);}
+        );
+        assert!(prepared.unwrap().is_some());
 
         assert!(store
             .prepare_shell_session(&key, Some(&identity))

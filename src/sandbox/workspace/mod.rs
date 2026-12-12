@@ -326,8 +326,8 @@ impl Sandbox for WorkspaceSandbox {
         .await
     }
 
-    fn can_run_git(&self) -> bool {
-        self.os_driver.can_run_git()
+    fn can_run_git(&self, root: &std::path::Path) -> bool {
+        self.os_driver.can_run_git(root)
     }
 
     async fn prepare_git(
@@ -336,11 +336,14 @@ impl Sandbox for WorkspaceSandbox {
         session_id: crate::session::service::SessionId,
         timeout: std::time::Duration,
     ) -> Result<super::provider::GitLaunch, SandboxError> {
-        if !super::context::current_exec_workspace_binding().is_some_and(|binding| {
-            !binding.is_owned_worktree() && workspace.is_current(binding.root()).unwrap_or(false)
-        }) {
+        if !self.can_run_git(workspace.path())
+            || !super::context::current_exec_workspace_binding().is_some_and(|binding| {
+                !binding.is_owned_worktree()
+                    && workspace.is_current(binding.root()).unwrap_or(false)
+            })
+        {
             return Err(SandboxError::CapabilityDenied {
-                reason: "Git workspace binding changed".into(),
+                reason: "Git workspace binding or isolation policy changed".into(),
             });
         }
         let command = SandboxCommand {

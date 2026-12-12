@@ -890,7 +890,7 @@ impl OsSandboxDriverTrait for SandboxProvider {
         self.ensure_ready().await.map(Some)
     }
 
-    fn can_run_git(&self) -> bool {
+    fn can_run_git(&self, _root: &std::path::Path) -> bool {
         // Do not publish a launch mode without a working native isolation path.
         if !cfg!(any(target_os = "macos", target_os = "linux")) || !self.is_supported() {
             return false;
@@ -915,6 +915,11 @@ impl OsSandboxDriverTrait for SandboxProvider {
                 || !self.config.deny_read_globs.is_empty()
                 || check_immutable_system_executable(BWRAP).is_err()
                 || check_immutable_system_executable("/usr/bin/git").is_err()
+                || aleph_sandbox_provider_ipc::protected_paths::check_protected_read_paths(
+                    std::iter::once(_root),
+                    &self.config,
+                )
+                .is_err()
             {
                 return false;
             }
