@@ -1559,6 +1559,7 @@ fn apply_history_settings(state: &mut AppState, result: &Value, options_are_curr
                 if let Some(current) = &state.session_snapshot {
                     snapshot.mode.clone_from(&current.mode);
                     snapshot.fixed_mode.clone_from(&current.fixed_mode);
+                    snapshot.mode_route.clone_from(&current.mode_route);
                     snapshot.exec_tier.clone_from(&current.exec_tier);
                 }
                 state.apply_session_details(snapshot);
@@ -2149,9 +2150,15 @@ struct ModePreset {
 }
 
 #[derive(serde::Deserialize)]
-struct ModeCatalog {
-    mode: String,
+pub(super) struct ModeCatalog {
+    pub(super) mode: String,
     modes: Vec<ModePreset>,
+}
+
+pub(super) async fn fetch_mode_catalog(client: &AlephClient) -> CliResult<ModeCatalog> {
+    client
+        .call::<(), ModeCatalog>("config.get_tool_permissions", None)
+        .await
 }
 
 pub(super) fn session_options_from_history(
@@ -2177,10 +2184,7 @@ async fn execute_mode(state: &mut AppState, client: &AlephClient, value: Option<
             && state.transcript_generation == generation
             && state.session_options_revision == revision
     };
-    let catalog: ModeCatalog = match client
-        .call::<(), ModeCatalog>("config.get_tool_permissions", None)
-        .await
-    {
+    let catalog = match fetch_mode_catalog(client).await {
         Ok(catalog) if current(state) => catalog,
         Err(error) if current(state) => {
             state.add_system_message(format!("/mode error: {error}"));
@@ -2196,8 +2200,9 @@ async fn execute_mode(state: &mut AppState, client: &AlephClient, value: Option<
         .collect::<Vec<_>>()
         .join(" | ");
     let inherited = format!("default ({})", catalog.mode);
+    state.default_mode = Some(catalog.mode);
     let Some(value) = value else {
-        let shown = state.session_knobs().mode.unwrap_or(&inherited);
+        let shown = state.mode_override().unwrap_or(&inherited);
         state.add_system_message(format!("Mode: {shown}. Usage: /mode {choices}"));
         return;
     };
@@ -4586,7 +4591,12 @@ mod attach_mode_tests {
         };
         assert!(state.apply_session_options_snapshot(SessionSnapshot {
             session_key: key.into(),
-            mode: Some("code".into()),
+            mode: Some("auto".into()),
+            mode_route: Some(aleph_protocol::ModeRouteSnapshot {
+                run_id: "new".into(),
+                mode: "code".into(),
+                reason: "model".into(),
+            }),
             exec_tier: Some("ask".into()),
             ..Default::default()
         }));
@@ -4603,7 +4613,8 @@ mod attach_mode_tests {
             acquired,
             AttachMode::Replace
         ));
-        assert_eq!(state.session_knobs().mode, Some("code"));
+        assert_eq!(state.session_knobs().mode, Some("auto"));
+        assert_eq!(state.session_knobs().mode_route.unwrap().mode, "code");
         assert_eq!(state.session_knobs().exec_tier, Some("plan"));
         assert_eq!(state.total_tokens, 42);
     }
@@ -5052,6 +5063,20 @@ mod last_run_face_tests {
     }
 
     #[test]
+    fn auto_mode_is_only_sent_when_explicitly_selected() {
+        let mut state = AppState::new(String::new(), "m".into());
+        state.default_mode = Some("auto".into());
+        assert_eq!(super::agent_run_request(&state, "first").mode, None);
+        state.select_draft_mode(Some("auto".into()));
+        assert_eq!(
+            super::agent_run_request(&state, "first").mode.as_deref(),
+            Some("auto")
+        );
+        state.select_draft_mode(None);
+        assert_eq!(super::agent_run_request(&state, "first").mode, None);
+    }
+
+    #[test]
     fn a_pre_session_mode_is_sent_in_agent_run_request() {
         let mut state = AppState::new(String::new(), "model".into());
         state.draft_mode = Some("design".into());
@@ -5085,8 +5110,8 @@ mod last_run_face_tests {
     #[test]
     fn mode_catalog_accepts_future_ids_from_the_wire() {
         let catalog: super::ModeCatalog = serde_json::from_value(json!({
-            "mode": "chat",
-            "modes": [{"id": "chat"}, {"id": "work"}, {"id": "code"}, {"id": "design"}]
+            "mode": "auto",
+            "modes": [{"id": "auto"}, {"id": "chat"}, {"id": "work"}, {"id": "code"}, {"id": "design"}]
         }))
         .expect("the member catalog shape decodes");
         assert_eq!(
@@ -5095,7 +5120,7 @@ mod last_run_face_tests {
                 .iter()
                 .map(|mode| mode.id.as_str())
                 .collect::<Vec<_>>(),
-            ["chat", "work", "code", "design"]
+            ["auto", "chat", "work", "code", "design"]
         );
     }
 
