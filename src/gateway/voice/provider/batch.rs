@@ -48,6 +48,17 @@ impl VoiceGeneration {
                 name,
             ));
         }
+        if provider_type == "azure_speech"
+            && config
+                .base_url
+                .as_deref()
+                .is_none_or(|url| url.trim().is_empty())
+        {
+            return Err(GenerationError::invalid_parameters(
+                "Azure Speech requires base_url (full URL or region name like 'eastus')",
+                Some("base_url".to_string()),
+            ));
+        }
         Ok(Self {
             backend: BackendConfig {
                 provider_type: provider_type.to_owned(),

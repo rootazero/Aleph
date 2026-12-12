@@ -94,11 +94,9 @@ fn default_endpoint_for(canonical: &str) -> Option<&'static str> {
 /// `openai_compat` provider with no `base_url` configured) — the caller turns
 /// that into a clear error rather than a misleading "success".
 ///
-/// The provider type is canonicalized before the preset lookup. The presets
-/// are keyed by the canonical type, so a provider configured as `"tts"`,
-/// `"dalle"`, `"mj"` or any other alias has to be resolved before the lookup
-/// can find it — without that step the lookup missed every alias and the
-/// probe reported "未配置 base_url" for providers that work.
+/// The provider type is canonicalized before the preset lookup. An alias such
+/// as `"dalle"` can use its canonical preset's base URL. If several presets
+/// share the type but use different hosts, they require an explicit base URL.
 fn probe_url(base_url: Option<&str>, provider_type: &str) -> Option<String> {
     let raw = base_url
         .map(str::trim)
@@ -241,6 +239,7 @@ pub async fn probe_generation_provider(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::types::generation::presets::get_preset;
 
     #[test]
     fn openai_family_uses_bearer() {
@@ -337,14 +336,8 @@ mod tests {
         assert_eq!(probe_url(None, "definitely_not_a_real_provider_type"), None);
     }
 
-    /// An alias must reach the SAME preset as the canonical type it stands
-    /// for.
-    ///
-    /// This is the regression the alias table fixed. The probe looked presets
-    /// up by an exact match on the configured `provider_type`, and the
-    /// presets are keyed by the canonical type, so every alias -- "tts",
-    /// "dalle", "mj", "veo" -- found no preset and the connectivity test
-    /// answered "未配置 base_url，无法测试连接" for a provider that works.
+    /// An alias uses its canonical type for preset lookup. Shared protocols
+    /// still need an explicit base URL when their presets use different hosts.
     #[test]
     fn probe_url_resolves_an_alias_to_its_canonical_preset() {
         for (alias, canonical) in [
@@ -360,22 +353,35 @@ mod tests {
             ("veo", "google_veo"),
             ("mj", "midjourney"),
         ] {
+            assert_eq!(canonical_provider_type(alias), canonical);
             assert_eq!(
                 probe_url(None, alias),
                 probe_url(None, canonical),
-                "alias '{alias}' must reach the same preset as '{canonical}'"
+                "alias '{alias}' must resolve like '{canonical}'"
             );
         }
 
-        // …and the aliases whose canonical preset carries a base URL must
-        // find it, instead of answering "no base_url".
-        for alias in [
-            "dalle", "tts", "whisper", "deepgram", "bfl_flux", "flux", "sdxl",
-        ] {
+        for alias in ["dalle", "deepgram", "bfl_flux", "flux", "sdxl"] {
             assert!(
                 probe_url(None, alias).is_some(),
                 "alias '{alias}' has no preset to fall back on"
             );
+        }
+
+        for (alias, profiles) in [
+            ("tts", ["openai-tts", "siliconflow-tts"]),
+            ("whisper", ["openai-whisper", "siliconflow-stt"]),
+        ] {
+            assert_eq!(probe_url(None, alias), None, "ambiguous alias '{alias}'");
+            assert_eq!(probe_url(Some("  "), alias), None);
+            for profile in profiles {
+                let base_url = get_preset(profile).unwrap().base_url.unwrap();
+                assert_eq!(
+                    probe_url(Some(base_url), alias),
+                    Some(format!("{base_url}/v1/models")),
+                    "alias '{alias}' must use the configured endpoint for '{profile}'"
+                );
+            }
         }
     }
 
