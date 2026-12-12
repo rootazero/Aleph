@@ -29,7 +29,7 @@ use axum::{Json, Router};
 use futures::StreamExt;
 use serde_json::Value;
 
-use super::auth::{authorize, AuthRefusal, McpCaller, SharedTokenValidator};
+use super::auth::{AuthRefusal, McpCaller};
 use super::protocol::{handle_message, requires_session, Outcome};
 use super::session::SessionView;
 use super::McpFace;
@@ -38,9 +38,8 @@ use crate::gateway::protocol::{JsonRpcRequest, JsonRpcResponse, INVALID_REQUEST,
 use crate::gateway::rate_limiter::{
     RateLimitConfig, RateLimitKey, RateLimitScope, RateLimiter, WindowConfig,
 };
-use crate::gateway::security::{DeviceTokenManager, SecurityStore};
 use crate::gateway::server::handler::refuse_insecure_remote;
-use crate::gateway::trusted_proxy::resolve_client;
+use crate::gateway::trusted_proxy::{resolve_client, ResolvedClient};
 use crate::sync_primitives::Arc;
 
 /// The one endpoint. Also what `packages/pi-aleph/mcp.json` points at.
@@ -55,6 +54,9 @@ pub const SESSION_HEADER: &str = "mcp-session-id";
 /// second, far above any agent's real cadence and far below a flood.
 pub const MCP_REMOTE_POSTS_PER_MINUTE: u32 = 120;
 
+pub(crate) type CredentialResolver =
+    dyn Fn(&HeaderMap, ResolvedClient) -> Result<McpCaller, AuthRefusal> + Send + Sync;
+
 /// Narrow state for the three handlers — see the module doc.
 pub struct McpRouteState {
     face: Arc<McpFace>,
@@ -63,9 +65,7 @@ pub struct McpRouteState {
     trusted_proxy_ips: Vec<IpAddr>,
     allow_insecure_remote: bool,
     tls_enabled: bool,
-    device_tokens: Arc<DeviceTokenManager>,
-    security_store: Arc<SecurityStore>,
-    validate_shared: SharedTokenValidator,
+    resolve_credential: Arc<CredentialResolver>,
     /// See [`MCP_REMOTE_POSTS_PER_MINUTE`]. `RateLimitConfig::max_entries`
     /// bounds it without a pruning task (same as the artifact route).
     rate_limiter: RateLimiter,
@@ -80,16 +80,14 @@ struct Admitted {
 impl McpRouteState {
     #[must_use]
     #[allow(clippy::too_many_arguments)]
-    pub fn new(
+    pub(crate) fn new(
         face: Arc<McpFace>,
         origin_policy: Arc<OriginPolicy>,
         trusted_proxy_enabled: bool,
         trusted_proxy_ips: Vec<IpAddr>,
         allow_insecure_remote: bool,
         tls_enabled: bool,
-        device_tokens: Arc<DeviceTokenManager>,
-        security_store: Arc<SecurityStore>,
-        validate_shared: SharedTokenValidator,
+        resolve_credential: Arc<CredentialResolver>,
     ) -> Self {
         Self {
             face,
@@ -98,9 +96,7 @@ impl McpRouteState {
             trusted_proxy_ips,
             allow_insecure_remote,
             tls_enabled,
-            device_tokens,
-            security_store,
-            validate_shared,
+            resolve_credential,
             rate_limiter: RateLimiter::new(RateLimitConfig {
                 rpc_heavy: WindowConfig {
                     max_requests: MCP_REMOTE_POSTS_PER_MINUTE,
@@ -152,36 +148,30 @@ fn admit(
         tracing::warn!(client = %resolved.ip, "refused /mcp: disallowed origin");
         return Err((StatusCode::FORBIDDEN, "origin not allowed").into_response());
     }
-    authorize(
-        headers,
-        resolved,
-        &state.device_tokens,
-        &state.security_store,
-        &*state.validate_shared,
-    )
-    .map_err(|refusal| {
-        tracing::info!(client = %resolved.ip, ?refusal, "refused /mcp: unauthorized");
-        let why = match refusal {
-            AuthRefusal::NoCredential => {
-                "Authorization: Bearer <device token | gateway token> required"
-            }
-            AuthRefusal::BadCredential => "invalid bearer token",
-            AuthRefusal::Walled => "credential is valid but its user is not active",
-        };
-        (
-            StatusCode::UNAUTHORIZED,
-            [(
-                header::WWW_AUTHENTICATE,
-                HeaderValue::from_static("Bearer realm=\"aleph\""),
-            )],
-            why,
-        )
-            .into_response()
-    })
-    .map(|caller| Admitted {
-        caller,
-        client_ip: resolved.ip,
-    })
+    (state.resolve_credential)(headers, resolved)
+        .map_err(|refusal| {
+            tracing::info!(client = %resolved.ip, ?refusal, "refused /mcp: unauthorized");
+            let why = match refusal {
+                AuthRefusal::NoCredential => {
+                    "Authorization: Bearer <device token | gateway token> required"
+                }
+                AuthRefusal::BadCredential => "invalid bearer token",
+                AuthRefusal::Walled => "credential is valid but its user is not active",
+            };
+            (
+                StatusCode::UNAUTHORIZED,
+                [(
+                    header::WWW_AUTHENTICATE,
+                    HeaderValue::from_static("Bearer realm=\"aleph\""),
+                )],
+                why,
+            )
+                .into_response()
+        })
+        .map(|caller| Admitted {
+            caller,
+            client_ip: resolved.ip,
+        })
 }
 
 /// The remote-only bucket (R6.4). `Ok(())` for loopback without touching the
@@ -389,6 +379,7 @@ mod tests {
     fn fixture_with_face(face: McpFace, allow_insecure_remote: bool) -> Fixture {
         let face = Arc::new(face);
         let store = Arc::new(SecurityStore::in_memory().unwrap());
+        let devices = DeviceTokenManager::new(store.clone());
         let state = Arc::new(McpRouteState::new(
             face.clone(),
             Arc::new(OriginPolicy::loopback_only()),
@@ -396,9 +387,11 @@ mod tests {
             Vec::new(),
             allow_insecure_remote,
             false,
-            Arc::new(DeviceTokenManager::new(store.clone())),
-            store,
-            Arc::new(|t: &str| t == "aleph-good"),
+            Arc::new(move |headers, client| {
+                super::super::auth::authorize(headers, client, &devices, &store, &|token| {
+                    token == "aleph-good"
+                })
+            }),
         ));
         Fixture {
             app: mcp_routes(state),

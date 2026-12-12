@@ -39,6 +39,7 @@ pub use exec_tier::{
     builtin_tiers, effective_permission, session_tiers, DeclaredFacts, ExecTier, ToolFacts,
     EXEC_TIER_SESSION_KEY,
 };
+pub(crate) use exec_tier::{permission_decision, PermissionDecision, PermissionSource};
 // `pub(crate)`, not `pub`: `PLAN_REACHABLE_TOOLS` is a crate-internal
 // derivation source (the side-question floor reads it), not part of this
 // module's external surface — see its doc comment in `exec_tier.rs`.
@@ -47,10 +48,10 @@ pub use computer_use::ComputerUseConfig;
 pub(crate) use exec_tier::PLAN_REACHABLE_TOOLS;
 pub use memory::{CompressionPolicy, MemoryPolicies};
 pub use metrics::MetricsPolicy;
-pub use session_mode::{builtin_modes, SessionMode, MODE_SESSION_KEY};
+pub use session_mode::{builtin_modes, ModeChoice, SessionMode, MODE_SESSION_KEY};
 pub use spend::{SpendPeriod, SpendPolicy};
 pub use terminal::TerminalConfig;
-pub use tool_permissions::{PermissionMatch, ToolPermissionsConfig};
+pub use tool_permissions::ToolPermissionsConfig;
 pub use web_fetch::{Crawl4aiConfig, WebFetchPolicy};
 
 use schemars::JsonSchema;
@@ -111,11 +112,9 @@ pub struct PoliciesConfig {
     #[serde(default)]
     pub exec_tier: ExecTier,
 
-    /// Default session usage mode (chat / work / code) for sessions with no
-    /// per-session override. Orthogonal to `exec_tier`: the mode partitions
-    /// the tool *presentation* surface; the tier governs approvals.
+    /// Default choice for sessions without an override. Independent of approvals.
     #[serde(default)]
-    pub mode: SessionMode,
+    pub mode: ModeChoice,
 
     /// LLM risk triage in front of human approval prompts (codex Guardian
     /// port, escalate-don't-deny variant): actions the judge finds clearly

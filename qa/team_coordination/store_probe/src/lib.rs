@@ -2,6 +2,11 @@
 
 include!(concat!(env!("OUT_DIR"), "/sources.rs"));
 
+#[cfg(feature = "store-experiment")]
+mod experiment;
+#[cfg(feature = "store-experiment")]
+pub use experiment::run;
+
 pub mod sync_primitives {
     pub use std::sync::Arc;
 }

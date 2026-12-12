@@ -1,0 +1,37 @@
+diff --git a/src/config/types/policies/exec_tier.rs b/src/config/types/policies/exec_tier.rs
+index c3ef2eed5e..d1a2bd0ddd 100644
+--- a/src/config/types/policies/exec_tier.rs
++++ b/src/config/types/policies/exec_tier.rs
+@@ -626,6 +626,19 @@ pub(crate) fn permission_decision<'p>(
+             source: PermissionSource::TierFloor,
+         };
+     }
++    #[cfg(test)]
++    if let Some(policy) = permissions {
++        let category = if policy.overrides.contains_key(facts.name) {
++            "exact"
++        } else if policy.overrides.keys().any(|pattern| pattern.contains(['*', '?'])) {
++            "glob"
++        } else {
++            "default"
++        };
++        eprintln!("TIER_PROBE lookup {category} {}", facts.name);
++    } else {
++        eprintln!("TIER_PROBE lookup none {}", facts.name);
++    }
+     if let Some(explicit) = permissions.and_then(|p| p.explain(facts.name)) {
+         return PermissionDecision {
+             action: explicit.action,
+diff --git a/src/tools/scoped/builder.rs b/src/tools/scoped/builder.rs
+index ec4555fa22..c43a76890a 100644
+--- a/src/tools/scoped/builder.rs
++++ b/src/tools/scoped/builder.rs
+@@ -118,6 +118,8 @@ impl ScopedToolService {
+         mut self,
+         permissions: crate::config::types::policies::ToolPermissionsConfig,
+     ) -> Self {
++        #[cfg(test)]
++        eprintln!("TIER_PROBE build overrides={}", permissions.overrides.len());
+         self.tool_permissions = Some(permissions);
+         self
+     }

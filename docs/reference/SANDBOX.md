@@ -94,6 +94,12 @@ optional extension to the current protocol.
 Bash, shell `code_exec`, and Shell or PowerShell `automation` go through the same
 command policy and workspace sandbox. Automation also checks `DesktopAutomation`.
 A matched destructive rule asks for a single-use human approval in enforce mode.
+For a tracked call, the approval path awaits the park write attempt before asking
+and the matching release write attempt before allowing spawn. Both rows use
+the same call identity. A rejection, timeout, unavailable approver, or unsupported
+grant produces a denied release. The shared writer treats the audit as best effort
+and logs any failure to append a row.
+[Destructive approval](../../src/sandbox/workspace/approval.rs) · [Session call log](../../src/session/call_log.rs)
 A hard denial takes precedence. The provider applies the fixed credential-path
 policy even when command matching is disabled. Linux and Windows refuse
 conflicting or unverified read grants, and macOS adds explicit Seatbelt denies.
@@ -102,7 +108,9 @@ refuse configured `deny_read_globs` on its mutable workspace route.
 
 Bash、Shell `code_exec` 与 Shell 或 PowerShell `automation` 共用命令策略与工作区沙箱。
 `automation` 还会检查 `DesktopAutomation`。强制模式下，已命中规则的破坏性命令须取得
-人工单次批准。硬拒绝优先。即使关闭命令匹配，Provider 仍执行固定凭据路径保护。
+人工单次批准。已跟踪调用会在 Park 写入操作返回后询问，并在同一调用身份的 release 写入操作返回后允许启动。
+拒绝、超时、审批方不可用或返回不支持的授权类型，均记录 denied release。审计写入沿用尽力而为的契约，
+共享写入器会记录追加失败。硬拒绝优先。即使关闭命令匹配，Provider 仍执行固定凭据路径保护。
 Linux 和 Windows 拒绝冲突或无法核验的读取授权。macOS 另生成显式 Seatbelt 拒读规则。
 Windows 固定路径保护要求 AppContainer。Linux 可变工作区继续拒绝配置的 `deny_read_globs`。
 

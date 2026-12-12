@@ -140,14 +140,12 @@ fn refused_claim_preserves_selection_and_clear_is_explicit() {
 fn local_owner_selection_is_authorized_and_isolated_from_paired_devices() {
     let (_guard, selector, paired, root) = fixture();
     let local = PanelCallerContext::local_owner();
-    assert!(
-        selector
-            .resolve(&local)
-            .unwrap()
-            .selection
-            .project_id
-            .is_none()
-    );
+    assert!(selector
+        .resolve(&local)
+        .unwrap()
+        .selection
+        .project_id
+        .is_none());
     let project = selector
         .projects
         .create("Local", Some(OWNER_USER_ID), Some(root.path()))
@@ -157,22 +155,18 @@ fn local_owner_selection_is_authorized_and_isolated_from_paired_devices() {
         selector.resolve(&local).unwrap().selection.project_id,
         Some(project.id)
     );
-    assert!(
-        selector
-            .resolve(&paired)
-            .unwrap()
-            .selection
-            .project_id
-            .is_none()
-    );
-    assert!(
-        selector
-            .resolve(&PanelCallerContext::authenticated(
-                Some(OWNER_USER_ID.into()),
-                None
-            ))
-            .is_err()
-    );
+    assert!(selector
+        .resolve(&paired)
+        .unwrap()
+        .selection
+        .project_id
+        .is_none());
+    assert!(selector
+        .resolve(&PanelCallerContext::authenticated(
+            Some(OWNER_USER_ID.into()),
+            None
+        ))
+        .is_err());
     selector
         .security
         .update_user(OWNER_USER_ID, None, None, Some(UserStatus::Deactivated))

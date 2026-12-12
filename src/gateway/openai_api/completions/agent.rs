@@ -546,6 +546,7 @@ async fn handle_streaming(
 /// the single-threaded caller the default serves.
 fn busy_input_metadata() -> HashMap<String, String> {
     let mut metadata = HashMap::new();
+    crate::gateway::execution_engine::mark_user_turn(&mut metadata);
     metadata.insert(
         crate::gateway::execution_engine::BUSY_INPUT_MODE_KEY.to_string(),
         "queue".to_string(),

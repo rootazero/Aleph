@@ -143,22 +143,18 @@ impl HarnessRunner for AgentHarnessRunner {
             return Err(FlowError::Cancelled);
         }
 
-        // Step 2: verify the agent exists. A directory-form agent registered only
-        // in the gateway registry (config `[[agents.list]]` / team-created) has no
-        // AgentDef here, but its identity loads from disk by agent_id (see
-        // `build_system_prompt`). Trust the gateway: reject only when neither an
-        // AgentDef nor an on-disk `~/.aleph/agents/<id>/` identity directory exists.
-        if self.agent_registry.get(&spec.agent).is_none() && !agent_identity_dir_exists(&spec.agent)
-        {
-            // rust-doctor-disable-next-line excessive-clone
-            return Err(FlowError::UnknownAgent(spec.agent.clone()));
-        }
+        self.ensure_agent_available(&spec.agent)?;
 
         let parsed_session_key = SessionKey::from_key_string(&session_key);
         let session_pref_key = parsed_session_key
             .as_ref()
             .map_or_else(|| session_key.clone(), SessionKey::to_key_string);
-        let binding = self.bind_flow_model(&spec.brain, &session_pref_key, turn_model)?;
+        let binding = self.bind_flow_model(
+            &spec.brain,
+            &session_pref_key,
+            turn_model,
+            envelope.mode_binding.as_ref(),
+        )?;
         let (initial_provider, initial_model) = binding.initial_route();
         let _ = events.send(FlowStreamEvent::ModelResolved(
             crate::providers::health::ModelInfo {
@@ -213,7 +209,7 @@ impl HarnessRunner for AgentHarnessRunner {
         if cancel.is_cancelled() {
             return Err(FlowError::Cancelled);
         }
-        session_seed::seed_session(
+        let seeded_turn_id = session_seed::seed_session(
             self.session_service.as_ref(),
             &session_id,
             input,
@@ -272,8 +268,12 @@ impl HarnessRunner for AgentHarnessRunner {
         // a re-derivation of it. Always `Some` from this writer: an empty
         // snapshot means "the gateway resolved nothing", which is a different
         // fact from the `None` a legacy marker carries.
-        let run_envelope_snapshot =
-            run_envelope_snapshot(&envelope, think_level, snapshot_model.as_ref());
+        let run_envelope_snapshot = run_envelope_snapshot(
+            &envelope,
+            think_level,
+            snapshot_model.as_ref(),
+            seeded_turn_id,
+        );
 
         let context_window = self.bound_context_window(&gauge_model, &cost_provider);
         let refined_context_budget = self.bound_context_budget(&gauge_model, &cost_provider);
@@ -1096,6 +1096,46 @@ impl HarnessRunner for AgentHarnessRunner {
         run_result.map(|()| outcome)
     }
 
+    async fn decide_mode(
+        &self,
+        session: &SessionKey,
+        spec: &FlowSpec,
+        directive: Option<crate::orchestrator::dispatch::RunModelDirective>,
+        prompt: &str,
+        binding: &std::sync::OnceLock<super::ModeBindingGuard>,
+    ) -> Result<String, String> {
+        use crate::providers::adapter::{RequestPayload, StopReason, ToolChoice};
+        use crate::providers::message::UnifiedMessage;
+        use crate::providers::{AiProvider, MeteringProvider};
+
+        self.ensure_agent_available(&spec.agent)
+            .map_err(|_| "mode agent unavailable")?;
+        let (transport, model, guard) =
+            self.bind_mode_model(&spec.brain, &session.to_key_string(), directive)?;
+        binding.set(guard).map_err(|_| "mode already bound")?;
+        let provider = MeteringProvider::new(transport, None, format!("mode-route/{}", spec.agent));
+        let messages = [UnifiedMessage::user(prompt)];
+        let request = RequestPayload::new(&messages)
+            .with_model(Some(model))
+            .with_tool_choice(Some(ToolChoice::None))
+            .with_max_tokens(Some(128));
+        let response = provider
+            .process(request)
+            .await
+            .map_err(|_| "mode request failed")?;
+        if response.provider_error.is_some()
+            || response.has_tool_calls()
+            || response.truncated_tool_call.is_some()
+            || !matches!(
+                response.stop_reason,
+                StopReason::EndTurn | StopReason::StopSequence
+            )
+        {
+            return Err("incomplete mode response".into());
+        }
+        response.text.ok_or_else(|| "missing mode response".into())
+    }
+
     async fn estimate_context(
         &self,
         session: &SessionKey,
@@ -1105,7 +1145,7 @@ impl HarnessRunner for AgentHarnessRunner {
 
         let canonical_key = session.to_key_string();
         let binding = self
-            .bind_flow_model(&spec.brain, &canonical_key, None)
+            .bind_flow_model(&spec.brain, &canonical_key, None, None)
             .ok()?;
         let (provider_id, serving_model) = binding.context_route(&spec.brain);
         let provider = binding.transport.as_ref();
@@ -1168,6 +1208,14 @@ impl HarnessRunner for AgentHarnessRunner {
 }
 
 impl AgentHarnessRunner {
+    fn ensure_agent_available(&self, agent: &str) -> Result<(), FlowError> {
+        // Gateway-created agents can have a directory identity without a registry entry.
+        if self.agent_registry.get(agent).is_none() && !agent_identity_dir_exists(agent) {
+            return Err(FlowError::UnknownAgent(agent.to_owned()));
+        }
+        Ok(())
+    }
+
     fn bound_context_window(&self, model: &str, provider: &str) -> u32 {
         use crate::providers::model_catalog::{
             resolve_context_window, resolve_context_window_with_override,
@@ -1364,10 +1412,13 @@ fn run_envelope_snapshot(
     envelope: &crate::thinker::TurnEnvelope,
     think_level: Option<crate::agents::thinking::ThinkLevel>,
     model: Option<&(Option<String>, String)>,
+    seeded_turn_id: Option<crate::session::events::TurnId>,
 ) -> crate::session::events::RunEnvelopeSnapshot {
     crate::session::events::RunEnvelopeSnapshot {
         model: model.map(|(_, m)| m.clone()),
         model_provider: model.and_then(|(p, _)| p.clone()),
+        mode_route_reason: envelope.mode_route_reason.clone(),
+        human_turn_id: seeded_turn_id.filter(|_| envelope.human_turn),
         allowed_tools: envelope.allowed_tools.clone(),
         btw: envelope.btw.clone(),
         ..crate::session::events::RunEnvelopeSnapshot::from_knobs(
@@ -1437,14 +1488,18 @@ mod run_envelope_snapshot_tests {
         let env = TurnEnvelope {
             exec_tier: Some(ExecTier::Ask),
             session_mode: Some(SessionMode::Code),
+            human_turn: true,
             memory_mode: Some(MemoryMode::Off),
             ..TurnEnvelope::default()
         };
+        let turn_id = uuid::Uuid::new_v4();
         let snap = run_envelope_snapshot(
             &env,
             Some(ThinkLevel::High),
             Some(&(Some("openai".to_string()), "gpt-5.6".to_string())),
+            Some(turn_id),
         );
+        assert_eq!(snap.human_turn_id, Some(turn_id));
         assert_eq!(snap.exec_tier.as_deref(), Some(ExecTier::Ask.id()));
         assert_eq!(snap.session_mode.as_deref(), Some(SessionMode::Code.id()));
         assert_eq!(snap.think_level.as_deref(), Some(ThinkLevel::High.id()));
@@ -1463,7 +1518,8 @@ mod run_envelope_snapshot_tests {
             btw: Some("why?".into()),
             ..TurnEnvelope::default()
         };
-        let snap = run_envelope_snapshot(&env, None, None);
+        let snap = run_envelope_snapshot(&env, None, None, Some(uuid::Uuid::new_v4()));
+        assert_eq!(snap.human_turn_id, None);
         assert_eq!(
             snap.allowed_tools.as_deref(),
             Some(&["file_read".to_string()][..])
@@ -1477,7 +1533,7 @@ mod run_envelope_snapshot_tests {
     /// carries, which is "no writer captured one at all".
     #[test]
     fn a_turn_that_resolved_nothing_snapshots_nothing_rather_than_a_default() {
-        let snap = run_envelope_snapshot(&TurnEnvelope::default(), None, None);
+        let snap = run_envelope_snapshot(&TurnEnvelope::default(), None, None, None);
         assert!(snap.is_empty());
         assert_eq!(snap.exec_tier, None);
         assert_eq!(snap.model, None);
@@ -1492,6 +1548,7 @@ mod run_envelope_snapshot_tests {
             &TurnEnvelope::default(),
             None,
             Some(&(None, "kimi-k2".to_string())),
+            None,
         );
         assert_eq!(snap.model.as_deref(), Some("kimi-k2"));
         assert_eq!(snap.model_provider, None);

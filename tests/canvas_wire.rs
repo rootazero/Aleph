@@ -503,7 +503,10 @@ fn every_tool_the_panel_canvas_templates_name_resolves_in_the_real_tool_table() 
     let src = read_source_without_comments("shared/ui_logic/src/canvas_prompt.rs");
     let production = alephcore::utils::source_scan::production_prefix(&src);
     for template in ["fn generation_message", "fn annotation_message"] {
-        assert!(production.contains(template), "missing Canvas template {template}");
+        assert!(
+            production.contains(template),
+            "missing Canvas template {template}"
+        );
     }
 
     let mut named = backticked_tool_names(&production);

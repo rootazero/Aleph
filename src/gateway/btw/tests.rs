@@ -369,13 +369,56 @@ mod seeding {
         );
     }
 
+    async fn tracked_child(
+        session: &dyn SessionService,
+        id: &SessionId,
+        turn_id: uuid::Uuid,
+        call_id: &str,
+    ) {
+        use crate::session::tool_execution::ToolExecutionKey;
+
+        session
+            .emit_batch(
+                id,
+                vec![
+                    SessionEvent::ToolCallRequested {
+                        turn_id,
+                        call_id: call_id.into(),
+                        name: "mcp_child".into(),
+                        input: serde_json::Value::Null,
+                        identity: None,
+                        at: 0,
+                    },
+                    SessionEvent::ToolExecutionTracked {
+                        key: ToolExecutionKey {
+                            turn_id,
+                            call_id: call_id.into(),
+                        },
+                        parent: Some(ToolExecutionKey {
+                            turn_id,
+                            call_id: "parent".into(),
+                        }),
+                        operation_owner_user_id: None,
+                        at: 0,
+                    },
+                ],
+                None,
+            )
+            .await
+            .unwrap();
+    }
+
     #[tokio::test]
     async fn seeding_carries_only_what_closed_since_the_cursor() {
         let session = in_memory_session_service();
         let (store, _tmp) = in_memory_session_store();
         let (main, side) = keys();
 
-        append_closed_turn(session.as_ref(), &main, "turn one", "answer one").await;
+        let first = turn_started(session.as_ref(), &main).await;
+        user(session.as_ref(), &main, first, "turn one").await;
+        tracked_child(session.as_ref(), &main, first, "late-child").await;
+        assistant(session.as_ref(), &main, first, "answer one").await;
+        run_finished(session.as_ref(), &main).await;
         let a = ensure_seeded(
             session.as_ref(),
             store.as_ref(),
@@ -386,8 +429,41 @@ mod seeding {
         )
         .await
         .expect("first seed");
+        assert!(
+            a.cursor.is_some(),
+            "the first child's tracking row is before the cursor"
+        );
 
-        append_closed_turn(session.as_ref(), &main, "turn two", "answer two").await;
+        let second = turn_started(session.as_ref(), &main).await;
+        user(session.as_ref(), &main, second, "turn two").await;
+        tracked_child(session.as_ref(), &main, first, "another-child").await;
+        tool_result(
+            session.as_ref(),
+            &main,
+            first,
+            "late-child",
+            "private late reply",
+        )
+        .await;
+        tool_result(
+            session.as_ref(),
+            &main,
+            first,
+            "another-child",
+            "another private reply",
+        )
+        .await;
+        tool_call(session.as_ref(), &main, second, "legacy-visible").await;
+        tool_result(
+            session.as_ref(),
+            &main,
+            second,
+            "legacy-visible",
+            "visible reply",
+        )
+        .await;
+        assistant(session.as_ref(), &main, second, "answer two").await;
+        run_finished(session.as_ref(), &main).await;
         let b = ensure_seeded(
             session.as_ref(),
             store.as_ref(),
@@ -409,6 +485,18 @@ mod seeding {
         let text = transcript_text(session.as_ref(), &side).await;
         assert_eq!(text.matches("turn one").count(), 1);
         assert_eq!(text.matches("turn two").count(), 1);
+        assert_eq!(text.matches("visible reply").count(), 1);
+        for hidden in [
+            "late-child",
+            "another-child",
+            "private late reply",
+            "another private reply",
+        ] {
+            assert!(
+                !text.contains(hidden),
+                "internal call leaked into the side history: {hidden}"
+            );
+        }
     }
 
     /// Provenance is a claim about how many forks happened, and exactly one

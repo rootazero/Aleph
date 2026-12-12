@@ -37,6 +37,12 @@ The parent Run owns foreground children. The root Session owns background childr
 
 `subagent.tree` retains its session visibility rules. Panel subscriptions use `run.subagent_tree`. Background results retain the `sub-bg-<request_id>` and sidecar read contracts. Cancellation, connection loss, and unconfirmed external effects feed settlement or recovery. Explicit `team_delegate` checks Subagents admission before creating a task. Teams still owns ordinary member fanout.
 
+子代理 fork 与 `/btw` 用同一选择器从父会话复制提示词历史。选择器用带 parent 的 Tool 执行键识别内部子调用，在分组与预算计算前排除该调用的请求和结果。父调用及没有执行标记的旧日志仍参与投影。`/btw` 增量补种只保留在本次已完成区间内有会话回合记录或同一调用键请求的 Tool 回复，避免把已复制回合的迟到结果带入下一轮。
+
+Subagent forks and `/btw` select prompt history from the parent session with the same planner. It identifies internal tool executions by their parent-bearing execution keys and excludes their requests and replies before grouping and budgeting. Root calls and legacy records without execution markers still contribute to the projection. An incremental `/btw` seed keeps a tool reply only when the newly settled slice contains a conversation record for its turn or a request for its call key. This keeps late replies from already seeded turns out of later prompts.
+
+- [Fork planner](../../src/agents/subagent_spawner/fork.rs) · [/btw seeding](../../src/gateway/btw/seed/mod.rs)
+
 ## 发行验收 / Release verification
 
 使用同一发行构建产出的 Core 和 companion。验收脚本启动隔离的 Gateway，通过真实聊天工具调用、配置 RPC 和树事件订阅检查停用、首次启动、替换、崩溃恢复及进程回收。

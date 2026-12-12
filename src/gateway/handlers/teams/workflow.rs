@@ -8,7 +8,8 @@ use super::tasks::TaskIdParams;
 use crate::error::AlephError;
 use crate::sync_primitives::Arc;
 use crate::tasks::coordination::{
-    CoordTaskStatus, CoordTaskStore, CoordTaskUpdate, ReviewVerdict, ReviewerKind, TaskControl,
+    verdict_admissible, CoordTaskStatus, CoordTaskStore, CoordTaskUpdate, ReviewDisposition,
+    ReviewerKind, TaskControl, TaskReviewDecision, TaskReviewVerdict,
 };
 use crate::teams::{NewTeamMember, TeamMemberKind, TeamStore};
 
@@ -251,7 +252,7 @@ pub struct WorkflowStepReviewParams {
     /// B5-01: required for parity with the tool face
     /// (`task_review` / `workflow_step_review`). The two faces of one verb
     /// must share the gate; previously the RPC twin took no `grounding`
-    /// param and called `record_run_review` directly, so the
+    /// param and recorded the verdict directly, so the
     /// `require_grounding` metadata flag set by the leader could be silently
     /// bypassed by the Panel "Approve" button.
     #[serde(default)]
@@ -266,246 +267,130 @@ fn parse_reviewer_kind(s: &str) -> Result<ReviewerKind, &'static str> {
     ReviewerKind::from_stored(s).ok_or("reviewer_kind must be one of: user, lead_agent, auto")
 }
 
-/// Outcome of the pre-write transition check shared by approve / reject.
-enum VerdictGate {
-    /// Write the verdict.
-    Proceed,
-    /// Already in the verdict's terminal state — answer ok without writing.
-    AlreadyThere,
-    /// Not a reviewable state; `String` is the user-facing reason.
-    Refuse(String),
-}
-
-/// Enforce the guarantee this face's docs already made ("refuses to approve
-/// tasks that have not yet finished a run") and the tool face now enforces via
-/// `verdict_admissible`. Without it, approving a `Pending` step completed it
-/// with no result, unblocked its dependents with an empty fan-in section, and
-/// let the settle sweep report the run `✅ finished`.
-///
-/// A task that cannot be read is NOT treated as absent (that would restore the
-/// hole on the first `SQLITE_BUSY`): the caller refuses and says so.
-async fn verdict_gate(
-    coord_store: &Arc<dyn CoordTaskStore>,
-    task_id: &str,
-    settled: CoordTaskStatus,
-) -> VerdictGate {
-    match coord_store.get_task(task_id).await {
-        Ok(Some(t)) if t.status == settled => VerdictGate::AlreadyThere,
-        Ok(Some(t)) if crate::builtin_tools::team::verdict_admissible(t.status) => {
-            VerdictGate::Proceed
-        }
-        Ok(Some(t)) => VerdictGate::Refuse(format!(
-            "cannot review a step in status '{}' — a verdict judges a run that happened, \
-             and this one has not produced one",
-            t.status
-        )),
-        Ok(None) => VerdictGate::Refuse(format!("task '{task_id}' not found")),
-        Err(e) => VerdictGate::Refuse(format!("could not read task '{task_id}': {e}")),
-    }
-}
-
-/// `teams.workflow.approve_step` — stamp the latest run as approved and
-/// transition the task to Completed so downstream dependents unblock.
-/// Idempotent on Completed tasks (re-approve is a no-op). Refuses to
-/// approve tasks that have not yet finished a run.
+/// Approve a finished attempt and unblock its dependents.
 pub async fn handle_workflow_approve_step(
     request: JsonRpcRequest,
     store: Arc<dyn TeamStore>,
     coord_store: Arc<dyn CoordTaskStore>,
 ) -> JsonRpcResponse {
-    debug!("Handling teams.workflow.approve_step request");
-    let params: WorkflowStepReviewParams = match parse_params(&request) {
-        Ok(p) => p,
-        Err(resp) => return resp,
-    };
-    let reviewer_kind = match parse_reviewer_kind(&params.reviewer_kind) {
-        Ok(k) => k,
-        Err(msg) => return JsonRpcResponse::error(request.id, INVALID_PARAMS, msg.to_string()),
-    };
-    if let Err(resp) = gate_task(request.id.clone(), &store, &coord_store, &params.task_id).await {
-        return resp;
-    }
-    match verdict_gate(&coord_store, &params.task_id, CoordTaskStatus::Completed).await {
-        VerdictGate::Proceed => {}
-        VerdictGate::AlreadyThere => {
-            return JsonRpcResponse::success(request.id, json!({ "status": "completed" }))
-        }
-        VerdictGate::Refuse(msg) => return JsonRpcResponse::error(request.id, INVALID_PARAMS, msg),
-    }
-
-    // Validate evidence with the same contract as the Capability tool before
-    // consulting the task's grounding requirement.
-    if let Some(grounding) = &params.grounding {
-        if let Err(error) = grounding.validate() {
-            return JsonRpcResponse::error(
-                request.id,
-                INVALID_PARAMS,
-                format!("workflow_step_review: {error}"),
-            );
-        }
-    }
-    // Fail CLOSED when the task cannot be read. The grounding gate is a
-    // CONTROL, and a control enforced only when the lookup happens to succeed
-    // is not a control: a transient read failure (the coord store is one
-    // `Mutex<Connection>` shared with the dispatcher loop — `SQLITE_BUSY` is an
-    // ordinary event) used to skip the gate entirely, so the step was
-    // approved with zero grounding evidence exactly when the system was under
-    // stress. The tool face (`workflow_step_review`) returns a hard error on
-    // the same `Err`, and the sibling verdict gate above refuses on `Err` —
-    // this face must too.
-    let grounding_task = match coord_store.get_task(&params.task_id).await {
-        Ok(task) => task,
-        Err(e) => {
-            return JsonRpcResponse::error(
-                request.id,
-                INTERNAL_ERROR,
-                format!("could not read task '{}': {e}", params.task_id),
-            );
-        }
-    };
-    if let Some(task) = grounding_task {
-        if crate::builtin_tools::team::task_review::needs_grounding_bounce(
-            crate::builtin_tools::team::task_review::ReviewDecision::Approve,
-            &task.metadata,
-            params.grounding.is_some(),
-        ) {
-            return JsonRpcResponse::error(
-                request.id,
-                INVALID_PARAMS,
-                format!(
-                    "grounding_required: task '{}' carries require_grounding=true; \
-                     supply a grounding measurement (kind/source/value) on approval",
-                    params.task_id
-                ),
-            );
-        }
-    }
-
-    if let Err(e) = coord_store
-        .record_run_review(
-            &params.task_id,
-            ReviewVerdict::Approved,
-            reviewer_kind,
-            params.reviewer_id.as_deref(),
-        )
-        .await
-    {
-        return JsonRpcResponse::error(
-            request.id,
-            INTERNAL_ERROR,
-            format!("Failed to record review: {e}"),
-        );
-    }
-
-    // Transition status: WaitingReview / InProgress → Completed.
-    if let Err(e) = coord_store
-        .update_task(
-            &params.task_id,
-            CoordTaskUpdate {
-                status: Some(CoordTaskStatus::Completed),
-                ..Default::default()
-            },
-        )
-        .await
-    {
-        return JsonRpcResponse::error(
-            request.id,
-            INTERNAL_ERROR,
-            format!("Failed to mark task completed: {e}"),
-        );
-    }
-
-    let author = params
-        .reviewer_id
-        .unwrap_or_else(|| format!("review:{}", reviewer_kind.as_str()));
-    let evidence = params.grounding.map(|grounding| grounding.audit_comment());
-    for comment in [params.comment, evidence].into_iter().flatten() {
-        if comment.trim().is_empty() {
-            continue;
-        }
-        if let Err(e) = coord_store
-            .add_task_comment(&params.task_id, &author, &comment)
-            .await
-        {
-            tracing::warn!(error = %e, "approve_step: failed to record review comment");
-        }
-    }
-
-    JsonRpcResponse::success(request.id, json!({ "status": "completed" }))
+    handle_workflow_review(request, store, coord_store, true).await
 }
 
-/// `teams.workflow.reject_step` — stamp the latest run as rejected and
-/// transition the task to Failed. Downstream dependents stay blocked.
+/// Reject a finished attempt and leave its dependents blocked.
 pub async fn handle_workflow_reject_step(
     request: JsonRpcRequest,
     store: Arc<dyn TeamStore>,
     coord_store: Arc<dyn CoordTaskStore>,
 ) -> JsonRpcResponse {
-    debug!("Handling teams.workflow.reject_step request");
+    handle_workflow_review(request, store, coord_store, false).await
+}
+
+async fn handle_workflow_review(
+    request: JsonRpcRequest,
+    store: Arc<dyn TeamStore>,
+    coord_store: Arc<dyn CoordTaskStore>,
+    approve: bool,
+) -> JsonRpcResponse {
     let params: WorkflowStepReviewParams = match parse_params(&request) {
-        Ok(p) => p,
-        Err(resp) => return resp,
+        Ok(params) => params,
+        Err(response) => return response,
     };
     let reviewer_kind = match parse_reviewer_kind(&params.reviewer_kind) {
-        Ok(k) => k,
-        Err(msg) => return JsonRpcResponse::error(request.id, INVALID_PARAMS, msg.to_string()),
-    };
-    if let Err(resp) = gate_task(request.id.clone(), &store, &coord_store, &params.task_id).await {
-        return resp;
-    }
-    match verdict_gate(&coord_store, &params.task_id, CoordTaskStatus::Failed).await {
-        VerdictGate::Proceed => {}
-        VerdictGate::AlreadyThere => {
-            return JsonRpcResponse::success(request.id, json!({ "status": "failed" }))
+        Ok(kind) => kind,
+        Err(message) => {
+            return JsonRpcResponse::error(request.id, INVALID_PARAMS, message.to_owned())
         }
-        VerdictGate::Refuse(msg) => return JsonRpcResponse::error(request.id, INVALID_PARAMS, msg),
-    }
-
-    if let Err(e) = coord_store
-        .record_run_review(
-            &params.task_id,
-            ReviewVerdict::Rejected,
-            reviewer_kind,
-            params.reviewer_id.as_deref(),
-        )
-        .await
-    {
-        return JsonRpcResponse::error(
-            request.id,
-            INTERNAL_ERROR,
-            format!("Failed to record review: {e}"),
-        );
-    }
-    // Status only: `result` is the state this node put on its outgoing edges
-    // (rendered verbatim into every dependent's prompt by
-    // `build_handoff_context`). The reviewer's comment lands in the task
-    // comment thread below, which is where the redoing member reads it.
-    if let Err(e) = coord_store
-        .update_task(
-            &params.task_id,
-            CoordTaskUpdate {
-                status: Some(CoordTaskStatus::Failed),
-                ..Default::default()
+    };
+    let task = match gate_task(request.id.clone(), &store, &coord_store, &params.task_id).await {
+        Ok(task) => task,
+        Err(response) => return response,
+    };
+    let (status, verdict) = if approve {
+        (CoordTaskStatus::Completed, TaskReviewVerdict::Approve)
+    } else {
+        (
+            CoordTaskStatus::Failed,
+            TaskReviewVerdict::Fail {
+                replacement_result: None,
             },
         )
-        .await
-    {
+    };
+    let success =
+        || JsonRpcResponse::success(request.id.clone(), json!({ "status": status.as_str() }));
+    if task.status == status {
+        return success();
+    }
+    if !verdict_admissible(task.status) {
         return JsonRpcResponse::error(
             request.id,
-            INTERNAL_ERROR,
-            format!("Failed to mark task failed: {e}"),
+            INVALID_PARAMS,
+            format!("cannot review a step in status '{}'", task.status),
         );
     }
-    if let Some(comment) = params.comment.as_deref().filter(|c| !c.trim().is_empty()) {
-        let author = params
-            .reviewer_id
-            .clone()
-            .unwrap_or_else(|| format!("review:{}", reviewer_kind.as_str()));
-        let _ = coord_store
-            .add_task_comment(&params.task_id, &author, comment)
-            .await;
+    let evidence = if approve {
+        if let Some(grounding) = &params.grounding {
+            if let Err(error) = grounding.validate() {
+                return JsonRpcResponse::error(
+                    request.id,
+                    INVALID_PARAMS,
+                    format!("workflow_step_review: {error}"),
+                );
+            }
+        }
+        use crate::builtin_tools::team::task_review::{needs_grounding_bounce, ReviewDecision};
+        if needs_grounding_bounce(
+            ReviewDecision::Approve,
+            &task.metadata,
+            params.grounding.is_some(),
+        ) {
+            return JsonRpcResponse::error(request.id, INVALID_PARAMS,
+                format!("grounding_required: task '{}' carries require_grounding=true; supply a grounding measurement (kind/source/value) on approval", task.id));
+        }
+        params.grounding.map(|grounding| grounding.audit_comment())
+    } else {
+        None
+    };
+    let decision = TaskReviewDecision {
+        verdict,
+        reviewer_kind,
+        reviewer_id: params.reviewer_id.clone(),
+    };
+    match coord_store.submit_review(&task, decision).await {
+        Ok(ReviewDisposition::Applied) => {}
+        Ok(ReviewDisposition::Stale) => {
+            return JsonRpcResponse::error(
+                request.id,
+                INVALID_PARAMS,
+                "review conflict: the task attempt changed",
+            )
+        }
+        Ok(ReviewDisposition::Unavailable) => {
+            return JsonRpcResponse::error(request.id, INVALID_PARAMS, "no finished run to review")
+        }
+        Err(error) => {
+            return JsonRpcResponse::error(
+                request.id,
+                INTERNAL_ERROR,
+                format!("Failed to record review: {error}"),
+            )
+        }
     }
-    JsonRpcResponse::success(request.id, json!({ "status": "failed" }))
+    let author = params
+        .reviewer_id
+        .unwrap_or_else(|| format!("review:{}", reviewer_kind.as_str()));
+    for comment in [params.comment, evidence]
+        .into_iter()
+        .flatten()
+        .filter(|value| !value.trim().is_empty())
+    {
+        if let Err(error) = coord_store
+            .add_task_comment(&task.id, &author, &comment)
+            .await
+        {
+            tracing::warn!(%error, "workflow review: failed to record review comment");
+        }
+    }
+    success()
 }
 
 // =============================================================================

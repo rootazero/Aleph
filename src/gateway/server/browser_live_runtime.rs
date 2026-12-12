@@ -193,7 +193,7 @@ impl GatewayServer {
             previews,
         ));
         self.browser_viewer_grants
-            .bind(issuer.grants.clone(), self.security_store.clone());
+            .bind(issuer.grants.clone(), self.authorization.store.clone());
         self.set_browser_viewer_backend(backend, issuer);
         drop(spawn_ttl_sweeper(lifecycle));
         Some(producer)
@@ -224,8 +224,10 @@ impl GatewayServer {
         };
         // Install live user validation before any issuer is exposed. A missing
         // SecurityStore denies issuance rather than trusting a stale caller.
-        self.browser_viewer_grants
-            .bind(runtime.issuer.grants.clone(), self.security_store.clone());
+        self.browser_viewer_grants.bind(
+            runtime.issuer.grants.clone(),
+            self.authorization.store.clone(),
+        );
         let backend: Arc<dyn ViewerBackend> = runtime.backend.clone();
         self.set_browser_viewer_backend(backend, runtime.issuer.clone());
         // The sweeper handle is intentionally dropped (detached): the task owns

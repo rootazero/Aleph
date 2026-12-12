@@ -675,7 +675,9 @@ impl AlephClient {
             result.features.contains(&Feature::LiveEvents)
                 && result.features.contains(&Feature::ChatTranscript),
         );
-        let _ = client.hello_workspace_tray.set(result.features.contains(&Feature::WorkspaceTray));
+        let _ = client
+            .hello_workspace_tray
+            .set(result.features.contains(&Feature::WorkspaceTray));
         if let Some(subject) = result.subject {
             let _ = client.hello_subject.set(subject);
         }

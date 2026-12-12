@@ -311,6 +311,30 @@ async fn live_derivation_serves_registry_fallback() {
 }
 
 #[tokio::test]
+async fn frozen_primary_still_fails_over_to_live_providers_with_their_own_models() {
+    let primary = ScriptProvider::err("primary", "HTTP 429 too many requests");
+    let pool = LivePool::new(primary.clone(), vec![("primary", primary.clone())]);
+    let chain = FailoverProvider::new(
+        pool.clone(),
+        vec![],
+        HashMap::from([("other".into(), vec!["other-model".into()])]),
+        FailoverHealth::default(),
+        FailoverConfig::default(),
+    )
+    .with_live_fallback_derivation()
+    .with_frozen_primary(primary.clone());
+
+    let other = ScriptProvider::ok("other");
+    pool.add("other", other.clone());
+    let messages = [UnifiedMessage::user("hi")];
+    let request = RequestPayload::new(&messages).with_model(Some("chosen".into()));
+    let response = chain.process(request).await.unwrap();
+    assert_eq!(response.text_content(), "other");
+    assert_eq!(primary.models(), [Some("chosen".into())]);
+    assert_eq!(other.models(), [Some("other-model".into())]);
+}
+
+#[tokio::test]
 async fn live_derivation_picks_up_provider_added_at_runtime() {
     // The core promise of live derivation: a provider registered AFTER the
     // FailoverProvider was built (mirrors `providers.create` → registry) is

@@ -5,10 +5,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tracing::debug;
 
-use crate::tasks::coordination::{CoordTask, CoordTaskFilter, CoordTaskStatus, CoordTaskStore};
 use crate::error::Result;
 use crate::event::{AlephEvent, GlobalBus};
 use crate::sync_primitives::Arc;
+use crate::tasks::coordination::{CoordTask, CoordTaskFilter, CoordTaskStatus, CoordTaskStore};
 use crate::tools::AlephTool;
 
 // =============================================================================

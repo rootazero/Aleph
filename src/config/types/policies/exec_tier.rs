@@ -36,7 +36,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::tool_permissions::{restrictive_min, ToolPermissionsConfig};
+use super::tool_permissions::{restrictive_min, PermissionMatch, ToolPermissionsConfig};
 use crate::extension::PermissionAction;
 
 /// Identity-metadata custom key under which a session's per-session tier
@@ -537,6 +537,21 @@ impl ExecTier {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PermissionDecision<'p> {
+    pub(crate) action: PermissionAction,
+    pub(crate) source: PermissionSource<'p>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PermissionSource<'p> {
+    SideQuestionFloor,
+    TierFloor,
+    Explicit(PermissionMatch<'p>),
+    Default,
+    TierTightening,
+}
+
 /// The effective permission for a tool: a refusing tier's floor, else the
 /// operator's explicit decision, else their configured baseline TIGHTENED by
 /// the tier.
@@ -594,19 +609,38 @@ pub fn effective_permission(
     tier: Option<ExecTier>,
     facts: ToolFacts<'_>,
 ) -> PermissionAction {
+    permission_decision(permissions, tier, facts).action
+}
+
+#[must_use]
+pub(crate) fn permission_decision<'p>(
+    permissions: Option<&'p ToolPermissionsConfig>,
+    tier: Option<ExecTier>,
+    facts: ToolFacts<'_>,
+) -> PermissionDecision<'p> {
     let tier_verdict = tier.and_then(|t| t.rule_for(facts));
-    // Rung 0 — see "Why rung 0 exists" above. Must stay ahead of the explicit
-    // lookup; moving it below turns the read-only phase back into a suggestion.
+    // Keep Plan's floor ahead of the policy lookup, including glob matching.
     if tier_verdict == Some(PermissionAction::Deny) {
-        return PermissionAction::Deny;
+        return PermissionDecision {
+            action: PermissionAction::Deny,
+            source: PermissionSource::TierFloor,
+        };
     }
-    if let Some(explicit) = permissions.and_then(|p| p.resolve_explicit(facts.name)) {
-        return explicit;
+    if let Some(explicit) = permissions.and_then(|p| p.explain(facts.name)) {
+        return PermissionDecision {
+            action: explicit.action,
+            source: PermissionSource::Explicit(explicit),
+        };
     }
     let base = permissions.map_or(PermissionAction::Allow, |p| p.default);
-    match tier_verdict {
-        Some(tier_action) => restrictive_min(base, tier_action),
-        None => base,
+    let action = tier_verdict.map_or(base, |tier_action| restrictive_min(base, tier_action));
+    PermissionDecision {
+        action,
+        source: if action == base {
+            PermissionSource::Default
+        } else {
+            PermissionSource::TierTightening
+        },
     }
 }
 
@@ -1545,6 +1579,73 @@ mod tests {
                 Some(PermissionAction::Deny),
                 "`{name}` delegates to a run this gate cannot reach"
             );
+        }
+    }
+
+    #[test]
+    fn typed_permission_action_matches_legacy() {
+        use PermissionAction::{Allow, Ask, Deny};
+
+        fn legacy_action(
+            permissions: Option<&ToolPermissionsConfig>,
+            tier: Option<ExecTier>,
+            facts: ToolFacts<'_>,
+        ) -> PermissionAction {
+            let tier_verdict = tier.and_then(|tier| tier.rule_for(facts));
+            if tier_verdict == Some(Deny) {
+                return Deny;
+            }
+            if let Some(explicit) = permissions.and_then(|p| p.resolve_explicit(facts.name)) {
+                return explicit;
+            }
+            let base = permissions.map_or(Allow, |p| p.default);
+            tier_verdict.map_or(base, |tier_action| restrictive_min(base, tier_action))
+        }
+
+        let tiers = [
+            None,
+            Some(ExecTier::Plan),
+            Some(ExecTier::Ask),
+            Some(ExecTier::Auto),
+            Some(ExecTier::Full),
+        ];
+        let actions = [Allow, Ask, Deny];
+        let facts = [
+            builtin("ctx_search"),
+            unknown("file_write"),
+            unknown("catalog_delete"),
+            builtin("scratchpad"),
+            builtin("ask_user"),
+        ];
+        for facts in facts {
+            for tier in tiers {
+                assert_eq!(
+                    effective_permission(None, tier, facts),
+                    legacy_action(None, tier, facts),
+                    "without policy: {tier:?}, {facts:?}"
+                );
+                for default in actions {
+                    for exact in [None, Some(Allow), Some(Ask), Some(Deny)] {
+                        for glob in [None, Some(Allow), Some(Ask), Some(Deny)] {
+                            let mut policy = ToolPermissionsConfig {
+                                default,
+                                ..Default::default()
+                            };
+                            if let Some(action) = exact {
+                                policy.overrides.insert(facts.name.to_string(), action);
+                            }
+                            if let Some(action) = glob {
+                                policy.overrides.insert("*".to_string(), action);
+                            }
+                            assert_eq!(
+                                effective_permission(Some(&policy), tier, facts),
+                                legacy_action(Some(&policy), tier, facts),
+                                "{tier:?}, {facts:?}, {policy:?}"
+                            );
+                        }
+                    }
+                }
+            }
         }
     }
 

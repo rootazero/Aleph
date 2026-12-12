@@ -1,8 +1,9 @@
 //! Tests for [`super`] — fork selection policy and its drift guards.
 
 use super::*;
-use crate::session::events::fixtures::sample_of_every_kind;
+use crate::providers::message::UnifiedMessage;
 use crate::session::events::{MessageContent, RunOutcome, ToolOutput};
+use crate::session::tool_execution::ToolExecutionKey;
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -97,72 +98,102 @@ fn unbounded() -> ForkBudget {
 }
 
 // ---------------------------------------------------------------------------
-// Drift guards — the two directions the kind list can rot
+// Persisted prompt compatibility
 // ---------------------------------------------------------------------------
 
-/// Every `SessionEvent` variant name `prompt.rs` production code mentions, and
-/// the set [`is_prompt_bearing`] answers `true` for, must be the same set.
-///
-/// This is the guard for the failure a fork has and nothing else does: someone
-/// teaches `build_prompt` to render a new event kind, forks silently stop
-/// carrying it, and the only symptom is a child that is missing something the
-/// parent could see — no error, no red test, nothing to grep for.
-///
-/// **CRLF**: this checkout is CRLF (git autocrlf), and a source-level guard
-/// whose separator has any character before its `\n` matches nothing here while
-/// passing on CI's LF — the exact shape CLAUDE.md §10 records. `\r` is stripped
-/// before anything is split, and the non-empty assertions below fail loudly
-/// rather than silently scanning zero bytes.
 #[test]
 fn fork_kinds_track_the_prompt_builder() {
-    let src = std::fs::read_to_string(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/src/harness/agent/prompt.rs"
-    ))
-    .expect("prompt.rs is readable")
-    .replace('\r', "");
+    use crate::harness::agent::prompt::build_prompt_with_transient_tail;
 
-    // Production prefix only: the test module below constructs events of every
-    // kind as fixtures, so scanning it would report the whole enum as
-    // prompt-bearing and the guard would pass on anything.
-    let production = crate::utils::source_scan::production_prefix(&src);
-    assert!(
-        production.len() < src.len(),
-        "no `#[cfg(test)]` found in prompt.rs — the split did not remove the \
-         fixtures, so this guard is scanning them and cannot fail"
-    );
-
-    let mut mentioned: Vec<String> = Vec::new();
-    for chunk in production.split("SessionEvent::").skip(1) {
-        let name: String = chunk
-            .chars()
-            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-            .collect();
-        if !name.is_empty() && !mentioned.contains(&name) {
-            mentioned.push(name);
-        }
-    }
-    assert!(
-        !mentioned.is_empty(),
-        "found no `SessionEvent::` references in prompt.rs production code — \
-         the builder was restructured and this guard is now blind"
-    );
-    mentioned.sort();
-
-    let mut bearing: Vec<String> = sample_of_every_kind()
+    let persisted_prompt = |records: &[SessionEventRecord]| {
+        let (mut messages, transient) = build_prompt_with_transient_tail(records, 0);
+        messages.truncate(messages.len() - transient);
+        messages
+    };
+    let legacy_turn = TurnId::new_v4();
+    let turn = TurnId::new_v4();
+    let live_turn = TurnId::new_v4();
+    let mut message = assistant(turn, "");
+    let SessionEvent::AssistantMessage { content, .. } = &mut message.event else {
+        unreachable!();
+    };
+    content.blocks = ["first", "second"]
         .into_iter()
-        .filter(|(_, e)| is_prompt_bearing(e))
-        .map(|(name, _)| name.to_string())
+        .map(|id| serde_json::json!({"type": "tool_use", "id": id, "name": "bash", "input": {}}))
         .collect();
-    bearing.sort();
 
-    assert_eq!(
-        mentioned, bearing,
-        "the event kinds `prompt.rs` renders and the kinds a fork carries have \
-         diverged. Left = mentioned by the prompt builder, right = carried by a \
-         fork. A kind on the left only is silently dropped from every forked \
-         child; a kind on the right only is dead weight copied for nothing."
-    );
+    for tracked in [false, true] {
+        let mut records = vec![
+            user(legacy_turn, "previous request"),
+            call(legacy_turn, "nested-ok"),
+            result(legacy_turn, "nested-ok", "legacy visible result"),
+            user(turn, "run both commands"),
+            rec(message.event.clone()),
+            call(turn, "first"),
+        ];
+        let key = |call_id: &str| ToolExecutionKey {
+            turn_id: turn,
+            call_id: call_id.into(),
+        };
+        let marker = |id, parent| {
+            rec(SessionEvent::ToolExecutionTracked {
+                key: key(id),
+                parent,
+                operation_owner_user_id: None,
+                at: 0,
+            })
+        };
+        if tracked {
+            records.push(marker("first", None));
+            for id in ["nested-ok", "nested-error", "late-child"] {
+                records.push(call(turn, id));
+                records.push(marker(id, Some(key("first"))));
+            }
+            records.push(result(turn, "nested-ok", "internal success"));
+            records.push(rec(SessionEvent::ToolError {
+                turn_id: turn,
+                call_id: "nested-error".into(),
+                error: "internal failure".into(),
+                delivery_unavailable: false,
+                at: 0,
+            }));
+        }
+        records.push(call(turn, "second"));
+        if tracked {
+            records.push(marker("second", None));
+        }
+        // The journal settles in completion order. The model reads call order.
+        records.push(result(turn, "second", "second result"));
+        records.push(result(turn, "first", "first result"));
+        if tracked {
+            records.push(result(turn, "late-child", "late internal reply"));
+        }
+        let closed = records.len();
+        records.push(user(live_turn, "pending delegation"));
+        records.push(call(live_turn, "spawn-call"));
+
+        let planned = plan(&records, &unbounded());
+        assert_eq!(planned.turns_copied, 2);
+        assert_eq!(planned.read_through, Some(records[closed - 1].seq));
+        assert!(planned.events.iter().all(is_prompt_bearing));
+        let seed: Vec<_> = planned.events.into_iter().map(rec).collect();
+        let actual = persisted_prompt(&seed);
+        let ordered_replies: Vec<_> = actual
+            .iter()
+            .filter_map(|message| match message {
+                UnifiedMessage::ToolResult { tool_call_id, .. } => Some(tool_call_id.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ordered_replies, ["first", "second"]);
+        let actual = serde_json::to_value(&actual).unwrap();
+        assert!(actual.to_string().contains("legacy visible result"));
+        assert_eq!(
+            actual,
+            serde_json::to_value(persisted_prompt(&records[..closed])).unwrap(),
+            "forked persisted prompt changed (tracked={tracked})"
+        );
+    }
 }
 
 /// `RunFinished` is prompt-bearing only when it marks a cancellation.

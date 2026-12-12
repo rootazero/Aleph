@@ -11,9 +11,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tracing::info;
 
-use crate::tasks::coordination::{CoordTaskFilter, CoordTaskStatus, CoordTaskStore};
 use crate::error::{AlephError, Result};
 use crate::sync_primitives::Arc;
+use crate::tasks::coordination::{CoordTaskFilter, CoordTaskStatus, CoordTaskStore};
 use crate::teams::workflow_canvas::{canvas_to_new_tasks, tasks_to_canvas};
 use crate::tools::AlephTool;
 

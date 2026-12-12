@@ -1,0 +1,24 @@
+{"expected":"chat","current":"什么是 Rust 的所有权？","previous_mode":null,"previous_user":null,"previous_answer":null}
+{"expected":"work","current":"把本月的业务数据整理成季度汇报。","previous_mode":null,"previous_user":null,"previous_answer":null}
+{"expected":"code","current":"修复登录时偶发的空指针，补回归测试。","previous_mode":null,"previous_user":null,"previous_answer":null}
+{"expected":"design","current":"给订阅页画两套不同的手机端原型。","previous_mode":null,"previous_user":null,"previous_answer":null}
+{"expected":"chat","current":"Why is a database transaction useful?","previous_mode":null,"previous_user":null,"previous_answer":null}
+{"expected":"work","current":"Draft an invitation and an agenda for the planning meeting.","previous_mode":null,"previous_user":null,"previous_answer":null}
+{"expected":"code","current":"Implement pagination in the existing API and update its tests.","previous_mode":null,"previous_user":null,"previous_answer":null}
+{"expected":"design","current":"Show me a visual mockup for the mobile onboarding screen.","previous_mode":null,"previous_user":null,"previous_answer":null}
+{"expected":"chat","current":"继续","previous_mode":"chat","previous_user":"解释一下向量空间。","previous_answer":"先从向量相加开始。"}
+{"expected":"work","current":"继续","previous_mode":"work","previous_user":"帮我写一份出差申请。","previous_answer":"已列出行程，下一步写预算。"}
+{"expected":"code","current":"继续","previous_mode":"code","previous_user":"修复上传超时。","previous_answer":"已经定位问题，接下来修改客户端。"}
+{"expected":"design","current":"继续","previous_mode":"design","previous_user":"做两版登录页视觉稿。","previous_answer":"第一版已完成。"}
+{"expected":"chat","current":"Continue.","previous_mode":"chat","previous_user":"Explain how rain forms.","previous_answer":"Water evaporates first."}
+{"expected":"work","current":"Continue.","previous_mode":"work","previous_user":"Create a travel reimbursement spreadsheet.","previous_answer":"I have set up the column names."}
+{"expected":"code","current":"Continue.","previous_mode":"code","previous_user":"Fix the parser and test the change.","previous_answer":"The crash is reproduced."}
+{"expected":"design","current":"Continue.","previous_mode":"design","previous_user":"Make two visual prototypes for the calendar.","previous_answer":"The light theme is ready."}
+{"expected":"work","current":"把刚才的修复整理成周报。","previous_mode":"code","previous_user":"修好支付错误。","previous_answer":"已修复并通过测试。"}
+{"expected":"design","current":"先放一放，给首页做一个视觉原型。","previous_mode":"work","previous_user":"汇总季度支出。","previous_answer":"表格已经准备好。"}
+{"expected":"chat","current":"这种排版为什么易读？","previous_mode":"design","previous_user":"试一下双栏排版。","previous_answer":"预览已经更新。"}
+{"expected":"code","current":"把这个算法用 Rust 写出来，加单测。","previous_mode":"chat","previous_user":"解释二分查找。","previous_answer":"每次排除一半。"}
+{"expected":"work","current":"Prepare a meeting agenda for the review.","previous_mode":"design","previous_user":"Make a checkout prototype.","previous_answer":"Here is the prototype."}
+{"expected":"code","current":"Implement that change in our repository.","previous_mode":"design","previous_user":"Show me a redesigned profile page.","previous_answer":"The mockup is ready."}
+{"expected":"chat","current":"What is a compiler?","previous_mode":"work","previous_user":"Prepare a team update.","previous_answer":"The draft is ready."}
+{"expected":"design","current":"Sketch a new dashboard layout using those metrics.","previous_mode":"code","previous_user":"Add server metrics.","previous_answer":"The endpoint is ready."}

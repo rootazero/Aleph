@@ -20,12 +20,13 @@ use axum::{
     },
     http::{header, HeaderMap},
     response::IntoResponse,
+    Extension,
 };
 use std::net::{IpAddr, SocketAddr};
 use tracing::{error, warn};
 
 use super::{handle_connection, ConnectionContext};
-use crate::gateway::server::GatewaySharedState;
+use crate::gateway::server::{network_listener::NetworkConnections, GatewaySharedState};
 
 /// Parse configured trusted-proxy IP strings into `IpAddr`, dropping
 /// unparseable entries (fail-safe: a garbage entry just isn't trusted).
@@ -74,10 +75,11 @@ pub fn refuse_insecure_remote(
 }
 
 /// axum handler: upgrade HTTP connection to WebSocket at `/ws`
-pub async fn ws_upgrade_handler(
+pub(crate) async fn ws_upgrade_handler(
     ws: WebSocketUpgrade,
     ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,
     State(state): State<Arc<GatewaySharedState>>,
+    lifetime: Option<Extension<NetworkConnections>>,
     headers: HeaderMap,
 ) -> axum::response::Response {
     // IP-keyed abuse protections (per-IP cap, rate limiting), the security
@@ -188,9 +190,17 @@ pub async fn ws_upgrade_handler(
         ChannelClass::Bot
     };
 
+    let lifetime = lifetime
+        .map(|Extension(lifetime)| lifetime)
+        .unwrap_or_default();
+    if lifetime.stop.is_cancelled() {
+        return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    let admission = lifetime.upgrades.token();
     ws.on_upgrade(move |socket: WebSocket| async move {
+        let _admission = admission;
         let ctx = ConnectionContext::from_shared(&state, channel_class, client_ip, client_is_local);
-        if let Err(e) = handle_connection(socket, peer_addr, ctx).await {
+        if let Err(e) = handle_connection(socket, peer_addr, ctx, &lifetime.stop).await {
             error!("Connection error from {}: {}", peer_addr, e);
         }
     })

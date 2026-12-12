@@ -949,15 +949,13 @@ mod tests {
             sites.iter().filter(|s| !s.is_slot).count(),
             sites.iter().filter(|s| s.is_slot).count(),
         );
-        // Measured from this worktree after the Memory/Dream capability slots
-        // moved under MemoryRuntime: 0 raw + 49 slots = 49. Keep the sum
-        // guard for future changes; investigate a drift before editing it
-        // (判据 §17).
+        // The supervised Skills provider added one process handle (004ec9dd13).
+        // Its slot preserves weak ownership. The census now measures 50 handles.
         assert_eq!(
             raw + slots,
-            49,
+            50,
             "capability handle total drifted: {raw} raw + {slots} slots = {}, not \
-             49. Never assert either side alone: raw shrinks and slots grows as \
+             50. Never assert either side alone: raw shrinks and slots grows as \
              migration proceeds, so only the SUM is stable. A drift means either \
              a census recogniser regressed (see the module doc's recogniser blind \
              spots) or a handle genuinely left the corpus — investigate before \

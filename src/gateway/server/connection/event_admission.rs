@@ -18,9 +18,8 @@ use tracing::{debug, info, warn};
 
 use super::{
     device_revoked_id, device_revoked_should_close, event_wire_form, extract_topic_and_data,
-    is_token_rotated_frame, overflow_warning_frame, rotated_should_close_remote,
-    ui_display_admits_connection, v1_event_wire, visibility_payload, wall_admits,
-    ConnectionContext,
+    is_token_rotated_frame, overflow_warning_frame, ui_display_admits_connection, v1_event_wire,
+    visibility_payload, wall_admits, ConnectionContext,
 };
 
 use crate::gateway::event_bus::DELETED_SESSION_OWNERSHIP;
@@ -53,7 +52,7 @@ pub(super) async fn admit_event(
     session_device_id: Option<&str>,
     event_json: String,
 ) -> EventVerdict {
-    admit_with_presentation(ctx, conn_id, session_device_id, event_json, false).await
+    admit_with_presentation(ctx, conn_id, session_device_id, event_json, false, false).await
 }
 
 async fn admit_with_presentation(
@@ -62,16 +61,15 @@ async fn admit_with_presentation(
     session_device_id: Option<&str>,
     event_json: String,
     chat_transcript: bool,
+    desktop_ipc: bool,
 ) -> EventVerdict {
-    // Token rotation kick: close remote (token-authorized)
-    // sessions so they re-authenticate; never forward this
-    // frame to clients verbatim, and never close loopback.
-    if rotated_should_close_remote(&event_json, ctx.client_is_local) {
-        info!("token rotated — closing remote session {}", conn_id);
-        return EventVerdict::Close("token_rotated");
-    }
-    // Loopback receives token_rotated: swallow silently, do not forward.
+    // Shared-token rotation closes remote network sessions. Desktop IPC
+    // continues to derive its identity from the OS and the local owner.
     if is_token_rotated_frame(&event_json) {
+        if !desktop_ipc && !ctx.client_is_local {
+            info!("token rotated — closing remote session {}", conn_id);
+            return EventVerdict::Close("token_rotated");
+        }
         return EventVerdict::Skip;
     }
     // Per-device revocation kick: close only the sessions bound
@@ -357,6 +355,7 @@ pub(super) struct V1EventFeed {
     device_id: Option<String>,
     max_frame_bytes: usize,
     chat_transcript: bool,
+    pub(super) desktop_ipc: bool,
     overflow: u64,
 }
 
@@ -375,6 +374,7 @@ impl V1EventFeed {
             max_frame_bytes,
             chat_transcript: features.contains(&Feature::LiveEvents)
                 && features.contains(&Feature::ChatTranscript),
+            desktop_ipc: false,
             overflow: 0,
         }
     }
@@ -403,6 +403,7 @@ impl V1EventFeed {
             self.device_id.as_deref(),
             event_json,
             self.chat_transcript,
+            self.desktop_ipc,
         )
         .await;
         let (wire, tool_presentation) = match verdict {
@@ -444,7 +445,7 @@ pub(super) async fn next_received(feed: &mut Option<V1EventFeed>) -> Result<Stri
 /// move; a change here is a change for every connection kind at once.
 #[cfg(test)]
 mod tests {
-    use super::{admit_event, EventVerdict};
+    use super::{admit_event, admit_with_presentation, EventVerdict};
     use crate::gateway::handlers::HandlerRegistry;
     use crate::gateway::lane::ChannelClass;
     use crate::gateway::middleware::MiddlewareChain;
@@ -522,6 +523,7 @@ mod tests {
             ping_interval_secs: 15,
             idle_timeout_secs: 60,
             require_idempotency_key: true,
+            authorization: Default::default(),
             security_store: None,
             device_token_mgr: None,
             client_ip: "127.0.0.1".parse().unwrap(),
@@ -615,7 +617,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn token_rotation_closes_remote_and_is_swallowed_on_loopback() {
+    async fn token_rotation_closes_remote_and_preserves_loopback_and_desktop_ipc() {
         let frame = json!({"topic": "gateway.token.rotated", "data": {"type": "token_rotated"}});
         let remote = fixture(false);
         assert_eq!(
@@ -624,6 +626,11 @@ mod tests {
         );
         let loopback = fixture(true);
         assert_eq!(admit(&loopback, "alice", &frame).await, EventVerdict::Skip);
+        assert_eq!(
+            admit_with_presentation(&remote.ctx, "alice", None, frame.to_string(), false, true)
+                .await,
+            EventVerdict::Skip
+        );
     }
 
     #[tokio::test]

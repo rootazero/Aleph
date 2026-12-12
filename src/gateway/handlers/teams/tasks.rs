@@ -5,8 +5,8 @@ use serde_json::json;
 use tracing::{debug, warn};
 
 use super::crud::TeamIdParams;
-use crate::tasks::coordination::{CoordTaskFilter, CoordTaskStore};
 use crate::sync_primitives::Arc;
+use crate::tasks::coordination::{CoordTaskFilter, CoordTaskStore};
 
 use crate::gateway::handlers::parse_params;
 use crate::gateway::handlers::teams::visibility::{gate_task, gate_team};

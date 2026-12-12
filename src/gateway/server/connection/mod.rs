@@ -943,7 +943,8 @@ pub use forward::{
     forward_bus_to_client, is_token_rotated_frame, overflow_warning_frame,
     rotated_should_close_remote, DEVICE_REVOKED_TOPIC, TOKEN_ROTATED_TOPIC,
 };
-pub use upgrade::{parse_trusted_ips, refuse_insecure_remote, ws_upgrade_handler};
+pub(crate) use upgrade::ws_upgrade_handler;
+pub use upgrade::{parse_trusted_ips, refuse_insecure_remote};
 
 // `cleanup::run_cleanup` is invoked by name only, no import needed.
 
@@ -1022,6 +1023,7 @@ pub struct ConnectionContext {
     /// paths to stamp the enrolled device's `last_seen_at` so the offline
     /// view in `environments.list` stays honest. `None` in probe/legacy
     /// wiring — stamping is then skipped.
+    authorization: crate::gateway::security::authorization::GatewayAuthorization,
     security_store: Option<Arc<SecurityStore>>,
     /// Device-token manager for bootstrap-ticket / per-device-token auth.
     device_token_mgr: Option<Arc<crate::gateway::security::DeviceTokenManager>>,
@@ -1088,6 +1090,7 @@ impl ConnectionContext {
             ping_interval_secs: state.ping_interval_secs,
             idle_timeout_secs: state.idle_timeout_secs,
             require_idempotency_key: state.require_idempotency_key,
+            authorization: state.authorization.clone(),
             security_store: state.security_store.clone(),
             device_token_mgr: state.device_token_mgr.clone(),
             client_ip,
@@ -1107,6 +1110,7 @@ pub async fn handle_connection(
     socket: WebSocket,
     peer_addr: SocketAddr,
     ctx: ConnectionContext,
+    network_stop: &tokio_util::sync::CancellationToken,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let (mut write, mut read) = socket.split();
     let conn_id = format!("{peer_addr}");
@@ -1214,10 +1218,15 @@ pub async fn handle_connection(
         client_is_local: ctx.client_is_local,
     };
 
-    loop {
+    drain_network_traffic(network_stop, async {
+        while !network_stop.is_cancelled() {
         tokio::select! {
+            _ = network_stop.cancelled() => break,
             // Handle incoming messages
             msg = read.next() => {
+                if network_stop.is_cancelled() {
+                    break;
+                }
                 if matches!(msg, Some(Ok(_))) {
                     last_activity_at = Instant::now();
                 }
@@ -1553,33 +1562,16 @@ pub async fn handle_connection(
                                                         .and_then(|p| p.get("device_name"))
                                                         .and_then(|v| v.as_str());
 
-                                                    let auth_outcome = if let Some(mgr) = ctx.device_token_mgr.as_ref() {
-                                                        crate::gateway::handlers::connect::resolve_connect_auth(
-                                                            ctx.client_is_local,
-                                                            presented_token,
+                                                    let auth_outcome = ctx.authorization.connect(
+                                                        ctx.client_is_local,
+                                                        crate::gateway::security::authorization::HandshakeCredentials {
+                                                            shared_token: presented_token,
                                                             device_token,
                                                             bootstrap_ticket,
                                                             device_id,
                                                             device_name,
-                                                            crate::gateway::security::SharedTokenManager::global_validate,
-                                                            mgr,
-                                                        )
-                                                    } else {
-                                                        // Device-token manager not wired: fall back to
-                                                        // the legacy shared-token-only behavior for
-                                                        // credential-less connects ONLY. An explicit
-                                                        // device_token / bootstrap_ticket cannot be
-                                                        // validated here, so it fails closed.
-                                                        auth::connect_auth_without_device_manager(
-                                                            device_token,
-                                                            bootstrap_ticket,
-                                                            || crate::gateway::handlers::connect::connect_authorized(
-                                                                ctx.client_is_local,
-                                                                presented_token,
-                                                                crate::gateway::security::SharedTokenManager::global_validate,
-                                                            ),
-                                                        )
-                                                    };
+                                                        },
+                                                    );
 
                                                     // Credential verdict only — "did this connection
                                                     // present something valid". The *role* it maps to
@@ -1663,10 +1655,11 @@ pub async fn handle_connection(
                                                     let (authorized, resolved_user, resolved_role, verified_user, token_id) =
                                                         if conns.contains_key(&conn_id) {
                                                             let (fresh_ok, fresh_credential) =
-                                                                auth::revalidate_connect_credential(
+                                                                ctx.authorization.revalidate_connect(
                                                                     &auth_outcome,
                                                                     req.params.as_ref(),
-                                                                    ctx.device_token_mgr.as_deref(),
+                                                                    presented_token,
+                                                                    ctx.client_is_local,
                                                                 );
                                                             let authorized = authorized && fresh_ok;
                                                             let (u, r, v) = auth::finalize_handshake_identity(
@@ -2107,8 +2100,8 @@ pub async fn handle_connection(
                             }
                         };
 
-                        if let Err(e) = write.send(WsMessage::Text(response.into())).await {
-                            error!("Failed to send response to {}: {}", conn_id, e);
+                        if let Err(error) = write.send(WsMessage::Text(response.into())).await {
+                            error!(%conn_id, %error, "Failed to send Gateway response");
                             break;
                         }
                     }
@@ -2294,6 +2287,15 @@ pub async fn handle_connection(
                 }
             }
         }
+        }
+    }).await;
+
+    if network_stop.is_cancelled() {
+        let _ = tokio::time::timeout(
+            super::NETWORK_DRAIN_TIMEOUT / 3,
+            write.send(network_close()),
+        )
+        .await;
     }
 
     // Drop queued and abort active off-loop RPCs BEFORE cleanup, waiting at most
@@ -2308,6 +2310,26 @@ pub async fn handle_connection(
     off_loop_rpcs.shutdown().await;
     cleanup::run_cleanup(&conn_id, &ctx, &rpc_pending).await;
     Ok(())
+}
+
+async fn drain_network_traffic(
+    stop: &tokio_util::sync::CancellationToken,
+    traffic: impl std::future::Future,
+) {
+    tokio::pin!(traffic);
+    tokio::select! {
+        _ = &mut traffic => {},
+        _ = stop.cancelled() => {
+            let _ = tokio::time::timeout(super::NETWORK_DRAIN_TIMEOUT / 2, traffic).await;
+        }
+    }
+}
+
+fn network_close() -> WsMessage {
+    WsMessage::Close(Some(CloseFrame {
+        code: 1001,
+        reason: "Gateway network stopped".into(),
+    }))
 }
 
 #[cfg(test)]

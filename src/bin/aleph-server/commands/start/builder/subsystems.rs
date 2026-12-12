@@ -143,8 +143,7 @@ pub(in crate::commands::start) async fn drain_note_maintenance(
 
 // ── Security store + vault ──────────────────────────────────────────────────
 
-/// Return type for `initialize_vault`: the security store, the secrets
-/// vault (inside the handler context), and the mDNS broadcaster.
+/// Return type for `initialize_vault`: the security store and the handler context.
 pub(in crate::commands::start) struct VaultBundle {
     pub security_store: Arc<alephcore::gateway::security::SecurityStore>,
     /// `Some(why)` when `security_store` is the in-memory FALLBACK because the
@@ -154,7 +153,6 @@ pub(in crate::commands::start) struct VaultBundle {
     /// not know", never "gone".
     pub security_store_fallback: Option<String>,
     pub auth_ctx: Arc<auth_handlers::AuthContext>,
-    pub mdns_broadcaster: Option<alephcore::gateway::MdnsBroadcaster>,
 }
 
 /// Open the security store, bring up the encrypted secrets vault, and build
@@ -165,7 +163,6 @@ pub(in crate::commands::start) struct VaultBundle {
 /// unconditionally: it is the vault master key and the `/v1/admin` IPC
 /// bearer, both of which outlive the removed device-auth machinery.
 pub(in crate::commands::start) fn initialize_vault(
-    network_port: Option<u16>,
     node_registry: Arc<alephcore::cluster::NodeRegistry>,
     event_bus: Arc<alephcore::gateway::GatewayEventBus>,
 ) -> Result<VaultBundle, Box<dyn std::error::Error>> {
@@ -193,19 +190,6 @@ pub(in crate::commands::start) fn initialize_vault(
                  descriptors or memory; Aleph cannot start without a security store",
             ),
     );
-
-    let mdns_broadcaster = network_port.and_then(|port| {
-        match alephcore::gateway::MdnsBroadcaster::new(port, "aleph") {
-            Ok(broadcaster) => {
-                info!("mDNS service discovery enabled");
-                Some(broadcaster)
-            }
-            Err(error) => {
-                warn!(%error, "Failed to start mDNS broadcaster; discovery disabled");
-                None
-            }
-        }
-    });
 
     let vault_bundle = {
         let data_dir = paths::get_data_dir()
@@ -263,7 +247,6 @@ pub(in crate::commands::start) fn initialize_vault(
                 // until a hard refresh.
                 event_bus: Some(event_bus),
             }),
-            mdns_broadcaster,
         }
     };
     Ok(vault_bundle)

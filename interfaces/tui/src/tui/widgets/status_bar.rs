@@ -153,17 +153,11 @@ pub struct StatusBar<'a> {
     pub spinner_frame: usize,
     /// Elapsed time of the active run, or `None` when idle.
     pub run_elapsed: Option<Duration>,
-    /// The active run's id, used only to salt the working verb so two runs do
-    /// not open with the same word. `None` when idle.
+    /// The active run's id, or `None` when idle.
     pub run_id: Option<&'a str>,
     /// Which language the working verb is drawn in.
     pub locale: Locale,
-    /// This conversation's persisted knobs, as the server last reported them.
-    ///
-    /// Each is `None` when the session carries no override — rendered as
-    /// *nothing*, not as a guessed value: the TUI does not read the server's
-    /// config, so printing "auto" for an unset tier would be this client
-    /// inventing a fact. An unset knob is invisible; a set one is named.
+    /// Known settings and the route for the current or most recent Auto turn.
     pub knobs: SessionKnobs<'a>,
 }
 
@@ -238,11 +232,17 @@ impl StatusBar<'_> {
             let Some(value) = knob_value(&self.knobs, knob) else {
                 continue;
             };
+            let auto = knob == SessionKnob::Mode && value == "auto";
+            let value = if auto { "Auto" } else { value };
             out.push(Segment::one(
                 SegKind::Knob,
                 format!(" {}:{value} ", knob.command()),
                 text_style,
             ));
+            if let Some(route) = self.knobs.mode_route.filter(|_| auto) {
+                let label = route_label(route, self.run_id.is_some(), self.locale);
+                out.push(Segment::one(SegKind::Knob, label, text_style));
+            }
         }
 
         // The conversation's pinned model (`select_model`), if any. Same kind
@@ -351,6 +351,28 @@ fn working_verb(locale: Locale, run_id: &str, elapsed: Duration) -> &'static str
     verb(locale, seed)
 }
 
+fn route_label(route: &aleph_protocol::ModeRouteSnapshot, active: bool, locale: Locale) -> String {
+    let turn = match (locale, active) {
+        (Locale::En, true) => "This turn",
+        (Locale::En, false) => "Last turn",
+        (Locale::Zh, true) => "本轮",
+        (Locale::Zh, false) => "上轮",
+    };
+    let mut mode = route.mode.clone();
+    if let Some(initial) = mode.get_mut(..1) {
+        initial.make_ascii_uppercase();
+    }
+    if route.reason == "model" {
+        format!(" {turn} {mode} ")
+    } else {
+        let fallback = match locale {
+            Locale::En => "fallback",
+            Locale::Zh => "回退",
+        };
+        format!(" {turn} {mode} ({fallback}: {}) ", route.reason)
+    }
+}
+
 /// One knob's value, or `None` when the session follows the global default.
 ///
 /// The exhaustive `match` is the point: it is what turns "a knob was added to
@@ -453,6 +475,7 @@ mod tests {
             locale: Locale::En,
             knobs: SessionKnobs {
                 mode: Some("code"),
+                mode_route: None,
                 exec_tier: Some("ask"),
                 think_level: None,
                 memory_mode: None,
@@ -470,6 +493,35 @@ mod tests {
         (0..width)
             .map(|x| buf.cell((x, 0)).map_or(" ", |c| c.symbol()).to_string())
             .collect()
+    }
+
+    #[test]
+    fn auto_mode_shows_current_or_last_route_and_only_reports_fallbacks() {
+        let route = aleph_protocol::ModeRouteSnapshot {
+            run_id: "run-1".into(),
+            mode: "code".into(),
+            reason: "model".into(),
+        };
+        let fallback = aleph_protocol::ModeRouteSnapshot {
+            mode: "chat".into(),
+            reason: "timeout".into(),
+            ..route.clone()
+        };
+        let mut bar = full_bar();
+        bar.knobs.mode = Some("auto");
+        bar.knobs.mode_route = Some(&route);
+        let current = painted(&bar, 240);
+        assert!(current.contains("mode:Auto"));
+        assert!(current.contains("This turn Code"));
+        assert!(!current.contains("fallback"));
+        bar.run_id = None;
+        bar.run_elapsed = None;
+        assert!(painted(&bar, 240).contains("Last turn Code"));
+        bar.knobs.mode_route = Some(&fallback);
+        assert!(painted(&bar, 240).contains("Last turn Chat (fallback: timeout)"));
+        bar.locale = Locale::Zh;
+        let chinese = painted(&bar, 240).replace(' ', "");
+        assert!(chinese.contains("上轮Chat(回退:timeout)"));
     }
 
     /// The wire, end to end: what `fit` keeps is what reaches the cells.

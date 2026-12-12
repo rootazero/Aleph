@@ -92,8 +92,14 @@ pub fn parse_request_payload(text: &str) -> io::Result<Value> {
     if has_long_voice_audio(&value, "params") && method != Some(VOICE_TURN_TRANSCRIBE_METHOD) {
         return Err(invalid_data("IPC string limit exceeded"));
     }
-    if let Some(attachments) = value.pointer("/params/attachments").and_then(Value::as_array) {
-        let lengths = attachments.iter().filter_map(|entry| entry.get("data").and_then(Value::as_str)).map(str::len);
+    if let Some(attachments) = value
+        .pointer("/params/attachments")
+        .and_then(Value::as_array)
+    {
+        let lengths = attachments
+            .iter()
+            .filter_map(|entry| entry.get("data").and_then(Value::as_str))
+            .map(str::len);
         if method == Some("chat.send") {
             if lengths.sum::<usize>() > CHAT_ATTACHMENTS_BASE64_BYTES {
                 return Err(invalid_data("IPC chat attachment limit exceeded"));
@@ -262,8 +268,12 @@ impl<'de> Visitor<'de> for JsonValue {
                 JsonPosition::Root(parent, max, chat_attachments) if key == parent => {
                     JsonPosition::Payload(max, chat_attachments)
                 }
-                JsonPosition::Payload(max, _) if key == "audio_base64" => JsonPosition::VoiceAudio(max),
-                JsonPosition::Payload(_, true) if key == "attachments" => JsonPosition::ChatAttachments,
+                JsonPosition::Payload(max, _) if key == "audio_base64" => {
+                    JsonPosition::VoiceAudio(max)
+                }
+                JsonPosition::Payload(_, true) if key == "attachments" => {
+                    JsonPosition::ChatAttachments
+                }
                 JsonPosition::ChatAttachment if key == "data" => JsonPosition::ChatAttachmentData,
                 _ => JsonPosition::Ordinary,
             };
@@ -453,13 +463,17 @@ mod tests {
     #[test]
     fn chat_attachment_request_parser_only_admits_exact_data_path() {
         let attachment = "A".repeat(MAX_STRING_BYTES + 4);
-        let request = format!(r#"{{"params":{{"attachments":[{{"data":"{attachment}"}}]}},"method":"chat.send"}}"#);
+        let request = format!(
+            r#"{{"params":{{"attachments":[{{"data":"{attachment}"}}]}},"method":"chat.send"}}"#
+        );
         assert!(parse_request_payload(&request).is_ok());
         assert!(parse_payload(&request).is_err());
         assert!(parse_request_payload(&request.replace("chat.send", "agent.run")).is_err());
         assert!(parse_request_payload(&request.replace("\"data\"", "\"name\"")).is_err());
         let half = "A".repeat(CHAT_ATTACHMENTS_BASE64_BYTES / 2 + 1);
-        let oversized = format!(r#"{{"method":"chat.send","params":{{"attachments":[{{"data":"{half}"}},{{"data":"{half}"}}]}}}}"#);
+        let oversized = format!(
+            r#"{{"method":"chat.send","params":{{"attachments":[{{"data":"{half}"}},{{"data":"{half}"}}]}}}}"#
+        );
         assert!(parse_request_payload(&oversized).is_err());
     }
 

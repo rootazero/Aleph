@@ -24,7 +24,8 @@
 //!   its predicate live with the guard, in
 //!   `utils::source_scan::production_text_empties_whole_file_test_modules_and_only_those`;
 //! - a `.register(` call is an RPC registration iff its receiver is
-//!   `handlers_mut()` or a `registry: &mut HandlerRegistry` — every other
+//!   `handlers_mut()`, a local `handlers` binding from `self.handlers_mut()`,
+//!   or a `registry: &mut HandlerRegistry` — every other
 //!   receiver must be named in [`KNOWN_NON_RPC_REGISTRIES`] with its reason,
 //!   and an UNRECOGNISED receiver fails the census rather than being
 //!   skipped (a scanner that skips what it doesn't recognise reports "all
@@ -595,6 +596,7 @@ pub(crate) mod tests {
             );
             let is_handler_registry_file =
                 prod.contains("&mut HandlerRegistry") || rel == "src/gateway/handlers/mod.rs";
+            let has_gateway_handlers_binding = prod.contains("let handlers = self.handlers_mut();");
 
             // `register_handler!(server, "method"` and `reg!("method"` — both
             // macro forms always land in the gateway registry; `reg!` exists
@@ -634,8 +636,10 @@ pub(crate) mod tests {
                     .chars()
                     .rev()
                     .collect();
-                let receiver_is_handlers_mut = tail.trim_end().ends_with("handlers_mut()");
-                let receiver_is_registry = tail.trim_end().ends_with("registry");
+                let receiver = tail.trim_end();
+                let receiver_is_rpc = receiver.ends_with("handlers_mut()")
+                    || (has_gateway_handlers_binding && receiver.ends_with("handlers"))
+                    || (is_handler_registry_file && receiver.ends_with("registry"));
                 // Macro-definition lines register nothing at runtime — the
                 // `$` metavariable sits in the receiver OR the argument.
                 if tail.contains('$') || seg.trim_start().starts_with('$') {
@@ -643,9 +647,7 @@ pub(crate) mod tests {
                 }
                 match literal_after_paren(seg) {
                     Some(m) => {
-                        if receiver_is_handlers_mut
-                            || (receiver_is_registry && is_handler_registry_file)
-                        {
+                        if receiver_is_rpc {
                             swept.entry(m).or_insert(rel.clone());
                         } else if KNOWN_NON_RPC_REGISTRIES.iter().any(|(f, _)| *f == rel) {
                             // Named non-RPC registry — skipped with a reason.
@@ -659,9 +661,7 @@ pub(crate) mod tests {
                         // Dynamic first argument: legal only as the phase-1
                         // `for method in […]` loops, whose arrays are scraped
                         // separately below.
-                        let dynamic_rpc = receiver_is_handlers_mut
-                            || (receiver_is_registry && is_handler_registry_file);
-                        if dynamic_rpc && rel != "src/gateway/handlers/mod.rs" {
+                        if receiver_is_rpc && rel != "src/gateway/handlers/mod.rs" {
                             unknown.push(format!(
                                 "{rel}: dynamic .register( into an RPC registry — only the \
                                  phase-1 `for method in […]` loops may do that"
@@ -785,6 +785,24 @@ pub(crate) mod tests {
                 class == Class::Admin,
                 "{method} must retain its existing runtime role gate"
             );
+        }
+    }
+
+    #[test]
+    fn credential_registration_sweeps_all_operator_methods() {
+        let (swept, unknown) = sweep_rpc_methods();
+        let owner = "src/gateway/server/credential_rpc.rs";
+        assert!(unknown.iter().all(|entry| !entry.starts_with(owner)));
+        let methods = RPC_METHOD_CENSUS.iter().filter(|(method, _)| {
+            ["gateway.devices.", "gateway.ticket.", "gateway.token."]
+                .iter()
+                .any(|&prefix| method.starts_with(prefix))
+        });
+        assert_eq!(methods.clone().count(), 7);
+        for (method, class) in methods {
+            assert_eq!(swept.get(*method).map(String::as_str), Some(owner));
+            assert_eq!(*class, Class::Admin);
+            assert!(method_admin::method_requires_admin(method));
         }
     }
 

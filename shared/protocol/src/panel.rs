@@ -76,7 +76,10 @@ impl PanelTabKey {
         if !valid_identity_segment(plugin_id) || !valid_identity_segment(tab_id) {
             return None;
         }
-        Some(Self { plugin_id: plugin_id.to_owned(), tab_id: tab_id.to_owned() })
+        Some(Self {
+            plugin_id: plugin_id.to_owned(),
+            tab_id: tab_id.to_owned(),
+        })
     }
 
     /// Return the plugin-qualified tab identity.

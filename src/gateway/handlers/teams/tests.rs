@@ -6,11 +6,11 @@ use serde::Deserialize;
 use serde_json::json;
 use tracing::{debug, warn};
 
+use crate::resilience::{AgentUsageTotal, StateDatabase};
+use crate::sync_primitives::Arc;
 use crate::tasks::coordination::{
     CoordTaskFilter, CoordTaskStatus, CoordTaskStore, CoordTaskUpdate, ReviewVerdict, ReviewerKind,
 };
-use crate::resilience::{AgentUsageTotal, StateDatabase};
-use crate::sync_primitives::Arc;
 use crate::teams::snapshots::{capture_snapshot, restore_snapshot, SqliteSnapshotStore};
 use crate::teams::{NewTeam, NewTeamMember, TeamMemberKind, TeamStore};
 
@@ -162,6 +162,80 @@ mod tests {
             tasks.get_task(task_id).await.unwrap().unwrap().status,
             CoordTaskStatus::WaitingReview
         );
+    }
+
+    #[tokio::test]
+    async fn workflow_review_waits_for_finished_attempt_and_shares_the_model_tool_verdict() {
+        use crate::builtin_tools::team::{WorkflowStepReviewArgs, WorkflowStepReviewTool};
+        use crate::tasks::coordination::{
+            NewCoordTask, Priority, ScheduledClaim, ScheduledRunOutcome, TaskRunStatus,
+        };
+        use crate::tools::AlephTool;
+
+        let tasks = coord_store().await;
+        let teams = team_store_with(&["T"]).await;
+        let task = tasks
+            .create_task(NewCoordTask {
+                team_id: Some("T".into()),
+                subject: "Review an exact attempt".into(),
+                description: String::new(),
+                owner: Some("worker".into()),
+                priority: Priority::Normal,
+                blocked_by: Vec::new(),
+                metadata: json!({}),
+            })
+            .await
+            .unwrap();
+        let claim = tasks
+            .claim_scheduled_task(&task, ScheduledClaim::Run)
+            .await
+            .unwrap()
+            .unwrap();
+        let approve = || JsonRpcRequest {
+            method: "teams.workflow.approve_step".into(),
+            ..create_req(json!({"task_id": task.id, "comment": "approved"}))
+        };
+        let unfinished =
+            handle_workflow_approve_step(approve(), teams.clone(), tasks.clone()).await;
+        assert!(unfinished
+            .error
+            .unwrap()
+            .message
+            .contains("no finished run"));
+        assert!(tasks.list_task_comments(&task.id).await.unwrap().is_empty());
+        tasks
+            .settle_scheduled_run(
+                &claim,
+                ScheduledRunOutcome {
+                    status: TaskRunStatus::Completed,
+                    summary: Some("output".into()),
+                    error: None,
+                    update: CoordTaskUpdate {
+                        status: Some(CoordTaskStatus::WaitingReview),
+                        ..Default::default()
+                    },
+                },
+            )
+            .await
+            .unwrap();
+        let approved = handle_workflow_approve_step(approve(), teams.clone(), tasks.clone()).await;
+        assert_eq!(approved.result.unwrap()["status"], "completed");
+        let repeat = handle_workflow_approve_step(approve(), teams.clone(), tasks.clone()).await;
+        assert_eq!(repeat.result.unwrap()["status"], "completed");
+        let tool = WorkflowStepReviewTool::new(tasks.clone(), "leader".into())
+            .with_team_store(Some(teams));
+        let contrary = tool
+            .call(WorkflowStepReviewArgs::Reject {
+                task_id: task.id.clone(),
+                comment: Some("stale rejection".into()),
+            })
+            .await;
+        assert!(contrary.is_err());
+        let comments = tasks.list_task_comments(&task.id).await.unwrap();
+        assert_eq!(comments.len(), 1);
+        let runs = tasks.list_task_runs(&task.id).await.unwrap();
+        assert_eq!(runs[0].review_verdict, Some(ReviewVerdict::Approved));
+        assert_eq!(runs[0].id, claim.claim_id().as_str());
     }
 
     #[tokio::test]
@@ -1132,12 +1206,12 @@ mod usage_handler_tests {
 
     #[tokio::test]
     async fn team_runs_only_sum_reachable_attributed_attempts() {
-        use crate::tasks::coordination::store::SqliteCoordTaskStore;
         use crate::gateway::session_store::sqlite_backend::{
             SqliteSessionStore, SqliteSessionStoreConfig,
         };
         use crate::gateway::session_store::SessionStore;
         use crate::routing::session_key::SessionKey;
+        use crate::tasks::coordination::store::SqliteCoordTaskStore;
         use crate::teams::usage::TeamUsageVisibility;
         use crate::teams::usage_run::TeamUsageRun;
         use aleph_protocol::provider_usage::{

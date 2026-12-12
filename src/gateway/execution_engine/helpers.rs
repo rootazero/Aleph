@@ -77,6 +77,13 @@ pub struct RunContextOccupancy {
     pub model_provider: Option<String>,
 }
 
+/// Values produced inside the run and consumed after the session slot is released.
+#[derive(Default)]
+pub(crate) struct RunOutput {
+    pub occupancy: std::sync::Mutex<Option<RunContextOccupancy>>,
+    pub mode: std::sync::OnceLock<crate::config::types::policies::SessionMode>,
+}
+
 /// Emit the post-run `AssistantRunMeta` for `run_id` — the stamp the projector
 /// lands on the run's last assistant row (run_id join, context gauge, priced
 /// cost, serving model) and bills the session from. Best-effort, returns `()`:

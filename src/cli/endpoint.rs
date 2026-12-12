@@ -75,15 +75,10 @@ impl IpcEndpoint {
         url: Option<String>,
         desktop_ipc: Option<aleph_protocol::gateway_probe::DesktopIpcEndpoint>,
     ) -> Self {
-        let version = if url.is_some() {
-            CURRENT_ENDPOINT_VERSION
-        } else {
-            DESKTOP_ONLY_ENDPOINT_VERSION
-        };
         let pid = std::process::id();
-        Self {
-            version,
-            url,
+        let mut endpoint = Self {
+            version: DESKTOP_ONLY_ENDPOINT_VERSION,
+            url: None,
             pid,
             started_at: chrono::Utc::now().to_rfc3339(),
             // The writer binds its own PID to its own start time, so the record
@@ -93,7 +88,18 @@ impl IpcEndpoint {
                 .ok()
                 .and_then(crate::utils::process_alive::process_start_time),
             desktop_ipc,
-        }
+        };
+        endpoint.set_network_url(url);
+        endpoint
+    }
+
+    pub(crate) fn set_network_url(&mut self, url: Option<String>) {
+        self.version = if url.is_some() {
+            CURRENT_ENDPOINT_VERSION
+        } else {
+            DESKTOP_ONLY_ENDPOINT_VERSION
+        };
+        self.url = url;
     }
 
     fn supported_listener_set(&self) -> bool {

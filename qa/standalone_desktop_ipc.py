@@ -147,10 +147,16 @@ def observe(server, binary, env, endpoint, port, start, rpc_samples, log_path, *
     if ipc_only or 'endpoint_verified' in status:
         assert Path(status['desktop_ipc']['path']) == endpoint, status
     listeners = tcp_listeners(server.pid)
-    if ipc_only:
-        assert status['endpoint_verified'] and not status.get('url'), status
+    if ipc_only or occupied:
+        assert status.get('endpoint_verified') and not status.get('url'), status
         assert not listeners, listeners
     else:
+        deadline = time.monotonic() + 5
+        while not status.get('url') and time.monotonic() < deadline:
+            time.sleep(.05)
+            status = json.loads(subprocess.check_output([str(binary), 'status', '--json'],
+                                                        env=env, timeout=10))
+        listeners = tcp_listeners(server.pid)
         assert status.get('url') and any(f':{port} (LISTEN)' in row for row in listeners), status
         opener = build_opener(ProxyHandler({}))
         with opener.open(f'http://127.0.0.1:{port}/ready', timeout=5) as ready:

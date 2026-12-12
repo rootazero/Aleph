@@ -28,7 +28,11 @@ async fn companion_acknowledges_shutdown_and_exits_after_stdin_closes() {
     .await
     .unwrap();
     tokio::time::timeout(deadline, async {
-        connection.sender().send(CoreMessage::Shutdown).await.unwrap();
+        connection
+            .sender()
+            .send(CoreMessage::Shutdown)
+            .await
+            .unwrap();
         assert_eq!(connection.recv().await, Some(ProviderMessage::ShutdownAck));
         connection.close().await.unwrap();
         assert!(process.wait().await.unwrap().success());

@@ -275,6 +275,7 @@ async fn n_prepared_viewers_share_one_attachment_and_the_last_out_closes_it() {
 async fn release_recheck_under_lifecycle_lock_spares_a_concurrent_reacquire() {
     let (server, owner, _handle) = fixture().await;
     let first = owner.acquire_attachment(target_of(&owner)).await.unwrap();
+    let control = bind(&owner).await;
     let life = owner.lifecycle.lock().await;
     // The re-acquire queues on the lifecycle lock first (FIFO) ...
     let again = {
@@ -295,11 +296,13 @@ async fn release_recheck_under_lifecycle_lock_spares_a_concurrent_reacquire() {
     settle().await;
     assert_eq!(held(&owner), 1);
     assert!(owner.subscribe_latest("T1").is_ok(), "still attached");
+    assert!(control.is_live(), "the queued release kept the control");
     assert_eq!(stops(&server), 0, "the queued release did not close it");
     assert_eq!(starts(&server), 1);
 
-    second.release().await;
+    within(second.release(), "release the reacquired attachment").await;
     assert!(owner.subscribe_latest("T1").is_err());
+    assert!(!control.is_live());
     assert_eq!(stops(&server), 1);
 }
 
@@ -307,10 +310,13 @@ async fn release_recheck_under_lifecycle_lock_spares_a_concurrent_reacquire() {
 async fn stale_lease_after_close_and_reacquire_releases_nothing() {
     let (server, owner, _handle) = fixture().await;
     let old = owner.acquire_attachment(target_of(&owner)).await.unwrap();
+    let old_control = bind(&owner).await;
     owner.close_target("T1").await.unwrap();
+    assert!(!old_control.is_live());
     assert_eq!(stops(&server), 1);
 
     let new = owner.acquire_attachment(target_of(&owner)).await.unwrap();
+    let new_control = bind(&owner).await;
     assert_ne!(old.epoch, new.epoch, "close + reacquire starts a new epoch");
     assert_eq!(starts(&server), 2);
 
@@ -322,6 +328,7 @@ async fn stale_lease_after_close_and_reacquire_releases_nothing() {
         "the stale lease took nothing from the new epoch"
     );
     assert!(owner.subscribe_latest("T1").is_ok());
+    assert!(new_control.is_live());
     assert_eq!(
         stops(&server),
         1,

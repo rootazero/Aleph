@@ -930,7 +930,7 @@ async fn tool_loop_halt_fires_salvage_grace_turn_and_closes_orphan() {
 
 // =============================================================================
 // Test — A tool that overruns its own wall-clock budget comes back as a
-// recoverable `ToolError::Timeout`, not a run abort. The budget belongs to the
+// recoverable delivery error, not a run abort. The budget belongs to the
 // tool layer now (`ScopedToolService::execute_inner`, below the approval gate),
 // so this drives the real production `ToolService` rather than a double that
 // merely *advertises* a budget through `describe()` — the harness no longer
@@ -1005,12 +1005,21 @@ impl AiProvider for OneShotSleepyCallProvider {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn per_tool_budget_overrun_recovers_as_tool_error_not_run_abort() {
-    let session = MockSession::new(vec![
-        turn_started_event(),
-        user_message_event("call the slow tool"),
-    ]);
+    let sid = sample_session_id();
+    let session = crate::session::in_process::new_test_session_service();
+    session
+        .emit_batch(
+            &sid,
+            vec![
+                turn_started_event(),
+                user_message_event("call the slow tool"),
+            ],
+            None,
+        )
+        .await
+        .unwrap();
     let provider = Arc::new(OneShotSleepyCallProvider);
     let deps = HarnessDeps {
         tool_descriptor_lookup: None,
@@ -1041,36 +1050,33 @@ async fn per_tool_budget_overrun_recovers_as_tool_error_not_run_abort() {
     };
     let harness = AgentHarness::new(deps);
 
-    let started = std::time::Instant::now();
-    let result = harness
-        .run_turn(&sample_session_id(), &mut NoopHarnessCallback)
-        .await;
+    let started = tokio::time::Instant::now();
+    let state = harness
+        .run_turn(&sid, &mut NoopHarnessCallback)
+        .await
+        .expect("a per-tool budget overrun does not abort the run");
     let elapsed = started.elapsed();
+    assert!(
+        (std::time::Duration::from_millis(50)..std::time::Duration::from_millis(200))
+            .contains(&elapsed),
+        "the tool budget must expire before the handler finishes: {elapsed:?}",
+    );
+    assert_eq!(state, crate::harness::TurnState::Continue);
 
-    // The tool's own 50ms budget fires well before the 60s `turn_timeout` — the
-    // per-tool ceiling is what bounds the call, not the harness fallback.
-    assert!(
-        elapsed < std::time::Duration::from_millis(500),
-        "the tool's 50ms budget must fire well before the 60s turn_timeout; saw {elapsed:?}",
+    let events = session.get_events(&sid, None, None).await.unwrap();
+    assert_eq!(
+        events.iter().filter(|r| matches!(
+            &r.event, SessionEvent::ToolExecutionAdmitted { key, .. } if key.call_id == "sleepy-id"
+        )).count(),
+        1,
     );
-    // ...and the overrun is RECOVERABLE: the turn completes instead of aborting
-    // the whole run.
-    assert!(
-        result.is_ok(),
-        "a budget overrun must NOT abort the run; got: {result:?}",
-    );
-    // Recorded as `ToolError::Timeout` — the variant, not merely timeout-flavoured
-    // prose. It is the one thing `ToolError::is_retryable()` reads, and act.rs's
-    // cross-batch memo now only bans non-retryable failures, so the retry this
-    // error invites is actually permitted on the next batch.
-    let events = session.snapshot().await;
     assert!(
         events.iter().any(|r| matches!(
             &r.event,
-            crate::session::events::SessionEvent::ToolError { error, .. }
-                if error.contains("timed out after")
+            SessionEvent::ToolError { call_id, error, delivery_unavailable: true, .. }
+                if call_id == "sleepy-id" && error.contains("OUTCOME UNKNOWN")
         )),
-        "the overrun must be recorded as a recoverable ToolError::Timeout",
+        "the admitted handler still owns settlement after the waiter expires: {events:?}"
     );
 }
 

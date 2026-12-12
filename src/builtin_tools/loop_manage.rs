@@ -1076,7 +1076,8 @@ impl LoopTool {
 #[async_trait]
 impl AlephTool for LoopTool {
     const NAME: &'static str = "loop";
-    const DESCRIPTION: &'static str = "Configure a wakeup that continues an objective in the selected conversation. \
+    const DESCRIPTION: &'static str =
+        "Configure a wakeup that continues an objective in the selected conversation. \
          Call action='start' with the objective in `prompt` and a typed `trigger` \
          for a fixed interval, calendar schedule, model-selected pace, task settlement, \
          a combination of clock and task, a managed process, ordered workflow or \
@@ -1813,7 +1814,7 @@ mod tests {
     /// Provider = None → loop `start` still succeeds and stores NO Strategy.
     #[tokio::test]
     async fn loop_start_with_no_provider_succeeds_without_strategy() {
-        use crate::strategy::{StrategyStore, loop_key};
+        use crate::strategy::{loop_key, StrategyStore};
         let sdir = tempfile::tempdir().unwrap();
         crate::strategy::set_global_for_test(crate::sync_primitives::Arc::new(
             StrategyStore::open(&sdir.path().join("s.db")).unwrap(),
@@ -1847,7 +1848,7 @@ mod tests {
 
     #[tokio::test]
     async fn stop_deletes_loop_keyed_strategy_but_not_goal_keyed() {
-        use crate::strategy::{Strategy, StrategyStore, goal_key, loop_key};
+        use crate::strategy::{goal_key, loop_key, Strategy, StrategyStore};
 
         let sdir = tempfile::tempdir().unwrap();
         crate::strategy::set_global_for_test(std::sync::Arc::new(
@@ -1905,7 +1906,7 @@ mod tests {
     #[tokio::test]
     async fn session_prefers_turn_context_over_shared_handle() {
         use crate::routing::session_key::SessionKey;
-        use crate::tools::turn_context::{TURN_CONTEXT, TurnContext};
+        use crate::tools::turn_context::{TurnContext, TURN_CONTEXT};
 
         let reg = std::sync::Arc::new(crate::looping::LoopRegistry::default());
         let handle = Arc::new(RwLock::new("concurrent-run-session".to_string()));
@@ -2123,13 +2124,11 @@ mod tests {
         );
         let remote = reg.get("other-session").unwrap();
         assert!(!remote.is_active());
-        assert!(
-            remote
-                .stop_reason
-                .as_deref()
-                .unwrap_or_default()
-                .contains("from another session")
-        );
+        assert!(remote
+            .stop_reason
+            .as_deref()
+            .unwrap_or_default()
+            .contains("from another session"));
     }
 
     #[tokio::test]
@@ -2230,7 +2229,7 @@ mod tests {
     #[tokio::test]
     async fn list_is_scoped_to_the_caller_session_below_operator() {
         use crate::routing::session_key::SessionKey;
-        use crate::tools::turn_context::{TURN_CONTEXT, TurnContext};
+        use crate::tools::turn_context::{TurnContext, TURN_CONTEXT};
 
         let reg = std::sync::Arc::new(crate::looping::LoopRegistry::default());
         let _elsewhere = started(&reg, "operator-session").await;
@@ -2271,7 +2270,7 @@ mod tests {
     #[tokio::test]
     async fn cross_session_control_requires_operator() {
         use crate::routing::session_key::SessionKey;
-        use crate::tools::turn_context::{TURN_CONTEXT, TurnContext};
+        use crate::tools::turn_context::{TurnContext, TURN_CONTEXT};
 
         let reg = std::sync::Arc::new(crate::looping::LoopRegistry::default());
         let _remote = started(&reg, "other-session").await;

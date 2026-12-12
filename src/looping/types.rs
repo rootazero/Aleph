@@ -745,11 +745,9 @@ mod tests {
         let summary = state.human_summary(1_000);
         assert!(summary.contains("token budget: 50000, measured: 12345"));
         state.token_budget_needs_confirmation = true;
-        assert!(
-            state
-                .stable_summary()
-                .contains("token budget: 50000, measured: 12345 (confirmation required)")
-        );
+        assert!(state
+            .stable_summary()
+            .contains("token budget: 50000, measured: 12345 (confirmation required)"));
     }
 
     #[test]
@@ -782,13 +780,11 @@ mod tests {
             .describe(),
             "every 5m"
         );
-        assert!(
-            Cadence::ModelPaced {
-                fallback_ms: 600_000
-            }
-            .describe()
-            .contains("model-paced")
-        );
+        assert!(Cadence::ModelPaced {
+            fallback_ms: 600_000
+        }
+        .describe()
+        .contains("model-paced"));
     }
 
     #[test]
@@ -880,11 +876,10 @@ mod tests {
     #[test]
     fn live_status_shows_next_tick_from_durable_schedule() {
         let l = sample().with_next_wake_ms(Some(10_000));
-        assert!(
-            l.live_status(4_000)
-                .iter()
-                .any(|s| s.contains("next tick: in 6s"))
-        );
+        assert!(l
+            .live_status(4_000)
+            .iter()
+            .any(|s| s.contains("next tick: in 6s")));
         // No durable schedule and no deadline → nothing to relocate onto the tail.
         assert!(sample().live_status(4_000).is_empty());
     }

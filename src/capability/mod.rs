@@ -46,6 +46,8 @@ pub mod events;
 mod events_scoped_tests;
 pub mod facade;
 pub mod group;
+pub mod mode;
+pub(crate) mod owned_resource;
 pub mod ownership;
 pub mod policy;
 pub mod policy_runtime;
@@ -370,6 +372,7 @@ pub static ALL_SLOTS: &[&'static dyn SlotStatus] = &[
     crate::session::store::global_session_event_store_slot(),
     crate::gateway::session_projector::message_projector_slot(),
     crate::session::service::global_session_service_slot(),
+    crate::skill::provider::global_skills_provider_slot(),
     crate::gateway::security::store::slot::users_store_slot(),
     crate::gateway::telecom::public_history::installed_slot(),
     crate::gateway::telecom::public_approval::installed_slot(),

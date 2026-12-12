@@ -1,0 +1,256 @@
+Fork red witness / 派生历史泄漏
+
+RUST_MIN_STACK=33554432 $REPO/target/debug/deps/alephcore-694538e4dd976058 agents::subagent_spawner::fork::tests::fork_kinds_track_the_prompt_builder --exact --test-threads=1
+
+running 1 test
+test agents::subagent_spawner::fork::tests::fork_kinds_track_the_prompt_builder ... FAILED
+
+failures:
+
+---- agents::subagent_spawner::fork::tests::fork_kinds_track_the_prompt_builder stdout ----
+
+thread 'agents::subagent_spawner::fork::tests::fork_kinds_track_the_prompt_builder' (92647612) panicked at src/agents/subagent_spawner/fork/tests.rs:193:9:
+assertion `left == right` failed: forked persisted prompt changed (tracked=true)
+  left: Array [Object {"User": Object {"content": Array [Object {"Text": Object {"text": String("previous request")}}]}}, Object {"User": Object {"content": Array [Object {"Text": Object {"text": String("<system-reminder>\nOrphaned result for tool call `bash` (id nested-ok) — its originating tool_use is not part of this conversation view, so the result is shown as plain text:\nlegacy visible result\n</system-reminder>")}}]}}, Object {"User": Object {"content": Array [Object {"Text": Object {"text": String("run both commands")}}]}}, Object {"Assistant": Object {"content": Array [Object {"ToolCall": Object {"arguments": Object {}, "id": String("first"), "name": String("bash")}}, Object {"ToolCall": Object {"arguments": Object {}, "id": String("second"), "name": String("bash")}}]}}, Object {"ToolResult": Object {"content": Array [Object {"Json": Object {"value": String("first result")}}], "is_error": Bool(false), "tool_call_id": String("first"), "tool_name": String("bash")}}, Object {"ToolResult": Object {"content": Array [Object {"Json": Object {"value": String("second result")}}], "is_error": Bool(false), "tool_call_id": String("second"), "tool_name": String("bash")}}, Object {"User": Object {"content": Array [Object {"Text": Object {"text": String("<system-reminder>\nOrphaned result for tool call `bash` (id nested-ok) — its originating tool_use is not part of this conversation view, so the result is shown as plain text:\ninternal success\n</system-reminder>")}}]}}, Object {"User": Object {"content": Array [Object {"Text": Object {"text": String("<system-reminder>\nOrphaned result for tool call `bash` (id nested-error) — its originating tool_use is not part of this conversation view, so the result is shown as plain text:\ninternal failure\n</system-reminder>")}}]}}, Object {"User": Object {"content": Array [Object {"Text": Object {"text": String("<system-reminder>\nOrphaned result for tool call `bash` (id late-child) — its originating tool_use is not part of this conversation view, so the result is shown as plain text:\nlate internal reply\n</system-reminder>")}}]}}]
+ right: Array [Object {"User": Object {"content": Array [Object {"Text": Object {"text": String("previous request")}}]}}, Object {"User": Object {"content": Array [Object {"Text": Object {"text": String("<system-reminder>\nOrphaned result for tool call `bash` (id nested-ok) — its originating tool_use is not part of this conversation view, so the result is shown as plain text:\nlegacy visible result\n</system-reminder>")}}]}}, Object {"User": Object {"content": Array [Object {"Text": Object {"text": String("run both commands")}}]}}, Object {"Assistant": Object {"content": Array [Object {"ToolCall": Object {"arguments": Object {}, "id": String("first"), "name": String("bash")}}, Object {"ToolCall": Object {"arguments": Object {}, "id": String("second"), "name": String("bash")}}]}}, Object {"ToolResult": Object {"content": Array [Object {"Json": Object {"value": String("first result")}}], "is_error": Bool(false), "tool_call_id": String("first"), "tool_name": String("bash")}}, Object {"ToolResult": Object {"content": Array [Object {"Json": Object {"value": String("second result")}}], "is_error": Bool(false), "tool_call_id": String("second"), "tool_name": String("bash")}}]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    agents::subagent_spawner::fork::tests::fork_kinds_track_the_prompt_builder
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 21751 filtered out; finished in 0.13s
+
+Shell red witness / 缺少拒绝释放
+
+RUST_MIN_STACK=33554432 $REPO/target/debug/deps/alephcore-694538e4dd976058 sandbox::workspace::tests::a_destructive_shell_command_dispatches_only_after_single_use_approval --exact --test-threads=1
+
+running 1 test
+test sandbox::workspace::tests::a_destructive_shell_command_dispatches_only_after_single_use_approval ... FAILED
+
+failures:
+
+---- sandbox::workspace::tests::a_destructive_shell_command_dispatches_only_after_single_use_approval stdout ----
+
+thread 'sandbox::workspace::tests::a_destructive_shell_command_dispatches_only_after_single_use_approval' (92617562) panicked at src/sandbox/workspace/mod.rs:1667:13:
+assertion `left == right` failed: Denied: park and release: [SessionEventRecord { seq: 1, event: ToolCallParked { turn_id: c35ae3bb-8039-4290-bffa-450f6b79d89d, call_id: "one-shot-shell", reason: Approval }, created_at_ms: 1797005183088 }]
+  left: 1
+ right: 2
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    sandbox::workspace::tests::a_destructive_shell_command_dispatches_only_after_single_use_approval
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 21750 filtered out; finished in 0.29s
+
+Approval stamp negative control / 停放门禁反证
+
+Command: ['$REPO/target/debug/deps/alephcore-694538e4dd976058', 'tools::scoped::tests::every_production_approval_park_is_stamped_or_named_exempt', '--exact', '--test-threads=1']
+Removed b'SessionEvent::ToolCallParked {'
+Exit 101
+
+running 1 test
+test tools::scoped::tests::every_production_approval_park_is_stamped_or_named_exempt ... FAILED
+
+failures:
+
+---- tools::scoped::tests::every_production_approval_park_is_stamped_or_named_exempt stdout ----
+
+thread 'tools::scoped::tests::every_production_approval_park_is_stamped_or_named_exempt' (92847396) panicked at src/tools/scoped/tests.rs:4684:13:
+src/sandbox/workspace/approval.rs:46 awaits a requester with no `ToolCallParked` stamp within 20 lines of the same function
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    tools::scoped::tests::every_production_approval_park_is_stamped_or_named_exempt
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 21751 filtered out; finished in 4.35s
+
+
+Restored original bytes
+Exit 0
+
+running 1 test
+test tools::scoped::tests::every_production_approval_park_is_stamped_or_named_exempt ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 21751 filtered out; finished in 4.29s
+
+Approval release negative control / 释放门禁反证
+
+Command: ['$REPO/target/debug/deps/alephcore-694538e4dd976058', 'tools::scoped::tests::every_file_that_parks_on_an_approval_also_writes_both_releases', '--exact', '--test-threads=1']
+Removed b'SessionEvent::ToolCallDenied {'
+Exit 101
+
+running 1 test
+test tools::scoped::tests::every_file_that_parks_on_an_approval_also_writes_both_releases ... FAILED
+
+failures:
+
+---- tools::scoped::tests::every_file_that_parks_on_an_approval_also_writes_both_releases stdout ----
+
+thread 'tools::scoped::tests::every_file_that_parks_on_an_approval_also_writes_both_releases' (92847614) panicked at src/tools/scoped/tests.rs:4763:5:
+assertion `left == right` failed: a file that parks a call on an approval must write its release (`ToolCallApproved`) and its twin (`ToolCallDenied`) through the same writer — parks {"src/sandbox/workspace/approval.rs", "src/sandbox/workspace/mod.rs", "src/tools/scoped/dispatch.rs"}, releases {"src/sandbox/workspace/mod.rs": ["ToolCallApproved {", "ToolCallDenied {"], "src/tools/scoped/dispatch.rs": ["ToolCallApproved {", "ToolCallDenied {"]}
+  left: {"src/sandbox/workspace/mod.rs", "src/tools/scoped/dispatch.rs"}
+ right: {"src/sandbox/workspace/approval.rs", "src/sandbox/workspace/mod.rs", "src/tools/scoped/dispatch.rs"}
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    tools::scoped::tests::every_file_that_parks_on_an_approval_also_writes_both_releases
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 21751 filtered out; finished in 4.23s
+
+
+Restored original bytes
+Exit 0
+
+running 1 test
+test tools::scoped::tests::every_file_that_parks_on_an_approval_also_writes_both_releases ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 21751 filtered out; finished in 4.17s
+
+Workspace shell approval behavior / Shell 审批行为
+
+RUST_MIN_STACK=33554432 $REPO/target/debug/deps/alephcore-694538e4dd976058 sandbox::workspace::tests::a_destructive_shell_command_dispatches_only_after_single_use_approval --exact --test-threads=1
+
+running 1 test
+test sandbox::workspace::tests::a_destructive_shell_command_dispatches_only_after_single_use_approval ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 21751 filtered out; finished in 0.42s
+
+Focused warm seed RED / 增量过滤反证
+
+['rustc', '--edition=2024', '--test', '$WORKTREE/.superpowers/core-verification/warm-witness/red.rs', '-o', '$WORKTREE/.superpowers/core-verification/warm-witness/red-test']
+warning: function `call_key` is never used
+  --> $WORKTREE/.superpowers/core-verification/warm-witness/red.rs:14:4
+   |
+14 | fn call_key(event: &SessionEvent) -> Option<(TurnId, &str)> {
+   |    ^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: 1 warning emitted
+
+
+running 1 test
+test a_late_request_cannot_admit_a_different_calls_reply ... FAILED
+
+failures:
+
+---- a_late_request_cannot_admit_a_different_calls_reply stdout ----
+
+thread 'a_late_request_cannot_admit_a_different_calls_reply' (92701739) panicked at $WORKTREE/.superpowers/core-verification/warm-witness/red.rs:41:5:
+assertion `left == right` failed
+  left: ["late-child", "legacy-visible", "root-from-assistant"]
+ right: ["legacy-visible", "root-from-assistant"]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    a_late_request_cannot_admit_a_different_calls_reply
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+Exit 101
+
+Focused warm seed GREEN / 增量过滤恢复
+
+['rustc', '--edition=2024', '--test', '$WORKTREE/.superpowers/core-verification/warm-witness/green.rs', '-o', '$WORKTREE/.superpowers/core-verification/warm-witness/green-test']
+warning: function `call_key` is never used
+  --> $WORKTREE/.superpowers/core-verification/warm-witness/green.rs:14:4
+   |
+14 | fn call_key(event: &SessionEvent) -> Option<(TurnId, &str)> {
+   |    ^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: 1 warning emitted
+
+
+running 1 test
+test a_late_request_cannot_admit_a_different_calls_reply ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+Exit 0
+
+/btw cursor and late replies / 游标和迟到回复
+
+RUST_MIN_STACK=33554432 $REPO/target/debug/deps/alephcore-694538e4dd976058 gateway::btw:: --test-threads=1
+
+running 31 tests
+test gateway::btw::guard_tests::btw_is_not_filed_with_the_five_session_knobs ... ok
+test gateway::btw::guard_tests::only_the_shared_resolver_decides_what_a_side_question_is ... ok
+test gateway::btw::guard_tests::promote_is_the_only_crossing_back_into_the_main_conversation ... ok
+test gateway::btw::guard_tests::the_side_key_prefix_is_defined_once_and_built_once ... ok
+test gateway::btw::promote::tests::a_harness_nudge_is_not_read_as_the_question ... ok
+test gateway::btw::promote::tests::a_turn_copied_in_from_the_main_conversation_is_not_promotable ... ok
+test gateway::btw::promote::tests::a_turn_still_being_answered_is_never_promoted ... ok
+test gateway::btw::promote::tests::an_empty_side_log_promotes_nothing ... ok
+test gateway::btw::promote::tests::an_interrupted_turn_is_not_a_completed_exchange ... ok
+test gateway::btw::promote::tests::crossing::an_absent_side_thread_carries_nothing_and_writes_nothing ... ok
+test gateway::btw::promote::tests::crossing::what_crosses_is_a_carrier_the_prompt_layer_can_tell_from_user_speech ... ok
+test gateway::btw::promote::tests::the_final_assistant_step_is_the_answer ... ok
+test gateway::btw::promote::tests::the_latest_completed_turn_is_the_one_promoted ... ok
+test gateway::btw::promote::tests::the_question_is_resolved_not_stripped ... ok
+test gateway::btw::seed::gate::tests::dead_slots_are_reclaimed ... ok
+test gateway::btw::seed::gate::tests::distinct_side_sessions_do_not_block_one_another ... ok
+test gateway::btw::seed::gate::tests::one_key_is_one_lock_while_a_holder_is_alive ... ok
+test gateway::btw::tests::a_side_answer_is_marked_so_it_reads_as_a_side_answer ... ok
+test gateway::btw::tests::resolve_accepts_the_documented_spellings ... ok
+test gateway::btw::tests::resolve_recognises_the_promote_verb ... ok
+test gateway::btw::tests::resolve_rejects_non_btw_and_empty_bodies ... ok
+test gateway::btw::tests::seeding::a_lost_cursor_write_does_not_make_the_side_session_claim_two_forks ... ok
+test gateway::btw::tests::seeding::a_multi_step_main_turn_is_never_split_across_two_deltas ... ok
+test gateway::btw::tests::seeding::an_open_trailing_turn_is_carried_whole_once_it_closes ... ok
+test gateway::btw::tests::seeding::an_uninterpretable_cursor_refuses_rather_than_reading_as_absent ... ok
+test gateway::btw::tests::seeding::concurrent_side_questions_do_not_double_the_delta ... ok
+test gateway::btw::tests::seeding::seeding_carries_only_what_closed_since_the_cursor ... ok
+test gateway::btw::tests::seeding::seeding_twice_does_not_duplicate_the_main_prefix ... ok
+test gateway::btw::tests::seeding::the_fork_marker_is_emitted_once_however_many_top_ups_follow ... ok
+test gateway::btw::tests::the_core_side_name_is_the_protocol_crate_s_type ... ok
+test gateway::btw::tests::the_side_key_is_derived_from_the_main_key_including_its_epoch ... ok
+
+test result: ok. 31 passed; 0 failed; 0 ignored; 0 measured; 21721 filtered out; finished in 2.38s
+
+Nonempty Skills fallback / 非空旧目录回退
+
+RUST_MIN_STACK=33554432 $REPO/target/debug/deps/alephcore-694538e4dd976058 skill::provider::gateway_slot_tracks_installation_without_owning_the_provider --exact --test-threads=1
+
+running 1 test
+test skill::provider::gateway_slot_tracks_installation_without_owning_the_provider ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 21751 filtered out; finished in 0.03s
+
+Slot census after follow-up / 补强后槽位普查
+
+RUST_MIN_STACK=33554432 $REPO/target/debug/deps/alephcore-694538e4dd976058 capability::census::tests:: --test-threads=1
+
+running 24 tests
+test capability::census::tests::a_fallible_initialiser_is_not_a_writer ... ok
+test capability::census::tests::every_capability_wrapper_is_a_free_function ... ok
+test capability::census::tests::every_declared_slot_is_in_the_roster ... ok
+test capability::census::tests::every_decline_wrapper_has_a_production_caller ... ok
+test capability::census::tests::every_installed_global_is_a_capability_slot ... ok
+test capability::census::tests::every_migrated_slot_has_a_roster_accessor ... ok
+test capability::census::tests::every_public_container_static_is_rostered_or_self_initialising ... ok
+test capability::census::tests::every_public_slot_method_has_a_production_caller ... ok
+test capability::census::tests::every_slot_installed_inside_a_gate_is_declined_in_its_else ... ok
+test capability::census::tests::every_slot_pins_its_own_missing_semantics ... ok
+test capability::census::tests::no_conditional_capability_install_is_silent ... ok
+test capability::census::tests::none_of_the_grandfathered_impl_block_wrappers_is_called_via_self ... ok
+test capability::census::tests::self_initialising_containers_are_excluded_by_derivation ... ok
+test capability::census::tests::test_only_statics_are_not_candidates_at_all ... ok
+test capability::census::tests::the_alternative_reader_finds_each_shape_it_claims ... ok
+test capability::census::tests::the_else_chain_terminates_on_a_truncated_block ... ok
+test capability::census::tests::the_expiring_allow_is_gone_once_the_roster_exists ... ok
+test capability::census::tests::the_exported_projection_labels_slots_and_raw_containers_correctly ... ok
+test capability::census::tests::the_module_external_predicate_excludes_restricted_visibilities ... ok
+test capability::census::tests::the_parameter_splitter_reads_past_an_arrow ... ok
+test capability::census::tests::the_roster_recogniser_knows_a_roster_from_an_accessor ... ok
+test capability::census::tests::the_round_seven_anchors_are_selected_by_the_rule ... ok
+test capability::census::tests::the_signature_parser_resolves_the_shapes_it_claims ... ok
+test capability::census::tests::the_writer_recogniser_reads_across_line_breaks ... ok
+
+test result: ok. 24 passed; 0 failed; 0 ignored; 0 measured; 21728 filtered out; finished in 98.10s

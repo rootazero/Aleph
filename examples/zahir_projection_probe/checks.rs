@@ -338,7 +338,8 @@ async fn special_shadowing_respects_the_requested_scope() {
         },
         tree.clone(),
     );
-    let policy = Arc::new(PolicyEngine::with_shared_tree(tree.clone(), Default::default()).unwrap());
+    let policy =
+        Arc::new(PolicyEngine::with_shared_tree(tree.clone(), Default::default()).unwrap());
     let host = ProjectionHost::mount_with_runtime_and_events(
         registry,
         tree,

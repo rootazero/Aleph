@@ -127,7 +127,7 @@ impl NativeSetting {
                 .map_or((false, "unavailable"), |access| {
                     configured = access.configured_enabled(config.gateway.network_enabled);
                     let (effective, state, reason) = access.project(config.gateway.network_enabled);
-                    blocked_reason = reason.map(str::to_owned);
+                    blocked_reason = reason;
                     (effective, state)
                 }),
             "memory" => {
@@ -387,22 +387,45 @@ pub(crate) async fn set(
         })
     };
     let result = apply(patcher, event_bus, &edit, path, json!(edit.enabled), check).await?;
+    if edit.id == GATEWAY_NETWORK_ID {
+        patcher
+            .gateway_network()
+            .ok_or(SettingError::Unknown)?
+            .wait_for_intent(edit.enabled)
+            .await;
+    }
     let config = patcher.config_for_settings().await;
     if let Some(target) = native {
         let item = target.project(patcher, &config);
         let changed = !result.diff.is_empty();
         if target.id == GATEWAY_NETWORK_ID {
-            let outcome = if item.configured_enabled != item.effective_enabled {
-                CapabilitySettingOutcome::RestartRequired
-            } else if changed {
-                CapabilitySettingOutcome::Applied
-            } else {
-                CapabilitySettingOutcome::Unchanged
+            let (outcome, message) = match item.runtime_state.as_str() {
+                "restart_required" => (CapabilitySettingOutcome::RestartRequired, None),
+                "retryable_error" => (
+                    CapabilitySettingOutcome::ApplyFailed,
+                    item.blocked_reason.clone(),
+                ),
+                _ if item.configured_enabled != item.effective_enabled
+                    && item.blocked_reason.is_some() =>
+                {
+                    (
+                        CapabilitySettingOutcome::RestartRequired,
+                        item.blocked_reason.clone(),
+                    )
+                }
+                _ if item.configured_enabled != item.effective_enabled => (
+                    CapabilitySettingOutcome::ApplyFailed,
+                    Some(
+                        "Network intent was saved and the listener has not confirmed it yet".into(),
+                    ),
+                ),
+                _ if changed || edit.enabled => (CapabilitySettingOutcome::Applied, None),
+                _ => (CapabilitySettingOutcome::Unchanged, None),
             };
             return Ok(CapabilitySettingReceipt {
                 item,
                 outcome,
-                message: None,
+                message,
             });
         }
         let applied =

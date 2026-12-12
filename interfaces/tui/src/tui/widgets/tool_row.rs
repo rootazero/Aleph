@@ -29,9 +29,9 @@ use ratatui::{
     text::{Line, Span},
 };
 use shared_ui_logic::transcript::{
-    DiffRow, DiffView, DiffViewMode, FoldBody, FoldPolicy, Modality, RowBody, RowStatus,
-    SemanticColor, SplitDiffRow, ToolGroup, ToolRow, collapse_hint, diff_rows, expand_hint,
-    fmt_duration_ms, fold, spinner_frame, split_diff_rows, stats_label,
+    collapse_hint, diff_rows, expand_hint, fmt_duration_ms, fold, spinner_frame, split_diff_rows,
+    stats_label, DiffRow, DiffView, DiffViewMode, FoldBody, FoldPolicy, Modality, RowBody,
+    RowStatus, SemanticColor, SplitDiffRow, ToolGroup, ToolRow,
 };
 
 use crate::tui::theme::palette;
@@ -570,10 +570,10 @@ mod tests {
     fn render_tool_row(row: &ToolRow, now_ms: u64, width: u16, modality: Modality) -> RowRender {
         super::render_tool_row(row, now_ms, width, modality, DiffViewMode::Auto)
     }
-    use aleph_protocol::ToolResult;
     use aleph_protocol::file_change::{
         FileChange, FileChangeKind, Hunk, HunkLine, LineTag, Unavailable,
     };
+    use aleph_protocol::ToolResult;
     use serde_json::json;
 
     fn text(lines: &[Line<'_>]) -> Vec<String> {
@@ -706,12 +706,10 @@ mod tests {
             (DiffViewMode::Split, 60, false),
         ] {
             let rendered = super::render_tool_row(&row, 0, width, KEY_MODALITY, mode);
-            assert!(
-                rendered
-                    .lines
-                    .iter()
-                    .all(|line| line.width() <= usize::from(width))
-            );
+            assert!(rendered
+                .lines
+                .iter()
+                .all(|line| line.width() <= usize::from(width)));
             let out = text(&rendered.lines);
             assert_eq!(
                 out.iter()
@@ -897,10 +895,8 @@ mod tests {
         let mut row = ToolRow::new("c9", "noop", &json!({}));
         row.start(0);
         row.finish(&ToolResult::success(""), 10, 10);
-        assert!(
-            render_tool_row(&row, 0, 80, KEY_MODALITY)
-                .toggles
-                .is_empty()
-        );
+        assert!(render_tool_row(&row, 0, 80, KEY_MODALITY)
+            .toggles
+            .is_empty());
     }
 }

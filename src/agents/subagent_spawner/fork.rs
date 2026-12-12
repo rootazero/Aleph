@@ -51,6 +51,7 @@
 use std::collections::HashSet;
 
 use crate::session::events::{EventSeq, SessionEvent, SessionEventRecord, TurnId};
+use crate::session::tool_execution::call_key;
 
 /// How much of the parent's transcript one fork may carry.
 ///
@@ -483,12 +484,31 @@ pub(crate) async fn seed_events(
 
 /// Bucket prompt-bearing events into consecutive same-`turn_id` runs.
 fn group_into_turns(records: &[SessionEventRecord]) -> Vec<TurnGroup> {
+    // The prompt uses journal parentage to hide internal replies. A fork copies
+    // conversation history without the live journal, so filter keyed rows here.
+    let children: HashSet<_> = records
+        .iter()
+        .filter_map(|record| match &record.event {
+            SessionEvent::ToolExecutionTracked {
+                key,
+                parent: Some(_),
+                ..
+            } => Some((key.turn_id, key.call_id.as_str())),
+            _ => None,
+        })
+        .collect();
     let mut groups: Vec<TurnGroup> = Vec::new();
     for record in records {
         if !is_prompt_bearing(&record.event) {
             continue;
         }
         let turn = turn_of(&record.event);
+        if call_key(&record.event).is_some_and(|key| children.contains(&key)) {
+            if let Some(group) = groups.last_mut().filter(|group| group.turn == turn) {
+                group.last_seq = record.seq;
+            }
+            continue;
+        }
         // A turn-less event (the `Cancelled` interruption marker) belongs with
         // whatever it interrupted, not to a bucket of its own.
         let start_new = match (&turn, groups.last()) {

@@ -24,6 +24,14 @@ The Rust loader test verifies zero guest initialization during discovery. / Rust
 cargo test --locked -p alephcore --lib tool_only_wasm_discovery_stays_cold_without_mounting_a_vm
 ```
 
+## Default exposure and explicit opt-in / 默认暴露与显式启用
+
+```sh
+bash qa/mcp_face/run.sh exposure
+```
+
+The runner starts with `mcp_server.expose` omitted and verifies that an ordinary default tool succeeds while `code_worker_status` is absent from discovery and rejected by the exposure check. It then applies an explicit `expose` list through the Gateway WebSocket and repeats discovery and invocation in the same MCP session. The worker status tool becomes discoverable, and the call still requires an admitted Code turn. The same `SKIP_BUILD`, `KEEP`, and port options as `cold_wasm` apply. / Runner 在配置省略 `mcp_server.expose` 时启动，验证普通默认工具可以调用，`code_worker_status` 不出现在发现列表中，且其调用在暴露检查处被拒绝。随后通过 Gateway WebSocket 写入显式 `expose`，在同一个 MCP 会话内重新发现和调用。此时可发现 worker 状态工具，调用仍须通过 Code turn 准入。`SKIP_BUILD`、`KEEP` 和端口选项与 `cold_wasm` 一致。
+
 ## Warm call timing / 热调用计时
 
 Set `MCP_QA_TIMING_CSV` to an absolute output path for 15 warm-ups and 75 measured `tools/call` requests after the first successful guest call. The clock runs across HTTP request and response on the same MCP session. Each sample verifies the guest text. Compare frozen binaries in alternating order and record their SHA-256 hashes. / 将 `MCP_QA_TIMING_CSV` 设为绝对输出路径，首次成功调用后执行 15 次预热和 75 次计时。同一 MCP 会话的每次计时覆盖 HTTP 请求和响应，每个样本均校验 guest 文本。交替运行冻结产物并记录其 SHA-256。

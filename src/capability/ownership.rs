@@ -12,7 +12,7 @@ use crate::acp::manager::SessionKey;
 use crate::capability::descriptor::CapabilityId;
 use crate::sync_primitives::{Mutex, PoisonError};
 use std::cmp::Ordering;
-use std::collections::{HashMap, HashSet};
+use std::collections::{hash_map::Entry, HashMap, HashSet};
 use tokio::sync::broadcast;
 
 /// Per-binding owner generation.
@@ -277,6 +277,16 @@ pub enum RegisterError {
     /// The requested lifetime has been disposed; new bindings at it (or below)
     /// are refused permanently.
     Disposed,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum SourceBindingError {
+    #[error("Resource already has an owner or required binding is stale: {0:?}")]
+    Conflict(CapabilityId),
+    #[error("Resource ownership rejected for {0:?}: {1:?}")]
+    Rejected(CapabilityId, RegisterError),
+    #[error("Resource ownership generation exhausted")]
+    Exhausted,
 }
 
 /// Why a runtime-owned group could not be bound atomically.
@@ -625,35 +635,65 @@ impl OwnershipTree {
             Item = (CapabilityId, OwnerRef, LifetimeScope, VisibilityScope),
         >,
     ) -> Result<Option<Vec<RegistrationToken>>, RegisterError> {
-        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        if required.is_some_and(|token| Self::source_binding(&inner, token).is_none()) {
-            return Ok(None);
+        match self.replace_source_bindings_checked(previous.iter(), required, registrations) {
+            Ok((tokens, _)) => Ok(Some(tokens)),
+            Err(SourceBindingError::Conflict(_)) => Ok(None),
+            Err(SourceBindingError::Rejected(_, error)) => Err(error),
+            Err(SourceBindingError::Exhausted) => Err(RegisterError::GenerationExhausted),
         }
-        let retiring: HashSet<_> = previous
-            .iter()
-            .filter(|token| Self::source_binding(&inner, token).is_some())
-            .map(|token| Self::key(&token.capability, &token.visibility))
-            .collect();
-        let mut pending = HashMap::new();
-        for (capability, owner, lifetime, visibility) in registrations {
-            Self::guard(&inner, &capability, lifetime)?;
-            let key = Self::key(&capability, &visibility);
-            if inner.bindings.contains_key(&key) && !retiring.contains(&key) {
-                return Ok(None);
+    }
+
+    pub(crate) fn replace_source_bindings_checked<'a>(
+        &self,
+        previous: impl Iterator<Item = &'a RegistrationToken>,
+        required: Option<&RegistrationToken>,
+        registrations: impl IntoIterator<
+            Item = (CapabilityId, OwnerRef, LifetimeScope, VisibilityScope),
+        >,
+    ) -> Result<(Vec<RegistrationToken>, bool), SourceBindingError> {
+        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(token) = required.filter(|token| Self::source_binding(&inner, token).is_none())
+        {
+            return Err(SourceBindingError::Conflict(token.capability.clone()));
+        }
+        let mut retiring = HashSet::with_capacity(previous.size_hint().0);
+        for token in previous {
+            let key = Self::key(&token.capability, &token.visibility);
+            if Self::matching_binding(&inner, &key, token.binding_nonce).is_some() {
+                retiring.insert(key);
             }
-            if pending.insert(key, (owner, lifetime)).is_some() {
-                return Ok(None);
+        }
+        let withdrew = !retiring.is_empty();
+        let registrations = registrations.into_iter();
+        let mut pending = HashMap::with_capacity(registrations.size_hint().0);
+        for (capability, owner, lifetime, visibility) in registrations {
+            Self::guard(&inner, &capability, lifetime)
+                .map_err(|error| SourceBindingError::Rejected(capability.clone(), error))?;
+            let key = BindingKey {
+                capability,
+                visibility,
+            };
+            if !retiring.remove(&key) && inner.bindings.contains_key(&key) {
+                return Err(SourceBindingError::Conflict(key.capability));
+            }
+            match pending.entry(key) {
+                Entry::Vacant(slot) => {
+                    slot.insert((owner, lifetime));
+                }
+                Entry::Occupied(slot) => {
+                    return Err(SourceBindingError::Conflict(slot.key().capability.clone()))
+                }
             }
         }
         if !pending.is_empty() {
             let generation = inner
                 .generation_nonce
                 .checked_add(1)
-                .ok_or(RegisterError::GenerationExhausted)?;
+                .ok_or(SourceBindingError::Exhausted)?;
             inner
                 .binding_nonce
                 .checked_add(pending.len() as u64)
-                .ok_or(RegisterError::GenerationExhausted)?;
+                .ok_or(SourceBindingError::Exhausted)?;
             inner.generation_nonce = generation;
         }
         for key in retiring {
@@ -683,7 +723,7 @@ impl OwnershipTree {
                 },
             );
         }
-        Ok(Some(tokens))
+        Ok((tokens, withdrew))
     }
 
     /// Invalidate projections after a source has committed its matching snapshot.
@@ -743,10 +783,19 @@ impl OwnershipTree {
         inner: &'a OwnershipInner,
         token: &RegistrationToken,
     ) -> Option<&'a Binding> {
+        let key = Self::key(&token.capability, &token.visibility);
+        Self::matching_binding(inner, &key, token.binding_nonce)
+    }
+
+    fn matching_binding<'a>(
+        inner: &'a OwnershipInner,
+        key: &BindingKey,
+        nonce: u64,
+    ) -> Option<&'a Binding> {
         inner
             .bindings
-            .get(&Self::key(&token.capability, &token.visibility))
-            .filter(|binding| binding.binding_nonce == token.binding_nonce)
+            .get(key)
+            .filter(|binding| binding.binding_nonce == nonce)
     }
 
     /// Remove one binding only when the exact registration incarnation remains
@@ -2005,6 +2054,41 @@ mod tests {
             Err(BindingValidationError::Revoked)
         );
         assert_eq!(commits.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn source_replacement_uses_registration_nonce_across_bumps() {
+        let tree = OwnershipTree::new();
+        let id = cap_id("replace");
+        let scope = VisibilityScope::default();
+        let batch = || {
+            [(
+                id.clone(),
+                OwnerRef::Runtime,
+                LifetimeScope::Runtime,
+                scope.clone(),
+            )]
+        };
+        let (old, withdrew) = tree
+            .replace_source_bindings_checked([].iter(), None, batch())
+            .unwrap();
+        assert!(!withdrew);
+        tree.bump(LifetimeScope::Runtime).unwrap();
+        let claim = tree
+            .claim(&id, &scope, OwnerRef::Runtime, "reader".into())
+            .unwrap();
+        let (current, withdrew) = tree
+            .replace_source_bindings_checked(old.iter(), None, batch())
+            .unwrap();
+        assert!(withdrew);
+        assert_eq!(tree.claim_state(&claim, &id, &scope), ClaimState::Unknown);
+        assert!(tree.registration_generation(&old[0]).is_none());
+        let generation = tree.registration_generation(&current[0]).unwrap();
+        assert!(matches!(
+            tree.replace_source_bindings_checked(old.iter(), None, batch()),
+            Err(SourceBindingError::Conflict(_))
+        ));
+        assert_eq!(tree.registration_generation(&current[0]), Some(generation));
     }
 
     #[test]

@@ -650,7 +650,7 @@ mod tests {
             "gateway.ticket.revoke",
         ),
         (
-            "src/gateway/handlers/gateway_token.rs",
+            "src/gateway/security/authorization.rs",
             "gateway.token.rotate",
         ),
         ("src/gateway/handlers/pairing.rs", "channel.pairing.approve"),

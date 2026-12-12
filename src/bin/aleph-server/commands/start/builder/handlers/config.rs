@@ -1,6 +1,5 @@
 use super::{
-    config_handlers, Arc, ConfigEvent, ConfigWatcher,
-    ConfigWatcherConfig, GatewayServer, PathBuf,
+    config_handlers, Arc, ConfigEvent, ConfigWatcher, ConfigWatcherConfig, GatewayServer, PathBuf,
 };
 
 pub(in crate::commands::start) async fn setup_config_watcher(

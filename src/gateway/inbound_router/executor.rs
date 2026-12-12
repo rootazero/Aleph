@@ -436,6 +436,7 @@ impl InboundMessageRouter {
         // Project-mode override (free workdir choice) enters via the desktop
         // Panel's `chat.send` and is gated there on Config tier.
         let effective_workspace = ctx.workspace.clone().or(channel_workspace);
+        crate::gateway::execution_engine::mark_user_turn(&mut metadata);
         let mut request = RunRequest {
             run_id: run_id.clone(),
             input: ctx.message.text.clone(),
