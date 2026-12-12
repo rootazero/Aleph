@@ -29,16 +29,14 @@ const MAX_HANDOFFS: usize = 64;
 #[serde(rename_all = "snake_case")]
 pub(crate) enum NativeOrigin {
     PairedPanel,
-    Channel,
-    LocalDesktop,
 }
 
 /// Created only by the live Shell policy route after admission. The requester
-/// is the verified Aleph account eligible to see recovery, if one is known.
+/// is the verified Aleph account eligible to see recovery.
 pub(crate) struct NativeHandoffRequest {
     pub(crate) action_id: String,
     pub(crate) session_key: String,
-    pub(crate) paired_requester: Option<String>,
+    pub(crate) paired_requester: String,
     pub(crate) origin: NativeOrigin,
     pub(crate) binding: HostBinding,
     pub(crate) operation: NativeRequest,
@@ -67,7 +65,7 @@ impl Entry {
     }
 
     fn visible_to(&self, caller: &str) -> bool {
-        self.deadline > Instant::now() && self.request.paired_requester.as_deref() == Some(caller)
+        self.deadline > Instant::now() && self.request.paired_requester == caller
     }
 
     fn visible_status(&self) -> NativeStatus {
@@ -420,9 +418,7 @@ impl ReadyNativeHandoff {
                 return false;
             }
             let mut delivered = false;
-            let Some(requester) = self.entry.request.paired_requester.as_deref() else {
-                return false;
-            };
+            let requester = &self.entry.request.paired_requester;
             self.host.try_with_operator(
                 &self.operator,
                 requester,

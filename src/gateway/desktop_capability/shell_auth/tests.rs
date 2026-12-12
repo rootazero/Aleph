@@ -125,7 +125,7 @@ fn request() -> NativeHandoffRequest {
     NativeHandoffRequest {
         action_id: "action-1".into(),
         session_key: "agent:main:session-1".into(),
-        paired_requester: Some("u-requester".into()),
+        paired_requester: "u-requester".into(),
         origin: NativeOrigin::PairedPanel,
         binding: HostBinding::new("fixture-host", "os-operator").unwrap(),
         operation: NativeRequest::Unlock {

@@ -297,7 +297,7 @@ impl Attempt<'_> {
         let request = NativeHandoffRequest {
             action_id: uuid::Uuid::new_v4().to_string(),
             session_key: route.session.to_key_string(),
-            paired_requester: Some(route.origin.user_id().to_owned()),
+            paired_requester: route.origin.user_id().to_owned(),
             origin: NativeOrigin::PairedPanel,
             binding: target.binding,
             operation: target.operation,

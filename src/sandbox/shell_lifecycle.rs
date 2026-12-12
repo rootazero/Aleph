@@ -25,6 +25,7 @@ pub(crate) enum ShellEffectDenied {
     UnverifiedPolicy,
     PolicyBlocked,
     ApprovalRequired,
+    #[cfg(target_os = "linux")]
     JournalUnavailable,
 }
 
@@ -80,10 +81,6 @@ impl ShellLifecycle {
             return Err(ShellEffectDenied::Stale);
         }
         effect()
-    }
-
-    pub(crate) fn cancellation(&self) -> CancellationToken {
-        self.cancel.clone()
     }
 
     pub(crate) fn cancellation_requested(&self) -> bool {
