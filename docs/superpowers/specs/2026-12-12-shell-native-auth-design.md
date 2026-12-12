@@ -1,12 +1,12 @@
 # Aleph Shell 受控交互与本机授权 / Controlled Shell interaction and native authorization
 
-2026-12-12 · 基线 / Base `3bd72ddd2bbb1a84bc7f47ab32f2ac0ab5e7f110` · 已选 B，具体设计待确认。 / Option B selected. Design pending approval.
+2026-12-12 · 基线 / Base `3bd72ddd2bbb1a84bc7f47ab32f2ac0ab5e7f110` · 已批准 B，实施进展见[验收记录](../runs/2026-12-13-shell-local-operator.md)。 / Option B approved. See the [verification record](../runs/2026-12-13-shell-local-operator.md) for implementation limits.
 
 ## 目标与方案 / Goals and approaches
 
-用户要求 AI 负责启动、持续交互、申请授权和验证结果。人只在可信界面做必要决定。遇到缺少授权，Aleph 主动发起可用的授权流程，保留任务进度。密码、私钥、令牌和设备登录码均不经过模型。Global、Agent、Channel 继续管理执行权限。以下技术选择是设计建议。
+用户要求 AI 负责启动、持续交互、申请授权和验证结果。人只在可信界面做必要决定。遇到缺少授权，Aleph 主动发起可用的授权流程，保留任务进度。密码、私钥、令牌和设备登录码均不经过模型。Global、Agent、Channel 继续管理执行权限。本机信任来源以后续[操作员绑定设计](2026-12-13-shell-local-operator-design.md)为准。
 
-The agent starts the job, interacts, initiates authorization, and verifies the outcome. People make required decisions on trusted surfaces. Aleph preserves progress while requesting available authorization. Passwords, private keys, tokens, and device codes stay outside model context. Global, Agent, and Channel remain authoritative. Technical choices below are proposals.
+The agent starts the job, interacts, initiates authorization, and verifies the outcome. People make required decisions on trusted surfaces. Aleph preserves progress while requesting available authorization. Passwords, private keys, tokens, and device codes stay outside model context. Global, Agent, and Channel remain authoritative. The [operator binding design](2026-12-13-shell-local-operator-design.md) updates the local trust requirements.
 
 | 方案 / Approach | 收益和代价 / Trade-off |
 | --- | --- |

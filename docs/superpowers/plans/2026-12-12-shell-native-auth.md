@@ -1,5 +1,7 @@
 # Controlled Shell and native authorization Implementation Plan
 
+2026-12-13 · [验收记录 / Verification](../runs/2026-12-13-shell-local-operator.md) · 已验证配对 Panel 上的受控 Git。通道权限重验、Windows 隔离进程和原生授权未完成。未勾选的条目包括部分实现或只在特定平台验证的工作。 / Paired Panel Git was verified on macOS. Channel revalidation, isolated Windows Git and native consent remain incomplete. Unchecked items include partial and platform-limited results.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** 在三层授权下完成普通 CLI 交互、系统安装、密钥解锁和 GitHub 登录。 / Complete CLI interactions, installation, key access, and GitHub login under existing policy.
@@ -43,17 +45,17 @@
 
 **Interfaces:** `resolution_audit_ignores_a_spoofed_client_actor()` and `python3 qa/sandbox/shell_interaction.py baseline --binary PATH --out DIR`.
 
-- [ ] 在测试的全局接收器先放入另一条无署名批准记录。本次使用唯一无敏感信息的测试命令标记。 / Enqueue an unrelated actorless event first. Give the test approval a unique nonsecret command marker.
+- [x] 在测试的全局接收器先放入另一条无署名批准记录。本次使用唯一无敏感信息的测试命令标记。 / Enqueue an unrelated actorless event first. Give the test approval a unique nonsecret command marker.
 
 ```rust
 assert_eq!(row.actor_user.as_deref(), Some("Panel (u-alice)"));
 assert_ne!(row.actor_user.as_deref(), Some("spoofed-admin"));
 ```
 
-- [ ] `core resolution_audit_ignores_a_spoofed_client_actor` must fail on the unrelated row. / 确认首条无关记录可稳定复现失败。
-- [ ] 在同一个 2 秒期限内按本次唯一命令标记和事件类型找记录，不能按预期用户名筛选。保留真实 RPC 和生产审计路径。 / Match event type and marker under one two-second deadline. Never filter by expected actor. Preserve real RPC and production audit.
-- [ ] 运行 `core approval::operator_requester:: gateway::channel_policy:: gateway::desktop_capability::session:: gateway::handlers::exec_approvals:: sandbox::scrub:: tools::protected_input::` 并行 10 次，串行 1 次。加一项漏记负例。 / Require zero failures in ten concurrent-suite runs and one serial run. Verify missing evidence fails.
-- [ ] 原始基线使用 `3bd72ddd2b` 隔离检出，在相同机器保留基线产物。保存原始构建哈希、合成负载、命令和结果分布。基线与候选用同一脚本。 / Build `3bd72ddd2b` in its own linked checkout. Save build hashes, synthetic inputs, commands, and distributions using one runner for both builds. Commit `test(shell): isolate approval evidence and capture baseline`.
+- [x] `core resolution_audit_ignores_a_spoofed_client_actor` must fail on the unrelated row. / 确认首条无关记录可稳定复现失败。
+- [x] 在同一个 2 秒期限内按本次唯一命令标记和事件类型找记录，不能按预期用户名筛选。保留真实 RPC 和生产审计路径。 / Match event type and marker under one two-second deadline. Never filter by expected actor. Preserve real RPC and production audit.
+- [x] 运行 `core approval::operator_requester:: gateway::channel_policy:: gateway::desktop_capability::session:: gateway::handlers::exec_approvals:: sandbox::scrub:: tools::protected_input::` 并行 10 次，串行 1 次。加一项漏记负例。 / Require zero failures in ten concurrent-suite runs and one serial run. Verify missing evidence fails.
+- [x] 原始基线使用 `3bd72ddd2b` 隔离检出，在相同机器保留基线产物。保存原始构建哈希、合成负载、命令和结果分布。基线与候选用同一脚本。 / Build `3bd72ddd2b` in its own linked checkout. Save build hashes, synthetic inputs, commands, and distributions using one runner for both builds. Commit `test(shell): isolate approval evidence and capture baseline`.
 
 ### Task 2: 受保护的调用契约 / Protected call contract
 
@@ -61,7 +63,7 @@ assert_ne!(row.actor_user.as_deref(), Some("spoofed-admin"));
 
 **Interfaces:** `Interaction::parse(args: serde_json::Value) -> Result<Interaction, &'static str>` with `Start`, `Answer`, `Close`, `Install`, `Login`, `Unlock`. `project_arguments(name: &str, args: &Value) -> Option<Value>` retains only safe operation, ID, and status fields. Keep existing Linux `Operation` wire behavior.
 
-- [ ] 添加私有字段、非法组合、密码投递、长输入和分块输出测试。 / Add private-field, mixed-mode, secret-delivery, length, and split-output cases.
+- [x] 添加私有字段、非法组合、密码投递、长输入和分块输出测试。 / Add private-field, mixed-mode, secret-delivery, length, and split-output cases.
 
 ```rust
 assert!(Interaction::parse(json!({"process_action":"write_stdin","process_id":1,"answer":"yes"})).is_err());
@@ -69,9 +71,9 @@ assert!(is_protected("bash", &json!({"prompt_id":"p","answer":"CANARY"})));
 assert!(!project_arguments("bash", &input).unwrap().to_string().contains("CANARY"));
 ```
 
-- [ ] `core bash_interaction protected_input:: command_policy:: scrub::` must catch unprotected input. / 确认旧路径暴露测试失败。
-- [ ] 先分类再解析，错误请求也走保护投影。禁止 `cmd` 与交互字段混用。仅接受 `stdin_profile=git_object_type`、`process_action=write_stdin` 配合原进程、单次 `prompt_id` 和一个类型化 `answer`，或独立 `close_stdin`。原生请求使用互斥的 `native_action`。有界解析前置到共享命令 hook，按已识别的密码投递语义拒绝，保持普通命令和既有硬规则。 / Classify even invalid calls before parsing. Use mutually exclusive shapes and a shared bounded preflight. Block recognized secret delivery across Bash, Code Exec, and automation. Keep capability projection off until the corresponding live route exists.
-- [ ] 复跑上组及 `core bash_jsonl bash_exec automation_tool`，检查摘要、事件、日志没有原始回答。 / Rerun both sets and assert no raw answers in summaries, events, or logs. Commit `feat(shell): protect interaction arguments and command admission`.
+- [x] `core bash_interaction protected_input:: command_policy:: scrub::` must catch unprotected input. / 确认旧路径暴露测试失败。
+- [x] 先分类再解析，错误请求也走保护投影。禁止 `cmd` 与交互字段混用。仅接受 `stdin_profile=git_object_type`、`process_action=write_stdin` 配合原进程、单次 `prompt_id` 和一个类型化 `answer`，或独立 `close_stdin`。原生请求使用互斥的 `native_action`。有界解析前置到共享命令 hook，按已识别的密码投递语义拒绝，保持普通命令和既有硬规则。 / Classify even invalid calls before parsing. Use mutually exclusive shapes and a shared bounded preflight. Block recognized secret delivery across Bash, Code Exec, and automation. Keep capability projection off until the corresponding live route exists.
+- [x] 复跑上组及 `core bash_jsonl bash_exec automation_tool`，检查摘要、事件、日志没有原始回答。 / Rerun both sets and assert no raw answers in summaries, events, or logs. Commit `feat(shell): protect interaction arguments and command admission`.
 
 ### Task 3: 实时权限与消费 / Live authority and consumption
 
@@ -123,9 +125,9 @@ assert not old_session.can_answer and not restarted_job.can_answer
 assert late_effects == 0 and output.count('CANARY') == 0
 ```
 
-- [ ] `python3 qa/sandbox/shell_interaction.py gateway --binary PATH --out DIR` must first fail to discover the new mode. / 先证明旧 Gateway 无此能力。
-- [ ] 只投影有效能力，通过 T3 提交 T4 的回答。保留 `yield_ms`、配额、游标、超时和取消语义。保留旧 JSONL 兼容参数，删除已迁移的重复分派和保护判断。重启只核验结果，不恢复输入权。 / Expose live capabilities only. Reuse job budgets, cursors, cancellation, and safe publication. Remove superseded dispatch and classification branches. Reconcile without replay.
-- [ ] 复跑 Gateway 以及 `core bash_exec process_registry:: partial_output protected_input::`。 / Require current-session replies, safe tails, and no cross-session effects. Commit `feat(shell): connect scoped interaction to existing jobs`.
+- [x] `python3 qa/sandbox/shell_interaction.py gateway --binary PATH --out DIR` must first fail to discover the new mode. / 先证明旧 Gateway 无此能力。
+- [x] 只投影有效能力，通过 T3 提交 T4 的回答。保留 `yield_ms`、配额、游标、超时和取消语义。保留旧 JSONL 兼容参数，删除已迁移的重复分派和保护判断。重启只核验结果，不恢复输入权。 / Expose live capabilities only. Reuse job budgets, cursors, cancellation, and safe publication. Remove superseded dispatch and classification branches. Reconcile without replay.
+- [x] 复跑 Gateway 以及 `core bash_exec process_registry:: partial_output protected_input::`。 / Require current-session replies, safe tails, and no cross-session effects. Commit `feat(shell): connect scoped interaction to existing jobs`.
 
 ### Task 6: 本机交接 / Native handoff
 
@@ -198,5 +200,5 @@ assert all(len(values) == 30 for values in paired_samples.values())
 
 - [ ] 旧产物应缺失新能力，负向对照必须能使门禁失败。 / Confirm missing behavior on baseline and failing negative controls.
 - [ ] 仅按实际可用性注册操作。能力说明引导模型发起授权、核验并继续。删除过期分派与重复文案。对照 `bash_exec shell_access automation_tool partial_output shell_policy command_policy:: exec_tier:: tool_permissions:: turn_permissions:: gate_chain:: bash_jsonl process_registry::` 和 T1 全组，实跑 provider、Gateway、Panel 及三平台脚本。 / Advertise verified actions, remove obsolete paths, and rerun the 342-test selection, T1, and all platform suites. Include `nsh check interfaces/panel`, `nsh test interfaces/panel`, and `cargo test --locked -p aleph-panel-ui --test style_guard`.
-- [ ] 对比启动、首批输出、增量读取、提交和策略扫描。独立统计生产、测试、文档增减。若未达到 100 倍或减半，报告差距。将可重复的回归用例加入 CI。 / Compare launch, first output, reads, writes, and policy scans. Report actual gains and line counts against the 100× and half-size goals. Add deterministic CI regressions.
-- [ ] 校对 Full 档位、参数例外、平台支持、授权撤销和失败恢复。独立审阅后复测并提交 `docs(shell): publish verified contracts and regression evidence`。不合并或推送。 / Reconcile tier, platform, and recovery references with verified behavior. Review the whole branch, rerun affected checks, and commit evidence. No merge or push.
+- [x] 对比启动、首批输出、增量读取、提交和策略扫描。独立统计生产、测试、文档增减。若未达到 100 倍或减半，报告差距。将可重复的回归用例加入 CI。 / Compare launch, first output, reads, writes, and policy scans. Report actual gains and line counts against the 100× and half-size goals. Add deterministic CI regressions.
+- [x] 校对 Full 档位、参数例外、平台支持、授权撤销和失败恢复。独立审阅后复测并提交 `docs(shell): publish verified contracts and regression evidence`。不合并或推送。 / Reconcile tier, platform, and recovery references with verified behavior. Review the whole branch, rerun affected checks, and commit evidence. No merge or push.

@@ -1,8 +1,8 @@
 # Shell 本机操作员显式绑定 / Explicit local operator binding for Shell
 
-本补充只扩展[原设计](2026-12-12-shell-native-auth-design.md)最后一节对信任来源的限制。用户选择由本机已认证用户在可信桌面上显式绑定机器、系统账户和 Aleph 主体，并可撤销。签名、平台验证和原请求权限独立生效。以下细节为设计提案。
+本补充只扩展[原设计](2026-12-12-shell-native-auth-design.md)最后一节对信任来源的限制。用户选择由本机已认证用户在可信桌面上显式绑定机器、系统账户和 Aleph 主体，并可撤销。签名、平台验证和原请求权限独立生效。本设计已批准。已验证范围和缺项见[验收记录](../runs/2026-12-13-shell-local-operator.md)。
 
-This amendment changes the trust-source restriction in the [original design](2026-12-12-shell-native-auth-design.md) only. The user chose revocable enrollment by an authenticated local user on a trusted desktop. Signing, platform checks and requester permissions remain independent. The details below are proposed.
+This amendment changes the trust-source restriction in the [original design](2026-12-12-shell-native-auth-design.md) only. The user chose revocable enrollment by an authenticated local user on a trusted desktop. Signing, platform checks and requester permissions remain independent. The design is approved. See the [verification record](../runs/2026-12-13-shell-local-operator.md) for tested scope and remaining gaps.
 
 ## 范围和取舍 / Scope and approaches
 
@@ -26,7 +26,7 @@ This amendment changes the trust-source restriction in the [original design](202
 - 在现有 `ShellAuthCapability` 上投影经绑定的目标。全局、Agent、Channel 三层策略和 Shell 硬拒绝先行，继续要求逐次批准和系统原生同意。授权消费与结果发布分别在活体权限、绑定代次及操作员会话保护下提交。关联数据不足时保持不可用，禁止推定默认操作员。 / Project eligible targets through `ShellAuthCapability`. Global, Agent, Channel and Shell hard denials precede any prompt. Each effect still requires separate approval and native consent. Recheck live authority, binding generation and operator session at release and publication. Never infer an operator.
 - 密码、私钥、令牌和设备码只在可信本机交互，屏幕采集和自动化保持隔离。沿用原设计对签名安装事务、凭据用途和浏览器登录独立读回的约束。绑定本身不安装、不解锁、不登录。 / Confine secrets and device codes to private local interaction. Isolate capture and automation. Preserve the original independent checks for package transactions, credential purposes and browser login. Enrollment has no external effect.
 
-## 实施边界提案 / Proposed implementation boundaries
+## 实施边界 / Implementation boundaries
 
 - 登记人须同时通过本机交互身份复验并持有当前 Core 的已认证操作员权限，限登记本人。无额外的机器管理员预批。安装须由原绑定操作员接手。系统如另需管理员认证，只能由系统原生界面处理，不得改变原操作员或批准范围。 / Self-enrollment requires a fresh local OS check and an authenticated Core operator. No prior machine administrator approval is required for enrollment. Keep the bound operator in charge even when the OS separately requires administrator authentication.
 - 沿用[发行流程](../../reference/RELEASE.md)内置应用公钥及签名清单，对照已验证归档中的 Core、宿主及助手身份，并核对系统平台安装证明。仅接受官方签名发行链，密钥轮换随受信更新交付。开发构建仅可在隔离夹具内模拟，禁止在正式环境注册。 / Pin the existing application update key and authenticated release manifest. Verify Core, host and helper against the official archive and platform installation proofs. Roll trust through authenticated updates. Development identities are confined to isolated tests.
