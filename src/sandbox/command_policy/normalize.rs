@@ -454,11 +454,16 @@ fn fold_escapes_and_quotes(s: &str, fold_backslash: bool) -> String {
                 Some(next) => out.push(next),
                 None => {}
             },
-            // An *empty* quote pair (`''` / `""`) collapses to nothing
-            // (`r''m` → `rm`). Non-empty quotes are kept so token boundaries
-            // and quoted content survive.
+            // Collapse splices in a word but keep a standalone empty argument.
+            // Otherwise an option consuming the empty value eats the next flag.
             '\'' | '"' if chars.peek() == Some(&c) => {
                 chars.next();
+                if (out.is_empty() || out.ends_with(char::is_whitespace))
+                    && chars.peek().is_none_or(|next| next.is_whitespace())
+                {
+                    out.push(c);
+                    out.push(c);
+                }
             }
             _ => out.push(c),
         }
