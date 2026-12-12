@@ -15614,3 +15614,70 @@ test("Chat refuses an oversized first acknowledgement migration visibly and reta
   await app.press("Send");
   await app.waitUntil(() => rpcParams(app, "chat.send").length === 2);
 });
+
+for (const outcome of ["refused", "unknown", "interrupted"]) test(`Chat recovers a detached first draft after ${outcome}`, async () => {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const { handlers } = chatGateway({ "chat.send": async () => {
+    await held;
+    return new FixtureRefusal("First send failed", outcome === "unknown" ? -32090 : -32000);
+  } });
+  const app = await openPanel({ host: { handlers } });
+  await openModuleTab(app, "Chat");
+  app.onPick(() => [{ name: "alpha.txt", type: "text/plain", data: new Uint8Array([65]) }]);
+  await app.press("label:Attach files");
+  await app.waitFor("alpha.txt");
+  await app.type("label:Message", "Alpha");
+  const submitted = app.press("Send");
+  try {
+    await app.waitUntil(() => rpcCalls(app, "chat.send") === 1);
+    await app.press("label:Open chat Release notes");
+    await app.waitFor("Earlier answer");
+    await app.press("label:Start new conversation");
+    await app.type("label:Message", "Brand new");
+    app.onPick(() => [{ name: "new.txt", type: "text/plain", data: new Uint8Array([66]) }]);
+    await app.press("label:Attach files");
+    await app.waitFor("new.txt");
+    if (outcome === "interrupted") {
+      await app.host.send("aleph.connection", { ...CONNECTED, state: "disconnected", subject: null });
+      await app.host.send("aleph.connection", CONNECTED);
+      await app.waitFor("label:Message");
+    }
+  } finally { release(); await submitted; }
+  const unknown = outcome !== "refused";
+  const restore = unknown ? "label:Restore unconfirmed draft" : "label:Restore failed draft";
+  expect(app.value("label:Message")).toBe("Brand new");
+  expect(app.shows("alpha.txt")).toBe(false);
+  expect(app.shows("label:Dismiss send notice")).toBe(false);
+  await app.waitFor(restore);
+  await app.press(restore);
+  expect(app.value("label:Message")).toBe("Alpha");
+  expect(app.shows("alpha.txt")).toBe(true);
+  expect(app.shows("new.txt")).toBe(false);
+  expect(app.shows("label:Dismiss send notice")).toBe(unknown);
+  if (unknown) await app.submit("label:Message");
+  await app.press("label:Return to saved draft");
+  expect(app.value("label:Message")).toBe("Brand new");
+  expect(app.shows("new.txt")).toBe(true);
+  expect(app.shows("alpha.txt")).toBe(false);
+  expect(app.shows("label:Dismiss send notice")).toBe(false);
+  expect(rpcCalls(app, "chat.send")).toBe(1);
+  if (!unknown) {
+    await app.press("label:Return to saved draft");
+    await app.press("Send");
+    await app.waitFor("First send failed");
+    expect(app.value("label:Message")).toBe("Alpha");
+    expect(app.shows("alpha.txt")).toBe(true);
+    expect(rpcCalls(app, "chat.send")).toBe(2);
+  } else {
+    await app.press(restore);
+    expect(app.shows("label:Dismiss send notice")).toBe(true);
+    await app.press("label:Dismiss send notice");
+    expect(rpcCalls(app, "chat.send")).toBe(1);
+    await app.host.send("aleph.connection", { ...CONNECTED, subject: "another-fixture-user" });
+    await app.waitFor("label:Message");
+    expect(app.value("label:Message")).toBe("");
+    expect(app.shows("alpha.txt")).toBe(false);
+    expect(app.shows("label:Return to saved draft")).toBe(false);
+  }
+});

@@ -401,6 +401,7 @@ export function Chat(props: {
   const draft = props.projectRoom?.draft ?? signal("");
   const dismissedCommandDraft = signal<string | null>(null);
   const attachments = createDraftAttachments(sdk.active, undefined, () => sdk.chatAttachmentReservations?.(sessionKey()) ?? []);
+  const draftSelection = signal(0);
   let observedSession = sessionKey();
   let observedComposer = sdk.chatComposer(observedSession);
   const workingDirectory = signal<ChatWorkingDirectory | null>(observedComposer?.workingDirectory ?? null);
@@ -414,6 +415,8 @@ export function Chat(props: {
   }
   effect(() => {
     const key = sessionKey();
+    // Two first-send drafts both have a null session key. Follow the selected lease.
+    if (key === null) draftSelection();
     const retained = sdk.chatComposer(key);
     // Session changes restore explicitly; lease settlements update the live composer.
     if (key === observedSession && retained && retained !== observedComposer) {
@@ -963,7 +966,7 @@ export function Chat(props: {
 
   const canChangeConversation = () => !composing && !savingSessionOption() && !attachments.picking();
   const switchConversation = (key: string | null, force = false,
-    { name = null, preparedHistory }: { name?: string | null; preparedHistory?: History } = {},
+    { name = null, preparedHistory, restoreDraft }: { name?: string | null; preparedHistory?: History; restoreDraft?: string } = {},
   ) => {
     if ((!force && !canChangeConversation()) || (key !== null && key === sessionKey()) || !sdk.rememberChat(key)) return false;
     ++conversationEpoch;
@@ -987,7 +990,8 @@ export function Chat(props: {
         desktopDrafts.delete(previous);
       }
     }
-    if (key === null && sdk.newChatDraft()) desktopDrafts.delete(null);
+    const changedDraft = key === null && sdk.newChatDraft(restoreDraft);
+    if (changedDraft) desktopDrafts.delete(null);
     const restored = desktopDrafts.get(key);
     const retained = sdk.chatComposer(key);
     desktopDrafts.delete(key);
@@ -1003,6 +1007,7 @@ export function Chat(props: {
       resetWindowRequests();
       scrolling.set(NO_SCROLLBACK);
       sessionKey.set(key);
+      if (changedDraft) draftSelection.update(value => value + 1);
       sessionAgent.set(null);
       workingDirectory.set(retained?.workingDirectory ?? null);
       attachments.replace((retained?.files as DraftFile[] | undefined) ?? []);
@@ -2250,6 +2255,13 @@ export function Chat(props: {
         <If when={!fullscreen() && historyFailed()}>
           <PanelAction tone="quiet" class="self-start" onPress={() => { notice.set(null); void load(); }} label="Retry history" />
         </If>
+        <Each of={fullscreen() ? [] : sdk.chatDrafts()} key={item => item.draft}>{item => {
+          const label = () => item().status === "unknown" ? (chinese() ? "恢复发送结果未知的草稿" : "Restore unconfirmed draft")
+            : item().status === "failed" ? (chinese() ? "恢复发送失败的草稿" : "Restore failed draft")
+            : (chinese() ? "返回已保留的草稿" : "Return to saved draft");
+          return <PanelAction tone="quiet" class="self-start" label={label()} disabled={!canChangeConversation()}
+            onPress={() => switchConversation(null, false, { restoreDraft: item().draft })} />;
+        }}</Each>
         <If when={!fullscreen() && sdk.chatSendUnknown(sessionKey())}>
           <View class="flex-row items-center gap-2">
             <PanelStatus message="A send may have reached Aleph. Check Sessions before sending again." />
