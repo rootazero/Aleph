@@ -1,0 +1,88 @@
+use super::*;
+use serde_json::json;
+
+fn label(s: &str) -> TargetLabel {
+    TargetLabel::new(s).unwrap()
+}
+
+fn plan() -> InstallPlan {
+    let package = |name: &str| Artifact {
+        name: label(name),
+        version: label("1.2"),
+        digest: [2; 32],
+        scripts: vec![[3; 32]],
+    };
+    InstallPlan {
+        binding: HostBinding::new("host", "operator").unwrap(),
+        installer: [1; 32],
+        source: label("vendor"),
+        trust: PackageTrust::Signed([4; 32]),
+        package: package("fixture"),
+        dependencies: vec![package("library")],
+    }
+}
+
+#[test]
+fn install_consent_covers_the_complete_resolved_transaction() {
+    let approved = plan();
+    assert!(approved.permits(&plan()));
+    let changes: [fn(&mut InstallPlan); 8] = [
+        |p: &mut InstallPlan| p.package.scripts.clear(),
+        |p| p.dependencies[0].digest[1] ^= 1,
+        |p| p.dependencies.push(p.package.clone()),
+        |p| p.source = label("other"),
+        |p| p.trust = PackageTrust::SystemRepository([2; 32]),
+        |p| p.binding = HostBinding::new("other", "operator").unwrap(),
+        |p| p.installer[1] ^= 1,
+        |p| p.package.version = label("1.3"),
+    ];
+    for change in changes {
+        let mut changed = plan();
+        change(&mut changed);
+        assert!(!approved.permits(&changed));
+    }
+    let mut invalid = plan();
+    invalid.dependencies.push(invalid.package.clone());
+    assert!(!invalid.permits(&invalid));
+    let mut invalid = plan();
+    invalid.installer = [0; 32];
+    assert!(!invalid.permits(&invalid));
+}
+
+#[test]
+fn github_requires_an_active_secure_account_and_independent_scope_evidence() {
+    let status = json!({"state":"success", "active":true, "login":"Alice", "host":"github.com", "tokenSource":"keyring", "scopes":"repo, read:org", "gitProtocol":"https", "refreshable":false});
+    let accepts = |entries: serde_json::Value| {
+        verify_account(
+            &serde_json::to_vec(&json!({"hosts":{"github.com":entries}})).unwrap(),
+            "github.com",
+            "alice",
+            &["repo", "read:org"],
+        )
+    };
+    assert!(accepts(json!([status])));
+    assert!(!accepts(json!([])));
+    assert!(!accepts(json!([status, status])));
+    assert!(!verify_account(
+        br#"{"hosts":{}}"#,
+        "github.com",
+        "alice",
+        &["repo"]
+    ));
+    for (k, v) in [
+        ("active", json!(false)),
+        ("state", json!("error")),
+        ("login", json!("other")),
+        ("scopes", json!("repo:status,read:org")),
+        ("host", json!("github.com.invalid")),
+        ("tokenSource", json!("hosts.yml")),
+        ("tokenSource", json!("GH_TOKEN")),
+        ("token", json!("PRIVATE_CANARY")),
+        ("tokenExpiresAt", json!("2000-01-01T00:00:00Z")),
+        ("tokenExpiresAt", json!("invalid")),
+    ] {
+        let mut bad = status.clone();
+        bad[k] = v;
+        assert!(!accepts(json!([bad])), "{k}");
+    }
+}

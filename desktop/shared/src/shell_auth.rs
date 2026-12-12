@@ -1,5 +1,8 @@
 //! Typed data and one-use rendezvous for a trusted local Shell executor.
 
+mod proof;
+pub use proof::{verify_account, Artifact, InstallPlan, PackageTrust};
+
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -223,6 +226,10 @@ pub fn native_rendezvous() -> (NativeRelease, WaitingNativeExecutor) {
         WaitingNativeExecutor(rendezvous),
     )
 }
+
+#[cfg(test)]
+#[path = "shell_auth/proof_tests.rs"]
+mod proof_tests;
 
 #[cfg(test)]
 #[path = "shell_auth/tests.rs"]
