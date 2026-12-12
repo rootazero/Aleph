@@ -2049,24 +2049,6 @@ impl ZahirFacade {
             && ToolBackendAdapter::descriptor_in_scope(&entry.descriptor, scope)
     }
 
-    pub(crate) fn register_channel_service(
-        &self,
-    ) -> Result<crate::capability::ownership::RegistrationToken, String> {
-        self.register_owned_resource(crate::gateway::channel_registry::capability::registration())
-    }
-
-    pub(crate) fn register_owned_resource(
-        &self,
-        registration: crate::capability::provider_registry::ProviderRegistration,
-    ) -> Result<crate::capability::ownership::RegistrationToken, String> {
-        if self.adapter.registry.is_closed() {
-            return Err("Capability registry is closed".into());
-        }
-        self.provider_adapter
-            .registry
-            .register_owned_resource(&self.tree, registration)
-    }
-
     pub(crate) fn replace_owned_resources(
         &self,
         previous: &[crate::capability::ownership::RegistrationToken],
@@ -2082,15 +2064,6 @@ impl ZahirFacade {
             registrations,
             |bindings| publish(&self.tree, bindings),
         )
-    }
-
-    pub(crate) fn withdraw_owned_resource(
-        &self,
-        binding: crate::capability::ownership::RegistrationToken,
-    ) {
-        self.provider_adapter
-            .registry
-            .withdraw_owned_resource(&self.tree, binding);
     }
 
     pub(crate) fn mount_sandbox(&self, sandbox: Arc<crate::sandbox::provider::SandboxProvider>) {

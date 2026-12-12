@@ -267,6 +267,16 @@ pub enum RegisterError {
     Disposed,
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum SourceBindingError {
+    #[error("Resource already has an owner or required binding is stale: {0:?}")]
+    Conflict(CapabilityId),
+    #[error("Resource ownership rejected for {0:?}: {1:?}")]
+    Rejected(CapabilityId, RegisterError),
+    #[error("Resource ownership generation exhausted")]
+    Exhausted,
+}
+
 /// Why a runtime-owned group could not be bound atomically.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum RuntimeGroupBindingError {
@@ -613,9 +623,26 @@ impl OwnershipTree {
             Item = (CapabilityId, OwnerRef, LifetimeScope, VisibilityScope),
         >,
     ) -> Result<Option<Vec<RegistrationToken>>, RegisterError> {
+        match self.replace_source_bindings_checked(previous, required, registrations) {
+            Ok(tokens) => Ok(Some(tokens)),
+            Err(SourceBindingError::Conflict(_)) => Ok(None),
+            Err(SourceBindingError::Rejected(_, error)) => Err(error),
+            Err(SourceBindingError::Exhausted) => Err(RegisterError::GenerationExhausted),
+        }
+    }
+
+    pub(crate) fn replace_source_bindings_checked(
+        &self,
+        previous: &[RegistrationToken],
+        required: Option<&RegistrationToken>,
+        registrations: impl IntoIterator<
+            Item = (CapabilityId, OwnerRef, LifetimeScope, VisibilityScope),
+        >,
+    ) -> Result<Vec<RegistrationToken>, SourceBindingError> {
         let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        if required.is_some_and(|token| Self::source_binding(&inner, token).is_none()) {
-            return Ok(None);
+        if let Some(token) = required.filter(|token| Self::source_binding(&inner, token).is_none())
+        {
+            return Err(SourceBindingError::Conflict(token.capability.clone()));
         }
         let retiring: HashSet<_> = previous
             .iter()
@@ -624,24 +651,25 @@ impl OwnershipTree {
             .collect();
         let mut pending = HashMap::new();
         for (capability, owner, lifetime, visibility) in registrations {
-            Self::guard(&inner, &capability, lifetime)?;
+            Self::guard(&inner, &capability, lifetime)
+                .map_err(|error| SourceBindingError::Rejected(capability.clone(), error))?;
             let key = Self::key(&capability, &visibility);
             if inner.bindings.contains_key(&key) && !retiring.contains(&key) {
-                return Ok(None);
+                return Err(SourceBindingError::Conflict(capability));
             }
             if pending.insert(key, (owner, lifetime)).is_some() {
-                return Ok(None);
+                return Err(SourceBindingError::Conflict(capability));
             }
         }
         if !pending.is_empty() {
             let generation = inner
                 .generation_nonce
                 .checked_add(1)
-                .ok_or(RegisterError::GenerationExhausted)?;
+                .ok_or(SourceBindingError::Exhausted)?;
             inner
                 .binding_nonce
                 .checked_add(pending.len() as u64)
-                .ok_or(RegisterError::GenerationExhausted)?;
+                .ok_or(SourceBindingError::Exhausted)?;
             inner.generation_nonce = generation;
         }
         for key in retiring {
@@ -671,7 +699,7 @@ impl OwnershipTree {
                 },
             );
         }
-        Ok(Some(tokens))
+        Ok(tokens)
     }
 
     /// Invalidate projections after a source has committed its matching snapshot.

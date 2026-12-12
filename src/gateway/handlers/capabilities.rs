@@ -185,6 +185,9 @@ fn wire_descriptor(descriptor: &CapabilityDescriptor) -> serde_json::Value {
 }
 
 #[cfg(test)]
+mod resource_probe;
+
+#[cfg(test)]
 mod discovery_tests {
     use super::*;
     use crate::capability::{ownership::OwnershipTree, projection_host::ProjectionHost};
