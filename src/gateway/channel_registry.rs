@@ -3537,19 +3537,17 @@ impl ChannelRegistry {
             // writer can replace its Box during an observer or retry wait.
             // Prepare the operation, policy, and any replay stamp under this
             // guard; its owned future performs the transport call after release.
+            // Snapshot before taking the adapter lock. Removal and replacement expire this
+            // exact entry, so validation needs neither a nested map lock nor a retry loop.
+            let entry = self.channels.read().await.get(channel_id).cloned();
             let channel = channel_arc.read().await;
-            // An observer, queue flush or retry delay may have outlived the registration.
-            // Never await the map while holding the adapter: list takes them in reverse.
-            let current = match self.channels.try_read() {
-                Ok(entries) => entries
-                    .get(channel_id)
-                    .is_some_and(|entry| Arc::ptr_eq(&entry.channel, channel_arc)),
-                Err(_) => {
-                    drop(channel);
-                    drop(self.channels.read().await);
-                    continue;
-                }
-            };
+            let current = entry.is_some_and(|entry| {
+                let (runtime, poisoned) = lock_runtime(&entry);
+                !poisoned
+                    && !runtime.retiring
+                    && !entry.instance_runtime.is_expired()
+                    && Arc::ptr_eq(&entry.channel, channel_arc)
+            });
             if !current {
                 return Attempt {
                     result: Err(Self::stale_capture()),
@@ -7945,6 +7943,15 @@ mod tests {
             let mut start = std::pin::pin!(registry.start_channel(&id));
             let overlap = async {
                 barrier.wait().await;
+                let send = registry
+                    .send_on(
+                        &old,
+                        &id,
+                        &OutboundMessage::text("test", "retired"),
+                        AttemptKind::Fresh,
+                    )
+                    .await;
+                assert!(matches!(send.result, Err(ChannelError::Busy(_))));
                 // An incorrectly admitted start cannot finish until after publication.
                 let held = old.write().await;
                 let early = tokio::select! {
