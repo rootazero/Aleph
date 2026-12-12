@@ -2900,6 +2900,31 @@ async fn unattended_run_auto_denies_a_confirm_gated_tool_without_prompting() {
     assert!(svc.execute("search", json!({})).await.is_ok());
 }
 
+#[tokio::test]
+async fn configured_ask_default_reports_policy() {
+    use crate::config::types::policies::ExecTier;
+    use crate::extension::PermissionAction;
+    use crate::sandbox::exec_approval::gate::ApprovalOutcome;
+
+    let requester = StdArc::new(FakeRequester::new(ApprovalOutcome::Approved));
+    let svc = ScopedToolService::new(tier_registry(), BTreeSet::new())
+        .with_exec_tier(ExecTier::Auto)
+        .with_turn_context(turn_ctx("agent-policy-default-ask"))
+        .with_tool_permissions(perms(PermissionAction::Ask, &[]))
+        .with_confirmation(StdArc::clone(&requester) as _);
+
+    // Auto also asks for this tool. That tie belongs to the configured default.
+    let rule = svc.confirmation_rule("agent_delete", &json!({})).unwrap();
+    assert_eq!(rule.id(), "policy_ask");
+    assert!(rule.reason("agent_delete").contains("`default` = ask"));
+    svc.execute("agent_delete", json!({})).await.unwrap();
+    assert_eq!(requester.rule_ids(), vec![Some("policy_ask")]);
+
+    let svc = svc.with_tool_permissions(perms(PermissionAction::Allow, &[]));
+    let rule = svc.confirmation_rule("agent_delete", &json!({})).unwrap();
+    assert_eq!(rule.id(), "tier_raised");
+}
+
 /// Every card names the rule that raised it, in the token the trail keys on.
 ///
 /// `gate_chain`'s module doc has always called `GateRule::id` "the stable token
@@ -4306,8 +4331,11 @@ async fn planning_still_lists_the_tools_it_refuses() {
 /// it keeps reporting itself, and approving a plan does not lift it.
 #[tokio::test]
 async fn an_operator_deny_survives_the_plan_and_still_reports_itself() {
+    use crate::config::types::policies::ToolPermissionsConfig;
     use crate::extension::PermissionAction;
 
+    let global = perms(PermissionAction::Allow, &[("ba*", PermissionAction::Deny)]);
+    let merged = ToolPermissionsConfig::merge(&global, &ToolPermissionsConfig::default());
     let gate = StdArc::new(crate::tools::plan_gate::PlanGate::new(
         crate::config::types::policies::ExecTier::Auto,
     ));
@@ -4316,10 +4344,7 @@ async fn an_operator_deny_survives_the_plan_and_still_reports_itself() {
     let svc = ScopedToolService::new(plan_registry(), BTreeSet::new())
         .with_exec_tier(crate::config::types::policies::ExecTier::Plan)
         .with_turn_context(ctx)
-        .with_tool_permissions(perms(
-            PermissionAction::Allow,
-            &[("bash", PermissionAction::Deny)],
-        ));
+        .with_tool_permissions(merged);
 
     let names: Vec<String> = svc.list().await.into_iter().map(|d| d.name).collect();
     assert!(
@@ -4332,8 +4357,8 @@ async fn an_operator_deny_survives_the_plan_and_still_reports_itself() {
         panic!("expected a denial")
     };
     assert!(
-        reason.contains("tool permission policy"),
-        "an operator's deny must keep naming itself, not plan mode: {reason}"
+        reason.contains("`ba*` in the merged tool permission policy"),
+        "an operator's deny must cite the surviving merged rule: {reason}"
     );
 
     gate.release();
