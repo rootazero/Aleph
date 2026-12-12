@@ -15,9 +15,32 @@ pub(crate) struct ShellAccountGuard<'a> {
     reserved: bool,
     expires_at_ms: i64,
     role: UserRole,
+    requester: String,
 }
 
 impl ShellAccountGuard<'_> {
+    pub(crate) fn operator_binding(
+        &self,
+        key: &super::BindingKey,
+    ) -> Result<super::Binding, super::BindingError> {
+        if self.requester != key.requester || self.role_at_effect().is_none() {
+            return Err(super::BindingError::Unauthorized);
+        }
+        super::shell_operators::active_binding(&self.connection, key)
+    }
+
+    /// BEGIN IMMEDIATE excludes concurrent withdrawal until the effect returns.
+    pub(crate) fn try_with_binding<T>(
+        &self,
+        binding: &super::Binding,
+        effect: impl FnOnce() -> T,
+    ) -> Result<T, super::BindingError> {
+        if &self.operator_binding(&binding.key)? != binding || self.role_at_effect().is_none() {
+            return Err(super::BindingError::Stale);
+        }
+        Ok(effect())
+    }
+
     pub(crate) fn role_at_effect(&self) -> Option<UserRole> {
         (current_timestamp_ms() < self.expires_at_ms).then_some(self.role)
     }
@@ -366,6 +389,7 @@ impl SecurityStore {
             reserved: false,
             expires_at_ms: 0,
             role: expected_role,
+            requester: expected_user.to_owned(),
         };
         guard.connection.busy_timeout(std::time::Duration::ZERO)?;
         guard.connection.execute_batch("BEGIN IMMEDIATE")?;

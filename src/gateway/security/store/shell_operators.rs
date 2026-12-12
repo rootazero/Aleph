@@ -5,6 +5,12 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use super::{current_timestamp_ms, SecurityStore, UserRole, UserStatus};
 
 pub(super) const SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS shell_enrollment_epoch (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    nonce BLOB NOT NULL CHECK (length(nonce) = 32)
+);
+INSERT OR IGNORE INTO shell_enrollment_epoch VALUES(1, randomblob(32));
+
 CREATE TABLE IF NOT EXISTS shell_operator_bindings (
     generation             INTEGER PRIMARY KEY AUTOINCREMENT,
     installation           BLOB NOT NULL CHECK (length(installation) = 32),
@@ -23,10 +29,18 @@ CREATE UNIQUE INDEX IF NOT EXISTS shell_operator_active_scope
     ON shell_operator_bindings (installation, requester_id, purpose_kind, target, account)
     WHERE revoked_at_ms IS NULL;
 
+CREATE TRIGGER IF NOT EXISTS shell_operator_on_revoke
+AFTER UPDATE OF revoked_at_ms ON shell_operator_bindings
+WHEN OLD.revoked_at_ms IS NULL AND NEW.revoked_at_ms IS NOT NULL
+BEGIN
+    UPDATE shell_enrollment_epoch SET nonce = randomblob(32);
+END;
+
 CREATE TRIGGER IF NOT EXISTS shell_operator_revoke_on_user_change
 AFTER UPDATE OF status, role ON users
 WHEN NEW.status <> OLD.status OR NEW.role <> OLD.role
 BEGIN
+    UPDATE shell_enrollment_epoch SET nonce = randomblob(32);
     UPDATE shell_operator_bindings
     SET revoked_at_ms = CAST(unixepoch('subsec') * 1000 AS INTEGER)
     WHERE revoked_at_ms IS NULL AND (
@@ -77,6 +91,7 @@ pub struct Binding {
 
 /// Admission proof produced by the trusted local enrollment verifier.
 pub struct VerifiedEnrollment {
+    validity: EnrollmentValidity,
     key: BindingKey,
     operator_id: String,
     os_account_incarnation: String,
@@ -86,8 +101,9 @@ impl VerifiedEnrollment {
     pub(crate) fn from_verified(
         data: crate::gateway::desktop_capability::VerifiedEnrollmentData,
     ) -> Self {
-        let (key, operator_id, os_account_incarnation) = data.into_parts();
+        let (key, operator_id, os_account_incarnation, validity) = data.into_parts();
         Self {
+            validity,
             key,
             operator_id,
             os_account_incarnation,
@@ -98,11 +114,17 @@ impl VerifiedEnrollment {
 #[cfg(test)]
 impl VerifiedEnrollment {
     pub(crate) fn new_for_test(
+        epoch: [u8; 32],
         key: BindingKey,
         operator_id: String,
         os_account_incarnation: String,
     ) -> Self {
         Self {
+            validity: EnrollmentValidity {
+                epoch,
+                deadline: std::time::Instant::now() + std::time::Duration::from_secs(60),
+                retired: tokio_util::sync::CancellationToken::new(),
+            },
             key,
             operator_id,
             os_account_incarnation,
@@ -122,9 +144,67 @@ pub enum BindingError {
     Storage(#[from] rusqlite::Error),
 }
 
+pub(super) fn active_binding(conn: &Connection, key: &BindingKey) -> Result<Binding, BindingError> {
+    let (kind, target, account) = key.purpose.scope_columns();
+    let scopes = match &key.purpose {
+        Purpose::Login { scopes, .. } => {
+            serde_json::to_string(scopes).map_err(|_| BindingError::Unauthorized)?
+        }
+        _ => "[]".into(),
+    };
+    conn.query_row(
+        "SELECT b.generation, b.operator_id, b.os_account_incarnation, b.created_at_ms
+         FROM shell_operator_bindings b JOIN users o ON b.operator_id = o.user_id
+         WHERE b.installation = ?1 AND b.requester_id = ?2 AND b.purpose_kind = ?3
+               AND b.target = ?4 AND b.account = ?5 AND b.scopes = ?6 AND b.revoked_at_ms IS NULL
+               AND o.status = ?7 AND o.role = ?8",
+        params![
+            key.installation.as_slice(),
+            key.requester,
+            kind,
+            target,
+            account,
+            scopes,
+            UserStatus::Active.as_str(),
+            UserRole::Admin.as_str()
+        ],
+        |row| {
+            Ok(Binding {
+                key: key.clone(),
+                generation: row.get(0)?,
+                operator_id: row.get(1)?,
+                os_account_incarnation: row.get(2)?,
+                created_at_ms: row.get(3)?,
+            })
+        },
+    )
+    .optional()?
+    .ok_or(BindingError::Stale)
+}
+
+pub(crate) struct EnrollmentValidity {
+    pub(crate) epoch: [u8; 32],
+    pub(crate) deadline: std::time::Instant,
+    pub(crate) retired: tokio_util::sync::CancellationToken,
+}
+
+fn current_epoch(conn: &Connection) -> Result<[u8; 32], BindingError> {
+    Ok(conn.query_row(
+        "SELECT nonce FROM shell_enrollment_epoch WHERE singleton = 1",
+        [],
+        |row| row.get(0),
+    )?)
+}
+
 impl SecurityStore {
+    pub(crate) fn enrollment_epoch(&self) -> Result<[u8; 32], BindingError> {
+        let conn = self.conn.lock().map_err(|_| BindingError::Stale)?;
+        current_epoch(&conn)
+    }
+
     pub fn enroll_operator(&self, proof: VerifiedEnrollment) -> Result<Binding, BindingError> {
         let VerifiedEnrollment {
+            validity,
             mut key,
             operator_id,
             os_account_incarnation,
@@ -177,6 +257,13 @@ impl SecurityStore {
             )
             .optional()?
             .ok_or(BindingError::Occupied)?;
+        // A revocation or role change invalidates all outstanding enrollment challenges.
+        if current_epoch(&tx)? != validity.epoch
+            || validity.retired.is_cancelled()
+            || std::time::Instant::now() >= validity.deadline
+        {
+            return Err(BindingError::Stale);
+        }
         tx.commit()?;
         Ok(Binding {
             key,

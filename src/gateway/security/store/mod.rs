@@ -37,6 +37,7 @@ mod tests;
 pub use bootstrap_tickets::{
     BootstrapTicketError, ConsumedBootstrapTicket, OutstandingBootstrapTicket,
 };
+pub(crate) use shell_operators::EnrollmentValidity;
 pub use shell_operators::{Binding, BindingError, BindingKey, Purpose, VerifiedEnrollment};
 pub use slot::{install_degraded_users_store, install_users_store};
 pub(crate) use tokens::ShellAccountGuard;

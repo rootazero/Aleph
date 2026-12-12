@@ -2,7 +2,9 @@
 
 use crate::gateway::security::{
     crypto::generate_secret,
-    store::{BindingError, BindingKey, Purpose, VerifiedEnrollment},
+    store::{
+        BindingError, BindingKey, EnrollmentValidity, Purpose, SecurityStore, VerifiedEnrollment,
+    },
 };
 use aleph_desktop::shell_auth::enrollment::{EnrollmentChallenge, EnrollmentPurpose, HostProof};
 use ring::{digest, signature};
@@ -29,11 +31,11 @@ impl VerifiedPeer {
     }
 }
 
-pub(crate) struct VerifiedEnrollmentData(BindingKey, String, String);
+pub(crate) struct VerifiedEnrollmentData(BindingKey, String, String, EnrollmentValidity);
 
 impl VerifiedEnrollmentData {
-    pub(crate) fn into_parts(self) -> (BindingKey, String, String) {
-        (self.0, self.1, self.2)
+    pub(crate) fn into_parts(self) -> (BindingKey, String, String, EnrollmentValidity) {
+        (self.0, self.1, self.2, self.3)
     }
 }
 
@@ -42,10 +44,12 @@ pub(super) struct PendingEnrollment {
     peer: VerifiedPeer,
     challenge: EnrollmentChallenge,
     issued: Instant,
+    epoch: [u8; 32],
 }
 
 impl PendingEnrollment {
     pub(super) fn issue(
+        store: &SecurityStore,
         key: BindingKey,
         peer: VerifiedPeer,
         now: Instant,
@@ -88,6 +92,7 @@ impl PendingEnrollment {
             peer,
             challenge,
             issued: now,
+            epoch: store.enrollment_epoch()?,
         })
     }
 
@@ -136,6 +141,11 @@ impl PendingEnrollment {
             key,
             challenge.operator,
             challenge.os_account,
+            EnrollmentValidity {
+                epoch: self.epoch,
+                deadline: self.issued + Duration::from_secs(60),
+                retired: self.peer.retired,
+            },
         )))
     }
 }
@@ -167,7 +177,8 @@ mod tests {
             requester: "bob".into(),
             purpose: Purpose::Install,
         };
-        let pending = PendingEnrollment::issue(key, peer, now).unwrap();
+        let pending =
+            PendingEnrollment::issue(&SecurityStore::in_memory().unwrap(), key, peer, now).unwrap();
         let signature = signer
             .sign(&rng, &pending.challenge().signing_bytes().unwrap())
             .unwrap();

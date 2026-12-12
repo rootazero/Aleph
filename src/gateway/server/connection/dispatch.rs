@@ -152,6 +152,10 @@ pub(crate) struct PairedShellGuard<'a> {
 }
 
 impl PairedShellGuard<'_> {
+    pub(crate) fn account(&self) -> &crate::gateway::security::store::ShellAccountGuard<'_> {
+        &self.account
+    }
+
     pub(crate) fn role_at_effect(&self) -> Option<crate::gateway::security::store::UserRole> {
         self.account.role_at_effect()
     }

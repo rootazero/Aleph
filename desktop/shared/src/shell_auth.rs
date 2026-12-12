@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 pub struct HostBinding {
     host: TargetLabel,
     operator: TargetLabel,
+    identity: Option<([u8; 32], TargetLabel)>,
 }
 
 impl HostBinding {
@@ -19,9 +20,22 @@ impl HostBinding {
         Some(Self {
             host: TargetLabel::new(host)?,
             operator: TargetLabel::new(operator)?,
+            identity: None,
         })
     }
 
+    /// Only the authenticated host adapter supplies this pair. A display name
+    /// alone is insufficient to select an enrollment.
+    pub fn with_identity(mut self, installation: [u8; 32], account: &str) -> Option<Self> {
+        if installation == [0; 32] {
+            return None;
+        }
+        self.identity = Some((installation, TargetLabel::new(account)?));
+        Some(self)
+    }
+    pub fn identity(&self) -> Option<([u8; 32], &str)> {
+        self.identity.as_ref().map(|(key, id)| (*key, id.as_str()))
+    }
     pub fn host(&self) -> &str {
         self.host.as_str()
     }
