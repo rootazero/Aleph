@@ -156,6 +156,8 @@ mod tests {
                 "s'ud'o -S id",
                 "sudo --prompt '' --stdin id",
                 "cat <<EOF\necho $(pwd) '$(tool --password=CANARY)'\nEOF",
+                "printf ok # '\ncat <<EOF\necho $(tool --password=CANARY)\nEOF\n# '",
+                "printf ok # '\ntool --password=CANARY\n# '",
                 "sudo --prompt '--' --stdin id",
                 "s'ud'o --prompt '' --stdin id",
                 "echo <(sudo -S id)",
