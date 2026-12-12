@@ -1,5 +1,47 @@
 use super::*;
 
+#[tokio::test]
+async fn thought_translation_cache_revision_tracks_effective_llm_credentials() {
+    use crate::providers::{adapter::RequestPayload, create_provider, DefaultProviderHandle};
+
+    let mut config = Config::default();
+    let mut pc = crate::config::ProviderConfig::test_config("org/model");
+    pc.protocol = Some("openai".into());
+    pc.base_url = Some("http://127.0.0.1:1/v1".into());
+    pc.enabled = true;
+    config.providers.insert("translator".into(), pc.clone());
+    config.thought_translation.ai_model = Some("translator/org/model".into());
+    let build = |key: &str, model: &str| {
+        let mut input = pc.clone();
+        input.api_key = Some(key.into());
+        input.models = vec![model.into()];
+        create_provider("translator", input).unwrap()
+    };
+    let registry = MultiProviderRegistry::new("translator".into(), build("first", "org/model"));
+    let (_, original, Binding::Ai(cached)) = ai_destination(&config, &registry).unwrap() else {
+        panic!()
+    };
+    let purpose = registry
+        .bind_transport("translator", build("first", "summary"))
+        .unwrap();
+    registry.register("translator".into(), build("first", "org/model"));
+    assert_eq!(ai_destination(&config, &registry).unwrap().1, original);
+    assert!(Arc::ptr_eq(&registry.current(), &cached.provider));
+    registry.register("translator".into(), build("second", "org/model"));
+    assert_ne!(ai_destination(&config, &registry).unwrap().1, original);
+    assert!(registry
+        .bind_transport("translator", build("first", "summary"))
+        .is_none());
+    for stale in [cached.provider, purpose] {
+        assert!(matches!(
+            stale.process(RequestPayload::new(&[])).await,
+            Err(crate::error::AlephError::PermissionDenied { .. })
+        ));
+    }
+    registry.close();
+    assert!(ai_destination(&config, &registry).is_none());
+}
+
 fn route_and_connection() -> (EventRoute, ConnectionState) {
     let mut state = ConnectionState::new("127.0.0.1".parse().unwrap(), true);
     state.first_message = false;

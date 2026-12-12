@@ -68,7 +68,8 @@ pub struct OllamaProvider {
     /// Provider brand color
     color: String,
     /// Provider config for advanced options
-    config: ProviderConfig,
+    pub(crate) config: ProviderConfig,
+    pub(crate) admission: std::sync::OnceLock<std::sync::Arc<crate::thinker::ProviderAdmission>>,
 }
 
 /// Optional generation parameters (Ollama `options` object).
@@ -174,6 +175,7 @@ impl OllamaProvider {
             client,
             endpoint,
             color: config.color.clone(),
+            admission: Default::default(),
             config,
         })
     }
@@ -438,6 +440,10 @@ impl OllamaProvider {
 }
 
 impl AiProvider for OllamaProvider {
+    fn as_ollama_provider(&self) -> Option<&Self> {
+        Some(self)
+    }
+
     fn process(
         &self,
         payload: RequestPayload<'_>,
@@ -447,6 +453,9 @@ impl AiProvider for OllamaProvider {
         let body = self.build_chat_body(&payload);
 
         Box::pin(async move {
+            if let Some(admission) = self.admission.get() {
+                admission.admit()?;
+            }
             crate::providers::attempt_usage::delegate_attempt();
             debug!(
                 model = %self.model,

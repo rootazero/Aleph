@@ -22,6 +22,141 @@ use super::{
     MAX_OVERLOAD_RETRY_DELAY, MAX_RETRY_DELAY,
 };
 
+#[cfg(test)]
+mod admission_tests {
+    use super::*;
+    use crate::providers::{CredentialMount, NoopSink};
+    use crate::thinker::MultiProviderRegistry;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Default)]
+    struct Recording {
+        name: &'static str,
+        started: tokio::sync::Notify,
+        release: tokio::sync::Notify,
+        calls: AtomicUsize,
+    }
+
+    impl AiProvider for Recording {
+        fn name(&self) -> &str {
+            self.name
+        }
+        fn color(&self) -> &str {
+            "#123"
+        }
+        fn execute_streaming_dyn<'a>(
+            &'a self,
+            payload: RequestPayload<'a>,
+            sink: &'a dyn DeltaSink,
+        ) -> Pin<Box<dyn Future<Output = Result<ProviderResponse>> + Send + 'a>> {
+            Box::pin(async move {
+                sink.on_delta(&ProviderDelta::TextDelta("begin".into()))
+                    .await;
+                let result = self.process(payload).await?;
+                sink.on_delta(&ProviderDelta::TextDelta("end".into())).await;
+                Ok(result)
+            })
+        }
+
+        fn process<'a>(
+            &'a self,
+            _: RequestPayload<'a>,
+        ) -> Pin<Box<dyn Future<Output = Result<ProviderResponse>> + Send + 'a>> {
+            Box::pin(async move {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                if self.name != "beta" {
+                    self.started.notify_one();
+                    self.release.notified().await;
+                }
+                if self.name == "primary" {
+                    return Err(AlephError::provider("HTTP 401 unauthorized"));
+                }
+                Ok(ProviderResponse::text_only("done".into()))
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn llm_failover_rechecks_target() {
+        let recording = |name| {
+            Arc::new(Recording {
+                name,
+                ..Default::default()
+            })
+        };
+        let primary = recording("primary");
+        let old = recording("chatgpt");
+        let target = recording("beta");
+        let registry = Arc::new(MultiProviderRegistry::new(
+            "primary".into(),
+            primary.clone(),
+        ));
+        registry.register("chatgpt".into(), old.clone());
+        registry.register("beta".into(), target.clone());
+        let mount = CredentialMount::new(registry.provider_by_name("chatgpt").unwrap());
+        let chain = FailoverProvider::new(
+            registry.clone(),
+            vec![FailoverNode {
+                name: "beta".into(),
+                models: vec![],
+                provider: registry.provider_by_name("beta").unwrap(),
+            }],
+            HashMap::new(),
+            FailoverHealth::default(),
+            FailoverConfig {
+                max_retries: 0,
+                ..Default::default()
+            },
+        );
+        let cached = mount.current();
+        let rotate = async {
+            old.started.notified().await;
+            primary.started.notified().await;
+            let revision = registry.provider_binding("chatgpt").unwrap().revision;
+            let renewed = registry
+                .install(
+                    "chatgpt".into(),
+                    recording("chatgpt"),
+                    false,
+                    Some(revision),
+                    Some(&mount),
+                )
+                .unwrap();
+            assert!(Arc::ptr_eq(&mount.current(), &renewed));
+            assert!(registry
+                .install(
+                    "chatgpt".into(),
+                    recording("chatgpt"),
+                    false,
+                    Some(revision),
+                    Some(&mount)
+                )
+                .is_err());
+            assert!(Arc::ptr_eq(&mount.current(), &renewed));
+            registry.remove("beta").unwrap();
+            primary.release.notify_one();
+            old.release.notify_one();
+        };
+        let (stream, fallback, ()) =
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                tokio::join!(
+                    cached.execute_streaming_dyn(RequestPayload::new(&[]), &NoopSink),
+                    chain.process(RequestPayload::new(&[])),
+                    rotate,
+                )
+            })
+            .await
+            .expect("both in-flight transports should reach the rotation barrier");
+        let revoked_attempts = target.calls.load(Ordering::SeqCst);
+        let completed_streams = usize::from(stream.is_ok());
+        assert_eq!(revoked_attempts, 0);
+        assert_eq!(completed_streams, 1);
+        assert!(fallback.is_err());
+        assert!(cached.process(RequestPayload::new(&[])).await.is_err());
+        assert_eq!(old.calls.load(Ordering::SeqCst), 1);
+    }
+}
+
 /// Which slot of the chain a candidate occupies.
 ///
 /// The primary slot owns an explicitly pinned request model. Fallbacks always
@@ -916,6 +1051,8 @@ impl FailoverProvider {
                                 }
                                 return Ok(resp);
                             }
+                            // A policy denial or expired binding cannot authorize a new route.
+                            Err(e @ AlephError::PermissionDenied { .. }) => return Err(e),
                             // Content already reached the caller's sink: the user
                             // has seen a partial answer, and no later candidate
                             // can un-show it. Retrying or advancing would append

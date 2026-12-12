@@ -2372,6 +2372,7 @@ async fn start_server_body(
         &oauth_state,
         &app_config_for_oauth,
         &oauth_vault,
+        agent_result.multi_registry.clone(),
         args.daemon,
     );
 

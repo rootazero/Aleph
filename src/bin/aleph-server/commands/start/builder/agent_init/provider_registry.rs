@@ -24,7 +24,8 @@ pub(super) fn build_multi_provider_registry(
     app_config: &alephcore::Config,
     shared_token_mgr: &Arc<alephcore::gateway::security::SharedTokenManager>,
     daemon: bool,
-) -> Option<Arc<alephcore::MultiProviderRegistry>> {
+    facade: Arc<alephcore::capability::zahir_facade::ZahirFacade>,
+) -> alephcore::Result<Option<Arc<alephcore::MultiProviderRegistry>>> {
     use alephcore::providers::create_provider;
 
     // Read api_key from vault for a given provider name
@@ -82,86 +83,41 @@ pub(super) fn build_multi_provider_registry(
         None
     };
 
-    // Build multi-provider registry
-    if let Some((env_name, env_prov)) = env_provider {
-        let registry = Arc::new(alephcore::MultiProviderRegistry::new(
-            env_name.to_string(),
-            env_prov,
-        ));
-        // Also register all config providers
-        for (name, provider_cfg) in &app_config.providers {
-            if !provider_cfg.enabled || name.as_str() == env_name {
-                continue;
-            }
-            if !has_key(name, provider_cfg) {
-                continue;
-            }
-            let hydrated = hydrate(name, provider_cfg);
-            if let Ok(p) = create_provider(name, hydrated) {
-                registry.register(name.clone(), p);
-                tracing::info!(provider = %name, "Registered provider from config");
-            }
-        }
-        // An env key seeded the registry's initial default. If the operator
-        // configured an explicit default_provider that is actually
-        // registered, honor it — otherwise the env provider silently wins
-        // over the configured choice.
-        if let Some(cfg_default) = configured_default.as_deref() {
-            if registry
-                .list_providers()
-                .iter()
-                .any(|p| p.as_str() == cfg_default)
-            {
-                let _ = registry.set_default(cfg_default);
-            }
-        }
-        if !daemon {
-            println!(
-                "  Providers: {} registered",
-                registry.list_providers().len()
-            );
-        }
-        Some(registry as Arc<alephcore::MultiProviderRegistry>)
-    } else if let Some(def_name) = default_name {
-        // No env provider — create from config
-        if let Some(provider_cfg) = app_config.providers.get(&def_name) {
-            let default_hydrated = hydrate(&def_name, provider_cfg);
-            if let Ok(default_prov) = create_provider(&def_name, default_hydrated) {
-                let registry = Arc::new(alephcore::MultiProviderRegistry::new(
-                    def_name.clone(),
-                    default_prov,
-                ));
-                // Register remaining providers
-                for (name, pcfg) in &app_config.providers {
-                    if !pcfg.enabled || name == &def_name {
-                        continue;
-                    }
-                    if !has_key(name, pcfg) {
-                        continue;
-                    }
-                    let hydrated = hydrate(name, pcfg);
-                    if let Ok(p) = create_provider(name, hydrated) {
-                        registry.register(name.clone(), p);
-                        tracing::info!(provider = %name, "Registered provider from config");
-                    }
-                }
-                if !daemon {
-                    println!(
-                        "  Providers: {} registered (default: {})",
-                        registry.list_providers().len(),
-                        def_name
-                    );
-                }
-                Some(registry as Arc<alephcore::MultiProviderRegistry>)
-            } else {
-                None
-            }
-        } else {
-            None
-        }
+    // Assemble the entire source before publishing any registration.
+    let (seed, transport) = if let Some((name, provider)) = env_provider {
+        (name.to_string(), provider)
     } else {
-        None
+        let Some(name) = default_name else {
+            return Ok(None);
+        };
+        let Some(cfg) = app_config.providers.get(&name).filter(|cfg| cfg.enabled) else {
+            return Ok(None);
+        };
+        let Ok(provider) = create_provider(&name, hydrate(&name, cfg)) else {
+            return Ok(None);
+        };
+        (name, provider)
+    };
+    let mut providers = vec![(seed.clone(), transport)];
+    for (name, cfg) in &app_config.providers {
+        if name == &seed || !cfg.enabled || (!has_key(name, cfg) && cfg.protocol() != "ollama") {
+            continue;
+        }
+        if let Ok(provider) = create_provider(name, hydrate(name, cfg)) {
+            providers.push((name.clone(), provider));
+        }
     }
+    let default = configured_default
+        .filter(|name| providers.iter().any(|(key, _)| key == name))
+        .unwrap_or(seed);
+    let registry = alephcore::MultiProviderRegistry::with_zahir(facade, default, providers)?;
+    if !daemon {
+        println!(
+            "  Providers: {} registered",
+            registry.list_providers().len()
+        );
+    }
+    Ok(Some(Arc::new(registry)))
 }
 
 /// The first enabled+keyed provider in NAME ORDER.

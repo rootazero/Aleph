@@ -32,6 +32,16 @@ pub trait DefaultProviderHandle: Send + Sync {
         Vec::new()
     }
 
+    /// Bind a purpose-specific transport to the same live registration.
+    /// Static handles have no registration authority.
+    fn bind_transport(
+        &self,
+        _name: &str,
+        provider: Arc<dyn AiProvider>,
+    ) -> Option<Arc<dyn AiProvider>> {
+        Some(provider)
+    }
+
     /// Resolve a registered provider by its exact name, for auto-derived
     /// failover. Default `None` (no live registry); a registry-backed handle
     /// overrides it.
