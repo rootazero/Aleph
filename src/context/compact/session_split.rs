@@ -236,7 +236,7 @@ pub async fn perform_session_split(
     );
     child_batch.push(SessionEvent::RunStarted {
         workspace_evidence: open_run.workspace_evidence,
-        run_id,
+        run_id: run_id.clone(),
         at,
         // The parent's open run, verbatim. The in-memory `RunRequest` does
         // carry the same facts for the LIVE continuation — but a resume
@@ -246,14 +246,35 @@ pub async fn perform_session_split(
         envelope: open_run.envelope,
         telecom_provenance: open_run.telecom_provenance,
     });
-    // The child seed failed AFTER the parent's closer is durable. Restore the
-    // parent's open run before reporting the failure: the split is atomic from
-    // the caller's point of view only if the parent is still routable and
-    // still has a live run, because the caller's fallback is a compaction of
-    // the PARENT. `emit_batch` is one transaction per session, so a refused
-    // child batch wrote nothing — the compensation cannot race a half-written
-    // child.
-    if let Err(e) = session.emit_batch(&child, child_batch, None).await {
+    let expected_len = child_batch.len();
+    let seed = session.emit_batch(&child, child_batch, None).await;
+    let refusal = match seed {
+        Ok(_) => None,
+        Err(error @ crate::session::service::SessionError::AppendOutcomeUnknown(_)) => {
+            // A dropped reply can follow a successful commit. Reopening the parent
+            // then leaves two resumable runs sharing the same identity.
+            let rows = session
+                .get_events(&child, None, None)
+                .await
+                .map_err(|read| {
+                    SplitError::Failed(anyhow::anyhow!(
+                        "seed child: {error}; verification failed: {read}"
+                    ))
+                })?;
+            if rows.is_empty() {
+                Some(error)
+            } else if matches_child_seed(&rows, expected_len, parent_session_id, &run_id, at) {
+                None
+            } else {
+                return Err(SplitError::Failed(anyhow::anyhow!(
+                    "seed child: {error}; cannot verify child lineage"
+                )));
+            }
+        }
+        Err(error) => Some(error),
+    };
+    // Only a definite refusal permits the parent to resume on the fallback path.
+    if let Some(e) = refusal {
         match session
             .emit_batch(parent_session_id, vec![compensating_opener], None)
             .await
@@ -308,6 +329,25 @@ pub async fn perform_session_split(
     Ok(SplitOutcome {
         child_session_id: child,
     })
+}
+
+fn matches_child_seed(
+    rows: &[SessionEventRecord],
+    expected_len: usize,
+    parent: &SessionId,
+    expected_run: &str,
+    split_at: crate::session::events::Timestamp,
+) -> bool {
+    let [first, .., last] = rows else {
+        return false;
+    };
+    rows.len() == expected_len
+        && first.seq == 1
+        && last.seq == expected_len as u64
+        && matches!(&first.event, SessionEvent::SessionForked { parent_session_id, at }
+            if *parent_session_id == parent.to_key_string() && *at == split_at)
+        && matches!(&last.event, SessionEvent::RunStarted { run_id, at, .. }
+            if run_id == expected_run && *at == split_at)
 }
 
 /// Wrap a summary string in a `SessionEvent::SystemMessage` stamped `at` —
@@ -505,6 +545,16 @@ mod tests {
         /// and that compensating call has to succeed for the compensation to
         /// be observable.
         fail_batch_at: Option<usize>,
+        child_reply: Option<ChildReply>,
+    }
+
+    #[derive(Clone, Copy)]
+    enum ChildReply {
+        Lost,
+        Empty,
+        Unreadable,
+        Truncated,
+        Unrelated,
     }
 
     impl RecordingSessionService {
@@ -519,6 +569,7 @@ mod tests {
                 trace,
                 calls: Mutex::new(0),
                 fail_batch_at: None,
+                child_reply: None,
             })
         }
 
@@ -529,6 +580,7 @@ mod tests {
                 trace: Arc::new(Mutex::new(vec![])),
                 calls: Mutex::new(0),
                 fail_batch_at: Some(n),
+                child_reply: None,
             })
         }
 
@@ -555,11 +607,32 @@ mod tests {
 
         async fn get_events(
             &self,
-            _id: &SessionId,
+            id: &SessionId,
             _from: Option<EventSeq>,
             _to: Option<EventSeq>,
         ) -> Result<Vec<SessionEventRecord>, SessionError> {
-            Ok(vec![])
+            if matches!(self.child_reply, Some(ChildReply::Unreadable)) {
+                return Err(SessionError::Storage("cannot verify child".into()));
+            }
+            let mut rows = Vec::new();
+            for (key, mut event) in self.emitted().await {
+                if key == *id {
+                    if matches!(self.child_reply, Some(ChildReply::Unrelated)) {
+                        if let SessionEvent::RunStarted { run_id, .. } = &mut event {
+                            *run_id = "unrelated".into();
+                        }
+                    }
+                    rows.push(SessionEventRecord {
+                        seq: rows.len() as u64 + 1,
+                        event,
+                        created_at_ms: 1,
+                    });
+                }
+            }
+            if matches!(self.child_reply, Some(ChildReply::Truncated)) {
+                rows.pop();
+            }
+            Ok(rows)
         }
 
         /// A batch of one, as the production service does — so a split that
@@ -610,7 +683,14 @@ mod tests {
                 .lock()
                 .await
                 .push(format!("batch:{}:{}", id.to_key_string(), events.len()));
-            self.batches.lock().await.push((id.clone(), events, retire));
+            if call_index != 1 || !matches!(self.child_reply, Some(ChildReply::Empty)) {
+                self.batches.lock().await.push((id.clone(), events, retire));
+            }
+            if call_index == 1 && self.child_reply.is_some() {
+                return Err(SessionError::AppendOutcomeUnknown(
+                    "lost child reply".into(),
+                ));
+            }
             Ok(seqs)
         }
 
@@ -1510,6 +1590,47 @@ mod tests {
             registrar.keys().await.is_empty(),
             "routing never learned a child"
         );
+    }
+
+    #[tokio::test]
+    async fn activity_unknown_child_reply_requires_evidence_before_compensation() {
+        let parent = SessionKey::Main {
+            agent_id: "agent-a".into(),
+            main_key: "main".into(),
+            epoch: 0,
+        };
+        let events = parent_log(&["pre-tail", "fresh tail"]);
+        let compactor = ContextCompactor::new(
+            AlephArc::new(MockProvider::new("S")),
+            CompactorConfig::default(),
+        );
+        for reply in [
+            ChildReply::Lost,
+            ChildReply::Empty,
+            ChildReply::Unreadable,
+            ChildReply::Truncated,
+            ChildReply::Unrelated,
+        ] {
+            let mut session = RecordingSessionService::new();
+            Arc::get_mut(&mut session).unwrap().child_reply = Some(reply);
+            let registrar = RecordingRegistrar::new();
+            let result = perform_session_split(
+                session.as_ref(),
+                registrar.as_ref(),
+                &compactor,
+                &parent,
+                &events,
+                2,
+            )
+            .await;
+            let confirmed = matches!(reply, ChildReply::Lost);
+            assert_eq!(result.is_ok(), confirmed);
+            assert_eq!(!registrar.keys().await.is_empty(), confirmed);
+            let reopened = session.emitted().await.iter().any(|(id, event)| {
+                id == &parent && matches!(event, SessionEvent::RunStarted { .. })
+            });
+            assert_eq!(reopened, matches!(reply, ChildReply::Empty));
+        }
     }
 
     /// A failed tool call is part of the conversation: it maps to an
