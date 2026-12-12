@@ -19,10 +19,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tracing::debug;
 
-use crate::tasks::coordination::{CoordTaskStore, NewTaskExitJournal, TaskExitJournal};
 use crate::builtin_tools::acting_agent::acting_agent_id;
 use crate::error::{AlephError, Result};
 use crate::sync_primitives::Arc;
+use crate::tasks::coordination::{CoordTaskStore, NewTaskExitJournal, TaskExitJournal};
 use crate::tools::AlephTool;
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
@@ -143,8 +143,8 @@ impl AlephTool for TaskExitJournalTool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tasks::coordination::{store::SqliteCoordTaskStore, NewCoordTask, Priority};
     use crate::sync_primitives::Arc;
+    use crate::tasks::coordination::{store::SqliteCoordTaskStore, NewCoordTask, Priority};
 
     async fn setup() -> (Arc<dyn CoordTaskStore>, TaskExitJournalTool) {
         let conn = rusqlite::Connection::open_in_memory().unwrap();

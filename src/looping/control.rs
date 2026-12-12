@@ -848,8 +848,8 @@ mod tests {
 
     #[tokio::test]
     async fn wakeup_mount_rolls_back_handlers_on_an_incompatible_source_binding() {
-        use crate::tasks::coordination::store::SqliteCoordTaskStore;
         use crate::capability::ownership::{LifetimeScope, TaskId};
+        use crate::tasks::coordination::store::SqliteCoordTaskStore;
 
         let temp = tempfile::tempdir().unwrap();
         let tree = Arc::new(OwnershipTree::new());

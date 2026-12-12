@@ -15,11 +15,11 @@
 //! count here.
 
 use super::TeamTaskStores;
+use crate::sync_primitives::Arc;
 use crate::tasks::coordination::{
     CoordTaskFilter, CoordTaskStatus, CoordTaskStore, CoordTaskUpdate, TaskMetadataUpdate,
     PAUSED_FROM_KEY,
 };
-use crate::sync_primitives::Arc;
 
 impl TeamTaskStores {
     /// Seal the raw team store and the coordination-task store into the

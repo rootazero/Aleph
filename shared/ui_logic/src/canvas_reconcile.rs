@@ -128,10 +128,7 @@ mod tests {
     fn our_own_inflight_echo_is_dropped_by_revision_and_ops_match() {
         let ops = vec![upsert_note("a", 1.0), upsert_note("b", 2.0)];
         let f = frame(6, ops.clone());
-        assert_eq!(
-            reconcile(5, &f, Some((5, &ops))),
-            Reconcile::DropEcho
-        );
+        assert_eq!(reconcile(5, &f, Some((5, &ops))), Reconcile::DropEcho);
     }
 
     /// A foreign batch that won the race to the revision our echo would
@@ -141,10 +138,7 @@ mod tests {
         let ours = vec![upsert_note("a", 1.0)];
         let theirs = vec![upsert_note("z", 9.0)];
         let f = frame(6, theirs);
-        assert_eq!(
-            reconcile(5, &f, Some((5, &ours))),
-            Reconcile::ApplyOps
-        );
+        assert_eq!(reconcile(5, &f, Some((5, &ours))), Reconcile::ApplyOps);
     }
 
     /// A revision already held is dropped — the post-ack echo (the ack

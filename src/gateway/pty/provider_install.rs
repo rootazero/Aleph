@@ -292,7 +292,6 @@ pub(crate) fn resolve_voice_provider(
     )
 }
 
-
 pub(crate) fn resolve_sandbox_provider(
     server_exe: &Path,
     selected_revision: Option<&str>,

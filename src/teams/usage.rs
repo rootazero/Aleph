@@ -7,12 +7,12 @@ use aleph_protocol::team_usage::{
     UsageCostTotal, UsageTotal,
 };
 
-use crate::tasks::coordination::CoordTaskStore;
 use crate::error::{AlephError, Result};
 use crate::gateway::session_store::SessionStore;
 use crate::resilience::StateDatabase;
 use crate::routing::session_key::SessionKey;
 use crate::sync_primitives::Arc;
+use crate::tasks::coordination::CoordTaskStore;
 use crate::teams::TeamStore;
 
 #[derive(Clone)]

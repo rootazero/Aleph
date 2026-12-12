@@ -10,8 +10,8 @@ use tokio::sync::RwLock;
 
 use crate::error::{AlephError, Result};
 
-pub(crate) use aleph_mcp_provider_ipc::{jsonrpc, protocol};
 use aleph_mcp_provider_ipc::types::McpToolResult;
+pub(crate) use aleph_mcp_provider_ipc::{jsonrpc, protocol};
 pub mod modern;
 mod transport;
 

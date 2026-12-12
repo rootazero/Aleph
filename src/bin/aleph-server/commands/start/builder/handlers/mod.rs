@@ -25,7 +25,6 @@ use alephcore::gateway::{
 };
 use alephcore::group_chat::GroupChatExecutor;
 
-
 /// Register a JSON-RPC handler with shared context via Arc.
 ///
 /// Eliminates the repeated clone-into-closure boilerplate.

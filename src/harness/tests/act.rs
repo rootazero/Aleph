@@ -4470,7 +4470,10 @@ async fn parallel_calls_carry_their_scheduled_claim() {
     use crate::tools::concurrency::ConcurrencyClaim;
     assert_eq!(
         scheduled_claims_seen(Some(4)).await,
-        vec![Some(ConcurrencyClaim::Shared), Some(ConcurrencyClaim::Shared)]
+        vec![
+            Some(ConcurrencyClaim::Shared),
+            Some(ConcurrencyClaim::Shared)
+        ]
     );
     assert_eq!(scheduled_claims_seen(None).await, vec![None, None]);
 }

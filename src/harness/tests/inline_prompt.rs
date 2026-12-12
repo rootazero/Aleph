@@ -121,9 +121,9 @@ fn replay_signature_only_requires_responses_origin_and_surviving_tool() {
                 reasoning.len(),
                 usize::from(resolved_tool && signature == Some(encrypted))
             );
-            assert!(blocks.iter().any(
-                |block| matches!(block, ContentBlock::Text { text, .. } if text == "answer")
-            ));
+            assert!(blocks
+                .iter()
+                .any(|block| matches!(block, ContentBlock::Text { text, .. } if text == "answer")));
         }
     }
     let orphan = MessageContent {
@@ -133,8 +133,7 @@ fn replay_signature_only_requires_responses_origin_and_surviving_tool() {
         thinking_signature: Some(encrypted.into()),
     };
     assert!(
-        reconstruct_assistant_blocks(&orphan, &std::collections::HashSet::new(), false)
-            .is_none()
+        reconstruct_assistant_blocks(&orphan, &std::collections::HashSet::new(), false).is_none()
     );
 }
 
@@ -484,8 +483,7 @@ fn drops_orphan_tool_use_blocks_from_replayed_assistant() {
 #[test]
 fn steering_and_reverse_completions_preserve_model_tool_order() {
     use crate::session::tool_execution::{
-        ToolExecutionAttempt, ToolExecutionInputEvidence, ToolExecutionKey,
-        ToolExecutionSettlement,
+        ToolExecutionAttempt, ToolExecutionInputEvidence, ToolExecutionKey, ToolExecutionSettlement,
     };
     let turn = uuid::Uuid::new_v4();
     let attempt_id = uuid::Uuid::new_v4();
