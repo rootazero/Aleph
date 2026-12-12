@@ -396,6 +396,11 @@ pub struct ChannelRegistry {
     )>,
 }
 
+enum LegacyOperation {
+    Lifecycle,
+    Retire,
+}
+
 /// Keep the outgoing entry reserved across adapter I/O and the map commit.
 /// Dropping a failed or cancelled publication must also release its marker.
 struct LegacyRetirement<'a> {
@@ -821,7 +826,9 @@ impl ChannelRegistry {
         let Some(entry) = entry else {
             return Ok(None);
         };
-        let marker = self.begin_legacy_operation(channel_id, &entry).await?;
+        let marker = self
+            .begin_legacy_operation(channel_id, &entry, LegacyOperation::Retire)
+            .await?;
         Ok(Some(LegacyRetirement {
             registry: self,
             entry,
@@ -2356,6 +2363,7 @@ impl ChannelRegistry {
         &self,
         id: &ChannelId,
         entry: &Arc<ChannelRegistrationEntry>,
+        operation: LegacyOperation,
     ) -> ChannelResult<Arc<()>> {
         let _source = self.lifecycle_sync.lock().await;
         // Pin the map through marker acquisition. A retirement may release
@@ -2389,6 +2397,7 @@ impl ChannelRegistry {
         }
         let marker = Arc::new(());
         runtime.operation = Some(marker.clone());
+        runtime.retiring = matches!(operation, LegacyOperation::Retire);
         Ok(marker)
     }
 
@@ -2409,6 +2418,7 @@ impl ChannelRegistry {
             .is_some_and(|active| Arc::ptr_eq(active, marker))
         {
             runtime.operation = None;
+            runtime.retiring = false;
             drop(runtime);
             // Replacement/removal already signalled the new snapshot.
             if !entry.instance_runtime.is_expired() {
@@ -2578,7 +2588,9 @@ impl ChannelRegistry {
                 .map(|(result, _)| result);
             return Self::observe_bound_lifecycle(result).await;
         }
-        let marker = self.begin_legacy_operation(channel_id, entry).await?;
+        let marker = self
+            .begin_legacy_operation(channel_id, entry, LegacyOperation::Lifecycle)
+            .await?;
         let result = self.start_channel_inner(channel_id, entry).await;
         self.finish_legacy_operation(entry, &marker).await;
         result
@@ -2700,7 +2712,9 @@ impl ChannelRegistry {
                 .await;
             return Self::observe_bound_lifecycle(result).await;
         }
-        let marker = self.begin_legacy_operation(channel_id, entry).await?;
+        let marker = self
+            .begin_legacy_operation(channel_id, entry, LegacyOperation::Lifecycle)
+            .await?;
         let result = self.stop_channel_inner(channel_id, entry).await;
         self.finish_legacy_operation(entry, &marker).await;
         result
@@ -4006,7 +4020,9 @@ impl ChannelRegistry {
             return self.start_captured(&capture).await;
         }
         let entry = capture.entry;
-        let marker = self.begin_legacy_operation(channel_id, &entry).await?;
+        let marker = self
+            .begin_legacy_operation(channel_id, &entry, LegacyOperation::Lifecycle)
+            .await?;
         let result = self.restart_channel_inner(channel_id, &entry).await;
         self.finish_legacy_operation(&entry, &marker).await;
         result
