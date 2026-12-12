@@ -13,7 +13,7 @@ from unittest.mock import patch
 from PIL import Image
 
 from provider_authorization import (
-    CheckError, MARKERS, Viewer, check_overlap, correlate_epochs, decode_frame,
+    CheckError, MARKERS, Viewer, check_overlap, correlate_epochs, decode_frame, require_missing_tab,
 )
 
 
@@ -95,6 +95,17 @@ class FrameReaderTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(viewer.binary_count, 1)
         with self.assertRaisesRegex(CheckError, "control-only viewer received binary data"):
             await viewer.ended()
+
+
+class TargetTest(unittest.TestCase):
+    def test_only_a_missing_target_proves_destruction(self):
+        missing = {"success": False, "message": "Switch tab failed: Tab not found: T1"}
+        require_missing_tab(True, missing, "T1")
+        for ok, body in ((False, missing), (True, {**missing, "success": True}),
+                         (True, {**missing, "message": "Permission denied"}),
+                         (True, {**missing, "message": "Tab not found: T11"})):
+            with self.assertRaises(CheckError):
+                require_missing_tab(ok, body, "T1")
 
 
 class EpochTest(unittest.TestCase):
