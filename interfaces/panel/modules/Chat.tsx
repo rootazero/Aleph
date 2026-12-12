@@ -73,6 +73,7 @@ type History = {
   session?: {
     agent_id?: string | null; think_level?: string | null; mode?: string | null; fixed_mode?: string | null;
     default_mode?: string | null; mode_route?: ModeRoute | null; exec_tier?: string | null; project_id?: string | null;
+    last_run?: { run_id?: string | null } | null;
   };
   run_observation?:
     | { status: "snapshot" | "changes"; cursor: string; markers: { phase: string; run_id: string }[] }
@@ -686,7 +687,8 @@ export function Chat(props: {
           if (optionRequest === sessionOptionRead) applyModeAndTier(key, history.session);
         } else if (optionRequest === sessionOptionRead) modeRoute.set(null);
         if (!snapshot.activeRun && liveRevision === revision && !snapshot.unconfirmedRuns.length) {
-          latestRun.set(terminalRun ?? messages.findLast(row => row.run_id)?.run_id ?? null);
+          // A failed text-only turn may leave no message with its run ID.
+          latestRun.set(terminalRun ?? history.session?.last_run?.run_id ?? messages.findLast(row => row.run_id)?.run_id ?? null);
         }
         lastCommittedPrompt.set(committedPrompt);
         if (queueRevision === currentQueueRevision) queuedFollowUps.set(history.pending ?? []);

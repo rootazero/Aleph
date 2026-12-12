@@ -11385,6 +11385,19 @@ test("Chat keeps Auto selected across routing, completion and reset", async () =
   expect(app.shows("Last turn Chat · Routing timed out")).toBe(false);
 });
 
+test("Chat reopens the last Auto decision even if that run produced no assistant message", async () => {
+  const { handlers } = chatGateway({
+    "chat.history": () => ({ session_key: "s-1", messages: [
+      { role: "assistant", content: "Earlier answer", run_id: "r-1" },
+      { role: "user", content: "Try again" },
+    ], session: { mode: "auto", last_run: { run_id: "r-2" },
+      mode_route: { run_id: "r-2", mode: "chat", reason: "timeout" } } }),
+  });
+  const app = await openChat(handlers);
+  await app.waitFor("Earlier answer");
+  await app.waitFor("Last turn Chat · Routing timed out");
+});
+
 test("Chat refreshes inherited Auto and Design preview without pinning an old route", async () => {
   let defaultMode = "work";
   let mode: string | null = null;
