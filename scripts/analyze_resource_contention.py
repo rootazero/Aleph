@@ -26,7 +26,7 @@ def writer_overlap(intervals, acquired, before_release):
 
 def diagnostics(path, mounted):
     text = path.read_text()
-    parse_matrix(path, text, mounted, diagnostic=True)
+    matrix = parse_matrix(path, text, mounted, diagnostic=True)
     cases = set(CASES) - ({'channels'} if mounted else set())
     keys = {(c, i) for c in cases | {'writer'} for i in SAMPLES}
     locks, stages = defaultdict(dict), defaultdict(dict)
@@ -115,6 +115,7 @@ def diagnostics(path, mounted):
                 metrics[f'{case}/stage_{stage}{suffix}'].append(value)
     if any(len(group) != len(SAMPLES) for group in metrics.values()):
         raise ValueError(f'{path}: missing stage')
+    metrics.update((k, v) for k, v in matrix.items() if k.endswith(('/bytes', '/rows')))
     return metrics
 
 
