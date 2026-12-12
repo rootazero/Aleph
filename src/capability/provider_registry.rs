@@ -264,12 +264,11 @@ impl ProviderRegistry {
             pending.insert(descriptor.id.clone(), resource);
         }
         let changed = !retiring.is_empty() || !pending.is_empty();
-        let revision = match state.revision.checked_add(1) {
-            Some(next) if changed => next,
-            None if !pending.is_empty() => return Err("Resource revision exhausted".into()),
-            _ => state.revision,
-        };
-        let bindings = tree
+        let next = state.revision.checked_add(1);
+        if next.is_none() && !pending.is_empty() {
+            return Err("Resource revision exhausted".into());
+        }
+        let (bindings, withdrew) = tree
             .replace_source_bindings_checked(
                 retiring.values().copied(),
                 None,
@@ -284,7 +283,16 @@ impl ProviderRegistry {
                 }),
             )
             .map_err(|error| error.to_string())?;
-        state.revision = revision;
+        let Some(revision) = next else {
+            drop(state);
+            if withdrew {
+                tree.notify_source_bindings_changed();
+            }
+            return Ok(bindings);
+        };
+        if changed {
+            state.revision = revision;
+        }
         let revision = CapabilityRevision(state.revision);
         for id in retiring.into_keys() {
             state.entries.remove(&ProviderKey::global(id));
@@ -616,6 +624,12 @@ mod tests {
     use crate::capability::ownership::{LifetimeScope, OwnerRef};
     use crate::capability::provider::{ProviderLifecycle, ProviderTransport};
 
+    impl ProviderRegistry {
+        pub(crate) fn exhaust_revision_for_test(&self) {
+            self.state.write().unwrap().revision = u64::MAX;
+        }
+    }
+
     #[test]
     fn owned_batch_preflight_and_late_retirement() {
         use crate::gateway::{network_access as network, security::authorization as auth};
@@ -746,16 +760,23 @@ mod tests {
         assert!(tokens
             .iter()
             .all(|token| tree.registration_generation(token).is_some()));
-        registry
-            .replace_owned_resources(&tree, &tokens, vec![], |_| {})
-            .unwrap();
-        assert!(tokens
-            .iter()
-            .all(|token| tree.registration_generation(token).is_none()));
-        events.try_recv().unwrap();
-        registry
-            .replace_owned_resources(&tree, &tokens, vec![], |_| {})
-            .unwrap();
+        for attempt in 0..2 {
+            registry
+                .replace_owned_resources(&tree, &tokens, vec![], |_| {
+                    panic!("republished the final catalog")
+                })
+                .unwrap();
+            assert_eq!(registry.entries().len(), tokens.len());
+            for token in &tokens {
+                assert!(tree.registration_generation(token).is_none());
+                let entry = registry.entry(token.capability()).unwrap();
+                assert_eq!(entry.resource_binding.unwrap().token, *token);
+                assert_eq!(entry.descriptor.revision, CapabilityRevision(u64::MAX));
+            }
+            if attempt == 0 {
+                events.try_recv().unwrap();
+            }
+        }
         assert!(events.is_empty());
         assert_eq!(registry.revision(), u64::MAX);
     }
