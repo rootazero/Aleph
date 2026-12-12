@@ -157,6 +157,19 @@ pub struct SessionListRow {
     /// rather than an empty list that reads as "no calls were lost".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_run: Option<LastRunState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity: Option<SessionActivity>,
+}
+
+/// One viewer-scoped badge. A receipt can only refer to a terminal state.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SessionActivity {
+    Waiting,
+    Running,
+    Queued,
+    Completed { result: OutcomeRef },
+    Failed { result: OutcomeRef },
 }
 
 #[cfg(test)]

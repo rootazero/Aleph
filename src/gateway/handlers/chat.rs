@@ -1007,6 +1007,23 @@ pub async fn handle_history(
         return JsonRpcResponse::success(request.id, result);
     };
 
+    // Pin the result before the page read. A finish racing the page must wait
+    // for the next refresh, even if it already appears in the event log below.
+    let events = crate::session::store::global_session_event_store();
+    let outcome = match (
+        events.as_ref(),
+        crate::gateway::caller_identity::current_session_control_user(),
+    ) {
+        (Some(store), Some(user)) if requested_before.is_none() && params.before.is_none() => store
+            .unread_outcome(&user, &canonical)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(%error, "could not read session outcome");
+                None
+            }),
+        _ => None,
+    };
+
     // ONE call for both answers. This used to be two — a `history_len` and
     // then the window — against a store a live run appends to, so the count
     // and the transcript described two different sessions and the client's
@@ -1113,9 +1130,21 @@ pub async fn handle_history(
             // (criterion #8). A row this build cannot decode is not an
             // absence: the log was opened and refused, and the refusal is
             // named under its own tag, as the list face and the doctor name it.
-            session_snapshot.last_run = match crate::session::store::global_session_event_store() {
+            let mut witnessed = false;
+            session_snapshot.last_run = match events {
                 Some(events_store) => match events_store.load_recovery_events(&session_key).await {
                     Ok(snapshot) => {
+                        witnessed = outcome.as_ref().is_some_and(|value| {
+                            let Ok(seq) = value.result.seq.parse::<u64>() else {
+                                return false;
+                            };
+                            let last_marker = snapshot.events.iter().rev().find(|record| {
+                                matches!(record.event, SessionEvent::RunStarted { .. } | SessionEvent::RunFinished { .. })
+                            });
+                            last_marker.is_some_and(|record| {
+                                record.seq == seq && matches!(&record.event, SessionEvent::RunFinished { run_id, .. } if run_id == &value.result.run_id)
+                            })
+                        });
                         if !page_tool_rows.is_empty() {
                             tool_calls = history_tool_calls(&snapshot, &page_tool_rows);
                         }
@@ -1233,6 +1262,9 @@ pub async fn handle_history(
                     "plan": plan,
                     "session": session_snapshot,
             });
+            if witnessed {
+                result["outcome"] = json!(outcome);
+            }
             if let Some(scrollback) = scrollback {
                 result["scrollback"] = json!(scrollback);
             }

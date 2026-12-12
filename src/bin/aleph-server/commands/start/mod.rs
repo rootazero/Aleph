@@ -2282,12 +2282,15 @@ async fn start_server_body(
         session_store.clone(),
         wakeup_tasks.clone(),
     )?;
+    let clarification_manager = Arc::new(alephcore::clarification::ClarificationManager::new());
     register_session_handlers(
         &mut server,
         &session_store,
         &raw_store,
         &memory_runtime,
         Some(agent_result.run_manager.clone()),
+        exec_approval_manager.clone(),
+        clarification_manager.clone(),
         Some(app_config.clone()),
         args.daemon,
     );
@@ -3625,7 +3628,6 @@ async fn start_server_body(
     //     into `BuiltinToolRegistry` via the cell set up at agent boot, and
     //     shared with the `clarification.*` RPC handlers (the Panel's only way
     //     to answer — its traffic never traverses the inbound router).
-    let clarification_manager = Arc::new(alephcore::clarification::ClarificationManager::new());
     // F-step: trusted A/B scope lifecycle. One `PublicApprovalLedger` is the
     // process-global capability-slot instance (A-step). The `OperatorControl`
     // wraps it and exposes the JSON-RPC surface an operator-tier connection

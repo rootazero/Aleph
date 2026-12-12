@@ -172,6 +172,9 @@ pub enum GatewayEventFrame {
         max_attempts: u32,
         reason: String,
     },
+    SessionReceiptChanged {
+        session_key: String,
+    },
     SessionUpdated {
         session_key: String,
         /// Channel that triggered the update (`metadata["channel_id"]` of the
@@ -822,6 +825,7 @@ impl GatewayEventFrame {
             Self::UncertaintySignal { .. } => "agent.uncertainty",
             Self::ModelResolved { .. } => "agent.model.resolved",
             Self::RunRetrying { .. } => "agent.run.retrying",
+            Self::SessionReceiptChanged { .. } => "session.receipt.changed",
             Self::SessionUpdated { .. } => "session.updated",
             Self::SessionUserMessage { .. } => "session.user.message",
             Self::RunningSetChanged { .. } => "running.set.changed",
@@ -889,6 +893,7 @@ impl GatewayEventFrame {
             Self::UncertaintySignal { .. } => Some("stream.uncertainty_signal"),
             Self::ModelResolved { .. } => Some("stream.model_resolved"),
             Self::RunRetrying { .. } => Some("stream.run_retrying"),
+            Self::SessionReceiptChanged { .. } => Some("stream.session_receipt_changed"),
             Self::SessionUpdated { .. } => Some("stream.session_updated"),
             Self::SessionUserMessage { .. } => Some("stream.session_user_message"),
             Self::RunningSetChanged { .. } => Some("stream.running_set_changed"),

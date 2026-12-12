@@ -43,7 +43,7 @@ fn run_scoped_id(event: &StreamEvent) -> Option<&str> {
         // task rather than folded into this guard by accident.
         StreamEvent::AskUser { .. } => None,
         // An update can name a finished run. Never reopen it.
-        StreamEvent::SessionUpdated { .. } => None,
+        StreamEvent::SessionReceiptChanged { .. } | StreamEvent::SessionUpdated { .. } => None,
         other => {
             let id = other.run_id();
             (!id.is_empty()).then_some(id)
@@ -626,7 +626,9 @@ impl AppState {
             }
 
             // The TUI event loop coalesces mode readbacks separately.
-            StreamEvent::SessionUpdated { .. } => Action::None,
+            StreamEvent::SessionReceiptChanged { .. } | StreamEvent::SessionUpdated { .. } => {
+                Action::None
+            }
 
             // A room peer's message became a transcript row. Session-keyed and
             // run-less by design: the run that produced it is somebody else's,

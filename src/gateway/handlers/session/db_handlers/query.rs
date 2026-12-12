@@ -44,6 +44,22 @@ pub async fn handle_list_db(
     request: JsonRpcRequest,
     manager: Arc<dyn SessionStore>,
 ) -> JsonRpcResponse {
+    list(request, manager, None).await
+}
+
+pub async fn handle_list_with_activity(
+    request: JsonRpcRequest,
+    manager: Arc<dyn SessionStore>,
+    sources: Arc<super::ActivitySources>,
+) -> JsonRpcResponse {
+    list(request, manager, Some(&sources)).await
+}
+
+async fn list(
+    request: JsonRpcRequest,
+    manager: Arc<dyn SessionStore>,
+    sources: Option<&super::ActivitySources>,
+) -> JsonRpcResponse {
     let agent_id = request
         .params
         .as_ref()
@@ -96,6 +112,8 @@ pub async fn handle_list_db(
 
     match manager.list_sessions(filter).await {
         Ok(sessions) => {
+            let activity =
+                super::activity::Activity::snapshot(sources, &sessions, run_markers.as_ref()).await;
             let infos: Vec<SessionListRow> = sessions
                 .into_iter()
                 .filter(|meta| {
@@ -164,6 +182,7 @@ pub async fn handle_list_db(
                     });
 
                     SessionListRow {
+                        activity: activity.for_row(&m.key),
                         key: m.key,
                         agent_id: m.agent_id,
                         session_type: m.session_type,
@@ -649,6 +668,120 @@ mod tests {
             store.get_or_create(&legacy).await.unwrap();
 
             (alice_1, bob_1, legacy)
+        }
+
+        #[tokio::test]
+        async fn activity_receipt_checks_the_viewer_even_for_operators() {
+            use crate::gateway::{
+                caller_identity::{with_local_desktop_owner, with_verified_caller_identity},
+                event_bus::GatewayEventBus,
+                handlers::session::handle_acknowledge_db,
+                security::store::OWNER_USER_ID,
+            };
+            use crate::session::{
+                events::{RunOutcome, SessionEvent},
+                store::{install_test_event_store, SessionEventStore},
+            };
+            let temp = tempfile::tempdir().unwrap();
+            let store = store(&temp);
+            let bus = Arc::new(GatewayEventBus::new());
+            let mut events = bus.subscribe();
+            let key = SessionKey::from_key_string("agent:receipt-viewer-test:main").unwrap();
+            with_scope(
+                Some(ScopeAttribution::personal(OWNER_USER_ID)),
+                store.get_or_create(&key),
+            )
+            .await
+            .unwrap();
+            let log = install_test_event_store();
+            let canonical = key.to_key_string();
+            log.append(
+                &key,
+                1,
+                &SessionEvent::RunStarted {
+                    run_id: "r".into(),
+                    at: 1,
+                    workspace_evidence: None,
+                    project_root: None,
+                    envelope: None,
+                    telecom_provenance: Default::default(),
+                },
+                1,
+            )
+            .await
+            .unwrap();
+            log.append(
+                &key,
+                2,
+                &SessionEvent::RunFinished {
+                    run_id: "r".into(),
+                    at: 2,
+                    outcome: RunOutcome::Completed,
+                },
+                2,
+            )
+            .await
+            .unwrap();
+            let result = log
+                .unread_outcome(OWNER_USER_ID, &canonical)
+                .await
+                .unwrap()
+                .unwrap()
+                .result;
+            let ack = || {
+                let mut req = keyed_request("sessions.acknowledge", &canonical);
+                req.params.as_mut().unwrap()["result"] = json!(result);
+                handle_acknowledge_db(req, store.clone(), bus.clone())
+            };
+            for (role, user, proof) in [
+                ("operator", OWNER_USER_ID, None),
+                ("member", "u-other", Some("u-other")),
+            ] {
+                let reply = with_verified_caller_identity(
+                    Some(role.into()),
+                    Some(user.into()),
+                    false,
+                    None,
+                    proof.map(str::to_owned),
+                    ack(),
+                )
+                .await;
+                assert_eq!(reply.error.unwrap().code, RESOURCE_NOT_FOUND);
+            }
+            assert!(events.try_recv().is_err());
+            let desktop = with_verified_caller_identity(
+                Some("operator".into()),
+                Some(OWNER_USER_ID.into()),
+                false,
+                None,
+                None,
+                with_local_desktop_owner(ack()),
+            )
+            .await;
+            assert_eq!(desktop.result.unwrap()["changed"], true);
+            assert!(events
+                .try_recv()
+                .unwrap()
+                .contains("stream.session_receipt_changed"));
+            let paired = with_verified_caller_identity(
+                Some("operator".into()),
+                Some(OWNER_USER_ID.into()),
+                false,
+                None,
+                Some(OWNER_USER_ID.into()),
+                ack(),
+            )
+            .await;
+            assert_eq!(paired.result.unwrap()["changed"], false);
+            assert!(events.try_recv().is_err());
+            assert_eq!(
+                log.unread_outcome("u-other", &canonical)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .result,
+                result
+            );
         }
 
         /// spec §9-1 shape: alice creates 2, bob creates 1, one legacy row.
