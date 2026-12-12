@@ -80,6 +80,18 @@ fn describe_mounted(
                 schema: crate::sandbox::provider::status_schema().clone(),
             });
         }
+        use crate::gateway::{network_access, security::authorization};
+        for (id, schema) in [
+            (network_access::capability_id(), network_access::schema()),
+            (authorization::capability_id(), authorization::schema()),
+        ] {
+            if let Some(descriptor) = facade.describe_owned_resource(id, &scope) {
+                descriptions.push(CapabilityDescription {
+                    descriptor: wire_descriptor(&descriptor),
+                    schema: schema.clone(),
+                });
+            }
+        }
         if let Some(descriptor) = facade.describe_channel_service(&scope) {
             descriptions.push(CapabilityDescription {
                 descriptor: wire_descriptor(&descriptor),

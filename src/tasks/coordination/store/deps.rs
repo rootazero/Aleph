@@ -47,7 +47,7 @@ pub(super) async fn get_newly_unblocked(
     let mut stmt = conn
         .prepare_cached(
             r#"
-            SELECT t.id, t.team_id, t.subject, t.description, t.status, t.owner, t.priority, t.result, t.metadata, t.created_at, t.started_at, t.completed_at, t.locked_by, t.locked_at,
+            SELECT t.id, t.team_id, t.subject, t.description, t.status, t.owner, t.priority, t.result, t.metadata, t.created_at, t.started_at, t.completed_at, t.locked_by, t.locked_at, t.claim_id,
               (SELECT COUNT(*) FROM coord_task_dependencies d2
                  JOIN coord_tasks dep ON dep.id = d2.depends_on
                  WHERE d2.task_id = t.id AND dep.status NOT IN ('completed', 'skipped')) AS unresolved,
@@ -65,8 +65,8 @@ pub(super) async fn get_newly_unblocked(
     let rows = stmt
         .query_map(params![settled_id], |row| {
             let task = read_task_row(row)?;
-            let unresolved: i64 = row.get(14)?;
-            let dead: i64 = row.get(15)?;
+            let unresolved: i64 = row.get("unresolved")?;
+            let dead: i64 = row.get("dead")?;
             Ok((task, unresolved, dead))
         })
         .map_err(db_err)?;

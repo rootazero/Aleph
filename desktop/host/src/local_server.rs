@@ -112,7 +112,7 @@ impl BundledServer {
             BundledMode::Http => None,
             #[cfg(any(unix, windows))]
             BundledMode::DesktopIpc => {
-                command.args(["--desktop-ipc-auto", "--desktop-ipc-only"]);
+                command.args(["--desktop-ipc-auto", "--desktop-local"]);
                 Some(tempfile::tempfile().map_err(|error| {
                     format!("could not capture Aleph startup diagnostics: {error}")
                 })?)

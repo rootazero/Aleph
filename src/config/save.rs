@@ -240,6 +240,9 @@ fn merge_sections(
 
         if navigated {
             if let toml::Value::Table(ref mut t) = target {
+                if section == "gateway" {
+                    preserve_gateway_startup_keys(&mut value, t.get(leaf_key));
+                }
                 if section == "security" {
                     if let Some(existing_sec) = t.get("security").and_then(|s| s.as_table()) {
                         if let Some(ssrf) = existing_sec.get("ssrf").cloned() {
@@ -293,6 +296,19 @@ fn preserve_offline_stt(current: &mut toml::Value, existing: Option<&toml::Value
     }
 }
 
+fn preserve_gateway_startup_keys(current: &mut toml::Value, existing: Option<&toml::Value>) {
+    if let (Some(current), Some(existing)) = (
+        current.as_table_mut(),
+        existing.and_then(toml::Value::as_table),
+    ) {
+        for (key, value) in existing {
+            if key != "network_enabled" {
+                current.entry(key.clone()).or_insert_with(|| value.clone());
+            }
+        }
+    }
+}
+
 fn preserve_external_sections(current: &mut toml::Value, existing: &toml::Value) {
     let (toml::Value::Table(current), toml::Value::Table(existing)) = (current, existing) else {
         return;
@@ -301,6 +317,9 @@ fn preserve_external_sections(current: &mut toml::Value, existing: &toml::Value)
         if !current.contains_key(key) {
             current.insert(key.clone(), value.clone());
         }
+    }
+    if let Some(gateway) = current.get_mut("gateway") {
+        preserve_gateway_startup_keys(gateway, existing.get("gateway"));
     }
     if let (
         Some(toml::Value::Table(current_security)),

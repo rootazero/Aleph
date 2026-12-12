@@ -8,12 +8,12 @@
 //! wrappers (verified by cargo check) — exercising them through the gateway
 //! requires standing up the full server, which is out of scope here.
 
+use alephcore::gateway::event_bus::GatewayEventBus;
 use alephcore::tasks::coordination::store::SqliteCoordTaskStore;
 use alephcore::tasks::coordination::{
     CoordTaskFilter, CoordTaskStatus, CoordTaskStore, CoordTaskUpdate, NewCoordTask, Priority,
-    TaskRunStatus,
+    ScheduledClaim, TaskRunStatus,
 };
-use alephcore::gateway::event_bus::GatewayEventBus;
 use rusqlite::Connection;
 use std::sync::Arc;
 
@@ -188,14 +188,13 @@ async fn cancel_and_fail_transitions_emit_distinct_topics() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn run_history_records_each_attempt_with_outcome_and_summary() {
+async fn scheduled_claim_creates_an_attempt_in_run_history() {
     let store = fresh_store().await;
-
     let task = store
         .create_task(NewCoordTask {
             team_id: Some("hist".into()),
             subject: "trace runs".into(),
-            description: "".into(),
+            description: String::new(),
             owner: Some("agent-a".into()),
             priority: Priority::Normal,
             blocked_by: vec![],
@@ -203,80 +202,38 @@ async fn run_history_records_each_attempt_with_outcome_and_summary() {
         })
         .await
         .unwrap();
+    assert!(store.list_task_runs(&task.id).await.unwrap().is_empty());
 
-    // Attempt 1: failed
-    let r1 = store
-        .start_task_run(&task.id, "agent-a")
-        .await
-        .expect("start run 1");
-    assert!(!r1.is_empty(), "run id must be non-empty for real store");
-    store
-        .finish_task_run(
-            &r1,
-            TaskRunStatus::Failed,
-            None,
-            Some("backend timeout".into()),
+    let reassigned = store
+        .update_task(
+            &task.id,
+            CoordTaskUpdate {
+                owner: Some("agent-b".into()),
+                ..Default::default()
+            },
         )
         .await
         .unwrap();
-
-    // Attempt 2: timeout (different agent reassigned)
-    let r2 = store.start_task_run(&task.id, "agent-b").await.unwrap();
-    store
-        .finish_task_run(&r2, TaskRunStatus::Timeout, None, Some("slow tool".into()))
+    assert!(store
+        .claim_scheduled_task(&task, ScheduledClaim::Run)
         .await
-        .unwrap();
-
-    // Attempt 3: success
-    let r3 = store.start_task_run(&task.id, "agent-b").await.unwrap();
-    store
-        .finish_task_run(
-            &r3,
-            TaskRunStatus::Completed,
-            Some("delivered the report".into()),
-            None,
-        )
+        .unwrap()
+        .is_none());
+    assert!(store.list_task_runs(&task.id).await.unwrap().is_empty());
+    let claimed = store
+        .claim_scheduled_task(&reassigned, ScheduledClaim::Run)
         .await
+        .unwrap()
         .unwrap();
+    assert_eq!(claimed.status, CoordTaskStatus::InProgress);
 
     let runs = store.list_task_runs(&task.id).await.unwrap();
-    assert_eq!(runs.len(), 3, "expected 3 attempts");
-    assert_eq!(runs[0].status, TaskRunStatus::Failed);
-    assert_eq!(runs[0].error.as_deref(), Some("backend timeout"));
-    assert!(runs[0].ended_at.is_some());
-    assert_eq!(runs[1].status, TaskRunStatus::Timeout);
-    assert_eq!(runs[1].agent_id, "agent-b");
-    assert_eq!(runs[2].status, TaskRunStatus::Completed);
-    assert_eq!(runs[2].summary.as_deref(), Some("delivered the report"));
-
-    // Sanity: a fresh task returns empty without panicking.
-    let other = store
-        .create_task(NewCoordTask {
-            team_id: Some("hist".into()),
-            subject: "no runs".into(),
-            description: "".into(),
-            owner: None,
-            priority: Priority::Normal,
-            blocked_by: vec![],
-            metadata: serde_json::json!({}),
-        })
-        .await
-        .unwrap();
-    let empty = store.list_task_runs(&other.id).await.unwrap();
-    assert!(empty.is_empty());
-}
-
-#[tokio::test]
-async fn finish_task_run_with_empty_id_is_noop_for_optional_callers() {
-    let store = fresh_store().await;
-    // start_task_run can fail (no FK target), but the default-trait path uses
-    // an empty id. finish_task_run must accept it gracefully so dispatcher
-    // callers can write `let id = ...unwrap_or_default(); ...finish(&id, ...)`
-    // without branching.
-    store
-        .finish_task_run("", TaskRunStatus::Failed, None, Some("oops".into()))
-        .await
-        .expect("empty run id should be a no-op");
+    assert_eq!(runs.len(), 1);
+    let run = &runs[0];
+    assert!(!run.id.is_empty());
+    assert_eq!(run.agent_id, "agent-b");
+    assert_eq!(run.status, TaskRunStatus::Running);
+    assert!(run.ended_at.is_none());
 }
 
 // ---------------------------------------------------------------------------

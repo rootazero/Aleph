@@ -30,7 +30,9 @@ use std::net::IpAddr;
 use serde_json::json;
 
 use crate::gateway::protocol::{JsonRpcRequest, JsonRpcResponse, INTERNAL_ERROR, INVALID_PARAMS};
+#[cfg(test)]
 use crate::gateway::security::DeviceTokenManager;
+use crate::gateway::security::GatewayAuthorization;
 use crate::sync_primitives::Arc;
 
 /// Upper bound on advertised pairing URLs. A multi-homed host (docker bridges,
@@ -41,7 +43,7 @@ const MAX_PAIRING_URLS: usize = 8;
 /// Context required by the ticket handler.
 #[derive(Clone)]
 pub struct TicketHandlerContext {
-    pub device_token_mgr: Arc<DeviceTokenManager>,
+    pub authorization: GatewayAuthorization,
     /// `[gateway] host` — the bind address, which decides whether *any* LAN
     /// address is reachable at all.
     pub bind_host: String,
@@ -187,7 +189,14 @@ pub async fn handle_ticket_create(
     // them mints, prints a URL, pairs the phone, and then refuses every frame
     // with nothing on either end explaining why.
     if let Some(ref uid) = user_id {
-        match ctx.device_token_mgr.store().get_user(uid) {
+        let Some(store) = &ctx.authorization.store else {
+            return JsonRpcResponse::error(
+                request.id,
+                INTERNAL_ERROR,
+                "Gateway security store unavailable",
+            );
+        };
+        match store.get_user(uid) {
             Ok(Some(u)) if u.status == crate::gateway::security::store::UserStatus::Active => {}
             Ok(Some(_)) => {
                 return JsonRpcResponse::error(
@@ -227,13 +236,10 @@ pub async fn handle_ticket_create(
 
     // Opportunistic hygiene — clear expired tickets / tokens on this chokepoint
     // so there is no dedicated prune daemon. Best-effort, never fails the call.
-    if let Err(e) = ctx.device_token_mgr.prune_now() {
-        tracing::debug!("ticket.create: prune failed: {e}");
-    }
-
+    ctx.authorization.prune_pairing_credentials();
     match ctx
-        .device_token_mgr
-        .create_bootstrap_ticket(ttl_ms, user_id.as_deref())
+        .authorization
+        .issue_pairing_ticket(ttl_ms, user_id.as_deref())
     {
         Ok(ticket) => {
             // Authority-change audit (round-5 ⑦): a bootstrap ticket IS an
@@ -303,16 +309,9 @@ pub async fn handle_ticket_create(
 /// gap; [`handle_ticket_revoke`] is the cancellation half.
 pub async fn handle_ticket_list(
     request: JsonRpcRequest,
-    device_token_mgr: Arc<DeviceTokenManager>,
+    authorization: GatewayAuthorization,
 ) -> JsonRpcResponse {
-    // Opportunistic hygiene, same as the other ticket chokepoints — an expired
-    // row would be filtered out of the listing anyway, but pruning here keeps
-    // the table from being the one place nothing ever cleans.
-    if let Err(e) = device_token_mgr.prune_now() {
-        tracing::debug!("ticket.list: prune failed: {e}");
-    }
-
-    match device_token_mgr.store().list_bootstrap_tickets() {
+    match authorization.list_pairing_tickets() {
         Ok(tickets) => match serde_json::to_value(&tickets) {
             Ok(rows) => JsonRpcResponse::success(request.id, json!({ "tickets": rows })),
             Err(e) => JsonRpcResponse::error(
@@ -349,7 +348,7 @@ pub async fn handle_ticket_list(
 /// about whether an operator cut them off.
 pub async fn handle_ticket_revoke(
     request: JsonRpcRequest,
-    device_token_mgr: Arc<DeviceTokenManager>,
+    authorization: GatewayAuthorization,
 ) -> JsonRpcResponse {
     let ticket_id = request
         .params
@@ -367,7 +366,7 @@ pub async fn handle_ticket_revoke(
         );
     };
 
-    match device_token_mgr.store().revoke_bootstrap_ticket(ticket_id) {
+    match authorization.revoke_pairing_ticket(ticket_id) {
         Ok(revoked) => {
             // Authority change, on the transition only: minting a ticket has
             // been audited since round-5 and its inverse was not. `ticket_id`
@@ -504,7 +503,7 @@ mod tests {
     async fn invalid_user_binding_never_mints_an_unbound_ticket() {
         let manager = mgr();
         let ctx = Arc::new(TicketHandlerContext {
-            device_token_mgr: manager.clone(),
+            authorization: GatewayAuthorization::from_device_manager(manager.clone()),
             bind_host: "127.0.0.1".into(),
             port: 3033,
             tls_enabled: false,
@@ -530,9 +529,7 @@ mod tests {
     #[tokio::test]
     async fn ticket_create_returns_a_ticket_and_url_list() {
         let ctx = Arc::new(TicketHandlerContext {
-            device_token_mgr: Arc::new(DeviceTokenManager::new(Arc::new(
-                crate::gateway::security::SecurityStore::in_memory().unwrap(),
-            ))),
+            authorization: GatewayAuthorization::from_device_manager(mgr()),
             // Loopback bind ⇒ no advertised URLs, but the ticket still mints.
             bind_host: "127.0.0.1".to_string(),
             port: 3033,
@@ -561,7 +558,7 @@ mod tests {
 
         let resp = handle_ticket_list(
             JsonRpcRequest::with_id("gateway.ticket.list", None, json!(1)),
-            mgr,
+            GatewayAuthorization::from_device_manager(mgr),
         )
         .await;
         assert!(resp.is_success(), "{resp:?}");
@@ -595,7 +592,7 @@ mod tests {
 
         let listed = handle_ticket_list(
             JsonRpcRequest::with_id("gateway.ticket.list", None, json!(1)),
-            mgr.clone(),
+            GatewayAuthorization::from_device_manager(mgr.clone()),
         )
         .await;
         let rows = listed.result.unwrap();
@@ -610,7 +607,7 @@ mod tests {
                 Some(json!({ "ticket_id": ticket_id })),
                 json!(2),
             ),
-            mgr.clone(),
+            GatewayAuthorization::from_device_manager(mgr.clone()),
         )
         .await;
         assert!(resp.is_success(), "{resp:?}");
@@ -634,7 +631,7 @@ mod tests {
         );
         assert!(handle_ticket_list(
             JsonRpcRequest::with_id("gateway.ticket.list", None, json!(3)),
-            mgr,
+            GatewayAuthorization::from_device_manager(mgr),
         )
         .await
         .result
@@ -656,7 +653,7 @@ mod tests {
                 Some(json!({ "ticket_id": "bt-nobody" })),
                 json!(1),
             ),
-            mgr,
+            GatewayAuthorization::from_device_manager(mgr),
         )
         .await;
         assert!(resp.is_success(), "{resp:?}");
@@ -668,7 +665,7 @@ mod tests {
         let mgr = mgr();
         let resp = handle_ticket_revoke(
             JsonRpcRequest::with_id("gateway.ticket.revoke", Some(json!({})), json!(1)),
-            mgr,
+            GatewayAuthorization::from_device_manager(mgr),
         )
         .await;
         assert!(

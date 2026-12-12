@@ -34,7 +34,8 @@ use crate::sync_primitives::Arc;
 use crate::tasks::coordination::retry::is_retry_eligible;
 use crate::tasks::coordination::timeout::effective_timeout_secs;
 use crate::tasks::coordination::{
-    CoordTask, CoordTaskFilter, CoordTaskStatus, CoordTaskUpdate, ScheduledClaim,
+    ClaimedTask, CoordTask, CoordTaskFilter, CoordTaskStatus, CoordTaskUpdate, ScheduledClaim,
+    ScheduledRunOutcome, SettlementDisposition,
 };
 use crate::teams::artifacts::{ArtifactType, NewArtifact, TaskStatus};
 use crate::teams::context::InboxContextProvider;
@@ -128,7 +129,13 @@ impl TeamDispatcher {
             .filter(|t| is_retry_eligible(&t.metadata, now))
             .collect();
 
-        let running_snapshot: HashMap<String, String> = self.running.lock().await.clone();
+        let running_snapshot: HashMap<String, String> = self
+            .running
+            .lock()
+            .await
+            .iter()
+            .map(|(id, (owner, _))| (id.clone(), owner.clone()))
+            .collect();
         let selected = select_schedulable(
             &eligible,
             &running_snapshot,
@@ -201,44 +208,27 @@ impl TeamDispatcher {
                 }
             };
 
+            let claim_id = task.claim_id().clone();
             self.running
                 .lock()
                 .await
-                .insert(task.id.clone(), owner.clone());
-            let task_id_for_log = task.id.clone();
+                .insert(task.id.clone(), (owner.clone(), claim_id.clone()));
+            let task_id = task.id.clone();
             let dispatcher = Arc::clone(self);
-            // Catch panics inside run_task so a poisoned worker (e.g. an
-            // unwrap deep in execute_acp_member_task) cannot silently kill
-            // the spawned task without trace. The permit is moved into the
-            // closure so it drops on whichever exit path runs (panic or
-            // normal completion). Without this, a panicking adapter leaves
-            // a phantom running-map entry that only clears at the zombie
-            // sweep (TEAMS-003, high) — the user sees a task that "never
-            // completed" but the dispatcher loop keeps running.
-            // Spawned under the task's resolved authority: a bare spawn loses
-            // every task-local, and the member run then executed as an
-            // unscoped operator (N1).
-            let cleanup_dispatcher = Arc::clone(&dispatcher);
             launch.spawn(async move {
-                if let Err(panic_payload) = AssertUnwindSafe(async {
-                    dispatcher
-                        .run_task(task, owner, dispatch_target, permit)
-                        .await
-                })
-                .catch_unwind()
-                .await
-                {
-                    tracing::error!(
-                        task_id = %task_id_for_log,
-                        panic = ?panic_payload,
-                        "dispatcher run_task panicked; clearing running registration"
-                    );
-                    cleanup_dispatcher
-                        .running
-                        .lock()
-                        .await
-                        .remove(&task_id_for_log);
+                let result =
+                    AssertUnwindSafe(dispatcher.run_task(task, owner, dispatch_target, permit))
+                        .catch_unwind()
+                        .await;
+                if let Err(panic) = result {
+                    tracing::error!(%task_id, ?panic, "dispatcher run_task panicked");
                 }
+                let mut running = dispatcher.running.lock().await;
+                if running.get(&task_id).is_some_and(|(_, id)| id == &claim_id) {
+                    running.remove(&task_id);
+                }
+                drop(running);
+                dispatcher.signal();
             });
         }
     }
@@ -298,9 +288,9 @@ impl TeamDispatcher {
     }
 
     /// Run one claimed task end-to-end, then signal the next tick.
-    pub(crate) async fn run_task(
-        self: Arc<Self>,
-        task: CoordTask,
+    async fn run_task(
+        &self,
+        task: ClaimedTask,
         owner: String,
         target: MemberDispatchTarget,
         _permit: OwnedSemaphorePermit,
@@ -321,18 +311,6 @@ impl TeamDispatcher {
             &task,
         )
         .await;
-
-        // Start a per-attempt run record so the drawer can show this
-        // execution alongside any prior retries. Failure to record is
-        // non-fatal — the task itself still runs and finalises normally.
-        let run_id = self
-            .coord_store
-            .start_task_run(&task_id, &owner)
-            .await
-            .unwrap_or_else(|e| {
-                tracing::warn!(task_id = %task_id, error = %e, "dispatcher: start_task_run failed; run history will be incomplete");
-                String::new()
-            });
 
         // ACP members never get a per-task worktree — the external CLI
         // process owns its own cwd. Only in-process agents benefit from
@@ -385,7 +363,7 @@ impl TeamDispatcher {
             &team_id,
             &task_id,
             input,
-            uuid::Uuid::new_v4().to_string(),
+            task.claim_id().as_str().to_owned(),
             timeout_secs,
             isolate.then_some(self.projects.as_ref()),
             model_override,
@@ -393,221 +371,92 @@ impl TeamDispatcher {
         )
         .await;
 
-        // Capture run outcome BEFORE we mutate the outer task — this row
-        // survives any future retries and is the source of truth for the
-        // attempt-by-attempt UI.
-        let run_status = outcome.status.run_status();
-        let (run_summary, run_error) = match &outcome.status {
-            MemberRunStatus::Completed => (outcome.reply.clone(), None),
-            // A failed or timed-out attempt still carries whatever the member
-            // produced before it stopped, and the NEXT attempt's recovery
-            // section instructs it verbatim to resume rather than restart —
-            // an instruction that was previously issued alongside nothing but
-            // "timeout: Timed out after N seconds". Both columns are written:
-            // the error says it did not finish, the summary says how far it
-            // got. `task.result` is still only written on Completed, so a
-            // partial can never be mistaken for a deliverable.
-            MemberRunStatus::Failed | MemberRunStatus::Timeout => {
-                (outcome.reply.clone(), outcome.error.clone())
-            }
-            // Attempts that never started have nothing of their own to report.
-            MemberRunStatus::Busy | MemberRunStatus::Cancelled => (None, outcome.error.clone()),
-        };
-        if let Err(e) = self
-            .coord_store
-            .finish_task_run(&run_id, run_status, run_summary, run_error)
-            .await
-        {
-            tracing::warn!(task_id = %task_id, run_id = %run_id, error = %e, "dispatcher: finish_task_run failed");
-        }
-
-        // Finalize fence: `task` is the snapshot claimed at dispatch time, so
-        // anything that changed the row while the member ran (a cancel, an
-        // operator hard-retry back to Pending, or — after a stale-lock release
-        // on a long run — a whole successor claim) would otherwise be silently
-        // overwritten here. The attempt itself is already recorded in
-        // coord_task_runs above; [`select::finalize_disposition`] decides
-        // whether the terminal write (and whose lock/running entry) is still
-        // ours. Re-fetch failures degrade to `Proceed` (P7 — the pre-fence
-        // behaviour).
-        let latest_run_id: Option<String> = if run_id.is_empty() {
-            None
-        } else {
-            match self.coord_store.list_task_runs(&task_id).await {
-                Ok(runs) => runs.last().map(|r| r.id.clone()),
-                Err(e) => {
-                    tracing::warn!(task_id = %task_id, error = %e, "dispatcher: run-history re-read failed; finalize fence degraded");
-                    None
-                }
-            }
-        };
-        let current_status = match self.coord_store.get_task(&task_id).await {
-            Ok(Some(t)) => Some(t.status),
-            Ok(None) => None,
-            Err(e) => {
-                tracing::warn!(task_id = %task_id, error = %e, "dispatcher: task re-fetch failed; finalize fence degraded");
-                None
-            }
-        };
-        let disposition =
-            select::finalize_disposition(&run_id, latest_run_id.as_deref(), current_status);
-        match &disposition {
-            select::RunFinalize::Proceed => {}
-            select::RunFinalize::KeepForeignState(s) => {
-                tracing::info!(task_id = %task_id, status = %s, "dispatcher: task left in_progress mid-flight; keeping the newer state");
-            }
-            select::RunFinalize::Superseded => {
-                tracing::warn!(task_id = %task_id, run_id = %run_id, "dispatcher: run superseded by a newer claim; leaving task/lock/tracking to the successor");
-            }
-        }
-
-        match outcome.status {
-            _ if disposition != select::RunFinalize::Proceed => {}
+        let status = outcome.status.run_status();
+        let summary = outcome.reply.clone();
+        let error = outcome.error.clone();
+        let (update, backoff, artifact) = match outcome.status {
             MemberRunStatus::Completed => {
+                use super::output_contract::SchemaOutcome;
                 let reply = outcome.reply.unwrap_or_default();
-                // A workflow step that pinned a `schema` (under
-                // WORKFLOW_SCHEMA_KEY) is asked — via the `## Output Contract`
-                // section in the handoff prompt — to return a single JSON
-                // document matching that schema. The handoff only ASKS (no
-                // structured-output channel on RunRequest); the dispatcher's
-                // job is to catch a member that ignored the request and turn
-                // the failure into the same `Failed` + retry hint every other
-                // failure mode uses. Steps with no schema, or a schema that
-                // `materialize` could not compile, fall through to the
-                // legacy byte-identical Completed path.
-                let schema_outcome = super::output_contract::validate_step_output(&task, &reply);
-                // Review-gated tasks park in WaitingReview for the lead to
-                // resolve via workflow_step_review; dependents stay blocked
-                // until the verdict. Schema failures skip that detour: the
-                // schema is the step's own definition of done, not a
-                // judgement the lead should be asked to make — the retry
-                // path is the right response.
-                let (final_status, final_result) = match schema_outcome {
-                    super::output_contract::SchemaOutcome::NoSchema
-                    | super::output_contract::SchemaOutcome::Pass
-                    | super::output_contract::SchemaOutcome::Valid { .. } => {
-                        (select::completion_status(&task), reply.clone())
+                let (status, result) = match super::output_contract::validate_step_output(
+                    &task, &reply,
+                ) {
+                    SchemaOutcome::NoSchema | SchemaOutcome::Pass | SchemaOutcome::Valid { .. } => {
+                        (select::completion_status(&task), reply)
                     }
-                    super::output_contract::SchemaOutcome::InvalidJson { reason }
-                    | super::output_contract::SchemaOutcome::SchemaMismatch { reason } => {
-                        let hint = format!("output does not match schema: {reason}");
-                        tracing::warn!(
-                            task_id = %task_id,
-                            reason = %reason,
-                            "dispatcher: workflow step output violates pinned schema; failing step with retry hint",
-                        );
-                        (CoordTaskStatus::Failed, hint)
+                    SchemaOutcome::InvalidJson { reason }
+                    | SchemaOutcome::SchemaMismatch { reason } => {
+                        tracing::warn!(%task_id, %reason, "dispatcher: workflow step output violates pinned schema");
+                        (
+                            CoordTaskStatus::Failed,
+                            format!("output does not match schema: {reason}"),
+                        )
                     }
                 };
-                if let Err(e) = self
-                    .coord_store
-                    .update_task(
-                        &task_id,
-                        CoordTaskUpdate {
-                            status: Some(final_status),
-                            result: Some(final_result.clone()),
-                            ..Default::default()
-                        },
-                    )
-                    .await
-                {
-                    tracing::warn!(task_id = %task_id, error = %e, "dispatcher: failed to persist task completion state; skipping artifact persistence");
+                let update = CoordTaskUpdate {
+                    status: Some(status),
+                    result: Some(result.clone()),
+                    ..Default::default()
+                };
+                (update, 0, Some(result))
+            }
+            MemberRunStatus::Cancelled => (
+                CoordTaskUpdate {
+                    status: Some(CoordTaskStatus::Cancelled),
+                    result: Some(format!(
+                        "cancelled: {}",
+                        error.as_deref().unwrap_or("run cancelled")
+                    )),
+                    ..Default::default()
+                },
+                0,
+                None,
+            ),
+            MemberRunStatus::Busy | MemberRunStatus::Failed | MemberRunStatus::Timeout => {
+                let default_error = if outcome.status == MemberRunStatus::Busy {
+                    "agent busy"
                 } else {
-                    // The work product exists regardless of the verdict, so
-                    // the artifact persists on both paths — reviewers read it.
-                    // Schema failures still get an artifact (the raw reply)
-                    // so the reviewer / retry context shows what the member
-                    // actually produced.
-                    self.persist_artifact(&task_id, &owner, &task.subject, &final_result)
+                    "unknown error"
+                };
+                let (update, backoff) = self
+                    .failed_run_update(&task, status, error.as_deref().unwrap_or(default_error))
+                    .await;
+                (update, backoff, None)
+            }
+        };
+        let settled = self
+            .coord_store
+            .settle_scheduled_run(
+                &task,
+                ScheduledRunOutcome {
+                    status,
+                    summary,
+                    error,
+                    update,
+                },
+            )
+            .await;
+        match settled {
+            Ok(SettlementDisposition::Stale) => {
+                tracing::info!(%task_id, "dispatcher: attempt is no longer current")
+            }
+            Err(error) => tracing::warn!(%task_id, %error, "dispatcher: failed to settle attempt"),
+            Ok(SettlementDisposition::Applied) => {
+                if let Some(result) = artifact {
+                    self.persist_artifact(&task_id, &owner, &task.subject, &result)
                         .await;
-                    // AlephEvent::TeamTaskCompleted (or TeamTaskUpdated with
-                    // status "waiting_review") broadcast happens inside
-                    // CoordTaskStore::emit_task_topic — the panel-driven
-                    // completion path gets the same downstream wiring without
-                    // any caller-side fan-out.
-                    if final_status == CoordTaskStatus::WaitingReview {
-                        tracing::info!(task_id = %task_id, "dispatcher: task awaiting lead review");
-                    } else if final_status == CoordTaskStatus::Failed {
-                        tracing::warn!(task_id = %task_id, "dispatcher: workflow step failed (output contract violation); retry path will pick it up");
-                    } else {
-                        tracing::info!(task_id = %task_id, "dispatcher: task completed");
-                    }
                 }
-            }
-            // Same re-dispatch path as a failure — `fail_or_retry` stamps the
-            // backoff and resets the task to `Pending` — but the run row it
-            // counts was written as `Abandoned` above, so the budget is
-            // untouched. Without that split a team whose members simply collide
-            // burns its whole retry ceiling on attempts that never started.
-            MemberRunStatus::Busy => {
-                let err = outcome.error.unwrap_or_else(|| "agent busy".to_string());
-                self.fail_or_retry(&task, &err).await;
-                tracing::info!(task_id = %task_id, "dispatcher: target agent busy; attempt deferred without spending retry budget");
-            }
-            // U2 — a run the cancel sweep stopped. DO NOT route through `fail_or_retry`:
-            // that path resets the task to `Pending` with a backoff stamp, which
-            // would silently undo the operator's cancel. A cancellation is a
-            // terminal verdict; the task stays `Cancelled` and we just release
-            // the lock so the row stops being claimed. See DISPATCHER-13.
-            MemberRunStatus::Cancelled => {
-                let err = outcome.error.unwrap_or_else(|| "run cancelled".to_string());
-                if let Err(e) = self
-                    .coord_store
-                    .update_task(
-                        &task_id,
-                        crate::tasks::coordination::CoordTaskUpdate {
-                            status: Some(crate::tasks::coordination::CoordTaskStatus::Cancelled),
-                            result: Some(format!("cancelled: {err}")),
-                            ..Default::default()
-                        },
-                    )
-                    .await
-                {
-                    tracing::warn!(
-                        task_id = %task_id,
-                        error = %e,
-                        "dispatcher: failed to mark cancelled run terminal; \
-                         lock may now leak until the TTL janitor sweeps",
-                    );
+                if backoff > 0 {
+                    let signal = Arc::clone(&self.signal);
+                    tokio::spawn(async move {
+                        tokio::time::sleep(std::time::Duration::from_secs(backoff)).await;
+                        signal.notify_one();
+                    });
                 }
-                if let Err(e) = self.coord_store.release_lock(&task_id, &owner).await {
-                    // Fail loud: a stuck lock blocks re-dispatch silently. The
-                    // lock TTL janitor at dispatch_once step 1 is the safety
-                    // net, not a substitute.
-                    tracing::warn!(
-                        task_id = %task_id,
-                        error = %e,
-                        "dispatcher: lock release failed after cancel; \
-                         TTL janitor will recover",
-                    );
-                }
-                tracing::info!(task_id = %task_id, "dispatcher: member run cancelled; task left in Cancelled (terminal, sticky)");
-            }
-            MemberRunStatus::Failed | MemberRunStatus::Timeout => {
-                let err = outcome.error.unwrap_or_else(|| "unknown error".to_string());
-                // Bounded automatic retry: a transient attempt failure is
-                // re-dispatched (resuming with recovery context) until the
-                // task's retry ceiling is hit, then it becomes FailedFinal.
-                self.fail_or_retry(&task, &err).await;
-                tracing::warn!(task_id = %task_id, error = %err, "dispatcher: task attempt failed");
             }
         }
-
-        // Teardown — but only of what is still OURS. A superseding claim owns
-        // the lock (same owner string would match!) and the running-map entry
-        // (same task-id key); releasing/evicting them here would let a third
-        // claim start while the successor still runs.
-        if disposition != select::RunFinalize::Superseded {
-            if let Err(e) = self.coord_store.release_lock(&task_id, &owner).await {
-                tracing::warn!(task_id = %task_id, error = %e, "dispatcher: release_lock failed at run_task teardown");
-            }
-            self.running.lock().await.remove(&task_id);
-        }
-        // Wake the loop so newly-unblocked dependents are picked up immediately.
-        self.signal();
     }
 
-    /// Persist the task result as a report artifact (best-effort).
     async fn persist_artifact(&self, task_id: &str, agent_id: &str, subject: &str, content: &str) {
         let Some(store) = &self.artifact_store else {
             return;

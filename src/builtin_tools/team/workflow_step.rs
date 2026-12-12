@@ -18,13 +18,14 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tracing::debug;
 
-use crate::tasks::coordination::acceptance::read_acceptance_criteria;
-use crate::tasks::coordination::{
-    CoordTaskStatus, CoordTaskStore, CoordTaskUpdate, ReviewVerdict, ReviewerKind,
-};
 use crate::builtin_tools::acting_agent::acting_agent_id;
 use crate::error::{AlephError, Result};
 use crate::sync_primitives::Arc;
+use crate::tasks::coordination::acceptance::read_acceptance_criteria;
+use crate::tasks::coordination::{
+    verdict_admissible, CoordTaskStatus, CoordTaskStore, CoordTaskUpdate, ReviewerKind,
+    TaskReviewDecision, TaskReviewVerdict,
+};
 use crate::tools::AlephTool;
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
@@ -78,28 +79,6 @@ pub struct WorkflowStepReviewOutput {
     /// needs its own `retry`. Empty (and off the wire) otherwise.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub now_stale: Vec<String>,
-}
-
-/// What a verdict may be pronounced on.
-///
-/// A verdict judges *a run that happened*: `WaitingReview` is the parked-for-
-/// review state the dispatcher creates, and `InProgress` is admitted because a
-/// leader may accept a still-streaming run (the long-standing documented
-/// contract on both this tool and the `teams.step.approve` RPC).
-///
-/// Everything else is rejected rather than blind-written. Approving a `Pending`
-/// or `Blocked` step — one that never ran — used to succeed: the task jumped to
-/// `Completed` with no result, dependents unblocked, `build_handoff_context`
-/// rendered an empty dependency section, and the settle sweep reported the run
-/// `✅ finished`. One mistyped id produced a green run with an empty
-/// deliverable. Its sibling face `team_task_control` validates every arm; this
-/// one validated none.
-#[must_use]
-pub fn verdict_admissible(status: CoordTaskStatus) -> bool {
-    matches!(
-        status,
-        CoordTaskStatus::WaitingReview | CoordTaskStatus::InProgress
-    )
 }
 
 /// Subjects of already-settled steps downstream of `task_id`, breadth-first.
@@ -290,10 +269,10 @@ impl AlephTool for WorkflowStepReviewTool {
                 )));
             }
         }
-        let criteria = task_snapshot
+        let snapshot = task_snapshot
             .as_ref()
-            .map(|t| read_acceptance_criteria(&t.metadata))
-            .unwrap_or_default();
+            .ok_or_else(|| AlephError::invalid_input("task not found"))?;
+        let criteria = read_acceptance_criteria(&snapshot.metadata);
 
         // Validate the transition before writing anything (the discipline
         // `team_task_control` already applies to all five of its arms).
@@ -379,22 +358,16 @@ impl AlephTool for WorkflowStepReviewTool {
                     });
                 }
                 self.coord_store
-                    .record_run_review(
-                        &task_id,
-                        ReviewVerdict::Approved,
-                        ReviewerKind::LeadAgent,
-                        Some(&self.actor()),
-                    )
-                    .await?;
-                self.coord_store
-                    .update_task(
-                        &task_id,
-                        CoordTaskUpdate {
-                            status: Some(CoordTaskStatus::Completed),
-                            ..Default::default()
+                    .submit_review(
+                        snapshot,
+                        TaskReviewDecision {
+                            verdict: TaskReviewVerdict::Approve,
+                            reviewer_kind: ReviewerKind::LeadAgent,
+                            reviewer_id: Some(self.actor()),
                         },
                     )
-                    .await?;
+                    .await?
+                    .require_applied()?;
                 if let Some(c) = comment.as_deref().filter(|c| !c.trim().is_empty()) {
                     let _ = self
                         .coord_store
@@ -417,23 +390,18 @@ impl AlephTool for WorkflowStepReviewTool {
             WorkflowStepReviewArgs::Reject { task_id, comment } => {
                 debug!(task_id = %task_id, "workflow_step_review: reject");
                 self.coord_store
-                    .record_run_review(
-                        &task_id,
-                        ReviewVerdict::Rejected,
-                        ReviewerKind::LeadAgent,
-                        Some(&self.actor()),
-                    )
-                    .await?;
-                self.coord_store
-                    .update_task(
-                        &task_id,
-                        CoordTaskUpdate {
-                            status: Some(CoordTaskStatus::Failed),
-                            result: comment.clone(),
-                            ..Default::default()
+                    .submit_review(
+                        snapshot,
+                        TaskReviewDecision {
+                            verdict: TaskReviewVerdict::Fail {
+                                replacement_result: comment.clone(),
+                            },
+                            reviewer_kind: ReviewerKind::LeadAgent,
+                            reviewer_id: Some(self.actor()),
                         },
                     )
-                    .await?;
+                    .await?
+                    .require_applied()?;
                 if let Some(c) = comment.as_deref().filter(|c| !c.trim().is_empty()) {
                     let _ = self
                         .coord_store
@@ -449,49 +417,17 @@ impl AlephTool for WorkflowStepReviewTool {
             }
             WorkflowStepReviewArgs::Retry { task_id } => {
                 debug!(task_id = %task_id, "workflow_step_review: retry");
-                // Snapshot the leftover lock holder BEFORE the reset so it can
-                // be released below with its actual holder — releasing with ""
-                // never clears a genuinely held lock (the store checks holder
-                // equality) and would leave the retried task
-                // Pending-but-unschedulable until release_stale_locks fires.
-                let locked_by = task_snapshot.as_ref().and_then(|t| t.locked_by.clone());
-                // Re-running an already-settled step invalidates everything
-                // settled below it — read the fan-out BEFORE the reset, while
-                // the graph still describes the state being replaced.
-                let now_stale = if task_snapshot
-                    .as_ref()
-                    .is_some_and(|t| t.status.is_settled())
-                {
+                let task = task_snapshot
+                    .ok_or_else(|| AlephError::invalid_input("Task no longer exists"))?;
+                let now_stale = if task.status.is_settled() {
                     stale_dependents(&self.coord_store, &task_id).await
                 } else {
                     Vec::new()
                 };
-                // A reviewer-driven retry is a deliberate re-queue: stamp the
-                // budget anchor so the automatic retry ladder re-arms instead
-                // of dying on the first new failure (mirrors
-                // `team_task_control.retry`).
-                let metadata = task_snapshot.map(|t| {
-                    crate::tasks::coordination::retry::with_retry_budget_reset_at(
-                        t.metadata,
-                        chrono::Utc::now().timestamp().max(0) as u64,
-                    )
-                });
                 self.coord_store
-                    .update_task(
-                        &task_id,
-                        CoordTaskUpdate {
-                            status: Some(CoordTaskStatus::Pending),
-                            result: Some(String::new()),
-                            metadata,
-                            ..Default::default()
-                        },
-                    )
-                    .await?;
-                if let Some(holder) = locked_by.as_deref() {
-                    if let Err(e) = self.coord_store.release_lock(&task_id, holder).await {
-                        tracing::warn!(task_id = %task_id, holder = %holder, error = %e, "workflow_step_review: retry could not release leftover lock");
-                    }
-                }
+                    .retry_task(&task)
+                    .await?
+                    .ok_or_else(|| AlephError::invalid_input("Task changed before retry"))?;
                 Ok(WorkflowStepReviewOutput {
                     task_id,
                     status: "pending".into(),

@@ -13,7 +13,7 @@
 //! pretending it delivered every event.
 
 use crate::capability::backend::{
-    CapabilityBackend, TOOL_NAMESPACE, ToolBackendAdapter, project_tool_entry,
+    project_tool_entry, CapabilityBackend, ToolBackendAdapter, TOOL_NAMESPACE,
 };
 use crate::capability::descriptor::{
     CapabilityDescriptor, CapabilityId, CapabilityKind, CapabilityRevision, ProjectionMetadata,
@@ -1979,10 +1979,20 @@ impl ZahirFacade {
     }
 
     pub(crate) fn describe_channel_service(&self, scope: &Scope) -> Option<CapabilityDescriptor> {
+        self.describe_owned_resource(
+            crate::gateway::channel_registry::capability::channel_service_id(),
+            scope,
+        )
+    }
+
+    pub(crate) fn describe_owned_resource(
+        &self,
+        id: CapabilityId,
+        scope: &Scope,
+    ) -> Option<CapabilityDescriptor> {
         if self.adapter.registry.is_closed() {
             return None;
         }
-        let id = crate::gateway::channel_registry::capability::channel_service_id();
         let entry = self.provider_adapter.entry(&id)?;
         if !ToolBackendAdapter::descriptor_in_scope(&entry.descriptor, scope) {
             return None;
@@ -1994,16 +2004,22 @@ impl ZahirFacade {
     pub(crate) fn register_channel_service(
         &self,
     ) -> Result<crate::capability::ownership::RegistrationToken, String> {
+        self.register_owned_resource(crate::gateway::channel_registry::capability::registration())
+    }
+
+    pub(crate) fn register_owned_resource(
+        &self,
+        registration: crate::capability::provider_registry::ProviderRegistration,
+    ) -> Result<crate::capability::ownership::RegistrationToken, String> {
         if self.adapter.registry.is_closed() {
             return Err("Capability registry is closed".into());
         }
-        self.provider_adapter.registry.register_owned_resource(
-            &self.tree,
-            crate::gateway::channel_registry::capability::registration(),
-        )
+        self.provider_adapter
+            .registry
+            .register_owned_resource(&self.tree, registration)
     }
 
-    pub(crate) fn withdraw_channel_service(
+    pub(crate) fn withdraw_owned_resource(
         &self,
         binding: crate::capability::ownership::RegistrationToken,
     ) {
@@ -2057,8 +2073,13 @@ impl ZahirFacade {
         capabilities.extend(self.provider_adapter.describe_skills(scope, &self.tree));
         let channel_service = crate::gateway::channel_registry::capability::channel_service_id();
         let sandbox = crate::sandbox::provider::capability_id();
+        let gateway_network = crate::gateway::network_access::capability_id();
+        let gateway_authorization = crate::gateway::security::authorization::capability_id();
         capabilities.retain(|descriptor| {
-            (descriptor.id != sandbox && descriptor.id != channel_service)
+            (descriptor.id != sandbox
+                && descriptor.id != channel_service
+                && descriptor.id != gateway_network
+                && descriptor.id != gateway_authorization)
                 || self
                     .tree
                     .generation(&descriptor.id, &scope.visibility)
@@ -2510,6 +2531,8 @@ impl Zahir for ZahirFacade {
             project_tool_entry(entry.entry())
         } else if let Some(entry) = self.provider_adapter.entry(&reference.id) {
             if reference.id == crate::sandbox::provider::capability_id()
+                || reference.id == crate::gateway::network_access::capability_id()
+                || reference.id == crate::gateway::security::authorization::capability_id()
                 || reference.id
                     == crate::gateway::channel_registry::capability::channel_service_id()
             {

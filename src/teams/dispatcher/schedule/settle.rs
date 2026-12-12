@@ -39,20 +39,20 @@
 //! whether the outcome is "good"; interpreting the summary is the user's /
 //! model's job.
 
-use std::collections::HashMap;
+use std::num::NonZeroUsize;
 
-use crate::tasks::coordination::{
-    merge_metadata_patch, CoordTask, CoordTaskFilter, CoordTaskUpdate,
-};
 use crate::gateway::channel::{ChannelId, OutboundMessage};
+use crate::gateway::channel_registry::ChannelRegistry;
 use crate::sync_primitives::Arc;
+use crate::tasks::coordination::{CoordTask, CoordTaskUpdate, TaskMetadataUpdate};
 use crate::workflow::{
     workflow_origin, NOTIFIED_BY_CANCEL, WORKFLOW_NAME_KEY, WORKFLOW_NOTIFIED_BY_KEY,
-    WORKFLOW_NOTIFIED_KEY, WORKFLOW_RUN_ID_KEY, WORKFLOW_STEP_KEY,
+    WORKFLOW_NOTIFIED_KEY, WORKFLOW_STEP_KEY,
 };
 
-use super::select::is_dispatcher_managed;
 use super::TeamDispatcher;
+
+const WORKFLOW_SETTLEMENT_PAGE_SIZE: NonZeroUsize = NonZeroUsize::new(128).unwrap();
 
 /// Minimum age (seconds) of a `workflow_notified` stamp before an unsettled
 /// marked run is treated as REOPENED (retry) rather than mid-cancel. The
@@ -150,7 +150,7 @@ pub(crate) fn should_rearm_on_reopen(
 /// `✅` when every task satisfies its dependents (completed/skipped), `⚠️`
 /// otherwise — a structural classification, not a judgement. Failed steps are
 /// listed (bounded) so the user can react without a follow-up `status` call.
-fn render_run_summary(name: &str, run_id: &str, team_id: &str, tasks: &[&CoordTask]) -> String {
+fn render_run_summary(name: &str, run_id: &str, team_id: &str, tasks: &[CoordTask]) -> String {
     // Status counts, first-seen order.
     let mut counts: Vec<(&'static str, usize)> = Vec::new();
     for task in tasks {
@@ -219,240 +219,248 @@ impl TeamDispatcher {
             return;
         };
 
-        let tasks = match self
-            .coord_store
-            .list_tasks(CoordTaskFilter::default())
-            .await
-        {
-            Ok(t) => t,
-            Err(e) => {
-                tracing::warn!(error = %e, "dispatcher: settle sweep list_tasks failed");
-                return;
-            }
-        };
+        let mut after = None;
+        let mut ready_runs = Vec::new();
+        let mut stale_claims = self.notified_workflow_runs.lock().await.clone();
+        loop {
+            let run_ids = match self
+                .coord_store
+                .list_workflow_settlement_run_ids(after.as_deref(), WORKFLOW_SETTLEMENT_PAGE_SIZE)
+                .await
+            {
+                Ok(run_ids) => run_ids,
+                Err(e) => {
+                    tracing::warn!(error = %e, "dispatcher: list workflow settlement runs failed");
+                    return;
+                }
+            };
 
-        // Group dispatcher-managed workflow tasks by run id.
-        let mut runs: HashMap<&str, Vec<&CoordTask>> = HashMap::new();
-        for task in &tasks {
-            if !is_dispatcher_managed(task) {
+            for rid in &run_ids {
+                let snapshot = match self.coord_store.load_workflow_settlement_run(rid).await {
+                    Ok(Some(snapshot)) => snapshot,
+                    Ok(None) => continue,
+                    Err(e) => {
+                        tracing::warn!(run_id = %rid, error = %e, "dispatcher: load workflow settlement run failed");
+                        stale_claims.remove(rid);
+                        continue;
+                    }
+                };
+                let tasks = &snapshot.tasks;
+                let all_settled = tasks.iter().all(|task| task.status.is_settled());
+                if let Some(anchor) = tasks
+                    .iter()
+                    .find(|task| task.metadata.get(WORKFLOW_NOTIFIED_KEY).is_some())
+                {
+                    if !all_settled
+                        && should_rearm_on_reopen(
+                            anchor,
+                            Self::now_epoch(),
+                            REOPEN_REARM_GRACE_SECS,
+                        )
+                    {
+                        self.rearm_workflow_notification(rid, anchor).await;
+                    }
+                    continue;
+                }
+                let claimed = stale_claims.remove(rid);
+                if all_settled
+                    && !claimed
+                    && tasks
+                        .iter()
+                        .any(|task| workflow_origin(&task.metadata).is_some())
+                {
+                    ready_runs.push(rid.clone());
+                }
+            }
+
+            if run_ids.len() < WORKFLOW_SETTLEMENT_PAGE_SIZE.get() {
+                break;
+            }
+            after = run_ids.into_iter().last();
+        }
+        // Rearm every reopened run before waiting on any external transport.
+        // Read each ready run again so a change during an earlier send cannot use a stale summary.
+        for rid in ready_runs {
+            let snapshot = match self.coord_store.load_workflow_settlement_run(&rid).await {
+                Ok(Some(snapshot)) => snapshot,
+                Ok(None) => continue,
+                Err(error) => {
+                    tracing::warn!(run_id = %rid, %error, "dispatcher: refresh workflow notification snapshot failed");
+                    continue;
+                }
+            };
+            let tasks = &snapshot.tasks;
+            if tasks.iter().any(|task| {
+                !task.status.is_settled() || task.metadata.get(WORKFLOW_NOTIFIED_KEY).is_some()
+            }) {
                 continue;
             }
-            let Some(rid) = task
-                .metadata
-                .get(WORKFLOW_RUN_ID_KEY)
-                .and_then(|v| v.as_str())
-                .filter(|r| !r.is_empty())
+            let Some((channel_id, conversation_id)) = tasks
+                .iter()
+                .find_map(|task| workflow_origin(&task.metadata))
             else {
                 continue;
             };
-            runs.entry(rid).or_default().push(task);
+            if self.notified_workflow_runs.lock().await.insert(rid.clone()) {
+                self.send_workflow_summary(&channels, &rid, tasks, &channel_id, conversation_id)
+                    .await;
+            }
         }
+        self.notified_workflow_runs
+            .lock()
+            .await
+            .retain(|rid| !stale_claims.contains(rid));
+    }
 
-        // Candidates: fully settled, not durably notified, interactive origin.
-        let mut candidates: Vec<(String, Vec<&CoordTask>)> = Vec::new();
-        let mut live_unnotified: std::collections::HashSet<String> =
-            std::collections::HashSet::new();
-        for (rid, run_tasks) in runs {
-            let all_settled = run_tasks.iter().all(|t| t.status.is_settled());
-            let notified_anchor = run_tasks
-                .iter()
-                .find(|t| t.metadata.get(WORKFLOW_NOTIFIED_KEY).is_some());
-            if let Some(anchor) = notified_anchor {
-                // A notified run that is no longer fully settled was REOPENED
-                // (a step retried via workflow_step_review / task_control).
-                // Clear the marker so its true final outcome notifies again —
-                // otherwise every post-retry ending is silent forever.
-                // `should_rearm_on_reopen` encodes the full grace / provenance
-                // rule (cancel vs settle vs unknown); see its doc comment for
-                // why each provenance takes the path it does.
-                if !all_settled
-                    && should_rearm_on_reopen(anchor, Self::now_epoch(), REOPEN_REARM_GRACE_SECS)
-                {
-                    let cleared = merge_metadata_patch(
-                        &anchor.metadata,
-                        serde_json::json!({
-                            WORKFLOW_NOTIFIED_KEY: serde_json::Value::Null,
-                            // Clear the provenance with the stamp it describes;
-                            // a `_by` outliving its marker would answer for the
-                            // NEXT stamper.
-                            crate::workflow::WORKFLOW_NOTIFIED_BY_KEY: serde_json::Value::Null,
-                        }),
+    async fn rearm_workflow_notification(&self, rid: &str, anchor: &CoordTask) {
+        let patch = serde_json::json!({
+            WORKFLOW_NOTIFIED_KEY: serde_json::Value::Null,
+            WORKFLOW_NOTIFIED_BY_KEY: serde_json::Value::Null,
+        });
+        if let Err(e) = self
+            .coord_store
+            .update_task(
+                &anchor.id,
+                CoordTaskUpdate {
+                    metadata: Some(TaskMetadataUpdate(patch)),
+                    ..Default::default()
+                },
+            )
+            .await
+        {
+            tracing::warn!(run_id = %rid, error = %e, "dispatcher: failed to re-arm workflow_notified marker after reopen");
+        } else {
+            tracing::info!(run_id = %rid, "dispatcher: workflow run reopened — terminal notification re-armed");
+            self.notified_workflow_runs.lock().await.remove(rid);
+        }
+    }
+
+    async fn send_workflow_summary(
+        &self,
+        channels: &ChannelRegistry,
+        rid: &str,
+        run_tasks: &[CoordTask],
+        channel_id: &str,
+        conversation_id: String,
+    ) {
+        let name = run_tasks
+            .iter()
+            .find_map(|t| t.metadata.get(WORKFLOW_NAME_KEY).and_then(|v| v.as_str()))
+            .unwrap_or("(unknown)");
+        let team_id = run_tasks
+            .iter()
+            .find_map(|t| t.team_id.as_deref())
+            .unwrap_or_default();
+
+        let text = render_run_summary(name, rid, team_id, run_tasks);
+        let message = OutboundMessage::text(conversation_id, text.clone());
+        let sent = match channels.send(&ChannelId::new(channel_id), message).await {
+            Ok(_) => Ok(()),
+            Err(e) => {
+                // The Panel's `gui:chat` is a pseudo-channel that is never
+                // registered in the ChannelRegistry, so the channel
+                // transport denies EVERY Panel-launched run — the summary
+                // this whole sweep exists to deliver could not reach the
+                // most common launch surface at all. Fall back to the
+                // team's own live topic, which the Panel already renders
+                // as a centred system chip (same wire `post_system` uses);
+                // mirrors ask_user's channel → event-bus fallback.
+                if team_id.is_empty() {
+                    Err(e)
+                } else {
+                    crate::gateway::event_emitter::team_fanout::publish_team_event(
+                        team_id,
+                        "system",
+                        serde_json::json!({ "text": text }),
                     );
+                    tracing::info!(
+                        run_id = %rid,
+                        channel = %channel_id,
+                        error = %e,
+                        "dispatcher: channel refused the workflow summary; delivered on the team topic instead"
+                    );
+                    Ok(())
+                }
+            }
+        };
+        match sent {
+            Ok(()) => {
+                tracing::info!(
+                    run_id = %rid,
+                    workflow = %name,
+                    channel = %channel_id,
+                    "dispatcher: workflow run terminal summary delivered"
+                );
+                // Durable once-only marker: stamp one task (smallest id —
+                // deterministic) so the sweep stays silent across
+                // restarts. Stamp failure is non-fatal: the in-process
+                // claim still suppresses re-sends this lifetime; a
+                // restart may then re-notify once (benign).
+                if let Some(anchor) = run_tasks.iter().min_by(|a, b| a.id.cmp(&b.id)) {
+                    let patch = serde_json::json!({
+                        WORKFLOW_NOTIFIED_KEY: Self::now_epoch(),
+                        // Provenance, so the re-arm rule does not have
+                        // to guess it from the clock. This stamp is
+                        // written only after the run was observed fully
+                        // settled — there is no mid-write window to
+                        // protect, so a later unsettled task is a real
+                        // reopen no matter how recent the stamp.
+                        crate::workflow::WORKFLOW_NOTIFIED_BY_KEY:
+                            crate::workflow::NOTIFIED_BY_SETTLE,
+                    });
                     if let Err(e) = self
                         .coord_store
                         .update_task(
                             &anchor.id,
                             CoordTaskUpdate {
-                                metadata: Some(cleared),
+                                metadata: Some(TaskMetadataUpdate(patch)),
                                 ..Default::default()
                             },
                         )
                         .await
                     {
-                        tracing::warn!(run_id = %rid, error = %e, "dispatcher: failed to re-arm workflow_notified marker after reopen");
-                    } else {
-                        tracing::info!(run_id = %rid, "dispatcher: workflow run reopened — terminal notification re-armed");
-                        self.notified_workflow_runs.lock().await.remove(rid);
+                        tracing::warn!(run_id = %rid, error = %e, "dispatcher: failed to stamp workflow_notified marker");
                     }
                 }
-                continue;
-            }
-            live_unnotified.insert(rid.to_string());
-            if !all_settled {
-                continue;
-            }
-            if run_tasks
-                .iter()
-                .find_map(|t| workflow_origin(&t.metadata))
-                .is_none()
-            {
-                continue; // non-interactive launch — nobody to reach
-            }
-            candidates.push((rid.to_string(), run_tasks));
-        }
-
-        // Prune the in-process claim set to runs still live and unnotified so
-        // it stays bounded (stamped runs are filtered by the durable marker
-        // before ever reaching the set again).
-        let mut ready_candidates = Vec::new();
-        {
-            let mut claimed = self.notified_workflow_runs.lock().await;
-            claimed.retain(|rid| live_unnotified.contains(rid));
-            for (rid, run_tasks) in candidates {
-                if claimed.insert(rid.clone()) {
-                    ready_candidates.push((rid, run_tasks));
-                }
-            }
-        }
-
-        for (rid, run_tasks) in ready_candidates {
-            let Some((channel_id, conversation_id)) =
-                run_tasks.iter().find_map(|t| workflow_origin(&t.metadata))
-            else {
-                continue; // unreachable: filtered above
-            };
-            let name = run_tasks
-                .iter()
-                .find_map(|t| t.metadata.get(WORKFLOW_NAME_KEY).and_then(|v| v.as_str()))
-                .unwrap_or("(unknown)");
-            let team_id = run_tasks
-                .iter()
-                .find_map(|t| t.team_id.as_deref())
-                .unwrap_or_default();
-
-            let text = render_run_summary(name, &rid, team_id, &run_tasks);
-            let message = OutboundMessage::text(conversation_id.clone(), text.clone());
-            let sent = match channels.send(&ChannelId::new(&channel_id), message).await {
-                Ok(_) => Ok(()),
-                Err(e) => {
-                    // The Panel's `gui:chat` is a pseudo-channel that is never
-                    // registered in the ChannelRegistry, so the channel
-                    // transport denies EVERY Panel-launched run — the summary
-                    // this whole sweep exists to deliver could not reach the
-                    // most common launch surface at all. Fall back to the
-                    // team's own live topic, which the Panel already renders
-                    // as a centred system chip (same wire `post_system` uses);
-                    // mirrors ask_user's channel → event-bus fallback.
-                    if team_id.is_empty() {
-                        Err(e)
-                    } else {
-                        crate::gateway::event_emitter::team_fanout::publish_team_event(
-                            team_id,
-                            "system",
-                            serde_json::json!({ "text": text }),
-                        );
-                        tracing::info!(
+                // Terminal exit #2: the loop_graph victory-claim poke — a
+                // `watches`-paired cron watcher gets its immediate review
+                // now, not whenever its own cadence comes round. Guarded on
+                // a real template name: "(unknown)" means the metadata
+                // never carried one, and poking `workflow:(unknown)` could
+                // only wake a watcher for a node nobody can register.
+                //
+                // Best-effort, and deliberately NOT claim-guarded like the
+                // goal path is. The goal settle-notify CAS exists FOR the
+                // poke (release on failure ⇒ retry next observation). The
+                // `workflow_notified` marker above exists for the CHANNEL
+                // PUSH — which already succeeded — so releasing it over a
+                // failed poke would re-send a summary the user already got
+                // (and the reopen logic would then fight the re-stamp).
+                // The missed immediate review is backstopped by the
+                // watcher's periodic cadence, which is the same deal a
+                // debounced goal settle accepts. No graph / no watchers →
+                // `notify_workflow_settled` is a no-op returning true.
+                if name != "(unknown)" {
+                    let poked = crate::loop_graph::service::notify_workflow_settled(name).await;
+                    if !poked {
+                        tracing::warn!(
                             run_id = %rid,
-                            channel = %channel_id,
-                            error = %e,
-                            "dispatcher: channel refused the workflow summary; delivered on the team topic instead"
+                            workflow = %name,
+                            "dispatcher: loop_graph watcher poke failed — \
+                             watcher's periodic cadence backstops"
                         );
-                        Ok(())
                     }
                 }
-            };
-            match sent {
-                Ok(()) => {
-                    tracing::info!(
-                        run_id = %rid,
-                        workflow = %name,
-                        channel = %channel_id,
-                        "dispatcher: workflow run terminal summary delivered"
-                    );
-                    // Durable once-only marker: stamp one task (smallest id —
-                    // deterministic) so the sweep stays silent across
-                    // restarts. Stamp failure is non-fatal: the in-process
-                    // claim still suppresses re-sends this lifetime; a
-                    // restart may then re-notify once (benign).
-                    if let Some(anchor) = run_tasks.iter().min_by(|a, b| a.id.cmp(&b.id)) {
-                        let merged = merge_metadata_patch(
-                            &anchor.metadata,
-                            serde_json::json!({
-                                WORKFLOW_NOTIFIED_KEY: Self::now_epoch(),
-                                // Provenance, so the re-arm rule does not have
-                                // to guess it from the clock. This stamp is
-                                // written only after the run was observed fully
-                                // settled — there is no mid-write window to
-                                // protect, so a later unsettled task is a real
-                                // reopen no matter how recent the stamp.
-                                crate::workflow::WORKFLOW_NOTIFIED_BY_KEY:
-                                    crate::workflow::NOTIFIED_BY_SETTLE,
-                            }),
-                        );
-                        if let Err(e) = self
-                            .coord_store
-                            .update_task(
-                                &anchor.id,
-                                CoordTaskUpdate {
-                                    metadata: Some(merged),
-                                    ..Default::default()
-                                },
-                            )
-                            .await
-                        {
-                            tracing::warn!(run_id = %rid, error = %e, "dispatcher: failed to stamp workflow_notified marker");
-                        }
-                    }
-                    // Terminal exit #2: the loop_graph victory-claim poke — a
-                    // `watches`-paired cron watcher gets its immediate review
-                    // now, not whenever its own cadence comes round. Guarded on
-                    // a real template name: "(unknown)" means the metadata
-                    // never carried one, and poking `workflow:(unknown)` could
-                    // only wake a watcher for a node nobody can register.
-                    //
-                    // Best-effort, and deliberately NOT claim-guarded like the
-                    // goal path is. The goal settle-notify CAS exists FOR the
-                    // poke (release on failure ⇒ retry next observation). The
-                    // `workflow_notified` marker above exists for the CHANNEL
-                    // PUSH — which already succeeded — so releasing it over a
-                    // failed poke would re-send a summary the user already got
-                    // (and the reopen logic would then fight the re-stamp).
-                    // The missed immediate review is backstopped by the
-                    // watcher's periodic cadence, which is the same deal a
-                    // debounced goal settle accepts. No graph / no watchers →
-                    // `notify_workflow_settled` is a no-op returning true.
-                    if name != "(unknown)" {
-                        let poked = crate::loop_graph::service::notify_workflow_settled(name).await;
-                        if !poked {
-                            tracing::warn!(
-                                run_id = %rid,
-                                workflow = %name,
-                                "dispatcher: loop_graph watcher poke failed — \
-                                 watcher's periodic cadence backstops"
-                            );
-                        }
-                    }
-                }
-                Err(e) => {
-                    // Claimed but not stamped: no retry storm this lifetime,
-                    // one fresh attempt after a restart.
-                    tracing::warn!(
-                        run_id = %rid,
-                        channel = %channel_id,
-                        error = %e,
-                        "dispatcher: workflow run terminal summary delivery failed"
-                    );
-                }
+            }
+            Err(e) => {
+                // Claimed but not stamped: no retry storm this lifetime,
+                // one fresh attempt after a restart.
+                tracing::warn!(
+                    run_id = %rid,
+                    channel = %channel_id,
+                    error = %e,
+                    "dispatcher: workflow run terminal summary delivery failed"
+                );
             }
         }
     }
@@ -480,6 +488,7 @@ mod tests {
             completed_at: None,
             locked_by: None,
             locked_at: None,
+            claim_id: None,
         }
     }
 
@@ -487,7 +496,7 @@ mod tests {
     fn summary_all_clean_uses_check_icon_and_counts() {
         let a = task("t1", "gather", CoordTaskStatus::Completed, None);
         let b = task("t2", "write", CoordTaskStatus::Skipped, None);
-        let s = render_run_summary("report", "run-1234567890", "team-1", &[&a, &b]);
+        let s = render_run_summary("report", "run-1234567890", "team-1", &[a, b]);
         assert!(s.starts_with("✅"), "clean run gets ✅: {s}");
         assert!(s.contains("2 step(s)"));
         assert!(s.contains("1 completed"));
@@ -502,7 +511,7 @@ mod tests {
         let long_err = "x".repeat(500);
         let b = task("t2", "write", CoordTaskStatus::Failed, Some(&long_err));
         let c = task("t3", "publish", CoordTaskStatus::Unsatisfiable, None);
-        let s = render_run_summary("report", "r1", "team-1", &[&a, &b, &c]);
+        let s = render_run_summary("report", "r1", "team-1", &[a, b, c]);
         assert!(s.starts_with("⚠️"), "failed run gets ⚠️: {s}");
         assert!(s.contains("step 'write' failed"));
         assert!(s.contains('…'), "long error is truncated");
@@ -523,8 +532,7 @@ mod tests {
                 )
             })
             .collect();
-        let refs: Vec<&CoordTask> = tasks.iter().collect();
-        let s = render_run_summary("wf", "r1", "team-1", &refs);
+        let s = render_run_summary("wf", "r1", "team-1", &tasks);
         assert_eq!(
             s.matches("failed: boom").count(),
             3,

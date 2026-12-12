@@ -188,19 +188,29 @@ async function sampleHoverFrames(page, canvas) {
 async function sampleIdleDraws(canvas, ms) {
   return canvas.evaluate(async (element, duration) => {
     const context = element.getContext('2d');
-    const clearRect = context.clearRect;
+    const { arc, clearRect } = context;
+    const nodeFrames = [];
+    let centers;
     let draws = 0;
     const started = performance.now();
     context.clearRect = function (...args) {
       draws += 1;
+      centers = [];
+      nodeFrames.push(centers);
       return clearRect.apply(this, args);
+    };
+    context.arc = function (...args) {
+      centers?.push(`${args[0]},${args[1]}`);
+      return arc.apply(this, args);
     };
     try {
       await new Promise((resolve) => setTimeout(resolve, duration));
-      return { elapsedMs: performance.now() - started, draws,
+      const distinctNodeFrames = new Set(nodeFrames.filter((frame) => frame.length).map((frame) => frame.join('|'))).size;
+      return { elapsedMs: performance.now() - started, draws, distinctNodeFrames,
         focused: document.hasFocus(), visibility: document.visibilityState,
         reducedMotion: matchMedia('(prefers-reduced-motion: reduce)').matches };
     } finally {
+      delete context.arc;
       delete context.clearRect;
     }
   }, ms);
@@ -266,7 +276,7 @@ async function verifyNebula(page, fixture, frames, graphRequests, vaultFrames, s
     const active = await sampleIdleDraws(canvas, 1200);
     assert.equal(active.visibility, 'visible');
     assert.ok(active.focused && !active.reducedMotion);
-    assert.ok(active.draws >= 2, 'expected recurring ambient draws on the active graph');
+    assert.ok(active.draws >= 2, `expected recurring ambient draws on the active graph: ${JSON.stringify(active)}`);
     const bounds = await canvas.boundingBox();
     assert.ok(bounds);
     const x = bounds.x + bounds.width * 0.4;
@@ -862,7 +872,184 @@ async function verifyNebula(page, fixture, frames, graphRequests, vaultFrames, s
       { agent_id: 'main__u-owner', node_id: 'reference/nebula-098' },
       { agent_id: 'main__u-owner', node_id: 'reference/nebula-qa-renamed' },
     ]);
-    step('memory_nebula_write_loop');
+    step('memory_nebula_write_loop', { writes: (fixture.nebula_conflict_file ? 1 : 0) + writes.length });
+
+    const issues = [];
+    const visible = page.locator(':visible');
+    const browse = page.getByText('Browse notes', { exact: true }).and(visible);
+    const refresh = page.getByRole('button', { name: 'Refresh notes', exact: true }).and(visible);
+    const back = page.getByRole('button', { name: 'Back to notes', exact: true }).and(visible);
+    const journeyRow = (fact) => page.getByRole('button').and(visible).filter({ hasText: `${fact.agent_id} · ${fact.category}` })
+      .filter({ has: page.getByText(fact.content ?? fact.name, { exact: true }) });
+    for (const scenario of [
+      { width: 390, term: '', agent: null },
+      { width: 390, term: 'nebula-000', agent: 'main__u-owner' },
+      { width: 1100, term: 'nebula-000', agent: 'main' },
+    ]) {
+      const { width, term, agent } = scenario;
+      const next = page.getByRole('button', { name: 'Next notes', exact: true }).and(visible);
+      const listRange = page.getByText(/^\d+–\d+ of \d+( returned matches)?$/).and(visible);
+      const readMethods = new Set(['graph.search', 'graph.node_detail', 'graph.query', 'memory.trace', 'memory.listFacts', 'memory.stats']);
+      let cursor = { graph: frames.length, memory: vaultFrames.length };
+      const actions = {};
+      function record(action) {
+        actions[action] = [...frames.slice(cursor.graph), ...vaultFrames.slice(cursor.memory)]
+          .filter(({ request }) => readMethods.has(request.method))
+          .map(({ request, response }) => ({ method: request.method, params: request.params,
+            error: response.error?.code, total: response.result?.total,
+            focus: response.result?.focus, sources: response.result?.note_sources?.length }));
+        cursor = { graph: frames.length, memory: vaultFrames.length };
+      }
+      await page.setViewportSize({ width, height: 844 });
+      await browse.click();
+      await refresh.waitFor();
+      await listRange.waitFor();
+      if (term) {
+        await input.fill(term);
+        await search.click();
+        await page.getByText(/^\d+–\d+ of \d+ returned matches$/).waitFor();
+      } else {
+        await next.click();
+        await page.getByText(/^31–60 of /).waitFor();
+      }
+      record('list');
+      const before = await listRange.innerText();
+      const candidates = term ? frames.findLast(({ request }) => request.method === 'graph.search').response.result.results
+        .filter(({ agent_id, id }) => agent_id === agent && id === 'reference/nebula-000')
+        : vaultFrames.findLast(({ request }) => request.method === 'memory.listFacts').response.result.facts;
+      let entry;
+      for (const fact of candidates) {
+        if (await journeyRow(fact).isVisible()) { entry = fact; break; }
+      }
+      assert.ok(entry, 'expected an exact visible Vault entry');
+      const target = { agent_id: entry.agent_id, node_id: entry.id };
+      await journeyRow(entry).focus();
+      await journeyRow(entry).press('Enter');
+      await noteDetails.waitFor();
+      await page.getByText('Loading note…', { exact: true }).waitFor({ state: 'hidden' });
+      record('detail');
+      assert.deepEqual(actions.detail.map(({ method, params }) => [method, params]), [['graph.node_detail', target]]);
+      const opened = frames.at(-1).response.result.node;
+      assert.deepEqual({ agent_id: opened.agent_id, node_id: opened.id }, target);
+      await noteDetails.getByText('Show sources', { exact: true }).click();
+      const trace = () => provenance().findLast(({ request }) => request.params.agent_id === target.agent_id && request.params.target === target.node_id);
+      await noteDetails.getByText('Show sources', { exact: true }).waitFor({ state: 'hidden' });
+      await noteDetails.getByText(/^Loading sources/).waitFor({ state: 'hidden' });
+      record('sources');
+      assert.deepEqual(actions.sources.map(({ method, params }) => [method, params]), [['memory.trace', {
+        agent_id: target.agent_id, target: target.node_id, kind: 'note', max_results: 20, exact_partition: true,
+      }]]);
+      assert.equal(trace().response.result.target, target.node_id);
+      if (term) assert.deepEqual(trace().response.result.note_sources.map(({ source_path, status }) => [source_path, status]),
+        agent === 'main' ? [['reference/organization-source', 'unavailable']] : [['reference/nebula-001', 'available']]);
+      const suffix = `${width}-${agent ?? 'page-two'}`;
+      await page.screenshot({ path: shot(`vault-journey-${suffix}-sources`) });
+      const showNeighborhood = noteDetails.getByRole('button', { name: 'Show neighborhood', exact: true });
+      if (agent === 'main__u-owner') {
+        const start = graphRequests.length;
+        await noteDetails.getByText('Edit Markdown', { exact: true }).click();
+        const draft = noteDetails.getByLabel('Note Markdown', { exact: true });
+        await draft.fill(`${await draft.inputValue()}\n\nLocal draft for the navigation check.`);
+        assert.equal(await showNeighborhood.isDisabled(), true);
+        await page.screenshot({ path: shot('vault-journey-draft-paused') });
+        await noteDetails.getByRole('button', { name: 'Cancel', exact: true }).click();
+        assert.equal(await showNeighborhood.isEnabled(), true);
+        const writes = graphRequests.slice(start).filter(({ method }) => method === 'graph.mutate_note').length;
+        assert.equal(writes, 0);
+        step('memory_nebula_draft_navigation_paused', { target, writes });
+      }
+      await showNeighborhood.click();
+      await page.getByText(/^\d+ notes in this neighborhood/).waitFor();
+      await page.getByText('Loading graph…', { exact: true }).waitFor({ state: 'hidden' });
+      record('neighborhood');
+      assert.deepEqual(actions.neighborhood.map(({ method, params, focus }) => [method, params, focus]),
+        [['graph.query', { limit: 500, focus: target }, target]]);
+      await page.screenshot({ path: shot(`vault-journey-${suffix}-neighborhood`) });
+      const explicit = await back.isVisible();
+      await (explicit ? back : browse).click();
+      await listRange.waitFor();
+      await waitForGraphPaint();
+      const returned = await listRange.innerText();
+      const query = await input.inputValue();
+      const origin = journeyRow(entry);
+      if (explicit) await origin.and(page.locator(':focus')).waitFor({ timeout: 2500 });
+      const focused = await page.evaluate(() => {
+        const el = document.activeElement;
+        return { tag: el?.tagName, label: el?.getAttribute('aria-label'), text: el?.innerText?.slice(0, 100) };
+      });
+      const exactFocus = await origin.isVisible() && await origin.evaluate((row) => row === document.activeElement);
+      record('return');
+      if (explicit) {
+        const reads = actions.return.map(({ method, params }) => [method, params]);
+        assert.deepEqual(reads, [
+          ...(term ? [['graph.search', { agent_id: 'main', query: term }]] : []),
+          ['memory.stats', { agent_id: 'main', skip_graph: true }],
+          ...(!term ? [['memory.listFacts', { agent_id: 'main', limit: 30, offset: 30 }]] : []),
+        ]);
+      }
+      await page.screenshot({ path: shot(`vault-journey-${suffix}-returned`) });
+      step('memory_vault_neighborhood_return', { width, target, before, returned, term, query, explicit, focused, exactFocus, actions });
+      if (!explicit || returned !== before || query !== term || !exactFocus) issues.push({ width, target, explicit, before, returned, term, query, focused });
+      await page.getByText(/^(Galaxy|Show graph)$/).and(visible).click();
+    }
+    assert.deepEqual(issues, [], 'Vault neighborhood must restore the prior list only through explicit return');
+
+    await browse.click();
+    await refresh.waitFor();
+    await input.fill('nebula-000');
+    await search.click();
+    const personal = { agent_id: 'main__u-owner', category: 'reference', name: 'nebula-000' };
+    const organization = { ...personal, agent_id: 'main' };
+    const target = { agent_id: personal.agent_id, node_id: 'reference/nebula-000' };
+    await journeyRow(personal).click();
+    await page.setViewportSize({ width: 800, height: 844 });
+    await waitForGraphPaint();
+    await noteDetails.getByRole('button', { name: 'Show neighborhood', exact: true }).click();
+    const neighborhood = page.getByText(/^\d+ notes in this neighborhood/);
+    const graphVisible = await neighborhood.waitFor({ timeout: 2500 }).then(() => true, () => false);
+    if (!graphVisible) await noteDetails.getByRole('button', { name: /^(Back to notes|Close note)$/ }).first().click();
+    await back.click();
+    await journeyRow(personal).waitFor();
+    step('memory_vault_neighborhood_constrained_graph', { width: 800, graphVisible });
+    await page.setViewportSize({ width: 1100, height: 844 });
+    await journeyRow(personal).click();
+    await page.getByRole('button', { name: 'Select items', exact: true }).and(visible).click();
+    await noteDetails.getByRole('button', { name: 'Show neighborhood', exact: true }).click();
+    await page.getByText(/^\d+ notes in this neighborhood/).waitFor();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await noteDetails.getByRole('button', { name: 'Back to notes', exact: true }).waitFor();
+    const closeAvailable = await noteDetails.getByRole('button', { name: 'Close note', exact: true }).isVisible();
+    await page.screenshot({ path: shot('vault-journey-390-neighborhood-detail') });
+    await noteDetails.getByRole('button', { name: 'Back to notes', exact: true }).click();
+    const returnedFromDetail = await refresh.waitFor({ timeout: 1500 }).then(() => true, () => false);
+    if (!returnedFromDetail) await back.click();
+    await journeyRow(personal).waitFor();
+    await waitForGraphPaint();
+    const selectingRowFocused = await journeyRow(personal).and(page.locator(':focus')).isVisible();
+    step('memory_vault_neighborhood_return_from_compact_detail', { closeAvailable, returnedFromDetail, selectingRowFocused });
+    assert.deepEqual({ graphVisible, closeAvailable, returnedFromDetail, selectingRowFocused }, {
+      graphVisible: true, closeAvailable: true, returnedFromDetail: true, selectingRowFocused: true,
+    });
+    await page.getByRole('button', { name: 'Done selecting', exact: true }).and(visible).click();
+    await page.setViewportSize({ width: 1100, height: 844 });
+    await journeyRow(personal).click();
+    await noteDetails.getByRole('button', { name: 'Show neighborhood', exact: true }).click();
+    await page.getByText(/^\d+ notes in this neighborhood/).waitFor();
+    await page.getByText('Loading graph…', { exact: true }).waitFor({ state: 'hidden' });
+    const beforeDelete = frames.length;
+    await noteDetails.getByRole('button', { name: 'Delete', exact: true }).click();
+    await noteDetails.getByRole('button', { name: 'Confirm delete', exact: true }).click();
+    await noteDetails.waitFor({ state: 'hidden' });
+    await back.click();
+    await journeyRow(organization).waitFor();
+    await refresh.and(page.locator(':focus')).waitFor({ timeout: 2500 });
+    assert.equal(await journeyRow(personal).isVisible(), false);
+    assert.equal(await input.inputValue(), 'nebula-000');
+    const confirmed = frames.slice(beforeDelete).filter(({ request }) => request.method === 'graph.mutate_note');
+    assert.deepEqual(confirmed.map(({ request, response }) => [request.params.address, request.params.action.type, response.result.status]),
+      [[target, 'delete', 'deleted']]);
+    step('memory_vault_neighborhood_return_after_delete', { target, visibleTwin: organization.agent_id, focus: 'Refresh notes', writes: confirmed.length });
+    await page.screenshot({ path: shot('vault-journey-deleted-return') });
   }
 
   // Let the renderer present the updated canvas before reading its pixels.
@@ -4248,6 +4435,25 @@ async function run(fixturePath) {
       name: cookie.name, httpOnly: cookie.httpOnly, secure: cookie.secure, sameSite: cookie.sameSite,
     }));
     step('paired_overview_healthy', { cookies });
+    async function replayNebula() {
+      try {
+        await verifyNebula(page, fixture, graphFrames, graphRequests, vaultFrames, step, shot);
+      } catch (error) {
+        report.graphFrames = graphFrames.map(({ request, response, bytes }) => ({
+          method: request.method, params: request.params, bytes,
+          error: response.error, returnedAddress: response.result?.node && {
+            agent_id: response.result.node.agent_id, node_id: response.result.node.id,
+          },
+        }));
+        await page.screenshot({ path: shot('nebula-failure') }).catch(() => {});
+        throw error;
+      }
+    }
+    if (fixture.nebula_only) {
+      await replayNebula();
+      report.ok = true;
+      return;
+    }
     if (dashboardFrames) {
       await verifyDashboard(page, dashboardFrames, fixture, browser, step, shot);
       // Count section-specific RPCs from the start of their dedicated checks.
@@ -4669,20 +4875,7 @@ async function run(fixturePath) {
     await page.getByText('enabled').first().waitFor({ timeout: 15000 });
     await page.screenshot({ path: shot('capabilities') });
     step('capabilities_open', { texts: (await page.locator('body').innerText()).split('\n').filter(Boolean) });
-    if (fixture.nebula) {
-      try {
-        await verifyNebula(page, fixture, graphFrames, graphRequests, vaultFrames, step, shot);
-      } catch (error) {
-        report.graphFrames = graphFrames.map(({ request, response, bytes }) => ({
-          method: request.method, params: request.params, bytes,
-          error: response.error, returnedAddress: response.result?.node && {
-            agent_id: response.result.node.agent_id, node_id: response.result.node.id,
-          },
-        }));
-        await page.screenshot({ path: shot('nebula-failure') }).catch(() => {});
-        throw error;
-      }
-    }
+    if (fixture.nebula) await replayNebula();
 
     if (fixture.memory_raw) {
       const nebula = rawCapabilityFrames.at(-1)?.response.result?.declarations.find(({ descriptor }) =>

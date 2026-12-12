@@ -11,10 +11,11 @@ use tower::ServiceExt;
 use crate::discovery::DiscoveryConfig;
 use crate::extension::{ExtensionConfig, ExtensionManager};
 use crate::gateway::origin_policy::OriginPolicy;
+use crate::gateway::security::authorization::GatewayAuthorization;
 use crate::gateway::security::{DeviceTokenManager, SecurityStore};
 use crate::sync_primitives::Arc;
 
-use super::panel_asset_route::{panel_asset_routes, PanelAssetRouteState};
+use super::panel_asset_route::{panel_asset_routes, CredentialResolver, PanelAssetRouteState};
 
 const FIRST: &[u8] = b"export const revision = 1;";
 
@@ -68,17 +69,28 @@ pub(super) async fn manager(root: &Path) -> Arc<ExtensionManager> {
     Arc::new(manager)
 }
 
+fn credential_resolver(accepts_shared: fn(&str) -> bool) -> Arc<CredentialResolver> {
+    let devices = DeviceTokenManager::new(Arc::new(SecurityStore::in_memory().unwrap()));
+    Arc::new(move |token, local| {
+        GatewayAuthorization::resolve_panel_http_identity(
+            token,
+            local,
+            &devices,
+            devices.store(),
+            &accepts_shared,
+        )
+    })
+}
+
 fn state(manager: Arc<ExtensionManager>, secure: bool) -> Arc<PanelAssetRouteState> {
-    let store = Arc::new(SecurityStore::in_memory().unwrap());
     Arc::new(PanelAssetRouteState::new(
-        Arc::new(DeviceTokenManager::new(store)),
+        credential_resolver(|token| token == "fixture-secret"),
         Arc::new(OriginPolicy::loopback_only()),
         false,
         vec![],
         false,
         secure,
         Arc::new(move || Some(manager.clone())),
-        Arc::new(|token| token == "fixture-secret"),
     ))
 }
 
@@ -210,17 +222,15 @@ async fn panel_asset_http_auth_guards_and_exact_current_declaration() {
         router.clone().oneshot(spoof).await.unwrap().status(),
         StatusCode::NOT_FOUND
     );
-    let store = Arc::new(SecurityStore::in_memory().unwrap());
     let projected = manager.clone();
     let proxy = panel_asset_routes(Arc::new(PanelAssetRouteState::new(
-        Arc::new(DeviceTokenManager::new(store)),
+        credential_resolver(|token| token == "fixture-secret"),
         Arc::new(OriginPolicy::loopback_only()),
         true,
         vec!["127.0.0.1".parse().unwrap()],
         false,
         false,
         Arc::new(move || Some(projected.clone())),
-        Arc::new(|token| token == "fixture-secret"),
     )));
     let mut forwarded = request(ENTRY, true, None, "127.0.0.1:4000");
     forwarded
@@ -363,16 +373,14 @@ async fn panel_asset_http_project_scope_is_not_a_client_claim() {
 
 #[tokio::test]
 async fn panel_asset_http_missing_core_never_falls_through_to_spa() {
-    let store = Arc::new(SecurityStore::in_memory().unwrap());
     let routes = panel_asset_routes(Arc::new(PanelAssetRouteState::new(
-        Arc::new(DeviceTokenManager::new(store)),
+        credential_resolver(|_| true),
         Arc::new(OriginPolicy::loopback_only()),
         false,
         vec![],
         false,
         false,
         Arc::new(|| None),
-        Arc::new(|_| true),
     )))
     .fallback(|| async { "SPA fallback must not answer assets" });
     let response = routes

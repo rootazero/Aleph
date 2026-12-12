@@ -17,9 +17,12 @@ use alephcore::cli::endpoint::{
 };
 use alephcore::executor::BuiltinToolRegistry;
 use alephcore::extension::{hooks::fire_global_observer, HookEvent};
+use alephcore::gateway::network_access::{GatewayLaunchMode, GatewayNetworkAccess};
 use alephcore::gateway::pairing_store::SqlitePairingStore;
 use alephcore::gateway::router::AgentRouter;
-use alephcore::gateway::server::{GatewayListeners, GatewayReady, GatewayRunControl};
+#[cfg(test)]
+use alephcore::gateway::server::GatewayListeners;
+use alephcore::gateway::server::{GatewayReady, GatewayRunControl};
 use alephcore::gateway::session_store::SessionStore;
 use alephcore::gateway::{can_create_provider_from_env, create_provider_registry_from_env};
 use alephcore::gateway::{GatewayConfig as FullGatewayConfig, GatewayServer};
@@ -125,7 +128,8 @@ impl<'a> StartedGateway<'a> {
         let addr = ready.network_addr();
         let endpoint_url = addr.map(|addr| build_endpoint_url(addr, config.gateway.tls.enabled));
         let desktop_ipc = ready.desktop_ipc().map(Path::to_path_buf);
-        let endpoint = data_dir.map(|dir| {
+        let discovery_owned = ready.owns_discovery();
+        let endpoint = data_dir.filter(|_| !discovery_owned).map(|dir| {
             let desktop = desktop_ipc.as_ref().map(|path| DesktopIpcEndpoint {
                 instance_id: instance_id.to_owned(),
                 path: path.clone(),
@@ -139,14 +143,14 @@ impl<'a> StartedGateway<'a> {
             let publication = endpoint
                 .map(|(dir, endpoint)| write_endpoint(dir, &endpoint).map(|()| (dir, endpoint)))
                 .transpose();
-            if addr.is_some() || matches!(&publication, Ok(Some(_))) {
+            if discovery_owned || addr.is_some() || matches!(&publication, Ok(Some(_))) {
                 announce(addr.zip(endpoint_url.as_deref()), desktop_ipc.as_deref());
             }
             publication
         }) else {
             return Ok(None);
         };
-        let publication = if addr.is_none() {
+        let publication = if addr.is_none() && !discovery_owned {
             Some(publication?.ok_or_else(|| {
                 std::io::Error::new(
                     std::io::ErrorKind::NotFound,
@@ -300,13 +304,35 @@ async fn start_server_body(
     tokio::spawn(runtime_startup_warmup());
 
     let (full_config, final_bind, final_port, final_max_connections) = load_gateway_config(args)?;
-    let addr = if args.desktop_ipc_only {
+    #[cfg(unix)]
+    let private_ipc = private_ipc_dir
+        .as_ref()
+        .map(|dir| dir.path().join("gw.sock"));
+    #[cfg(windows)]
+    let private_ipc = args
+        .desktop_ipc_auto
+        .then(|| PathBuf::from(format!(r"\\.\pipe\aleph-{}", uuid::Uuid::new_v4().simple())));
+    #[cfg(not(any(unix, windows)))]
+    let private_ipc: Option<PathBuf> = None;
+    let desktop_ipc = args.desktop_ipc.as_deref().or(private_ipc.as_deref());
+    let launch = if args.desktop_ipc_only {
+        GatewayLaunchMode::DesktopIpcOnly
+    } else if args.desktop_local {
+        GatewayLaunchMode::NativeLocal
+    } else {
+        GatewayLaunchMode::Server
+    };
+    let listeners = launch.listeners(full_config.gateway.network.network_enabled, desktop_ipc)?;
+    let addr = if launch == GatewayLaunchMode::DesktopIpcOnly {
         None
+    } else if desktop_ipc.is_some() {
+        final_bind
+            .parse()
+            .ok()
+            .map(|ip| SocketAddr::new(ip, final_port))
     } else {
         validate_bind_address(&final_bind, final_port, args.force).await?;
-        let ip: std::net::IpAddr = final_bind
-            .parse()
-            .map_err(|e| format!("Invalid bind address '{final_bind}': {e}"))?;
+        let ip = final_bind.parse()?;
         Some(SocketAddr::new(ip, final_port))
     };
 
@@ -341,6 +367,8 @@ async fn start_server_body(
         Some(addr) => GatewayServer::with_config(addr, server_config),
         None => GatewayServer::with_desktop_ipc_config(server_config),
     };
+
+    let gateway_network = GatewayNetworkAccess::new(launch, listeners, server.ready.clone());
 
     // Load app config early so we can pick the session store backend
     let mut loaded_app_config = load_app_config()?;
@@ -497,6 +525,7 @@ async fn start_server_body(
         Some(sandbox_provider.clone()),
     );
     startup_resources.install_projection_host(projection_host.clone());
+    projection_host.mount_gateway_resources()?;
     skills_provider
         .mount(projection_host.facade())
         .map_err(|error| error.to_string())?;
@@ -783,11 +812,7 @@ async fn start_server_body(
 
     // Security store + vault construction (early — vault needed for API key
     // resolution).
-    let auth_bundle = initialize_vault(
-        addr.map(|addr| addr.port()),
-        server.node_registry.clone(),
-        server.event_bus().clone(),
-    )?;
+    let auth_bundle = initialize_vault(server.node_registry.clone(), server.event_bus().clone())?;
 
     // Install the durable per-principal spend ledger on the same
     // `SecurityStore` every other durable consumer shares — see
@@ -852,15 +877,15 @@ async fn start_server_body(
             ping_interval_secs: full_config.gateway.ping_interval_secs,
             idle_timeout_secs: full_config.gateway.idle_timeout_secs,
         },
+        gateway_network.clone(),
     );
 
     // Publish the vault handle (also installs the process-global used by
     // vault consumers outside the request path).
     server.set_shared_token_manager(auth_bundle.auth_ctx.shared_token_mgr.clone());
 
-    // Device-token manager for bootstrap-ticket / per-device-token auth.
-    // Wired early so the `connect` handshake and `gateway.ticket.create` can
-    // use it as soon as handlers are installed.
+    // Install the device manager and its security store before credential RPCs
+    // and network ingress capture the authority.
     let device_token_mgr = Arc::new(alephcore::gateway::security::DeviceTokenManager::new(
         auth_bundle.security_store.clone(),
     ));
@@ -905,164 +930,8 @@ async fn start_server_body(
         }
     };
 
-    // Gateway-token RPCs: read the shared token (display / QR) and rotate it
-    // (revoke all authorized remotes). Authorized-only — the WS login wall
-    // refuses every non-`connect` method to an unauthorized caller. Both
-    // resolve the token via `SharedTokenManager::global()` (installed above).
-    server
-        .handlers_mut()
-        .register("gateway.token.current", |req| async move {
-            alephcore::gateway::handlers::gateway_token::handle_token_current(req).await
-        });
-    {
-        let rotate_bus = event_bus.clone();
-        let rotate_devices = device_token_mgr.clone();
-        let rotate_connections = server.connections.clone();
-        server
-            .handlers_mut()
-            .register("gateway.token.rotate", move |req| {
-                let bus = rotate_bus.clone();
-                let devices = rotate_devices.clone();
-                let conns = rotate_connections.clone();
-                let kick_bus = bus.clone();
-                async move {
-                    let resp = alephcore::gateway::handlers::gateway_token::handle_token_rotate(
-                        req,
-                        Some(devices),
-                        conns,
-                        kick_bus,
-                    )
-                    .await;
-                    // Only broadcast when rotation succeeded — don't kick sessions on failure.
-                    if resp.error.is_none() {
-                        let _ = bus.publish_frame(
-                            &alephcore::gateway::events::GatewayEventFrame::TokenRotated,
-                        );
-                    }
-                    resp
-                }
-            });
-    }
+    server.register_gateway_authorization(gateway_network.clone())?;
 
-    // Bootstrap ticket RPC: generate a short-lived, single-use ticket that a
-    // remote Panel can exchange for a per-device token. Authorized-only.
-    {
-        let mgr = device_token_mgr.clone();
-        // Bind address + port + scheme decide which URLs the QR may honestly
-        // advertise. Snapshotted here (config is immutable for the process); the
-        // interface IPs behind them are re-discovered per call.
-        let bind_host = full_config.gateway.host.clone();
-        let bind_port = full_config.gateway.port;
-        let tls_enabled = full_config.gateway.tls.enabled;
-        let network_enabled = addr.is_some();
-        server
-            .handlers_mut()
-            .register("gateway.ticket.create", move |req| {
-                let mgr = mgr.clone();
-                let bind_host = bind_host.clone();
-                async move {
-                    if !network_enabled {
-                        use alephcore::gateway::protocol::{JsonRpcResponse, SERVICE_UNAVAILABLE};
-                        return JsonRpcResponse::error(
-                            req.id,
-                            SERVICE_UNAVAILABLE,
-                            "Enable the Gateway network listener to create a pairing ticket",
-                        );
-                    }
-                    let ctx = Arc::new(
-                        alephcore::gateway::handlers::gateway_ticket::TicketHandlerContext {
-                            device_token_mgr: mgr,
-                            bind_host,
-                            port: bind_port,
-                            tls_enabled,
-                        },
-                    );
-                    alephcore::gateway::handlers::gateway_ticket::handle_ticket_create(req, ctx)
-                        .await
-                }
-            });
-    }
-
-    // The other two thirds of a bootstrap ticket's lifecycle: enumerate the
-    // outstanding ones and cancel one by its non-secret id. Authorized-only via
-    // the `gateway.` admin prefix, same as `ticket.create`. Neither needs the
-    // bind host — no URL is built — so they take the manager directly rather
-    // than a context with three fields they would never read.
-    {
-        let list_mgr = device_token_mgr.clone();
-        server
-            .handlers_mut()
-            .register("gateway.ticket.list", move |req| {
-                let mgr = list_mgr.clone();
-                async move {
-                    alephcore::gateway::handlers::gateway_ticket::handle_ticket_list(req, mgr).await
-                }
-            });
-        let revoke_mgr = device_token_mgr.clone();
-        server
-            .handlers_mut()
-            .register("gateway.ticket.revoke", move |req| {
-                let mgr = revoke_mgr.clone();
-                async move {
-                    alephcore::gateway::handlers::gateway_ticket::handle_ticket_revoke(req, mgr)
-                        .await
-                }
-            });
-    }
-
-    // Paired-device management RPCs: list / revoke remote Panel devices paired
-    // via the bootstrap-ticket flow. Authorized-only (login wall). Scope-guarded
-    // to `device_type = "panel"` so they never touch cluster nodes.
-    //
-    // Both handlers now own the full revoke+kick pipeline internally (see
-    // `revoke_device_and_kick` in `gateway_devices.rs`), so this registration
-    // only has to build the context; the connection map and event bus are
-    // just two more fields on it, alongside the same store `users.update`'s
-    // deactivation path is wired with below.
-    {
-        let list_mgr = device_token_mgr.clone();
-        let list_presence = server.presence.clone();
-        let list_conns = server.connections.clone();
-        let list_bus = event_bus.clone();
-        server
-            .handlers_mut()
-            .register("gateway.devices.list", move |req| {
-                let ctx = Arc::new(
-                    alephcore::gateway::handlers::gateway_devices::DevicesHandlerContext {
-                        device_token_mgr: list_mgr.clone(),
-                        presence: list_presence.clone(),
-                        connections: list_conns.clone(),
-                        event_bus: list_bus.clone(),
-                    },
-                );
-                async move {
-                    alephcore::gateway::handlers::gateway_devices::handle_devices_list(req, ctx)
-                        .await
-                }
-            });
-    }
-    {
-        let revoke_mgr = device_token_mgr.clone();
-        let revoke_bus = event_bus.clone();
-        let revoke_conns = server.connections.clone();
-        let revoke_presence = server.presence.clone();
-        server
-            .handlers_mut()
-            .register("gateway.devices.revoke", move |req| {
-                let ctx = Arc::new(
-                    alephcore::gateway::handlers::gateway_devices::DevicesHandlerContext {
-                        device_token_mgr: revoke_mgr.clone(),
-                        presence: revoke_presence.clone(),
-                        connections: revoke_conns.clone(),
-                        event_bus: revoke_bus.clone(),
-                    },
-                );
-                async move {
-                    alephcore::gateway::handlers::gateway_devices::handle_devices_revoke(req, ctx)
-                        .await
-                }
-            });
-    }
     // Channel pairing store — one Arc shared by `users.update`'s deactivation
     // path (just below), the `channel.pairing.*` RPC handlers and the
     // `InboundMessageRouter` (both far below). It is constructed here rather
@@ -1162,9 +1031,6 @@ async fn start_server_body(
             alephcore::gateway::handlers::spend::handle_query,
         );
     }
-    // Wire the security store so the WS node connect/disconnect paths can
-    // stamp enrolled-node last_seen_at (offline fleet view honesty).
-    server.set_security_store(auth_bundle.security_store.clone());
     // Wire the session store so the WS event-delivery loop can resolve
     // session ownership for the owner-scoped event filter (P1 data
     // isolation, spec §5.4 — `event_visibility::EventVisibilityIndex`).
@@ -1376,6 +1242,7 @@ async fn start_server_body(
             alephcore::ConfigPatcher::new(app_config.clone(), config_path, backup)
                 .with_vault(auth_bundle.auth_ctx.shared_token_mgr.clone())
                 .with_event_bus(event_bus.clone())
+                .with_gateway_network(gateway_network.clone())
                 .with_terminal_capability_source(terminal_source.clone())
                 .with_browser_capability_source(browser_source.clone())
                 .with_mcp_provider(mcp_runtime.clone())
@@ -2247,38 +2114,11 @@ async fn start_server_body(
     // can reject mismatched bearers with 401 before they reach the
     // per-agent busy-lock or upstream LLM.
     //
-    // ⚠️ KNOWN GAP — the trade-off recorded here until 2026-08-29 read "token
-    // rotation requires a server restart — acceptable trade-off for
-    // single-user self-hosted deployments", and it stated only the harmless
-    // half. Being a snapshot has TWO directions, and the one that was never
-    // written down is the expensive one:
-    //   · the operator's NEW token 401s on `/v1/*` until restart (the half the
-    //     old note described — annoying, reads as "the OpenAI API broke");
-    //   · the LEAKED OLD token keeps running full agent turns through
-    //     `ExecutionAdapter` on `/v1/chat/completions` until restart — i.e.
-    //     `gateway.token.rotate`, which `handlers/gateway_token.rs` and
-    //     `SECURITY.md` both describe without qualification as the "revoke all
-    // Snapshot removed: `OpenAiApiState::api_token` is now a closure that
-    // reads `SharedTokenManager::get_current_token()` at request time, so a
-    // `gateway.token.rotate` immediately revokes the previous bearer for
-    // `/v1/*` routes (previously the snapshot was taken at boot and the
-    // rotated-out token remained valid indefinitely). The `openai_api_token`
-    // field on `GatewayServer` is kept around only as a debug-time sanity
-    // check; the auth path does not read it.
-    tracing::debug!(
-        current_token_present = auth_bundle
-            .auth_ctx
-            .shared_token_mgr
-            .get_current_token()
-            .is_some(),
-        "OpenAI compat routes now read bearer from SharedTokenManager closure"
-    );
-
-    // Spec C: mount /v1/admin IPC router for CLI subcommands routed via
-    // LockOrIpc when this server holds the singleton lock. Bearer auth is
-    // enforced by the existing OpenAI-compat handler upstream.
+    // The OpenAI-compatible API reads the current Gateway credential on each request.
+    // The local admin router uses the same vault and security store.
     {
         let admin_state = alephcore::gateway::admin_api::AdminApiState {
+            authorization: server.authorization().clone(),
             shared_token: auth_bundle.auth_ctx.shared_token_mgr.clone(),
             agent_manager: agent_manager.clone(),
             session_store: session_store.clone(),
@@ -4249,24 +4089,6 @@ async fn start_server_body(
             None
         }
     };
-    #[cfg(unix)]
-    let private_ipc = private_ipc_dir
-        .as_ref()
-        .map(|dir| dir.path().join("gw.sock"));
-    #[cfg(windows)]
-    let private_ipc = args
-        .desktop_ipc_auto
-        .then(|| PathBuf::from(format!(r"\\.\pipe\aleph-{}", uuid::Uuid::new_v4().simple())));
-    #[cfg(not(any(unix, windows)))]
-    let private_ipc: Option<PathBuf> = None;
-    let desktop_ipc = args.desktop_ipc.as_deref().or(private_ipc.as_deref());
-    let listeners = match (args.desktop_ipc_only, desktop_ipc) {
-        (true, Some(endpoint)) => GatewayListeners::DesktopIpc(endpoint),
-        (false, Some(endpoint)) => GatewayListeners::Dual(endpoint),
-        (false, None) => GatewayListeners::Network,
-        (true, None) => return Err("IPC-only startup requires a Desktop IPC endpoint".into()),
-    };
-
     // Long-running RSS observability — single grep-friendly `[MEMORY]` line
     // every `gateway.memory_monitor_secs` seconds. `0` disables. The common
     // shutdown path emits the final "[MEMORY] reason=shutdown" line.
@@ -4282,6 +4104,7 @@ async fn start_server_body(
     );
 
     let (shutdown, control, ready) = GatewayRunControl::channel();
+    let control = control.with_network_discovery(&gateway_network, ipc_data_dir.clone());
     let (run_result, started_gateway) = tokio::join!(
         startup_resources.run_gateway(
             &server,
@@ -4371,9 +4194,6 @@ async fn start_server_body(
             if stopped > 0 {
                 tracing::info!(count = stopped, "plugin services stopped at shutdown");
             }
-        }
-        if let Some(broadcaster) = auth_bundle.mdns_broadcaster {
-            broadcaster.shutdown();
         }
     };
     let (started_gateway, publication_result) = match started_gateway {
