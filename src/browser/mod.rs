@@ -21,6 +21,12 @@ pub mod playwright_cli;
 #[cfg(test)]
 #[path = "../../crates/aleph-browser-provider/src/browser/playwright_cli_backend.rs"]
 pub(crate) mod playwright_cli_backend;
+#[cfg(all(test, unix))]
+fn screenshot_test_driver(
+    native: impl FnOnce() -> playwright_cli::PlaywrightCliDriver,
+) -> playwright_cli::PlaywrightCliDriver {
+    native()
+}
 #[cfg(test)]
 #[path = "../../crates/aleph-browser-provider/src/browser/playwright_launch.rs"]
 pub mod playwright_launch;
