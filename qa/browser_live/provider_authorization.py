@@ -569,7 +569,11 @@ async def old_credentials_denied(origin, credentials):
 
 async def tool(owner, name, **arguments):
     ok, body = await owner.invoke(name, {"profile": "default", **arguments})
-    require(ran(ok, body), f"{name} failed")
+    if not ran(ok, body):
+        if isinstance(body, dict) and "outside the operator trust boundary" in str(body.get("message", "")):
+            raise CheckError(f"{name} failed: use --scratch-dir under a trusted, operator-owned directory; "
+                             "check parent ownership and group/world write permissions")
+        raise CheckError(f"{name} failed")
     return body
 
 
@@ -722,6 +726,12 @@ async def navigation(owner, origin, old, prompt):
     return new
 
 
+def require_missing_tab(ok, selection, target_id):
+    require(ok and isinstance(selection, dict) and selection.get("success") is False
+            and re.search(rf"Tab not found: {re.escape(target_id)}\b", selection.get("message", "")),
+            "switch did not explicitly report the destroyed target as missing")
+
+
 async def destruction(owner, root, resource, sibling_id):
     tab_id = target(resource)["target_id"]
     tabs = (await tool(owner, "browser_tabs", action="list"))["tabs"]
@@ -734,22 +744,19 @@ async def destruction(owner, root, resource, sibling_id):
     require(closed["reason"] == "target_closed" and closed["binding"] == resource["binding"],
             "resource close event did not match the destroyed target")
 
-    async def mutate_exact(target_id):
-        ok, selection = await owner.invoke("browser_tabs", {"profile": "default", "action": {"switch": {"tab_id": target_id}}})
-        if not ran(ok, selection):
-            return False
-        tabs = (await tool(owner, "browser_tabs", action="list"))["tabs"]
-        require([tab["id"] for tab in tabs if tab["active"]] == [target_id],
-                "browser selection resolved to a different target before mutation")
-        await tool(owner, "browser_evaluate", script=MUTATE)
-        return True
+    async def switch(target_id):
+        return await owner.invoke("browser_tabs", {"profile": "default", "action": {"switch": {"tab_id": target_id}}})
 
-    require(not await mutate_exact(tab_id), "destroyed target was still selectable for Agent mutation")
+    require_missing_tab(*await switch(tab_id), tab_id)
     require(await mutation_value(root, sibling_id) == 0, "refused destroyed-target mutation fell through to the sibling")
-    require(await mutate_exact(sibling_id), "the same operation was refused on the surviving sibling")
+    require(ran(*await switch(sibling_id)), "the same operation was refused on the surviving sibling")
+    tabs = (await tool(owner, "browser_tabs", action="list"))["tabs"]
+    require([tab["id"] for tab in tabs if tab["active"]] == [sibling_id],
+            "browser selection resolved to a different target before mutation")
+    await tool(owner, "browser_evaluate", script=MUTATE)
     require(await mutation_value(root, sibling_id) == 1, "sibling mutation was not observed on the intended target")
     evidence("target_destroyed", resource=resource["resource_id"], target=tab_id, sibling=sibling_id,
-             lifecycle=closed["reason"], old_mutation_refused=True, sibling_mutation=1)
+             lifecycle=closed["reason"], switch_error="TabNotFound", old_mutation_refused=True, sibling_mutation=1)
 
 
 def correlate_epochs(log, old, new, generation, required):
