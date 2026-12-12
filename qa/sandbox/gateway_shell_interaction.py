@@ -148,7 +148,14 @@ async def turn(rpc, model, arguments=None, *, session=None, approval=None):
 
 
 def tool_value(block, phase):
-    require(block is not None and block.get("is_error") is not True, f"{phase}_tool_error")
+    if block is None or block.get("is_error") is True:
+        # Never report model text, arguments or arbitrary diagnostic details.
+        content = str((block or {}).get("content", ""))
+        for code in ("Busy", "Stale", "Expired", "NotWritable", "ApprovalRequired", "ReaderGone",
+                     "PolicyBlocked", "UnverifiedPolicy", "Backpressure"):
+            if content.endswith(f"Protected Shell action refused ({code})"):
+                raise GatewayProbeError(f"{phase}_tool_error_{code.lower()}")
+        raise GatewayProbeError(f"{phase}_tool_error")
     try:
         value = json.loads(block["content"])
         if isinstance(value, dict) and "success" in value:
@@ -410,6 +417,12 @@ async def exercise_gateway(server, work, config, port, env, model, objects, evid
             _, late = await turn(panel, model, answer(process_id, prompt, objects["commit"]), session=session)
             check_refusal(late, "closed_input", "no eligible route", "Protected Shell action refused (NotWritable)")
             evidence["closed_with_real_allow_once"] = True
+            _, repeated = await turn(panel, model, {"process_action": "close_stdin", "process_id": process_id},
+                                     session=session)
+            require(tool_value(repeated, "repeated_close") == {"process_id": process_id, "status": "already_closed"},
+                    "repeated_close_receipt")
+            require(not (await operator.result("exec.approvals.pending"))["pending"], "repeated_close_approval")
+            evidence["repeated_close_without_approval"] = True
 
             evidence["phase"] = "reconnect"
             reconnect_process, reconnect_prompt = await start_git(panel, model, session, seen, "reconnect_start")

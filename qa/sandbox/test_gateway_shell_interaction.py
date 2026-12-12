@@ -27,6 +27,12 @@ def prompt(process_id, prompt_id, object_type=None):
 
 
 class GatewayGitFixtureTests(unittest.IsolatedAsyncioTestCase):
+    async def test_only_public_refusal_categories_are_reported(self):
+        with self.assertRaisesRegex(GatewayProbeError, "^close_tool_error_stale$"):
+            tool_value(refusal("Protected Shell action refused (Stale)"), "close")
+        with self.assertRaisesRegex(GatewayProbeError, "^close_tool_error$"):
+            tool_value(refusal("Protected Shell action refused (PRIVATE)"), "close")
+
     async def test_ignores_tool_free_request_then_recognizes_enveloped_chat_turn(self):
         model = GitDialogueModel()
         message, receipt = model.arm(START)
