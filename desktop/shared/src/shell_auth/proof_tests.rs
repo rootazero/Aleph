@@ -15,11 +15,34 @@ fn host_targets_must_match_the_approved_binding_and_fresh_observation() {
     let mut changed = target.clone();
     changed.binding = HostBinding::new("other", "operator").unwrap();
     assert!(!changed.valid());
-    assert!(!target.verifies(&NativeProof::Unlocked(label("fixture"))));
+    assert!(!target.verifies(&NativeProof::Unlocked {
+        binding: target.binding.clone(),
+        purpose: label("fixture")
+    }));
     assert!(target.verifies(&NativeProof::Installed(Box::new(plan()))));
     let mut different = plan();
     different.package.scripts.push([7; 32]);
     assert!(!target.verifies(&NativeProof::Installed(Box::new(different))));
+}
+
+#[test]
+fn unlock_evidence_cannot_cross_hosts_or_accounts() {
+    let target = NativeTarget {
+        binding: HostBinding::new("local", "alice").unwrap(),
+        operation: NativeRequest::Unlock {
+            purpose: label("fixture"),
+        },
+    };
+    let proof = NativeProof::Unlocked {
+        binding: target.binding.clone(),
+        purpose: label("fixture"),
+    };
+    assert!(target.verifies(&proof));
+    for (host, user) in [("other", "alice"), ("local", "bob")] {
+        let mut changed = target.clone();
+        changed.binding = HostBinding::new(host, user).unwrap();
+        assert!(!changed.verifies(&proof));
+    }
 }
 
 #[test]
