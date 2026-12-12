@@ -45,6 +45,9 @@ class GatewayGitFixtureTests(unittest.IsolatedAsyncioTestCase):
         request["messages"].append({"role": "user", "content": [result]})
         model.sse(request, "agent")
         self.assertEqual(tool_value(await receipt, "test"), {"process_id": 17})
+        self.assertGreater(model.roundtrip_ns, 0)
+        model.arm(START)
+        self.assertIsNone(model.roundtrip_ns)
 
     async def test_refusal_requires_policy_reason_and_no_canary(self):
         check_refusal({"is_error": True, "content": "no eligible route"}, "test", "no eligible route")
