@@ -442,6 +442,9 @@ def gateway(args):
         evidence["build"] = {"server_sha256": sha256(server), "sandbox_provider_sha256": sha256(provider),
                              "sandbox_manifest_sha256": sha256(provider.parent / "manifest.json")}
         phase = "gateway_run"
+        if args.measure_input:
+            evidence["measure_input"] = True
+            evidence["invocation"].append("--measure-input")
         with tempfile.TemporaryDirectory(prefix="aleph-shell-gateway-") as directory:
             asyncio.run(capture_gateway(server, Path(directory).resolve(), evidence))
         evidence["status"] = "complete"
@@ -473,6 +476,8 @@ def main():
     gateway_command = modes.add_parser("gateway", help="check the fixed Git interaction through live chat")
     gateway_command.add_argument("--binary", type=Path, required=True,
                                  help="aleph-server with installed Sandbox provider")
+    gateway_command.add_argument("--measure-input", action="store_true",
+                                 help="time 30 validated input round trips after the first five")
     gateway_command.add_argument("--out", type=Path, required=True, help="directory for gateway.json")
     args = parser.parse_args()
     if args.mode != "gateway" and (args.count < 1 or args.warmups < 0):

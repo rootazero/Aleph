@@ -50,6 +50,7 @@ class GitDialogueModel(Model):
         self.schema = None
         self.bash_description = None
         self.sent = False
+        self.roundtrip_ns = None
         return self.message, self.future
 
     def sse(self, request, text):
@@ -71,10 +72,12 @@ class GitDialogueModel(Model):
                 self.future.set_result(None)
                 return super().sse(request, "Shell interaction QA discovery complete")
             self.sent = True
+            self.sent_ns = time.monotonic_ns()
             return bash_tool_use(request, self.tool_id, self.arguments)
         result = next((block for block in blocks if block.get("type") == "tool_result"
                        and block.get("tool_use_id") == self.tool_id), None)
         if result is not None:
+            self.roundtrip_ns = time.monotonic_ns() - self.sent_ns
             self.tool_results.append(result)
             self.future.set_result(result)
             return super().sse(request, "Shell interaction QA tool observed")
@@ -374,6 +377,18 @@ async def exercise_gateway(server, work, config, port, env, model, objects, evid
             evidence["original_read_answer_process_id"] = process_id
             if native_pids is not None:
                 evidence["native_git_pid_across_reads"] = native_pids[0]
+
+            if evidence.get("measure_input"):
+                evidence["phase"] = "input_latency"
+                samples = []
+                for name in ("commit", "tree", "blob", "tag", "missing") * 6:
+                    _, reply = await turn(panel, model, answer(process_id, prompt, objects[name]), session=session)
+                    prompt = check_prompt(tool_value(reply, "measured_answer"), process_id, name, seen)
+                    require(model.roundtrip_ns and model.roundtrip_ns > 0, "missing_timer")
+                    samples.append(model.roundtrip_ns)
+                if native_pids is not None:
+                    require(await asyncio.to_thread(git_pids, core_pid) == native_pids, "native_git_child_changed")
+                evidence["write_stdin_roundtrip_ns"] = samples
 
             evidence["phase"] = "git_refusals"
             other_session = f"agent:main:shell-qa-{uuid.uuid4().hex}"
