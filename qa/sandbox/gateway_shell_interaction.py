@@ -101,6 +101,21 @@ def check_git_schema(fields, description):
             "git_answer_schema")
 
 
+async def check_hidden_actions(rpc, model, session):
+    def hidden():
+        require("native_action" not in model.schema and "Available actions:" not in model.bash_description,
+                "unbound_native_action_advertised")
+
+    hidden()
+    for action in ({"native_action": "github_login", "host": "github.com", "account": CANARY},
+                   {"native_action": "install", "source": "qa", "package": CANARY, "version": "1"},
+                   {"native_action": "unlock", "purpose": CANARY}):
+        _, denied = await turn(rpc, model, action, session=session)
+        hidden()
+        check_refusal(denied, action["native_action"], "Protected Shell action refused (UnverifiedPolicy)")
+    check_canary_absent(model)
+
+
 async def paired(rpc, **credential):
     reply = await rpc.call("connect", {"client_type": "panel", "device_id": DEVICE_ID,
                                        "device_name": "Shell Interaction QA", **credential})
@@ -365,6 +380,10 @@ async def exercise_gateway(server, work, config, port, env, model, objects, evid
             require(evidence["schema"]["bash_available"], "bash_not_discovered")
             check_git_schema(model.schema, model.bash_description)
             evidence["schema"]["validated"] = True
+
+            evidence["phase"] = "unbound_native_actions"
+            await check_hidden_actions(panel, model, session)
+            evidence["unbound_native_actions_refused"] = ["github_login", "install", "unlock"]
 
             evidence["phase"] = "unpaired"
             _, denied = await turn(operator, model, START)
