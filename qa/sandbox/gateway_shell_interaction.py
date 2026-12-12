@@ -1,7 +1,7 @@
 """Drive the fixed Git dialogue through real, isolated Gateway chat turns."""
 
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 import json
 import os
 from pathlib import Path
@@ -23,6 +23,7 @@ DEVICE_ID = "shell-interaction-qa"
 CANARY = "CANARY"
 START = {"stdin_profile": PROFILE}
 TURN_TIMEOUT = 25
+DISCONNECT_REAP_TIMEOUT = 10
 
 
 class GatewayProbeError(RuntimeError):
@@ -36,6 +37,10 @@ def require(condition, reason):
 
 class GitDialogueModel(Model):
     """Replace the model's tool choices while leaving all tool effects to Core."""
+
+    def __init__(self):
+        super().__init__()
+        self.tool_results = []
 
     def arm(self, arguments):
         self.message = f"Shell interaction QA turn {uuid.uuid4().hex}"
@@ -70,6 +75,7 @@ class GitDialogueModel(Model):
         result = next((block for block in blocks if block.get("type") == "tool_result"
                        and block.get("tool_use_id") == self.tool_id), None)
         if result is not None:
+            self.tool_results.append(result)
             self.future.set_result(result)
             return super().sse(request, "Shell interaction QA tool observed")
         return super().sse(request, text)
@@ -81,7 +87,8 @@ def has_git_schema(fields):
 
 def check_git_schema(fields, description):
     require(has_git_schema(fields), "git_mode_not_discovered")
-    require(all(action in description for action in ("write_stdin", "close_stdin", "git_object_type")),
+    require(isinstance(description, str)
+            and all(action in description for action in ("write_stdin", "close_stdin", "git_object_type")),
             "git_actions_missing")
     require(fields.get("prompt_id", {}).get("pattern") == r"^[0-9a-f]{32}$", "git_prompt_schema")
     answer = fields.get("answer", {})
@@ -171,6 +178,10 @@ def check_refusal(block, phase, *reasons):
             and CANARY not in content and any(reason in content for reason in reasons), f"{phase}_not_refused")
 
 
+def check_canary_absent(model):
+    require(CANARY not in json.dumps(model.tool_results), "git_canary_leaked")
+
+
 async def check_read(rpc, model, session, process_id, status, cursor=None):
     arguments = {"process_action": "read", "process_id": process_id}
     if cursor is not None:
@@ -184,6 +195,60 @@ async def check_read(rpc, model, session, process_id, status, cursor=None):
     cursor = value.get("next_cursor")
     require(isinstance(cursor, str) and cursor, "read_cursor_missing")
     return cursor
+
+
+async def start_git(rpc, model, session, seen, phase):
+    _, started = await turn(rpc, model, START, session=session)
+    value = tool_value(started, phase)
+    process_id = value.get("process_id")
+    require(type(process_id) is int and process_id > 0, f"{phase}_process_id")
+    return process_id, check_prompt(value, process_id, None, seen)
+
+
+async def close_git(rpc, operator, model, session, process_id, cursor=None):
+    close = {"process_action": "close_stdin", "process_id": process_id}
+    _, closed = await turn(rpc, model, close, session=session,
+                           approval=(operator, f"Close input to Git job {process_id}"))
+    require(tool_value(closed, "close") == {"status": "closed", "process_id": process_id}, "close_receipt")
+    await check_read(rpc, model, session, process_id, "done", cursor)
+
+
+async def check_disconnected_job(rpc, model, session, process_id):
+    arguments = {"process_action": "poll", "process_id": process_id}
+    try:
+        async with asyncio.timeout(DISCONNECT_REAP_TIMEOUT):
+            while True:
+                _, polled = await turn(rpc, model, arguments, session=session)
+                value = tool_value(polled, "disconnect_poll")
+                status = value.get("status")
+                require(value.get("process_id") == process_id and status in ("running", "stopping", "killed"),
+                        "disconnect_poll_job_or_status")
+                if status == "killed":
+                    return
+                await asyncio.sleep(0.05)
+    except TimeoutError:
+        raise GatewayProbeError("disconnected_job_not_cancelled") from None
+
+
+async def check_connection_boundary(rpc, operator, model, session, old_input, object_id, seen, phase):
+    process_id, prompt = await start_git(rpc, model, session, seen, f"{phase}_start")
+    check_git_schema(model.schema, model.bash_description)
+    old_id = old_input["process_id"]
+    require(process_id != old_id, f"{phase}_reused_process_id")
+
+    stale = "Protected Shell action refused (Stale)"
+    _, denied = await turn(rpc, model, old_input, session=session)
+    check_refusal(denied, f"{phase}_input", stale,
+                  "This session has no eligible route for this protected Shell operation.")
+    _, denied = await turn(rpc, model, {"process_action": "close_stdin", "process_id": old_id}, session=session)
+    # An absent Git dialogue makes Core dispatch EOF through its legacy JSONL branch.
+    check_refusal(denied, f"{phase}_eof", stale, "fixed JSONL effect refused (Stale)",
+                  "fixed JSONL input requires an eligible paired Bash call")
+
+    _, reply = await turn(rpc, model, answer(process_id, prompt, object_id), session=session)
+    check_prompt(tool_value(reply, f"{phase}_answer"), process_id, "blob", seen)
+    await close_git(rpc, operator, model, session, process_id)
+    return process_id
 
 
 @asynccontextmanager
@@ -228,7 +293,7 @@ async def capture_gateway(server, work, evidence):
             with config.open("a", encoding="utf-8") as file:
                 file.write(f"\n[agents.defaults]\nworkspace_root = {json.dumps(str(main.parent))}\n"
                            "\n[sandbox]\nenabled = true\n\n[policies]\nexec_tier = 'auto'\n"
-                           "\n[policies.tool_permissions]\nbash = 'allow'\n"
+                           "\n[policies.tool_permissions.overrides]\nbash = 'allow'\n"
                            "\n[execution]\nmax_iterations = 12\n")
             await exercise_gateway(server, work, config, port, env, model, objects, evidence)
 
@@ -264,7 +329,10 @@ def git_pids(core_pid):
 
 
 async def exercise_gateway(server, work, config, port, env, model, objects, evidence):
-    async with start_gateway(server, work, config, port, env) as (operator, core_pid):
+    async with (
+        AsyncExitStack() as panel_connections,
+        start_gateway(server, work, config, port, env) as (operator, core_pid),
+    ):
         enrollment = await operator.result("gateway.ticket.create")
         async with await connect_socket(port) as socket:
             panel = Gateway(socket)
@@ -287,12 +355,8 @@ async def exercise_gateway(server, work, config, port, env, model, objects, evid
             evidence["unpaired_start_refused"] = True
 
             evidence["phase"] = "git_start"
-            _, started = await turn(panel, model, START, session=session)
-            value = tool_value(started, "start")
-            process_id = value.get("process_id")
-            require(type(process_id) is int and process_id > 0, "missing_process_id")
             seen = set()
-            prompt = check_prompt(value, process_id, None, seen)
+            process_id, prompt = await start_git(panel, model, session, seen, "start")
             first_prompt = prompt
             native_pids = await asyncio.to_thread(git_pids, core_pid) if os.name != "nt" else None
             require(native_pids is None or len(native_pids) == 1, "expected_one_native_git_child")
@@ -325,11 +389,7 @@ async def exercise_gateway(server, work, config, port, env, model, objects, evid
             evidence["superseded_prompt_and_invalid_line_refused"] = True
 
             evidence["phase"] = "git_close"
-            close = {"process_action": "close_stdin", "process_id": process_id}
-            _, closed = await turn(panel, model, close, session=session,
-                                   approval=(operator, f"Close input to Git job {process_id}"))
-            require(tool_value(closed, "close") == {"status": "closed", "process_id": process_id}, "close_receipt")
-            await check_read(panel, model, session, process_id, "done", cursor)
+            await close_git(panel, operator, model, session, process_id, cursor)
             if native_pids is not None:
                 require(not await asyncio.to_thread(git_pids, core_pid), "native_git_child_survived_close")
             _, late = await turn(panel, model, answer(process_id, prompt, objects["commit"]), session=session)
@@ -337,31 +397,40 @@ async def exercise_gateway(server, work, config, port, env, model, objects, evid
             evidence["closed_with_real_allow_once"] = True
 
             evidence["phase"] = "reconnect"
-            _, started = await turn(panel, model, START, session=session)
-            value = tool_value(started, "reconnect_start")
-            reconnect_process = value.get("process_id")
-            require(type(reconnect_process) is int and reconnect_process != process_id, "reconnect_process_id")
-            reconnect_prompt = check_prompt(value, reconnect_process, None, seen)
+            reconnect_process, reconnect_prompt = await start_git(panel, model, session, seen, "reconnect_start")
+            require(reconnect_process != process_id, "reconnect_process_id")
             old_input = answer(reconnect_process, reconnect_prompt, objects["commit"])
 
-        async with await connect_socket(port) as socket:
-            panel = Gateway(socket)
-            await paired(panel, device_token=token)
-            _, denied = await turn(panel, model, old_input, session=session)
-            check_refusal(denied, "reconnected_input", "no eligible route", "Protected Shell action refused (Stale)")
-            evidence["reconnected_input_refused"] = True
+        # Keep this socket and its last Git job open until Gateway shutdown.
+        socket = await panel_connections.enter_async_context(await connect_socket(port))
+        panel = Gateway(socket)
+        await paired(panel, device_token=token)
+        await check_disconnected_job(panel, model, session, reconnect_process)
+        evidence["disconnected_job_poll"] = {"process_id": reconnect_process, "status": "killed"}
+        evidence["reconnected_fresh_process_id"] = await check_connection_boundary(
+            panel, operator, model, session, old_input, objects["blob"], seen, "reconnected")
+        evidence["reconnected_input_refused"] = True
+        evidence["reconnected_eof_refused"] = True
 
-    evidence["phase"] = "restart"
+        evidence["phase"] = "restart"
+        restart_process, restart_prompt = await start_git(panel, model, session, seen, "restart_start")
+        evidence["pre_restart_process_id"] = restart_process
+        pre_restart_input = answer(restart_process, restart_prompt, objects["commit"])
+
     async with start_gateway(server, work, config, port, env) as (operator, _):
         async with await connect_socket(port) as socket:
             panel = Gateway(socket)
             await paired(panel, device_token=token)
-            _, denied = await turn(panel, model, old_input, session=session)
-            check_refusal(denied, "restarted_input", "no eligible route", "Protected Shell action refused (Stale)")
+            evidence["restarted_fresh_process_id"] = await check_connection_boundary(
+                panel, operator, model, session, pre_restart_input, objects["blob"], seen, "restarted")
             evidence["restarted_input_refused"] = True
+            evidence["restarted_eof_refused"] = True
         evidence["phase"] = "unattended"
         await check_unattended(operator, model)
         evidence["unattended_start_refused"] = True
+    evidence["phase"] = "canary"
+    check_canary_absent(model)
+    evidence["canary_absent_from_tool_results"] = True
     evidence.pop("phase")
 
 
