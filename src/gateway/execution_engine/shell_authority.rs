@@ -250,7 +250,7 @@ impl ShellAuthority {
             current,
             approved: false,
         };
-        match attempt.commit(|| Ok(())) {
+        match attempt.commit_git(|| Ok(())).await {
             Ok(()) => Ok(false),
             Err(ShellEffectDenied::ApprovalRequired) => Ok(true),
             Err(reason) => Err(reason),
@@ -363,8 +363,23 @@ impl Attempt<'_> {
         Ok(result.unwrap_or(NativeStatus::Unknown))
     }
 
-    pub(crate) fn commit<T>(
+    pub(super) async fn commit_git<T>(
         self,
+        effect: impl FnOnce() -> Result<T, ShellEffectDenied>,
+    ) -> Result<T, ShellEffectDenied> {
+        let mut effect = Some(effect);
+        retry_admission(|| self.check_and_apply(|| Ok(effect.take().expect("one effect")()))).await
+    }
+
+    pub(super) fn commit<T>(
+        self,
+        effect: impl FnOnce() -> Result<T, ShellEffectDenied>,
+    ) -> Result<T, ShellEffectDenied> {
+        self.check_and_apply(effect)
+    }
+
+    fn check_and_apply<T>(
+        &self,
         effect: impl FnOnce() -> Result<T, ShellEffectDenied>,
     ) -> Result<T, ShellEffectDenied> {
         let auth = self.authority;
@@ -415,6 +430,22 @@ impl Attempt<'_> {
     }
 }
 
+// Only retry lock acquisition. The inner result means the effect closure was
+// entered, so even Busy from the actual operation is final.
+async fn retry_admission<T>(
+    mut check: impl FnMut() -> Result<Result<T, ShellEffectDenied>, ShellEffectDenied>,
+) -> Result<T, ShellEffectDenied> {
+    for delay in [1, 2, 4, 8] {
+        match check() {
+            Err(ShellEffectDenied::Busy) => {
+                tokio::time::sleep(std::time::Duration::from_millis(delay)).await
+            }
+            other => return other?,
+        }
+    }
+    check()?
+}
+
 fn require_permission(
     original: PermissionAction,
     live: PermissionAction,
@@ -432,6 +463,29 @@ fn require_permission(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn shell_authority_rechecks_only_before_effect_entry() {
+        use ShellEffectDenied::*;
+        for denied in [Busy, Stale, PolicyBlocked] {
+            let mut checks = 0;
+            let mut calls = 0;
+            let expected = usize::from(denied == Busy);
+            let mut denied = Some(denied);
+            let result = retry_admission(|| {
+                checks += 1;
+                if let Some(reason) = denied.take() {
+                    return Err(reason);
+                }
+                calls += 1;
+                Ok(Err::<(), _>(Busy))
+            })
+            .await;
+            assert!(result.is_err());
+            assert_eq!(calls, expected);
+            assert_eq!(checks, expected + 1);
+        }
+    }
 
     #[test]
     fn shell_authority_preserves_both_policy_decisions() {

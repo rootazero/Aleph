@@ -136,7 +136,7 @@ pub trait Sandbox: Send + Sync + 'static {
         _workspace: &ShellWorkspace,
         _session: crate::session::service::SessionId,
         _timeout: std::time::Duration,
-    ) -> Result<provider::GitLaunch, SandboxError> {
+    ) -> Result<workspace::PreparedGit, SandboxError> {
         Err(SandboxError::Disabled)
     }
 

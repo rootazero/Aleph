@@ -914,6 +914,7 @@ impl OsSandboxDriverTrait for SandboxProvider {
                 || !self.config.linux.include_platform_defaults
                 || !self.config.deny_read_globs.is_empty()
                 || check_immutable_system_executable(BWRAP).is_err()
+                || !aleph_sandbox_provider_ipc::linux_preflight::landlock_available()
                 || check_immutable_system_executable("/usr/bin/git").is_err()
                 || aleph_sandbox_provider_ipc::protected_paths::check_protected_read_paths(
                     std::iter::once(_root),

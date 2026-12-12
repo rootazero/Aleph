@@ -611,6 +611,7 @@ impl OsSandboxDriverTrait for BubblewrapDriver {
         self.options.no_new_privs
             && self.options.include_platform_defaults
             && self.deny_read_globs.is_empty()
+            && aleph_sandbox_provider_ipc::linux_preflight::landlock_available()
             && check_immutable_system_executable(BWRAP).is_ok()
             && check_immutable_system_executable(GIT_PROGRAM).is_ok()
     }
