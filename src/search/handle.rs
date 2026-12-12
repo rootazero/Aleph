@@ -115,7 +115,8 @@ impl SearchHandle {
         let registrations = registrations(&registry);
         let providers: std::collections::HashMap<_, _> = registrations
             .iter()
-            .map(|registration| {
+            .map(|resource| {
+                let registration = resource.registration();
                 (
                     registration.descriptor.id.clone(),
                     registration.provider.clone(),
@@ -395,7 +396,10 @@ mod tests {
         let lease = facade.resolve(reference.clone()).unwrap();
         assert_eq!(
             facade
-                .describe_owned_group(SEARCH_PROVIDER_NAMESPACE, &scope)
+                .describe_owned_resources(
+                    &scope,
+                    crate::capability::owned_resource::ResourceAudience::Operator
+                )
                 .len(),
             1
         );
@@ -416,11 +420,14 @@ mod tests {
                     .is_err());
                 let retired = previous.get_provider("office").unwrap();
                 assert!(retired.search("stale route", &opts).await.is_err());
-                let current = facade.describe_owned_group(SEARCH_PROVIDER_NAMESPACE, &scope);
+                let current = facade.describe_owned_resources(
+                    &scope,
+                    crate::capability::owned_resource::ResourceAudience::Operator,
+                );
                 assert_eq!(
                     current
                         .iter()
-                        .map(|item| item.id.name.as_str())
+                        .map(|item| item.descriptor.id.name.as_str())
                         .collect::<Vec<_>>(),
                     ["ddg"]
                 );
@@ -454,6 +461,10 @@ mod tests {
             visibility: Default::default(),
         };
         let lease = facade.resolve(tavily.clone()).unwrap();
+        use sha2::{Digest, Sha256};
+        let schema = serde_json::to_vec(crate::search::search_provider_schema()).unwrap();
+        let legacy: [u8; 32] = Sha256::digest(schema).into();
+        assert_eq!(lease.descriptor.schema.fingerprint, legacy);
         tree.register(
             id("ddg"),
             OwnerRef::Runtime,
@@ -468,7 +479,14 @@ mod tests {
         assert!(Arc::ptr_eq(&original, &handle.snapshot()));
         assert_eq!(facade.resolve(tavily).unwrap(), lease);
         assert_eq!(
-            facade.describe_owned_group(SEARCH_PROVIDER_NAMESPACE, &Scope::default()),
+            facade
+                .describe_owned_resources(
+                    &Scope::default(),
+                    crate::capability::owned_resource::ResourceAudience::Operator
+                )
+                .into_iter()
+                .map(|row| row.descriptor)
+                .collect::<Vec<_>>(),
             [lease.descriptor]
         );
     }

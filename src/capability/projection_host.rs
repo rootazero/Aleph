@@ -32,7 +32,7 @@
 //!   closed bit and the source worker delivers a final closed snapshot.
 
 use crate::capability::backend::{ToolBackendAdapter, TOOL_NAMESPACE};
-use crate::capability::descriptor::{CapabilityDescriptor, CapabilityId};
+use crate::capability::descriptor::CapabilityId;
 use crate::capability::diagnostic_control::{
     DiagnosticError, DiagnosticLifecycle, DiagnosticStatus,
 };
@@ -601,7 +601,9 @@ impl MountedChannels {
         let registrations = next
             .iter()
             .map(|(id, generation)| match generation {
-                Some(_) => channel_capability::instance_registration(id.clone()),
+                Some(generation) => {
+                    channel_capability::instance_registration(id.clone(), *generation)
+                }
                 None => channel_capability::registration(),
             })
             .collect();
@@ -1042,52 +1044,49 @@ impl ProjectionHost {
         Ok(())
     }
 
-    pub(crate) async fn describe_channel_instances(
+    pub(crate) async fn describe_owned_resources(
         &self,
         scope: &Scope,
-    ) -> Vec<(CapabilityDescriptor, ChannelInstanceSnapshot)> {
-        let namespace = channel_capability::CHANNEL_INSTANCE_NAMESPACE;
-        if scope
-            .namespace
-            .as_deref()
-            .is_some_and(|filter| filter != namespace)
-        {
+        audience: crate::capability::owned_resource::ResourceAudience,
+    ) -> Vec<crate::capability::owned_resource::ResourceDescription> {
+        use crate::capability::owned_resource::ResourceSource;
+        if self.inner.closed.load(Ordering::SeqCst) {
             return Vec::new();
         }
-        let registry = self
-            .inner
-            .channels
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-            .map(|channels| Arc::clone(&channels.registry));
-        let Some(registry) = registry else {
-            return Vec::new();
-        };
-        let mut live: HashMap<_, _> = registry
-            .channel_instance_snapshot()
-            .await
-            .into_iter()
-            .map(|instance| (channel_capability::instance_id(&instance.id), instance))
-            .collect();
-        let mounted = self
-            .inner
-            .channels
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let Some(channels) = &*mounted else {
-            return Vec::new();
-        };
-        self.inner
-            .facade
-            .describe_owned_group(namespace, scope)
-            .into_iter()
-            .filter_map(|descriptor| {
-                let instance = live.remove(&descriptor.id)?;
-                let (published, _) = channels.bindings.get(&descriptor.id)?;
-                (*published == Some(instance.generation)).then_some((descriptor, instance))
-            })
-            .collect()
+        let mut rows = self.inner.facade.describe_owned_resources(scope, audience);
+        if rows
+            .iter()
+            .any(|row| matches!(row.source, ResourceSource::Channel(_)))
+        {
+            let registry = self
+                .inner
+                .channels
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_ref()
+                .map(|channels| Arc::clone(&channels.registry));
+            let snapshots = match registry {
+                Some(registry) => registry.channel_instance_snapshot().await,
+                None => Vec::new(),
+            };
+            let mut live: HashMap<_, _> = snapshots
+                .into_iter()
+                .map(|instance| (channel_capability::instance_id(&instance.id), instance))
+                .collect();
+            rows.retain_mut(|row| match row.source {
+                ResourceSource::Static => true,
+                ResourceSource::Channel(generation) => {
+                    row.status = live
+                        .remove(&row.descriptor.id)
+                        .filter(|instance| instance.generation == generation);
+                    row.status.is_some()
+                }
+            });
+            if self.inner.closed.load(Ordering::SeqCst) {
+                rows.clear();
+            }
+        }
+        rows
     }
 
     /// Mount the owned Gateway resource contracts.
@@ -3029,6 +3028,55 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn lagging_channel_projection_omits_missing_and_recreated_instances() {
+        use crate::capability::owned_resource::ResourceAudience;
+        use crate::gateway::channel::ChannelId;
+        let tree = Arc::new(OwnershipTree::new());
+        let registry = Arc::new(ChannelRegistry::new().with_webhook_ownership(tree.clone()));
+        let id = ChannelId::new("lagged-webhook");
+        let host = ProjectionHost::mount(ToolHandlerRegistry::new(), tree);
+        let scope = Scope {
+            namespace: Some(channel_capability::CHANNEL_INSTANCE_NAMESPACE.into()),
+            ..Default::default()
+        };
+        let read = || host.describe_owned_resources(&scope, ResourceAudience::Operator);
+        let mut changes = registry.subscribe_channel_instances();
+        registry
+            .register_webhook(&id, serde_json::json!({}), false)
+            .await
+            .unwrap();
+        let mut mounted = MountedChannels {
+            registry: registry.clone(),
+            bindings: HashMap::new(),
+        };
+        mounted
+            .publish_instances(&host.facade(), registry.channel_instance_snapshot().await)
+            .unwrap();
+        *host.inner.channels.lock().unwrap() = Some(mounted);
+        changes.borrow_and_update();
+        assert_eq!(read().await.len(), 1);
+        registry.unregister_bound_channel(&id).await.unwrap();
+        assert!(read().await.is_empty());
+        registry
+            .register_webhook(&id, serde_json::json!({}), false)
+            .await
+            .unwrap();
+        assert!(changes.has_changed().unwrap());
+        assert!(read().await.is_empty());
+        let current = registry.channel_instance_snapshot().await;
+        host.inner
+            .channels
+            .lock()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .publish_instances(&host.facade(), current)
+            .unwrap();
+        assert_eq!(read().await.len(), 1);
+        host.close_and_await().await;
+    }
+
+    #[tokio::test]
     async fn channel_group_projects_each_instance_and_retires_only_the_removed_binding() {
         use crate::gateway::channel::ChannelId;
 
@@ -3057,7 +3105,15 @@ mod tests {
         let first_lease = facade.resolve(first_ref.clone()).unwrap();
         let second_lease = facade.resolve(reference(&second)).unwrap();
         assert_eq!(facade.describe(scope.clone()).capabilities.len(), 2);
-        assert_eq!(host.describe_channel_instances(&scope).await.len(), 2);
+        assert_eq!(
+            host.describe_owned_resources(
+                &scope,
+                crate::capability::owned_resource::ResourceAudience::Operator
+            )
+            .await
+            .len(),
+            2
+        );
 
         channels.unregister_bound_channel(&first).await.unwrap();
         tokio::time::timeout(Duration::from_secs(2), async {

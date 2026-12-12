@@ -8,6 +8,174 @@ use crate::gateway::{
 use crate::sync_primitives::Arc;
 use std::time::Instant;
 
+use crate::capability::owned_resource::{
+    OwnedResource, ResourceContract, ResourceOrder, ResourceSource,
+};
+fn static_resource(id: CapabilityId) -> OwnedResource {
+    static CONTRACT: std::sync::LazyLock<ResourceContract> = std::sync::LazyLock::new(|| {
+        ResourceContract::operator(network_access::schema(), ResourceOrder::Network)
+    });
+    OwnedResource::new(id, &CONTRACT, ResourceSource::Static)
+}
+
+#[tokio::test]
+async fn declared_resource_round_trip() {
+    use crate::capability::facade::{Reference, Zahir};
+    use crate::gateway::caller_identity::CALLER_ROLE;
+    let host = ProjectionHost::mount(Default::default(), Arc::new(OwnershipTree::new()));
+    let facade = host.facade();
+    let id = CapabilityId {
+        namespace: "test/resources".into(),
+        name: "extra".into(),
+    };
+    let declare = || static_resource(id.clone());
+    let tokens = facade
+        .replace_owned_resources(&[], vec![declare()], |_, _| {})
+        .unwrap();
+    let scope = Scope {
+        namespace: Some(id.namespace.clone()),
+        ..Default::default()
+    };
+    let reference = Reference {
+        id: id.clone(),
+        visibility: Default::default(),
+    };
+    let lease = facade.resolve(reference.clone()).unwrap();
+    let read = |scope| describe_mounted(None, scope, &host);
+    let data = read(scope.clone()).await.result.unwrap();
+    let rows = data["capabilities"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["schema"], *network_access::schema());
+    assert_eq!(rows[0]["descriptor"]["schema"]["version"], 1);
+    assert_eq!(
+        rows[0]["descriptor"]["schema"]["fingerprint"],
+        hex::encode(lease.descriptor.schema.fingerprint)
+    );
+    let operator = CALLER_ROLE
+        .scope(Some("operator".into()), read(scope.clone()))
+        .await
+        .result
+        .unwrap();
+    assert_eq!(operator["capabilities"], data["capabilities"]);
+    let restricted = CALLER_ROLE
+        .scope(Some("member".into()), read(scope.clone()))
+        .await
+        .result
+        .unwrap();
+    assert_eq!(restricted["capabilities"], json!([]));
+    for other in [
+        Scope {
+            namespace: Some("other".into()),
+            ..Default::default()
+        },
+        Scope {
+            facet: Some(CapabilityFacet::Callable),
+            ..scope.clone()
+        },
+        Scope {
+            visibility: crate::capability::ownership::VisibilityScope {
+                principal: Some("other".into()),
+                ..Default::default()
+            },
+            ..scope.clone()
+        },
+    ] {
+        assert_eq!(read(other).await.result.unwrap()["capabilities"], json!([]));
+    }
+    facade
+        .replace_owned_resources(&tokens, vec![], |_, _| {})
+        .unwrap();
+    assert_eq!(
+        read(scope.clone()).await.result.unwrap()["capabilities"],
+        json!([])
+    );
+    assert!(facade.resolve(reference.clone()).is_err());
+    let fresh = facade
+        .replace_owned_resources(&[], vec![declare()], |_, _| {})
+        .unwrap();
+    facade
+        .replace_owned_resources(&tokens, vec![], |_, _| {})
+        .unwrap();
+    assert!(facade.validate_lease(&lease).is_err());
+    facade
+        .validate_lease(&facade.resolve(reference).unwrap())
+        .unwrap();
+    facade
+        .replace_owned_resources(&fresh, vec![], |_, _| {})
+        .unwrap();
+    let closed_scope = scope.clone();
+    facade
+        .register_runtime_provider(declare().registration().clone())
+        .unwrap();
+    assert_eq!(read(scope).await.result.unwrap()["capabilities"], json!([]));
+    let extra = static_resource(CapabilityId {
+        namespace: id.namespace,
+        name: "still-bound".into(),
+    });
+    let tokens = facade
+        .replace_owned_resources(&[], vec![extra], |_, _| {})
+        .unwrap();
+    host.clone().close_and_await().await;
+    assert_eq!(
+        read(closed_scope).await.result.unwrap()["capabilities"],
+        json!([])
+    );
+    facade
+        .replace_owned_resources(&tokens, vec![], |_, _| {})
+        .unwrap();
+}
+
+#[tokio::test]
+async fn owned_discovery_never_mixes_gateway_batches() {
+    let host = ProjectionHost::mount(Default::default(), Arc::new(OwnershipTree::new()));
+    let facade = host.facade();
+    let batch = || {
+        vec![
+            network_access::registration(),
+            authorization::registration(),
+        ]
+    };
+    let mut tokens = facade
+        .replace_owned_resources(&[], batch(), |_, _| {})
+        .unwrap();
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let writer = barrier.clone();
+    let task = std::thread::spawn(move || {
+        for _ in 0..64 {
+            writer.wait();
+            tokens = facade
+                .replace_owned_resources(&tokens, batch(), |_, _| {})
+                .unwrap();
+        }
+        tokens
+    });
+    let mut observations = Vec::new();
+    for _ in 0..64 {
+        barrier.wait();
+        let scope = Scope {
+            namespace: Some("aleph/gateway".into()),
+            ..Default::default()
+        };
+        observations.push(describe_mounted(None, scope, &host).await);
+    }
+    let tokens = task.join().unwrap();
+    host.facade()
+        .replace_owned_resources(&tokens, vec![], |_, _| {})
+        .unwrap();
+    for response in observations {
+        let data = response.result.unwrap();
+        let rows = data["capabilities"].as_array().unwrap();
+
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["descriptor"]["id"], "aleph/gateway/network");
+        assert_eq!(
+            rows[0]["descriptor"]["revision"],
+            rows[1]["descriptor"]["revision"]
+        );
+    }
+    host.close_and_await().await;
+}
+
 #[tokio::test]
 async fn mount_conflicts_do_not_publish() {
     for channel in [false, true] {
@@ -20,9 +188,9 @@ async fn mount_conflicts_do_not_publish() {
             .await
             .unwrap();
         let conflict = if channel {
-            crate::gateway::channel_registry::capability::instance_registration(
-                crate::gateway::channel_registry::capability::instance_id(&id),
-            )
+            static_resource(crate::gateway::channel_registry::capability::instance_id(
+                &id,
+            ))
         } else {
             authorization::registration()
         };
@@ -137,12 +305,20 @@ async fn resource_timings() {
             } else {
                 (0..size)
                     .map(|index| {
-                        crate::gateway::resource_registration(
+                        static CONTRACT: std::sync::LazyLock<ResourceContract> =
+                            std::sync::LazyLock::new(|| {
+                                ResourceContract::operator(
+                                    crate::search::search_provider_schema(),
+                                    ResourceOrder::Search,
+                                )
+                            });
+                        OwnedResource::new(
                             CapabilityId {
                                 namespace: namespace.into(),
                                 name: format!("test-{index:04}"),
                             },
-                            crate::search::search_provider_schema(),
+                            &CONTRACT,
+                            ResourceSource::Static,
                         )
                     })
                     .collect()
