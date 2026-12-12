@@ -68,6 +68,16 @@ impl PairedShellRoute {
         })
     }
 
+    pub(crate) fn can_offer_git(&self) -> bool {
+        self.sandbox.can_run_git()
+            && self
+                .agent
+                .workspace()
+                .join(".git")
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_dir())
+    }
+
     pub(super) fn same_owners(&self, current: &Self) -> bool {
         self.origin.same_connection(&current.origin)
             && Arc::ptr_eq(&self.agents, &current.agents)
