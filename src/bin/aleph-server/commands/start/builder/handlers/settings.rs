@@ -387,6 +387,9 @@ pub(in crate::commands::start) fn register_config_handlers(
     use alephcore::gateway::protocol::{JsonRpcRequest, JsonRpcResponse, SERVICE_UNAVAILABLE};
 
     // Config CRUD
+    if let Some(registry) = &multi_registry {
+        config_patcher.bind_llm_registry(registry);
+    }
     {
         let config = Arc::clone(&config);
         let vault = Arc::clone(&shared_token_mgr);
