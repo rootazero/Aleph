@@ -69,7 +69,9 @@ pub trait ComputerUseRuntime: Send + Sync {
     }
 
     async fn isolate_shell_consent(&self) -> Result<ShellConsentIsolation, ComputerUseError> {
-        Err(ComputerUseError::Unavailable("no protected native Shell surface".into()))
+        Err(ComputerUseError::Unavailable(
+            "no protected native Shell surface".into(),
+        ))
     }
 
     fn capabilities(&self) -> ProviderCapabilities {
@@ -143,7 +145,9 @@ impl ComputerUseCall {
     }
 
     pub(crate) fn try_claim_native(&self, release: &mut dyn FnMut() -> bool) -> bool {
-        self.pin.as_ref().is_some_and(|pin| pin.try_claim_native(release))
+        self.pin
+            .as_ref()
+            .is_some_and(|pin| pin.try_claim_native(release))
     }
 
     fn claim_submission(&self, commit: Option<SubmissionClaim>) -> bool {

@@ -36,7 +36,9 @@ use super::super::protocol::{JsonRpcRequest, JsonRpcResponse, INVALID_PARAMS};
 use super::super::router::SessionKey;
 use super::HandlerRegistry;
 use crate::exec::{ApprovalDecisionType, ExecApprovalManager, PendingApproval};
-use crate::gateway::desktop_capability::{native_cards, native_control, native_request_session, NativeApprovalCard, NativeControl};
+use crate::gateway::desktop_capability::{
+    native_cards, native_control, native_request_session, NativeApprovalCard, NativeControl,
+};
 use crate::gateway::session_store::SessionStore;
 use crate::gateway::visibility;
 
@@ -109,17 +111,28 @@ struct NativeControlParams {
     action: NativeControl,
 }
 
-async fn handle_native_control(request: JsonRpcRequest, sessions: &dyn SessionStore) -> JsonRpcResponse {
-    let params = request.params.and_then(|params| serde_json::from_value::<NativeControlParams>(params).ok());
+async fn handle_native_control(
+    request: JsonRpcRequest,
+    sessions: &dyn SessionStore,
+) -> JsonRpcResponse {
+    let params = request
+        .params
+        .and_then(|params| serde_json::from_value::<NativeControlParams>(params).ok());
     let caller = crate::gateway::caller_identity::current_caller_verified_user();
     if let (Some(params), Some(caller)) = (params, caller) {
         if let Some(key) = native_request_session(&caller, params.id) {
-            if native_session_visible(sessions, &key).await && native_control(&caller, params.id, params.action) {
+            if native_session_visible(sessions, &key).await
+                && native_control(&caller, params.id, params.action)
+            {
                 return JsonRpcResponse::success(request.id, json!({ "ok": true }));
             }
         }
     }
-    JsonRpcResponse::error(request.id, INVALID_PARAMS, "Native authorization request unavailable")
+    JsonRpcResponse::error(
+        request.id,
+        INVALID_PARAMS,
+        "Native authorization request unavailable",
+    )
 }
 
 async fn native_session_visible(sessions: &dyn SessionStore, session_key: &str) -> bool {
@@ -361,7 +374,14 @@ async fn handle_approvals_pending(
         }
     }
     let native_available = native_available.then_some(true);
-    JsonRpcResponse::success(request.id, json!(PendingListResponse { pending, native, native_available }))
+    JsonRpcResponse::success(
+        request.id,
+        json!(PendingListResponse {
+            pending,
+            native,
+            native_available
+        }),
+    )
 }
 
 #[cfg(test)]

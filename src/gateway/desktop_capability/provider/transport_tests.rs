@@ -197,10 +197,15 @@ async fn native_consent_drains_desktop_work_and_blocks_new_operations() {
         let runtime = runtime.clone();
         async move { runtime.isolate_shell_consent().await }
     });
-    assert!(time::timeout(Duration::from_millis(20), incoming.recv()).await.is_err());
+    assert!(time::timeout(Duration::from_millis(20), incoming.recv())
+        .await
+        .is_err());
     drop(in_flight);
     let release = incoming.recv().await.unwrap();
-    assert!(matches!(release.request.operation, ProviderOperation::ReleaseInputs { session: None }));
+    assert!(matches!(
+        release.request.operation,
+        ProviderOperation::ReleaseInputs { session: None }
+    ));
     release.reply.send(Ok(Ok(OperationResult::Unit))).unwrap();
     let guard = isolating.await.unwrap().unwrap();
     assert!(runtime.invoke(request(), None).await.is_err());
@@ -209,6 +214,9 @@ async fn native_consent_drains_desktop_work_and_blocks_new_operations() {
 
     let after = tokio::spawn(async move { runtime.invoke(request(), None).await });
     let invocation = incoming.recv().await.unwrap();
-    invocation.reply.send(Ok(Ok(OperationResult::Unit))).unwrap();
+    invocation
+        .reply
+        .send(Ok(Ok(OperationResult::Unit)))
+        .unwrap();
     assert!(after.await.unwrap().is_ok());
 }
