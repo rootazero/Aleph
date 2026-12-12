@@ -1405,6 +1405,7 @@ fn run_envelope_snapshot(
     crate::session::events::RunEnvelopeSnapshot {
         model: model.map(|(_, m)| m.clone()),
         model_provider: model.and_then(|(p, _)| p.clone()),
+        mode_route_reason: envelope.mode_route_reason.clone(),
         allowed_tools: envelope.allowed_tools.clone(),
         btw: envelope.btw.clone(),
         ..crate::session::events::RunEnvelopeSnapshot::from_knobs(

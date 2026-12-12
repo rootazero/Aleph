@@ -1443,6 +1443,7 @@ pub async fn build_run_request(
         (None, _, _) => None,
     };
 
+    crate::gateway::execution_engine::mark_user_turn(&mut metadata);
     Ok(RunRequest {
         run_id,
         input: params.input,

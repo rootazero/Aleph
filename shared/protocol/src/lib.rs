@@ -123,7 +123,8 @@ pub const GATEWAY_MDNS_SERVICE: &str = "_aleph._tcp.local.";
 pub use resume::{RefusedEntry, ResumeReceipt, ResumeStatus};
 pub use session_thread::{
     AgentRunAccepted, AgentRunRequest, AgentRunStatusReport, AgentRunStatusRequest,
-    DanglingCallView, LastRunDisposition, LastRunState, RunPhase, RunProgressView, SessionSnapshot,
+    DanglingCallView, LastRunDisposition, LastRunState, ModeRouteSnapshot, RunPhase,
+    RunProgressView, SessionSnapshot,
 };
 pub use sessions::SessionListRow;
 pub use subagent_tree::{

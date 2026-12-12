@@ -128,6 +128,8 @@ pub struct TurnEnvelope {
     /// tool surface was built with so the model knows which families are
     /// deferred behind `tool_search` instead of learning it from failed calls.
     pub session_mode: Option<crate::config::types::policies::SessionMode>,
+    /// Persisted only with the run marker, never included in the model prompt.
+    pub mode_route_reason: Option<String>,
     /// The run's **effective** working directory: the project override when the
     /// user picked one, else the agent's `~/.aleph/workspaces/{id}`.
     ///

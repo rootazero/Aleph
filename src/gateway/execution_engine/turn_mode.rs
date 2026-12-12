@@ -1,79 +1,124 @@
-//! Per-turn session-mode resolution — the third twin of
-//! [`super::turn_permissions`] and [`super::turn_thinking`].
-//!
-//! Same shape, same session-metadata mechanism, a third orthogonal knob:
-//! where `turn_permissions` resolves *how much the turn may do* and
-//! `turn_thinking` *how hard the model is asked to think*, this resolves
-//! *which tool-presentation surface the turn gets* — the chat / work / code
-//! usage mode.
-//!
-//! Team sessions always run in Work. For other sessions, precedence is:
-//! 1. the value the request carried (composer mode pill / `chat.send` `mode`
-//!    param / the model's own `session_set_mode` call),
-//! 2. the value previously stamped on the session,
-//! 3. the global `[policies] mode` default (read LIVE from the shared config,
-//!    so a config change reaches the very next turn) — `Work` when
-//!    unconfigured, whose partition is byte-identical to pre-mode behavior.
-//!
-//! Unlike `turn_thinking` there is no "send nothing" case: every turn runs in
-//! exactly one mode, and the default mode is the identity partition.
-//!
-//! R7: nothing here reads the user's message. The mode is DECLARED by a human
-//! (pill / config) or by the model's own R8 tool call; no code classifies
-//! what the message is about.
+//! Resolve the saved preference separately from the concrete execution profile.
+//! Admission and local commands can read/stamp a choice without making a model call.
 
+use super::{engine::ExecutionEngine, ExecutionError, RunRequest};
+use crate::capability::mode::{require_mode, route, ModeModel};
+use crate::config::types::policies::{ModeChoice, SessionMode, MODE_SESSION_KEY};
+use crate::executor::ToolRegistry;
+use crate::gateway::agent_instance::{AgentInstance, MessageRole, SessionMessage};
+use crate::gateway::router::SessionKey;
+use crate::thinker::ProviderRegistry as ThinkerProviderRegistry;
+use std::collections::HashMap;
+use tokio::time::{Duration, Instant};
+use tokio_util::sync::CancellationToken;
 use tracing::warn;
 
-use super::engine::ExecutionEngine;
-use super::RunRequest;
-use crate::config::types::policies::{SessionMode, MODE_SESSION_KEY};
-use crate::executor::ToolRegistry;
-use crate::thinker::ProviderRegistry as ThinkerProviderRegistry;
+const USER_TURN: &str = "mode_user_turn";
+pub(super) const INHERITED_MODE: &str = "inherited_session_mode";
 
-/// Pure precedence: requested > stored > global default. Split out (mirroring
-/// `resolve_exec_tier`) so the contract is pinned by tests without a live
-/// engine. No channel clamp: a mode grants nothing — safety stays with the
-/// exec tier, whose clamp still applies independently.
-pub(super) fn resolve_session_mode(
-    global: SessionMode,
-    requested: Option<SessionMode>,
-    stored: Option<SessionMode>,
-) -> SessionMode {
+/// Only human ingress paths opt in. Queue serialization preserves this marker.
+pub(crate) fn mark_user_turn(metadata: &mut HashMap<String, String>) {
+    metadata.insert(USER_TURN.into(), "true".into());
+}
+
+fn resolve_session_mode(
+    global: ModeChoice,
+    requested: Option<ModeChoice>,
+    stored: Option<ModeChoice>,
+) -> ModeChoice {
     requested.or(stored).unwrap_or(global)
 }
 
-impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionEngine<P, R> {
-    /// Resolve the usage mode for this turn, persisting a request-carried
-    /// choice onto the session so it sticks across turns and reloads.
-    pub(super) async fn resolve_turn_mode(&self, request: &RunRequest) -> SessionMode {
-        let global = match self.app_config.as_ref() {
-            Some(cfg) => cfg.read().await.policies.mode,
-            None => SessionMode::default(),
-        };
-        let requested = if crate::teams::run_mode::is_team_session(&request.session_key) {
-            Some(crate::teams::run_mode::TEAM_RUN_MODE)
-        } else {
-            request
-                .metadata
-                .get(MODE_SESSION_KEY)
-                .map(String::as_str)
-                .and_then(SessionMode::from_id)
-        };
-        let stored = self.session_mode(&request.session_key).await;
+pub(super) struct Decision {
+    pub mode: SessionMode,
+    pub reason: Option<String>,
+}
 
+impl Decision {
+    fn checked(mode: SessionMode, reason: Option<String>) -> Result<Self, ExecutionError> {
+        Ok(Self {
+            mode: require_mode(mode).map_err(ExecutionError::Failed)?,
+            reason,
+        })
+    }
+}
+
+struct TurnModel<'a> {
+    orchestrator: Option<&'a crate::orchestrator::Orchestrator>,
+    request: &'a RunRequest,
+}
+
+#[async_trait::async_trait]
+impl ModeModel for TurnModel<'_> {
+    async fn decide(&self, prompt: &str) -> Result<String, String> {
+        self.orchestrator
+            .ok_or("unavailable")?
+            .decide_mode(
+                &self.request.session_key,
+                self.request.run_model_directive(),
+                prompt,
+            )
+            .await
+    }
+}
+
+impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionEngine<P, R> {
+    pub(super) async fn resolve_turn_mode(&self, request: &RunRequest) -> ModeChoice {
+        if crate::teams::run_mode::is_team_session(&request.session_key) {
+            return ModeChoice::Fixed(crate::teams::run_mode::TEAM_RUN_MODE);
+        }
+        if let Some(mode) = request
+            .metadata
+            .get(INHERITED_MODE)
+            .and_then(|id| SessionMode::from_id(id))
+        {
+            return ModeChoice::Fixed(mode);
+        }
+        let requested = request
+            .metadata
+            .get(MODE_SESSION_KEY)
+            .and_then(|id| ModeChoice::from_id(id));
+        let stored = self.session_mode(&request.session_key).await;
         if let Some(mode) = super::knob_to_stamp(requested, stored, request.is_resume()) {
             self.persist_session_mode(&request.session_key, mode).await;
         }
+        let global = match &self.app_config {
+            Some(cfg) => cfg.read().await.policies.mode,
+            None => ModeChoice::default(),
+        };
         resolve_session_mode(global, requested, stored)
     }
 
-    /// Read the mode previously stamped on the session. A malformed or unknown
-    /// value is ignored (the turn falls back to the global default) rather
-    /// than failing the run.
+    pub(super) async fn direct_mode(
+        &self,
+        request: &RunRequest,
+        default: SessionMode,
+    ) -> Result<SessionMode, String> {
+        require_mode(match self.resolve_turn_mode(request).await {
+            ModeChoice::Auto => default,
+            ModeChoice::Fixed(mode) => mode,
+        })
+    }
+
+    pub(super) async fn execution_mode(
+        &self,
+        request: &RunRequest,
+        agent: Option<&AgentInstance>,
+        cancel: &CancellationToken,
+        deadline: Instant,
+    ) -> Result<Decision, ExecutionError> {
+        let choice = self.resolve_turn_mode(request).await;
+        let model = TurnModel {
+            orchestrator: self.orchestrator.get().map(AsRef::as_ref),
+            request,
+        };
+        decide(request, choice, agent, &model, cancel, deadline).await
+    }
+
     async fn session_mode(
         &self,
         session_key: &crate::gateway::router::SessionKey,
-    ) -> Option<SessionMode> {
+    ) -> Option<ModeChoice> {
         let store = self.session_manager.as_ref()?;
         let meta = match store.get_metadata(session_key).await {
             Ok(meta) => meta?,
@@ -88,7 +133,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             .get(MODE_SESSION_KEY)?
             .as_str()?
             .to_string();
-        match SessionMode::from_id(&raw) {
+        match ModeChoice::from_id(&raw) {
             Some(mode) => Some(mode),
             None => {
                 warn!(
@@ -106,7 +151,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
     async fn persist_session_mode(
         &self,
         session_key: &crate::gateway::router::SessionKey,
-        mode: SessionMode,
+        mode: ModeChoice,
     ) {
         use crate::gateway::session_store::types::SessionPatch;
 
@@ -123,56 +168,123 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn precedence_is_requested_then_stored_then_global() {
-        let global = SessionMode::Work;
-        // Nothing declared → global default.
-        assert_eq!(resolve_session_mode(global, None, None), SessionMode::Work);
-        // A stored session mode outlives the turn that carried it.
-        assert_eq!(
-            resolve_session_mode(global, None, Some(SessionMode::Code)),
-            SessionMode::Code
-        );
-        // The request's explicit pick beats the stored value — that is the
-        // composer pill switching an existing conversation.
-        assert_eq!(
-            resolve_session_mode(global, Some(SessionMode::Chat), Some(SessionMode::Code)),
-            SessionMode::Chat
-        );
+async fn decide(
+    request: &RunRequest,
+    choice: ModeChoice,
+    agent: Option<&AgentInstance>,
+    model: &dyn ModeModel,
+    cancel: &CancellationToken,
+    deadline: Instant,
+) -> Result<Decision, ExecutionError> {
+    if cancel.is_cancelled() {
+        return Err(ExecutionError::Cancelled);
+    }
+    if let ModeChoice::Fixed(mode) = choice {
+        let reason = if request.is_resume() {
+            request.metadata.get("mode_route_reason").cloned()
+        } else {
+            None
+        };
+        return Decision::checked(mode, reason);
+    }
+    if request.is_resume() {
+        return Decision::checked(SessionMode::Chat, Some("legacy".into()));
+    }
+    if !request.metadata.contains_key(USER_TURN)
+        || super::is_unattended(&request.metadata)
+        || matches!(
+            request.session_key,
+            SessionKey::Subagent { .. } | SessionKey::Task { .. }
+        )
+    {
+        return Decision::checked(SessionMode::Work, None);
+    }
+    if request.input.trim().is_empty() {
+        return Decision::checked(SessionMode::Chat, Some("no_text".into()));
     }
 
-    #[tokio::test]
-    async fn team_run_mode_is_fixed_at_execution() {
-        use crate::gateway::execution_engine::tests::{gate_test_request, test_engine};
-        use crate::gateway::router::SessionKey;
-        use crate::teams::run_mode::{TEAM_CHAT_TASK_TYPE, TEAM_TASK_TASK_TYPE};
+    let start = Instant::now();
+    let limit = deadline.min(start + Duration::from_secs(5));
+    let inference = async {
+        // Compaction re-encodes system and tool records as User. Preserve the original roles.
+        let visible = match agent {
+            Some(agent) => agent.get_history(&request.session_key, Some(12)).await,
+            None => Vec::new(),
+        };
+        let previous = if visible.is_empty() {
+            None
+        } else {
+            match crate::session::store::global_session_event_store() {
+                Some(store) => store
+                    .last_run_envelope(&request.session_key)
+                    .await
+                    .ok()
+                    .flatten()
+                    .and_then(|env| SessionMode::from_id(env.session_mode.as_deref()?)),
+                None => None,
+            }
+        };
+        route(&route_context(request, &visible, previous), model).await
+    };
+    let (mode, reason) = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => return Err(ExecutionError::Cancelled),
+        _ = tokio::time::sleep_until(limit) => (SessionMode::Chat, "timeout"),
+        result = inference => match result {
+            Ok(mode) => (mode, "model"),
+            Err(e) => (SessionMode::Chat, e.code()),
+        }
+    };
+    if cancel.is_cancelled() {
+        return Err(ExecutionError::Cancelled);
+    }
+    if Instant::now() >= deadline {
+        return Err(ExecutionError::Timeout);
+    }
+    tracing::info!(run_id = %request.run_id, mode = mode.id(), reason, elapsed_ms = start.elapsed().as_millis(), "mode route");
+    Decision::checked(mode, Some(reason.into()))
+}
 
-        let engine = test_engine();
-        let mut personal = gate_test_request(&SessionKey::main("main"), "personal");
-        personal
-            .metadata
-            .insert(MODE_SESSION_KEY.into(), "code".into());
-        assert_eq!(engine.resolve_turn_mode(&personal).await, SessionMode::Code);
-
-        for task_type in [TEAM_CHAT_TASK_TYPE, TEAM_TASK_TASK_TYPE] {
-            let key = SessionKey::task("main", task_type, "task-1");
-            let mut team = gate_test_request(&key, "team");
-            assert_eq!(engine.resolve_turn_mode(&team).await, SessionMode::Work);
-            team.metadata = personal.metadata.clone();
-            assert_eq!(engine.resolve_turn_mode(&team).await, SessionMode::Work);
+fn route_context(
+    request: &RunRequest,
+    history: &[SessionMessage],
+    previous: Option<SessionMode>,
+) -> String {
+    let text = |m: &SessionMessage| m.content.chars().take(768).collect::<String>();
+    let mut assistant = None;
+    let mut user = None;
+    let history = match history.split_last() {
+        Some((last, before)) if last.role == MessageRole::User && last.content == request.input => {
+            before
+        }
+        _ => history,
+    };
+    for message in history.iter().rev() {
+        match message.role {
+            MessageRole::User => {
+                user = Some(text(message));
+                break;
+            }
+            MessageRole::Assistant if assistant.is_none() => assistant = Some(text(message)),
+            _ => {}
         }
     }
-
-    #[test]
-    fn global_default_rung_follows_config() {
-        // A `[policies] mode = "chat"` install runs unmarked sessions in chat.
-        assert_eq!(
-            resolve_session_mode(SessionMode::Chat, None, None),
-            SessionMode::Chat
-        );
-    }
+    let attachments: Vec<_> = request
+        .attachments
+        .iter()
+        .take(8)
+        .map(|file| match file.mime_type.split('/').next() {
+            Some("image") => "image",
+            Some("video") => "video",
+            Some("audio") => "audio",
+            _ => "file",
+        })
+        .collect();
+    serde_json::json!({"current": request.input.chars().take(3072).collect::<String>(),
+        "attachments": attachments, "previous_mode": previous.map(SessionMode::id),
+        "previous_user": user, "previous_answer": assistant})
+    .to_string()
 }
+
+#[cfg(test)]
+mod tests;

@@ -59,7 +59,7 @@ pub(crate) fn is_continuation_driven_slash(name: &str) -> bool {
 /// request a channel's shared parser has already resolved must still be
 /// checked for `/btw`.
 pub(crate) fn stamp_btw(input: &str, metadata: &mut HashMap<String, String>) {
-    use crate::gateway::btw::{BTW_METADATA_KEY, BtwTurn, PROMOTE_STAMP};
+    use crate::gateway::btw::{BtwTurn, BTW_METADATA_KEY, PROMOTE_STAMP};
     if metadata.contains_key(BTW_METADATA_KEY) {
         return;
     }
@@ -833,7 +833,9 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         // to stick. `every_stamp_on_carry_resolver_runs_on_the_fast_path`
         // derives the set from the modules that stamp rather than from this
         // list, so a fifth twin is a red test and not a rediscovery.
-        let mode = self.resolve_turn_mode(request).await;
+        let mode = self
+            .direct_mode(request, crate::config::types::policies::SessionMode::Chat)
+            .await?;
         let think = self.resolve_turn_think_level(request).await;
         let memory = self.resolve_turn_memory_mode(request).await;
         // A configured canonical capability belongs on the controlled path.
@@ -1279,7 +1281,7 @@ mod arg_mapping_tests {
 
     #[test]
     fn cron_manage_keeps_action_with_named_create_fields() {
-        use crate::builtin_tools::{CronAction, CronManageArgs, cron_manage::ScheduleInput};
+        use crate::builtin_tools::{cron_manage::ScheduleInput, CronAction, CronManageArgs};
 
         let input = r#"create --name 'Nightly review' --prompt 'Review open tasks' --schedule '{"type":"every","every_ms":60000}'"#;
         let create = build_tool_arguments("cron_manage", input, "/cron manage create").unwrap();

@@ -684,8 +684,11 @@ enum ReplayRunContext<'a> {
 /// struct, so `session` keeps depending on nothing in `gateway`. The census
 /// `session::events::tests::the_envelope_carries_exactly_the_published_knob_keys`
 /// asserts the envelope's key set == KNOB ∪ FACT.
-pub const RUN_ENVELOPE_FACT_KEYS: [&str; 2] =
-    ["allowed_tools", crate::gateway::btw::BTW_METADATA_KEY];
+pub const RUN_ENVELOPE_FACT_KEYS: [&str; 3] = [
+    "allowed_tools",
+    crate::gateway::btw::BTW_METADATA_KEY,
+    "mode_route_reason",
+];
 
 /// Derive the plan above.
 ///
@@ -755,6 +758,7 @@ pub(crate) fn plan_resume(
             env.memory_mode.as_deref(),
         ),
         (RESUME_TIER_CEILING_KEY, env.exec_tier.as_deref()),
+        ("mode_route_reason", env.mode_route_reason.as_deref()),
     ] {
         if let Some(v) = value.map(str::trim).filter(|v| !v.is_empty()) {
             plan.knobs.insert(key.to_string(), v.to_string());
@@ -3442,6 +3446,7 @@ mod tests {
         crate::session::events::RunEnvelopeSnapshot {
             exec_tier: exec_tier.map(str::to_string),
             session_mode: Some("code".to_string()),
+            mode_route_reason: None,
             think_level: Some("high".to_string()),
             memory_mode: Some("off".to_string()),
             model: model.map(str::to_string),

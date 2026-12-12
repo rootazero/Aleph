@@ -414,6 +414,7 @@ async fn a_resume_replays_the_crashed_runs_envelope_on_carriers_that_cannot_rais
         Some(alephcore::session::events::RunEnvelopeSnapshot {
             exec_tier: Some(ExecTier::Ask.id().to_string()),
             session_mode: Some(SessionMode::Code.id().to_string()),
+            mode_route_reason: Some("model".into()),
             think_level: Some(ThinkLevel::High.id().to_string()),
             memory_mode: Some(MemoryMode::Off.id().to_string()),
             model: Some("aleph-test-model".to_string()),
