@@ -85,7 +85,6 @@ impl MetaLocks {
         MetaGuard::read_under(self.acquire(key).await, path).await
     }
 
-    #[cfg(target_os = "linux")]
     pub(super) async fn try_lock_existing(
         &self,
         key: &str,
@@ -131,7 +130,6 @@ impl MetaGuard {
         })
     }
 
-    #[cfg(target_os = "linux")]
     pub(super) fn mutex(&self) -> &Arc<tokio::sync::Mutex<()>> {
         tokio::sync::OwnedMutexGuard::mutex(&self.permit)
     }

@@ -155,7 +155,6 @@ where
         read(&self.snapshot.load_full())
     }
 
-    #[cfg(target_os = "linux")]
     pub(crate) fn try_guard_current(
         &self,
     ) -> Option<(std::sync::MutexGuard<'_, ()>, Arc<VersionedSnapshot<T>>)> {

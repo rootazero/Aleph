@@ -144,19 +144,18 @@ pub(crate) struct PairedShellOrigin {
     role: crate::gateway::security::store::UserRole,
 }
 
-#[cfg(target_os = "linux")]
 pub(crate) struct PairedShellGuard<'a> {
     // Drop the database reservation before releasing the connection guard.
     account: crate::gateway::security::store::ShellAccountGuard<'a>,
     _connection: tokio::sync::RwLockReadGuard<'a, HashMap<String, ConnectionState>>,
 }
 
-#[cfg(target_os = "linux")]
 impl PairedShellGuard<'_> {
     pub(crate) fn role_at_effect(&self) -> Option<crate::gateway::security::store::UserRole> {
         self.account.role_at_effect()
     }
 
+    #[cfg(target_os = "linux")]
     pub(crate) fn bound_attempt(
         &self,
         attempt: crate::sandbox::shell_input::ShellPipeAttempt,
@@ -195,7 +194,6 @@ impl PairedShellOrigin {
             )
     }
 
-    #[cfg(target_os = "linux")]
     pub(crate) fn same_connection(&self, current: &Self) -> bool {
         Arc::ptr_eq(&self.connections, &current.connections)
             && Arc::ptr_eq(&self.store, &current.store)
@@ -206,16 +204,14 @@ impl PairedShellOrigin {
             && self.role == current.role
     }
 
-    #[cfg(target_os = "linux")]
     pub(crate) fn user_id(&self) -> &str {
         &self.user_id
     }
 
-    #[cfg(target_os = "linux")]
     pub(crate) fn try_effect_guard(
         &self,
-    ) -> Result<PairedShellGuard<'_>, crate::sandbox::shell_input::ShellEffectDenied> {
-        use crate::sandbox::shell_input::ShellEffectDenied;
+    ) -> Result<PairedShellGuard<'_>, crate::sandbox::shell_lifecycle::ShellEffectDenied> {
+        use crate::sandbox::shell_lifecycle::ShellEffectDenied;
 
         let connection = self
             .connections

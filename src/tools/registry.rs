@@ -2233,20 +2233,15 @@ impl ToolHandlerRegistry {
         }
     }
 
-    /// Shell input requires the exact built-in publication of this registry,
-    /// not just an equivalent descriptor or a coincident revision.
-    #[cfg(target_os = "linux")]
-    pub(crate) fn commit_shell_pipe_attempt(
+    /// Only the original built-in publication can commit a Shell effect.
+    pub(crate) fn commit_shell_effect<T>(
         &self,
         capture: &CanonicalEntryLease,
         tree: &crate::capability::ownership::OwnershipTree,
         owner: &crate::capability::ownership::CapturedBinding,
-        attempt: crate::sandbox::shell_input::ShellPipeAttempt,
-    ) -> Result<
-        crate::sandbox::shell_input::ShellEffectResult,
-        crate::sandbox::shell_input::ShellEffectDenied,
-    > {
-        use crate::sandbox::shell_input::ShellEffectDenied;
+        commit: impl FnOnce() -> Result<T, crate::sandbox::shell_lifecycle::ShellEffectDenied>,
+    ) -> Result<T, crate::sandbox::shell_lifecycle::ShellEffectDenied> {
+        use crate::sandbox::shell_lifecycle::ShellEffectDenied;
         if capture.entry.descriptor.name != "bash"
             || capture.entry.descriptor.source != ToolSource::Builtin
             || capture.entry.ready.is_some()
@@ -2279,7 +2274,7 @@ impl ToolHandlerRegistry {
         {
             return Err(ShellEffectDenied::Stale);
         }
-        tree.commit_shell_pipe_attempt(owner, attempt)
+        tree.commit_shell_effect(owner, commit)
     }
 
     /// Capture only the requested entry from the same immutable read boundary
