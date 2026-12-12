@@ -23,6 +23,7 @@ on:
       - 'scripts/build_release_binaries.sh'
       - 'scripts/nsh_package.sh'
       - 'qa/browser_live/check_memory.py'
+      - 'qa/auto_mode_*.py'
       - '.github/workflows/aleph-core-ci.yml'
   pull_request:
     paths:
@@ -45,6 +46,7 @@ on:
       - 'scripts/build_release_binaries.sh'
       - 'scripts/nsh_package.sh'
       - 'qa/browser_live/check_memory.py'
+      - 'qa/auto_mode_*.py'
       - '.github/workflows/aleph-core-ci.yml'
 
 env:
@@ -322,6 +324,16 @@ jobs:
       - name: Run integration tests
         shell: bash
         run: bash scripts/ci_run_with_resource_log.sh cargo test -p alephcore --features test-helpers --test '*' --no-fail-fast
+
+      # Integration tests already build aleph-server. Exercise both transports on the same Core.
+      - name: Verify Desktop IPC and paired Gateway mode routing
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          python -m pip install --target "$RUNNER_TEMP/mode-deps" 'websockets>=15,<17'
+          export PYTHONPATH="$RUNNER_TEMP/mode-deps"
+          python qa/auto_mode_dual.py target/debug/aleph-server "$RUNNER_TEMP/mode-dual"
+          python qa/auto_mode_gateway.py target/debug/aleph-server "$RUNNER_TEMP/mode-ipc" --interrupts
 
       # `always()`, or the reading dies with the failure it exists to explain.
       - name: Disk after integration tests
