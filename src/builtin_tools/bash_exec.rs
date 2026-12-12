@@ -351,8 +351,16 @@ requests reuse the grant. Forking is not one. When you
 escalate, pass `justification` with a one-line reason WHY (e.g. "clone the
 repo over https") — it is shown to the human approver so they can decide.
 
+For protected operations, use an advertised shell_access target or initiate the
+matching native_action yourself. The local operator handles macOS, Linux polkit,
+Windows UAC or browser consent on the execution host. Never ask for passwords,
+keys, tokens or device codes, send them to stdin, or hand the user a command.
+Respect denial. If the desktop is unavailable, report the missing capability,
+keep progress and continue independent work. Never retry an uncertain effect
+before verifying its result.
+
 BACKGROUND MODE — for commands that outlive the 180s ceiling (builds,
-installs, long test runs). Set `background: true` and the call returns a
+long test runs). Set `background: true` and the call returns a
 `process_id` immediately. Background jobs escape the 180s foreground
 ceiling: with no explicit `timeout` they get a generous 1-hour default
 (pass `timeout` to raise or lower it), and you can stop one anytime with
@@ -1334,6 +1342,18 @@ mod tests {
     #[test]
     fn description_teaches_stateless_sessions_and_partial_output() {
         let d = <BashExecTool as AlephTool>::DESCRIPTION;
+        for instruction in [
+            "native_action",
+            "shell_access",
+            "local operator",
+            "device codes",
+            "Never retry",
+        ] {
+            assert!(
+                d.contains(instruction),
+                "missing authorization guidance: {instruction}"
+            );
+        }
         // Stateless reality
         assert!(
             d.contains("stateless"),

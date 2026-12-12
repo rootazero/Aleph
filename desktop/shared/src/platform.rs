@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use crate::shell_auth::{
-    NativeProof, NativeRelease, NativeRequest, NativeStatus, NativeTarget, OperatorSession,
+    NativeRelease, NativeRequest, NativeStatus, NativeTarget, Observation, OperatorSession,
 };
 use tokio::sync::OwnedRwLockWriteGuard;
 use tokio_util::sync::CancellationToken;
@@ -44,9 +44,7 @@ pub trait ShellAuthCapability: Send + Sync {
     }
 
     /// Read the result independently, without triggering another consent or effect.
-    async fn observe(&self, _target: &NativeTarget) -> Option<NativeProof> {
-        None
-    }
+    async fn observe(&self, target: &NativeTarget) -> Observation;
 
     /// Return only OS-verified, live interactive sessions on this execution host.
     async fn verified_sessions(&self) -> Result<Vec<OperatorSession>, NativeStatus>;

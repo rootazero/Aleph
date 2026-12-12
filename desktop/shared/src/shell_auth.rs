@@ -117,7 +117,24 @@ pub enum NativeProof {
 
 pub struct VerifiedAccount(NativeTarget);
 
+/// An unavailable or ambiguous read must never trigger a second external grant.
+pub enum Observation {
+    Unknown,
+    Absent,
+    Present(NativeProof),
+}
+
 impl NativeTarget {
+    /// Continue only for a verified target known to require the effect.
+    pub fn preflight(&self, observation: Observation) -> std::ops::ControlFlow<NativeStatus> {
+        use std::ops::ControlFlow::{Break, Continue};
+        match observation {
+            Observation::Present(value) if self.verifies(&value) => Break(NativeStatus::Verified),
+            Observation::Absent if self.valid() => Continue(()),
+            _ => Break(NativeStatus::Unknown),
+        }
+    }
+
     pub fn valid(&self) -> bool {
         match &self.operation {
             NativeRequest::Install(plan) => plan.binding == self.binding && plan.permits(plan),

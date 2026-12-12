@@ -341,6 +341,18 @@ async fn prepare(
     if !entry.set_status(NativeStatus::AwaitingConsent) {
         return Err(NativeStatus::Denied);
     }
+    let target = aleph_desktop::shell_auth::NativeTarget {
+        binding: entry.request.binding.clone(),
+        operation: entry.request.operation.clone(),
+    };
+    let observed = tokio::select! {
+        biased;
+        _ = retired.cancelled() => return Err(NativeStatus::Unavailable),
+        result = host.observe(&target) => result,
+    };
+    if let std::ops::ControlFlow::Break(status) = target.preflight(observed) {
+        return Err(status);
+    }
     let release = tokio::select! {
         biased;
         _ = retired.cancelled() => return Err(NativeStatus::Unavailable),
@@ -381,22 +393,15 @@ impl ReadyNativeHandoff {
             binding: self.entry.request.binding.clone(),
             operation: self.entry.request.operation.clone(),
         };
-        let proof = timeout_at(self.entry.deadline, self.host.observe(&target))
-            .await
-            .ok()
-            .flatten();
-        let status = if proof.is_some_and(|value| target.verifies(&value)) {
+        let observation = timeout_at(self.entry.deadline, self.host.observe(&target)).await;
+        let status = if matches!(observation,Ok(aleph_desktop::shell_auth::Observation::Present(value)) if target.verifies(&value))
+        {
             NativeStatus::Verified
         } else {
             NativeStatus::Unknown
         };
         self.finish(status);
         status
-    }
-
-    #[cfg(test)]
-    pub(crate) fn operator(&self) -> &OperatorSession {
-        &self.operator
     }
 
     /// The caller's live Shell attempt checks its external cancellation token.
@@ -435,7 +440,7 @@ impl ReadyNativeHandoff {
     }
 
     /// Set a terminal receipt only after independently verifying the released effect.
-    pub(crate) fn finish(self, status: NativeStatus) {
+    fn finish(self, status: NativeStatus) {
         let mut current = self.entry.status.lock().unwrap();
         if *current == NativeStatus::Verifying {
             *current = match status {

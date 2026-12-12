@@ -22,6 +22,34 @@ fn host_targets_must_match_the_approved_binding_and_fresh_observation() {
     assert!(!target.verifies(&NativeProof::Installed(Box::new(different))));
 }
 
+#[test]
+fn only_confirmed_absence_allows_a_new_operation() {
+    use std::ops::ControlFlow::{Break, Continue};
+    let target = NativeTarget {
+        binding: plan().binding.clone(),
+        operation: NativeRequest::Install(Box::new(plan())),
+    };
+    assert_eq!(
+        target.preflight(Observation::Unknown),
+        Break(NativeStatus::Unknown)
+    );
+    assert_eq!(target.preflight(Observation::Absent), Continue(()));
+    assert_eq!(
+        target.preflight(Observation::Present(NativeProof::Installed(Box::new(
+            plan()
+        )))),
+        Break(NativeStatus::Verified)
+    );
+    let mut different = plan();
+    different.package.version = label("1.3");
+    assert_eq!(
+        target.preflight(Observation::Present(NativeProof::Installed(Box::new(
+            different
+        )))),
+        Break(NativeStatus::Unknown)
+    );
+}
+
 fn plan() -> InstallPlan {
     let package = |name: &str| Artifact {
         name: label(name),
