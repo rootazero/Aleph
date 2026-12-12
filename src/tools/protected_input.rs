@@ -154,6 +154,10 @@ mod tests {
                 "gh auth login --with-token",
                 "sshpass -p CANARY",
                 "s'ud'o -S id",
+                "sh -c 'printf ok; tool --password=CANARY'",
+                "bash -c 'printf ok\ntool --password=CANARY'",
+                r#"echo "$(tool --password=CANARY)""#,
+                "sudo -p 'A\nB' --stdin true",
             ] {
                 let args = json!({(key): command});
                 assert_eq!(
@@ -170,6 +174,10 @@ mod tests {
         for (name, input) in [
             ("bash", json!({"command": "pwd"})),
             ("bash", json!({"cmd": "printf '%s' '--password'"})),
+            (
+                "bash",
+                json!({"cmd": "printf '%s' 'Usage:\n--password=PLACEHOLDER'"}),
+            ),
             (
                 "code_exec",
                 json!({"code": r#"print("Usage: --password=PLACEHOLDER")"#}),
