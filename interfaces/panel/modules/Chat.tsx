@@ -1,6 +1,6 @@
 // Core owns committed history. Rust folds authorized live presentation into
 // the same list, while TSX owns RPC lifetimes and composer interaction.
-import { batch, cleanup, effect, horizontalSizeClass, Image, platform, reduceMotion, Scroll, signal, type InputRef, type Signal, type ViewRef, Text, View } from "nsh";
+import { batch, cleanup, computed, effect, horizontalSizeClass, Image, platform, reduceMotion, Scroll, signal, type InputRef, type Signal, type ViewRef, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { ChatModel } from "aleph/panel";
 import type { Density, DiffViewMode } from "../shell/prefs";
@@ -35,8 +35,8 @@ import { ConversationFiles, createConversationFiles, exportConversationArtifact 
 import { ModelPicker, type ChatModelChoice } from "./chat/ModelPicker";
 import { ReasoningPicker } from "./chat/ReasoningPicker";
 import { ChatSessionOptions, readExecutionTierCatalog } from "./chat/ChatSessionOptions";
-import { modeLabel, readModeCatalog } from "./chat/modeCommands";
-import { parseModeCommand, resolveModeValue, type ModeCatalog, type ModeCommand } from "./chat/sessionModes";
+import { modeLabel, modeRouteLabel, readModeCatalog } from "./chat/modeCommands";
+import { modeRouteForTurn, parseModeCommand, resolveModeValue, type ModeCatalog, type ModeCommand, type ModeRoute } from "./chat/sessionModes";
 import { ComposerChoice, ComposerPopover } from "./chat/ComposerPopover";
 import { ComposerProjects } from "./chat/ComposerProjects";
 import { Voice, type ComposerVoiceHold } from "./Voice";
@@ -70,7 +70,10 @@ type History = {
   pending?: QueuedFollowUp[];
   recoverable_drafts?: RecoverableDraft[];
   queue_controls?: boolean;
-  session?: { agent_id?: string | null; think_level?: string | null; mode?: string | null; fixed_mode?: string | null; exec_tier?: string | null; project_id?: string | null };
+  session?: {
+    agent_id?: string | null; think_level?: string | null; mode?: string | null; fixed_mode?: string | null;
+    mode_route?: ModeRoute | null; exec_tier?: string | null; project_id?: string | null;
+  };
   run_observation?:
     | { status: "snapshot" | "changes"; cursor: string; markers: { phase: string; run_id: string }[] }
     | { status: "resync_required" | "unavailable" };
@@ -427,14 +430,17 @@ export function Chat(props: {
   const reasoning = signal<string | null>(null);
   const sessionMode = signal<string | null>(null);
   const inheritedMode = signal<string | null>(null);
-  const effectiveMode = () => fixedMode() ?? sessionMode() ?? inheritedMode();
-  effect(() => {
-    if (!sdk.connection().native_browser_workspace) return;
-    void readModeCatalog(sdk).then(({ inherited }) => {
-      if (sdk.active()) inheritedMode.set(inherited);
-    }).catch(() => { /* The mode picker can retry the catalog request. */ });
-  });
   const fixedMode = signal<string | null>(null);
+  const modeRoute = signal<ModeRoute | null>(null);
+  const latestRun = signal<string | null>(null);
+  const effectiveMode = () => fixedMode() ?? sessionMode() ?? inheritedMode();
+  const turnRoute = () => modeRouteForTurn(effectiveMode(), modeRoute(), latestRun());
+  const designRouteRun = computed(() => {
+    const route = turnRoute();
+    return route?.mode === "design" ? route.run_id : null;
+  });
+  let designRouteRevision = 0;
+  effect(() => { designRouteRun(); ++designRouteRevision; });
   let sessionOptionRead = 0;
   let deferredSessionOptionRefresh: { key: string; epoch: number } | null = null;
   let firstMode: { key: string; run: string; value: string; finished: boolean } | null = null;
@@ -448,13 +454,14 @@ export function Chat(props: {
     }
     sessionMode.set(stored);
     fixedMode.set(session.fixed_mode ?? null);
+    modeRoute.set(session.mode_route ?? null);
   };
   const sessionTier = signal<string | null>(null);
   const draftTier = signal<{ value: string; submitted: boolean } | null>(null);
   const tierPickerOpen = signal(false);
   const applyModeAndTier = (key: string, session: NonNullable<History["session"]>) => {
-    applyMode(key, session);
     batch(() => {
+      applyMode(key, session);
       sessionTier.set(session.exec_tier ?? null);
       draftTier.set(null);
     });
@@ -492,6 +499,7 @@ export function Chat(props: {
     else rows.set(row.key, signal(row));
   };
   const runState = (state: RunState) => {
+    if (state.activeRun) latestRun.set(state.activeRun);
     activeRun.set(state.activeRun);
     missingPrefix.set(state.missingPrefix);
     unconfirmed.set(state.unconfirmed);
@@ -562,6 +570,8 @@ export function Chat(props: {
       reasoning.set(null);
       sessionMode.set(null);
       fixedMode.set(null);
+      modeRoute.set(null);
+      latestRun.set(null);
       sessionTier.set(null);
       draftTier.set(null);
       tierPickerOpen.set(false);
@@ -663,13 +673,16 @@ export function Chat(props: {
       if (!snapshot) throw new Error("Unable to read conversation history.");
       sdk.rememberObservation(typeof observed?.cursor === "string" ? { target: key, cursor: observed.cursor } : null);
       if (snapshot.scrollbackReset) resetWindowRequests();
-      if (history.session && typeof history.session === "object") {
-        hasSessionRecord = true;
-        sessionAgent.set(history.session.agent_id ?? null);
-        reasoning.set(history.session.think_level ?? null);
-        if (optionRequest === sessionOptionRead) applyModeAndTier(key, history.session);
-      }
       batch(() => {
+        if (history.session && typeof history.session === "object") {
+          hasSessionRecord = true;
+          sessionAgent.set(history.session.agent_id ?? null);
+          reasoning.set(history.session.think_level ?? null);
+          if (optionRequest === sessionOptionRead) applyModeAndTier(key, history.session);
+        } else if (optionRequest === sessionOptionRead) modeRoute.set(null);
+        if (!snapshot.activeRun && liveRevision === revision && !snapshot.unconfirmedRuns.length) {
+          latestRun.set(terminalRun ?? messages.findLast(row => row.run_id)?.run_id ?? null);
+        }
         lastCommittedPrompt.set(committedPrompt);
         if (queueRevision === currentQueueRevision) queuedFollowUps.set(history.pending ?? []);
         if (recoveryRevision === currentRecoveryRevision) {
@@ -979,6 +992,8 @@ export function Chat(props: {
       reasoning.set(null);
       sessionMode.set(restored?.mode ?? null);
       fixedMode.set(null);
+      modeRoute.set(null);
+      latestRun.set(null);
       sessionTier.set(null);
       draftTier.set(restored?.tier ? { value: restored.tier, submitted: false } : null);
       showContext.set(false);
@@ -1116,9 +1131,13 @@ export function Chat(props: {
     const response = await readModeCatalog(sdk).catch(() => null);
     if (!sdk.active() || request !== modeCatalogRequest) return null;
     const catalog = response && { ids: response.modes.map(({ id }) => id), defaultId: response.inherited };
-    if (catalog) modeCatalog.set(catalog);
+    if (catalog) {
+      modeCatalog.set(catalog);
+      inheritedMode.set(catalog.defaultId);
+    }
     return catalog;
   };
+  void loadModeCatalog();
 
   let modeCommandRequest = 0;
   const runModeCommand = async (command: ModeCommand) => {
@@ -1286,15 +1305,17 @@ export function Chat(props: {
   }
 
   function beginDesignCapture() {
-    if (!canSend() || !attachments.available()) return null;
+    if (!canSend() || !attachments.available() || !designAvailable()) return null;
+    const routeRevision = designRouteRevision;
     const revision = draftRevision;
     const epoch = conversationEpoch;
     const navigation = childNavigation;
     const text = draft();
     const files = attachments.files();
     const workspaceVersion = workspaceRevision;
-    return (capture: DesignCapture) => canSend() && visibleWorkspace() === "design" && effectiveMode() === "design" &&
-      workspaceVersion === workspaceRevision && revision === draftRevision && epoch === conversationEpoch && navigation === childNavigation &&
+    return (capture: DesignCapture) => canSend() && visibleWorkspace() === "design" && designAvailable() &&
+      routeRevision === designRouteRevision && workspaceVersion === workspaceRevision && revision === draftRevision &&
+      epoch === conversationEpoch && navigation === childNavigation &&
       text === draft() && files === attachments.files() && attachments.addDesignCapture(capture);
   }
 
@@ -1810,7 +1831,7 @@ export function Chat(props: {
   const pickReasoning = () => <ReasoningPicker sdk={sdk} level={reasoning()} compact={wideComposer()} chinese={desktop() && chinese()}
     select={(value) => selectSessionOption("think_level", value)} disabled={composersBlocked() || savingSessionOption()} />;
   const pickMode = () => <ChatSessionOptions sdk={sdk} kind="mode" value={fixedMode() ?? sessionMode()}
-    fixed={fixedMode() !== null} chinese={chinese()} inherited={inheritedMode.set}
+    fixed={fixedMode() !== null} chinese={chinese()} inheritedMode={inheritedMode}
     select={(value) => selectSessionOption("session_mode", value)} disabled={composersBlocked() || savingSessionOption()} />;
   const pickTier = () => <ChatSessionOptions sdk={sdk} kind="exec_tier" value={draftTier()?.value ?? sessionTier()}
     open={tierPickerOpen} chinese={chinese()} select={(value) => selectSessionOption("exec_tier", value)} disabled={!canSend()} />;
@@ -1895,7 +1916,7 @@ export function Chat(props: {
     if (!workspaceOpen()) unreadFiles.update((prior) => Math.min(10, prior + count));
   });
   const browserAvailable = () => sdk.connection().native_browser_workspace === true;
-  const designAvailable = () => filesAvailable() && effectiveMode() === "design" && browserAvailable();
+  const designAvailable = () => filesAvailable() && browserAvailable() && (effectiveMode() === "design" || !!designRouteRun());
   const trayAvailable = () => {
     const connection = sdk.connection();
     return connection.state === "connected" && !!connection.subject && connection.workspace_tray === true;
@@ -2158,6 +2179,9 @@ export function Chat(props: {
         <If when={limited()}><PanelStatus message="Some earlier tool details are unavailable." /></If>
         <If when={haltLabel()}>{(label) => <PanelStatus message={"Run ended: " + label()} />}</If>
         <If when={notice()}>{(text) => <PanelStatus error message={text()} />}</If>
+        <If when={fullscreen() ? null : turnRoute()}>{(route) =>
+          <PanelStatus message={modeRouteLabel(route(), !!activeRun(), chinese())} />
+        }</If>
         <If when={modeHelp()}>{(text) => <PanelStatus message={text()} />}</If>
         <If when={!fullscreen() && historyFailed()}>
           <PanelAction tone="quiet" class="self-start" onPress={() => { notice.set(null); void load(); }} label="Retry history" />
