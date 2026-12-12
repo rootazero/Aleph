@@ -1,8 +1,8 @@
 # 浏览器权限与格式验收 / Browser grants and workspace formatting
 
-本次比较 `1da04e12d6` 与 `17252df176`。Provider 计时版本为 `8998dd701a`，与最终版本仅相差 Gateway 测试的轮询写法。上轮验收的 `fb9c900435` 只用于核对格式统计。范围见[设计](../specs/2026-12-12-browser-issuer-fmt-design.md)与[计划](../plans/2026-12-12-browser-issuer-fmt.md)。
+本次比较 `1da04e12d6` 与 `42dea3c4b3`。Core 计时版本为 `17252df176`，Provider 计时版本为 `8998dd701a`。两者与最终版的 Rust 差异仅涉及 Gateway 帧权限测试。上轮验收的 `fb9c900435` 只用于核对格式统计。范围见[设计](../specs/2026-12-12-browser-issuer-fmt-design.md)与[计划](../plans/2026-12-12-browser-issuer-fmt.md)。
 
-Compare `1da04e12d6` with `17252df176`. Provider measurements used `8998dd701a`, which differs only in a Gateway test. The earlier `fb9c900435` revision is a third data point for formatting only. See the [design](../specs/2026-12-12-browser-issuer-fmt-design.md) and [plan](../plans/2026-12-12-browser-issuer-fmt.md).
+Compare `1da04e12d6` with `42dea3c4b3`. Measurements used `17252df176` for Core and `8998dd701a` for the provider. Only Gateway frame tests changed in Rust after those builds. The earlier `fb9c900435` revision is a third data point for formatting only. See the [design](../specs/2026-12-12-browser-issuer-fmt-design.md) and [plan](../plans/2026-12-12-browser-issuer-fmt.md).
 
 ## 行为与证据 / Behavior and evidence
 
@@ -39,9 +39,9 @@ Both provider library binaries returned 950 passes, eight failures and five igno
 | Provider live | 57 pass, 1 ignored | 57 pass, 1 ignored |
 | Chrome 单跑上述忽略项 / ignored test run separately | 1 pass | 1 pass |
 
-[compare.py](2026-12-12-browser-issuer-fmt/compare.py) 核对同名测试，输入为保留用例名、结果与部分断言的日志摘录。原筛选包含全部 161 项与新增的原生 WebSocket 测试。第二个新增测试在 `browser_provider_viewer`，双传输筛选与原筛选重叠 11 项。两者并集共 163 项。原生测试检查实际 WebSocket 首条消息与后续状态。Provider 的测试检查广播接收和编码，未穿过完整的 Provider 进程与网络连接。两条新测试在带测量代码的正常产物上各重复通过 20 次。在独立实验树中同时移除两处画面权限检查后，两条均因 `HumanInput` 收到画面而失败。恢复检查并移除测量补丁后复验通过。
+[compare.py](2026-12-12-browser-issuer-fmt/compare.py) 核对同名测试，输入为保留用例名、结果与部分断言的日志摘录。原筛选包含全部 161 项与新增的原生 WebSocket 测试。第二个新增测试在 `browser_provider_viewer`，双传输筛选与原筛选重叠 11 项。两者并集共 163 项。原生测试检查实际 WebSocket 首条消息与后续状态。Provider 的测试检查广播接收和编码，未穿过完整的 Provider 进程与网络连接。在独立实验树中同时移除两处画面权限检查后，两条均因 `HumanInput` 收到画面而失败。恢复检查并移除测量补丁后，另补仅导航、两项控制和仅画面用例。最终两个测试分别重复通过 20 次。独立整分支审阅覆盖至 `f025537730`，后续的用例扩展由主控复验。
 
-[compare.py](2026-12-12-browser-issuer-fmt/compare.py) compares names and results from filtered log extracts. The original filter retained 161 tests and added one real WebSocket check. The transport filter adds the provider test and overlaps on 11 names, giving 163 unique tests. The provider test exercises broadcast reception and encoding only. Both tests passed 20 repeated runs on the instrumented build. Disabling both checks in an isolated experiment made each test fail on a control-only frame. Both passed on the restored, uninstrumented build.
+[compare.py](2026-12-12-browser-issuer-fmt/compare.py) compares names and results from filtered log extracts. The original filter retained 161 tests and added one real WebSocket check. The transport filter adds the provider test and overlaps on 11 names, giving 163 unique tests. The provider test exercises broadcast reception and encoding only. Disabling both checks in an isolated experiment made each test fail on a control-only frame. After restoration, the final tests added navigation-only, combined control and frames-only cases and passed 20 repeated runs each without instrumentation. Independent branch review covered `f025537730`. The controller reran the expanded tests.
 
 ## 实测 / Paired measurements
 
@@ -79,7 +79,7 @@ cargo fmt -p alephcore -p aleph-cdp -p aleph-desktop -p aleph-desktop-macos -p a
 ```bash
 P="$PWD/docs/superpowers/runs/2026-12-12-browser-issuer-fmt"
 python3 "$P/compare.py" "$P"/{fresh-core,core-final,dead-green,transports,no-gates}.txt
-python3 "$P/lines.py" 1da04e12d6 17252df176
+python3 "$P/lines.py" 1da04e12d6 42dea3c4b3
 python3 qa/browser_live/check_docs.py
 python3 qa/browser_live/check_docs.py --self-test
 python3 qa/browser_live/check_memory.py --self-test
@@ -114,12 +114,16 @@ Both path spellings resolve to one file. The historical and current baselines sh
 
 | 范围 / Scope | 起点 / Base | 候选 / Candidate | 变化 / Delta |
 |---|---:|---:|---:|
-| 全仓 Rust，4,279 个文件 / all Rust, including vendor and tests | 2,068,429 | 2,069,054 | +625 |
-| 设计指定的 27 个文件 / 27 browser files in scope | 18,865 | 19,148 | +283 |
+| 全仓 Rust，4,279 个文件 / all Rust, including vendor and tests | 2,068,429 | 2,069,064 | +635 |
+| 设计指定的 27 个文件 / 27 browser files in scope | 18,865 | 19,158 | +293 |
 | 其中生产文件非测试部分 / production sections of browser files | | | +35 |
-| 其中测试与测试专用实现 / tests and test-only owners | | | +248 |
+| 其中测试与测试专用实现 / tests and test-only owners | | | +258 |
 | 独立格式提交 / formatting commit | | | +342 |
 | CI 工作流 / workflow | | | +10 |
+| 设计、计划和验收文档 / design, plan and report | | | +263 |
+| 参考文档 / reference docs | | | 0 |
+| Python 脚本与测量补丁 / scripts and benchmark patch | | | +315 |
+| 测试摘录 / extracted test logs | | | +411 |
 
 [lines.py](2026-12-12-browser-issuer-fmt/lines.py) 统计两版路径并集中的 Git 文件内容。生产差异来自 Provider 目标检查 +3、Gateway 帧接收与编码 +38、删除过期签发注释 −6。其余浏览器变更位于测试代码。未达到 Rust 行数减半目标。
 
