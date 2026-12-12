@@ -2271,6 +2271,10 @@ Operator `capabilities.describe` with `{"namespace":"aleph/search/providers"}` l
 
 操作员可以用 `{"namespace":"aleph/search/providers"}` 调用 `capabilities.describe`，查看各运行中供应商的配置名、实现类型、就绪状态和默认选项下支持的维度。`SearchHandle` 同时发布对应路由和 Resource。现有 `search` 工具的显式选取、回退和扇出沿用已授权调用的作用域，各供应商在派发时校验当前绑定、租约和 Core 约束。`aleph/search/providers/office` 可单独设置该实例的在途调用上限。
 
+Trusted Core callers can narrow Resource visibility via [`ScopedToolService::with_resource_visibility`](../../src/tools/scoped/builder.rs). The tool allowlist controls the `search` Tool separately. Without an explicit Resource scope, the default scope adds no ID or kind filter. Provider policy, ownership and generation checks still apply.
+
+可信的 Core 调用方可用 [`ScopedToolService::with_resource_visibility`](../../src/tools/scoped/builder.rs) 缩小 Resource 可见范围。工具白名单单独控制能否调用 `search`。未指定 Resource 范围时，默认不额外按 ID 或种类过滤，仍校验供应商策略、所有权和代数。
+
 **2026-08-30 搜索改造前的缺口 / Gaps before the 2026-08-30 search work**
 
 1. **两端完整而中间没线**：`SearchOptions` 七个字段，`date_range` 与 `include_full_content` 在 `src/` + `shared/` + `interfaces/` **零写入点**（定义文件除外），而下游有十五个 per-provider 译码器在等它们——**七个映射器翻译一个没有任何调用者能设置的新鲜度值**。dead-code 分析对这一类结构性失明：两端都有测试。

@@ -54,7 +54,9 @@ fn benchmark(sources: usize, per_source: usize, duplicate: bool, limit: usize) {
     samples.sort_unstable();
     println!(
         "sources={sources} per_source={per_source} duplicate={duplicate} limit={limit} n={} p50_ns={} p95_ns={} duplicate_count={expected_duplicates}",
-        samples.len(), samples[50], samples[95],
+        samples.len(),
+        samples[50],
+        samples[95],
     );
 }
 

@@ -45,3 +45,8 @@ for label in before after after before before after; do
     "$job/merge-$label"
   fi
 done | tee "$job/paired.log"
+
+mkdir -p "$job/src/bin"
+cp qa/web_search/merge_differential.rs "$job/src/bin/merge_differential.rs"
+cargo run --locked --offline --release --manifest-path "$job/Cargo.toml" \
+  --bin merge_differential | tee "$job/differential.log"

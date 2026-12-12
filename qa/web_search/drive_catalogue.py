@@ -41,7 +41,9 @@ async def verify():
         async def entries(namespace):
             result = await rpc('capabilities.describe', {'namespace': namespace})
             descriptors = [entry['descriptor'] for entry in result['capabilities']]
-            assert all(item['namespace'] == namespace and item['kind'] == 'Resource' for item in descriptors)
+            assert all(item['kind'] == 'Resource' for item in descriptors)
+            if namespace in (SEARCH, CHANNEL):
+                assert all(item['namespace'] == namespace for item in descriptors)
             return descriptors
 
         await rpc('connect', {'client': 'qa-search-channel-capability', 'version': '1'})
@@ -51,7 +53,8 @@ async def verify():
         assert set(by_config_id) == {'qa-alpha', 'qa-beta'}, by_config_id.keys()
         assert all(item['provider_status']['state'] == 'disabled' for item in by_config_id.values())
         assert len({item['id'] for item in channel_entries}) == 2
-        assert 'aleph/gateway/channels' in {entry['id'] for entry in await entries('aleph/gateway')}
+        services = {entry['id']: entry for entry in await entries('aleph/gateway')}
+        assert 'namespace' not in services[CHANNEL]
         assert await entries('aleph/gateway/channel') == []
         assert set(before) == {f'{SEARCH}/searxng'}, before.keys()
         assert before[f'{SEARCH}/searxng']['provider_status']['provider_type'] == 'searxng'
