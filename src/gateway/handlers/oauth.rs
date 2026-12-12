@@ -709,6 +709,10 @@ mod tests {
 
     #[tokio::test]
     async fn renewed_vault_token_keeps_live_exact_binding_retryable_but_cannot_revive_logout() {
+        // The chatgpt route epoch is shared even by otherwise independent vaults.
+        if !crate::utils::test_process::in_fresh_test_process().await {
+            return;
+        }
         use crate::gateway::codex_token_refresher::{CodexRefreshRoute, CodexTokenRefresher};
         use crate::gateway::handlers::agent::build_run_request;
         use crate::gateway::security::store::SecurityStore;
