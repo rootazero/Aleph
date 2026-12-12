@@ -112,7 +112,10 @@ pub struct NativeTarget {
 pub enum NativeProof {
     Installed(Box<InstallPlan>),
     Account(VerifiedAccount),
-    Unlocked(TargetLabel),
+    Unlocked {
+        binding: HostBinding,
+        purpose: TargetLabel,
+    },
 }
 
 pub struct VerifiedAccount(NativeTarget);
@@ -269,9 +272,13 @@ impl NativeTarget {
                 (NativeRequest::GitHubLogin { .. }, NativeProof::Account(account)) => {
                     &account.0 == self
                 }
-                (NativeRequest::Unlock { purpose }, NativeProof::Unlocked(actual)) => {
-                    purpose == actual
-                }
+                (
+                    NativeRequest::Unlock { purpose },
+                    NativeProof::Unlocked {
+                        binding,
+                        purpose: actual,
+                    },
+                ) => &self.binding == binding && purpose == actual,
                 _ => false,
             }
     }

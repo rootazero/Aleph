@@ -56,14 +56,17 @@ struct Host {
 impl ShellAuthCapability for Host {
     async fn observe(
         &self,
-        _: &aleph_desktop::shell_auth::NativeTarget,
+        target: &aleph_desktop::shell_auth::NativeTarget,
     ) -> aleph_desktop::shell_auth::Observation {
         use aleph_desktop::shell_auth::{NativeProof, Observation};
         if self.requested.load(Ordering::SeqCst) > 0 {
             wait_for(|| self.settled.load(Ordering::SeqCst)).await;
         }
         if self.delivered.load(Ordering::SeqCst) > 0 {
-            Observation::Present(NativeProof::Unlocked(TargetLabel::new("fixture").unwrap()))
+            Observation::Present(NativeProof::Unlocked {
+                binding: target.binding.clone(),
+                purpose: TargetLabel::new("fixture").unwrap(),
+            })
         } else {
             Observation::Absent
         }
