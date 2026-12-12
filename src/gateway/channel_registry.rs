@@ -26,6 +26,7 @@
 
 pub(crate) mod binding;
 pub(crate) mod capability;
+mod instances;
 #[cfg(test)]
 mod resource_matrix;
 #[cfg(test)]
@@ -42,6 +43,8 @@ use binding::{
     canonical_descriptor_fingerprint, lock_runtime, BoundChannelCapture, ChannelBindingError,
     ChannelInitialState, ChannelLifecycleContract,
 };
+use instances::{ChannelInstanceDeclarations, ChannelInstanceRuntime};
+pub(crate) use instances::{ChannelInstanceGeneration, ChannelInstanceSnapshot};
 use std::collections::HashMap;
 use std::sync::atomic::AtomicU64;
 use std::time::Duration;
@@ -61,6 +64,7 @@ type ChannelHandle = Arc<RwLock<Box<dyn Channel>>>;
 
 struct ChannelRegistrationEntry {
     channel: ChannelHandle,
+    instance_runtime: ChannelInstanceRuntime,
     registration: ChannelRegistration,
     runtime: Mutex<binding::EntryRuntime>,
     drained: tokio::sync::Notify,
@@ -374,6 +378,8 @@ pub struct ChannelRegistry {
     /// Publication revision for the channel source. It advances only after a
     /// registration or unregistration is committed to `channels`.
     source_revision: AtomicU64,
+    channel_instance_changes: tokio::sync::watch::Sender<u64>,
+    channel_instance_declarations: Mutex<ChannelInstanceDeclarations>,
     /// Publication revision for the source-owned bound descriptor projection.
     descriptor_revision: AtomicU64,
     /// Per-channel *intent* (see [`DesiredChannelState`]). Written only by the
@@ -429,6 +435,8 @@ impl ChannelRegistry {
             channel_admission_closed: std::sync::atomic::AtomicBool::new(false),
             source_publication_sync: AsyncMutex::new(()),
             source_revision: AtomicU64::new(0),
+            channel_instance_changes: tokio::sync::watch::Sender::new(0),
+            channel_instance_declarations: Mutex::default(),
             descriptor_revision: AtomicU64::new(0),
             desired_state: RwLock::new(HashMap::new()),
             feishu_source: None,
@@ -596,9 +604,11 @@ impl ChannelRegistry {
         let publication_revision = self
             .try_advance_source_revision()
             .map_err(|error| ChannelError::Internal(error.to_string()))?;
-        channels.insert(
-            channel_id.clone(),
+        self.publish_channel_instance(
+            &mut channels,
+            &channel_id,
             Arc::new(ChannelRegistrationEntry {
+                instance_runtime: ChannelInstanceRuntime::new(channel.as_ref()),
                 channel: Arc::new(RwLock::new(channel)),
                 registration: ChannelRegistration::Legacy {
                     publication_revision,
@@ -617,6 +627,7 @@ impl ChannelRegistry {
             DesiredChannelState::Stopped
         };
         desired.insert(channel_id.clone(), boot_intent);
+        self.notify_channel_instances();
         drop(desired);
         drop(channels);
 
@@ -715,9 +726,11 @@ impl ChannelRegistry {
             warn!(channel = %channel_id, "legacy registration refused; source revision exhausted");
             return channel_id;
         };
-        channels.insert(
-            channel_id.clone(),
+        self.publish_channel_instance(
+            &mut channels,
+            &channel_id,
             Arc::new(ChannelRegistrationEntry {
+                instance_runtime: ChannelInstanceRuntime::new(channel.as_ref()),
                 channel: Arc::new(RwLock::new(channel)),
                 registration: ChannelRegistration::Legacy {
                     publication_revision,
@@ -731,6 +744,7 @@ impl ChannelRegistry {
         // This unconditional write is intentional: replacement gets the new
         // registration's boot intent rather than inheriting the old instance's.
         desired.insert(channel_id.clone(), boot_intent);
+        self.notify_channel_instances();
         drop(desired);
         drop(channels);
         info!("Registered channel: {}", channel_id);
@@ -763,6 +777,7 @@ impl ChannelRegistry {
                 .try_advance_source_revision()
                 .map_err(|error| ChannelError::Internal(error.to_string()))?;
             let entry = Arc::new(ChannelRegistrationEntry {
+                instance_runtime: ChannelInstanceRuntime::new(channel.as_ref()),
                 channel: Arc::new(RwLock::new(channel)),
                 registration: ChannelRegistration::Legacy {
                     publication_revision,
@@ -775,8 +790,9 @@ impl ChannelRegistry {
                 forwarder_task: Mutex::new(None),
             });
             before_publish(&id);
-            channels.insert(id.clone(), entry.clone());
+            self.publish_channel_instance(&mut channels, &id, entry.clone());
             desired.insert(id.clone(), DesiredChannelState::Stopped);
+            self.notify_channel_instances();
             entry
         };
         let result = self.start_channel_inner(&id, &entry).await;
@@ -843,6 +859,7 @@ impl ChannelRegistry {
         self.try_advance_source_revision().ok()?;
         let entry = channels.remove(channel_id).expect("channel checked above");
         desired.remove(channel_id);
+        self.notify_channel_instance_unregistered(channel_id, &entry);
         drop(desired);
         drop(channels);
 
@@ -1030,6 +1047,7 @@ impl ChannelRegistry {
                 .map_err(|_| ChannelBindingError::DeliveryStore)?;
         }
         Ok(Arc::new(ChannelRegistrationEntry {
+            instance_runtime: ChannelInstanceRuntime::new(channel.as_ref()),
             channel: Arc::new(RwLock::new(channel)),
             runtime: Mutex::new(runtime),
             drained: tokio::sync::Notify::new(),
@@ -2110,7 +2128,7 @@ impl ChannelRegistry {
         bound.descriptor_revision = descriptor_revision;
         bound.descriptor.revision = CapabilityRevision(descriptor_revision);
         bound.descriptor_fingerprint = canonical_descriptor_fingerprint(&bound.descriptor);
-        channels.insert(channel_id.clone(), entry.clone());
+        self.publish_channel_instance(&mut channels, &channel_id, entry.clone());
         self.allow_bound_ingress_publication_locked(&channel_id);
         let desired_state = if claim_ownership && matches!(initial, ChannelInitialState::Cold) {
             DesiredChannelState::Enabled
@@ -2118,6 +2136,7 @@ impl ChannelRegistry {
             DesiredChannelState::Stopped
         };
         desired.insert(channel_id.clone(), desired_state);
+        self.notify_channel_instances();
         Ok(entry)
     }
 
@@ -2287,6 +2306,7 @@ impl ChannelRegistry {
             .is_some_and(|active| Arc::ptr_eq(active, marker))
         {
             runtime.operation = None;
+            self.notify_channel_instances();
         }
     }
 
