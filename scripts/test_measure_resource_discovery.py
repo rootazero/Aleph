@@ -85,13 +85,49 @@ class Measurement(unittest.TestCase):
             with self.subTest('diagnostic wire sizes'), redirect_stdout(StringIO()):
                 with self.assertRaisesRegex(ValueError, 'bytes'):
                     timing.compare([{'a': a, 'b': b}])
-            for old, new in [('entry_lock,0', 'entry_lock,3'), ('1004,123', '1000,123'),
+            for old, new in [('held,1,0,0', 'held,999,0,0'), ('entry_lock,0', 'entry_lock,3'), ('1004,123', '1000,123'),
                              ('r,0,scan', 'w,0,scan'), ('5,1,1004', '5,2,1004'),
                              ('LOCK,dense,6', 'LOCK,dense,5'), ('WRITE,6,11', ''),
                              ('encode,1,1', 'encode,1,-1'), ('scan,1,2,3', 'scan,-1,2,3')]:
                 with self.subTest(old=old):
                     path.write_text(text.replace(old, new))
                     self.assertRaises(ValueError, diagnostics, path, True)
+
+    def test_impossible_writer_intervals(self):
+        from analyze_resource_contention import validate_spans
+        for bad in [(1, 1000, 1), (0, 1, 1), (3, 2, 1), (1, 2, 2)]:
+            with self.subTest(span=bad), self.assertRaises(ValueError):
+                validate_spans({'publish': bad}, 1, 3, ['publish'])
+        with self.assertRaises(ValueError):
+            validate_spans({'a': (1, 3, 1), 'b': (2, 3, 1)}, 1, 3, ['a', 'b'])
+
+    def test_missing_publish_hit(self):
+        from analyze_resource_contention import validate_spans
+        for bad in [{}, {'publish': (1, 1, 0)}]:
+            with self.assertRaises(ValueError):
+                validate_spans(bad, 1, 3, ['publish'])
+        validate_spans({'publish': (1, 1, 1)}, 1, 3, ['publish'])
+
+    def test_disjoint_overlap_and_release(self):
+        from analyze_resource_contention import add_intervals, HELD
+        from collections import defaultdict
+        writer = ('write', 'w', 1, 3, 4, 16, 18, 7, 2000, 15, 0, 0, 22)
+        spans = dict(build=(0, 1, 1), call=(1, 22, 1), prepare=(1, 3, 1),
+                     notify=(18, 20, 1), tokens=(22, 23, 1))
+        spans.update({name: (i, i+1, 1) for i, name in enumerate(HELD, 4)})
+        metrics = defaultdict(list)
+        reads = [(7, 17, 25)]
+        add_intervals(metrics, spans, writer, reads, 21)
+        self.assertEqual(metrics['writer/hold_other'], [2])
+        self.assertEqual(metrics['during_write/overlap_other'], [2])
+        self.assertEqual(metrics['during_write/overlap_release'], [1])
+        self.assertEqual(metrics['during_write/overlap_tree_wait'], [1])
+        self.assertEqual(metrics['during_write/overlap_revision'], [0])
+        self.assertEqual(metrics['writer/cleanup_return'], [2])
+        for name, bad in [('publish', (13, 16, 1)), ('tree_release', (7, 9, 1)),
+                          ('call', (0, 22, 1)), ('notify', (17, 19, 1))]:
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                add_intervals(metrics, {**spans, name: bad}, writer, reads, 21)
 
     def test_writer_overlap(self):
         from analyze_resource_contention import writer_overlap
