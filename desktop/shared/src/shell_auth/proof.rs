@@ -68,11 +68,12 @@ struct Account {
     host: String,
     login: String,
     token_source: String,
+    #[serde(default)]
     scopes: String,
     token_expires_at: Option<DateTime<Utc>>,
     #[serde(rename = "gitProtocol")]
     _protocol: String,
-    #[serde(rename = "refreshable")]
+    #[serde(default, rename = "refreshable")]
     _refreshable: bool,
     #[serde(rename = "refreshTokenExpiresAt")]
     _refresh_expiry: Option<DateTime<Utc>>,
