@@ -235,6 +235,25 @@ impl OsSandboxDriverTrait for WindowsSandboxDriver {
             })
     }
 
+    #[cfg(windows)]
+    fn git_object_type_preflight(&self) -> bool {
+        self.options.use_app_container
+            && self.options.use_job_object
+            && !self.options.require_restricted_token
+            && self.deny_read_globs.is_empty()
+            && super::git::trusted_program().is_ok()
+    }
+
+    #[cfg(windows)]
+    fn spawn_git_object_type(
+        &self,
+        root: &Path,
+        workspace: &std::fs::File,
+        lifecycle: &crate::sandbox::shell_lifecycle::ShellLifecycle,
+    ) -> Result<crate::sandbox::managed::ManagedChild, SandboxError> {
+        super::git::spawn(root, workspace, lifecycle)
+    }
+
     fn profile_for(
         &self,
         capabilities: &SandboxCapabilities,

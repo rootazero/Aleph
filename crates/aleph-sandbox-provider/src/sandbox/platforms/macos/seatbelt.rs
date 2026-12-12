@@ -1001,6 +1001,75 @@ impl OsSandboxDriverTrait for SeatbeltDriver {
         self.check_sandbox_exec()
     }
 
+    fn git_object_type_preflight(&self) -> bool {
+        crate::sandbox::git::trusted_macos_git().is_ok()
+    }
+
+    fn spawn_git_object_type(
+        &self,
+        root: &Path,
+        workspace: &std::fs::File,
+        lifecycle: &crate::sandbox::shell_lifecycle::ShellLifecycle,
+    ) -> Result<crate::sandbox::managed::ManagedChild, SandboxError> {
+        use crate::sandbox::{
+            git,
+            managed::{ManagedChild, TokioManagedProcess},
+        };
+        use std::os::fd::AsRawFd;
+
+        let program = git::trusted_macos_git()
+            .map_err(|err| SandboxError::ExecutionFailed(err.to_string()))?;
+        let executable = escape_sbpl(program.to_str().expect("fixed Git path"));
+        let root_literal = root
+            .to_str()
+            .map(escape_sbpl)
+            .ok_or_else(|| SandboxError::ProfileGeneration("Git workspace is not UTF-8".into()))?;
+        let profile = self
+            .profile_for(&SandboxCapabilities::strict(), root)?
+            .contents
+            .replacen(
+                "(allow process-exec)",
+                &format!("(allow process-exec (literal \"{executable}\"))"),
+                1,
+            );
+        let repository =
+            git::open_git_directory(workspace).map_err(|err| SandboxError::CapabilityDenied {
+                reason: format!("fixed Git directory refused: {err}"),
+            })?;
+        let profile = format!("{profile}\n(allow file-read* (literal \"{executable}\"))\n(deny file-write* (subpath \"{root_literal}\"))\n(deny file-read* (regex #\"/objects/info/alternates$\"))");
+        let mut cmd = Command::new(SANDBOX_EXEC_PATH);
+        cmd.arg("-p")
+            .arg(profile)
+            .arg(program)
+            .args(git::ARGS)
+            .env_clear()
+            .envs(git::environment(".".into()))
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true);
+        let fd = repository.as_raw_fd();
+        // SAFETY: the verified directory FD remains open through spawn.
+        // fchdir is async-signal-safe, and CLOEXEC closes the child's copy.
+        unsafe {
+            cmd.pre_exec(move || {
+                if libc::fchdir(fd) == 0 {
+                    Ok(())
+                } else {
+                    Err(std::io::Error::last_os_error())
+                }
+            });
+        }
+        let child = lifecycle.spawn(|| {
+            cmd.spawn()
+                .map_err(|err| SandboxError::ExecutionFailed(err.to_string()))
+        })?;
+        Ok(ManagedChild {
+            process: Box::new(TokioManagedProcess::new(child)?),
+            keepalive: None,
+        })
+    }
+
     fn profile_for(
         &self,
         capabilities: &SandboxCapabilities,

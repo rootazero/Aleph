@@ -1,0 +1,81 @@
+//! Fixed invocation shared by native Git launchers.
+
+use std::collections::HashMap;
+
+pub const ARGS: [&str; 3] = [
+    "--no-replace-objects",
+    "cat-file",
+    "--batch-check=%(objecttype)",
+];
+
+pub fn environment(git_dir: String) -> HashMap<String, String> {
+    let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
+    [
+        ("GIT_DIR", git_dir.clone()),
+        ("GIT_COMMON_DIR", git_dir),
+        ("GIT_CONFIG_NOSYSTEM", "1".into()),
+        ("GIT_CONFIG_GLOBAL", null.into()),
+        ("GIT_CONFIG_COUNT", "1".into()),
+        ("GIT_CONFIG_KEY_0", "core.fsmonitor".into()),
+        ("GIT_CONFIG_VALUE_0", "false".into()),
+        ("GIT_NO_LAZY_FETCH", "1".into()),
+        ("GIT_ALLOW_PROTOCOL", String::new()),
+        ("GIT_PROTOCOL_FROM_USER", "0".into()),
+        ("GIT_TERMINAL_PROMPT", "0".into()),
+        ("GIT_OPTIONAL_LOCKS", "0".into()),
+        ("LC_ALL", "C".into()),
+    ]
+    .into_iter()
+    .map(|(name, value)| (name.to_owned(), value))
+    .collect()
+}
+
+#[cfg(unix)]
+pub fn open_git_directory(workspace: &std::fs::File) -> std::io::Result<std::fs::File> {
+    use std::os::fd::{AsRawFd, FromRawFd};
+
+    // SAFETY: the workspace FD is borrowed and the constant path is NUL-terminated.
+    let fd = unsafe {
+        libc::openat(
+            workspace.as_raw_fd(),
+            c".git".as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: openat returned an owned, close-on-exec descriptor.
+    Ok(unsafe { std::fs::File::from_raw_fd(fd) })
+}
+
+#[cfg(target_os = "macos")]
+pub fn trusted_macos_git() -> std::io::Result<std::path::PathBuf> {
+    use std::{io, os::unix::fs::MetadataExt, path::Path};
+
+    // /usr/bin/git is an xcrun shim and cannot run under a no-fork profile.
+    const CANDIDATES: [&str; 2] = [
+        "/Library/Developer/CommandLineTools/usr/bin/git",
+        "/Applications/Xcode.app/Contents/Developer/usr/bin/git",
+    ];
+    for candidate in CANDIDATES.map(Path::new) {
+        if !candidate.ancestors().all(|entry| {
+            entry.symlink_metadata().is_ok_and(|metadata| {
+                metadata.uid() == 0
+                    && metadata.mode() & 0o022 == 0
+                    && if entry == candidate {
+                        metadata.is_file() && metadata.mode() & 0o111 != 0
+                    } else {
+                        metadata.is_dir()
+                    }
+            })
+        }) {
+            continue;
+        }
+        return Ok(candidate.to_owned());
+    }
+    Err(io::Error::new(
+        io::ErrorKind::NotFound,
+        "root-owned Apple Git installation unavailable",
+    ))
+}

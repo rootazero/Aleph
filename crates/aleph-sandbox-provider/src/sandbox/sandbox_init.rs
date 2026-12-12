@@ -52,6 +52,8 @@ pub struct LinuxInitPolicy {
     /// value maps to the old `false` = no socket filtering).
     #[serde(default)]
     pub seccomp_net: SeccompNetworkMode,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deny_process_creation: bool,
 }
 
 /// Type-safe model of the seccomp socket-family gate, mapping codex's
@@ -231,6 +233,7 @@ pub fn policy_from_capabilities(
         write_paths,
         require_landlock,
         seccomp_net,
+        deny_process_creation: false,
     }
 }
 
@@ -889,6 +892,15 @@ fn apply_seccomp(policy: &LinuxInitPolicy) -> Result<(), String> {
     // the loopback bridge needs. Sock-domain args are 32-bit in the syscall
     // ABI, so use `Dword` even though the AF_* constants are small.
     apply_socket_gate(&mut rules, policy.seccomp_net)?;
+    if policy.deny_process_creation {
+        for syscall in [libc::SYS_clone, libc::SYS_clone3] {
+            rules.insert(syscall, vec![]);
+        }
+        #[cfg(target_arch = "x86_64")]
+        for syscall in [libc::SYS_fork, libc::SYS_vfork] {
+            rules.insert(syscall, vec![]);
+        }
+    }
 
     let filter = SeccompFilter::new(
         rules,
@@ -1129,6 +1141,7 @@ mod tests {
             write_paths: vec!["/workspace".into()],
             require_landlock: true,
             seccomp_net: SeccompNetworkMode::ProxyRouted,
+            deny_process_creation: false,
         };
         let json = serde_json::to_string(&original).unwrap();
         let parsed: LinuxInitPolicy = serde_json::from_str(&json).unwrap();
@@ -1287,6 +1300,7 @@ mod tests {
             write_paths: vec!["/workspace".into()],
             require_landlock: false,
             seccomp_net: SeccompNetworkMode::Unrestricted,
+            deny_process_creation: false,
         };
         let json = serde_json::to_string(&policy).unwrap();
         let argv = vec![

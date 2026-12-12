@@ -1,5 +1,6 @@
 pub mod cgroup_v2;
 pub mod driver;
+pub(crate) mod git;
 pub mod live_tail;
 pub mod managed;
 pub mod platforms;

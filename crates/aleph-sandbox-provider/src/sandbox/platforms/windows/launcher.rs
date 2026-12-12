@@ -202,14 +202,18 @@ impl<B: ConfinementBackend> WindowsLaunchApi<B> {
             .ok_or_else(|| "no run SID: the service was not created".to_string())
     }
 
-    fn spawn_suspended(&mut self) -> Result<SuspendedProcess, String> {
+    fn spawn_suspended(&mut self, read_only_workspace: bool) -> Result<SuspendedProcess, String> {
         if self.profile.is_some() {
             return Err("create_suspended called twice".into());
         }
         let mut profile =
             AppContainerProfile::create(&self.spec.app_container_capabilities, LOG_CONTEXT)?;
         if let Some(ws) = &self.spec.workspace {
-            profile.grant_workspace(ws, &self.spec.deny_read_globs);
+            if read_only_workspace {
+                profile.grant_workspace_read_only(ws)?;
+            } else {
+                profile.grant_workspace(ws, &self.spec.deny_read_globs);
+            }
         }
         let run_sid = RunSid::parse(&profile.sid_string()?)?;
 
@@ -236,6 +240,7 @@ impl<B: ConfinementBackend> WindowsLaunchApi<B> {
             )?;
         }
 
+        let executable = read_only_workspace.then(|| wide(&self.spec.program));
         let mut cmd_line = wide(&build_command_line(&self.spec.program, &self.spec.args));
         let cwd = wide(&self.spec.cwd.to_string_lossy());
         let mut env = environment_block(&self.spec.env)?;
@@ -258,7 +263,9 @@ impl<B: ConfinementBackend> WindowsLaunchApi<B> {
         // `cmd_line` is mutable and NUL-terminated as CreateProcessW requires.
         let ok = unsafe {
             CreateProcessW(
-                std::ptr::null(),
+                executable
+                    .as_ref()
+                    .map_or(std::ptr::null(), |path| path.as_ptr()),
                 cmd_line.as_mut_ptr(),
                 std::ptr::null(),
                 std::ptr::null(),
@@ -303,7 +310,7 @@ impl<B: ConfinementBackend> ManagedLaunchApi for WindowsLaunchApi<B> {
     }
 
     fn create_suspended(&mut self) -> Result<SuspendedProcess, String> {
-        self.spawn_suspended()
+        self.spawn_suspended(false)
     }
 
     fn read_identity(&mut self, p: &SuspendedProcess) -> Result<(u32, u64), String> {
@@ -382,6 +389,52 @@ pub(crate) fn launch<B: ConfinementBackend>(
     }
 }
 
+/// Fixed Git uses a fresh capability-free AppContainer and a single-process
+/// Job. The suspended process inherits only its three standard handles.
+pub(crate) fn launch_git_object_type(
+    spec: ManagedLaunchSpec,
+) -> Result<WindowsManagedProcess<super::wfp::WfpBackend>, SandboxError> {
+    use windows_sys::Win32::System::Threading::TerminateProcess;
+
+    let setup = |reason: String| {
+        SandboxError::ExecutionFailed(format!("fixed Git startup refused: {reason}"))
+    };
+    if !spec.app_container_capabilities.is_empty() || spec.workspace.is_none() {
+        return Err(setup(
+            "Git requires a workspace and a capability-free AppContainer".into(),
+        ));
+    }
+    let timeout = Duration::from_secs(2);
+    let mut api = WindowsLaunchApi::new(spec, super::wfp::WfpBackend, timeout);
+    let job = api.create_job().map_err(setup)?;
+    let process = api.spawn_suspended(true).map_err(setup)?;
+    let admit = || -> Result<ServiceIdentity, String> {
+        let identity = process.read_identity()?;
+        // SAFETY: the suspended process owns this live handle.
+        unsafe { job.assign_process(process.process_handle()) }?;
+        if !job.contains_process(process.process_handle())? {
+            return Err("Git process was not assigned to the Job Object".into());
+        }
+        process.resume()?;
+        Ok(identity)
+    };
+    match admit() {
+        Ok(identity) => Ok(WindowsManagedProcess::admitted(
+            api, identity, process, job, None,
+        )),
+        Err(error) => {
+            // The Job may have refused assignment. Terminate by the process
+            // handle to cover that case too. The child was created suspended.
+            unsafe { TerminateProcess(process.process_handle(), 1) };
+            if !matches!(process.wait_exit(timeout), Ok(true)) {
+                std::mem::forget(api);
+                return Err(setup(format!("{error}; Git process exit unconfirmed")));
+            }
+            Err(setup(error))
+        }
+    }
+}
+
 /// Post-exit teardown state, moved into a blocking task by `wait`.
 struct Teardown<B: ConfinementBackend> {
     api: WindowsLaunchApi<B>,
@@ -451,13 +504,17 @@ pub(crate) struct WindowsManagedProcess<B: ConfinementBackend> {
 }
 
 impl<B: ConfinementBackend> WindowsManagedProcess<B> {
-    fn new(mut api: WindowsLaunchApi<B>, svc: AdmittedService<WindowsLaunchApi<B>>) -> Self {
-        let AdmittedService {
-            identity,
-            process,
-            job,
-            net,
-        } = svc;
+    fn new(api: WindowsLaunchApi<B>, svc: AdmittedService<WindowsLaunchApi<B>>) -> Self {
+        Self::admitted(api, svc.identity, svc.process, svc.job, Some(svc.net))
+    }
+
+    fn admitted(
+        mut api: WindowsLaunchApi<B>,
+        identity: ServiceIdentity,
+        process: SuspendedProcess,
+        job: SandboxJob,
+        net: Option<B::Net>,
+    ) -> Self {
         let stdio = std::mem::take(&mut api.pipes);
         let job = Arc::new(job);
         Self {
@@ -468,7 +525,7 @@ impl<B: ConfinementBackend> WindowsManagedProcess<B> {
                 api,
                 process,
                 job,
-                net: Some(net),
+                net,
             }),
             pending: None,
             exit: None,

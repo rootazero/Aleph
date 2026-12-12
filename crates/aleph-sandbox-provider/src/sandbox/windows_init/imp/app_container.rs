@@ -233,6 +233,21 @@ impl AppContainerProfile {
         });
     }
 
+    pub(crate) fn grant_workspace_read_only(&mut self, ws: &str) -> Result<(), String> {
+        use windows_sys::Win32::{Foundation::GENERIC_READ, Security::Authorization::GRANT_ACCESS};
+
+        if self.workspace.is_some() {
+            return Err("AppContainer workspace was already granted".into());
+        }
+        // SAFETY: `ws` is a locked absolute workspace and `self.sid` is owned by this profile.
+        unsafe { set_workspace_dacl_entry(ws, self.sid, GRANT_ACCESS, GENERIC_READ) }?;
+        self.workspace = Some(WorkspaceGrant {
+            path: ws.to_owned(),
+            protection: MetadataProtection::default(),
+        });
+        Ok(())
+    }
+
     /// Undo the workspace grant. Best-effort: the SID is about to be
     /// invalidated by `DeleteAppContainerProfile`, so a leftover ACE is dead
     /// weight (spec section 7). REVOKE_ACCESS clears every ACE for the
