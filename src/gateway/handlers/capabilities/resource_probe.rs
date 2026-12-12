@@ -11,6 +11,8 @@ use std::time::Instant;
 use crate::capability::owned_resource::{
     OwnedResource, ResourceContract, ResourceOrder, ResourceSource,
 };
+mod discovery;
+
 fn static_resource(id: CapabilityId) -> OwnedResource {
     static CONTRACT: std::sync::LazyLock<ResourceContract> = std::sync::LazyLock::new(|| {
         ResourceContract::operator(network_access::schema(), ResourceOrder::Network)
@@ -18,11 +20,40 @@ fn static_resource(id: CapabilityId) -> OwnedResource {
     OwnedResource::new(id, &CONTRACT, ResourceSource::Static)
 }
 
+#[test]
+fn descriptions_preserve_protocol_bytes() {
+    let rows = vec![
+        CapabilityDescription {
+            descriptor: json!({"id": "tool/z", "facets": {"callable": true}}),
+            schema: json!({"properties": {"name": {"type": "string"}}, "required": ["name"]}),
+        },
+        CapabilityDescription {
+            descriptor: json!({"id": "tool/a"}),
+            schema: Value::Null,
+        },
+    ];
+    for (id, cursor, descriptions) in [
+        (None, Cursor(0), Vec::new()),
+        (Some(json!("request")), Cursor(u64::MAX), rows),
+    ] {
+        let expected = JsonRpcResponse::success(
+            id.clone(),
+            json!({"capabilities": descriptions, "cursor": cursor.0}),
+        );
+        let actual = encode_descriptions(id, cursor, descriptions);
+        assert_eq!(
+            serde_json::to_vec(&actual).unwrap(),
+            serde_json::to_vec(&expected).unwrap()
+        );
+    }
+}
+
 #[tokio::test]
 async fn declared_resource_round_trip() {
     use crate::capability::facade::{Reference, Zahir};
     use crate::gateway::caller_identity::CALLER_ROLE;
-    let host = ProjectionHost::mount(Default::default(), Arc::new(OwnershipTree::new()));
+    let tree = Arc::new(OwnershipTree::new());
+    let host = ProjectionHost::mount(Default::default(), tree.clone());
     let facade = host.facade();
     let id = CapabilityId {
         namespace: "test/resources".into(),
@@ -82,8 +113,25 @@ async fn declared_resource_round_trip() {
     ] {
         assert_eq!(read(other).await.result.unwrap()["capabilities"], json!([]));
     }
+    assert_eq!(read(scope.clone()).await.result.unwrap(), data);
+    let replacement = facade
+        .replace_owned_resources(&tokens, vec![declare()], |_, _| {})
+        .unwrap();
+    let current = facade.resolve(reference.clone()).unwrap();
+    assert!(facade.validate_lease(&lease).is_err());
     facade
         .replace_owned_resources(&tokens, vec![], |_, _| {})
+        .unwrap();
+    facade.validate_lease(&current).unwrap();
+    let replaced = read(scope.clone()).await.result.unwrap();
+    assert_eq!(replaced["cursor"], data["cursor"]);
+    assert_eq!(
+        replaced["capabilities"][0]["descriptor"],
+        wire_descriptor(&current.descriptor)
+    );
+    assert_ne!(replaced["capabilities"], data["capabilities"]);
+    facade
+        .replace_owned_resources(&replacement, vec![], |_, _| {})
         .unwrap();
     assert_eq!(
         read(scope.clone()).await.result.unwrap()["capabilities"],
@@ -114,6 +162,40 @@ async fn declared_resource_round_trip() {
     });
     let tokens = facade
         .replace_owned_resources(&[], vec![extra], |_, _| {})
+        .unwrap();
+    let revoked = facade
+        .replace_owned_resources(
+            &[],
+            vec![static_resource(CapabilityId {
+                namespace: "test/resources".into(),
+                name: "revoked".into(),
+            })],
+            |_, _| {},
+        )
+        .unwrap();
+    let revoked_lease = facade
+        .resolve(Reference {
+            id: revoked[0].capability().clone(),
+            visibility: Default::default(),
+        })
+        .unwrap();
+    assert_eq!(
+        read(closed_scope.clone()).await.result.unwrap()["capabilities"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    tree.revoke_registration(&revoked[0]);
+    assert!(facade.validate_lease(&revoked_lease).is_err());
+    let live = read(closed_scope.clone()).await.result.unwrap();
+    assert_eq!(live["capabilities"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        live["capabilities"][0]["descriptor"]["id"],
+        "test/resources/still-bound"
+    );
+    facade
+        .replace_owned_resources(&revoked, vec![], |_, _| {})
         .unwrap();
     host.clone().close_and_await().await;
     assert_eq!(
@@ -168,6 +250,9 @@ async fn owned_discovery_never_mixes_gateway_batches() {
 
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0]["descriptor"]["id"], "aleph/gateway/network");
+        assert_eq!(rows[1]["descriptor"]["id"], "aleph/gateway/authorization");
+        assert_eq!(&rows[0]["schema"], network_access::schema());
+        assert_eq!(&rows[1]["schema"], authorization::schema());
         assert_eq!(
             rows[0]["descriptor"]["revision"],
             rows[1]["descriptor"]["revision"]
@@ -198,6 +283,14 @@ async fn mount_conflicts_do_not_publish() {
         let tokens = facade
             .replace_owned_resources(&[], vec![conflict], |_, _| {})
             .unwrap();
+        use crate::capability::facade::{Reference, Zahir};
+        let reference = |id| Reference {
+            id,
+            visibility: Default::default(),
+        };
+        let incumbent = reference(tokens[0].capability().clone());
+        let lease = facade.resolve(incumbent.clone()).unwrap();
+        let previous = facade.provider_revision_for_test();
         let mut events = tree.subscribe_changes();
         let result = if channel {
             host.mount_channels(channels).await
@@ -205,6 +298,18 @@ async fn mount_conflicts_do_not_publish() {
             host.mount_gateway_resources()
         };
         assert!(result.is_err());
+        assert_eq!(facade.provider_revision_for_test(), previous);
+        let first = if channel {
+            crate::gateway::channel_registry::capability::channel_service_id()
+        } else {
+            network_access::capability_id()
+        };
+        assert!(facade.resolve(reference(first)).is_err());
+        facade.validate_lease(&lease).unwrap();
+        assert_eq!(
+            facade.resolve(incumbent).unwrap().descriptor.revision,
+            lease.descriptor.revision
+        );
         assert!(
             matches!(
                 events.try_recv(),
@@ -294,8 +399,20 @@ async fn resource_timings() {
             namespace: Some(namespace.into()),
             ..Default::default()
         };
-        let host = ProjectionHost::mount(Default::default(), Arc::new(OwnershipTree::new()));
+        let tree = Arc::new(OwnershipTree::new());
+        let host = ProjectionHost::mount(Default::default(), tree.clone());
         let facade = host.facade();
+        let mut events = tree.subscribe_changes();
+        let mut check_event = || {
+            assert!(matches!(
+                events.try_recv(),
+                Ok(crate::capability::ownership::OwnershipChange::SourceBindingsChanged)
+            ));
+            assert!(matches!(
+                events.try_recv(),
+                Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+            ));
+        };
         let batch = || {
             if gateway {
                 vec![
@@ -331,6 +448,7 @@ async fn resource_timings() {
                 .replace_owned_resources(&[], entries, |_, _| {})
                 .unwrap();
             let install = start.elapsed().as_nanos();
+            check_event();
             assert_eq!(tokens.len(), size);
             let entries = batch();
             let start = Instant::now();
@@ -338,6 +456,7 @@ async fn resource_timings() {
                 .replace_owned_resources(&tokens, entries, |_, _| {})
                 .unwrap();
             let replace = start.elapsed().as_nanos();
+            check_event();
             let start = Instant::now();
             let data = describe_mounted(None, scope.clone(), &host)
                 .await
@@ -347,12 +466,28 @@ async fn resource_timings() {
             let rows = data["capabilities"].as_array().unwrap();
             assert_eq!(rows.len(), size);
             let revision = &rows[0]["descriptor"]["revision"];
-            let mut fingerprints = std::collections::HashSet::new();
-            for row in rows {
+            for (index, row) in rows.iter().enumerate() {
+                let (name, schema) = if gateway {
+                    if index == 0 {
+                        ("network".to_owned(), network_access::schema())
+                    } else {
+                        ("authorization".to_owned(), authorization::schema())
+                    }
+                } else {
+                    (
+                        format!("test-{index:04}"),
+                        crate::search::search_provider_schema(),
+                    )
+                };
+                assert_eq!(row["descriptor"]["id"], format!("{namespace}/{name}"));
+                assert_eq!(&row["schema"], schema);
                 let descriptor = &row["descriptor"];
                 assert_eq!(&descriptor["revision"], revision);
                 let fingerprint = &descriptor["schema"]["fingerprint"];
-                if fingerprints.insert(fingerprint) {
+                if !gateway {
+                    assert_eq!(fingerprint, &rows[0]["descriptor"]["schema"]["fingerprint"]);
+                }
+                if gateway || index == 0 {
                     assert_eq!(
                         fingerprint,
                         &hex::encode(
@@ -368,6 +503,14 @@ async fn resource_timings() {
                 .replace_owned_resources(&next, vec![], |_, _| {})
                 .unwrap();
             let withdraw = start.elapsed().as_nanos();
+            check_event();
+            assert_eq!(
+                describe_mounted(None, scope.clone(), &host)
+                    .await
+                    .result
+                    .unwrap()["capabilities"],
+                json!([])
+            );
             if sample >= 5 {
                 println!("RESOURCE,{size},{sample},{install},{replace},{describe},{withdraw}");
             }
