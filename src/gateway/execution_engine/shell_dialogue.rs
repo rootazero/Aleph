@@ -7,7 +7,7 @@ use crate::builtin_tools::{
     process_registry::{encode_session_label, process_registry, RegisterOutcome},
 };
 use crate::sandbox::{
-    provider::GitJob,
+    provider::{GitJob, GitSubmission},
     shell_lifecycle::{ShellEffectDenied as Denied, ShellLifecycle},
 };
 use crate::tools::ScopedToolService;
@@ -185,8 +185,11 @@ impl Dialogue {
         let close = bytes.is_none();
         let job = state.job.as_mut().ok_or(Denied::Stale)?;
         let attempt = tokio::select! {biased; _=self.control.cancelled()=>return Err(Denied::Stale), r=self.authorization.prepare(service,&action,approval,cancel)=>r?};
-        attempt.commit(|| self.control.with_live_shell(|| job.send(bytes)))?;
+        let submission = attempt.commit(|| self.control.with_live_shell(|| job.send(bytes)))?;
         let mut guard = CancelOnDrop(Some(self.control.clone()));
+        if matches!(submission, GitSubmission::Unknown) {
+            return Ok(json!({"process_id":id,"status":"outcome_unknown","stopping":true}));
+        }
         let reply = tokio::select! {biased; _=cancel.cancelled()=>Err(Denied::Expired),_=self.control.cancelled()=>Err(Denied::Expired),r=job.reply(close)=>r};
         let Ok(reply) = reply else {
             return Ok(json!({"process_id":id,"status":"outcome_unknown","stopping":true}));

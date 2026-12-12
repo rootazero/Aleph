@@ -70,51 +70,15 @@ impl Prompt {
     }
 }
 
-/// The input receipt and its one normalized reply are independent IPC events.
-pub(crate) struct Exchange {
-    sequence: u64,
-    written: bool,
-    reply: Option<&'static str>,
-}
-
-impl Exchange {
-    pub(crate) fn new(sequence: u64) -> Self {
-        Self {
-            sequence,
-            written: false,
-            reply: None,
-        }
-    }
-
-    pub(crate) fn written(&mut self, sequence: u64) -> Result<(), &'static str> {
-        if self.sequence != sequence || self.written {
-            return Err(INVALID);
-        }
-        self.written = true;
-        Ok(())
-    }
-
-    pub(crate) fn output(&mut self, data: &[u8]) -> Result<(), &'static str> {
-        if self.reply.is_some() {
-            return Err(INVALID);
-        }
-        self.reply = Some(match data {
-            b"commit\n" => "commit",
-            b"tree\n" => "tree",
-            b"blob\n" => "blob",
-            b"tag\n" => "tag",
-            b"missing\n" => "missing",
-            _ => return Err(INVALID),
-        });
-        Ok(())
-    }
-
-    pub(crate) fn complete(&self) -> bool {
-        self.written && self.reply.is_some()
-    }
-
-    pub(crate) fn result(&self) -> Option<&'static str> {
-        self.reply.filter(|_| self.complete())
+/// Only normalized records from the fixed Git reader can become tool output.
+pub(crate) fn git_reply(data: &[u8]) -> Result<&'static str, &'static str> {
+    match data {
+        b"commit\n" => Ok("commit"),
+        b"tree\n" => Ok("tree"),
+        b"blob\n" => Ok("blob"),
+        b"tag\n" => Ok("tag"),
+        b"missing\n" => Ok("missing"),
+        _ => Err(INVALID),
     }
 }
 
@@ -257,23 +221,15 @@ mod tests {
     }
 
     #[test]
-    fn git_requires_both_events_before_the_next_answer() {
-        for output_first in [false, true] {
-            let mut exchange = Exchange::new(17);
-            if output_first {
-                exchange.output(b"tree\n").unwrap();
-            }
-            assert!(!exchange.complete());
-            assert!(exchange.written(18).is_err());
-            exchange.written(17).unwrap();
-            assert!(exchange.written(17).is_err());
-            if !output_first {
-                assert!(!exchange.complete());
-                exchange.output(b"tree\n").unwrap();
-            }
-            assert!(exchange.complete());
-            assert!(exchange.output(b"tree\n").is_err());
-            assert!(Exchange::new(1).output(b"private\n").is_err());
+    fn git_reply_is_exactly_one_normalized_record() {
+        assert_eq!(git_reply(b"tree\n"), Ok("tree"));
+        for invalid in [
+            b"private\n".as_slice(),
+            b"tree\nblob\n",
+            b"blob",
+            b"tree\r\n",
+        ] {
+            assert!(git_reply(invalid).is_err());
         }
     }
 
