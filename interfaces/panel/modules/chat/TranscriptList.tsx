@@ -1,7 +1,7 @@
 import { cleanup, Clipboard, effect, keymap, List, reduceMotion, signal, Text, untracked, View, type ListRef, type ScrollEvent, type Signal, type ViewRef } from "nsh";
 import { PanelAction, PanelEmpty, PanelStatus } from "../../ui";
 import type { ChatRow, Scrollback, ToolRow } from "../Chat";
-import type { OutcomeRef } from "./SessionActivity";
+import type { OutcomeRef, SessionOutcome } from "./SessionActivity";
 import type { PanelSdk } from "../../shell/sdk";
 import type { DiffSource } from "./Diff";
 import { MessageBody, type Diagram } from "./MessageBody";
@@ -102,7 +102,7 @@ export function TranscriptList(props: {
   canJump: () => boolean;
   row: (key: string) => Signal<ChatRow> | undefined;
   session: () => string | null;
-  outcome: () => { result: OutcomeRef; row: string | null } | null;
+  outcome: () => (SessionOutcome & { row: string | null }) | null;
   canViewOutcome: () => boolean;
   onOutcomeVisible: (key: string, result: OutcomeRef) => void;
   chinese: () => boolean;
@@ -148,7 +148,7 @@ export function TranscriptList(props: {
   };
   let list: ListRef | undefined;
   const bodies = new Map<string, ViewRef>();
-  let failure: ViewRef | undefined;
+  let notice: ViewRef | undefined;
   let measureFrame: number | undefined;
   let measureVersion = 0;
   const measureOutcome = () => {
@@ -159,7 +159,7 @@ export function TranscriptList(props: {
       const key = props.session();
       const outcome = props.outcome();
       if (!list || !key || !outcome || !props.canViewOutcome()) return;
-      const node = outcome.row === null ? failure : bodies.get(outcome.row);
+      const node = outcome.row === null ? notice : bodies.get(outcome.row);
       if (!node) return;
       const version = measureVersion;
       void Promise.all([list.measure(), node.measure()]).then(([viewport, body]) => {
@@ -395,8 +395,10 @@ export function TranscriptList(props: {
         empty={<PanelEmpty text="No messages yet" />}
         onLayout={measureOutcome}
         footer={() => <If when={props.outcome()?.row === null}>
-          <View ref={(node) => { failure = node; }} onLayout={measureOutcome} testID="chat-outcome-failed">
-            <PanelStatus error message={props.chinese() ? "本轮执行失败。" : "This turn failed."} />
+          <View ref={(node) => { notice = node; }} onLayout={measureOutcome} testID={`chat-outcome-${props.outcome()?.kind}`}>
+            <If when={props.outcome()?.kind === "failed"} else={<PanelStatus message={props.chinese() ? "本轮已完成。" : "This turn completed."} />}>
+              <PanelStatus error message={props.chinese() ? "本轮执行失败。" : "This turn failed."} />
+            </If>
           </View>
         </If>}
         onLoadMoreAtStart={() => undefined}

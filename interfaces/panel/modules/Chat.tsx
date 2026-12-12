@@ -66,6 +66,7 @@ function isRecoverableDraft(value: Partial<RecoverableDraft> | null): value is R
 
 type History = {
   outcome?: SessionOutcome | null;
+  outcome_without_reply?: boolean;
   session_key: string;
   messages: { role: string; run_id?: string; content?: string; context_tokens?: number; context_window?: number; total_tokens?: number }[];
   active_run?: string | null;
@@ -338,7 +339,7 @@ export function Chat(props: {
   const rows = new Map<string, Signal<ChatRow>>();
   const loading = signal(sessionKey() !== null);
   const historyReady = signal(sessionKey() === null);
-  const outcome = signal<{ result: OutcomeRef; row: string | null } | null>(null);
+  const outcome = signal<SessionOutcome & { row: string | null } | null>(null);
   const acknowledged = new Map<string, string>();
   const acknowledging = new Set<string>();
   const canViewOutcome = () => sdk.chatForeground() && historyReady() && !historyFailed() && !loading() &&
@@ -737,7 +738,9 @@ export function Chat(props: {
         const terminal = liveRevision === revision ? readOutcome(history.outcome) : null;
         if (terminal) {
           const row = snapshot.rows.find((row) => row.kind === "text" && row.settled_run_id === terminal.result.run_id && row.text.trim());
-          if (row || terminal.kind === "failed") outcome.set({ result: terminal.result, row: row?.key ?? null });
+          if (row || terminal.kind === "failed" || history.outcome_without_reply === true) {
+            outcome.set({ ...terminal, row: row?.key ?? null });
+          }
         }
         if (recovered) {
           flushReveal();

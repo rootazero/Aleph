@@ -39,6 +39,28 @@ fn resolve_display_title(
         .or_else(|| clean_derived_title(derived_title))
 }
 
+fn visible_markers<'a>(
+    rows: Vec<(SessionKey, MarkerSlice)>,
+    keys: impl Iterator<Item = &'a str>,
+) -> std::collections::HashMap<String, MarkerSlice> {
+    let visible: std::collections::HashSet<_> = keys.collect();
+    rows.into_iter()
+        .map(|(session, slice)| (session.to_key_string(), slice))
+        .filter(|(key, _)| visible.contains(key.as_str()))
+        .collect()
+}
+
+#[test]
+fn activity_queries_receipts_only_for_returned_rows() {
+    let rows = (0..1024)
+        .map(|i| (SessionKey::main(&format!("owner-{i}")), Ok(vec![])))
+        .collect();
+    let key = SessionKey::main("owner-15").to_key_string();
+    let markers = visible_markers(rows, std::iter::once(key.as_str()));
+    assert_eq!(markers.len(), 1);
+    assert!(markers.contains_key(&key));
+}
+
 /// Handle sessions.list RPC request with database backend
 pub async fn handle_list_db(
     request: JsonRpcRequest,
@@ -85,49 +107,43 @@ async fn list(
         owner_visible_to: visibility::visible_owner_filter(),
         ..Default::default()
     };
-    // One indexed cross-session query for the whole page, not one per row.
-    //
-    // `None` — no event store published, or the read failed — leaves every
-    // row's `last_run` at `None`, which reads as "we did not find out". The
-    // arm that must never exist is one that renders a session as clean because
-    // nobody asked: the interrupted rows are exactly the ones this column is
-    // for (criterion #8). Per session the value is a `MarkerSlice`: `Err` is
-    // a marker row this build could not decode, kept as `Err` all the way to
-    // the renderer so it lists as `log_inconsistent`, never as `never_ran`.
-    let run_markers: Option<std::collections::HashMap<String, MarkerSlice>> =
-        match crate::session::store::global_session_event_store() {
-            Some(events) => match events.load_run_markers().await {
-                Ok(rows) => Some(
-                    rows.into_iter()
-                        .map(|(session, slice)| (session.to_key_string(), slice))
-                        .collect(),
-                ),
-                Err(e) => {
-                    tracing::warn!(error = %e, "sessions.list could not read run markers");
-                    None
-                }
-            },
-            None => None,
-        };
-
     match manager.list_sessions(filter).await {
-        Ok(sessions) => {
+        Ok(mut sessions) => {
+            sessions.retain(|m| {
+                owner
+                    .as_ref()
+                    .is_none_or(|id| m.owner_user_id.as_ref() == Some(id))
+                    && m.session_type != "task"
+                    && m.session_type != "ephemeral"
+                    && (m.session_type != "subagent" || m.parent_session_key.is_none())
+            });
+            // One indexed cross-session query for the whole page, not one per row.
+            //
+            // `None` — no event store published, or the read failed — leaves every
+            // row's `last_run` at `None`, which reads as "we did not find out". The
+            // arm that must never exist is one that renders a session as clean because
+            // nobody asked: the interrupted rows are exactly the ones this column is
+            // for (criterion #8). Per session the value is a `MarkerSlice`: `Err` is
+            // a marker row this build could not decode, kept as `Err` all the way to
+            // the renderer so it lists as `log_inconsistent`, never as `never_ran`.
+            let run_markers: Option<std::collections::HashMap<String, MarkerSlice>> =
+                match crate::session::store::global_session_event_store() {
+                    Some(events) => match events.load_run_markers().await {
+                        Ok(rows) => Some(visible_markers(
+                            rows,
+                            sessions.iter().map(|m| m.key.as_str()),
+                        )),
+                        Err(e) => {
+                            tracing::warn!(error = %e, "sessions.list could not read run markers");
+                            None
+                        }
+                    },
+                    None => None,
+                };
             let activity =
                 super::activity::Activity::snapshot(sources, &sessions, run_markers.as_ref()).await;
             let infos: Vec<SessionListRow> = sessions
                 .into_iter()
-                .filter(|meta| {
-                    owner
-                        .as_ref()
-                        .is_none_or(|id| meta.owner_user_id.as_ref() == Some(id))
-                })
-                // Filter out internal sessions (heartbeat tasks, cron tasks, ephemeral)
-                // that should not appear in user-facing session lists
-                .filter(|m| {
-                    m.session_type != "task"
-                        && m.session_type != "ephemeral"
-                        && (m.session_type != "subagent" || m.parent_session_key.is_none())
-                })
                 .map(|m| {
                     let identity_topic = m.identity_meta.as_ref().and_then(|im| {
                         im.custom
@@ -728,6 +744,23 @@ mod tests {
                 .unwrap()
                 .unwrap()
                 .result;
+            let history = with_verified_caller_identity(
+                Some("operator".into()),
+                Some(OWNER_USER_ID.into()),
+                false,
+                None,
+                Some(OWNER_USER_ID.into()),
+                crate::gateway::handlers::chat::handle_history(
+                    keyed_request("chat.history", &canonical),
+                    store.clone(),
+                    None,
+                ),
+            )
+            .await
+            .result
+            .unwrap();
+            assert_eq!(history["outcome"]["result"], json!(result));
+            assert_eq!(history["outcome_without_reply"], true);
             let ack = || {
                 let mut req = keyed_request("sessions.acknowledge", &canonical);
                 req.params.as_mut().unwrap()["result"] = json!(result);
