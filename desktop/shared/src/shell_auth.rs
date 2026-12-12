@@ -1,0 +1,229 @@
+//! Typed data and one-use rendezvous for a trusted local Shell executor.
+
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostBinding {
+    host: TargetLabel,
+    operator: TargetLabel,
+}
+
+impl HostBinding {
+    /// The caller supplies the host and OS account from a verified local binding.
+    pub fn new(host: &str, operator: &str) -> Option<Self> {
+        Some(Self {
+            host: TargetLabel::new(host)?,
+            operator: TargetLabel::new(operator)?,
+        })
+    }
+
+    pub fn host(&self) -> &str {
+        self.host.as_str()
+    }
+
+    pub fn operator(&self) -> &str {
+        self.operator.as_str()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OperatorSession {
+    binding: HostBinding,
+    session: TargetLabel,
+}
+
+impl OperatorSession {
+    /// The session identifies a live OS login, including its generation.
+    pub fn new(binding: HostBinding, session: &str) -> Option<Self> {
+        Some(Self {
+            binding,
+            session: TargetLabel::new(session)?,
+        })
+    }
+
+    pub fn binding(&self) -> &HostBinding {
+        &self.binding
+    }
+
+    pub fn session(&self) -> &str {
+        self.session.as_str()
+    }
+}
+
+pub fn resolve_operator(
+    binding: &HostBinding,
+    sessions: &[OperatorSession],
+) -> Result<OperatorSession, NativeStatus> {
+    let mut matches = sessions
+        .iter()
+        .filter(|session| session.binding() == binding);
+    let operator = matches.next().ok_or(NativeStatus::NeedsOperator)?;
+    if matches.next().is_some() {
+        return Err(NativeStatus::NeedsOperator);
+    }
+    Ok(operator.clone())
+}
+
+/// A bounded identifier suitable for display. Never holds platform output.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TargetLabel(String);
+
+impl TargetLabel {
+    pub fn new(value: &str) -> Option<Self> {
+        (!value.is_empty()
+            && value.len() <= 128
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b".-_:@+".contains(&byte)))
+        .then(|| Self(value.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NativeRequest {
+    Install {
+        source: TargetLabel,
+        package: TargetLabel,
+        version: TargetLabel,
+        transaction_digest: [u8; 32],
+    },
+    GitHubLogin {
+        host: TargetLabel,
+        account: TargetLabel,
+        profile_digest: [u8; 32],
+    },
+    Unlock {
+        purpose: TargetLabel,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NativeStatus {
+    NeedsOperator,
+    AwaitingConsent,
+    Verifying,
+    Verified,
+    Denied,
+    Unavailable,
+    Unknown,
+}
+
+impl NativeStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NeedsOperator => "needs_operator",
+            Self::AwaitingConsent => "awaiting_consent",
+            Self::Verifying => "verifying",
+            Self::Verified => "verified",
+            Self::Denied => "denied",
+            Self::Unavailable => "unavailable",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+enum RendezvousState {
+    Initial,
+    Waiting(Instant),
+    Released,
+    Closed,
+}
+
+struct Rendezvous {
+    state: Mutex<RendezvousState>,
+    wake: Condvar,
+}
+
+/// The release is consumed even if the trusted executor has already left.
+pub struct NativeRelease {
+    rendezvous: Arc<Rendezvous>,
+    attempted: bool,
+}
+
+impl NativeRelease {
+    pub fn is_waiting(&self) -> bool {
+        self.rendezvous.state.try_lock().is_ok_and(|state| {
+            matches!(*state, RendezvousState::Waiting(deadline) if deadline > Instant::now())
+        })
+    }
+
+    pub fn try_release_before(&mut self, deadline: Instant) -> bool {
+        if std::mem::replace(&mut self.attempted, true) {
+            return false;
+        }
+        let Ok(mut state) = self.rendezvous.state.try_lock() else {
+            return false;
+        };
+        let now = Instant::now();
+        let allowed =
+            now < deadline && matches!(*state, RendezvousState::Waiting(waiting) if now < waiting);
+        *state = if allowed {
+            RendezvousState::Released
+        } else {
+            RendezvousState::Closed
+        };
+        self.rendezvous.wake.notify_one();
+        allowed
+    }
+}
+
+impl Drop for NativeRelease {
+    fn drop(&mut self) {
+        let mut state = self.rendezvous.state.lock().unwrap();
+        if !matches!(*state, RendezvousState::Released) {
+            *state = RendezvousState::Closed;
+        }
+        self.rendezvous.wake.notify_one();
+    }
+}
+
+pub struct WaitingNativeExecutor(Arc<Rendezvous>);
+
+impl WaitingNativeExecutor {
+    /// Call after binding the helper and obtaining local consent. Timeout and
+    /// disconnect both discard the attempt and require fresh authorization.
+    pub fn wait(self, timeout: Duration) -> bool {
+        let Some(deadline) = Instant::now().checked_add(timeout) else {
+            return false;
+        };
+        let mut state = self.0.state.lock().unwrap();
+        if !matches!(*state, RendezvousState::Initial) {
+            return false;
+        }
+        *state = RendezvousState::Waiting(deadline);
+        while matches!(*state, RendezvousState::Waiting(_)) {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                *state = RendezvousState::Closed;
+                return false;
+            }
+            state = self.0.wake.wait_timeout(state, remaining).unwrap().0;
+        }
+        matches!(*state, RendezvousState::Released)
+    }
+}
+
+/// Release requires the receiver to have entered its wait. The condition
+/// variable publishes that wait atomically with releasing the state lock.
+pub fn native_rendezvous() -> (NativeRelease, WaitingNativeExecutor) {
+    let rendezvous = Arc::new(Rendezvous {
+        state: Mutex::new(RendezvousState::Initial),
+        wake: Condvar::new(),
+    });
+    (
+        NativeRelease {
+            rendezvous: Arc::clone(&rendezvous),
+            attempted: false,
+        },
+        WaitingNativeExecutor(rendezvous),
+    )
+}
+
+#[cfg(test)]
+#[path = "shell_auth/tests.rs"]
+mod tests;
