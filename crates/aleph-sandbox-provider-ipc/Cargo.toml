@@ -17,6 +17,9 @@ thiserror.workspace = true
 tracing.workspace = true
 tokio = { version = "1.53", features = ["io-util", "sync", "macros"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+tempfile = "3.8"
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 

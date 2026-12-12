@@ -21,6 +21,8 @@ pub struct GitLaunch {
     provider: Arc<SandboxProvider>,
     connection: Arc<Connection>,
     policy: ExecutionPolicy,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pipe: (std::fs::File, AtomicPipe),
     deadline: Instant,
 }
 
@@ -28,7 +30,7 @@ pub(crate) struct GitJob {
     provider: Arc<SandboxProvider>,
     job: Job,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    input: Option<AtomicPipe>,
+    input: AtomicPipe,
 }
 
 fn submit(wire: &mut (impl AsyncWrite + Unpin), bytes: &[u8]) -> Result<(), Denied> {
@@ -67,7 +69,13 @@ impl GitLaunch {
         {
             return Err(execution_error("fixed Git provider unavailable"));
         }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let pipe = aleph_sandbox_provider_ipc::workspace_fd::git_pipe()
+            .and_then(|(reader, writer)| AtomicPipe::new(writer).map(|input| (reader, input)))
+            .map_err(|_| execution_error("Git input unavailable"))?;
         Ok(Self {
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            pipe,
             provider,
             connection,
             policy,
@@ -143,8 +151,19 @@ impl GitLaunch {
                 workspace.directory(),
             )
             .map_err(|_| Denied::ReaderGone)?;
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        c.descriptors
+            .send(
+                aleph_sandbox_provider_ipc::workspace_fd::RecordKind::GitReader,
+                id,
+                &self.pipe.0,
+            )
+            .map_err(|_| {
+                c.closed.cancel();
+                Denied::ReaderGone
+            })?;
         if let Err(reason) = c.submit_packet(&mut wire, &bytes) {
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             c.closed.cancel(); // The descriptor stream already advanced.
             return Err(reason);
         }
@@ -170,7 +189,7 @@ impl GitLaunch {
                 finished: false,
             },
             #[cfg(any(target_os = "linux", target_os = "macos"))]
-            input: None,
+            input: self.pipe.1,
         })
     }
 }
@@ -195,12 +214,7 @@ impl GitJob {
             return Err(Denied::ReaderGone);
         }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        match self
-            .input
-            .as_mut()
-            .ok_or(Denied::NotWritable)?
-            .apply(bytes.as_deref())?
-        {
+        match self.input.apply(bytes.as_deref())? {
             Delivery::Written(_) | Delivery::Closed => Ok(GitSubmission::Committed),
             Delivery::AlreadyClosed => Err(Denied::NotWritable),
             Delivery::Ambiguous => Ok(GitSubmission::Unknown),
@@ -250,10 +264,6 @@ impl GitJob {
             service_pid: None, ..
         } = frame.event
         {
-            self.input = Some(
-                AtomicPipe::new(frame.fixed_input.ok_or(Denied::NotWritable)?)
-                    .map_err(|_| Denied::NotWritable)?,
-            );
             return Ok(());
         }
         Err(Denied::NotWritable)

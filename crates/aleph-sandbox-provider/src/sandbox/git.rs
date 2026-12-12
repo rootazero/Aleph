@@ -1,12 +1,6 @@
 //! Fixed invocation shared by native Git launchers.
 
-use std::{
-    collections::HashMap,
-    fs::File,
-    io,
-    os::fd::{AsRawFd, OwnedFd},
-    process::Stdio,
-};
+use std::{collections::HashMap, fs::File, io, os::fd::AsRawFd};
 
 pub const ARGS: [&str; 3] = [
     "--no-replace-objects",
@@ -33,15 +27,6 @@ pub fn environment(git_dir: String) -> HashMap<String, String> {
     .into_iter()
     .map(|(name, value)| (name.to_owned(), value))
     .collect()
-}
-
-pub fn stdin_pipe() -> io::Result<(Stdio, File)> {
-    let (reader, writer) = io::pipe()?;
-    // SAFETY: the newly opened pipe writer is exclusively owned here.
-    if unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) } == -1 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok((Stdio::from(reader), File::from(OwnedFd::from(writer))))
 }
 
 pub fn open_git_directory(workspace: &File) -> io::Result<File> {

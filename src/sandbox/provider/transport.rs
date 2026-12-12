@@ -91,7 +91,7 @@ impl JobRoute {
 
 pub(super) struct JobEvent {
     pub event: SandboxEvent,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     pub fixed_input: Option<std::fs::File>,
 }
 
@@ -342,11 +342,9 @@ impl Connection {
             }
             _ => None,
         };
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        let fixed_input = if matches!(
-            job.mode,
-            ExecutionMode::FixedJsonl | ExecutionMode::GitObjectType
-        ) && matches!(&event, SandboxEvent::Ready { .. })
+        #[cfg(target_os = "linux")]
+        let fixed_input = if job.mode == ExecutionMode::FixedJsonl
+            && matches!(&event, SandboxEvent::Ready { .. })
         {
             use aleph_sandbox_provider_ipc::workspace_fd::RecordKind;
             Some(self.descriptors.receive(RecordKind::FixedStdin, id)?)
@@ -369,7 +367,7 @@ impl Connection {
             if let Some(permit) = delivery {
                 permit.send(JobEvent {
                     event,
-                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    #[cfg(target_os = "linux")]
                     fixed_input,
                 });
             }

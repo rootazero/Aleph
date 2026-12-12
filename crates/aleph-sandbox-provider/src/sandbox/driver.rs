@@ -95,8 +95,9 @@ pub trait OsSandboxDriverTrait: Send + Sync + 'static {
         &self,
         _root: &Path,
         _workspace: &std::fs::File,
+        _stdin: std::fs::File,
         _lifecycle: &super::shell_lifecycle::ShellLifecycle,
-    ) -> Result<(super::managed::ManagedChild, std::fs::File), SandboxError> {
+    ) -> Result<super::managed::ManagedChild, SandboxError> {
         Err(SandboxError::UnsupportedPolicy {
             platform: self.platform(),
             feature: "git_object_type".into(),
