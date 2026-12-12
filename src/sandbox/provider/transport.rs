@@ -39,7 +39,7 @@ pub(super) struct Connection {
     jobs: Mutex<HashMap<ExecutionId, JobRoute>>,
     native: Option<Mutex<NativeProviderObservation>>,
     pub closed: CancellationToken,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     descriptors: aleph_sandbox_provider_ipc::workspace_fd::DescriptorSocket,
 }
 
@@ -59,13 +59,6 @@ struct JobRoute {
 impl JobRoute {
     fn record(&mut self, event: &SandboxEvent) -> io::Result<bool> {
         match event {
-            SandboxEvent::DialogueInputWritten { .. }
-                if self.mode != ExecutionMode::GitObjectType =>
-            {
-                return Err(io::Error::other(
-                    "dialogue receipt for a non-interactive job",
-                ));
-            }
             SandboxEvent::OutputEof { stream, .. } => {
                 let eof = &mut self.eof[usize::from(*stream == OutputStream::Stderr)];
                 if std::mem::replace(eof, true) {
@@ -98,7 +91,7 @@ impl JobRoute {
 
 pub(super) struct JobEvent {
     pub event: SandboxEvent,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub fixed_input: Option<std::fs::File>,
 }
 
@@ -306,7 +299,6 @@ impl Connection {
             | SandboxEvent::LiveOutput { id, .. }
             | SandboxEvent::LivePid { id, .. }
             | SandboxEvent::StdinCredit { id }
-            | SandboxEvent::DialogueInputWritten { id, .. }
             | SandboxEvent::Output { id, .. }
             | SandboxEvent::OutputEof { id, .. }
             | SandboxEvent::ManagedReaped { id, .. }
@@ -350,9 +342,11 @@ impl Connection {
             }
             _ => None,
         };
-        #[cfg(target_os = "linux")]
-        let fixed_input = if job.mode == ExecutionMode::FixedJsonl
-            && matches!(&event, SandboxEvent::Ready { .. })
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let fixed_input = if matches!(
+            job.mode,
+            ExecutionMode::FixedJsonl | ExecutionMode::GitObjectType
+        ) && matches!(&event, SandboxEvent::Ready { .. })
         {
             use aleph_sandbox_provider_ipc::workspace_fd::RecordKind;
             Some(self.descriptors.receive(RecordKind::FixedStdin, id)?)
@@ -375,7 +369,7 @@ impl Connection {
             if let Some(permit) = delivery {
                 permit.send(JobEvent {
                     event,
-                    #[cfg(target_os = "linux")]
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
                     fixed_input,
                 });
             }
@@ -489,7 +483,7 @@ pub(super) async fn serve(
         jobs: Default::default(),
         native: native.map(|native| Mutex::new(NativeProviderObservation::new(generation, native))),
         closed: CancellationToken::new(),
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         descriptors: child.descriptors,
     });
     let mut writer_task = tokio::spawn(async move {
@@ -698,7 +692,7 @@ pub(super) async fn probe(
 
 struct Spawned {
     process: Child,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     descriptors: aleph_sandbox_provider_ipc::workspace_fd::DescriptorSocket,
 }
 
@@ -745,7 +739,7 @@ fn spawn(generation: u64, target: &LaunchTarget) -> io::Result<Spawned> {
     command.process_group(0);
     #[cfg(windows)]
     command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NEW_PROCESS_GROUP);
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let (descriptors, child_socket) = {
         use aleph_sandbox_provider_ipc::workspace_fd::{set_close_on_exec, DescriptorSocket};
         use std::os::fd::AsRawFd;
@@ -767,11 +761,11 @@ fn spawn(generation: u64, target: &LaunchTarget) -> io::Result<Spawned> {
         LaunchTarget::Test(_) => {}
     }
     let process = command.spawn()?;
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     drop(child_socket);
     Ok(Spawned {
         process,
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         descriptors,
     })
 }
@@ -856,7 +850,7 @@ pub(super) fn test_connection(
             preflight_fixture(aleph_sandbox_provider_ipc::PreflightOutcome::Unknown),
         ))),
         closed: CancellationToken::new(),
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         descriptors: aleph_sandbox_provider_ipc::workspace_fd::DescriptorSocket::pair()
             .unwrap()
             .0,
