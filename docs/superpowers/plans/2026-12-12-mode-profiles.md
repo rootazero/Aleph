@@ -1,6 +1,6 @@
 # Mode profiles implementation plan / 模式声明实施计划
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> 实现已提交至 `880f195464`。下方保留原始计划，实际执行、平台差异与测试范围见[验收回执](../runs/2026-12-12-mode-profiles.md)。 / Implemented in `880f195464`. The original plan follows. See the [verification report](../runs/2026-12-12-mode-profiles.md) for actual runs, platform differences and test scope.
 
 **Goal:** Auto selects a workflow for user turns. Tasks preserve their tools and use a declared, inherited, or base mode. / 用户轮次由 Auto 选择流程。任务保留工具，依次采用声明、继承或基础模式。
 

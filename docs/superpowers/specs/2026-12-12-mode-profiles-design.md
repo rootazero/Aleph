@@ -1,8 +1,8 @@
 # 模式声明与按轮执行 / Mode profiles and per-turn execution
 
-待审设计，基线 `ef5a27fed3`。本文描述目标行为。[当前模式](../../reference/MODE_SYSTEM.md) · [功能定位 §5.16](../../reference/FEATURE_LOCATOR.md#516-会话模式--session-modes) · [上轮实测](../runs/2026-12-12-auto-mode-routing.md)
+设计已批准，基线 `ef5a27fed3`。实现与验证范围见[验收回执](../runs/2026-12-12-mode-profiles.md)。[当前模式](../../reference/MODE_SYSTEM.md) · [功能定位 §5.16](../../reference/FEATURE_LOCATOR.md#516-会话模式--session-modes) · [上轮实测](../runs/2026-12-12-auto-mode-routing.md)
 
-Design for review against `ef5a27fed3`. This document describes proposed behavior. The links above cover the current contract and earlier measurements.
+Approved design against `ef5a27fed3`. See the [verification report](../runs/2026-12-12-mode-profiles.md) for the delivered behavior, measurements and limits.
 
 ## 目标与现状 / Intent and current behavior
 
