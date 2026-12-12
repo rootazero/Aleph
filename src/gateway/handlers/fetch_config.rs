@@ -466,11 +466,11 @@ async fn test_connection(
     if let Some(value) = params.timeout_seconds {
         connection.timeout_seconds = value;
     }
-    let admitted = || lease.as_ref().is_none_or(|lease| lease.admit().is_ok());
-    if !admitted() {
+    let Ok(admission) = lease.as_ref().map(|binding| binding.begin()).transpose() else {
         return JsonRpcResponse::error(request.id, INTERNAL_ERROR, "Fetch connection unavailable");
-    }
+    };
     let probe = probe(&connection).await;
+    drop(admission);
     let mut result = FetchTestResult {
         success: probe.is_ok(),
         message: "Connection successful".into(),
@@ -493,7 +493,9 @@ async fn test_connection(
             Ok(rows) => rows,
             Err(message) => return JsonRpcResponse::error(request.id, INTERNAL_ERROR, message),
         };
-        if rows.remove(&params.name).as_ref() == Some(&connection) && admitted() {
+        if rows.remove(&params.name).as_ref() == Some(&connection)
+            && lease.as_ref().is_none_or(|lease| lease.admit().is_ok())
+        {
             let mut next = cfg.clone();
             let fetch = next.fetch.get_or_insert_with(Default::default);
             let was_verified = if params.name == "firecrawl" {
@@ -813,6 +815,30 @@ mod tests {
         assert!(alpha.admit().is_ok());
         drop(context);
         assert!(alpha.admit().is_err());
+    }
+
+    #[tokio::test]
+    async fn legacy_fetch_secret_fences_cached_lease_without_a_config_read() {
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
+        let dir = tempfile::tempdir().unwrap();
+        let vault = test_vault(&dir);
+        vault.store_secret("web_fetch:alpha", "first").unwrap();
+        let config = Arc::new(RwLock::new(Config {
+            fetch: Some(serde_json::from_value(serde_json::json!({"backends": {
+                "alpha": {"provider_type":"crawl4ai", "base_url":"https://alpha.invalid", "verified":true}
+            }})).unwrap()),
+            ..Default::default()
+        }));
+        let context = mount_fetch(&config, vault.clone()).await;
+        context.bind_config(&config).unwrap();
+        let lease = saved_lease(&context, &*config.read().await, "alpha");
+        assert!(lease.admit().is_ok());
+        vault.store_secret("web_fetch:alpha", "second").unwrap();
+        crate::gateway::handlers::secrets::reconcile_secret(&vault, "web_fetch:alpha")
+            .await
+            .unwrap();
+        assert!(lease.admit().is_err());
+        assert!(!config.read().await.fetch.as_ref().unwrap().backends["alpha"].verified);
     }
 
     #[tokio::test]

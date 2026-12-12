@@ -5,7 +5,7 @@ use super::{
     facade::BackendSourceEvidence,
     owned_resource::{OwnedDelta, OwnedResource, ResourceContract, ResourceOrder, ResourceSource},
     ownership::{OwnershipTree, RegistrationToken, VisibilityScope},
-    policy_runtime::CapabilityCallContext,
+    policy_runtime::{CapabilityCallContext, RunningCapabilityCall},
     provider::ProviderHandle,
     zahir_facade::ZahirFacade,
 };
@@ -36,8 +36,15 @@ impl ResourceSpec {
 #[derive(Clone)]
 pub(crate) struct ResourceLease(Arc<Binding>);
 
+type Publish<'a> = dyn FnMut(&Arc<OwnershipTree>, &[RegistrationToken]) + 'a;
+
+trait ResourceAuthority: Send + Sync {
+    fn begin(&self, binding: &Binding) -> crate::error::Result<RunningCapabilityCall>;
+    fn replace(&self, delta: OwnedDelta<'_>, publish: &mut Publish<'_>) -> Result<(), String>;
+}
+
 struct Binding {
-    facade: Arc<ZahirFacade>,
+    facade: Arc<dyn ResourceAuthority>,
     tree: Arc<OwnershipTree>,
     provider: ProviderHandle,
     token: RegistrationToken,
@@ -47,7 +54,20 @@ struct Binding {
 
 impl ResourceLease {
     pub(crate) fn admit(&self) -> crate::error::Result<()> {
-        let binding = &self.0;
+        self.begin().map(drop)
+    }
+
+    pub(crate) fn begin(&self) -> crate::error::Result<RunningCapabilityCall> {
+        self.0.facade.begin(&self.0)
+    }
+}
+
+impl ResourceAuthority for ZahirFacade {
+    fn replace(&self, delta: OwnedDelta<'_>, publish: &mut Publish<'_>) -> Result<(), String> {
+        self.replace_owned_resources(delta, publish).map(drop)
+    }
+
+    fn begin(&self, binding: &Binding) -> crate::error::Result<RunningCapabilityCall> {
         let id = binding.token.capability();
         let call = CapabilityCallContext::for_current_turn(format!("{}/{}", id.namespace, id.name));
         let visibility = VisibilityScope {
@@ -59,8 +79,7 @@ impl ResourceLease {
             message: "Provider binding expired or access denied".into(),
             suggestion: None,
         };
-        let lease = binding
-            .facade
+        let lease = self
             .resolve_public_resource_for_call(id, &visibility)
             .map_err(|_| denied())?;
         let BackendSourceEvidence::Provider {
@@ -75,8 +94,7 @@ impl ResourceLease {
         {
             return Err(denied());
         }
-        let _admission = binding
-            .facade
+        let admission = self
             .admit_provider_policy_for_call(&lease, &binding.provider, *provider_generation, &call)
             .map_err(|_| denied())?;
         binding
@@ -85,14 +103,15 @@ impl ResourceLease {
                 binding.provider.acquire_call(*provider_generation)
             })
             .ok_or_else(denied)?
-            .map_err(|_| denied())
+            .map_err(|_| denied())?;
+        Ok(admission)
     }
 }
 
 /// The source owns both this set and the runtime snapshot. The callback may
 /// swap prepared routes but must never perform I/O or re-enter the registry.
 pub(crate) struct ResourceSet {
-    facade: Arc<ZahirFacade>,
+    facade: Arc<dyn ResourceAuthority>,
     namespace: &'static str,
     contract: ResourceContract,
     bindings: Mutex<HashMap<String, ResourceLease>>,
@@ -120,7 +139,29 @@ impl ResourceSet {
         entries: Vec<ResourceSpec>,
         commit: impl FnOnce(&HashMap<String, ResourceLease>),
     ) -> Result<(), String> {
+        self.publish_retiring(entries, None, commit)
+    }
+
+    pub(crate) fn publish_retiring(
+        &self,
+        entries: Vec<ResourceSpec>,
+        dependent: Option<&Self>,
+        commit: impl FnOnce(&HashMap<String, ResourceLease>),
+    ) -> Result<(), String> {
+        if dependent.is_some_and(|other| {
+            !Arc::ptr_eq(&self.facade, &other.facade) || self.namespace >= other.namespace
+        }) {
+            return Err(
+                "Expected distinct resource sets in namespace order under one authority".into(),
+            );
+        }
         let mut current = self.bindings.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut withdrawn = dependent.map(|other| {
+            other
+                .bindings
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+        });
         let mut names = HashSet::with_capacity(entries.len());
         let mut next = HashMap::with_capacity(entries.len());
         let mut installing = Vec::new();
@@ -155,18 +196,21 @@ impl ResourceSet {
             );
             installing.push(resource);
         }
-        let (retained, retiring): (Vec<_>, Vec<_>) = current
+        let (retained, mut retiring): (Vec<_>, Vec<_>) = current
             .values()
             .map(|b| b.0.token.clone())
             .partition(|token| next.contains_key(&token.capability().name));
+        if let Some(leases) = &withdrawn {
+            retiring.extend(leases.values().map(|lease| lease.0.token.clone()));
+        }
         let mut commit = Some(commit);
-        self.facade.replace_owned_resources(
+        self.facade.replace(
             OwnedDelta {
                 retained: &retained,
                 retiring: &retiring,
                 installing,
             },
-            |tree, tokens| {
+            &mut |tree, tokens| {
                 for token in tokens {
                     let name = &token.capability().name;
                     let (revision, status, provider) =
@@ -183,6 +227,9 @@ impl ResourceSet {
                         })),
                     );
                 }
+                if let Some(leases) = &mut withdrawn {
+                    leases.clear();
+                }
                 commit.take().expect("single commit")(&next);
                 *current = std::mem::take(&mut next);
             },
@@ -190,6 +237,9 @@ impl ResourceSet {
         if let Some(commit) = commit {
             // The final catalog revision can only withdraw existing authority.
             debug_assert!(pending.is_empty());
+            if let Some(leases) = &mut withdrawn {
+                leases.clear();
+            }
             commit(&next);
             *current = next;
         }
@@ -199,13 +249,13 @@ impl ResourceSet {
     pub(crate) fn revoke(&self, name: &str) {
         let mut current = self.bindings.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(binding) = current.get(name) {
-            if let Err(error) = self.facade.replace_owned_resources(
+            if let Err(error) = self.facade.replace(
                 OwnedDelta {
                     retained: &[],
                     retiring: std::slice::from_ref(&binding.0.token),
                     installing: vec![],
                 },
-                |_, _| {},
+                &mut |_, _| {},
             ) {
                 tracing::error!(%error,"Provider withdrawal failed");
                 return;
@@ -225,13 +275,13 @@ impl Drop for ResourceSet {
             .map(|b| b.0.token.clone())
             .collect();
         if !tokens.is_empty() {
-            if let Err(error) = self.facade.replace_owned_resources(
+            if let Err(error) = self.facade.replace(
                 OwnedDelta {
                     retained: &[],
                     retiring: &tokens,
                     installing: vec![],
                 },
-                |_, _| {},
+                &mut |_, _| {},
             ) {
                 tracing::error!(%error,"Provider teardown failed");
             }
@@ -246,6 +296,30 @@ mod tests {
         facade::{Scope, Zahir},
         ownership::OwnershipTree,
     };
+
+    #[test]
+    fn withdrawing_a_dependent_is_part_of_the_saved_update() {
+        let tree = Arc::new(OwnershipTree::new());
+        let facade = ZahirFacade::new(Default::default(), tree.clone());
+        let saved = ResourceSet::new(facade.clone(), "test/config", "Config");
+        let live = ResourceSet::new(facade, "test/runtime", "Active");
+        let spec = || ResourceSpec::new("one", Uuid::new_v4(), json!({}));
+        saved.publish(vec![spec()], |_| {}).unwrap();
+        let mut lease = None;
+        live.publish(vec![spec()], |map| lease = Some(map["one"].clone()))
+            .unwrap();
+        let mut events = tree.subscribe_changes();
+        saved
+            .publish_retiring(vec![spec()], Some(&live), |_| {})
+            .unwrap();
+        assert!(lease.unwrap().admit().is_err());
+        assert!(matches!(
+            events.try_recv(),
+            Ok(crate::capability::ownership::OwnershipChange::SourceBindingsChanged)
+        ));
+        assert!(events.try_recv().is_err());
+        live.publish(vec![spec()], |_| {}).unwrap();
+    }
 
     #[test]
     fn replay_retains_admission_and_recreation_fences_old_references() {

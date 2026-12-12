@@ -47,8 +47,8 @@ struct AdmittedProvider {
 }
 
 impl AdmittedProvider {
-    fn admit(&self) -> GenerationResult<()> {
-        self.lease.admit().map_err(|_| {
+    fn admit(&self) -> GenerationResult<crate::capability::policy_runtime::RunningCapabilityCall> {
+        self.lease.begin().map_err(|_| {
             GenerationError::provider(
                 "Generation provider is no longer authorized",
                 Some(403),
@@ -63,27 +63,27 @@ type ProviderCall<'a, T> = Pin<Box<dyn Future<Output = GenerationResult<T>> + Se
 impl GenerationProvider for AdmittedProvider {
     fn generate(&self, request: GenerationRequest) -> ProviderCall<'_, GenerationOutput> {
         Box::pin(async move {
-            self.admit()?;
+            let _admission = self.admit()?;
             self.provider.generate(request).await
         })
     }
     fn check_progress(&self, job_id: &str) -> ProviderCall<'_, GenerationProgress> {
         let id = job_id.to_owned();
         Box::pin(async move {
-            self.admit()?;
+            let _admission = self.admit()?;
             self.provider.check_progress(&id).await
         })
     }
     fn cancel(&self, job_id: &str) -> ProviderCall<'_, ()> {
         let id = job_id.to_owned();
         Box::pin(async move {
-            self.admit()?;
+            let _admission = self.admit()?;
             self.provider.cancel(&id).await
         })
     }
     fn edit_image(&self, request: GenerationRequest) -> ProviderCall<'_, GenerationOutput> {
         Box::pin(async move {
-            self.admit()?;
+            let _admission = self.admit()?;
             self.provider.edit_image(request).await
         })
     }
@@ -106,9 +106,9 @@ impl GenerationProvider for AdmittedProvider {
         self.provider.supports_image_editing()
     }
     fn list_voices(&self) -> Vec<VoiceInfo> {
-        if self.admit().is_err() {
+        let Ok(_admission) = self.admit() else {
             return Vec::new();
-        }
+        };
         self.provider.list_voices()
     }
 }

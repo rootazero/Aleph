@@ -346,8 +346,8 @@ impl HttpProvider {
             .map_err(|_| crate::error::AlephError::provider("Transport already bound"))
     }
 
-    fn admit(&self) -> Result<()> {
-        self.admission.get().map_or(Ok(()), |lease| lease.admit())
+    fn admit(&self) -> Result<Option<crate::capability::policy_runtime::RunningCapabilityCall>> {
+        self.admission.get().map(|lease| lease.admit()).transpose()
     }
 
     pub(crate) fn same_effective_input(&self, other: &Self, purpose_model: bool) -> bool {
@@ -603,7 +603,7 @@ impl HttpProvider {
         payload: &RequestPayload<'_>,
         sink: Option<&dyn crate::providers::DeltaSink>,
     ) -> Result<ProviderResponse> {
-        self.admit()?;
+        let _admission = self.admit()?;
         delegate_attempt();
         let final_payload = RequestPayload {
             messages,
@@ -862,7 +862,7 @@ impl HttpProvider {
     ) -> anyhow::Result<
         futures::stream::BoxStream<'static, anyhow::Result<crate::providers::ProviderDelta>>,
     > {
-        self.admit()?;
+        let admission = self.admit()?;
         let platform = payload
             .metadata
             .as_ref()
@@ -944,6 +944,7 @@ impl HttpProvider {
         // accumulated token usage — when the stream completes naturally. An
         // aborted stream (client disconnect) skips the post hook.
         let wrapped = async_stream::stream! {
+            let _admission = admission;
             let mut inner = inner;
             // Presence-aware accumulator: each observation replaces the
             // fields it reports (an explicit zero included) and leaves the

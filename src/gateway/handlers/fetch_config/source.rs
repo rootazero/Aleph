@@ -89,7 +89,8 @@ impl SavedConnections {
         vault: &Arc<SharedTokenManager>,
         key: &str,
     ) -> Result<(), &'static str> {
-        if !key.starts_with("search:") && !key.starts_with("fetch:") {
+        let fetch_key = key.starts_with("fetch:") || key.starts_with("web_fetch:");
+        if !key.starts_with("search:") && !fetch_key {
             return Ok(());
         }
         let config = self.config.upgrade().ok_or(UNAVAILABLE)?;
@@ -98,7 +99,7 @@ impl SavedConnections {
             crate::search::try_global_search_handle()
                 .is_none_or(|handle| handle.refresh(&cfg, Some(name)))
         });
-        if key.starts_with("fetch:") || key == "search:firecrawl" {
+        if fetch_key || key == "search:firecrawl" {
             FetchContext {
                 source: Some(self.source.upgrade().ok_or(UNAVAILABLE)?),
                 vault: vault.clone(),

@@ -747,7 +747,7 @@ pub async fn handle_test(
     };
 
     let provider = match admission.clone() {
-        Some(lease) => provider.with_admission(move || lease.admit()),
+        Some(lease) => provider.with_admission(move || lease.begin().map(Some)),
         None => provider,
     };
     match provider.test_connection().await {

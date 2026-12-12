@@ -453,9 +453,11 @@ impl AiProvider for OllamaProvider {
         let body = self.build_chat_body(&payload);
 
         Box::pin(async move {
-            if let Some(admission) = self.admission.get() {
-                admission.admit()?;
-            }
+            let _admission = self
+                .admission
+                .get()
+                .map(|lease| lease.admit())
+                .transpose()?;
             crate::providers::attempt_usage::delegate_attempt();
             debug!(
                 model = %self.model,
