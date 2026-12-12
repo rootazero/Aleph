@@ -1787,6 +1787,9 @@ mod tests {
             "sudo git log -S word",
             "sudo --prompt '-S' id",
             "printf '%s' sudo -S",
+            r#"printf '%s %s' 'Usage: --password=PLACEHOLDER' "$(pwd)""#,
+            "echo 'Usage: --password=PLACEHOLDER' <(pwd)",
+            "echo $(pwd) '--password=PLACEHOLDER'",
             "sudo --prompt='help -S label' -l",
         ] {
             let cmd = shell_cmd(script);
