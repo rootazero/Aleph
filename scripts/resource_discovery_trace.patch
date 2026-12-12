@@ -1,6 +1,25 @@
 --- a/src/capability/ownership.rs
 +++ b/src/capability/ownership.rs
-@@ -726,5 +726,7 @@
+@@ -641,4 +641,5 @@
+     ) -> Result<(Vec<RegistrationToken>, bool), SourceBindingError> {
+         let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
++        let tree_pre = crate::trace::start();
+         if let Some(token) = required.filter(|token| Self::source_binding(&inner, token).is_none())
+         {
+@@ -685,4 +686,6 @@
+             inner.generation_nonce = generation;
+         }
++        tree_pre.stop(19);
++        let tree_commit = crate::trace::start();
+         let withdrew = !retiring.is_empty();
+         for key in retiring {
+@@ -712,4 +715,5 @@
+             );
+         }
++        tree_commit.stop(20);
+         Ok((tokens, withdrew))
+     }
+@@ -738,5 +742,7 @@
          token: &RegistrationToken,
      ) -> Option<OwnerGeneration> {
 +        let lock = crate::trace::start();
@@ -24,7 +43,40 @@
      }
 --- a/src/capability/provider_registry.rs
 +++ b/src/capability/provider_registry.rs
-@@ -327,10 +327,8 @@
+@@ -233,5 +233,11 @@
+         publish: impl FnOnce(&[RegistrationToken]),
+     ) -> Result<Vec<RegistrationToken>, String> {
++        let prep = crate::trace::start();
++        prep.stop(13);
++        let lock = crate::trace::start();
+         let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
++        lock.stop(14);
++        let held = crate::trace::start();
++        let pre = crate::trace::start();
+         let retiring: HashMap<_, _> = previous
+             .iter()
+@@ -275,4 +281,6 @@
+             return Err("Resource revision exhausted".into());
+         }
++        pre.stop(15);
++        let own = crate::trace::start();
+         let (bindings, withdrew) = tree
+             .replace_source_bindings_checked(
+@@ -290,4 +298,6 @@
+             )
+             .map_err(|error| error.to_string())?;
++        own.stop(16);
++        let publish_timer = crate::trace::start();
+         let Some(revision) = next else {
+             drop(state);
+@@ -328,4 +338,6 @@
+         }
+         publish(&bindings);
++        publish_timer.stop(17);
++        held.stop(18);
+         drop(state);
+         if changed {
+@@ -336,10 +348,8 @@
 
      pub(crate) fn entry(&self, id: &CapabilityId) -> Option<ProviderEntry> {
 -        self.state
@@ -39,7 +91,7 @@
 +        state.entries.get(&ProviderKey::global(id)).cloned()
      }
 
-@@ -361,7 +359,8 @@
+@@ -370,7 +380,8 @@
      /// Observe one provider catalogue cut while checking its owned bindings.
      pub(crate) fn map_entries<T>(&self, map: impl FnMut(&ProviderEntry) -> Option<T>) -> Vec<T> {
 -        self.state
@@ -139,9 +191,21 @@
 +    }
      let start = Instant::now();
      let bytes = serde_json::to_vec(&response).unwrap();
+@@ -190,4 +196,5 @@
+                     barrier.wait();
+                     let start = Instant::now();
++                    crate::trace::reset();
+                     let next = facade
+                         .replace_owned_resources(&tokens, batch, |_, _| {})
+@@ -195,4 +202,5 @@
+                     let elapsed = start.elapsed().as_nanos();
+                     if sample >= WARMUP {
++                        crate::trace::writer(sample);
+                         println!("WRITE,{sample},{elapsed}");
+                     }
 --- /dev/null
 +++ b/src/trace.rs
-@@ -0,0 +1,102 @@
+@@ -0,0 +1,123 @@
 +//! Temporary instrumentation for a separate diagnostic build.
 +use std::alloc::{GlobalAlloc, Layout, System};
 +use std::cell::Cell;
@@ -157,7 +221,7 @@
 +
 +thread_local! {
 +    static TOTAL: Cell<Stats> = const { Cell::new(Stats { calls: 0, bytes: 0, ns: 0, hits: 0 }) };
-+    static STAGES: Cell<[Stats; 13]> = Cell::new([Stats::default(); 13]);
++    static STAGES: Cell<[Stats; 21]> = Cell::new([Stats::default(); 21]);
 +}
 +
 +#[global_allocator]
@@ -210,7 +274,7 @@
 +    }
 +}
 +pub fn reset() {
-+    STAGES.set([Stats::default(); 13]);
++    STAGES.set([Stats::default(); 21]);
 +}
 +pub fn report(case: &str, sample: usize) {
 +    let mut s = STAGES.get();
@@ -241,6 +305,27 @@
 +        println!(
 +            "STAGE,{case},{sample},{name},{},{},{},{}",
 +            stat.hits, stat.ns, stat.calls, stat.bytes
++        );
++    }
++}
++
++pub fn writer(sample: usize) {
++    for (name, stat) in [
++        "prepare",
++        "write_lock",
++        "preflight",
++        "ownership_commit",
++        "publish",
++        "held",
++        "tree_preflight",
++        "tree_commit",
++    ]
++    .iter()
++    .zip(&STAGES.get()[13..])
++    {
++        println!(
++            "WRITER,{sample},{name},{},{},{}",
++            stat.ns, stat.calls, stat.bytes
 +        );
 +    }
 +}
