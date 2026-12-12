@@ -11385,6 +11385,41 @@ test("Chat keeps Auto selected across routing, completion and reset", async () =
   expect(app.shows("Last turn Chat · Routing timed out")).toBe(false);
 });
 
+test("Chat refreshes inherited Auto and Design preview without pinning an old route", async () => {
+  let defaultMode = "work";
+  let mode: string | null = null;
+  const { handlers } = chatGateway({
+    "config.get_tool_permissions": () => ({ mode: "work", modes: [{ id: "auto" }, { id: "work" }] }),
+    "chat.history": () => ({ session_key: "s-1", messages: [{ role: "assistant", content: "Earlier answer", run_id: "r-1" }],
+      session: { mode, default_mode: defaultMode, mode_route: { run_id: "r-1", mode: "design", reason: "model" } } }),
+  });
+  const app = await openChat({ ...handlers, "aleph.connection": () => ({ ...CONNECTED, native_browser_workspace: true }) },
+    { clock: {}, reducedMotion: true });
+  await app.setViewport(1320, 844);
+  const refresh = () => app.host.send("aleph.event", { topic: "stream.session_updated",
+    data: { type: "session_updated", session_key: "s-1", origin_run_id: "r-1" } });
+  await app.waitFor("Earlier answer");
+  expect(app.shows("Last turn Design")).toBe(false);
+  defaultMode = "auto";
+  await refresh();
+  await app.waitFor("Mode · Auto");
+  await app.waitFor("Last turn Design");
+  await app.waitFor("Prototype preview");
+  expect(rpcParams(app, "browser.design_preview")).toHaveLength(0);
+  defaultMode = "work";
+  await refresh();
+  await app.waitFor("Mode · Default");
+  expect(app.shows("Last turn Design")).toBe(false);
+  expect(app.shows("Prototype preview")).toBe(false);
+  mode = "work";
+  defaultMode = "auto";
+  await refresh();
+  await app.waitFor("Mode · Work");
+  expect(app.shows("Last turn Design")).toBe(false);
+  expect(app.shows("Prototype preview")).toBe(false);
+  expect(rpcParams(app, "sessions.patch")).toHaveLength(0);
+});
+
 function designSelectionFixture() {
   const tuple = { connection_epoch: 4, stream_epoch: 8, seq: 12 };
   const header = new TextEncoder().encode(JSON.stringify({

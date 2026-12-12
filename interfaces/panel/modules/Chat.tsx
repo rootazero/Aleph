@@ -72,7 +72,7 @@ type History = {
   queue_controls?: boolean;
   session?: {
     agent_id?: string | null; think_level?: string | null; mode?: string | null; fixed_mode?: string | null;
-    mode_route?: ModeRoute | null; exec_tier?: string | null; project_id?: string | null;
+    default_mode?: string | null; mode_route?: ModeRoute | null; exec_tier?: string | null; project_id?: string | null;
   };
   run_observation?:
     | { status: "snapshot" | "changes"; cursor: string; markers: { phase: string; run_id: string }[] }
@@ -430,6 +430,7 @@ export function Chat(props: {
   const reasoning = signal<string | null>(null);
   const sessionMode = signal<string | null>(null);
   const inheritedMode = signal<string | null>(null);
+  let defaultModeRevision = 0;
   const fixedMode = signal<string | null>(null);
   const modeRoute = signal<ModeRoute | null>(null);
   const latestRun = signal<string | null>(null);
@@ -451,6 +452,10 @@ export function Chat(props: {
     if (pending?.finished) {
       firstMode = null;
       if (stored !== pending.value) notice.set(`Could not persist ${pending.value} mode. Choose the mode again for the next turn.`);
+    }
+    if (session.default_mode) {
+      ++defaultModeRevision;
+      inheritedMode.set(session.default_mode);
     }
     sessionMode.set(stored);
     fixedMode.set(session.fixed_mode ?? null);
@@ -1128,9 +1133,14 @@ export function Chat(props: {
     const cached = modeCatalog();
     if (cached && !refresh) return cached;
     const request = ++modeCatalogRequest;
+    const revision = defaultModeRevision;
     const response = await readModeCatalog(sdk).catch(() => null);
     if (!sdk.active() || request !== modeCatalogRequest) return null;
-    const catalog = response && { ids: response.modes.map(({ id }) => id), defaultId: response.inherited };
+    // A session update may have supplied a newer default while the catalogue was in flight.
+    const catalog = response && {
+      ids: response.modes.map(({ id }) => id),
+      defaultId: revision === defaultModeRevision ? response.inherited : inheritedMode(),
+    };
     if (catalog) {
       modeCatalog.set(catalog);
       inheritedMode.set(catalog.defaultId);
@@ -1831,7 +1841,7 @@ export function Chat(props: {
   const pickReasoning = () => <ReasoningPicker sdk={sdk} level={reasoning()} compact={wideComposer()} chinese={desktop() && chinese()}
     select={(value) => selectSessionOption("think_level", value)} disabled={composersBlocked() || savingSessionOption()} />;
   const pickMode = () => <ChatSessionOptions sdk={sdk} kind="mode" value={fixedMode() ?? sessionMode()}
-    fixed={fixedMode() !== null} chinese={chinese()} inheritedMode={inheritedMode}
+    fixed={fixedMode() !== null} chinese={chinese()} inheritedMode={inheritedMode} loadModes={() => loadModeCatalog(true)}
     select={(value) => selectSessionOption("session_mode", value)} disabled={composersBlocked() || savingSessionOption()} />;
   const pickTier = () => <ChatSessionOptions sdk={sdk} kind="exec_tier" value={draftTier()?.value ?? sessionTier()}
     open={tierPickerOpen} chinese={chinese()} select={(value) => selectSessionOption("exec_tier", value)} disabled={!canSend()} />;

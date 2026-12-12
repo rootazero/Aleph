@@ -400,6 +400,11 @@ impl AgentRunManager {
         self
     }
 
+    pub(super) async fn default_session_mode(&self) -> Option<String> {
+        let config = self.app_config.as_ref()?;
+        Some(config.read().await.policies.mode.id().to_owned())
+    }
+
     /// Resolve the global output mode fresh from the live config. Reads the
     /// same `behavior.output_mode` key the chat channels read, so a runtime
     /// toggle takes effect on the very next Panel run with no restart. Absent

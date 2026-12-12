@@ -94,7 +94,7 @@ pub fn custom_str(meta: &SessionMetadata, key: &str) -> Option<String> {
 #[must_use]
 pub fn snapshot_from_metadata(meta: &SessionMetadata) -> SessionSnapshot {
     use crate::agents::thinking::THINK_LEVEL_SESSION_KEY;
-    use crate::config::types::policies::{EXEC_TIER_SESSION_KEY, MODE_SESSION_KEY};
+    use crate::config::types::policies::{ModeChoice, EXEC_TIER_SESSION_KEY, MODE_SESSION_KEY};
     use crate::memory::session_memory_mode::MEMORY_MODE_SESSION_KEY;
     use crate::providers::session_model_handle::{
         MODEL_PIN_PROVIDER_SESSION_KEY, MODEL_PIN_SESSION_KEY,
@@ -111,7 +111,8 @@ pub fn snapshot_from_metadata(meta: &SessionMetadata) -> SessionSnapshot {
             Some(crate::scope::ScopeId::Project(id)) => Some(id),
             _ => None,
         },
-        mode: custom_str(meta, MODE_SESSION_KEY),
+        mode: custom_str(meta, MODE_SESSION_KEY).filter(|id| ModeChoice::from_id(id).is_some()),
+        default_mode: None,
         fixed_mode: crate::routing::session_key::SessionKey::from_key_string(&meta.key)
             .filter(crate::teams::run_mode::is_team_session)
             .map(|_| crate::teams::run_mode::TEAM_RUN_MODE.id().to_owned()),
@@ -725,6 +726,14 @@ mod tests {
         assert_eq!(snapshot.project_root.as_deref(), Some("/tmp/turn"));
         meta.scope_id = None;
         assert_eq!(snapshot_from_metadata(&meta).project_id, None);
+    }
+
+    #[test]
+    fn unknown_session_mode_inherits_like_turn_resolution() {
+        let meta = meta_with(serde_json::json!({ "session_mode": "retired" }));
+        assert_eq!(snapshot_from_metadata(&meta).mode, None);
+        let meta = meta_with(serde_json::json!({ "session_mode": "auto" }));
+        assert_eq!(snapshot_from_metadata(&meta).mode.as_deref(), Some("auto"));
     }
 
     #[test]

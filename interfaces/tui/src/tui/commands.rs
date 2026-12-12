@@ -1558,6 +1558,7 @@ fn apply_history_settings(state: &mut AppState, result: &Value, options_are_curr
             Ok(mut snapshot) => {
                 if let Some(current) = &state.session_snapshot {
                     snapshot.mode.clone_from(&current.mode);
+                    snapshot.default_mode.clone_from(&current.default_mode);
                     snapshot.fixed_mode.clone_from(&current.fixed_mode);
                     snapshot.mode_route.clone_from(&current.mode_route);
                     snapshot.exec_tier.clone_from(&current.exec_tier);
