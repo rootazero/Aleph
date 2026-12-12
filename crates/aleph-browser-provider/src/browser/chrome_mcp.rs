@@ -1122,23 +1122,25 @@ mod integration_tests {
         let sessions = driver.sessions.read().await;
         let session = sessions.get("user").expect("session");
 
-        // Call directly via client with full prefixed name
-        println!("=== Calling chrome-mcp-user:list_pages via client...");
-        let r1 = session
-            .client
-            .call_tool("chrome-mcp-user:list_pages", serde_json::json!({}))
-            .await;
-        println!("=== client result: {r1:?}");
-
-        // Also try raw without prefix via the connection directly
-        // Let's just see what tool names the server actually has
+        let name = "chrome-mcp-user:list_pages";
         let tools = session.client.list_tools().await;
-        let page_tools: Vec<_> = tools
-            .iter()
-            .filter(|t| t.name.contains("page"))
-            .map(|t| &t.name)
-            .collect();
-        println!("=== page-related tools: {page_tools:?}");
+        assert!(tools.iter().any(|tool| tool.name == name));
+        let result = session
+            .client
+            .call_tool(name, serde_json::json!({}))
+            .await
+            .expect("list_pages transport");
+        assert!(result.success, "list_pages failed");
+        assert!(
+            result.content["content"].as_array().is_some_and(|items| {
+                items.iter().any(|item| {
+                    item["text"]
+                        .as_str()
+                        .is_some_and(|text| text.contains("<button>Aleph fixture</button>"))
+                })
+            }),
+            "list_pages missed the isolated page"
+        );
     }
 
     /// Needs its own `$ALEPH_HOME` (R72) — see
