@@ -70,7 +70,7 @@ impl PairedShellRoute {
 
     pub(crate) fn can_offer_git(&self) -> bool {
         self.store.supports_shell_session_guard()
-            && self.sandbox.can_run_git()
+            && self.sandbox.can_run_git(self.agent.workspace())
             && self
                 .agent
                 .workspace()
@@ -227,6 +227,36 @@ impl ShellAuthority {
             .await
     }
 
+    /// Check hard denials before either a sandbox rule or a tool permission can ask.
+    pub(super) async fn check_before_approval(
+        &self,
+        service: &crate::tools::ScopedToolService,
+        cancellation: &tokio_util::sync::CancellationToken,
+    ) -> Result<bool, ShellEffectDenied> {
+        if !self.route.same_owners(service.shell_route()?) {
+            return Err(ShellEffectDenied::Stale);
+        }
+        let (facade, lease) = service.capture_paired_shell()?;
+        if !Arc::ptr_eq(&self.facade, &facade) || self.lease != lease {
+            return Err(ShellEffectDenied::Stale);
+        }
+        let current = service.original_shell_permission();
+        let deadline = self.deadline;
+        let attempt = Attempt {
+            authority: self,
+            session: self.route.session_guard(Some(&self.session)).await?,
+            cancellation,
+            deadline,
+            current,
+            approved: false,
+        };
+        match attempt.commit(|| Ok(())) {
+            Ok(()) => Ok(false),
+            Err(ShellEffectDenied::ApprovalRequired) => Ok(true),
+            Err(reason) => Err(reason),
+        }
+    }
+
     async fn prepare_effect<'a>(
         &'a self,
         service: &crate::tools::ScopedToolService,
@@ -238,28 +268,10 @@ impl ShellAuthority {
         use crate::sandbox::exec_approval::{
             gate::record_gate_decision, ApprovalAction, ApprovalOutcome,
         };
-        if !self.route.same_owners(service.shell_route()?) {
-            return Err(ShellEffectDenied::Stale);
-        }
-        let (facade, lease) = service.capture_paired_shell()?;
-        if !Arc::ptr_eq(&self.facade, &facade) || self.lease != lease {
-            return Err(ShellEffectDenied::Stale);
-        }
+        let needs_consent =
+            self.check_before_approval(service, cancellation).await? || require_once;
         let current = service.original_shell_permission();
         let mut deadline = self.deadline;
-        let attempt = Attempt {
-            authority: self,
-            session: self.route.session_guard(Some(&self.session)).await?,
-            cancellation,
-            deadline,
-            current,
-            approved: false,
-        };
-        let needs_consent = match attempt.commit(|| Ok(())) {
-            Ok(()) => require_once,
-            Err(ShellEffectDenied::ApprovalRequired) => true,
-            Err(reason) => return Err(reason),
-        };
         if needs_consent {
             let card = ApprovalAction::for_shell_effect(summary);
             deadline = deadline.min(

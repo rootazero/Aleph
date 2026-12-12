@@ -127,7 +127,7 @@ pub trait Sandbox: Send + Sync + 'static {
     }
 
     /// Check managed execution support before requesting any approval.
-    fn can_run_git(&self) -> bool {
+    fn can_run_git(&self, _root: &std::path::Path) -> bool {
         false
     }
 

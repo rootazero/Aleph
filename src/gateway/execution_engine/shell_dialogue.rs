@@ -24,6 +24,7 @@ const LIFETIME: Duration = Duration::from_secs(180);
 pub(crate) struct Dialogue {
     started: Instant,
     authorization: ShellAuthority,
+    repository: Repository,
     control: Arc<ShellLifecycle>,
     state: Mutex<State>,
 }
@@ -76,11 +77,16 @@ impl Dialogue {
         let route = service.shell_route()?;
         let disconnected = route.origin.disconnected.clone();
         let session = route.session.clone();
-        let root = auth.workspace().path().to_owned();
-        let hex_len = tokio::task::spawn_blocking(move || object_width(&root))
+        let workspace = auth
+            .workspace()
+            .directory()
+            .try_clone()
+            .map_err(|_| Denied::Stale)?;
+        let repository = tokio::task::spawn_blocking(move || Repository::pin(&workspace))
             .await
             .map_err(|_| Denied::Stale)??;
-        let question = Prompt::git(hex_len).map_err(|_| Denied::NotWritable)?;
+        let question = Prompt::git(repository.hex_len).map_err(|_| Denied::NotWritable)?;
+        auth.check_before_approval(service, cancel).await?;
         let launch = auth
             .sandbox()
             .prepare_git(
@@ -105,7 +111,8 @@ impl Dialogue {
         let mut guard = CancelOnDrop(Some(control.clone()));
         let result = attempt.commit(|| {
             control.with_live_shell(|| {
-                let job = launch.start(auth.workspace(), hex_len as u8)?;
+                let identity = repository.current(auth.workspace().path())?;
+                let job = launch.start(auth.workspace(), identity, repository.hex_len as u8)?;
                 control.dispatched_to_provider();
                 Ok(job)
             })
@@ -121,6 +128,7 @@ impl Dialogue {
         let dialogue = Arc::new(Self {
             started,
             authorization: auth,
+            repository,
             control: control.clone(),
             state: Mutex::new(State {
                 job: Some(job),
@@ -191,7 +199,13 @@ impl Dialogue {
         let close = bytes.is_none();
         let job = state.job.as_mut().ok_or(Denied::Stale)?;
         let attempt = tokio::select! {biased; _=self.control.cancelled()=>return Err(Denied::Stale), r=self.authorization.prepare(service,&action,approval,cancel)=>r?};
-        let submission = attempt.commit(|| self.control.with_live_shell(|| job.send(bytes)))?;
+        let submission = attempt.commit(|| {
+            self.control.with_live_shell(|| {
+                self.repository
+                    .current(self.authorization.workspace().path())?;
+                job.send(bytes)
+            })
+        })?;
         let mut guard = CancelOnDrop(Some(self.control.clone()));
         if matches!(submission, GitSubmission::Unknown) {
             return Ok(json!({"process_id":id,"status":"outcome_unknown","stopping":true}));
@@ -216,28 +230,38 @@ impl Dialogue {
 }
 
 // Inspect only a bounded regular local config. Never ask Git to evaluate includes.
-fn object_width(root: &std::path::Path) -> Result<usize, Denied> {
-    use std::io::Read;
-    let dir = root.join(".git");
-    let path = dir.join("config");
-    if !dir.symlink_metadata().is_ok_and(|m| m.is_dir())
-        || !path
-            .symlink_metadata()
-            .is_ok_and(|m| m.is_file() && m.len() <= 65536)
-    {
-        return Err(Denied::Stale);
-    }
-    let mut opts = std::fs::OpenOptions::new();
-    opts.read(true);
+use aleph_sandbox_provider_ipc::git_workspace::WorkspaceIdentity;
+struct Repository {
+    directory: std::fs::File,
+    identity: WorkspaceIdentity,
+    hex_len: usize,
+}
+impl Repository {
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    fn pin(workspace: &std::fs::File) -> Result<Self, Denied> {
+        use aleph_sandbox_provider_ipc::git_workspace::{open_git_config, open_git_directory};
+        let directory = open_git_directory(workspace).map_err(|_| Denied::Stale)?;
+        let identity = WorkspaceIdentity::from_file(&directory).map_err(|_| Denied::Stale)?;
+        let config = open_git_config(&directory).map_err(|_| Denied::Stale)?;
+        Ok(Self {
+            directory,
+            identity,
+            hex_len: object_width(config)?,
+        })
     }
-    let file = opts.open(&path).map_err(|_| Denied::Stale)?;
-    if !file.metadata().is_ok_and(|m| m.is_file()) {
-        return Err(Denied::Stale);
+    #[cfg(not(unix))]
+    fn pin(_: &std::fs::File) -> Result<Self, Denied> {
+        Err(Denied::UnverifiedPolicy)
     }
+    fn current(&self, root: &std::path::Path) -> Result<WorkspaceIdentity, Denied> {
+        self.identity
+            .verify(&self.directory, &root.join(".git"))
+            .map_err(|_| Denied::Stale)?;
+        Ok(self.identity)
+    }
+}
+fn object_width(file: std::fs::File) -> Result<usize, Denied> {
+    use std::io::Read;
     let mut text = String::new();
     file.take(65537)
         .read_to_string(&mut text)
@@ -267,4 +291,26 @@ fn object_width(root: &std::path::Path) -> Result<usize, Denied> {
         }
     }
     Ok(width.unwrap_or(40))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    #[test]
+    fn shell_dialogue_rejects_replaced_repository_before_dispatch() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let repo = root.join(".git");
+        std::fs::create_dir(&repo).unwrap();
+        std::fs::write(repo.join("config"), "[core]\n").unwrap();
+        let workspace = std::fs::File::open(root).unwrap();
+        let pinned = Repository::pin(&workspace).unwrap();
+        assert_eq!(pinned.hex_len, 40);
+        assert!(pinned.current(root).is_ok());
+        std::fs::rename(&repo, root.join("archived")).unwrap();
+        std::fs::create_dir(&repo).unwrap();
+        std::fs::write(repo.join("config"), "[extensions]\nobjectformat = sha256\n").unwrap();
+        assert!(pinned.current(root).is_err());
+        assert_eq!(Repository::pin(&workspace).unwrap().hex_len, 64);
+    }
 }

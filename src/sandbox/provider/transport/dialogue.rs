@@ -85,7 +85,12 @@ impl GitLaunch {
         })
     }
 
-    pub(crate) fn start(self, workspace: &ShellWorkspace, hex_len: u8) -> Result<GitJob, Denied> {
+    pub(crate) fn start(
+        self,
+        workspace: &ShellWorkspace,
+        repository: WorkspaceIdentity,
+        hex_len: u8,
+    ) -> Result<GitJob, Denied> {
         let c = &self.connection;
         let identity =
             WorkspaceIdentity::from_file(workspace.directory()).map_err(|_| Denied::Stale)?;
@@ -134,6 +139,7 @@ impl GitLaunch {
             id,
             root: workspace.path().to_owned(),
             identity,
+            repository,
             object_id_hex_len: hex_len,
             timeout,
             expires_at: std::time::SystemTime::now()
@@ -142,6 +148,23 @@ impl GitLaunch {
             max_output_bytes: 65536,
         })
         .map_err(|_| Denied::TooLarge)?;
+        // A launcher PID does not prove the sandbox initialized or Git started.
+        // Commit the reserved null OID under the same guards as launch, before
+        // the provider receives either descriptor. Never expose this exchange.
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let input = {
+            let mut input = self.pipe.1;
+            let mut probe = [b'0'; 65];
+            let last = usize::from(hex_len);
+            if !matches!(last, 40 | 64) {
+                return Err(Denied::NotWritable);
+            }
+            probe[last] = b'\n';
+            if !matches!(input.apply(Some(&probe[..=last]))?,Delivery::Written(n) if n == last+1) {
+                return Err(Denied::ReaderGone);
+            }
+            input
+        };
         let (events, rx) = mpsc::channel(8);
         #[cfg(target_os = "linux")]
         c.descriptors
@@ -189,7 +212,7 @@ impl GitLaunch {
                 finished: false,
             },
             #[cfg(any(target_os = "linux", target_os = "macos"))]
-            input: self.pipe.1,
+            input,
         })
     }
 }
@@ -259,14 +282,21 @@ impl GitJob {
 
     pub(crate) async fn ready(&mut self) -> Result<(), Denied> {
         let frame = self.job.next().await.map_err(|_| Denied::ReaderGone)?;
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        if let SandboxEvent::Ready {
-            service_pid: None, ..
-        } = frame.event
-        {
-            return Ok(());
+        match frame.event {
+            SandboxEvent::Ready {
+                service_pid: None, ..
+            } => match self.reply(false).await? {
+                Some("missing") => Ok(()),
+                _ => Err(Denied::NotWritable),
+            },
+            SandboxEvent::Finished { completion, .. } => {
+                if !completion.spawned || completion.reaped {
+                    self.job.finish();
+                }
+                Err(Denied::ReaderGone)
+            }
+            _ => Err(Denied::NotWritable),
         }
-        Err(Denied::NotWritable)
     }
 
     pub(crate) async fn reply(&mut self, close: bool) -> Result<Option<&'static str>, Denied> {
@@ -289,7 +319,9 @@ impl GitJob {
                 }
                 SandboxEvent::OutputEof { .. } if close => (),
                 SandboxEvent::Finished { completion, .. } => {
-                    self.job.finish();
+                    if !completion.spawned || completion.reaped {
+                        self.job.finish();
+                    }
                     return if close
                         && completion.spawned
                         && completion.reaped
@@ -312,6 +344,45 @@ impl GitJob {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[tokio::test]
+    async fn bash_interaction_launcher_ready_is_not_a_git_reply() {
+        use aleph_sandbox_provider_ipc::{workspace_fd::git_pipe, StreamChunk};
+        for expected in [None, Some("tree\n"), Some("missing\n")] {
+            let (job, _requests) = connected_test_job().await;
+            let id = job.id;
+            let connection = job.connection.clone();
+            connection
+                .receive_test_event(SandboxEvent::Ready {
+                    id,
+                    service_pid: None,
+                })
+                .unwrap();
+            let (_reader, writer) = git_pipe().unwrap();
+            let mut git = GitJob {
+                job,
+                input: AtomicPipe::new(writer).unwrap(),
+                provider: SandboxProvider::new(crate::sandbox::SandboxConfig::default()),
+            };
+            let ready = git.ready();
+            tokio::pin!(ready);
+            assert!(futures::poll!(&mut ready).is_pending());
+            let event = match expected {
+                None => SandboxEvent::OutputEof {
+                    id,
+                    stream: OutputStream::Stdout,
+                },
+                Some(data) => SandboxEvent::Output {
+                    id,
+                    stream: OutputStream::Stdout,
+                    chunk: StreamChunk::new(data.as_bytes().to_vec()).unwrap(),
+                },
+            };
+            connection.receive_test_event(event).unwrap();
+            assert_eq!(ready.await.is_ok(), expected == Some("missing\n"));
+        }
+    }
+
     #[tokio::test]
     async fn bash_interaction_never_queues_or_retries_a_partial_packet() {
         use tokio::io::AsyncReadExt;
