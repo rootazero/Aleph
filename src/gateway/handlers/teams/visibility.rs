@@ -19,9 +19,9 @@
 
 use serde_json::Value;
 
-use crate::tasks::coordination::{CoordTask, CoordTaskStore};
 use crate::gateway::protocol::{JsonRpcResponse, RESOURCE_NOT_FOUND};
 use crate::sync_primitives::Arc;
+use crate::tasks::coordination::{CoordTask, CoordTaskStore};
 use crate::teams::{Team, TeamStore};
 
 /// The response an unreachable team produces — whether it does not exist, is

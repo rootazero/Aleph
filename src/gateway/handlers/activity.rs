@@ -4,10 +4,10 @@ use crate::sync_primitives::Arc;
 use serde::Serialize;
 use serde_json::json;
 
-use crate::tasks::coordination::{CoordTaskFilter, CoordTaskStatus, CoordTaskStore};
 use crate::gateway::execution_adapter::ExecutionAdapter;
 use crate::gateway::protocol::JsonRpcRequest;
 use crate::gateway::protocol::JsonRpcResponse;
+use crate::tasks::coordination::{CoordTaskFilter, CoordTaskStatus, CoordTaskStore};
 
 #[derive(Debug, Serialize)]
 struct ActivityStats {

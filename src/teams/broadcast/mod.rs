@@ -90,7 +90,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio_util::sync::CancellationToken;
 
 use crate::agents::background_tracker::{BackgroundAgentTracker, RunningRegistration, SpawnMeta};
-use crate::tasks::coordination::{CoordTaskFilter, CoordTaskStatus, CoordTaskStore};
 use crate::gateway::context::GatewayContext;
 use crate::gateway::event_emitter::team_fanout::{
     publish_team_event, team_event_bus, TeamFanoutEmitter,
@@ -101,6 +100,7 @@ use crate::gateway::reply_emitter::extract_final_response;
 use crate::gateway::security::SecurityStore;
 use crate::routing::session_key::SessionKey;
 use crate::sync_primitives::{Arc, Mutex};
+use crate::tasks::coordination::{CoordTaskFilter, CoordTaskStatus, CoordTaskStore};
 use crate::teams::messages::{MessageStore, MessageType, NewMessage};
 use crate::teams::types::TeamMemberKind;
 use crate::teams::TeamStore;

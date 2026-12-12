@@ -7,8 +7,8 @@ use aleph_protocol::artifact::{
     ArtifactSource, ReadChunkParams, ReadChunkResult, DOWNLOAD_CHUNK_BYTES, MAX_ARTIFACT_BYTES,
     READ_CHUNK_METHOD,
 };
-use base64::{engine::general_purpose::STANDARD, Engine};
 use aleph_protocol::workspace_tray::{TrayChunk, METHOD as TRAY_METHOD};
+use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::json;
 use tokio::io::AsyncWriteExt;
 
@@ -36,7 +36,8 @@ pub(crate) struct SaveScope {
 
 impl SaveScope {
     pub(crate) fn open(binding: &str) -> Result<Self, String> {
-        let binding = uuid::Uuid::parse_str(binding).map_err(|_| "The desktop Panel has stopped")?;
+        let binding =
+            uuid::Uuid::parse_str(binding).map_err(|_| "The desktop Panel has stopped")?;
         let shared = SURFACE
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -63,7 +64,11 @@ impl SaveScope {
         Ok(())
     }
 
-    pub(crate) async fn save_export(self, destination: PathBuf, content: Vec<u8>) -> Result<(), String> {
+    pub(crate) async fn save_export(
+        self,
+        destination: PathBuf,
+        content: Vec<u8>,
+    ) -> Result<(), String> {
         let runtime = self.shared.runtime.clone();
         let job = runtime.spawn(async move {
             self.ensure_current(&self.shared.link())?;
@@ -98,7 +103,14 @@ impl PendingFile {
         let (file, temporary) = tempfile::NamedTempFile::new_in(parent)
             .map_err(file_error)?
             .into_parts();
-        Ok((tokio::fs::File::from_std(file), Self { destination, temporary, replace }))
+        Ok((
+            tokio::fs::File::from_std(file),
+            Self {
+                destination,
+                temporary,
+                replace,
+            },
+        ))
     }
 
     fn commit(self) -> Result<(), String> {
@@ -190,13 +202,18 @@ async fn read_chunk(
 ) -> Result<ReadChunkResult, String> {
     let result = match source {
         ArtifactSource::Conversation => client.call(READ_CHUNK_METHOD, Some(params)).await,
-        ArtifactSource::Tray => {
-            client.call::<_, TrayChunk>(TRAY_METHOD,
+        ArtifactSource::Tray => client
+            .call::<_, TrayChunk>(
+                TRAY_METHOD,
                 Some(json!({ "op": "read", "id": params.id, "offset": params.offset })),
-            ).await.map(|chunk| ReadChunkResult {
-                filename: chunk.filename, size: chunk.size, offset: chunk.offset, data: chunk.data.concat(),
-            })
-        }
+            )
+            .await
+            .map(|chunk| ReadChunkResult {
+                filename: chunk.filename,
+                size: chunk.size,
+                offset: chunk.offset,
+                data: chunk.data.concat(),
+            }),
         ArtifactSource::Archive => {
             client
                 .call(

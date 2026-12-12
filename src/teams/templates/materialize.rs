@@ -11,12 +11,12 @@ use tracing::{info, warn};
 
 use super::substitute::substitute;
 use super::types::{TeamTemplate, TeamTemplateError, TemplateMember};
-use crate::tasks::coordination::{CoordTaskStore, NewCoordTask};
 use crate::config::agent_manager::AgentManager;
 use crate::error::AlephError;
 use crate::gateway::agent_instance::AgentRegistry;
 use crate::gateway::session_store::SessionStore;
 use crate::sync_primitives::Arc;
+use crate::tasks::coordination::{CoordTaskStore, NewCoordTask};
 use crate::teams::dispatcher::schedule::{MANAGED_BY_DISPATCHER, MANAGED_BY_KEY};
 use crate::teams::member_provision::{
     register_member_agent, validate_toolset, MemberContract, MemberToolset, ProvisionDeps,

@@ -3,11 +3,11 @@
 use aleph_protocol::loop_wakeups::{TaskOutcome, TaskSettlementSelector};
 use serde::{Deserialize, Serialize};
 
+use crate::error::{AlephError, Result};
+use crate::sync_primitives::Arc;
 use crate::tasks::coordination::{
     CoordTask, CoordTaskStatus, CoordTaskStore, TaskSettlementCut, TaskSettlementSnapshot,
 };
-use crate::error::{AlephError, Result};
-use crate::sync_primitives::Arc;
 use crate::teams::TeamStore;
 
 #[derive(Clone)]
@@ -188,11 +188,11 @@ mod tests {
     use rusqlite::Connection;
 
     use super::*;
+    use crate::looping::{wakeups::WakeReason, Cadence, LoopRegistry, LoopState, LoopStore};
+    use crate::scope::{with_scope, ScopeAttribution};
     use crate::tasks::coordination::{
         store::SqliteCoordTaskStore, CoordTaskUpdate, NewCoordTask, Priority,
     };
-    use crate::looping::{wakeups::WakeReason, Cadence, LoopRegistry, LoopState, LoopStore};
-    use crate::scope::{with_scope, ScopeAttribution};
     use crate::teams::{NewTeam, SqliteTeamStore};
     use aleph_protocol::loop_wakeups::LoopKey;
 

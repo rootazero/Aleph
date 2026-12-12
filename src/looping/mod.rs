@@ -495,11 +495,10 @@ mod tests {
             .unwrap();
         assert!(replacement.revision > original.revision);
         assert_ne!(replacement.state.instance, original.state.instance);
-        assert!(
-            reg.try_put(st("session"), Some(original.revision))
-                .unwrap()
-                .is_none()
-        );
+        assert!(reg
+            .try_put(st("session"), Some(original.revision))
+            .unwrap()
+            .is_none());
         assert_eq!(reg.read("session").unwrap(), Some(replacement));
     }
 

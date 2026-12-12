@@ -52,11 +52,11 @@ use tracing::{info, warn};
 use super::execute::{spawn_continuation_run, ContinuationKind};
 use super::goal_continuation::now_ms;
 use super::{ContinuationDeps, UNATTENDED_KEY};
-use crate::tasks::coordination::CoordTaskStore;
 use crate::gateway::agent_instance::AgentInstance;
 use crate::goal::{ContinuationDecision, Goal};
 use crate::routing::session_key::SessionKey;
 use crate::sync_primitives::Arc;
+use crate::tasks::coordination::CoordTaskStore;
 
 pub struct GoalWakeService {
     deps: ContinuationDeps,
