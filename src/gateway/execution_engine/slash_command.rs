@@ -1512,10 +1512,43 @@ mod arg_mapping_tests {
         use syn::visit::{self, Visit};
         use syn::{Expr, Item, Stmt};
 
-        #[derive(Default)]
-        struct QueueStarts(usize);
+        fn request_binding(expr: &Expr) -> Option<&syn::Ident> {
+            let Expr::Path(path) = expr else { return None };
+            path.path.get_ident()
+        }
 
-        impl<'ast> Visit<'ast> for QueueStarts {
+        fn stamped_request(stmt: &Stmt) -> Option<&syn::Ident> {
+            let Stmt::Expr(Expr::Await(awaited), _) = stmt else {
+                return None;
+            };
+            let Expr::MethodCall(method) = &*awaited.base else {
+                return None;
+            };
+            if method.method != "stamp_slash_mode_in_workspace" {
+                return None;
+            }
+            let Expr::Reference(target) = method.args.iter().nth(1)? else {
+                return None;
+            };
+            let Expr::Field(field) = &*target.expr else {
+                return None;
+            };
+            match &field.member {
+                syn::Member::Named(name) if name == "metadata" && target.mutability.is_some() => {
+                    request_binding(&field.base)
+                }
+                _ => None,
+            }
+        }
+
+        #[derive(Default)]
+        struct QueueStarts<'ast> {
+            stamped: Vec<&'ast syn::Ident>,
+            count: usize,
+            unstamped: bool,
+        }
+
+        impl<'ast> Visit<'ast> for QueueStarts<'ast> {
             fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
                 const ENTRY_POINTS: [&str; 4] = [
                     "spawn_queued_run",
@@ -1527,7 +1560,13 @@ mod arg_mapping_tests {
                     if path.path.segments.last().is_some_and(|segment| {
                         ENTRY_POINTS.contains(&segment.ident.to_string().as_str())
                     }) {
-                        self.0 += 1;
+                        self.count += 1;
+                        self.unstamped |= !call
+                            .args
+                            .iter()
+                            .nth(1)
+                            .and_then(request_binding)
+                            .is_some_and(|request| self.stamped.contains(&request));
                     }
                 }
                 visit::visit_expr_call(self, call);
@@ -1539,23 +1578,13 @@ mod arg_mapping_tests {
         let mut offenders = Vec::new();
         for item in file.items {
             let Item::Fn(function) = item else { continue };
-            let mut stamped = false;
-            let mut starts = 0;
-            let mut early = 0;
+            let mut queued = QueueStarts::default();
             for stmt in &function.block.stmts {
-                let mut queued = QueueStarts::default();
                 queued.visit_stmt(stmt);
-                starts += queued.0;
-                if !stamped {
-                    early += queued.0;
-                }
-                if let Stmt::Expr(Expr::Await(call), _) = stmt {
-                    stamped |= matches!(&*call.base, Expr::MethodCall(method)
-                        if method.method == "stamp_slash_mode_in_workspace");
-                }
+                queued.stamped.extend(stamped_request(stmt));
             }
-            checked += usize::from(starts > 0);
-            if early != 0 {
+            checked += usize::from(queued.count > 0);
+            if queued.unstamped {
                 offenders.push(function.sig.ident.to_string());
             }
         }
@@ -1563,20 +1592,28 @@ mod arg_mapping_tests {
     }
 
     #[test]
-    fn slash_stamp_guard_rejects_early_and_conditionally_stamped_queueing() {
+    fn slash_stamp_guard_requires_the_queued_requests_own_metadata_first() {
         let source = r#"
             async fn start() {
                 engine.stamp_slash_mode_in_workspace(
                     &input, &mut request.metadata, workspace, agent,
                 ).await;
-                if draft { queue::spawn_panel_draft(request).await; }
-                else { queue::spawn_panel_queued_run(request); }
+                if draft { queue::spawn_panel_draft(engine, request).await; }
+                else { queue::spawn_panel_queued_run(engine, request); }
             }
         "#;
         assert_eq!(unstamped_run_start_handlers(source), (1, vec![]));
+        for metadata in ["request.metadata.clone()", "other_request.metadata"] {
+            let detached = source.replace("request.metadata", metadata);
+            assert_eq!(
+                unstamped_run_start_handlers(&detached),
+                (1, vec!["start".to_owned()]),
+                "accepted stamping {metadata}"
+            );
+        }
         let early = source.replace(
             "engine.stamp_slash_mode_in_workspace(",
-            "spawn_queued_run(request); engine.stamp_slash_mode_in_workspace(",
+            "spawn_queued_run(engine, request); engine.stamp_slash_mode_in_workspace(",
         );
         assert_eq!(
             unstamped_run_start_handlers(&early),

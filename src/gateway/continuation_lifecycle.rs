@@ -628,6 +628,25 @@ mod tests {
         retires: bool,
     }
 
+    #[derive(Default)]
+    struct RetirementCensus {
+        current: RetirementSites,
+        functions: Vec<(String, RetirementSites)>,
+    }
+
+    impl RetirementCensus {
+        fn visit_function(&mut self, name: &syn::Ident, body: &syn::Block) {
+            use syn::visit::Visit;
+
+            let outer = std::mem::take(&mut self.current);
+            self.visit_block(body);
+            let sites = std::mem::replace(&mut self.current, outer);
+            if sites.mutations > 0 {
+                self.functions.push((name.to_string(), sites));
+            }
+        }
+    }
+
     const RETIREMENT_CALLS: [&str; 4] = [
         "terminate_session_continuations",
         "retire_side_session",
@@ -635,7 +654,21 @@ mod tests {
         "retire_superseded",
     ];
 
-    impl<'ast> syn::visit::Visit<'ast> for RetirementSites {
+    impl<'ast> syn::visit::Visit<'ast> for RetirementCensus {
+        fn visit_item_fn(&mut self, function: &'ast syn::ItemFn) {
+            self.visit_function(&function.sig.ident, &function.block);
+        }
+
+        fn visit_impl_item_fn(&mut self, function: &'ast syn::ImplItemFn) {
+            self.visit_function(&function.sig.ident, &function.block);
+        }
+
+        fn visit_trait_item_fn(&mut self, function: &'ast syn::TraitItemFn) {
+            if let Some(body) = &function.default {
+                self.visit_function(&function.sig.ident, body);
+            }
+        }
+
         fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
             let bare_self =
                 matches!(&*call.receiver, syn::Expr::Path(path) if path.path.is_ident("self"));
@@ -648,14 +681,14 @@ mod tests {
                 "register_epoch" | "reset_session" | "delete_session" => !bare_self,
                 _ => false,
             };
-            self.mutations += usize::from(mutation);
-            self.retires |= RETIREMENT_CALLS.contains(&method.as_str());
+            self.current.mutations += usize::from(mutation);
+            self.current.retires |= RETIREMENT_CALLS.contains(&method.as_str());
             syn::visit::visit_expr_method_call(self, call);
         }
 
         fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
             if let syn::Expr::Path(path) = &*call.func {
-                self.retires |= path.path.segments.last().is_some_and(|segment| {
+                self.current.retires |= path.path.segments.last().is_some_and(|segment| {
                     RETIREMENT_CALLS.contains(&segment.ident.to_string().as_str())
                 });
             }
@@ -663,12 +696,12 @@ mod tests {
         }
     }
 
-    fn retirement_sites(code: &str) -> RetirementSites {
+    fn retirement_sites(code: &str) -> Vec<(String, RetirementSites)> {
         use syn::visit::Visit;
 
-        let mut sites = RetirementSites::default();
-        sites.visit_file(&syn::parse_file(code).expect("conversation lifecycle source parses"));
-        sites
+        let mut census = RetirementCensus::default();
+        census.visit_file(&syn::parse_file(code).expect("conversation lifecycle source parses"));
+        census.functions
     }
 
     #[test]
@@ -685,44 +718,46 @@ mod tests {
             }
         "#;
         let sites = retirement_sites(source);
-        assert_eq!(sites.mutations, 1);
-        assert!(!sites.retires);
+        assert_eq!(sites.len(), 1);
+        assert_eq!(sites[0].1.mutations, 1);
+        assert!(!sites[0].1.retires);
         let wired = source.replace(
             "// retire_side_session(key, reason, store);",
             "lifecycle::retire_side_session(key, reason, store);",
         );
         let sites = retirement_sites(&wired);
-        assert_eq!(sites.mutations, 1);
-        assert!(sites.retires);
+        assert_eq!(sites.len(), 1);
+        assert_eq!(sites[0].1.mutations, 1);
+        assert!(sites[0].1.retires);
     }
 
-    /// Every production site that rolls a conversation's epoch, closes it, or
-    /// wipes its content must reach a side-session retirement.
-    ///
-    /// Phrased over the *rule*, not over a list of caller names, because the
-    /// thing this replaces was a list: `continuation_lifecycle`'s module doc
-    /// said "the single seam every surface that retires a session must call"
-    /// and then named three, while a fourth (the `session_new` tool) and a
-    /// fifth (the compaction split) rolled epochs without it and nothing went
-    /// red. A list cannot fail when the world grows past it; a rule can.
-    ///
-    /// # What it does not see, stated so nobody reads it as more than it is
-    ///
-    /// **One limit, and it is the only one.** A file passes by containing any
-    /// retirement entry point *anywhere* in it, so this proves the wire exists
-    /// in the file, not that it is on every path through it. Concretely: it
-    /// names `session_split.rs`, `new_tool.rs` and `chat.rs` when their wires
-    /// are removed, but it would **not** have caught the `sessions.reset` gap
-    /// on its own, because `modify.rs` already contained a retirement for its
-    /// delete arm.
-    ///
-    /// Going finer would mean guessing where one `fn` ends inside a lexical
-    /// scan, and a window whose boundary is a character count rather than the
-    /// syntax it is scanning is its own well-documented failure. The
-    /// behavioural guards above cover the wire actually firing; this one covers
-    /// the wire existing at all, which is the failure that has now happened
-    /// three times.
-    ///
+    #[test]
+    fn reset_requires_its_own_retirement_even_when_delete_retires() {
+        let source = r#"
+            fn reset() {
+                retire_side_session(key, reason, store);
+                manager.reset_session(key);
+            }
+            fn delete() {
+                terminate_session_continuations(key, reason, store);
+                manager.delete_session(key);
+            }
+        "#;
+        let unwired = |code| {
+            retirement_sites(code)
+                .into_iter()
+                .filter_map(|(name, sites)| (!sites.retires).then_some(name))
+                .collect::<Vec<_>>()
+        };
+        assert!(unwired(source).is_empty());
+        let missing_reset_retirement =
+            source.replace("retire_side_session(key, reason, store);", "");
+        assert_eq!(unwired(&missing_reset_retirement), ["reset"]);
+    }
+
+    /// Each function that rolls a conversation's epoch, closes it, or wipes
+    /// its content must contain a side-session retirement call. The behavioral
+    /// guards above exercise retirement at runtime, including control flow.
     #[test]
     fn every_epoch_bump_or_content_wipe_reaches_a_side_session_retirement() {
         use crate::utils::source_scan::{
@@ -757,12 +792,17 @@ mod tests {
                 continue;
             }
             let found = retirement_sites(&strip_comment_lines(&production_text(&absolute, &raw)));
-            if found.mutations == 0 {
+            if found.is_empty() {
                 continue;
             }
-            sites += found.mutations;
-            if !found.retires {
-                unwired.push(format!("{path} ({} site(s))", found.mutations));
+            for (function, found) in found {
+                sites += found.mutations;
+                // This is where retirement deletes the side session itself.
+                let deletes_side_session = path == "src/gateway/continuation_lifecycle.rs"
+                    && function == "retire_side_session_now";
+                if !found.retires && !deletes_side_session {
+                    unwired.push(format!("{path}::{function} ({} site(s))", found.mutations));
+                }
             }
             with_markers.push(path);
         }
@@ -787,7 +827,7 @@ mod tests {
 
         assert!(
             unwired.is_empty(),
-            "these production files roll a session's epoch, close it, or wipe \
+            "these production functions roll a session's epoch, close it, or wipe \
              its content without reaching a side-session retirement — a `/btw` \
              side session they orphan is unaddressable and nothing will ever \
              delete it:\n  {}",
