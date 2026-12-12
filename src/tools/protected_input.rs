@@ -155,6 +155,7 @@ mod tests {
                 "sshpass -p CANARY",
                 "s'ud'o -S id",
                 "sudo --prompt '' --stdin id",
+                "cat <<EOF\necho $(pwd) '$(tool --password=CANARY)'\nEOF",
                 "sudo --prompt '--' --stdin id",
                 "s'ud'o --prompt '' --stdin id",
                 "echo <(sudo -S id)",

@@ -178,6 +178,11 @@ static RULE: LazyLock<regex::Regex> =
     LazyLock::new(|| regex::Regex::new(PATTERN).expect("credential transport pattern"));
 
 fn script_transport(script: &str, depth: usize) -> bool {
+    // Unquoted here-documents expand substitutions even inside literal quotes.
+    // Never grant the literal-output exception across that grammar boundary.
+    if script.contains("<<") && script.contains('\n') && RULE.is_match(script) {
+        return true;
+    }
     segments(script).any(|segment| {
         (segment.contains(['\'', '"']) || RULE.is_match(segment))
             && argument_transport(segment, depth)
@@ -255,6 +260,7 @@ mod tests {
             "bash -c 'printf ok\ntool --password=CANARY'",
             "sudo -p 'A\nB' --stdin true",
             "sudo --prompt '' --stdin id",
+            "cat <<EOF\necho $(pwd) '$(tool --password=CANARY)'\nEOF",
             "sudo --prompt '--' --stdin id",
             "s'ud'o --prompt '' --stdin id",
             "echo <(sudo -S id)",
