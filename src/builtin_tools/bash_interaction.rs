@@ -37,9 +37,34 @@ pub(crate) enum Answer {
 }
 
 /// A fresh prompt is created only after the preceding exchange has settled.
-pub(crate) struct Prompt {
+pub(crate) struct Prompt<F = usize> {
     pub(crate) id: String,
-    pub(crate) hex_len: usize,
+    pub(crate) field: F,
+}
+
+impl<F: Copy> Prompt<F> {
+    fn issue(field: F) -> Self {
+        Self {
+            id: uuid::Uuid::new_v4().simple().to_string(),
+            field,
+        }
+    }
+
+    fn frame<'a>(
+        &self,
+        id: &str,
+        answer: &'a Answer,
+        value: impl FnOnce(F, &'a Answer) -> Result<&'a str, &'static str>,
+    ) -> Result<Vec<u8>, &'static str> {
+        if id != self.id {
+            return Err(INVALID);
+        }
+        let line = value(self.field, answer)?;
+        let mut bytes = Vec::with_capacity(line.len() + 1);
+        bytes.extend_from_slice(line.as_bytes());
+        bytes.push(b'\n');
+        Ok(bytes)
+    }
 }
 
 impl Prompt {
@@ -47,25 +72,19 @@ impl Prompt {
         if !matches!(hex_len, 40 | 64) {
             return Err(INVALID);
         }
-        Ok(Self {
-            id: uuid::Uuid::new_v4().simple().to_string(),
-            hex_len,
-        })
+        Ok(Self::issue(hex_len))
     }
 
     pub(crate) fn encode(&self, id: &str, answer: &Answer) -> Result<Vec<u8>, &'static str> {
-        let Answer::Line(line) = answer else {
-            return Err(INVALID);
-        };
-        if id != self.id
-            || line.len() != self.hex_len
-            || !line.as_bytes().iter().all(u8::is_ascii_hexdigit)
-        {
-            return Err(INVALID);
-        }
-        let mut bytes = Vec::with_capacity(self.hex_len + 1);
-        bytes.extend(line.bytes().map(|b| b.to_ascii_lowercase()));
-        bytes.push(b'\n');
+        let mut bytes = self.frame(id, answer, |width, answer| match answer {
+            Answer::Line(line)
+                if line.len() == width && line.as_bytes().iter().all(u8::is_ascii_hexdigit) =>
+            {
+                Ok(line)
+            }
+            _ => Err(INVALID),
+        })?;
+        bytes.make_ascii_lowercase();
         Ok(bytes)
     }
 }
@@ -184,6 +203,10 @@ pub(crate) fn extend_definition(definition: &mut crate::tools::service::ToolDefi
     fields.insert("answer".into(),json!({"type":"object","additionalProperties":false,"required":["line"],"properties":{"line":{"type":"string","pattern":"^([0-9a-fA-F]{40}|[0-9a-fA-F]{64})$"}}}));
     definition.description.push_str(" For a read-only Git object type query at the workspace root, send only stdin_profile=git_object_type. Reply with process_action=write_stdin, process_id, the latest prompt_id and answer.line containing a full object ID of the requested length. Use process_action=close_stdin with process_id to finish. Never send a command, password, key, token or login code as input. Never retry an unknown outcome.");
 }
+
+#[cfg(test)]
+#[path = "bash_interaction/fixture.rs"]
+mod fixture;
 
 #[cfg(test)]
 mod tests {

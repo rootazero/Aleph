@@ -43,7 +43,7 @@ impl Drop for CancelOnDrop {
 }
 
 fn prompt(id: u64, question: &Prompt, result: Option<&str>) -> Value {
-    json!({"process_id":id,"status":"awaiting_input","prompt_id":question.id,"object_id_hex_len":question.hex_len,"object_type":result})
+    json!({"process_id":id,"status":"awaiting_input","prompt_id":question.id,"object_id_hex_len":question.field,"object_type":result})
 }
 
 fn finish(id: u64, started: Instant, success: bool) {
@@ -209,7 +209,7 @@ impl Dialogue {
             self.control.request_cancel();
             Ok(json!({"process_id":id,"status":"closed"}))
         } else {
-            state.question = Prompt::git(state.question.hex_len).map_err(|_| Denied::Stale)?;
+            state.question = Prompt::git(state.question.field).map_err(|_| Denied::Stale)?;
             Ok(prompt(id, &state.question, reply))
         }
     }
