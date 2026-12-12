@@ -43,61 +43,92 @@
      }
 --- a/src/capability/provider_registry.rs
 +++ b/src/capability/provider_registry.rs
-@@ -233,7 +233,13 @@
+@@ -271,7 +271,17 @@
          publish: impl FnOnce(&[RegistrationToken]),
      ) -> Result<Vec<RegistrationToken>, String> {
 +        let prep = crate::trace::start();
          let mut retiring = HashMap::with_capacity(previous.len());
          let mut pending = HashMap::with_capacity(registrations.len());
 +        prep.stop(13);
++        let mut event = crate::contention::begin("write", || {
++            matches!(self.state.try_write(), Err(std::sync::TryLockError::WouldBlock))
++        });
 +        let lock = crate::trace::start();
          let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
++        event.acquired(state.revision, previous.len() + registrations.len());
 +        lock.stop(14);
 +        let held = crate::trace::start();
 +        let pre = crate::trace::start();
          for token in previous {
              if state
-@@ -275,4 +281,6 @@
+@@ -313,4 +323,6 @@
              return Err("Resource revision exhausted".into());
          }
 +        pre.stop(15);
 +        let own = crate::trace::start();
          let (bindings, withdrew) = tree
              .replace_source_bindings_checked(
-@@ -290,4 +298,6 @@
+@@ -328,4 +340,6 @@
              )
              .map_err(|error| error.to_string())?;
 +        own.stop(16);
 +        let publish_timer = crate::trace::start();
          let Some(revision) = next else {
              drop(state);
-@@ -328,4 +338,6 @@
+@@ -366,5 +380,8 @@
          }
          publish(&bindings);
+-        drop(state);
++        event.commit(state.revision);
 +        publish_timer.stop(17);
 +        held.stop(18);
-         drop(state);
++        event.release(state);
          if changed {
-@@ -382,5 +394,7 @@
+             tree.notify_source_bindings_changed();
+@@ -382,5 +399,19 @@
          read: impl FnOnce(Option<&ProviderEntry>) -> T,
      ) -> T {
++        let site = match (id.namespace.as_str(), id.name.as_str()) {
++            ("aleph/resources", "browser.runtime") => "browser",
++            ("aleph/resources", "sandbox") => "sandbox",
++            ("voice", "conversation") => "voice",
++            _ => "other",
++        };
++        let mut event = crate::contention::begin(site, || {
++            matches!(self.state.try_read(), Err(std::sync::TryLockError::WouldBlock))
++        });
 +        let lock = crate::trace::start();
          let state = self.state.read().unwrap_or_else(PoisonError::into_inner);
+-        read(state.entries.get(&ProviderKey::global(id)))
++        event.acquired(state.revision, 1);
 +        lock.stop(12);
-         read(state.entries.get(&ProviderKey::global(id)))
++        let result = read(state.entries.get(&ProviderKey::global(id)));
++        event.release(state);
++        result
      }
-@@ -412,7 +426,8 @@
+@@ -412,11 +443,18 @@
      /// Observe one provider catalogue cut while checking its owned bindings.
      pub(crate) fn map_entries<T>(&self, map: impl FnMut(&ProviderEntry) -> Option<T>) -> Vec<T> {
 -        self.state
 -            .read()
 -            .unwrap_or_else(PoisonError::into_inner)
++        let mut event = crate::contention::begin("scan", || {
++            matches!(self.state.try_read(), Err(std::sync::TryLockError::WouldBlock))
++        });
 +        let lock = crate::trace::start();
 +        let state = self.state.read().unwrap_or_else(PoisonError::into_inner);
++        event.acquired(state.revision, state.entries.len());
 +        lock.stop(1);
-+        state
++        let result = state
              .entries
              .values()
+             .filter(|entry| entry.skill_binding.is_none())
+             .filter_map(map)
+-            .collect()
++            .collect();
++        event.release(state);
++        result
+     }
 --- a/src/capability/zahir_facade.rs
 +++ b/src/capability/zahir_facade.rs
 @@ -2009,16 +2009,32 @@
@@ -173,34 +204,191 @@
          && scope
 --- a/src/gateway/handlers/capabilities/resource_probe/discovery.rs
 +++ b/src/gateway/handlers/capabilities/resource_probe/discovery.rs
-@@ -123,6 +123,12 @@
+@@ -137,9 +137,19 @@
      };
      let start = Instant::now();
++    crate::contention::start(None);
 +    crate::trace::reset();
 +    let total = crate::trace::start();
      let response = describe_mounted(None, scope, host).await;
 +    total.stop(11);
      let describe = start.elapsed().as_nanos();
+     let start = Instant::now();
++    let encoding = crate::trace::start();
+     let bytes = serde_json::to_vec(&response).unwrap();
++    encoding.stop(21);
+     let encode = start.elapsed().as_nanos();
 +    if sample >= WARMUP {
++        crate::contention::finish(case, sample);
 +        crate::trace::report(case, sample);
 +    }
-     let start = Instant::now();
-     let bytes = serde_json::to_vec(&response).unwrap();
-@@ -190,4 +196,5 @@
+     let result = response.result.unwrap();
+     let data = result["capabilities"].as_array().unwrap();
+@@ -213,4 +223,6 @@
                      barrier.wait();
                      let start = Instant::now();
++                    crate::contention::start(None);
 +                    crate::trace::reset();
                      let next = facade
                          .replace_owned_resources(&tokens, batch, |_, _| {})
-@@ -195,4 +202,5 @@
+@@ -218,4 +230,6 @@
                      let elapsed = start.elapsed().as_nanos();
                      if sample >= WARMUP {
++                        crate::contention::finish("writer", sample);
 +                        crate::trace::writer(sample);
                          println!("WRITE,{sample},{elapsed}");
                      }
+@@ -277,2 +291,147 @@
+     host.close_and_await().await;
+ }
++
++use crate::contention::{self, Gate, Order};
++
++fn tagged(revision: u64) -> Vec<OwnedResource> {
++    let mut batch = catalog();
++    for resource in &mut batch {
++        resource.source = ResourceSource::Search(Arc::new(json!({"batch": revision})));
++    }
++    batch
++}
++
++fn check_batch(result: &Value, mounted: bool, expected: u64, cursor: u64) {
++    assert_eq!(result["cursor"], cursor);
++    let rows = result["capabilities"].as_array().unwrap();
++    let owned = if mounted {
++        mounted::owned_rows(rows)
++    } else {
++        rows
++    };
++    assert_eq!(owned.len(), SIZE);
++    let schema = crate::search::search_provider_schema();
++    let fingerprint =
++        hex::encode(crate::capability::owned_resource::canonical_schema_fingerprint(schema));
++    for (i, row) in owned.iter().enumerate() {
++        let d = &row["descriptor"];
++        let namespace = if i < 10 {
++            SPARSE
++        } else {
++            crate::search::SEARCH_PROVIDER_NAMESPACE
++        };
++        assert_eq!(d["id"], format!("{namespace}/test-{i:04}"));
++        assert_eq!(d["schema"]["fingerprint"], fingerprint);
++        assert_eq!(&row["schema"], schema);
++        assert!(contention::matches_batch(
++            d["revision"].as_u64().unwrap(),
++            d["provider_status"]["batch"].as_u64().unwrap(),
++            expected
++        ));
++    }
++}
++
++#[tokio::test]
++async fn controlled_discovery() {
++    for sources in [false, true] {
++        let mounted = if sources {
++            Some(mounted::fixture().await)
++        } else {
++            None
++        };
++        let host = mounted.as_ref().map(|m| m.0.clone()).unwrap_or_else(|| {
++            ProjectionHost::mount(Default::default(), Arc::new(OwnershipTree::new()))
++        });
++        let facade = host.facade();
++        let cursor = facade.describe_special(&Scope::default()).0 .0;
++        let mut old = facade.provider_revision_for_test() + 1;
++        let mut tokens = facade
++            .replace_owned_resources(&[], tagged(old), |_, _| {})
++            .unwrap();
++        for order in [Order::WriterFirst, Order::ReaderFirst, Order::Between] {
++            let gate = Gate::new(order);
++            let handle = tokio::runtime::Handle::current();
++            let batch = tagged(old + 1);
++            let (next, observed, mut reads, writes) = std::thread::scope(|threads| {
++                let peer = threads.spawn(|| {
++                    let _cancel = contention::CancelOnPanic(gate.clone());
++                    contention::start(Some(gate.clone()));
++                    let result = handle
++                        .block_on(describe_mounted(None, Scope::default(), &host))
++                        .result
++                        .unwrap();
++                    (result, contention::finish("forced_read", old as usize))
++                });
++                let _cancel = contention::CancelOnPanic(gate.clone());
++                contention::start(Some(gate.clone()));
++                let next = facade
++                    .replace_owned_resources(&tokens, batch, |_, _| {})
++                    .unwrap();
++                let writes = contention::finish("forced_write", old as usize);
++                let (result, reads) = peer.join().unwrap();
++                (next, result, reads, writes)
++            });
++            assert_eq!(writes.len(), 1);
++            let sites: Vec<_> = reads.iter().map(|l| l.site).collect();
++            if sources {
++                assert_eq!(sites, ["voice", "browser", "sandbox", "scan"]);
++            } else {
++                assert!(sites == ["browser", "scan"] || sites == ["scan"]);
++            }
++            let boundary = order == Order::Between && sites.len() == 1;
++            println!("CONTROL,{sources},{order:?},{sites:?},pre_scan_only={boundary}");
++            reads.extend(writes);
++            assert!(contention::ordered(&reads, order), "{reads:?}");
++            let expected = if order == Order::ReaderFirst {
++                old
++            } else {
++                old + 1
++            };
++            assert_eq!(reads[sites.len() - 1].revision, expected);
++            check_batch(&observed, sources, expected, cursor);
++            old += 1;
++            let after = describe_mounted(None, Scope::default(), &host)
++                .await
++                .result
++                .unwrap();
++            check_batch(&after, sources, old, cursor);
++            tokens = next;
++        }
++        facade
++            .replace_owned_resources(&tokens, Vec::new(), |_, _| {})
++            .unwrap();
++        if let Some((_, voice, memory, _root)) = mounted {
++            use crate::gateway::caller_identity::CALLER_ROLE;
++            for member in [true, false] {
++                contention::start(None);
++                let scope = Scope {
++                    namespace: Some("unrelated".into()),
++                    ..Default::default()
++                };
++                let role = member.then(|| "member".to_owned());
++                let result = CALLER_ROLE
++                    .scope(role, describe_mounted(None, scope, &host))
++                    .await;
++                assert_eq!(result.result.unwrap()["capabilities"], json!([]));
++                let locks = contention::finish(if member { "member" } else { "out_of_scope" }, 0);
++                let sites: Vec<_> = locks.iter().map(|l| l.site).collect();
++                if member {
++                    assert_eq!(sites, ["voice", "scan"]);
++                } else {
++                    assert_eq!(sites, ["voice", "browser", "sandbox", "scan"]);
++                }
++            }
++            drop(voice);
++            contention::start(None);
++            describe_mounted(None, Scope::default(), &host)
++                .await
++                .result
++                .unwrap();
++            let locks = contention::finish("expired_voice", 0);
++            let sites: Vec<_> = locks.iter().map(|l| l.site).collect();
++            assert_eq!(sites, ["browser", "sandbox", "scan"]);
++            memory.stop().await.unwrap();
++        }
++        host.close_and_await().await;
++    }
++}
 --- /dev/null
 +++ b/src/trace.rs
-@@ -0,0 +1,123 @@
+@@ -0,0 +1,125 @@
 +//! Temporary instrumentation for a separate diagnostic build.
 +use std::alloc::{GlobalAlloc, Layout, System};
 +use std::cell::Cell;
@@ -216,7 +404,7 @@
 +
 +thread_local! {
 +    static TOTAL: Cell<Stats> = const { Cell::new(Stats { calls: 0, bytes: 0, ns: 0, hits: 0 }) };
-+    static STAGES: Cell<[Stats; 21]> = Cell::new([Stats::default(); 21]);
++    static STAGES: Cell<[Stats; 22]> = Cell::new([Stats::default(); 22]);
 +}
 +
 +#[global_allocator]
@@ -269,10 +457,12 @@
 +    }
 +}
 +pub fn reset() {
-+    STAGES.set([Stats::default(); 21]);
++    STAGES.set([Stats::default(); 22]);
 +}
 +pub fn report(case: &str, sample: usize) {
 +    let mut s = STAGES.get();
++    let encoding = s[21];
++    println!("STAGE,{case},{sample},encode,{},{},{},{}", encoding.hits, encoding.ns, encoding.calls, encoding.bytes);
 +    // Remove nested spans before printing the exclusive stage costs.
 +    for (parent, child) in [(0, 1), (0, 2), (0, 3), (0, 4), (2, 5)] {
 +        s[parent].ns = s[parent].ns.checked_sub(s[child].ns).unwrap();
@@ -326,9 +516,12 @@
 +}
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -279,2 +279,5 @@
+@@ -279,2 +279,8 @@
  // Event handler types (for backward compatibility)
  pub use crate::event_handler::{ErrorType, McpServerError, McpStartupReport, ProcessingState};
 +
 +#[cfg(test)]
 +mod trace;
++#[cfg(test)]
++#[path = "../scripts/resource_discovery_contention.rs"]
++mod contention;
