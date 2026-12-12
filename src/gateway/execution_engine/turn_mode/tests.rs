@@ -140,27 +140,167 @@ async fn mode_route_failure_is_visible_and_cancel_is_terminal() {
     assert_eq!(model.1.load(Ordering::Relaxed), 0);
 }
 
-#[test]
-fn mode_route_context_is_visible_bounded_text() {
+#[tokio::test]
+async fn mode_route_context_is_visible_bounded_text() {
+    use crate::gateway::session_store::file_backend::{FileSessionStore, FileSessionStoreConfig};
+    use crate::gateway::session_store::types::MessageRecord;
+    use crate::scope::{with_scope, ScopeAttribution};
+    use crate::session::events::{MessageContent, ToolOutput, TurnId};
+    use crate::session::store::{migrate_add_session_events, SqliteEventStore};
+
     let mut request = human();
     request.input = "新".repeat(10000);
-    let msg = |role, content: &str| SessionMessage {
-        role,
-        content: content.into(),
-        timestamp: chrono::Utc::now(),
-        metadata: None,
+    let key = &request.session_key;
+    let temp = tempfile::tempdir().unwrap();
+    let sessions = FileSessionStore::new(FileSessionStoreConfig {
+        base_dir: temp.path().to_path_buf(),
+        ..Default::default()
+    })
+    .unwrap();
+    let owner = || Some(ScopeAttribution::personal("alice"));
+    with_scope(owner(), sessions.get_or_create(key))
+        .await
+        .unwrap();
+    sessions
+        .append_message(
+            key,
+            MessageRecord {
+                id: "legacy".into(),
+                role: "user".into(),
+                content: "secret projection".into(),
+                timestamp: 1,
+                metadata: None,
+                input_tokens: 0,
+                output_tokens: 0,
+                tool_call_id: None,
+                tool_name: None,
+            },
+        )
+        .await
+        .unwrap();
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    migrate_add_session_events(&conn).unwrap();
+    let events = SqliteEventStore::new(conn);
+    let turn_id = TurnId::new_v4();
+    let text = |body: &str| MessageContent {
+        text: body.into(),
+        blocks: vec![],
+        thinking: None,
+        thinking_signature: None,
     };
-    let messages = [
-        msg(MessageRole::User, "old"),
-        msg(MessageRole::Assistant, "old answer"),
-        msg(MessageRole::User, "last"),
-        msg(MessageRole::Tool, "secret result"),
-        msg(MessageRole::System, "secret instructions"),
-        msg(MessageRole::Assistant, "visible"),
-        msg(MessageRole::User, &request.input),
+    let user = |body: &str| {
+        let [_, message] = SessionEvent::user_turn(turn_id, text(body), None, 1);
+        message
+    };
+    let answer = |body: &str| SessionEvent::AssistantMessage {
+        turn_id,
+        at: 1,
+        usage: None,
+        model: None,
+        model_provider: None,
+        model_generation: None,
+        content: MessageContent {
+            blocks: vec![serde_json::json!({"type":"tool_use", "input":"secret arguments"})],
+            thinking: Some("secret reasoning".into()),
+            ..text(body)
+        },
+    };
+    let rows = [
+        SessionEvent::RunStarted {
+            run_id: "previous".into(),
+            at: 1,
+            workspace_evidence: None,
+            project_root: None,
+            telecom_provenance:
+                crate::gateway::telecom::persisted_marker::PersistedTelecomMarker::Ordinary,
+            envelope: Some(crate::session::events::RunEnvelopeSnapshot {
+                session_mode: Some("design".into()),
+                ..Default::default()
+            }),
+        },
+        user("old"),
+        answer("old answer"),
+        user("last"),
+        SessionEvent::synthetic_user(turn_id, "secret nudge".into()),
+        SessionEvent::ToolResult {
+            turn_id,
+            call_id: "call".into(),
+            at: 1,
+            output: ToolOutput {
+                value: "secret result".into(),
+                metadata: Default::default(),
+            },
+        },
+        SessionEvent::SystemMessage {
+            turn_id,
+            content: "secret instructions".into(),
+            at: 1,
+        },
+        answer(&"答".repeat(2000)),
+        answer(""),
+        user(&request.input),
+        SessionEvent::synthetic_user(turn_id, "secret reminder".into()),
+        user("secret retired"),
     ];
-    let value = route_context(&request, &messages, Some(SessionMode::Design));
+    for (seq, event) in (1..).zip(&rows) {
+        events.append(key, seq, event, 1).await.unwrap();
+    }
+    events.retire_record(key, rows.len() as u64).await.unwrap();
+    events
+        .append(&SessionKey::main("other"), 100, &user("secret foreign"), 1)
+        .await
+        .unwrap();
+    let tail = events.recent_message_events(key, 2).await.unwrap();
+    assert_eq!(tail.len(), 2);
+    assert!(matches!(
+        tail[0].event,
+        SessionEvent::UserMessage {
+            synthetic: true,
+            ..
+        }
+    ));
+    assert_eq!(tail[1].seq, rows.len() as u64 - 2);
+    let context = route_context(&request, Some(&sessions), Some(&events));
+    let value = with_scope(owner(), context).await;
     assert!(!value.contains("old") && !value.contains("secret"));
-    assert!(value.contains("last") && value.contains("visible") && value.contains("design"));
-    assert!(value.chars().count() < 5000);
+    let data: serde_json::Value = serde_json::from_str(&value).unwrap();
+    assert_eq!(data["previous_mode"], "design");
+    assert_eq!(data["previous_user"], "last");
+    assert_eq!(data["previous_answer"], "答".repeat(768));
+    assert_eq!(data["current"], "新".repeat(3072));
+
+    let no_memory = route_context(&request, None, Some(&events)).await;
+    let empty: serde_json::Value = serde_json::from_str(&no_memory).unwrap();
+    for field in ["previous_mode", "previous_user", "previous_answer"] {
+        assert!(empty[field].is_null());
+    }
+    let foreign = with_scope(
+        Some(ScopeAttribution::personal("bob")),
+        route_context(&request, Some(&sessions), Some(&events)),
+    )
+    .await;
+    assert_eq!(foreign, no_memory);
+    assert_eq!(
+        with_scope(owner(), route_context(&request, Some(&sessions), None)).await,
+        no_memory
+    );
+    for seq in 1..=12 {
+        events
+            .append(
+                key,
+                rows.len() as u64 + seq,
+                &SessionEvent::synthetic_user(turn_id, "secret".into()),
+                1,
+            )
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        with_scope(
+            owner(),
+            route_context(&request, Some(&sessions), Some(&events))
+        )
+        .await,
+        no_memory
+    );
 }
