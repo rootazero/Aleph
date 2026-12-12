@@ -4,7 +4,7 @@
 from collections import defaultdict
 import re
 
-from measure_resource_discovery import CASES, SAMPLES, alternate, arguments
+from measure_resource_discovery import CASES, SAMPLES, alternate, arguments, parse_matrix
 
 
 def total_wait(intervals):
@@ -17,10 +17,16 @@ def total_wait(intervals):
     return total
 
 
+def writer_overlap(intervals, acquired, before_release):
+    """Lower bound using only the period the writer definitely held the lock."""
+    if before_release < acquired:
+        raise ValueError('reversed write interval')
+    return sum(max(0, min(end, before_release) - max(start, acquired))
+               for start, end, _ in intervals)
+
 def diagnostics(path, mounted):
     text = path.read_text()
-    if not text.rstrip().endswith('PROBES_OK') or text.count('PROBES_OK') != 1 or re.search(r'FAILED|panicked at|CONTROL,', text):
-        raise ValueError(f'{path}: incomplete or controlled run')
+    parse_matrix(path, text, mounted, diagnostic=True)
     cases = set(CASES) - ({'channels'} if mounted else set())
     keys = {(c, i) for c in cases | {'writer'} for i in SAMPLES}
     locks, stages = defaultdict(dict), defaultdict(dict)
@@ -32,6 +38,8 @@ def diagnostics(path, mounted):
             key = (case, int(sample))
             if int(index) in locks[key]:
                 raise ValueError(f'{path}: duplicate lock {key}')
+            if any(int(n) < 0 for n in numbers):
+                raise ValueError(f'{path}: negative lock field {key}')
             locks[key][int(index)] = (site, thread, *map(int, numbers))
         else:
             if tag == 'WRITER':
@@ -43,10 +51,12 @@ def diagnostics(path, mounted):
             if stage in stages[key]:
                 raise ValueError(f'{path}: duplicate stage {key}')
             stages[key][stage] = tuple(map(int, (ns, hits, calls, size)))
+            if min(stages[key][stage]) < 0:
+                raise ValueError(f'{path}: negative stage field {key}')
     if locks.keys() != keys or stages.keys() != keys:
         raise ValueError(f'{path}: missing or unexpected sample')
     sites = ['voice', 'browser', 'sandbox', 'scan'] if mounted else ['browser', 'scan']
-    if not mounted and len(locks['dense', 5]) == 1:
+    if stages['dense', 5].get('entry_lock', (0, None))[1] == 0:
         sites = ['scan']
     reader_stages = set('scan read_lock ownership copy filter tree_lock sort channel wire schema json total entry_lock encode'.split())
     writer_stages = set('prepare write_lock preflight ownership_commit publish held tree_preflight tree_commit'.split())
@@ -55,6 +65,9 @@ def diagnostics(path, mounted):
             raise ValueError(f'{path}: stage mismatch {case} {i}')
         events = locks[case, i]
         expected = ['write'] if case == 'writer' else sites
+        if case != 'writer' and (stages[case, i]['entry_lock'][1] != len(sites) - 1
+                                 or stages[case, i]['read_lock'][1] != 1):
+            raise ValueError(f'{path}: stage and event counts disagree {case} {i}')
         if set(events) != set(range(len(expected))):
             raise ValueError(f'{path}: wrong number of locks {case} {i}')
         intervals = []
@@ -84,6 +97,13 @@ def diagnostics(path, mounted):
                     or any(writer[7] - event[7] not in (0, 1) for event in events.values())
                     or any(events[k][7] > events[k+1][7] for k in range(len(events)-1))):
                 raise ValueError(f'{path}: nonadjacent revision')
+            for event in events.values():
+                if (event[7] == writer[7] and event[4] < writer[5]
+                        or event[7] < writer[7] and event[5] > writer[4]):
+                    raise ValueError(f'{path}: revision contradicts lock order')
+            overlap = writer_overlap(intervals, writer[4], writer[5])
+            metrics['during_write/overlap'].append(overlap)
+            metrics['during_write/residual'].append(total_wait(intervals) - overlap)
             metrics['during_write/old_count'].append(delta)
             metrics['during_write/read_first_count'].append(int(events[0][3] < writer[3]))
             metrics['during_write/scan_blocked_count'].append(int(writer[4] <= request < writer[5]))
