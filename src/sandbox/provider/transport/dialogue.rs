@@ -43,6 +43,16 @@ fn submit(wire: &mut (impl AsyncWrite + Unpin), bytes: &[u8]) -> Result<(), Deni
 }
 
 impl Connection {
+    fn live_git_jobs(
+        &self,
+    ) -> Result<std::sync::MutexGuard<'_, HashMap<ExecutionId, JobRoute>>, Denied> {
+        let jobs = self.jobs.try_lock().map_err(|_| Denied::Busy)?;
+        if self.closed.is_cancelled() {
+            return Err(Denied::Stale);
+        }
+        Ok(jobs)
+    }
+
     fn submit_packet(&self, wire: &mut Wire, bytes: &[u8]) -> Result<(), Denied> {
         if self.closed.is_cancelled() {
             return Err(Denied::Stale);
@@ -94,9 +104,8 @@ impl GitLaunch {
         // Same lock order as start and send. Do not wait on a transport callback.
         let jobs = self
             .connection
-            .jobs
-            .try_lock()
-            .map_err(|_| execution_error("Git provider busy"))?;
+            .live_git_jobs()
+            .map_err(|_| execution_error("Git provider unavailable"))?;
         let owner = self
             .provider
             .owner
@@ -104,7 +113,7 @@ impl GitLaunch {
             .try_lock()
             .map_err(|_| execution_error("Git provider busy"))?;
         let current = self.provider.admitted_connection(&owner)?;
-        if !Arc::ptr_eq(&current, &self.connection) || current.closed.is_cancelled() {
+        if !Arc::ptr_eq(&current, &self.connection) {
             return Err(execution_error("fixed Git provider retired"));
         }
         if Instant::now() >= self.deadline {
@@ -143,7 +152,7 @@ impl GitLaunch {
         if wire.launched != *sequence {
             return Err(Denied::Busy);
         }
-        let mut jobs = c.jobs.try_lock().map_err(|_| Denied::Busy)?;
+        let mut jobs = c.live_git_jobs()?;
         let owner = self
             .provider
             .owner
@@ -249,7 +258,7 @@ impl GitJob {
     pub(crate) fn send(&mut self, bytes: Option<Vec<u8>>) -> Result<GitSubmission, Denied> {
         let id = self.job.id;
         let c = &self.job.connection;
-        let jobs = c.jobs.try_lock().map_err(|_| Denied::Busy)?;
+        let jobs = c.live_git_jobs()?;
         let owner = self
             .provider
             .owner
@@ -261,7 +270,7 @@ impl GitJob {
             .handle()
             .acquire_call(id.generation)
             .map_err(|_| Denied::Stale)?;
-        if c.closed.is_cancelled() || !jobs.contains_key(&id) {
+        if !jobs.contains_key(&id) {
             return Err(Denied::ReaderGone);
         }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -489,6 +498,15 @@ mod tests {
             connection.receive_test_event(event).unwrap();
             assert_eq!(ready.await.is_ok(), expected == Some("missing\n"));
         }
+    }
+
+    #[test]
+    fn bash_interaction_capacity_does_not_survive_retirement() {
+        let (c, _frames) = test_connection(1);
+        let _permit = c.capacity.clone().try_acquire_owned().unwrap();
+        assert!(c.live_git_jobs().is_ok());
+        c.retire();
+        assert!(matches!(c.live_git_jobs(), Err(Denied::Stale)));
     }
 
     #[tokio::test]
