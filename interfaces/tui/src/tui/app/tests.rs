@@ -1628,6 +1628,7 @@ fn snapshot(key: &str) -> SessionSnapshot {
         agent_id: "main".into(),
         project_id: None,
         mode: Some("code".into()),
+        default_mode: None,
         fixed_mode: None,
         mode_route: None,
         exec_tier: Some("ask".into()),
@@ -1813,6 +1814,35 @@ fn auto_mode_route_tracks_the_active_then_finished_run_only() {
     assert_eq!(state.session_knobs().mode_route.unwrap().run_id, "new");
     state.switch_session("other");
     assert!(!state.apply_session_options_snapshot(routed("new")));
+    assert!(state.session_knobs().mode_route.is_none());
+}
+
+#[test]
+fn history_and_session_updates_refresh_the_inherited_mode_without_pinning_it() {
+    let mut state = AppState::new("s".into(), "fixture".into());
+    state.default_mode = Some("work".into());
+    let mut session = SessionSnapshot {
+        mode: None,
+        default_mode: Some("auto".into()),
+        mode_route: Some(aleph_protocol::ModeRouteSnapshot {
+            run_id: "r".into(),
+            mode: "design".into(),
+            reason: "model".into(),
+        }),
+        ..snapshot("s")
+    };
+    state.apply_session_snapshot(session.clone());
+    assert_eq!(state.mode_override(), None);
+    assert_eq!(state.session_knobs().mode_route.unwrap().mode, "design");
+    session.default_mode = Some("work".into());
+    assert!(state.apply_session_options_snapshot(session.clone()));
+    assert_eq!(state.session_knobs().mode, Some("work"));
+    assert!(state.session_knobs().mode_route.is_none());
+    session.default_mode = Some("auto".into());
+    assert!(state.apply_session_options_snapshot(session));
+    assert_eq!(state.session_knobs().mode_route.unwrap().mode, "design");
+    state.record_local_knob(SessionKnob::Mode, Some("code".into()));
+    assert_eq!(state.session_knobs().mode, Some("code"));
     assert!(state.session_knobs().mode_route.is_none());
 }
 

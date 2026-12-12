@@ -1097,6 +1097,9 @@ pub async fn handle_history(
             // the default the session had overridden.
             let mut session_snapshot =
                 crate::gateway::session_snapshot::snapshot_from_metadata(&meta);
+            if let Some(manager) = &run_manager {
+                session_snapshot.default_mode = manager.default_session_mode().await;
+            }
             // What the newest run did, from the event log this session already
             // keeps — the fact a re-attaching client had no way to learn. A
             // Panel reopened after a crash painted the transcript and said
@@ -3478,6 +3481,41 @@ mod tests {
                 "the twin that reached no client surface until now"
             );
             assert_eq!(snapshot.memory_mode.as_deref(), Some("off"));
+        }
+
+        #[tokio::test]
+        async fn history_reads_the_live_mode_default_without_creating_an_override() {
+            use crate::config::types::policies::{ModeChoice, SessionMode};
+            use crate::gateway::execution_engine::{ExecutionEngineConfig, SimpleExecutionEngine};
+            let temp = tempfile::tempdir().unwrap();
+            let store = store(&temp);
+            let key = alice_session(&store).await.to_key_string();
+            let config = Arc::new(tokio::sync::RwLock::new(crate::Config::default()));
+            let manager = Arc::new(
+                AgentRunManager::new(
+                    Arc::new(AgentRouter::new()),
+                    Arc::new(GatewayEventBus::new()),
+                    Arc::new(AgentRegistry::new()),
+                    Arc::new(SimpleExecutionEngine::new(ExecutionEngineConfig::default())),
+                )
+                .with_app_config(config.clone()),
+            );
+            for choice in [ModeChoice::Fixed(SessionMode::Work), ModeChoice::Auto] {
+                config.write().await.policies.mode = choice;
+                let response = CALLER_USER
+                    .scope(
+                        Some("u-alice".to_string()),
+                        handle_history(
+                            request("chat.history", json!({ "session_key": key, "limit": 1 })),
+                            store.clone(),
+                            Some(manager.clone()),
+                        ),
+                    )
+                    .await;
+                let session = &response.result.unwrap()["session"];
+                assert_eq!(session["default_mode"], choice.id());
+                assert!(session.get("mode").is_none());
+            }
         }
 
         /// An unset knob is reported as absent, never as a value. The client
