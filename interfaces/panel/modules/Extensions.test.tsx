@@ -222,6 +222,7 @@ for (const operation of ["start", "stop", "config"] as const) {
       desired_revision: "target-6", actual_revision: operation === "start" ? "target-6" : null,
       error: operation === "start" ? "Directory discovery failed" : null,
     };
+    const writeStarted = deferred<void>();
     const receipt = deferred<{ result: unknown }>();
     const staleStatus = deferred<{ result: Status }>();
     const remountRead = deferred<void>();
@@ -234,7 +235,10 @@ for (const operation of ["start", "stop", "config"] as const) {
         if (called === "health") return { result: { status: "healthy" } };
         if (called === "panel.capabilities.snapshot") return { result: { revision: 1, declarations: [], project_context: { project_id: null, generation: 0 } } };
         if (called === "extensions.installed" || called === "extensions.catalog") return { result: { extensions: [] } };
-        if (called === method) return receipt.promise;
+        if (called === method) {
+          writeStarted.resolve();
+          return receipt.promise;
+        }
         if (called === "mcp_config.provider_status") {
           statusReads += 1;
           if (statusReads === 1) return { result: before };
@@ -251,8 +255,9 @@ for (const operation of ["start", "stop", "config"] as const) {
     const app = await openExtensions(handlers);
     await app.waitFor(`State · ${before.state}`);
     const writing = app.press(`label:${button} MCP Provider`);
-    await app.waitUntil(() => calls.some(call => call.method === method));
-    const closing = app.press("Back to Chat");
+    await writeStarted.promise;
+    expect(calls.some(call => call.method === method)).toBe(true);
+    await app.press("Back to Chat");
     await app.waitFor("label:Aleph Hub");
     const reopening = app.press("label:Aleph Hub");
     await remountRead.promise;
@@ -273,7 +278,7 @@ for (const operation of ["start", "stop", "config"] as const) {
     expect(calls.filter(call => call.method === "extensions.installed")).toHaveLength(2);
 
     staleStatus.resolve({ result: before });
-    await Promise.all([writing, closing, reopening]);
+    await Promise.all([writing, reopening]);
     await app.press("Browse catalog");
     await app.waitFor("No catalog matches");
     expect(app.count("Desired revision · target-6")).toBe(1);
