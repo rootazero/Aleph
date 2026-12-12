@@ -675,8 +675,9 @@ enum ReplayRunContext<'a> {
 /// not the marker's word.
 ///
 /// Not knobs: no `custom` twin, no session / global rung, so `plan_resume`
-/// below — their only production reader — replays them from the snapshot or
-/// not at all. That is why the array lives here rather than beside
+/// below replays only recovery facts. `human_turn_id` belongs exclusively
+/// to the original seed and must never be inherited by a resume.
+/// That is why the array lives here rather than beside
 /// [`crate::gateway::session_snapshot::RUN_ENVELOPE_KNOB_KEYS`]:
 /// `session_snapshot.rs` is the knob decoder, and `btw` must never appear in
 /// it in any spelling (`btw::guard_tests::btw_is_not_filed_with_the_five_session_knobs`
@@ -684,10 +685,11 @@ enum ReplayRunContext<'a> {
 /// struct, so `session` keeps depending on nothing in `gateway`. The census
 /// `session::events::tests::the_envelope_carries_exactly_the_published_knob_keys`
 /// asserts the envelope's key set == KNOB ∪ FACT.
-pub const RUN_ENVELOPE_FACT_KEYS: [&str; 3] = [
+pub const RUN_ENVELOPE_FACT_KEYS: [&str; 4] = [
     "allowed_tools",
     crate::gateway::btw::BTW_METADATA_KEY,
     "mode_route_reason",
+    "human_turn_id",
 ];
 
 /// Derive the plan above.
@@ -3447,6 +3449,7 @@ mod tests {
             exec_tier: exec_tier.map(str::to_string),
             session_mode: Some("code".to_string()),
             mode_route_reason: None,
+            human_turn_id: None,
             think_level: Some("high".to_string()),
             memory_mode: Some("off".to_string()),
             model: model.map(str::to_string),
