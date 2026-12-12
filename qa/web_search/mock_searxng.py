@@ -35,6 +35,7 @@ Usage:  mock_searxng.py PORT LOG_PATH [--empty] [--shared] [--fail]
            which is exactly what two real backends do to one link.
 """
 import json
+import os
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
@@ -114,4 +115,4 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     open(LOG, "w", encoding="utf-8").close()
     print(f"mock searxng on {PORT} -> {LOG} (empty={EMPTY} fail={FAIL})", flush=True)
-    ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
+    ThreadingHTTPServer((os.environ["QA_SEARX_HOST"], PORT), Handler).serve_forever()

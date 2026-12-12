@@ -45,6 +45,7 @@ impl ScopedToolService {
         Self {
             canonical_registry: inner.canonical_registry(),
             capability_policy: inner.canonical_facade().map(|facade| facade.policy()),
+            resource_visibility: Default::default(),
             canonical_facade: inner.canonical_facade(),
             live_builtin_allowlist: &[],
             code_mode_service: std::sync::Weak::new(),
@@ -76,6 +77,17 @@ impl ScopedToolService {
             exec_tier: None,
             unattended: false,
         }
+    }
+
+    /// Restrict Resources used by authorized tools in this request. The
+    /// constructing Core caller supplies this scope before any tool input.
+    #[must_use]
+    pub fn with_resource_visibility(
+        mut self,
+        visibility: crate::capability::ownership::VisibilityScope,
+    ) -> Self {
+        self.resource_visibility = visibility;
+        self
     }
 
     pub(crate) fn with_desktop_invocation(

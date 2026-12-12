@@ -41,9 +41,39 @@ MOCK_PORT="${MOCK_PORT:-18822}"
 SEARX_A_PORT="${SEARX_A_PORT:-18823}"
 SEARX_B_PORT="${SEARX_B_PORT:-18824}"
 
+# Search request validation refuses loopback even with private networks allowed.
+# Select the local source address without sending any packets. The address must
+# be in RFC 1918 space so the fixture keeps the production validation enabled.
+QA_SEARX_HOST=$(python3 - "${QA_SEARX_HOST:-}" <<'PY'
+import ipaddress
+import socket
+import sys
+
+host = sys.argv[1]
+if not host:
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        try:
+            sock.connect(("192.0.2.1", 9))
+            host = sock.getsockname()[0]
+        except OSError as error:
+            sys.exit(f"Set QA_SEARX_HOST to a local RFC 1918 address: {error}")
+try:
+    address = ipaddress.ip_address(host)
+except ValueError as error:
+    sys.exit(f"Set QA_SEARX_HOST to a local RFC 1918 IPv4 address: {error}")
+private_networks = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
+if not any(address in ipaddress.ip_network(net) for net in private_networks):
+    sys.exit(f"Set QA_SEARX_HOST to a local RFC 1918 IPv4 address (got {host!r})")
+print(address)
+PY
+) || exit 1
+export QA_SEARX_HOST
+export NO_PROXY="${NO_PROXY:+$NO_PROXY,}$QA_SEARX_HOST,127.0.0.1"
+export no_proxy="${no_proxy:+$no_proxy,}$QA_SEARX_HOST,127.0.0.1"
+
 case "$PHASE" in
-  reach|order|degrade|empty|fanout|demote) ;;
-  *) echo "unknown phase: $PHASE (reach|order|degrade|empty|fanout|demote)" >&2; exit 64 ;;
+  reach|order|degrade|empty|fanout|demote|catalogue) ;;
+  *) echo "unknown phase: $PHASE (reach|order|degrade|empty|fanout|demote|catalogue)" >&2; exit 64 ;;
 esac
 
 # Build BEFORE HOME is redirected: cargo's registry, git cache and rustup
@@ -108,7 +138,7 @@ python3 "$BUSY/patch_config.py" "$CONFIG" \
   --gateway-port "$GATEWAY_PORT" --mock-port "$MOCK_PORT" --max-pending-steering 8 || exit 1
 
 case "$PHASE" in
-  reach|degrade)
+  reach|degrade|catalogue)
     python3 "$HERE/patch_search.py" "$CONFIG" \
       --searxng "searxng=$SEARX_A_PORT" --default searxng || exit 1
     ;;
@@ -149,6 +179,16 @@ case "$PHASE" in
       --default alpha || exit 1
     ;;
 esac
+
+if [ "$PHASE" = "catalogue" ]; then
+  for channel in qa-alpha qa-beta; do
+    printf '\n[channels.%s]\ntype = "webhook"\nenabled = false\n' "$channel" >> "$CONFIG"
+  done
+  "$BIN" start >"$QA_ROOT/server.log" 2>&1 &
+  SERVER_PID=$!
+  python3 "$HERE/drive_catalogue.py" "$GATEWAY_PORT" "$SEARX_A_PORT"
+  exit $?
+fi
 
 say "write the turn's tool plan"
 python3 - "$QA_ROOT/spec.json" "$PHASE" <<'PY'
@@ -202,6 +242,25 @@ if [ "$PHASE" = "empty" ] || [ "$PHASE" = "fanout" ] || [ "$PHASE" = "demote" ];
     >"$QA_ROOT/searxng-b.out" 2>&1 &
   SEARX_B_PID=$!
 fi
+
+# Wait for the listener without adding a synthetic search to the request log.
+python3 - "$QA_SEARX_HOST" "$SEARX_A_PORT" "${SEARX_B_PID:+$SEARX_B_PORT}" <<'PY' || exit 1
+import socket
+import sys
+import time
+
+host, *ports = sys.argv[1:]
+for port in filter(None, ports):
+    deadline = time.monotonic() + 10
+    while True:
+        try:
+            with socket.create_connection((host, int(port)), timeout=1):
+                break
+        except OSError as error:
+            if time.monotonic() >= deadline:
+                sys.exit(f"SearXNG fixture {host}:{port} failed to start: {error}")
+            time.sleep(0.1)
+PY
 
 say "start mock provider"
 # `tool-chain`, not `quick`: a run opens with a strategy-planner call that
