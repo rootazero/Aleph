@@ -3,10 +3,10 @@
 use std::collections::{HashMap, VecDeque};
 
 use super::{CreateSnapshotOutput, RestoreDiff, SqliteSnapshotStore, TeamSnapshotPayload};
+use crate::error::{AlephError, Result};
 use crate::tasks::coordination::{
     CoordTask, CoordTaskFilter, CoordTaskStatus, CoordTaskStore, NewCoordTask,
 };
-use crate::error::{AlephError, Result};
 use crate::teams::types::{NewTeam, NewTeamMember, TeamMember};
 use crate::teams::TeamStore;
 
@@ -408,6 +408,7 @@ mod tests {
             completed_at: None,
             locked_by: None,
             locked_at: None,
+            claim_id: None,
         }
     }
 

@@ -242,6 +242,56 @@ pub struct CoordTask {
     pub completed_at: Option<u64>,
     pub locked_by: Option<String>,
     pub locked_at: Option<u64>,
+    #[serde(skip)]
+    pub(crate) claim_id: Option<ClaimId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ClaimId(String);
+
+impl ClaimId {
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ClaimedTask {
+    task: CoordTask,
+    claim: ClaimId,
+}
+
+impl ClaimedTask {
+    pub(crate) fn claim_id(&self) -> &ClaimId {
+        &self.claim
+    }
+}
+
+impl std::ops::Deref for ClaimedTask {
+    type Target = CoordTask;
+
+    fn deref(&self) -> &CoordTask {
+        &self.task
+    }
+}
+
+pub struct ScheduledRunOutcome {
+    pub(crate) status: TaskRunStatus,
+    pub(crate) summary: Option<String>,
+    pub(crate) error: Option<String>,
+    pub(crate) update: CoordTaskUpdate,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum SettlementDisposition {
+    Applied,
+    Stale,
+}
+
+/// All dispatcher steps of one Workflow run, read from one database snapshot.
+#[derive(Debug)]
+pub struct WorkflowSettlementSnapshot {
+    pub tasks: Vec<CoordTask>,
 }
 
 // ---------------------------------------------------------------------------
@@ -720,6 +770,52 @@ pub enum ScheduledClaim {
     Clarification,
 }
 
+#[derive(Debug, Clone)]
+pub struct ReviewTarget {
+    task: CoordTask,
+    run_id: String,
+}
+
+pub enum TaskReviewVerdict {
+    Approve,
+    Fail { replacement_result: Option<String> },
+    Requeue,
+}
+
+pub struct TaskReviewDecision {
+    pub(crate) verdict: TaskReviewVerdict,
+    pub(crate) reviewer_kind: ReviewerKind,
+    pub(crate) reviewer_id: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ReviewDisposition {
+    Applied,
+    Stale,
+    Unavailable,
+}
+
+impl ReviewDisposition {
+    pub(crate) fn require_applied(self) -> crate::error::Result<()> {
+        match self {
+            Self::Applied => Ok(()),
+            Self::Stale => Err(crate::error::AlephError::invalid_input(
+                "review conflict: the task attempt changed",
+            )),
+            Self::Unavailable => Err(crate::error::AlephError::invalid_input(
+                "no finished run to review",
+            )),
+        }
+    }
+}
+
+pub(crate) fn verdict_admissible(status: CoordTaskStatus) -> bool {
+    matches!(
+        status,
+        CoordTaskStatus::WaitingReview | CoordTaskStatus::InProgress
+    )
+}
+
 /// Async persistence interface for coordination tasks.
 #[async_trait]
 pub trait CoordTaskStore: Send + Sync {
@@ -792,9 +888,50 @@ pub trait CoordTaskStore: Send + Sync {
         &self,
         selected: &CoordTask,
         claim: ScheduledClaim,
-    ) -> crate::error::Result<Option<CoordTask>>;
+    ) -> crate::error::Result<Option<ClaimedTask>>;
+
+    async fn settle_scheduled_run(
+        &self,
+        claim: &ClaimedTask,
+        outcome: ScheduledRunOutcome,
+    ) -> crate::error::Result<SettlementDisposition>;
+
+    async fn read_review_target(
+        &self,
+        observed: &CoordTask,
+    ) -> crate::error::Result<Option<ReviewTarget>>;
+
+    async fn review_task_attempt(
+        &self,
+        target: ReviewTarget,
+        decision: TaskReviewDecision,
+    ) -> crate::error::Result<ReviewDisposition>;
+
+    async fn submit_review(
+        &self,
+        observed: &CoordTask,
+        decision: TaskReviewDecision,
+    ) -> crate::error::Result<ReviewDisposition> {
+        match self.read_review_target(observed).await? {
+            Some(target) => self.review_task_attempt(target, decision).await,
+            None => Ok(ReviewDisposition::Unavailable),
+        }
+    }
 
     async fn list_tasks(&self, filter: CoordTaskFilter) -> crate::error::Result<Vec<CoordTask>>;
+
+    /// Page settlement run IDs in ascending order after an exclusive cursor.
+    async fn list_workflow_settlement_run_ids(
+        &self,
+        after: Option<&str>,
+        limit: std::num::NonZeroUsize,
+    ) -> crate::error::Result<Vec<String>>;
+
+    /// Read all dispatcher steps belonging to a run, including notification metadata.
+    async fn load_workflow_settlement_run(
+        &self,
+        run_id: &str,
+    ) -> crate::error::Result<Option<WorkflowSettlementSnapshot>>;
 
     /// Read the team task board and its revision from one database snapshot.
     async fn read_task_observation(
@@ -867,9 +1004,11 @@ pub trait CoordTaskStore: Send + Sync {
     // audit trail — an approval returns `Ok(())` and is recorded nowhere.
 
     /// Record the start of a new execution attempt. Returns the assigned run id.
+    #[cfg(test)]
     async fn start_task_run(&self, task_id: &str, agent_id: &str) -> crate::error::Result<String>;
 
     /// Finish a run started via `start_task_run`. No-op when `run_id` is empty.
+    #[cfg(test)]
     async fn finish_task_run(
         &self,
         run_id: &str,
@@ -881,19 +1020,19 @@ pub trait CoordTaskStore: Send + Sync {
     /// List all runs for a task, oldest first.
     async fn list_task_runs(&self, task_id: &str) -> crate::error::Result<Vec<CoordTaskRun>>;
 
-    /// Close `running` run rows whose task is NOT in `live_task_ids` as
-    /// [`TaskRunStatus::Abandoned`]. Keyed on the runs table (not task
-    /// status) so cancel-then-crash orphans — terminal tasks with a stuck
-    /// `running` row that no status-keyed janitor can see — also close.
-    ///
-    /// Correctness contract: the dispatcher is the sole producer of run
-    /// rows, and every live row's task id is in the dispatcher's in-process
-    /// running set for the row's whole lifetime (insert before spawn,
-    /// removal after finish). A future producer outside the dispatcher must
-    /// register its live task ids here or its rows will be swept.
+    /// List recent runs before the supplied attempt, oldest first.
+    async fn list_prior_task_runs(
+        &self,
+        attempt: &CoordTask,
+    ) -> crate::error::Result<Vec<CoordTaskRun>>;
+
+    /// Close `running` rows absent from `live_run_ids` as [`TaskRunStatus::Abandoned`].
+    /// The dispatcher registers each claim before spawning its worker and removes
+    /// it after settlement. The runs table also exposes orphaned attempts on
+    /// tasks that are already terminal.
     ///
     /// Returns the number of rows closed.
-    async fn abandon_orphaned_runs(&self, live_task_ids: &[String]) -> crate::error::Result<usize>;
+    async fn abandon_orphaned_runs(&self, live_run_ids: &[String]) -> crate::error::Result<usize>;
 
     /// Write what a crash-interrupted attempt managed to produce onto its own
     /// run row.
@@ -913,19 +1052,9 @@ pub trait CoordTaskStore: Send + Sync {
     /// attempt was waiting for one"), not a failure.
     async fn stamp_abandoned_run_summary(
         &self,
-        task_id: &str,
+        task: &CoordTask,
         summary: &str,
     ) -> crate::error::Result<bool>;
-
-    /// Record a step-level review verdict against the most recent
-    /// completed run of `task_id`. Phase C (workflow parity).
-    async fn record_run_review(
-        &self,
-        task_id: &str,
-        verdict: ReviewVerdict,
-        reviewer_kind: ReviewerKind,
-        reviewer_id: Option<&str>,
-    ) -> crate::error::Result<()>;
 
     // --- Comments ---
     // Free-text handoff notes attached to a task. Stored permanently (no

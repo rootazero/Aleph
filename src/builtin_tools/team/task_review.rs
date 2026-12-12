@@ -13,13 +13,13 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tracing::{debug, warn};
 
-use crate::tasks::coordination::acceptance::require_grounding;
-use crate::tasks::coordination::{
-    CoordTaskStatus, CoordTaskStore, CoordTaskUpdate, ReviewVerdict, ReviewerKind,
-};
 use crate::builtin_tools::acting_agent::acting_agent_id;
 use crate::error::{AlephError, Result};
 use crate::sync_primitives::Arc;
+use crate::tasks::coordination::acceptance::require_grounding;
+use crate::tasks::coordination::{
+    CoordTaskStatus, CoordTaskStore, ReviewerKind, TaskReviewDecision, TaskReviewVerdict,
+};
 use crate::teams::TeamStore;
 use crate::tools::AlephTool;
 
@@ -288,35 +288,20 @@ impl AlephTool for TaskReviewTool {
         debug!(task_id = %args.task_id, ?status, "task_review verdict");
 
         let verdict = match args.decision {
-            ReviewDecision::Approve => ReviewVerdict::Approved,
-            ReviewDecision::Reject => ReviewVerdict::Rejected,
+            ReviewDecision::Approve => TaskReviewVerdict::Approve,
+            ReviewDecision::Reject => TaskReviewVerdict::Requeue,
         };
-        let _ = self
-            .coord_store
-            .record_run_review(
-                &args.task_id,
-                verdict,
-                ReviewerKind::LeadAgent,
-                Some(&self.actor()),
-            )
-            .await;
-        // The verdict changes the task's STATUS, never its result. `result` is
-        // the state this node put on its outgoing edges — `build_handoff_context`
-        // renders it verbatim into every dependent's prompt — so writing the
-        // reviewer's feedback there deletes the deliverable and hands the next
-        // node "good, ship it" where the analysis used to be. The feedback has
-        // its own durable channel (the comment thread below, surfaced to the
-        // owner by `build_notes_section`), which is also where a rejecting
-        // reviewer's notes belong: the redoing member reads Notes, not result.
         self.coord_store
-            .update_task(
-                &args.task_id,
-                CoordTaskUpdate {
-                    status: Some(status),
-                    ..Default::default()
+            .submit_review(
+                &task,
+                TaskReviewDecision {
+                    verdict,
+                    reviewer_kind: ReviewerKind::LeadAgent,
+                    reviewer_id: Some(self.actor()),
                 },
             )
-            .await?;
+            .await?
+            .require_applied()?;
         if let Some(fb) = args.feedback.as_deref().filter(|f| !f.trim().is_empty()) {
             let _ = self
                 .coord_store

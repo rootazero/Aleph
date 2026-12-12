@@ -18,13 +18,14 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tracing::debug;
 
-use crate::tasks::coordination::acceptance::read_acceptance_criteria;
-use crate::tasks::coordination::{
-    CoordTaskStatus, CoordTaskStore, CoordTaskUpdate, ReviewVerdict, ReviewerKind,
-};
 use crate::builtin_tools::acting_agent::acting_agent_id;
 use crate::error::{AlephError, Result};
 use crate::sync_primitives::Arc;
+use crate::tasks::coordination::acceptance::read_acceptance_criteria;
+use crate::tasks::coordination::{
+    verdict_admissible, CoordTaskStatus, CoordTaskStore, CoordTaskUpdate, ReviewerKind,
+    TaskReviewDecision, TaskReviewVerdict,
+};
 use crate::tools::AlephTool;
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
@@ -78,28 +79,6 @@ pub struct WorkflowStepReviewOutput {
     /// needs its own `retry`. Empty (and off the wire) otherwise.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub now_stale: Vec<String>,
-}
-
-/// What a verdict may be pronounced on.
-///
-/// A verdict judges *a run that happened*: `WaitingReview` is the parked-for-
-/// review state the dispatcher creates, and `InProgress` is admitted because a
-/// leader may accept a still-streaming run (the long-standing documented
-/// contract on both this tool and the `teams.step.approve` RPC).
-///
-/// Everything else is rejected rather than blind-written. Approving a `Pending`
-/// or `Blocked` step — one that never ran — used to succeed: the task jumped to
-/// `Completed` with no result, dependents unblocked, `build_handoff_context`
-/// rendered an empty dependency section, and the settle sweep reported the run
-/// `✅ finished`. One mistyped id produced a green run with an empty
-/// deliverable. Its sibling face `team_task_control` validates every arm; this
-/// one validated none.
-#[must_use]
-pub fn verdict_admissible(status: CoordTaskStatus) -> bool {
-    matches!(
-        status,
-        CoordTaskStatus::WaitingReview | CoordTaskStatus::InProgress
-    )
 }
 
 /// Subjects of already-settled steps downstream of `task_id`, breadth-first.
@@ -290,10 +269,10 @@ impl AlephTool for WorkflowStepReviewTool {
                 )));
             }
         }
-        let criteria = task_snapshot
+        let snapshot = task_snapshot
             .as_ref()
-            .map(|t| read_acceptance_criteria(&t.metadata))
-            .unwrap_or_default();
+            .ok_or_else(|| AlephError::invalid_input("task not found"))?;
+        let criteria = read_acceptance_criteria(&snapshot.metadata);
 
         // Validate the transition before writing anything (the discipline
         // `team_task_control` already applies to all five of its arms).
@@ -379,22 +358,16 @@ impl AlephTool for WorkflowStepReviewTool {
                     });
                 }
                 self.coord_store
-                    .record_run_review(
-                        &task_id,
-                        ReviewVerdict::Approved,
-                        ReviewerKind::LeadAgent,
-                        Some(&self.actor()),
-                    )
-                    .await?;
-                self.coord_store
-                    .update_task(
-                        &task_id,
-                        CoordTaskUpdate {
-                            status: Some(CoordTaskStatus::Completed),
-                            ..Default::default()
+                    .submit_review(
+                        snapshot,
+                        TaskReviewDecision {
+                            verdict: TaskReviewVerdict::Approve,
+                            reviewer_kind: ReviewerKind::LeadAgent,
+                            reviewer_id: Some(self.actor()),
                         },
                     )
-                    .await?;
+                    .await?
+                    .require_applied()?;
                 if let Some(c) = comment.as_deref().filter(|c| !c.trim().is_empty()) {
                     let _ = self
                         .coord_store
@@ -417,23 +390,18 @@ impl AlephTool for WorkflowStepReviewTool {
             WorkflowStepReviewArgs::Reject { task_id, comment } => {
                 debug!(task_id = %task_id, "workflow_step_review: reject");
                 self.coord_store
-                    .record_run_review(
-                        &task_id,
-                        ReviewVerdict::Rejected,
-                        ReviewerKind::LeadAgent,
-                        Some(&self.actor()),
-                    )
-                    .await?;
-                self.coord_store
-                    .update_task(
-                        &task_id,
-                        CoordTaskUpdate {
-                            status: Some(CoordTaskStatus::Failed),
-                            result: comment.clone(),
-                            ..Default::default()
+                    .submit_review(
+                        snapshot,
+                        TaskReviewDecision {
+                            verdict: TaskReviewVerdict::Fail {
+                                replacement_result: comment.clone(),
+                            },
+                            reviewer_kind: ReviewerKind::LeadAgent,
+                            reviewer_id: Some(self.actor()),
                         },
                     )
-                    .await?;
+                    .await?
+                    .require_applied()?;
                 if let Some(c) = comment.as_deref().filter(|c| !c.trim().is_empty()) {
                     let _ = self
                         .coord_store

@@ -188,6 +188,7 @@ pub(super) fn migrate(conn: &Connection) -> crate::error::Result<()> {
     // next boot self-heal whatever the previous one left behind.
     add_column_if_missing(conn, "coord_tasks", "locked_by", "TEXT")?;
     add_column_if_missing(conn, "coord_tasks", "locked_at", "INTEGER")?;
+    add_column_if_missing(conn, "coord_tasks", "claim_id", "TEXT")?;
 
     // --- Per-attempt run history (additive) ---
     // Captures each dispatcher claim so the panel drawer can show what
@@ -300,7 +301,7 @@ pub(super) fn migrate(conn: &Connection) -> crate::error::Result<()> {
     // could not be told from the age of a fresh one.
     add_column_if_missing(conn, "coord_task_journals", "updated_at", "INTEGER")?;
 
-    Ok(())
+    super::workflow_settlement::migrate(conn)
 }
 
 /// Idempotently add a column to an existing table.

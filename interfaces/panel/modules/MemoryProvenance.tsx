@@ -1,5 +1,5 @@
 import { cleanup, signal, Text, View } from "nsh";
-import type { PanelSdk } from "../shell/sdk";
+import { RpcError, type PanelSdk } from "../shell/sdk";
 import { PanelAction, PanelStatus } from "../ui";
 
 type TraceKind = "note" | "raw";
@@ -15,7 +15,19 @@ type Trace = {
 
 const sourceStatus = { available: "Available", unavailable: "Unavailable", not_visited: "Not checked within the trace limit" };
 
-export function MemoryProvenance(props: { sdk: PanelSdk; agentId: string; target: string; kind: TraceKind }) {
+export function isMemoryReadRefused(error: unknown, nodeId?: string): boolean {
+  return error instanceof RpcError && (error.code === -32000 || error.code === -32008 ||
+    // Core intentionally gives missing and invisible notes the same response.
+    (nodeId !== undefined && error.code === -32602 && error.message === `Note not found: ${nodeId}`));
+}
+
+export function MemoryProvenance(props: {
+  sdk: PanelSdk;
+  agentId: string;
+  target: string;
+  kind: TraceKind;
+  onReadRefused?: () => void;
+}) {
   const noun = () => props.kind === "note" ? "sources" : "provenance";
   const open = signal(false);
   const busy = signal(false);
@@ -41,8 +53,10 @@ export function MemoryProvenance(props: { sdk: PanelSdk; agentId: string; target
         throw new Error("Invalid memory trace.");
       }
       trace.set(result);
-    } catch {
-      if (current()) failed.set(true);
+    } catch (error) {
+      if (!current()) return;
+      failed.set(true);
+      if (isMemoryReadRefused(error)) props.onReadRefused?.();
     } finally {
       if (current()) busy.set(false);
     }

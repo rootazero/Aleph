@@ -9,10 +9,10 @@ import { WorkbenchIcon } from "../shell/WorkbenchIcon";
 import { ListFilter, type FilterFocusRegistration } from "../shell/ListFilter";
 import { MemoryDiagnostics } from "../shell/MemoryDiagnostics";
 import { newIdempotencyKey } from "./chatIdempotency";
-import { MemoryToolbar, MemoryVault, type createMemoryBatchScopes } from "./MemoryVault";
+import { MemoryToolbar, MemoryVault, type createMemoryBatchScopes, type VaultReturnContext } from "./MemoryVault";
 import { NebulaCanvas } from "./NebulaCanvas";
 import { CuratedMemory } from "./CuratedMemory";
-import { MemoryProvenance } from "./MemoryProvenance";
+import { isMemoryReadRefused, MemoryProvenance } from "./MemoryProvenance";
 import { MemoryWriteLedger } from "./MemoryWriteLedger";
 import type { Scene } from "./nebulaViewport";
 
@@ -60,6 +60,7 @@ function errorMessage(error: unknown): string {
 }
 
 type MemoryView = "galaxy" | "vault";
+type VaultNavigation = { phase: "detail" | "neighborhood" | "returning"; context: VaultReturnContext };
 type Agent = { id: string; name: string | null; emoji?: string | null; is_default?: boolean };
 
 export function MemoryNebula(props: {
@@ -79,6 +80,11 @@ export function MemoryNebula(props: {
   const vault = () => view() === "vault";
   const raw = signal(false);
   const appliedQuery = signal<{ term: string; generation: number } | null>(null);
+  const vaultNavigation = signal<VaultNavigation | null>(null);
+  const returningVault = () => {
+    const navigation = vaultNavigation();
+    return navigation?.phase === "returning" ? navigation.context : undefined;
+  };
   const agents = signal<Agent[]>([]);
   const choosingAgent = signal(false);
   const agentError = signal(false);
@@ -89,12 +95,32 @@ export function MemoryNebula(props: {
   const memoryOverlay = signal<"curated" | "ledger" | "diagnostics" | null>(null);
   const label = (zh: string, en: string) => props.chinese() ? zh : en;
 
-  function showView(next: MemoryView) {
+  function showView(next: MemoryView, navigation: VaultNavigation | null = null) {
     resetSearch();
-    appliedQuery.set(null);
-    query.set("");
+    vaultNavigation.set(navigation);
+    const term = navigation?.phase === "returning" ? navigation.context.term : "";
+    appliedQuery.set(term ? { term, generation: searchRequest } : null);
+    query.set(term);
     raw.set(false);
     view.set(next);
+  }
+
+  function showNeighborhood(target: NoteAddress) {
+    const origin = vaultNavigation();
+    const context = origin?.phase === "neighborhood" ||
+      (origin?.phase === "detail" && addressKey(origin.context.address) === addressKey(target))
+      ? origin.context : null;
+    const hideDetail = !roomForOverlay();
+    showView("galaxy", context && { phase: "neighborhood", context });
+    if (hideDetail) clearSelection();
+    void loadGraph(target, true);
+  }
+
+  function returnToVault() {
+    const origin = vaultNavigation();
+    if (origin?.phase !== "neighborhood" || origin.context.agentId !== partition() || !current() || draft() || saving()) return;
+    clearSelection();
+    showView("vault", { phase: "returning", context: origin.context });
   }
 
   function changeView(next: MemoryView) {
@@ -108,6 +134,7 @@ export function MemoryNebula(props: {
     choosingAgent.set(false);
     if (partition() === id || draft() || saving()) return;
     memoryOverlay.set(null);
+    vaultNavigation.set(null);
     graphNotesOpen.set(false);
     recentNotes.set([]);
     clearSelection();
@@ -149,7 +176,12 @@ export function MemoryNebula(props: {
   let disposed = false;
   cleanup(() => { disposed = true; });
   const connected = () => props.sdk.connection().state === "connected";
-  effect(() => { if (!connected()) memoryOverlay.set(null); });
+  effect(() => {
+    if (!connected()) {
+      memoryOverlay.set(null);
+      vaultNavigation.set(null);
+    }
+  });
   const current = () => !disposed && props.sdk.active() && connected();
   async function discoverAgents() {
     agentError.set(false);
@@ -215,7 +247,14 @@ export function MemoryNebula(props: {
         if (position !== undefined) focusIndex(position);
       }
     } catch (error) {
-      if (isCurrent()) graphLoad.set({ status: "failed", target, message: errorMessage(error) });
+      if (!isCurrent()) return;
+      if (vaultNavigation()?.phase === "neighborhood" && isMemoryReadRefused(error, target?.node_id)) {
+        vaultNavigation.set(null);
+        graph.set(null);
+        if (target) recentNotes.update((notes) => notes.filter(({ address }) => addressKey(address) !== addressKey(target)));
+        if (!draft() && !saving()) clearSelection();
+      }
+      graphLoad.set({ status: "failed", target, message: errorMessage(error) });
     } finally {
       if (isCurrent()) graphLoad.set(null);
     }
@@ -258,6 +297,8 @@ export function MemoryNebula(props: {
 
   async function select(target: NoteAddress, name: string) {
     if (!current()) return;
+    const navigation = vaultNavigation();
+    if (navigation?.phase === "detail" && addressKey(navigation.context.address) !== addressKey(target)) vaultNavigation.set(null);
     // The selection owns both the in-flight neighborhood and its retry.
     const pending = graphLoad()?.target;
     if (pending && addressKey(pending) !== addressKey(target)) graphLoad.set(null);
@@ -279,7 +320,12 @@ export function MemoryNebula(props: {
       recentNotes.update((entries) => [opened, ...entries.filter((entry) => addressKey(entry.address) !== addressKey(target))].slice(0, 5));
       detail.set(response);
     } catch (error) {
-      if (current() && request === detailRequest) detailError.set(errorMessage(error));
+      if (!current() || request !== detailRequest) return;
+      if (isMemoryReadRefused(error, target.node_id)) {
+        vaultNavigation.set(null);
+        recentNotes.update((notes) => notes.filter(({ address }) => addressKey(address) !== addressKey(target)));
+      }
+      detailError.set(errorMessage(error));
     }
   }
 
@@ -395,6 +441,7 @@ export function MemoryNebula(props: {
   }
 
   function clearSelection() {
+    if (vaultNavigation()?.phase === "detail") vaultNavigation.set(null);
     detailRequest += 1;
     if (graphLoad()?.target) graphLoad.set(null);
     focusRequest.set(null);
@@ -494,6 +541,7 @@ export function MemoryNebula(props: {
   const galaxyWidth = signal<number | null>(null);
   const roomForOverlay = () => !compact() && (galaxyWidth() ?? Infinity) >= 400;
   const detailOnly = () => selected() !== null && (compact() || (!vault() && !roomForOverlay()));
+  const returnFromDetail = () => detailOnly() && vaultNavigation()?.phase === "neighborhood";
   const galaxyOverlay = () => !vault() && roomForOverlay();
   const hasStars = () => graph()?.scene.points.some((point) => point !== null) ?? false;
   const showRecent = () => !vault() && connected() && !selected() && (recentNotes().length > 0 || hasStars()) &&
@@ -618,8 +666,15 @@ export function MemoryNebula(props: {
               <View class="flex-row flex-wrap items-center gap-1 rounded-(--radius) bg-background">
                 <PanelAction tone="quiet" onPress={() => void loadGraph(graph()?.focus)} disabled={!partition() || !connected() || graphLoading()}
                   label={label("刷新星图", "Refresh graph")} />
+                <If when={vaultNavigation()?.phase === "neighborhood"}>
+                  <PanelAction tone="quiet" onPress={returnToVault} disabled={!connected() || saving() || !!draft()}
+                    label={label("返回笔记", "Back to notes")} />
+                </If>
                 <If when={graph()?.focus}>
-                  <PanelAction tone="quiet" onPress={() => void loadGraph()} disabled={!connected() || graphLoading()}
+                  <PanelAction tone="quiet" onPress={() => {
+                    vaultNavigation.set(null);
+                    void loadGraph();
+                  }} disabled={!connected() || graphLoading()}
                     label={label("返回概览", "Back to overview")} />
                 </If>
               </View>
@@ -676,15 +731,25 @@ export function MemoryNebula(props: {
           <View class={detailOnly() ? "hidden" : "flex-1 min-h-0 min-w-0"}>
             <MemoryVault sdk={props.sdk} chinese={props.chinese} refreshGeneration={vaultRevision} editing={() => !!draft()} batchScope={props.batchScope}
               agentId={partition} appliedQuery={appliedQuery} raw={raw} compact={compact}
+              returnContext={returningVault()}
+              onReadRefused={() => {
+                vaultNavigation.set(null);
+                if (!draft() && !saving()) clearSelection();
+              }}
               canDeleteNote={props.canMutate} canDeleteRaw={props.canDeleteRaw} onDeleteSettled={refreshBatch}
               onChangeCollection={(next) => {
+                vaultNavigation.set(null);
                 clearSelection();
                 resetSearch();
                 appliedQuery.set(null);
                 query.set("");
                 raw.set(next);
               }}
-              onSelect={(target, name) => navigateNote(target, name)} />
+              onSelect={(origin, name) => {
+                if (draft() || saving() || !current()) return;
+                vaultNavigation.set({ phase: "detail", context: origin });
+                navigateNote(origin.address, name);
+              }} />
           </View>
         </If>
         <If when={showRecent()}>
@@ -709,8 +774,12 @@ export function MemoryNebula(props: {
               class={galaxyOverlay() ? `absolute bottom-2 right-2 z-10 h-96 max-h-[65%] w-72 max-w-[60%] ${panelCard("floating")}` : "flex-1"}>
               <Scroll scrollbar class="flex-1 min-h-0" contentClass="gap-2 p-3">
                 <View class="flex-row flex-wrap items-center gap-2">
+                  <If when={returnFromDetail()}>
+                    <PanelAction tone="quiet" onPress={returnToVault} disabled={!connected() || saving() || !!draft()}
+                      label={label("返回笔记", "Back to notes")} />
+                  </If>
                   <PanelAction tone="quiet" onPress={clearSelection} disabled={saving() || !!draft()}
-                    label={detailOnly() ? label("返回笔记", "Back to notes") : label("关闭详情", "Close note")} />
+                    label={detailOnly() && !returnFromDetail() ? label("返回笔记", "Back to notes") : label("关闭详情", "Close note")} />
                   <Text class="flex-1 text-base font-medium text-foreground">{note().name}</Text>
                   <If when={!vault() && selectedIndex() >= 0}>
                     <PanelAction onPress={centerSelected} disabled={!connected() || graphLoading() || !!draft()} label="Center note" />
@@ -720,13 +789,7 @@ export function MemoryNebula(props: {
                       label={label("在列表中查看", "View in list")} />
                   </If>
                   <If when={vault() || graph()?.focus?.agent_id !== note().address.agent_id || graph()?.focus?.node_id !== note().address.node_id}>
-                    <PanelAction onPress={() => {
-                      const target = note().address;
-                      const hideDetail = detailOnly();
-                      showView("galaxy");
-                      if (hideDetail) clearSelection();
-                      void loadGraph(target, true);
-                    }} disabled={!connected() || graphLoading() || !!draft()} label="Show neighborhood" />
+                    <PanelAction onPress={() => showNeighborhood(note().address)} disabled={!connected() || graphLoading() || !!draft()} label="Show neighborhood" />
                   </If>
                 </View>
                 <If when={!vault() && selectedIndex() < 0}>
@@ -803,7 +866,8 @@ export function MemoryNebula(props: {
                     </Button> : null} />
                   <If when={wikiStatus()}>{(message) => <PanelStatus message={message()} />}</If>
                   <Each of={[note().address]} key={addressKey}>
-                    {(target) => <MemoryProvenance sdk={props.sdk} kind="note" agentId={target().agent_id} target={target().node_id} />}
+                    {(target) => <MemoryProvenance sdk={props.sdk} kind="note" agentId={target().agent_id} target={target().node_id}
+                      onReadRefused={() => vaultNavigation.set(null)} />}
                   </Each>
                   <If when={relations().length === 0}><PanelStatus message="No links" /></If>
                   <Each of={relations()}>
