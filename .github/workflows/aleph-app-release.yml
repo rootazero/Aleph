@@ -44,6 +44,7 @@ jobs:
           export PATH="$HOME/.nsh/bin:$PATH"
           read -r _ nsh_version _ <<< "$(nsh --version)"
           test "$nsh_version" = "${NSH_VERSION#v}"
+          python3 -m unittest discover -s scripts/tests -p test_nsh_package.py -k ReleaseManifestSelection
           bindgen_version=$(awk '$0 == "name = \"wasm-bindgen\"" { getline; split($0, field, "\""); print field[2]; exit }' Cargo.lock)
           cargo install --locked wasm-bindgen-cli --version "${bindgen_version:?}"
           scripts/nsh_web_package.sh
@@ -499,6 +500,8 @@ jobs:
           done
           if [ -n "$NSH_UPDATE_SECRET_KEY" ]; then
             scripts/nsh_update_manifest.sh --out artifacts "${archives[@]}"
+            test -s artifacts/aleph-update.json
+            test -s artifacts/latest.json.sig
           elif [ "$SIGN_CANDIDATE" = true ]; then
             echo 'Signing was requested but NSH_UPDATE_SECRET_KEY is unavailable.' >&2
             exit 1
