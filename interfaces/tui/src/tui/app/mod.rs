@@ -2245,6 +2245,7 @@ impl AppState {
         self.confirm_session_mode(&snapshot);
         if let Some(current) = self.session_snapshot.as_mut() {
             current.mode = snapshot.mode;
+            current.default_mode = snapshot.default_mode;
             current.fixed_mode = snapshot.fixed_mode;
             current.mode_route = snapshot.mode_route;
             current.exec_tier = snapshot.exec_tier;
@@ -2280,6 +2281,9 @@ impl AppState {
     }
 
     fn confirm_session_mode(&mut self, snapshot: &SessionSnapshot) {
+        if snapshot.default_mode.is_some() {
+            self.default_mode.clone_from(&snapshot.default_mode);
+        }
         self.session_is_draft = false;
         self.draft_mode = None;
         self.session_options_revision = self.session_options_revision.wrapping_add(1);
