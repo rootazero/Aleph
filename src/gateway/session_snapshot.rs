@@ -94,7 +94,7 @@ pub fn custom_str(meta: &SessionMetadata, key: &str) -> Option<String> {
 #[must_use]
 pub fn snapshot_from_metadata(meta: &SessionMetadata) -> SessionSnapshot {
     use crate::agents::thinking::THINK_LEVEL_SESSION_KEY;
-    use crate::config::types::policies::{EXEC_TIER_SESSION_KEY, MODE_SESSION_KEY};
+    use crate::config::types::policies::{ModeChoice, EXEC_TIER_SESSION_KEY, MODE_SESSION_KEY};
     use crate::memory::session_memory_mode::MEMORY_MODE_SESSION_KEY;
     use crate::providers::session_model_handle::{
         MODEL_PIN_PROVIDER_SESSION_KEY, MODEL_PIN_SESSION_KEY,
@@ -111,7 +111,8 @@ pub fn snapshot_from_metadata(meta: &SessionMetadata) -> SessionSnapshot {
             Some(crate::scope::ScopeId::Project(id)) => Some(id),
             _ => None,
         },
-        mode: custom_str(meta, MODE_SESSION_KEY),
+        mode: custom_str(meta, MODE_SESSION_KEY).filter(|id| ModeChoice::from_id(id).is_some()),
+        default_mode: None,
         fixed_mode: crate::routing::session_key::SessionKey::from_key_string(&meta.key)
             .filter(crate::teams::run_mode::is_team_session)
             .map(|_| crate::teams::run_mode::TEAM_RUN_MODE.id().to_owned()),
@@ -134,6 +135,7 @@ pub fn snapshot_from_metadata(meta: &SessionMetadata) -> SessionSnapshot {
         // [`last_run_from_events`]. `None` here is "nobody asked", which is
         // what a snapshot built from metadata alone can honestly say.
         last_run: None,
+        mode_route: None,
     }
 }
 
@@ -152,6 +154,28 @@ pub fn snapshot_from_metadata(meta: &SessionMetadata) -> SessionSnapshot {
 #[must_use]
 pub fn last_run_from_events(events: &[SessionEventRecord]) -> LastRunState {
     last_run_from_reduction(reduce_run(events))
+}
+
+pub(crate) fn mode_route_for_run(
+    events: &[SessionEventRecord],
+    current: Option<&str>,
+) -> Option<aleph_protocol::ModeRouteSnapshot> {
+    use crate::session::events::SessionEvent;
+    let (run_id, envelope) = events.iter().rev().find_map(|record| match &record.event {
+        SessionEvent::RunStarted {
+            run_id, envelope, ..
+        } => Some((run_id, envelope.as_ref())),
+        _ => None,
+    })?;
+    if current? != run_id {
+        return None;
+    }
+    let envelope = envelope?;
+    Some(aleph_protocol::ModeRouteSnapshot {
+        run_id: run_id.clone(),
+        mode: envelope.session_mode.clone()?,
+        reason: envelope.mode_route_reason.clone()?,
+    })
 }
 
 pub(crate) fn last_run_from_recovery_events(
@@ -327,6 +351,30 @@ mod last_run_tests {
             telecom_provenance:
                 crate::gateway::telecom::persisted_marker::PersistedTelecomMarker::Ordinary,
         }
+    }
+
+    #[test]
+    fn mode_route_never_leaks_past_a_new_marker() {
+        let mut start = started("r1");
+        if let SessionEvent::RunStarted { envelope, .. } = &mut start {
+            *envelope = Some(crate::session::events::RunEnvelopeSnapshot {
+                session_mode: Some("design".into()),
+                mode_route_reason: Some("model".into()),
+                ..Default::default()
+            });
+        }
+        let mut events = vec![rec(1, start), rec(2, finished("r1"))];
+        let last = last_run_from_events(&events);
+        assert_eq!(
+            mode_route_for_run(&events, last.run_id.as_deref())
+                .unwrap()
+                .mode,
+            "design"
+        );
+        assert!(mode_route_for_run(&events, Some("r2")).is_none());
+        events.push(rec(3, started("r2")));
+        assert!(mode_route_for_run(&events, Some("r2")).is_none());
+        assert!(mode_route_for_run(&events, Some("r1")).is_none());
     }
 
     fn finished(run: &str) -> SessionEvent {
@@ -678,6 +726,14 @@ mod tests {
         assert_eq!(snapshot.project_root.as_deref(), Some("/tmp/turn"));
         meta.scope_id = None;
         assert_eq!(snapshot_from_metadata(&meta).project_id, None);
+    }
+
+    #[test]
+    fn unknown_session_mode_inherits_like_turn_resolution() {
+        let meta = meta_with(serde_json::json!({ "session_mode": "retired" }));
+        assert_eq!(snapshot_from_metadata(&meta).mode, None);
+        let meta = meta_with(serde_json::json!({ "session_mode": "auto" }));
+        assert_eq!(snapshot_from_metadata(&meta).mode.as_deref(), Some("auto"));
     }
 
     #[test]

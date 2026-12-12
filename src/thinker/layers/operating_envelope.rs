@@ -140,6 +140,9 @@ impl PromptLayer for OperatingEnvelopeLayer {
         // behind `tool_search` instead of discovering absences by failed calls.
         if let Some(mode) = ctx.session_mode {
             output.push_str(&format!("- {}\n", mode.prompt_line()));
+            if let Some(instruction) = &ctx.mode_instruction {
+                output.push_str(&format!("- {instruction}\n"));
+            }
         }
 
         // Muted memory. Rendered ONLY when muted, so an unmuted prompt is
@@ -280,6 +283,17 @@ mod tests {
             out.contains(&expected),
             "layer output: {out}\nexpected: {expected}"
         );
+    }
+
+    #[test]
+    fn installed_instruction_only_renders_alongside_an_active_mode() {
+        let mut c = ctx();
+        c.mode_instruction = Some("Use the local test rig".into());
+        assert!(!render(&c).contains("local test rig"));
+        c.session_mode = Some(crate::config::types::policies::SessionMode::Code);
+        let prompt = render(&c);
+        assert!(prompt.contains("local test rig"));
+        assert!(prompt.contains("Usage mode: code"));
     }
 
     #[test]

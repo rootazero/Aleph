@@ -472,13 +472,19 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         // Fail closed: a gated call leaves the fast path entirely rather than
         // running ungated here. A call that may run gets the envelope the
         // gate resolved, frozen onto the run marker below.
-        let (envelope, turn) = match self
+        let (mut envelope, turn) = match self
             .slash_gate_reason(tool_id, &arguments, request, run_id, agent)
             .await
         {
             Ok(envelope) => envelope,
             Err(reason) => return Err(ExecutionError::Fallthrough { reason }),
         };
+        let choice = self.resolve_turn_mode(request).await;
+        let mode = super::turn_mode::direct_mode(
+            choice,
+            crate::config::types::policies::SessionMode::Chat,
+        )?;
+        envelope.session_mode = Some(mode.id().into());
 
         let svc = session.ok_or_else(|| {
             ExecutionError::Failed("session service is unavailable before tool dispatch".into())
@@ -833,7 +839,6 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         // to stick. `every_stamp_on_carry_resolver_runs_on_the_fast_path`
         // derives the set from the modules that stamp rather than from this
         // list, so a fifth twin is a red test and not a rediscovery.
-        let mode = self.resolve_turn_mode(request).await;
         let think = self.resolve_turn_think_level(request).await;
         let memory = self.resolve_turn_memory_mode(request).await;
         // A configured canonical capability belongs on the controlled path.
@@ -911,7 +916,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             // "recorded no model" sentence names.
             ..crate::session::events::RunEnvelopeSnapshot::from_knobs(
                 Some(exec_tier),
-                Some(mode),
+                None,
                 think,
                 Some(memory),
             )
@@ -1618,7 +1623,12 @@ mod arg_mapping_tests {
                     continue;
                 }
                 let body = code_text(&std::fs::read_to_string(&path).expect("engine module"));
-                if !body.contains("self.resolve_turn_permissions(") {
+                // Recovery admission is a permission query, not a turn. Keep
+                // scanning other functions in the same file for new surfaces.
+                if !body.split("fn ").any(|item| {
+                    !item.starts_with("allows_recovery_tool(")
+                        && item.contains("self.resolve_turn_permissions(")
+                }) {
                     continue;
                 }
                 let name = path

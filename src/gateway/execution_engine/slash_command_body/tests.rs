@@ -1156,7 +1156,7 @@ async fn run_loop_with_prompt_hook(hook: Option<&str>, metadata: &[(&str, &str)]
             Some(Arc::clone(&f.manager)),
             executor,
             "cmd-hooks".to_string(),
-            Arc::new(std::sync::Mutex::new(None)),
+            Default::default(),
             None,
         )
         .await;

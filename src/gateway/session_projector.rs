@@ -841,6 +841,22 @@ pub(crate) async fn project_event(
         }
     }
     match &rec.event {
+        SessionEvent::RunStarted {
+            run_id,
+            envelope: Some(env),
+            ..
+        } if env.mode_route_reason.is_some() => {
+            // Only the live projector has a bus. Recovery must not replay UI updates.
+            if let Some(bus) = ctx.bus {
+                let _ =
+                    bus.publish_frame(&crate::gateway::events::GatewayEventFrame::SessionUpdated {
+                        session_key: key,
+                        origin_channel: None,
+                        origin_run_id: Some(run_id.clone()),
+                    });
+            }
+            Projected::Nothing
+        }
         SessionEvent::SubagentSpawned { child_id, .. } => {
             let Some(events) = ctx.events else {
                 return Projected::Retry;

@@ -1064,6 +1064,17 @@ pub trait HarnessRunner: Send + Sync {
         None
     }
 
+    async fn decide_mode(
+        &self,
+        _session: &crate::gateway::router::SessionKey,
+        _spec: &FlowSpec,
+        _directive: Option<RunModelDirective>,
+        _prompt: &str,
+        _binding: &std::sync::OnceLock<super::harness_bridge::ModeBindingGuard>,
+    ) -> Result<String, String> {
+        Err("mode inference unavailable".into())
+    }
+
     /// Estimate the context-window occupancy of this session's *next* prompt,
     /// for sessions that never ran an LLM turn (no persisted real occupancy).
     /// Deterministic token counting only — no LLM call (R7). Default `None`
@@ -1194,6 +1205,21 @@ impl Orchestrator {
             }
             Err(e) => Err(e),
         }
+    }
+
+    pub(crate) async fn decide_mode(
+        &self,
+        session: &crate::gateway::router::SessionKey,
+        directive: Option<RunModelDirective>,
+        prompt: &str,
+        binding: &std::sync::OnceLock<super::harness_bridge::ModeBindingGuard>,
+    ) -> Result<String, String> {
+        let spec = self
+            .resolve_agent_spec(session.agent_id())
+            .map_err(|_| "mode agent unavailable")?;
+        self.harness
+            .decide_mode(session, &spec, directive, prompt, binding)
+            .await
     }
 
     pub(crate) async fn estimate_context(

@@ -62,7 +62,7 @@ MOTION_BURSTS = tuple(
 
 
 def install(aleph, desktop_ready, desktop_release, web_release, log, *, alternate_model=None, tool_turn=None,
-            settled_thoughts=False, cache_read_tokens=0, observe_messages=None):
+            settled_thoughts=False, cache_read_tokens=0, observe_messages=None, reply_for=None):
     serial = itertools.count(1)
 
     class Handler(BaseHTTPRequestHandler):
@@ -125,6 +125,23 @@ def install(aleph, desktop_ready, desktop_release, web_release, log, *, alternat
             if settled_thoughts and 'Translate the user' in json.dumps(body.get('system', '')):
                 text = '已验证的夹具译文'
                 thinking = False
+            if reply_for is not None:
+                text = reply_for(body)
+                if text is None:  # The client cancelled or timed out while the reply was held.
+                    self.close_connection = True
+                    return
+                if not body.get('stream'):
+                    payload = json.dumps({
+                        'id': f'msg_{request}', 'type': 'message', 'role': 'assistant',
+                        'model': body['model'], 'content': [{'type': 'text', 'text': text}],
+                        'stop_reason': 'end_turn', 'usage': {'input_tokens': 100, 'output_tokens': 12},
+                    }).encode()
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'application/json')
+                    self.send_header('Content-Length', str(len(payload)))
+                    self.end_headers()
+                    self.wfile.write(payload)
+                    return
             if tool_turn is not None:
                 step = tool_turn(messages, tools) or step
             with log.open('a', encoding='utf-8') as stream:

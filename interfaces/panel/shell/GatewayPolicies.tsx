@@ -14,6 +14,7 @@ const tierCopy: Record<string, PresetCopy> = {
   full: { title: "Full access", description: "Skip tier-level approval prompts. Mandatory confirmations and sandbox rules still apply." },
 };
 const modeCopy: Record<string, PresetCopy> = {
+  auto: { title: "Auto", description: "Choose a mode for each turn based on the task." },
   chat: { title: "Chat", description: "Prioritize conversation tools and load specialized tools on demand." },
   work: { title: "Work", description: "Use the standard tool set for general tasks." },
   code: { title: "Code", description: "Keep code editing, inspection, and verification tools ready." },

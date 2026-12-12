@@ -1,25 +1,19 @@
 //! Zahir publication and dispatch admission for configured search providers.
 
 use super::{SearchCapabilities, SearchOptions, SearchProvider, SearchRegistry, SearchResult};
-use crate::capability::descriptor::{
-    CapabilityDescriptor, CapabilityFacets, CapabilityId, CapabilityKind, CapabilityRevision,
-    SchemaRef,
-};
+use crate::capability::descriptor::CapabilityId;
 use crate::capability::facade::{BackendLease, BackendSourceEvidence, ResolveError};
-use crate::capability::ownership::{
-    LifetimeScope, OwnerRef, OwnershipTree, RegistrationToken, VisibilityScope,
+use crate::capability::owned_resource::{
+    OwnedResource, ResourceContract, ResourceOrder, ResourceSource,
 };
+use crate::capability::ownership::{OwnershipTree, RegistrationToken, VisibilityScope};
 use crate::capability::policy_runtime::CapabilityCallContext;
-use crate::capability::provider::{
-    ProviderHandle, ProviderId, ProviderLifecycle, ProviderTransport,
-};
-use crate::capability::provider_registry::ProviderRegistration;
+use crate::capability::provider::ProviderHandle;
 use crate::capability::zahir_facade::ZahirFacade;
 use crate::error::{AlephError, Result};
 use crate::sync_primitives::Arc;
 use async_trait::async_trait;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex, PoisonError};
 
@@ -127,41 +121,33 @@ pub(crate) fn search_provider_schema() -> &'static Value {
     &SCHEMA
 }
 
-pub(super) fn registrations(registry: &SearchRegistry) -> Vec<ProviderRegistration> {
-    static FINGERPRINT: LazyLock<[u8; 32]> = LazyLock::new(|| {
-        let schema = serde_json::to_vec(search_provider_schema()).expect("static Search schema");
-        Sha256::digest(schema).into()
+pub(super) fn registrations(registry: &SearchRegistry) -> Vec<OwnedResource> {
+    static CONTRACT: LazyLock<ResourceContract> = LazyLock::new(|| {
+        ResourceContract::operator(search_provider_schema(), ResourceOrder::Search)
     });
-
+    let options = registry.default_options();
     registry
         .provider_names()
         .map(|name| {
-            let id = CapabilityId {
-                namespace: SEARCH_PROVIDER_NAMESPACE.into(),
-                name: name.to_owned(),
-            };
-            let provider = ProviderHandle::new(ProviderLifecycle::ready(
-                ProviderId::new(format!("{SEARCH_PROVIDER_NAMESPACE}/{name}"))
-                    .expect("nonempty provider namespace"),
-                ProviderTransport::InProcess,
-            ));
-            ProviderRegistration::new(
-                CapabilityDescriptor {
-                    id,
-                    kind: CapabilityKind::Resource,
-                    schema: SchemaRef {
-                        version: 1,
-                        fingerprint: *FINGERPRINT,
-                    },
-                    revision: CapabilityRevision(0),
-                    lifetime: LifetimeScope::Runtime,
-                    owner: OwnerRef::Runtime,
-                    visibility: Default::default(),
-                    services: Vec::new(),
-                    metadata: Default::default(),
-                    facets: CapabilityFacets::new(),
+            // Capture only public configuration with its exact registration revision.
+            let provider = registry.get_provider(name).expect("registered provider");
+            let capabilities = provider.capabilities(&options);
+            let status = json!({
+                "provider_type": provider.name(),
+                "state": if provider.is_available() { "ready" } else { "unavailable" },
+                "supports": {
+                    "domain_filter": capabilities.domain_filter,
+                    "recency": capabilities.recency,
+                    "full_content": capabilities.full_content,
+                }
+            });
+            OwnedResource::new(
+                CapabilityId {
+                    namespace: SEARCH_PROVIDER_NAMESPACE.into(),
+                    name: name.to_owned(),
                 },
-                provider,
+                &CONTRACT,
+                ResourceSource::Search(Arc::new(status)),
             )
         })
         .collect()

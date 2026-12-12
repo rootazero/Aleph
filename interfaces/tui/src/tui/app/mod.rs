@@ -696,6 +696,7 @@ pub fn provider_picker_rows(
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SessionKnobs<'a> {
     pub mode: Option<&'a str>,
+    pub mode_route: Option<&'a aleph_protocol::ModeRouteSnapshot>,
     pub exec_tier: Option<&'a str>,
     pub think_level: Option<&'a str>,
     pub memory_mode: Option<&'a str>,
@@ -820,7 +821,9 @@ pub struct AppState {
     /// `switch_session` to reset five of them.
     pub session_snapshot: Option<SessionSnapshot>,
     pub(super) session_is_draft: bool,
+    pub(super) default_mode: Option<String>,
     pub(super) draft_mode: Option<String>,
+    last_finished_run: Option<String>,
     submitted_mode: Option<SubmittedMode>,
     /// Guards mode and execution tier against older history responses.
     pub(super) session_options_revision: u64,
@@ -1089,7 +1092,9 @@ impl AppState {
             model_name,
             total_tokens: 0,
             session_snapshot: None,
+            default_mode: None,
             draft_mode: None,
+            last_finished_run: None,
             submitted_mode: None,
             session_options_revision: 0,
             cost: CostTally::default(),
@@ -2122,6 +2127,7 @@ impl AppState {
         // true; keeping them would make it confidently describe someone else's
         // conversation.
         self.session_snapshot = None;
+        self.last_finished_run = None;
         self.cost.rebase(None);
         self.project_branch = None;
     }
@@ -2133,6 +2139,10 @@ impl AppState {
     /// the `sessions` row rather than from this process's own tally, which is
     /// why reopening a terminal mid-task no longer restarts the counter at 0.
     pub fn apply_session_snapshot(&mut self, snapshot: SessionSnapshot) {
+        self.last_finished_run = snapshot
+            .last_run
+            .as_ref()
+            .and_then(|last| last.run_id.clone());
         self.confirm_session_mode(&snapshot);
         self.apply_session_details(snapshot);
     }
@@ -2189,21 +2199,33 @@ impl AppState {
         }
     }
 
-    /// The conversation's usage mode, exec tier, thinking depth, memory mode,
-    /// and pinned model as the status bar renders them.
-    ///
-    /// `None` in the tuple means the session follows the global default — the
-    /// renderer prints nothing rather than guessing which default is live,
-    /// because the TUI does not read the server's config and a guess would be
-    /// indistinguishable from a fact. Same for `model_pin: None`: the
-    /// conversation is not pinned, not "the pin got lost".
+    pub(super) fn mode_override(&self) -> Option<&str> {
+        self.session_snapshot
+            .as_ref()
+            .and_then(|s| s.fixed_mode.as_deref().or(s.mode.as_deref()))
+            .or(self.draft_mode.as_deref())
+    }
+
+    fn mode_run_id(&self) -> Option<&str> {
+        self.current_run
+            .as_deref()
+            .or(self.last_finished_run.as_deref())
+    }
+
+    /// Only the mode has a known global default from the Core catalog.
     #[must_use]
     pub fn session_knobs(&self) -> SessionKnobs<'_> {
         let snap = self.session_snapshot.as_ref();
+        let mode = self.mode_override().or(self.default_mode.as_deref());
+        let run = self.mode_run_id();
+        let mode_route = snap.and_then(|s| s.mode_route.as_ref()).filter(|route| {
+            mode == Some("auto")
+                && !route.run_id.is_empty()
+                && run.is_none_or(|id| id == route.run_id)
+        });
         SessionKnobs {
-            mode: snap
-                .and_then(|s| s.fixed_mode.as_deref().or(s.mode.as_deref()))
-                .or(self.draft_mode.as_deref()),
+            mode,
+            mode_route,
             exec_tier: snap.and_then(|s| s.exec_tier.as_deref()),
             think_level: snap.and_then(|s| s.think_level.as_deref()),
             memory_mode: snap.and_then(|s| s.memory_mode.as_deref()),
@@ -2215,10 +2237,17 @@ impl AppState {
         if snapshot.session_key != self.session_key {
             return false;
         }
+        if let (Some(run), Some(route)) = (self.mode_run_id(), &snapshot.mode_route) {
+            if route.run_id != run {
+                return false;
+            }
+        }
         self.confirm_session_mode(&snapshot);
         if let Some(current) = self.session_snapshot.as_mut() {
             current.mode = snapshot.mode;
+            current.default_mode = snapshot.default_mode;
             current.fixed_mode = snapshot.fixed_mode;
+            current.mode_route = snapshot.mode_route;
             current.exec_tier = snapshot.exec_tier;
         } else {
             self.session_snapshot = Some(snapshot);
@@ -2252,6 +2281,9 @@ impl AppState {
     }
 
     fn confirm_session_mode(&mut self, snapshot: &SessionSnapshot) {
+        if snapshot.default_mode.is_some() {
+            self.default_mode.clone_from(&snapshot.default_mode);
+        }
         self.session_is_draft = false;
         self.draft_mode = None;
         self.session_options_revision = self.session_options_revision.wrapping_add(1);
@@ -2336,7 +2368,9 @@ impl AppState {
         self.tool_output = None;
         self.transcript_generation = self.transcript_generation.wrapping_add(1);
         self.transcript_needs_resync = true;
+        self.session_options_revision = self.session_options_revision.wrapping_add(1);
         self.current_run = None;
+        self.last_finished_run = None;
         self.run_started_at = None;
         self.current_run_uses_agent_trace = false;
         self.current_run_trace_summary_applied = false;
@@ -2364,6 +2398,7 @@ impl AppState {
         // the incoming snapshot immediately after.
         self.total_tokens = 0;
         self.session_snapshot = None;
+        self.last_finished_run = None;
         // Same argument, same sentence, for the money: an unrebased tally
         // would bill the outgoing conversation's spend to the incoming one.
         self.cost.rebase(None);
