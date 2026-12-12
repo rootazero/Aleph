@@ -7,14 +7,13 @@ from functools import partial
 import json
 from pathlib import Path
 import socket
-import tempfile
 from threading import Barrier
 
 import websockets
 
-from auto_mode_gateway import desktop_rpc, fixture_port, install, write_config
-from gateway_network_access import SET, Rpc, assert_state, boot, edit, native_endpoint, status
-from gateway_network_live import stop_core, wait_state
+from auto_mode_gateway import desktop_core
+from gateway_network_access import SET, Rpc, assert_state, edit, status
+from gateway_network_live import wait_state
 
 
 async def send_turn(call, text, session=None, mode=None, *, baseline, memory='on'):
@@ -93,14 +92,16 @@ async def exercise(binary, home, process, rpc, port, baseline):
                                           (local, remote, 'chat', 'Manual desktop')]:
             history = await call('chat.history', {'session_key': key})
             assert history['session']['mode'] == mode and excluded not in str(history['messages'])
-    toggle(ready, False)
+        assert ws.close_code is None
+        toggle(ready, False)
+        await asyncio.wait_for(ws.wait_closed(), timeout=5)
+        assert ws.close_code == 1001, ws.close_code
     # The local connection stays usable after Gateway withdrawal.
     await send(local, 'Explain a parser')
     assert rpc('chat.history', {'session_key': desktop})['session']['mode'] == 'work'
 
 
 def run(binary, evidence, baseline):
-    evidence.mkdir(parents=True, exist_ok=True)
     overlaps = Counter()
     routing = Barrier(2, timeout=4, action=lambda: overlaps.update(['routing']))
     execution = Barrier(2, timeout=4, action=lambda: overlaps.update(['execution']))
@@ -129,26 +130,8 @@ def run(binary, evidence, baseline):
                 execution.wait()
         return 'fixture answer'
 
-    with tempfile.TemporaryDirectory(prefix='auto-dual-') as folder:
-        root = Path(folder)
-        home = root / 'home'
-        home.mkdir(mode=0o700)
-        port = fixture_port()
-        write_config(home, port, None, tls_enabled=False)
-        config = home / 'config.toml'
-        config.write_text(config.read_text().replace('[gateway]\n', '[gateway]\nnetwork_enabled = false\n'))
-        release = root / 'release'
-        release.touch()
-        provider = install(home, root / 'ready', release, release, evidence / 'model.log', reply_for=reply)
-        try:
-            with boot(binary, home, evidence, 'desktop', '--desktop-ipc-auto', '--desktop-local',
-                      '--desktop-shutdown-stdin') as (process, _):
-                with desktop_rpc(native_endpoint(binary, home, process)) as rpc:
-                    asyncio.run(exercise(binary, home, process, rpc, port, baseline))
-                stop_core(process)
-        finally:
-            provider.shutdown()
-            provider.server_close()
+    with desktop_core(binary, evidence, reply) as (rpc, home, process, port):
+        asyncio.run(exercise(binary, home, process, rpc, port, baseline))
     assert not routing.broken and not execution.broken
     assert overlaps['routing'] == (0 if baseline else 3) and overlaps['execution'] == 4
     previous = {'Before networking': None, 'Implement a parser': 'Before networking',

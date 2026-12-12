@@ -24,6 +24,12 @@ on:
       - 'scripts/nsh_package.sh'
       - 'qa/browser_live/check_memory.py'
       - 'qa/auto_mode_*.py'
+      - 'qa/gateway_network_*.py'
+      - 'qa/standalone_desktop_ipc.py'
+      - 'qa/channels/webhook_provider_lifecycle.py'
+      - 'qa/nsh_s2_shell/desktop_ipc.py'
+      - 'qa/nsh_s2_shell/run.py'
+      - 'qa/nsh_s3_chat/fixture_provider.py'
       - '.github/workflows/aleph-core-ci.yml'
   pull_request:
     paths:
@@ -47,6 +53,12 @@ on:
       - 'scripts/nsh_package.sh'
       - 'qa/browser_live/check_memory.py'
       - 'qa/auto_mode_*.py'
+      - 'qa/gateway_network_*.py'
+      - 'qa/standalone_desktop_ipc.py'
+      - 'qa/channels/webhook_provider_lifecycle.py'
+      - 'qa/nsh_s2_shell/desktop_ipc.py'
+      - 'qa/nsh_s2_shell/run.py'
+      - 'qa/nsh_s3_chat/fixture_provider.py'
       - '.github/workflows/aleph-core-ci.yml'
 
 env:
