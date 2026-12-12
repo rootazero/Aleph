@@ -355,17 +355,8 @@ pub(crate) fn apply_live_sections_without_terminal(
     let mut applied = Vec::new();
 
     for target in LIVE_SECTIONS.iter().chain(LIVE_SUBSECTIONS.iter()) {
-        // A target is requested by its own exact name — how the whole-config
-        // callers pass it, via `reload_impact::live_targets()` — or by a
-        // coarser ancestor: the single-patch caller (`patcher.rs`) only ever
-        // knows the *top-level* section of the path it patched, so a write
-        // to "policies.spend.per_user_usd" reaches this function as
-        // `top_sections = ["policies"]`. `dotted_prefix_matches` is the one
-        // prefix-matching primitive this module's sibling declares; see its
-        // doc for why this call uses the arguments in the opposite order
-        // from `live_target_for` below — this asks "does any requested name
-        // cover this declared target", not "which declared target covers
-        // this specific path".
+        // Whole-config reloads supply declared targets. A patch may name a
+        // parent section or resolve a specific policy to its own live target.
         let requested = top_sections
             .iter()
             .any(|&s| dotted_prefix_matches(s, target));
@@ -715,13 +706,7 @@ mod tests {
         );
     }
 
-    /// The single-patch caller (`patcher.rs`) only ever knows the *top-level*
-    /// segment of the path it patched — a write to
-    /// `"policies.spend.per_user_usd"` reaches `apply_live_sections` as
-    /// `top_sections = ["policies"]`, never `["policies.spend"]`. Without
-    /// `dotted_prefix_matches`'s ancestor check this arm would never fire
-    /// from that path — exactly the mismatch the controller ruling called
-    /// out.
+    /// A patch to the entire policies section still reaches nested live targets.
     ///
     /// `"policies.terminal"` also fires from this same coarse name. Terminal
     /// may be absent or still joining; spend success is independent.
@@ -813,8 +798,7 @@ mod tests {
         let mut cfg = Config::default();
         cfg.policies.spend.per_user_usd = Some(10.0);
 
-        // The single-patch caller's exact shape: `top_sections` carries only
-        // the coarse top-level segment, never "policies.spend" itself.
+        // Exercise a patch to the entire policies section.
         // The sibling Terminal arm may be absent or joining; spend still lands.
         let applied = apply_live_sections(&cfg, &["policies"], None, None).await;
         assert!(applied.contains(&"policies.spend"));

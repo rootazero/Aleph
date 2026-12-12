@@ -1069,7 +1069,13 @@ impl ConfigPatcher {
             let mut applied = if matches!(top_section.as_str(), "mcp_server" | "search") {
                 Vec::new()
             } else {
-                apply_live_sections_without_terminal(&cfg, &[top_section.as_str()])
+                // A policy edit must not reapply or acknowledge sibling policies.
+                let target = if top_section == "policies" {
+                    live_target_for(&request.path).unwrap_or(&request.path)
+                } else {
+                    top_section.as_str()
+                };
+                apply_live_sections_without_terminal(&cfg, &[target])
             };
             if search_applied {
                 applied.push("search");
