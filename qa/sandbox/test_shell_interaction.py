@@ -99,6 +99,18 @@ class ShellMeasurementTests(unittest.TestCase):
         with self.assertRaisesRegex(MeasurementError, "first_output_missing"):
             job.send(ToolReceipt(read_output("terminal", status="done"), 2, 3))
 
+    def test_paired_order_balances_first_runner_per_workload(self):
+        from shell_interaction import paired_order, LOADS
+        order = paired_order(2, 3)
+        self.assertEqual(len(order), 10 * len(LOADS))
+        for index in range(0, len(order), 2):
+            left, right = order[index:index + 2]
+            self.assertEqual(left[1], right[1])
+            self.assertEqual({left[0], right[0]}, {"base", "candidate"})
+        for name in LOADS:
+            first = [side for side, work in order[::2] if work.name == name]
+            self.assertEqual(first[3:], ["base", "candidate"])
+
     def test_distribution_uses_nearest_rank_and_preserves_fractional_values(self):
         self.assertEqual(distribution([5.5, 2.0, 4.0, 1.5, 3.5]), {"count": 5, "p50": 3.5, "p95": 5.5})
         self.assertEqual(distribution([]), {"count": 0, "p50": None, "p95": None})

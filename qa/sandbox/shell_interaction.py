@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 import json
 import os
@@ -239,14 +240,15 @@ def distribution(values):
             "p95": percentile(values, 0.95) if values else None}
 
 
-async def capture(server, root, workloads, warmups, evidence):
+@asynccontextmanager
+async def running_gateway(server, root, streaming, evidence):
     model = BaselineModel()
     async with await asyncio.start_server(model.handle, HOST, 0) as fixture:
         port = socket_port()
         config, env = configure(root, port, fixture.sockets[0].getsockname()[1])
         with config.open("a", encoding="utf-8") as file:
             file.write(f"\n[sandbox]\nenabled = true\n\n[execution]\nmax_iterations = {READ_ATTEMPTS + 6}\n")
-            if not workloads[0].whole_output:
+            if streaming:
                 file.write("\n[privacy]\npii_filtering = false\n")
         started = time.monotonic_ns()
         process = await asyncio.create_subprocess_exec(
@@ -259,25 +261,8 @@ async def capture(server, root, workloads, warmups, evidence):
                 rpc = Gateway(socket)
                 await rpc.result("connect", {"client_type": "cli"})
                 evidence["gateway_cold_ready_ms"] = milliseconds(started, time.monotonic_ns())
-                for index, workload in enumerate(workloads):
-                    phase = "chat_turn"
-                    done = model.arm(workload)
-                    try:
-                        async with asyncio.timeout(TURN_TIMEOUT_S):
-                            sent = await rpc.result("chat.send", {"message": workload.prompt,
-                                                               "channel": f"gui:{workload.token}"})
-                            if not sent.get("run_id"):
-                                raise MeasurementError("missing_run_id")
-                            sample = await done
-                    finally:
-                        if not done.done():
-                            done.cancel()
-                        elif not done.cancelled():
-                            done.exception()
-                    evidence["samples"].append({"workload": workload.name, "trial": workload.token,
-                                                "deferrals": model.deferrals,
-                                                "warmup": index < warmups * len(LOADS),
-                                                "first_job_after_gateway_start": index == 0, **sample})
+                phase = "chat_turn"
+                yield rpc, model
                 phase = "gateway_shutdown"
                 await rpc.result("daemon.shutdown")
             if await asyncio.wait_for(process.wait(), 20) != 0:
@@ -291,6 +276,92 @@ async def capture(server, root, workloads, warmups, evidence):
                 except ProcessLookupError:
                     pass
                 await process.wait()
+
+
+def paired_order(count, warmups, streaming=False):
+    shell = "powershell" if os.name == "nt" else "posix"
+    order = []
+    for index in range(warmups + count):
+        sides = ("base", "candidate") if (index - warmups) % 2 == 0 else ("candidate", "base")
+        for name in LOADS:
+            work = Workload(name, f"shell-qa-{index:04d}-{name}", shell, whole_output=not streaming)
+            order.extend((side, work) for side in sides)
+    return order
+
+
+async def measure_turn(rpc, model, workload, warmups, evidence):
+    index = len(evidence["samples"])
+    done = model.arm(workload)
+    try:
+        async with asyncio.timeout(TURN_TIMEOUT_S):
+            sent = await rpc.result("chat.send", {"message": workload.prompt,
+                                               "channel": f"gui:{workload.token}"})
+            if not sent.get("run_id"):
+                raise MeasurementError("missing_run_id")
+            sample = await done
+    finally:
+        if not done.done():
+            done.cancel()
+        elif not done.cancelled():
+            done.exception()
+    evidence["samples"].append({"workload": workload.name, "trial": workload.token,
+                                "deferrals": model.deferrals,
+                                "warmup": index < warmups * len(LOADS),
+                                "first_job_after_gateway_start": index == 0, **sample})
+
+
+async def capture(server, root, workloads, warmups, evidence):
+    async with running_gateway(server, root, not workloads[0].whole_output, evidence) as gateway:
+        for workload in workloads:
+            await measure_turn(*gateway, workload, warmups, evidence)
+
+
+async def capture_pair(args, evidence):
+    async with AsyncExitStack() as stack:
+        gateways = {}
+        for side in ("base", "candidate"):
+            server = getattr(args, side).resolve(strict=True)
+            provider = installed_provider(server)
+            item = evidence[side] = {"samples": [], "server_sha256": sha256(server),
+                                     "provider_sha256": sha256(provider)}
+            root = stack.enter_context(tempfile.TemporaryDirectory(prefix=f"aleph-shell-{side}-"))
+            gateways[side] = await stack.enter_async_context(
+                running_gateway(server, Path(root).resolve(), args.streaming, item))
+        for side, workload in paired_order(args.count, args.warmups, args.streaming):
+            await measure_turn(*gateways[side], workload, args.warmups, evidence[side])
+            evidence["order"].append([side, workload.token])
+        for side in gateways:
+            item = evidence[side]
+            item["distributions"] = distributions(item["samples"])
+            if any(dist["count"] != args.count for group in item["distributions"].values() for dist in group.values()):
+                raise MeasurementError("incomplete_pair")
+
+
+def compare(args):
+    receipt = args.out / "compare.json"
+    args.out.mkdir(parents=True, exist_ok=True)
+    if receipt.exists():
+        raise FileExistsError(receipt)
+    result = {"status": "failed", "order": [], "streaming": args.streaming, "host": platform.platform(),
+              "count": args.count, "warmups": args.warmups, "runner_sha256": sha256(Path(__file__))}
+    try:
+        asyncio.run(capture_pair(args, result))
+        result["status"] = "complete"
+    except MeasurementError as error:
+        result["failure"] = str(error)
+    except Exception as error:
+        result["failure"] = type(error).__name__
+    write_evidence(receipt, result)
+    print(receipt)
+    return 0 if result["status"] == "complete" else 1
+
+
+def distributions(samples):
+    return {
+        name: {metric: distribution([row[metric] for row in samples
+                                    if row["workload"] == name and not row["warmup"]])
+               for metric in MEASUREMENTS} for name in LOADS
+    }
 
 
 def write_evidence(path, evidence):
@@ -348,11 +419,7 @@ def baseline(args):
         evidence["failure"] = str(error)
     except Exception as error:
         evidence["failure"] = f"{phase}:{type(error).__name__}"
-    evidence["distributions"] = {
-        name: {metric: distribution([row[metric] for row in evidence["samples"]
-                                    if row["workload"] == name and not row["warmup"]])
-               for metric in MEASUREMENTS} for name in LOADS
-    }
+    evidence["distributions"] = distributions(evidence["samples"])
     write_evidence(receipt, evidence)
     print(receipt)
     return 0 if evidence["status"] == "complete" else 1
@@ -394,20 +461,24 @@ def main():
     modes = parser.add_subparsers(dest="mode", required=True)
     command = modes.add_parser("baseline", help="capture one installed baseline or candidate build")
     command.add_argument("--binary", type=Path, required=True, help="aleph-server with installed Sandbox provider")
-    command.add_argument("--out", type=Path, required=True, help="directory for baseline.json")
-    command.add_argument("--count", type=int, default=30, help="measured trials per workload")
-    command.add_argument("--warmups", type=int, default=5, help="discarded warmup trials per workload")
-    command.add_argument("--streaming", action="store_true",
+    paired = modes.add_parser("compare", help="alternate isolated Gateway jobs in matched pairs")
+    paired.add_argument("--base", type=Path, required=True)
+    paired.add_argument("--candidate", type=Path, required=True)
+    for mode in (command, paired):
+        mode.add_argument("--out", type=Path, required=True, help="new evidence directory")
+        mode.add_argument("--count", type=int, default=30, help="measured trials per workload")
+        mode.add_argument("--warmups", type=int, default=5, help="discarded warmup trials per workload")
+        mode.add_argument("--streaming", action="store_true",
                          help="measure live output with PII filtering off only in this isolated synthetic fixture")
     gateway_command = modes.add_parser("gateway", help="check the fixed Git interaction through live chat")
     gateway_command.add_argument("--binary", type=Path, required=True,
                                  help="aleph-server with installed Sandbox provider")
     gateway_command.add_argument("--out", type=Path, required=True, help="directory for gateway.json")
     args = parser.parse_args()
-    if args.mode == "baseline" and (args.count < 1 or args.warmups < 0):
+    if args.mode != "gateway" and (args.count < 1 or args.warmups < 0):
         command.error("--count must be positive and --warmups must be nonnegative")
     try:
-        return gateway(args) if args.mode == "gateway" else baseline(args)
+        return {"gateway": gateway, "baseline": baseline, "compare": compare}[args.mode](args)
     except OSError as error:
         parser.exit(1, f"Could not write {args.mode} evidence ({type(error).__name__})\n")
 
