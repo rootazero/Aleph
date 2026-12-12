@@ -240,6 +240,18 @@ pub(crate) fn is_pinned_worker_launch() -> bool {
 }
 
 impl ScopedToolService {
+    async fn in_turn_scope<T>(&self, handler: impl std::future::Future<Output = T>) -> T {
+        let Some(turn) = self.turn_context.clone() else {
+            return handler.await;
+        };
+        crate::sandbox::context::SESSION_ID
+            .scope(
+                turn.session_key.clone(),
+                crate::tools::turn_context::TURN_CONTEXT.scope(turn, handler),
+            )
+            .await
+    }
+
     pub(crate) fn into_code_mode_service(mut self) -> Arc<Self> {
         Arc::new_cyclic(|service| {
             self.code_mode_service = service.clone();
@@ -531,18 +543,6 @@ impl ToolService for ScopedToolService {
         self.execute_with_cancel_effective(name, input, cancel)
             .await
             .0
-    }
-
-    async fn in_turn_scope<T>(&self, handler: impl std::future::Future<Output = T>) -> T {
-        let Some(turn) = self.turn_context.clone() else {
-            return handler.await;
-        };
-        crate::sandbox::context::SESSION_ID
-            .scope(
-                turn.session_key.clone(),
-                crate::tools::turn_context::TURN_CONTEXT.scope(turn, handler),
-            )
-            .await
     }
 
     async fn execute_protected_input(
