@@ -211,6 +211,9 @@ async fn native_consent_drains_desktop_work_and_blocks_new_operations() {
     assert!(runtime.invoke(request(), None).await.is_err());
     assert!(incoming.try_recv().is_err());
     drop(guard);
+    // The provider still owns its copy until the release invocation is retired.
+    assert!(runtime.invoke(request(), None).await.is_err());
+    drop(release.protection);
 
     let after = tokio::spawn(async move { runtime.invoke(request(), None).await });
     let invocation = incoming.recv().await.unwrap();
