@@ -246,7 +246,7 @@ pub enum GatewayEventFrame {
     /// — the sidebar red-dot reads this directly (server-authoritative, no
     /// client refcount). **As PUBLISHED that set spans every user; what a
     /// connection receives is narrowed to the sessions that connection may see**
-    /// (`event_visibility::EventVisibilityIndex::project_for` rewrites the array
+    /// (`event_visibility::EventVisibilityIndex::project_for` filters both fields
     /// per socket, and still sends the frame when the result is empty). So a
     /// client's `running` is already its own, and `seq` is unchanged by the
     /// rewrite. Payload is intentionally the registry's own data only
@@ -255,6 +255,8 @@ pub enum GatewayEventFrame {
     RunningSetChanged {
         seq: u64,
         running: Vec<String>,
+        #[serde(default)]
+        registrations: std::collections::HashMap<String, aleph_protocol::metrics::RunRegistration>,
     },
     ChannelMessage {
         channel_id: ChannelId,
@@ -991,6 +993,7 @@ mod tests {
         let f = GatewayEventFrame::RunningSetChanged {
             seq: 42,
             running: vec!["agent:main|conv-1".into(), "agent:main|conv-2".into()],
+            registrations: Default::default(),
         };
         // Streaming path so it rides the same stream.* delivery as session_updated.
         assert_eq!(f.stream_method(), Some("stream.running_set_changed"));
@@ -1000,6 +1003,10 @@ mod tests {
         assert_eq!(v["seq"], 42);
         assert_eq!(v["running"][0], "agent:main|conv-1");
         assert_eq!(v["running"][1], "agent:main|conv-2");
+        assert_eq!(v["registrations"], serde_json::json!({}));
+        let mut legacy = v;
+        legacy.as_object_mut().unwrap().remove("registrations");
+        assert!(serde_json::from_value::<GatewayEventFrame>(legacy).is_ok());
     }
 
     /// A new variant that nobody gives a `stream_method` arm falls into the

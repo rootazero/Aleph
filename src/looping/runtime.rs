@@ -195,7 +195,7 @@ impl WakeupRuntime {
                     }
                 }
                 event = run_changes.recv() => {
-                    if let Ok(GatewayEventFrame::RunningSetChanged { seq, running }) = event {
+                    if let Ok(GatewayEventFrame::RunningSetChanged { seq, running, .. }) = event {
                         if seq > running_revision {
                             let next: HashSet<_> = running.into_iter().collect();
                             for session in running_sessions.difference(&next) {
