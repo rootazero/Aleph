@@ -209,10 +209,11 @@ async fn assert_shell_origin(_native: bool, _revoke: bool) {
     }
 
     let mut table = connections.write().await;
-    let state = table.remove("first").unwrap();
+    let state = super::super::cleanup::detach_connection(&mut table, "first").unwrap();
     table.insert("second".into(), state);
     drop(table);
     let old_origin = saved_origin.lock().unwrap().take().unwrap();
+    assert!(old_origin.disconnected.is_cancelled());
     assert!(!old_origin.still_connected().await);
     assert!(matches!(
         old_origin.try_effect_guard(),
