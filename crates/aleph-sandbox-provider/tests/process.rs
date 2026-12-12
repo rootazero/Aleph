@@ -158,7 +158,7 @@ fn plan(mode: ExecutionMode, root: &Path) -> ExecutionPlan {
 }
 
 #[tokio::test]
-async fn v3_wire_shape_without_native_observations() {
+async fn v4_wire_shape_without_native_observations() {
     let mut provider = Provider::spawn(Stdio::inherit(), None);
     let hello = provider.event_json().await;
     assert_eq!(
@@ -166,7 +166,7 @@ async fn v3_wire_shape_without_native_observations() {
         serde_json::json!({
             "event": "hello",
             "provider": "aleph-sandbox-provider",
-            "protocol": 3,
+            "protocol": 4,
             "generation": GENERATION,
             "modes": aleph_sandbox_provider_ipc::execution_modes(),
         })
