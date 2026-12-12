@@ -71,8 +71,9 @@ diff --git a/crates/aleph-browser-provider/src/browser/live/tests.rs b/crates/al
 index 476217d14b..d0a91683a2 100644
 --- a/crates/aleph-browser-provider/src/browser/live/tests.rs
 +++ b/crates/aleph-browser-provider/src/browser/live/tests.rs
-@@ -1233,3 +1233,3 @@ struct RecordingTerminalSink {
-
+@@ -1234,4 +1234,4 @@ struct RecordingTerminalSink {
  impl OwnerTerminalSink for RecordingTerminalSink {
 -    fn target_destroyed(&self, _: &str, _: &str, _: &str) {}
 +    fn target_destroyed(&self, _: &str, _: &str, _: &str, _: Option<u64>) {}
+
+     fn owner_ended(&self, profile: &str, session: &str, reason: ClosedReason) {
