@@ -511,6 +511,11 @@ impl ConfigPatcher {
         Ok(())
     }
 
+    fn preflight_search(&self, config: &Config) -> Result<()> {
+        crate::search::SearchHandle::preflight_patch(config, self.vault.as_deref())
+            .map_err(|error| AlephError::invalid_config(error.to_string()))
+    }
+
     fn prepare_generation(&self, config: &Config) -> Result<impl FnOnce() -> Result<()> + '_> {
         let prepared = self
             .vault
@@ -898,6 +903,9 @@ impl ConfigPatcher {
 
         // 9. If dry_run, return early with diff
         if request.dry_run {
+            if top_section == "search" && !diff.is_empty() {
+                self.preflight_search(&candidate)?;
+            }
             if matches!(top_section.as_str(), "generation" | "voice") && !diff.is_empty() {
                 drop(self.prepare_generation(&candidate)?);
             }
@@ -1042,6 +1050,7 @@ impl ConfigPatcher {
             sandbox,
             mcp,
             expose_applied,
+            search_applied,
             webhook_activation_changes,
         ) = self
             .commit_patch(
@@ -1057,11 +1066,14 @@ impl ConfigPatcher {
         let terminal_path = dotted_prefix_matches(TERMINAL_TARGET, &request.path);
         let (mut live_applied, voice) = {
             let cfg = self.config.read().await;
-            let mut applied = if top_section == "mcp_server" {
+            let mut applied = if matches!(top_section.as_str(), "mcp_server" | "search") {
                 Vec::new()
             } else {
                 apply_live_sections_without_terminal(&cfg, &[top_section.as_str()])
             };
+            if search_applied {
+                applied.push("search");
+            }
             // Other terminal settings are read from the committed config. They
             // do not request a new process or resolution of the on-disk selector.
             if terminal.is_none() && terminal_path && self.terminal_settings_available(&cfg) {
@@ -1167,6 +1179,7 @@ impl ConfigPatcher {
             Option<SandboxLiveApply>,
             Option<tokio::sync::oneshot::Receiver<ProviderReceipt>>,
             bool,
+            bool,
             Vec<String>,
         ),
         ConditionalPatchError,
@@ -1209,6 +1222,9 @@ impl ConfigPatcher {
         if let Some(runtime) = &self.group_runtime {
             runtime.preflight(&config, &final_config)?;
         }
+        if top_section == "search" {
+            self.preflight_search(&final_config)?;
+        }
         let browser_targets = browser_changed_targets(&config, &final_config);
         let browser = if browser_targets.is_empty() {
             None
@@ -1225,7 +1241,16 @@ impl ConfigPatcher {
         // state never diverges from what is on disk.
         if latest_json == re_patched && secrets.is_some() {
             Self::install_channel_patch_secrets(&mut config, destination.channel_id(), secrets)?;
-            return Ok((None, None, browser_targets, None, None, false, Vec::new()));
+            return Ok((
+                None,
+                None,
+                browser_targets,
+                None,
+                None,
+                false,
+                false,
+                Vec::new(),
+            ));
         }
         let webhook_activation_changes = if top_section == "channels" {
             config.webhook_activation_changes(&final_config)
@@ -1243,6 +1268,11 @@ impl ConfigPatcher {
             *config = previous;
             return Err(e.into());
         }
+        // Fence withdrawals before releasing the config lock. An independent
+        // policy tightening must persist even if a backend can no longer load.
+        let search_applied = (top_section == "search"
+            || previous.ssrf.allow_private_network != config.ssrf.allow_private_network)
+            && crate::config::live_apply::reconcile_search(&config);
         config.inherit_feishu_intent(&previous);
         if precondition.is_some() {
             self.submit_gateway_network(request, &config);
@@ -1280,6 +1310,7 @@ impl ConfigPatcher {
             sandbox,
             mcp,
             expose_applied,
+            search_applied,
             webhook_activation_changes,
         ))
     }
