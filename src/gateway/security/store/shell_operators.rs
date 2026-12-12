@@ -82,6 +82,19 @@ pub struct VerifiedEnrollment {
     os_account_incarnation: String,
 }
 
+impl VerifiedEnrollment {
+    pub(crate) fn from_verified(
+        data: crate::gateway::desktop_capability::VerifiedEnrollmentData,
+    ) -> Self {
+        let (key, operator_id, os_account_incarnation) = data.into_parts();
+        Self {
+            key,
+            operator_id,
+            os_account_incarnation,
+        }
+    }
+}
+
 #[cfg(test)]
 impl VerifiedEnrollment {
     pub(crate) fn new_for_test(

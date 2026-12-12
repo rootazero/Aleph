@@ -1,5 +1,7 @@
 //! Core-owned routing for native consent. The waiting helper owns the effect.
 
+pub(crate) mod enrollment;
+
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},

@@ -1,0 +1,133 @@
+//! Data signed by the verified local desktop, never by the Panel.
+
+use super::TargetLabel;
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum EnrollmentPurpose {
+    Install,
+    Unlock {
+        purpose: String,
+    },
+    Login {
+        host: String,
+        account: String,
+        scopes: Vec<String>,
+    },
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EnrollmentChallenge {
+    pub nonce: [u8; 32],
+    pub installation: [u8; 32],
+    pub generation: u64,
+    pub operator: String,
+    pub requester: String,
+    pub os_account: String,
+    pub session: String,
+    pub connection: String,
+    pub purpose: EnrollmentPurpose,
+}
+
+impl EnrollmentChallenge {
+    /// Re-encode the typed fields in declaration order on both sides. Do not
+    /// sign an arbitrary byte buffer provided by an IPC caller.
+    pub fn signing_bytes(&self) -> Option<Vec<u8>> {
+        let valid = |s: &String| TargetLabel::new(s).is_some();
+        if self.generation == 0
+            || self.installation == [0; 32]
+            || self.nonce == [0; 32]
+            || ![
+                &self.operator,
+                &self.requester,
+                &self.os_account,
+                &self.session,
+                &self.connection,
+            ]
+            .into_iter()
+            .all(valid)
+        {
+            return None;
+        }
+        match &self.purpose {
+            EnrollmentPurpose::Install => (),
+            EnrollmentPurpose::Unlock { purpose } if valid(purpose) => (),
+            EnrollmentPurpose::Login {
+                host,
+                account,
+                scopes,
+            } if host == "github.com"
+                && valid(account)
+                && !scopes.is_empty()
+                && scopes.len() <= 32
+                && scopes.iter().all(valid)
+                && scopes.windows(2).all(|pair| pair[0] < pair[1]) =>
+            {
+                ()
+            }
+            _ => return None,
+        }
+        let mut message = b"aleph.shell.enroll.v1\0".to_vec();
+        serde_json::to_writer(&mut message, self).ok()?;
+        Some(message)
+    }
+}
+
+/// DER-encoded ECDSA P-256 signature. The verification key comes from the
+/// authenticated host session and never from this untrusted response.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostProof {
+    pub signature: Vec<u8>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture() -> EnrollmentChallenge {
+        EnrollmentChallenge {
+            nonce: [1; 32],
+            installation: [2; 32],
+            generation: 3,
+            operator: "alice".into(),
+            requester: "bob".into(),
+            os_account: "os-1".into(),
+            session: "session-1".into(),
+            connection: "connection-1".into(),
+            purpose: EnrollmentPurpose::Unlock {
+                purpose: "demo".into(),
+            },
+        }
+    }
+
+    #[test]
+    fn shell_operator_challenge_binds_every_field() {
+        let challenge = fixture();
+        let bytes = challenge.signing_bytes().unwrap();
+        assert!(bytes.starts_with(b"aleph.shell.enroll.v1\0"));
+        let changes: [fn(&mut EnrollmentChallenge); 9] = [
+            |c| c.nonce[0] += 1,
+            |c| c.installation[0] += 1,
+            |c| c.generation += 1,
+            |c| c.operator.push('x'),
+            |c| c.requester.push('x'),
+            |c| c.os_account.push('x'),
+            |c| c.session.push('x'),
+            |c| c.connection.push('x'),
+            |c| c.purpose = EnrollmentPurpose::Install,
+        ];
+        for change in changes {
+            let mut other = challenge.clone();
+            change(&mut other);
+            assert_ne!(bytes, other.signing_bytes().unwrap());
+        }
+        let mut invalid = challenge;
+        invalid.requester = "x\ny".into();
+        assert!(invalid.signing_bytes().is_none());
+        invalid.requester = "a".repeat(129);
+        assert!(invalid.signing_bytes().is_none());
+    }
+}

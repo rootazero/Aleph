@@ -1,5 +1,6 @@
 //! Typed data and one-use rendezvous for a trusted local Shell executor.
 
+pub mod enrollment;
 mod proof;
 pub use proof::{verify_account, Artifact, InstallPlan, PackageTrust};
 

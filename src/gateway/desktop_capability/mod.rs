@@ -5,6 +5,7 @@ pub mod provider;
 mod dispatch;
 mod session;
 mod shell_auth;
+pub(crate) use shell_auth::enrollment::VerifiedEnrollmentData;
 pub(crate) use shell_auth::{
     native_cards, native_control, native_request_session, prepare_native, NativeApprovalCard,
     NativeControl, NativeHandoffRequest, NativeOrigin,
