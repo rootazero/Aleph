@@ -404,8 +404,8 @@ impl PreparedProviderViewer {
 
 #[cfg(test)]
 mod tests {
+    use futures::FutureExt;
     use std::num::NonZeroU64;
-    use std::task::Poll;
 
     use aleph_browser_provider_ipc::ViewerFrame;
     use aleph_protocol::browser_live::{
@@ -477,13 +477,17 @@ mod tests {
 
         let mut last_frame = None;
         assert!(
-            futures::poll!(control_only.recv(&attachment, &state, &mut last_frame)).is_pending(),
+            control_only
+                .recv(&attachment, &state, &mut last_frame)
+                .now_or_never()
+                .is_none(),
             "a control-only viewer received a ready provider frame"
         );
 
         let mut last_frame = None;
-        let Poll::Ready(Ok(Some(bytes))) =
-            futures::poll!(with_frames.recv(&attachment, &state, &mut last_frame))
+        let Some(Ok(Some(bytes))) = with_frames
+            .recv(&attachment, &state, &mut last_frame)
+            .now_or_never()
         else {
             panic!("a viewer with Frames did not receive the ready provider frame");
         };
