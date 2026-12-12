@@ -183,6 +183,10 @@ mod tests {
     fn ordinary_tool_arguments_need_no_projection() {
         for (name, input) in [
             ("bash", json!({"command": "pwd"})),
+            (
+                "bash",
+                json!({"cmd": r#"printf '%s %s' 'Usage: --password=PLACEHOLDER' "$(pwd)""#}),
+            ),
             ("bash", json!({"cmd": "printf '%s' '--password'"})),
             (
                 "bash",

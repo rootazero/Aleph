@@ -86,48 +86,70 @@ fn argument_transport(segment: &str, depth: usize) -> bool {
         matches!(word.as_str(), "echo" | "printf")
             || word.starts_with("print(") && segment.trim_end().ends_with(')')
     });
-    // Output builtins still evaluate command and process substitutions before printing.
-    if RULE.is_match(segment) && has_substitution(segment) {
+    if substitution_transport(segment) {
         return true;
+    }
+    if literal_output {
+        return false;
     }
     for (index, word) in words.iter().enumerate() {
         let name = word.rsplit(['/', '\\', '(']).next().unwrap_or(word);
-        if !literal_output && name.eq_ignore_ascii_case("sudo") && sudo_input(&words[index + 1..]) {
+        if name.eq_ignore_ascii_case("sudo") && sudo_input(&words[index + 1..]) {
             return true;
         }
-        // A quoted script or command substitution can contain another argument list.
-        if word.contains(char::is_whitespace) && (RULE.is_match(word) || word.contains(['\'', '"']))
+        if word.contains(char::is_whitespace)
+            && (RULE.is_match(word) || word.contains(['\'', '"']))
+            && (depth >= 3 || script_transport(word, depth + 1))
         {
-            if !literal_output && (depth >= 3 || script_transport(word, depth + 1)) {
-                return true;
-            }
+            return true;
         }
-        if !literal_output {
-            let flag = word.split('=').next().unwrap_or_default();
-            if flag.eq_ignore_ascii_case("--password")
-                || flag.eq_ignore_ascii_case("--password-stdin")
-            {
-                return true;
-            }
+        let flag = word.split('=').next().unwrap_or_default();
+        if flag.eq_ignore_ascii_case("--password") || flag.eq_ignore_ascii_case("--password-stdin")
+        {
+            return true;
         }
     }
     false
 }
 
-fn has_substitution(segment: &str) -> bool {
+// Match the evaluated body separately from adjacent literal help text. Complex or
+// incomplete substitutions retain the conservative whole-segment check.
+fn substitution_transport(segment: &str) -> bool {
     let mut quote = None;
-    let mut chars = segment.chars().peekable();
-    while let Some(ch) = chars.next() {
-        match ch {
+    let mut chars = segment.char_indices().peekable();
+    while let Some((i, ch)) = chars.next() {
+        let (start, close) = match ch {
             '\\' if quote != Some('\'') => {
                 chars.next();
+                continue;
             }
-            '\'' | '"' if quote == Some(ch) => quote = None,
-            '\'' | '"' if quote.is_none() => quote = Some(ch),
-            '`' if quote != Some('\'') => return true,
-            '$' if quote != Some('\'') && chars.peek() == Some(&'(') => return true,
-            '<' | '>' | '=' if quote.is_none() && chars.peek() == Some(&'(') => return true,
-            _ => (),
+            '\'' | '"' if quote == Some(ch) => {
+                quote = None;
+                continue;
+            }
+            '\'' | '"' if quote.is_none() => {
+                quote = Some(ch);
+                continue;
+            }
+            '`' if quote != Some('\'') => (i + 1, '`'),
+            '$' | '<' | '>' | '='
+                if (quote.is_none() || ch == '$' && quote == Some('"'))
+                    && chars.next_if(|(_, c)| *c == '(').is_some() =>
+            {
+                (i + 2, ')')
+            }
+            _ => continue,
+        };
+        let Some((end, matched)) =
+            chars.find(|(_, c)| matches!(c, ')' | '(' | '\'' | '"' | '\\' | '`'))
+        else {
+            return RULE.is_match(segment);
+        };
+        if matched != close {
+            return RULE.is_match(segment);
+        }
+        if RULE.is_match(&segment[start..end]) {
+            return true;
         }
     }
     false
@@ -288,6 +310,9 @@ mod tests {
             "sudo --prompt='help -S label' -l",
             "s'ud'o --prompt 'help -S label' -l",
             "printf '%s' sudo -S",
+            r#"printf '%s %s' 'Usage: --password=PLACEHOLDER' "$(pwd)""#,
+            "echo 'Usage: --password=PLACEHOLDER' <(pwd)",
+            "echo $(pwd) '--password=PLACEHOLDER'",
             "echo '<(sudo -S id)'",
             r#"printf '%s' ">(sudo -S id)""#,
             "printf '%s' '$(sudo -S id)'",
