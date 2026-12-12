@@ -328,29 +328,27 @@ impl Attempt<'_> {
                 approved,
             })
         };
-        let result =
+        let mut ready =
             match prepare_native(host, request, deadline.into(), cancellation.clone()).await {
-                Ok(mut ready) => {
-                    recheck().await?.commit(|| {
-                        ready
-                            .try_release()
-                            .then_some(())
-                            .ok_or(ShellEffectDenied::Stale)
-                    })?;
-                    ready.verify().await
-                }
-                Err(status) => status,
+                Ok(ready) => ready,
+                Err(status) => return Ok(status),
             };
-        if result == NativeStatus::Verified {
-            // The operation may have completed. A stale requester cannot resume it.
-            let Ok(current) = recheck().await else {
-                return Ok(NativeStatus::Unknown);
-            };
-            if current.commit(|| Ok(())).is_err() {
-                return Ok(NativeStatus::Unknown);
-            }
+        if ready.requires_release() {
+            recheck().await?.commit(|| {
+                ready
+                    .try_release()
+                    .then_some(())
+                    .ok_or(ShellEffectDenied::Stale)
+            })?;
         }
-        Ok(result)
+        let Some(proof) = ready.observe().await else {
+            return Ok(NativeStatus::Unknown);
+        };
+        // Publish under the same authority that allows the requester to resume.
+        let result = recheck()
+            .await
+            .and_then(|current| current.commit(|| Ok(proof.publish())));
+        Ok(result.unwrap_or(NativeStatus::Unknown))
     }
 
     pub(crate) fn commit<T>(

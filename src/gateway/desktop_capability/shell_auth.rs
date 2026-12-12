@@ -351,21 +351,30 @@ async fn prepare(
     if !operator_current(&call, &*host, &operator, &entry) {
         return Err(NativeStatus::Unavailable);
     }
-    if let std::ops::ControlFlow::Break(status) = target.preflight(observed) {
-        return Err(status);
-    }
-    let release = tokio::select! {
-        biased;
-        _ = retired.cancelled() => return Err(NativeStatus::Unavailable),
-        result = host.prepare(&operator, &entry.request.operation, Arc::clone(&isolation), entry.cancel.clone(), retired.clone()) =>
-            result.map_err(|status| match status {
-                NativeStatus::Denied | NativeStatus::Unknown => status,
-                _ => NativeStatus::Unavailable,
-            })?,
+    let release = match target.preflight(observed) {
+        std::ops::ControlFlow::Break(NativeStatus::Verified) => {
+            if !entry.set_status(NativeStatus::Verifying) {
+                return Err(NativeStatus::Denied);
+            }
+            None
+        }
+        std::ops::ControlFlow::Break(status) => return Err(status),
+        std::ops::ControlFlow::Continue(()) => {
+            let release = tokio::select! {
+                biased;
+                _ = retired.cancelled() => return Err(NativeStatus::Unavailable),
+                result = host.prepare(&operator, &entry.request.operation, Arc::clone(&isolation), entry.cancel.clone(), retired.clone()) =>
+                    result.map_err(|status| match status {
+                        NativeStatus::Denied | NativeStatus::Unknown => status,
+                        _ => NativeStatus::Unavailable,
+                    })?,
+            };
+            if !release.is_waiting() {
+                return Err(NativeStatus::Unavailable);
+            }
+            Some(release)
+        }
     };
-    if !release.is_waiting() {
-        return Err(NativeStatus::Unavailable);
-    }
     Ok(ReadyNativeHandoff {
         entry,
         host,
@@ -399,28 +408,32 @@ pub(crate) struct ReadyNativeHandoff {
     host: Arc<dyn ShellAuthCapability>,
     operator: OperatorSession,
     call: ComputerUseCall,
-    release: NativeRelease,
+    release: Option<NativeRelease>,
     attempted: bool,
     _isolation: ShellConsentIsolation,
 }
 
 impl ReadyNativeHandoff {
-    pub(crate) async fn verify(self) -> NativeStatus {
-        use aleph_desktop::shell_auth::NativeTarget;
-        let target = NativeTarget {
-            binding: self.entry.request.binding.clone(),
-            operation: self.entry.request.operation.clone(),
-        };
-        let observation = timeout_at(self.entry.deadline, self.host.observe(&target)).await;
-        let status = if matches!(observation,Ok(aleph_desktop::shell_auth::Observation::Present(value)) if target.verifies(&value))
-            && operator_current(&self.call, &*self.host, &self.operator, &self.entry)
-        {
-            NativeStatus::Verified
-        } else {
-            NativeStatus::Unknown
-        };
-        self.finish(status);
-        status
+    pub(crate) fn requires_release(&self) -> bool {
+        self.release.is_some()
+    }
+
+    pub(crate) async fn observe(self) -> Option<ObservedNativeHandoff> {
+        use aleph_desktop::shell_auth::{NativeTarget, Observation};
+        if self.entry.visible_status() != NativeStatus::Verifying {
+            return None;
+        }
+        if self.requires_release() {
+            let target = NativeTarget {
+                binding: self.entry.request.binding.clone(),
+                operation: self.entry.request.operation.clone(),
+            };
+            let observation = timeout_at(self.entry.deadline, self.host.observe(&target)).await;
+            if !matches!(observation, Ok(Observation::Present(value)) if target.verifies(&value)) {
+                return None;
+            }
+        }
+        Some(ObservedNativeHandoff(self))
     }
 
     /// The caller's live Shell attempt checks its external cancellation token.
@@ -430,7 +443,9 @@ impl ReadyNativeHandoff {
         if std::mem::replace(&mut self.attempted, true) {
             return false;
         }
-        let release = &mut self.release;
+        let Some(release) = self.release.as_mut() else {
+            return false;
+        };
         self.call.try_claim_native(&mut || {
             let Ok(mut status) = self.entry.status.try_lock() else {
                 return false;
@@ -455,16 +470,39 @@ impl ReadyNativeHandoff {
             delivered
         })
     }
+}
 
-    /// Set a terminal receipt only after independently verifying the released effect.
-    fn finish(self, status: NativeStatus) {
-        let mut current = self.entry.status.lock().unwrap();
-        if *current == NativeStatus::Verifying {
-            *current = match status {
-                NativeStatus::Verified => NativeStatus::Verified,
-                _ => NativeStatus::Unknown,
+/// Only the live requester commit may turn private evidence into a receipt.
+/// Dropping an uncommitted observation leaves both audiences with Unknown.
+pub(crate) struct ObservedNativeHandoff(ReadyNativeHandoff);
+
+impl ObservedNativeHandoff {
+    pub(crate) fn publish(&self) -> NativeStatus {
+        let ready = &self.0;
+        let entry = &ready.entry;
+        let mut result = NativeStatus::Unknown;
+        ready.call.try_claim_native(&mut || {
+            let Ok(mut status) = entry.status.try_lock() else {
+                return false;
             };
-        }
+            if *status != NativeStatus::Verifying {
+                return false;
+            }
+            ready.host.try_with_operator(
+                &ready.operator,
+                &entry.request.paired_requester,
+                &entry.request.operation,
+                &mut || {
+                    if entry.cancel.is_cancelled() || Instant::now() >= entry.deadline {
+                        return false;
+                    }
+                    *status = NativeStatus::Verified;
+                    result = NativeStatus::Verified;
+                    true
+                },
+            )
+        });
+        result
     }
 }
 
