@@ -827,9 +827,9 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                         // must be re-seeded at every spawn boundary that carries
                         // this request's metadata forward (see
                         // `scope::with_scope`'s doc and `carry_policy_metadata`).
-                        with_request_scope(
+                        Box::pin(with_request_scope(
                             request,
-                            crate::tools::turn_context::with_originator(
+                            Box::pin(crate::tools::turn_context::with_originator(
                                 originator,
                                 crate::gateway::media::with_pending_media(
                                     Some(delivery_media),
@@ -853,8 +853,8 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                                         )),
                                     ),
                                 ),
-                            ),
-                        ),
+                            )),
+                        )),
                     ),
                 ),
             ),
