@@ -1,10 +1,29 @@
 """Focused tests for the Gateway Git QA model and receipt assertions."""
 
 import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import tomllib
+from types import SimpleNamespace
 import unittest
+from unittest.mock import AsyncMock, call, patch
 
-from gateway_shell_interaction import (GitDialogueModel, GatewayProbeError, START, check_prompt,
+import gateway_shell_interaction as probe
+from gateway_shell_interaction import (GitDialogueModel, GatewayProbeError, START, answer, check_prompt,
                                        check_refusal, tool_value)
+
+
+def result(**value):
+    return {"is_error": False, "content": json.dumps(value)}
+
+
+def refusal(reason):
+    return {"is_error": True, "content": f"Permission denied for 'bash': {reason}"}
+
+
+def prompt(process_id, prompt_id, object_type=None):
+    return result(process_id=process_id, status="awaiting_input", prompt_id=prompt_id,
+                  object_id_hex_len=40, object_type=object_type)
 
 
 class GatewayGitFixtureTests(unittest.IsolatedAsyncioTestCase):
@@ -42,3 +61,99 @@ class GatewayGitFixtureTests(unittest.IsolatedAsyncioTestCase):
             check_prompt(prompt, 17, "commit", seen)
         with self.assertRaisesRegex(GatewayProbeError, "git_prompt_or_result"):
             check_prompt({**prompt, "prompt_id": "2" * 32}, 18, "commit", seen)
+
+    async def test_permission_override_uses_core_table(self):
+        with TemporaryDirectory() as directory, patch.object(probe, "exercise_gateway", new_callable=AsyncMock) as exercise:
+            await probe.capture_gateway(Path("unused-server"), Path(directory), {})
+            config = exercise.await_args.args[2]
+            policies = tomllib.loads(config.read_text(encoding="utf-8"))["policies"]
+        self.assertEqual(policies["tool_permissions"], {"overrides": {"bash": "allow"}})
+
+    async def test_joined_results_checks_successful_tool_receipts_for_canary(self):
+        model = GitDialogueModel()
+        for content in (json.dumps({"process_id": 17}), json.dumps({"stdout": "CANARY"})):
+            message, future = model.arm(START)
+            request = {"model": "qa", "tools": [{"name": "bash"}],
+                       "messages": [{"role": "user", "content": message}]}
+            model.sse(request, "agent")
+            request["messages"].append({"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": model.tool_id, "content": content}]})
+            model.sse(request, "agent")
+            await future
+            if "CANARY" not in content:
+                probe.check_canary_absent(model)
+        model.arm(START)
+        with self.assertRaisesRegex(GatewayProbeError, "git_canary_leaked"):
+            probe.check_canary_absent(model)
+
+
+class GatewayGitBoundaryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_old_write_and_eof_are_denied_between_fresh_start_and_answer(self):
+        panel, operator = object(), object()
+        model = SimpleNamespace(schema={}, bash_description="QA Bash")
+        session, old_job, new_job = "session", 17, 18
+        old_prompt, first_prompt, next_prompt = "1" * 32, "2" * 32, "3" * 32
+        old_input = answer(old_job, old_prompt, "4" * 40)
+        blob = "5" * 40
+        for phase, write_reason, eof_reason in (
+            ("reconnected", "Protected Shell action refused (Stale)", "Protected Shell action refused (Stale)"),
+            ("restarted", "This session has no eligible route for this protected Shell operation.",
+             "fixed JSONL input requires an eligible paired Bash call"),
+            ("restarted", "This session has no eligible route for this protected Shell operation.",
+             "fixed JSONL effect refused (Stale)"),
+        ):
+            with self.subTest(phase=phase, eof_reason=eof_reason), patch.object(probe, "turn") as turn, \
+                    patch.object(probe, "check_git_schema") as check_schema, patch.object(probe, "check_read") as read:
+                turn.side_effect = [(session, block) for block in (
+                    prompt(new_job, first_prompt), refusal(write_reason), refusal(eof_reason),
+                    prompt(new_job, next_prompt, "blob"), result(status="closed", process_id=new_job),
+                )]
+                self.assertEqual(await probe.check_connection_boundary(
+                    panel, operator, model, session, old_input, blob, {old_prompt}, phase), new_job)
+                self.assertEqual(turn.await_args_list, [
+                    call(panel, model, START, session=session),
+                    call(panel, model, old_input, session=session),
+                    call(panel, model, {"process_action": "close_stdin", "process_id": old_job}, session=session),
+                    call(panel, model, answer(new_job, first_prompt, blob), session=session),
+                    call(panel, model, {"process_action": "close_stdin", "process_id": new_job},
+                         session=session, approval=(operator, f"Close input to Git job {new_job}")),
+                ])
+                check_schema.assert_called_once_with(model.schema, model.bash_description)
+                read.assert_awaited_once_with(panel, model, session, new_job, "done", None)
+
+    async def test_boundary_rejects_old_input_success_and_missing_fresh_route(self):
+        model = SimpleNamespace(schema={}, bash_description="QA Bash")
+        started = prompt(18, "2" * 32)
+        stale = refusal("Protected Shell action refused (Stale)")
+        absent = refusal("This session has no eligible route for this protected Shell operation.")
+        for blocks, error in (
+            ([started, prompt(17, "3" * 32, "commit")], "reconnected_input_not_refused"),
+            ([started, stale, result(status="closed", process_id=17)], "reconnected_eof_not_refused"),
+            ([started, stale, absent], "reconnected_eof_not_refused"),
+            ([absent], "reconnected_start_tool_error"),
+            ([started, stale, stale, absent], "reconnected_answer_tool_error"),
+        ):
+            with self.subTest(error=error), patch.object(probe, "turn") as turn, patch.object(probe, "check_git_schema"):
+                turn.side_effect = [("session", block) for block in blocks]
+                with self.assertRaisesRegex(GatewayProbeError, error):
+                    await probe.check_connection_boundary(
+                        object(), object(), model, "session", answer(17, "1" * 32, "4" * 40),
+                        "5" * 40, {"1" * 32}, "reconnected")
+
+    async def test_disconnect_polls_owned_handle_until_killed(self):
+        panel, model = object(), object()
+        with patch.object(probe, "turn") as turn:
+            turn.side_effect = [("session", result(process_id=17, status=status))
+                                for status in ("running", "stopping", "killed")]
+            await probe.check_disconnected_job(panel, model, "session", 17)
+            self.assertEqual(turn.await_args_list,
+                             [call(panel, model, {"process_action": "poll", "process_id": 17}, session="session")] * 3)
+
+    async def test_disconnect_rejects_wrong_job_or_uncancelled_job(self):
+        for process_id, status, error in ((18, "killed", "disconnect_poll_job_or_status"),
+                                          (17, "running", "disconnected_job_not_cancelled")):
+            with self.subTest(status=status), patch.object(probe, "turn") as turn, \
+                    patch.object(probe, "DISCONNECT_REAP_TIMEOUT", 0.01):
+                turn.return_value = "session", result(process_id=process_id, status=status)
+                with self.assertRaisesRegex(GatewayProbeError, error):
+                    await probe.check_disconnected_job(object(), object(), "session", 17)
