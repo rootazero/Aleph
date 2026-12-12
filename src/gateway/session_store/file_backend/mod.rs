@@ -14,12 +14,10 @@ use crate::gateway::session_store::{RunBill, SessionStore, StampOutcome};
 use crate::sync_primitives::Arc;
 
 pub(crate) mod meta;
-#[cfg(target_os = "linux")]
 mod shell_session;
 mod transcript_index;
 #[cfg(test)]
 mod transcript_index_tests;
-#[cfg(target_os = "linux")]
 #[doc(hidden)]
 pub use shell_session::{ShellSessionGuard, ShellSessionIdentity};
 
@@ -704,7 +702,6 @@ fn new_session_meta(
 
 #[async_trait]
 impl SessionStore for FileSessionStore {
-    #[cfg(target_os = "linux")]
     async fn prepare_shell_session(
         &self,
         key: &SessionKey,
@@ -3039,7 +3036,6 @@ mod archive_tests {
         assert!(recreated.existing().is_some());
     }
 
-    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn shell_session_witness_rechecks_metadata_and_rejects_a_recreated_key() {
         let dir = tempfile::tempdir().unwrap();

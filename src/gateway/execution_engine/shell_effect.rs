@@ -2,6 +2,7 @@
 
 use std::time::{Duration, Instant};
 
+#[cfg(test)]
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
@@ -12,13 +13,18 @@ use crate::builtin_tools::process_registry::{
 use crate::builtin_tools::{code_exec, process_completion};
 use crate::capability::facade::BackendLease;
 use crate::capability::zahir_facade::ZahirFacade;
-use crate::config::types::{agents_def::agent_admits_user, policies::EXEC_TIER_SESSION_KEY};
+#[cfg(test)]
+use crate::config::types::policies::EXEC_TIER_SESSION_KEY;
 use crate::extension::PermissionAction;
+#[cfg(test)]
 use crate::gateway::agent_instance::{AgentInstance, AgentRegistry};
-use crate::gateway::busy_queue::paired_shell_owners_for_run;
+
+#[cfg(test)]
 use crate::gateway::router::SessionKey;
+#[cfg(test)]
 use crate::gateway::server::connection::dispatch::PairedShellOrigin;
 use crate::gateway::session_store::file_backend::{ShellSessionGuard, ShellSessionIdentity};
+#[cfg(test)]
 use crate::gateway::session_store::SessionStore;
 use crate::sandbox::context::LIVE_TAIL;
 use crate::sandbox::live_tail::LiveTail;
@@ -36,62 +42,12 @@ use crate::tools::execution_journal::ExecutionJournal;
 use crate::tools::scoped::ScopedToolService;
 use crate::tools::service::ToolError;
 
-use super::{
-    is_unattended, slash_skill_scope, turn_permissions, RunRequest, CHANNEL_TOOL_PERMISSIONS_KEY,
-    RESUME_TIER_CEILING_KEY,
-};
-
-/// This is a binding to live owners, not a snapshot granting permission.
-/// In particular no role, session tier, or merged tool permission is cached.
-#[derive(Clone)]
-pub(crate) struct PairedShellRoute {
-    origin: PairedShellOrigin,
-    agents: Arc<AgentRegistry>,
-    agent: Arc<AgentInstance>,
-    config: Arc<RwLock<crate::Config>>,
-    agent_manager: Arc<crate::AgentManager>,
-    store: Arc<dyn SessionStore>,
-    sandbox: Arc<dyn Sandbox>,
-    session: SessionKey,
-}
+pub(crate) use super::shell_authority::PairedShellRoute;
+use super::turn_permissions;
+#[cfg(test)]
+use super::RunRequest;
 
 impl PairedShellRoute {
-    pub(super) fn for_turn(request: &RunRequest, agent: Arc<AgentInstance>) -> Option<Self> {
-        let (origin, owners) = paired_shell_owners_for_run(request)?;
-        // Overlays and project overrides have additional mutable owners.
-        // An otherwise valid origin does not establish authority over them.
-        if request.is_resume()
-            || is_unattended(&request.metadata)
-            || request.telecom_public.is_some()
-            || request.telecom_authority.is_some()
-            || request.workspace_override.is_some()
-            || request.metadata.contains_key(EXEC_TIER_SESSION_KEY)
-            || request.metadata.contains_key(RESUME_TIER_CEILING_KEY)
-            || request.metadata.contains_key(CHANNEL_TOOL_PERMISSIONS_KEY)
-            || request
-                .metadata
-                .contains_key(crate::gateway::btw::BTW_METADATA_KEY)
-            || !slash_skill_scope::pregrant_from_metadata(&request.metadata).is_empty()
-            || !matches!(request.session_key, SessionKey::Main { .. })
-            || request.session_key.agent_id() != agent.id()
-            || super::run_loop::request_scope(request)
-                != Some(crate::scope::ScopeAttribution::personal(origin.user_id()))
-            || !Arc::ptr_eq(&owners.sessions, &agent.session_store())
-        {
-            return None;
-        }
-        Some(Self {
-            origin,
-            agents: owners.agents,
-            agent,
-            config: owners.config,
-            agent_manager: owners.agent_manager,
-            store: owners.sessions,
-            sandbox: owners.sandbox,
-            session: request.session_key.clone(),
-        })
-    }
-
     pub(crate) fn can_offer(&self) -> bool {
         let Ok(config) = self.config.try_read() else {
             return false;
@@ -265,52 +221,6 @@ impl PairedShellRoute {
                 action,
             )
             .await
-    }
-
-    fn same_owners(&self, current: &Self) -> bool {
-        self.origin.same_connection(&current.origin)
-            && Arc::ptr_eq(&self.agents, &current.agents)
-            && Arc::ptr_eq(&self.agent, &current.agent)
-            && Arc::ptr_eq(&self.config, &current.config)
-            && Arc::ptr_eq(&self.agent_manager, &current.agent_manager)
-            && Arc::ptr_eq(&self.store, &current.store)
-            && Arc::ptr_eq(&self.sandbox, &current.sandbox)
-            && self.session == current.session
-    }
-
-    async fn session_guard(
-        &self,
-        expected: Option<&ShellSessionIdentity>,
-    ) -> Result<ShellSessionGuard, ShellEffectDenied> {
-        self.store
-            .prepare_shell_session(&self.session, expected)
-            .await
-            .map_err(|_| ShellEffectDenied::Stale)?
-            .ok_or(ShellEffectDenied::Stale)
-    }
-
-    fn check_session<'a>(
-        &self,
-        session: &'a ShellSessionGuard,
-    ) -> Result<&'a crate::gateway::session_store::types::SessionMetadata, ShellEffectDenied> {
-        let metadata = session.metadata().ok_or(ShellEffectDenied::Stale)?;
-        let user = self.origin.user_id();
-        let scope = crate::scope::ScopeAttribution::from_persisted(
-            metadata.owner_user_id.as_deref(),
-            metadata.scope_id.as_deref(),
-        );
-        if metadata.agent_id != self.agent.id()
-            || scope != Some(crate::scope::ScopeAttribution::personal(user))
-            || !crate::gateway::visibility::session_visible_to(metadata, user)
-            || !agent_admits_user(self.agent.config().allowed_users.as_deref(), Some(user))
-            || metadata
-                .identity_meta
-                .as_ref()
-                .is_some_and(|identity| identity.custom.contains_key("project_root"))
-        {
-            return Err(ShellEffectDenied::Stale);
-        }
-        Ok(metadata)
     }
 }
 

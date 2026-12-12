@@ -72,7 +72,6 @@ fn late_run_cost(existing: &serde_json::Value, bill: Option<&RunBill>) -> Option
 #[async_trait]
 pub trait SessionStore: Send + Sync {
     /// Unsupported backends cannot authorize a live Shell input effect.
-    #[cfg(target_os = "linux")]
     #[doc(hidden)]
     async fn prepare_shell_session(
         &self,

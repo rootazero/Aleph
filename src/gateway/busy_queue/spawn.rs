@@ -55,7 +55,6 @@ tokio::task_local! {
     static PAIRED_SHELL_RUN: Option<PairedShellRun>;
 }
 
-#[cfg(any(target_os = "linux", test))]
 pub(crate) fn paired_shell_owners_for_run(
     request: &RunRequest,
 ) -> Option<(PairedShellOrigin, PanelShellOwners)> {

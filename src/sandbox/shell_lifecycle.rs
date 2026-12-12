@@ -11,7 +11,22 @@ use tokio_util::sync::CancellationToken;
 use super::SandboxError;
 
 #[cfg(target_os = "linux")]
-use super::shell_input::{ShellEffectDenied, ShellEffectResult, ShellInputAction, ShellPipe};
+use super::shell_input::{ShellEffectResult, ShellInputAction, ShellPipe};
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ShellEffectDenied {
+    Busy,
+    Stale,
+    Expired,
+    NotWritable,
+    TooLarge,
+    Backpressure,
+    ReaderGone,
+    UnverifiedPolicy,
+    PolicyBlocked,
+    ApprovalRequired,
+    JournalUnavailable,
+}
 
 #[derive(Default)]
 struct ShellFence {
