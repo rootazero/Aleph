@@ -276,6 +276,11 @@ impl ProviderRegistry {
             )
             .map_err(|error| format!("Resource ownership rejected: {error:?}"))?
             .ok_or_else(|| "Resource already has an owner".to_string())?;
+        let changed = !retiring.is_empty() || !bindings.is_empty();
+        if changed {
+            state.revision = state.revision.saturating_add(1);
+        }
+        let revision = CapabilityRevision(state.revision);
         for id in retiring {
             state.entries.remove(&ProviderKey::global(id));
         }
@@ -284,9 +289,10 @@ impl ProviderRegistry {
             .map(|registration| (registration.descriptor.id.clone(), registration))
             .collect();
         for binding in &bindings {
-            let registration = registrations
+            let mut registration = registrations
                 .remove(binding.capability())
                 .expect("registered Resource");
+            registration.descriptor.revision = revision;
             let id = registration.provider.provider_id();
             let mut entry = ProviderEntry::new(registration, id);
             entry.resource_binding = Some(binding.clone());
@@ -294,10 +300,11 @@ impl ProviderRegistry {
                 .entries
                 .insert(ProviderKey::global(binding.capability()), entry);
         }
-        state.revision = state.revision.saturating_add(1);
         publish(&bindings);
         drop(state);
-        tree.notify_source_bindings_changed();
+        if changed {
+            tree.notify_source_bindings_changed();
+        }
         Ok(bindings)
     }
 
@@ -345,13 +352,18 @@ impl ProviderRegistry {
     }
 
     pub(crate) fn entries(&self) -> Vec<ProviderEntry> {
+        self.map_entries(|entry| Some(entry.clone()))
+    }
+
+    /// Observe one provider catalogue cut while checking its owned bindings.
+    pub(crate) fn map_entries<T>(&self, map: impl FnMut(&ProviderEntry) -> Option<T>) -> Vec<T> {
         self.state
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .entries
             .values()
             .filter(|entry| entry.skill_binding.is_none())
-            .cloned()
+            .filter_map(map)
             .collect()
     }
 

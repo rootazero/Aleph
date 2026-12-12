@@ -306,15 +306,12 @@ mod tests {
     use crate::config::types::{SearchBackendConfig, SearchConfigInternal};
     use crate::gateway::security::SecurityStore;
 
-    fn vault_with_token() -> Arc<SharedTokenManager> {
+    fn vault_with_token() -> (tempfile::TempDir, Arc<SharedTokenManager>) {
         let dir = tempfile::tempdir().expect("tempdir");
         let store = Arc::new(SecurityStore::in_memory().expect("store"));
         let vault = Arc::new(SharedTokenManager::new(store, dir.path().join("t.vault")));
-        // Leak the tempdir guard deliberately: the vault path must outlive
-        // the manager, and a test process exiting reclaims it anyway.
-        std::mem::forget(dir);
         vault.generate_token().expect("token");
-        vault
+        (dir, vault)
     }
 
     fn ddg_config(max_results: usize) -> SearchConfigInternal {
@@ -386,8 +383,8 @@ mod tests {
         let provider = Arc::new(WaitingProvider::default());
         let mut registry = SearchRegistry::new("office");
         registry.add_provider("office".into(), provider.clone());
-        let handle =
-            SearchHandle::new_projected(registry, vault_with_token(), facade.clone()).unwrap();
+        let (_dir, vault) = vault_with_token();
+        let handle = SearchHandle::new_projected(registry, vault, facade.clone()).unwrap();
         let reference = Reference {
             id: CapabilityId {
                 namespace: SEARCH_PROVIDER_NAMESPACE.into(),
@@ -432,11 +429,55 @@ mod tests {
         assert_eq!(result.unwrap().results[0].title, "in flight");
     }
 
+    #[test]
+    fn projected_config_conflict_keeps_the_previous_routes_and_catalogue() {
+        use crate::capability::descriptor::CapabilityId;
+        use crate::capability::facade::{Reference, Scope};
+        use crate::capability::ownership::{LifetimeScope, OwnerRef, OwnershipTree};
+
+        let tree = Arc::new(OwnershipTree::new());
+        let facade = ZahirFacade::new(Default::default(), tree.clone());
+        let (_dir, vault) = vault_with_token();
+        let handle = SearchHandle::new_projected(
+            SearchRegistry::unconfigured(Some("fixture-secret")),
+            vault,
+            facade.clone(),
+        )
+        .unwrap();
+        let id = |name: &str| CapabilityId {
+            namespace: SEARCH_PROVIDER_NAMESPACE.into(),
+            name: name.into(),
+        };
+        let original = handle.snapshot();
+        let tavily = Reference {
+            id: id("tavily"),
+            visibility: Default::default(),
+        };
+        let lease = facade.resolve(tavily.clone()).unwrap();
+        tree.register(
+            id("ddg"),
+            OwnerRef::Runtime,
+            LifetimeScope::Runtime,
+            Default::default(),
+        )
+        .unwrap();
+        assert!(!handle.apply_config(&Config {
+            search: Some(ddg_config(5)),
+            ..Config::default()
+        }));
+        assert!(Arc::ptr_eq(&original, &handle.snapshot()));
+        assert_eq!(facade.resolve(tavily).unwrap(), lease);
+        assert_eq!(
+            facade.describe_owned_group(SEARCH_PROVIDER_NAMESPACE, &Scope::default()),
+            [lease.descriptor]
+        );
+    }
+
     /// The whole point of the handle: a config write swaps the registry, and
     /// the tool's very next snapshot reads the new generation — no restart.
     #[test]
     fn apply_config_swaps_the_registry_the_next_snapshot_reads() {
-        let vault = vault_with_token();
+        let (_dir, vault) = vault_with_token();
         let handle = SearchHandle::new(Arc::new(SearchRegistry::new("none")), vault);
 
         let cfg = Config {
@@ -454,7 +495,7 @@ mod tests {
     /// backend and produced the empty-registry fallback instead.
     #[test]
     fn apply_config_re_resolves_backend_keys_from_the_vault() {
-        let vault = vault_with_token();
+        let (_dir, vault) = vault_with_token();
         vault
             .store_secret("search:tavily", "tvly-test-key")
             .expect("store");

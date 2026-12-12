@@ -45,7 +45,9 @@ use crate::capability::special::{CapabilityHandlerRegistry, SpecialPublication};
 use crate::capability::zahir_facade::{FacadeEntriesSnapshot, ZahirFacade};
 use crate::capability::{CapabilitySlot, MissingSemantics, SlotStatus};
 use crate::gateway::channel_registry::capability as channel_capability;
-use crate::gateway::channel_registry::{ChannelInstanceSnapshot, ChannelRegistry};
+use crate::gateway::channel_registry::{
+    ChannelInstanceGeneration, ChannelInstanceSnapshot, ChannelRegistry,
+};
 use crate::sync_primitives::{Arc, AtomicBool, AtomicU64, Mutex, Ordering, PoisonError, Weak};
 use crate::tools::registry::{
     RegistryEntry, RegistryPublication, RegistrySnapshot, ToolHandlerRegistry,
@@ -563,7 +565,7 @@ impl ApplierTestGate {
 struct MountedChannels {
     binding: RegistrationToken,
     registry: Arc<ChannelRegistry>,
-    instances: HashMap<CapabilityId, (ChannelInstanceSnapshot, RegistrationToken)>,
+    instances: HashMap<CapabilityId, (ChannelInstanceGeneration, RegistrationToken)>,
 }
 
 impl MountedChannels {
@@ -574,16 +576,13 @@ impl MountedChannels {
     ) -> Result<(), String> {
         let mut next: HashMap<_, _> = snapshots
             .into_iter()
-            .map(|row| (channel_capability::instance_id(&row.id), row))
+            .map(|row| (channel_capability::instance_id(&row.id), row.generation))
             .collect();
         let retiring: Vec<_> = self
             .instances
             .iter()
             .filter_map(|(id, (current, binding))| {
-                if next
-                    .get(id)
-                    .is_some_and(|row| row.generation == current.generation)
-                {
+                if next.get(id) == Some(current) {
                     next.remove(id);
                     None
                 } else {
@@ -595,8 +594,9 @@ impl MountedChannels {
             return Ok(());
         }
         let registrations = next
-            .values()
-            .map(|row| channel_capability::instance_registration(&row.id))
+            .keys()
+            .cloned()
+            .map(channel_capability::instance_registration)
             .collect();
         let bindings = facade.replace_owned_resources(&retiring, registrations, |_, _| {})?;
         for binding in retiring {
@@ -604,8 +604,8 @@ impl MountedChannels {
         }
         for binding in bindings {
             let id = binding.capability().clone();
-            let row = next.remove(&id).expect("published Channel instance");
-            self.instances.insert(id, (row, binding));
+            let generation = next.remove(&id).expect("published Channel instance");
+            self.instances.insert(id, (generation, binding));
         }
         Ok(())
     }
@@ -1083,7 +1083,7 @@ impl ProjectionHost {
             .filter_map(|descriptor| {
                 let instance = live.remove(&descriptor.id)?;
                 let (published, _) = channels.instances.get(&descriptor.id)?;
-                (published.generation == instance.generation).then_some((descriptor, instance))
+                (*published == instance.generation).then_some((descriptor, instance))
             })
             .collect()
     }
