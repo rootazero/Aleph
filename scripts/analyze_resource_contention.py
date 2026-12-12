@@ -178,6 +178,11 @@ def diagnostics(path, mounted):
             writer = locks['writer', i][0]
             if modern:
                 add_intervals(metrics, spans['writer', i], writer, intervals, writes[i])
+            if 'during_write/observed_revision' in matrix:
+                index = i - SAMPLES.start
+                if (matrix['during_write/observed_revision'][index] != rev
+                        or matrix['during_write/committed_revision'][index] != writer[7]):
+                    raise ValueError('revision contradicts trace')
             delta = writer[7] - rev
             if (thread == writer[1] or delta not in (0, 1)
                     or any(writer[7] - event[7] not in (0, 1) for event in events.values())
@@ -206,7 +211,7 @@ def diagnostics(path, mounted):
         raise ValueError(f'{path}: missing stage')
     metrics['legacy_missing_spans_count'] = [int(not modern)]
     metrics['writer/elapsed'] = [writes[i] for i in SAMPLES]
-    metrics.update((k, v) for k, v in matrix.items() if k.endswith(('/bytes', '/rows')))
+    metrics.update((k, v) for k, v in matrix.items() if k.endswith(('/bytes', '/rows', '_revision', '/window')))
     return metrics
 
 

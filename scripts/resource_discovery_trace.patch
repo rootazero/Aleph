@@ -134,7 +134,7 @@
 
 --- a/src/gateway/handlers/capabilities/resource_probe/discovery.rs
 +++ b/src/gateway/handlers/capabilities/resource_probe/discovery.rs
-@@ -137,9 +137,19 @@
+@@ -137,11 +137,21 @@
      };
      let start = Instant::now();
 +    crate::contention::start(None);
@@ -142,7 +142,9 @@
 +    let total = crate::trace::phase("describe");
      let response = describe_mounted(None, scope, host).await;
 +    drop(total);
-     let describe = start.elapsed().as_nanos();
+     let finished = Instant::now();
+     let window = (start, finished);
+     let describe = (finished - start).as_nanos();
      let start = Instant::now();
 +    let encoding = crate::trace::phase("encode");
      let bytes = serde_json::to_vec(&response).unwrap();
@@ -154,7 +156,7 @@
 +    }
      let result = response.result.unwrap();
      let data = result["capabilities"].as_array().unwrap();
-@@ -196,5 +206,8 @@
+@@ -203,5 +213,8 @@
      for replace in [false, true] {
          for sample in 0..WARMUP + SAMPLES {
 +            crate::trace::reset();
@@ -163,7 +165,7 @@
 +            drop(build);
              let barrier = std::sync::Barrier::new(2);
              let runtime = tokio::runtime::Handle::current();
-@@ -213,9 +226,13 @@
+@@ -220,10 +233,14 @@
                      barrier.wait();
                      let start = Instant::now();
 +                    crate::contention::start(None);
@@ -172,13 +174,14 @@
                          .replace_owned_resources(&tokens, batch, |_, _| {})
                          .unwrap();
 +                    drop(call);
-                     let elapsed = start.elapsed().as_nanos();
+                     let end = Instant::now();
+                     let elapsed = (end - start).as_nanos();
                      if sample >= WARMUP {
 +                        crate::contention::finish("writer", sample);
                          println!("WRITE,{sample},{elapsed}");
                      }
-@@ -240,5 +257,10 @@
-                 (next, peer.join().unwrap().unwrap())
+@@ -250,5 +267,10 @@
+                 (next, read.unwrap(), window)
              });
 +            let cleanup = crate::trace::phase("tokens");
              tokens = next;
@@ -188,7 +191,7 @@
 +            }
              let previous = revision;
              if replace {
-@@ -277,2 +299,176 @@
+@@ -291,2 +313,197 @@
      host.close_and_await().await;
  }
 +
@@ -244,23 +247,44 @@
 +    let tree_pre = format!("{revision} tree_wait tree_check");
 +    let commit = format!("{tree_pre} tree_commit tree_release");
 +    check_exit("duplicate", pre, || {
-+        assert!(registry.replace_owned_resources(&tree, &[], vec![registration(),registration()], |_| panic!()).is_err());
++        assert!(registry
++            .replace_owned_resources(
++                &tree,
++                &[],
++                vec![registration(), registration()],
++                |_| panic!()
++            )
++            .is_err());
 +    });
-+    check_exit("empty", &format!("{commit} remove overwrite publish"), || {
-+        registry.replace_owned_resources(&tree, &[], vec![], |_| {}).unwrap();
-+    });
-+    let installed = registry.replace_owned_resources(&tree, &[], vec![registration()], |_| {}).unwrap();
++    check_exit(
++        "empty",
++        &format!("{commit} remove overwrite publish"),
++        || {
++            registry
++                .replace_owned_resources(&tree, &[], vec![], |_| {})
++                .unwrap();
++        },
++    );
++    let installed = registry
++        .replace_owned_resources(&tree, &[], vec![registration()], |_| {})
++        .unwrap();
 +    tree.exhaust_generation_for_test();
 +    check_exit("tree_error", &format!("{tree_pre} tree_release"), || {
-+        assert!(registry.replace_owned_resources(&tree, &installed, vec![registration()], |_| panic!()).is_err());
++        assert!(registry
++            .replace_owned_resources(&tree, &installed, vec![registration()], |_| panic!())
++            .is_err());
 +    });
 +    registry.exhaust_revision_for_test();
 +    check_exit("exhausted", &revision, || {
-+        assert!(registry.replace_owned_resources(&tree, &installed, vec![registration()], |_| panic!()).is_err());
++        assert!(registry
++            .replace_owned_resources(&tree, &installed, vec![registration()], |_| panic!())
++            .is_err());
 +    });
-+    for (case,suffix) in [("withdraw", " notify"), ("repeat", "")] {
++    for (case, suffix) in [("withdraw", " notify"), ("repeat", "")] {
 +        check_exit(case, &format!("{commit}{suffix}"), || {
-+            registry.replace_owned_resources(&tree, &installed, vec![], |_| panic!()).unwrap();
++            registry
++                .replace_owned_resources(&tree, &installed, vec![], |_| panic!())
++                .unwrap();
 +        });
 +    }
 +    for sources in [false, true] {

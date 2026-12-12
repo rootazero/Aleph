@@ -130,14 +130,16 @@ async fn measure(
     namespace: Option<&str>,
     rows: usize,
     sample: usize,
-) -> Option<u64> {
+) -> (Option<u64>, Instant, Instant) {
     let scope = Scope {
         namespace: namespace.map(str::to_owned),
         ..Default::default()
     };
     let start = Instant::now();
     let response = describe_mounted(None, scope, host).await;
-    let describe = start.elapsed().as_nanos();
+    let finished = Instant::now();
+    let window = (start, finished);
+    let describe = (finished - start).as_nanos();
     let start = Instant::now();
     let bytes = serde_json::to_vec(&response).unwrap();
     let encode = start.elapsed().as_nanos();
@@ -164,8 +166,10 @@ async fn measure(
             bytes.len()
         );
     }
-    data.first()
-        .map(|row| row["descriptor"]["revision"].as_u64().unwrap())
+    let revision = data
+        .first()
+        .map(|row| row["descriptor"]["revision"].as_u64().unwrap());
+    (revision, window.0, window.1)
 }
 
 #[tokio::test]
@@ -192,13 +196,16 @@ async fn run_catalog(host: &ProjectionHost, providers: usize) {
             measure(host, case, namespace, rows, sample).await;
         }
     }
-    let mut revision = measure(host, "initial", Some(SPARSE), 10, 0).await.unwrap();
+    let mut revision = measure(host, "initial", Some(SPARSE), 10, 0)
+        .await
+        .0
+        .unwrap();
     for replace in [false, true] {
         for sample in 0..WARMUP + SAMPLES {
             let batch = replace.then(catalog);
             let barrier = std::sync::Barrier::new(2);
             let runtime = tokio::runtime::Handle::current();
-            let (next, observed) = std::thread::scope(|threads| {
+            let (next, observed, window) = std::thread::scope(|threads| {
                 let peer = threads.spawn(|| {
                     barrier.wait();
                     runtime.block_on(measure(
@@ -209,17 +216,18 @@ async fn run_catalog(host: &ProjectionHost, providers: usize) {
                         sample,
                     ))
                 });
-                let next = if let Some(batch) = batch {
+                let (next, first, last) = if let Some(batch) = batch {
                     barrier.wait();
                     let start = Instant::now();
                     let next = facade
                         .replace_owned_resources(&tokens, batch, |_, _| {})
                         .unwrap();
-                    let elapsed = start.elapsed().as_nanos();
+                    let end = Instant::now();
+                    let elapsed = (end - start).as_nanos();
                     if sample >= WARMUP {
                         println!("WRITE,{sample},{elapsed}");
                     }
-                    next
+                    (next, start, end)
                 } else {
                     let other = threads
                         .spawn(|| {
@@ -234,19 +242,25 @@ async fn run_catalog(host: &ProjectionHost, providers: usize) {
                         })
                         .join()
                         .unwrap();
-                    assert_eq!(other, Some(revision));
-                    tokens
+                    assert_eq!(other.0, Some(revision));
+                    (tokens, other.1, other.2)
                 };
-                (next, peer.join().unwrap().unwrap())
+                let (read, start, end) = peer.join().unwrap();
+                let window = (end.max(last) - start.min(first)).as_nanos();
+                (next, read.unwrap(), window)
             });
             tokens = next;
             let previous = revision;
             if replace {
                 revision += 1;
                 let latest = measure(host, "latest", Some(SPARSE), 10, 0).await;
-                assert_eq!(latest, Some(revision));
+                assert_eq!(latest.0, Some(revision));
             }
             assert!(observed == previous || observed == revision);
+            if sample >= WARMUP {
+                let case = if replace { "during_write" } else { "reader" };
+                println!("RACE,{case},{sample},{observed},{revision},{window}");
+            }
         }
     }
     facade
