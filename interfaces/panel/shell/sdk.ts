@@ -12,18 +12,27 @@ export function composerKey({ generation, target }: ComposerId): string {
   return JSON.stringify([generation, "session" in target ? "session" : "draft", "session" in target ? target.session : target.draft]);
 }
 
+type ChatDraftChoice = { draft: string; status: "failed" | "unknown" | "saved" };
+
 export function createChatSends(generation: () => number, connected: () => boolean, changed: () => void) {
-  let draft = 0;
+  let nextDraft = 0;
+  let draft = "0";
+  const detached = new Map<string, ChatDraftChoice>();
   type Pending = { id: ComposerId; pending: boolean; unknown: boolean };
   const sends = new Map<string, Pending>();
   const composerId = (key: string | null): ComposerId => ({
-    generation: generation(), target: key === null ? { draft: String(draft) } : { session: key },
+    generation: generation(), target: key === null ? { draft } : { session: key },
   });
   return {
     composerId,
-    newChatDraft() {
-      if (!sends.has(composerKey(composerId(null)))) return false;
-      ++draft;
+    chatDrafts: () => [...detached.values()],
+    newChatDraft(restore?: string, saveCurrent = false) {
+      const current = sends.get(composerKey(composerId(null)));
+      if (restore === undefined ? !current : !detached.delete(restore)) return false;
+      if (!current?.pending && (current?.unknown || saveCurrent)) {
+        detached.set(draft, { draft, status: current?.unknown ? "unknown" : "saved" });
+      }
+      draft = restore ?? String(++nextDraft);
       changed();
       return true;
     },
@@ -34,11 +43,14 @@ export function createChatSends(generation: () => number, connected: () => boole
       const entry = { id, pending: true, unknown: prior?.unknown ?? false };
       sends.set(key, entry);
       changed();
-      return (unknown: boolean) => {
+      return (unknown: boolean, refused = false) => {
         if (sends.get(key) !== entry || !entry.pending) return;
         entry.pending = false;
         entry.unknown ||= unknown;
         if (!entry.unknown) sends.delete(key);
+        if ("draft" in id.target && id.target.draft !== draft && (entry.unknown || refused)) {
+          detached.set(id.target.draft, { draft: id.target.draft, status: entry.unknown ? "unknown" : "failed" });
+        }
         changed();
       };
     },
@@ -55,9 +67,10 @@ export function createChatSends(generation: () => number, connected: () => boole
     reconnect(sameTarget: boolean) {
       const interrupted = [...sends.values()];
       sends.clear();
-      if (sameTarget) {
+      if (!sameTarget) detached.clear();
+      else {
         for (const { id: { target } } of interrupted) {
-          if ("draft" in target && target.draft !== String(draft)) continue;
+          if ("draft" in target && target.draft !== draft) detached.set(target.draft, { draft: target.draft, status: "unknown" });
           const id = { generation: generation(), target };
           sends.set(composerKey(id), { id, pending: false, unknown: true });
         }
@@ -183,9 +196,10 @@ export type ShellAccess = {
   observationPosition(module: string): ObservationPosition | null;
   rememberObservation(module: string, position: ObservationPosition | null): void;
   composerId(key: string | null): ComposerId;
-  newChatDraft(): boolean;
+  chatDrafts(): ChatDraftChoice[];
+  newChatDraft(restore?: string): boolean;
   chatSendPending(id: ComposerId): boolean;
-  beginChatSend(id: ComposerId): ((unknown: boolean) => void) | null;
+  beginChatSend(id: ComposerId): ((unknown: boolean, refused?: boolean) => void) | null;
   acquireChatSend(sessionKey: string | null, submitted: { text: string; files: DraftFile[] }): ChatSendLease | null;
   chatSendUnknown(id: ComposerId): boolean;
   dismissChatSendUnknown(id: ComposerId): void;
@@ -301,7 +315,8 @@ export type PanelSdk = {
   observationPosition(): ObservationPosition | null;
   rememberObservation(position: ObservationPosition | null): void;
   sendChat(params: Record<string, unknown>, lease?: ChatSendLease): Promise<ChatSendAcknowledgement>;
-  newChatDraft(): boolean;
+  chatDrafts(): ChatDraftChoice[];
+  newChatDraft(restore?: string): boolean;
   chatSendPending(key: string | null): boolean;
   chatSendUnknown(key: string | null): boolean;
   dismissChatSendUnknown(key: string | null): void;
@@ -635,7 +650,8 @@ export function createSdk(key: string, generation: number, shell: ShellAccess, r
         else legacyFinish?.(outcome === "unknown");
       }
     },
-    newChatDraft: () => ownsChatSession(null) && shell.newChatDraft(),
+    chatDrafts: () => ownsChatSession(null) ? shell.chatDrafts() : [],
+    newChatDraft: (restore) => ownsChatSession(null) && shell.newChatDraft(restore),
     chatSendPending: (key) => ownsChatSession(key) && shell.chatSendPending(shell.composerId(key)),
     chatSendUnknown: (key) => ownsChatSession(key) && shell.chatSendUnknown(shell.composerId(key)),
     dismissChatSendUnknown(key) {

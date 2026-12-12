@@ -24,7 +24,7 @@ import { PairingForm } from "./PairingForm";
 import { applyPrefs, type Binding, loadStored, persistPrefs, type Prefs, readPrefs } from "./prefs";
 import { connectionChanged, createPanelRpc, readConnection } from "./panelRpc";
 import { createReembedJob } from "./reembedJob";
-import { AGENT_TABS, type AgentRoute, type AgentTab, type ChatComposerState, type CommandSpec, type ConnectionState, composerKey, createChatSends, createSdk, type Intent, type ObservationPosition, type PanelEvent, type PanelRoute, type PanelSdk, type ProjectRoom, readDashboardSection, type ShellAccess } from "./sdk";
+import { AGENT_TABS, type AgentRoute, type AgentTab, type ChatComposerState, type ChatSendLease, type CommandSpec, type ConnectionState, composerKey, createChatSends, createSdk, type Intent, type ObservationPosition, type PanelEvent, type PanelRoute, type PanelSdk, type ProjectRoom, readDashboardSection, type ShellAccess } from "./sdk";
 import { createWorkspaceEditor } from "./GatewayWorkspaces";
 import type { GenerationDraftRecovery } from "./GatewayGeneration";
 import { Settings, type SettingsNavigationGuard } from "./Settings";
@@ -177,11 +177,11 @@ export function Shell() {
   let generationRecovery: GenerationDraftRecovery = { current: null };
   let memoryBatchScopes = createMemoryBatchScopes();
   const observationPositions = new Map<string, ObservationPosition>();
-  // The composer of a Chat mount that went away, kept for the next mount of the
-  // same live connection (generation) and session only.
+  // Session composers are generation-bound. Unbound drafts can follow the same identity across reconnects.
   const chatComposers = new Map<string, ChatComposerState>();
   const composerSettlements = new Map<string, Signal<number>>();
   const chatSendFiles = new Map<string, DraftFile[]>();
+  const pendingDrafts = new Set<ChatSendLease>();
   const sendsRevision = signal(0);
   const sends = createChatSends(generation, () => connection().state === "connected", () => sendsRevision.update((n) => n + 1));
   const reembed = createReembedJob();
@@ -192,6 +192,7 @@ export function Shell() {
     chatComposers.clear();
     composerSettlements.clear();
     chatSendFiles.clear();
+    pendingDrafts.clear();
     workspaceEditor = createWorkspaceEditor();
     generationRecovery = { current: null };
     memoryBatchScopes = createMemoryBatchScopes();
@@ -346,7 +347,23 @@ export function Shell() {
         const sameTarget = identity !== null
           && (!next.endpoint || next.endpoint === identity.endpoint)
           && (next.state === "connected" ? next.subject === identity.subject && next.endpoint === identity.endpoint : !next.subject || next.subject === identity.subject);
-        if (sameTarget) { chatComposers.clear(); composerSettlements.clear(); chatSendFiles.clear(); }
+        if (sameTarget) {
+          // Settle interrupted first sends before changing the generation. Only
+          // unbound drafts can lack a session row from which to recover them.
+          if (sends.chatSendPending(sends.composerId(null))) sends.newChatDraft();
+          for (const lease of pendingDrafts) lease.finish("unknown");
+          const current = sends.composerId(null);
+          const drafts = sends.chatDrafts().map(({ draft }) => ({ generation: current.generation, target: { draft } }));
+          const retained = new Map<string, ChatComposerState>();
+          for (const id of [...drafts, current]) {
+            const state = chatComposers.get(composerKey(id));
+            if (state && !state.transferred) retained.set(composerKey({ ...id, generation: current.generation + 1 }), state);
+          }
+          chatComposers.clear();
+          for (const [key, state] of retained) chatComposers.set(key, state);
+          composerSettlements.clear();
+          chatSendFiles.clear();
+        }
         if (!sameTarget) clearContinuity();
         if (next.state === "connected") {
           identity = next.subject && next.endpoint ? { endpoint: next.endpoint, subject: next.subject } : null;
@@ -531,7 +548,7 @@ export function Shell() {
       chatComposers.set(key, { ...composer, files: composer.files.filter((file) => !ids.has((file as { id: number }).id)) });
       let clearRevision: number | null = null;
       let done = false;
-      return {
+      const lease: ChatSendLease = {
         clearSubmittedText() {
           if (done || !isLive()) return;
           const current = chatComposers.get(key);
@@ -543,6 +560,7 @@ export function Shell() {
         finish(outcome, acknowledgedKey) {
           if (done) return;
           done = true;
+          pendingDrafts.delete(lease);
           if (!isLive()) return;
           chatSendFiles.delete(key);
           const current = chatComposers.get(key);
@@ -575,18 +593,24 @@ export function Shell() {
               composerSettlements.get(target)?.update((value) => value + 1);
             });
           }
-          if (current && outcome === "refused") {
+          if (current && (outcome === "refused" || (sessionKey === null && outcome === "unknown"))) {
             const files = [...current.files, ...submitted.files.filter((file) => !current.files.some((item) => (item as { id: number }).id === file.id))];
             const restoreText = clearRevision !== null && current.revision === clearRevision;
             chatComposers.set(key, { ...current, files, ...(restoreText ? { text: submitted.text, revision: (clearRevision ?? 0) + 1 } : {}) });
           }
           composerSettlements.get(key)?.update((value) => value + 1);
-          finishSend(outcome === "unknown");
+          finishSend(outcome === "unknown", outcome === "refused");
         },
       };
+      if (sessionKey === null) pendingDrafts.add(lease);
+      return lease;
     },
     composerId: sends.composerId,
-    newChatDraft: sends.newChatDraft,
+    chatDrafts() { sendsRevision(); return sends.chatDrafts(); },
+    newChatDraft(restore) {
+      const current = chatComposers.get(composerKey(sends.composerId(null)));
+      return sends.newChatDraft(restore, !!(current?.text || current?.files.length || current?.workingDirectory));
+    },
     beginChatSend: sends.beginChatSend,
     chatSendPending(id) { sendsRevision(); return sends.chatSendPending(id); },
     chatSendUnknown(id) { sendsRevision(); return sends.chatSendUnknown(id); },
