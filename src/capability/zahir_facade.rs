@@ -1994,6 +1994,11 @@ impl ZahirFacade {
             .then(|| (entry.descriptor, source.status()))
     }
 
+    #[cfg(test)]
+    pub(crate) fn provider_revision_for_test(&self) -> u64 {
+        self.provider_adapter.registry.revision()
+    }
+
     pub(crate) fn describe_owned_resources(
         &self,
         scope: &Scope,

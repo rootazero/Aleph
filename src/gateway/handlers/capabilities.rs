@@ -44,7 +44,7 @@ async fn describe_mounted(
     let (cursor, entries) = facade.describe_special(&scope);
     let mut descriptions = special_descriptions(entries);
     if let Some((descriptor, status)) = facade.describe_voice_provider(&scope) {
-        let mut descriptor = wire_descriptor(&descriptor);
+        let mut descriptor = wire_descriptor(descriptor);
         descriptor["provider_status"] = json!(status);
         descriptions.push(CapabilityDescription {
             descriptor,
@@ -57,7 +57,7 @@ async fn describe_mounted(
     let member = crate::gateway::caller_identity::caller_is_member();
     if !member {
         if let Some((descriptor, status)) = facade.describe_graph_recompute(&scope) {
-            let mut descriptor = wire_descriptor(&descriptor);
+            let mut descriptor = wire_descriptor(descriptor);
             descriptor["provider_status"] = json!(status);
             descriptions.push(CapabilityDescription {
                 descriptor,
@@ -65,7 +65,7 @@ async fn describe_mounted(
             });
         }
         if let Some((descriptor, status)) = facade.describe_browser_provider(&scope) {
-            let mut descriptor = wire_descriptor(&descriptor);
+            let mut descriptor = wire_descriptor(descriptor);
             descriptor["provider_status"] = json!(status);
             descriptions.push(CapabilityDescription {
                 descriptor,
@@ -75,7 +75,7 @@ async fn describe_mounted(
             });
         }
         if let Some((descriptor, status)) = facade.describe_sandbox(&scope) {
-            let mut descriptor = wire_descriptor(&descriptor);
+            let mut descriptor = wire_descriptor(descriptor);
             descriptor["provider_status"] = json!(status);
             descriptions.push(CapabilityDescription {
                 descriptor,
@@ -93,7 +93,7 @@ async fn describe_mounted(
             .await
             .into_iter()
             .map(|row| {
-                let mut descriptor = wire_descriptor(&row.descriptor);
+                let mut descriptor = wire_descriptor(row.descriptor);
                 if let Some(instance) = row.status {
                     descriptor["provider_status"] = json!({
                         "channel_id": instance.id.0,
@@ -128,10 +128,18 @@ fn special_descriptions(
     entries
         .into_iter()
         .map(|(descriptor, capture)| CapabilityDescription {
-            descriptor: wire_descriptor(&descriptor),
+            descriptor: wire_descriptor(descriptor),
             schema: capture.schema().clone(),
         })
         .collect()
+}
+
+macro_rules! owned_object {
+    ($($key:literal => $value:expr),+ $(,)?) => {{
+        let mut map = serde_json::Map::new();
+        $(map.insert($key.into(), ($value).into());)+
+        Value::Object(map)
+    }};
 }
 
 fn encode_descriptions(
@@ -139,35 +147,46 @@ fn encode_descriptions(
     cursor: Cursor,
     descriptions: Vec<CapabilityDescription>,
 ) -> JsonRpcResponse {
-    match serde_json::to_value(descriptions) {
-        Ok(data) => {
-            JsonRpcResponse::success(id, json!({ "capabilities": data, "cursor": cursor.0 }))
-        }
-        Err(error) => JsonRpcResponse::error(
-            id,
-            INVALID_PARAMS,
-            format!("failed to encode capability descriptions: {error}"),
-        ),
-    }
+    let capabilities: Vec<Value> = descriptions
+        .into_iter()
+        .map(|CapabilityDescription { descriptor, schema }| {
+            owned_object! { "descriptor" => descriptor, "schema" => schema }
+        })
+        .collect();
+    JsonRpcResponse::success(
+        id,
+        owned_object! { "capabilities" => capabilities, "cursor" => cursor.0 },
+    )
 }
 
-fn wire_descriptor(descriptor: &CapabilityDescriptor) -> serde_json::Value {
-    json!({
-        "id": format!("{}/{}", descriptor.id.namespace, descriptor.id.name),
-        "namespace": descriptor.id.namespace,
-        "kind": format!("{:?}", descriptor.kind),
-        "revision": descriptor.revision.0,
-        "schema": {
-            "version": descriptor.schema.version,
-            "fingerprint": hex::encode(descriptor.schema.fingerprint),
+fn fingerprint_hex(bytes: &[u8; 32]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut result = String::with_capacity(2 * bytes.len());
+    for &byte in bytes {
+        result.push(DIGITS[usize::from(byte >> 4)] as char);
+        result.push(DIGITS[usize::from(byte & 15)] as char);
+    }
+    result
+}
+
+fn wire_descriptor(descriptor: CapabilityDescriptor) -> Value {
+    let id = [descriptor.id.namespace.as_str(), "/", &descriptor.id.name].concat();
+    owned_object! {
+        "id" => id,
+        "namespace" => descriptor.id.namespace,
+        "kind" => format!("{:?}", descriptor.kind),
+        "revision" => descriptor.revision.0,
+        "schema" => owned_object! {
+            "version" => descriptor.schema.version,
+            "fingerprint" => fingerprint_hex(&descriptor.schema.fingerprint),
         },
-        "lifetime": format!("{:?}", descriptor.lifetime),
-        "facets": {
-            "callable": descriptor.facets.contains(CapabilityFacet::Callable),
-            "external_effect": descriptor.facets.contains(CapabilityFacet::ExternalEffect),
-            "provider_lifecycle": descriptor.facets.contains(CapabilityFacet::ProviderLifecycle),
+        "lifetime" => format!("{:?}", descriptor.lifetime),
+        "facets" => owned_object! {
+            "callable" => descriptor.facets.contains(CapabilityFacet::Callable),
+            "external_effect" => descriptor.facets.contains(CapabilityFacet::ExternalEffect),
+            "provider_lifecycle" => descriptor.facets.contains(CapabilityFacet::ProviderLifecycle),
         },
-    })
+    }
 }
 
 #[cfg(test)]
