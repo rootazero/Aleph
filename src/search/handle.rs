@@ -132,7 +132,8 @@ impl SearchHandle {
         let registrations = registrations(&registry);
         let providers: std::collections::HashMap<_, _> = registrations
             .iter()
-            .map(|registration| {
+            .map(|resource| {
+                let registration = resource.registration();
                 (
                     registration.descriptor.id.clone(),
                     registration.provider.clone(),
@@ -144,8 +145,10 @@ impl SearchHandle {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         registry.publication = Some(SearchPublication::new(Arc::clone(&self.publication_gate)));
+        let mut pending = Some(registry);
         *bindings = facade
             .replace_owned_resources(bindings, registrations, |tree, tokens| {
+                let mut registry = pending.take().expect("single route publication");
                 for token in tokens {
                     let id = token.capability();
                     let inner = registry
@@ -173,6 +176,14 @@ impl SearchHandle {
                 self.registry.store(Arc::new(registry));
             })
             .map_err(SearchApplyError::Publication)?;
+        if let Some(empty) = pending {
+            // At revision exhaustion only authority withdrawal can succeed.
+            debug_assert!(empty.provider_names().next().is_none());
+            if let Some(publication) = &self.registry.load().publication {
+                publication.retire();
+            }
+            self.registry.store(Arc::new(empty));
+        }
         Ok(())
     }
 
@@ -208,51 +219,6 @@ impl SearchHandle {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         self.registry.load_full()
-    }
-
-    pub(crate) fn describe_providers(
-        &self,
-        facade: &Arc<ZahirFacade>,
-        scope: &crate::capability::facade::Scope,
-    ) -> Option<
-        Vec<(
-            crate::capability::descriptor::CapabilityDescriptor,
-            serde_json::Value,
-        )>,
-    > {
-        if !self
-            .facade
-            .as_ref()
-            .is_some_and(|mounted| Arc::ptr_eq(mounted, facade))
-        {
-            return None;
-        }
-        let _commit = self
-            .publication_gate
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let registry = self.registry.load();
-        let options = registry.default_options();
-        Some(
-            facade
-                .describe_owned_group(SEARCH_PROVIDER_NAMESPACE, scope)
-                .into_iter()
-                .filter_map(|descriptor| {
-                    let provider = registry.get_provider(&descriptor.id.name)?;
-                    let capabilities = provider.capabilities(&options);
-                    let status = serde_json::json!({
-                        "provider_type": provider.name(),
-                        "state": if provider.is_available() { "ready" } else { "unavailable" },
-                        "supports": {
-                            "domain_filter": capabilities.domain_filter,
-                            "recency": capabilities.recency,
-                            "full_content": capabilities.full_content,
-                        }
-                    });
-                    Some((descriptor, status))
-                })
-                .collect(),
-        )
     }
 
     /// Rebuild the registry from `cfg` — re-resolving backend API keys from
@@ -559,7 +525,10 @@ mod tests {
         let lease = facade.resolve(reference.clone()).unwrap();
         assert_eq!(
             facade
-                .describe_owned_group(SEARCH_PROVIDER_NAMESPACE, &scope)
+                .describe_owned_resources(
+                    &scope,
+                    crate::capability::owned_resource::ResourceAudience::Operator
+                )
                 .len(),
             1
         );
@@ -590,11 +559,14 @@ mod tests {
                 let retired = previous.get_provider("office").unwrap();
                 assert!(retired.search("stale route", &opts).await.is_err());
                 assert!(previous.publication.as_ref().unwrap().admit().is_err());
-                let current = facade.describe_owned_group(SEARCH_PROVIDER_NAMESPACE, &scope);
+                let current = facade.describe_owned_resources(
+                    &scope,
+                    crate::capability::owned_resource::ResourceAudience::Operator,
+                );
                 assert_eq!(
                     current
                         .iter()
-                        .map(|item| item.id.name.as_str())
+                        .map(|item| item.descriptor.id.name.as_str())
                         .collect::<Vec<_>>(),
                     ["ddg"]
                 );
@@ -602,6 +574,40 @@ mod tests {
             });
         assert_eq!(result.unwrap().results[0].title, "in flight");
         assert_eq!(provider.entered.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn exhausted_catalog_withdrawal_clears_search_routes_and_authority() {
+        use crate::capability::facade::Scope;
+        use crate::capability::owned_resource::ResourceAudience;
+        use crate::capability::ownership::OwnershipTree;
+        use crate::capability::provider_registry::ProviderRegistry;
+
+        let providers = ProviderRegistry::new();
+        let facade = ZahirFacade::new_with_providers(
+            Default::default(),
+            Arc::new(OwnershipTree::new()),
+            providers.clone(),
+        );
+        let (_dir, vault) = vault_with_token();
+        let handle = SearchHandle::new_projected(
+            SearchRegistry::unconfigured(Some("fixture-secret")),
+            vault,
+            facade.clone(),
+        )
+        .unwrap();
+        let visible =
+            || facade.describe_owned_resources(&Scope::default(), ResourceAudience::Operator);
+        assert_eq!(visible().len(), 1);
+        providers.exhaust_revision_for_test();
+        let mut bindings = handle.bindings.lock().unwrap();
+        handle
+            .publish(SearchRegistry::new("none"), &mut bindings)
+            .unwrap();
+        assert!(bindings.is_empty());
+        assert!(visible().is_empty());
+        assert_eq!(providers.entries().len(), 1);
+        assert!(handle.snapshot().get_provider("tavily").is_none());
     }
 
     #[test]
@@ -629,6 +635,10 @@ mod tests {
             visibility: Default::default(),
         };
         let lease = facade.resolve(tavily.clone()).unwrap();
+        use sha2::{Digest, Sha256};
+        let schema = serde_json::to_vec(crate::search::search_provider_schema()).unwrap();
+        let legacy: [u8; 32] = Sha256::digest(schema).into();
+        assert_eq!(lease.descriptor.schema.fingerprint, legacy);
         tree.register(
             id("ddg"),
             OwnerRef::Runtime,
@@ -643,7 +653,14 @@ mod tests {
         assert!(Arc::ptr_eq(&original, &handle.snapshot()));
         assert_eq!(facade.resolve(tavily).unwrap(), lease);
         assert_eq!(
-            facade.describe_owned_group(SEARCH_PROVIDER_NAMESPACE, &Scope::default()),
+            facade
+                .describe_owned_resources(
+                    &Scope::default(),
+                    crate::capability::owned_resource::ResourceAudience::Operator
+                )
+                .into_iter()
+                .map(|row| row.descriptor)
+                .collect::<Vec<_>>(),
             [lease.descriptor]
         );
     }

@@ -1123,8 +1123,7 @@ where
         // Shared slot the dispatch drain fills with the last turn's authoritative
         // context-window occupancy; read after the loop to stamp it onto the
         // persisted assistant message (so the Panel gauge survives a reload).
-        let occupancy_out: Arc<std::sync::Mutex<Option<super::helpers::RunContextOccupancy>>> =
-            Arc::new(std::sync::Mutex::new(None));
+        let output = Arc::new(super::helpers::RunOutput::default());
 
         // Hooks fired in this task and in the harness task
         // `orchestrator::dispatch` spawns (which carries it across) read
@@ -1148,7 +1147,7 @@ where
                 deadline.clone(),
                 trace_task_persisted.then(|| run_id.clone()),
                 cancel_token.clone(),
-                occupancy_out.clone(),
+                output.clone(),
                 chat_cancellation,
             )),
         );
@@ -1256,7 +1255,7 @@ where
                         .await;
                 }
 
-                let occupancy = occupancy_out.lock().ok().and_then(|g| g.clone());
+                let occupancy = output.occupancy.lock().ok().and_then(|g| g.clone());
                 // SSOT: the harness already emitted SessionEvent::AssistantMessage for
                 // `_response` (the projector writes that row). Emit run_id + occupancy so
                 // the projector stamps them onto that row — preserving the Panel context
@@ -1338,7 +1337,11 @@ where
                     // Goal continuations inherit this turn's policy inputs;
                     // chaining is transitive, since continuation N's own post_run
                     // reads them back out of N's metadata.
-                    let policy_meta = carry_policy_metadata(&request.metadata);
+                    let mut policy_meta = carry_policy_metadata(&request.metadata);
+                    if let Some(mode) = output.mode.get() {
+                        policy_meta
+                            .insert(super::turn_mode::INHERITED_MODE.into(), mode.id().into());
+                    }
                     // …and this turn's project root. It is NOT recoverable from
                     // the ambient context at hook time:
                     // `projects::run_context` is already closed by the time this

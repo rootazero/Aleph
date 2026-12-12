@@ -12,13 +12,22 @@ import time
 
 
 @contextmanager
-def desktop_rpc(endpoint, *, name='session-restart-qa'):
+def desktop_rpc(endpoint, *, name='session-restart-qa', observe_event=None):
     # Framed JSON-RPC, the same local transport as the Shell.
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
         connection.settimeout(8)
         connection.connect(str(endpoint))
         with connection.makefile('rwb') as stream:
             request_id = 0
+
+            def read_frame(method):
+                size = int.from_bytes(stream.read(4), 'big')
+                if not 0 < size <= 1_048_576:
+                    raise RuntimeError(f'invalid Desktop IPC frame for {method}')
+                frame = json.loads(stream.read(size))
+                if 'method' in frame and observe_event is not None:
+                    observe_event(frame)
+                return frame
 
             def call(method, params):
                 nonlocal request_id
@@ -29,10 +38,7 @@ def desktop_rpc(endpoint, *, name='session-restart-qa'):
                 stream.flush()
                 deadline = time.monotonic() + 8
                 while time.monotonic() < deadline:
-                    size = int.from_bytes(stream.read(4), 'big')
-                    if not 0 < size <= 1_048_576:
-                        raise RuntimeError(f'invalid Desktop IPC frame for {method}')
-                    frame = json.loads(stream.read(size))
+                    frame = read_frame(method)
                     if frame.get('id') == request_id:
                         if 'result' not in frame:
                             raise RuntimeError(f'{method} failed: {frame.get("error")}')
@@ -44,6 +50,7 @@ def desktop_rpc(endpoint, *, name='session-restart-qa'):
                 'client': {'name': name, 'version': '1', 'platform': 'macos', 'ui_runtime': 'test'},
                 'features': ['live_events', 'chat_transcript'],
             })
+            call.read_frame = read_frame
             yield call
 
 

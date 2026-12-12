@@ -53,7 +53,9 @@ async fn describe_mounted(
             )),
         });
     }
-    if !crate::gateway::caller_identity::caller_is_member() {
+    use crate::capability::owned_resource::ResourceAudience;
+    let member = crate::gateway::caller_identity::caller_is_member();
+    if !member {
         if let Some((descriptor, status)) = facade.describe_graph_recompute(&scope) {
             let mut descriptor = wire_descriptor(&descriptor);
             descriptor["provider_status"] = json!(status);
@@ -80,62 +82,37 @@ async fn describe_mounted(
                 schema: crate::sandbox::provider::status_schema().clone(),
             });
         }
-        use crate::gateway::{network_access, security::authorization};
-        for (id, schema) in [
-            (network_access::capability_id(), network_access::schema()),
-            (authorization::capability_id(), authorization::schema()),
-        ] {
-            if let Some(descriptor) = facade.describe_owned_resource(id, &scope) {
-                descriptions.push(CapabilityDescription {
-                    descriptor: wire_descriptor(&descriptor),
-                    schema: schema.clone(),
-                });
-            }
-        }
-        let search_providers = crate::search::try_global_search_handle()
-            .and_then(|handle| handle.describe_providers(&facade, &scope));
-        if let Some(providers) = search_providers {
-            descriptions.extend(providers.into_iter().map(|(descriptor, status)| {
-                let mut descriptor = wire_descriptor(&descriptor);
-                descriptor["provider_status"] = status;
+    }
+    let audience = if member {
+        ResourceAudience::Member
+    } else {
+        ResourceAudience::Operator
+    };
+    descriptions.extend(
+        host.describe_owned_resources(&scope, audience)
+            .await
+            .into_iter()
+            .map(|row| {
+                let mut descriptor = wire_descriptor(&row.descriptor);
+                if let crate::capability::owned_resource::ResourceSource::Search(status) =
+                    row.source
+                {
+                    descriptor["provider_status"] = (*status).clone();
+                } else if let Some(instance) = row.status {
+                    descriptor["provider_status"] = json!({
+                        "channel_id": instance.id.0,
+                        "platform": instance.platform.as_str(),
+                        "state": instance.state.as_str(),
+                    });
+                }
                 CapabilityDescription {
                     descriptor,
-                    schema: crate::search::search_provider_schema().clone(),
+                    schema: row.contract.schema.clone(),
                 }
-            }));
-        } else {
-            descriptions.extend(
-                facade
-                    .describe_owned_group(crate::search::SEARCH_PROVIDER_NAMESPACE, &scope)
-                    .into_iter()
-                    .map(|descriptor| CapabilityDescription {
-                        descriptor: wire_descriptor(&descriptor),
-                        schema: crate::search::search_provider_schema().clone(),
-                    }),
-            );
-        }
-        let channel_instances = host.describe_channel_instances(&scope).await;
-        descriptions.extend(channel_instances.into_iter().map(|(descriptor, instance)| {
-            let mut descriptor = wire_descriptor(&descriptor);
-            descriptor["provider_status"] = json!({
-                "channel_id": instance.id.0,
-                "platform": instance.platform.as_str(),
-                "state": instance.state.as_str(),
-            });
-            CapabilityDescription {
-                descriptor,
-                schema: crate::gateway::channel_registry::capability::instance_schema().clone(),
-            }
-        }));
-        if let Some(descriptor) = facade.describe_channel_service(&scope) {
-            descriptions.push(CapabilityDescription {
-                descriptor: wire_descriptor(&descriptor),
-                schema: crate::gateway::channel_registry::capability::schema().clone(),
-            });
-        }
-    }
+            }),
+    );
     let mut response = encode_descriptions(id, cursor, descriptions);
-    if !crate::gateway::caller_identity::caller_is_member()
+    if !member
         && scope
             .namespace
             .as_deref()
@@ -196,6 +173,9 @@ fn wire_descriptor(descriptor: &CapabilityDescriptor) -> serde_json::Value {
         },
     })
 }
+
+#[cfg(test)]
+mod resource_probe;
 
 #[cfg(test)]
 mod discovery_tests {
@@ -361,7 +341,7 @@ mod discovery_tests {
         let channels = Arc::new(ChannelRegistry::new().with_webhook_ownership(ownership.clone()));
         let id = ChannelId::new("qa-webhook-cold");
         channels
-            .register_webhook(&id, json!({}), false)
+            .register_webhook(&id, json!({"secret":"fixture-channel-secret"}), false)
             .await
             .unwrap();
         let host = ProjectionHost::mount(Default::default(), ownership);
@@ -388,6 +368,8 @@ mod discovery_tests {
         assert_eq!(projected["namespace"], "aleph/gateway/channels");
         assert_eq!(projected["provider_status"]["channel_id"], id.0);
         assert_eq!(projected["provider_status"]["state"], "disabled");
+        assert_eq!(projected["provider_status"].as_object().unwrap().len(), 3);
+        assert!(!instance.to_string().contains("fixture-channel-secret"));
         assert!(!projected["id"].as_str().unwrap().contains(&id.0));
         let member = crate::gateway::caller_identity::CALLER_ROLE
             .scope(
@@ -465,6 +447,10 @@ mod discovery_tests {
             response["capabilities"][0]["schema"]["contract"],
             "SearchProvider"
         );
+        let descriptor = &response["capabilities"][0]["descriptor"];
+        assert_eq!(descriptor["namespace"], SEARCH_PROVIDER_NAMESPACE);
+        assert_eq!(descriptor["provider_status"]["provider_type"], "tavily");
+        assert_eq!(descriptor["provider_status"]["state"], "ready");
         assert!(!response.to_string().contains("fixture-secret"));
         let member = crate::gateway::caller_identity::CALLER_ROLE
             .scope(

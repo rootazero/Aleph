@@ -1881,7 +1881,7 @@ impl ZahirFacade {
             .filter(|generation| {
                 entry.resource_binding.as_ref().is_none_or(|binding| {
                     entry.visibility == reference.visibility
-                        && self.tree.registration_generation(binding) == Some(*generation)
+                        && self.tree.registration_generation(&binding.token) == Some(*generation)
                 })
             })
             .ok_or_else(|| {
@@ -1970,7 +1970,7 @@ impl ZahirFacade {
         if entry.resource_binding.as_ref().is_some_and(|binding| {
             self.adapter.registry.is_closed()
                 || entry.visibility != lease.descriptor.visibility
-                || self.tree.registration_generation(binding) != Some(lease.owner_generation)
+                || self.tree.registration_generation(&binding.token) != Some(lease.owner_generation)
         }) {
             return Err(ResolveError::StaleOwner);
         }
@@ -2063,46 +2063,35 @@ impl ZahirFacade {
             .then(|| (entry.descriptor, source.status()))
     }
 
-    pub(crate) fn describe_channel_service(&self, scope: &Scope) -> Option<CapabilityDescriptor> {
-        self.describe_owned_resource(
-            crate::gateway::channel_registry::capability::channel_service_id(),
-            scope,
-        )
-    }
-
-    pub(crate) fn describe_owned_resource(
+    pub(crate) fn describe_owned_resources(
         &self,
-        id: CapabilityId,
         scope: &Scope,
-    ) -> Option<CapabilityDescriptor> {
+        audience: crate::capability::owned_resource::ResourceAudience,
+    ) -> Vec<crate::capability::owned_resource::ResourceDescription> {
+        use crate::capability::owned_resource::ResourceDescription;
         if self.adapter.registry.is_closed() {
-            return None;
-        }
-        let entry = self.provider_adapter.entry(&id)?;
-        self.owned_resource_visible(&entry, scope)
-            .then_some(entry.descriptor)
-    }
-
-    pub(crate) fn describe_owned_group(
-        &self,
-        namespace: &str,
-        scope: &Scope,
-    ) -> Vec<CapabilityDescriptor> {
-        if self.adapter.registry.is_closed()
-            || scope
-                .namespace
-                .as_deref()
-                .is_some_and(|filter| filter != namespace)
-        {
             return Vec::new();
         }
-        let mut descriptors = self.provider_adapter.registry.map_entries(|entry| {
-            (entry.descriptor.id.namespace == namespace
-                && self.owned_resource_visible(entry, scope))
-            .then(|| entry.descriptor.clone())
+        let mut rows = self.provider_adapter.registry.map_entries(|entry| {
+            let binding = entry.resource_binding.as_ref()?;
+            if binding.contract.audience != audience || !self.owned_resource_visible(entry, scope) {
+                return None;
+            }
+            Some(ResourceDescription {
+                descriptor: entry.descriptor.clone(),
+                contract: binding.contract,
+                source: binding.source.clone(),
+                status: None,
+            })
         });
-        descriptors.sort_unstable_by(|a, b| a.id.name.cmp(&b.id.name));
-        descriptors
+        rows.sort_unstable_by(|a, b| {
+            a.contract
+                .order
+                .cmp(&b.contract.order)
+                .then_with(|| a.descriptor.id.name.cmp(&b.descriptor.id.name))
+                .then_with(|| a.descriptor.id.namespace.cmp(&b.descriptor.id.namespace))
+        });
+        rows
     }
 
     fn owned_resource_visible(
@@ -2111,36 +2100,18 @@ impl ZahirFacade {
         scope: &Scope,
     ) -> bool {
         entry.visibility == scope.visibility
+            && ToolBackendAdapter::descriptor_in_scope(&entry.descriptor, scope)
             && entry
                 .resource_binding
                 .as_ref()
-                .is_some_and(|binding| self.tree.registration_generation(binding).is_some())
-            && ToolBackendAdapter::descriptor_in_scope(&entry.descriptor, scope)
+                .is_some_and(|binding| self.tree.registration_generation(&binding.token).is_some())
             && !entry.owned_resource_expired()
-    }
-
-    pub(crate) fn register_channel_service(
-        &self,
-    ) -> Result<crate::capability::ownership::RegistrationToken, String> {
-        self.register_owned_resource(crate::gateway::channel_registry::capability::registration())
-    }
-
-    pub(crate) fn register_owned_resource(
-        &self,
-        registration: crate::capability::provider_registry::ProviderRegistration,
-    ) -> Result<crate::capability::ownership::RegistrationToken, String> {
-        if self.adapter.registry.is_closed() {
-            return Err("Capability registry is closed".into());
-        }
-        self.provider_adapter
-            .registry
-            .register_owned_resource(&self.tree, registration)
     }
 
     pub(crate) fn replace_owned_resources(
         &self,
         previous: &[crate::capability::ownership::RegistrationToken],
-        registrations: Vec<crate::capability::provider_registry::ProviderRegistration>,
+        registrations: Vec<crate::capability::owned_resource::OwnedResource>,
         publish: impl FnOnce(&Arc<OwnershipTree>, &[crate::capability::ownership::RegistrationToken]),
     ) -> Result<Vec<crate::capability::ownership::RegistrationToken>, String> {
         if self.adapter.registry.is_closed() && !registrations.is_empty() {
@@ -2152,15 +2123,6 @@ impl ZahirFacade {
             registrations,
             |bindings| publish(&self.tree, bindings),
         )
-    }
-
-    pub(crate) fn withdraw_owned_resource(
-        &self,
-        binding: crate::capability::ownership::RegistrationToken,
-    ) {
-        self.provider_adapter
-            .registry
-            .withdraw_owned_resource(&self.tree, binding);
     }
 
     pub(crate) fn mount_sandbox(&self, sandbox: Arc<crate::sandbox::provider::SandboxProvider>) {
@@ -2666,7 +2628,7 @@ impl Zahir for ZahirFacade {
                 if entry.visibility != reference.visibility || self.adapter.registry.is_closed() {
                     return None;
                 }
-                self.tree.registration_generation(binding)?;
+                self.tree.registration_generation(&binding.token)?;
                 if entry.owned_resource_expired() {
                     return None;
                 }

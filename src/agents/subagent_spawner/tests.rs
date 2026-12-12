@@ -2688,6 +2688,7 @@ mod tests {
             voice,
             voice_vocabulary,
             session_mode,
+            mode_instruction,
             memory_muted,
         } = ctx;
 
@@ -2718,6 +2719,10 @@ mod tests {
         assert!(matches!(voice, VoiceContext::Off), "a child has no channel");
         assert!(voice_vocabulary.is_none());
         assert!(session_mode.is_none());
+        assert!(
+            mode_instruction.is_none(),
+            "the parent profile is turn-local"
+        );
         assert!(!memory_muted);
     }
 }

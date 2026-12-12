@@ -1,5 +1,4 @@
-//! Session usage mode — the user-facing dial over the tool *presentation*
-//! surface: **chat** / **work** / **code** / **design**.
+//! Session mode choice (Auto or fixed) and the four executable tool profiles.
 //!
 //! The third twin of [`super::exec_tier::ExecTier`] (autonomy) and
 //! `ThinkLevel` (reasoning depth): same session-metadata carrier, same
@@ -18,7 +17,7 @@
 //!
 //! Every tool therefore stays reachable in every mode — the model can always
 //! pull a deferred tool with `tool_search` (R7 sovereignty). The partition is
-//! static and content-blind: it keys on the user's declared mode and the
+//! static and content-blind: it keys on the resolved mode and the
 //! tool's registry name, never on what the message says. That is exactly the
 //! progressive-disclosure shape R10 blesses, in the tool-presentation layer,
 //! with zero `src/harness/` growth.
@@ -216,18 +215,70 @@ fn is_browser_satellite(name: &str) -> bool {
     matches_family("browser", name) && !BROWSER_RESIDENT_CORE.contains(&name)
 }
 
-/// Session usage mode.
+/// A saved preference survives temporary removal of a mode capability.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ModeChoice {
+    #[default]
+    Auto,
+    #[serde(untagged)]
+    Fixed(SessionMode),
+}
+
+impl<'de> Deserialize<'de> for ModeChoice {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let id = String::deserialize(deserializer)?;
+        Self::from_id(&id).ok_or_else(|| serde::de::Error::custom(format!("unknown mode '{id}'")))
+    }
+}
+
+impl ModeChoice {
+    /// Parse a stored preference independently of the live catalog.
+    #[must_use]
+    pub fn from_id(id: &str) -> Option<Self> {
+        match id {
+            "auto" => Some(Self::Auto),
+            _ => SessionMode::from_id(id).map(Self::Fixed),
+        }
+    }
+
+    #[must_use]
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Fixed(mode) => mode.id(),
+        }
+    }
+
+    /// New selections must be available now. Auto can fall back without a router.
+    pub fn parse_available(id: &str) -> Result<Self, String> {
+        let modes = crate::capability::mode::installed_modes();
+        let choice = choices_for(&modes).find(|choice| choice.id() == id);
+        choice.ok_or_else(|| {
+            let ids = choices_for(&modes).map(Self::id).collect::<Vec<_>>();
+            format!(
+                "Unknown or unavailable mode '{id}' (expected {})",
+                ids.join(" / ")
+            )
+        })
+    }
+}
+
+fn choices_for(modes: &[SessionMode]) -> impl Iterator<Item = ModeChoice> + '_ {
+    std::iter::once(ModeChoice::Auto).chain(modes.iter().copied().map(ModeChoice::Fixed))
+}
+
+/// Concrete mode for one execution. Background work defaults to Work.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionMode {
     /// Lightweight conversation: minimal schema-resident core, heavy tool
     /// families deferred (still `tool_search`-reachable).
     Chat,
-    /// Multi-step productivity work. The default, and the identity partition
+    /// Multi-step productivity work. The identity partition
     /// for every family but one: the `browser_*` satellites defer here too
     /// (see `BROWSER_RESIDENT_CORE`), because 26 listed browser tools charge
-    /// every request ~8.9 KB for a capability most turns never touch. Nothing
-    /// else about an unconfigured install's surface changed.
+    /// every request ~8.9 KB for a capability most turns never touch.
     #[default]
     Work,
     /// Software development: dev tools schema-resident, desktop/media
@@ -249,10 +300,6 @@ impl SessionMode {
 
     /// Serialized id of this mode.
     #[must_use]
-    pub fn available_ids() -> impl Iterator<Item = &'static str> {
-        Self::ALL.into_iter().map(Self::id)
-    }
-
     pub const fn id(self) -> &'static str {
         match self {
             Self::Chat => "chat",
@@ -428,21 +475,12 @@ impl SessionMode {
 /// copy — same contract as [`super::exec_tier::TierPreset`] (R4/R6).
 pub type ModePreset = super::DialPreset;
 
-/// The built-in modes, in display order.
+/// Auto followed by the currently installed modes, in display order.
 #[must_use]
-pub const fn builtin_modes() -> &'static [ModePreset] {
-    const PRESETS: [ModePreset; SessionMode::ALL.len()] = {
-        let mut presets = [const { ModePreset { id: "" } }; SessionMode::ALL.len()];
-        let mut index = 0;
-        while index < presets.len() {
-            presets[index] = ModePreset {
-                id: SessionMode::ALL[index].id(),
-            };
-            index += 1;
-        }
-        presets
-    };
-    &PRESETS
+pub fn builtin_modes() -> Vec<ModePreset> {
+    choices_for(&crate::capability::mode::installed_modes())
+        .map(|choice| ModePreset { id: choice.id() })
+        .collect()
 }
 
 #[cfg(test)]
@@ -464,14 +502,30 @@ mod tests {
     }
 
     #[test]
+    fn choices_use_lowercase_ids_and_only_fixed_modes_execute() {
+        assert_eq!(ModeChoice::default().id(), "auto");
+        assert_eq!(
+            ModeChoice::from_id("work"),
+            Some(ModeChoice::Fixed(SessionMode::Work))
+        );
+        assert_eq!(SessionMode::from_id("auto"), None);
+        assert_eq!(ModeChoice::from_id("unknown"), None);
+        assert!(serde_json::from_value::<ModeChoice>(serde_json::json!({"auto": null})).is_err());
+        for id in ["auto", "chat", "work", "code", "design"] {
+            let choice = ModeChoice::from_id(id).unwrap();
+            assert_eq!(choice.id(), id);
+            let value = serde_json::to_value(choice).unwrap();
+            assert_eq!(value, id);
+            assert_eq!(serde_json::from_value::<ModeChoice>(value).unwrap(), choice);
+        }
+    }
+
+    #[test]
     fn default_mode_is_work() {
         assert_eq!(SessionMode::default(), SessionMode::Work);
     }
 
-    /// Work is the compatibility mode everywhere except the browser family: it
-    /// must not touch the core set at all, and must defer nothing but the
-    /// browser satellites, so an unconfigured install behaves as it did before
-    /// modes existed for every other tool it owns.
+    /// Work preserves the core set and only defers browser satellites.
     #[test]
     fn work_mode_changes_nothing_but_the_browser_satellites() {
         let core = crate::config::types::tools::default_core_tools();
@@ -687,8 +741,14 @@ mod tests {
     #[test]
     fn builtin_modes_cover_every_variant() {
         let ids: Vec<&str> = builtin_modes().iter().map(|p| p.id).collect();
-        assert_eq!(ids, ["chat", "work", "code", "design"]);
-        assert_eq!(ids, SessionMode::ALL.map(SessionMode::id));
+        assert_eq!(ids, ["auto", "chat", "work", "code", "design"]);
+    }
+
+    #[test]
+    fn missing_modes_still_parse_but_are_not_offered() {
+        assert_eq!(choices_for(&[]).collect::<Vec<_>>(), [ModeChoice::Auto]);
+        let saved = ModeChoice::from_id("work").unwrap();
+        assert!(!choices_for(&[SessionMode::Chat]).any(|choice| choice == saved));
     }
 
     #[test]
@@ -837,11 +897,15 @@ mod tests {
 
     #[test]
     fn deserializes_from_policies_toml() {
-        let toml_str = r#"mode = "chat""#;
-        let cfg: super::super::PoliciesConfig = toml::from_str(toml_str).unwrap();
-        assert_eq!(cfg.mode, SessionMode::Chat);
-        // Unconfigured installs stay on today's behavior.
-        let empty: super::super::PoliciesConfig = toml::from_str("").unwrap();
-        assert_eq!(empty.mode, SessionMode::Work);
+        use super::super::PoliciesConfig;
+
+        let empty: PoliciesConfig = toml::from_str("").unwrap();
+        assert_eq!(empty.mode, ModeChoice::Auto);
+        for id in ["auto", "work", "chat"] {
+            let cfg: PoliciesConfig = toml::from_str(&format!("mode = \"{id}\"")).unwrap();
+            assert_eq!(cfg.mode.id(), id);
+            let restored: PoliciesConfig = toml::from_str(&toml::to_string(&cfg).unwrap()).unwrap();
+            assert_eq!(restored.mode, cfg.mode);
+        }
     }
 }

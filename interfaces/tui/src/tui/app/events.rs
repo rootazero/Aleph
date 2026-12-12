@@ -28,7 +28,7 @@ pub(super) const RUN_SESSION_CAP: usize = 256;
 /// shared/protocol (no wildcard arm), so a tenth run-scoped variant added
 /// there is a compile error until someone decides what it returns, and
 /// inherits this guard the moment they do — nothing here has to be told
-/// about it by name. Only one variant opts out below, and it says why.
+/// about it by name. Session-scoped exceptions are named below.
 /// `ClarificationEnded` already self-exempts: `run_id()` returns `""` for it
 /// (session-keyed, not run-keyed, by the protocol's own design), which the
 /// emptiness check turns into `None` without a named case here.
@@ -42,6 +42,8 @@ fn run_scoped_id(event: &StreamEvent) -> Option<&str> {
         // session's." Scoping AskUser by run/session is left to its own
         // task rather than folded into this guard by accident.
         StreamEvent::AskUser { .. } => None,
+        // An update can name a finished run. Never reopen it.
+        StreamEvent::SessionUpdated { .. } => None,
         other => {
             let id = other.run_id();
             (!id.is_empty()).then_some(id)
@@ -515,7 +517,7 @@ impl AppState {
                 if self.current_run.as_deref() != Some(run_id.as_str()) {
                     return Action::None;
                 }
-                self.current_run = None;
+                self.last_finished_run = self.current_run.take();
                 self.run_started_at = None;
                 self.dismiss_pending_approval();
                 if !self.current_run_trace_summary_applied {
@@ -578,7 +580,7 @@ impl AppState {
                 if self.current_run.as_deref() != Some(run_id.as_str()) {
                     return Action::None;
                 }
-                self.current_run = None;
+                self.last_finished_run = self.current_run.take();
                 self.run_started_at = None;
                 self.dismiss_pending_approval();
                 self.current_run_uses_agent_trace = false;

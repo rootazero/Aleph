@@ -239,8 +239,11 @@ pub async fn run(
         note: model_caption_note,
     } = model_caption(client.call::<_, Value>("providers.list", None::<()>).await);
 
-    // 3b. Fetch gateway commands for command palette
-    let gateway_commands = fetch_gateway_commands(&client).await;
+    // 3b. Fetch the command palette and inherited mode together.
+    let (gateway_commands, catalog) = tokio::join!(
+        fetch_gateway_commands(&client),
+        commands::fetch_mode_catalog(&client),
+    );
 
     // 3b-ii. This client's own principal id. One call, at startup, because the
     // answer cannot change for the life of a connection — the role and the
@@ -271,6 +274,7 @@ pub async fn run(
         state.add_system_message(note);
     }
     state.gateway_commands = gateway_commands;
+    state.default_mode = catalog.ok().map(|c| c.mode);
     state.my_user_id = my_user_id;
     // `/browser` can only open a viewer when the user opted in explicitly
     // (ALEPH_VIEWER_ENABLED=1 plus trusted origins). A malformed opt-in stays
