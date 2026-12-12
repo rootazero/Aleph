@@ -1,13 +1,18 @@
 //! Fixed Git jobs use the existing provider connection and terminal accounting.
 use super::super::SandboxProvider;
 use super::*;
-use crate::builtin_tools::bash_interaction::Exchange;
+use crate::builtin_tools::bash_interaction::git_reply;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use crate::sandbox::atomic_pipe::{AtomicPipe, Delivery};
+
+pub(crate) enum GitSubmission {
+    Committed,
+    Unknown,
+}
 use crate::sandbox::{
     shell_lifecycle::ShellEffectDenied as Denied, ExecutionPolicy, ShellWorkspace,
 };
-use aleph_sandbox_provider_ipc::{
-    git_workspace::WorkspaceIdentity, packet, DialogueFrame, StreamChunk,
-};
+use aleph_sandbox_provider_ipc::{git_workspace::WorkspaceIdentity, packet};
 use std::pin::Pin;
 use std::task::{Context, Poll, Waker};
 use tokio::io::AsyncWrite;
@@ -22,7 +27,8 @@ pub struct GitLaunch {
 pub(crate) struct GitJob {
     provider: Arc<SandboxProvider>,
     job: Job,
-    sequence: u64,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    input: Option<AtomicPipe>,
 }
 
 fn submit(wire: &mut (impl AsyncWrite + Unpin), bytes: &[u8]) -> Result<(), Denied> {
@@ -163,34 +169,16 @@ impl GitLaunch {
                 pending_ack: None,
                 finished: false,
             },
-            sequence: 0,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            input: None,
         })
     }
 }
 
 impl GitJob {
-    pub(crate) fn send(&mut self, bytes: Option<Vec<u8>>) -> Result<(), Denied> {
+    pub(crate) fn send(&mut self, bytes: Option<Vec<u8>>) -> Result<GitSubmission, Denied> {
         let id = self.job.id;
-        let sequence = self.sequence.checked_add(1).ok_or(Denied::Expired)?;
-        let frame = match bytes {
-            Some(bytes) => DialogueFrame::Data {
-                chunk: StreamChunk::new(bytes).map_err(|_| Denied::TooLarge)?,
-            },
-            None => DialogueFrame::Eof,
-        };
-        let bytes = packet(&SandboxRequest::DialogueInput {
-            id,
-            sequence,
-            frame,
-        })
-        .map_err(|_| Denied::TooLarge)?;
         let c = &self.job.connection;
-        let mut wire = c
-            .writer
-            .as_ref()
-            .ok_or(Denied::NotWritable)?
-            .try_lock()
-            .map_err(|_| Denied::Busy)?;
         let jobs = c.jobs.try_lock().map_err(|_| Denied::Busy)?;
         let owner = self
             .provider
@@ -203,12 +191,25 @@ impl GitJob {
             .handle()
             .acquire_call(id.generation)
             .map_err(|_| Denied::Stale)?;
-        if !jobs.contains_key(&id) {
+        if c.closed.is_cancelled() || !jobs.contains_key(&id) {
             return Err(Denied::ReaderGone);
         }
-        c.submit_packet(&mut wire, &bytes)?;
-        self.sequence = sequence;
-        Ok(())
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        match self
+            .input
+            .as_mut()
+            .ok_or(Denied::NotWritable)?
+            .apply(bytes.as_deref())?
+        {
+            Delivery::Written(_) | Delivery::Closed => Ok(GitSubmission::Committed),
+            Delivery::AlreadyClosed => Err(Denied::NotWritable),
+            Delivery::Ambiguous => Ok(GitSubmission::Unknown),
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            let _ = bytes;
+            Err(Denied::NotWritable)
+        }
     }
 
     pub(crate) async fn stop(&mut self) -> bool {
@@ -243,31 +244,30 @@ impl GitJob {
     }
 
     pub(crate) async fn ready(&mut self) -> Result<(), Denied> {
-        match self.job.next().await.map_err(|_| Denied::ReaderGone)?.event {
-            SandboxEvent::Ready {
-                service_pid: None, ..
-            } => Ok(()),
-            _ => Err(Denied::NotWritable),
+        let frame = self.job.next().await.map_err(|_| Denied::ReaderGone)?;
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let SandboxEvent::Ready {
+            service_pid: None, ..
+        } = frame.event
+        {
+            self.input = Some(
+                AtomicPipe::new(frame.fixed_input.ok_or(Denied::NotWritable)?)
+                    .map_err(|_| Denied::NotWritable)?,
+            );
+            return Ok(());
         }
+        Err(Denied::NotWritable)
     }
 
     pub(crate) async fn reply(&mut self, close: bool) -> Result<Option<&'static str>, Denied> {
-        let mut exchange = Exchange::new(self.sequence);
-        let mut closed = false;
         loop {
             match self.job.next().await.map_err(|_| Denied::ReaderGone)?.event {
-                SandboxEvent::DialogueInputWritten { sequence, .. } => {
-                    exchange.written(sequence).map_err(|_| Denied::Stale)?;
-                    closed = close;
-                }
                 SandboxEvent::Output {
                     id,
                     stream: OutputStream::Stdout,
                     chunk,
                 } if !close => {
-                    exchange
-                        .output(&chunk.into_bytes())
-                        .map_err(|_| Denied::Stale)?;
+                    let result = git_reply(&chunk.into_bytes()).map_err(|_| Denied::Stale)?;
                     self.job
                         .acknowledge(SandboxRequest::OutputCredit {
                             id,
@@ -275,11 +275,12 @@ impl GitJob {
                         })
                         .await
                         .map_err(|_| Denied::ReaderGone)?;
+                    return Ok(Some(result));
                 }
                 SandboxEvent::OutputEof { .. } if close => (),
                 SandboxEvent::Finished { completion, .. } => {
                     self.job.finish();
-                    return if closed
+                    return if close
                         && completion.spawned
                         && completion.reaped
                         && !completion.stopped
@@ -293,9 +294,6 @@ impl GitJob {
                     };
                 }
                 _ => return Err(Denied::Stale),
-            }
-            if let Some(result) = exchange.result() {
-                return Ok(Some(result));
             }
         }
     }

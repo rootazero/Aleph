@@ -27,8 +27,8 @@ use super::managed::{ManagedChild, ManagedExit, ManagedProcess, ManagedStdio};
 use super::shell_lifecycle::ShellLifecycle;
 use super::{SandboxConfig, SandboxError, SandboxOutput};
 
-pub(crate) use transport::dialogue::GitJob;
 pub use transport::dialogue::GitLaunch;
+pub(crate) use transport::dialogue::{GitJob, GitSubmission};
 mod transport;
 use transport::{Connection, Job};
 
