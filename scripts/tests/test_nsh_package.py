@@ -4,7 +4,6 @@ The macOS integration tests inspect the signed bundle and archive. The
 Windows regression uses stub tools to exercise installer replacement.
 """
 
-import base64
 import hashlib
 import io
 import json
@@ -17,6 +16,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -472,8 +472,15 @@ class ReleaseManifestSelection(unittest.TestCase):
                     info.size = len(contents)
                     bundle.addfile(info, io.BytesIO(contents))
 
+            mac = out / f"Aleph-{VERSION}-macos-aarch64.tar.gz"
+            with tarfile.open(mac, "w:gz") as bundle:
+                bundle.addfile(tarfile.TarInfo("Aleph.app/Contents/MacOS/Aleph"))
+            windows = out / f"Aleph-{VERSION}-windows-x86_64.zip"
+            with zipfile.ZipFile(windows, "w") as bundle:
+                bundle.writestr("Aleph/Aleph.exe", b"windows fixture")
             result = subprocess.run(
-                ["bash", str(script), "--out", str(out), "--key", str(key_dir / "fixture-update.secret"), str(archive)],
+                ["bash", str(script), "--out", str(out), "--key", str(key_dir / "fixture-update.secret"),
+                 str(archive), str(mac), str(windows)],
                 cwd=repo, capture_output=True, text=True, check=False,
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -484,18 +491,28 @@ class ReleaseManifestSelection(unittest.TestCase):
             self.assertTrue((out / "latest.json.sig").is_file())
             self.assertFalse((out / "latest.json").exists())
 
-            raw_public = base64.b64decode(public_key.read_text())
-            der_public = root / "fixture-update.der"
-            der_public.write_bytes(bytes.fromhex("302a300506032b6570032100") + raw_public)
-            signature = root / "fixture-update.sig"
-            signature.write_bytes(base64.b64decode((out / "latest.json.sig").read_text()))
-            signed_input = root / "fixture-update.manifest"
-            signed_input.write_bytes(b"nsh-updater-manifest\0" + manifest.read_bytes())
-            subprocess.run(
-                ["openssl", "pkeyutl", "-verify", "-pubin", "-inkey", str(der_public),
-                 "-keyform", "DER", "-rawin", "-in", str(signed_input), "-sigfile", str(signature)],
-                check=True, capture_output=True, text=True,
-            )
+            verifier = repo / "scripts/verify_nsh_release.py"
+            shutil.copy2(ROOT / "scripts/verify_nsh_release.py", verifier)
+            argv = [sys.executable, str(verifier), str(out)]
+            shutil.copy2(archive, out / archive.name)
+
+            def verify(expected):
+                result = subprocess.run(argv, capture_output=True, text=True)
+                self.assertEqual(result.returncode, expected, result.stderr)
+
+            verify(0)
+            for path in (out / archive.name, mac, windows):
+                original = path.read_bytes()
+                path.write_bytes(bytes([original[0] ^ 1]) + original[1:])
+                verify(1)
+                path.write_bytes(original)
+            raw = manifest.read_bytes()
+            manifest.write_bytes(raw + b" ")
+            verify(1)
+            manifest.write_bytes(raw)
+            # The repository pin must reject this otherwise valid development signature.
+            argv[1] = str(ROOT / "scripts/verify_nsh_release.py")
+            verify(1)
 
 
 @unittest.skipIf(sys.platform == "win32", "the fixture supplies Unix executable stubs")
