@@ -1,4 +1,4 @@
-use super::dto::{resolve_api_key, same_connection, vault_key, SearchBackendDto, SearchConfigDto};
+use super::dto::{same_connection, vault_key, SearchBackendDto, SearchConfigDto};
 use crate::config::types::SearchBackendConfig;
 use crate::config::Config;
 use crate::gateway::event_bus::{ConfigChangedEvent, GatewayEvent, GatewayEventBus};
@@ -151,10 +151,8 @@ pub async fn handle_update(
             search.max_results = patch.max_results.unwrap_or(search.max_results);
             search.timeout_seconds = patch.timeout_seconds.unwrap_or(search.timeout_seconds);
 
-            let factories = is_patch.then(crate::search::ProviderFactoryRegistry::with_defaults);
-            let known_types = factories
-                .as_ref()
-                .map(|registry| registry.known_provider_types());
+            let factories = crate::search::ProviderFactoryRegistry::with_defaults();
+            let known_types = is_patch.then(|| factories.known_provider_types());
             let mut unique = HashSet::new();
             for change in patch.backends {
                 if is_patch
@@ -204,7 +202,10 @@ pub async fn handle_update(
                     verified: false,
                     allow_private_upstream: false,
                 });
-                let previous_key = resolve_api_key(&change.name, &vault);
+                let previous_key = match vault.get_secret(&vault_key(&change.name)) {
+                    Ok(value) => value.map(|secret| secret.expose().to_owned()),
+                    Err(_) => return internal("Failed to read search API key".into()),
+                };
                 if let Some(value) = change.base_url {
                     row.base_url = normalize_optional_string(value);
                 }
@@ -243,6 +244,19 @@ pub async fn handle_update(
                 }
                 let new_key = normalize_optional_string(change.api_key)
                     .filter(|key| previous_key.as_ref().or(row.api_key.as_ref()) != Some(key));
+                // Validate the effective credential without writing it to the vault
+                // or keeping the replacement in the saved configuration.
+                let mut candidate = row.clone();
+                candidate.api_key = new_key
+                    .clone()
+                    .or(candidate.api_key)
+                    .or_else(|| previous_key.clone());
+                if factories
+                    .build_for_reload(&change.name, &candidate, next.ssrf.allow_private_network)
+                    .is_err()
+                {
+                    return invalid(format!("Cannot construct Search backend '{}'", change.name));
+                }
                 row.verified = row.verified
                     && new_key.is_none()
                     && stored.is_some_and(|prior| same_connection(prior, &row));

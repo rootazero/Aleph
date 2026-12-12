@@ -869,15 +869,22 @@ impl SearchRegistry {
     /// stably reordered so a backend that can carry every dimension this
     /// request asks for goes first. A backend answering with zero results
     /// does not end the chain — the rest, then the `WebFetch` SERP fallback,
-    /// still get a turn. Only a chain where nobody answered (every attempt
-    /// errored, or there were no candidates at all) is an `Err`, reported as
-    /// a structured `name [kind] message` line per attempted backend.
+    /// still get a turn. Admission failures stop automatic dispatch immediately
+    /// and preserve any empty answer already received. Ordinary upstream errors
+    /// are reported as a structured `name [kind] message` line per attempted backend
+    /// if nobody answered.
     ///
     /// Whatever the answer, it carries the notes it owes: a dimension the
     /// answering backend could not express, the failures it answered after,
     /// and an empty result set said out loud as an answer rather than left to
     /// read as a failure.
     pub async fn search(&self, query: &str, options: &SearchOptions) -> Result<SearchAnswer> {
+        let admit_route = || {
+            self.publication
+                .as_ref()
+                .map_or(Ok(()), |route| route.admit())
+        };
+        admit_route()?;
         // Naming backends is an instruction, not a preference: resolve them
         // and delegate, without touching the fallback chain below. One name
         // is the degenerate fan-out — same resolution rule, same failure
@@ -916,12 +923,17 @@ impl SearchRegistry {
         };
         for provider_name in self.ordered_candidates(options) {
             if !allows(&provider_name) {
-                admission_error.get_or_insert_with(|| {
-                    super::capability::permission_denied(
-                        "Search provider is outside the call scope",
-                    )
-                });
-                continue;
+                admission_error = Some(super::capability::permission_denied(
+                    "Search provider is outside the call scope",
+                ));
+                break;
+            }
+            // A preceding request may have finished after this route retired.
+            if !errors.is_empty() || !empty.is_empty() {
+                if let Err(error) = admit_route() {
+                    admission_error = Some(error);
+                    break;
+                }
             }
             let Some(provider) = self.providers.get(&provider_name) else {
                 continue;
@@ -976,7 +988,8 @@ impl SearchRegistry {
                     empty.push(provider_name);
                 }
                 Ok(Err(e)) if super::capability::is_admission_error(&e) => {
-                    admission_error.get_or_insert(e);
+                    admission_error = Some(e);
+                    break;
                 }
                 Ok(Err(e)) => {
                     let kind = SearchErrorKind::of(&e);
@@ -1003,6 +1016,9 @@ impl SearchRegistry {
             }
         }
 
+        if admission_error.is_none() && self.web_fetch_fallback.is_some() {
+            admission_error = admit_route().err();
+        }
         if empty.is_empty() {
             if let Some(error) = admission_error.take() {
                 return Err(error);
@@ -1021,9 +1037,6 @@ impl SearchRegistry {
             .as_ref()
             .filter(|_| admission_error.is_none() && allows(WEB_FETCH_FALLBACK_NAME))
         {
-            if let Some(publication) = &self.publication {
-                publication.admit()?;
-            }
             log::info!(
                 target: "search",
                 "no provider returned results; attempting WebFetch SERP fallback"
@@ -1048,10 +1061,12 @@ impl SearchRegistry {
                         empty.len() + 1,
                     ));
                 }
-                Ok(Err(e)) => {
-                    if super::capability::is_admission_error(&e) {
+                Ok(Err(e)) if super::capability::is_admission_error(&e) => {
+                    if empty.is_empty() {
                         return Err(e);
                     }
+                }
+                Ok(Err(e)) => {
                     let kind = SearchErrorKind::of(&e);
                     errors.push(failure_line(WEB_FETCH_FALLBACK_NAME, kind, &e));
                 }
@@ -2048,6 +2063,59 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn fallback_denial_is_terminal() {
+        use crate::capability::ownership::VisibilityScope;
+        use crate::search::capability::{
+            permission_denied, stale_provider, SearchPublication, SEARCH_VISIBILITY,
+        };
+
+        let options = SearchOptions::default();
+        let second = Arc::new(MockProvider::new("second", false, 1));
+        let fallback = Arc::new(MockProvider::new("serp", false, 1));
+        let mut registry = SearchRegistry::new("first");
+        registry.publication = Some(SearchPublication::new(Arc::default()));
+        registry.add_provider("second".into(), second.clone());
+        registry.set_fallback_providers(vec!["second".into()]);
+        registry.web_fetch_fallback = Some(fallback.clone());
+        let failures: [fn() -> AlephError; 2] = [|| permission_denied("quota"), stale_provider];
+        for failure in failures {
+            registry.add_provider(
+                "first".into(),
+                Arc::new(MockProvider::new("first", true, 0).failing_with(failure)),
+            );
+            let error = registry.search("denied", &options).await.unwrap_err();
+            assert_eq!(error.to_string(), failure().to_string());
+            assert_eq!(second.asks(), 0);
+            assert_eq!(fallback.asks(), 0);
+        }
+        let first = Arc::new(MockProvider::new("first", true, 0));
+        registry.add_provider("first".into(), first.clone());
+        let restricted = VisibilityScope {
+            allowed_ids: Some(vec!["second".into()]),
+            ..Default::default()
+        };
+        let denied = SEARCH_VISIBILITY
+            .scope(restricted, registry.search("scope", &options))
+            .await;
+        assert!(matches!(denied, Err(AlephError::PermissionDenied { .. })));
+        assert_eq!(first.asks(), 0);
+        assert_eq!(second.asks(), 0);
+        let answer = registry.search("network failure", &options).await.unwrap();
+        assert_eq!(answer.provider, "second");
+        assert_eq!(first.asks(), 1);
+        assert_eq!(second.asks(), 1);
+        registry.set_fallback_providers(vec![]);
+        let explicit = SearchOptions {
+            providers: vec!["first".into()],
+            ..Default::default()
+        };
+        assert!(registry.search("explicit", &explicit).await.is_err());
+        assert_eq!(fallback.asks(), 0);
+        assert!(registry.search("automatic", &options).await.is_ok());
+        assert_eq!(fallback.asks(), 1);
+    }
+
     /// All empty is still a legitimate answer — an empty Ok, never an Err.
     /// Folding "nobody found anything" into an error would make the model retry
     /// a question that was answered.
@@ -2064,9 +2132,12 @@ mod tests {
                 crate::search::capability::permission_denied("fixture provider quota")
             })),
         );
-        registry.set_fallback_providers(vec!["denied".into()]);
+        let later = Arc::new(MockProvider::new("later", false, 1));
+        registry.add_provider("later".into(), later.clone());
+        registry.set_fallback_providers(vec!["denied".into(), "later".into()]);
         let options = SearchOptions::default();
         let answered = registry.search("nothing found", &options).await.unwrap();
+        assert_eq!(later.asks(), 0);
         assert!(answered.results.is_empty());
         assert_eq!(answered.provider, "empty");
         let options = SearchOptions {
