@@ -24,7 +24,7 @@ import { PairingForm } from "./PairingForm";
 import { applyPrefs, type Binding, loadStored, persistPrefs, type Prefs, readPrefs } from "./prefs";
 import { connectionChanged, createPanelRpc, readConnection } from "./panelRpc";
 import { createReembedJob } from "./reembedJob";
-import { AGENT_TABS, type AgentRoute, type AgentTab, type ChatComposerState, type CommandSpec, type ConnectionState, createSdk, type Intent, type ObservationPosition, type PanelEvent, type PanelRoute, type PanelSdk, type ProjectRoom, readDashboardSection, type ShellAccess } from "./sdk";
+import { AGENT_TABS, type AgentRoute, type AgentTab, type ChatComposerState, type CommandSpec, type ConnectionState, composerKey, createChatSends, createSdk, type Intent, type ObservationPosition, type PanelEvent, type PanelRoute, type PanelSdk, type ProjectRoom, readDashboardSection, type ShellAccess } from "./sdk";
 import { createWorkspaceEditor } from "./GatewayWorkspaces";
 import type { GenerationDraftRecovery } from "./GatewayGeneration";
 import { Settings, type SettingsNavigationGuard } from "./Settings";
@@ -173,9 +173,9 @@ export function Shell() {
   const chatComposers = new Map<string, ChatComposerState>();
   const composerSettlements = new Map<string, Signal<number>>();
   const chatSendFiles = new Map<string, DraftFile[]>();
-  const sendUnknown = signal(false);
+  const sendsRevision = signal(0);
+  const sends = createChatSends(generation, () => connection().state === "connected", () => sendsRevision.update((n) => n + 1));
   const reembed = createReembedJob();
-  let pendingSend: ((unknown: boolean) => void) | null = null;
   const clearContinuity = () => {
     reembed.clear();
     intents.clear();
@@ -183,7 +183,6 @@ export function Shell() {
     chatComposers.clear();
     composerSettlements.clear();
     chatSendFiles.clear();
-    sendUnknown.set(false);
     workspaceEditor = createWorkspaceEditor();
     generationRecovery = { current: null };
     memoryBatchScopes = createMemoryBatchScopes();
@@ -334,7 +333,6 @@ export function Shell() {
     const changed = connectionChanged(connection(), next);
     batch(() => {
       if (changed) {
-        pendingSend?.(true);
         if (identity) reembed.interrupt();
         const sameTarget = identity !== null
           && (!next.endpoint || next.endpoint === identity.endpoint)
@@ -346,6 +344,7 @@ export function Shell() {
           if (sameTarget) initialRoute ??= readInitialWebRoute();
         }
         generation.update((value) => value + 1);
+        sends.reconnect(sameTarget);
         runningSequence = null;
         runningSessions.set(null);
         runningNeedsRead.set(true);
@@ -478,7 +477,7 @@ export function Shell() {
     },
     chatComposer(sessionKey) {
       if (connection().state !== "connected") return null;
-      const key = `${generation()}#${sessionKey ?? ""}`;
+      const key = composerKey(sends.composerId(sessionKey));
       let settlement = composerSettlements.get(key);
       if (!settlement) { settlement = signal(0); composerSettlements.set(key, settlement); }
       settlement();
@@ -486,7 +485,7 @@ export function Shell() {
     },
     rememberChatComposer(sessionKey, state) {
       if (connection().state !== "connected") return;
-      const key = `${generation()}#${sessionKey ?? ""}`;
+      const key = composerKey(sends.composerId(sessionKey));
       if (state) {
         const previous = chatComposers.get(key);
         const submitting = chatSendFiles.get(key);
@@ -504,15 +503,16 @@ export function Shell() {
       else observationPositions.delete(module);
     },
     chatAttachmentReservations(sessionKey) {
-      const key = `${generation()}#${sessionKey ?? ""}`;
+      const key = composerKey(sends.composerId(sessionKey));
       composerSettlements.get(key)?.();
       return chatSendFiles.get(key) ?? [];
     },
     acquireChatSend(sessionKey, submitted) {
-      const finishSend = this.beginChatSend();
+      const id = sends.composerId(sessionKey);
+      const finishSend = this.beginChatSend(id);
       if (!finishSend) return null;
-      const sendGeneration = generation();
-      const key = `${sendGeneration}#${sessionKey ?? ""}`;
+      const sendGeneration = id.generation;
+      const key = composerKey(id);
       const isLive = () => generation() === sendGeneration && connection().state === "connected";
       const composer = chatComposers.get(key) ?? { text: submitted.text, files: [...submitted.files], revision: 0 };
       const ids = new Set(submitted.files.map((file) => file.id));
@@ -537,7 +537,7 @@ export function Shell() {
           chatSendFiles.delete(key);
           const current = chatComposers.get(key);
           if (current && outcome === "accepted" && sessionKey === null && acknowledgedKey) {
-            const target = `${sendGeneration}#${acknowledgedKey}`;
+            const target = composerKey(sends.composerId(acknowledgedKey));
             const previous = chatComposers.get(target);
             const sourceText = current.text;
             const targetText = previous?.text ?? "";
@@ -575,18 +575,12 @@ export function Shell() {
         },
       };
     },
-    beginChatSend() {
-      if (connection().state !== "connected" || pendingSend) return null;
-      const finish = (unknown: boolean) => {
-        if (pendingSend !== finish) return;
-        pendingSend = null;
-        if (unknown) sendUnknown.set(true);
-      };
-      pendingSend = finish;
-      return finish;
-    },
-    chatSendUnknown: () => sendUnknown(),
-    dismissChatSendUnknown: () => sendUnknown.set(false),
+    composerId: sends.composerId,
+    newChatDraft: sends.newChatDraft,
+    beginChatSend: sends.beginChatSend,
+    chatSendPending(id) { sendsRevision(); return sends.chatSendPending(id); },
+    chatSendUnknown(id) { sendsRevision(); return sends.chatSendUnknown(id); },
+    dismissChatSendUnknown: sends.dismissChatSendUnknown,
     onConnection(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);

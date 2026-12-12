@@ -1,5 +1,5 @@
 import { expect, test } from "nsh/test";
-import { type ConnectionState, createSdk, type PanelEvent, type ShellAccess } from "../shell/sdk";
+import { type ConnectionState, createChatSends, createSdk, type PanelEvent, type ShellAccess } from "../shell/sdk";
 import { createVoiceTurn, type ComposerVoiceScope, type VoiceAudio, type VoiceCaptureResult, type VoiceSynthesis } from "./voiceTurn";
 
 function deferred<T>() {
@@ -48,9 +48,7 @@ function fixture({ delayAbort = false, composerScope }: { delayAbort?: boolean; 
     acquireChatSend: () => null,
     observationPosition: () => null,
     rememberObservation: () => {},
-    beginChatSend: () => () => {},
-    chatSendUnknown: () => false,
-    dismissChatSendUnknown: () => {},
+    ...createChatSends(() => generation, () => state.state === "connected", () => {}),
     onConnection(listener) { connections.add(listener); return () => { connections.delete(listener); }; },
     onEvent(listener) { events.add(listener); return () => { events.delete(listener); }; },
     registerCommand: () => () => {},
