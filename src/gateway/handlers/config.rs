@@ -1244,8 +1244,7 @@ struct UpdateToolPermissionsParams {
     #[serde(default)]
     pub exec_tier: Option<String>,
 
-    /// Session usage mode id (`chat` / `work` / `code` / `design`) — optional partial
-    /// update of the global default mode.
+    /// Optional global choice: Auto or an installed mode.
     #[serde(default)]
     pub mode: Option<String>,
 
@@ -1303,23 +1302,14 @@ pub async fn handle_update_tool_permissions(
         None => None,
     };
 
-    let mode = match params.mode.as_deref() {
-        Some(id) => match crate::config::types::policies::SessionMode::from_id(id) {
-            Some(m) => Some(m),
-            None => {
-                return JsonRpcResponse::error(
-                    request.id,
-                    INVALID_PARAMS,
-                    format!(
-                        "Unknown mode '{id}' (expected {})",
-                        crate::config::types::policies::SessionMode::available_ids()
-                            .collect::<Vec<_>>()
-                            .join(" / ")
-                    ),
-                );
-            }
-        },
-        None => None,
+    let mode = match params
+        .mode
+        .as_deref()
+        .map(crate::config::ModeChoice::parse_available)
+        .transpose()
+    {
+        Ok(mode) => mode,
+        Err(error) => return JsonRpcResponse::error(request.id, INVALID_PARAMS, error),
     };
 
     let updated = {
@@ -1964,14 +1954,20 @@ model = "claude-opus-4-5"
                 .is_empty(),
             "an empty tier list is what the refusal already produced: {value}"
         );
-        use crate::config::types::policies::SessionMode;
+        assert_eq!(
+            value["modes"],
+            json!([
+                {"id": "auto"}, {"id": "chat"}, {"id": "work"}, {"id": "code"}, {"id": "design"}
+            ])
+        );
+        assert_eq!(value["mode"], "auto");
+    }
 
-        let ids: Vec<_> = SessionMode::ALL
-            .iter()
-            .map(|mode| json!({"id": mode.id()}))
-            .collect();
-        assert_eq!(value["modes"], Value::Array(ids));
-        assert_eq!(value["mode"], json!(SessionMode::default().id()));
+    #[test]
+    fn explicit_work_remains_the_global_choice() {
+        let mut cfg = Config::default();
+        cfg.policies = toml::from_str(r#"mode = "work""#).unwrap();
+        assert_eq!(exec_permissions_value(&cfg).unwrap()["mode"], "work");
     }
 
     /// The half that stays withheld. These two are the server-global policy
