@@ -2426,6 +2426,38 @@ mod mode_route {
     }
 
     #[tokio::test]
+    async fn mode_route_rejects_new_catalog_and_replaced_transport_before_execution() {
+        let key = SessionKey::ephemeral("mode-route-generation");
+        let session = key.to_key_string();
+        let brain = BrainRef::Strict {
+            provider: "openai".into(),
+            model: Some("chosen".into()),
+        };
+        let mut host = runner(key.agent_id(), Arc::new(Recorder::default()));
+        host.named_providers
+            .insert("openai".into(), Arc::new(Recorder::default()));
+        with_test_selectable_models(Some(snapshot(true, true)), async {
+            let (_, _, guard) = host.bind_mode_model(&brain, &session, None).unwrap();
+            assert!(host
+                .bind_flow_model(&brain, &session, None, Some(&guard))
+                .is_ok());
+            with_test_selectable_models(Some(snapshot(true, true)), async {
+                assert!(host
+                    .bind_flow_model(&brain, &session, None, Some(&guard))
+                    .is_err());
+            })
+            .await;
+            host.named_providers
+                .insert("openai".into(), Arc::new(Recorder::default()));
+            assert!(host
+                .bind_flow_model(&brain, &session, None, Some(&guard))
+                .is_err());
+            assert!(host.bind_flow_model(&brain, &session, None, None).is_ok());
+        })
+        .await;
+    }
+
+    #[tokio::test]
     async fn selected_and_pinned_use_only_eligible_auxiliary_without_mutating_pin() {
         let key = SessionKey::ephemeral("mode-route-pin");
         let spec = probe_spec(key.agent_id());
@@ -2449,13 +2481,15 @@ mod mode_route {
         ] {
             let result = with_test_selectable_models(
                 Some(snapshot(custom, true)),
-                runner.decide_mode(&key, &spec, directive, "decide"),
+                runner.decide_mode(&key, &spec, directive, "decide", &Default::default()),
             )
             .await;
             assert_eq!(result.unwrap(), " raw output ");
         }
         let execution = with_test_selectable_models(Some(snapshot(false, true)), async {
-            runner.bind_flow_model(&spec.brain, &session, None).unwrap()
+            runner
+                .bind_flow_model(&spec.brain, &session, None, None)
+                .unwrap()
         })
         .await;
         assert_eq!(
@@ -2464,7 +2498,7 @@ mod mode_route {
         );
         let denied = with_test_selectable_models(
             Some(snapshot(false, false)),
-            runner.decide_mode(&key, &spec, Some(selected), "decide"),
+            runner.decide_mode(&key, &spec, Some(selected), "decide", &Default::default()),
         )
         .await;
         let after = get_session_model_snapshot(&session);
@@ -2487,7 +2521,7 @@ mod mode_route {
         for catalog in [None, Some(snapshot(false, false))] {
             let result = with_test_selectable_models(
                 catalog,
-                runner.decide_mode(&key, &spec, None, "decide"),
+                runner.decide_mode(&key, &spec, None, "decide", &Default::default()),
             )
             .await;
             assert!(result.is_err());
@@ -2510,7 +2544,7 @@ mod mode_route {
             .insert("original".into(), recorder.clone());
         let result = with_test_selectable_models(
             Some(snapshot(false, true)),
-            runner.decide_mode(&key, &spec, None, "decide"),
+            runner.decide_mode(&key, &spec, None, "decide", &Default::default()),
         )
         .await;
         assert!(result.is_err());
@@ -2547,7 +2581,7 @@ mod mode_route {
             .insert("openai".into(), Arc::new(chain));
         let error = with_test_selectable_models(
             Some(snapshot(true, true)),
-            runner.decide_mode(&key, &spec, None, "decide"),
+            runner.decide_mode(&key, &spec, None, "decide", &Default::default()),
         )
         .await
         .unwrap_err();

@@ -7,6 +7,7 @@ use crate::config::types::policies::{ModeChoice, SessionMode, MODE_SESSION_KEY};
 use crate::executor::ToolRegistry;
 use crate::gateway::agent_instance::{AgentInstance, MessageRole, SessionMessage};
 use crate::gateway::router::SessionKey;
+use crate::orchestrator::harness_bridge::ModeBindingGuard;
 use crate::thinker::ProviderRegistry as ThinkerProviderRegistry;
 use std::collections::HashMap;
 use tokio::time::{Duration, Instant};
@@ -32,6 +33,7 @@ fn resolve_session_mode(
 pub(super) struct Decision {
     pub mode: SessionMode,
     pub reason: Option<String>,
+    pub binding: Option<ModeBindingGuard>,
 }
 
 impl Decision {
@@ -39,6 +41,7 @@ impl Decision {
         Ok(Self {
             mode: require_mode(mode).map_err(ExecutionError::Failed)?,
             reason,
+            binding: None,
         })
     }
 }
@@ -46,6 +49,7 @@ impl Decision {
 struct TurnModel<'a> {
     orchestrator: Option<&'a crate::orchestrator::Orchestrator>,
     request: &'a RunRequest,
+    binding: std::sync::OnceLock<ModeBindingGuard>,
 }
 
 #[async_trait::async_trait]
@@ -57,6 +61,7 @@ impl ModeModel for TurnModel<'_> {
                 &self.request.session_key,
                 self.request.run_model_directive(),
                 prompt,
+                &self.binding,
             )
             .await
     }
@@ -111,8 +116,11 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         let model = TurnModel {
             orchestrator: self.orchestrator.get().map(AsRef::as_ref),
             request,
+            binding: Default::default(),
         };
-        decide(request, choice, agent, &model, cancel, deadline).await
+        let mut decision = decide(request, choice, agent, &model, cancel, deadline).await?;
+        decision.binding = model.binding.into_inner();
+        Ok(decision)
     }
 
     async fn session_mode(
