@@ -302,11 +302,25 @@ Terminal 的 companion 可在停止时退出。Memory 在 Core 中回收派生�
 
 The coordination store allocates a durable attempt ID when claiming a scheduled task. The same ID binds the member execution, run row, settlement, and lock cleanup. Manual retry requeues the task, resets its budget, and retires the old claim in one transaction. Workflow reads complete settlement snapshots by run ID. / 协调任务库领取时分配持久尝试 ID，用它关联成员执行、运行行、结算和锁清理。手动重试在同一事务重排任务、重置预算和废止旧领取。Workflow 按运行 ID 读取完整结算快照。 [Write path](../../src/tasks/coordination/store/crud.rs) · [Run snapshots](../../src/tasks/coordination/store/workflow_settlement.rs) · [Feature Locator](FEATURE_LOCATOR.md#44-协调任务--coordinated-tasks)
 
+### Provider Resources / 提供商资源
+
+Operator discovery uses `capabilities.describe`. A source supplies its effective identity, keeps unchanged bindings and publishes replacements through [one ownership transaction](../../src/capability/provider_registry.rs). Admission checks the current binding. An admitted call may finish after replacement. Discovery grants no execution rights.
+
+操作员通过 `capabilities.describe` 发现资源。来源根据生效输入判定身份，保留未变化的绑定，通过[同一次所有权事务](../../src/capability/ownership.rs)发布替换项。准入时检查当前绑定，已准入的调用可在替换后完成。发现不授予执行权。
+
+| Namespace / 命名空间 | Meaning / 含义 |
+| --- | --- |
+| `aleph/search/types` · `aleph/search/providers` · `aleph/search/fallbacks` | Configurable types, named instances and automatic fallback. Changing only the default preserves instances. / 可配置类型、具名实例和自动兜底。只切换默认项时保留实例。 |
+| `aleph/fetch/backends` | Saved connections for configuration and tests. Direct page retrieval keeps its existing network policy. / 保存的连接供管理和测试使用。直接抓取页面沿用原有网络策略。 |
+| `aleph/llm/providers` | Live model registry entries by runtime name. / 按运行名注册的模型客户端。 |
+| `aleph/generation/providers` | Primary provider names with supported modalities. / 生成提供商的主配置名与支持的模态。 |
+| `aleph/embedding/providers` · `aleph/embedding/runtime` | Saved entries and admitted runtime instances by provider ID. A saved selection may still require restart. / 按提供商 ID 区分已保存配置和已准入运行实例，保存选择后可能仍需重启。 |
+
 ### Channel Resource and ownership / Channel Resource 与所有权
 
-`ProjectionHost::mount_channels` registers one versioned Channel `Resource` under `aleph/gateway`. The mount retains the `ChannelRegistry` already used by Gateway dispatch and Capability settings. The shared `OwnershipTree` and Provider registry resolve the service and retire its Core leases on host close. Instance lifecycle, authorization and generation admission stay inside `ChannelRegistry`. [Gateway contract](GATEWAY.md#channel-capability--频道-capability)
+`ProjectionHost::mount_channels` registers the service, platform types and initial instances in one transaction. Subsequent generation changes replace only affected instances. The mount retains the `ChannelRegistry` already used by Gateway dispatch and Capability settings. The shared `OwnershipTree` and Provider registry resolve the service and retire its Core leases on host close. Instance lifecycle, authorization and generation admission stay inside `ChannelRegistry`. [Gateway contract](GATEWAY.md#channel-capability--频道-capability)
 
-`ProjectionHost::mount_channels` 在 `aleph/gateway` 下注册一个带版本的 Channel `Resource`。挂载持有 Gateway 派发和 Capability 设置已使用的同一个 `ChannelRegistry`。共享的 `OwnershipTree` 和 Provider 注册表负责解析服务，宿主关闭时收回 Core 租约。实例生命周期、授权和代次准入由 `ChannelRegistry` 管理。
+`ProjectionHost::mount_channels` 在一次事务内注册通道服务、平台类型与初始实例。后续代次变更只替换受影响的实例。挂载持有 Gateway 派发和 Capability 设置已使用的同一个 `ChannelRegistry`。共享的 `OwnershipTree` 和 Provider 注册表负责解析服务，宿主关闭时收回 Core 租约。实例生命周期、授权和代次准入由 `ChannelRegistry` 管理。
 
 ### Generic Webhook production Capability / Generic Webhook 生产 Capability
 
