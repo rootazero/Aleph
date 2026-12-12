@@ -75,15 +75,14 @@ const RESOLVE_HOPS: usize = 4;
 pub(crate) fn all_topic_producers() -> Vec<TopicProducer> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let src = production_sources(&root.join("src"));
-    let protocol = production_sources(&root.join("shared/protocol/src"));
-    let mut consts = StrConsts::default();
-    for (rel, code) in src.iter().chain(protocol.iter()) {
+    let mut consts = StrConsts::protocol();
+    for (rel, code) in &src {
         consts.absorb(rel, code);
     }
     let mut out = Vec::new();
     for (rel, code) in &src {
         for expr in topic_event_first_args(code) {
-            let topic = consts.resolve(&expr, rel, RESOLVE_HOPS);
+            let topic = consts.resolve_str(&expr, rel);
             out.push(TopicProducer {
                 file: rel.clone(),
                 expr,
@@ -221,11 +220,35 @@ fn module_stem(file: &str) -> Option<&str> {
 /// `NAME -> [(defining file, right-hand side)]` for `&str` constants and
 /// `use … as NAME` aliases.
 #[derive(Default)]
-struct StrConsts(BTreeMap<String, Vec<(String, String)>>);
+pub(super) struct StrConsts {
+    definitions: BTreeMap<String, Vec<(String, String)>>,
+    imports: BTreeMap<String, BTreeMap<String, Vec<String>>>,
+}
+
+fn constant_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'_')
+}
 
 impl StrConsts {
+    pub(super) fn protocol() -> Self {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("shared/protocol/src");
+        let mut constants = Self::default();
+        for (file, code) in production_sources(&root) {
+            constants.absorb(&file, &code);
+        }
+        constants
+    }
+
+    pub(super) fn resolve_str(&self, expr: &str, file: &str) -> Option<String> {
+        self.resolve(expr, file, RESOLVE_HOPS)
+    }
+
     /// Record every one-line `const NAME: &str = RHS;` /
     /// `const NAME: &'static str = RHS;` and `use PATH as NAME;` in `code`.
+    /// Grouped imports like `use path::{Event, TOPIC};` bind names only in this file.
     /// A declaration split across lines is not recorded: a producer naming it
     /// then resolves to `None`, which T02's census reports — the loud side.
     fn absorb(&mut self, file: &str, code: &str) {
@@ -241,14 +264,32 @@ impl StrConsts {
                     Some((name.trim(), rhs.trim().strip_suffix(';')?.trim()))
                 })
             } else if let Some(rest) = line.strip_prefix("use ") {
-                rest.strip_suffix(';')
-                    .and_then(|r| r.split_once(" as "))
+                let Some(path) = rest.strip_suffix(';') else {
+                    continue;
+                };
+                if let Some((module, names)) =
+                    path.strip_suffix('}').and_then(|s| s.split_once("::{"))
+                {
+                    for entry in names.split(',').map(str::trim) {
+                        let (name, local) = entry.split_once(" as ").unwrap_or((entry, entry));
+                        if constant_name(local) {
+                            self.imports
+                                .entry(file.to_owned())
+                                .or_default()
+                                .entry(local.to_owned())
+                                .or_default()
+                                .push(format!("{module}::{name}"));
+                        }
+                    }
+                    continue;
+                }
+                path.split_once(" as ")
                     .map(|(path, alias)| (alias.trim(), path.trim()))
             } else {
                 None
             };
             if let Some((name, rhs)) = decl {
-                self.0
+                self.definitions
                     .entry(name.to_string())
                     .or_default()
                     .push((file.to_string(), rhs.to_string()));
@@ -271,14 +312,18 @@ impl StrConsts {
         }
         let segments: Vec<&str> = expr.split("::").map(str::trim).collect();
         let name = *segments.last()?;
-        if name.is_empty()
-            || !name
-                .chars()
-                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
-        {
+        if !constant_name(name) {
             return None;
         }
-        let candidates = self.0.get(name)?;
+        if segments.len() == 1 {
+            if let Some(paths) = self.imports.get(file).and_then(|imports| imports.get(name)) {
+                let [path] = paths.as_slice() else {
+                    return None;
+                };
+                return self.resolve(path, file, hops - 1);
+            }
+        }
+        let candidates = self.definitions.get(name)?;
         let qualifier = segments
             .len()
             .checked_sub(2)
@@ -400,7 +445,15 @@ mod tests {
             "pub use aleph_protocol::artifact::TOPIC as ARTIFACT_TOPIC;\n\
              const LOCAL: &'static str = aleph_protocol::canvas::TOPIC;",
         );
-        let resolve = |expr: &str, file: &str| consts.resolve(expr, file, RESOLVE_HOPS);
+        consts.absorb(
+            "src/gateway/relay.rs",
+            "use aleph_protocol::artifact::{Event, TOPIC};",
+        );
+        let resolve = |expr: &str, file: &str| consts.resolve_str(expr, file);
+        assert_eq!(
+            resolve("TOPIC", "src/gateway/relay.rs").as_deref(),
+            Some("session.artifact")
+        );
         assert_eq!(
             resolve("aleph_protocol::pty::PTY_EXIT_TOPIC", "src/a.rs").as_deref(),
             Some("pty.exit")
