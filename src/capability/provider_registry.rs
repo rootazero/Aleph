@@ -631,6 +631,56 @@ mod tests {
     }
 
     #[test]
+    fn mixed_replacement_retires_old_scope_and_preserves_new_bindings() {
+        use crate::gateway::{network_access as network, security::authorization as auth};
+        let registry = ProviderRegistry::new();
+        let tree = OwnershipTree::new();
+        let old = registry
+            .replace_owned_resources(
+                &tree,
+                &[],
+                vec![network::registration(), auth::registration()],
+                |_| {},
+            )
+            .unwrap();
+        let mut moved = network::registration();
+        let scope = VisibilityScope {
+            principal: Some("new".into()),
+            ..Default::default()
+        };
+        moved.registration.descriptor.visibility = scope.clone();
+        moved.registration.visibility = scope.clone();
+        let mut added = auth::registration();
+        added.registration.descriptor.id.name = "new-item".into();
+        let added_id = added.registration.descriptor.id.clone();
+        let mut events = tree.subscribe_changes();
+        let current = registry
+            .replace_owned_resources(&tree, &old, vec![moved, added], |_| {})
+            .unwrap();
+        assert_eq!(
+            registry
+                .entry(&network::capability_id())
+                .unwrap()
+                .visibility,
+            scope
+        );
+        assert!(registry.entry(&auth::capability_id()).is_none());
+        assert!(registry.entry(&added_id).is_some());
+        assert!(old
+            .iter()
+            .all(|token| tree.registration_generation(token).is_none()));
+        registry
+            .replace_owned_resources(&tree, &old, vec![], |_| {})
+            .unwrap();
+        assert!(current
+            .iter()
+            .all(|token| tree.registration_generation(token).is_some()));
+        assert_eq!(registry.revision(), 2);
+        events.try_recv().unwrap();
+        assert!(events.is_empty());
+    }
+
+    #[test]
     fn owned_batch_preflight_and_late_retirement() {
         use crate::gateway::{network_access as network, security::authorization as auth};
         for case in [
