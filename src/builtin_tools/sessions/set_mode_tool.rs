@@ -1,6 +1,6 @@
 //! Session set-mode tool — switch the current session's usage mode.
 //!
-//! Lets the LLM switch chat / work / code / design conversationally ("进入编码模式"),
+//! Lets the LLM switch Auto or fixed modes conversationally ("进入编码模式"),
 //! complementing the Panel composer's mode pill (R8: Everything is a Tool).
 //! Writes the same `identity_meta.custom["session_mode"]` carrier the pill
 //! writes through `sessions.patch`, so the next turn's `resolve_turn_mode`
@@ -11,7 +11,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tracing::info;
 
-use crate::config::types::policies::{SessionMode, MODE_SESSION_KEY};
+use crate::config::types::policies::{ModeChoice, MODE_SESSION_KEY};
 use crate::error::Result;
 use crate::gateway::router::SessionKey as LegacySessionKey;
 use crate::gateway::session_store::types::SessionPatch;
@@ -22,7 +22,7 @@ use crate::tools::AlephTool;
 /// Arguments for the `session_set_mode` tool
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 pub struct SessionSetModeArgs {
-    /// Target usage mode: chat, work, code, or design.
+    /// Target choice: auto, chat, work, code, or design.
     pub mode: String,
 
     /// Injected by registry — serialized session key (internal, hidden from LLM schema)
@@ -55,14 +55,10 @@ impl SessionSetModeTool {
 impl AlephTool for SessionSetModeTool {
     const NAME: &'static str = "session_set_mode";
     const DESCRIPTION: &'static str =
-        "Switch this session's usage mode: 'chat' (quick Q&A and conversation, \
-         no artifacts), 'work' (multi-step productivity and deliverables — the \
-         default), 'code' (repo-focused software engineering), or 'design' \
-         (visual feedback, prototypes, and design deliverables). Each mode \
-         presents a different tool surface; the switch takes effect on the \
-         NEXT turn, so finish or end the current turn after switching. Call it \
-         only when the user asks to switch; you may *suggest* a switch when \
-         the task clearly outgrows the current mode.";
+        "Switch this session to 'auto' (choose a mode each turn), 'chat' (conversation), \
+         'work' (office tasks), 'code' (software engineering), or 'design' (visual feedback \
+         and prototypes). Call only when the user asks to switch. The new tool surface takes \
+         effect on the NEXT turn, so finish or end this turn after switching.";
 
     type Args = SessionSetModeArgs;
     type Output = SessionSetModeOutput;
@@ -76,14 +72,8 @@ impl AlephTool for SessionSetModeTool {
             ));
         }
 
-        // Same fail-loud contract as chat.send / sessions.patch: an unknown
-        // id must not silently persist as a junk override.
-        let mode = SessionMode::from_id(args.mode.trim()).ok_or_else(|| {
-            crate::error::AlephError::tool(format!(
-                "session_set_mode: unknown mode '{}' (expected {})",
-                args.mode,
-                SessionMode::available_ids().collect::<Vec<_>>().join(" / ")
-            ))
+        let mode = ModeChoice::parse_available(args.mode.trim()).map_err(|error| {
+            crate::error::AlephError::tool(format!("session_set_mode: {error}"))
         })?;
 
         let legacy_key = LegacySessionKey::from_key_string(session_key_str).ok_or_else(|| {
@@ -251,24 +241,24 @@ mod tests {
         let _ = SessionStore::get_or_create(&*sm, &key).await.unwrap();
 
         let tool = SessionSetModeTool::new(Arc::clone(&sm) as Arc<dyn SessionStore>);
-        let result = tool
-            .call(SessionSetModeArgs {
-                mode: "code".into(),
-                __session_key: "agent:main:default".into(),
-            })
-            .await
-            .unwrap();
-        assert_eq!(result.mode, "code");
+        for mode in ["code", "auto"] {
+            let result = tool
+                .call(SessionSetModeArgs {
+                    mode: mode.into(),
+                    __session_key: key.to_key_string(),
+                })
+                .await
+                .unwrap();
+            assert_eq!(result.mode, mode);
 
-        // The value must land in identity_meta.custom under MODE_SESSION_KEY —
-        // the exact carrier resolve_turn_mode reads next turn.
-        let meta = SessionStore::get_metadata(&*sm, &key)
-            .await
-            .unwrap()
-            .expect("session metadata");
-        let stored = meta
-            .identity_meta
-            .and_then(|im| im.custom.get(MODE_SESSION_KEY).cloned());
-        assert_eq!(stored, Some(serde_json::Value::String("code".into())));
+            let meta = SessionStore::get_metadata(&*sm, &key)
+                .await
+                .unwrap()
+                .expect("session metadata");
+            let stored = meta
+                .identity_meta
+                .and_then(|im| im.custom.get(MODE_SESSION_KEY).cloned());
+            assert_eq!(stored, Some(serde_json::Value::String(mode.into())));
+        }
     }
 }
