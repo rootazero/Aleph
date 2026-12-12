@@ -21,13 +21,24 @@ SAMPLES = range(5, 35)
 def samples(path, mounted=False):
     return parse_matrix(path, path.read_text(), mounted, diagnostic=False)
 
+def validate_wire_sizes(observations):
+    """One revision number per owned row, identical payload otherwise."""
+    normalized = set()
+    for revision, size in observations:
+        if revision <= 0 or size <= 0:
+            raise ValueError('invalid revision or response bytes')
+        normalized.add(size - 1000 * len(str(revision)))
+    if len(normalized) != 1:
+        raise ValueError('inconsistent bytes for observed revision')
+
+
 def parse_matrix(path, text, mounted, diagnostic):
     result = {}
     expected_passes = 1 if mounted or diagnostic else 2
     summary = rf'^test result: ok\. {expected_passes} passed; 0 failed;'
     summary += r'(?: 0 ignored; 0 measured; \d+ filtered out; finished in [\d.]+s)?$'
     if (re.search(r'FAILED|panicked at|CONTROL,', text)
-            or (not diagnostic and re.search(r'(?:STAGE|WRITER|LOCK),', text))
+            or (not diagnostic and re.search(r'(?:STAGE|WRITER|LOCK|SPAN),', text))
             or not text.rstrip().endswith('PROBES_OK') or text.count('PROBES_OK') != 1
             or text.count('test result:') != 1 or not re.search(summary, text, re.MULTILINE)):
         raise ValueError(f'{path}: incomplete, failed or instrumented run')
@@ -36,6 +47,9 @@ def parse_matrix(path, text, mounted, diagnostic):
         expected.update(('RESOURCE', str(n)) for n in (1, 2, 100, 1000))
     expected.add(('WRITE',))
     remaining = {(*prefix, str(i)) for prefix in expected for i in SAMPLES}
+
+    responses = {}
+    writes = {}
 
     def add(key, value):
         result.setdefault(key, []).append(int(value))
@@ -52,7 +66,8 @@ def parse_matrix(path, text, mounted, diagnostic):
                                 (install, replace, describe, withdraw), strict=True):
                 add(f'{size}/{name}', ns)
         elif kind == 'DISCOVERY':
-            case, _, rows, size, describe, encode = fields
+            case, sample, rows, size, describe, encode = fields
+            responses[case, int(sample)] = (int(size), int(describe))
             count = CASES[case]
             if int(rows) != count + (4 if mounted and count == 1000 else 0) or int(size) <= 0:
                 raise ValueError(f'{path}: unexpected output {line}')
@@ -61,11 +76,42 @@ def parse_matrix(path, text, mounted, diagnostic):
             add(f'{case}/describe', describe)
             add(f'{case}/serialize', encode)
         else:
-            _, duration = fields
+            sample, duration = fields
+            writes[int(sample)] = int(duration)
             add('during_write/replace', duration)
     if remaining or any(min(v) < 0 for v in result.values()):
         raise ValueError(f'{path}: missing samples or invalid durations')
-    # Within a batch revision crossing a decimal boundary grows all 1000 rows.
+    if 'RACE,' in text:
+        races = {}
+        for line in re.findall(r'RACE,[^\r\n]+', text):
+            case, sample, observed, committed, window = line.split(',')[1:]
+            key = case, int(sample)
+            if key in races:
+                raise ValueError(f'{path}: duplicate race {key}')
+            races[key] = tuple(map(int, (observed, committed, window)))
+        if races.keys() != {(c, i) for c in ('reader', 'during_write') for i in SAMPLES}:
+            raise ValueError(f'{path}: missing or unexpected races')
+        initial = races['reader', SAMPLES.start][1]
+        observations = []
+        for i in SAMPLES:
+            for case in ('dense', 'reader', 'reader2'):
+                observations.append((initial, responses[case, i][0]))
+            for case in ('reader', 'during_write'):
+                observed, committed, window = races[case, i]
+                write = case == 'during_write'
+                other = writes[i] if write else responses['reader2', i][1]
+                if (committed != initial + (i + 1 if write else 0)
+                        or committed - observed not in ((0, 1) if write else (0,))
+                        or window <= 0 or window < max(responses[case, i][1], other)):
+                    raise ValueError(f'{path}: impossible revision or window {case} {i}')
+                add(f'{case}/window', window)
+                if write:
+                    observations.append((observed, responses[case, i][0]))
+                    add('during_write/observed_revision', observed)
+                    add('during_write/committed_revision', committed)
+                    add('during_write/old_count', committed - observed)
+        validate_wire_sizes(observations)
+    # Legacy logs only bound the change in width.
     for key, values in result.items():
         if key.endswith('/bytes'):
             allowed = {min(values)}
@@ -97,9 +143,13 @@ def compare(pairs, diagnostic=False):
     for name in sorted(names):
         a, b = [[pair[arm][name] for pair in pairs] for arm in 'ab']
         if name == 'during_write/bytes':
-            if [set(g) for g in a] != [set(g) for g in b]:
+            if 'during_write/observed_revision' in names:
+                validate_wire_sizes((revision, size) for pair in pairs for run in pair.values()
+                                    for revision, size in zip(run['during_write/observed_revision'],
+                                                              run[name], strict=True))
+            elif [set(g) for g in a] != [set(g) for g in b]:
                 raise ValueError(f'{name}: different response sizes across revisions')
-        elif name.endswith(('/bytes', '/rows')) and a != b:
+        elif name.endswith(('/bytes', '/rows', '/committed_revision')) and a != b:
             raise ValueError(f'{name} differs between arms')
         if diagnostic and name.endswith(('/bytes', '/rows')):
             continue  # Keep the diagnostic CSV schema stable after validating wire sizes.
@@ -153,6 +203,8 @@ def alternate(args, parse, diagnostic=False):
                 raise ValueError(f'{path}: duplicate run of {seen[signature]}')
             seen[signature] = path
             pair[arm] = parse(path, args.mounted)
+            if args.binaries and 'during_write/observed_revision' not in pair[arm]:
+                raise ValueError(f'{path}: fresh runs require per-sample revisions')
         pairs.append(pair)
     compare(pairs, diagnostic=diagnostic)
 

@@ -26,6 +26,40 @@ class Measurement(unittest.TestCase):
         self.assertEqual(timing.quantile(values, 95), 29)
         self.assertEqual(timing.quantile(values, 99), 30)
 
+    def test_wrong_size_at_same_revision(self):
+        with self.assertRaises(ValueError):
+            timing.validate_wire_sizes([(9, 428866), (9, 429866), (10, 429866)])
+        with self.assertRaises(ValueError):
+            timing.validate_wire_sizes([(9, 428866), (10, 428866)])
+        timing.validate_wire_sizes([(9, 428866), (9, 428866), (10, 429866)])
+
+    def test_race_windows_and_revisions(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / 'run'
+            lines = []
+            for line in run_log():
+                if line.startswith('WRITE,'):
+                    i = int(line.split(',')[1])
+                    lines.extend([f'RACE,reader,{i},1,1,2000001',
+                                  f'RACE,during_write,{i},{i+2},{i+2},2000002'])
+                if line.startswith('DISCOVERY,during_write,') and int(line.split(',')[2]) >= 8:
+                    line = line.replace(',123,', ',1123,')
+                lines.append(line)
+            text = '\n'.join(lines)
+            path.write_text(text)
+            metrics = timing.samples(path)
+            self.assertEqual(metrics['during_write/window'], [2000002] * 30)
+            self.assertEqual(metrics['during_write/old_count'], [0] * 30)
+            old = text.replace('8,10,10,', '8,9,10,').replace(',8,1000,1123,', ',8,1000,123,')
+            path.write_text(old)
+            self.assertEqual(sum(timing.samples(path)['during_write/old_count']), 1)
+            for before, after in [('during_write,5,1000,123,', 'during_write,5,1000,1123,'), ('8,10,10,', '8,9,10,'),
+                                  ('5,7,7,', '5,5,7,'), ('5,7,7,', '5,6,6,'), ('2000002', '1'),
+                                  ('RACE,reader,5', 'RACE,reader,6'), ('RACE,reader,5', 'MISSING')]:
+                with self.subTest(before=before, after=after), self.assertRaises(ValueError):
+                    path.write_text(text.replace(before, after))
+                    timing.samples(path)
+
     def test_invalid_run(self):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / 'run'
