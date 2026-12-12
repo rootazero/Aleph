@@ -1,24 +1,12 @@
-use std::{
-    fs::File,
-    io,
-    path::PathBuf,
-    sync::{
-        atomic::{AtomicU64, Ordering},
-        Arc,
-    },
-    time::Duration,
-};
+use std::{fs::File, io, path::PathBuf, time::Duration};
 
 use aleph_sandbox_provider_ipc::{
-    config::NativeSandboxConfig, git_workspace::WorkspaceIdentity, DialogueFrame, OutputStream,
-    SandboxEvent, StreamChunk,
+    config::NativeSandboxConfig, git_workspace::WorkspaceIdentity, OutputStream, StreamChunk,
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader},
-    sync::mpsc,
+    io::{AsyncBufReadExt, BufReader},
     time::Instant,
 };
-use tokio_util::sync::CancellationToken;
 
 use super::{invalid, prepare_terminal, timeout_before_spawn, Output, PendingTerminal};
 use crate::sandbox::{
@@ -39,53 +27,10 @@ pub(super) struct Run {
     pub max_output_bytes: usize,
 }
 
-struct Record {
-    sequence: u64,
-    frame: DialogueFrame,
-}
-
-pub(super) struct Dialogue {
-    next: Arc<AtomicU64>,
-    sender: mpsc::Sender<Record>,
-}
-
-impl Dialogue {
-    pub(super) fn accept(&self, sequence: u64, frame: DialogueFrame) {
-        if sequence != 0
-            && self
-                .next
-                .compare_exchange(sequence, 0, Ordering::AcqRel, Ordering::Acquire)
-                .is_ok()
-        {
-            // A granted sequence reserves the single slot until the writer
-            // resolves that frame. A closed channel retires the grant.
-            let _ = self.sender.try_send(Record { sequence, frame });
-        }
-    }
-}
-
-pub(super) struct Input {
-    next: Arc<AtomicU64>,
-    receiver: mpsc::Receiver<Record>,
-}
-
-pub(super) fn dialogue() -> (Dialogue, Input) {
-    let next = Arc::new(AtomicU64::new(0));
-    let (sender, receiver) = mpsc::channel(1);
-    (
-        Dialogue {
-            next: next.clone(),
-            sender,
-        },
-        Input { next, receiver },
-    )
-}
-
 pub(super) async fn execute(
     driver: &dyn OsSandboxDriverTrait,
     config: &NativeSandboxConfig,
     run: Run,
-    input: Input,
     output: &Output,
     control: &ShellLifecycle,
 ) -> io::Result<Option<PendingTerminal>> {
@@ -115,10 +60,10 @@ pub(super) async fn execute(
         )?;
         #[cfg(target_os = "macos")]
         let _ = config;
-        let child = driver.spawn_git_object_type(&run.root, &workspace, control)?;
+        let (child, writer) = driver.spawn_git_object_type(&run.root, &workspace, control)?;
         supervise(
             child,
-            input,
+            writer,
             output,
             control,
             run.deadline,
@@ -142,7 +87,7 @@ fn workspace_error(error: impl std::fmt::Display) -> SandboxError {
 
 async fn supervise(
     mut child: ManagedChild,
-    mut input: Input,
+    writer: File,
     output: &Output,
     control: &ShellLifecycle,
     deadline: Instant,
@@ -151,17 +96,19 @@ async fn supervise(
 ) -> Result<SandboxOutput, SandboxError> {
     let start = Instant::now();
     let pipes = child.process.take_stdio();
-    input.next.store(1, Ordering::Release);
-    control.ready().await;
+    let readiness = control.ready_with_input(writer).await;
 
-    let exited = CancellationToken::new();
     let expire = || tokio::time::sleep_until(deadline);
     let wait = async {
-        let result = tokio::select! {
-            biased;
-            _ = control.cancelled() => None,
-            _ = expire() => None,
-            result = child.process.wait() => Some(result),
+        let result = if readiness.is_ok() {
+            tokio::select! {
+                biased;
+                _ = control.cancelled() => None,
+                _ = expire() => None,
+                result = child.process.wait() => Some(result),
+            }
+        } else {
+            None
         };
         let result = match result {
             Some(result) => result,
@@ -172,27 +119,15 @@ async fn supervise(
                     .map_err(io::Error::other)?
             }
         };
-        exited.cancel();
         if result.is_ok() {
             control.reaped(control.cancellation_requested());
         }
         result
     };
-    let feed = async {
-        let result = tokio::select! {
-            biased;
-            _ = control.cancelled() => Ok(()),
-            _ = expire() => Ok(()),
-            result = write_input(&mut input, pipes.stdin, output, oid_len) => result,
-            _ = exited.cancelled() => Ok(()),
-        };
-        input.next.store(0, Ordering::Release);
-        if result.is_err() {
-            control.request_cancel();
-        }
-        result
-    };
     let drain = async {
+        if readiness.is_err() {
+            return Ok(());
+        }
         // Git errors can contain repository paths or configuration text.
         // The fixed operation only emits bounded, normalized type records.
         let stderr = async {
@@ -211,12 +146,12 @@ async fn supervise(
             },
         }
     };
-    let (exit, input, drain) = tokio::join!(wait, feed, drain);
+    let (exit, drain) = tokio::join!(wait, drain);
     let exit = exit.map_err(|e| SandboxError::ExecutionFailed(e.to_string()))?;
     if Instant::now() >= deadline && !control.cancellation_requested() {
         return Err(timeout_before_spawn(start.elapsed()));
     }
-    input
+    readiness
         .and(drain)
         .map_err(|e| SandboxError::Io(e.to_string()))?;
     Ok(SandboxOutput {
@@ -225,78 +160,8 @@ async fn supervise(
     })
 }
 
-async fn write_input(
-    input: &mut Input,
-    writer: Option<impl AsyncWrite + Unpin>,
-    output: &Output,
-    oid_len: usize,
-) -> io::Result<()> {
-    let mut writer =
-        writer.ok_or_else(|| invalid("Git child did not provide a private stdin pipe"))?;
-    while let Some(Record { sequence, frame }) = input.receiver.recv().await {
-        match frame {
-            DialogueFrame::Data { chunk } => {
-                write_record(&mut writer, &chunk.into_bytes(), oid_len).await?;
-                let next = sequence
-                    .checked_add(1)
-                    .ok_or_else(|| invalid("Git input sequence exhausted"))?;
-                acknowledge(output, sequence, Some((&input.next, next))).await?;
-            }
-            DialogueFrame::Eof => {
-                drop(writer);
-                return acknowledge(output, sequence, None).await;
-            }
-        }
-    }
-    Ok(())
-}
-
-async fn acknowledge(
-    output: &Output,
-    sequence: u64,
-    next: Option<(&AtomicU64, u64)>,
-) -> io::Result<()> {
-    let receipt = output
-        .out
-        .control
-        .reserve()
-        .await
-        .map_err(io::Error::other)?;
-    if let Some((gate, sequence)) = next {
-        gate.store(sequence, Ordering::Release);
-    }
-    receipt.send(SandboxEvent::DialogueInputWritten {
-        id: output.id,
-        sequence,
-    });
-    Ok(())
-}
-
 fn valid_oid(oid: &[u8], oid_len: usize) -> bool {
     oid.len() == oid_len && oid.iter().all(u8::is_ascii_hexdigit)
-}
-
-async fn write_record(
-    mut writer: impl AsyncWrite + Unpin,
-    bytes: &[u8],
-    oid_len: usize,
-) -> io::Result<()> {
-    if !bytes
-        .strip_suffix(b"\n")
-        .is_some_and(|oid| valid_oid(oid, oid_len))
-    {
-        return Err(invalid(
-            "Git stdin requires exactly one full hexadecimal object ID",
-        ));
-    }
-    if writer.write(bytes).await? != bytes.len() {
-        return Err(io::Error::new(
-            io::ErrorKind::WriteZero,
-            "partial Git input write retired the pipe",
-        ));
-    }
-    // The Windows file adapter completes its background pipe write at flush.
-    writer.flush().await
 }
 
 fn normalize_output(bytes: &[u8], oid_len: usize) -> io::Result<&'static [u8]> {
@@ -363,7 +228,6 @@ async fn read_output(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::io::AsyncReadExt;
 
     #[test]
     fn git_output_normalizes_crlf_and_sha256_missing() {
@@ -375,31 +239,5 @@ mod tests {
         );
         assert!(normalize_output(missing.as_bytes(), 40).is_err());
         assert!(normalize_output(b"tag", 64).is_err());
-    }
-
-    #[tokio::test]
-    async fn short_git_pipe_write_retires_the_record_without_retry() {
-        let (writer, mut reader) = tokio::io::duplex(3);
-        let bytes = format!("{}\n", "a".repeat(40));
-        let result = write_record(writer, bytes.as_bytes(), 40).await;
-        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::WriteZero);
-        let mut written = Vec::new();
-        reader.read_to_end(&mut written).await.unwrap();
-        assert_eq!(written, b"aaa");
-    }
-
-    #[tokio::test]
-    async fn git_pipe_never_receives_invalid_or_multiple_records() {
-        for bytes in [
-            b"abcd\n".to_vec(),
-            format!("{}\n\n", "a".repeat(40)).into_bytes(),
-        ] {
-            let (writer, mut reader) = tokio::io::duplex(128);
-            let result = write_record(writer, &bytes, 40).await;
-            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
-            let mut written = Vec::new();
-            reader.read_to_end(&mut written).await.unwrap();
-            assert!(written.is_empty());
-        }
     }
 }

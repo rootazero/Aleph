@@ -22,7 +22,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod git;
 
 use crate::sandbox::{
@@ -39,7 +39,7 @@ pub async fn serve<R, W>(
     generation: u64,
     mut reader: R,
     mut writer: W,
-    #[cfg(target_os = "linux")] descriptors: Arc<
+    #[cfg(any(target_os = "linux", target_os = "macos"))] descriptors: Arc<
         aleph_sandbox_provider_ipc::workspace_fd::DescriptorSocket,
     >,
 ) -> io::Result<()>
@@ -113,7 +113,7 @@ where
             }
         }
     });
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let reports_descriptors = Arc::new(tokio::sync::Mutex::new(descriptors.clone()));
     let mut sequence = Sequence::new(generation);
     let mut jobs: HashMap<ExecutionId, Job> = HashMap::new();
@@ -186,7 +186,7 @@ where
                     observe_native: observations.is_some(),
                     out: out.clone(),
                     disconnected: disconnected.clone(),
-                    #[cfg(target_os = "linux")]
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
                     descriptors: reports_descriptors.clone(),
                 }));
                 let (input, stdin) = mpsc::channel(2);
@@ -197,8 +197,6 @@ where
                         control: control.clone(),
                         input: Some(input),
                         output: output.clone(),
-                        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-                        dialogue: None,
                     },
                 );
                 let driver = driver.clone();
@@ -209,7 +207,7 @@ where
                     (id, terminal)
                 });
             }
-            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             SandboxRequest::ExecuteGitObjectType {
                 id,
                 root,
@@ -229,7 +227,7 @@ where
                     aleph_sandbox_provider_ipc::workspace_fd::RecordKind::Workspace,
                     id,
                 );
-                #[cfg(not(target_os = "linux"))]
+                #[cfg(target_os = "macos")]
                 let workspace =
                     aleph_sandbox_provider_ipc::git_workspace::WorkspaceIdentity::open(&root)
                         .map(|(_, file)| file);
@@ -246,18 +244,15 @@ where
                     observe_native: observations.is_some(),
                     out: out.clone(),
                     disconnected: disconnected.clone(),
-                    #[cfg(target_os = "linux")]
                     descriptors: reports_descriptors.clone(),
                 }));
                 let output = Output::new(id, out.clone(), disconnected.clone());
-                let (dialogue, input) = git::dialogue();
                 jobs.insert(
                     id,
                     Job {
                         control: control.clone(),
                         input: None,
                         output: output.clone(),
-                        dialogue: Some(dialogue),
                     },
                 );
                 let driver = driver.clone();
@@ -272,19 +267,9 @@ where
                         max_output_bytes,
                     };
                     let terminal =
-                        git::execute(driver.as_ref(), &config, run, input, &output, &control).await;
+                        git::execute(driver.as_ref(), &config, run, &output, &control).await;
                     (id, terminal)
                 });
-            }
-            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-            SandboxRequest::DialogueInput {
-                id,
-                sequence: frame_sequence,
-                frame,
-            } if sequence.owns(id) => {
-                if let Some(dialogue) = jobs.get(&id).and_then(|job| job.dialogue.as_ref()) {
-                    dialogue.accept(frame_sequence, frame);
-                }
             }
             SandboxRequest::Cancel { id } if sequence.owns(id) => {
                 if let Some(job) = jobs.get(&id) {
@@ -356,8 +341,6 @@ struct Job {
     control: Arc<ShellLifecycle>,
     input: Option<mpsc::Sender<Option<StreamChunk>>>,
     output: Output,
-    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-    dialogue: Option<git::Dialogue>,
 }
 
 impl Job {

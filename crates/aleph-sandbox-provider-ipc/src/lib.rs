@@ -21,13 +21,13 @@ pub mod protected_paths;
 pub mod proxy;
 pub mod queue;
 pub mod safe_regex;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod workspace_fd;
 
 pub use framing::{packet, read_frame, write_frame, MAX_PAYLOAD_BYTES};
 
 pub const PROVIDER_ID: &str = "aleph-sandbox-provider";
-pub const PROTOCOL_VERSION: u16 = 2;
+pub const PROTOCOL_VERSION: u16 = 3;
 pub const OBSERVATIONS_ENV: &str = "ALEPH_SANDBOX_OBSERVATIONS";
 pub const MAX_STREAM_BYTES: usize = 64 * 1024;
 pub const QUEUE_FRAMES: usize = 16;
@@ -158,13 +158,6 @@ impl<'de> Deserialize<'de> for StreamChunk {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum DialogueFrame {
-    Data { chunk: StreamChunk },
-    Eof,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "request", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SandboxRequest {
     Configure {
@@ -185,12 +178,6 @@ pub enum SandboxRequest {
         timeout: Duration,
         expires_at: SystemTime,
         max_output_bytes: usize,
-    },
-    /// Start at sequence 1 after Ready. Await a receipt before sending the next frame.
-    DialogueInput {
-        id: ExecutionId,
-        sequence: u64,
-        frame: DialogueFrame,
     },
     Stdin {
         id: ExecutionId,
@@ -349,11 +336,6 @@ pub enum SandboxEvent {
     StdinCredit {
         id: ExecutionId,
     },
-    /// The complete record was written, or EOF closed the writer. Git's response is separate.
-    DialogueInputWritten {
-        id: ExecutionId,
-        sequence: u64,
-    },
     LivePid {
         id: ExecutionId,
         pid: u32,
@@ -406,11 +388,7 @@ pub fn execution_modes() -> &'static [ExecutionMode] {
             ExecutionMode::GitObjectType,
             ExecutionMode::Managed,
         ],
-        "windows" => &[
-            ExecutionMode::Foreground,
-            ExecutionMode::ControlledShell,
-            ExecutionMode::GitObjectType,
-        ],
+        "windows" => &[ExecutionMode::Foreground, ExecutionMode::ControlledShell],
         _ => &[],
     }
 }
