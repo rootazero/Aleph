@@ -490,6 +490,10 @@ pub(crate) fn classify(topic: &str, data: Option<&Value>) -> Option<SessionIdent
             }
         }
 
+        "stream.session_receipt_changed" => str_field(data, "session_key")
+            .filter(|key| !key.is_empty())
+            .map(SessionIdentity::BySessionKey)
+            .unwrap_or(SessionIdentity::Withheld),
         "loop.wakeup.changed" => str_field(data, "session_key")
             .map(SessionIdentity::BySessionKey)
             .unwrap_or(SessionIdentity::Unattributed),
@@ -3442,7 +3446,8 @@ mod tests {
                 }
                 // Carries session_key directly — routed by session, not run
                 // (see the frame's own doc comment).
-                GatewayEventFrame::SessionUpdated { session_key, .. }
+                GatewayEventFrame::SessionReceiptChanged { session_key }
+                | GatewayEventFrame::SessionUpdated { session_key, .. }
                 | GatewayEventFrame::SessionUserMessage { session_key, .. } => {
                     SessionIdentity::BySessionKey(session_key.clone())
                 }
@@ -3656,6 +3661,9 @@ mod tests {
                 attempt: 1,
                 max_attempts: 3,
                 reason: "r".into(),
+            },
+            GatewayEventFrame::SessionReceiptChanged {
+                session_key: "agent:main:main".into(),
             },
             GatewayEventFrame::SessionUpdated {
                 session_key: "agent:main:main".into(),
