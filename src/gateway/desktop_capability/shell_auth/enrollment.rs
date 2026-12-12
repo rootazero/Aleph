@@ -159,6 +159,10 @@ mod tests {
     };
 
     fn fixture(now: Instant) -> (PendingEnrollment, HostProof) {
+        fixture_for(&SecurityStore::in_memory().unwrap(), now)
+    }
+
+    fn fixture_for(store: &SecurityStore, now: Instant) -> (PendingEnrollment, HostProof) {
         let rng = SystemRandom::new();
         let algorithm = &ECDSA_P256_SHA256_ASN1_SIGNING;
         let key = EcdsaKeyPair::generate_pkcs8(algorithm, &rng).unwrap();
@@ -177,8 +181,7 @@ mod tests {
             requester: "bob".into(),
             purpose: Purpose::Install,
         };
-        let pending =
-            PendingEnrollment::issue(&SecurityStore::in_memory().unwrap(), key, peer, now).unwrap();
+        let pending = PendingEnrollment::issue(store, key, peer, now).unwrap();
         let signature = signer
             .sign(&rng, &pending.challenge().signing_bytes().unwrap())
             .unwrap();
@@ -188,6 +191,43 @@ mod tests {
                 signature: signature.as_ref().to_owned(),
             },
         )
+    }
+
+    #[test]
+    fn shell_operator_signed_challenge_commits_only_to_its_live_store() {
+        use crate::gateway::security::store::UserRole;
+        let now = Instant::now();
+        let store = SecurityStore::in_memory().unwrap();
+        let other = SecurityStore::in_memory().unwrap();
+        for db in [&store, &other] {
+            db.create_user("alice", "Alice", UserRole::Admin).unwrap();
+            db.create_user("bob", "Bob", UserRole::Member).unwrap();
+        }
+        let grant = || {
+            let (pending, proof) = fixture_for(&store, now);
+            let installation = pending.challenge().installation;
+            (installation, pending.consume(proof, now).unwrap())
+        };
+        let (_, misplaced) = grant();
+        assert!(matches!(
+            other.enroll_operator(misplaced),
+            Err(BindingError::Stale)
+        ));
+        let (_, delayed) = grant();
+        let (installation, current) = grant();
+        let binding = store.enroll_operator(current).unwrap();
+        assert_eq!(binding.key.installation, installation);
+        assert_eq!(binding.key.purpose, Purpose::Install);
+        assert_eq!(binding.key.requester, "bob");
+        assert_eq!(binding.operator_id, "alice");
+        assert_eq!(binding.os_account_incarnation, "uid-1");
+        store
+            .revoke_operator(&binding.key, binding.generation, "alice")
+            .unwrap();
+        assert!(matches!(
+            store.enroll_operator(delayed),
+            Err(BindingError::Stale)
+        ));
     }
 
     #[test]
