@@ -22,36 +22,41 @@ pub(crate) fn is_protected(name: &str, args: &Value) -> bool {
     {
         return true;
     }
-    let fields: &[&str] = if name.eq_ignore_ascii_case("bash") {
-        if !args.is_object()
-            || [
-                "stdin_profile",
-                "record",
-                "answer",
-                "prompt_id",
-                "stdin",
-                "password",
-                "passphrase",
-                "token",
-                "private_key",
-            ]
-            .iter()
-            .any(|key| args.get(*key).is_some())
-        {
-            return true;
-        }
-        &["cmd", "command"]
-    } else if name.eq_ignore_ascii_case("code_exec") {
-        &["code"]
-    } else if name.eq_ignore_ascii_case("automation") {
-        &["script"]
-    } else {
-        return false;
+    // History is projected before the Harness repairs a misspelled tool name.
+    // Check each possible destination independently of the offered tools.
+    let targets = |target: &str| {
+        name.eq_ignore_ascii_case(target)
+            || (name.len() <= 48
+                && crate::tools::name_repair::repair_tool_name(name, &[target]).is_some())
     };
-    fields
-        .iter()
-        .filter_map(|key| args.get(*key)?.as_str())
-        .any(credential::protect)
+    let private_field = [
+        "stdin_profile",
+        "record",
+        "answer",
+        "prompt_id",
+        "stdin",
+        "password",
+        "passphrase",
+        "token",
+        "private_key",
+    ]
+    .iter()
+    .any(|key| args.get(*key).is_some());
+    if (!args.is_object() || private_field) && targets("bash") {
+        return true;
+    }
+    [
+        ("cmd", "bash"),
+        ("command", "bash"),
+        ("code", "code_exec"),
+        ("script", "automation"),
+    ]
+    .into_iter()
+    .any(|(key, target)| {
+        args.get(key)
+            .and_then(Value::as_str)
+            .is_some_and(|text| targets(target) && credential::protect(text))
+    })
 }
 
 /// Publish only recognized discriminants and numeric IDs, even on errors.
@@ -140,6 +145,9 @@ mod tests {
             ("bash", "cmd"),
             ("code_exec", "code"),
             ("automation", "script"),
+            ("code.exec", "code"),
+            ("bsh", "cmd"),
+            ("automtion", "script"),
         ] {
             for command in [
                 "echo CANARY | sudo -S id",
@@ -162,6 +170,8 @@ mod tests {
         for (name, input) in [
             ("bash", json!({"command": "pwd"})),
             ("other-tool", json!({"record": "ordinary"})),
+            ("write_file", json!({"code": "sudo -S id"})),
+            ("bsh", json!({"cmd": "git status"})),
         ] {
             assert!(!is_protected(name, &input));
             assert_eq!(project_arguments(name, &input), None);
