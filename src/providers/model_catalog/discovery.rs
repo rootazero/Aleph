@@ -697,14 +697,6 @@ mod tests {
     const EMPTY_LISTING: &str = r#"{"data":[]}"#;
     const NOT_A_LISTING: &str = "not a listing";
 
-    /// The discovery fence is deliberately coarse: any configuration or vault
-    /// mutation anywhere in the process may cancel an in-flight fetch, and the
-    /// ABA scenario deliberately mutates the configuration while a fetch is in
-    /// flight. The scenarios below are therefore serialised against each
-    /// other, and a scenario cancelled by a mutation that had nothing to do
-    /// with it is retried.
-    static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
     /// A loopback `/models` endpoint whose responses the test controls.
     #[derive(Clone)]
     struct Endpoint {
@@ -871,44 +863,31 @@ mod tests {
             .is_ok()
     }
 
-    /// Run `run` against a fresh endpoint and configuration.
-    ///
-    /// Retry `Superseded` only when the attempt observed a revision change.
-    /// Setup steps after intentional mutations also check their own revision
-    /// window so that earlier mutations cannot mask a false rejection.
+    /// Each scenario owns its process-wide revision, inventories and credential epochs.
     async fn scenario<F, Fut>(provider: &str, run: F)
     where
-        F: FnMut(Arc<RwLock<Config>>, Endpoint) -> Fut,
+        F: FnOnce(Arc<RwLock<Config>>, Endpoint) -> Fut,
         Fut: std::future::Future<Output = Result<(), DiscoveryError>>,
     {
         scenario_with_credentials(provider, false, run).await;
     }
 
-    async fn scenario_with_credentials<F, Fut>(provider: &str, vault_backed: bool, mut run: F)
+    async fn scenario_with_credentials<F, Fut>(provider: &str, vault_backed: bool, run: F)
     where
-        F: FnMut(Arc<RwLock<Config>>, Endpoint) -> Fut,
+        F: FnOnce(Arc<RwLock<Config>>, Endpoint) -> Fut,
         Fut: std::future::Future<Output = Result<(), DiscoveryError>>,
     {
-        let _serial = SERIAL.lock().await;
-        for _ in 0..8 {
-            let endpoint = Endpoint::start().await;
-            let (config, snapshot) =
-                fixture_with(&endpoint.url, provider, true, true, vault_backed);
-            let before = test_revision(&config).await;
-            let outcome = crate::providers::session_model_handle::with_test_selectable_models(
-                Some(snapshot),
-                TEST_NOW_SECONDS.scope(1000, run(Arc::clone(&config), endpoint.clone())),
-            )
-            .await;
-            match outcome {
-                Ok(()) => return,
-                Err(DiscoveryError::Superseded(_)) if test_revision(&config).await != before => {
-                    continue
-                }
-                Err(other) => panic!("unexpected discovery failure: {other}"),
-            }
+        if !crate::utils::test_process::in_fresh_test_process().await {
+            return;
         }
-        panic!("the scenario kept being cancelled by unrelated mutations");
+        let endpoint = Endpoint::start().await;
+        let (config, snapshot) = fixture_with(&endpoint.url, provider, true, true, vault_backed);
+        crate::providers::session_model_handle::with_test_selectable_models(
+            Some(snapshot),
+            TEST_NOW_SECONDS.scope(1000, run(config, endpoint)),
+        )
+        .await
+        .expect("discovery scenario failed");
     }
 
     #[test]
@@ -1092,8 +1071,9 @@ mod tests {
                 endpoint.answer(LISTING).await;
                 release.send(()).unwrap();
             });
+            let first = first?;
             assert!(
-                matches!(first, Ok(RefreshOutcome::Fresh(_))),
+                matches!(first, RefreshOutcome::Fresh(_)),
                 "the first listing must be fresh: {first:?}"
             );
             assert!(selectable(PROVIDER, "vendor-model"));
@@ -1147,8 +1127,10 @@ mod tests {
                 endpoint.answer(LISTING).await;
                 release.send(()).unwrap();
             });
-            assert!(matches!(a, Ok(RefreshOutcome::Fresh(_))), "{a:?}");
-            assert!(matches!(b, Ok(RefreshOutcome::Fresh(_))), "{b:?}");
+            for result in [a, b] {
+                let outcome = result?;
+                assert!(matches!(outcome, RefreshOutcome::Fresh(_)), "{outcome:?}");
+            }
             assert!(selectable(PROVIDER, "vendor-model"));
             // The cached listing is a read: it answers without a request.
             let cached = call(&config, PROVIDER, RefreshMode::PreferFreshCache).await?;
@@ -1210,6 +1192,7 @@ mod tests {
             });
             match result {
                 Err(DiscoveryError::Shape { .. }) => {}
+                Err(error @ DiscoveryError::Superseded(_)) => return Err(error),
                 other => {
                     panic!("a failure with nothing to fall back on must fail closed: {other:?}")
                 }
@@ -1399,15 +1382,9 @@ mod tests {
 
     #[tokio::test]
     async fn admin_refresh_reaches_member_projection_and_exact_wire_binding() {
-        let _serial = SERIAL.lock().await;
-        for _ in 0..8 {
-            match refresh_to_wire().await {
-                Ok(()) => return,
-                Err(DiscoveryError::Superseded(_)) => continue,
-                Err(error) => panic!("unexpected discovery failure: {error}"),
-            }
+        if crate::utils::test_process::in_fresh_test_process().await {
+            refresh_to_wire().await.expect("refresh to wire failed");
         }
-        panic!("the scenario kept being cancelled by unrelated mutations");
     }
 
     async fn propagated_rpc_supersession(
@@ -1716,8 +1693,9 @@ mod tests {
                     other_endpoint.answer(LISTING).await;
                     release.send(()).unwrap();
                 });
+            let other_listing = other_listing?;
             assert!(
-                matches!(other_listing, Ok(RefreshOutcome::Fresh(_))),
+                matches!(other_listing, RefreshOutcome::Fresh(_)),
                 "{other_listing:?}"
             );
             // A vault write for the provider's credential revokes its
@@ -1801,9 +1779,7 @@ mod tests {
                     let vault_changed = std::cell::Cell::new(false);
                     let refresh_until_mutation = || async {
                         let result = refresh().await;
-                        // An unrelated concurrent revision may prevent the HTTP
-                        // request from starting at all. Retry the fixture rather
-                        // than keep waiting for a request that cannot arrive.
+                        // Fail directly if the refresh ends before the request can arrive.
                         if !vault_changed.get()
                             && matches!(result, Err(DiscoveryError::Superseded(_)))
                         {
@@ -1933,14 +1909,16 @@ mod tests {
                                 endpoint.answer(LISTING).await;
                                 release.send(()).unwrap();
                             });
-                        assert!(matches!(result, Ok(RefreshOutcome::Fresh(_))), "{result:?}");
+                        let result = result?;
+                        assert!(matches!(result, RefreshOutcome::Fresh(_)), "{result:?}");
                         // A listing never makes an unpublished provider
                         // selectable, and it never grants readiness.
                         assert!(!selectable(PROVIDER, "vendor-model"));
                         assert!(selectable(&other_provider(PROVIDER), "unrelated-model"));
+                        Ok::<_, DiscoveryError>(())
                     },
                 )
-                .await;
+                .await?;
             }
             Ok(())
         })

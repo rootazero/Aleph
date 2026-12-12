@@ -1772,17 +1772,38 @@ mod tests {
             std::ffi::OsString::from_wide(&[105, 110, 118, 45, 0xd800])
         };
         let path = dir.path().join(invalid);
-        std::fs::create_dir(&path).unwrap();
+        let assert_encoding_error = |error| {
+            assert!(matches!(
+                error,
+                ProjectError::Invalid(message) if message.contains("not valid UTF-8")
+            ));
+        };
+        // Some filesystems reject the name before canonicalization can test its encoding.
+        assert_encoding_error(lossless_path(&path).unwrap_err());
+        let accepts_invalid_name = std::fs::create_dir(&path).is_ok();
+        let assert_rejected = |error| {
+            if accepts_invalid_name {
+                assert_encoding_error(error);
+            } else {
+                assert!(matches!(error, ProjectError::NotDirectory(rejected) if rejected == path));
+            }
+        };
+
         let alias = PathBuf::from(path.to_string_lossy().into_owned());
         std::fs::create_dir(&alias).unwrap();
         let store = fresh_store();
+        let alias_project = store.add_for(&alias, None, None).unwrap();
         let project = store.create("original", None, Some(dir.path())).unwrap();
         let before = store.get(&project.id).unwrap();
-        assert!(store.bind_workspace(&project.id, Some(&path)).is_err());
+        assert_rejected(store.bind_workspace(&project.id, Some(&path)).unwrap_err());
         assert_eq!(store.get(&project.id).unwrap(), before);
-        assert!(store.create("invalid", None, Some(&path)).is_err());
-        assert!(store.add_for(&path, None, None).is_err());
-        assert!(store.find_by_path_for(&path, None).is_err());
+        assert_rejected(store.create("invalid", None, Some(&path)).unwrap_err());
+        assert_rejected(store.add_for(&path, None, None).unwrap_err());
+        assert_rejected(store.find_by_path_for(&path, None).unwrap_err());
+        assert_eq!(
+            store.find_by_path_for(&alias, None).unwrap(),
+            Some(alias_project)
+        );
     }
 
     /// A catalogue created before rooms existed must still open.

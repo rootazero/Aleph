@@ -1,0 +1,79 @@
+diff --git a/crates/aleph-browser-provider/src/viewers.rs b/crates/aleph-browser-provider/src/viewers.rs
+index 77fc58180e..9cd1b43983 100644
+--- a/crates/aleph-browser-provider/src/viewers.rs
++++ b/crates/aleph-browser-provider/src/viewers.rs
+@@ -130,2 +130,6 @@ impl Lifecycle {
+         for entry in ended {
++            if matches!(reason, InterventionEnd::Revoked) {
++                let ticket = &entry.ticket;
++                eprintln!("QA_BROWSER {}", serde_json::json!({"event":"boundary","at_us":chrono::Utc::now().timestamp_micros(),"id":ticket.id,"target":ticket.binding.target.target_id,"generation":ticket.generation,"epoch":ticket.document_epoch,"resource":entry.control.snapshot().resource_id}));
++            }
+             let _ = entry.control.invalidate(reason.clone());
+@@ -167,3 +171,4 @@ impl DocumentBoundarySink for Lifecycle {
+ impl OwnerTerminalSink for Lifecycle {
+-    fn target_destroyed(&self, profile: &str, browser_session_id: &str, target_id: &str) {
++    fn target_destroyed(&self, profile: &str, browser_session_id: &str, target_id: &str, epoch: Option<u64>) {
++        eprintln!("QA_BROWSER {}", serde_json::json!({"event":"destroyed","target":target_id,"generation":self.output.generation,"epoch":epoch}));
+         self.remove_matching(
+@@ -236,4 +241,6 @@ impl Viewers {
+         let (route, _) = self.routes.register_operation_fresh(&record)?;
++        let target = route.binding();
++        eprintln!("QA_BROWSER {}", serde_json::json!({"event":"receipt","target":target.target_id,"generation":self.generation,"epoch":record.document_epoch()}));
+         Ok(BrowserReceipt {
+-            target: route.binding(),
++            target,
+             document_epoch: record.document_epoch(),
+@@ -320,2 +327,3 @@ impl Viewers {
+         };
++        eprintln!("QA_BROWSER {}", serde_json::json!({"event":"attach","id":ticket.id,"target":ticket.binding.target.target_id,"generation":ticket.generation,"epoch":ticket.document_epoch,"resource":attach.resource_id}));
+         let mut closed = lease.close_signal();
+diff --git a/crates/aleph-browser-provider/src/browser/live/mod.rs b/crates/aleph-browser-provider/src/browser/live/mod.rs
+index 090ff4422e..924d52cc10 100644
+--- a/crates/aleph-browser-provider/src/browser/live/mod.rs
++++ b/crates/aleph-browser-provider/src/browser/live/mod.rs
+@@ -1271,9 +1271,10 @@ impl LiveProfileOwner {
+                 if let Some(target) = ev.params.get("targetId").and_then(|v| v.as_str()) {
+-                    {
++                    let epoch = {
+                         let mut st = self.state();
+                         st.destroyed.insert(target.to_string());
+-                        st.gates.remove(target);
++                        let epoch = st.gates.remove(target).map(|gate| gate.current());
+                         st.sessions.remove(target);
+                         st.main_frames.remove(target);
+-                    }
++                        epoch
++                    };
+                     self.end_controls(Some(target), InterventionEnd::TargetClosed);
+@@ -1302,3 +1303,3 @@ impl LiveProfileOwner {
+                     // the exact target's resources may now be closed.
+-                    self.notify_target_destroyed(target);
++                    self.notify_target_destroyed(target, epoch);
+                 }
+@@ -1371,5 +1372,5 @@ impl LiveProfileOwner {
+     /// copied out first: no owner lock is held while they run.
+-    fn notify_target_destroyed(&self, target_id: &str) {
++    fn notify_target_destroyed(&self, target_id: &str, epoch: Option<u64>) {
+         for sink in self.terminal_sinks_snapshot() {
+-            sink.target_destroyed(&self.profile, &self.browser_session_id, target_id);
++            sink.target_destroyed(&self.profile, &self.browser_session_id, target_id, epoch);
+         }
+diff --git a/crates/aleph-browser-provider/src/browser/live/navigation_gate.rs b/crates/aleph-browser-provider/src/browser/live/navigation_gate.rs
+index e8dd87cd4b..8a63f9b7bc 100644
+--- a/crates/aleph-browser-provider/src/browser/live/navigation_gate.rs
++++ b/crates/aleph-browser-provider/src/browser/live/navigation_gate.rs
+@@ -100,3 +100,3 @@ pub(crate) trait OwnerTerminalSink: Send + Sync {
+     /// The exact CDP target `target_id` was destroyed.
+-    fn target_destroyed(&self, profile: &str, browser_session_id: &str, target_id: &str);
++    fn target_destroyed(&self, profile: &str, browser_session_id: &str, target_id: &str, epoch: Option<u64>);
+     /// Every target of the owner's browser session is gone.
+diff --git a/crates/aleph-browser-provider/src/browser/live/tests.rs b/crates/aleph-browser-provider/src/browser/live/tests.rs
+index 476217d14b..d0a91683a2 100644
+--- a/crates/aleph-browser-provider/src/browser/live/tests.rs
++++ b/crates/aleph-browser-provider/src/browser/live/tests.rs
+@@ -1234,4 +1234,4 @@ struct RecordingTerminalSink {
+ impl OwnerTerminalSink for RecordingTerminalSink {
+-    fn target_destroyed(&self, _: &str, _: &str, _: &str) {}
++    fn target_destroyed(&self, _: &str, _: &str, _: &str, _: Option<u64>) {}
+
+     fn owner_ended(&self, profile: &str, session: &str, reason: ClosedReason) {

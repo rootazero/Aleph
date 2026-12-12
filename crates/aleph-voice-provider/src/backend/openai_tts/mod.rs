@@ -28,7 +28,7 @@
 //! // output.data contains the audio bytes
 //! ```
 
-use super::url_normalize::ResolvedUrl;
+use super::url_normalize::{ResolvedUrl, OPENAI_VOICE_DEFAULT_BASE_URL};
 use crate::generation::{
     GenerationData, GenerationError, GenerationMetadata, GenerationOutput, GenerationProvider,
     GenerationRequest, GenerationResult, GenerationType, VoiceInfo,
@@ -45,9 +45,6 @@ mod tests;
 pub mod types;
 
 pub use types::{OpenAiError, OpenAiErrorResponse, TtsRequest};
-
-/// Default API endpoint for `OpenAI`
-const DEFAULT_ENDPOINT: &str = "https://api.openai.com";
 
 /// Default model for TTS
 const DEFAULT_MODEL: &str = "tts-1";
@@ -150,8 +147,9 @@ impl OpenAiTtsProvider {
             .map_err(|e| GenerationError::network(format!("Failed to build HTTP client: {e}")))?;
 
         let resolved = resolved_url.unwrap_or_else(|| {
-            let url = base_url.unwrap_or_else(|| DEFAULT_ENDPOINT.to_string());
-            super::url_normalize::resolve_base_url(&url)
+            super::url_normalize::resolve_base_url(
+                base_url.as_deref().unwrap_or(OPENAI_VOICE_DEFAULT_BASE_URL),
+            )
         });
         let endpoint = resolved.primary_endpoint(GenerationType::Speech);
 

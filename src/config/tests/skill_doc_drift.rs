@@ -31,11 +31,8 @@
 //!
 //! * **Sections** = the `properties` of `schema_for!(Config)`
 //!   ∪ the roots of [`dead_keys`]'s `TOLERATED` entries with `retired: false`.
-//!   The second half is load-bearing: `Config` has **no** `gateway` field by
-//!   design (`GatewayConfig::load_default` reads `[gateway]` out of the same
-//!   file), so deriving from `Config` alone would condemn a live, load-bearing
-//!   section. `security.ssrf` is the same shape (a raw-TOML bridge in
-//!   `src/config/load.rs`).
+//!   Startup fields come from GatewayServerConfig; Config exposes network_enabled.
+//!   The raw TOML bridge also reads security.ssrf.
 //! * **Retired sections** = single-segment `TOLERATED` entries with
 //!   `retired: true`. Those parse and are tolerated but reach no code, so
 //!   documenting one as writable is drift, not correctness.
@@ -213,6 +210,13 @@ impl Truth {
                 fields.insert(name.clone(), names);
             }
         }
+
+        let server = serde_json::to_value(crate::gateway::config::GatewayServerConfig::default())
+            .expect("gateway startup configuration serializes");
+        fields
+            .get_mut("gateway")
+            .expect("network configuration")
+            .extend(server.as_object().expect("startup keys").keys().cloned());
 
         // The other half of the truth: sections `Config` does not declare but
         // something else reads (or once read) out of the same file.
@@ -465,7 +469,7 @@ fn audit(doc: &str, truth: &Truth) -> Report {
                         "`Config` has no `{section}` field and nothing in \
                          src/config/dead_keys.rs::TOLERATED claims it. Correct the doc; if the \
                          section really is read by another parser out of the same file (as \
-                         `[gateway]` is), add a TOLERATED {{ retired: false }} entry naming that \
+                         `[security.ssrf]` is), add a TOLERATED {{ retired: false }} entry naming that \
                          reader; if it was retired, add TOLERATED {{ retired: true }}."
                     ),
                 });
@@ -600,7 +604,7 @@ fn the_bundled_self_skill_names_no_phantom_config_keys() {
     );
     assert_eq!(
         report.unchecked,
-        BTreeSet::from(["channels".to_string(), "gateway".to_string()]),
+        BTreeSet::from(["channels".to_string()]),
         "the field arm stopped resolving for an unexpected section; the guard would otherwise \
          pass vacuously: {:?}",
         report.unchecked
@@ -643,12 +647,11 @@ fn the_derived_section_set_survives_the_serde_attributes_that_distort_it() {
     // `#[serde(skip)]` — `presets_override` is not a `config.toml` key at all.
     assert!(!truth.live.contains("presets_override"));
 
-    // The foreign-owned half. Without it, `[gateway]` reads as a phantom.
-    assert!(
-        truth.live.contains("gateway"),
-        "the TOLERATED half of the derivation is not wired: `Config` has no `gateway` field by \
-         design, so deriving from the schema alone condemns a live section"
-    );
+    let gateway = &truth.fields["gateway"];
+    assert!(gateway.contains("network_enabled"));
+    assert!(gateway.contains("host"));
+    assert!(gateway.contains("port"));
+    assert!(!gateway.contains("network"));
     assert!(
         truth
             .fields

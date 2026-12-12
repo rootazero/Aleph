@@ -769,6 +769,7 @@ mod tests {
 
     #[test]
     fn raw_transcripts_and_hook_consents_do_not_trigger_extension_reload() {
+        let _home = crate::runtimes::post_install::HomeEnvGuards::acquire_and_keep();
         let watcher = ExtensionWatcher::new_with_dirs(vec![], |_| {});
         let dirs = watcher.effective_runtime_data_dirs();
         let raw = crate::utils::paths::get_config_dir()
@@ -789,6 +790,7 @@ mod tests {
     /// is excluded; the plugin's own manifest is not.
     #[test]
     fn plugin_data_writes_are_runtime_data_and_manifests_are_not() {
+        let _home = crate::runtimes::post_install::HomeEnvGuards::acquire_and_keep();
         let watcher = ExtensionWatcher::new_with_dirs(vec![], |_| {});
         let dirs = watcher.effective_runtime_data_dirs();
 

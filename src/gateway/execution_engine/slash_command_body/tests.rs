@@ -1364,20 +1364,55 @@ async fn a_pin_whose_command_is_not_admitted_is_dropped() {
 /// before `admit_run` registers the run's copy.
 #[test]
 fn the_command_model_is_pinned_before_the_run_is_admitted() {
-    use crate::utils::source_scan::{production_prefix, strip_comment_lines};
-    let execute = strip_comment_lines(&production_prefix(include_str!("../execute.rs")));
-    let (before, after) = execute.split_once(".admit_run(").expect("run admission");
-    let pin = "slash_command_body::pin_model(&mut request)";
-    let (_, paths) = before
-        .rsplit_once("if chat_cancellation.is_some() {")
-        .expect("cancellation guard before admission");
-    let (cancellable, ordinary) = paths
-        .split_once("} else {")
-        .expect("cancellable and ordinary paths");
-    assert_eq!(cancellable.matches(pin).count(), 1);
-    assert_eq!(ordinary.matches(pin).count(), 1);
-    assert_eq!(before.matches("slash_command_body::pin_model(").count(), 2);
-    assert!(!after.contains("slash_command_body::pin_model("));
+    let execute = include_str!("../execute.rs");
+    assert!(pins_command_model_before_admission(execute));
+}
+
+fn pins_command_model_before_admission(source: &str) -> bool {
+    use crate::utils::source_scan::production_code_text;
+    use std::path::Path;
+
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/gateway/execution_engine/execute.rs");
+    let code: String = production_code_text(&path, source)
+        .split_whitespace()
+        .collect();
+    let Some((before_admission, _)) = code.split_once(".admit_run(") else {
+        return false;
+    };
+    const PIN: &str = "super::slash_command_body::pin_model(&mutrequest)";
+    let Some((_, branches)) =
+        before_admission.rsplit_once("ifchat_cancellation.is_some(){tokio::select!{")
+    else {
+        return false;
+    };
+    let Some((managed, ordinary)) = branches.split_once("}}else{") else {
+        return false;
+    };
+    // Each alternative calls the model pin exactly once. A cancelled managed
+    // run may return from the biased select without ever admitting the run.
+    code.matches("slash_command_body::pin_model(").count() == 2
+        && managed.matches(PIN).count() == 1
+        && managed
+            .starts_with("biased;_=cancel_token.cancelled()=>returnErr(ExecutionError::Cancelled),")
+        && managed.ends_with(&format!("()={PIN}=>{{}}"))
+        && ordinary.starts_with(&format!("{PIN}.await;}}"))
+}
+
+#[test]
+fn the_command_model_pin_guard_checks_both_alternatives() {
+    let execute = include_str!("../execute.rs");
+    for pin in [
+        "() = super::slash_command_body::pin_model(&mut request)",
+        "super::slash_command_body::pin_model(&mut request).await;",
+    ] {
+        let missing = execute.replacen(pin, "", 1);
+        assert_ne!(missing, execute);
+        assert!(!pins_command_model_before_admission(&missing));
+    }
+    let formatted = execute.replace("pin_model(&mut request)", "pin_model(  &mut\n request  )");
+    assert_ne!(formatted, execute);
+    assert!(pins_command_model_before_admission(&formatted));
 }
 
 /// S5. Inline shell runs only for an operator (the `/moa` precedent): a guest

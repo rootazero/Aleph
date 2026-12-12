@@ -69,17 +69,12 @@ const RESOLVE_HOPS: usize = 4;
 
 /// Every raw `TopicEvent::new` producer in production code under `src/`.
 ///
-/// Constants are resolved against every `const NAME: &str = …;` and every
-/// `use <path> as NAME;` in the production half of `src/` and of
-/// `shared/protocol/src/` (where `aleph_protocol`'s topic constants live).
+/// Constants and their imports are resolved against the production halves
+/// of `src/` and `shared/protocol/src/`.
 pub(crate) fn all_topic_producers() -> Vec<TopicProducer> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let src = production_sources(&root.join("src"));
-    let protocol = production_sources(&root.join("shared/protocol/src"));
-    let mut consts = StrConsts::default();
-    for (rel, code) in src.iter().chain(protocol.iter()) {
-        consts.absorb(rel, code);
-    }
+    let consts = StrConsts::with_protocol(&src);
     let mut out = Vec::new();
     for (rel, code) in &src {
         for expr in topic_event_first_args(code) {
@@ -143,7 +138,7 @@ fn agent_lifecycle_topics() -> Vec<String> {
 
 /// `(repo-relative path, production code with comments removed and literal
 /// payloads KEPT)` for every `.rs` file under `root`.
-fn production_sources(root: &Path) -> Vec<(String, String)> {
+pub(crate) fn production_sources(root: &Path) -> Vec<(String, String)> {
     rust_sources_under(root)
         .into_iter()
         .map(|(rel, text)| {
@@ -218,42 +213,92 @@ fn module_stem(file: &str) -> Option<&str> {
     }
 }
 
-/// `NAME -> [(defining file, right-hand side)]` for `&str` constants and
-/// `use … as NAME` aliases.
+/// String constants by name and explicit imports by source file.
 #[derive(Default)]
-struct StrConsts(BTreeMap<String, Vec<(String, String)>>);
+pub(crate) struct StrConsts {
+    definitions: BTreeMap<String, Vec<(String, String)>>,
+    imports: BTreeMap<String, BTreeMap<String, Vec<String>>>,
+}
 
 impl StrConsts {
-    /// Record every one-line `const NAME: &str = RHS;` /
-    /// `const NAME: &'static str = RHS;` and `use PATH as NAME;` in `code`.
-    /// A declaration split across lines is not recorded: a producer naming it
-    /// then resolves to `None`, which T02's census reports — the loud side.
+    pub(crate) fn with_protocol(src: &[(String, String)]) -> Self {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let protocol = production_sources(&root.join("shared/protocol/src"));
+        let mut consts = Self::default();
+        for (rel, code) in src.iter().chain(&protocol) {
+            consts.absorb(rel, code);
+        }
+        consts
+    }
+
+    pub(crate) fn resolve_in(&self, expr: &str, file: &str) -> Option<String> {
+        self.resolve(expr, file, RESOLVE_HOPS)
+    }
+
+    // Scan explicit imports, including rustfmt-wrapped groups. A glob does not
+    // tell the census which definition the caller intended to use.
     fn absorb(&mut self, file: &str, code: &str) {
-        for line in code.lines() {
+        let mut lines = code.lines();
+        while let Some(line) = lines.next() {
             let line = strip_visibility(line.trim());
-            let decl = if let Some(rest) = line.strip_prefix("const ") {
-                rest.split_once(':').and_then(|(name, rest)| {
-                    let (ty, rhs) = rest.split_once('=')?;
-                    let ty = ty.trim();
-                    if ty != "&str" && ty != "&'static str" {
-                        return None;
-                    }
-                    Some((name.trim(), rhs.trim().strip_suffix(';')?.trim()))
-                })
-            } else if let Some(rest) = line.strip_prefix("use ") {
-                rest.strip_suffix(';')
-                    .and_then(|r| r.split_once(" as "))
-                    .map(|(path, alias)| (alias.trim(), path.trim()))
-            } else {
-                None
-            };
-            if let Some((name, rhs)) = decl {
-                self.0
-                    .entry(name.to_string())
+            if line.starts_with("use ") {
+                let mut declaration = line.to_owned();
+                while !declaration.contains(';') {
+                    let Some(line) = lines.next() else { break };
+                    declaration.push(' ');
+                    declaration.push_str(line.trim());
+                }
+                if let Ok(import) = syn::parse_str::<syn::ItemUse>(&declaration) {
+                    Self::absorb_import(
+                        self.imports.entry(file.into()).or_default(),
+                        "",
+                        &import.tree,
+                    );
+                }
+            } else if let Some((name, rhs)) = line.strip_prefix("const ").and_then(|rest| {
+                let (name, rest) = rest.split_once(':')?;
+                let (ty, rhs) = rest.split_once('=')?;
+                if !matches!(ty.trim(), "&str" | "&'static str") {
+                    return None;
+                }
+                Some((name.trim(), rhs.trim().strip_suffix(';')?.trim()))
+            }) {
+                self.definitions
+                    .entry(name.into())
                     .or_default()
-                    .push((file.to_string(), rhs.to_string()));
+                    .push((file.into(), rhs.into()));
             }
         }
+    }
+
+    fn absorb_import(
+        imports: &mut BTreeMap<String, Vec<String>>,
+        prefix: &str,
+        tree: &syn::UseTree,
+    ) {
+        let (name, path) = match tree {
+            syn::UseTree::Path(path) => {
+                Self::absorb_import(imports, &format!("{prefix}{}::", path.ident), &path.tree);
+                return;
+            }
+            syn::UseTree::Group(group) => {
+                for tree in &group.items {
+                    Self::absorb_import(imports, prefix, tree);
+                }
+                return;
+            }
+            syn::UseTree::Name(name) => (name.ident.to_string(), format!("{prefix}{}", name.ident)),
+            syn::UseTree::Rename(rename) => {
+                let path = if rename.ident == "self" {
+                    prefix.trim_end_matches("::").to_owned()
+                } else {
+                    format!("{prefix}{}", rename.ident)
+                };
+                (rename.rename.to_string(), path)
+            }
+            syn::UseTree::Glob(_) => return,
+        };
+        imports.entry(name).or_default().push(path);
     }
 
     /// Resolve `expr` (as written in `file`) to a string, or `None`.
@@ -278,7 +323,23 @@ impl StrConsts {
         {
             return None;
         }
-        let candidates = self.0.get(name)?;
+        if let Some(paths) = self
+            .imports
+            .get(file)
+            .and_then(|imports| imports.get(segments[0]))
+        {
+            let [path] = paths.as_slice() else {
+                return None;
+            };
+            let suffix = segments[1..].join("::");
+            let qualified = if suffix.is_empty() {
+                path.clone()
+            } else {
+                format!("{path}::{suffix}")
+            };
+            return self.resolve(&qualified, file, hops - 1);
+        }
+        let candidates = self.definitions.get(name)?;
         let qualifier = segments
             .len()
             .checked_sub(2)
@@ -421,6 +482,33 @@ mod tests {
             "two `TOPIC`s, neither local, no qualifier: unknown — never a guess"
         );
         assert_eq!(resolve("self.topic()", "src/a.rs"), None);
+    }
+
+    #[test]
+    fn grouped_imports_resolve_names_and_module_aliases() {
+        let mut consts = StrConsts::default();
+        consts.absorb(
+            "shared/protocol/src/subagent_tree.rs",
+            "pub const TOPIC: &str = \"run.subagent_tree\";",
+        );
+        consts.absorb(
+            "shared/protocol/src/artifact.rs",
+            "pub const TOPIC: &str = \"session.artifact\";",
+        );
+        let caller = "src/gateway/subagent_tree_relay.rs";
+        consts.absorb(
+            caller,
+            "use aleph_protocol::subagent_tree::{\n    self as tree,\n    SubagentTreeEvent, TOPIC,\n};",
+        );
+        assert_eq!(
+            consts.resolve_in("TOPIC", caller).as_deref(),
+            Some("run.subagent_tree")
+        );
+        assert_eq!(
+            consts.resolve_in("tree::TOPIC", caller).as_deref(),
+            Some("run.subagent_tree")
+        );
+        assert_eq!(consts.resolve_in("tree::UNKNOWN_TOPIC", caller), None);
     }
 
     #[test]

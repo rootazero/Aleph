@@ -1,10 +1,13 @@
 //! Memory management commands
 
+use std::path::Path;
+
 use serde_json::Value;
 
 use crate::output;
-use aleph_client::{AlephClient, CliConfig, CliResult};
+use aleph_client::{AlephClient, CliConfig, CliError, CliResult};
 use aleph_protocol::dreaming::{DreamGateBlock, DreamMissingDependencies, DreamSchedulingStatus};
+use aleph_protocol::system_hello::{ClientHello, HelloParams, ProtocolVersion};
 
 /// Truncate a string to a maximum character length, appending "..." if truncated.
 fn truncate(s: &str, max_chars: usize) -> String {
@@ -265,11 +268,49 @@ pub async fn dreaming(server_url: &str, config: &CliConfig, json: bool) -> CliRe
 }
 
 /// Delete a specific memory entry
-pub async fn delete(server_url: &str, config: &CliConfig, id: &str, json: bool) -> CliResult<()> {
-    let (client, _events) = AlephClient::connect(server_url, config).await?;
+pub async fn delete(
+    server_url: &str,
+    config: &CliConfig,
+    id: &str,
+    desktop_ipc: Option<&Path>,
+    json: bool,
+) -> CliResult<()> {
+    let (client, _events) = if let Some(endpoint) = desktop_ipc {
+        let hello = HelloParams {
+            protocol: ProtocolVersion { major: 1, minor: 0 },
+            client: ClientHello {
+                name: "aleph-cli".into(),
+                version: env!("ALEPH_VERSION").into(),
+                platform: std::env::consts::OS.into(),
+                ui_runtime: "cli".into(),
+            },
+            features: vec![],
+        };
+        AlephClient::connect_local(endpoint, &hello)
+            .await
+            .map_err(|error| {
+                CliError::Connection(format!("Desktop IPC at {}: {error}", endpoint.display()))
+            })?
+    } else {
+        AlephClient::connect(server_url, config).await?
+    };
 
-    let params = serde_json::json!({ "id": id });
-    let result: Value = client.call("memory.delete", Some(params)).await?;
+    let params = serde_json::json!({ "id": id, "idempotency_key": uuid::Uuid::new_v4() });
+    let outcome_unknown = |reason: &str| {
+        CliError::Other(format!(
+            "Memory deletion outcome unknown for '{id}'. Check the raw record on the same instance before attempting another deletion. {reason}"
+        ))
+    };
+    let result: Value = match client.call::<_, Value>("memory.delete", Some(params)).await {
+        Ok(result) if result.get("ok") == Some(&Value::Bool(true)) => result,
+        Ok(_) => {
+            return Err(outcome_unknown(
+                "The server returned an invalid acknowledgement.",
+            ))
+        }
+        Err(error @ CliError::Rpc { .. }) => return Err(error),
+        Err(error) => return Err(outcome_unknown(&error.to_string())),
+    };
 
     if json {
         output::print_json(&result);
@@ -277,7 +318,9 @@ pub async fn delete(server_url: &str, config: &CliConfig, id: &str, json: bool) 
         println!("Memory entry '{id}' deleted.");
     }
 
-    client.close().await?;
+    if let Err(error) = client.close().await {
+        tracing::debug!(%error, "Could not close connection after acknowledged memory deletion");
+    }
     Ok(())
 }
 

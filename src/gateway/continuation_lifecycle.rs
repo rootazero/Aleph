@@ -622,213 +622,189 @@ mod tests {
     // The census, as a rule rather than a list of names
     // -----------------------------------------------------------------------
 
-    /// Files this rule cannot speak about, each for a reason re-derived from
-    /// what the file *is* rather than from what it currently contains.
-    ///
-    /// Test code only. Nothing else is exempt — an entry naming a production
-    /// file would be a licence, and this rule exists because the previous
-    /// census was a sentence in a module doc that three surfaces ignored.
-    fn is_test_only(path: &std::path::Path) -> bool {
-        let p = path.to_string_lossy().replace('\\', "/");
-        p.ends_with("/tests.rs")
-            || p.contains("/tests/")
-            || p.ends_with("_tests.rs")
-            || p.contains("/test_utils")
+    #[derive(Default)]
+    struct RetirementSites {
+        mutations: usize,
+        retires: bool,
     }
 
-    /// Production source of one file: CR stripped (a CRLF checkout makes
-    /// `\n`-anchored splits match nothing), the tests **module** dropped, and
-    /// comment lines removed — a scanner that reads its own explanation is how
-    /// a lexical guard certifies the thing it was written to catch.
-    ///
-    /// The cut is at the first `#[cfg(test)]` that introduces a `mod`, not at
-    /// the first `#[cfg(test)]` of any kind. Those are not the same file:
-    /// `agent_instance.rs:15` is a `#[cfg(test)] use …`, so cutting at the bare
-    /// attribute left this scanner looking at fourteen lines of a thousand-line
-    /// file and blind to the production `reset_session` far below it — one of
-    /// the very call sites this guard was written to cover. A source-level
-    /// guard that goes blind rather than red is worse than none, because its
-    /// green reads as "you are wired" when it means "I cannot see you".
-    ///
-    /// A file whose tests module is spelled some other way is scanned whole.
-    /// That errs toward a false positive, which is red and therefore visible —
-    /// the opposite of the failure above.
-    ///
-    /// This used to end "Measured over the tree, no file does", which was false
-    /// when it was written and is load-bearing: it is the stated reason this
-    /// scanner may stay simple, and a later dispatch document quoted it rather
-    /// than re-measuring. Re-measured 2026-08-22: **twelve** files under `src/`
-    /// spell it with a visibility qualifier (`#[cfg(test)] pub(crate) mod tests`
-    /// in `memory/embedding_provider.rs`, `gateway/handlers/auth/mod.rs`,
-    /// `gateway/handlers/graph/mod.rs`, `builtin_tools/agent_manage/mod.rs`,
-    /// `browser/mod.rs`, `acp/mock_server.rs`; `pub mod` or a differently-named
-    /// module in `acp/mod.rs`, `sandbox/mod.rs`, `security/ssrf/dns.rs`,
-    /// `teams/mod.rs`, `memory/session_search_summary/synthesizer.rs`, and
-    /// `gateway/btw/guard_tests.rs`). Six of the twelve are read whole and six
-    /// are cut later than a qualifier-aware scanner would cut them; either way
-    /// this scanner reads MORE text, which is the safe direction, so no census
-    /// here is currently lying — the measurement claim was. A qualifier-aware
-    /// version lives in
-    /// `gateway::btw::guard_tests::test_module_offset`; adopting it here would
-    /// make those twelve files cut **earlier**, i.e. read less text, so it needs
-    /// every census that depends on this helper re-measured and is deliberately
-    /// not done as a drive-by.
-    fn production_source(raw: &str) -> String {
-        let no_cr = raw.replace('\r', "");
-        let head = match test_module_offset(&no_cr) {
-            Some(at) => &no_cr[..at],
-            None => &no_cr,
+    #[derive(Default)]
+    struct RetirementCensus {
+        current: RetirementSites,
+        functions: Vec<(String, RetirementSites)>,
+    }
+
+    impl RetirementCensus {
+        fn visit_function(&mut self, name: &syn::Ident, body: &syn::Block) {
+            use syn::visit::Visit;
+
+            let outer = std::mem::take(&mut self.current);
+            self.visit_block(body);
+            let sites = std::mem::replace(&mut self.current, outer);
+            if sites.mutations > 0 {
+                self.functions.push((name.to_string(), sites));
+            }
+        }
+    }
+
+    const RETIREMENT_CALLS: [&str; 4] = [
+        "terminate_session_continuations",
+        "retire_side_session",
+        "retire_side_session_now",
+        "retire_superseded",
+    ];
+
+    impl<'ast> syn::visit::Visit<'ast> for RetirementCensus {
+        fn visit_item_fn(&mut self, function: &'ast syn::ItemFn) {
+            self.visit_function(&function.sig.ident, &function.block);
+        }
+
+        fn visit_impl_item_fn(&mut self, function: &'ast syn::ImplItemFn) {
+            self.visit_function(&function.sig.ident, &function.block);
+        }
+
+        fn visit_trait_item_fn(&mut self, function: &'ast syn::TraitItemFn) {
+            if let Some(body) = &function.default {
+                self.visit_function(&function.sig.ident, body);
+            }
+        }
+
+        fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+            let bare_self =
+                matches!(&*call.receiver, syn::Expr::Path(path) if path.path.is_ident("self"));
+            let method = call.method.to_string();
+            let mutation = match method.as_str() {
+                "with_next_epoch" => call.args.is_empty(),
+                // Conversational close takes a session key and a topic.
+                // Browser close takes a profile, browser session ID and reason.
+                "close_session" => !bare_self && call.args.len() == 2,
+                "register_epoch" | "reset_session" | "delete_session" => !bare_self,
+                _ => false,
+            };
+            self.current.mutations += usize::from(mutation);
+            self.current.retires |= RETIREMENT_CALLS.contains(&method.as_str());
+            syn::visit::visit_expr_method_call(self, call);
+        }
+
+        fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+            if let syn::Expr::Path(path) = &*call.func {
+                self.current.retires |= path.path.segments.last().is_some_and(|segment| {
+                    RETIREMENT_CALLS.contains(&segment.ident.to_string().as_str())
+                });
+            }
+            syn::visit::visit_expr_call(self, call);
+        }
+    }
+
+    fn retirement_sites(code: &str) -> Vec<(String, RetirementSites)> {
+        use syn::visit::Visit;
+
+        let mut census = RetirementCensus::default();
+        census.visit_file(&syn::parse_file(code).expect("conversation lifecycle source parses"));
+        census.functions
+    }
+
+    #[test]
+    fn the_retirement_census_distinguishes_conversation_close_and_browser_close() {
+        let source = r#"
+            fn close() {
+                browser.close_session(profile, browser_session_id, reason);
+                manager.close_session(
+                    key,
+                    None,
+                );
+                // retire_side_session(key, reason, store);
+                let _ = "retire_side_session(key, reason, store)";
+            }
+        "#;
+        let sites = retirement_sites(source);
+        assert_eq!(sites.len(), 1);
+        assert_eq!(sites[0].1.mutations, 1);
+        assert!(!sites[0].1.retires);
+        let wired = source.replace(
+            "// retire_side_session(key, reason, store);",
+            "lifecycle::retire_side_session(key, reason, store);",
+        );
+        let sites = retirement_sites(&wired);
+        assert_eq!(sites.len(), 1);
+        assert_eq!(sites[0].1.mutations, 1);
+        assert!(sites[0].1.retires);
+    }
+
+    #[test]
+    fn reset_requires_its_own_retirement_even_when_delete_retires() {
+        let source = r#"
+            fn reset() {
+                retire_side_session(key, reason, store);
+                manager.reset_session(key);
+            }
+            fn delete() {
+                terminate_session_continuations(key, reason, store);
+                manager.delete_session(key);
+            }
+        "#;
+        let unwired = |code| {
+            retirement_sites(code)
+                .into_iter()
+                .filter_map(|(name, sites)| (!sites.retires).then_some(name))
+                .collect::<Vec<_>>()
         };
-        head.lines()
-            .filter(|l| !l.trim_start().starts_with("//"))
-            .collect::<Vec<_>>()
-            .join("\n")
+        assert!(unwired(source).is_empty());
+        let missing_reset_retirement =
+            source.replace("retire_side_session(key, reason, store);", "");
+        assert_eq!(unwired(&missing_reset_retirement), ["reset"]);
     }
 
-    /// Byte offset of the first `#[cfg(test)]` whose next item is a `mod`
-    /// (covering both `mod tests {` and `mod tests;`), or `None`.
-    fn test_module_offset(src: &str) -> Option<usize> {
-        const ATTR: &str = "#[cfg(test)]";
-        let mut cursor = 0;
-        while let Some(hit) = src[cursor..].find(ATTR) {
-            let at = cursor + hit;
-            let rest = src[at + ATTR.len()..].trim_start();
-            if rest.starts_with("mod ") {
-                return Some(at);
-            }
-            cursor = at + ATTR.len();
-        }
-        None
-    }
-
-    /// Count calls to `.<method>(` whose receiver is not the bare `self`.
-    ///
-    /// `self.close_session(...)` inside `impl SessionStore for SessionManager`
-    /// is the trait forwarding to the inherent method — plumbing, not a surface
-    /// that retires anything. A real surface calls it on something else
-    /// (`manager.`, `sm.`, `self.session_store.`). Deriving that from the
-    /// receiver keeps it a rule; naming the two files would make it a licence.
-    fn calls_on_non_self(src: &str, method: &str) -> usize {
-        let pat = format!(".{method}(");
-        let mut count = 0;
-        let mut cursor = 0;
-        while let Some(hit) = src[cursor..].find(&pat) {
-            let at = cursor + hit;
-            let receiver: String = src[..at]
-                .chars()
-                .rev()
-                .take_while(|c| c.is_alphanumeric() || *c == '_')
-                .collect::<String>()
-                .chars()
-                .rev()
-                .collect();
-            if receiver != "self" {
-                count += 1;
-            }
-            cursor = at + pat.len();
-        }
-        count
-    }
-
-    fn rust_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                rust_files(&path, out);
-            } else if path.extension().is_some_and(|e| e == "rs") {
-                out.push(path);
-            }
-        }
-    }
-
-    /// Every production site that rolls a conversation's epoch, closes it, or
-    /// wipes its content must reach a side-session retirement.
-    ///
-    /// Phrased over the *rule*, not over a list of caller names, because the
-    /// thing this replaces was a list: `continuation_lifecycle`'s module doc
-    /// said "the single seam every surface that retires a session must call"
-    /// and then named three, while a fourth (the `session_new` tool) and a
-    /// fifth (the compaction split) rolled epochs without it and nothing went
-    /// red. A list cannot fail when the world grows past it; a rule can.
-    ///
-    /// # What it does not see, stated so nobody reads it as more than it is
-    ///
-    /// **One limit, and it is the only one.** A file passes by containing any
-    /// retirement entry point *anywhere* in it, so this proves the wire exists
-    /// in the file, not that it is on every path through it. Concretely: it
-    /// names `session_split.rs`, `new_tool.rs` and `chat.rs` when their wires
-    /// are removed, but it would **not** have caught the `sessions.reset` gap
-    /// on its own, because `modify.rs` already contained a retirement for its
-    /// delete arm.
-    ///
-    /// Going finer would mean guessing where one `fn` ends inside a lexical
-    /// scan, and a window whose boundary is a character count rather than the
-    /// syntax it is scanning is its own well-documented failure. The
-    /// behavioural guards above cover the wire actually firing; this one covers
-    /// the wire existing at all, which is the failure that has now happened
-    /// three times.
-    ///
-    /// Two limits this doc used to have and no longer does, recorded because
-    /// each made the guard report green for a reason unrelated to the code:
-    /// it cut the file at the first `#[cfg(test)]` of *any* kind rather than at
-    /// the tests module (see [`production_source`]), and it did not count
-    /// `delete_session`, so the "delete" third of the seam's own contract was
-    /// covered only by coincidence.
+    /// Each function that rolls a conversation's epoch, closes it, or wipes
+    /// its content must contain a side-session retirement call. The behavioral
+    /// guards above exercise retirement at runtime, including control flow.
     #[test]
     fn every_epoch_bump_or_content_wipe_reaches_a_side_session_retirement() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut files = Vec::new();
-        rust_files(&root, &mut files);
+        use crate::utils::source_scan::{
+            production_code_text, production_text, rust_sources_under_root, strip_comment_lines,
+        };
+        use std::path::Path;
+
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let files = rust_sources_under_root(root, Path::new("src")).unwrap();
         assert!(
             files.len() > 500,
-            "scanner found only {} .rs files under {} — it is not reading the tree",
-            files.len(),
-            root.display()
+            "scanner found only {} .rs files",
+            files.len()
         );
-
-        const RETIREMENTS: [&str; 4] = [
-            "terminate_session_continuations(",
-            "retire_side_session(",
-            "retire_side_session_now(",
-            "retire_superseded(",
-        ];
 
         let mut sites = 0usize;
         let mut with_markers = Vec::new();
         let mut unwired = Vec::new();
-
-        for path in files {
-            if is_test_only(&path) {
+        for (path, raw) in files {
+            let absolute = root.join(&path);
+            let code = production_code_text(&absolute, &raw);
+            if ![
+                "with_next_epoch",
+                "register_epoch",
+                "close_session",
+                "reset_session",
+                "delete_session",
+            ]
+            .iter()
+            .any(|marker| code.contains(marker))
+            {
                 continue;
             }
-            let Ok(raw) = std::fs::read_to_string(&path) else {
-                continue;
-            };
-            let src = production_source(&raw);
-
-            // `with_next_epoch()` with empty parens is a *call*; the definition
-            // reads `with_next_epoch(&self)` and so is not matched.
-            // The seam's contract names three categories — epoch bump,
-            // delete, content wipe. `delete_session` is here because the
-            // delete category was previously covered only by accident:
-            // `modify.rs` happens to also contain a `.reset_session(`, so a
-            // delete surface in a file of its own was invisible.
-            let n = src.matches("with_next_epoch()").count()
-                + calls_on_non_self(&src, "register_epoch")
-                + calls_on_non_self(&src, "close_session")
-                + calls_on_non_self(&src, "reset_session")
-                + calls_on_non_self(&src, "delete_session");
-            if n == 0 {
+            let found = retirement_sites(&strip_comment_lines(&production_text(&absolute, &raw)));
+            if found.is_empty() {
                 continue;
             }
-            sites += n;
-            with_markers.push(path.clone());
-            if !RETIREMENTS.iter().any(|r| src.contains(r)) {
-                unwired.push(format!("{} ({n} site(s))", path.display()));
+            for (function, found) in found {
+                sites += found.mutations;
+                // This is where retirement deletes the side session itself.
+                let deletes_side_session = path == "src/gateway/continuation_lifecycle.rs"
+                    && function == "retire_side_session_now";
+                if !found.retires && !deletes_side_session {
+                    unwired.push(format!("{path}::{function} ({} site(s))", found.mutations));
+                }
             }
+            with_markers.push(path);
         }
 
         // Self-check: distinguishes "every file is wired" from "the scanner
@@ -851,7 +827,7 @@ mod tests {
 
         assert!(
             unwired.is_empty(),
-            "these production files roll a session's epoch, close it, or wipe \
+            "these production functions roll a session's epoch, close it, or wipe \
              its content without reaching a side-session retirement — a `/btw` \
              side session they orphan is unaddressable and nothing will ever \
              delete it:\n  {}",
@@ -883,30 +859,25 @@ mod tests {
     /// this question.
     #[test]
     fn every_face_that_rolls_and_retires_asks_whether_the_key_can_roll() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut files = Vec::new();
-        rust_files(&root, &mut files);
+        use crate::utils::source_scan::{production_code_text, rust_sources_under_root};
+        use std::path::Path;
 
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let mut triggered = Vec::new();
         let mut ungated = Vec::new();
-        for path in files {
-            if is_test_only(&path) {
-                continue;
-            }
-            let Ok(raw) = std::fs::read_to_string(&path) else {
-                continue;
-            };
-            let src = production_source(&raw);
-            let bumps =
-                src.contains("with_next_epoch()") || calls_on_non_self(&src, "with_epoch") > 0;
+        for (path, raw) in rust_sources_under_root(root, Path::new("src")).unwrap() {
+            let src: String = production_code_text(&root.join(&path), &raw)
+                .split_whitespace()
+                .collect();
+            let bumps = src.contains(".with_next_epoch()") || src.contains(".with_epoch(");
             let retires = src.contains("terminate_session_continuations(");
             if !(bumps && retires) {
                 continue;
             }
-            triggered.push(path.clone());
-            if !src.contains("rolls_to_new_epoch()") {
-                ungated.push(path.display().to_string());
+            if !src.contains(".rolls_to_new_epoch()") {
+                ungated.push(path.clone());
             }
+            triggered.push(path);
         }
 
         // Self-check: "no ungated face" and "the scanner stopped finding faces"

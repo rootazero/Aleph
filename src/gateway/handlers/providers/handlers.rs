@@ -1399,6 +1399,10 @@ mod default_promotion_tests {
 
     #[tokio::test]
     async fn waiting_renewal_observes_promotion_before_installing_new_bearer() {
+        // The chatgpt route epoch is shared even by otherwise independent vaults.
+        if !crate::utils::test_process::in_fresh_test_process().await {
+            return;
+        }
         const PROVIDER: &str = "chatgpt";
         const BEARER_KEY: &str = "ai:chatgpt";
         const GRANT_KEY: &str = "ai:chatgpt:oauth";

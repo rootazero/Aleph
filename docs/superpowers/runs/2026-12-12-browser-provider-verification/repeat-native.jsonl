@@ -1,0 +1,12 @@
+{"check": "fixture_ready", "paired_owner": true, "sibling_open": true}
+{"check": "publication", "provider_generation": 1, "redaction": "safe", "resource": "res_RIDQ93Wo8wO1Rz5dtc8BOuCgyqniuM-RkqCUe9GwugQ", "revision": 2, "target": "04F82C087F99B61AE48C66CA82F5C9EF"}
+{"check": "overlap", "connection_epoch": 1, "control_binary": 0, "control_ws_generation": 1, "permissions": ["human_input"], "resource": "res_RIDQ93Wo8wO1Rz5dtc8BOuCgyqniuM-RkqCUe9GwugQ", "sequence": [2, 3, 4], "source_ws_generation": 1, "stream_epoch": 0, "target": "04F82C087F99B61AE48C66CA82F5C9EF"}
+{"check": "overlap", "connection_epoch": 1, "control_binary": 0, "control_ws_generation": 1, "permissions": ["navigate"], "resource": "res_RIDQ93Wo8wO1Rz5dtc8BOuCgyqniuM-RkqCUe9GwugQ", "sequence": [5, 6, 7], "source_ws_generation": 1, "stream_epoch": 0, "target": "04F82C087F99B61AE48C66CA82F5C9EF"}
+{"check": "overlap", "connection_epoch": 1, "control_binary": 0, "control_ws_generation": 1, "permissions": ["human_input", "navigate"], "resource": "res_RIDQ93Wo8wO1Rz5dtc8BOuCgyqniuM-RkqCUe9GwugQ", "sequence": [8, 9, 10], "source_ws_generation": 1, "stream_epoch": 0, "target": "04F82C087F99B61AE48C66CA82F5C9EF"}
+{"acknowledged": true, "check": "revoke", "credentials_denied": true, "stream_ended": true}
+{"agent_error": "HumanHasControl", "attach_epoch": 3, "check": "take", "control_epoch": 4, "page_unchanged": true}
+{"agent_retry": true, "check": "disconnect_handback", "mutation": 1}
+{"check": "navigation", "demoted_revision": 3, "new_connection_epoch": 1, "new_first_sequence": 1, "new_last_sequence": 3, "new_resource": "res_ECZDP50zTtBdi7HOiwgtq8FM4Enugoie_vUwnvEE0rY", "new_stream_epoch": 2, "new_ws_generation": 1, "old_connection_epoch": 1, "old_credentials_denied": true, "old_first_sequence": 1, "old_last_sequence": 4, "old_resource": "res_RIDQ93Wo8wO1Rz5dtc8BOuCgyqniuM-RkqCUe9GwugQ", "old_stream_ended": true, "old_stream_epoch": 1, "old_ws_generation": 1, "target": "04F82C087F99B61AE48C66CA82F5C9EF", "tool_to_close_ms": 11.323}
+{"check": "target_destroyed", "ipc_evaluate_error": null, "lifecycle": "target_closed", "resource": "res_ECZDP50zTtBdi7HOiwgtq8FM4Enugoie_vUwnvEE0rY", "sibling": "C9E88743F9994ED3F1EDC5AD562867F6", "sibling_mutation": 1, "switch_error": "TabNotFound", "target": "04F82C087F99B61AE48C66CA82F5C9EF"}
+{"check": "internal_epochs", "verified": false}
+{"check": "authorization_passed"}

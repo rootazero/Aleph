@@ -1,0 +1,1115 @@
+{
+  "base": "6829dccf25",
+  "candidate": "629660f3cb",
+  "added": {
+    "ci_qa": 400,
+    "test_rs": 4209,
+    "other_rs": 1030,
+    "docs": 259,
+    "gitlink": 1
+  },
+  "removed": {
+    "ci_qa": 1,
+    "test_rs": 2473,
+    "other_rs": 639,
+    "docs": 15,
+    "gitlink": 1
+  },
+  "files": {
+    ".github/workflows/aleph-core-ci.yml": {
+      "removed": {
+        "ci_qa": 1
+      },
+      "added": {
+        "ci_qa": 30
+      }
+    },
+    "crates/aleph-browser-provider/src/browser/backend.rs": {
+      "removed": {},
+      "added": {
+        "test_rs": 0,
+        "other_rs": 10
+      }
+    },
+    "crates/aleph-browser-provider/src/browser/cdp_backend/actions.rs": {
+      "removed": {
+        "test_rs": 51,
+        "other_rs": 296
+      },
+      "added": {
+        "test_rs": 248,
+        "other_rs": 419
+      }
+    },
+    "crates/aleph-browser-provider/src/browser/cdp_backend/mod.rs": {
+      "removed": {},
+      "added": {
+        "test_rs": 0,
+        "other_rs": 7
+      }
+    },
+    "crates/aleph-browser-provider/src/browser/cdp_backend/snapshot.rs": {
+      "removed": {
+        "test_rs": 220,
+        "other_rs": 0
+      },
+      "added": {
+        "test_rs": 1,
+        "other_rs": 0
+      }
+    },
+    "crates/aleph-browser-provider/src/browser/engine/registry.rs": {
+      "removed": {
+        "test_rs": 20,
+        "other_rs": 0
+      },
+      "added": {
+        "test_rs": 1,
+        "other_rs": 0
+      }
+    },
+    "crates/aleph-browser-provider/src/browser/mod.rs": {
+      "removed": {},
+      "added": {
+        "test_rs": 4,
+        "other_rs": 1
+      }
+    },
+    "crates/aleph-browser-provider/src/browser/page_state/build.rs": {
+      "removed": {
+        "test_rs": 49,
+        "other_rs": 0
+      },
+      "added": {
+        "test_rs": 1,
+        "other_rs": 0
+      }
+    },
+    "crates/aleph-browser-provider/src/browser/page_state/fetch_chromium.rs": {
+      "removed": {
+        "test_rs": 139,
+        "other_rs": 0
+      },
+      "added": {
+        "test_rs": 3,
+        "other_rs": 0
+      }
+    },
+    "crates/aleph-browser-provider/src/browser/page_state/mod.rs": {
+      "removed": {
+        "test_rs": 90,
+        "other_rs": 0
+      },
+      "added": {
+        "test_rs": 2,
+        "other_rs": 0
+      }
+    },
+    "crates/aleph-browser-provider/src/browser/page_state/roles.rs": {
+      "removed": {
+        "test_rs": 70,
+        "other_rs": 0
+      },
+      "added": {
+        "test_rs": 1,
+        "other_rs": 0
+      }
+    },
+    "crates/aleph-browser-provider/src/browser/source_guards.rs": {
+      "removed": {},
+      "added": {
+        "test_rs": 728
+      }
+    },
+    "crates/aleph-browser-provider/src/browser/testkit.rs": {
+      "removed": {},
+      "added": {
+        "test_rs": 8
+      }
+    },
+    "crates/aleph-cdp/src/methods/dom.rs": {
+      "removed": {},
+      "added": {
+        "test_rs": 0,
+        "other_rs": 22
+      }
+    },
+    "crates/aleph-cdp/src/methods/dom_snapshot.rs": {
+      "removed": {
+        "test_rs": 0,
+        "other_rs": 3
+      },
+      "added": {
+        "test_rs": 0,
+        "other_rs": 23
+      }
+    },
+    "crates/aleph-generation-api/src/url_normalize.rs": {
+      "removed": {},
+      "added": {
+        "test_rs": 0,
+        "other_rs": 3
+      }
+    },
+    "crates/aleph-voice-provider/src/backend/openai_tts/mod.rs": {
+      "removed": {
+        "test_rs": 0,
+        "other_rs": 6
+      },
+      "added": {
+        "test_rs": 0,
+        "other_rs": 4
+      }
+    },
+    "crates/aleph-voice-provider/src/backend/openai_tts/tests.rs": {
+      "removed": {
+        "test_rs": 4
+      },
+      "added": {
+        "test_rs": 1
+      }
+    },
+    "crates/aleph-voice-provider/src/backend/openai_whisper/mod.rs": {
+      "removed": {
+        "test_rs": 0,
+        "other_rs": 6
+      },
+      "added": {
+        "test_rs": 0,
+        "other_rs": 4
+      }
+    },
+    "crates/aleph-voice-provider/src/backend/openai_whisper/tests.rs": {
+      "removed": {
+        "test_rs": 4
+      },
+      "added": {
+        "test_rs": 3
+      }
+    },
+    "docs/reference/BROWSER_PROVIDER.md": {
+      "removed": {},
+      "added": {
+        "docs": 6
+      }
+    },
+    "docs/reference/DESKTOP_SHELL.md": {
+      "removed": {
+        "docs": 1
+      },
+      "added": {
+        "docs": 1
+      }
+    },
+    "docs/reference/DEVELOPMENT.md": {
+      "removed": {},
+      "added": {
+        "docs": 6
+      }
+    },
+    "docs/reference/FEATURE_LOCATOR.md": {
+      "removed": {},
+      "added": {
+        "docs": 8
+      }
+    },
+    "docs/reference/GATEWAY.md": {
+      "removed": {
+        "docs": 1
+      },
+      "added": {
+        "docs": 5
+      }
+    },
+    "docs/reference/MULTI_AGENT_SYSTEM.md": {
+      "removed": {
+        "docs": 11
+      },
+      "added": {
+        "docs": 4
+      }
+    },
+    "docs/reference/SKILLS_CAPABILITY.md": {
+      "removed": {
+        "docs": 1
+      },
+      "added": {
+        "docs": 3
+      }
+    },
+    "docs/reference/TOOL_SYSTEM.md": {
+      "removed": {
+        "docs": 1
+      },
+      "added": {
+        "docs": 1
+      }
+    },
+    "docs/superpowers/plans/2026-12-12-core-regression-closure.md": {
+      "removed": {},
+      "added": {
+        "docs": 150
+      }
+    },
+    "docs/superpowers/specs/2026-12-12-core-regression-closure-design.md": {
+      "removed": {},
+      "added": {
+        "docs": 75
+      }
+    },
+    "interfaces/cli/src/commands/cli_args.rs": {
+      "removed": {},
+      "added": {
+        "test_rs": 0,
+        "other_rs": 5
+      }
+    },
+    "interfaces/cli/src/commands/memory_cmd.rs": {
+      "removed": {
+        "test_rs": 0,
+        "other_rs": 6
+      },
+      "added": {
+        "test_rs": 0,
+        "other_rs": 49
+      }
+    },
+    "interfaces/cli/src/lib.rs": {
+      "removed": {
+        "test_rs": 0,
+        "other_rs": 2
+      },
+      "added": {
+        "test_rs": 0,
+        "other_rs": 20
+      }
+    },
+    "interfaces/cli/tests/memory_delete.rs": {
+      "removed": {},
+      "added": {
+        "test_rs": 185
+      }
+    },
+    "qa/standalone_generation_probe.py": {
+      "removed": {},
+      "added": {
+        "ci_qa": 80
+      }
+    },
+    "qa/standalone_memory_delete_ipc.py": {
+      "removed": {},
+      "added": {
+        "ci_qa": 168
+      }
+    },
+    "scripts/check_core_regressions.py": {
+      "removed": {},
+      "added": {
+        "ci_qa": 66
+      }
+    },
+    "scripts/test_check_core_regressions.py": {
+      "removed": {},
+      "added": {
+        "ci_qa": 56
+      }
+    },
+    "skills": {
+      "removed": {
+        "gitlink": 1
+      },
+      "added": {
+        "gitlink": 1
+      }
+    },
+    "src/browser/cdp_backend/actions.rs": {
+      "removed": {
+        "test_rs": 51,
+        "other_rs": 0
+      },
+      "added": {
+        "test_rs": 1,
+        "other_rs": 0
+      }
+    },
+    "src/browser/cdp_backend/snapshot.rs": {
+      "removed": {
+        "test_rs": 220,
+        "other_rs": 0
+      },
+      "added": {
+        "test_rs": 1,
+        "other_rs": 0
+      }
+    },
+    "src/browser/engine/registry.rs": {
+      "removed": {
+        "test_rs": 20,
+        "other_rs": 0
+      },
+      "added": {
+        "test_rs": 1,
+        "other_rs": 0
+      }
+    },
+    "src/browser/mod.rs": {
+      "removed": {},
+      "added": {
+        "test_rs": 34,
+        "other_rs": 1
+      }
+    },
+    "src/browser/page_state/build.rs": {
+      "removed": {
+        "test_rs": 49,
+        "other_rs": 0
+      },
+      "added": {
+        "test_rs": 1,
+        "other_rs": 0
+      }
+    },
+    "src/browser/page_state/fetch_chromium.rs": {
+      "removed": {
+        "test_rs": 139,
+        "other_rs": 0
+      },
+      "added": {
+        "test_rs": 3,
+        "other_rs": 0
+      }
+    },
+    "src/browser/page_state/mod.rs": {
+      "removed": {
+        "test_rs": 90,
+        "other_rs": 0
+      },
+      "added": {
+        "test_rs": 2,
+        "other_rs": 0
+      }
+    },
+    "src/builtin_tools/browser_tools/mod.rs": {
+      "removed": {
+        "test_rs": 3,
+        "other_rs": 7
+      },
+      "added": {
+        "test_rs": 7,
+        "other_rs": 16
+      }
+    },
+    "src/builtin_tools/browser_tools/screenshot.rs": {
+      "removed": {
+        "test_rs": 0,
+        "other_rs": 27
+      },
+      "added": {
+        "test_rs": 35,
+        "other_rs": 30
+      }
+    },
+    "src/builtin_tools/capability_projection_diagnostics.rs": {
+      "removed": {
+        "test_rs": 2,
+        "other_rs": 0
+      },
+      "added": {
+        "test_rs": 2,
+        "other_rs": 0
+      }
+    },
+    "src/builtin_tools/code_exec/seatbelt_live_tests.rs": {
+      "removed": {
+        "test_rs": 1
+      },
+      "added": {
+        "test_rs": 62
+      }
+    },
+    "src/builtin_tools/decompress.rs": {
+      "removed": {
+        "test_rs": 1,
+        "other_rs": 0
+      },
+      "added": {
+        "test_rs": 4,
+        "other_rs": 0
+      }
+    },
+    "src/builtin_tools/desktop/types.rs": {
+      "removed": {
+        "test_rs": 0,
+        "other_rs": 71
+      },
+      "added": {
+        "test_rs": 0,
+        "other_rs": 13
+      }
+    },
+    "src/builtin_tools/file_ops/path_utils.rs": {
+      "removed": {
+        "test_rs": 4,
+        "other_rs": 0
+      },
+      "added": {
+        "test_rs": 6,
+        "other_rs": 0
+      }
+    },
+    "src/builtin_tools/loop_manage.rs": {
+      "removed": {
+        "test_rs": 1,
+        "other_rs": 1
+      },
+      "added": {
+        "test_rs": 1,
+        "other_rs": 1
+      }
+    },
+    "src/builtin_tools/skill_manage.rs": {
+      "removed": {
+        "test_rs": 0,
+        "other_rs": 3
+      },
+      "added": {
+        "test_rs": 10,
+        "other_rs": 8
+      }
+    },
+    "src/builtin_tools/strategy_manage.rs": {
+      "removed": {},
+      "added": {
+        "test_rs": 17,
+        "other_rs": 0
+      }
+    },
+    "src/capability/zahir_facade.rs": {
+      "removed": {
+        "test_rs": 0,
+        "other_rs": 81
+      },
+      "added": {
+        "test_rs": 0,
+        "other_rs": 31
+      }
+    },
+    "src/config/dead_keys.rs": {
+      "removed": {
+        "test_rs": 4,
+        "other_rs": 0
+      },
+      "added": {
+        "test_rs": 1,
+        "other_rs": 0
+      }
+    },
+    "src/config/live_apply.rs": {
+      "removed": {
+        "test_rs": 22,
+        "other_rs": 0
+      },
+      "added": {
+        "test_rs": 8,
+        "other_rs": 0
+      }
+    },
+    "src/config/patcher.rs": {
+      "removed": {},
+      "added": {
+        "test_rs": 4,
+        "other_rs": 0
+      }
+    },
+    "src/config/tests/save_incremental.rs": {
+      "removed": {
+        "test_rs": 72
+      },
+      "added": {
+        "test_rs": 84
+      }
+    },
+    "src/config/tests/skill_doc_drift.rs": {
+      "removed": {
+        "test_rs": 13
+      },
+      "added": {
+        "test_rs": 16
+      }
+    },
+    "src/export/markdown.rs": {
+      "removed": {
+        "test_rs": 6,
+        "other_rs": 0
+      },
+      "added": {
+        "test_rs": 18,
+        "other_rs": 0
+      }
+    },
+    "src/extension/context_adapter.rs": {
+      "removed": {
+        "test_rs": 24,
+        "other_rs": 0
+      },
+      "added": {
+        "test_rs": 22,
+        "other_rs": 0
+      }
+    },
+    "src/extension/plugin_ops.rs": {
+      "removed": {
+        "test_rs": 0,
+        "other_rs": 4
+      },
+      "added": {
+        "test_rs": 0,
+        "other_rs": 1
+      }
+    },
+    "src/extension/watcher.rs": {
+      "removed": {},
+      "added": {
+        "test_rs": 2,
+        "other_rs": 0
+      }
+    },
+    "src/gateway/capability_events_tests.rs": {
+      "removed": {
+        "test_rs": 24
+      },
+      "added": {
+        "test_rs": 2
+      }
+    },
+    "src/gateway/continuation_lifecycle.rs": {
+      "removed": {
+        "test_rs": 195,
+        "other_rs": 0
+      },
+      "added": {
+        "test_rs": 166,
+        "other_rs": 0
+      }
+    },
+    "src/gateway/event_bus.rs": {
+      "removed": {
+        "test_rs": 0,
+        "other_rs": 3
+      },
+      "added": {
+        "test_rs": 0,
+        "other_rs": 22
+      }
+    },
+    "src/gateway/event_visibility.rs": {
+      "removed": {
+        "test_rs": 5,
+        "other_rs": 11
+      },
+      "added": {
+        "test_rs": 61,
+        "other_rs": 32
+      }
+    },
+    "src/gateway/events/frame.rs": {
+      "removed": {
+        "test_rs": 0,
+        "other_rs": 3
+      },
+      "added": {
+        "test_rs": 0,
+        "other_rs": 1
+      }
+    },
+    "src/gateway/execution_engine/btw_wire_tests.rs": {
+      "removed": {
+        "test_rs": 52
+      },
+      "added": {
+        "test_rs": 70
+      }
+    },
+    "src/gateway/execution_engine/run_loop/inner.rs": {
+      "removed": {
+        "test_rs": 0,
+        "other_rs": 1
+      },
+      "added": {
+        "test_rs": 0,
+        "other_rs": 1
+      }
+    },
+    "src/gateway/execution_engine/run_loop/mod.rs": {
+      "removed": {
+        "test_rs": 0,
+        "other_rs": 4
+      },
+      "added": {
+        "test_rs": 0,
+        "other_rs": 4
+      }
+    },
+    "src/gateway/execution_engine/slash_command.rs": {
+      "removed": {
+        "test_rs": 15,
+        "other_rs": 6
+      },
+      "added": {
+        "test_rs": 126,
+        "other_rs": 7
+      }
+    },
+    "src/gateway/execution_engine/slash_command_body/tests.rs": {
+      "removed": {
+        "test_rs": 14
+      },
+      "added": {
+        "test_rs": 49
+      }
+    },
+    "src/gateway/execution_engine/tests.rs": {
+      "removed": {},
+      "added": {
+        "test_rs": 1
+      }
+    },
+    "src/gateway/handlers/channel.rs": {
+      "removed": {
+        "test_rs": 7,
+        "other_rs": 0
+      },
+      "added": {
+        "test_rs": 32,
+        "other_rs": 0
+      }
+    },
+    "src/gateway/handlers/config/terminal_tests.rs": {
+      "removed": {
+        "test_rs": 1
+      },
+      "added": {
+        "test_rs": 4
+      }
+    },
+    "src/gateway/handlers/generation_providers/handlers.rs": {
+      "removed": {
+        "test_rs": 0,
+        "other_rs": 29
+      },
+      "added": {
+        "test_rs": 92,
+        "other_rs": 80
+      }
+    },
+    "src/gateway/handlers/oauth.rs": {
+      "removed": {},
+      "added": {
+        "test_rs": 4,
+        "other_rs": 0
+      }
+    },
+    "src/gateway/handlers/plugins/handlers/tests.rs": {
+      "removed": {
+        "test_rs": 33
+      },
+      "added": {
+        "test_rs": 26
+      }
+    },
+    "src/gateway/handlers/providers/handlers.rs": {
+      "removed": {},
+      "added": {
+        "test_rs": 4,
+        "other_rs": 0
+      }
+    },
+    "src/gateway/handlers/services.rs": {
+      "removed": {
+        "test_rs": 22,
+        "other_rs": 0
+      },
+      "added": {
+        "test_rs": 19,
+        "other_rs": 0
+      }
+    },
+    "src/gateway/handlers/teams/crud.rs": {
+      "removed": {
+        "test_rs": 0,
+        "other_rs": 8
+      },
+      "added": {
+        "test_rs": 0,
+        "other_rs": 16
+      }
+    },
+    "src/gateway/isolation_acceptance.rs": {
+      "removed": {
+        "test_rs": 5
+      },
+      "added": {
+        "test_rs": 53
+      }
+    },
+    "src/gateway/lane.rs": {
+      "removed": {},
+      "added": {
+        "test_rs": 0,
+        "other_rs": 2
+      }
+    },
+    "src/gateway/method_census.rs": {
+      "removed": {
+        "test_rs": 163
+      },
+      "added": {
+        "test_rs": 478
+      }
+    },
+    "src/gateway/projection_reconciler.rs": {
+      "removed": {
+        "test_rs": 3,
+        "other_rs": 0
+      },
+      "added": {
+        "test_rs": 6,
+        "other_rs": 0
+      }
+    },
+    "src/gateway/server/connection/event_admission.rs": {
+      "removed": {
+        "test_rs": 0,
+        "other_rs": 4
+      },
+      "added": {
+        "test_rs": 139,
+        "other_rs": 40
+      }
+    },
+    "src/gateway/server/connection/off_loop.rs": {
+      "removed": {
+        "test_rs": 0,
+        "other_rs": 1
+      },
+      "added": {
+        "test_rs": 3,
+        "other_rs": 0
+      }
+    },
+    "src/gateway/server/connection/rpc.rs": {
+      "removed": {},
+      "added": {
+        "test_rs": 3,
+        "other_rs": 1
+      }
+    },
+    "src/gateway/server/connection/rpc/skills_tests.rs": {
+      "removed": {},
+      "added": {
+        "test_rs": 153
+      }
+    },
+    "src/gateway/server/connection/rpc/tests.rs": {
+      "removed": {
+        "test_rs": 30
+      },
+      "added": {
+        "test_rs": 64
+      }
+    },
+    "src/gateway/server/connection/web_v1.rs": {
+      "removed": {
+        "test_rs": 0,
+        "other_rs": 2
+      },
+      "added": {
+        "test_rs": 0,
+        "other_rs": 2
+      }
+    },
+    "src/gateway/server/mod.rs": {
+      "removed": {},
+      "added": {
+        "test_rs": 1,
+        "other_rs": 0
+      }
+    },
+    "src/gateway/source_census.rs": {
+      "removed": {
+        "test_rs": 38
+      },
+      "added": {
+        "test_rs": 126
+      }
+    },
+    "src/gateway/visibility.rs": {
+      "removed": {
+        "test_rs": 4,
+        "other_rs": 0
+      },
+      "added": {}
+    },
+    "src/gateway/voice/provider/batch.rs": {
+      "removed": {},
+      "added": {
+        "test_rs": 0,
+        "other_rs": 11
+      }
+    },
+    "src/generation/probe.rs": {
+      "removed": {
+        "test_rs": 14,
+        "other_rs": 23
+      },
+      "added": {
+        "test_rs": 37,
+        "other_rs": 37
+      }
+    },
+    "src/generation/providers/openai_compat/mod.rs": {
+      "removed": {
+        "test_rs": 14,
+        "other_rs": 0
+      },
+      "added": {
+        "test_rs": 19,
+        "other_rs": 0
+      }
+    },
+    "src/generation/providers/tests.rs": {
+      "removed": {
+        "test_rs": 30
+      },
+      "added": {
+        "test_rs": 39
+      }
+    },
+    "src/mcp/manager/test_support.rs": {
+      "removed": {
+        "test_rs": 1
+      },
+      "added": {
+        "test_rs": 3
+      }
+    },
+    "src/mcp/tool_bridge.rs": {
+      "removed": {},
+      "added": {
+        "test_rs": 35,
+        "other_rs": 0
+      }
+    },
+    "src/memory/dreaming/lifecycle_tests.rs": {
+      "removed": {},
+      "added": {
+        "test_rs": 1
+      }
+    },
+    "src/memory/dreaming/mod.rs": {
+      "removed": {
+        "test_rs": 53,
+        "other_rs": 0
+      },
+      "added": {
+        "test_rs": 63,
+        "other_rs": 0
+      }
+    },
+    "src/memory/dreaming/recompute/tests.rs": {
+      "removed": {
+        "test_rs": 4
+      },
+      "added": {
+        "test_rs": 13
+      }
+    },
+    "src/orchestrator/dispatch.rs": {
+      "removed": {
+        "test_rs": 43,
+        "other_rs": 0
+      },
+      "added": {
+        "test_rs": 89,
+        "other_rs": 0
+      }
+    },
+    "src/orchestrator/harness_bridge/replay_adapter.rs": {
+      "removed": {
+        "test_rs": 5,
+        "other_rs": 3
+      },
+      "added": {
+        "test_rs": 32,
+        "other_rs": 7
+      }
+    },
+    "src/orchestrator/harness_bridge/tests.rs": {
+      "removed": {
+        "test_rs": 34
+      },
+      "added": {
+        "test_rs": 124
+      }
+    },
+    "src/projects/store.rs": {
+      "removed": {
+        "test_rs": 5,
+        "other_rs": 0
+      },
+      "added": {
+        "test_rs": 26,
+        "other_rs": 0
+      }
+    },
+    "src/providers/model_catalog/discovery.rs": {
+      "removed": {
+        "test_rs": 52,
+        "other_rs": 0
+      },
+      "added": {
+        "test_rs": 30,
+        "other_rs": 0
+      }
+    },
+    "src/runtimes/specs.rs": {
+      "removed": {
+        "test_rs": 10,
+        "other_rs": 0
+      },
+      "added": {
+        "test_rs": 37,
+        "other_rs": 0
+      }
+    },
+    "src/sandbox/provider/mod.rs": {
+      "removed": {},
+      "added": {
+        "test_rs": 7,
+        "other_rs": 1
+      }
+    },
+    "src/sandbox/provider/transport.rs": {
+      "removed": {},
+      "added": {
+        "test_rs": 4,
+        "other_rs": 2
+      }
+    },
+    "src/security/audit.rs": {
+      "removed": {
+        "test_rs": 24,
+        "other_rs": 0
+      },
+      "added": {
+        "test_rs": 6,
+        "other_rs": 0
+      }
+    },
+    "src/session/store.rs": {
+      "removed": {},
+      "added": {
+        "test_rs": 4,
+        "other_rs": 0
+      }
+    },
+    "src/skill/frontmatter.rs": {
+      "removed": {
+        "test_rs": 43,
+        "other_rs": 0
+      },
+      "added": {
+        "test_rs": 58,
+        "other_rs": 0
+      }
+    },
+    "src/tools/budget.rs": {
+      "removed": {
+        "test_rs": 11,
+        "other_rs": 0
+      },
+      "added": {
+        "test_rs": 42,
+        "other_rs": 0
+      }
+    },
+    "src/tools/handlers/builtin.rs": {
+      "removed": {
+        "test_rs": 11,
+        "other_rs": 0
+      },
+      "added": {
+        "test_rs": 15,
+        "other_rs": 0
+      }
+    },
+    "src/tools/registry.rs": {
+      "removed": {},
+      "added": {
+        "test_rs": 0,
+        "other_rs": 17
+      }
+    },
+    "src/tools/scoped/dispatch.rs": {
+      "removed": {
+        "test_rs": 0,
+        "other_rs": 2
+      },
+      "added": {
+        "test_rs": 0,
+        "other_rs": 2
+      }
+    },
+    "src/tools/scoped/mod.rs": {
+      "removed": {
+        "test_rs": 0,
+        "other_rs": 3
+      },
+      "added": {
+        "test_rs": 0,
+        "other_rs": 3
+      }
+    },
+    "src/tools/usage/store.rs": {
+      "removed": {
+        "test_rs": 71,
+        "other_rs": 0
+      },
+      "added": {
+        "test_rs": 174,
+        "other_rs": 0
+      }
+    },
+    "src/utils/mod.rs": {
+      "removed": {},
+      "added": {
+        "test_rs": 2,
+        "other_rs": 0
+      }
+    },
+    "src/utils/scratch.rs": {
+      "removed": {
+        "test_rs": 55
+      },
+      "added": {
+        "test_rs": 36
+      }
+    },
+    "src/utils/source_scan.rs": {
+      "removed": {
+        "test_rs": 13,
+        "other_rs": 23
+      },
+      "added": {
+        "test_rs": 62,
+        "other_rs": 74
+      }
+    },
+    "src/utils/test_process.rs": {
+      "removed": {},
+      "added": {
+        "test_rs": 41
+      }
+    }
+  }
+}

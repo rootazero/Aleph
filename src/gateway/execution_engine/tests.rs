@@ -2101,6 +2101,7 @@ async fn cron_manage_create_is_visible_to_rpc_with_its_creators_scope() {
 fn slash_engine<R: crate::executor::ToolRegistry + 'static>(
     registry: Arc<R>,
 ) -> ExecutionEngine<crate::thinker::SingleProviderRegistry, R> {
+    crate::session::in_process::install_test_session_service();
     ExecutionEngine::new(
         ExecutionEngineConfig::default(),
         Arc::new(crate::thinker::SingleProviderRegistry::new(

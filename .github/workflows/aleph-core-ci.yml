@@ -4,7 +4,17 @@ on:
   workflow_dispatch:
   push:
     paths:
+      - 'skills'
+      - 'plugins'
+      - 'interfaces/cli/**'
+      - 'qa/standalone_memory_delete_ipc.py'
+      - 'qa/standalone_generation_probe.py'
+      - 'scripts/*check_core_regressions.py'
+      - 'docs/superpowers/runs/2026-12-12-browser-provider-verification/core.json'
       - 'crates/aleph-browser-provider*/**'
+      - 'qa/browser_live/*provider_authorization.py'
+      - 'qa/browser_live/evaluate_probe.py'
+      - 'qa/browser_managed/qa_rpc.py'
       - 'src/**'
       - 'build.rs'
       - 'tests/**'
@@ -34,7 +44,17 @@ on:
       - '.github/workflows/aleph-core-ci.yml'
   pull_request:
     paths:
+      - 'skills'
+      - 'plugins'
+      - 'interfaces/cli/**'
+      - 'qa/standalone_generation_probe.py'
+      - 'qa/standalone_memory_delete_ipc.py'
+      - 'scripts/*check_core_regressions.py'
+      - 'docs/superpowers/runs/2026-12-12-browser-provider-verification/core.json'
       - 'crates/aleph-browser-provider*/**'
+      - 'qa/browser_live/*provider_authorization.py'
+      - 'qa/browser_live/evaluate_probe.py'
+      - 'qa/browser_managed/qa_rpc.py'
       - 'src/**'
       - 'build.rs'
       - 'tests/**'
@@ -168,7 +188,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update && sudo apt-get install -y \
-            protobuf-compiler bubblewrap \
+            protobuf-compiler bubblewrap ffmpeg \
             libxcb1-dev libxcb-randr0-dev libxcb-shm0-dev libxcb-xfixes0-dev \
             libxcb-shape0-dev libxcb-xtest0-dev libxkbcommon-dev libxss-dev \
             libx11-dev libxrandr-dev libxi-dev libxtst-dev \
@@ -177,17 +197,44 @@ jobs:
 
       - name: Install system dependencies (macOS)
         if: runner.os == 'macOS'
-        run: brew install protobuf
+        run: brew install protobuf ffmpeg
 
       - name: Install system dependencies (Windows)
         if: runner.os == 'Windows'
-        run: choco install protoc
+        run: choco install protoc ffmpeg -y
 
-      - name: Run live browser provider tests
+      - name: Check viewer authorization evidence rules
+        if: runner.os == 'Linux'
         shell: bash
         run: |
-          cargo test --locked -p aleph-browser-provider --lib browser::live:: -- --test-threads=1 | tee "$RUNNER_TEMP/provider-live.log"
-          grep -Fq 'test browser::live::tests::releasing_the_last_viewer_keeps_the_target_mutable ... ok' "$RUNNER_TEMP/provider-live.log"
+          python -m pip install --target "$RUNNER_TEMP/viewer-deps" 'websockets>=15,<17' 'Pillow>=11,<13'
+          PYTHONPATH="$RUNNER_TEMP/viewer-deps" python -m unittest discover -s qa/browser_live -p test_provider_authorization.py -v
+
+      - name: Verify regression gate and embedded resources
+        shell: bash
+        run: |
+          set -euo pipefail
+          for resource in skills plugins; do
+            test "$(git rev-parse "HEAD:$resource")" = "$(git -C "$resource" rev-parse HEAD)"
+          done
+          python scripts/test_check_core_regressions.py
+
+      - name: Run browser provider library tests
+        shell: bash
+        env:
+          RUST_MIN_STACK: '33554432'
+        run: |
+          set -euo pipefail
+          ffmpeg -version
+          ffprobe -version
+          log="$RUNNER_TEMP/provider.log"
+          cargo test --locked -p aleph-browser-provider --lib -- --test-threads=1 | tee "$log"
+          python scripts/check_core_regressions.py provider "$log"
+          grep -Fq 'test browser::live::tests::releasing_the_last_viewer_keeps_the_target_mutable ... ok' "$log"
+          grep -Fq 'test runtime::source_scan::tests::no_module_hand_rolls_the_cfg_test_prefix_cut ... ok' "$log"
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            grep -Fq 'test browser::playwright_cli::attach_tests::macos_refuses_before_resolution_or_spawn ... ok' "$log"
+          fi
 
       # Wrapped, because this is the step that dies on ubuntu and exit 143 is
       # not a diagnosis: the runner is terminated, so nothing can be read
@@ -197,7 +244,9 @@ jobs:
       - name: Run tests
         shell: bash
         run: |
-          bash scripts/ci_run_with_resource_log.sh cargo test -p alephcore --lib | tee "$RUNNER_TEMP/core.log"
+          set -euo pipefail
+          bash scripts/ci_run_with_resource_log.sh cargo test --locked -p alephcore --lib | tee "$RUNNER_TEMP/core.log"
+          python scripts/check_core_regressions.py core "$RUNNER_TEMP/core.log"
           grep -Fq 'test browser::live::tests::releasing_the_last_viewer_keeps_the_target_mutable ... ok' "$RUNNER_TEMP/core.log"
         env:
           PROPTEST_CASES: 1024
@@ -354,6 +403,9 @@ jobs:
         run: |
           python -m pip install --target "$RUNNER_TEMP/mode-deps" 'websockets>=15,<17'
           export PYTHONPATH="$RUNNER_TEMP/mode-deps"
+          cargo test --locked -p aleph-cli --test memory_delete
+          python qa/standalone_generation_probe.py target/debug/aleph-server
+          python qa/standalone_memory_delete_ipc.py --server target/debug/aleph-server --cli target/debug/aleph
           python qa/auto_mode_dual.py target/debug/aleph-server "$RUNNER_TEMP/mode-dual"
           python qa/auto_mode_gateway.py target/debug/aleph-server "$RUNNER_TEMP/mode-ipc" --interrupts
 

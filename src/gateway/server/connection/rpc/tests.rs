@@ -8,7 +8,7 @@ use tokio::sync::{Notify, RwLock};
 use super::*;
 use crate::gateway::handlers::{self, HandlerRegistry};
 use crate::gateway::panel_project_context::{PanelCallerContext, PanelProjectSelector};
-use crate::gateway::protocol::{AUTH_REQUIRED, INVALID_PARAMS, RATE_LIMITED};
+use crate::gateway::protocol::{INVALID_PARAMS, RATE_LIMITED};
 use crate::gateway::rate_limiter::RateLimitConfig;
 use crate::gateway::security::store::{DeviceUpsertData, SecurityStore, UserRole};
 use crate::gateway::server::ConnectionState;
@@ -1035,53 +1035,87 @@ async fn panel_raw_delete_requires_bound_visible_owner() {
         handlers,
         Arc::new(RateLimiter::new(RateLimitConfig::default())),
     );
-    let owner = peer("u-alice");
-    let bound_owner = bound_tests::bind(&owner).await;
+    let legacy_owner = peer("u-alice");
+    let owner = bound_tests::bind(&peer("u-alice")).await;
+    let revoked_owner = bound_tests::bind(&legacy_owner).await;
     let foreign = bound_tests::bind(&peer("u-bob")).await;
-    let request = |id| {
+    let request = |id, key| {
         JsonRpcRequest::with_id(
             method,
-            Some(json!({"id": record.id, "idempotency_key": format!("raw-delete-{id}")})),
+            Some(json!({"id": record.id, "idempotency_key": key})),
             json!(id),
         )
     };
-
+    let permission_denied = crate::gateway::protocol::PERMISSION_DENIED;
+    let owner_key = "owner-raw-delete";
     let guest = peer("guest");
     guest
         .connections
         .write()
         .await
-        .get_mut("guest")
+        .get_mut(&guest.conn_id)
         .unwrap()
         .caller_role = "guest".into();
-    assert_eq!(
-        invoke(&executor, &guest, request(1)).await["error"]["code"],
-        AUTH_REQUIRED
+    bound_tests::expect_denied(
+        &invoke(&executor, &guest, request(0, owner_key)).await,
+        0,
+        permission_denied,
     );
-    let hidden = invoke(&executor, &foreign, request(2)).await;
-    assert_eq!(
-        hidden["error"]["code"], INTERNAL_ERROR,
-        "response: {hidden}"
+    bound_tests::expect_denied(
+        &invoke(&executor, &legacy_owner, request(1, owner_key)).await,
+        1,
+        permission_denied,
     );
-    assert_eq!(
-        store.raw_owner(&record.id).await.unwrap().as_deref(),
-        Some("main__u-alice")
+    let revoked_start = revoked_owner.snapshot().await.unwrap();
+    legacy_owner
+        .connections
+        .write()
+        .await
+        .get_mut(&legacy_owner.conn_id)
+        .unwrap()
+        .device_id = None;
+    bound_tests::expect_denied(
+        &execute(
+            &executor,
+            &revoked_owner,
+            request(2, owner_key),
+            &revoked_start,
+        )
+        .await,
+        2,
+        permission_denied,
     );
-    assert_eq!(
-        invoke(&executor, &bound_owner, request(3)).await["result"]["ok"],
-        true
-    );
-    assert_eq!(store.raw_owner(&record.id).await.unwrap(), None);
-    assert_eq!(
-        invoke(&executor, &foreign, request(4)).await["error"],
-        hidden["error"]
-    );
+    let hidden = invoke(&executor, &foreign, request(3, owner_key)).await;
+    bound_tests::expect_denied(&hidden, 3, INTERNAL_ERROR);
+    let remaining = store
+        .get_raws_by_ids(&record.agent_id, std::slice::from_ref(&record.id))
+        .await
+        .unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].id, record.id);
+    assert_eq!(remaining[0].content, record.content);
 
-    // The existing authenticated CLI endpoint can still delete its own data.
-    store.insert_raw_memory(&record).await.unwrap();
-    assert_eq!(
-        invoke(&executor, &owner, request(5)).await["result"]["ok"],
-        true
+    let committed = invoke(&executor, &owner, request(4, owner_key)).await;
+    assert_eq!(committed["id"], 4);
+    assert_eq!(committed["result"], json!({"ok": true}));
+    assert_eq!(store.raw_owner(&record.id).await.unwrap(), None);
+    let replay = invoke(&executor, &owner, request(5, owner_key)).await;
+    assert_eq!(replay["id"], 5);
+    assert_eq!(replay["result"], committed["result"]);
+
+    let missing = invoke(&executor, &foreign, request(6, owner_key)).await;
+    bound_tests::expect_denied(&missing, 6, INTERNAL_ERROR);
+    assert_eq!(hidden["error"], missing["error"]);
+    bound_tests::expect_denied(
+        &execute(
+            &executor,
+            &revoked_owner,
+            request(7, owner_key),
+            &revoked_start,
+        )
+        .await,
+        7,
+        permission_denied,
     );
 }
 

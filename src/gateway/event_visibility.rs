@@ -413,10 +413,15 @@ fn str_field(data: Option<&Value>, field: &str) -> Option<String> {
 /// Its session key (`root_session`, a field of `SubagentNode`) sits at a
 /// variant-dependent nesting depth: `Progress`/`Settled` carry it at the
 /// top level of the event payload, but `Spawned { node: SubagentNode }`
-/// nests it one level deeper, under `node`. Check both positions.
+/// nests it one level deeper, under `node`. Use the location for that kind.
 fn subagent_tree_root_session(data: Option<&Value>) -> Option<String> {
-    let d = data?;
-    str_field(Some(d), "root_session").or_else(|| str_field(d.get("node"), "root_session"))
+    let data = data?;
+    let owner = match data.get("kind")?.as_str()? {
+        "spawned" => data.get("node"),
+        "progress" | "settled" => Some(data),
+        _ => None,
+    };
+    str_field(owner, "root_session").filter(|key| !key.trim().is_empty())
 }
 
 /// Classify a delivered event frame's session identity from its wire
@@ -441,12 +446,20 @@ pub(crate) fn classify(topic: &str, data: Option<&Value>) -> Option<SessionIdent
     // `team.<id>.*` first, and structurally: these topics are raw strings from
     // `publish_team_event` / `CoordTaskStore`, so no exhaustive match downstream
     // can catch a suffix added later. Everything under a non-empty team id is
-    // that team's, whether or not this file has heard of the suffix. The global
-    // `team.changed` has no id and falls through to the match below.
+    // that team's. The directory update carries its id in the payload.
     if let Some(team_id) = team_topic_id(topic) {
         return Some(SessionIdentity::ByTeamId(team_id.to_string()));
     }
     Some(match topic {
+        "team.changed" => match data.and_then(|v| v.get("change")).and_then(Value::as_str) {
+            Some("created" | "updated") => data.and_then(|v| v.get("team_id"))
+                .and_then(Value::as_str).filter(|id| !id.is_empty())
+                .map(|id| SessionIdentity::ByTeamId(id.to_owned()))
+                .unwrap_or(SessionIdentity::Withheld),
+            // A deletion requires ownership captured before the row disappeared.
+            _ => SessionIdentity::Withheld,
+        },
+        t if t.starts_with("team.") => SessionIdentity::Withheld,
         "capability.event" | "capabilities.ui.display" | "thought.translation.update" => SessionIdentity::CapabilityAudience,
         "capability.event.status" => SessionIdentity::CapabilityStatus,
         // The two clarification frames are plain `BySessionKey`: they must
@@ -549,7 +562,7 @@ pub(crate) fn classify(topic: &str, data: Option<&Value>) -> Option<SessionIdent
         // doc in `server::connection::forward`.
         aleph_protocol::subagent_tree::TOPIC => match subagent_tree_root_session(data) {
             Some(k) => SessionIdentity::BySessionKey(k),
-            None => SessionIdentity::Global,
+            None => SessionIdentity::Withheld,
         },
 
         // Live speech-to-text. `delta` is the TEXT OF WHAT THE SPEAKER SAID,
@@ -678,6 +691,10 @@ pub(crate) fn classify(topic: &str, data: Option<&Value>) -> Option<SessionIdent
                 None => SessionIdentity::OperatorOnly,
             }
         }
+        "gateway.network.changed" => match data {
+            None | Some(Value::Null) => SessionIdentity::Global,
+            Some(_) => SessionIdentity::Withheld,
+        },
         "pairing.requested" | "pairing.completed" | "config.changed"
         | aleph_protocol::panel_voice::VOICE_CAPABILITIES_CHANGED_TOPIC => SessionIdentity::Global,
 
@@ -727,11 +744,6 @@ pub(crate) fn classify(topic: &str, data: Option<&Value>) -> Option<SessionIdent
         | "gateway.token.rotated"
         | "gateway.device.revoked"
         | "heartbeat.task.changed"
-        // The 2-segment team-LIST invalidation (`GatewayEventFrame::TeamChanged`,
-        // carrying only a team id + change kind): it names no team the grammar
-        // above can extract, and every user's sidebar needs the nudge to refetch
-        // its OWN — already owner-filtered — `teams.list`.
-        | "team.changed"
         | "surface.notify" => SessionIdentity::Global,
 
         // A per-session artifact invalidation (`event_emitter::artifact_ping`):
@@ -851,6 +863,15 @@ struct RunIndex {
 pub(crate) struct SessionOwnership {
     pub(crate) owner_user_id: Option<String>,
     pub(crate) scope_id: Option<String>,
+}
+
+impl From<&crate::teams::Team> for SessionOwnership {
+    fn from(team: &crate::teams::Team) -> Self {
+        Self {
+            owner_user_id: team.owner_user_id.clone(),
+            scope_id: team.scope_id.clone(),
+        }
+    }
 }
 
 impl SessionOwnership {
@@ -2098,6 +2119,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn private_tree_and_team_events_with_no_owner_are_withheld() {
+        let (store, _temp) = test_store();
+        let key = SessionKey::main("private-tree");
+        stamp_owner(&store, &key, "alice").await;
+        let store: Arc<dyn SessionStore> = Arc::new(store);
+        let index = EventVisibilityIndex::new();
+        let root = key.to_key_string();
+        let malformed = [
+            None,
+            Some(serde_json::json!({"kind": "settled", "root_session": 7})),
+            Some(serde_json::json!({"kind": "progress", "root_session": ""})),
+            Some(serde_json::json!({"kind": "spawned", "root_session": root})),
+            Some(serde_json::json!({"kind": "future", "root_session": root})),
+        ];
+        for (caller, admin) in [(Some("alice"), false), (Some("bob"), false), (None, true)] {
+            for data in &malformed {
+                assert!(
+                    !index
+                        .event_admits(
+                            aleph_protocol::subagent_tree::TOPIC,
+                            data.as_ref(),
+                            caller,
+                            admin,
+                            &store,
+                            None
+                        )
+                        .await,
+                    "tree frame without a valid owner reached {caller:?}: {data:?}"
+                );
+                assert!(
+                    !index
+                        .event_admits("team..message", data.as_ref(), caller, admin, &store, None)
+                        .await,
+                    "team frame without an ID reached {caller:?}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn sessions_changed_topic_is_owner_scoped() {
         let (store, _temp) = test_store();
         let key = SessionKey::main("conv-sessions-changed");
@@ -2247,6 +2308,18 @@ mod tests {
                 "an unattributable topic must pass for {caller:?}"
             );
         }
+    }
+
+    #[test]
+    fn network_refresh_only_broadcasts_an_empty_invalidation() {
+        let topic = "gateway.network.changed";
+        for data in [None, Some(&Value::Null)] {
+            assert_eq!(classify(topic, data), Some(SessionIdentity::Global));
+        }
+        assert_eq!(
+            classify(topic, Some(&serde_json::json!({"address": "private"}))),
+            Some(SessionIdentity::Withheld)
+        );
     }
 
     /// Every topic a raw `TopicEvent::new` publishes anywhere under `src/` is
@@ -2986,13 +3059,17 @@ mod tests {
             SessionIdentity::ByTeamId("t-pin".to_string()),
             "CoordTaskStore::emit_task_topic's family must be team-scoped too"
         );
-        // ...and the one `team.` topic that genuinely belongs to everyone.
         assert_eq!(
             session_identity_of("team.changed", None),
-            SessionIdentity::Global,
-            "the global team-LIST invalidation must stay Global — every user's \
-             sidebar needs it to refetch its own (already filtered) teams.list"
+            SessionIdentity::Withheld
         );
+        for change in ["created", "updated"] {
+            let data = serde_json::json!({"change":change,"team_id":"t-pin"});
+            assert_eq!(
+                session_identity_of("team.changed", Some(&data)),
+                SessionIdentity::ByTeamId("t-pin".into())
+            );
+        }
     }
 
     /// The exhaustive, compile-anchored review pin: one instance of every
@@ -3482,8 +3559,8 @@ mod tests {
                 | GatewayEventFrame::TokenRotated
                 | GatewayEventFrame::DeviceRevoked { .. }
                 | GatewayEventFrame::HeartbeatTaskChanged { .. }
-                | GatewayEventFrame::TeamChanged { .. }
                 | GatewayEventFrame::SurfaceNotify { .. } => SessionIdentity::Global,
+                GatewayEventFrame::TeamChanged { team_id, .. } => SessionIdentity::ByTeamId(team_id.clone()),
                 // Self-reported canvas attribution; the admit arm delegates
                 // to `visibility::canvas_visible_to` (owner OR roster member).
                 GatewayEventFrame::CanvasUpdated {

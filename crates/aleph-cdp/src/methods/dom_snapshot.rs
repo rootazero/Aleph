@@ -1,8 +1,7 @@
 //! `DOMSnapshot.captureSnapshot` — the whole page, geometry included, in one call.
 //!
 //! The reply is kept as raw JSON. Its `documents[]` entries are string-table-indexed column
-//! arrays; modelling them here would be a second, weaker representation of a structure only
-//! `page_state::fetch_chromium` reads (判据 §1).
+//! arrays. Page-state capture reads the full reply, while liveness checks only read backend IDs.
 //!
 //! ⚠️ Not the whole page when it contains an out-of-process iframe: measured against real Chrome,
 //! a parent session's `captureSnapshot` returns one document and does not span an OOPIF child —
@@ -12,8 +11,9 @@
 
 use serde_json::{json, Value};
 
+use super::{decode, field};
 use crate::connection::CdpConnection;
-use crate::error::Result;
+use crate::error::{CdpError, Result};
 use crate::ids::SessionId;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -33,6 +33,26 @@ impl DomSnapshot {
             .and_then(Value::as_array)
             .map(Vec::as_slice)
             .unwrap_or(&[])
+    }
+
+    /// Backend node IDs in each document, with the document root first.
+    pub fn document_backend_node_ids(&self) -> Result<Vec<Vec<i64>>> {
+        const M: &str = "DOMSnapshot.captureSnapshot";
+        let documents = self.documents();
+        if documents.is_empty() {
+            return Err(CdpError::Decode(format!("{M}: missing document roots")));
+        }
+        documents
+            .iter()
+            .map(|document| {
+                let nodes = field(M, document, "nodes")?;
+                let ids: Vec<i64> = decode(M, field(M, nodes, "backendNodeId")?.clone())?;
+                if ids.is_empty() {
+                    return Err(CdpError::Decode(format!("{M}: missing document root")));
+                }
+                Ok(ids)
+            })
+            .collect()
     }
 
     /// The shared string table every index in `documents` points into.

@@ -21,6 +21,14 @@
 
 ## Current state / 当前现状
 
+### Core 回归检查 / Core regression checks
+
+- [原 70 项和 Provider 对应项](../../scripts/check_core_regressions.py)核对各平台的实际执行结果。CI 从检出的 `skills` 和 `plugins` 子模块构建。浏览器检查由 [Provider 源码守卫](../../crates/aleph-browser-provider/src/browser/source_guards.rs)共享，批量填写在首个字段前检查全部快照引用。 / The platform checks verify actual test outcomes. Build with the pinned submodules. Core and Provider share the source guards. Batch filling checks snapshot references before the first write.
+- [原始记录删除](GATEWAY.md#memory-methods)使用显式桌面 IPC。[独立进程验证](../../qa/standalone_memory_delete_ipc.py)覆盖目标冲突、未绑定、端点不存在、成功与回执丢失。 / Raw record deletion supports explicit Desktop IPC. The live probe covers conflicting targets, unbound requests, missing endpoints, success and lost replies.
+- [团队事件准入](../../src/gateway/server/connection/event_admission.rs)按团队归属过滤目录变更。删除事件保留删除前的归属用于投递。 / Directory notifications use team visibility. Deletion captures ownership before removal.
+- [生成服务连接测试](../../src/gateway/handlers/generation_providers/handlers.rs)使用保存密钥前核对服务商、类型和地址。[回环测试](../../qa/standalone_generation_probe.py)覆盖地址或类型不符、显式草稿密钥、语音别名和状态回读。 / Core binds saved keys to the named provider, type and endpoint. Two loopback servers verify mismatches, inline draft keys, Voice aliases and persisted status.
+- [Skills 刷新](SKILLS_CAPABILITY.md)可能启动 Provider，走变更通道。[技能创建](../../src/builtin_tools/skill_manage.rs)等待新文件写入完成后再加载。 / Explicit refresh can start the provider and uses the mutation lane. Skill creation flushes the new manifest before reload.
+
 > 现状核对 / Last verified 2026-12-11（Harness、Zahir、Capability 与 Plugin / Harness, Zahir, Capability and Plugin）
 
 > This section is the current-state entry for architecture and lifecycle questions. The historical and round-specific entries below remain evidence indexes; they do not override this section or the owning reference documents.
@@ -1790,6 +1798,8 @@ Core starts a managed upstream host for Pi and DeepSeek Harness packages with ex
 - **obscura v0.2.7 升级（2026-11-24～25，worktree `.worktrees/browser-obscura-v027` 分支 `browser-obscura-v027`）**——spec `docs/superpowers/specs/2026-11-24-browser-obscura-v027-upgrade-design.md`，plan `docs/superpowers/plans/2026-11-24-browser-obscura-v027-upgrade.md`，回执 `docs/superpowers/runs/2026-11-24-browser-obscura-v027-receipt.md`。① **升 tag**：`src/runtimes/specs.rs` `obscura_tag!` → `v0.2.7`；`qa/browser_dual` 从该宏派生 tag（`drive.py::pinned_obscura_tag`），不再自持一份。② **能力表按效果实测**（caps 阶段改用 Aleph 真实派发的动词）：`drag` → Supported（六事件鼠标手势达成 `dropped:mouseup`；**obscura 不发 HTML5 `dragstart`/`drop`**，只听 `drop` 的目标不会响应）；`effect_probe` → Supported（`src/browser/cdp_backend/actions.rs` 每次布置写入文档 nonce `window.__alephProbeDoc`，自导航点击后的回读识别「换了文档」→ Skipped，不再误判 `EffectNotDelivered`；分支审查后读回改为在装设节点上 `Runtime.callFunctionOn`（`ArmedProbe { nonce, object_id }`），修掉 iframe 目标读主框架、真未送达被报 Skipped 的 P1，Chrome 158 `srcdoc` 实测确认）；`js_dialogs`/`file_upload`/`error_events` 仍 Unsupported（实测）；`network_interception` 翻为 Supported（a950296b9：obscura 每页两个 session，暂停事件可能落在 Aleph 未 attach 的那个，`src/browser/live/mod.rs` `on_fetch` 按 `frameId`=target id 兜底路由；caps 原生 Fetch 与 `browser_network{mock_add}` 两半按效果实测，关掉兜底的反证 4 次中 3 次 fetch 永久挂起）。③ **缺口**：obscura 的编造回退盒 `[8,8,108,8,108,28,8,28]` 100×20 在 `src/browser/page_state/fetch_obscura.rs::rect_from` 读作无盒；`crates/aleph-cdp/src/methods/dom.rs` `BoxModel.width/height` 接受小数 CSS px（旧 `i64` 解码使整条回复失败）；v0.2.7 自己解析继承的 `visibility`（上游 f019ebe），Aleph 不再自行级联；截图像素与 DOM 几何一致，未加截图注记。④ **同页双 session 修复**：v0.2.7 每页两个 session（createTarget 的 `<id>-session` 与 attach 的 `<id>-session-<n>`），页面发起的导航落在任一个上；`src/browser/cdp_backend/events.rs::tab_for_event` 对未知 session 上的**主框架** `Page.frameNavigated` 按 frame id 路由（只会退役 ref）。`click` 阶段 7/11 失败 → 6/6 通过。⑤ **QA**：九阶段全绿（provision 21/0；stall 的 KNOWN GAP 在 0.2.7 仍在）；provision 的坏镜像断言改读安装任务自身结果，该阶段独立 server 上放开 `ALEPH_GATEWAY_TOOLS_ALLOW=bash`。**刻意不做**：自动切引擎、上游补丁、`--allow-file-access`、删 `fetch_obscura.rs`（v0.2.7 `DOMSnapshot` 仍编造几何）、Linux/Windows 实测；后台安装失败不写 server log（只在任务结果里），记录未改。
 
 ### 3.12a 浏览器工作区实时查看器 / Browser Live Viewer
+
+- [真实 Gateway、Provider 与 Chrome 授权 / Real viewer authorization](../../qa/browser_live/provider_authorization.py) · [隔离 Chrome MCP / Isolated Chrome MCP](../../qa/browser_provider/isolated_mcp.py) · [三平台整库与授权复跑 / Library and authorization checks](../superpowers/runs/2026-12-12-browser-provider-verification.md)
 <!-- browser-live-docs:begin -->
 - **口语关键词**：Panel 里看 agent 的浏览器、Browser tab、viewer grant、`browser.viewer.*`、`browser.live.resource`、预览资源、TUI 打开 viewer、实时画面。
 - **单一源 / Single source**：[BROWSER_LIVE_VIEWER.md](BROWSER_LIVE_VIEWER.md)（三层、调用链、安全不变量、§4 状态表、§5 未验证）。本节只做路由，不复述其内容。

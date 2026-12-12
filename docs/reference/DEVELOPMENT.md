@@ -36,6 +36,12 @@ cargo clippy --workspace --all-targets    # 先 just _stage-shell-placeholders�
 - **桌面宿主检查 / Desktop host check**：`cargo check -p aleph-nsh-shell`。Linux 安装 [NSH 系统依赖](LINUX_DESKTOP.md) 后编译。
 - 验证是怎么骗你的（数字 / 仪器 / 扫描边界 / 闸 / 命令陷阱）→ [FEATURE_LOCATOR 附录 C](FEATURE_LOCATOR.md) · 触发器 → 附录 E.10。
 
+### Core 回归复验 / Core regression verification
+
+新工作树在构建前运行 `git submodule update --init --recursive -- skills plugins`，核对 `git submodule status -- skills plugins`。Core 会把这些资源编入产物。若已有产物在空目录下构建，先在该工作树的独立目标目录运行 `cargo clean --locked -p alephcore`，再重建。将完整的库测试输出交给 [回归检查器](../../scripts/check_core_regressions.py)，用 [CI](../../.github/workflows/aleph-core-ci.yml) 同一平台参数核对结果。
+
+Initialize both pinned submodules before building a new worktree. They supply embedded resources. If the worktree previously built with empty directories, clean the Core package in its isolated target directory and rebuild. Use the platform argument from CI to check the complete library test log.
+
 ### Gateway crash recovery QA / Gateway 崩溃恢复验收
 
 `qa/resume_boundary/run.sh` runs the real Gateway against an isolated home and a mock provider. The `replay-original`, `replay-claim` and `replay-entry` stages build with `test-helpers` to pause at three durable replay boundaries. `replay-denied`, `replay-withheld` and `replay-identity` exercise the refusal paths. Run `denied`, `parked` and `attribute` for the existing repair behavior. Use `SKIP_BUILD=1 ALEPH_QA_SERVER_BIN=/path/to/aleph-server` to select a previously built executable.

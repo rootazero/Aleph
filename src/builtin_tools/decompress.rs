@@ -776,7 +776,10 @@ mod tests {
         use crate::executor::ToolRegistry as _;
         use crate::tools::{ScopedToolService, ToolHandlerRegistry, ToolService as _};
 
-        let _home = crate::utils::paths::IsolatedAlephHome::new();
+        if !crate::utils::test_process::in_fresh_test_process().await {
+            return;
+        }
+
         let builtin = Arc::new(crate::executor::BuiltinToolRegistry::new().await.unwrap());
         let store = crate::session::store::install_test_event_store();
         let key = "agent:restore-capability:main";
