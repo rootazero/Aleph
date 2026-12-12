@@ -608,18 +608,18 @@ impl ToolService for ScopedToolService {
         let turn_for_scope = self.turn_context.clone();
         let turn_for_tier = self.turn_context.clone();
         let fut = async move {
+            let execution = Box::pin(self.execute_inner(name, input, cancel));
             match turn_for_scope {
                 Some(turn) => {
                     let session = turn.session_key.clone();
                     crate::sandbox::context::SESSION_ID
                         .scope(
                             session,
-                            crate::tools::turn_context::TURN_CONTEXT
-                                .scope(turn, self.execute_inner(name, input, cancel)),
+                            crate::tools::turn_context::TURN_CONTEXT.scope(turn, execution),
                         )
                         .await
                 }
-                None => self.execute_inner(name, input, cancel).await,
+                None => execution.await,
             }
         };
 
