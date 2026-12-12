@@ -402,8 +402,7 @@ pub(in crate::commands::start) async fn register_agent_handlers(
         let search_registry = alephcore::search::SearchRegistry::from_config(
             app_config.search.as_ref(),
             app_config.ssrf.allow_private_network,
-        )
-        .map(Arc::new);
+        );
 
         // `[search]` is a declared-live config section: publish the registry
         // behind a process-global `SearchHandle` so a Panel `search_config.update`
@@ -415,12 +414,19 @@ pub(in crate::commands::start) async fn register_agent_handlers(
         // `Arc` travels with it because a patched `Config` provably carries no
         // API keys (`SearchBackendConfig::api_key` is `skip_serializing`) and
         // the live rebuild must re-resolve them — see `search::handle`'s doc.
-        let search_handle = Arc::new(alephcore::search::SearchHandle::new(
-            search_registry.unwrap_or_else(|| {
-                alephcore::search::SearchRegistry::for_tool(None, tavily_api_key.as_deref())
-            }),
-            shared_token_mgr.clone(),
-        ));
+        let search_facade = alephcore::capability::projection_host::projection_host()
+            .expect("capability projection is mounted before agent initialization")
+            .facade();
+        let search_handle = Arc::new(
+            alephcore::search::SearchHandle::new_projected(
+                search_registry.unwrap_or_else(|| {
+                    alephcore::search::SearchRegistry::unconfigured(tavily_api_key.as_deref())
+                }),
+                shared_token_mgr.clone(),
+                search_facade,
+            )
+            .map_err(|error| alephcore::AlephError::provider(error.to_string()))?,
+        );
         let _ = alephcore::search::install_global_search_handle(search_handle.clone());
 
         // Create agent registry before tool config so agent management tools can use it

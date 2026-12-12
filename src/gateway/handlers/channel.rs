@@ -913,6 +913,7 @@ pub async fn handle_create(
                 format!("Channel '{id}' already exists"),
             );
         }
+        registry.record_channel_instance_declarations(&app_cfg);
         let pending_secrets = if disabled {
             match extract_cold_channel_secrets(&id, &mut config_to_persist) {
                 Ok(secrets) => secrets,
@@ -951,6 +952,7 @@ pub async fn handle_create(
                     // Keep the secret-free declaration visible if we could
                     // not remove its on-disk counterpart.
                     app_cfg.channels.insert(id.clone(), declaration);
+                    registry.record_channel_instance_declarations(&app_cfg);
                     tracing::error!(channel = id, %error, "Could not remove the saved cold declaration");
                 }
             }
@@ -963,6 +965,7 @@ pub async fn handle_create(
         if channel_type == "feishu" {
             app_cfg.advance_feishu_intent(&id);
         }
+        registry.record_channel_instance_declarations(&app_cfg);
     }
 
     if matches!(channel_type.as_str(), "webhook" | "feishu") {
@@ -1126,6 +1129,7 @@ pub async fn handle_delete(
                 );
             }
             cfg.advance_feishu_intent(&id);
+            registry.record_channel_instance_declarations(&cfg);
             true
         } else {
             false
@@ -1160,9 +1164,17 @@ pub async fn handle_delete(
     // Remove from app config and persist to disk
     {
         let mut app_cfg = app_config.write().await;
-        app_cfg.channels.remove(&id);
-        if let Err(e) = app_cfg.save_incremental(&["channels"]) {
-            tracing::error!(error = %e, "Failed to persist channels config to disk after delete");
+        if let Some(declaration) = app_cfg.channels.remove(&id) {
+            if let Err(error) = app_cfg.save_incremental(&["channels"]) {
+                app_cfg.channels.insert(id.clone(), declaration);
+                tracing::error!(%error, "Failed to persist channels config to disk after delete");
+                return JsonRpcResponse::error(
+                    request.id,
+                    INTERNAL_ERROR,
+                    "Failed to remove channel declaration. Retry channel.delete.",
+                );
+            }
+            registry.record_channel_instance_declarations(&app_cfg);
         }
     }
 
