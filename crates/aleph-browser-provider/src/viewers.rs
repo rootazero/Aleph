@@ -531,6 +531,19 @@ impl Viewers {
         };
         if let Some(entry) = entry {
             entry.control.revoke(&entry.lease, reason.clone())?;
+            // All viewers of this control subscribe to the same event stream.
+            // Publish once through a remaining ticket, regardless of viewer count.
+            let sibling = self
+                .attachments
+                .0
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .values()
+                .find(|other| Arc::ptr_eq(&other.control, &entry.control) && !other.lease.closed())
+                .map(|other| other.ticket.clone());
+            if let Some(sibling) = sibling {
+                self.publish_state(&sibling);
+            }
             if let Some(lease) = entry.stream.lock().await.take() {
                 lease.release().await;
             }
