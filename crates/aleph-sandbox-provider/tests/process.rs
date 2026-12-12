@@ -543,6 +543,227 @@ async fn refused_execution_has_no_pid_and_stale_controls_do_not_stop_the_provide
 }
 
 #[tokio::test]
+async fn git_object_type_rejects_the_generic_execution_envelope() {
+    let root = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let id = ExecutionId {
+        generation: GENERATION,
+        sequence: 1,
+    };
+    let mut execution = plan(ExecutionMode::GitObjectType, root.path());
+    execution.program = "/usr/bin/true".into();
+    execution.live_output = false;
+    provider
+        .send(SandboxRequest::Execute {
+            id,
+            plan: Box::new(execution),
+        })
+        .await;
+    let completion = loop {
+        match provider.event().await {
+            SandboxEvent::OutputEof { id: received, .. } if received == id => {}
+            SandboxEvent::Finished {
+                id: received,
+                completion,
+            } if received == id => break completion,
+            event => panic!("generic Git envelope produced an unexpected event: {event:?}"),
+        }
+    };
+    assert!(!completion.spawned && !completion.reaped);
+    assert!(matches!(
+        completion.error,
+        Some(ExecutionFailure::CapabilityDenied { .. })
+    ));
+    provider.stop().await;
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn git_object_type_streams_real_git_before_eof_and_ignores_replays() {
+    use aleph_sandbox_provider_ipc::{
+        git_workspace::WorkspaceIdentity, DialogueFrame, StreamChunk,
+    };
+    use std::io::Write;
+
+    let Some(git) = [
+        "/Library/Developer/CommandLineTools/usr/bin/git",
+        "/Applications/Xcode.app/Contents/Developer/usr/bin/git",
+    ]
+    .into_iter()
+    .find(|path| Path::new(path).is_file()) else {
+        eprintln!("native Git test requires Apple Command Line Tools or Xcode Git");
+        return;
+    };
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().canonicalize().unwrap();
+    let invoke = |args: &[&str], stdin: &[u8]| {
+        let mut cmd = std::process::Command::new(git);
+        let mut child = cmd
+            .current_dir(&root)
+            .env_clear()
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(stdin).unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    invoke(&["init", "--object-format=sha1"], b"");
+    let blob = invoke(&["hash-object", "-w", "--stdin"], b"fixture");
+    let tree = invoke(&["mktree"], format!("100644 blob {blob}\tx\n").as_bytes());
+    let commit = invoke(
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit-tree",
+            &tree,
+        ],
+        b"fixture\n",
+    );
+    invoke(
+        &["update-ref", &format!("refs/replace/{commit}"), &blob],
+        b"",
+    );
+    invoke(&["config", "core.repositoryformatversion", "1"], b"");
+    invoke(&["config", "extensions.partialClone", "origin"], b"");
+    invoke(&["config", "remote.origin.promisor", "true"], b"");
+    invoke(
+        &["config", "remote.origin.url", "ext::unsupported-transport"],
+        b"",
+    );
+    let mut provider = Provider::start().await;
+    let id = ExecutionId {
+        generation: GENERATION,
+        sequence: 1,
+    };
+    let (identity, _workspace) = WorkspaceIdentity::open(&root).unwrap();
+    provider
+        .send(SandboxRequest::ExecuteGitObjectType {
+            id,
+            root,
+            identity,
+            object_id_hex_len: 40,
+            timeout: LIMIT,
+            expires_at: std::time::SystemTime::now() + LIMIT,
+            max_output_bytes: 256,
+        })
+        .await;
+    assert!(matches!(provider.event().await, SandboxEvent::Ready { id: job, .. } if job == id));
+    for (n, (oid, expected)) in [
+        (commit, "commit\n"),
+        (tree, "tree\n"),
+        (blob, "blob\n"),
+        ("0".repeat(40), "missing\n"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let sequence = (n + 1) as u64;
+        let input = || DialogueFrame::Data {
+            chunk: StreamChunk::new(format!("{oid}\n").into_bytes()).unwrap(),
+        };
+        provider
+            .send(SandboxRequest::DialogueInput {
+                id: ExecutionId {
+                    generation: GENERATION - 1,
+                    ..id
+                },
+                sequence,
+                frame: DialogueFrame::Eof,
+            })
+            .await;
+        provider
+            .send(SandboxRequest::DialogueInput {
+                id,
+                sequence,
+                frame: input(),
+            })
+            .await;
+        provider
+            .send(SandboxRequest::DialogueInput {
+                id,
+                sequence,
+                frame: input(),
+            })
+            .await;
+        let mut ack = false;
+        let mut replied = false;
+        while !(ack && replied) {
+            match provider.event().await {
+                SandboxEvent::DialogueInputWritten {
+                    id: job,
+                    sequence: written,
+                } if job == id && !ack => {
+                    assert_eq!(sequence, written);
+                    ack = true;
+                }
+                SandboxEvent::Output {
+                    id: job,
+                    stream: OutputStream::Stdout,
+                    chunk,
+                } if job == id && !replied => {
+                    assert_eq!(chunk.into_bytes(), expected.as_bytes());
+                    replied = true;
+                    provider
+                        .send(SandboxRequest::OutputCredit {
+                            id,
+                            stream: OutputStream::Stdout,
+                        })
+                        .await;
+                }
+                event => panic!("unexpected Git stream event: {event:?}"),
+            }
+        }
+    }
+    for sequence in [5, 5, 6] {
+        provider
+            .send(SandboxRequest::DialogueInput {
+                id,
+                sequence,
+                frame: DialogueFrame::Eof,
+            })
+            .await;
+    }
+    let mut closed = false;
+    let mut eofs = Vec::new();
+    loop {
+        match provider.event().await {
+            SandboxEvent::DialogueInputWritten {
+                id: job,
+                sequence: 5,
+            } if job == id && !closed => closed = true,
+            SandboxEvent::OutputEof { id: job, stream } if job == id => eofs.push(stream),
+            SandboxEvent::Finished {
+                id: job,
+                completion,
+            } if job == id => {
+                assert!(closed);
+                assert_eq!(eofs.len(), 2);
+                assert_ne!(eofs[0], eofs[1]);
+                assert!(completion.spawned && completion.reaped && !completion.stopped);
+                assert!(completion.error.is_none(), "{completion:?}");
+                assert_eq!(completion.exit_code, Some(0));
+                break;
+            }
+            event => panic!("unexpected Git EOF event: {event:?}"),
+        }
+    }
+    provider.stop().await;
+}
+
+#[tokio::test]
 async fn parent_disconnect_exits_provider() {
     let Provider {
         mut child,

@@ -604,6 +604,119 @@ impl OsSandboxDriverTrait for BubblewrapDriver {
         self.fixed_jsonl_preflight()
     }
 
+    fn git_object_type_preflight(&self) -> bool {
+        use aleph_sandbox_provider_ipc::linux_preflight::{
+            check_immutable_system_executable, BWRAP,
+        };
+        self.options.no_new_privs
+            && self.options.include_platform_defaults
+            && self.deny_read_globs.is_empty()
+            && check_immutable_system_executable(BWRAP).is_ok()
+            && check_immutable_system_executable(GIT_PROGRAM).is_ok()
+    }
+
+    fn spawn_git_object_type(
+        &self,
+        _root: &Path,
+        workspace: &std::fs::File,
+        lifecycle: &crate::sandbox::shell_lifecycle::ShellLifecycle,
+    ) -> Result<crate::sandbox::managed::ManagedChild, SandboxError> {
+        use crate::sandbox::{
+            git,
+            managed::{ManagedChild, TokioManagedProcess},
+            sandbox_init::{LinuxInitPolicy, SeccompNetworkMode},
+        };
+        use aleph_sandbox_provider_ipc::linux_preflight::BWRAP;
+        use std::{os::fd::AsRawFd, process::Stdio};
+
+        let setup = |err: std::io::Error| {
+            SandboxError::ExecutionFailed(format!("fixed Git startup refused: {err}"))
+        };
+        let init = open_running_sandbox_init().map_err(setup)?;
+        let repository = git::open_git_directory(workspace).map_err(setup)?;
+        let repository_fd = repository.as_raw_fd();
+        let init_fd = init.as_raw_fd();
+        let mut cmd = Command::new(BWRAP);
+        cmd.args([
+            "--unshare-all",
+            "--unshare-user",
+            "--disable-userns",
+            "--die-with-parent",
+            "--new-session",
+            "--cap-drop",
+            "ALL",
+            "--tmpfs",
+            "/",
+            "--dev",
+            "/dev",
+        ]);
+        let mut read_paths = vec![PathBuf::from("/repository"), PathBuf::from(GIT_PROGRAM)];
+        cmd.args(["--ro-bind", GIT_PROGRAM, GIT_PROGRAM]);
+        for root in [
+            "/usr/lib",
+            "/usr/lib64",
+            "/lib",
+            "/lib64",
+            "/etc/ld.so.cache",
+        ] {
+            if Path::new(root).exists() {
+                cmd.args(["--ro-bind", root, root]);
+                read_paths.push(PathBuf::from(root));
+            }
+        }
+        let policy = serde_json::to_string(&LinuxInitPolicy {
+            read_paths,
+            write_paths: Vec::new(),
+            require_landlock: true,
+            seccomp_net: SeccompNetworkMode::UnixOnly,
+            deny_process_creation: true,
+        })
+        .map_err(|err| SandboxError::ProfileGeneration(err.to_string()))?;
+        cmd.arg("--ro-bind-fd")
+            .arg(repository_fd.to_string())
+            .arg("/repository")
+            .arg("--ro-bind-fd")
+            .arg(init_fd.to_string())
+            .arg("/aleph-sandbox-init")
+            .args([
+                "--remount-ro",
+                "/",
+                "--chdir",
+                "/repository",
+                "--",
+                "/aleph-sandbox-init",
+                "sandbox-init",
+                "--policy",
+            ])
+            .arg(policy)
+            .args(["--", GIT_PROGRAM])
+            .args(git::ARGS)
+            .env_clear()
+            .envs(git::environment(".".into()))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        // SAFETY: the repository and init descriptors remain owned through spawn.
+        // Only the forked child's copies are handed to bwrap for read-only mounts.
+        unsafe {
+            cmd.pre_exec(move || {
+                for fd in [repository_fd, init_fd] {
+                    if libc::fcntl(fd, libc::F_SETFD, 0) == -1 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                }
+                Ok(())
+            });
+        }
+        self.apply_no_new_privs(&mut cmd);
+        let child = lifecycle.spawn(|| cmd.spawn().map_err(setup))?;
+        Ok(ManagedChild {
+            process: Box::new(TokioManagedProcess::new(child)?),
+            keepalive: None,
+        })
+    }
+
     async fn run_fixed_jsonl(
         &self,
         workspace: &std::fs::File,
@@ -851,6 +964,8 @@ impl OsSandboxDriverTrait for BubblewrapDriver {
 }
 
 mod jsonl;
+
+const GIT_PROGRAM: &str = "/usr/bin/git";
 
 fn open_running_sandbox_init() -> std::io::Result<std::fs::File> {
     std::fs::File::open("/proc/self/exe")

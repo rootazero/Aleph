@@ -1,52 +1,15 @@
 //! Linux workspace descriptor handoff. Each packet carries one owned FD.
 
+use crate::ExecutionId;
 use std::fs::File;
 use std::io;
 use std::mem::{size_of, size_of_val};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
-use std::os::unix::fs::MetadataExt;
-use std::path::Path;
 
-use serde::{Deserialize, Serialize};
-
-use crate::ExecutionId;
+pub use crate::git_workspace::WorkspaceIdentity;
 
 const PACKET_LEN: usize = 17;
 const FD_CAPACITY: usize = 2;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct WorkspaceIdentity {
-    device: u64,
-    inode: u64,
-}
-
-impl WorkspaceIdentity {
-    pub fn from_file(file: &File) -> io::Result<Self> {
-        Self::from_metadata(file.metadata()?)
-    }
-
-    fn from_metadata(metadata: std::fs::Metadata) -> io::Result<Self> {
-        if !metadata.is_dir() {
-            return Err(invalid("fixed workspace is not a directory"));
-        }
-        Ok(Self {
-            device: metadata.dev(),
-            inode: metadata.ino(),
-        })
-    }
-
-    pub fn verify(self, file: &File, approved_path: &Path) -> io::Result<()> {
-        if Self::from_file(file)? != self
-            || Self::from_metadata(approved_path.symlink_metadata()?)? != self
-        {
-            return Err(invalid(
-                "fixed workspace no longer matches the approved directory",
-            ));
-        }
-        Ok(())
-    }
-}
 
 #[derive(Debug, Clone, Copy)]
 #[repr(u8)]

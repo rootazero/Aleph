@@ -29,6 +29,7 @@
 //! the "looks-like-defense-in-depth but isn't" anti-pattern.
 
 pub mod driver;
+mod git;
 mod job;
 // Strict managed-service launch contract (#53/#48) and its production pieces:
 // the parent-side suspended AppContainer launcher and the per-run WFP backend.

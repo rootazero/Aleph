@@ -12,6 +12,8 @@ pub mod command;
 pub mod config;
 pub mod deny_globs;
 mod framing;
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+pub mod git_workspace;
 pub mod linux_preflight;
 pub mod platform;
 pub mod policy;
@@ -73,6 +75,7 @@ pub enum ExecutionMode {
     Foreground,
     ControlledShell,
     FixedJsonl,
+    GitObjectType,
     Managed,
 }
 
@@ -155,6 +158,13 @@ impl<'de> Deserialize<'de> for StreamChunk {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum DialogueFrame {
+    Data { chunk: StreamChunk },
+    Eof,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "request", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SandboxRequest {
     Configure {
@@ -164,6 +174,23 @@ pub enum SandboxRequest {
     Execute {
         id: ExecutionId,
         plan: Box<ExecutionPlan>,
+    },
+    /// Fixed Git invocation. Linux supplies `RecordKind::Workspace` before this frame.
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    ExecuteGitObjectType {
+        id: ExecutionId,
+        root: PathBuf,
+        identity: git_workspace::WorkspaceIdentity,
+        object_id_hex_len: u8,
+        timeout: Duration,
+        expires_at: SystemTime,
+        max_output_bytes: usize,
+    },
+    /// Start at sequence 1 after Ready. Await a receipt before sending the next frame.
+    DialogueInput {
+        id: ExecutionId,
+        sequence: u64,
+        frame: DialogueFrame,
     },
     Stdin {
         id: ExecutionId,
@@ -297,6 +324,7 @@ pub enum PreflightBlocker {
     BackendUnavailable,
     ManagedPrerequisites,
     FixedJsonlPrerequisites,
+    GitObjectTypePrerequisites,
     DenyReadGlobs,
     AppContainerDisabled,
     RestrictedTokenDisabled,
@@ -320,6 +348,11 @@ pub enum SandboxEvent {
     },
     StdinCredit {
         id: ExecutionId,
+    },
+    /// The complete record was written, or EOF closed the writer. Git's response is separate.
+    DialogueInputWritten {
+        id: ExecutionId,
+        sequence: u64,
     },
     LivePid {
         id: ExecutionId,
@@ -365,13 +398,19 @@ pub fn execution_modes() -> &'static [ExecutionMode] {
             ExecutionMode::Foreground,
             ExecutionMode::ControlledShell,
             ExecutionMode::FixedJsonl,
+            ExecutionMode::GitObjectType,
         ],
         "macos" => &[
             ExecutionMode::Foreground,
             ExecutionMode::ControlledShell,
+            ExecutionMode::GitObjectType,
             ExecutionMode::Managed,
         ],
-        "windows" => &[ExecutionMode::Foreground, ExecutionMode::ControlledShell],
+        "windows" => &[
+            ExecutionMode::Foreground,
+            ExecutionMode::ControlledShell,
+            ExecutionMode::GitObjectType,
+        ],
         _ => &[],
     }
 }
