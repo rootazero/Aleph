@@ -2368,6 +2368,7 @@ mod mode_route {
 
     #[derive(Default)]
     struct Recorder {
+        name: Option<&'static str>,
         models: std::sync::Mutex<Vec<String>>,
         fail: bool,
     }
@@ -2391,7 +2392,7 @@ mod mode_route {
             })
         }
         fn name(&self) -> &str {
-            "openai"
+            self.name.unwrap_or("openai")
         }
         fn color(&self) -> &str {
             "#000"
@@ -2423,6 +2424,54 @@ mod mode_route {
             crate::agents::AgentMode::Primary,
         ));
         runner_with_default_provider(fresh_service(), agents, default)
+    }
+
+    #[tokio::test]
+    async fn mode_route_keeps_validated_primary_when_default_changes_before_first_request() {
+        use crate::providers::message::UnifiedMessage;
+        use crate::providers::CredentialMount;
+
+        let key = SessionKey::ephemeral("mode-route-frozen-primary");
+        let session = key.to_key_string();
+        let brain = BrainRef::Default;
+        for replacement in ["other", "openai"] {
+            let original = Arc::new(Recorder::default());
+            let next = Arc::new(Recorder {
+                name: Some(replacement),
+                ..Default::default()
+            });
+            let slot = Arc::new(CredentialMount::new(original.clone()));
+            let chain = FailoverProvider::new(
+                slot.clone(),
+                vec![],
+                HashMap::from([
+                    ("openai".into(), vec!["transport-default".into()]),
+                    ("other".into(), vec!["other-model".into()]),
+                ]),
+                FailoverHealth::default(),
+                FailoverConfig::default(),
+            );
+            let mut host = runner(key.agent_id(), original.clone());
+            host.default_provider = Arc::new(StaticDefault::new(Arc::new(chain)));
+            with_test_selectable_models(Some(snapshot(true, true)), async {
+                let (_, _, guard) = host.bind_mode_model(&brain, &session, None).unwrap();
+                let auto = host
+                    .bind_flow_model(&brain, &session, None, Some(&guard))
+                    .unwrap();
+                let manual = host.bind_flow_model(&brain, &session, None, None).unwrap();
+                slot.replace(next.clone());
+
+                let messages = [UnifiedMessage::user("decide")];
+                let request =
+                    || RequestPayload::new(&messages).with_tool_choice(Some(ToolChoice::None));
+                auto.transport.process(request()).await.unwrap();
+                assert_eq!(*original.models.lock().unwrap(), ["transport-default"]);
+                assert!(next.models.lock().unwrap().is_empty());
+                manual.transport.process(request()).await.unwrap();
+                assert_eq!(next.models.lock().unwrap().len(), 1);
+            })
+            .await;
+        }
     }
 
     #[tokio::test]

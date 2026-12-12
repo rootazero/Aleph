@@ -153,16 +153,20 @@ impl super::AgentHarnessRunner {
             || pin.is_some()
             || matches!(turn, Some(RunModelDirective::Selected { .. })))
         .then(mutation_fence);
-        let binding = self.bind_transport(brain, turn, pin)?;
+        let mut binding = self.bind_transport(brain, turn, pin)?;
         if let Some(guard) = routed {
             let (provider, hint) = binding.initial_route();
             if provider != guard.provider
                 || binding.fixed_model(brain).or(hint.as_deref()) != Some(guard.model.as_str())
                 || !selectable_models().is_some_and(|s| guard.catalog.ptr_eq(&Arc::downgrade(&s)))
-                || !exact_transport(&binding.transport, &provider)
-                    .is_some_and(|t| guard.transport.ptr_eq(&Arc::downgrade(&t)))
             {
                 return Err(FlowError::ProviderUnavailable(guard.provider.clone()));
+            }
+            let primary = exact_transport(&binding.transport, &provider)
+                .filter(|t| guard.transport.ptr_eq(&Arc::downgrade(t)))
+                .ok_or_else(|| FlowError::ProviderUnavailable(guard.provider.clone()))?;
+            if let Some(chain) = binding.transport.as_failover_provider() {
+                binding.transport = Arc::new(chain.with_frozen_primary(primary));
             }
         }
         Ok(binding.into_execution(brain))
