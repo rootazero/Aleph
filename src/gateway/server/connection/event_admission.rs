@@ -22,7 +22,7 @@ use super::{
     visibility_payload, wall_admits, ConnectionContext,
 };
 
-use crate::gateway::event_bus::DELETED_SESSION_OWNERSHIP;
+use crate::gateway::event_bus::{DELETED_SESSION_OWNERSHIP, DELETED_TEAM_OWNERSHIP};
 use crate::gateway::event_visibility::SessionOwnership;
 use crate::gateway::handlers::chat_presentation::{is_tool_source_topic, project_live_tool};
 
@@ -94,10 +94,21 @@ async fn admit_with_presentation(
     // whether to wrap, which is what paid for the payload
     // projection now folded in here.
     let mut parsed = serde_json::from_str::<serde_json::Value>(&event_json).ok();
-    let deleted_ownership = parsed
+    let (session, team) = parsed
         .as_mut()
         .and_then(Value::as_object_mut)
-        .and_then(|frame| frame.remove(DELETED_SESSION_OWNERSHIP));
+        .map(|frame| {
+            (
+                frame.remove(DELETED_SESSION_OWNERSHIP),
+                frame.remove(DELETED_TEAM_OWNERSHIP),
+            )
+        })
+        .unwrap_or_default();
+    if session.is_some() && team.is_some() {
+        return EventVerdict::Skip;
+    }
+    let deleted_team = team.is_some();
+    let deleted_ownership = session.or(team);
     let deleted_ownership = match deleted_ownership {
         Some(ownership) => match serde_json::from_value::<SessionOwnership>(ownership) {
             Ok(ownership) => Some(ownership),
@@ -108,7 +119,16 @@ async fn admit_with_presentation(
     // Try to extract topic from event for filtering
     let (should_forward, projected_payload) = if let Some(event_obj) = parsed.as_ref() {
         let (topic, event_data) = extract_topic_and_data(event_obj);
-        if deleted_ownership.is_some() && topic != "stream.session_updated" {
+        if deleted_team {
+            if topic != "team.changed"
+                || !event_data.is_some_and(|data| {
+                    data["change"] == "deleted"
+                        && data["team_id"].as_str().is_some_and(|id| !id.is_empty())
+                })
+            {
+                return EventVerdict::Skip;
+            }
+        } else if deleted_ownership.is_some() && topic != "stream.session_updated" {
             return EventVerdict::Skip;
         }
         let presenting_tool = chat_transcript && is_tool_source_topic(topic);
@@ -209,6 +229,7 @@ async fn admit_with_presentation(
                         .await
                 }
                 // Operator-only events need the connection role but no store lookup.
+                (None, None) if topic.starts_with("team.") => false,
                 (None, None)
                     if crate::gateway::event_visibility::session_identity_of(
                         topic,
@@ -225,6 +246,7 @@ async fn admit_with_presentation(
             };
         if admits
             && (deleted_ownership.is_some()
+                || topic == "team.changed"
                 || matches!(topic, "presence.joined" | "presence.left")
                 || presenting_tool
                 || topic == THOUGHT_TRANSLATION_TOPIC
@@ -541,6 +563,36 @@ mod tests {
             store,
             _root: root,
         }
+    }
+
+    #[tokio::test]
+    async fn deleted_team_frame_retains_only_its_original_audience() {
+        let fixture = fixture(true);
+        let mut events = fixture.ctx.event_bus.subscribe();
+        fixture
+            .ctx
+            .event_bus
+            .publish_team_deleted(
+                "private",
+                super::SessionOwnership {
+                    owner_user_id: Some("alice".into()),
+                    scope_id: None,
+                },
+            )
+            .unwrap();
+        let frame: Value = serde_json::from_str(&events.try_recv().unwrap()).unwrap();
+        assert_eq!(admit(&fixture, "bob", &frame).await, EventVerdict::Skip);
+        let EventVerdict::Send(wire) = admit(&fixture, "alice", &frame).await else {
+            panic!("the owner lost the deletion notification");
+        };
+        let wire: Value = serde_json::from_str(&wire).unwrap();
+        assert_eq!(
+            wire["params"],
+            json!({"topic":"team.changed", "data":{
+                "type":"team_changed", "team_id":"private", "change":"deleted"
+            }})
+        );
+        assert_eq!(admit(&fixture, "alice", &wire).await, EventVerdict::Skip);
     }
 
     async fn admit(fixture: &Fixture, conn_id: &str, frame: &Value) -> EventVerdict {

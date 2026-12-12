@@ -694,13 +694,21 @@ async fn two_users_cannot_see_each_others_teams() {
         "text": "ship it before friday",
         "final": true,
     });
-    for suffix in ["message", "activity", "system", "fanout", "task.created"] {
-        let topic = format!("team.{}.{suffix}", team.id);
+    let changed = serde_json::to_value(crate::gateway::events::GatewayEventFrame::TeamChanged {
+        team_id: team.id.clone(),
+        change: crate::gateway::events::ChangeKind::Updated,
+    })
+    .unwrap();
+    for (topic, payload) in ["message", "activity", "system", "fanout", "task.created"]
+        .map(|suffix| (format!("team.{}.{suffix}", team.id), &bubble))
+        .into_iter()
+        .chain([("team.changed".to_owned(), &changed)])
+    {
         assert!(
             events
                 .event_admits(
                     &topic,
-                    Some(&bubble),
+                    Some(payload),
                     Some("u-alice"),
                     false,
                     &sessions,
@@ -713,7 +721,7 @@ async fn two_users_cannot_see_each_others_teams() {
             !events
                 .event_admits(
                     &topic,
-                    Some(&bubble),
+                    Some(payload),
                     Some("u-bob"),
                     false,
                     &sessions,
