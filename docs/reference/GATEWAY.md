@@ -251,11 +251,26 @@ model. State the fact; let it judge.
 
 | Method | Description | Parameters |
 |--------|-------------|------------|
-| `session.get` | Get session info | `session_key` |
-| `session.list` | List all sessions | `filter?` |
-| `session.history` | Get message history | `session_key`, `limit?` |
+| `sessions.list` | List visible sessions with optional viewer activity / 可见会话及个人任务状态 | `agent_id?`, `owned_only?` |
+| `sessions.history` | Get message history / 查看消息 | `session_key`, `limit?` |
+| `chat.history` | Rejoin a conversation and read its current outcome / 恢复会话并读取本轮结果 | `session_key` |
+| `sessions.acknowledge` | Confirm a result visible to the verified viewer / 确认当前账号已看到结果 | `session_key`, `result` |
 | `session.compact` | Summarize older turns and drop them from the live context (`context::compact::manual`; soft-retires the event log, deletes nothing) | `session_key`, `instructions?` |
-| `session.delete` | Delete session | `session_key` |
+| `sessions.delete` | Delete session / 删除会话 | `session_key` |
+
+#### Chat activity and read receipts / 对话状态与已读
+
+[Core](../../src/gateway/handlers/session/db_handlers/activity.rs) 在列表行的 `activity.kind` 中返回 `waiting`、`running`、`queued`、`failed` 或 `completed`。可处理的提问或审批优先。后两种附带 `result`，字段 `generation`、`run_id` 和 `seq` 均为字符串。取消、已读或无法判断时省略标记。旧客户端仍可使用 `gateway.metrics.run_concurrency` 的 `running_sessions`。该快照与 `stream.running_set_changed` 的 `registrations` 按可见会话键提供运行 ID 和阶段。
+
+Core selects one optional activity per row. Actionable questions and approvals take precedence over running and queued work. Only unread failures and completions carry an exact result reference. Its generation, run ID and sequence are strings. Cancellation, read results and unknown states have no badge. Metrics retain the legacy running keys. Metrics and stream snapshots include registrations keyed by visible session with run ID and phase.
+
+当前会话隐藏图标。前台显示历史尾页中 `outcome` 对应的正文或失败提示后，Panel 原样回传 `result`。Core 从 Desktop IPC 或已配对连接确定账号，在[同一事务](../../src/session/store/activity.rs)中核对最新有效结果。重复或已过期返回 `{"changed":false}`。成功变更才向同账号仍有权访问的连接发送 `stream.session_receipt_changed`，客户端据会话键重读。升级前已完成的轮次默认静默。
+
+Selecting a conversation hides its badge. Panel sends the exact reference only after the matching reply or failure from the latest history page appears in the foreground. Core derives the account from Desktop IPC or a paired connection and checks the live result in the receipt transaction. Stale or duplicate requests return `{"changed":false}`. A change tells authorized connections for that account to reload by session key. Migration silences already finished turns.
+
+只有 Core 从事件日志核实本轮完成或失败且没有正文（含恢复器单独记录的放弃），历史才带有 `outcome_without_reply: true`。此时 Panel 显示并测量结果提示。存在回复但尚未同步到历史页时，Panel 保留未读。普通回复与[直接命令](../../src/gateway/execution_engine/fast_path.rs)都用历史中的运行 ID 匹配，屏幕外或其他轮次的文字不能确认当前结果。
+
+Core sets `outcome_without_reply: true` only when the log confirms completion or failure without text, including standalone abandonment. Panel then measures the outcome notice. A response pending projection stays unread. Ordinary replies and direct command responses match by the run ID stored in history. Offscreen text and text from other turns cannot confirm a result.
 
 ### Config Methods
 
