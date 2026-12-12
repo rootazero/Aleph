@@ -2,6 +2,7 @@
 """Alternate prebuilt Aleph probes and replay nanosecond logs."""
 
 import argparse
+import hashlib
 import math
 import os
 from pathlib import Path
@@ -139,6 +140,7 @@ def alternate(args, parse, diagnostic=False):
     if args.binaries:
         args.directory.mkdir(parents=True, exist_ok=False)
     pairs = []
+    seen = {}
     for index in range(args.pairs):
         pair = {}
         for arm in ('ab' if index % 2 == 0 else 'ba'):
@@ -146,6 +148,10 @@ def alternate(args, parse, diagnostic=False):
             if args.binaries:
                 binary = args.binaries['ab'.index(arm)].resolve(strict=True)
                 run(binary, path, args.mounted, diagnostic)
+            signature = hashlib.sha256(path.read_bytes()).digest()
+            if signature in seen:
+                raise ValueError(f'{path}: duplicate run of {seen[signature]}')
+            seen[signature] = path
             pair[arm] = parse(path, args.mounted)
         pairs.append(pair)
     compare(pairs)

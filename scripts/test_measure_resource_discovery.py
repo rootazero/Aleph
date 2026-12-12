@@ -40,6 +40,19 @@ class Measurement(unittest.TestCase):
                     path.write_text(text.replace(old, new) if old != new else old + ',x\n' + text)
                     self.assertRaises(ValueError, timing.samples, path)
 
+    def test_copied_round_cannot_count_twice(self):
+        from argparse import Namespace
+        with tempfile.TemporaryDirectory() as root:
+            args = Namespace(directory=Path(root), pairs=5, mounted=False, binaries=None)
+            for i in range(1, 6):
+                for arm in 'ab':
+                    ns = 100 * i + int(arm == 'b')
+                    text = '\n'.join(run_log()).replace('2000000', str(ns))
+                    (args.directory / f'{i}-{arm}.log').write_text(text)
+            (args.directory / '5-b.log').write_bytes((args.directory / '1-a.log').read_bytes())
+            with self.assertRaisesRegex(ValueError, 'duplicate run'):
+                timing.alternate(args, timing.samples)
+
     def test_diagnostic_matrix(self):
         from analyze_resource_contention import diagnostics
         with tempfile.TemporaryDirectory() as root:
