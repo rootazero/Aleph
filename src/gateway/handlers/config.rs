@@ -954,10 +954,6 @@ pub async fn handle_patch_config(
     let result = patcher
         .apply_with_channel_secrets(patch_request, secrets, target)
         .await;
-    if let Some(registry) = &registry {
-        // A credential write can fail after the config has already been committed.
-        registry.refresh_channel_instance_declarations().await;
-    }
     let result = match result {
         Ok(r) => r,
         Err(e) => {
