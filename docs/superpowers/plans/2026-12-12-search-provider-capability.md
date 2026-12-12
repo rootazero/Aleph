@@ -30,8 +30,8 @@
 
 **Files** · `src/gateway/server/connection/local_ipc/tests.rs`, `shared/client/src/local_ipc/windows.rs`, `qa/web_search/`.
 
-- [ ] 用已证实的 E0425 固定基点失败。在 Windows 测试的 `try_connect` 使用 `connect_for_pid(endpoint, Some(std::process::id()))`，沿用真实客户端账户和认证校验。 / Use the observed E0425 as the failing baseline. In Windows test `try_connect`, use the shipping `connect_for_pid(endpoint, Some(std::process::id()))` and its account and handshake checks.
-- [ ] 跑 `cargo test --locked -p alephcore --lib search::`、`cargo test --locked -p aleph-slot-api --test search_compat`。保存版本、日志、测试计数和基点可执行探针。 / Run both commands and capture versions, logs, test counts, and the executable baseline probe.
+- [x] 用已证实的 E0425 固定基点失败。在 Windows 测试的 `try_connect` 使用 `connect_for_pid(endpoint, Some(std::process::id()))`，沿用真实客户端账户和认证校验。 / Use the observed E0425 as the failing baseline. In Windows test `try_connect`, use the shipping `connect_for_pid(endpoint, Some(std::process::id()))` and its account and handshake checks.
+- [x] 跑 `cargo test --locked -p alephcore --lib search::`、`cargo test --locked -p aleph-slot-api --test search_compat`。保存版本、日志、测试计数和基点可执行探针。 / Run both commands and capture versions, logs, test counts, and the executable baseline probe.
 
 ### 2. 接入供应商发布与派发 / Integrate provider publication and dispatch
 
@@ -39,17 +39,17 @@
 
 **Interfaces** · Reuse `ProviderRegistration::new(CapabilityDescriptor, ProviderHandle)`, `OwnershipTree::replace_source_bindings`, `SearchHandle::apply_config`, and `SearchRegistry::from_config`. `aleph/search/providers` IDs identify configured instances in the Search category. Resolve via the Core facade and keep typed query execution through `SearchProvider::search(&str, &SearchOptions)`.
 
-- [ ] 加入失败用例，涵盖 `search_provider_reload_invalidates_old_binding`、`search_provider_admitted_call_finishes_after_withdrawal`、`search_provider_scope_denial_precedes_io`，以及 disabled 和发布失败。断言同名替换后旧派发不发出任何 HTTP 调用。 / Add the named lifecycle and scope regressions plus disable and failed publication. Assert no HTTP dispatch through the old binding after same-name replacement.
-- [ ] 用 `SearchProvider` 实现和 `ProviderHandle` 表示一个供应商绑定。类型携带原配置名称、能力元数据和已捕获实现。目录元数据不包含凭据。 / Bind each instance with its `SearchProvider` implementation and `ProviderHandle`. Carry the configured name, capability metadata, and captured implementation. Exclude credentials from discovery metadata.
-- [ ] 在 `ProviderRegistry` 复用现有所有权批量绑定，提交一个搜索 generation 及派生路由视图。失效旧绑定，注册失败保留当前目录和视图。 / Reuse batched ownership bindings in `ProviderRegistry` to commit one search generation and its derived routing view. Retire old bindings and preserve both current views if registration fails.
-- [ ] 把默认、回退和显式候选的实际 I/O 收敛到同一类型化派发路径。调用在当前拥有者、供应商代数和授权范围下取得实现，后续执行沿用当前错误与回退策略。 / Route actual I/O for default, fallback, and explicit candidates through the same typed dispatch. Capture the implementation under the current owner, provider generation, and authorized scope. Use the current error and fallback policy for execution.
-- [ ] 启动、设置热更和关闭走共同发布流程，清理重复启动组装。跑搜索、Zahir 注册和 Gateway 搜索设置单测，验证旧 RPC 返回值。 / Use shared publication for startup, settings reload, and shutdown. Remove duplicate boot assembly. Run search, Zahir registry, and Gateway Search settings tests with assertions for existing RPC responses.
+- [x] 加入失败用例，涵盖 同名换代、在途请求、范围拒绝、禁用和发布失败。见 `projected_provider_retires_leases_while_admitted_search_finishes` 与 `projected_config_conflict_keeps_the_previous_routes_and_catalogue`。断言同名替换后旧派发不发出任何 HTTP 调用。 / Test retirement, admitted calls, scope refusal, disabling and failed publication. Assert no HTTP dispatch through the old binding after same-name replacement.
+- [x] 用 `SearchProvider` 实现和 `ProviderHandle` 表示一个供应商绑定。类型携带原配置名称、能力元数据和已捕获实现。目录元数据不包含凭据。 / Bind each instance with its `SearchProvider` implementation and `ProviderHandle`. Carry the configured name, capability metadata, and captured implementation. Exclude credentials from discovery metadata.
+- [x] 在 `ProviderRegistry` 复用现有所有权批量绑定，提交一个搜索 generation 及派生路由视图。失效旧绑定，注册失败保留当前目录和视图。 / Reuse batched ownership bindings in `ProviderRegistry` to commit one search generation and its derived routing view. Retire old bindings and preserve both current views if registration fails.
+- [x] 把默认、回退和显式候选的实际 I/O 收敛到同一类型化派发路径。调用在当前拥有者、供应商代数和授权范围下取得实现，后续执行沿用当前错误与回退策略。 / Route actual I/O for default, fallback, and explicit candidates through the same typed dispatch. Capture the implementation under the current owner, provider generation, and authorized scope. Use the current error and fallback policy for execution.
+- [x] 启动、设置热更和禁用搜索走共同发布流程，清理重复启动组装。跑搜索、Zahir 注册和 Gateway 搜索设置单测，验证旧 RPC 返回值。 / Use shared publication for startup, settings reload and disabling Search. Remove duplicate boot assembly. Run search, Zahir registry, and Gateway Search settings tests with assertions for existing RPC responses.
 
 ### 3. 修复热点并复跑验收 / Fix measured hot paths and re-run acceptance
 
 **Files** · `src/search/{merge,registry}.rs`, `qa/web_search/`, `docs/reference/{FEATURE_LOCATOR,SUBSYSTEM_ROUTING}.md`, verification receipt in `docs/superpowers/runs/`.
 
-- [ ] 把合并的边界固定为 `merge_keeps_duplicate_count_past_limit`，输入包含相同 URL 的参数变体和输出截断。保留每条结果的原查询索引。以捕获输入所有权和限制输出分配的方向做等价优化。 / Pin duplicates beyond the output limit, including canonical URL variants. Preserve the source-query index and optimize ownership transfer and retained result allocations.
-- [ ] 用夹具核对实际期限和设置范围再决定修复。配对运行同一 Release 探针，报告 P50、P95、重复计数、可复跑命令和生产代码行数。 / Trace and reproduce the configured and effective deadlines before choosing a fix. Run the paired Release probe and record P50, P95, duplicate counts, reproducible commands, and production line counts.
-- [ ] 通过 `qa/web_search/run.sh` 的六个场景和目录/换代/授权回归。实际平台阻塞时记录命令、错误与通过的替代验证。 / Run all six existing QA cases plus discovery, replacement, and authorization regressions. Record command, error, and successful alternative checks for platform blockers.
-- [ ] 更新双语定位与参考文档，附实测前后对照和已核对的文档偏差。独立审阅整分支、修复并复验后提交。 / Update bilingual locator and reference entries with measured comparisons and confirmed documentation drift. Independently review the branch, fix and verify findings, and commit.
+- [x] 把合并的边界固定为 `qa/web_search/merge_differential.rs`，输入包含相同 URL 的参数变体和输出截断。保留每条结果的原查询索引。以捕获输入所有权和限制输出分配的方向做等价优化。 / Pin duplicates beyond the output limit, including canonical URL variants. Preserve the source-query index and optimize ownership transfer and retained result allocations.
+- [x] 用夹具核对实际期限和设置范围再决定修复。配对运行同一 Release 探针，报告 P50、P95、重复计数、可复跑命令和生产代码行数。 / Trace and reproduce the configured and effective deadlines before choosing a fix. Run the paired Release probe and record P50, P95, duplicate counts, reproducible commands, and production line counts.
+- [x] 通过 `qa/web_search/run.sh` 的六个场景和目录/换代/授权回归。实际平台阻塞时记录命令、错误与通过的替代验证。 / Run all six existing QA cases plus discovery, replacement, and authorization regressions. Record command, error, and successful alternative checks for platform blockers.
+- [x] 更新双语定位与参考文档，附实测前后对照和已核对的文档偏差。独立审阅整分支、修复并复验后提交。 / Update bilingual locator and reference entries with measured comparisons and confirmed documentation drift. Independently review the branch, fix and verify findings, and commit. [验证回执 / Verification](../runs/2026-12-12-search-provider-capability-verification.md)

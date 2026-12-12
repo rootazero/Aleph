@@ -421,7 +421,7 @@ mod tests {
         use crate::tools::handlers::builtin::BuiltinHandler;
         use crate::tools::runtime::LoopToolRegistry;
         use crate::tools::service::{ToolError, ToolOutput, ToolService};
-        use crate::tools::{AlephTool, ScopedToolService};
+        use crate::tools::ScopedToolService;
         use std::sync::atomic::{AtomicUsize, Ordering};
         use tokio::sync::Notify;
 
