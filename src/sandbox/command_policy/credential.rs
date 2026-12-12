@@ -158,11 +158,29 @@ fn substitution_transport(segment: &str) -> bool {
 fn outside_quotes(mut matches: impl FnMut(char) -> bool) -> impl FnMut(char) -> bool {
     let mut quote = None;
     let mut escaped = false;
+    let mut comment = false;
+    let mut word_start = true;
     move |ch| {
+        if comment {
+            if ch != '\n' {
+                return false;
+            }
+            comment = false;
+        }
         if escaped {
             escaped = false;
             return false;
         }
+        // Quotes and continuations in a comment do not carry into the next line.
+        if ch == '#' && word_start && quote.is_none() {
+            comment = true;
+            return false;
+        }
+        word_start = quote.is_none()
+            && matches!(
+                ch,
+                ' ' | '\t' | '\n' | ';' | '|' | '&' | '(' | ')' | '<' | '>'
+            );
         match ch {
             '\\' if quote != Some('\'') => escaped = true,
             '\'' | '"' if quote == Some(ch) => quote = None,
@@ -196,7 +214,12 @@ static RULE: LazyLock<regex::Regex> =
 fn script_transport(script: &str, depth: usize) -> bool {
     // Unquoted here-documents expand substitutions even inside literal quotes.
     // Never grant the literal-output exception across that grammar boundary.
-    if may_expand_heredoc(script) && RULE.is_match(script) {
+    // The tokenizer accepts several shell dialects. Ambiguous comment boundaries
+    // cannot justify a literal-output exception across a physical newline.
+    if (may_expand_heredoc(script)
+        || (script.contains('\n') && script.contains(outside_quotes(|c| c == '#'))))
+        && RULE.is_match(script)
+    {
         return true;
     }
     segments(script).any(|segment| {
@@ -255,6 +278,25 @@ mod tests {
     }
 
     #[test]
+    fn comments_cannot_change_the_following_line() {
+        for prefix in ["printf ok", "printf '# still quoted'", "echo x | printf ok"] {
+            for comment in ["'", "\"", "\\", "' ; & | <<", "\" $()"] {
+                for command in [
+                    "sudo --stdin id",
+                    "tool --password=CANARY",
+                    "cat <<EOF\necho '$(tool --password=CANARY)'\nEOF",
+                ] {
+                    let script = format!("{prefix} # {comment}\n{command}\n# {comment}");
+                    assert!(protect(&script), "{script}");
+                }
+            }
+        }
+        assert!(!protect(
+            "printf '%s' '# usage: <<\n--password=PLACEHOLDER'"
+        ));
+    }
+
+    #[test]
     fn prompt_arguments_consume_one_word_even_when_they_look_like_flags() {
         for program in ["sudo", "'sudo'", "s'ud'o", "s\"ud\"o", "/usr/bin/sudo"] {
             for option in ["-p", "--prompt", "-kp"] {
@@ -278,6 +320,8 @@ mod tests {
             "sudo -p 'A\nB' --stdin true",
             "sudo --prompt '' --stdin id",
             "cat <<EOF\necho $(pwd) '$(tool --password=CANARY)'\nEOF",
+            "printf ok # '\ncat <<EOF\necho $(tool --password=CANARY)\nEOF\n# '",
+            "printf ok # '\ntool --password=CANARY\n# '",
             "sudo --prompt '--' --stdin id",
             "s'ud'o --prompt '' --stdin id",
             "echo <(sudo -S id)",
