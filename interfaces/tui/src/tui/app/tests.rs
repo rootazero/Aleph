@@ -1866,9 +1866,15 @@ fn auto_mode_reset_inherits_the_catalog_without_overriding_a_manual_or_fixed_mod
     session.mode = Some("auto".into());
     state.apply_session_options_snapshot(session.clone());
     assert_eq!(state.session_knobs().mode_route.unwrap().reason, "timeout");
-    session.fixed_mode = Some("work".into());
+    session.mode = Some("work".into());
+    session.fixed_mode = Some("design".into());
+    state.apply_session_options_snapshot(session.clone());
+    assert_eq!(state.session_knobs().mode, Some("design"));
+    assert!(state.session_knobs().mode_route.is_none());
+    session.mode = None;
+    session.fixed_mode = Some("chat".into());
     state.apply_session_options_snapshot(session);
-    assert_eq!(state.session_knobs().mode, Some("work"));
+    assert_eq!(state.session_knobs().mode, Some("chat"));
     assert!(state.session_knobs().mode_route.is_none());
 }
 
