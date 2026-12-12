@@ -4,7 +4,7 @@ use std::sync::LazyLock;
 
 macro_rules! private_commands {
     () => { r#"(?ix) \bsshpass\b['"]?(?:[\t\x20]+-v)*[\t\x20]+['"]?-[pefd]
-    | \bgh(?:\.exe)?['"]?\s+['"]?auth['"]?\s+['"]?(?:login\b|token\b|status\b[^\n;|&]*?\s['"]?(?:--show-token|-[a-z]*t)\b)
+    | \bgh(?:\.exe)?['"]?\s+['"]?auth['"]?\s+['"]?(?:login\b|refresh\b|token\b|status\b[^\n;|&]*?\s['"]?(?:--show-token|-[a-z]*t)\b)
     | \bsecurity['"]?\s+['"]?find-(?:generic|internet)-password\b[^\n;|&]*?\s['"]?-[gw]\b
     | \bConvertTo-SecureString\b[^\n;|&]*?\s['"]?-AsPlainText\b
 "# };
@@ -86,20 +86,18 @@ fn argument_transport(segment: &str, depth: usize) -> bool {
         matches!(word.as_str(), "echo" | "printf")
             || word.starts_with("print(") && segment.trim_end().ends_with(')')
     });
+    // Output builtins still evaluate command and process substitutions before printing.
+    if RULE.is_match(segment) && has_substitution(segment) {
+        return true;
+    }
     for (index, word) in words.iter().enumerate() {
         let name = word.rsplit(['/', '\\', '(']).next().unwrap_or(word);
-        if (!literal_output || word.contains("$(") || word.contains('`'))
-            && name.eq_ignore_ascii_case("sudo")
-            && sudo_input(&words[index + 1..])
-        {
+        if !literal_output && name.eq_ignore_ascii_case("sudo") && sudo_input(&words[index + 1..]) {
             return true;
         }
         // A quoted script or command substitution can contain another argument list.
         if word.contains(char::is_whitespace) && (RULE.is_match(word) || word.contains(['\'', '"']))
         {
-            if word.contains("$(") || word.contains('`') {
-                return true;
-            }
             if !literal_output && (depth >= 3 || script_transport(word, depth + 1)) {
                 return true;
             }
@@ -111,6 +109,25 @@ fn argument_transport(segment: &str, depth: usize) -> bool {
             {
                 return true;
             }
+        }
+    }
+    false
+}
+
+fn has_substitution(segment: &str) -> bool {
+    let mut quote = None;
+    let mut chars = segment.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\\' if quote != Some('\'') => {
+                chars.next();
+            }
+            '\'' | '"' if quote == Some(ch) => quote = None,
+            '\'' | '"' if quote.is_none() => quote = Some(ch),
+            '`' if quote != Some('\'') => return true,
+            '$' if quote != Some('\'') && chars.peek() == Some(&'(') => return true,
+            '<' | '>' | '=' if quote.is_none() && chars.peek() == Some(&'(') => return true,
+            _ => (),
         }
     }
     false
@@ -218,6 +235,11 @@ mod tests {
             "sudo --prompt '' --stdin id",
             "sudo --prompt '--' --stdin id",
             "s'ud'o --prompt '' --stdin id",
+            "echo <(sudo -S id)",
+            "printf %s >(sudo --stdin id)",
+            "printf %s <(tool --password=CANARY)",
+            "echo <( sudo -S id )",
+            "gh auth refresh --scopes repo",
             "s'ud'o --prompt 'A B' --stdin id",
             "s'ud'o --prompt='help -S label' --stdin id",
             "s'ud'o${IFS}-S id",
@@ -266,6 +288,9 @@ mod tests {
             "sudo --prompt='help -S label' -l",
             "s'ud'o --prompt 'help -S label' -l",
             "printf '%s' sudo -S",
+            "echo '<(sudo -S id)'",
+            r#"printf '%s' ">(sudo -S id)""#,
+            "printf '%s' '$(sudo -S id)'",
             "sudo apt-get -s install jq",
             "gh auth status --hostname github.com",
             "git --password-store=system",
