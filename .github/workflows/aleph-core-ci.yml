@@ -235,6 +235,7 @@ jobs:
         if: runner.os == 'Linux'
         shell: bash
         run: |
+          cargo test --locked -p alephcore --lib -- shell_operator_ shell_auth:: shell_native:: shell_authority::
           cargo test --locked -p aleph-desktop --lib shell_auth
           cargo test --locked -p aleph-sandbox-provider-ipc -p aleph-sandbox-provider
 
