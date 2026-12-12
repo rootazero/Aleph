@@ -1,5 +1,7 @@
 # Zahir 大目录发现实测 / Large-catalog discovery
 
+[第二轮实测](2026-12-12-zahir-wire-and-replacement.md) 继续调查 Wire 编码和替换时的读锁等待。 / [Round two](2026-12-12-zahir-wire-and-replacement.md) measures wire encoding and read lock contention during replacement.
+
 保留 [Gateway 响应组装改动](../../../src/gateway/handlers/capabilities.rs)。1,000 条 Search 全命中时，优化构建的响应构造 p50 由 2.668 降至 0.976 ms，p95 由 2.987 降至 1.037 ms。客户端另测 128 个 Channel 的过滤发现，test profile 往返 p50 由 6.565 降至 4.838 ms。空结果没有可靠收益。生产代码净增 7 行。未达到 100 倍或代码减半。
 
 Keep the Gateway response assembly change. For 1,000 dense Search rows the optimized probe dropped from 2.668 to 0.976 ms p50 and from 2.987 to 1.037 ms p95. Separately, test-profile round trips for 128 filtered Channels dropped from 6.565 to 4.838 ms p50. Empty results showed no reliable gain. Production grew by seven lines. Neither aspirational target was reached.
