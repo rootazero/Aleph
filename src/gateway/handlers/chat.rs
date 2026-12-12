@@ -253,12 +253,21 @@ fn history_outcome_without_reply(
         .binary_search_by_key(&seq, |record| record.seq)
         .ok()?;
     let run = &outcome.result.run_id;
-    if !matches!(&events[index].event, SessionEvent::RunFinished { run_id, .. } if run_id == run)
+    let SessionEvent::RunFinished {
+        run_id, outcome, ..
+    } = &events[index].event
+    else {
+        return None;
+    };
+    if run_id != run
         || events[index + 1..]
             .iter()
             .any(|r| matches!(r.event, SessionEvent::RunStarted { .. }))
     {
         return None;
+    }
+    if crate::session::store::standalone_abandonment(run_id, *outcome, &events[..index]) {
+        return Some(true);
     }
     let mut empty = true;
     for record in events[..index].iter().rev() {
@@ -2266,6 +2275,35 @@ mod tests {
 
         let params: AbortParams = serde_json::from_value(json).unwrap();
         assert_eq!(params.run_id, "run-456");
+    }
+
+    #[test]
+    fn activity_only_standalone_abandonment_proves_no_reply_without_an_opener() {
+        use crate::session::events::{RunOutcome, SessionEventRecord};
+        let run_id = format!("abandoned-{}", uuid::Uuid::new_v4());
+        let result = aleph_protocol::SessionOutcome {
+            kind: aleph_protocol::OutcomeKind::Failed,
+            result: aleph_protocol::OutcomeRef {
+                generation: "live".into(),
+                run_id: run_id.clone(),
+                seq: "1".into(),
+            },
+        };
+        for (outcome, expected) in [(RunOutcome::Errored, false), (RunOutcome::Abandoned, true)] {
+            let end = SessionEventRecord {
+                seq: 1,
+                created_at_ms: 1,
+                event: SessionEvent::RunFinished {
+                    run_id: run_id.clone(),
+                    outcome,
+                    at: 1,
+                },
+            };
+            assert_eq!(
+                history_outcome_without_reply(&[end], &result),
+                Some(expected)
+            );
+        }
     }
 
     #[test]

@@ -123,7 +123,7 @@ struct Terminal<'a> {
 
 // ResumeCoordinator synthesizes this id only for an unanswered message.
 // A repeated verdict, or one with an opener, is not a new standalone turn.
-fn standalone_abandonment(
+pub(crate) fn standalone_abandonment(
     run_id: &str,
     outcome: RunOutcome,
     before: &[SessionEventRecord],

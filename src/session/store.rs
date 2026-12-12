@@ -58,6 +58,7 @@ use crate::session::tool_execution::{
 };
 
 mod activity;
+pub(crate) use activity::standalone_abandonment;
 mod observation;
 pub use observation::{RunObservation, RunObservationCut};
 
