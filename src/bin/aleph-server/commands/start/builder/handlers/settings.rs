@@ -795,9 +795,10 @@ pub(in crate::commands::start) fn register_config_handlers(
     register_handler!(
         server,
         "embedding_providers.setActive",
-        embedding_providers::handle_set_active,
+        embedding_providers::handle_set_active_with_vault,
         config,
-        event_bus
+        event_bus,
+        shared_token_mgr
     );
     register_handler!(
         server,

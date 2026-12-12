@@ -113,19 +113,26 @@ impl MemoryServices {
     pub(super) async fn initialize(
         config: &MemoryRuntimeConfig,
         inputs: &MemoryServicesConfig,
+        source: Option<Arc<EmbeddingManager>>,
+        stop: tokio::sync::watch::Receiver<bool>,
         backend: Arc<SqliteMemoryBackend>,
         graph_recompute: Arc<crate::memory::dreaming::recompute::GraphRecomputeOwner>,
     ) -> Result<Arc<Self>, AlephError> {
         // One activation reads one canonical snapshot, then owns that snapshot.
-        let mut snapshot = inputs.app_config.read().await.clone();
+        let (mut snapshot, embedding) = {
+            let current = inputs.app_config.read().await;
+            let settings = &current.memory.embedding;
+            let embedding =
+                source.unwrap_or_else(|| Arc::new(EmbeddingManager::new(settings.clone())));
+            embedding.start(settings, stop)?;
+            (current.clone(), embedding)
+        };
         hydrate_rerank_credential(
             &mut snapshot.memory.rerank,
             inputs.provider_secrets.as_deref(),
         )
         .await;
         let memory = &snapshot.memory;
-        let embedding = Arc::new(EmbeddingManager::new(memory.embedding.clone()));
-        embedding.init().await?;
         let embedder = embedding.get_active_provider().await;
         let orientation: Arc<dyn NoteOrientation> = Arc::new(FsNoteOrientation::new(
             config.note_memory_dir.clone(),

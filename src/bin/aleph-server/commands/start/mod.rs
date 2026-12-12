@@ -1138,14 +1138,7 @@ async fn start_server_body(
             }
         }
 
-        // Embedding providers: vault key "embed:<id>"
-        for provider_cfg in &mut loaded_app_config.memory.embedding.providers {
-            if provider_cfg.api_key.is_none() {
-                if let Ok(Some(secret)) = vault.get_secret(&format!("embed:{}", provider_cfg.id)) {
-                    provider_cfg.api_key = Some(secret.expose().to_string());
-                }
-            }
-        }
+        // Embedding credentials are resolved by the source at activation.
 
         // NOTE: no vault hydration for `policies.web_fetch.crawl4ai.token`
         // here — that struct field has no reader (the legacy section only
@@ -1195,6 +1188,13 @@ async fn start_server_body(
 
     // Wrap app config in Arc<RwLock> early so agent handlers can read output_mode dynamically
     let app_config = Arc::new(tokio::sync::RwLock::new(loaded_app_config));
+
+    // Saved providers outlive memory activation. Runtime leases do not.
+    let _embedding_source = memory_runtime.mount_embedding_resources(
+        app_config.read().await.memory.embedding.clone(),
+        projection_host.facade(),
+        &auth_bundle.auth_ctx.shared_token_mgr,
+    )?;
 
     // Bind the real PTY source only after the shared Config exists. The
     // canonical adapter was published during host mount; its weak slot is now
