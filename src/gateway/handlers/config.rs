@@ -117,7 +117,7 @@ pub(crate) async fn reload_with_sources(
     terminal_source: Option<Arc<TerminalCapabilitySource>>,
     browser_source: Option<Arc<BrowserCapabilitySource>>,
     mcp_provider: Option<crate::gateway::mcp_provider::McpProviderRuntime>,
-    _channels: Option<Arc<crate::gateway::channel_registry::ChannelRegistry>>,
+    channels: Option<Arc<crate::gateway::channel_registry::ChannelRegistry>>,
     memory_runtime: Option<Arc<crate::memory::runtime::MemoryRuntime>>,
     subagents: Option<Arc<crate::gateway::subagents::SubagentsCapability>>,
     sandbox_owner: Option<Arc<crate::sandbox::provider::SandboxProvider>>,
@@ -235,7 +235,13 @@ pub(crate) async fn reload_with_sources(
                 });
                 webhook_activation_changes =
                     config_guard.webhook_activation_changes(&new_app_config);
+                if let Some(channels) = &channels {
+                    channels.record_channel_instance_declarations(&config_guard);
+                }
                 discovery_authority::replace_config(&mut config_guard, new_app_config);
+                if let Some(channels) = &channels {
+                    channels.record_channel_instance_declarations(&config_guard);
+                }
                 let mcp = mcp.map(crate::gateway::mcp_provider::PendingProviderPolicy::submit);
                 if let Some(patcher) = &patcher {
                     patcher.apply_mcp_server_activation(&config_guard);
@@ -371,7 +377,7 @@ pub(crate) async fn reload_with_sources(
         }
     }
 
-    if let Some(channels) = _channels.filter(|_| reloaded.iter().any(|value| value == "app_config"))
+    if let Some(channels) = channels.filter(|_| reloaded.iter().any(|value| value == "app_config"))
     {
         failed.extend(
             channels
@@ -936,13 +942,19 @@ pub async fn handle_patch_config(
         }
     }
 
-    let channel_patch = !dry_run && (path == "channels" || path.starts_with("channels."));
+    let registry = (!dry_run && (path == "channels" || path.starts_with("channels.")))
+        .then(|| {
+            patcher
+                .settings_channels()
+                .or_else(crate::gateway::event_emitter::origin_fanout::channel_registry)
+        })
+        .flatten();
     // Delegate to ConfigPatcher (full pipeline: validate, backup, save)
     let secrets = (!pending_secrets.is_empty()).then_some((&*vault, pending_secrets.as_slice()));
-    let result = match patcher
+    let result = patcher
         .apply_with_channel_secrets(patch_request, secrets, target)
-        .await
-    {
+        .await;
+    let result = match result {
         Ok(r) => r,
         Err(e) => {
             return JsonRpcResponse::error(
@@ -953,27 +965,20 @@ pub async fn handle_patch_config(
         }
     };
 
-    let (feishu_failures, channel_failures) = if channel_patch {
-        if let Some(registry) = patcher
-            .settings_channels()
-            .or_else(crate::gateway::event_emitter::origin_fanout::channel_registry)
-        {
-            let target = target
-                .map(|target| target.id)
-                .or_else(|| legacy_target.and_then(|path| path.split('.').next()));
-            let mut channel_failures = registry.stop_disabled_legacy_channels().await;
-            channel_failures.extend(
-                registry
-                    .reconcile_webhook_activation_changes(result.webhook_activation_changes.clone())
-                    .await,
-            );
-            (
-                registry.refresh_feishu_providers(target).await,
-                channel_failures,
-            )
-        } else {
-            (Vec::new(), Vec::new())
-        }
+    let (feishu_failures, channel_failures) = if let Some(registry) = registry {
+        let target = target
+            .map(|target| target.id)
+            .or_else(|| legacy_target.and_then(|path| path.split('.').next()));
+        let mut channel_failures = registry.stop_disabled_legacy_channels().await;
+        channel_failures.extend(
+            registry
+                .reconcile_webhook_activation_changes(result.webhook_activation_changes.clone())
+                .await,
+        );
+        (
+            registry.refresh_feishu_providers(target).await,
+            channel_failures,
+        )
     } else {
         (Vec::new(), Vec::new())
     };

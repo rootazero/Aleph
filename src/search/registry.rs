@@ -191,9 +191,13 @@ impl SearchRegistry {
         if let Some(registry) = configured {
             return Arc::clone(registry);
         }
+        Arc::new(Self::unconfigured(api_key))
+    }
+
+    pub fn unconfigured(api_key: Option<&str>) -> Self {
         api_key
             .and_then(Self::from_tavily_key)
-            .map_or_else(|| Arc::new(Self::new(UNCONFIGURED_DEFAULT)), Arc::new)
+            .unwrap_or_else(|| Self::new(UNCONFIGURED_DEFAULT))
     }
 
     /// Build a `SearchRegistry` from `[search]` TOML configuration.
@@ -614,7 +618,7 @@ impl SearchRegistry {
 
         let outcomes = futures::future::join_all(named.iter().map(|(name, p)| async move {
             let result = tokio::time::timeout(
-                std::time::Duration::from_secs(options.validated_timeout().min(60)),
+                std::time::Duration::from_secs(options.validated_timeout()),
                 p.search(query, options),
             )
             .await
@@ -821,6 +825,10 @@ impl SearchRegistry {
         self.fallback_providers = providers;
     }
 
+    pub(super) fn provider_names(&self) -> impl Iterator<Item = &str> {
+        self.providers.keys().map(String::as_str)
+    }
+
     /// Get a provider by name
     #[must_use]
     pub fn get_provider(&self, name: &str) -> Option<&Arc<dyn SearchProvider>> {
@@ -888,7 +896,7 @@ impl SearchRegistry {
                 continue;
             }
             match tokio::time::timeout(
-                std::time::Duration::from_secs(options.validated_timeout().min(60)),
+                std::time::Duration::from_secs(options.validated_timeout()),
                 provider.search(query, options),
             )
             .await
@@ -964,7 +972,7 @@ impl SearchRegistry {
                 "no provider returned results; attempting WebFetch SERP fallback"
             );
             match tokio::time::timeout(
-                std::time::Duration::from_secs(options.validated_timeout().min(60)),
+                std::time::Duration::from_secs(options.validated_timeout()),
                 fallback.search(query, options),
             )
             .await
@@ -1342,6 +1350,22 @@ mod tests {
         let registry = SearchRegistry::new("tavily".to_string());
         assert_eq!(registry.default_provider, "tavily");
         assert!(registry.providers.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn configured_timeout_applies_to_default_and_named_provider() {
+        let mut registry = SearchRegistry::new("slow".to_string());
+        let mut provider = MockProvider::new("slow", false, 1);
+        provider.delay = Some(std::time::Duration::from_secs(61));
+        registry.add_provider("slow".to_string(), Arc::new(provider));
+
+        let options = SearchOptions::default_with_timeout(65);
+        let default = registry.search("example", &options).await.unwrap();
+        let mut options = options;
+        options.providers.push("slow".to_string());
+        let named = registry.search("example", &options).await.unwrap();
+        assert_eq!(default.results, named.results);
+        assert_eq!(default.results.len(), 1);
     }
 
     #[tokio::test]

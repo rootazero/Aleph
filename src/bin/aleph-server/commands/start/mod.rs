@@ -3620,6 +3620,7 @@ async fn start_server_body(
     config_patcher.bind_capability_settings_channels(&channel_registry);
     projection_host
         .mount_channels(channel_registry.clone())
+        .await
         .map_err(alephcore::AlephError::other)?;
 
     // ── HITL channel-backed approval & clarification wiring ─────────────

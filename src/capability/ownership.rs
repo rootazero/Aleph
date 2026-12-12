@@ -714,6 +714,18 @@ impl OwnershipTree {
         (binding.generation == generation).then(commit)
     }
 
+    /// Admit work against this exact binding incarnation. A scope restamp may
+    /// issue fresh admissions; retiring this binding always closes admission.
+    pub(crate) fn with_active_registration<R>(
+        &self,
+        token: &RegistrationToken,
+        commit: impl FnOnce() -> R,
+    ) -> Option<R> {
+        let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        Self::source_binding(&inner, token)?;
+        Some(commit())
+    }
+
     /// Revoke a source-owned registration without revoking a replacement binding.
     pub(crate) fn revoke_registration(&self, token: &RegistrationToken) -> BoundRevoke {
         let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
