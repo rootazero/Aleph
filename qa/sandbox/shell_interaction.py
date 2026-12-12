@@ -358,6 +358,37 @@ def baseline(args):
     return 0 if evidence["status"] == "complete" else 1
 
 
+def gateway(args):
+    from gateway_shell_interaction import GatewayProbeError, capture_gateway
+
+    args.out.mkdir(parents=True, exist_ok=True)
+    receipt = args.out / "gateway.json"
+    if receipt.exists():
+        raise FileExistsError(receipt)
+    evidence = {"schema_version": 1, "status": "failed", "build": {},
+                "invocation": ["python3", "qa/sandbox/shell_interaction.py", "gateway", "--binary",
+                               str(args.binary), "--out", str(args.out)]}
+    phase = "build_artifacts"
+    try:
+        server = args.binary.resolve(strict=True)
+        provider = installed_provider(server)
+        evidence["build"] = {"server_sha256": sha256(server), "sandbox_provider_sha256": sha256(provider),
+                             "sandbox_manifest_sha256": sha256(provider.parent / "manifest.json")}
+        phase = "gateway_run"
+        with tempfile.TemporaryDirectory(prefix="aleph-shell-gateway-") as directory:
+            asyncio.run(capture_gateway(server, Path(directory).resolve(), evidence))
+        evidence["status"] = "complete"
+    except GatewayProbeError as error:
+        evidence["failure"] = str(error)
+    except Exception as error:
+        evidence["failure"] = f"{phase}:{type(error).__name__}"
+    write_evidence(receipt, evidence)
+    if evidence["status"] != "complete":
+        print(f"Gateway probe failed: {evidence['failure']}")
+    print(receipt)
+    return 0 if evidence["status"] == "complete" else 1
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(dest="mode", required=True)
@@ -368,13 +399,17 @@ def main():
     command.add_argument("--warmups", type=int, default=5, help="discarded warmup trials per workload")
     command.add_argument("--streaming", action="store_true",
                          help="measure live output with PII filtering off only in this isolated synthetic fixture")
+    gateway_command = modes.add_parser("gateway", help="check the fixed Git interaction through live chat")
+    gateway_command.add_argument("--binary", type=Path, required=True,
+                                 help="aleph-server with installed Sandbox provider")
+    gateway_command.add_argument("--out", type=Path, required=True, help="directory for gateway.json")
     args = parser.parse_args()
-    if args.count < 1 or args.warmups < 0:
+    if args.mode == "baseline" and (args.count < 1 or args.warmups < 0):
         command.error("--count must be positive and --warmups must be nonnegative")
     try:
-        return baseline(args)
+        return gateway(args) if args.mode == "gateway" else baseline(args)
     except OSError as error:
-        command.exit(1, f"Could not write baseline evidence ({type(error).__name__})\n")
+        parser.exit(1, f"Could not write {args.mode} evidence ({type(error).__name__})\n")
 
 
 if __name__ == "__main__":
