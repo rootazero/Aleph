@@ -97,6 +97,15 @@ pub(crate) struct NativeApprovalCard {
     status: &'static str,
 }
 
+impl std::fmt::Debug for NativeApprovalCard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NativeApprovalCard")
+            .field("operation", &self.operation)
+            .field("status", &self.status)
+            .finish_non_exhaustive()
+    }
+}
+
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum NativeControl {
