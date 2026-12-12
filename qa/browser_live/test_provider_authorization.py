@@ -108,14 +108,68 @@ class TargetTest(unittest.TestCase):
                 require_missing_tab(ok, body, "T1")
 
 
+class ProbeTest(unittest.TestCase):
+    def test_only_an_exact_browser_refusal_counts(self):
+        from evaluate_probe import missing_target
+        error = {"kind": "browser", "browser_class": "selector_miss", "detail": "Tab not found: gone"}
+        reply = {"type": "failed", "disposition": "completed", "error": error}
+        self.assertTrue(missing_target(reply, "gone"))
+        self.assertFalse(missing_target(reply, "go"))
+        for change in [{"type": "executed"}, {"disposition": "outcome_unknown"},
+                       {"error": {**error, "kind": "transport"}}, {"error": {**error, "browser_class": "stale_ref"}}]:
+            self.assertFalse(missing_target({**reply, **change}, "gone"))
+
+
+class RevokeTest(unittest.IsolatedAsyncioTestCase):
+    async def test_attach_waits_for_provider_release_even_if_gateway_already_acknowledged(self):
+        from provider_authorization import after_releases
+        from unittest.mock import AsyncMock
+        human = AsyncMock()
+        controls = asyncio.Queue()
+        async def message(kind, matches):
+            while True:
+                value = await controls.get()
+                if matches(value):
+                    return value
+        human.message.side_effect = message
+        human.attach.return_value = ({}, {"control_epoch": 7})
+        waiting = asyncio.create_task(after_releases(human, 4, 3))
+        controls.put_nowait({"state": {"control_epoch": 6}})
+        await asyncio.sleep(0)
+        human.attach.assert_not_called()
+        controls.put_nowait({"state": {"control_epoch": 7}})
+        self.assertEqual((await waiting)["control_epoch"], 7)
+        human.attach.assert_awaited_once()
+
+
+class NavigationTest(unittest.TestCase):
+    def test_early_disconnect_or_unrelated_boundary_fails(self):
+        from provider_authorization import check_transition
+        old = {**RESOURCE, "revision": 2}
+        pending = {**old, "revision": 3, "redaction": "pending"}
+        check_transition(old, pending, 10, 11, 12)
+        for boundary, start, demotion, end in [
+            (pending, 10, 12, 11), (pending, 10, 11, 9), (pending, 10, 9, 11),
+            ({**pending, "resource_id": "another"}, 10, 11, 12),
+            ({**pending, "binding": {}}, 10, 11, 12),
+            ({**pending, "revision": 2}, 10, 11, 12),
+            ({**pending, "redaction": "safe"}, 10, 11, 12),
+        ]:
+            with self.assertRaises(CheckError):
+                check_transition(old, boundary, start, demotion, end)
+
+
 class EpochTest(unittest.TestCase):
     def test_attachment_requires_a_matching_operation_receipt(self):
-        old = {"resource_id": "old", "binding": {"viewer": {"target": {"target_id": "tab"}}}}
+        old = {"revision": 1, "resource_id": "old", "binding": {"viewer": {"target": {"target_id": "tab"}}}}
+        interval = ({**old, "revision": 2, "redaction": "pending"}, 10, 12)
         new = {**old, "resource_id": "new"}
         receipt = {"event": "receipt", "target": "tab", "generation": 1, "epoch": 1}
         attach = {**receipt, "event": "attach", "resource": "old"}
-        records = [receipt, *([attach] * 5), {**receipt, "epoch": 2},
-                   {**attach, "resource": "new", "epoch": 2}, {"event": "destroyed", "target": "tab"}]
+        records = [receipt, *({**attach, "id": i} for i in range(1, 6)), {**receipt, "epoch": 2},
+                   {**attach, "id": 5, "event": "boundary", "at_us": 11},
+                   {**attach, "id": 6, "resource": "new", "epoch": 2},
+                   {**receipt, "epoch": 2, "event": "destroyed"}]
         with tempfile.TemporaryDirectory() as tmp:
             log = Path(tmp) / "gateway.log"
 
@@ -124,11 +178,20 @@ class EpochTest(unittest.TestCase):
 
             write(records)
             with patch("provider_authorization.evidence") as evidence:
-                correlate_epochs(log, old, new, 1, True)
-                self.assertEqual([call.kwargs["document_epoch"] for call in evidence.call_args_list], [1, 2])
+                correlate_epochs(log, old, new, 1, True, interval)
+                self.assertEqual([call.kwargs["document_epoch"] for call in evidence.call_args_list if "document_epoch" in call.kwargs], [1, 2])
+            for rows in [records[:1] + records[6:] + records[1:6], records[:7] + records[8:],
+                         records[:7] + [{**records[7], "id": 2}] + records[8:],
+                         *[records[:-1] + [{**records[-1], field: 99}] for field in ("generation", "epoch")]]:
+                write(rows)
+                with self.assertRaises(CheckError):
+                    correlate_epochs(log, old, new, 1, True, interval)
+            write([receipt, *([records[1]] * 5), *records[6:]])
+            with self.assertRaises(CheckError):
+                correlate_epochs(log, old, new, 1, True, interval)
             write(records[:6] + records[7:])
             with self.assertRaisesRegex(CheckError, "did not match a prior BrowserReceipt"):
-                correlate_epochs(log, old, new, 1, True)
+                correlate_epochs(log, old, new, 1, True, interval)
 
 
 if __name__ == "__main__":

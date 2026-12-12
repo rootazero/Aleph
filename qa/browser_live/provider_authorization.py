@@ -75,8 +75,10 @@ class Owner(Rpc):
     async def receive(self):
         reply = json.loads(await self.ws.recv())
         params = reply.get("params") or {}
-        if params.get("topic", "").startswith("browser.live."):
-            self.events.append((params["topic"], params.get("data") or {}))
+        topic = params.get("topic", reply.get("method", ""))
+        data = params.get("data", params)
+        if topic.startswith("browser.live.") or topic == "stream.tool_start":
+            self.events.append((time.time_ns() // 1000, topic, data))
         return reply
 
     async def call(self, method, params):
@@ -95,7 +97,7 @@ class Owner(Rpc):
     async def event(self, topic, field, predicate):
         async with asyncio.timeout(WAIT):
             while True:
-                for observed, data in self.events:
+                for _, observed, data in self.events:
                     value = data.get(field)
                     if observed == topic and value and predicate(value):
                         return value
@@ -252,14 +254,21 @@ def stage(root, args):
     require(machine and system, "Provider staging requires macOS or Linux on arm64 or x86_64")
     binary = root / "aleph-server"
     shutil.copy2(args.server, binary)
-    with args.provider.open("rb") as provider:
+    executable = args.provider
+    if args.require_epochs:
+        import shlex
+        executable = root / "probe"
+        command = [sys.executable, Path(__file__).with_name("evaluate_probe.py").resolve(), args.provider.resolve(), root]
+        executable.write_text("#!/bin/sh\nexec " + shlex.join(map(str, command)) + "\n")
+        executable.chmod(0o700)
+    with executable.open("rb") as provider:
         digest = hashlib.file_digest(provider, "sha256").hexdigest()
     work = root / "stage"
     work.mkdir()
     command = '''source "$1"
 stage_provider "$2" "$3" "$4" "$5" "dev-$7" "$6" "$7" browser development
 select_provider "$2" "$3" browser'''
-    result = subprocess.run(["bash", "-ec", command, "stage-browser", installer, root, work, args.provider,
+    result = subprocess.run(["bash", "-ec", command, "stage-browser", installer, root, work, executable,
                              f"{system}-{machine}", version, digest], capture_output=True)
     require(result.returncode == 0, f"Browser Provider staging failed (exit {result.returncode})")
     return binary
@@ -447,7 +456,7 @@ class Viewer:
         except Exception as error:
             self.failure = error
         finally:
-            self.closed_at = time.monotonic()
+            self.closed_at = time.time_ns() // 1000
             self.controls.put_nowait(None)
             async with self.condition:
                 self.condition.notify_all()
@@ -615,6 +624,16 @@ def human_has_control(body):
     return "human has control of browser target" in json.dumps(body).lower()
 
 
+async def after_releases(human, initial, count):
+    # Gateway grant revocation precedes asynchronous Provider lease release.
+    # Wait for the Provider state event before reading back the first Attach.
+    expected = initial + count
+    await human.message("state", lambda message: message["state"]["control_epoch"] >= expected)
+    _, state = await human.attach()
+    require(state["control_epoch"] == expected, "Attach missed the committed Provider revocations")
+    return state
+
+
 async def matrix(owner, origin, resource, root):
     async with viewer(owner, origin, resource, PERMISSIONS[0], "old") as (source, frames_cred):
         async with viewer(owner, origin, resource, PERMISSIONS[1], "old") as (human, human_cred):
@@ -628,6 +647,8 @@ async def matrix(owner, origin, resource, root):
                         require(credentials.grant_id not in ids, "grant ids were reused")
                         ids.add(credentials.grant_id)
                     before = await control.attach()
+                    if control is human:
+                        initial = before[1]["control_epoch"]
                     start = time.monotonic()
                     await source.changing_frames(start)
                     after = await control.attach()
@@ -647,11 +668,7 @@ async def matrix(owner, origin, resource, root):
             await old_credentials_denied(origin, frames_cred)
             evidence("revoke", acknowledged=True, stream_ended=True, credentials_denied=True)
 
-            await human.ws.send(json.dumps({"type": "attach", "request": {"last_frame_seq": None}}))
-            snapshot = (await human.message("snapshot"))["snapshot"]
-            state = (await human.message("state"))["state"]
-            require(snapshot["resource"] == resource and state["resource_id"] == resource["resource_id"]
-                    and state["binding"] == resource["binding"]["viewer"], "HumanInput Attach bound another target")
+            state = await after_releases(human, initial, len(ids) - 1)
             require(state["controller"]["controller_type"] == "agent", "viewer did not start under Agent control")
             async def take_control(epoch, seq):
                 await human.ws.send(json.dumps({"type": "take", "request": {
@@ -664,16 +681,11 @@ async def matrix(owner, origin, resource, root):
 
             epoch = state["control_epoch"]
             take = await take_control(epoch, 1)
-            if not take["accepted"] and take["reason"] == "stale_control" and take["control_epoch"] > epoch:
-                evidence("take_epoch_resync", attach_epoch=epoch, provider_epoch=take["control_epoch"])
-                epoch = take["control_epoch"]
-                take = await take_control(epoch, 2)
             require(take["accepted"] and take["control_epoch"] > epoch,
                     f"HumanInput Take failed (reason={take['reason']}, expected_epoch={epoch}, "
                     f"result_epoch={take['control_epoch']})")
-            taken = (await human.message(
-                "state", lambda message: message["state"]["control_epoch"] == take["control_epoch"],
-            ))["state"]
+            _, taken = await human.attach()
+            require(taken["control_epoch"] == take["control_epoch"], "Attach did not reflect accepted Take")
             require(taken["resource_id"] == state["resource_id"] and taken["binding"] == state["binding"]
                     and taken["controller"]["controller_type"] == "human" and taken["controller"]["viewer_session_id"],
                     "the sole remaining viewer did not become the human controller")
@@ -683,7 +695,8 @@ async def matrix(owner, origin, resource, root):
             require(not ran(ok, refused) and human_has_control(refused),
                     "Agent mutation did not report HumanHasControl")
             require(await mutation_value(root, tab_id) == 0, "refused Agent mutation changed the human-controlled page")
-            evidence("take", control_epoch=taken["control_epoch"], agent_error="HumanHasControl", page_unchanged=True)
+            human.require_live()
+            evidence("take", attach_epoch=epoch, control_epoch=taken["control_epoch"], agent_error="HumanHasControl", page_unchanged=True)
         # The context closes the socket directly, with no Cede command.
         async with asyncio.timeout(WAIT):
             while True:
@@ -697,14 +710,37 @@ async def matrix(owner, origin, resource, root):
         evidence("disconnect_handback", agent_retry=True, mutation=1)
 
 
-async def navigation(owner, origin, old, prompt):
+def check_transition(old, boundary, start, invalidated, end):
+    require(start <= invalidated <= end, "stream ended before the Provider boundary or navigation started too late")
+    check_demotion(old, boundary)
+
+
+def check_demotion(old, boundary):
+    require(boundary["resource_id"] == old["resource_id"] and boundary["binding"] == old["binding"]
+            and boundary["revision"] > old["revision"] and boundary["redaction"] == "pending",
+            "navigation missed the original target's document boundary")
+
+
+async def navigation(owner, origin, old, prompt, root, sibling_id, probe_generation):
     async with viewer(owner, origin, old, ("frames",), "old") as (source, old_cred):
         await source.changing_frames(time.monotonic())
         source.require_live()
-        transition_started = time.monotonic()
         new = await publish(owner, prompt)
         await source.ended()
-        require(source.closed_at >= transition_started, "old viewer stream closed before navigation began")
+        run = new["binding"]["viewer"]["task"]["run_id"]
+        starts = [t for t, topic, data in owner.events if topic == "stream.tool_start"
+                  and data.get("run_id") == run and data.get("tool_name") == "browser_navigate"]
+        boundaries = [(t, data["resource"]) for t, topic, data in owner.events if topic == "browser.live.resource"
+                      and data["resource"]["resource_id"] == old["resource_id"]
+                      and data["resource"]["revision"] > old["revision"]]
+        require(len(starts) == 1 and boundaries, f"navigation observed {len(starts)} tool starts and {len(boundaries)} boundaries")
+        demotion, boundary = boundaries[0]
+        # The two WebSockets can deliver their messages out of order. Only
+        # the Provider can identify when it removed the actual live ticket.
+        require(starts[0] <= min(demotion, source.closed_at), "stream or resource ended before navigation")
+        check_demotion(old, boundary)
+        interval = (boundary, starts[0], source.closed_at)
+        tool_to_close_ms = (source.closed_at - starts[0]) / 1000
         await old_credentials_denied(origin, old_cred)
         require(new["resource_id"] != old["resource_id"] and target(new) == target(old),
                 "navigation did not republish a new resource for the same target")
@@ -718,12 +754,15 @@ async def navigation(owner, origin, old, prompt):
         source.require_live()
         evidence("navigation", old_resource=old["resource_id"], new_resource=new["resource_id"],
                  target=target(new)["target_id"], old_stream_ended=True, old_credentials_denied=True,
+                 demoted_revision=boundary["revision"], tool_to_close_ms=tool_to_close_ms,
                  old_first_sequence=old_first_seq, old_last_sequence=old_last_seq,
                  old_connection_epoch=old_connection, old_stream_epoch=old_stream, old_ws_generation=old_cred.generation,
                  new_first_sequence=source.frames[0].header["seq"], new_last_sequence=source.frames[-1].header["seq"],
                  new_connection_epoch=source.frame_state["connection_epoch"], new_stream_epoch=source.frame_state["stream_epoch"],
                  new_ws_generation=new_cred.generation)
-    return new
+        await destruction(owner, root, new, sibling_id, probe_generation)
+        await source.ended()
+    return new, interval
 
 
 def require_missing_tab(ok, selection, target_id):
@@ -732,7 +771,7 @@ def require_missing_tab(ok, selection, target_id):
             "switch did not explicitly report the destroyed target as missing")
 
 
-async def destruction(owner, root, resource, sibling_id):
+async def destruction(owner, root, resource, sibling_id, probe_generation):
     tab_id = target(resource)["target_id"]
     tabs = (await tool(owner, "browser_tabs", action="list"))["tabs"]
     require({tab_id, sibling_id} <= {tab["id"] for tab in tabs}, "target and sibling were not both present")
@@ -753,13 +792,24 @@ async def destruction(owner, root, resource, sibling_id):
     tabs = (await tool(owner, "browser_tabs", action="list"))["tabs"]
     require([tab["id"] for tab in tabs if tab["active"]] == [sibling_id],
             "browser selection resolved to a different target before mutation")
+    if probe_generation:
+        pending = root / "evaluate-probe.tmp"
+        pending.write_text(json.dumps({"sibling": sibling_id, "destroyed": tab_id, "script": MUTATE}))
+        pending.replace(root / "evaluate-probe.json")
     await tool(owner, "browser_evaluate", script=MUTATE)
+    if probe_generation:
+        result = root / "evaluate-result.json"
+        require(result.exists(), "Provider IPC did not observe the sibling Evaluate")
+        reply = json.loads(result.read_text())
+        require(reply["missing"] and reply["generation"] == probe_generation,
+                f"destroyed-target IPC Evaluate lacked a matching TabNotFound reply ({reply})")
     require(await mutation_value(root, sibling_id) == 1, "sibling mutation was not observed on the intended target")
     evidence("target_destroyed", resource=resource["resource_id"], target=tab_id, sibling=sibling_id,
-             lifecycle=closed["reason"], switch_error="TabNotFound", old_mutation_refused=True, sibling_mutation=1)
+             lifecycle=closed["reason"], switch_error="TabNotFound", ipc_evaluate_error="TabNotFound" if probe_generation else None,
+             sibling_mutation=1)
 
 
-def correlate_epochs(log, old, new, generation, required):
+def correlate_epochs(log, old, new, generation, required, interval):
     records = []
     with log.open(encoding="utf-8", errors="replace") as lines:
         for line in lines:
@@ -773,25 +823,40 @@ def correlate_epochs(log, old, new, generation, required):
     tab_id = target(old)["target_id"]
     receipts = set()
     attachments = {resource["resource_id"]: [] for resource in (old, new)}
-    destroyed_after_attach = False
+    ids = set()
+    lifecycle = []
     for row in records:
         if row["target"] != tab_id:
             continue
         event = row["event"]
-        if event == "destroyed":
-            destroyed_after_attach = bool(attachments[new["resource_id"]])
-            continue
         pair = (row["generation"], row["epoch"])
         if event == "receipt":
             receipts.add(pair)
         elif event == "attach" and row["resource"] in attachments:
             require(pair in receipts and pair[0] == generation and pair[1] > 0,
                     "ViewerAttachment did not match a prior BrowserReceipt and the ready Provider generation")
+            require(type(row.get("id")) is int and row["id"] > 0 and row["id"] not in ids,
+                    "duplicate or missing Provider attachment identity")
+            ids.add(row["id"])
             attachments[row["resource"]].append(pair)
+            lifecycle.append((event, row["resource"], row["id"], pair))
+        elif event in ("boundary", "destroyed"):
+            if event == "boundary":
+                boundary, start, end = interval
+                invalidated = row["at_us"]
+                check_transition(old, boundary, start, invalidated, end)
+            lifecycle.append((event, row.get("resource"), row.get("id"), pair))
 
     old_pairs, new_pairs = (attachments[resource["resource_id"]] for resource in (old, new))
-    require(len(old_pairs) == 5 and len(new_pairs) == 1 and len(set(old_pairs)) == 1 and destroyed_after_attach,
+    require(len(old_pairs) == 5 and len(new_pairs) == 1 and len(set(old_pairs)) == 1 and len(lifecycle) == 8,
             "Provider diagnostics missed attachment or target destruction evidence")
+    require([entry[:2] for entry in lifecycle[:5]] == [("attach", old["resource_id"])] * 5
+            and lifecycle[5] == ("boundary", *lifecycle[4][1:])
+            and lifecycle[6][:2] == ("attach", new["resource_id"])
+            and lifecycle[7][0] == "destroyed" and lifecycle[7][3] == lifecycle[6][3],
+            "Provider missed the live boundary ticket or destroyed a different generation or document")
+    evidence("ticket_invalidation", resource=old["resource_id"],
+             tool_to_boundary_us=invalidated - start, boundary_to_close_us=end - invalidated)
     require(new_pairs[0][1] > old_pairs[0][1], "navigation did not advance the Provider document epoch")
     for resource, pairs in zip((old, new), (old_pairs, new_pairs)):
         evidence("internal_epochs", verified=True, resource=resource["resource_id"], target=tab_id,
@@ -814,7 +879,7 @@ async def run(args):
             turns.update({open_prompt: ("browser_open", {"url": fixture_url + "/old", "engine": "chromium"}),
                           navigate_prompt: ("browser_navigate", {"action": {"goto": {"url": fixture_url + "/new"}}})})
             async with gateway(root, binary, config, env, port) as (owner, origin):
-                await owner.result("events.subscribe", {"topics": ["browser.live.*"], "except": []})
+                await owner.result("events.subscribe", {"topics": ["browser.live.*", "stream.tool_start"], "except": []})
                 sibling = await tool(owner, "browser_open", url=fixture_url + "/sibling", engine="chromium")
                 evidence("fixture_ready", paired_owner=True, sibling_open=True)
                 try:
@@ -832,9 +897,9 @@ async def run(args):
                 evidence("publication", resource=old["resource_id"], target=target(old)["target_id"],
                          provider_generation=status["generation"], revision=old["revision"], redaction=old["redaction"])
                 await matrix(owner, origin, old, root)
-                new = await navigation(owner, origin, old, navigate_prompt)
-                await destruction(owner, root, new, sibling["tab_id"])
-                correlate_epochs(root / "gateway.log", old, new, status["generation"], args.require_epochs)
+                new, interval = await navigation(owner, origin, old, navigate_prompt, root, sibling["tab_id"],
+                                       status["generation"] if args.require_epochs else None)
+                correlate_epochs(root / "gateway.log", old, new, status["generation"], args.require_epochs, interval)
                 require(not fixture_failures, "fixture model or page failed to serve a request")
     evidence("authorization_passed")
 
