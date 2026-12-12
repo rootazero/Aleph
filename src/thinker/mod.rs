@@ -475,6 +475,38 @@ impl MultiProviderRegistry {
         }
     }
 
+    /// A persisted config can revoke several identities together. Retain all
+    /// other leases and select the fallback from the surviving insertion order.
+    pub(crate) fn withdraw_matching(&self, revoked: impl Fn(&str) -> bool) -> Result<()> {
+        let writer = self.source.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(source) = writer.as_ref() else {
+            return Ok(()); // Already closed and withdrawn.
+        };
+        let mut next = self.state.read().unwrap_or_else(|e| e.into_inner()).clone();
+        let removed: Vec<_> = next
+            .providers
+            .keys()
+            .filter(|name| revoked(name))
+            .cloned()
+            .collect();
+        if removed.is_empty() {
+            return Ok(());
+        }
+        for name in &removed {
+            next.remove(name);
+        }
+        self.publish(source, next, || {}).inspect_err(|_| {
+            // The save is authoritative even when a retained lease went stale.
+            for name in removed {
+                source.revoke(&name);
+                self.state
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&name);
+            }
+        })
+    }
+
     pub(crate) fn withdraw(&self, name: &str) {
         if let Some(binding) = self.provider_binding(name) {
             self.revoke(name, binding.revision);

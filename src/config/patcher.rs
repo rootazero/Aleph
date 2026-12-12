@@ -302,6 +302,7 @@ pub struct ConfigPatcher {
     gateway_network: Option<crate::gateway::network_access::GatewayNetworkAccess>,
     a2a_mounted: std::sync::atomic::AtomicBool,
     acp_mounted: std::sync::atomic::AtomicBool,
+    llm_registry: std::sync::OnceLock<std::sync::Weak<crate::thinker::MultiProviderRegistry>>,
     settings_channels: std::sync::OnceLock<std::sync::Weak<crate::gateway::ChannelRegistry>>,
     settings_catalog: std::sync::OnceLock<std::sync::Weak<crate::tool_metadata::ToolCatalog>>,
 }
@@ -327,6 +328,7 @@ impl ConfigPatcher {
             gateway_network: None,
             a2a_mounted: std::sync::atomic::AtomicBool::new(false),
             acp_mounted: std::sync::atomic::AtomicBool::new(false),
+            llm_registry: std::sync::OnceLock::new(),
             settings_channels: std::sync::OnceLock::new(),
             settings_catalog: std::sync::OnceLock::new(),
         }
@@ -489,6 +491,46 @@ impl ConfigPatcher {
         *config = candidate;
         self.record_mtime();
         self.publish_embedding(&config)
+    }
+
+    /// Bind the host's registry without extending the lifetime of its transports.
+    pub fn bind_llm_registry(&self, registry: &Arc<crate::thinker::MultiProviderRegistry>) {
+        let initialized = self.llm_registry.set(Arc::downgrade(registry));
+        debug_assert!(initialized.is_ok(), "LLM registry already bound");
+    }
+
+    /// Only deletion and explicit disable revoke mounted transports. Environment
+    /// providers absent from both configs and saved edits to enabled entries survive.
+    pub(crate) fn withdraw_llm(&self, previous: &Config, current: &Config) -> Result<()> {
+        if let Some(registry) = self.llm_registry.get().and_then(std::sync::Weak::upgrade) {
+            registry.withdraw_matching(|name| match current.providers.get(name) {
+                Some(provider) => !provider.enabled,
+                None => previous.providers.contains_key(name),
+            })?;
+        }
+        Ok(())
+    }
+
+    fn prepare_generation(&self, config: &Config) -> Result<impl FnOnce() -> Result<()> + '_> {
+        let prepared = self
+            .vault
+            .as_ref()
+            .and_then(|vault| {
+                vault
+                    .generation
+                    .get()
+                    .map(|source| source.preview(config, vault))
+            })
+            .transpose()
+            .map_err(|_| AlephError::invalid_config("Generation provider preparation failed"))?;
+        Ok(move || {
+            if let Some(commit) = prepared {
+                commit().map_err(|_| {
+                    AlephError::config("Generation settings committed but publication failed")
+                })?;
+            }
+            Ok(())
+        })
     }
 
     pub(crate) fn publish_generation(&self, config: &Config) -> Result<()> {
@@ -856,6 +898,9 @@ impl ConfigPatcher {
 
         // 9. If dry_run, return early with diff
         if request.dry_run {
+            if matches!(top_section.as_str(), "generation" | "voice") && !diff.is_empty() {
+                drop(self.prepare_generation(&candidate)?);
+            }
             let health_check = request.health_check.then_some(HealthCheckResult::Skipped);
             return Ok(early_patch_result(
                 top_section,
@@ -1171,6 +1216,9 @@ impl ConfigPatcher {
             self.prepare_browser_intent(&final_config)?
         };
         let mcp = self.prepare_mcp_policy(&config, &final_config).await?;
+        let generation = matches!(top_section, "generation" | "voice")
+            .then(|| self.prepare_generation(&final_config))
+            .transpose()?;
         self.check_conflict().await?;
         // Commit to disk first; only swap in-memory on success. If the
         // save fails, restore the previous live config so the in-memory
@@ -1216,8 +1264,11 @@ impl ConfigPatcher {
         let sandbox = sandbox_selection_changed(&previous.sandbox, &config.sandbox)
             .then(|| submit_sandbox_live(&config.sandbox, self.sandbox_owner.as_ref()));
         self.record_mtime();
-        if matches!(top_section, "generation" | "voice") {
-            self.publish_generation(&config)?;
+        if top_section == "providers" {
+            self.withdraw_llm(&previous, &config)?;
+        }
+        if let Some(commit) = generation {
+            commit()?;
         }
         if top_section == "memory" {
             self.publish_embedding(&config)?;
@@ -1621,6 +1672,7 @@ impl ConfigPatcher {
             let mcp_changed =
                 config.effective_mcp_provider_policy() != restored.effective_mcp_provider_policy();
             let mcp = self.prepare_mcp_policy(&config, &restored).await?;
+            let generation = self.prepare_generation(&restored)?;
             self.check_conflict().await?;
             let previous = config.clone();
             *config = restored;
@@ -1629,7 +1681,10 @@ impl ConfigPatcher {
                 return Err(e);
             }
             config.inherit_feishu_intent(&previous);
-            if let Err(error) = self.publish_generation(&config) {
+            if let Err(error) = self.withdraw_llm(&previous, &config) {
+                warnings.push(error.to_string());
+            }
+            if let Err(error) = generation() {
                 warnings.push(error.to_string());
             }
             if let Err(error) = self.publish_embedding(&config) {
@@ -2282,6 +2337,152 @@ mod tests {
         let patcher = ConfigPatcher::new(config, config_path.clone(), backup);
 
         (patcher, config_path, backup_dir)
+    }
+
+    fn provider_patch(path: &str, patch: serde_json::Value) -> PatchRequest {
+        PatchRequest {
+            path: path.into(),
+            patch,
+            health_check: false,
+            dry_run: false,
+        }
+    }
+
+    async fn reject_provider_save(patcher: &ConfigPatcher, request: PatchRequest) {
+        // Make the incremental save fail after candidate validation and preparation.
+        let path = patcher.config_path();
+        let original = std::fs::read(path).unwrap();
+        std::fs::write(path, "[broken").unwrap();
+        patcher.record_mtime();
+        let error = patcher.apply(request).await.unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("Failed to parse existing config"),
+            "{error}"
+        );
+        std::fs::write(path, original).unwrap();
+        patcher.record_mtime();
+    }
+
+    #[tokio::test]
+    async fn provider_patch_withdraws_disabled_default_and_deleted_peer_only_after_save() {
+        use crate::providers::{adapter::RequestPayload, DefaultProviderHandle, MockProvider};
+        use crate::thinker::MultiProviderRegistry;
+
+        let tmp = TempDir::new().unwrap();
+        let (patcher, path, _) = setup_patcher(&tmp);
+        let mock = |name: &str| Arc::new(MockProvider::new("ok").with_name(name));
+        let registry = Arc::new(MultiProviderRegistry::new("alpha".into(), mock("alpha")));
+        registry.register("beta".into(), mock("beta"));
+        registry.register("gamma".into(), mock("gamma"));
+        patcher.bind_llm_registry(&registry);
+        {
+            let mut config = patcher.config.write().await;
+            config.general.default_provider = Some("alpha".into());
+            for name in ["alpha", "beta", "gamma"] {
+                config.providers.insert(
+                    name.into(),
+                    crate::config::ProviderConfig::test_config("model"),
+                );
+            }
+            config.save_to_file(&path).unwrap();
+        }
+        patcher.record_mtime();
+        let alpha = registry.current();
+        let beta = registry.provider_by_name("beta").unwrap();
+        let gamma = registry.provider_by_name("gamma").unwrap();
+        let invalid = json!({"alpha": {"enabled": false}, "gamma": {"timeout_seconds": 0}});
+        assert!(patcher
+            .apply(provider_patch("providers", invalid))
+            .await
+            .is_err());
+        assert!(alpha.process(RequestPayload::new(&[])).await.is_ok());
+        let changes =
+            json!({"alpha": {"enabled": false}, "beta": null, "gamma": {"timeout_seconds": 90}});
+        reject_provider_save(&patcher, provider_patch("providers", changes.clone())).await;
+        assert!(patcher.config.read().await.providers["alpha"].enabled);
+        assert!(alpha.process(RequestPayload::new(&[])).await.is_ok());
+        assert!(beta.process(RequestPayload::new(&[])).await.is_ok());
+        patcher
+            .apply(provider_patch("providers", changes))
+            .await
+            .unwrap();
+        let saved = Config::load_from_file(&path).unwrap();
+        assert!(!saved.providers["alpha"].enabled);
+        assert!(!saved.providers.contains_key("beta"));
+        assert_eq!(saved.providers["gamma"].timeout_seconds, 90);
+        assert!(alpha.process(RequestPayload::new(&[])).await.is_err());
+        assert!(beta.process(RequestPayload::new(&[])).await.is_err());
+        assert!(Arc::ptr_eq(&gamma, &registry.current()));
+        assert!(gamma.process(RequestPayload::new(&[])).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn generation_patch_rejects_bad_replacement_before_any_removal_or_save() {
+        use crate::capability::{ownership::OwnershipTree, zahir_facade::ZahirFacade};
+        use crate::config::types::generation::GenerationProviderConfig;
+        use crate::gateway::security::{SecurityStore, SharedTokenManager};
+        use crate::generation::GenerationProviderRegistry;
+
+        let tmp = TempDir::new().unwrap();
+        let (patcher, path, _) = setup_patcher(&tmp);
+        let vault = Arc::new(SharedTokenManager::new(
+            Arc::new(SecurityStore::in_memory().unwrap()),
+            tmp.path().join("test.vault"),
+        ));
+        vault.generate_token().unwrap();
+        let patcher = patcher.with_vault(vault.clone());
+        let registry = {
+            let mut config = patcher.config.write().await;
+            for name in ["alpha", "beta"] {
+                vault
+                    .store_secret(&format!("gen:{name}"), "fixture")
+                    .unwrap();
+                config
+                    .generation
+                    .image_providers
+                    .insert(name.into(), GenerationProviderConfig::new("openai"));
+            }
+            config.save_to_file(&path).unwrap();
+            GenerationProviderRegistry::mount(
+                &patcher.config,
+                &config.generation,
+                &vault,
+                ZahirFacade::new(Default::default(), Arc::new(OwnershipTree::new())),
+            )
+            .unwrap()
+        };
+        patcher.record_mtime();
+        let disk = std::fs::read(&path).unwrap();
+        let get = |name: &str| registry.read().unwrap().get(name);
+        let alpha = get("alpha").unwrap();
+        let beta = get("beta").unwrap();
+        let section = "generation.image_providers";
+        for removal in [json!({"enabled": false}), json!(null)] {
+            let invalid = json!({"alpha": removal, "beta": {"provider_type": "openai_compat"}});
+            let error = patcher
+                .apply(provider_patch(section, invalid))
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("Generation"), "{error}");
+            assert_eq!(std::fs::read(&path).unwrap(), disk);
+            let config = patcher.config.read().await;
+            assert!(config.generation.image_providers["alpha"].enabled);
+            assert_eq!(
+                config.generation.image_providers["beta"].provider_type,
+                "openai"
+            );
+            assert!(Arc::ptr_eq(&alpha, &get("alpha").unwrap()));
+            assert!(Arc::ptr_eq(&beta, &get("beta").unwrap()));
+        }
+        let remove = || provider_patch(section, json!({"alpha": null}));
+        reject_provider_save(&patcher, remove()).await;
+        assert!(Arc::ptr_eq(&alpha, &get("alpha").unwrap()));
+        assert!(Arc::ptr_eq(&beta, &get("beta").unwrap()));
+        patcher.apply(remove()).await.unwrap();
+        assert!(get("alpha").is_none());
+        assert!(Arc::ptr_eq(&beta, &get("beta").unwrap()));
     }
 
     /// The hot-apply must happen inside the patcher, so every write surface

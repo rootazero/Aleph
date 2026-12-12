@@ -273,6 +273,18 @@ impl GenerationBinding {
         Ok(config.write_owned().await)
     }
 
+    /// Keep the service registry alive across the caller's save. The returned
+    /// commit rechecks the original registry revision and vault inputs.
+    pub(crate) fn preview<'a>(
+        &self,
+        config: &crate::Config,
+        vault: &'a SharedTokenManager,
+    ) -> Result<impl FnOnce() -> Result<(), String> + 'a, String> {
+        let registry = self.registry.upgrade().ok_or("Generation source closed")?;
+        let update = GenerationProviderRegistry::preview(&registry, &config.generation, vault)?;
+        Ok(move || update.commit(&registry, vault))
+    }
+
     pub(crate) fn reconcile(
         &self,
         config: &crate::Config,
