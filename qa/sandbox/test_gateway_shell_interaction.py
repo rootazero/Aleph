@@ -37,6 +37,18 @@ class GatewayGitFixtureTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(GatewayProbeError, f"^turn_{stage}_timeout$"):
                 await probe.turn(rpc, model)
 
+    async def test_result_timeout_distinguishes_discovery_from_missing_tool_result(self):
+        import asyncio
+        for sent, expected in [(False, 'model'), (True, 'tool_result')]:
+            model = GitDialogueModel()
+            async def receipt(*args):
+                model.sent = sent
+                return {'run_id': 'r', 'session_key': 's'}
+            with patch.object(probe, 'TURN_TIMEOUT', 0.01), self.assertRaisesRegex(
+                GatewayProbeError, f'^turn_{expected}_timeout$'
+            ):
+                await probe.turn(SimpleNamespace(result=receipt), model, START)
+
     async def test_only_public_refusal_categories_are_reported(self):
         with self.assertRaisesRegex(GatewayProbeError, "^close_tool_error_stale$"):
             tool_value(refusal("Protected Shell action refused (Stale)"), "close")

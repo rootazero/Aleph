@@ -151,6 +151,8 @@ async def turn(rpc, model, arguments=None, *, session=None, approval=None):
                     return sent["session_key"], result
                 await asyncio.sleep(0.05)
     except TimeoutError:
+        if stage == "result":
+            stage = "tool_result" if model.sent else "model"
         raise GatewayProbeError(f"turn_{stage}_timeout") from None
 
 def tool_value(block, phase):
@@ -408,10 +410,13 @@ async def exercise_gateway(server, work, config, port, env, model, objects, evid
             _, foreign = await turn(panel, model, answer(process_id, prompt, objects["blob"]), session=other_session)
             check_refusal(foreign, "other_session", "no eligible route", "Protected Shell action refused (Stale)")
             evidence["other_session_input_refused"] = True
+            evidence["phase"] = "superseded_prompt"
             _, stale = await turn(panel, model, answer(process_id, first_prompt, objects["commit"]), session=session)
             check_refusal(stale, "superseded_prompt", "Protected Shell action refused (NotWritable)")
+            evidence["phase"] = "invalid_line"
             _, invalid = await turn(panel, model, answer(process_id, prompt, CANARY), session=session)
             check_refusal(invalid, "invalid_line", "Protected Shell action refused (NotWritable)", "invalid protected Bash request")
+            evidence["phase"] = "current_prompt"
             _, reply = await turn(panel, model, answer(process_id, prompt, objects["tree"]), session=session)
             prompt = check_prompt(tool_value(reply, "current_prompt"), process_id, "tree", seen)
             evidence["superseded_prompt_and_invalid_line_refused"] = True
