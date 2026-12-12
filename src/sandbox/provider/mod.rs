@@ -1483,6 +1483,10 @@ mod tests {
         let requester = OperatorApprovalRequester::for_config_tier(manager.clone(), bus);
         let card = ApprovalAction::for_shell_effect("Test fixed Git".into());
         let cancel = CancellationToken::new();
+        let current = provider.connection().unwrap();
+        let publication = launch.approval_guard().unwrap();
+        assert!(current.publication_holds_jobs());
+        drop(publication);
         launch.check_admission().unwrap();
         // Registration happens on the first poll, after the earlier check.
         let request = requester.request_operator_once_guarded(

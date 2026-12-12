@@ -90,8 +90,19 @@ impl GitLaunch {
         self.approval_guard().map(drop)
     }
 
-    pub(crate) fn approval_guard(&self) -> Result<impl Drop + '_, SandboxError> {
-        let owner = self.provider.owner.state();
+    pub(crate) fn approval_guard(&self) -> Result<impl Sized + '_, SandboxError> {
+        // Same lock order as start and send. Do not wait on a transport callback.
+        let jobs = self
+            .connection
+            .jobs
+            .try_lock()
+            .map_err(|_| execution_error("Git provider busy"))?;
+        let owner = self
+            .provider
+            .owner
+            .state
+            .try_lock()
+            .map_err(|_| execution_error("Git provider busy"))?;
         let current = self.provider.admitted_connection(&owner)?;
         if !Arc::ptr_eq(&current, &self.connection) || current.closed.is_cancelled() {
             return Err(execution_error("fixed Git provider retired"));
@@ -99,7 +110,7 @@ impl GitLaunch {
         if Instant::now() >= self.deadline {
             return Err(execution_error("fixed Git approval expired"));
         }
-        Ok(owner)
+        Ok((owner, jobs))
     }
 
     pub(crate) fn start(
