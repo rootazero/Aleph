@@ -11330,6 +11330,61 @@ test("Chat Design mode aliases persist and reset without sending a model turn", 
   expect(rpcParams(app, "sessions.patch")).toHaveLength(2);
 });
 
+test("Chat keeps Auto selected across routing, completion and reset", async () => {
+  const ids = ["auto", "work", "code", "chat"];
+  let mode: string | null = "work";
+  let active: string | null = null;
+  let route = { run_id: "prior", mode: "code", reason: "model" };
+  const messages = [{ role: "assistant", content: "Earlier answer", run_id: "prior" }];
+  const { handlers } = chatGateway({
+    "commands.list": () => ({ commands: coreModeCommands(...ids) }),
+    "config.get_tool_permissions": () => ({ mode: "auto", modes: ids.map(id => ({ id })) }),
+    "chat.history": () => ({ session_key: "s-1", active_run: active, session: { mode, mode_route: route }, messages }),
+    "sessions.patch": (params) => {
+      mode = (params as { metadata: { session_mode: string | null } }).metadata.session_mode;
+      return { session_key: "s-1", updated: true };
+    },
+    "chat.send": () => {
+      active = "r-1";
+      messages.push({ role: "user", content: "Continue", run_id: active });
+      return { run_id: active, session_key: "s-1", streaming: true };
+    },
+  });
+  const app = await openChat(handlers);
+  await app.waitFor("Mode · Work");
+  expect(app.shows("Last turn Code")).toBe(false);
+  await app.type("label:Message", "/auto");
+  await app.submit("label:Message");
+  await app.waitFor("Mode · Auto");
+  await app.waitFor("Last turn Code");
+  await app.type("label:Message", "Continue");
+  await app.submit("label:Message");
+  await app.waitFor("label:Stop");
+  expect(rpcParams(app, "chat.send")[0].mode).toBe(undefined);
+  expect(app.shows("Last turn Code")).toBe(false);
+  expect(app.shows("This turn Code")).toBe(false);
+  route = { run_id: "r-1", mode: "chat", reason: "timeout" };
+  await app.host.send("aleph.event", { topic: "stream.session_updated",
+    data: { type: "session_updated", session_key: "s-1", origin_run_id: "r-1" } });
+  await app.waitFor("This turn Chat · Routing timed out");
+  messages.push({ role: "assistant", content: "Done", run_id: "r-1" });
+  active = null;
+  await app.host.send("aleph.event", { topic: "stream.run_complete", data: { type: "run_complete", run_id: "r-1" } });
+  await app.waitFor("Last turn Chat · Routing timed out");
+  await app.waitFor("Done");
+  await app.type("label:Message", "/mode default");
+  await app.submit("label:Message");
+  await app.waitUntil(() => app.value("label:Message") === "");
+  await app.waitFor("Mode · Auto");
+  await app.waitFor("Last turn Chat · Routing timed out");
+  expect(rpcParams(app, "sessions.patch")).toEqual([
+    { session_key: "s-1", metadata: { session_mode: "auto" } },
+    { session_key: "s-1", metadata: { session_mode: null } },
+  ]);
+  await app.press("label:Start new conversation");
+  expect(app.shows("Last turn Chat · Routing timed out")).toBe(false);
+});
+
 function designSelectionFixture() {
   const tuple = { connection_epoch: 4, stream_epoch: 8, seq: 12 };
   const header = new TextEncoder().encode(JSON.stringify({
@@ -11548,12 +11603,13 @@ test("Chat Design captures stay in the originating draft and send through image 
   expect(sent.attachments).toEqual([{ name: "design-element-2.jpg", mime_type: "image/jpeg", data: screenshot }]);
 });
 
-for (const hasScreenshot of [true, false]) {
-  test(`Chat Design sends ${hasScreenshot ? "an image selection" : "confirmed element details"} without a comment`, async () => {
+for (const [initialMode, hasScreenshot] of [["design", true], ["design", false], ["auto", false]] as const) {
+  test(`Chat Design sends ${hasScreenshot ? "an image selection" : "confirmed element details"} without a comment (${initialMode})`, async () => {
     const { encoded, capture, screenshot } = designSelectionFixture();
+    let mode: string = initialMode;
     const { handlers } = chatGateway({
-      "chat.history": () => ({ session_key: "s-1", messages: [{ role: "assistant", content: "Earlier answer" }],
-        session: { mode: "design" } }),
+      "chat.history": () => ({ session_key: "s-1", messages: [{ role: "assistant", content: "Earlier answer", run_id: "r-1" }],
+        session: { mode, mode_route: { run_id: "r-1", mode: "design", reason: "model" } } }),
       "browser.design_preview": (params) => {
         const { operation } = params as { operation: { action: string } };
         switch (operation.action) {
@@ -11570,10 +11626,28 @@ for (const hasScreenshot of [true, false]) {
     const app = await openChat({ ...handlers, "aleph.connection": () => ({ ...CONNECTED, native_browser_workspace: true }) },
       { clock: {}, reducedMotion: true });
     await app.setViewport(1320, 844);
+    if (mode === "auto") await app.waitFor("Last turn Design");
+    expect(rpcParams(app, "browser.design_preview")).toHaveLength(0);
     await app.press("Prototype preview");
     await app.waitFor("Open preview 1");
     await app.press("Open preview 1");
     await app.waitFor("id:design-preview-frame");
+    if (mode === "auto") {
+      const changeMode = async (next: string) => {
+        mode = next;
+        await app.host.send("aleph.event", { topic: "stream.session_updated",
+          data: { type: "session_updated", session_key: "s-1", origin_run_id: "r-1" } });
+      };
+      await app.press("id:design-preview-frame");
+      await app.waitFor("Keep element details");
+      await changeMode("design");
+      await app.waitFor("Mode · Design");
+      await changeMode("auto");
+      await app.waitFor("Last turn Design");
+      await app.press("Keep element details");
+      await app.waitFor("The draft changed or is full. Select the element again.");
+      expect(app.shows(capture.locator)).toBe(false);
+    }
     const pick = async () => {
       await app.press("id:design-preview-frame");
       if (!hasScreenshot) {
