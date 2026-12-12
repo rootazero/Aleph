@@ -1079,7 +1079,9 @@ fn the_rescue_strips_the_command_and_the_run_directory_has_one_derivation() {
         .map(|(launch, _)| launch)
         .expect("native loop batch launch precedes the ordinary run entry");
     assert_eq!(
-        native_item.matches("super::run_workspace(request, ").count(),
+        native_item
+            .matches("super::run_workspace(request, ")
+            .count(),
         1,
         "an unattended batch item must resolve the original request's workspace centrally"
     );
@@ -1154,7 +1156,7 @@ async fn run_loop_with_prompt_hook(hook: Option<&str>, metadata: &[(&str, &str)]
             Some(Arc::clone(&f.manager)),
             executor,
             "cmd-hooks".to_string(),
-            Arc::new(std::sync::Mutex::new(None)),
+            Default::default(),
             None,
         )
         .await;

@@ -134,6 +134,7 @@ pub fn snapshot_from_metadata(meta: &SessionMetadata) -> SessionSnapshot {
         // [`last_run_from_events`]. `None` here is "nobody asked", which is
         // what a snapshot built from metadata alone can honestly say.
         last_run: None,
+        mode_route: None,
     }
 }
 
@@ -152,6 +153,28 @@ pub fn snapshot_from_metadata(meta: &SessionMetadata) -> SessionSnapshot {
 #[must_use]
 pub fn last_run_from_events(events: &[SessionEventRecord]) -> LastRunState {
     last_run_from_reduction(reduce_run(events))
+}
+
+pub(crate) fn mode_route_for_run(
+    events: &[SessionEventRecord],
+    current: Option<&str>,
+) -> Option<aleph_protocol::ModeRouteSnapshot> {
+    use crate::session::events::SessionEvent;
+    let (run_id, envelope) = events.iter().rev().find_map(|record| match &record.event {
+        SessionEvent::RunStarted {
+            run_id, envelope, ..
+        } => Some((run_id, envelope.as_ref())),
+        _ => None,
+    })?;
+    if current? != run_id {
+        return None;
+    }
+    let envelope = envelope?;
+    Some(aleph_protocol::ModeRouteSnapshot {
+        run_id: run_id.clone(),
+        mode: envelope.session_mode.clone()?,
+        reason: envelope.mode_route_reason.clone()?,
+    })
 }
 
 pub(crate) fn last_run_from_recovery_events(
@@ -327,6 +350,30 @@ mod last_run_tests {
             telecom_provenance:
                 crate::gateway::telecom::persisted_marker::PersistedTelecomMarker::Ordinary,
         }
+    }
+
+    #[test]
+    fn mode_route_never_leaks_past_a_new_marker() {
+        let mut start = started("r1");
+        if let SessionEvent::RunStarted { envelope, .. } = &mut start {
+            *envelope = Some(crate::session::events::RunEnvelopeSnapshot {
+                session_mode: Some("design".into()),
+                mode_route_reason: Some("model".into()),
+                ..Default::default()
+            });
+        }
+        let mut events = vec![rec(1, start), rec(2, finished("r1"))];
+        let last = last_run_from_events(&events);
+        assert_eq!(
+            mode_route_for_run(&events, last.run_id.as_deref())
+                .unwrap()
+                .mode,
+            "design"
+        );
+        assert!(mode_route_for_run(&events, Some("r2")).is_none());
+        events.push(rec(3, started("r2")));
+        assert!(mode_route_for_run(&events, Some("r2")).is_none());
+        assert!(mode_route_for_run(&events, Some("r1")).is_none());
     }
 
     fn finished(run: &str) -> SessionEvent {

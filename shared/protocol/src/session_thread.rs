@@ -338,6 +338,14 @@ impl AgentRunStatusReport {
     }
 }
 
+/// Execution feedback from a single routed run, independent of the saved preference.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModeRouteSnapshot {
+    pub run_id: String,
+    pub mode: String,
+    pub reason: String,
+}
+
 /// A conversation's durable settings, as `chat.history` reports them on
 /// re-attach.
 ///
@@ -375,6 +383,9 @@ pub struct SessionSnapshot {
     /// Core-enforced mode for a conversation that cannot switch modes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fixed_mode: Option<String>,
+    /// Absent for manual turns and older servers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode_route: Option<ModeRouteSnapshot>,
 
     /// Per-session execution tier override (`"ask"` / `"auto"` / `"full"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -840,6 +851,23 @@ mod last_run_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mode_route_does_not_replace_the_saved_choice() {
+        let snapshot: SessionSnapshot = serde_json::from_value(serde_json::json!({
+            "session_key":"s", "mode":"auto",
+            "mode_route":{"run_id":"r", "mode":"code", "reason":"model"}
+        }))
+        .unwrap();
+        let wire = serde_json::to_value(snapshot).unwrap();
+        assert_eq!(wire["mode"], "auto");
+        assert_eq!(wire["mode_route"]["mode"], "code");
+        let legacy: SessionSnapshot = serde_json::from_str(r#"{"session_key":"s"}"#).unwrap();
+        assert!(serde_json::to_value(legacy)
+            .unwrap()
+            .get("mode_route")
+            .is_none());
+    }
 
     #[test]
     fn chat_history_scrollback_wire_shape() {

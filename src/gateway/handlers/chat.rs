@@ -1116,11 +1116,15 @@ pub async fn handle_history(
                         if !page_tool_rows.is_empty() {
                             tool_calls = history_tool_calls(&snapshot, &page_tool_rows);
                         }
-                        Some(
-                            crate::gateway::session_snapshot::last_run_from_recovery_events(
-                                &snapshot,
-                            ),
-                        )
+                        let last = crate::gateway::session_snapshot::last_run_from_recovery_events(
+                            &snapshot,
+                        );
+                        session_snapshot.mode_route =
+                            crate::gateway::session_snapshot::mode_route_for_run(
+                                &snapshot.events,
+                                last.run_id.as_deref(),
+                            );
+                        Some(last)
                     }
                     Err(crate::session::service::SessionError::UndecodableRecord(u)) => {
                         tracing::warn!(

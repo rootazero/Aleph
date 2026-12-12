@@ -297,6 +297,14 @@ pub trait SessionEventStore: Send + Sync + 'static {
     /// `(session_id, seq)` primary key.
     async fn load_head_seq(&self, session_id: &SessionId) -> Result<EventSeq, SessionError>;
 
+    /// Optional hint for a new turn. Never load a full transcript just to obtain it.
+    async fn last_run_envelope(
+        &self,
+        _id: &SessionId,
+    ) -> Result<Option<crate::session::events::RunEnvelopeSnapshot>, SessionError> {
+        Ok(None)
+    }
+
     /// Retire every event with `seq >= from_seq`, removing it from the live
     /// conversation, as a transaction of its own. Returns how many events this
     /// call newly retired.
@@ -2159,6 +2167,32 @@ impl SessionEventStore for SqliteEventStore {
         Ok(changed == 1)
     }
 
+    async fn last_run_envelope(
+        &self,
+        id: &SessionId,
+    ) -> Result<Option<crate::session::events::RunEnvelopeSnapshot>, SessionError> {
+        let key = session_id_to_string(id)?;
+        let conn = self.conn.lock().await;
+        // Match the live-run partial index. A legacy marker deliberately clears the hint.
+        let mut stmt = conn
+            .prepare_cached(
+                "SELECT seq, payload_json, created_at FROM session_events
+             WHERE session_id = ?1 AND retired_at IS NULL
+               AND event_type IN ('run_started', 'run_finished') AND event_type = 'run_started'
+             ORDER BY seq DESC LIMIT 1",
+            )
+            .map_err(recovery_sql_error)?;
+        let rows = fold_strict(query_decoded_rows(&mut stmt, params![key])?)
+            .map_err(SessionError::UndecodableRecord)?;
+        Ok(rows
+            .into_iter()
+            .next()
+            .and_then(|record| match record.event {
+                SessionEvent::RunStarted { envelope, .. } => envelope,
+                _ => None,
+            }))
+    }
+
     async fn load_head_seq(&self, session_id: &SessionId) -> Result<EventSeq, SessionError> {
         let session_key = session_id_to_string(session_id)?;
         let conn = self.conn.lock().await;
@@ -3476,6 +3510,47 @@ mod tests {
             telecom_provenance:
                 crate::gateway::telecom::persisted_marker::PersistedTelecomMarker::Ordinary,
         }
+    }
+
+    #[tokio::test]
+    async fn mode_route_reads_only_the_latest_live_session_marker() {
+        let store = make_store();
+        let sid = sample_session_id();
+        assert!(store.last_run_envelope(&sid).await.unwrap().is_none());
+        let mut start = run_started("r", 1);
+        if let SessionEvent::RunStarted { envelope, .. } = &mut start {
+            *envelope = Some(crate::session::events::RunEnvelopeSnapshot {
+                session_mode: Some("code".into()),
+                ..Default::default()
+            });
+        }
+        store.append(&sid, 1, &start, 1).await.unwrap();
+        store
+            .append(&sid, 2, &run_finished("r", 2), 2)
+            .await
+            .unwrap();
+        assert_eq!(
+            store
+                .last_run_envelope(&sid)
+                .await
+                .unwrap()
+                .unwrap()
+                .session_mode
+                .as_deref(),
+            Some("code")
+        );
+        assert!(store
+            .last_run_envelope(&SessionKey::main("other"))
+            .await
+            .unwrap()
+            .is_none());
+        store
+            .append(&sid, 3, &run_started("legacy", 3), 3)
+            .await
+            .unwrap();
+        assert!(store.last_run_envelope(&sid).await.unwrap().is_none());
+        store.retire_from(&sid, 3).await.unwrap();
+        assert!(store.last_run_envelope(&sid).await.unwrap().is_some());
     }
 
     fn run_finished(run_id: &str, at: i64) -> SessionEvent {
