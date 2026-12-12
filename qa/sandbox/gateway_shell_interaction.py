@@ -130,22 +130,28 @@ async def turn(rpc, model, arguments=None, *, session=None, approval=None):
     params = {"message": message, "mode": "code"}
     if session is not None:
         params["session_key"] = session
-    async with asyncio.timeout(TURN_TIMEOUT):
-        sent = await rpc.result("chat.send", params)
-        require(sent.get("run_id") and sent.get("session_key"), "chat_send_receipt")
-        require(session is None or sent["session_key"] == session, "chat_session_changed")
-        if approval is not None:
-            await approve_once(approval[0], sent["session_key"], approval[1], future)
-        result = await future
-        while True:
-            history = await rpc.result("chat.history", {"session_key": sent["session_key"]})
-            if not history["active_run"] and any(
-                row.get("run_id") == sent["run_id"] and row.get("role") == "assistant"
-                for row in history["messages"]
-            ):
-                return sent["session_key"], result
-            await asyncio.sleep(0.05)
-
+    stage = "send"
+    try:
+        async with asyncio.timeout(TURN_TIMEOUT):
+            sent = await rpc.result("chat.send", params)
+            require(sent.get("run_id") and sent.get("session_key"), "chat_send_receipt")
+            require(session is None or sent["session_key"] == session, "chat_session_changed")
+            if approval is not None:
+                stage = "approval"
+                await approve_once(approval[0], sent["session_key"], approval[1], future)
+            stage = "result"
+            result = await future
+            stage = "history"
+            while True:
+                history = await rpc.result("chat.history", {"session_key": sent["session_key"], "limit": 16})
+                if not history["active_run"] and any(
+                    row.get("run_id") == sent["run_id"] and row.get("role") == "assistant"
+                    for row in history["messages"]
+                ):
+                    return sent["session_key"], result
+                await asyncio.sleep(0.05)
+    except TimeoutError:
+        raise GatewayProbeError(f"turn_{stage}_timeout") from None
 
 def tool_value(block, phase):
     if block is None or block.get("is_error") is True:
