@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Alternate prebuilt Aleph lib tests. All raw durations are nanoseconds."""
+"""Alternate prebuilt Aleph probes and replay nanosecond logs."""
 
 import argparse
 import math
@@ -8,23 +8,33 @@ from pathlib import Path
 import re
 import statistics
 import subprocess
+import sys
+import time
 
 
-def samples(path):
+CASES = {'dense': 1000, 'sparse': 10, 'empty': 0, 'reader': 1000,
+         'reader2': 1000, 'during_write': 1000, 'channels': 128}
+SAMPLES = range(5, 35)
+
+
+def samples(path, mounted=False):
     result = {}
+    text = path.read_text()
+    counts = re.findall(r'test result: ok\. (\d+) passed;', text)
+    if (re.search(r'(?:STAGE|WRITER|LOCK),|FAILED|panicked at', text)
+            or not text.rstrip().endswith('PROBES_OK') or text.count('PROBES_OK') != 1
+            or counts and counts != ['1' if mounted else '2']):
+        raise ValueError(f'{path}: incomplete, failed or instrumented run')
+    expected = {('DISCOVERY', case) for case in CASES if not mounted or case != 'channels'}
+    if not mounted:
+        expected.update(('RESOURCE', str(n)) for n in (1, 2, 100, 1000))
+    expected.add(('WRITE',))
+    remaining = {(*prefix, str(i)) for prefix in expected for i in SAMPLES}
 
     def add(key, value):
         result.setdefault(key, []).append(int(value))
 
-    text = path.read_text()
-    if 'STAGE,' in text or not text.rstrip().endswith('PROBES_OK'):
-        raise ValueError(f'{path}: incomplete or instrumented run')
-    expected = {('RESOURCE', str(n)) for n in (1, 2, 100, 1000)}
-    cases = ('dense', 'sparse', 'empty', 'reader', 'reader2', 'during_write', 'channels')
-    expected.update(('DISCOVERY', case) for case in cases)
-    expected.add(('WRITE',))
-    remaining = {(*prefix, str(i)) for prefix in expected for i in range(5, 35)}
-    for line in re.findall(r'(?:RESOURCE|DISCOVERY|WRITE),[\w,]+', text):
+    for line in re.findall(r'(?:RESOURCE|DISCOVERY|WRITE),[^\r\n]+', text):
         kind, *fields = line.split(',')
         key = (kind, *fields[:1 if kind == 'WRITE' else 2])
         if key not in remaining:
@@ -37,46 +47,86 @@ def samples(path):
                 add(f'{size}/{name}', ns)
         elif kind == 'DISCOVERY':
             case, _, rows, size, describe, encode = fields
+            count = CASES[case]
+            if int(rows) != count + (4 if mounted and count == 1000 else 0) or int(size) <= 0:
+                raise ValueError(f'{path}: unexpected output {line}')
             add(f'{case}/rows', rows)
             add(f'{case}/bytes', size)
             add(f'{case}/describe', describe)
             add(f'{case}/serialize', encode)
         else:
-            add('during_write/replace', fields[1])
-    if remaining:
-        raise ValueError(f'{path}: missing or repeated samples')
+            _, duration = fields
+            add('during_write/replace', duration)
+    if remaining or any(min(v) < 0 for v in result.values()):
+        raise ValueError(f'{path}: missing samples or invalid durations')
+    # Within a batch revision crossing a decimal boundary grows all 1000 rows.
+    for key, values in result.items():
+        if key.endswith('/bytes'):
+            allowed = {min(values)}
+            if key == 'during_write/bytes':
+                allowed.add(min(values) + 1000)
+            if set(values) - allowed:
+                raise ValueError(f'{path}: inconsistent wire size {key}')
+    for field, value in re.findall(r'COST,(\w+),(\d+)', text):
+        add(field, value)
     return result
 
 
-def summarize(groups):
-    merged = sorted(value for group in groups for value in group)
-    medians = [statistics.median(group) for group in groups]
-    return (statistics.median(merged), merged[math.ceil(len(merged) * .95) - 1],
-            min(medians), max(medians))
+def quantile(values, percent):
+    if percent == 50:
+        return statistics.median(values)
+    return sorted(values)[math.ceil(len(values) * percent / 100) - 1]
 
 
 def compare(pairs):
-    print('metric,a50,a95,a_min50,a_max50,b50,b95,b_min50,b_max50,a50_over_b50,faster_pairs')
-    for name in sorted(pairs[0]['a']):
+    print('metric,q,n,a,a_min,a_max,b,b_min,b_max,a_over_b,faster_pairs,a_over_2ms,b_over_2ms,a_sum,b_sum')
+    names = pairs[0]['a'].keys()
+    if any(run.keys() != names for pair in pairs for run in pair.values()):
+        raise ValueError('inconsistent metrics')
+    for name in sorted(names):
         a, b = [[pair[arm][name] for pair in pairs] for arm in 'ab']
         if name == 'during_write/bytes':
             if [set(g) for g in a] != [set(g) for g in b]:
                 raise ValueError(f'{name}: different response sizes across revisions')
         elif name.endswith(('/bytes', '/rows')) and a != b:
             raise ValueError(f'{name} differs between arms')
-        old, new = summarize(a), summarize(b)
-        faster = sum(statistics.median(x) > statistics.median(y) for x, y in zip(a, b, strict=True))
-        print(name, *old, *new, round(old[0] / new[0], 4) if new[0] else '', faster, sep=',')
+        pooled = [[v for group in arm for v in group] for arm in (a, b)]
+        timing = not name.endswith(('/bytes', '/rows', '_bytes', '_count', '_hits', '_revision'))
+        tails = [sum(v > 2_000_000 for v in arm) if timing else '' for arm in pooled]
+        for q in (50, 95, 99):
+            old, new = [quantile(arm, q) for arm in pooled]
+            x, y = [[quantile(group, q) for group in arm] for arm in (a, b)]
+            faster = sum(u > v for u, v in zip(x, y, strict=True))
+            print(name, q, len(pooled[0]), old, min(x), max(x), new, min(y), max(y),
+                  round(old / new, 5) if new else '', faster, *tails, *map(sum, pooled), sep=',')
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('directory', type=Path)
-    parser.add_argument('--binaries', nargs=2, type=Path, metavar=('BASE', 'CANDIDATE'))
-    parser.add_argument('--pairs', type=int, default=5)
-    args = parser.parse_args()
-    if args.pairs < 5:
-        parser.error('use at least five pairs')
+def run(binary, path, mounted, diagnostic=False):
+    tests = ['mounted_contention'] if mounted else ['discovery_matrix']
+    if not mounted and not diagnostic:
+        tests.append('resource_timings')
+    with path.open('x+') as log:
+        started = time.monotonic_ns()
+        process = subprocess.Popen([binary, *tests, '--ignored', '--nocapture', '--test-threads=1'],
+                                   stdout=log, stderr=subprocess.STDOUT,
+                                   env={**os.environ, 'RUST_MIN_STACK': '33554432'})
+        if hasattr(os, 'wait4'):
+            _, status, usage = os.wait4(process.pid, 0)
+            process.returncode = os.waitstatus_to_exitcode(status)
+            rss = usage.ru_maxrss * (1 if sys.platform == 'darwin' else 1024)
+            cpu = round((usage.ru_utime + usage.ru_stime) * 1e9)
+            log.write(f'\nCOST,cpu_ns,{cpu}\nCOST,rss_bytes,{rss}\n')
+        if process.wait():
+            raise ValueError(f'{path}: nonzero exit {process.returncode}')
+        log.write(f'\nCOST,wall_ns,{time.monotonic_ns()-started}\n')
+        log.seek(0)
+        output = log.read()
+        if 'test result:' in output and f'test result: ok. {len(tests)} passed;' not in output:
+            raise ValueError(f'{path}: unexpected probe count')
+        log.write('PROBES_OK\n')
+
+
+def alternate(args, parse, diagnostic=False):
     if args.binaries:
         args.directory.mkdir(parents=True, exist_ok=False)
     pairs = []
@@ -86,20 +136,23 @@ def main():
             path = args.directory / f'{index + 1}-{arm}.log'
             if args.binaries:
                 binary = args.binaries['ab'.index(arm)].resolve(strict=True)
-                with path.open('x+') as log:
-                    subprocess.run([binary, 'resource_timings', 'discovery_matrix', '--ignored',
-                                    '--nocapture', '--test-threads=1'], stdout=log,
-                                   stderr=subprocess.STDOUT, check=True,
-                                   env={**os.environ, 'RUST_MIN_STACK': '33554432'})
-                    log.seek(0)
-                    output = log.read()
-                    if 'test result:' in output and 'test result: ok. 2 passed;' not in output:
-                        raise ValueError(f'{path}: expected both ignored probes to pass')
-                    log.write('\nPROBES_OK\n')
-            pair[arm] = samples(path)
+                run(binary, path, args.mounted, diagnostic)
+            pair[arm] = parse(path, args.mounted)
         pairs.append(pair)
     compare(pairs)
 
 
+def arguments(description):
+    parser = argparse.ArgumentParser(description=description)
+    parser.add_argument('directory', type=Path)
+    parser.add_argument('--binaries', nargs=2, type=Path, metavar=('BASE', 'CANDIDATE'))
+    parser.add_argument('--pairs', type=int, default=5)
+    parser.add_argument('--mounted', action='store_true')
+    args = parser.parse_args()
+    if args.pairs < 5:
+        parser.error('use at least five pairs')
+    return args
+
+
 if __name__ == '__main__':
-    main()
+    alternate(arguments(__doc__), samples)
