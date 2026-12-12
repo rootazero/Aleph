@@ -94,7 +94,7 @@ pub trait OsSandboxDriverTrait: Send + Sync + 'static {
     fn spawn_git_object_type(
         &self,
         _root: &Path,
-        _workspace: &std::fs::File,
+        _repository: &std::fs::File,
         _stdin: std::fs::File,
         _lifecycle: &super::shell_lifecycle::ShellLifecycle,
     ) -> Result<super::managed::ManagedChild, SandboxError> {

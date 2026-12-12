@@ -1,6 +1,6 @@
 //! Fixed invocation shared by native Git launchers.
 
-use std::{collections::HashMap, fs::File, io, os::fd::AsRawFd};
+use std::collections::HashMap;
 
 pub const ARGS: [&str; 3] = [
     "--no-replace-objects",
@@ -27,24 +27,6 @@ pub fn environment(git_dir: String) -> HashMap<String, String> {
     .into_iter()
     .map(|(name, value)| (name.to_owned(), value))
     .collect()
-}
-
-pub fn open_git_directory(workspace: &File) -> io::Result<File> {
-    use std::os::fd::FromRawFd;
-
-    // SAFETY: the workspace FD is borrowed and the constant path is NUL-terminated.
-    let fd = unsafe {
-        libc::openat(
-            workspace.as_raw_fd(),
-            c".git".as_ptr(),
-            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-        )
-    };
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: openat returned an owned, close-on-exec descriptor.
-    Ok(unsafe { File::from_raw_fd(fd) })
 }
 
 #[cfg(target_os = "macos")]

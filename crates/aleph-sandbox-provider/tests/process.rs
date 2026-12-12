@@ -158,7 +158,7 @@ fn plan(mode: ExecutionMode, root: &Path) -> ExecutionPlan {
 }
 
 #[tokio::test]
-async fn v4_wire_shape_without_native_observations() {
+async fn v5_wire_shape_without_native_observations() {
     let mut provider = Provider::spawn(Stdio::inherit(), None);
     let hello = provider.event_json().await;
     assert_eq!(
@@ -166,7 +166,7 @@ async fn v4_wire_shape_without_native_observations() {
         serde_json::json!({
             "event": "hello",
             "provider": "aleph-sandbox-provider",
-            "protocol": 4,
+            "protocol": 5,
             "generation": GENERATION,
             "modes": aleph_sandbox_provider_ipc::execution_modes(),
         })
@@ -578,40 +578,117 @@ async fn git_object_type_rejects_the_generic_execution_envelope() {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-#[tokio::test]
-async fn git_object_type_keeps_writer_in_parent_and_drains_on_parent_eof() {
-    use aleph_sandbox_provider_ipc::{
-        git_workspace::WorkspaceIdentity, workspace_fd::RecordKind, StreamChunk,
-    };
-    use std::{io::Write, os::fd::AsRawFd};
-
-    #[cfg(target_os = "linux")]
-    let candidates = ["/usr/bin/git"];
+fn native_git_for_test() -> Option<std::path::PathBuf> {
     #[cfg(target_os = "macos")]
-    let candidates = [
-        "/Library/Developer/CommandLineTools/usr/bin/git",
-        "/Applications/Xcode.app/Contents/Developer/usr/bin/git",
-    ];
-    let Some(git) = candidates
-        .into_iter()
-        .find(|path| Path::new(path).is_file())
-    else {
-        eprintln!("native Git test requires system Git");
-        return;
-    };
+    let git = aleph_sandbox_provider_ipc::git_workspace::trusted_macos_git().ok();
     #[cfg(target_os = "linux")]
-    if aleph_sandbox_provider_ipc::linux_preflight::check_immutable_system_executable(
-        aleph_sandbox_provider_ipc::linux_preflight::BWRAP,
-    )
-    .is_err()
-    {
-        eprintln!("native Git test requires system bwrap");
+    let git = {
+        use aleph_sandbox_provider_ipc::linux_preflight::{
+            check_immutable_system_executable, BWRAP,
+        };
+        let git = "/usr/bin/git";
+        if check_immutable_system_executable(BWRAP).is_err()
+            || check_immutable_system_executable(git).is_err()
+        {
+            eprintln!("native Git tests require system Git and bwrap");
+            return None;
+        }
+        Some(git.into())
+    };
+    if git.is_none() {
+        eprintln!("native Git tests require system Git");
+    }
+    git
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn git_object_type_refuses_replaced_repository_before_spawn() {
+    use aleph_sandbox_provider_ipc::{
+        git_workspace::{open_git_directory, WorkspaceIdentity},
+        workspace_fd::{git_pipe, RecordKind},
+    };
+
+    if native_git_for_test().is_none() {
         return;
     }
     let fixture = tempfile::tempdir().unwrap();
     let root = fixture.path().canonicalize().unwrap();
+    let git_dir = root.join(".git");
+    std::fs::create_dir(&git_dir).unwrap();
+    let (identity, workspace) = WorkspaceIdentity::open(&root).unwrap();
+    let approved = open_git_directory(&workspace).unwrap();
+    let repository = WorkspaceIdentity::from_file(&approved).unwrap();
+    std::fs::rename(&git_dir, root.join("approved-repository")).unwrap();
+    std::fs::create_dir(&git_dir).unwrap();
+    identity.verify(&workspace, &root).unwrap();
+
+    let id = ExecutionId {
+        generation: GENERATION,
+        sequence: 1,
+    };
+    let mut provider = Provider::start().await;
+    let descriptors = provider.descriptors.as_ref().unwrap();
+    #[cfg(target_os = "linux")]
+    descriptors
+        .send(RecordKind::Workspace, id, &workspace)
+        .unwrap();
+    let (reader, _writer) = git_pipe().unwrap();
+    descriptors
+        .send(RecordKind::GitReader, id, &reader)
+        .unwrap();
+    drop(reader);
+    provider
+        .send(SandboxRequest::ExecuteGitObjectType {
+            id,
+            root,
+            identity,
+            repository,
+            object_id_hex_len: 40,
+            timeout: LIMIT,
+            expires_at: std::time::SystemTime::now() + LIMIT,
+            max_output_bytes: 256,
+        })
+        .await;
+    let completion = loop {
+        match provider.event().await {
+            SandboxEvent::OutputEof { id: job, .. } if job == id => {}
+            SandboxEvent::Finished {
+                id: job,
+                completion,
+            } if job == id => break completion,
+            event => panic!("replaced Git repository produced an unexpected event: {event:?}"),
+        }
+    };
+    assert!(!completion.spawned && !completion.reaped);
+    assert!(
+        matches!(
+            completion.error,
+            Some(ExecutionFailure::CapabilityDenied { ref reason })
+                if reason.starts_with("fixed Git directory refused:")
+        ),
+        "{completion:?}"
+    );
+    provider.stop().await;
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn git_object_type_keeps_writer_in_parent_and_drains_on_parent_eof() {
+    use aleph_sandbox_provider_ipc::{
+        git_workspace::{open_git_directory, WorkspaceIdentity},
+        workspace_fd::RecordKind,
+        StreamChunk,
+    };
+    use std::{io::Write, os::fd::AsRawFd};
+
+    let Some(git) = native_git_for_test() else {
+        return;
+    };
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().canonicalize().unwrap();
     let invoke = |args: &[&str], stdin: &[u8]| {
-        let mut cmd = std::process::Command::new(git);
+        let mut cmd = std::process::Command::new(&git);
         let mut child = cmd
             .current_dir(&root)
             .env_clear()
@@ -658,10 +735,13 @@ async fn git_object_type_keeps_writer_in_parent_and_drains_on_parent_eof() {
         b"",
     );
     let (identity, _workspace) = WorkspaceIdentity::open(&root).unwrap();
+    let approved = open_git_directory(&_workspace).unwrap();
+    let repository = WorkspaceIdentity::from_file(&approved).unwrap();
     let request = |id| SandboxRequest::ExecuteGitObjectType {
         id,
         root: root.clone(),
         identity,
+        repository,
         object_id_hex_len: 40,
         timeout: LIMIT,
         expires_at: std::time::SystemTime::now() + LIMIT,

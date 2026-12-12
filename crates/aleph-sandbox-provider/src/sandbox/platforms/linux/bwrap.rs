@@ -618,7 +618,7 @@ impl OsSandboxDriverTrait for BubblewrapDriver {
     fn spawn_git_object_type(
         &self,
         _root: &Path,
-        workspace: &std::fs::File,
+        repository: &std::fs::File,
         stdin: std::fs::File,
         lifecycle: &crate::sandbox::shell_lifecycle::ShellLifecycle,
     ) -> Result<crate::sandbox::managed::ManagedChild, SandboxError> {
@@ -634,7 +634,6 @@ impl OsSandboxDriverTrait for BubblewrapDriver {
             SandboxError::ExecutionFailed(format!("fixed Git startup refused: {err}"))
         };
         let init = open_running_sandbox_init().map_err(setup)?;
-        let repository = git::open_git_directory(workspace).map_err(setup)?;
         let repository_fd = repository.as_raw_fd();
         let init_fd = init.as_raw_fd();
 

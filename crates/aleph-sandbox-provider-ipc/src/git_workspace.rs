@@ -4,6 +4,44 @@ use std::{fs::File, io, path::Path};
 
 use serde::{Deserialize, Serialize};
 
+/// Open `.git` relative to an already opened workspace without following a symlink.
+#[cfg(unix)]
+pub fn open_git_directory(workspace: &File) -> io::Result<File> {
+    open_at(workspace, c".git", libc::O_DIRECTORY)
+}
+
+/// Open a regular Git config relative to the repository without following a symlink.
+#[cfg(unix)]
+pub fn open_git_config(repository: &File) -> io::Result<File> {
+    let file = open_at(repository, c"config", libc::O_NONBLOCK)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Git config is not a regular file",
+        ));
+    }
+    Ok(file)
+}
+
+#[cfg(unix)]
+fn open_at(directory: &File, name: &std::ffi::CStr, flags: libc::c_int) -> io::Result<File> {
+    use std::os::fd::{AsRawFd, FromRawFd};
+
+    // SAFETY: the directory FD is borrowed and the name is NUL-terminated.
+    let fd = unsafe {
+        libc::openat(
+            directory.as_raw_fd(),
+            name.as_ptr(),
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | flags,
+        )
+    };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: openat returned an owned, close-on-exec descriptor.
+    Ok(unsafe { File::from_raw_fd(fd) })
+}
+
 #[cfg(target_os = "macos")]
 pub fn trusted_macos_git() -> std::io::Result<std::path::PathBuf> {
     use std::{io, os::unix::fs::MetadataExt, path::Path};
@@ -147,6 +185,81 @@ fn directory_identity(file: &File) -> io::Result<(u64, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn git_config_requires_a_regular_file_without_following_symlinks() {
+        use std::{io::Read, os::fd::AsRawFd, os::unix::fs::symlink};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let (_, workspace) = WorkspaceIdentity::open(tmp.path()).unwrap();
+        let git_dir = tmp.path().join(".git");
+        std::fs::create_dir(&git_dir).unwrap();
+        let repository = open_git_directory(&workspace).unwrap();
+        let config_path = git_dir.join("config");
+        std::fs::write(&config_path, b"[core]\n").unwrap();
+        let mut config = open_git_config(&repository).unwrap();
+        let mut contents = String::new();
+        config.read_to_string(&mut contents).unwrap();
+        assert_eq!(contents, "[core]\n");
+        // SAFETY: config owns the descriptor through both calls.
+        let (fd_flags, status_flags) = unsafe {
+            (
+                libc::fcntl(config.as_raw_fd(), libc::F_GETFD),
+                libc::fcntl(config.as_raw_fd(), libc::F_GETFL),
+            )
+        };
+        assert!(fd_flags >= 0 && fd_flags & libc::FD_CLOEXEC != 0);
+        assert!(status_flags >= 0 && status_flags & libc::O_NONBLOCK != 0);
+
+        let saved_config = git_dir.join("saved-config");
+        std::fs::rename(&config_path, &saved_config).unwrap();
+        symlink(&saved_config, &config_path).unwrap();
+        assert!(open_git_config(&repository).is_err());
+        std::fs::remove_file(&config_path).unwrap();
+        std::fs::create_dir(&config_path).unwrap();
+        assert_eq!(
+            open_git_config(&repository).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
+
+    #[test]
+    fn fixed_git_request_requires_a_repository_identity() {
+        use std::time::{Duration, SystemTime};
+
+        use crate::{ExecutionId, SandboxRequest};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_owned();
+        std::fs::create_dir(root.join(".git")).unwrap();
+        let (identity, _) = WorkspaceIdentity::open(&root).unwrap();
+        let (repository, _) = WorkspaceIdentity::open(&root.join(".git")).unwrap();
+        let mut request = serde_json::to_value(SandboxRequest::ExecuteGitObjectType {
+            id: ExecutionId {
+                generation: 1,
+                sequence: 1,
+            },
+            root,
+            identity,
+            repository,
+            object_id_hex_len: 40,
+            timeout: Duration::from_secs(1),
+            expires_at: SystemTime::now(),
+            max_output_bytes: 64,
+        })
+        .unwrap();
+        assert!(serde_json::from_value::<SandboxRequest>(request.clone()).is_ok());
+        request
+            .as_object_mut()
+            .unwrap()
+            .remove("repository")
+            .unwrap();
+        assert!(serde_json::from_value::<SandboxRequest>(request)
+            .unwrap_err()
+            .to_string()
+            .contains("missing field `repository`"));
+    }
 
     #[test]
     fn rejects_a_different_directory_at_the_approved_name() {
