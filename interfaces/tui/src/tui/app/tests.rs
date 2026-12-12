@@ -1629,6 +1629,7 @@ fn snapshot(key: &str) -> SessionSnapshot {
         project_id: None,
         mode: Some("code".into()),
         fixed_mode: None,
+        mode_route: None,
         exec_tier: Some("ask".into()),
         think_level: Some("high".into()),
         memory_mode: Some("off".into()),
@@ -1764,6 +1765,81 @@ fn mode_snapshot_obsoletes_the_draft_and_stays_scoped_to_its_session() {
     assert!(!state.session_is_draft);
     state.switch_session("agent:main:main:s8");
     assert_eq!(state.session_knobs().mode, None);
+}
+
+#[test]
+fn auto_mode_route_tracks_the_active_then_finished_run_only() {
+    let mut state = AppState::new("s".into(), "fixture".into());
+    state.default_mode = Some("auto".into());
+    let routed = |run: &str| SessionSnapshot {
+        mode: None,
+        mode_route: Some(aleph_protocol::ModeRouteSnapshot {
+            run_id: run.into(),
+            mode: "design".into(),
+            reason: "model".into(),
+        }),
+        ..snapshot("s")
+    };
+    let mut restored = routed("old");
+    restored.last_run = Some(aleph_protocol::LastRunState {
+        run_id: Some("old".into()),
+        ..Default::default()
+    });
+    state.apply_session_snapshot(restored);
+    assert_eq!(state.session_knobs().mode, Some("auto"));
+    assert_eq!(state.session_knobs().mode_route.unwrap().mode, "design");
+    state.handle_gateway_event(StreamEvent::RunAccepted {
+        run_id: "new".into(),
+        session_key: "s".into(),
+        accepted_at: String::new(),
+    });
+    assert!(state.session_knobs().mode_route.is_none());
+    assert!(state.apply_session_options_snapshot(routed("new")));
+    assert_eq!(state.session_knobs().mode_route.unwrap().run_id, "new");
+    state.handle_gateway_event(StreamEvent::RunComplete {
+        run_id: "new".into(),
+        seq: 1,
+        summary: RunSummary::default(),
+        total_duration_ms: 10,
+    });
+    state.handle_gateway_event(StreamEvent::SessionUpdated {
+        session_key: "s".into(),
+        origin_channel: None,
+        origin_run_id: Some("new".into()),
+    });
+    assert!(state.current_run.is_none());
+    assert_eq!(state.session_knobs().mode_route.unwrap().run_id, "new");
+    assert!(!state.apply_session_options_snapshot(routed("old")));
+    assert_eq!(state.session_knobs().mode_route.unwrap().run_id, "new");
+    state.switch_session("other");
+    assert!(!state.apply_session_options_snapshot(routed("new")));
+    assert!(state.session_knobs().mode_route.is_none());
+}
+
+#[test]
+fn auto_mode_reset_inherits_the_catalog_without_overriding_a_manual_or_fixed_mode() {
+    let mut state = AppState::new(String::new(), "fixture".into());
+    state.default_mode = Some("work".into());
+    state.select_draft_mode(Some("auto".into()));
+    assert_eq!(state.session_knobs().mode, Some("auto"));
+    state.select_draft_mode(None);
+    assert_eq!(state.session_knobs().mode, Some("work"));
+    let mut session = snapshot("s");
+    session.mode_route = Some(aleph_protocol::ModeRouteSnapshot {
+        run_id: "r".into(),
+        mode: "chat".into(),
+        reason: "timeout".into(),
+    });
+    state.apply_session_snapshot(session.clone());
+    assert_eq!(state.session_knobs().mode, Some("code"));
+    assert!(state.session_knobs().mode_route.is_none());
+    session.mode = Some("auto".into());
+    state.apply_session_options_snapshot(session.clone());
+    assert_eq!(state.session_knobs().mode_route.unwrap().reason, "timeout");
+    session.fixed_mode = Some("work".into());
+    state.apply_session_options_snapshot(session);
+    assert_eq!(state.session_knobs().mode, Some("work"));
+    assert!(state.session_knobs().mode_route.is_none());
 }
 
 #[test]
