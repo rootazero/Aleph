@@ -153,6 +153,9 @@ async fn desktop_ipc_uses_gateway_and_releases_its_connection() {
             handle_list_db(req, sessions.clone())
         });
     for method in [
+        "capabilities.describe",
+        "channels.status",
+        "channel.send",
         "graph.query",
         "graph.search",
         "graph.node_detail",
@@ -319,6 +322,9 @@ async fn desktop_ipc_uses_gateway_and_releases_its_connection() {
         assert_eq!(snapshot["id"], 7, "{snapshot}");
         assert_ne!(snapshot["error"]["code"], METHOD_NOT_FOUND);
         for (offset, (method, mounted)) in [
+            ("capabilities.describe", true),
+            ("channels.status", true),
+            ("channel.send", true),
             ("graph.query", true),
             ("graph.search", true),
             ("graph.node_detail", true),
