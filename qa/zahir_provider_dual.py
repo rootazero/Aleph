@@ -209,6 +209,15 @@ async def exercise(binary, home, process, rpc, port, replacement, baseline, repo
         # Search and Channel persist outside ConfigPatcher. Refresh its mtime before editing Gateway.
         reloaded = await owner.result('config.reload')
         assert reloaded['ok'], reloaded['failed']
+        # A live patch must not apply a sibling provider's policy.
+        for path, patch, target in [
+            ('policies.browser', {'enabled': False}, 'policies.browser'),
+            ('policies.terminal.idle_timeout_seconds', 111, 'policies.terminal'),
+        ]:
+            result = await owner.result('config.patch', {'path': path, 'patch': patch})
+            expected = ['policies.spend', target] if baseline else [target]
+            assert result['success'] and result['live_applied'] == expected, (path, result['live_applied'])
+            report.setdefault('policy_targets', {})[path] = result['live_applied']
         refreshed = await snapshot('reload', providers=('beta',))
         assert {key for key in refreshed if refreshed[key] != before[key]} == ({beta} if baseline else set())
         toggle(ready, False)
