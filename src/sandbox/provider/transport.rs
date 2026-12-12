@@ -39,6 +39,7 @@ pub(super) struct Connection {
     jobs: Mutex<HashMap<ExecutionId, JobRoute>>,
     native: Option<Mutex<NativeProviderObservation>>,
     pub closed: CancellationToken,
+    cleanup_confirmed: CancellationToken,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     descriptors: aleph_sandbox_provider_ipc::workspace_fd::DescriptorSocket,
 }
@@ -481,6 +482,7 @@ pub(super) async fn serve(
         jobs: Default::default(),
         native: native.map(|native| Mutex::new(NativeProviderObservation::new(generation, native))),
         closed: CancellationToken::new(),
+        cleanup_confirmed: CancellationToken::new(),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         descriptors: child.descriptors,
     });
@@ -529,6 +531,9 @@ pub(super) async fn serve(
         result = &mut reader_task => Err(format!("sandbox provider reader disconnected: {result:?}")),
         result = &mut writer_task => Err(format!("sandbox provider writer disconnected: {result:?}")),
     };
+    if outcome.is_ok() {
+        connection.cleanup_confirmed.cancel();
+    }
     connection.retire();
     reader_task.abort();
     writer_task.abort();
@@ -848,6 +853,7 @@ pub(super) fn test_connection(
             preflight_fixture(aleph_sandbox_provider_ipc::PreflightOutcome::Unknown),
         ))),
         closed: CancellationToken::new(),
+        cleanup_confirmed: CancellationToken::new(),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         descriptors: aleph_sandbox_provider_ipc::workspace_fd::DescriptorSocket::pair()
             .unwrap()

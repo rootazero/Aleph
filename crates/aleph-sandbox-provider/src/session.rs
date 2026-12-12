@@ -313,7 +313,7 @@ where
         while let Some(done) = running.join_next().await {
             confirmed &= matches!(done, Ok((_, Ok(_))));
         }
-        confirmed
+        confirmed && cleanup_confirmed(jobs.values().map(|job| job.control.as_ref()))
     })
     .await;
     let result = match (outcome, cleanup) {
@@ -336,6 +336,12 @@ where
         writer_task.abort();
     }
     result
+}
+
+// A joined supervisor only proves that supervision ended. A Stopped receipt
+// also attests that no outstanding job still has an unreaped child.
+fn cleanup_confirmed<'a>(jobs: impl IntoIterator<Item = &'a ShellLifecycle>) -> bool {
+    jobs.into_iter().all(ShellLifecycle::settled)
 }
 
 struct Job {
@@ -879,6 +885,17 @@ mod tests {
     use crate::sandbox::managed::{ManagedChild, TokioManagedProcess};
     use std::process::Stdio;
     use tokio::process::Command;
+
+    #[test]
+    fn stopped_requires_reap_evidence_for_every_outstanding_child() {
+        let first = ShellLifecycle::default();
+        let other = ShellLifecycle::default();
+        first.spawn(|| Ok(())).unwrap();
+        first.request_cancel();
+        assert!(!cleanup_confirmed([&other, &first]));
+        first.reaped(true);
+        assert!(cleanup_confirmed([&other, &first]));
+    }
 
     #[tokio::test]
     async fn managed_os_wait_precedes_credited_stdout_stderr_and_eof() {
