@@ -118,44 +118,79 @@ struct Terminal<'a> {
     outcome: RunOutcome,
     start: i64,
     seq: i64,
+    through_finish: &'a [SessionEventRecord],
+}
+
+// ResumeCoordinator synthesizes this id only for an unanswered message.
+// A repeated verdict, or one with an opener, is not a new standalone turn.
+fn standalone_abandonment(
+    run_id: &str,
+    outcome: RunOutcome,
+    before: &[SessionEventRecord],
+) -> bool {
+    outcome == RunOutcome::Abandoned
+        && run_id
+            .strip_prefix("abandoned-")
+            .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
+        && !before.iter().any(|m| match &m.event {
+            SessionEvent::RunStarted { run_id: id, .. }
+            | SessionEvent::RunFinished { run_id: id, .. } => id == run_id,
+            _ => false,
+        })
 }
 
 fn terminal(markers: &MarkerSlice) -> Option<Terminal<'_>> {
-    let (last, before) = markers.as_ref().ok()?.split_last()?;
-    let SessionEvent::RunFinished {
-        run_id, outcome, ..
-    } = &last.event
-    else {
+    let markers = markers.as_ref().ok()?;
+    if !matches!(markers.last()?.event, SessionEvent::RunFinished { .. }) {
         return None;
-    };
+    }
+    // A split compensation can reopen the same id. Only the latest opener
+    // participates, and its first matching finish fixes the receipt identity.
+    let open = markers
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(i, m)| match &m.event {
+            SessionEvent::RunStarted { run_id, .. } => Some((i, run_id, m.seq)),
+            _ => None,
+        });
+    let mut closed = None;
+    for (i, marker) in markers
+        .iter()
+        .enumerate()
+        .skip(open.map_or(0, |(i, ..)| i + 1))
+    {
+        let SessionEvent::RunFinished {
+            run_id, outcome, ..
+        } = &marker.event
+        else {
+            continue;
+        };
+        let start = match open {
+            Some((_, id, seq)) if closed.is_none() => {
+                if run_id != id {
+                    continue;
+                }
+                seq
+            }
+            _ if standalone_abandonment(run_id, *outcome, &markers[..i]) => marker.seq,
+            _ => continue,
+        };
+        closed = Some((run_id, *outcome, start, i));
+    }
+    let (run_id, outcome, start, finish) = closed?;
     let kind = match outcome {
         RunOutcome::Completed => OutcomeKind::Completed,
         RunOutcome::Errored | RunOutcome::Abandoned => OutcomeKind::Failed,
         RunOutcome::Cancelled => return None,
     };
-    let previous = before
-        .iter()
-        .rev()
-        .find(|m| !matches!(m.event, SessionEvent::ResumeAttempted { .. }));
-    let start = match previous {
-        Some(SessionEventRecord {
-            event: SessionEvent::RunStarted { run_id: open, .. },
-            seq,
-            ..
-        }) if open == run_id => *seq,
-        Some(SessionEventRecord {
-            event: SessionEvent::RunStarted { .. },
-            ..
-        }) => return None,
-        _ if *outcome == RunOutcome::Abandoned => last.seq,
-        _ => return None,
-    };
     Some(Terminal {
         run_id,
         kind,
-        outcome: *outcome,
+        outcome,
         start: i64::try_from(start).ok()?,
-        seq: i64::try_from(last.seq).ok()?,
+        seq: i64::try_from(markers[finish].seq).ok()?,
+        through_finish: &markers[..=finish],
     })
 }
 
@@ -213,29 +248,47 @@ pub(super) fn unread(
     if candidates.is_empty() {
         return Ok(out);
     }
-    // The list already decoded every marker. One indexed join checks the live
-    // boundary and all personal receipts without reloading any transcripts.
+    // Seek to each candidate's live finish. Only later boundaries can make a
+    // list snapshot stale. Return that tail in the same SQLite read snapshot.
     let mut stmt = conn
         .prepare_cached(
-            "SELECT k.key,a.generation FROM json_each(?1) k
+            "SELECT k.key,a.generation, CASE WHEN e.seq > json_extract(k.value,'$[2]') THEN e.payload_json END
+         FROM jsonb_each(?1) k
          JOIN session_activity a ON a.session_id=json_extract(k.value,'$[0]')
          LEFT JOIN session_outcome_receipts r ON r.user_id=?2 AND r.session_id=a.session_id
             AND r.generation=a.generation AND r.seq=json_extract(k.value,'$[2]')
             AND r.run_id=json_extract(k.value,'$[3]')
+         JOIN session_events e ON e.session_id=a.session_id AND e.retired_at IS NULL
+            AND e.event_type IN ('run_started','run_finished') AND e.seq >= json_extract(k.value,'$[2]')
          WHERE r.seq IS NULL AND a.quiet_through < json_extract(k.value,'$[1]')
-            AND (json_extract(k.value,'$[2]'),json_extract(k.value,'$[3]'),json_extract(k.value,'$[4]')) = (
-                SELECT seq, CASE WHEN json_valid(payload_json) THEN json_extract(payload_json,'$.run_id') END,
-                       CASE WHEN json_valid(payload_json) THEN json_extract(payload_json,'$.outcome') END
-                FROM session_events WHERE session_id=a.session_id AND retired_at IS NULL
-                   AND event_type IN ('run_started','run_finished') ORDER BY seq DESC LIMIT 1)",
+            AND (e.seq > json_extract(k.value,'$[2]') OR (
+                e.event_type='run_finished' AND CASE WHEN json_valid(e.payload_json) THEN
+                (json_extract(e.payload_json,'$.run_id'),json_extract(e.payload_json,'$.outcome')) =
+                (json_extract(k.value,'$[3]'),json_extract(k.value,'$[4]')) END))",
         )
         .map_err(recovery_sql_error)?;
     let mut rows = stmt
         .query(params![serde_json::to_string(&keys)?, user])
         .map_err(recovery_sql_error)?;
+    let mut superseded = std::collections::HashSet::new();
     while let Some(row) = rows.next().map_err(recovery_sql_error)? {
         let index = row.get::<_, u32>(0).map_err(recovery_sql_error)? as usize;
         let (key, end) = &candidates[index];
+        if let Some(payload) = row
+            .get::<_, Option<String>>(2)
+            .map_err(recovery_sql_error)?
+        {
+            // A new opener or unreadable boundary invalidates the snapshot.
+            // A closed run can only be superseded without an opener by a
+            // distinct unanswered-message verdict.
+            let late = matches!(serde_json::from_str(&payload),
+                Ok(SessionEvent::RunFinished { run_id, outcome, .. })
+                    if !standalone_abandonment(&run_id, outcome, end.through_finish));
+            if !late {
+                superseded.insert(*key);
+            }
+            continue;
+        }
         out.insert(
             (*key).clone(),
             SessionOutcome {
@@ -247,6 +300,10 @@ pub(super) fn unread(
                 },
             },
         );
+    }
+    // SQLite can return the candidate and its tail in either order.
+    for key in superseded {
+        out.remove(key);
     }
     Ok(out)
 }
@@ -472,6 +529,115 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn activity_late_and_duplicate_finishes_preserve_receipt_identity() {
+        let store = open(Connection::open_in_memory().unwrap());
+        let sid = SessionId::ephemeral("test");
+        let key = sid.to_key_string();
+        turn(&store, &sid, 1, "a", RunOutcome::Completed).await;
+        turn(&store, &sid, 3, "b", RunOutcome::Completed).await;
+        let b = unread(&store, &key).await.unwrap();
+        let snapshot = markers(&store).await;
+        for (seq, id, outcome) in [
+            (5, "a", RunOutcome::Errored),
+            (6, "b", RunOutcome::Completed),
+            (7, "a", RunOutcome::Abandoned),
+            (8, "b", RunOutcome::Abandoned),
+        ] {
+            store
+                .append(&sid, seq, &finish(id, outcome), 3)
+                .await
+                .unwrap();
+            assert_eq!(unread(&store, &key).await.as_ref(), Some(&b));
+            let rows = store.unread_outcomes("alice", &snapshot).await.unwrap();
+            assert_eq!(rows.get(&key), Some(&b));
+        }
+        assert!(store
+            .acknowledge_outcome("alice", &key, &b.result)
+            .await
+            .unwrap());
+        store
+            .append(&sid, 9, &finish("b", RunOutcome::Completed), 4)
+            .await
+            .unwrap();
+        assert_eq!(unread(&store, &key).await, None);
+        assert_eq!(store.unread_outcome("bob", &key).await.unwrap(), Some(b));
+        store
+            .insert_raw_row_for_test(&sid, 10, "run_finished", "{}")
+            .await;
+        assert!(store
+            .unread_outcomes("bob", &snapshot)
+            .await
+            .unwrap()
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn activity_late_finish_between_new_start_and_finish() {
+        let store = open(Connection::open_in_memory().unwrap());
+        let sid = SessionId::ephemeral("test");
+        let key = sid.to_key_string();
+        turn(&store, &sid, 1, "a", RunOutcome::Completed).await;
+        store.append(&sid, 3, &start("b"), 3).await.unwrap();
+        store
+            .append(&sid, 4, &finish("a", RunOutcome::Abandoned), 4)
+            .await
+            .unwrap();
+        assert_eq!(unread(&store, &key).await, None);
+        store
+            .append(&sid, 5, &finish("b", RunOutcome::Errored), 5)
+            .await
+            .unwrap();
+        let b = unread(&store, &key).await.unwrap();
+        assert_eq!(b.kind, OutcomeKind::Failed);
+        assert_eq!(b.result.seq, "5");
+        let snapshot = markers(&store).await;
+        turn(&store, &sid, 6, "c", RunOutcome::Cancelled).await;
+        store
+            .append(&sid, 8, &finish("b", RunOutcome::Abandoned), 8)
+            .await
+            .unwrap();
+        assert_eq!(unread(&store, &key).await, None);
+        assert!(store
+            .unread_outcomes("alice", &snapshot)
+            .await
+            .unwrap()
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn activity_standalone_abandonment_supersedes_a_closed_turn_once() {
+        let store = open(Connection::open_in_memory().unwrap());
+        let sid = SessionId::ephemeral("test");
+        let key = sid.to_key_string();
+        // An ordinary run can also have the synthesized id's shape.
+        let old_run = format!("abandoned-{}", uuid::Uuid::new_v4());
+        turn(&store, &sid, 1, &old_run, RunOutcome::Completed).await;
+        let completed = unread(&store, &key).await.unwrap();
+        store
+            .append(&sid, 3, &finish(&old_run, RunOutcome::Abandoned), 3)
+            .await
+            .unwrap();
+        assert_eq!(unread(&store, &key).await, Some(completed));
+        let snapshot = markers(&store).await;
+        let run = format!("abandoned-{}", uuid::Uuid::new_v4());
+        let abandon = finish(&run, RunOutcome::Abandoned);
+        store.append(&sid, 4, &abandon, 4).await.unwrap();
+        let first = unread(&store, &key).await.unwrap();
+        assert_eq!(first.kind, OutcomeKind::Failed);
+        assert!(store
+            .unread_outcomes("alice", &snapshot)
+            .await
+            .unwrap()
+            .is_empty());
+        store.append(&sid, 5, &abandon, 5).await.unwrap();
+        assert_eq!(unread(&store, &key).await, Some(first));
+        turn(&store, &sid, 6, "b", RunOutcome::Completed).await;
+        let b = unread(&store, &key).await.unwrap();
+        store.append(&sid, 8, &abandon, 8).await.unwrap();
+        assert_eq!(unread(&store, &key).await, Some(b));
+    }
+
+    #[tokio::test]
     async fn activity_split_and_rewind() {
         let store = open(Connection::open_in_memory().unwrap());
         let parent = SessionId::ephemeral("parent");
@@ -489,6 +655,8 @@ mod tests {
             )
             .await
             .unwrap();
+        assert_eq!(unread(&store, &key).await, None);
+        store.append(&parent, 3, &close[0].0, 3).await.unwrap();
         assert_eq!(unread(&store, &key).await, None);
         store
             .append_batch(
@@ -524,12 +692,17 @@ mod tests {
         turn(&store, &child, 4, "next", RunOutcome::Completed).await;
         store.retire_from(&child, 4).await.unwrap();
         assert_eq!(unread(&store, &child_key).await, None);
+        store
+            .append(&child, 6, &finish("split", RunOutcome::Abandoned), 6)
+            .await
+            .unwrap();
+        assert_eq!(unread(&store, &child_key).await, None);
         assert!(!store
             .acknowledge_outcome("alice", &child_key, &result.result)
             .await
             .unwrap());
         store.retire_from(&child, 1).await.unwrap();
-        turn(&store, &child, 6, "split", RunOutcome::Completed).await;
+        turn(&store, &child, 7, "split", RunOutcome::Completed).await;
         let recreated = unread(&store, &child_key).await.unwrap();
         assert_ne!(result.result.generation, recreated.result.generation);
         let mut wrong = recreated.result.clone();
