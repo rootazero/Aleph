@@ -14,6 +14,7 @@
 
 - Preserve fixed Work for teams and the four workflows. Mode selection never changes authorization. 团队固定 Work，模式不改变授权。
 - Install, remove, and replace modes and the router through capability lifecycles. Reject stale leases. 模式和路由器可装卸和替换，旧租约失效。
+- Allow removal of Chat and Work too. Return an explicit unavailable error only when the missing mode is required. Chat 和 Work 也可卸载。仅在需要缺失模式时明确报错。
 - Keep provider identity and endpoint. Never send routing data to an unlisted auxiliary model. 同提供商且可选才用辅助模型。
 - Keep the baseline at `1da04e12d6`. Use only `.worktrees/` and path-specific commits. 只在隔离分支提交。
 
