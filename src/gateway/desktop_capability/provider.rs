@@ -522,10 +522,16 @@ impl ComputerUseProvider {
     }
     pub(super) fn native_retirement(&self, generation: u64) -> Option<CancellationToken> {
         let state = self.state.lock().unwrap();
-        state.active.as_ref().filter(|active| {
-            state.intent.enabled && !state.startup_residual
-                && active.generation == generation && active.runtime.is_serving()
-        }).map(|active| active.native_retired.clone())
+        state
+            .active
+            .as_ref()
+            .filter(|active| {
+                state.intent.enabled
+                    && !state.startup_residual
+                    && active.generation == generation
+                    && active.runtime.is_serving()
+            })
+            .map(|active| active.native_retired.clone())
     }
 
     /// Reserve an already eligible runtime without starting a cold provider.

@@ -10,8 +10,8 @@ use std::{
 
 use aleph_desktop::{
     computer_use_ipc::{
-        read_frame, write_frame, OperationResult, ProviderCapabilities, ProviderFrame, ProviderIdentity,
-        ProviderOperation, ProviderRequest, ProviderResponse, ResponseBuffer,
+        read_frame, write_frame, OperationResult, ProviderCapabilities, ProviderFrame,
+        ProviderIdentity, ProviderOperation, ProviderRequest, ProviderResponse, ResponseBuffer,
         COMPUTER_USE_PROVIDER_PROTOCOL,
     },
     platform::ShellConsentIsolation,
@@ -261,8 +261,12 @@ impl ComputerUseRuntime for Companion {
         let guard = Arc::clone(&self.automation)
             .try_read_owned()
             .map_err(|_| unavailable("native Shell consent is protected"))?;
-        self.send_invocation(request, authorize, InvocationProtection::Ordinary { _guard: guard })
-            .await
+        self.send_invocation(
+            request,
+            authorize,
+            InvocationProtection::Ordinary { _guard: guard },
+        )
+        .await
     }
 
     fn is_native_serving(&self) -> bool {
@@ -278,10 +282,14 @@ impl ComputerUseRuntime for Companion {
             session: None,
             operation: ProviderOperation::ReleaseInputs { session: None },
         };
-        let protection = InvocationProtection::ShellConsent { _guard: Arc::clone(&guard) };
+        let protection = InvocationProtection::ShellConsent {
+            _guard: Arc::clone(&guard),
+        };
         match self.send_invocation(request, None, protection).await? {
             Ok(OperationResult::Unit) => Ok(guard),
-            _ => Err(unavailable("could not verify release of held desktop inputs")),
+            _ => Err(unavailable(
+                "could not verify release of held desktop inputs",
+            )),
         }
     }
 }
