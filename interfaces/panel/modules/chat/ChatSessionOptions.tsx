@@ -26,6 +26,7 @@ type SessionOption = keyof typeof TITLES;
 
 const DESCRIPTIONS: Record<SessionOption, Record<string, [string, string]>> = {
   mode: {
+    auto: ["根据每轮任务自动选择模式。", "Choose a mode for each turn based on the task."],
     chat: ["轻量对话。按需发现桌面、浏览器和其他工具。", "Lightweight conversation with additional tools available on demand."],
     work: ["使用标准工具集完成多步骤工作。", "Multi-step work with the standard tool set."],
     code: ["优先提供开发工具，按需发现其他工具。", "Prioritize development tools and discover others as needed."],
@@ -49,7 +50,7 @@ export function ChatSessionOptions(props: {
   kind: SessionOption;
   value: string | null;
   select: (value: string | null) => Promise<boolean>;
-  inherited?: (value: string | null) => void;
+  inheritedMode?: Signal<string | null>;
   disabled: boolean;
   fixed?: boolean;
   chinese: boolean;
@@ -73,6 +74,8 @@ export function ChatSessionOptions(props: {
     return executionTierLabel(value, props.chinese);
   };
 
+  const triggerName = () => name(props.value ?? (props.inheritedMode?.() === "auto" ? "auto" : null));
+
   async function loadOptions(request: number) {
     options.set(null);
     failed.set(false);
@@ -81,7 +84,7 @@ export function ChatSessionOptions(props: {
         const { modes, inherited } = await readModeCatalog(props.sdk);
         if (request === generation && props.sdk.active()) {
           options.set({ choices: modes, inherited });
-          props.inherited?.(inherited);
+          props.inheritedMode?.set(inherited);
         }
         return;
       }
@@ -105,7 +108,7 @@ export function ChatSessionOptions(props: {
     <ComposerPopover open={opened()} change={(next) => { if (!next || (!props.disabled && !props.fixed)) opened.set(next); }}
       trigger={
         <PanelAction class="self-start flex-row gap-1" disabled={props.disabled || props.fixed}>
-          <Text class="text-xs text-foreground">{title()} · {name(props.value)}{props.fixed ? (props.chinese ? "（固定）" : " (fixed)") : ""}</Text>
+          <Text class="text-xs text-foreground">{title()} · {triggerName()}{props.fixed ? (props.chinese ? "（固定）" : " (fixed)") : ""}</Text>
           <If when={!props.fixed}><WorkbenchIcon name={opened() ? "expand" : "collapse"} color="muted-foreground" /></If>
         </PanelAction>
       }>

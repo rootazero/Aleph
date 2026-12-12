@@ -1,5 +1,10 @@
 /** The mode catalogue Core publishes through `config.get_tool_permissions`. */
 export type ModeCatalog = { ids: string[]; defaultId: string | null };
+export type ModeRoute = { run_id: string; mode: string; reason: string };
+
+export function modeRouteForTurn(preference: string | null, route: ModeRoute | null, run: string | null): ModeRoute | null {
+  return preference === "auto" && route?.run_id && (!run || route.run_id === run) ? route : null;
+}
 
 /**
  * A `/mode` command: the bare command asks for the catalogue, an argument
