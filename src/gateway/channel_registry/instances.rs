@@ -83,6 +83,10 @@ pub(super) struct ChannelInstanceRuntime {
 }
 
 impl ChannelInstanceRuntime {
+    pub(super) fn is_expired(&self) -> bool {
+        self.expiry.is_expired()
+    }
+
     pub(super) fn new(channel: &dyn Channel) -> Self {
         Self {
             platform: ChannelInstancePlatform::from_type(Some(channel.channel_type())),

@@ -396,6 +396,21 @@ pub struct ChannelRegistry {
     )>,
 }
 
+/// Keep the outgoing entry reserved across adapter I/O and the map commit.
+/// Dropping a failed or cancelled publication must also release its marker.
+struct LegacyRetirement<'a> {
+    registry: &'a ChannelRegistry,
+    entry: Arc<ChannelRegistrationEntry>,
+    marker: Arc<()>,
+}
+
+impl Drop for LegacyRetirement<'_> {
+    fn drop(&mut self) {
+        self.registry
+            .release_legacy_operation(&self.entry, &self.marker);
+    }
+}
+
 struct FeishuActivationFailure {
     revision: u64,
     signature: [u8; 32],
@@ -513,48 +528,29 @@ impl ChannelRegistry {
             return Err(ChannelError::Internal(error.to_string()));
         }
         let config_id = ChannelId::new(&config.id);
-        let operation = match self.channels.read().await.get(&config_id).cloned() {
-            Some(entry) => Some((
-                entry.clone(),
-                self.begin_legacy_operation(&config_id, &entry).await?,
-            )),
-            None => None,
-        };
-        let factories = self.factories.read().await;
-        let factory = match factories.get(&config.channel_type).cloned() {
-            Some(factory) => factory,
-            None => {
-                if let Some((entry, marker)) = &operation {
-                    self.finish_legacy_operation(entry, marker).await;
-                }
-                return Err(ChannelError::ConfigError(format!(
+        let mut operation = self.reserve_legacy_retirement(&config_id).await?;
+        let factory = self
+            .factories
+            .read()
+            .await
+            .get(&config.channel_type)
+            .cloned()
+            .ok_or_else(|| {
+                ChannelError::ConfigError(format!(
                     "No factory registered for channel type: {}",
                     config.channel_type
-                )));
-            }
-        };
-        drop(factories);
-
-        let channel = match factory
+                ))
+            })?;
+        let channel = factory
             .create_with_id(&config.id, config.config.clone())
-            .await
-        {
-            Ok(channel) => channel,
-            Err(error) => {
-                if let Some((entry, marker)) = &operation {
-                    self.finish_legacy_operation(entry, marker).await;
-                }
-                return Err(error);
-            }
-        };
+            .await?;
         let channel_id = channel.id().clone();
-
-        if let Err(error) = self.reject_bound_legacy_access(&channel_id).await {
-            if let Some((entry, marker)) = &operation {
-                self.finish_legacy_operation(entry, marker).await;
-            }
-            return Err(error);
+        // Legacy factories may ignore the configured ID. Keep the reservation
+        // on the entry that will actually be replaced.
+        if channel_id != config_id {
+            operation = self.reserve_legacy_retirement(&channel_id).await?;
         }
+        self.reject_bound_legacy_access(&channel_id).await?;
 
         // Observe the replacement policy before touching the outgoing channel
         // runtime, webhook mount, or publication. DeliveryStore deliberately
@@ -572,22 +568,12 @@ impl ChannelRegistry {
                 %error,
                 "channel replacement refused before channel teardown"
             );
-            if let Some((entry, marker)) = &operation {
-                self.finish_legacy_operation(entry, marker).await;
-            }
             return Err(error);
         }
 
-        let stop_result = if let Some((entry, _marker)) = &operation {
-            self.stop_channel_inner(&channel_id, entry).await
-        } else {
-            self.stop_outgoing_channel(&channel_id).await
-        };
-        if let Err(error) = stop_result {
-            if let Some((entry, marker)) = &operation {
-                self.finish_legacy_operation(entry, marker).await;
-            }
-            return Err(error);
+        if let Some(operation) = &operation {
+            self.stop_channel_inner(&channel_id, &operation.entry)
+                .await?;
         }
 
         // Same reasoning as `register`: the freshly-created instance has not
@@ -630,9 +616,7 @@ impl ChannelRegistry {
         drop(desired);
         drop(channels);
 
-        if let Some((entry, marker)) = &operation {
-            self.finish_legacy_operation(entry, marker).await;
-        }
+        drop(operation);
 
         info!(
             "Created channel: {} (type: {})",
@@ -738,16 +722,9 @@ impl ChannelRegistry {
             return Err(error);
         }
 
-        if let Err(error) = self.stop_outgoing_channel(&channel_id).await {
-            // This legacy API returns only an id. Preserve the failed owner and
-            // its structured residual instead of dropping failure evidence.
-            warn!(
-                channel = %channel_id,
-                %error,
-                "channel replacement refused; incumbent retained"
-            );
-            return Err(error);
-        }
+        let _retirement = self.stop_outgoing_channel(&channel_id).await.inspect_err(|error| {
+            warn!(channel = %channel_id, %error, "channel replacement refused; incumbent retained");
+        })?;
 
         // A replacement instance has not started, so it owns no handler. Drop
         // whatever the outgoing instance left mounted, or the route keeps
@@ -836,18 +813,39 @@ impl ChannelRegistry {
         result
     }
 
-    /// Tear down the current channel before replacing or removing it.
-    /// The entry operation marker serializes the same channel while the shared
-    /// lifecycle gate remains available to unrelated channels.
-    async fn stop_outgoing_channel(&self, channel_id: &ChannelId) -> ChannelResult<()> {
+    async fn reserve_legacy_retirement(
+        &self,
+        channel_id: &ChannelId,
+    ) -> ChannelResult<Option<LegacyRetirement<'_>>> {
         let entry = self.channels.read().await.get(channel_id).cloned();
         let Some(entry) = entry else {
-            return Ok(());
+            return Ok(None);
         };
         let marker = self.begin_legacy_operation(channel_id, &entry).await?;
-        let result = self.stop_channel_inner(channel_id, &entry).await;
-        self.finish_legacy_operation(&entry, &marker).await;
-        result
+        Ok(Some(LegacyRetirement {
+            registry: self,
+            entry,
+            marker,
+        }))
+    }
+
+    /// Reserve only this entry, leaving other channels free to run during I/O.
+    async fn stop_outgoing_channel(
+        &self,
+        channel_id: &ChannelId,
+    ) -> ChannelResult<Option<LegacyRetirement<'_>>> {
+        let retirement = self.reserve_legacy_retirement(channel_id).await?;
+        let Some(operation) = &retirement else {
+            return Ok(None);
+        };
+        self.stop_channel_inner(channel_id, &operation.entry)
+            .await?;
+        #[cfg(test)]
+        if let Ok(barrier) = CHANNEL_RETIREMENT_PAUSE.try_with(Arc::clone) {
+            barrier.wait().await;
+            barrier.wait().await;
+        }
+        Ok(retirement)
     }
 
     /// Unregister a channel
@@ -874,14 +872,13 @@ impl ChannelRegistry {
             warn!(channel = %channel_id, "legacy unregistration refused; source revision exhausted");
             return None;
         }
-        if let Err(error) = self.stop_outgoing_channel(channel_id).await {
-            warn!(
-                channel = %channel_id,
-                %error,
-                "channel removal refused; incumbent retained"
-            );
-            return None;
-        }
+        let retirement = self
+            .stop_outgoing_channel(channel_id)
+            .await
+            .inspect_err(|error| {
+                warn!(channel = %channel_id, %error, "channel removal refused; incumbent retained");
+            })
+            .ok()?;
         // Drop the HTTP surface before the instance leaves the registry —
         // including when `Arc::try_unwrap` below fails and this returns None.
         // `channel.delete` otherwise leaves an authenticated endpoint the
@@ -899,6 +896,7 @@ impl ChannelRegistry {
         drop(desired);
         drop(channels);
 
+        drop(retirement);
         // Legacy captures retain the entry as well as the channel handle.
         let channel_arc = Arc::try_unwrap(entry).ok()?.channel;
         match Arc::try_unwrap(channel_arc) {
@@ -2360,14 +2358,13 @@ impl ChannelRegistry {
         entry: &Arc<ChannelRegistrationEntry>,
     ) -> ChannelResult<Arc<()>> {
         let _source = self.lifecycle_sync.lock().await;
-        let current = self
-            .channels
-            .read()
-            .await
+        // Pin the map through marker acquisition. A retirement may release
+        // its marker as soon as it has replaced this entry under the write lock.
+        let channels = self.channels.read().await;
+        let current = channels
             .get(id)
-            .cloned()
             .ok_or_else(|| ChannelError::NotConnected(format!("Channel not found: {id}")))?;
-        if !Arc::ptr_eq(&current, entry) {
+        if !Arc::ptr_eq(current, entry) {
             return Err(ChannelError::Busy(format!(
                 "Channel changed during lifecycle admission: {id}"
             )));
@@ -2401,6 +2398,10 @@ impl ChannelRegistry {
         marker: &Arc<()>,
     ) {
         let _source = self.lifecycle_sync.lock().await;
+        self.release_legacy_operation(entry, marker);
+    }
+
+    fn release_legacy_operation(&self, entry: &Arc<ChannelRegistrationEntry>, marker: &Arc<()>) {
         let (mut runtime, _poisoned) = lock_runtime(entry);
         if runtime
             .operation
@@ -2408,7 +2409,11 @@ impl ChannelRegistry {
             .is_some_and(|active| Arc::ptr_eq(active, marker))
         {
             runtime.operation = None;
-            self.notify_channel_instances();
+            drop(runtime);
+            // Replacement/removal already signalled the new snapshot.
+            if !entry.instance_runtime.is_expired() {
+                self.notify_channel_instances();
+            }
         }
     }
 
@@ -4267,6 +4272,7 @@ pub struct ChannelHealthSummary {
 #[cfg(test)]
 tokio::task_local! {
     static CHANNEL_CAPTURE_PAUSE: Arc<tokio::sync::Barrier>;
+    static CHANNEL_RETIREMENT_PAUSE: Arc<tokio::sync::Barrier>;
     static FEISHU_FALLBACK_FIXTURE: (std::path::PathBuf, std::net::SocketAddr, bool);
 }
 
@@ -7887,6 +7893,8 @@ mod tests {
             ChannelStatus::Connected,
             "a failed teardown must leave the incumbent usable"
         );
+        stop_failure.store(false, Ordering::SeqCst);
+        registry.stop_channel(&id).await.unwrap();
     }
 
     #[tokio::test]
@@ -7909,6 +7917,91 @@ mod tests {
             1,
             "a failed teardown must retain the incumbent HTTP surface"
         );
+        stop_failure.store(false, Ordering::SeqCst);
+        registry.stop_channel(&id).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn channel_retirement_blocks_start_until_replacement_or_removal_commits() {
+        for remove in [false, true] {
+            let registry = Arc::new(ChannelRegistry::new());
+            let id = registry
+                .register(Box::new(WebhookyChannel::new("wh", "/old")))
+                .await;
+            registry.start_channel(&id).await.unwrap();
+            let old = registry.get(&id).await.unwrap();
+            let changes = registry.subscribe_channel_instances();
+            let revision = *changes.borrow();
+            let barrier = Arc::new(tokio::sync::Barrier::new(2));
+            let retire = CHANNEL_RETIREMENT_PAUSE.scope(barrier.clone(), async {
+                if remove {
+                    registry.unregister(&id).await;
+                } else {
+                    registry
+                        .register_for_boot(Box::new(WebhookyChannel::new("wh", "/new")), false)
+                        .await;
+                }
+            });
+            let mut start = std::pin::pin!(registry.start_channel(&id));
+            let overlap = async {
+                barrier.wait().await;
+                // An incorrectly admitted start cannot finish until after publication.
+                let held = old.write().await;
+                let early = tokio::select! {
+                    biased;
+                    result = &mut start => Some(result),
+                    _ = std::future::ready(()) => None,
+                };
+                barrier.wait().await;
+                (held, early)
+            };
+            let ((), (held, early)) = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(retire, overlap)
+            })
+            .await
+            .expect("retirement and start reached the commit boundary");
+            drop(held);
+            let result = match early {
+                Some(result) => result,
+                None => start.await,
+            };
+            assert_eq!(registry.webhook_mounts().mounted_count().await, 0);
+            assert_eq!(
+                registry.desired_state.read().await.get(&id).copied(),
+                (!remove).then_some(DesiredChannelState::Stopped)
+            );
+            assert!(matches!(result, Err(ChannelError::Busy(_))));
+            assert_eq!(*changes.borrow(), revision + 1);
+            if !remove {
+                assert!(!Arc::ptr_eq(&old, &registry.get(&id).await.unwrap()));
+                registry.start_channel(&id).await.unwrap();
+                assert_eq!(registry.webhook_mounts().mounted_count().await, 1);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn channel_retirement_cancellation_releases_the_incumbent() {
+        let registry = Arc::new(ChannelRegistry::new());
+        let id = registry
+            .register(Box::new(WebhookyChannel::new("wh", "/old")))
+            .await;
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+        tokio::select! {
+            _ = CHANNEL_RETIREMENT_PAUSE.scope(barrier.clone(), registry.unregister(&id)) => panic!("unexpected commit"),
+            _ = barrier.wait() => {}
+        }
+        registry.start_channel(&id).await.unwrap();
+        assert_eq!(registry.webhook_mounts().mounted_count().await, 1);
+    }
+
+    #[tokio::test]
+    async fn unregister_returns_unstarted_adapter_after_releasing_retirement() {
+        let registry = ChannelRegistry::new();
+        let id = registry
+            .register(Box::new(WebhookyChannel::new("wh", "/old")))
+            .await;
+        assert!(registry.unregister(&id).await.is_some());
     }
 
     #[tokio::test]
