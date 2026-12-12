@@ -693,6 +693,7 @@ impl LiveProfileOwner {
     /// lifecycle lock, so it serialises with `acquire_attachment` and
     /// `close_target`; the checks below are the generation recheck.
     async fn finish_lease_release(&self, target_id: &str, session: &SessionId, epoch: u64) {
+        let mutation = self.mutations.lock().await;
         let life = self.lifecycle.clone().lock_owned().await;
         let still_ours = {
             let mut st = self.state();
@@ -713,6 +714,20 @@ impl LiveProfileOwner {
             }
         };
         if still_ours {
+            let control = {
+                let mut st = self.state();
+                if st.ended || st.destroyed.contains(target_id) {
+                    None
+                } else {
+                    st.controls.remove(target_id)
+                }
+            };
+            if let Some(control) = control {
+                if let Err(error) = control.invalidate(InterventionEnd::Revoked) {
+                    tracing::error!(%error, "browser intervention destination delivery failed");
+                }
+            }
+            drop(mutation);
             self.detach_locked(target_id, life).await;
         }
     }
@@ -722,6 +737,7 @@ impl LiveProfileOwner {
     #[cfg(test)] // only tests read this; production has no caller
     pub(crate) async fn close_target(&self, target_id: &str) -> Result<(), BrowserError> {
         let life = self.lifecycle.clone().lock_owned().await;
+        self.end_controls(Some(target_id), InterventionEnd::TargetClosed);
         self.detach_locked(target_id, life).await;
         Ok(())
     }
@@ -730,7 +746,6 @@ impl LiveProfileOwner {
     /// `lifecycle`. Outstanding leases of the ended epoch become stale and
     /// release nothing.
     async fn detach_locked(&self, target_id: &str, life: OwnedMutexGuard<()>) {
-        self.end_controls(Some(target_id), InterventionEnd::TargetClosed);
         let removed = {
             let mut st = self.state();
             st.attachments.remove(target_id);
