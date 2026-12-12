@@ -66,6 +66,7 @@ pub struct SharedTokenManager {
     secret: [u8; 32],
     current_token: Mutex<Option<String>>,
     vault: RwLock<SecretVault>,
+    pub(crate) generation: std::sync::OnceLock<crate::generation::registry::GenerationBinding>,
     pub(crate) connections:
         std::sync::OnceLock<crate::gateway::handlers::fetch_config::SavedConnections>,
     embedding:
@@ -119,6 +120,7 @@ impl SharedTokenManager {
             secret,
             current_token: Mutex::new(None),
             vault: RwLock::new(vault),
+            generation: Default::default(),
             connections: Default::default(),
             embedding: Default::default(),
         }
@@ -140,6 +142,7 @@ impl SharedTokenManager {
             secret,
             current_token: Mutex::new(None),
             vault: RwLock::new(vault),
+            generation: Default::default(),
             connections: Default::default(),
             embedding: Default::default(),
         }

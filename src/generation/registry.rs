@@ -255,7 +255,54 @@ pub struct GenerationProviderRegistry {
     defaults: HashMap<GenerationType, String>,
 }
 
+/// The vault and config writers refer back to the service-owned registry.
+/// Neither may keep the service alive or create a second provider collection.
+pub(crate) struct GenerationBinding {
+    config: std::sync::Weak<tokio::sync::RwLock<crate::Config>>,
+    registry: std::sync::Weak<RwLock<GenerationProviderRegistry>>,
+}
+
+impl GenerationBinding {
+    pub(crate) async fn lock_config(
+        &self,
+    ) -> Result<tokio::sync::OwnedRwLockWriteGuard<crate::Config>, String> {
+        let config = self
+            .config
+            .upgrade()
+            .ok_or("Generation configuration closed")?;
+        Ok(config.write_owned().await)
+    }
+
+    pub(crate) fn reconcile(
+        &self,
+        config: &crate::Config,
+        vault: &SharedTokenManager,
+    ) -> Result<(), String> {
+        let registry = self.registry.upgrade().ok_or("Generation source closed")?;
+        GenerationProviderRegistry::reconcile(&registry, &config.generation, vault, false)
+    }
+}
+
 impl GenerationProviderRegistry {
+    /// Attach the real config and vault writers under the caller's boot read guard.
+    pub fn mount(
+        config: &Arc<tokio::sync::RwLock<crate::Config>>,
+        current: &GenerationConfig,
+        vault: &SharedTokenManager,
+        facade: Arc<ZahirFacade>,
+    ) -> Result<Arc<RwLock<Self>>, String> {
+        let registry = Arc::new(RwLock::new(Self::new_projected(facade)));
+        vault
+            .generation
+            .set(GenerationBinding {
+                config: Arc::downgrade(config),
+                registry: Arc::downgrade(&registry),
+            })
+            .map_err(|_| "Generation source already bound")?;
+        Self::reconcile(&registry, current, vault, true)?;
+        Ok(registry)
+    }
+
     /// Create a new empty provider registry
     ///
     /// # Example
@@ -354,30 +401,37 @@ impl GenerationProviderRegistry {
         })
     }
 
-    /// Management calls using a saved endpoint must authorize that exact target
-    /// and key. A cached config row must not borrow a successor's authority.
-    pub(crate) fn admit_endpoint(
+    /// Pin the exact lease while the caller still holds its configuration snapshot.
+    pub(crate) fn endpoint_lease(
         &self,
         name: &str,
         provider_type: &str,
         base_url: Option<&str>,
-        voices_url: Option<&str>,
         key: Option<&str>,
-    ) -> bool {
-        let Some(entry) = self.providers.get(name) else {
-            return false;
-        };
-        let Some(input) = &entry.input else {
-            return false;
-        };
-        input.config.provider_type == provider_type
-            && input.config.base_url.as_deref() == base_url
-            && voices_url.is_none_or(|url| input.config.voices_url.as_deref() == Some(url))
-            && input.credential == key.map(EffectiveInput::digest)
-            && entry
-                .lease
-                .as_ref()
-                .is_some_and(|lease| lease.admit().is_ok())
+    ) -> Option<ResourceLease> {
+        let entry = self.providers.get(name)?;
+        let input = entry.input.as_ref()?;
+        if input.config.provider_type != provider_type
+            || input.config.base_url.as_deref() != base_url
+            || input.credential != key.map(EffectiveInput::digest)
+        {
+            return None;
+        }
+        entry.lease.clone()
+    }
+
+    pub(crate) fn voices_lease(
+        &self,
+        name: &str,
+        config: &GenerationProviderConfig,
+        key: Option<&str>,
+    ) -> Option<ResourceLease> {
+        let installed = &self.providers.get(name)?.input.as_ref()?.config;
+        // None selects the URL derived from the base. It is never a wildcard.
+        if installed.voices_url != config.voices_url {
+            return None;
+        }
+        self.endpoint_lease(name, &config.provider_type, config.base_url.as_deref(), key)
     }
 
     /// Close permanently, including when outstanding tools retain the registry.
@@ -1168,20 +1222,17 @@ mod tests {
         assert!(Arc::ptr_eq(&alpha, &get("alpha").unwrap()));
         assert!(!Arc::ptr_eq(&beta, &get("beta").unwrap()));
         let beta = get("beta").unwrap();
-        assert!(registry.read().unwrap().admit_endpoint(
-            "beta",
-            "openai",
-            None,
-            None,
-            Some("rotated")
-        ));
-        assert!(!registry.read().unwrap().admit_endpoint(
-            "beta",
-            "openai",
-            None,
-            None,
-            Some("fixture-b")
-        ));
+        let pinned = registry
+            .read()
+            .unwrap()
+            .endpoint_lease("beta", "openai", None, Some("rotated"))
+            .unwrap();
+        assert!(pinned.admit().is_ok());
+        assert!(registry
+            .read()
+            .unwrap()
+            .endpoint_lease("beta", "openai", None, Some("fixture-b"))
+            .is_none());
         let stale_key =
             GenerationProviderRegistry::preview(&registry, &generation, &vault).unwrap();
         vault.delete_secret("gen:beta").unwrap();

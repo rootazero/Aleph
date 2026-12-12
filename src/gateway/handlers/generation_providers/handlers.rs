@@ -764,13 +764,13 @@ pub async fn handle_test_connection(
                     !registry
                         .read()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .admit_endpoint(
+                        .endpoint_lease(
                             provider_name.as_deref().unwrap_or_default(),
                             &params.provider_type,
                             params.base_url.as_deref(),
-                            None,
                             Some(&key),
                         )
+                        .is_some_and(|lease| lease.admit().is_ok())
                 })
             {
                 return JsonRpcResponse::error(

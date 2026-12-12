@@ -491,13 +491,29 @@ impl ConfigPatcher {
         self.publish_embedding(&config)
     }
 
-    fn publish_embedding(&self, config: &Config) -> Result<()> {
-        if let Some(runtime) = &self.memory_runtime {
-            if let Some(source) = runtime.embedding_source()? {
-                source.reconcile(&config.memory.embedding).map_err(|_| {
-                    AlephError::config("Embedding settings persisted but publication failed")
+    pub(crate) fn publish_generation(&self, config: &Config) -> Result<()> {
+        if let Some(vault) = &self.vault {
+            if let Some(source) = vault.generation.get() {
+                source.reconcile(config, vault).map_err(|_| {
+                    AlephError::config("Generation settings committed but publication failed")
                 })?;
             }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn publish_embedding(&self, config: &Config) -> Result<()> {
+        let source = if let Some(runtime) = &self.memory_runtime {
+            runtime.embedding_source()?
+        } else if let Some(vault) = &self.vault {
+            vault.embedding_source()?
+        } else {
+            None
+        };
+        if let Some(source) = source {
+            source.reconcile(&config.memory.embedding).map_err(|_| {
+                AlephError::config("Embedding settings persisted but publication failed")
+            })?;
         }
         Ok(())
     }
@@ -1200,6 +1216,9 @@ impl ConfigPatcher {
         let sandbox = sandbox_selection_changed(&previous.sandbox, &config.sandbox)
             .then(|| submit_sandbox_live(&config.sandbox, self.sandbox_owner.as_ref()));
         self.record_mtime();
+        if matches!(top_section, "generation" | "voice") {
+            self.publish_generation(&config)?;
+        }
         if top_section == "memory" {
             self.publish_embedding(&config)?;
         }
@@ -1610,6 +1629,9 @@ impl ConfigPatcher {
                 return Err(e);
             }
             config.inherit_feishu_intent(&previous);
+            if let Err(error) = self.publish_generation(&config) {
+                warnings.push(error.to_string());
+            }
             if let Err(error) = self.publish_embedding(&config) {
                 warnings.push(error.to_string());
             }
