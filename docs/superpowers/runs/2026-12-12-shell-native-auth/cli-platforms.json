@@ -1,0 +1,212 @@
+{
+  "Debian-test": {
+    "git": "git version 2.47.3",
+    "passed": [
+      "test_boolean_choice_and_repeated_lines_then_eof",
+      "test_cancel_with_an_unfinished_answer_reaps_the_child_without_a_receipt",
+      "test_eof_and_unterminated_inputs_have_distinct_tails",
+      "test_git_environment_has_no_inherited_credentials_or_transports",
+      "test_invalid_answers_stop_without_echo_or_consuming_next_frame",
+      "test_prompts_and_split_line_are_incremental",
+      "test_reads_exact_object_ids_incrementally_before_eof",
+      "test_scripted_exit_and_partial_stdout"
+    ],
+    "probes": [
+      {
+        "bom_child_count": 1,
+        "bom_control": [
+          "missing",
+          "commit"
+        ],
+        "child_count": 1,
+        "exit_codes": [
+          0,
+          0
+        ],
+        "object_format": "sha1",
+        "object_ids": {
+          "blob": "2c9d4598ac60cc70e7f14c09b6f2d297d0a56df7",
+          "commit": "7e821d1f3babc8ff9e09fc5e33e02e2dbda0a725",
+          "missing": "0000000000000000000000000000000000000000",
+          "tag": "bec13b5ec8b0a7cbe049f2f19843465b4cac2664",
+          "tree": "30eee2858ba6afdaf981ffb1d00adae38fc89634"
+        },
+        "replies_before_eof": [
+          "commit",
+          "tree",
+          "blob",
+          "tag",
+          "missing"
+        ]
+      },
+      {
+        "bom_child_count": 1,
+        "bom_control": [
+          "missing",
+          "commit"
+        ],
+        "child_count": 1,
+        "exit_codes": [
+          0,
+          0
+        ],
+        "object_format": "sha256",
+        "object_ids": {
+          "blob": "94e2226d6fc67fddd31c10405c08b5e70309879dac341a50c95ee20e07764c1c",
+          "commit": "68659dfa1703e16160b196d070faadf1406c91476cca9f98ceb5297dbe5fef12",
+          "missing": "0000000000000000000000000000000000000000000000000000000000000000",
+          "tag": "2bd3ce2ab3586985886998a53b327dd08b847bfccc33c945119f50b4770e9149",
+          "tree": "c4684bb9690d626a033477246b2cd813fad64ce52dca5bc28cd503caeb188837"
+        },
+        "replies_before_eof": [
+          "commit",
+          "tree",
+          "blob",
+          "tag",
+          "missing"
+        ]
+      }
+    ],
+    "python": "3.13.5"
+  },
+  "Windows-test": {
+    "git": "git version 2.54.0.windows.1",
+    "passed": [
+      "test_boolean_choice_and_repeated_lines_then_eof",
+      "test_cancel_with_an_unfinished_answer_reaps_the_child_without_a_receipt",
+      "test_eof_and_unterminated_inputs_have_distinct_tails",
+      "test_git_environment_has_no_inherited_credentials_or_transports",
+      "test_invalid_answers_stop_without_echo_or_consuming_next_frame",
+      "test_prompts_and_split_line_are_incremental",
+      "test_reads_exact_object_ids_incrementally_before_eof",
+      "test_scripted_exit_and_partial_stdout"
+    ],
+    "probes": [
+      {
+        "bom_child_count": 1,
+        "bom_control": [
+          "missing",
+          "commit"
+        ],
+        "child_count": 1,
+        "exit_codes": [
+          0,
+          0
+        ],
+        "object_format": "sha1",
+        "object_ids": {
+          "blob": "2c9d4598ac60cc70e7f14c09b6f2d297d0a56df7",
+          "commit": "7e821d1f3babc8ff9e09fc5e33e02e2dbda0a725",
+          "missing": "0000000000000000000000000000000000000000",
+          "tag": "bec13b5ec8b0a7cbe049f2f19843465b4cac2664",
+          "tree": "30eee2858ba6afdaf981ffb1d00adae38fc89634"
+        },
+        "replies_before_eof": [
+          "commit",
+          "tree",
+          "blob",
+          "tag",
+          "missing"
+        ]
+      },
+      {
+        "bom_child_count": 1,
+        "bom_control": [
+          "missing",
+          "commit"
+        ],
+        "child_count": 1,
+        "exit_codes": [
+          0,
+          0
+        ],
+        "object_format": "sha256",
+        "object_ids": {
+          "blob": "94e2226d6fc67fddd31c10405c08b5e70309879dac341a50c95ee20e07764c1c",
+          "commit": "68659dfa1703e16160b196d070faadf1406c91476cca9f98ceb5297dbe5fef12",
+          "missing": "0000000000000000000000000000000000000000000000000000000000000000",
+          "tag": "2bd3ce2ab3586985886998a53b327dd08b847bfccc33c945119f50b4770e9149",
+          "tree": "c4684bb9690d626a033477246b2cd813fad64ce52dca5bc28cd503caeb188837"
+        },
+        "replies_before_eof": [
+          "commit",
+          "tree",
+          "blob",
+          "tag",
+          "missing"
+        ]
+      }
+    ],
+    "python": "3.13.18"
+  },
+  "macOS": {
+    "git": "git version 2.54.0 (Apple Git-157)",
+    "passed": [
+      "test_boolean_choice_and_repeated_lines_then_eof",
+      "test_cancel_with_an_unfinished_answer_reaps_the_child_without_a_receipt",
+      "test_eof_and_unterminated_inputs_have_distinct_tails",
+      "test_git_environment_has_no_inherited_credentials_or_transports",
+      "test_invalid_answers_stop_without_echo_or_consuming_next_frame",
+      "test_prompts_and_split_line_are_incremental",
+      "test_reads_exact_object_ids_incrementally_before_eof",
+      "test_scripted_exit_and_partial_stdout"
+    ],
+    "probes": [
+      {
+        "bom_child_count": 1,
+        "bom_control": [
+          "missing",
+          "commit"
+        ],
+        "child_count": 1,
+        "exit_codes": [
+          0,
+          0
+        ],
+        "object_format": "sha1",
+        "object_ids": {
+          "blob": "2c9d4598ac60cc70e7f14c09b6f2d297d0a56df7",
+          "commit": "7e821d1f3babc8ff9e09fc5e33e02e2dbda0a725",
+          "missing": "0000000000000000000000000000000000000000",
+          "tag": "bec13b5ec8b0a7cbe049f2f19843465b4cac2664",
+          "tree": "30eee2858ba6afdaf981ffb1d00adae38fc89634"
+        },
+        "replies_before_eof": [
+          "commit",
+          "tree",
+          "blob",
+          "tag",
+          "missing"
+        ]
+      },
+      {
+        "bom_child_count": 1,
+        "bom_control": [
+          "missing",
+          "commit"
+        ],
+        "child_count": 1,
+        "exit_codes": [
+          0,
+          0
+        ],
+        "object_format": "sha256",
+        "object_ids": {
+          "blob": "94e2226d6fc67fddd31c10405c08b5e70309879dac341a50c95ee20e07764c1c",
+          "commit": "68659dfa1703e16160b196d070faadf1406c91476cca9f98ceb5297dbe5fef12",
+          "missing": "0000000000000000000000000000000000000000000000000000000000000000",
+          "tag": "2bd3ce2ab3586985886998a53b327dd08b847bfccc33c945119f50b4770e9149",
+          "tree": "c4684bb9690d626a033477246b2cd813fad64ce52dca5bc28cd503caeb188837"
+        },
+        "replies_before_eof": [
+          "commit",
+          "tree",
+          "blob",
+          "tag",
+          "missing"
+        ]
+      }
+    ],
+    "python": "3.14.2"
+  }
+}
