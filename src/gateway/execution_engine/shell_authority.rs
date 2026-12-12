@@ -348,7 +348,7 @@ impl Attempt<'_> {
         if !approved || !target.valid() {
             return Err(ShellEffectDenied::UnverifiedPolicy);
         }
-        self.check_and_apply(Some(binding), || Ok(()))?;
+        self.commit_native(binding, || Ok(()))?;
         let request = NativeHandoffRequest {
             action_id: uuid::Uuid::new_v4().to_string(),
             session_key: route.session.to_key_string(),
@@ -374,7 +374,7 @@ impl Attempt<'_> {
                 Err(status) => return Ok(status),
             };
         if ready.requires_release() {
-            recheck().await?.check_and_apply(Some(binding), || {
+            recheck().await?.commit_native(binding, || {
                 ready
                     .try_release()
                     .then_some(())
@@ -387,8 +387,17 @@ impl Attempt<'_> {
         // Publish under the same authority that allows the requester to resume.
         let result = recheck()
             .await
-            .and_then(|current| current.check_and_apply(Some(binding), || Ok(proof.publish())));
+            .and_then(|current| current.commit_native(binding, || Ok(proof.publish())));
         Ok(result.unwrap_or(NativeStatus::Unknown))
+    }
+
+    /// Consume the exclusive session reservation before the next host await.
+    fn commit_native<T>(
+        self,
+        binding: &Binding,
+        effect: impl FnOnce() -> Result<T, ShellEffectDenied>,
+    ) -> Result<T, ShellEffectDenied> {
+        self.check_and_apply(Some(binding), effect)
     }
 
     pub(super) async fn commit_git<T>(
