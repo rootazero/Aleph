@@ -1,0 +1,9 @@
+rules=8 legacy fresh-process n=31 p50=939959ns p95=1280500ns
+rules=8 ordered fresh-process n=31 p50=885500ns p95=1072875ns
+rules=8 set fresh-process n=31 p50=202167ns p95=292875ns
+rules=32 legacy fresh-process n=31 p50=3107041ns p95=4382125ns
+rules=32 ordered fresh-process n=31 p50=3131208ns p95=3406125ns
+rules=32 set fresh-process n=31 p50=351708ns p95=571500ns
+rules=64 legacy fresh-process n=31 p50=5627000ns p95=5805375ns
+rules=64 ordered fresh-process n=31 p50=5651916ns p95=5958042ns
+rules=64 set fresh-process n=31 p50=493500ns p95=635708ns
