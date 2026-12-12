@@ -223,10 +223,14 @@ fn test_delete_trashes_both_directories() {
     assert!(!mgr.agents_root.join("coder").exists());
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn shell_workspace_archive_guard_uses_the_existing_config_lock() {
     let (_dir, manager) = setup(base_config());
+    let lock = manager.config_path.with_extension("toml.lock");
+    assert!(!lock.exists());
+    let first = manager.try_workspace_archive_guard().unwrap();
+    assert!(lock.is_file());
+    drop(first);
     let workspace = manager.workspace_root.join("coder");
     fs::create_dir(&workspace).unwrap();
     let other = AgentManager::new(
