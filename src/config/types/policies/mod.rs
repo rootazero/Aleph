@@ -39,6 +39,7 @@ pub use exec_tier::{
     builtin_tiers, effective_permission, session_tiers, DeclaredFacts, ExecTier, ToolFacts,
     EXEC_TIER_SESSION_KEY,
 };
+pub(crate) use exec_tier::{permission_decision, PermissionDecision, PermissionSource};
 // `pub(crate)`, not `pub`: `PLAN_REACHABLE_TOOLS` is a crate-internal
 // derivation source (the side-question floor reads it), not part of this
 // module's external surface — see its doc comment in `exec_tier.rs`.
@@ -50,7 +51,7 @@ pub use metrics::MetricsPolicy;
 pub use session_mode::{builtin_modes, SessionMode, MODE_SESSION_KEY};
 pub use spend::{SpendPeriod, SpendPolicy};
 pub use terminal::TerminalConfig;
-pub use tool_permissions::{PermissionMatch, ToolPermissionsConfig};
+pub use tool_permissions::ToolPermissionsConfig;
 pub use web_fetch::{Crawl4aiConfig, WebFetchPolicy};
 
 use schemars::JsonSchema;

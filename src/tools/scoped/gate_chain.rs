@@ -53,6 +53,7 @@
 
 use serde_json::Value;
 
+use crate::config::types::policies::PermissionSource;
 use crate::extension::PermissionAction;
 
 use super::ScopedToolService;
@@ -135,6 +136,8 @@ pub(super) enum GateRule<'a> {
         /// staring at the card.
         exact: bool,
     },
+    /// The merged `[policies.tool_permissions]` default is `ask`.
+    PolicyDefaultAsk,
     /// Nobody named this tool, and the execution tier raised the configured
     /// default to `ask` from the tool's DECLARED metadata (not from its name).
     TierRaised,
@@ -191,7 +194,7 @@ impl GateRule<'_> {
             // Second spelling shared with the decision-set derivation, same as
             // `ToolDeclared` above: a rename here is a compile error there.
             Self::GateRemoval => crate::exec::allowed_decisions::GATE_REMOVAL_RULE,
-            Self::PolicyAsk { .. } => "policy_ask",
+            Self::PolicyAsk { .. } | Self::PolicyDefaultAsk => "policy_ask",
             Self::TierRaised => "tier_raised",
             Self::PlanMode => "plan_mode",
             Self::OperatorRequired => "operator_required",
@@ -241,6 +244,7 @@ impl GateRule<'_> {
             Self::PolicyDeny { .. }
             | Self::DestructiveArguments
             | Self::PolicyAsk { .. }
+            | Self::PolicyDefaultAsk
             | Self::TierRaised
             | Self::PlanMode
             | Self::SideQuestion
@@ -299,6 +303,9 @@ impl GateRule<'_> {
             } => format!(
                 "`[policies.tool_permissions]` sets the pattern `{pattern}` = ask, which \
                  matches `{tool}`."
+            ),
+            Self::PolicyDefaultAsk => format!(
+                "The merged `[policies.tool_permissions]` sets `default` = ask for `{tool}`."
             ),
             Self::TierRaised => format!(
                 "The execution tier stops for `{tool}` because the tool does not declare \
@@ -375,6 +382,7 @@ impl GateRule<'_> {
             | Self::DestructiveArguments
             | Self::GateRemoval
             | Self::PolicyAsk { .. }
+            | Self::PolicyDefaultAsk
             | Self::TierRaised
             | Self::OperatorRequired
             | Self::HookRequested => {
@@ -429,23 +437,16 @@ impl ScopedToolService {
         if self.tier_asks_for_arguments(name, input) {
             return Some(GateRule::DestructiveArguments);
         }
-        // 4/5. `Ask` from the merged policy — either because an entry says so,
-        //      or because the tier tightened the default. `permission_for` is
-        //      the chokepoint that composes them; `explain` says which one it
-        //      was, without recomputing the composition.
-        if self.permission_for_descriptor(name, descriptor) != PermissionAction::Ask {
-            return None;
-        }
-        Some(match self.explicit_match(name) {
-            Some(m) if m.action == PermissionAction::Ask => GateRule::PolicyAsk {
+        let decision = self.permission_decision_for_descriptor(name, descriptor);
+        match (decision.action, decision.source) {
+            (PermissionAction::Ask, PermissionSource::Explicit(m)) => Some(GateRule::PolicyAsk {
                 pattern: m.pattern,
                 exact: m.exact,
-            },
-            // An explicit entry that is NOT `ask` cannot have produced this
-            // `Ask` (the tier is skipped entirely when an entry names the tool),
-            // so the tier is the only remaining author.
-            _ => GateRule::TierRaised,
-        })
+            }),
+            (PermissionAction::Ask, PermissionSource::Default) => Some(GateRule::PolicyDefaultAsk),
+            (PermissionAction::Ask, PermissionSource::TierTightening) => Some(GateRule::TierRaised),
+            _ => None,
+        }
     }
 
     /// The rule behind a hard refusal, for the one gate that refuses rather
@@ -465,46 +466,30 @@ impl ScopedToolService {
         name: &str,
         descriptor: Option<&crate::tools::descriptor::ToolCapabilityDescriptor>,
     ) -> Option<GateRule<'a>> {
-        if self.permission_for_descriptor(name, descriptor) != PermissionAction::Deny {
+        let decision = self.permission_decision_for_descriptor(name, descriptor);
+        if decision.action != PermissionAction::Deny {
             return None;
         }
-        // The side question's own ceiling, checked first: every denial during
-        // a side question is reported as itself, ahead of `PlanMode` and
-        // `PolicyDeny` alike. Both of those point at a repair that runs
-        // against THIS turn (approve the plan; edit the policy) — a side
-        // question offers neither, so naming either one would send the reader
-        // to a fix that cannot work here. See `GateRule::SideQuestion`.
-        if self.is_side_question() {
+        // All denials in a side question carry the side-question reason, even
+        // when the immediate source was Plan or an operator's policy.
+        if decision.source == PermissionSource::SideQuestionFloor || self.is_side_question() {
             return Some(GateRule::SideQuestion);
         }
-        // A denial the PLAN tier created is reported as itself. Checked before
-        // the policy arm because the policy arm is unconditionally true here
-        // and would otherwise quote `pattern: "default"` — a config entry the
-        // operator never wrote, pointing at a fix that cannot work. The
-        // predicate is derived by difference (`denied_only_by_plan`), so an
-        // operator's real `deny` on the same tool keeps reporting as one.
-        if self.denied_only_by_plan_for_descriptor(name, descriptor) {
-            return Some(GateRule::PlanMode);
-        }
+        let source = if decision.source == PermissionSource::TierFloor {
+            let restore = self.plan_restore_decision_for_descriptor(name, descriptor);
+            if restore.action != PermissionAction::Deny {
+                return Some(GateRule::PlanMode);
+            }
+            restore.source
+        } else {
+            decision.source
+        };
         Some(GateRule::PolicyDeny {
-            // A `Deny` with no explicit entry came from `default = "deny"`;
-            // quote that rather than inventing a pattern that is not in the
-            // config.
-            pattern: self
-                .explicit_match(name)
-                .filter(|m| m.action == PermissionAction::Deny)
-                .map_or("default", |m| m.pattern),
+            pattern: match source {
+                PermissionSource::Explicit(m) => m.pattern,
+                _ => "default",
+            },
         })
-    }
-
-    /// The merged policy's explicit entry for `name`, if any — the borrow the
-    /// two functions above quote. `None` when no policy is attached at all,
-    /// which is the common case and costs one `Option` check.
-    fn explicit_match<'a>(
-        &'a self,
-        name: &str,
-    ) -> Option<crate::config::types::policies::PermissionMatch<'a>> {
-        self.permissions_for_call(name)?.explain(name)
     }
 }
 
@@ -828,6 +813,7 @@ mod tests {
                 pattern: "b*",
                 exact: false,
             },
+            GateRule::PolicyDefaultAsk,
             GateRule::TierRaised,
             GateRule::OperatorRequired,
             GateRule::HookRequested,
@@ -839,9 +825,8 @@ mod tests {
             assert!(text.ends_with('.'), "{text}");
             ids.insert(rule.id());
         }
-        // Both `PolicyAsk` shapes share one id — they are one rule with two
-        // renderings, which is the point of separating `id` from `reason`.
-        assert_eq!(ids.len(), rules.len() - 1);
+        // Exact, glob and default policy asks share one id.
+        assert_eq!(ids.len(), rules.len() - 2);
     }
 
     /// The two halves of "is this a floor" live in two crates-worth of module
@@ -866,6 +851,7 @@ mod tests {
                 },
                 false,
             ),
+            (GateRule::PolicyDefaultAsk, false),
             (GateRule::PolicyDeny { pattern: "*" }, false),
         ] {
             assert_eq!(rule.is_floor(), expected, "{:?}", rule.id());

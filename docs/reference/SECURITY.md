@@ -225,12 +225,16 @@ output masking) is a separate subsystem — see **Exec Kernel** below.
 precedence composition point), `src/tools/scoped/` (enforcement),
 `src/gateway/execution_engine/turn_permissions.rs` (per-turn resolution).
 
-The exec tier is the **one user-facing dial** over tool permissions. It is not a
-second policy engine and not a second enforcement mechanism: it is a rule
-consulted at the chokepoint every tool call already funnels through, whenever no
-explicit `[policies.tool_permissions]` entry names the tool — with exactly one
-exception, `Plan`'s refusal, which is a **floor above** that entry rather than a
-rule beneath it (see the lattice below).
+The exec tier is the user-facing control for execution approvals. Core merges
+the Global, Agent, and Channel tool-name policies. The typed
+`permission_decision` applies the Plan floor, an exact or glob entry, and
+finally the configured default tightened by the tier. `effective_permission`
+returns the action alone. Scoped enforcement uses the same result to explain
+an approval or denial. A configured default of Ask is reported as policy.
+
+执行档位在 Global、Agent、Channel 已合并的工具名策略上生效。Core 先执行
+Plan 硬拒绝，再查显式条目，最后让档位收紧默认值。调用门禁和审批说明复用同一
+裁决。配置的默认 Ask 说明来自策略。
 
 | Tier | What it asks about | Notes |
 |------|--------------------|-------|
@@ -244,7 +248,27 @@ the lattice: the channel clamp and the non-operator ceiling both leave it alone.
 It is **not** offerable as the install-wide `[policies] exec_tier` — an install
 sitting at `plan` would have nothing to hand an approved plan back to, so
 `config.update_tool_permissions` validates against `builtin_tiers()` (three) and
-the composer pill offers `session_tiers()` (four).
+the composer picker offers `session_tiers()` (four).
+
+Panel uses the same picker and confirmed Core session value for clicking the
+composer control and typing `/tier`. `/tier <id>` picks a value and
+`/tier default` clears the override. In a new Panel draft, the first message
+carries the choice. Persisted conversations use `sessions.patch` and read back
+Core updates. TUI `/tier` uses the same stored key and refreshes it on session
+updates. A saved change takes effect when the next turn resolves permissions.
+An already running turn retains the tier it resolved at startup.
+
+Panel 选择器与 `/tier` 共用一份档位状态。裸 `/tier` 打开选择器，`/tier <id>`
+选择档位，`/tier default` 清除会话覆盖。已有会话从 Core 确认和读回，Panel
+草稿通过首条消息提交。TUI 使用同一存储字段，并在会话更新后读回。新档位从下一轮
+生效。 [会话档位验收 / Session tier verification](../superpowers/runs/2026-12-12-agent-execution-permissions.md)
+
+The tier's argument gate skips an operator-configured exact tool entry.
+Matching glob entries and skill pregrants retain that gate. Tool-declared
+confirmation and command restrictions have their own enforcement.
+
+配置的精确工具名条目可以跳过档位参数闸。glob 命中和技能预授权仍保留该闸。
+工具声明的确认与命令限制分别执行。
 
 ### The lattice (who wins)
 
@@ -1400,19 +1424,27 @@ turn with a registered channel.
 
 ## Permission System
 
-There is no standalone permission module. Limiting *what an
-agent may do* is exactly three things, and they compose in this order:
+Global, Agent, and Channel policies compose the tool-name rules. Core resolves
+that merge, the execution tier, and the application of command restrictions
+through these paths.
 
 1. **`[policies.tool_permissions]`** — per-tool `allow` / `ask` / `deny`, exact
-   name or glob, merged global → agent → channel, most-restrictive wins
-   (`src/config/types/policies/tool_permissions.rs`).
-2. **The exec tier** — `Ask` / `Auto` / `Full`, which tightens the configured
-   `default` for tools nobody named (see [Exec Tier](#exec-tier-ask--auto--full)).
-3. **`[sandbox.command_policy]`** — the hardline command floor, which no tier and
-   no permission entry can lower (`src/sandbox/command_policy/`).
+   name or glob. `src/gateway/execution_engine/turn_permissions.rs` merges
+   Global, Agent, and Channel in order using `ToolPermissionsConfig::merge`.
+2. **The exec tier** — `Plan` / `Ask` / `Auto` / `Full`. The session-only Plan
+   floor can refuse a tool before explicit rules. Other tier decisions tighten
+   the configured default when no explicit rule applies (see
+   [Exec Tier](#exec-tier-plan--ask--auto--full)).
+3. **`[sandbox.command_policy]`** — the command floor enforced in
+   `src/sandbox/command_policy/` at every tier.
 
-All three are enforced at one chokepoint, `src/tools/scoped/` — `Deny` hides the
-tool from the model *and* refuses the call; `Ask` routes to the approval gate.
+`src/tools/scoped/` enforces the turn's tool decision. Deny hides the tool
+and refuses direct use. Ask routes to the approval gate. The independent
+`tools.invoke` RPC retains its own admission contract.
+
+工具名策略按 Global、Agent、Channel 合并。会话档位有 Plan、Ask、Auto、Full，
+其中 Plan 硬拒绝先于显式规则。`src/tools/scoped/` 执行回合裁决，命令策略在各档位
+生效。`tools.invoke` 走独立准入。
 
 The action-type approval engine (`src/approval/`) is a separate axis over
 *capability domains* (desktop / browser / system / pim / automation), not tool

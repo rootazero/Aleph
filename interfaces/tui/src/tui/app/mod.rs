@@ -822,7 +822,8 @@ pub struct AppState {
     pub(super) session_is_draft: bool,
     pub(super) draft_mode: Option<String>,
     submitted_mode: Option<SubmittedMode>,
-    pub(super) mode_revision: u64,
+    /// Guards mode and execution tier against older history responses.
+    pub(super) session_options_revision: u64,
     /// Priced spend on this conversation: the server's number at the last
     /// attach plus the runs watched since. See [`CostTally`] for why the base
     /// and the accumulator are one type.
@@ -1090,7 +1091,7 @@ impl AppState {
             session_snapshot: None,
             draft_mode: None,
             submitted_mode: None,
-            mode_revision: 0,
+            session_options_revision: 0,
             cost: CostTally::default(),
             project_branch: None,
             context_gauge: None,
@@ -2210,7 +2211,7 @@ impl AppState {
         }
     }
 
-    pub(super) fn apply_mode_snapshot(&mut self, snapshot: SessionSnapshot) -> bool {
+    pub(super) fn apply_session_options_snapshot(&mut self, snapshot: SessionSnapshot) -> bool {
         if snapshot.session_key != self.session_key {
             return false;
         }
@@ -2218,6 +2219,7 @@ impl AppState {
         if let Some(current) = self.session_snapshot.as_mut() {
             current.mode = snapshot.mode;
             current.fixed_mode = snapshot.fixed_mode;
+            current.exec_tier = snapshot.exec_tier;
         } else {
             self.session_snapshot = Some(snapshot);
         }
@@ -2245,14 +2247,14 @@ impl AppState {
             return false;
         }
         submitted.finished = true;
-        self.mode_revision = self.mode_revision.wrapping_add(1);
+        self.session_options_revision = self.session_options_revision.wrapping_add(1);
         true
     }
 
     fn confirm_session_mode(&mut self, snapshot: &SessionSnapshot) {
         self.session_is_draft = false;
         self.draft_mode = None;
-        self.mode_revision = self.mode_revision.wrapping_add(1);
+        self.session_options_revision = self.session_options_revision.wrapping_add(1);
         if let Some(submitted) = &self.submitted_mode {
             if snapshot.mode.as_deref() == Some(&submitted.value) {
                 self.submitted_mode = None;
@@ -2283,7 +2285,10 @@ impl AppState {
             });
         match field {
             SessionKnob::Mode => snap.mode = value,
-            SessionKnob::ExecTier => snap.exec_tier = value,
+            SessionKnob::ExecTier => {
+                snap.exec_tier = value;
+                self.session_options_revision = self.session_options_revision.wrapping_add(1);
+            }
             SessionKnob::Think => snap.think_level = value,
             SessionKnob::Memory => snap.memory_mode = value,
         }
@@ -2348,7 +2353,7 @@ impl AppState {
         self.session_key = session_key.to_string();
         self.session_is_draft = session_key.is_empty();
         self.select_draft_mode(None);
-        self.mode_revision = self.mode_revision.wrapping_add(1);
+        self.session_options_revision = self.session_options_revision.wrapping_add(1);
         self.interaction.set_context(
             self.session_key.clone(),
             self.transcript_generation.wrapping_add(1),

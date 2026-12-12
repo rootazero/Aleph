@@ -1388,7 +1388,7 @@ pub(super) enum AttachMode {
 pub(super) struct SessionAcquisition {
     pub session_key: String,
     pub generation: u64,
-    pub mode_revision: u64,
+    pub session_options_revision: u64,
     pub history: Value,
     pub traces: Option<Value>,
 }
@@ -1400,7 +1400,7 @@ pub(super) async fn acquire_session_snapshot(
     client: &AlephClient,
     key: String,
     generation: u64,
-    mode_revision: u64,
+    session_options_revision: u64,
 ) -> Result<SessionAcquisition, String> {
     let history: Value = client
         .call("chat.history", Some(json!({ "session_key": key })))
@@ -1451,7 +1451,7 @@ pub(super) async fn acquire_session_snapshot(
     Ok(SessionAcquisition {
         session_key: key,
         generation,
-        mode_revision,
+        session_options_revision,
         history,
         traces,
     })
@@ -1502,8 +1502,8 @@ pub(super) fn apply_acquired_session(
         }
         state.invalidate_rendered_lines();
     }
-    let mode_is_current = state.mode_revision == acquired.mode_revision;
-    apply_history_settings(state, &acquired.history, mode_is_current);
+    let options_are_current = state.session_options_revision == acquired.session_options_revision;
+    apply_history_settings(state, &acquired.history, options_are_current);
     true
 }
 
@@ -1548,17 +1548,18 @@ fn apply_history(state: &mut AppState, result: &Value, mode: AttachMode) {
     apply_history_settings(state, result, true);
 }
 
-fn apply_history_settings(state: &mut AppState, result: &Value, mode_is_current: bool) {
+fn apply_history_settings(state: &mut AppState, result: &Value, options_are_current: bool) {
     // Restore the conversation's durable settings. Absent on an older
     // gateway — read as "I was not told", so the caption falls back to
     // the install default rather than to a value this client made up.
     match result.get("session").cloned() {
         Some(v) => match serde_json::from_value::<SessionSnapshot>(v) {
-            Ok(snapshot) if mode_is_current => state.apply_session_snapshot(snapshot),
+            Ok(snapshot) if options_are_current => state.apply_session_snapshot(snapshot),
             Ok(mut snapshot) => {
                 if let Some(current) = &state.session_snapshot {
                     snapshot.mode.clone_from(&current.mode);
                     snapshot.fixed_mode.clone_from(&current.fixed_mode);
+                    snapshot.exec_tier.clone_from(&current.exec_tier);
                 }
                 state.apply_session_details(snapshot);
             }
@@ -2046,7 +2047,7 @@ struct SessionPatchAck {
     updated: bool,
 }
 
-fn validate_mode_patch_ack(reply: Value, expected_session_key: &str) -> Result<(), String> {
+fn validate_session_patch_ack(reply: Value, expected_session_key: &str) -> Result<(), String> {
     let ack: SessionPatchAck = serde_json::from_value(reply)
         .map_err(|error| format!("invalid session patch acknowledgment: {error}"))?;
     if ack.updated && ack.session_key == expected_session_key {
@@ -2117,11 +2118,19 @@ async fn execute_knob(
         "session_key": session_key,
         "metadata": { knob.metadata_key(): wire },
     });
-    match client
+    let confirmed = client
         .call::<_, Value>("sessions.patch", Some(params))
         .await
-    {
-        Ok(_) => {
+        .map_err(|error| error.to_string())
+        .and_then(|reply| {
+            if knob == SlashKnob::ExecTier {
+                validate_session_patch_ack(reply, &session_key)
+            } else {
+                Ok(())
+            }
+        });
+    match confirmed {
+        Ok(()) => {
             state.record_local_knob(knob, stored);
             let shown = if value == "default" {
                 "the global default".to_string()
@@ -2145,7 +2154,9 @@ struct ModeCatalog {
     modes: Vec<ModePreset>,
 }
 
-pub(super) fn session_mode_from_history(reply: Value) -> Option<aleph_protocol::SessionSnapshot> {
+pub(super) fn session_options_from_history(
+    reply: Value,
+) -> Option<aleph_protocol::SessionSnapshot> {
     serde_json::from_value(reply.get("session")?.clone()).ok()
 }
 
@@ -2160,11 +2171,11 @@ async fn execute_mode(state: &mut AppState, client: &AlephClient, value: Option<
     }
     let session_key = state.session_key.clone();
     let generation = state.transcript_generation;
-    let revision = state.mode_revision;
+    let revision = state.session_options_revision;
     let current = |state: &AppState| {
         state.session_key == session_key
             && state.transcript_generation == generation
-            && state.mode_revision == revision
+            && state.session_options_revision == revision
     };
     let catalog: ModeCatalog = match client
         .call::<(), ModeCatalog>("config.get_tool_permissions", None)
@@ -2210,7 +2221,7 @@ async fn execute_mode(state: &mut AppState, client: &AlephClient, value: Option<
     }
     if let Err(error) = reply
         .map_err(|error| error.to_string())
-        .and_then(|reply| validate_mode_patch_ack(reply, &session_key))
+        .and_then(|reply| validate_session_patch_ack(reply, &session_key))
     {
         state.add_system_message(format!("/mode error: {error}"));
         return;
@@ -2226,10 +2237,10 @@ async fn execute_mode(state: &mut AppState, client: &AlephClient, value: Option<
     }
     let confirmed = reply
         .ok()
-        .and_then(session_mode_from_history)
+        .and_then(session_options_from_history)
         .is_some_and(|snapshot| {
             let matches = snapshot.mode == selected;
-            state.apply_mode_snapshot(snapshot) && matches
+            state.apply_session_options_snapshot(snapshot) && matches
         });
     if confirmed {
         state.add_system_message(format!("Mode: {shown}."));
@@ -4446,7 +4457,7 @@ mod active_run_tests {
 
 #[cfg(test)]
 mod attach_mode_tests {
-    use super::{apply_acquired_session, apply_history, AttachMode, SessionAcquisition};
+    use super::{apply_acquired_session, apply_history, AttachMode, SessionAcquisition, SlashKnob};
     use crate::tui::app::{AppState, TranscriptEntry};
     use serde_json::json;
 
@@ -4479,7 +4490,7 @@ mod attach_mode_tests {
         let snapshot = |generation| SessionAcquisition {
             session_key: key.into(),
             generation,
-            mode_revision: 0,
+            session_options_revision: 0,
             history: json!({"messages": [
                 {"role":"user", "content":"question"},
                 {"role":"assistant", "content":"answer", "run_id":"r"}
@@ -4561,7 +4572,7 @@ mod attach_mode_tests {
     /// reaches this function, so it cannot leave the user on a blank screen at
     /// the exact moment the connection came back.
     #[test]
-    fn a_history_restore_cannot_overwrite_a_newer_mode() {
+    fn a_history_restore_cannot_overwrite_newer_session_options() {
         use aleph_protocol::SessionSnapshot;
 
         let key = "agent:main:main:s1";
@@ -4569,27 +4580,31 @@ mod attach_mode_tests {
         let old = SessionSnapshot {
             session_key: key.into(),
             mode: Some("work".into()),
+            exec_tier: Some("ask".into()),
             total_tokens: 42,
             ..Default::default()
         };
+        assert!(state.apply_session_options_snapshot(SessionSnapshot {
+            session_key: key.into(),
+            mode: Some("code".into()),
+            exec_tier: Some("ask".into()),
+            ..Default::default()
+        }));
         let acquired = SessionAcquisition {
             session_key: key.into(),
             generation: state.transcript_generation,
-            mode_revision: state.mode_revision,
+            session_options_revision: state.session_options_revision,
             history: json!({"messages": [], "session": old}),
             traces: None,
         };
-        assert!(state.apply_mode_snapshot(SessionSnapshot {
-            session_key: key.into(),
-            mode: Some("code".into()),
-            ..Default::default()
-        }));
+        state.record_local_knob(SlashKnob::ExecTier, Some("plan".into()));
         assert!(apply_acquired_session(
             &mut state,
             acquired,
             AttachMode::Replace
         ));
         assert_eq!(state.session_knobs().mode, Some("code"));
+        assert_eq!(state.session_knobs().exec_tier, Some("plan"));
         assert_eq!(state.total_tokens, 42);
     }
 
@@ -4600,7 +4615,7 @@ mod attach_mode_tests {
         let acquired = SessionAcquisition {
             session_key: "old".into(),
             generation: state.transcript_generation,
-            mode_revision: state.mode_revision,
+            session_options_revision: state.session_options_revision,
             history: json!({"messages": []}),
             traces: None,
         };
@@ -5085,17 +5100,18 @@ mod last_run_face_tests {
     }
 
     #[test]
-    fn mode_patch_requires_positive_ack_for_the_requested_session() {
-        assert!(
-            super::validate_mode_patch_ack(json!({"session_key":"s1", "updated":true}), "s1")
-                .is_ok()
-        );
+    fn session_patch_requires_positive_ack_for_the_requested_session() {
+        assert!(super::validate_session_patch_ack(
+            json!({"session_key":"s1", "updated":true}),
+            "s1"
+        )
+        .is_ok());
         for reply in [
             json!({"session_key":"s1", "updated":false}),
             json!({"session_key":"s2", "updated":true}),
             json!({"session_key":"s1"}),
         ] {
-            assert!(super::validate_mode_patch_ack(reply, "s1").is_err());
+            assert!(super::validate_session_patch_ack(reply, "s1").is_err());
         }
     }
 
@@ -5117,7 +5133,7 @@ mod last_run_face_tests {
         );
         assert_eq!(state.session_key, "canonical");
         assert_eq!(state.draft_mode.as_deref(), Some("design"));
-        assert!(state.apply_mode_snapshot(SessionSnapshot {
+        assert!(state.apply_session_options_snapshot(SessionSnapshot {
             session_key: "canonical".into(),
             mode: Some("design".into()),
             ..SessionSnapshot::default()

@@ -621,6 +621,7 @@ fn provider_usage_cache_stat_matches_canonical_formula() {
         cache_read_tokens: Some(870),
         cache_creation_tokens: Some(30),
         thinking_tokens: None,
+        facts: None,
     });
     // 870 / (100 + 870) ≈ 89.7% → 90, NOT the 87% the old denominator gave.
     let expected =
@@ -636,6 +637,7 @@ fn provider_usage_cache_stat_matches_canonical_formula() {
         cache_read_tokens: Some(0),
         cache_creation_tokens: Some(500),
         thinking_tokens: None,
+        facts: None,
     });
     assert_eq!(state.cache_stat, Some(0));
 
@@ -649,6 +651,7 @@ fn provider_usage_cache_stat_matches_canonical_formula() {
         cache_read_tokens: None,
         cache_creation_tokens: None,
         thinking_tokens: None,
+        facts: None,
     });
     assert_eq!(state.cache_stat, Some(90));
 }
@@ -1753,14 +1756,39 @@ fn mode_snapshot_obsoletes_the_draft_and_stays_scoped_to_its_session() {
     state.record_local_knob(SessionKnob::Think, Some("high".into()));
     assert!(state.session_is_draft);
     assert_eq!(state.session_knobs().mode, Some("work"));
-    assert!(!state.apply_mode_snapshot(snapshot("agent:main:main:s8")));
+    assert!(!state.apply_session_options_snapshot(snapshot("agent:main:main:s8")));
     assert_eq!(state.session_knobs().mode, Some("work"));
-    assert!(state.apply_mode_snapshot(snapshot("agent:main:main:s7")));
+    assert!(state.apply_session_options_snapshot(snapshot("agent:main:main:s7")));
     assert_eq!(state.session_knobs().mode, Some("code"));
     assert_eq!(state.draft_mode, None);
     assert!(!state.session_is_draft);
     state.switch_session("agent:main:main:s8");
     assert_eq!(state.session_knobs().mode, None);
+}
+
+#[test]
+fn session_knob_readback_refreshes_exec_tier_without_replacing_unrelated_state() {
+    let key = "agent:main:main:s7";
+    let mut state = AppState::new(key.into(), "fixture".into());
+    state.apply_session_snapshot(snapshot(key));
+    state.record_local_knob(SessionKnob::ExecTier, Some("ask".into()));
+    state.record_local_knob(SessionKnob::Think, Some("high".into()));
+
+    assert!(state.apply_session_options_snapshot(SessionSnapshot {
+        exec_tier: Some("plan".into()),
+        think_level: None,
+        ..snapshot(key)
+    }));
+    assert_eq!(state.session_knobs().exec_tier, Some("plan"));
+    assert_eq!(state.session_knobs().think_level, Some("high"));
+
+    assert!(!state.apply_session_options_snapshot(snapshot("agent:main:main:s8")));
+    assert_eq!(state.session_knobs().exec_tier, Some("plan"));
+    assert!(state.apply_session_options_snapshot(SessionSnapshot {
+        exec_tier: None,
+        ..snapshot(key)
+    }));
+    assert_eq!(state.session_knobs().exec_tier, None);
 }
 
 #[test]
@@ -1771,10 +1799,10 @@ fn first_mode_warning_waits_for_the_matching_run_to_finish() {
     state.adopt_canonical_session_key(key);
     state.submit_first_mode("first".into(), "work".into());
     assert!(!state.finish_first_mode_run("other"));
-    assert!(state.apply_mode_snapshot(snapshot(key)));
+    assert!(state.apply_session_options_snapshot(snapshot(key)));
     assert!(state.messages.is_empty());
     assert!(state.finish_first_mode_run("first"));
-    assert!(state.apply_mode_snapshot(snapshot(key)));
+    assert!(state.apply_session_options_snapshot(snapshot(key)));
     assert_eq!(state.session_knobs().mode, Some("code"));
     assert!(state.messages.iter().any(|row| matches!(row,
         TranscriptEntry::SystemNotice { text, .. } if text.contains("Could not persist work mode")
