@@ -2671,17 +2671,7 @@ pub fn after() {}
 
     /// Files that still hand-roll the cut, and why each is still here.
     ///
-    /// Task 3 migrated 36 sites onto [`production_prefix`] and closed with
-    /// "zero offenders". That was true of the three spellings it searched for.
-    /// Widening the search to the rule (above) found five, all older
-    /// than that round (r11 T01 migrated `session/steer_signal.rs`, and r11
-    /// T09's fix round migrated `execution_engine/run_loop/tests.rs` onto
-    /// `production_text`). The rest are registered rather than migrated because
-    /// migrating each is a behaviour question of its own, not a rename:
-    ///
-    /// **This list may only shrink**, and the assertion below pins its size so
-    /// that shrinking is the only silent direction — a sixth site fails loudly
-    /// as an offender, and removing a row without migrating fails too.
+    /// Unregistered cuts fail the scan. Each remaining file must match exactly once.
     const KNOWN_UNMIGRATED_CUTS: &[(&str, &str)] = &[
         (
             "src/gateway/btw/guard_tests.rs",
@@ -2696,23 +2686,12 @@ pub fn after() {}
              handling — two copies of one idea, already drifted. Converging \
              them is worth doing and is not a rename.",
         ),
-        (
-            "src/harness/tests/budget.rs",
-            "counts budgeted LINES for the R10 harness ratchet rather than \
-             extracting text. Swapping the cut moves that ratchet's number, \
-             which is a decision for whoever owns the ratchet.",
-        ),
     ];
 
     /// Guard 3 — no second author.
     ///
-    /// The detector is a rule ([`opens_a_cfg_test_literal`]), not a list of
-    /// spellings; the list it does carry ([`KNOWN_UNMIGRATED_CUTS`]) is the
-    /// registered sites the rule found and Task 3's three-spelling search never
-    /// could, size-pinned so it cannot grow into a licence. Read both docs
-    /// before touching either: the previous version of this comment claimed
-    /// "the rule, not an exemption list" while the code was three literals, and
-    /// that is the direction this file exists to make impossible.
+    /// [`opens_a_cfg_test_literal`] detects cuts regardless of their spelling.
+    /// [`KNOWN_UNMIGRATED_CUTS`] records the files with distinct semantics.
     ///
     /// Scans WHOLE files on purpose — not [`production_prefix`]. 25 of the 32
     /// offending files hold their occurrence inside a same-file
