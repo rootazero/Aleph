@@ -14,6 +14,7 @@ use crate::capability::ownership::{
 use crate::capability::provider::{ProviderCallError, ProviderHandle, ProviderId};
 use crate::sync_primitives::{Arc, PoisonError, RwLock};
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::broadcast;
 
 pub(crate) const SKILL_NAMESPACE: &str = "skill";
@@ -50,12 +51,35 @@ fn is_skill_source_id(id: &CapabilityId) -> bool {
     !root.is_empty() && !skill.is_empty() && *id == skill_source_id(root, skill)
 }
 
+/// A source-owned retirement marker for an owned Resource publication.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct OwnedResourceExpiry(Arc<AtomicBool>);
+
+impl OwnedResourceExpiry {
+    pub(crate) fn expire(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+
+    fn is_expired(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
+impl PartialEq for OwnedResourceExpiry {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for OwnedResourceExpiry {}
+
 #[derive(Clone)]
 pub struct ProviderRegistration {
     pub descriptor: CapabilityDescriptor,
     pub provider: ProviderHandle,
     pub owner: OwnerRef,
     pub visibility: VisibilityScope,
+    owned_resource_expiry: Option<OwnedResourceExpiry>,
 }
 
 impl ProviderRegistration {
@@ -66,7 +90,13 @@ impl ProviderRegistration {
             visibility: descriptor.visibility.clone(),
             descriptor,
             provider,
+            owned_resource_expiry: None,
         }
+    }
+
+    pub(crate) fn with_owned_resource_expiry(mut self, expiry: OwnedResourceExpiry) -> Self {
+        self.owned_resource_expiry = Some(expiry);
+        self
     }
 }
 
@@ -114,9 +144,17 @@ pub(crate) struct ProviderEntry {
     pub(crate) visibility: VisibilityScope,
     pub(crate) provider_id: ProviderId,
     pub(crate) skill_binding: Option<SkillBinding>,
+    pub(crate) resource_binding: Option<RegistrationToken>,
+    owned_resource_expiry: Option<OwnedResourceExpiry>,
 }
 
 impl ProviderEntry {
+    pub(crate) fn owned_resource_expired(&self) -> bool {
+        self.owned_resource_expiry
+            .as_ref()
+            .is_some_and(OwnedResourceExpiry::is_expired)
+    }
+
     fn new(registration: ProviderRegistration, provider_id: ProviderId) -> Self {
         Self {
             descriptor: registration.descriptor,
@@ -125,6 +163,8 @@ impl ProviderEntry {
             visibility: registration.visibility,
             provider_id,
             skill_binding: None,
+            resource_binding: None,
+            owned_resource_expiry: registration.owned_resource_expiry,
         }
     }
 }
@@ -222,53 +262,102 @@ impl ProviderRegistry {
         Ok(())
     }
 
-    /// Commit a host-owned Resource and its ownership binding together.
+    /// Commit host-owned Resources and their bindings as one publication.
+    pub(crate) fn replace_owned_resources(
+        &self,
+        tree: &OwnershipTree,
+        previous: &[RegistrationToken],
+        registrations: Vec<ProviderRegistration>,
+        publish: impl FnOnce(&[RegistrationToken]),
+    ) -> Result<Vec<RegistrationToken>, String> {
+        let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
+        let retiring: HashSet<_> = previous
+            .iter()
+            .filter(|token| {
+                state
+                    .entries
+                    .get(&ProviderKey::global(token.capability()))
+                    .and_then(|entry| entry.resource_binding.as_ref())
+                    == Some(*token)
+            })
+            .map(RegistrationToken::capability)
+            .collect();
+        let mut pending = HashSet::new();
+        for registration in &registrations {
+            let descriptor = &registration.descriptor;
+            if descriptor.kind != CapabilityKind::Resource
+                || descriptor.id.namespace == SKILL_NAMESPACE
+            {
+                return Err("Invalid owned Resource descriptor".into());
+            }
+            if !pending.insert(&descriptor.id)
+                || (state
+                    .entries
+                    .contains_key(&ProviderKey::global(&descriptor.id))
+                    && !retiring.contains(&descriptor.id))
+            {
+                return Err(ProviderRegistryError::Duplicate(descriptor.id.clone()).to_string());
+            }
+        }
+        let bindings = tree
+            .replace_source_bindings(
+                previous,
+                None,
+                registrations.iter().map(|registration| {
+                    (
+                        registration.descriptor.id.clone(),
+                        registration.owner.clone(),
+                        registration.descriptor.lifetime,
+                        registration.visibility.clone(),
+                    )
+                }),
+            )
+            .map_err(|error| format!("Resource ownership rejected: {error:?}"))?
+            .ok_or_else(|| "Resource already has an owner".to_string())?;
+        let changed = !retiring.is_empty() || !bindings.is_empty();
+        if changed {
+            state.revision = state.revision.saturating_add(1);
+        }
+        let revision = CapabilityRevision(state.revision);
+        for id in retiring {
+            state.entries.remove(&ProviderKey::global(id));
+        }
+        let mut registrations: HashMap<_, _> = registrations
+            .into_iter()
+            .map(|registration| (registration.descriptor.id.clone(), registration))
+            .collect();
+        for binding in &bindings {
+            let mut registration = registrations
+                .remove(binding.capability())
+                .expect("registered Resource");
+            registration.descriptor.revision = revision;
+            let id = registration.provider.provider_id();
+            let mut entry = ProviderEntry::new(registration, id);
+            entry.resource_binding = Some(binding.clone());
+            state
+                .entries
+                .insert(ProviderKey::global(binding.capability()), entry);
+        }
+        publish(&bindings);
+        drop(state);
+        if changed {
+            tree.notify_source_bindings_changed();
+        }
+        Ok(bindings)
+    }
+
     pub(crate) fn register_owned_resource(
         &self,
         tree: &OwnershipTree,
         registration: ProviderRegistration,
     ) -> Result<RegistrationToken, String> {
-        let descriptor = &registration.descriptor;
-        debug_assert_eq!(descriptor.kind, CapabilityKind::Resource);
-        let key = ProviderKey::global(&descriptor.id);
-        let provider_id = registration.provider.provider_id();
-        let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
-        if state.entries.contains_key(&key) {
-            return Err(ProviderRegistryError::Duplicate(descriptor.id.clone()).to_string());
-        }
-        let mut bindings = tree
-            .replace_source_bindings(
-                &[],
-                None,
-                [(
-                    descriptor.id.clone(),
-                    registration.owner.clone(),
-                    descriptor.lifetime,
-                    registration.visibility.clone(),
-                )],
-            )
-            .map_err(|error| format!("Resource ownership rejected: {error:?}"))?
-            .ok_or_else(|| "Resource already has an owner".to_string())?;
-        let binding = bindings.pop().expect("one Resource binding was registered");
-        state
-            .entries
-            .insert(key, ProviderEntry::new(registration, provider_id));
-        state.revision = state.revision.saturating_add(1);
-        drop(state);
-        tree.notify_source_bindings_changed();
-        Ok(binding)
+        self.replace_owned_resources(tree, &[], vec![registration], |_| {})
+            .map(|mut bindings| bindings.pop().expect("one Resource binding was registered"))
     }
 
     pub(crate) fn withdraw_owned_resource(&self, tree: &OwnershipTree, binding: RegistrationToken) {
-        let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
-        tree.replace_source_bindings(std::slice::from_ref(&binding), None, [])
+        self.replace_owned_resources(tree, &[binding], Vec::new(), |_| {})
             .expect("retiring an exact binding requires no new generations");
-        state
-            .entries
-            .remove(&ProviderKey::global(binding.capability()));
-        state.revision = state.revision.saturating_add(1);
-        drop(state);
-        tree.notify_source_bindings_changed();
     }
 
     pub(crate) fn entry(&self, id: &CapabilityId) -> Option<ProviderEntry> {
@@ -301,13 +390,18 @@ impl ProviderRegistry {
     }
 
     pub(crate) fn entries(&self) -> Vec<ProviderEntry> {
+        self.map_entries(|entry| Some(entry.clone()))
+    }
+
+    /// Observe one provider catalogue cut while checking its owned bindings.
+    pub(crate) fn map_entries<T>(&self, map: impl FnMut(&ProviderEntry) -> Option<T>) -> Vec<T> {
         self.state
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .entries
             .values()
             .filter(|entry| entry.skill_binding.is_none())
-            .cloned()
+            .filter_map(map)
             .collect()
     }
 

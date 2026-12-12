@@ -23,6 +23,7 @@
 
 use crate::search::SearchResult;
 use std::collections::HashSet;
+use std::fmt::Write as _;
 
 /// Query parameters that identify a *referrer*, not a document.
 ///
@@ -51,42 +52,32 @@ fn is_tracking(key: &str) -> bool {
 /// same as that one", and it must not become "discard it" either.
 #[must_use]
 pub(crate) fn identity(url: &str) -> String {
-    let Ok(mut parsed) = url::Url::parse(url.trim()) else {
+    let Ok(parsed) = url::Url::parse(url.trim()) else {
         return url.trim().to_lowercase();
     };
 
-    let mut kept: Vec<(String, String)> = parsed
+    let host = parsed.host_str().unwrap_or_default().to_lowercase();
+    let mut key = String::with_capacity(parsed.as_str().len());
+    key.push_str(parsed.scheme());
+    key.push_str("://");
+    key.push_str(host.trim_start_matches("www."));
+    // Url::parse already normalizes a scheme's default port.
+    if let Some(port) = parsed.port() {
+        write!(&mut key, ":{port}").expect("writing to a String cannot fail");
+    }
+    key.push_str(parsed.path().trim_end_matches('/'));
+    let mut pairs: Vec<_> = parsed
         .query_pairs()
-        .filter(|(k, _)| !is_tracking(k))
-        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .filter(|(key, _)| !is_tracking(key))
         .collect();
-    kept.sort();
-
-    parsed.set_fragment(None);
-    if kept.is_empty() {
-        parsed.set_query(None);
-    } else {
-        let mut serializer = parsed.query_pairs_mut();
-        serializer.clear();
-        for (k, v) in &kept {
-            serializer.append_pair(k, v);
-        }
-        drop(serializer);
+    if pairs.is_empty() {
+        return key;
     }
-    // `set_port(None)` restores the scheme's default, which is exactly the
-    // normalisation wanted; it only fails for schemes that cannot have a
-    // port (`mailto:`), where there is nothing to strip anyway.
-    if parsed.port() == parsed.port_or_known_default() {
-        let _ = parsed.set_port(None);
-    }
-
-    let scheme = parsed.scheme().to_lowercase();
-    let host_lower = parsed.host_str().unwrap_or_default().to_lowercase();
-    let host = host_lower.trim_start_matches("www.");
-    let port = parsed.port().map_or_else(String::new, |p| format!(":{p}"));
-    let path = parsed.path().trim_end_matches('/');
-    let query = parsed.query().map_or_else(String::new, |q| format!("?{q}"));
-    format!("{scheme}://{host}{port}{path}{query}")
+    pairs.sort_unstable();
+    key.push('?');
+    let mut serializer = url::form_urlencoded::Serializer::new(key);
+    serializer.extend_pairs(pairs);
+    serializer.finish()
 }
 
 /// Interleave several backends' answers by rank, drop repeats, bound the
@@ -129,32 +120,41 @@ pub(crate) fn merge_by_rank_indexed(
     max_results: usize,
 ) -> (Vec<(usize, SearchResult)>, usize) {
     let deepest = per_source.iter().map(Vec::len).max().unwrap_or(0);
-    let mut seen: HashSet<String> = HashSet::new();
-    let mut merged: Vec<(usize, SearchResult)> = Vec::new();
-    let mut duplicates = 0usize;
+    let mut sources: Vec<_> = per_source.into_iter().map(Vec::into_iter).collect();
+    let mut seen = HashSet::new();
+    let mut merged = Vec::new();
+    let mut duplicates = 0;
 
-    for rank in 0..deepest {
-        for (source, results) in per_source.iter().enumerate() {
-            let Some(result) = results.get(rank) else {
+    for _ in 0..deepest {
+        for (source, results) in sources.iter_mut().enumerate() {
+            let Some(result) = results.next() else {
                 continue;
             };
-            if seen.insert(identity(&result.url)) {
-                merged.push((source, result.clone()));
-            } else {
+            if !seen.insert(identity(&result.url)) {
                 duplicates += 1;
+            } else if merged.len() < max_results {
+                merged.push((source, result));
             }
         }
     }
-    // Truncate after deduplication, not before: cutting first would spend the
-    // budget on repeats and then report fewer results than the caller could
-    // have had.
-    merged.truncate(max_results);
     (merged, duplicates)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn non_default_ports_distinguish_search_results() {
+        assert_eq!(
+            identity("https://example.org:443/page"),
+            "https://example.org/page"
+        );
+        assert_ne!(
+            identity("https://example.org:8443/page"),
+            identity("https://example.org/page")
+        );
+    }
 
     fn r(url: &str, provider: &str) -> SearchResult {
         let mut result = SearchResult::new("t", url, "s");

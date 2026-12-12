@@ -53,7 +53,7 @@ async fn try_connect(endpoint: &Path) -> std::io::Result<TestStream> {
     #[cfg(unix)]
     return TestStream::connect(endpoint).await;
     #[cfg(windows)]
-    aleph_client::local_ipc::windows::connect(endpoint).await
+    aleph_client::local_ipc::windows::connect_for_pid(endpoint, Some(std::process::id())).await
 }
 
 async fn assert_retired(endpoint: &Path) {
