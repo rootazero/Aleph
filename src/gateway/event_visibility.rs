@@ -683,6 +683,8 @@ pub(crate) fn classify(topic: &str, data: Option<&Value>) -> Option<SessionIdent
                 None => SessionIdentity::OperatorOnly,
             }
         }
+        // The listener sends a null invalidation. Reading settings still requires operator access.
+        "gateway.network.changed" => SessionIdentity::Global,
         "pairing.requested" | "pairing.completed" | "config.changed"
         | aleph_protocol::panel_voice::VOICE_CAPABILITIES_CHANGED_TOPIC => SessionIdentity::Global,
 
@@ -2254,13 +2256,20 @@ mod tests {
         let store: Arc<dyn SessionStore> = Arc::new(store);
         let index = EventVisibilityIndex::new();
 
-        for caller in [Some("alice"), Some("bob"), None] {
-            assert!(
-                index
-                    .event_admits("tools.changed", None, caller, false, &store, None)
-                    .await,
-                "an unattributable topic must pass for {caller:?}"
-            );
+        let network_event = "gateway.network.changed";
+        assert!(matches!(
+            classify(network_event, Some(&Value::Null)),
+            Some(SessionIdentity::Global)
+        ));
+        for (topic, data) in [("tools.changed", None), (network_event, Some(&Value::Null))] {
+            for caller in [Some("alice"), Some("bob"), None] {
+                assert!(
+                    index
+                        .event_admits(topic, data, caller, false, &store, None)
+                        .await,
+                    "{topic} must pass for {caller:?}"
+                );
+            }
         }
     }
 
