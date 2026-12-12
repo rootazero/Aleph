@@ -47,6 +47,7 @@ impl ComputerUseRuntime for Driver {
 #[derive(Default)]
 struct Host {
     sessions: Mutex<Vec<OperatorSession>>,
+    cancel_at_commit: Mutex<Option<CancellationToken>>,
     requested: AtomicUsize,
     delivered: Arc<AtomicUsize>,
     settled: Arc<AtomicBool>,
@@ -118,6 +119,9 @@ impl ShellAuthCapability for Host {
         let Ok(sessions) = self.sessions.try_lock() else {
             return false;
         };
+        if let Some(cancel) = self.cancel_at_commit.lock().unwrap().take() {
+            cancel.cancel();
+        }
         resolve_operator(operator.binding(), &sessions)
             .ok()
             .as_ref()
@@ -167,8 +171,8 @@ async fn prepare_for(
     deadline: Instant,
     cancel: CancellationToken,
 ) -> Result<ReadyNativeHandoff, NativeStatus> {
-    let pending = super::prepare_for(provider, request, deadline, cancel.clone()).await?;
-    pending.begin()?.wait(&cancel).await
+    let pending = super::prepare_for(provider, request, deadline, cancel).await?;
+    pending.begin()?.wait().await
 }
 
 #[tokio::test]
@@ -194,9 +198,48 @@ async fn shell_operator_revoke_before_consent_does_not_prompt() {
     let pending = task.await.unwrap().unwrap();
     assert_eq!(host.requested.load(Ordering::SeqCst), 0);
     host.sessions.lock().unwrap().clear();
-    assert!(pending.begin().is_err());
+    assert!(matches!(pending.begin(), Err(NativeStatus::Unavailable)));
+    assert_eq!(
+        provider.native.cards("u-requester")[0].status,
+        NativeStatus::Unavailable.as_str()
+    );
     assert_eq!(host.requested.load(Ordering::SeqCst), 0);
     assert_eq!(host.delivered.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn shell_operator_cancel_inside_operator_guard_stops_consent_and_release() {
+    for before_prompt in [true, false] {
+        let host = Arc::new(Host::default());
+        *host.sessions.lock().unwrap() =
+            vec![OperatorSession::new(request().binding, "first").unwrap()];
+        let provider = provider(host.clone());
+        let cancel = CancellationToken::new();
+        let pending = super::prepare_for(
+            &provider,
+            request(),
+            Instant::now() + Duration::from_secs(5),
+            cancel.clone(),
+        )
+        .await
+        .unwrap();
+        if before_prompt {
+            *host.cancel_at_commit.lock().unwrap() = Some(cancel);
+            assert!(matches!(pending.begin(), Err(NativeStatus::Denied)));
+            assert_eq!(host.requested.load(Ordering::SeqCst), 0);
+        } else {
+            let mut ready = pending.begin().unwrap().wait().await.unwrap();
+            *host.cancel_at_commit.lock().unwrap() = Some(cancel);
+            assert!(!ready.try_release());
+            drop(ready);
+            wait_for(|| host.settled.load(Ordering::SeqCst)).await;
+        }
+        assert_eq!(
+            provider.native.cards("u-requester")[0].status,
+            NativeStatus::Denied.as_str()
+        );
+        assert_eq!(host.delivered.load(Ordering::SeqCst), 0);
+    }
 }
 
 #[tokio::test]

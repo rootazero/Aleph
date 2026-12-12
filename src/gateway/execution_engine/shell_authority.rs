@@ -380,7 +380,7 @@ impl Attempt<'_> {
             Ok(waiting) => waiting,
             Err(status) => return Ok(status),
         };
-        let mut ready = match waiting.wait(cancellation).await {
+        let mut ready = match waiting.wait().await {
             Ok(ready) => ready,
             Err(status) => return Ok(status),
         };
