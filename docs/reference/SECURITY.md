@@ -221,6 +221,10 @@ output masking) is a separate subsystem — see **Exec Kernel** below.
 
 ## Exec Tier (Plan / Ask / Auto / Full)
 
+Shell 沿用全局、Agent、Channel 三层权限。受控输入另外检查原连接、账户、会话、工作区与能力代次。无法在提交时复核通道权限时，不发布该入口。系统同意不能覆盖 Core 的拒绝。
+
+Shell follows the Global, Agent and Channel policy merge. Controlled input also checks the original connection, account, session, workspace and capability generation. The route stays hidden when channel authority cannot be revalidated at commit. Native consent cannot override a Core denial.
+
 **Location**: `src/config/types/policies/exec_tier.rs` (rules + the single
 precedence composition point), `src/tools/scoped/` (enforcement),
 `src/gateway/execution_engine/turn_permissions.rs` (per-turn resolution).
@@ -241,7 +245,7 @@ Plan 硬拒绝，再查显式条目，最后让档位收紧默认值。调用门
 | `Plan` *(session only)* | nothing — it **refuses** | read-only planning. Every non-idempotent tool is denied outright, not carded: an approval per mutating call turns "hold everything until the plan is reviewed" into "review the plan one edit at a time". Three carve-outs, each circular without it: `ask_user`, `scratchpad` (the plan file **and** the handoff), `subagent` (a child runs on the parent's own gated service). See **Plan → build handoff** below |
 | `Ask` | every mutating / side-effecting tool | read-only tools stay allowed, so the model can still investigate |
 | `Auto` *(default)* | the irreversible tail only | `*_delete`, `vault_*`, `team_disband`, an MCP server's `destructiveHint`, and `file_ops` `delete` / `move` (argument-level) |
-| `Full` | nothing *(the tier asks nothing — see the two floors below)* | the command-policy floor and each tool's own `requires_confirmation` declaration both survive |
+| `Full` | No additional tier prompt | The command floor, tool confirmation and gate-changing `self_config` argument checks remain. Only an exact tool override can exempt the last check. |
 
 `Plan` is strictest, so it composes through `most_restrictive` as the floor of
 the lattice: the channel clamp and the non-operator ceiling both leave it alone.
@@ -279,6 +283,8 @@ explicit [policies.tool_permissions] entry   (exact name > glob)
         ↓  (nothing named this tool)
 configured `default`   TIGHTENED BY   the tier's verdict
         ↓  (restrictive_min — the tier can only raise, never widen)
+gate-changing self_config arguments          (exact tool override only)
+        ↓
 tool-declared confirmation gate              (CONFIRMATION_REQUIRED_TOOLS + MCP destructiveHint)
         ↓  (read by check_confirmation_gate independently of the tier)
 [sandbox.command_policy] hardline floor      (no tier can lower it — not even Full)
@@ -304,7 +310,7 @@ An earlier regression test asserted the opposite; the
 three replacement tests in `exec_tier.rs` pin the scope of the inversion.
 
 ⚠️ **`Full` means "the tier gates nothing", not "nothing is gated."** The
-second-from-bottom row is easy to miss because it is not part of
+tool confirmation row is easy to miss because it is not part of
 `effective_permission`'s lattice at all: `ScopedToolService::check_confirmation_gate`
 consults `requires_confirmation(name)` **independently of the tier and of any
 explicit `allow`**. So `vault_store` / `agent_delete` / `team_disband` /
@@ -316,8 +322,7 @@ permissive tier. The variant doc on `ExecTier::Full` and the model-facing
 `approval_prompt_line` both used to say "nothing pauses for confirmation", which
 was the same statement told three times and false in all three.
 
-`effective_permission(permissions, tier, facts)` is the **only** place this
-precedence exists. Both consumers — `ScopedToolService::permission_for` (the
+`permission_decision(permissions, tier, facts)` resolves the policy and tier verdict. Both consumers — `ScopedToolService::permission_for` (the
 loop) and the gateway slash-command fast path — call it, so the two surfaces
 cannot drift apart. Consulting the tier *before* the default (the pre-2026-07-14
 shape) inverted a `default = "deny"` install into ask-by-default for exactly the
