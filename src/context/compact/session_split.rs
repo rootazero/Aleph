@@ -205,14 +205,13 @@ pub async fn perform_session_split(
     //    resume it. It carries the open run's own id, so a by-id reader pairs
     //    it with the parent's opener.
     session
-        .emit_batch(
+        .emit_split_close(
             parent_session_id,
-            vec![SessionEvent::RunFinished {
+            SessionEvent::RunFinished {
                 run_id: run_id.clone(),
                 outcome: crate::session::events::RunOutcome::Completed,
                 at,
-            }],
-            None,
+            },
         )
         .await
         .map_err(|e| SplitError::Failed(anyhow::anyhow!("emit parent RunFinished: {e}")))?;
@@ -575,6 +574,14 @@ mod tests {
             seqs.first()
                 .copied()
                 .ok_or_else(|| SessionError::Other("one event in, no seq out".into()))
+        }
+
+        async fn emit_split_close(
+            &self,
+            id: &SessionId,
+            closer: SessionEvent,
+        ) -> Result<Vec<EventSeq>, SessionError> {
+            self.emit_batch(id, vec![closer], None).await
         }
 
         async fn emit_batch(

@@ -15,7 +15,7 @@ use tokio::time::{timeout, Duration};
 use crate::session::actor::{ActorCommand, SessionActor, DEFAULT_IDLE_TIMEOUT};
 use crate::session::events::{now_ms, EventSeq, Retire, SessionEvent, SessionEventRecord, TurnId};
 use crate::session::service::{SessionError, SessionHandle, SessionId, SessionService};
-use crate::session::store::SessionEventStore;
+use crate::session::store::{BatchEffect, SessionEventStore};
 
 const COMMAND_BUFFER: usize = 64;
 const BROADCAST_BUFFER: usize = 256;
@@ -48,6 +48,31 @@ pub struct InProcessActorSessionService {
 }
 
 impl InProcessActorSessionService {
+    async fn emit_batch_with_effect(
+        &self,
+        id: &SessionId,
+        events: Vec<SessionEvent>,
+        effect: Option<BatchEffect>,
+    ) -> Result<Vec<EventSeq>, SessionError> {
+        let sender = self.writer_for(id).await?;
+        let (tx, rx) = oneshot::channel();
+        sender
+            .send(ActorCommand::EmitBatch {
+                events,
+                effect,
+                reply: tx,
+            })
+            .await
+            .map_err(|e| {
+                tracing::warn!(session_id = ?id, error = %e, "EmitBatch send failed");
+                SessionError::ActorShutdown
+            })?;
+        rx.await.map_err(|e| {
+            tracing::warn!(session_id = ?id, error = %e, "EmitBatch reply dropped");
+            SessionError::AppendOutcomeUnknown(SessionError::ActorShutdown.to_string())
+        })?
+    }
+
     pub fn new(store: Arc<dyn SessionEventStore>) -> Self {
         Self {
             store,
@@ -377,23 +402,17 @@ impl SessionService for InProcessActorSessionService {
         events: Vec<SessionEvent>,
         retire: Option<Retire>,
     ) -> Result<Vec<EventSeq>, SessionError> {
-        let sender = self.writer_for(id).await?;
-        let (tx, rx) = oneshot::channel();
-        sender
-            .send(ActorCommand::EmitBatch {
-                events,
-                retire,
-                reply: tx,
-            })
+        self.emit_batch_with_effect(id, events, retire.map(BatchEffect::Retire))
             .await
-            .map_err(|e| {
-                tracing::warn!(session_id = ?id, error = %e, "EmitBatch send failed");
-                SessionError::ActorShutdown
-            })?;
-        rx.await.map_err(|e| {
-            tracing::warn!(session_id = ?id, error = %e, "EmitBatch reply dropped");
-            SessionError::AppendOutcomeUnknown(SessionError::ActorShutdown.to_string())
-        })?
+    }
+
+    async fn emit_split_close(
+        &self,
+        id: &SessionId,
+        closer: SessionEvent,
+    ) -> Result<Vec<EventSeq>, SessionError> {
+        self.emit_batch_with_effect(id, vec![closer], Some(BatchEffect::SplitClose))
+            .await
     }
 
     /// A batch of one through `emit_batch`, so the service has one write path.
