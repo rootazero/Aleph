@@ -1210,6 +1210,7 @@ mod tests {
             });
             match result {
                 Err(DiscoveryError::Shape { .. }) => {}
+                Err(error @ DiscoveryError::Superseded(_)) => return Err(error),
                 other => {
                     panic!("a failure with nothing to fall back on must fail closed: {other:?}")
                 }
