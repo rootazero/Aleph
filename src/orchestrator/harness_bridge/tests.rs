@@ -2350,3 +2350,292 @@ async fn workspace_evidence_runner_preserves_native_identity_and_provenance() {
         );
     }
 }
+
+mod mode_route {
+    use super::*;
+    use crate::orchestrator::dispatch::RunModelDirective;
+    use crate::orchestrator::flow_spec::BrainRef;
+    use crate::providers::adapter::{ProviderResponse, RequestPayload, ToolChoice};
+    use crate::providers::failover::{
+        FailoverConfig, FailoverHealth, FailoverNode, FailoverProvider,
+    };
+    use crate::providers::session_model_handle::{
+        clear_session_model, get_session_model_snapshot, set_session_model,
+        with_test_selectable_models, SelectableModelsSnapshot,
+    };
+    use crate::providers::StaticDefault;
+    use std::{borrow::Cow, collections::BTreeSet, future::Future, pin::Pin};
+
+    #[derive(Default)]
+    struct Recorder {
+        name: Option<&'static str>,
+        models: std::sync::Mutex<Vec<String>>,
+        fail: bool,
+    }
+
+    impl AiProvider for Recorder {
+        fn process<'a>(
+            &'a self,
+            request: RequestPayload<'a>,
+        ) -> Pin<Box<dyn Future<Output = crate::error::Result<ProviderResponse>> + Send + 'a>>
+        {
+            assert_eq!(request.messages.len(), 1);
+            assert_eq!(request.messages[0].text_content(), "decide");
+            assert!(request.tools.is_none());
+            assert_eq!(request.tool_choice, Some(ToolChoice::None));
+            self.models.lock().unwrap().push(request.model.unwrap());
+            Box::pin(async move {
+                if self.fail {
+                    return Err(crate::error::AlephError::provider("private error"));
+                }
+                Ok(ProviderResponse::text_only(" raw output ".into()))
+            })
+        }
+        fn name(&self) -> &str {
+            self.name.unwrap_or("openai")
+        }
+        fn color(&self) -> &str {
+            "#000"
+        }
+        fn serving_provider_hint(&self) -> Option<Cow<'_, str>> {
+            Some(self.name().into())
+        }
+        fn serving_model_hint(&self) -> Option<Cow<'_, str>> {
+            Some("transport-default".into())
+        }
+    }
+
+    fn snapshot(custom: bool, authenticated: bool) -> SelectableModelsSnapshot {
+        let mut config = crate::Config::default();
+        let mut provider = crate::config::ProviderConfig::test_config("chosen");
+        provider.models.push("pinned".into());
+        if custom {
+            provider.base_url = Some("https://custom.example/v1".into());
+        }
+        config.providers.insert("openai".into(), provider);
+        let ready = BTreeSet::from(["openai".to_string()]);
+        SelectableModelsSnapshot::from_config(&config, ready.clone(), &ready, |_| authenticated)
+    }
+
+    fn runner(agent: &str, default: Arc<Recorder>) -> AgentHarnessRunner {
+        let agents = Arc::new(AgentRegistry::new());
+        agents.register(crate::agents::AgentDef::new(
+            agent,
+            crate::agents::AgentMode::Primary,
+        ));
+        runner_with_default_provider(fresh_service(), agents, default)
+    }
+
+    #[tokio::test]
+    async fn mode_route_keeps_validated_primary_when_default_changes_before_first_request() {
+        use crate::providers::message::UnifiedMessage;
+        use crate::providers::CredentialMount;
+
+        let key = SessionKey::ephemeral("mode-route-frozen-primary");
+        let session = key.to_key_string();
+        let brain = BrainRef::Default;
+        for replacement in ["other", "openai"] {
+            let original = Arc::new(Recorder::default());
+            let next = Arc::new(Recorder {
+                name: Some(replacement),
+                ..Default::default()
+            });
+            let slot = Arc::new(CredentialMount::new(original.clone()));
+            let chain = FailoverProvider::new(
+                slot.clone(),
+                vec![],
+                HashMap::from([
+                    ("openai".into(), vec!["transport-default".into()]),
+                    ("other".into(), vec!["other-model".into()]),
+                ]),
+                FailoverHealth::default(),
+                FailoverConfig::default(),
+            );
+            let mut host = runner(key.agent_id(), original.clone());
+            host.default_provider = Arc::new(StaticDefault::new(Arc::new(chain)));
+            with_test_selectable_models(Some(snapshot(true, true)), async {
+                let (_, _, guard) = host.bind_mode_model(&brain, &session, None).unwrap();
+                let auto = host
+                    .bind_flow_model(&brain, &session, None, Some(&guard))
+                    .unwrap();
+                let manual = host.bind_flow_model(&brain, &session, None, None).unwrap();
+                slot.replace(next.clone());
+
+                let messages = [UnifiedMessage::user("decide")];
+                let request =
+                    || RequestPayload::new(&messages).with_tool_choice(Some(ToolChoice::None));
+                auto.transport.process(request()).await.unwrap();
+                assert_eq!(*original.models.lock().unwrap(), ["transport-default"]);
+                assert!(next.models.lock().unwrap().is_empty());
+                manual.transport.process(request()).await.unwrap();
+                assert_eq!(next.models.lock().unwrap().len(), 1);
+            })
+            .await;
+        }
+    }
+
+    #[tokio::test]
+    async fn mode_route_rejects_new_catalog_and_replaced_transport_before_execution() {
+        let key = SessionKey::ephemeral("mode-route-generation");
+        let session = key.to_key_string();
+        let brain = BrainRef::Strict {
+            provider: "openai".into(),
+            model: Some("chosen".into()),
+        };
+        let mut host = runner(key.agent_id(), Arc::new(Recorder::default()));
+        host.named_providers
+            .insert("openai".into(), Arc::new(Recorder::default()));
+        with_test_selectable_models(Some(snapshot(true, true)), async {
+            let (_, _, guard) = host.bind_mode_model(&brain, &session, None).unwrap();
+            assert!(host
+                .bind_flow_model(&brain, &session, None, Some(&guard))
+                .is_ok());
+            with_test_selectable_models(Some(snapshot(true, true)), async {
+                assert!(host
+                    .bind_flow_model(&brain, &session, None, Some(&guard))
+                    .is_err());
+            })
+            .await;
+            host.named_providers
+                .insert("openai".into(), Arc::new(Recorder::default()));
+            assert!(host
+                .bind_flow_model(&brain, &session, None, Some(&guard))
+                .is_err());
+            assert!(host.bind_flow_model(&brain, &session, None, None).is_ok());
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn selected_and_pinned_use_only_eligible_auxiliary_without_mutating_pin() {
+        let key = SessionKey::ephemeral("mode-route-pin");
+        let spec = probe_spec(key.agent_id());
+        let recorder = Arc::new(Recorder::default());
+        let other = Arc::new(Recorder::default());
+        let mut runner = runner(key.agent_id(), other.clone());
+        runner
+            .named_providers
+            .insert("openai".into(), recorder.clone());
+        let selected = RunModelDirective::Selected {
+            provider: "openai".into(),
+            model: "chosen".into(),
+        };
+        let session = key.to_key_string();
+        set_session_model(&session, Some("openai".into()), "pinned".into());
+        let before = get_session_model_snapshot(&session);
+        for (custom, directive) in [
+            (false, Some(selected.clone())),
+            (true, Some(selected.clone())),
+            (true, None),
+        ] {
+            let result = with_test_selectable_models(
+                Some(snapshot(custom, true)),
+                runner.decide_mode(&key, &spec, directive, "decide", &Default::default()),
+            )
+            .await;
+            assert_eq!(result.unwrap(), " raw output ");
+        }
+        let execution = with_test_selectable_models(Some(snapshot(false, true)), async {
+            runner
+                .bind_flow_model(&spec.brain, &session, None, None)
+                .unwrap()
+        })
+        .await;
+        assert_eq!(
+            execution.transport.serving_model_hint().as_deref(),
+            Some("pinned")
+        );
+        let denied = with_test_selectable_models(
+            Some(snapshot(false, false)),
+            runner.decide_mode(&key, &spec, Some(selected), "decide", &Default::default()),
+        )
+        .await;
+        let after = get_session_model_snapshot(&session);
+        clear_session_model(&session);
+        assert!(denied.is_err());
+        assert_eq!(before, after);
+        assert_eq!(
+            *recorder.models.lock().unwrap(),
+            ["gpt-5.4-mini", "chosen", "pinned"]
+        );
+        assert!(other.models.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn default_without_a_ready_catalog_skips_inference() {
+        let key = SessionKey::ephemeral("mode-route-default");
+        let spec = probe_spec(key.agent_id());
+        let recorder = Arc::new(Recorder::default());
+        let runner = runner(key.agent_id(), recorder.clone());
+        for catalog in [None, Some(snapshot(false, false))] {
+            let result = with_test_selectable_models(
+                catalog,
+                runner.decide_mode(&key, &spec, None, "decide", &Default::default()),
+            )
+            .await;
+            assert!(result.is_err());
+        }
+        assert!(recorder.models.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn strict_route_with_a_different_live_primary_skips_inference() {
+        let key = SessionKey::ephemeral("mode-route-changed");
+        let mut spec = probe_spec(key.agent_id());
+        Arc::make_mut(&mut spec).brain = BrainRef::Strict {
+            provider: "original".into(),
+            model: None,
+        };
+        let recorder = Arc::new(Recorder::default());
+        let mut runner = runner(key.agent_id(), recorder.clone());
+        runner
+            .named_providers
+            .insert("original".into(), recorder.clone());
+        let result = with_test_selectable_models(
+            Some(snapshot(false, true)),
+            runner.decide_mode(&key, &spec, None, "decide", &Default::default()),
+        )
+        .await;
+        assert!(result.is_err());
+        assert!(recorder.models.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn strict_custom_model_has_no_retry_or_failover() {
+        let key = SessionKey::ephemeral("mode-route-strict");
+        let mut spec = probe_spec(key.agent_id());
+        Arc::make_mut(&mut spec).brain = BrainRef::Strict {
+            provider: "openai".into(),
+            model: Some("chosen".into()),
+        };
+        let primary = Arc::new(Recorder {
+            fail: true,
+            ..Default::default()
+        });
+        let other = Arc::new(Recorder::default());
+        let chain = FailoverProvider::new(
+            Arc::new(StaticDefault::new(primary.clone())),
+            vec![FailoverNode {
+                name: "other".into(),
+                models: vec!["other-model".into()],
+                provider: other.clone(),
+            }],
+            HashMap::new(),
+            FailoverHealth::default(),
+            FailoverConfig::default(),
+        );
+        let mut runner = runner(key.agent_id(), other.clone());
+        runner
+            .named_providers
+            .insert("openai".into(), Arc::new(chain));
+        let error = with_test_selectable_models(
+            Some(snapshot(true, true)),
+            runner.decide_mode(&key, &spec, None, "decide", &Default::default()),
+        )
+        .await
+        .unwrap_err();
+        assert!(!error.contains("private error"));
+        assert_eq!(*primary.models.lock().unwrap(), ["chosen"]);
+        assert!(other.models.lock().unwrap().is_empty());
+    }
+}

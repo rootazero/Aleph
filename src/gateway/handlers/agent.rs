@@ -106,7 +106,7 @@ pub struct AgentRunParams {
     /// `execution_engine::turn_permissions`'s precedence tests.
     #[serde(default)]
     pub exec_tier: Option<String>,
-    /// Session usage mode (chat / work / code) chosen in the composer for a
+    /// Session mode choice (Auto or fixed) chosen in the composer for a
     /// conversation whose session does not exist yet. Third twin of
     /// `exec_tier` / `thinking` above: rides the request to govern the first
     /// turn, is stamped onto the session by `resolve_turn_mode`, and later
@@ -398,6 +398,11 @@ impl AgentRunManager {
     pub fn with_app_config(mut self, config: Arc<RwLock<crate::Config>>) -> Self {
         self.app_config = Some(config);
         self
+    }
+
+    pub(super) async fn default_session_mode(&self) -> Option<String> {
+        let config = self.app_config.as_ref()?;
+        Some(config.read().await.policies.mode.id().to_owned())
     }
 
     /// Resolve the global output mode fresh from the live config. Reads the
@@ -1366,8 +1371,7 @@ pub async fn build_run_request(
     // silently-ignored unknown id would leave the user in a different mode
     // than the one the pill shows.
     if let Some(raw) = params.mode.as_deref() {
-        let mode = crate::config::types::policies::SessionMode::from_id(raw)
-            .ok_or_else(|| format!("unknown mode: {raw}"))?;
+        let mode = crate::config::types::policies::ModeChoice::parse_available(raw)?;
         metadata.insert(
             crate::config::types::policies::MODE_SESSION_KEY.to_string(),
             mode.id().to_string(),
@@ -1444,6 +1448,7 @@ pub async fn build_run_request(
         (None, _, _) => None,
     };
 
+    crate::gateway::execution_engine::mark_user_turn(&mut metadata);
     Ok(RunRequest {
         run_id,
         input: params.input,
@@ -2484,27 +2489,27 @@ mod tests {
         use crate::config::types::policies::MODE_SESSION_KEY;
 
         let session_key = AgentRouter::new().route(None, None, None, None).await;
-        let params = AgentRunParams {
-            mode: Some("code".to_string()),
-            ..base_params()
-        };
+        for mode in [None, Some("auto"), Some("work"), Some("code")] {
+            let params = AgentRunParams {
+                mode: mode.map(str::to_owned),
+                ..base_params()
+            };
+            let request = build_run_request(
+                "run-mode".to_string(),
+                &session_key,
+                params,
+                None,
+                None,
+                &crate::gateway::agent_instance::AgentInstanceConfig::default(),
+            )
+            .await
+            .expect("build_run_request");
 
-        let request = build_run_request(
-            "run-mode".to_string(),
-            &session_key,
-            params,
-            None,
-            None,
-            &crate::gateway::agent_instance::AgentInstanceConfig::default(),
-        )
-        .await
-        .expect("build_run_request");
-
-        assert_eq!(
-            request.metadata.get(MODE_SESSION_KEY).map(String::as_str),
-            Some("code"),
-            "a mode picked before the session existed must still govern this turn"
-        );
+            assert_eq!(
+                request.metadata.get(MODE_SESSION_KEY).map(String::as_str),
+                mode
+            );
+        }
     }
 
     /// An unknown mode id is refused, not ignored — the pill would show one

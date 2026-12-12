@@ -13,12 +13,12 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tracing::info;
 
-use crate::tasks::coordination::{
-    CoordTaskStatus, CoordTaskStore, CoordTaskUpdate, NewCoordTask, Priority,
-};
 use crate::error::{AlephError, Result};
 use crate::gateway::context::GatewayContext;
 use crate::sync_primitives::Arc;
+use crate::tasks::coordination::{
+    CoordTaskStatus, CoordTaskStore, CoordTaskUpdate, NewCoordTask, Priority,
+};
 use crate::teams::artifacts::{ArtifactStore, ArtifactType, NewArtifact, TaskStatus};
 use crate::teams::dispatcher::{
     execute_member_task, MemberDispatchTarget, MemberRunOutcome, MemberRunStatus,

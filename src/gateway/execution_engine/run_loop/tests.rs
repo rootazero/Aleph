@@ -3316,7 +3316,7 @@ async fn the_turn_start_hooks_are_told_the_turns_permission_mode() {
                 )),
                 None,
                 CancellationToken::new(),
-                Arc::new(std::sync::Mutex::new(None)),
+                Default::default(),
                 None,
             )
             .await;
@@ -3463,7 +3463,7 @@ async fn the_turn_start_hooks_are_told_the_turns_permission_mode() {
             Some(manager),
             Some(Arc::new(executor)),
             "turn-start-permission-mode".to_string(),
-            Arc::new(std::sync::Mutex::new(None)),
+            Default::default(),
             None,
         )
         .await;

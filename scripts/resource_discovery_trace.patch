@@ -1,0 +1,334 @@
+--- a/src/capability/ownership.rs
++++ b/src/capability/ownership.rs
+@@ -641,4 +641,5 @@
+     ) -> Result<(Vec<RegistrationToken>, bool), SourceBindingError> {
+         let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
++        let tree_pre = crate::trace::start();
+         if let Some(token) = required.filter(|token| Self::source_binding(&inner, token).is_none())
+         {
+@@ -685,4 +686,6 @@
+             inner.generation_nonce = generation;
+         }
++        tree_pre.stop(19);
++        let tree_commit = crate::trace::start();
+         for key in retiring {
+             inner.bindings.remove(&key);
+@@ -712,4 +715,5 @@
+             );
+         }
++        tree_commit.stop(20);
+         Ok((tokens, withdrew))
+     }
+@@ -738,5 +742,7 @@
+         token: &RegistrationToken,
+     ) -> Option<OwnerGeneration> {
++        let lock = crate::trace::start();
+         let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
++        lock.stop(5);
+         Self::source_binding(&inner, token).map(|binding| binding.generation)
+     }
+--- a/src/capability/projection_host.rs
++++ b/src/capability/projection_host.rs
+@@ -1055,4 +1055,5 @@
+         }
+         let mut rows = self.inner.facade.describe_owned_resources(scope, audience);
++        let channel = crate::trace::start();
+         if rows
+             .iter()
+@@ -1087,4 +1088,5 @@
+             }
+         }
++        channel.stop(7);
+         rows
+     }
+--- a/src/capability/provider_registry.rs
++++ b/src/capability/provider_registry.rs
+@@ -233,7 +233,13 @@
+         publish: impl FnOnce(&[RegistrationToken]),
+     ) -> Result<Vec<RegistrationToken>, String> {
++        let prep = crate::trace::start();
+         let mut retiring = HashMap::with_capacity(previous.len());
+         let mut pending = HashMap::with_capacity(registrations.len());
++        prep.stop(13);
++        let lock = crate::trace::start();
+         let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
++        lock.stop(14);
++        let held = crate::trace::start();
++        let pre = crate::trace::start();
+         for token in previous {
+             if state
+@@ -275,4 +281,6 @@
+             return Err("Resource revision exhausted".into());
+         }
++        pre.stop(15);
++        let own = crate::trace::start();
+         let (bindings, withdrew) = tree
+             .replace_source_bindings_checked(
+@@ -290,4 +298,6 @@
+             )
+             .map_err(|error| error.to_string())?;
++        own.stop(16);
++        let publish_timer = crate::trace::start();
+         let Some(revision) = next else {
+             drop(state);
+@@ -328,4 +338,6 @@
+         }
+         publish(&bindings);
++        publish_timer.stop(17);
++        held.stop(18);
+         drop(state);
+         if changed {
+@@ -382,5 +394,7 @@
+         read: impl FnOnce(Option<&ProviderEntry>) -> T,
+     ) -> T {
++        let lock = crate::trace::start();
+         let state = self.state.read().unwrap_or_else(PoisonError::into_inner);
++        lock.stop(12);
+         read(state.entries.get(&ProviderKey::global(id)))
+     }
+@@ -412,7 +426,8 @@
+     /// Observe one provider catalogue cut while checking its owned bindings.
+     pub(crate) fn map_entries<T>(&self, map: impl FnMut(&ProviderEntry) -> Option<T>) -> Vec<T> {
+-        self.state
+-            .read()
+-            .unwrap_or_else(PoisonError::into_inner)
++        let lock = crate::trace::start();
++        let state = self.state.read().unwrap_or_else(PoisonError::into_inner);
++        lock.stop(1);
++        state
+             .entries
+             .values()
+--- a/src/capability/zahir_facade.rs
++++ b/src/capability/zahir_facade.rs
+@@ -2009,16 +2009,32 @@
+             return Vec::new();
+         }
++        let scan = crate::trace::start();
+         let mut rows = self.provider_adapter.registry.map_entries(|entry| {
+-            let binding = entry.resource_binding.as_ref()?;
+-            if binding.contract.audience != audience || !self.owned_resource_visible(entry, scope) {
++            let filter = crate::trace::start();
++            let allowed = entry.resource_binding.as_ref().filter(|b| {
++                b.contract.audience == audience
++                    && entry.visibility == scope.visibility
++                    && ToolBackendAdapter::descriptor_in_scope(&entry.descriptor, scope)
++            });
++            filter.stop(4);
++            let binding = allowed?;
++            let owner = crate::trace::start();
++            let current = self.tree.registration_generation(&binding.token).is_some();
++            owner.stop(2);
++            if !current || entry.owned_resource_expired() {
+                 return None;
+             }
+-            Some(ResourceDescription {
++            let copy = crate::trace::start();
++            let row = Some(ResourceDescription {
+                 descriptor: entry.descriptor.clone(),
+                 contract: binding.contract,
+                 source: binding.source.clone(),
+                 status: None,
+-            })
++            });
++            copy.stop(3);
++            row
+         });
++        scan.stop(0);
++        let sort = crate::trace::start();
+         rows.sort_unstable_by(|a, b| {
+             a.contract
+@@ -2028,4 +2044,5 @@
+                 .then_with(|| a.descriptor.id.namespace.cmp(&b.descriptor.id.namespace))
+         });
++        sort.stop(6);
+         rows
+     }
+--- a/src/gateway/handlers/capabilities.rs
++++ b/src/gateway/handlers/capabilities.rs
+@@ -94,4 +94,5 @@
+             .into_iter()
+             .map(|row| {
++                let wire = crate::trace::start();
+                 let mut descriptor = wire_descriptor(row.descriptor);
+                 if let crate::capability::owned_resource::ResourceSource::Search(status) =
+@@ -102,11 +103,17 @@
+                     });
+                 }
+-                CapabilityDescription {
++                wire.stop(8);
++                let schema = crate::trace::start();
++                let row = CapabilityDescription {
+                     descriptor,
+                     schema: row.contract.schema.clone(),
+-                }
++                };
++                schema.stop(9);
++                row
+             }),
+     );
++    let json_span = crate::trace::start();
+     let mut response = encode_descriptions(id, cursor, descriptions);
++    json_span.stop(10);
+     if !member
+         && scope
+--- a/src/gateway/handlers/capabilities/resource_probe/discovery.rs
++++ b/src/gateway/handlers/capabilities/resource_probe/discovery.rs
+@@ -123,6 +123,12 @@
+     };
+     let start = Instant::now();
++    crate::trace::reset();
++    let total = crate::trace::start();
+     let response = describe_mounted(None, scope, host).await;
++    total.stop(11);
+     let describe = start.elapsed().as_nanos();
++    if sample >= WARMUP {
++        crate::trace::report(case, sample);
++    }
+     let start = Instant::now();
+     let bytes = serde_json::to_vec(&response).unwrap();
+@@ -190,4 +196,5 @@
+                     barrier.wait();
+                     let start = Instant::now();
++                    crate::trace::reset();
+                     let next = facade
+                         .replace_owned_resources(&tokens, batch, |_, _| {})
+@@ -195,4 +202,5 @@
+                     let elapsed = start.elapsed().as_nanos();
+                     if sample >= WARMUP {
++                        crate::trace::writer(sample);
+                         println!("WRITE,{sample},{elapsed}");
+                     }
+--- /dev/null
++++ b/src/trace.rs
+@@ -0,0 +1,123 @@
++//! Temporary instrumentation for a separate diagnostic build.
++use std::alloc::{GlobalAlloc, Layout, System};
++use std::cell::Cell;
++use std::time::Instant;
++
++#[derive(Clone, Copy, Default)]
++struct Stats {
++    calls: u64,
++    bytes: u64,
++    ns: u64,
++    hits: u64,
++}
++
++thread_local! {
++    static TOTAL: Cell<Stats> = const { Cell::new(Stats { calls: 0, bytes: 0, ns: 0, hits: 0 }) };
++    static STAGES: Cell<[Stats; 21]> = Cell::new([Stats::default(); 21]);
++}
++
++#[global_allocator]
++static ALLOCATOR: Counter = Counter;
++struct Counter;
++
++fn count(size: usize) {
++    let _ = TOTAL.try_with(|total| {
++        let mut stats = total.get();
++        stats.calls += 1;
++        stats.bytes += size as u64;
++        total.set(stats);
++    });
++}
++
++// SAFETY: System receives each original pointer, layout and size unchanged.
++unsafe impl GlobalAlloc for Counter {
++    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
++        count(layout.size());
++        unsafe { System.alloc(layout) }
++    }
++    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
++        count(layout.size());
++        unsafe { System.alloc_zeroed(layout) }
++    }
++    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
++        count(size);
++        unsafe { System.realloc(ptr, layout, size) }
++    }
++    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
++        unsafe { System.dealloc(ptr, layout) }
++    }
++}
++
++pub struct Mark(Instant, Stats);
++pub fn start() -> Mark {
++    Mark(Instant::now(), TOTAL.get())
++}
++impl Mark {
++    pub fn stop(self, index: usize) {
++        let elapsed = self.0.elapsed().as_nanos() as u64;
++        let cur = TOTAL.get();
++        let mut stages = STAGES.get();
++        let stat = &mut stages[index];
++        stat.hits += 1;
++        stat.ns += elapsed;
++        stat.calls += cur.calls - self.1.calls;
++        stat.bytes += cur.bytes - self.1.bytes;
++        STAGES.set(stages);
++    }
++}
++pub fn reset() {
++    STAGES.set([Stats::default(); 21]);
++}
++pub fn report(case: &str, sample: usize) {
++    let mut s = STAGES.get();
++    // Remove nested spans before printing the exclusive stage costs.
++    for (parent, child) in [(0, 1), (0, 2), (0, 3), (0, 4), (2, 5)] {
++        s[parent].ns = s[parent].ns.checked_sub(s[child].ns).unwrap();
++        s[parent].calls -= s[child].calls;
++        s[parent].bytes -= s[child].bytes;
++    }
++    for (name, stat) in [
++        "scan",
++        "read_lock",
++        "ownership",
++        "copy",
++        "filter",
++        "tree_lock",
++        "sort",
++        "channel",
++        "wire",
++        "schema",
++        "json",
++        "total",
++        "entry_lock",
++    ]
++    .iter()
++    .zip(s)
++    {
++        println!(
++            "STAGE,{case},{sample},{name},{},{},{},{}",
++            stat.hits, stat.ns, stat.calls, stat.bytes
++        );
++    }
++}
++
++pub fn writer(sample: usize) {
++    for (name, stat) in [
++        "prepare",
++        "write_lock",
++        "preflight",
++        "ownership_commit",
++        "publish",
++        "held",
++        "tree_preflight",
++        "tree_commit",
++    ]
++    .iter()
++    .zip(&STAGES.get()[13..])
++    {
++        println!(
++            "WRITER,{sample},{name},{},{},{}",
++            stat.ns, stat.calls, stat.bytes
++        );
++    }
++}
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -279,2 +279,5 @@
+ // Event handler types (for backward compatibility)
+ pub use crate::event_handler::{ErrorType, McpServerError, McpStartupReport, ProcessingState};
++
++#[cfg(test)]
++mod trace;

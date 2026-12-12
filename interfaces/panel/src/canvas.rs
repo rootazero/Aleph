@@ -47,7 +47,9 @@ impl CanvasModel {
     /// Convert a local outline to the deterministic sketch used by Canvas documents.
     pub fn sketch_path(&self, outline: String, shape_id: String, width: f64) -> Option<String> {
         let commands = aleph_protocol::canvas::parse_path_d(&outline).ok()?;
-        Some(shared_ui_logic::canvas_sketch::sketch_d(&commands, &shape_id, width))
+        Some(shared_ui_logic::canvas_sketch::sketch_d(
+            &commands, &shape_id, width,
+        ))
     }
 
     pub fn observe(

@@ -546,7 +546,8 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                 None => None,
             };
             let visibility = VisibilityCtx::for_authorized_run();
-            let mode = self.resolve_turn_mode(request).await;
+            let choice = self.resolve_turn_mode(request).await;
+            let mode = super::super::turn_mode::direct_mode(choice, SessionMode::Work)?;
             let mut core_tools = mode.effective_core_tools(&self.config.core_tools);
             let (registry, allowed, deferred) = self
                 .project_request_tools(
@@ -627,7 +628,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         extension_manager: Option<Arc<crate::extension::ExtensionManager>>,
         hook_executor: Option<Arc<HookExecutor>>,
         hook_session_id: String,
-        occupancy_out: Arc<std::sync::Mutex<Option<super::super::helpers::RunContextOccupancy>>>,
+        output: Arc<super::super::helpers::RunOutput>,
         chat_cancellation: Option<&crate::gateway::execution_adapter::ChatRunCancellation>,
     ) -> Result<String, ExecutionError> {
         info!(run_id = run_id, "Starting agent loop (think->act)");
@@ -827,12 +828,6 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         // last stamped with). `None` = send no thinking directive, which is the
         // behaviour every release before this one shipped.
         let think_level = self.resolve_turn_think_level(request).await;
-        // This turn's usage mode (composer mode pill / RPC `mode` param / the
-        // model's own `session_set_mode` call, else the session's stamped mode,
-        // else `[policies] mode`). Partitions the tool PRESENTATION surface
-        // only — schema-resident core set + deferred families — never
-        // permissions; `Work` is the identity partition.
-        let session_mode = self.resolve_turn_mode(request).await;
         // This turn's memory mode (`/memory`, the RPC `memory` param, else the
         // session's stamped value, else `[memory] enabled`). Gates the three
         // INJECTED envelopes — curated memory, the wiki orientation index and
@@ -847,10 +842,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         // `get_session_model` — the three readers are unchanged precisely
         // because the map is correct by the time they look.
         self.rehydrate_turn_model_pin(request).await;
-        // Mode-effective schema-resident core set, fed to both
-        // `build_request_tool_service` call sites and the SchemaLookupTool
-        // registration gate below. Work returns the configured set unchanged.
-        let mut mode_core_tools = session_mode.effective_core_tools(&self.config.core_tools);
+
         let _max_loops = agent.config().max_loops as usize;
         let token_budget = agent.config().max_tokens.unwrap_or(500_000);
 
@@ -1128,6 +1120,21 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         // confirm gate, and the redacting trace sink. The same predicate
         // (`is_unattended`) withholds a `/<skill>`'s pre-grant.
         let unattended = crate::gateway::execution_engine::is_unattended(&request.metadata);
+        let turn_deadline = *deadline.lock().await;
+        let decision = self
+            .execution_mode(
+                request,
+                memory_mode.injects().then_some(agent.as_ref()),
+                &cancel_token,
+                turn_deadline,
+            )
+            .await?;
+        let session_mode = decision.mode;
+        output
+            .mode
+            .set(session_mode)
+            .map_err(|_| ExecutionError::Failed("turn mode already selected".into()))?;
+        let mut mode_core_tools = session_mode.effective_core_tools(&self.config.core_tools);
 
         // Unattended security tax, emitter leg. `UnattendedRedactingSink` below
         // covers the TraceSink leg only — persistence, the scratchpad channel
@@ -1475,6 +1482,10 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                 envelope: crate::thinker::TurnEnvelope {
                     exec_tier: Some(exec_tier),
                     session_mode: Some(session_mode),
+                    mode_route_reason: decision.reason.clone(),
+                    human_turn: super::super::turn_mode::is_human_turn(request),
+                    mode_binding: decision.binding.clone(),
+                    mode_instruction: decision.instruction.clone(),
                     //   - `memory_mode` is the mode `prompt_build` gates the
                     //     three injected memory envelopes on, so the prompt's
                     //     statement about what this turn remembers matches what
@@ -1549,7 +1560,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                 run_id,
                 cancel_token.clone(),
                 locale,
-                &occupancy_out,
+                &output.occupancy,
                 // Whether THIS attempt still has a successor. It gates whether a
                 // transient failure gets to broadcast a terminal frame: the last
                 // attempt's failure is the run's answer, an earlier one's is not.

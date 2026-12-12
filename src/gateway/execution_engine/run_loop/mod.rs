@@ -648,7 +648,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         deadline: Arc<tokio::sync::Mutex<tokio::time::Instant>>,
         trace_task_id: Option<String>,
         cancel_token: CancellationToken,
-        occupancy_out: Arc<std::sync::Mutex<Option<super::helpers::RunContextOccupancy>>>,
+        output: Arc<super::helpers::RunOutput>,
         chat_cancellation: Option<&crate::gateway::execution_adapter::ChatRunCancellation>,
     ) -> Result<String, ExecutionError> {
         // Resolve the extension manager + snapshot its HookExecutor once for
@@ -848,7 +848,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                                             extension_manager,
                                             hook_executor.clone(),
                                             hook_session_id.clone(),
-                                            occupancy_out,
+                                            output,
                                             chat_cancellation,
                                         )),
                                     ),

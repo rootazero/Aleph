@@ -84,11 +84,13 @@ export function createCapabilitySettings(
   };
   const unsubscribe = observeChanges ? sdk.on("config.changed", () => void refresh()) : undefined;
   const unsubscribeStale = observeChanges ? sdk.on("connection.stale", () => void refresh()) : undefined;
+  const unsubscribeNetwork = observeChanges ? sdk.on("gateway.network.changed", () => void refresh()) : undefined;
   const unsubscribeGroup = observeGroups ? sdk.on("capability.group.changed", () => void refresh()) : undefined;
   cleanup(() => {
     mounted = false;
     unsubscribe?.();
     unsubscribeStale?.();
+    unsubscribeNetwork?.();
     unsubscribeGroup?.();
   });
   void refresh();
@@ -141,14 +143,20 @@ export function CapabilityToggle(props: {
     const runtime = (props.chinese ? chineseRuntime[item.runtime_state] : undefined) ?? item.runtime_state.replaceAll("_", " ");
     return [item.origin, ...item.aliases, runtime, observed, item.blocked_reason].filter(Boolean).join(" · ");
   };
+  const apply = (enabled: boolean) => props.model.set(props.item, enabled).then((result) => {
+    if (result.kind === "confirmed") props.onApplied?.();
+  });
+  const disabled = () => props.disabled || !props.item.editable || props.model.loading()
+    || props.model.writing() !== null || !!props.model.loadError();
   return (
     <View class="gap-1">
       <PanelCheck label={label()} checked={props.item.configured_enabled}
-        disabled={props.disabled || !props.item.editable || props.model.loading() || props.model.writing() !== null || !!props.model.loadError()}
-        change={(checked) => props.model.set(props.item, checked).then((result) => {
-          if (result.kind === "confirmed") props.onApplied?.();
-        })} />
+        disabled={disabled()} change={apply} />
       <Text class="text-xs text-muted-foreground">{state()}</Text>
+      <If when={props.item.id === "gateway:network" && props.item.runtime_state === "retryable_error"}>
+        <PanelAction label={props.chinese ? "重试网络接入" : "Retry network access"}
+          disabled={disabled()} onPress={() => void apply(true)} />
+      </If>
       <If when={props.model.notice()?.id === props.item.id}>
         <PanelStatus error={props.model.notice()?.failed} message={props.model.notice()?.text(props.chinese) ?? ""} />
       </If>

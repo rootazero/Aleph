@@ -621,6 +621,7 @@ fn provider_usage_cache_stat_matches_canonical_formula() {
         cache_read_tokens: Some(870),
         cache_creation_tokens: Some(30),
         thinking_tokens: None,
+        facts: None,
     });
     // 870 / (100 + 870) ≈ 89.7% → 90, NOT the 87% the old denominator gave.
     let expected =
@@ -636,6 +637,7 @@ fn provider_usage_cache_stat_matches_canonical_formula() {
         cache_read_tokens: Some(0),
         cache_creation_tokens: Some(500),
         thinking_tokens: None,
+        facts: None,
     });
     assert_eq!(state.cache_stat, Some(0));
 
@@ -649,6 +651,7 @@ fn provider_usage_cache_stat_matches_canonical_formula() {
         cache_read_tokens: None,
         cache_creation_tokens: None,
         thinking_tokens: None,
+        facts: None,
     });
     assert_eq!(state.cache_stat, Some(90));
 }
@@ -1625,7 +1628,9 @@ fn snapshot(key: &str) -> SessionSnapshot {
         agent_id: "main".into(),
         project_id: None,
         mode: Some("code".into()),
+        default_mode: None,
         fixed_mode: None,
+        mode_route: None,
         exec_tier: Some("ask".into()),
         think_level: Some("high".into()),
         memory_mode: Some("off".into()),
@@ -1753,14 +1758,143 @@ fn mode_snapshot_obsoletes_the_draft_and_stays_scoped_to_its_session() {
     state.record_local_knob(SessionKnob::Think, Some("high".into()));
     assert!(state.session_is_draft);
     assert_eq!(state.session_knobs().mode, Some("work"));
-    assert!(!state.apply_mode_snapshot(snapshot("agent:main:main:s8")));
+    assert!(!state.apply_session_options_snapshot(snapshot("agent:main:main:s8")));
     assert_eq!(state.session_knobs().mode, Some("work"));
-    assert!(state.apply_mode_snapshot(snapshot("agent:main:main:s7")));
+    assert!(state.apply_session_options_snapshot(snapshot("agent:main:main:s7")));
     assert_eq!(state.session_knobs().mode, Some("code"));
     assert_eq!(state.draft_mode, None);
     assert!(!state.session_is_draft);
     state.switch_session("agent:main:main:s8");
     assert_eq!(state.session_knobs().mode, None);
+}
+
+#[test]
+fn auto_mode_route_tracks_the_active_then_finished_run_only() {
+    let mut state = AppState::new("s".into(), "fixture".into());
+    state.default_mode = Some("auto".into());
+    let routed = |run: &str| SessionSnapshot {
+        mode: None,
+        mode_route: Some(aleph_protocol::ModeRouteSnapshot {
+            run_id: run.into(),
+            mode: "design".into(),
+            reason: "model".into(),
+        }),
+        ..snapshot("s")
+    };
+    let mut restored = routed("old");
+    restored.last_run = Some(aleph_protocol::LastRunState {
+        run_id: Some("old".into()),
+        ..Default::default()
+    });
+    state.apply_session_snapshot(restored);
+    assert_eq!(state.session_knobs().mode, Some("auto"));
+    assert_eq!(state.session_knobs().mode_route.unwrap().mode, "design");
+    state.handle_gateway_event(StreamEvent::RunAccepted {
+        run_id: "new".into(),
+        session_key: "s".into(),
+        accepted_at: String::new(),
+    });
+    assert!(state.session_knobs().mode_route.is_none());
+    assert!(state.apply_session_options_snapshot(routed("new")));
+    assert_eq!(state.session_knobs().mode_route.unwrap().run_id, "new");
+    state.handle_gateway_event(StreamEvent::RunComplete {
+        run_id: "new".into(),
+        seq: 1,
+        summary: RunSummary::default(),
+        total_duration_ms: 10,
+    });
+    state.handle_gateway_event(StreamEvent::SessionUpdated {
+        session_key: "s".into(),
+        origin_channel: None,
+        origin_run_id: Some("new".into()),
+    });
+    assert!(state.current_run.is_none());
+    assert_eq!(state.session_knobs().mode_route.unwrap().run_id, "new");
+    assert!(!state.apply_session_options_snapshot(routed("old")));
+    assert_eq!(state.session_knobs().mode_route.unwrap().run_id, "new");
+    state.switch_session("other");
+    assert!(!state.apply_session_options_snapshot(routed("new")));
+    assert!(state.session_knobs().mode_route.is_none());
+}
+
+#[test]
+fn history_and_session_updates_refresh_the_inherited_mode_without_pinning_it() {
+    let mut state = AppState::new("s".into(), "fixture".into());
+    state.default_mode = Some("work".into());
+    let mut session = SessionSnapshot {
+        mode: None,
+        default_mode: Some("auto".into()),
+        mode_route: Some(aleph_protocol::ModeRouteSnapshot {
+            run_id: "r".into(),
+            mode: "design".into(),
+            reason: "model".into(),
+        }),
+        ..snapshot("s")
+    };
+    state.apply_session_snapshot(session.clone());
+    assert_eq!(state.mode_override(), None);
+    assert_eq!(state.session_knobs().mode_route.unwrap().mode, "design");
+    session.default_mode = Some("work".into());
+    assert!(state.apply_session_options_snapshot(session.clone()));
+    assert_eq!(state.session_knobs().mode, Some("work"));
+    assert!(state.session_knobs().mode_route.is_none());
+    session.default_mode = Some("auto".into());
+    assert!(state.apply_session_options_snapshot(session));
+    assert_eq!(state.session_knobs().mode_route.unwrap().mode, "design");
+    state.record_local_knob(SessionKnob::Mode, Some("code".into()));
+    assert_eq!(state.session_knobs().mode, Some("code"));
+    assert!(state.session_knobs().mode_route.is_none());
+}
+
+#[test]
+fn auto_mode_reset_inherits_the_catalog_without_overriding_a_manual_or_fixed_mode() {
+    let mut state = AppState::new(String::new(), "fixture".into());
+    state.default_mode = Some("work".into());
+    state.select_draft_mode(Some("auto".into()));
+    assert_eq!(state.session_knobs().mode, Some("auto"));
+    state.select_draft_mode(None);
+    assert_eq!(state.session_knobs().mode, Some("work"));
+    let mut session = snapshot("s");
+    session.mode_route = Some(aleph_protocol::ModeRouteSnapshot {
+        run_id: "r".into(),
+        mode: "chat".into(),
+        reason: "timeout".into(),
+    });
+    state.apply_session_snapshot(session.clone());
+    assert_eq!(state.session_knobs().mode, Some("code"));
+    assert!(state.session_knobs().mode_route.is_none());
+    session.mode = Some("auto".into());
+    state.apply_session_options_snapshot(session.clone());
+    assert_eq!(state.session_knobs().mode_route.unwrap().reason, "timeout");
+    session.fixed_mode = Some("work".into());
+    state.apply_session_options_snapshot(session);
+    assert_eq!(state.session_knobs().mode, Some("work"));
+    assert!(state.session_knobs().mode_route.is_none());
+}
+
+#[test]
+fn session_knob_readback_refreshes_exec_tier_without_replacing_unrelated_state() {
+    let key = "agent:main:main:s7";
+    let mut state = AppState::new(key.into(), "fixture".into());
+    state.apply_session_snapshot(snapshot(key));
+    state.record_local_knob(SessionKnob::ExecTier, Some("ask".into()));
+    state.record_local_knob(SessionKnob::Think, Some("high".into()));
+
+    assert!(state.apply_session_options_snapshot(SessionSnapshot {
+        exec_tier: Some("plan".into()),
+        think_level: None,
+        ..snapshot(key)
+    }));
+    assert_eq!(state.session_knobs().exec_tier, Some("plan"));
+    assert_eq!(state.session_knobs().think_level, Some("high"));
+
+    assert!(!state.apply_session_options_snapshot(snapshot("agent:main:main:s8")));
+    assert_eq!(state.session_knobs().exec_tier, Some("plan"));
+    assert!(state.apply_session_options_snapshot(SessionSnapshot {
+        exec_tier: None,
+        ..snapshot(key)
+    }));
+    assert_eq!(state.session_knobs().exec_tier, None);
 }
 
 #[test]
@@ -1771,10 +1905,10 @@ fn first_mode_warning_waits_for_the_matching_run_to_finish() {
     state.adopt_canonical_session_key(key);
     state.submit_first_mode("first".into(), "work".into());
     assert!(!state.finish_first_mode_run("other"));
-    assert!(state.apply_mode_snapshot(snapshot(key)));
+    assert!(state.apply_session_options_snapshot(snapshot(key)));
     assert!(state.messages.is_empty());
     assert!(state.finish_first_mode_run("first"));
-    assert!(state.apply_mode_snapshot(snapshot(key)));
+    assert!(state.apply_session_options_snapshot(snapshot(key)));
     assert_eq!(state.session_knobs().mode, Some("code"));
     assert!(state.messages.iter().any(|row| matches!(row,
         TranscriptEntry::SystemNotice { text, .. } if text.contains("Could not persist work mode")

@@ -5,10 +5,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tracing::debug;
 
-use crate::tasks::coordination::{CoordTaskStatus, CoordTaskStore, CoordTaskUpdate};
 use crate::builtin_tools::acting_agent::acting_agent_id;
 use crate::error::{AlephError, Result};
 use crate::sync_primitives::Arc;
+use crate::tasks::coordination::{CoordTaskStatus, CoordTaskStore, CoordTaskUpdate};
 use crate::teams::artifacts::{ArtifactStore, ArtifactType, NewArtifact, TaskStatus};
 use crate::tools::AlephTool;
 
@@ -129,6 +129,31 @@ impl AlephTool for TaskSubmitTool {
                     args.task_id
                 )));
             }
+            let session = crate::routing::session_key::SessionKey::task(
+                &self.actor(),
+                crate::teams::run_mode::TEAM_TASK_TASK_TYPE,
+                &task.id,
+            );
+            let replaced_attempt = crate::tools::turn_context::TURN_CONTEXT
+                .try_with(|turn| {
+                    turn.session_key == session
+                        && !turn.run_id.is_empty()
+                        && crate::tasks::coordination::managed_by_dispatcher(&task.metadata)
+                        && (task
+                            .claim_id
+                            .as_ref()
+                            .is_none_or(|claim| claim.as_str() != turn.run_id)
+                            || !matches!(
+                                task.status,
+                                CoordTaskStatus::InProgress | CoordTaskStatus::WaitingReview
+                            ))
+                })
+                .unwrap_or(false);
+            if replaced_attempt {
+                return Err(AlephError::invalid_input(
+                    "task submission conflict: the task attempt changed",
+                ));
+            }
         }
 
         let artifact = self
@@ -157,25 +182,28 @@ impl AlephTool for TaskSubmitTool {
         // tool report a handoff that never happened — the leader never
         // reviewed the deliverable and the task was force-failed later.
         // The artifact is already filed at this point, so the error names it.
-        if let (Some(coord_store), Some(_task)) = (&self.coord_store, &coord_task) {
-            coord_store
-                .update_task(
-                    &args.task_id,
+        if let (Some(coord_store), Some(task)) = (&self.coord_store, &coord_task) {
+            let submitted = coord_store
+                .update_task_if_current(
+                    task,
                     CoordTaskUpdate {
                         status: Some(CoordTaskStatus::WaitingReview),
                         ..Default::default()
                     },
                 )
                 .await
-                .map_err(|e| {
+                .map_err(|error| {
                     AlephError::other(format!(
-                        "Artifact '{}' was filed, but task '{}' could not be flipped to \
-                         waiting_review ({e}). The review request did NOT happen: the task is \
-                         still open. Report this to the team leader instead of assuming the \
-                         handoff succeeded.",
+                        "Artifact '{}' was filed, but task '{}' could not enter waiting_review ({error}).",
                         artifact.id, args.task_id
                     ))
                 })?;
+            if submitted.is_none() {
+                return Err(AlephError::invalid_input(format!(
+                    "Artifact '{}' was filed, but task '{}' changed before entering waiting_review.",
+                    artifact.id, args.task_id
+                )));
+            }
         }
 
         Ok(TaskSubmitOutput {
@@ -195,6 +223,104 @@ mod tests {
 
     // The status-flip is store-driven (integration-verified end-to-end); this
     // unit guards the public constructor arity that the registry depends on.
+    #[tokio::test]
+    async fn replaced_dispatcher_run_cannot_submit_to_the_successor() {
+        use crate::routing::session_key::SessionKey;
+        use crate::tasks::coordination::{
+            store::SqliteCoordTaskStore, NewCoordTask, Priority, ScheduledClaim,
+        };
+        use crate::teams::artifacts::SqliteArtifactStore;
+        use crate::tools::turn_context::{TurnContext, TURN_CONTEXT};
+        use rusqlite::Connection;
+        use serde_json::json;
+
+        let artifacts = Arc::new(SqliteArtifactStore::new(
+            Connection::open_in_memory().unwrap(),
+        ));
+        artifacts.migrate().await.unwrap();
+        let tasks = Arc::new(SqliteCoordTaskStore::new(
+            Connection::open_in_memory().unwrap(),
+        ));
+        tasks.migrate().await.unwrap();
+        let task = tasks
+            .create_task(NewCoordTask {
+                team_id: None,
+                subject: "Submit".into(),
+                description: String::new(),
+                owner: Some("worker".into()),
+                priority: Priority::Normal,
+                blocked_by: Vec::new(),
+                metadata: json!({"managed_by": "dispatcher"}),
+            })
+            .await
+            .unwrap();
+        let old = tasks
+            .claim_scheduled_task(&task, ScheduledClaim::Run)
+            .await
+            .unwrap()
+            .unwrap();
+        let pending = tasks
+            .complete_claim(
+                &old,
+                CoordTaskUpdate {
+                    status: Some(CoordTaskStatus::Pending),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let new = tasks
+            .claim_scheduled_task(&pending, ScheduledClaim::Run)
+            .await
+            .unwrap()
+            .unwrap();
+        let tool = TaskSubmitTool::new(artifacts.clone(), Some(tasks.clone()), "worker".into());
+        let args = || TaskSubmitArgs {
+            task_id: task.id.clone(),
+            artifact_type: ArtifactType::Report,
+            title: "Delivery".into(),
+            content: "The work".into(),
+            metadata: json!({}),
+        };
+        let turn = |run_id: &str| TurnContext {
+            session_key: SessionKey::task(
+                "worker",
+                crate::teams::run_mode::TEAM_TASK_TASK_TYPE,
+                &task.id,
+            ),
+            run_id: run_id.to_owned(),
+            channel_id: String::new(),
+            conversation_id: String::new(),
+            caller_role: None,
+            channel_tool_permissions: None,
+            unattended: false,
+            plan_gate: None,
+            side_question: false,
+            telecom_authority: None,
+        };
+        let stale = TURN_CONTEXT
+            .scope(turn(old.claim_id().as_str()), tool.call(args()))
+            .await;
+        assert!(stale
+            .unwrap_err()
+            .to_string()
+            .contains("submission conflict"));
+        assert!(artifacts
+            .get_artifacts_for_task(&task.id)
+            .await
+            .unwrap()
+            .is_empty());
+        let delivered = TURN_CONTEXT
+            .scope(turn(new.claim_id().as_str()), tool.call(args()))
+            .await;
+        assert!(delivered.is_ok());
+        assert_eq!(
+            tasks.get_task(&task.id).await.unwrap().unwrap().status,
+            CoordTaskStatus::WaitingReview
+        );
+    }
+
     #[test]
     fn new_takes_optional_coord_store() {
         fn assert_3_arg(

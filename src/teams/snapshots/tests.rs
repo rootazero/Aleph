@@ -2,12 +2,12 @@ use rusqlite::Connection;
 
 use super::operations::topo_sort_and_count_edges;
 use super::*;
+use crate::error::AlephError;
+use crate::sync_primitives::Arc;
 use crate::tasks::coordination::store::SqliteCoordTaskStore;
 use crate::tasks::coordination::{
     CoordTask, CoordTaskFilter, CoordTaskStatus, CoordTaskStore, NewCoordTask, Priority,
 };
-use crate::error::AlephError;
-use crate::sync_primitives::Arc;
 use crate::teams::types::{NewTeam, NewTeamMember, Team, TeamMember};
 use crate::teams::{SqliteTeamStore, TeamStore};
 
@@ -475,6 +475,7 @@ fn mk_task(
         completed_at: None,
         locked_by: None,
         locked_at: None,
+        claim_id: None,
     }
 }
 

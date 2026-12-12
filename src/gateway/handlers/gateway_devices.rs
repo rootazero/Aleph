@@ -31,14 +31,14 @@ use crate::gateway::event_bus::GatewayEventBus;
 use crate::gateway::events::GatewayEventFrame;
 use crate::gateway::presence::PresenceTracker;
 use crate::gateway::protocol::{JsonRpcRequest, JsonRpcResponse, INVALID_PARAMS};
-use crate::gateway::security::{DeviceTokenError, DeviceTokenManager};
+use crate::gateway::security::{DeviceTokenError, DeviceTokenManager, GatewayAuthorization};
 use crate::gateway::server::ConnectionState;
 use crate::sync_primitives::Arc;
 
 /// Context required by the device-management handlers.
 #[derive(Clone)]
 pub struct DevicesHandlerContext {
-    pub device_token_mgr: Arc<DeviceTokenManager>,
+    pub authorization: GatewayAuthorization,
     /// Live-connection roster, used to mark which paired devices are online
     /// right now. Presence entries carry the `device_id` latched at the
     /// `connect` handshake, so this is a join, not a guess.
@@ -178,12 +178,7 @@ pub async fn handle_devices_list(
     request: JsonRpcRequest,
     ctx: Arc<DevicesHandlerContext>,
 ) -> JsonRpcResponse {
-    // Opportunistic hygiene — cheap, best-effort, never fails the request.
-    if let Err(e) = ctx.device_token_mgr.prune_now() {
-        tracing::debug!("devices.list: prune failed: {e}");
-    }
-
-    let devices = match ctx.device_token_mgr.list_panel_devices() {
+    let devices = match ctx.authorization.list_devices() {
         Ok(rows) => rows,
         Err(e) => {
             return JsonRpcResponse::error(
@@ -277,13 +272,10 @@ pub async fn handle_devices_revoke(
         );
     };
 
-    match revoke_device_and_kick(
-        &ctx.device_token_mgr,
-        &ctx.connections,
-        &ctx.event_bus,
-        device_id,
-    )
-    .await
+    match ctx
+        .authorization
+        .revoke_device(&ctx.connections, &ctx.event_bus, device_id)
+        .await
     {
         Ok(revoked) => JsonRpcResponse::success(
             request.id,
@@ -304,9 +296,9 @@ mod tests {
 
     fn ctx() -> Arc<DevicesHandlerContext> {
         Arc::new(DevicesHandlerContext {
-            device_token_mgr: Arc::new(DeviceTokenManager::new(Arc::new(
+            authorization: GatewayAuthorization::from_local_store(Arc::new(
                 SecurityStore::in_memory().unwrap(),
-            ))),
+            )),
             presence: Arc::new(PresenceTracker::new()),
             connections: Arc::new(RwLock::new(HashMap::new())),
             event_bus: Arc::new(GatewayEventBus::new()),
@@ -317,10 +309,14 @@ mod tests {
     async fn list_returns_only_paired_panels() {
         let ctx = ctx();
         let ticket = ctx
-            .device_token_mgr
+            .authorization
+            .device_credentials()
+            .unwrap()
             .create_bootstrap_ticket(None, None)
             .unwrap();
-        ctx.device_token_mgr
+        ctx.authorization
+            .device_credentials()
+            .unwrap()
             .exchange_bootstrap_ticket(&ticket, Some("panel-1".to_string()), None, None)
             .unwrap();
 
@@ -337,18 +333,24 @@ mod tests {
     async fn connected_flag_joins_the_presence_roster() {
         let ctx = ctx();
         let ticket = ctx
-            .device_token_mgr
+            .authorization
+            .device_credentials()
+            .unwrap()
             .create_bootstrap_ticket(None, None)
             .unwrap();
         for id in ["panel-online", "panel-offline"] {
             let t = if id == "panel-online" {
                 ticket.clone()
             } else {
-                ctx.device_token_mgr
+                ctx.authorization
+                    .device_credentials()
+                    .unwrap()
                     .create_bootstrap_ticket(None, None)
                     .unwrap()
             };
-            ctx.device_token_mgr
+            ctx.authorization
+                .device_credentials()
+                .unwrap()
                 .exchange_bootstrap_ticket(&t, Some(id.to_string()), None, None)
                 .unwrap();
         }
@@ -395,10 +397,14 @@ mod tests {
         let ctx = ctx();
         for id in ["panel-online", "panel-offline"] {
             let t = ctx
-                .device_token_mgr
+                .authorization
+                .device_credentials()
+                .unwrap()
                 .create_bootstrap_ticket(None, None)
                 .unwrap();
-            ctx.device_token_mgr
+            ctx.authorization
+                .device_credentials()
+                .unwrap()
                 .exchange_bootstrap_ticket(&t, Some(id.to_string()), None, None)
                 .unwrap();
         }
@@ -454,11 +460,15 @@ mod tests {
     async fn revoke_invalidates_the_device_token() {
         let ctx = ctx();
         let ticket = ctx
-            .device_token_mgr
+            .authorization
+            .device_credentials()
+            .unwrap()
             .create_bootstrap_ticket(None, None)
             .unwrap();
         let paired = ctx
-            .device_token_mgr
+            .authorization
+            .device_credentials()
+            .unwrap()
             .exchange_bootstrap_ticket(&ticket, Some("panel-1".to_string()), None, None)
             .unwrap();
 
@@ -472,7 +482,9 @@ mod tests {
         assert_eq!(resp.result.unwrap().get("revoked").unwrap(), &json!(true));
 
         assert!(ctx
-            .device_token_mgr
+            .authorization
+            .device_credentials()
+            .unwrap()
             .validate_device_token(&paired.device_token)
             .unwrap()
             .is_none());
@@ -689,10 +701,13 @@ mod tests {
     #[tokio::test]
     async fn bulk_revoke_with_no_panel_devices_is_a_counted_no_op() {
         let c = ctx();
-        let n =
-            revoke_all_panel_devices_and_kick(&c.device_token_mgr, &c.connections, &c.event_bus)
-                .await
-                .unwrap();
+        let n = revoke_all_panel_devices_and_kick(
+            c.authorization.device_credentials().unwrap(),
+            &c.connections,
+            &c.event_bus,
+        )
+        .await
+        .unwrap();
         assert_eq!(n, 0);
     }
 
@@ -704,10 +719,14 @@ mod tests {
     async fn a_listed_row_carries_exactly_the_declared_wire_keys() {
         let ctx = ctx();
         let ticket = ctx
-            .device_token_mgr
+            .authorization
+            .device_credentials()
+            .unwrap()
             .create_bootstrap_ticket(None, None)
             .unwrap();
-        ctx.device_token_mgr
+        ctx.authorization
+            .device_credentials()
+            .unwrap()
             .exchange_bootstrap_ticket(&ticket, Some("panel-1".to_string()), None, None)
             .unwrap();
 

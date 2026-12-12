@@ -24,8 +24,8 @@ use zeroize::Zeroizing;
 /// |---|---|
 /// | `gateway/server/connection/mod.rs` (connect) | the validator closure returns `false` — every remote token presentation rejected |
 /// | `extension/runtime/wasm/secret_resolver.rs` | a `DenyAllSecretResolver`, deliberately, per its own comment |
-/// | `gateway/handlers/gateway_token.rs::handle_token_current` | `{"token": null}` returned as **success** |
-/// | `gateway/handlers/gateway_token.rs::handle_token_rotate` | `INTERNAL_ERROR "shared token manager unavailable"` |
+/// | `gateway/server/credential_rpc.rs` (`gateway.token.current`) | `{"token": null}` returned as **success** |
+/// | `gateway/security/authorization.rs` (`rotate`) | `INTERNAL_ERROR "Shared Gateway token is unavailable"` |
 /// | `extension/plugin_ops.rs` | no resolver — plugin settings ship with secret references unresolved |
 /// | `gateway/interfaces/whatsapp/wa_auth/vault_store.rs` (via [`SharedTokenManager::global_crypto`]) | `crypto: None` |
 ///
@@ -236,20 +236,6 @@ impl SharedTokenManager {
 
     pub fn global() -> Option<Arc<SharedTokenManager>> {
         GLOBAL_SHARED_TOKEN_MANAGER.get().cloned()
-    }
-
-    /// Validate a token against the process-global manager's stored hash.
-    ///
-    /// `false` when no global manager is installed (hosts without a shared
-    /// token) or when validation errors — fail closed. This is the ONE
-    /// derivation of "is this the shared gateway token": the WS `connect` arm
-    /// calls it directly at both dispatch stations and the MCP face wraps it in
-    /// [`crate::gateway::mcp_face::auth::production_shared_token_validator`], so
-    /// the three call sites cannot drift apart.
-    pub fn global_validate(token: &str) -> bool {
-        Self::global()
-            .map(|m| m.validate(token).unwrap_or(false))
-            .unwrap_or(false)
     }
 
     pub fn global_crypto() -> Option<SecretsCrypto> {

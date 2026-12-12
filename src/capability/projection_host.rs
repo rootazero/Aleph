@@ -32,7 +32,7 @@
 //!   closed bit and the source worker delivers a final closed snapshot.
 
 use crate::capability::backend::{ToolBackendAdapter, TOOL_NAMESPACE};
-use crate::capability::descriptor::{CapabilityDescriptor, CapabilityId};
+use crate::capability::descriptor::CapabilityId;
 use crate::capability::diagnostic_control::{
     DiagnosticError, DiagnosticLifecycle, DiagnosticStatus,
 };
@@ -563,9 +563,8 @@ impl ApplierTestGate {
 }
 
 struct MountedChannels {
-    binding: RegistrationToken,
     registry: Arc<ChannelRegistry>,
-    instances: HashMap<CapabilityId, (ChannelInstanceGeneration, RegistrationToken)>,
+    bindings: HashMap<CapabilityId, (Option<ChannelInstanceGeneration>, RegistrationToken)>,
 }
 
 impl MountedChannels {
@@ -577,29 +576,37 @@ impl MountedChannels {
     ) -> Result<(), String> {
         let mut next: HashMap<_, _> = snapshots
             .into_iter()
-            .map(|row| (channel_capability::instance_id(&row.id), row))
+            .map(|row| (channel_capability::instance_id(&row.id), Some(row)))
             .collect();
         next.retain(|id, _| !tree.is_revoked(id));
-        let retiring: Vec<_> = self
-            .instances
-            .iter()
-            .filter_map(|(id, (current, binding))| {
-                if next.get(id).is_some_and(|row| &row.generation == current) {
-                    next.remove(id);
-                    None
-                } else {
-                    Some(binding.clone())
-                }
-            })
-            .collect();
+        next.insert(channel_capability::channel_service_id(), None);
+        let retiring: Vec<_> =
+            self.bindings
+                .iter()
+                .filter_map(|(id, (current, binding))| {
+                    if next.get(id).is_some_and(|row| {
+                        row.as_ref().map(|instance| instance.generation) == *current
+                    }) {
+                        next.remove(id);
+                        None
+                    } else {
+                        Some(binding.clone())
+                    }
+                })
+                .collect();
         let bindings = loop {
             if next.is_empty() && retiring.is_empty() {
                 return Ok(());
             }
             let registrations = next
                 .iter()
-                .map(|(id, row)| {
-                    channel_capability::instance_registration(id.clone(), row.expiry.clone())
+                .map(|(id, row)| match row {
+                    Some(row) => channel_capability::instance_registration(
+                        id.clone(),
+                        row.generation,
+                        row.expiry.clone(),
+                    ),
+                    None => channel_capability::registration(),
                 })
                 .collect();
             match facade.replace_owned_resources(&retiring, registrations, |_, _| {}) {
@@ -608,7 +615,7 @@ impl MountedChannels {
                     // A revocation can race the prefilter and reject the whole batch.
                     // Retry only when a pending publication was permanently removed.
                     let pending = next.len();
-                    next.retain(|id, _| !tree.is_revoked(id));
+                    next.retain(|id, row| row.is_none() || !tree.is_revoked(id));
                     if next.len() == pending {
                         return Err(error);
                     }
@@ -616,12 +623,15 @@ impl MountedChannels {
             }
         };
         for binding in retiring {
-            self.instances.remove(binding.capability());
+            self.bindings.remove(binding.capability());
         }
         for binding in bindings {
             let id = binding.capability().clone();
-            let row = next.remove(&id).expect("published Channel instance");
-            self.instances.insert(id, (row.generation, binding));
+            let generation = next
+                .remove(&id)
+                .expect("published Channel resource")
+                .map(|row| row.generation);
+            self.bindings.insert(id, (generation, binding));
         }
         Ok(())
     }
@@ -665,7 +675,7 @@ struct HostInner {
     applier_task: Mutex<Option<JoinHandle<()>>>,
     channel_task: Mutex<Option<JoinHandle<()>>>,
     channels: Mutex<Option<MountedChannels>>,
-    gateway_network: Mutex<Option<crate::capability::ownership::RegistrationToken>>,
+    gateway_resources: Mutex<Option<Vec<RegistrationToken>>>,
     completion: Mutex<CompletionState>,
     completion_notify: Notify,
     #[cfg(test)]
@@ -685,6 +695,7 @@ struct HostInner {
 /// The live, long-lived projection of the two authority sources.
 pub struct ProjectionHost {
     inner: Arc<HostInner>,
+    modes: super::mode::ModeHost,
 }
 
 impl ProjectionHost {
@@ -880,7 +891,7 @@ impl ProjectionHost {
             applier_task: Mutex::new(None),
             channel_task: Mutex::new(None),
             channels: Mutex::new(None),
-            gateway_network: Mutex::new(None),
+            gateway_resources: Mutex::new(None),
             completion: Mutex::new(CompletionState {
                 started: false,
                 outcome: None,
@@ -897,6 +908,7 @@ impl ProjectionHost {
         });
 
         let host = Arc::new(ProjectionHost {
+            modes: super::mode::ModeHost::attached(inner.facade.clone()),
             inner: Arc::clone(&inner),
         });
 
@@ -1031,18 +1043,11 @@ impl ProjectionHost {
         if self.inner.closed.load(Ordering::Acquire) || mounted.is_some() {
             return Err("Channel service already mounted or host closed".into());
         }
-        let binding = self.inner.facade.register_channel_service()?;
         let mut channels = MountedChannels {
-            binding,
             registry: Arc::clone(&registry),
-            instances: HashMap::new(),
+            bindings: HashMap::new(),
         };
-        if let Err(error) =
-            channels.publish_instances(&self.inner.facade, &self.inner.tree, instances)
-        {
-            self.inner.facade.withdraw_owned_resource(channels.binding);
-            return Err(error);
-        }
+        channels.publish_instances(&self.inner.facade, &self.inner.tree, instances)?;
         *mounted = Some(channels);
         let task = tokio::spawn(project_channel_instances(
             Arc::downgrade(&self.inner),
@@ -1058,56 +1063,53 @@ impl ProjectionHost {
         Ok(())
     }
 
-    pub(crate) async fn describe_channel_instances(
+    pub(crate) async fn describe_owned_resources(
         &self,
         scope: &Scope,
-    ) -> Vec<(CapabilityDescriptor, ChannelInstanceSnapshot)> {
-        let namespace = channel_capability::CHANNEL_INSTANCE_NAMESPACE;
-        if scope
-            .namespace
-            .as_deref()
-            .is_some_and(|filter| filter != namespace)
-        {
+        audience: crate::capability::owned_resource::ResourceAudience,
+    ) -> Vec<crate::capability::owned_resource::ResourceDescription> {
+        use crate::capability::owned_resource::ResourceSource;
+        if self.inner.closed.load(Ordering::SeqCst) {
             return Vec::new();
         }
-        let registry = self
-            .inner
-            .channels
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-            .map(|channels| Arc::clone(&channels.registry));
-        let Some(registry) = registry else {
-            return Vec::new();
-        };
-        let mut live: HashMap<_, _> = registry
-            .channel_instance_snapshot()
-            .await
-            .into_iter()
-            .map(|instance| (channel_capability::instance_id(&instance.id), instance))
-            .collect();
-        let mounted = self
-            .inner
-            .channels
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let Some(channels) = &*mounted else {
-            return Vec::new();
-        };
-        self.inner
-            .facade
-            .describe_owned_group(namespace, scope)
-            .into_iter()
-            .filter_map(|descriptor| {
-                let instance = live.remove(&descriptor.id)?;
-                let (published, _) = channels.instances.get(&descriptor.id)?;
-                (*published == instance.generation).then_some((descriptor, instance))
-            })
-            .collect()
+        let mut rows = self.inner.facade.describe_owned_resources(scope, audience);
+        if rows
+            .iter()
+            .any(|row| matches!(row.source, ResourceSource::Channel(_)))
+        {
+            let registry = self
+                .inner
+                .channels
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_ref()
+                .map(|channels| Arc::clone(&channels.registry));
+            let snapshots = match registry {
+                Some(registry) => registry.channel_instance_snapshot().await,
+                None => Vec::new(),
+            };
+            let mut live: HashMap<_, _> = snapshots
+                .into_iter()
+                .map(|instance| (channel_capability::instance_id(&instance.id), instance))
+                .collect();
+            rows.retain_mut(|row| match row.source {
+                ResourceSource::Static | ResourceSource::Search(_) => true,
+                ResourceSource::Channel(generation) => {
+                    row.status = live
+                        .remove(&row.descriptor.id)
+                        .filter(|instance| instance.generation == generation);
+                    row.status.is_some()
+                }
+            });
+            if self.inner.closed.load(Ordering::SeqCst) {
+                rows.clear();
+            }
+        }
+        rows
     }
 
-    /// Mount the network settings contract independently of Channel ownership.
-    pub fn mount_gateway_network(&self) -> Result<(), String> {
+    /// Mount the owned Gateway resource contracts.
+    pub fn mount_gateway_resources(&self) -> Result<(), String> {
         let _publish = self
             .inner
             .publish
@@ -1115,18 +1117,27 @@ impl ProjectionHost {
             .unwrap_or_else(PoisonError::into_inner);
         let mut mounted = self
             .inner
-            .gateway_network
+            .gateway_resources
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         if self.inner.closed.load(Ordering::Acquire) || mounted.is_some() {
-            return Err("Gateway network access already mounted or host closed".into());
+            return Err("Gateway resources already mounted or host closed".into());
         }
-        *mounted = Some(
-            self.inner
-                .facade
-                .register_owned_resource(crate::gateway::network_access::registration())?,
-        );
+        self.modes.mount(&self.inner.tree)?;
+        *mounted = Some(self.inner.facade.replace_owned_resources(
+            &[],
+            vec![
+                crate::gateway::network_access::registration(),
+                crate::gateway::security::authorization::registration(),
+            ],
+            |_, _| {},
+        )?);
         Ok(())
+    }
+
+    /// Lifecycle controls for trusted, in-process mode providers.
+    pub fn modes(&self) -> &super::mode::ModeHost {
+        &self.modes
     }
 
     /// The single special-capability registry mounted with this host.
@@ -1739,6 +1750,15 @@ async fn project_channel_instances(
     }
 }
 
+fn withdraw_resources(inner: &HostInner, bindings: &[RegistrationToken]) {
+    if let Err(error) = inner
+        .facade
+        .replace_owned_resources(bindings, Vec::new(), |_, _| {})
+    {
+        tracing::error!(%error, "Resource withdrawal failed");
+    }
+}
+
 fn request_local_close(inner: &Arc<HostInner>) {
     let _publish = inner.publish.lock().unwrap_or_else(PoisonError::into_inner);
     if !inner.closed.swap(true, Ordering::SeqCst) {
@@ -1748,23 +1768,20 @@ fn request_local_close(inner: &Arc<HostInner>) {
             .unwrap_or_else(PoisonError::into_inner)
             .take();
         if let Some(channels) = mounted {
-            let mut bindings = vec![channels.binding];
-            bindings.extend(channels.instances.into_values().map(|(_, binding)| binding));
-            if let Err(error) =
-                inner
-                    .facade
-                    .replace_owned_resources(&bindings, Vec::new(), |_, _| {})
-            {
-                tracing::error!(%error, "Channel capability withdrawal failed");
-            }
+            let bindings: Vec<_> = channels
+                .bindings
+                .into_values()
+                .map(|(_, binding)| binding)
+                .collect();
+            withdraw_resources(inner, &bindings);
         }
-        if let Some(binding) = inner
-            .gateway_network
+        if let Some(bindings) = inner
+            .gateway_resources
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take()
         {
-            inner.facade.withdraw_owned_resource(binding);
+            withdraw_resources(inner, &bindings);
         }
         let consumers = inner
             .consumers
@@ -2288,6 +2305,29 @@ mod tests {
                 .cmp(&(right.id.namespace.as_str(), right.id.name.as_str()))
         });
         descriptors
+    }
+
+    #[tokio::test]
+    async fn gateway_modes_follow_the_mounted_registry_and_its_shutdown() {
+        use crate::config::types::policies::SessionMode::{Chat, Code, Design};
+        let host =
+            ProjectionHost::mount(ToolHandlerRegistry::new(), Arc::new(OwnershipTree::new()));
+        host.mount_gateway_resources().unwrap();
+        let design = crate::capability::descriptor::CapabilityId {
+            namespace: "aleph/modes".into(),
+            name: "design".into(),
+        };
+        assert!(host.specials().unregister(&design).unwrap());
+        assert!(!host.modes().installed_modes().contains(&Design));
+        host.modes()
+            .install_mode(Design, "Visual proposals")
+            .unwrap();
+        assert!(host.specials().capture(&design).is_some());
+        host.modes().remove_mode(Chat).unwrap();
+        assert!(host.modes().installed_modes().contains(&Code));
+        host.clone().close_and_await().await;
+        assert!(host.modes().installed_modes().is_empty());
+        assert!(host.modes().install_mode(Chat, "Conversation").is_err());
     }
 
     #[tokio::test]
@@ -3035,6 +3075,59 @@ mod tests {
         reopened.close_and_await().await;
     }
 
+    #[tokio::test]
+    async fn lagging_channel_projection_omits_missing_and_recreated_instances() {
+        use crate::capability::owned_resource::ResourceAudience;
+        use crate::gateway::channel::ChannelId;
+        let tree = Arc::new(OwnershipTree::new());
+        let registry = Arc::new(ChannelRegistry::new().with_webhook_ownership(tree.clone()));
+        let id = ChannelId::new("lagged-webhook");
+        let host = ProjectionHost::mount(ToolHandlerRegistry::new(), tree);
+        let scope = Scope {
+            namespace: Some(channel_capability::CHANNEL_INSTANCE_NAMESPACE.into()),
+            ..Default::default()
+        };
+        let read = || host.describe_owned_resources(&scope, ResourceAudience::Operator);
+        let mut changes = registry.subscribe_channel_instances();
+        registry
+            .register_webhook(&id, serde_json::json!({}), false)
+            .await
+            .unwrap();
+        let mut mounted = MountedChannels {
+            registry: registry.clone(),
+            bindings: HashMap::new(),
+        };
+        mounted
+            .publish_instances(
+                &host.facade(),
+                &host.inner.tree,
+                registry.channel_instance_snapshot().await,
+            )
+            .unwrap();
+        *host.inner.channels.lock().unwrap() = Some(mounted);
+        changes.borrow_and_update();
+        assert_eq!(read().await.len(), 1);
+        registry.unregister_bound_channel(&id).await.unwrap();
+        assert!(read().await.is_empty());
+        registry
+            .register_webhook(&id, serde_json::json!({}), false)
+            .await
+            .unwrap();
+        assert!(changes.has_changed().unwrap());
+        assert!(read().await.is_empty());
+        let current = registry.channel_instance_snapshot().await;
+        host.inner
+            .channels
+            .lock()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .publish_instances(&host.facade(), &host.inner.tree, current)
+            .unwrap();
+        assert_eq!(read().await.len(), 1);
+        host.close_and_await().await;
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn channel_group_projects_each_instance_and_retires_only_the_removed_binding() {
         use crate::gateway::channel::ChannelId;
@@ -3070,7 +3163,15 @@ mod tests {
             })
             .unwrap();
         assert_eq!(facade.describe(scope.clone()).capabilities.len(), 2);
-        assert_eq!(host.describe_channel_instances(&scope).await.len(), 2);
+        assert_eq!(
+            host.describe_owned_resources(
+                &scope,
+                crate::capability::owned_resource::ResourceAudience::Operator
+            )
+            .await
+            .len(),
+            2
+        );
 
         channels.unregister_bound_channel(&first).await.unwrap();
         // The source commit must fence the old entry before the worker runs.
@@ -3234,12 +3335,18 @@ mod tests {
         assert!(facade.resolve(revoked_ref).is_err());
         assert!(facade.validate_lease(&runtime_lease).is_err());
         facade.validate_lease(&fallback_lease).unwrap();
-        let rows = host.describe_channel_instances(&Scope::default()).await;
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].1.id, fallback);
-        assert_eq!(rows[0].1.state.as_str(), "unavailable");
+        let rows = host
+            .describe_owned_resources(
+                &Scope::default(),
+                crate::capability::owned_resource::ResourceAudience::Operator,
+            )
+            .await;
+        let instances: Vec<_> = rows.into_iter().filter_map(|row| row.status).collect();
+        assert_eq!(instances.len(), 1);
+        assert_eq!(instances[0].id, fallback);
+        assert_eq!(instances[0].state.as_str(), "unavailable");
         assert!(matches!(
-            rows[0].1.generation,
+            instances[0].generation,
             ChannelInstanceGeneration::Declared(_)
         ));
         host.close_and_await().await;

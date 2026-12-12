@@ -78,8 +78,7 @@ async def verify_catalogue(rpc):
         result = await rpc('capabilities.describe', {'namespace': namespace})
         descriptors = [entry['descriptor'] for entry in result['capabilities']]
         assert all(item['kind'] == 'Resource' for item in descriptors)
-        if namespace in (SEARCH, CHANNEL):
-            assert all(item['namespace'] == namespace for item in descriptors)
+        assert all(item['namespace'] == namespace for item in descriptors)
         return descriptors
 
     before = {item['id']: item for item in await entries(SEARCH)}
@@ -89,7 +88,7 @@ async def verify_catalogue(rpc):
     assert all(item['provider_status']['state'] == 'disabled' for item in by_config_id.values())
     assert len({item['id'] for item in channel_entries}) == 2
     services = {entry['id']: entry for entry in await entries('aleph/gateway')}
-    assert 'namespace' not in services[CHANNEL]
+    assert services[CHANNEL]['namespace'] == 'aleph/gateway'
     assert await entries('aleph/gateway/channel') == []
     assert set(before) == {f'{SEARCH}/searxng'}, before.keys()
     assert before[f'{SEARCH}/searxng']['provider_status']['provider_type'] == 'searxng'

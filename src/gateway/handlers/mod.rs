@@ -82,7 +82,6 @@ pub mod gateway_devices;
 pub mod gateway_identity;
 pub mod gateway_metrics;
 pub mod gateway_ticket;
-pub mod gateway_token;
 pub mod general_config;
 pub mod generation_config;
 pub mod generation_providers;

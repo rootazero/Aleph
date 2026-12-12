@@ -7,6 +7,12 @@
 | 入站 / Inbound `/mcp` | Gateway 的 MCP face 派生 `tools/list`，经同一 scoped 执行准入处理 `tools/call`。显式暴露且可见的 WASM Cold 声明允许被列出，获准调用时可装载。 / The Gateway MCP face derives `tools/list` and uses scoped execution admission for `tools/call`. An explicitly exposed, visible Cold WASM declaration can be listed and loaded on an admitted call. [MCP face](../../src/gateway/mcp_face/mod.rs) · [Loopback QA](../../qa/mcp_face/README.md) |
 | 出站 / Outbound | Core manager 接收出站 Server 的代次目录，桥接 Tool 并发布可读资源。Provider 进程负责连接 I/O，Core 持有身份、授权和撤销。 / The Core manager accepts generation-bound server catalogs, bridges Tools, and publishes readable resources. The provider process owns connection I/O. Core owns identity, authorization and revocation. [Catalog publication](../../src/mcp/manager/provider_catalog.rs) · [Tool bridge](../../src/mcp/tool_bridge.rs) |
 
+省略 `mcp_server.expose` 时使用固定的默认工具目录，其中不含 `code_worker_status`。已写入配置文件的列表按原内容生效，旧版本写入的默认列表也走此读取路径。调用 `code_worker_status` 仍须有获准的 Code turn。出站定义写盘失败时，Core 保留当前连接代次、Ready 目录及其租约。
+
+Omitting `mcp_server.expose` uses the pinned default tool catalog, which excludes `code_worker_status`. A list already in the config file takes effect as written, including a default list saved by an earlier release. Invoking `code_worker_status` still requires an admitted Code turn. If persisting an outbound definition fails, Core retains the current connection generation, Ready catalog, and its leases.
+
+- [默认暴露 / Default exposure](../../src/gateway/mcp_face/config.rs) · [出站定义替换 / Outbound definition replacement](../../src/mcp/manager/provider_management.rs)
+
 ## 运行边界 / Runtime boundary
 
 Gateway 持有服务定义、项目与插件可见性、授权、Vault 凭据、Sampling 模型调用和 Capability Registry。出站连接由独立 `aleph-mcp-provider` 进程执行。Gateway 与 Provider 通过有上限的版本化私有 IPC 交换请求与目录。受信任的安装选择器、清单、摘要和进程握手共同约束加载。

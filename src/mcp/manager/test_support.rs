@@ -250,20 +250,76 @@ async fn persisted_definition_can_be_added_and_replaced_while_cold() {
 
 #[tokio::test]
 async fn persisted_replacement_failure_keeps_old_definition() {
-    let config = server_config("configured");
+    use crate::capability::facade::{Reference, ResolveError, Zahir};
+    use crate::capability::ownership::VisibilityScope;
+    use crate::capability::zahir_facade::ZahirFacade;
+    use crate::tools::registry::ToolHandlerRegistry;
+
+    let config = server_config("configured").with_auto_start(true);
     let manager = ManagerFixture::new([]);
     manager.handle.add_server(config.clone()).await.unwrap();
-    let old_binding = manager.connect("configured", Duration::from_secs(1));
-    let path = &manager.handle.provider.config_path;
-    std::fs::create_dir(path.with_extension("json.tmp")).unwrap();
+    let connection = manager.connect("configured", Duration::from_secs(1));
+    let mut snapshot = connection.empty_snapshot(1);
+    snapshot.resources.push(crate::mcp::types::McpResource {
+        uri: "file:///fixture".into(),
+        name: "old resource".into(),
+        description: None,
+        mime_type: None,
+    });
+    connection.commit(snapshot);
+    let before = manager
+        .handle
+        .get_binding("configured")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(before.key(), connection.binding.key());
+    let old_catalog = before.catalog.ready().unwrap();
+    assert_eq!(old_catalog.resources[0].name, "old resource");
+    let facade = ZahirFacade::new(ToolHandlerRegistry::new(), manager.ownership.clone());
+    facade.register_mcp_source(manager.handle.clone()).unwrap();
+    let access = PluginAccess::global();
+    let visible = manager.handle.resource_descriptors(&access, |_| true);
+    assert_eq!(visible.len(), 1);
+    let reference = Reference {
+        id: visible[0].id.clone(),
+        visibility: VisibilityScope::default(),
+    };
+    let lease = facade.resolve(reference.clone()).unwrap();
+    facade.validate_lease(&lease).unwrap();
 
-    assert!(manager
+    manager.block_config_writes();
+    let error = manager
         .handle
         .add_server(config.with_auto_start(false))
         .await
-        .is_err());
-    let binding = manager.handle.provider.binding("configured").unwrap();
-    assert_eq!(binding.key(), old_binding.binding.key());
+        .expect_err("replacement must fail at the temporary config write");
+    let path = &manager.handle.provider.config_path;
+    assert!(
+        error
+            .to_string()
+            .contains(&path.with_extension("json.tmp").display().to_string()),
+        "{error}"
+    );
+    let binding = manager
+        .handle
+        .get_binding("configured")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(binding.key(), before.key());
+    assert!(Arc::ptr_eq(&binding.catalog.ready().unwrap(), &old_catalog));
+    facade.validate_lease(&lease).unwrap();
+    assert!(matches!(
+        facade.resolve(Reference {
+            visibility: VisibilityScope {
+                allowed_kinds: Some(vec!["Tool".into()]),
+                ..VisibilityScope::default()
+            },
+            ..reference
+        }),
+        Err(ResolveError::Unknown)
+    ));
     assert!(manager.handle.list_server_configs().await.unwrap()[0].auto_start);
     assert!(McpPersistentConfig::load(path).await.unwrap().servers["configured"].auto_start);
 }

@@ -125,6 +125,9 @@ mod tests {
         ));
 
         let state = AdminApiState {
+            authorization: crate::gateway::security::GatewayAuthorization::for_shared_token(
+                mgr.clone(),
+            ),
             shared_token: mgr,
             agent_manager,
             session_store: crate::gateway::admin_api::test_session_store(dir.path()),

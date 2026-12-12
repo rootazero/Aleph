@@ -128,6 +128,13 @@ pub struct TurnEnvelope {
     /// tool surface was built with so the model knows which families are
     /// deferred behind `tool_search` instead of learning it from failed calls.
     pub session_mode: Option<crate::config::types::policies::SessionMode>,
+    /// Persisted only with the run marker, never included in the model prompt.
+    pub mode_route_reason: Option<String>,
+    /// Gateway ingress fact, bound to the actual seed ID by the harness bridge.
+    pub human_turn: bool,
+    /// Live binding only. Resumed turns restore the saved model directive.
+    pub mode_binding: Option<crate::orchestrator::harness_bridge::ModeBindingGuard>,
+    pub mode_instruction: Option<String>,
     /// The run's **effective** working directory: the project override when the
     /// user picked one, else the agent's `~/.aleph/workspaces/{id}`.
     ///
@@ -391,6 +398,7 @@ pub struct ResolvedContext {
     /// it never knew, and then explains its own amnesia by inventing a reason
     /// or by re-asking things the user already told it.
     pub memory_muted: bool,
+    pub mode_instruction: Option<String>,
     /// Sub-agent dispatch ONLY: the parent session that spawned this run.
     /// Rendered by `RuntimeContextLayer` (priority 1720, Dynamic) as a
     /// nested `<parent kind="…">…</parent>` element inside the
@@ -443,6 +451,7 @@ impl ContextAggregator {
             approval_tier: None,
             session_mode: None,
             memory_muted: false,
+            mode_instruction: None,
             envelope_parent: None,
             run_id: None,
         }

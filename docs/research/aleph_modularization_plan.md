@@ -424,6 +424,8 @@ pub trait Hook: Send + Sync {
 
 ### 6.5 注册与快照：`VersionedRegistry<T>`
 
+> **2026-12-12 实现核对 / Implementation check** — 下文保留最初提案。[Tool](../../src/tools/registry.rs) 与 [Hook](../../src/extension/hooks/registry.rs) 已各自使用 [VersionedRegistry::transact](../../src/capability/versioned_registry.rs) 发布独立快照。Hook 进入点为 `publish_transition` 和 `replace_users`。受管 Resource 继续由 [ProviderRegistry](../../src/capability/provider_registry.rs) 批量提交。 / The original proposal follows. Tool and Hook now publish separate snapshots through VersionedRegistry::transact. Hook updates enter via publish_transition and replace_users. ProviderRegistry owns the Resource batch.
+
 - 从 `ToolHandlerRegistry` 抽出泛型 `VersionedRegistry<T>`，放在 `src/capability/`，提供 `register` / `replace` / `unregister` / `snapshot` / `revision` / `subscribe` / `close`。
 - `ToolHandlerRegistry` 和新的 `HookRegistry` 是它的强类型外壳。两者共用一套版本化语义，但互相独立，不混在同一张表里。
 - Hook 投影进 `OwnershipTree`，使用 `CapabilityKind::Hook`（这一类别现在没有生产使用）。

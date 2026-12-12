@@ -44,7 +44,7 @@ async fn describe_mounted(
     let (cursor, entries) = facade.describe_special(&scope);
     let mut descriptions = special_descriptions(entries);
     if let Some((descriptor, status)) = facade.describe_voice_provider(&scope) {
-        let mut descriptor = wire_descriptor(&descriptor);
+        let mut descriptor = wire_descriptor(descriptor);
         descriptor["provider_status"] = json!(status);
         descriptions.push(CapabilityDescription {
             descriptor,
@@ -53,9 +53,11 @@ async fn describe_mounted(
             )),
         });
     }
-    if !crate::gateway::caller_identity::caller_is_member() {
+    use crate::capability::owned_resource::ResourceAudience;
+    let member = crate::gateway::caller_identity::caller_is_member();
+    if !member {
         if let Some((descriptor, status)) = facade.describe_graph_recompute(&scope) {
-            let mut descriptor = wire_descriptor(&descriptor);
+            let mut descriptor = wire_descriptor(descriptor);
             descriptor["provider_status"] = json!(status);
             descriptions.push(CapabilityDescription {
                 descriptor,
@@ -63,7 +65,7 @@ async fn describe_mounted(
             });
         }
         if let Some((descriptor, status)) = facade.describe_browser_provider(&scope) {
-            let mut descriptor = wire_descriptor(&descriptor);
+            let mut descriptor = wire_descriptor(descriptor);
             descriptor["provider_status"] = json!(status);
             descriptions.push(CapabilityDescription {
                 descriptor,
@@ -73,65 +75,44 @@ async fn describe_mounted(
             });
         }
         if let Some((descriptor, status)) = facade.describe_sandbox(&scope) {
-            let mut descriptor = wire_descriptor(&descriptor);
+            let mut descriptor = wire_descriptor(descriptor);
             descriptor["provider_status"] = json!(status);
             descriptions.push(CapabilityDescription {
                 descriptor,
                 schema: crate::sandbox::provider::status_schema().clone(),
             });
         }
-        if let Some(descriptor) =
-            facade.describe_owned_resource(crate::gateway::network_access::capability_id(), &scope)
-        {
-            descriptions.push(CapabilityDescription {
-                descriptor: wire_descriptor(&descriptor),
-                schema: crate::gateway::network_access::schema().clone(),
-            });
-        }
-        let search_providers = crate::search::try_global_search_handle()
-            .and_then(|handle| handle.describe_providers(&facade, &scope));
-        if let Some(providers) = search_providers {
-            descriptions.extend(providers.into_iter().map(|(descriptor, status)| {
-                let mut descriptor = grouped_descriptor(&descriptor);
-                descriptor["provider_status"] = status;
+    }
+    let audience = if member {
+        ResourceAudience::Member
+    } else {
+        ResourceAudience::Operator
+    };
+    descriptions.extend(
+        host.describe_owned_resources(&scope, audience)
+            .await
+            .into_iter()
+            .map(|row| {
+                let mut descriptor = wire_descriptor(row.descriptor);
+                if let crate::capability::owned_resource::ResourceSource::Search(status) =
+                    row.source
+                {
+                    descriptor["provider_status"] = (*status).clone();
+                } else if let Some(instance) = row.status {
+                    descriptor["provider_status"] = json!({
+                        "channel_id": instance.id.0,
+                        "platform": instance.platform.as_str(),
+                        "state": instance.state.as_str(),
+                    });
+                }
                 CapabilityDescription {
                     descriptor,
-                    schema: crate::search::search_provider_schema().clone(),
+                    schema: row.contract.schema.clone(),
                 }
-            }));
-        } else {
-            descriptions.extend(
-                facade
-                    .describe_owned_group(crate::search::SEARCH_PROVIDER_NAMESPACE, &scope)
-                    .into_iter()
-                    .map(|descriptor| CapabilityDescription {
-                        descriptor: grouped_descriptor(&descriptor),
-                        schema: crate::search::search_provider_schema().clone(),
-                    }),
-            );
-        }
-        let channel_instances = host.describe_channel_instances(&scope).await;
-        descriptions.extend(channel_instances.into_iter().map(|(descriptor, instance)| {
-            let mut descriptor = grouped_descriptor(&descriptor);
-            descriptor["provider_status"] = json!({
-                "channel_id": instance.id.0,
-                "platform": instance.platform.as_str(),
-                "state": instance.state.as_str(),
-            });
-            CapabilityDescription {
-                descriptor,
-                schema: crate::gateway::channel_registry::capability::instance_schema().clone(),
-            }
-        }));
-        if let Some(descriptor) = facade.describe_channel_service(&scope) {
-            descriptions.push(CapabilityDescription {
-                descriptor: wire_descriptor(&descriptor),
-                schema: crate::gateway::channel_registry::capability::schema().clone(),
-            });
-        }
-    }
+            }),
+    );
     let mut response = encode_descriptions(id, cursor, descriptions);
-    if !crate::gateway::caller_identity::caller_is_member()
+    if !member
         && scope
             .namespace
             .as_deref()
@@ -151,10 +132,18 @@ fn special_descriptions(
     entries
         .into_iter()
         .map(|(descriptor, capture)| CapabilityDescription {
-            descriptor: wire_descriptor(&descriptor),
+            descriptor: wire_descriptor(descriptor),
             schema: capture.schema().clone(),
         })
         .collect()
+}
+
+macro_rules! owned_object {
+    ($($key:literal => $value:expr),+ $(,)?) => {{
+        let mut map = serde_json::Map::new();
+        $(map.insert($key.into(), ($value).into());)+
+        Value::Object(map)
+    }};
 }
 
 fn encode_descriptions(
@@ -162,41 +151,50 @@ fn encode_descriptions(
     cursor: Cursor,
     descriptions: Vec<CapabilityDescription>,
 ) -> JsonRpcResponse {
-    match serde_json::to_value(descriptions) {
-        Ok(data) => {
-            JsonRpcResponse::success(id, json!({ "capabilities": data, "cursor": cursor.0 }))
-        }
-        Err(error) => JsonRpcResponse::error(
-            id,
-            INVALID_PARAMS,
-            format!("failed to encode capability descriptions: {error}"),
-        ),
+    let capabilities: Vec<Value> = descriptions
+        .into_iter()
+        .map(|CapabilityDescription { descriptor, schema }| {
+            owned_object! { "descriptor" => descriptor, "schema" => schema }
+        })
+        .collect();
+    JsonRpcResponse::success(
+        id,
+        owned_object! { "capabilities" => capabilities, "cursor" => cursor.0 },
+    )
+}
+
+fn fingerprint_hex(bytes: &[u8; 32]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut result = String::with_capacity(2 * bytes.len());
+    for &byte in bytes {
+        result.push(DIGITS[usize::from(byte >> 4)] as char);
+        result.push(DIGITS[usize::from(byte & 15)] as char);
+    }
+    result
+}
+
+fn wire_descriptor(descriptor: CapabilityDescriptor) -> Value {
+    let id = [descriptor.id.namespace.as_str(), "/", &descriptor.id.name].concat();
+    owned_object! {
+        "id" => id,
+        "namespace" => descriptor.id.namespace,
+        "kind" => format!("{:?}", descriptor.kind),
+        "revision" => descriptor.revision.0,
+        "schema" => owned_object! {
+            "version" => descriptor.schema.version,
+            "fingerprint" => fingerprint_hex(&descriptor.schema.fingerprint),
+        },
+        "lifetime" => format!("{:?}", descriptor.lifetime),
+        "facets" => owned_object! {
+            "callable" => descriptor.facets.contains(CapabilityFacet::Callable),
+            "external_effect" => descriptor.facets.contains(CapabilityFacet::ExternalEffect),
+            "provider_lifecycle" => descriptor.facets.contains(CapabilityFacet::ProviderLifecycle),
+        },
     }
 }
 
-fn grouped_descriptor(descriptor: &CapabilityDescriptor) -> Value {
-    let mut entry = wire_descriptor(descriptor);
-    entry["namespace"] = json!(descriptor.id.namespace);
-    entry
-}
-
-fn wire_descriptor(descriptor: &CapabilityDescriptor) -> serde_json::Value {
-    json!({
-        "id": format!("{}/{}", descriptor.id.namespace, descriptor.id.name),
-        "kind": format!("{:?}", descriptor.kind),
-        "revision": descriptor.revision.0,
-        "schema": {
-            "version": descriptor.schema.version,
-            "fingerprint": hex::encode(descriptor.schema.fingerprint),
-        },
-        "lifetime": format!("{:?}", descriptor.lifetime),
-        "facets": {
-            "callable": descriptor.facets.contains(CapabilityFacet::Callable),
-            "external_effect": descriptor.facets.contains(CapabilityFacet::ExternalEffect),
-            "provider_lifecycle": descriptor.facets.contains(CapabilityFacet::ProviderLifecycle),
-        },
-    })
-}
+#[cfg(test)]
+mod resource_probe;
 
 #[cfg(test)]
 mod discovery_tests {
@@ -362,7 +360,7 @@ mod discovery_tests {
         let channels = Arc::new(ChannelRegistry::new().with_webhook_ownership(ownership.clone()));
         let id = ChannelId::new("qa-webhook-cold");
         channels
-            .register_webhook(&id, json!({}), false)
+            .register_webhook(&id, json!({"secret":"fixture-channel-secret"}), false)
             .await
             .unwrap();
         let host = ProjectionHost::mount(Default::default(), ownership);
@@ -389,6 +387,8 @@ mod discovery_tests {
         assert_eq!(projected["namespace"], "aleph/gateway/channels");
         assert_eq!(projected["provider_status"]["channel_id"], id.0);
         assert_eq!(projected["provider_status"]["state"], "disabled");
+        assert_eq!(projected["provider_status"].as_object().unwrap().len(), 3);
+        assert!(!instance.to_string().contains("fixture-channel-secret"));
         assert!(!projected["id"].as_str().unwrap().contains(&id.0));
         let member = crate::gateway::caller_identity::CALLER_ROLE
             .scope(
@@ -466,6 +466,10 @@ mod discovery_tests {
             response["capabilities"][0]["schema"]["contract"],
             "SearchProvider"
         );
+        let descriptor = &response["capabilities"][0]["descriptor"];
+        assert_eq!(descriptor["namespace"], SEARCH_PROVIDER_NAMESPACE);
+        assert_eq!(descriptor["provider_status"]["provider_type"], "tavily");
+        assert_eq!(descriptor["provider_status"]["state"], "ready");
         assert!(!response.to_string().contains("fixture-secret"));
         let member = crate::gateway::caller_identity::CALLER_ROLE
             .scope(
@@ -698,6 +702,7 @@ mod tests {
                 entries[0]["descriptor"],
                 json!({
                     "id": "discovery/special",
+                    "namespace": "discovery",
                     "kind": "Terminal",
                     "revision": revision,
                     "schema": {

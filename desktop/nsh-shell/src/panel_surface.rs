@@ -8,12 +8,10 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use nsh_core::desktop::{TitleBarOptions, TitleBarStyle};
 use nsh_core::geometry::{Edges, Points};
-use nsh_core::prelude::{
-    AnyElement, Appearance, IntoElement, Styled, native, set_color_scheme,
-};
+use nsh_core::prelude::{native, set_color_scheme, AnyElement, Appearance, IntoElement, Styled};
 use nsh_engine::HostChannel;
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 use crate::panel_host::{self, PANEL_APP_ID};
 
@@ -94,7 +92,9 @@ fn install_host(local_socket: Option<OsString>) -> bool {
     aleph_panel_ui::install_artifact_saver(|session_key, id, source| {
         Box::pin(save_artifact(session_key, id, source))
     });
-    aleph_panel_ui::install_panel_export_saver(|kind, bytes| Box::pin(save_panel_export(kind, bytes)));
+    aleph_panel_ui::install_panel_export_saver(|kind, bytes| {
+        Box::pin(save_panel_export(kind, bytes))
+    });
     true
 }
 
@@ -114,7 +114,10 @@ pub(crate) fn activate_packaged() {
 #[cfg(feature = "packaged-tsx-panel")]
 pub(crate) use platform::register_components as register_packaged_components;
 
-async fn save_panel_export(kind: aleph_panel_ui::PanelExport, bytes: Vec<u8>) -> Result<bool, String> {
+async fn save_panel_export(
+    kind: aleph_panel_ui::PanelExport,
+    bytes: Vec<u8>,
+) -> Result<bool, String> {
     use nsh_core::{element::host_call, file_dialog::SaveDialog, prelude::pick_save_path};
     let binding = host_call(panel_host::artifact_save::BINDING_METHOD, Value::Null)
         .await

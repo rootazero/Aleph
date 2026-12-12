@@ -11,7 +11,6 @@ pub mod providers;
 mod registry;
 mod result;
 mod web_fetch_fallback;
-pub use capability::SEARCH_PROVIDER_NAMESPACE;
 /// Search capability implementation
 ///
 /// This module provides real-time web search functionality for Aleph Agent,
@@ -59,7 +58,10 @@ pub use capability::SEARCH_PROVIDER_NAMESPACE;
 /// }
 /// ```
 // Re-exports
-pub(crate) use capability::{search_provider_schema, SEARCH_CALL, SEARCH_VISIBILITY};
+#[cfg(test)]
+pub(crate) use capability::search_provider_schema;
+pub use capability::SEARCH_PROVIDER_NAMESPACE;
+pub(crate) use capability::{SEARCH_CALL, SEARCH_VISIBILITY};
 pub use factory::{ProviderFactory, ProviderFactoryRegistry};
 pub use handle::{
     decline_global_search_handle, install_global_search_handle, try_global_search_handle,

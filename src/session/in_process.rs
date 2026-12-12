@@ -547,6 +547,18 @@ impl SessionService for InProcessActorSessionService {
     }
 }
 
+/// An isolated SQLite-backed session service for tests that exercise the journal.
+#[cfg(test)]
+pub(crate) fn new_test_session_service() -> Arc<InProcessActorSessionService> {
+    use crate::session::store::{migrate_add_session_events, SqliteEventStore};
+
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    migrate_add_session_events(&conn).unwrap();
+    Arc::new(InProcessActorSessionService::new(Arc::new(
+        SqliteEventStore::new(conn),
+    )))
+}
+
 /// The process-wide `SessionService` used by tests whose code under test
 /// reaches the service through the global slot (`global_session_service`) and
 /// so cannot be handed one.

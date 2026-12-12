@@ -5,7 +5,6 @@ use std::{
     future::Future,
     net::{IpAddr, SocketAddr},
     path::Path,
-    sync::Mutex,
     time::Duration,
 };
 
@@ -29,7 +28,6 @@ use axum::{
     Extension, Json, Router,
 };
 use futures_util::{Stream, StreamExt};
-use serde::Deserialize;
 use tokio::{
     sync::{oneshot, Semaphore},
     time::{timeout, timeout_at, Instant},
@@ -55,8 +53,11 @@ use crate::{
         },
         rate_limiter::{RateLimitKey, RateLimitScope},
         security::{
+            authorization::{
+                BrowserBinding as WebBinding, BrowserCredential, BrowserSessionError,
+                BROWSER_SESSION_TTL,
+            },
             store::{SecurityStore, OWNER_USER_ID},
-            DeviceTokenManager,
         },
         server::{ConnectionState, GatewaySharedState},
         trusted_proxy::resolve_client,
@@ -66,53 +67,18 @@ use crate::{
 
 const COOKIE: &str = "__Host-aleph-v1";
 const SUBPROTOCOL: &str = "aleph.protocol.v1";
-const TTL: Duration = Duration::from_secs(300);
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 pub(super) const MAX_MESSAGE: u32 = 1024 * 1024;
-const MAX_SESSIONS: usize = 256;
 const MAX_SOCKETS: usize = 8;
 const MAX_ARTIFACT_DOWNLOADS: usize = 2;
 const MAX_PENDING_VOICE_CONTROLS: usize = 2;
 
 struct WebIngress {
     gateway: Arc<GatewaySharedState>,
-    sessions: Mutex<HashMap<Uuid, WebBinding>>,
     sockets: std::sync::Arc<Semaphore>,
     artifact_downloads: std::sync::Arc<Semaphore>,
     artifacts: Option<crate::artifacts::ArtifactStore>,
     stop: CancellationToken,
-}
-
-#[derive(Clone)]
-pub(super) struct WebBinding {
-    store: Arc<SecurityStore>,
-    origin: String,
-    token_id: String,
-    device_id: String,
-    user: String,
-    expires: Instant,
-}
-
-impl WebBinding {
-    pub(super) fn current_role(&self) -> Option<&'static str> {
-        if self.expires <= Instant::now() {
-            return None;
-        }
-        let (user, role) = self
-            .store
-            .active_device_principal(&self.token_id, &self.device_id)
-            .ok()??;
-        (self.user == user).then_some(role.wire_role())
-    }
-
-    fn snapshot(&self, role: &'static str) -> CallerSnapshot {
-        CallerSnapshot {
-            role: Some(role.to_owned()),
-            user: Some(self.user.clone()),
-            verified_user: Some(self.user.clone()),
-            device_id: Some(self.device_id.clone()),
-        }
-    }
 }
 
 #[derive(Clone)]
@@ -138,7 +104,12 @@ impl WebAuthority {
 
     fn snapshot(&self, role: &'static str) -> CallerSnapshot {
         match self {
-            Self::Device(binding) => binding.snapshot(role),
+            Self::Device(binding) => CallerSnapshot {
+                role: Some(role.to_owned()),
+                user: Some(binding.user.clone()),
+                verified_user: Some(binding.user.clone()),
+                device_id: Some(binding.device_id.clone()),
+            },
             Self::Loopback(_) => CallerSnapshot {
                 role: Some(role.to_owned()),
                 user: Some(OWNER_USER_ID.to_owned()),
@@ -225,7 +196,6 @@ pub(in crate::gateway::server) fn routes(
     };
     let router = router.with_state(Arc::new(WebIngress {
         gateway: gateway.clone(),
-        sessions: Mutex::new(HashMap::new()),
         sockets: std::sync::Arc::new(Semaphore::new(MAX_SOCKETS)),
         artifact_downloads: std::sync::Arc::new(Semaphore::new(MAX_ARTIFACT_DOWNLOADS)),
         artifacts,
@@ -754,40 +724,6 @@ fn same_origin<'a>(headers: &'a HeaderMap, uri: &Uri) -> Option<&'a str> {
     (expected.origin().ascii_serialization() == origin).then_some(origin)
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum Credentials {
-    DeviceToken(String),
-    LegacyDeviceToken(String),
-    LegacyBootstrapTicket(String),
-    BootstrapTicket(String),
-}
-
-impl Credentials {
-    fn redeem(
-        self,
-        manager: &DeviceTokenManager,
-    ) -> Result<crate::gateway::security::store::DeviceTokenRow, StatusCode> {
-        let token = match self {
-            Self::DeviceToken(token) | Self::LegacyDeviceToken(token) if !token.is_empty() => token,
-            Self::BootstrapTicket(ticket) | Self::LegacyBootstrapTicket(ticket)
-                if !ticket.is_empty() =>
-            {
-                manager
-                    .exchange_principal_bound_bootstrap_ticket(&ticket)
-                    .map_err(|_| StatusCode::UNAUTHORIZED)?
-                    .device_token
-            }
-            _ => return Err(StatusCode::BAD_REQUEST),
-        };
-        manager
-            .validate_device_token(&token)
-            .ok()
-            .flatten()
-            .ok_or(StatusCode::UNAUTHORIZED)
-    }
-}
-
 fn throttle(state: &GatewaySharedState, ip: IpAddr) -> Result<(), StatusCode> {
     let key = RateLimitKey::new(&format!("web-v1:{ip}"), RateLimitScope::Auth);
     state
@@ -812,7 +748,7 @@ async fn exchange(
     let previous_session = cookie_handle(request.headers());
     let Json(credentials) = timeout(
         IO_TIMEOUT,
-        Json::<Credentials>::from_request(request, &state),
+        Json::<BrowserCredential>::from_request(request, &state),
     )
     .await
     .map_err(|_| StatusCode::REQUEST_TIMEOUT)?
@@ -820,57 +756,19 @@ async fn exchange(
         StatusCode::UNPROCESSABLE_ENTITY => StatusCode::BAD_REQUEST,
         status => status,
     })?;
-    let gateway = &state.gateway;
-    let store = gateway
-        .security_store
-        .as_ref()
-        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-    let manager = gateway
-        .device_token_mgr
-        .as_ref()
-        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-
-    // Reserve capacity before redeeming a one-shot pairing ticket. No await
-    // occurs with this guard held; verification always consults Core separately.
-    let mut sessions = state
-        .sessions
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    sessions.retain(|_, binding| binding.expires > Instant::now());
-    // A legacy credential can initialize a session, but cannot replace a live binding.
-    if matches!(
-        credentials,
-        Credentials::LegacyDeviceToken(_) | Credentials::LegacyBootstrapTicket(_)
-    ) && previous_session
-        .and_then(|handle| sessions.get(&handle))
-        .is_some_and(|binding| binding.origin == origin && binding.current_role().is_some())
-    {
-        return Err(StatusCode::CONFLICT);
-    }
-    if sessions.len() >= MAX_SESSIONS {
-        return Err(StatusCode::SERVICE_UNAVAILABLE);
-    }
-    let token = credentials.redeem(manager)?;
-    let (user, _) = store
-        .active_device_principal(&token.token_id, &token.device_id)
-        .ok()
-        .flatten()
-        .ok_or(StatusCode::UNAUTHORIZED)?;
-    let handle = Uuid::new_v4();
-    sessions.insert(
-        handle,
-        WebBinding {
-            store: store.clone(),
-            origin,
-            token_id: token.token_id,
-            device_id: token.device_id,
-            user,
-            expires: Instant::now() + TTL,
-        },
-    );
+    let handle = state
+        .gateway
+        .authorization
+        .exchange_browser_credentials(credentials, origin, previous_session)
+        .map_err(|error| match error {
+            BrowserSessionError::MalformedCredential => StatusCode::BAD_REQUEST,
+            BrowserSessionError::InvalidCredential => StatusCode::UNAUTHORIZED,
+            BrowserSessionError::ActiveSession => StatusCode::CONFLICT,
+            BrowserSessionError::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+        })?;
     let cookie = HeaderValue::from_str(&format!(
         "{COOKIE}={handle}; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age={}",
-        TTL.as_secs()
+        BROWSER_SESSION_TTL.as_secs()
     ))
     .expect("static attributes and UUID");
     Ok((
@@ -901,13 +799,7 @@ fn cookie_handle(headers: &HeaderMap) -> Option<Uuid> {
 
 fn bound_session(state: &WebIngress, headers: &HeaderMap, origin: &str) -> Option<WebBinding> {
     let id = cookie_handle(headers)?;
-    state
-        .sessions
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .get(&id)
-        .cloned()
-        .filter(|binding| binding.origin == origin)
+    state.gateway.authorization.browser_session(id, origin)
 }
 
 async fn download_artifact(
@@ -998,6 +890,7 @@ async fn upgrade(
     ws: WebSocketUpgrade,
     State(state): State<Arc<WebIngress>>,
     Extension(access): Extension<WebRequest>,
+    lifetime: Option<Extension<super::super::network_listener::NetworkConnections>>,
     OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
 ) -> Result<Response, StatusCode> {
@@ -1028,11 +921,13 @@ async fn upgrade(
         }
     };
     let wire_limit = MAX_MESSAGE as usize + HEADER_BYTES;
+    let admission = lifetime.map(|Extension(lifetime)| lifetime.upgrades.token());
     Ok(ws
         .protocols([SUBPROTOCOL])
         .max_message_size(wire_limit)
         .max_frame_size(wire_limit)
         .on_upgrade(move |mut socket| async move {
+            let _admission = admission;
             let _permit = permit;
             let mut reservation = reservation;
             serve(
@@ -1044,7 +939,14 @@ async fn upgrade(
                 &mut reservation,
             )
             .await;
-            // Finish normal teardown before the peer observes socket closure.
+            if state.stop.is_cancelled() {
+                let _ = timeout(
+                    super::super::NETWORK_DRAIN_TIMEOUT / 3,
+                    socket.send(super::network_close()),
+                )
+                .await;
+            }
+            // Finish normal teardown before dropping the transport.
             reservation.release().await;
         }))
 }
@@ -1169,7 +1071,7 @@ async fn serve(
             &granted,
         )
     });
-    let cancellation = stop.child_token();
+    let cancellation = CancellationToken::new();
     let _cancel_on_close = cancellation.clone().drop_guard();
     let peer = DispatchPeer::web(
         gateway.connections.clone(),
@@ -1209,6 +1111,7 @@ async fn serve(
                 // Admission runs in the branch body; events still run between jobs.
                 let (text, request) = tokio::select! {
                     biased;
+                    _ = stop.cancelled() => break,
                     received = next_received(&mut events) => {
                         let feed = events.as_mut().expect("only a feed yields frames");
                         match feed.admit(&ctx, received).await {
@@ -1362,14 +1265,13 @@ async fn serve(
     };
     tokio::select! {
         biased;
-        _ = stop.cancelled() => {},
         _ = revoked => {},
-        _ = async {
+        _ = super::drain_network_traffic(stop, async {
             match expires {
                 Some(deadline) => { let _ = timeout_at(deadline, traffic).await; }
                 None => { let _ = traffic.await; }
             }
-        } => {},
+        }) => {},
     }
     cleanup::run_cleanup(&conn_id, &ctx, &Arc::new(PendingInvokes::new())).await;
     reservation.conn_id = None;

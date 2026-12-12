@@ -292,13 +292,13 @@ pub fn revalidate_connect_credential_source(
     (ok, credential.map(|credential| credential.device_id))
 }
 
-pub(super) struct VerifiedDeviceCredential {
-    pub(super) device_id: String,
-    pub(super) token_id: String,
+pub(crate) struct VerifiedDeviceCredential {
+    pub(crate) device_id: String,
+    pub(crate) token_id: String,
 }
 
 /// Preserve the exact validated row identity without retaining the token secret.
-pub(super) fn revalidate_connect_credential(
+pub(crate) fn revalidate_connect_credential(
     outcome: &crate::gateway::handlers::connect::ConnectAuthOutcome,
     params: Option<&serde_json::Value>,
     manager: Option<&crate::gateway::security::DeviceTokenManager>,

@@ -430,12 +430,10 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
     /// policy decides the tools it names, the tier decides everything else from
     /// each tool's declared metadata.
     ///
-    /// The tier is resolved by [`resolve_exec_tier`]; the global rung is read
-    /// LIVE from the shared config (not a boot snapshot) so a tier change takes
-    /// effect on the very next tool call with no restart, and a request-carried
-    /// tier is stamped onto the session so turns 2+ (which carry nothing) and a
-    /// page reload both keep it — the same "stamped on the first message"
-    /// contract as `project_root`.
+    /// The tier is resolved by [`resolve_exec_tier`] at turn setup. The global
+    /// tier is read from shared config, so changes apply when the next turn
+    /// resolves permissions. A request-carried tier is stamped onto the session
+    /// so later turns and page reloads retain it, as with `project_root`.
     ///
     /// Explicit policy: global `[policies.tool_permissions]` merged with the
     /// agent's override and the originating channel's override (stamped into

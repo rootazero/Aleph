@@ -270,10 +270,11 @@ async fn web_binding_tracks_exact_token_device_user_and_deadline() {
         token_id: token.token_id.clone(),
         device_id: token.device_id.clone(),
         user: "member-fixture".into(),
-        expires: tokio::time::Instant::now() + super::TTL,
+        expires: tokio::time::Instant::now()
+            + crate::gateway::security::authorization::BROWSER_SESSION_TTL,
     };
     assert_eq!(binding.current_role(), Some("member"));
-    let expected = binding.snapshot("member");
+    let expected = super::WebAuthority::Device(binding.clone()).snapshot("member");
     let mut row = super::ConnectionState::new("127.0.0.1".parse().unwrap(), false);
     row.first_message = false;
     row.caller_role = "member".into();
@@ -775,7 +776,10 @@ async fn bookmarks_respect_disabled_entry_and_hand_off_queries_to_nsh() {
         ("/agents/", "/v1/panel/#/agents"),
         ("/agents/main", "/v1/panel/#/agents/main/overview"),
         ("/agents/main/files/", "/v1/panel/#/agents/main/files"),
-        ("/agents/main/retired-tab", "/v1/panel/#/agents/main/overview"),
+        (
+            "/agents/main/retired-tab",
+            "/v1/panel/#/agents/main/overview",
+        ),
         (
             "/agents/team%2Fblue%20%26%22%23/skills",
             "/v1/panel/#/agents/team%2Fblue%20%26%22%23/skills",

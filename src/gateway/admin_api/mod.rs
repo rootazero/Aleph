@@ -22,10 +22,11 @@ use axum::{Json, Router};
 
 use crate::config::agent_manager::AgentManager;
 use crate::gateway::openai_api::auth::extract_bearer_token;
-use crate::gateway::security::SharedTokenManager;
+use crate::gateway::security::{GatewayAuthorization, SharedTokenManager};
 
 #[derive(Clone)]
 pub struct AdminApiState {
+    pub authorization: GatewayAuthorization,
     pub shared_token: Arc<SharedTokenManager>,
     pub agent_manager: Arc<AgentManager>,
     /// Session metadata source for `/v1/admin/resume`'s visibility gate. The
@@ -63,7 +64,7 @@ async fn admin_auth_middleware(
         None => return admin_unauthorized("Missing or invalid Authorization header"),
     };
 
-    let expected = state.shared_token.get_current_token();
+    let expected = state.authorization.current_token();
     if !crate::security::secret_equal(Some(provided), expected.as_deref()) {
         return admin_unauthorized("Invalid API key");
     }
@@ -115,6 +116,7 @@ pub(crate) fn test_admin_state(
     ));
     let token = shared_token.generate_token().expect("shared token");
     let state = AdminApiState {
+        authorization: GatewayAuthorization::for_shared_token(shared_token.clone()),
         shared_token,
         agent_manager: Arc::new(crate::config::agent_manager::AgentManager::new(
             tmp.path().join("config.toml"),
@@ -164,6 +166,7 @@ mod tests {
             dir.path().join("trash"),
         ));
         let app = router(AdminApiState {
+            authorization: GatewayAuthorization::for_shared_token(shared_token.clone()),
             shared_token,
             agent_manager,
             session_store: test_session_store(dir.path()),

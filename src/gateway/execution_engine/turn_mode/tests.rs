@@ -1,0 +1,354 @@
+use super::super::tests::{gate_test_request, test_engine};
+use super::*;
+use crate::gateway::router::SessionKey;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+struct Model(&'static str, AtomicUsize);
+
+#[async_trait::async_trait]
+impl ModeModel for Model {
+    async fn decide(&self, _: &str) -> Result<String, String> {
+        self.1.fetch_add(1, Ordering::Relaxed);
+        if self.0 == "stall" {
+            std::future::pending::<()>().await;
+        }
+        Ok(self.0.into())
+    }
+}
+
+fn human() -> RunRequest {
+    let mut request = gate_test_request(&SessionKey::main("main"), "personal");
+    request.input = "继续".into();
+    mark_user_turn(&mut request.metadata);
+    request
+}
+
+async fn run(
+    request: &RunRequest,
+    model: &Model,
+    cancel: &CancellationToken,
+) -> Result<Decision, ExecutionError> {
+    let choice = test_engine().resolve_turn_mode(request).await;
+    decide(
+        request,
+        choice,
+        None,
+        model,
+        cancel,
+        Instant::now() + Duration::from_secs(10),
+    )
+    .await
+}
+
+#[test]
+fn precedence_is_requested_then_stored_then_global() {
+    use ModeChoice::{Auto, Fixed};
+    assert_eq!(resolve_session_mode(Auto, None, None), Auto);
+    assert_eq!(
+        resolve_session_mode(Auto, None, Some(Fixed(SessionMode::Work))),
+        Fixed(SessionMode::Work)
+    );
+    assert_eq!(
+        resolve_session_mode(
+            Fixed(SessionMode::Chat),
+            Some(Auto),
+            Some(Fixed(SessionMode::Code))
+        ),
+        Auto
+    );
+}
+
+#[tokio::test]
+async fn mode_route_only_for_new_human_turns() {
+    let model = Model("design", AtomicUsize::new(0));
+    let cancel = CancellationToken::new();
+    let mut request = human();
+    assert_eq!(
+        run(&request, &model, &cancel).await.unwrap().mode,
+        SessionMode::Design
+    );
+    request
+        .metadata
+        .insert(MODE_SESSION_KEY.into(), "work".into());
+    assert_eq!(
+        run(&request, &model, &cancel).await.unwrap().mode,
+        SessionMode::Work
+    );
+    request
+        .metadata
+        .insert(MODE_SESSION_KEY.into(), "code".into());
+    request.metadata.insert("resume".into(), "true".into());
+    assert_eq!(
+        run(&request, &model, &cancel).await.unwrap().mode,
+        SessionMode::Code
+    );
+    request.metadata.remove(MODE_SESSION_KEY);
+    assert_eq!(
+        run(&request, &model, &cancel).await.unwrap().mode,
+        SessionMode::Chat
+    );
+    for task in [
+        crate::teams::run_mode::TEAM_CHAT_TASK_TYPE,
+        crate::teams::run_mode::TEAM_TASK_TASK_TYPE,
+    ] {
+        request.session_key = SessionKey::task("main", task, "task-1");
+        assert_eq!(
+            run(&request, &model, &cancel).await.unwrap().mode,
+            SessionMode::Work
+        );
+    }
+    let mut background = human();
+    background.metadata.clear();
+    assert_eq!(
+        run(&background, &model, &cancel).await.unwrap().mode,
+        SessionMode::Work
+    );
+    background
+        .metadata
+        .insert(INHERITED_MODE.into(), "design".into());
+    assert_eq!(
+        run(&background, &model, &cancel).await.unwrap().mode,
+        SessionMode::Design
+    );
+    assert_eq!(model.1.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn mode_route_failure_is_visible_and_cancel_is_terminal() {
+    let request = human();
+    let cancel = CancellationToken::new();
+    for output in ["auto", "work and code", "stall"] {
+        let model = Model(output, AtomicUsize::new(0));
+        let decision = run(&request, &model, &cancel).await.unwrap();
+        assert_eq!(decision.mode, SessionMode::Chat);
+        assert_eq!(
+            decision.reason.as_deref(),
+            Some(if output == "stall" {
+                "timeout"
+            } else {
+                "invalid_output"
+            })
+        );
+        assert_eq!(model.1.load(Ordering::Relaxed), 1);
+    }
+    cancel.cancel();
+    let model = Model("work", AtomicUsize::new(0));
+    assert!(matches!(
+        run(&request, &model, &cancel).await,
+        Err(ExecutionError::Cancelled)
+    ));
+    assert_eq!(model.1.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn mode_route_continuation_cannot_inherit_human_provenance() {
+    let request = human();
+    assert!(is_human_turn(&request));
+    let continuation = super::super::execute::continuation_request(
+        &request.session_key,
+        "machine checks".into(),
+        request.metadata,
+        None,
+        None,
+    );
+    assert!(!is_human_turn(&continuation));
+}
+
+#[tokio::test]
+async fn mode_route_context_is_visible_bounded_text() {
+    use crate::gateway::session_store::file_backend::{FileSessionStore, FileSessionStoreConfig};
+    use crate::gateway::session_store::types::MessageRecord;
+    use crate::scope::{with_scope, ScopeAttribution};
+    use crate::session::events::{MessageContent, ToolOutput, TurnId};
+    use crate::session::store::{migrate_add_session_events, SqliteEventStore};
+
+    let mut request = human();
+    request.input = "新".repeat(10000);
+    let key = &request.session_key;
+    let temp = tempfile::tempdir().unwrap();
+    let sessions = FileSessionStore::new(FileSessionStoreConfig {
+        base_dir: temp.path().to_path_buf(),
+        ..Default::default()
+    })
+    .unwrap();
+    let owner = || Some(ScopeAttribution::personal("alice"));
+    with_scope(owner(), sessions.get_or_create(key))
+        .await
+        .unwrap();
+    sessions
+        .append_message(
+            key,
+            MessageRecord {
+                id: "legacy".into(),
+                role: "user".into(),
+                content: "secret projection".into(),
+                timestamp: 1,
+                metadata: None,
+                input_tokens: 0,
+                output_tokens: 0,
+                tool_call_id: None,
+                tool_name: None,
+            },
+        )
+        .await
+        .unwrap();
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    migrate_add_session_events(&conn).unwrap();
+    let events = SqliteEventStore::new(conn);
+    let turn_id = TurnId::new_v4();
+    let text = |body: &str| MessageContent {
+        text: body.into(),
+        blocks: vec![],
+        thinking: None,
+        thinking_signature: None,
+    };
+    let user = |turn_id, body: &str| {
+        let [_, message] = SessionEvent::user_turn(turn_id, text(body), None, 1);
+        message
+    };
+    let answer = |turn_id, body: &str| SessionEvent::AssistantMessage {
+        turn_id,
+        at: 1,
+        usage: None,
+        model: None,
+        model_provider: None,
+        model_generation: None,
+        content: MessageContent {
+            blocks: vec![serde_json::json!({"type":"tool_use", "input":"secret arguments"})],
+            thinking: Some("secret reasoning".into()),
+            ..text(body)
+        },
+    };
+    let started = |id: &str, human_turn_id, mode: &str| SessionEvent::RunStarted {
+        run_id: id.into(),
+        at: 1,
+        workspace_evidence: None,
+        project_root: None,
+        telecom_provenance:
+            crate::gateway::telecom::persisted_marker::PersistedTelecomMarker::Ordinary,
+        envelope: Some(crate::session::events::RunEnvelopeSnapshot {
+            human_turn_id,
+            session_mode: Some(mode.into()),
+            ..Default::default()
+        }),
+    };
+    let background = TurnId::new_v4();
+    let rows = [
+        user(turn_id, "last"),
+        started("previous", Some(turn_id), "design"),
+        SessionEvent::synthetic_user(turn_id, "secret nudge".into()),
+        SessionEvent::ToolResult {
+            turn_id,
+            call_id: "call".into(),
+            at: 1,
+            output: ToolOutput {
+                value: "secret result".into(),
+                metadata: Default::default(),
+            },
+        },
+        SessionEvent::SystemMessage {
+            turn_id,
+            content: "secret instructions".into(),
+            at: 1,
+        },
+        answer(turn_id, &"答".repeat(2000)),
+        answer(turn_id, ""),
+        answer(TurnId::new_v4(), "secret unrelated reply"),
+        // Goal continuations are non-synthetic and seed before RunStarted.
+        user(background, "secret machine checks"),
+        started("automatic", None, "work"),
+        answer(background, "secret automatic answer"),
+        // A later unmarked run may also reuse the prior turn ID.
+        answer(turn_id, "secret later answer"),
+        SessionEvent::synthetic_user(turn_id, "secret reminder".into()),
+        user(turn_id, "secret retired"),
+    ];
+    for (seq, event) in (1..).zip(&rows) {
+        events.append(key, seq, event, 1).await.unwrap();
+    }
+    events.retire_record(key, rows.len() as u64).await.unwrap();
+    events
+        .append(
+            &SessionKey::main("other"),
+            100,
+            &user(turn_id, "secret foreign"),
+            1,
+        )
+        .await
+        .unwrap();
+    let tail = events.recent_routing_events(key, 2).await.unwrap();
+    assert_eq!(tail.len(), 2);
+    assert!(matches!(
+        tail[0].event,
+        SessionEvent::UserMessage {
+            synthetic: true,
+            ..
+        }
+    ));
+    assert_eq!(tail[1].seq, rows.len() as u64 - 2);
+    let context = route_context(&request, Some(&sessions), Some(&events));
+    let value = with_scope(owner(), context).await;
+    assert!(!value.contains("secret"));
+    let data: serde_json::Value = serde_json::from_str(&value).unwrap();
+    assert_eq!(data["previous_mode"], "design");
+    assert_eq!(data["previous_user"], "last");
+    assert_eq!(data["previous_answer"], "答".repeat(768));
+    assert_eq!(data["current"], "新".repeat(3072));
+
+    let no_memory = route_context(&request, None, Some(&events)).await;
+    let empty: serde_json::Value = serde_json::from_str(&no_memory).unwrap();
+    for field in ["previous_mode", "previous_user", "previous_answer"] {
+        assert!(empty[field].is_null());
+    }
+    let foreign = with_scope(
+        Some(ScopeAttribution::personal("bob")),
+        route_context(&request, Some(&sessions), Some(&events)),
+    )
+    .await;
+    assert_eq!(foreign, no_memory);
+    assert_eq!(
+        with_scope(owner(), route_context(&request, Some(&sessions), None)).await,
+        no_memory
+    );
+    // The older question is now hidden. The remaining legacy-shaped envelope
+    // has a mode and a non-synthetic input but cannot establish human origin.
+    events.retire_record(key, 1).await.unwrap();
+    assert_eq!(
+        with_scope(
+            owner(),
+            route_context(&request, Some(&sessions), Some(&events))
+        )
+        .await,
+        no_memory
+    );
+    let next = TurnId::new_v4();
+    for (seq, event) in (1..).zip([
+        user(next, "next"),
+        started("next", Some(next), "chat"),
+        answer(next, "visible"),
+    ]) {
+        events
+            .append(key, rows.len() as u64 + seq, &event, 1)
+            .await
+            .unwrap();
+    }
+    for seq in 1..=12 {
+        events
+            .append(
+                key,
+                rows.len() as u64 + 3 + seq,
+                &SessionEvent::synthetic_user(turn_id, "secret".into()),
+                1,
+            )
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        with_scope(
+            owner(),
+            route_context(&request, Some(&sessions), Some(&events))
+        )
+        .await,
+        no_memory
+    );
+}

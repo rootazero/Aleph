@@ -1,15 +1,10 @@
 //! The Gateway's Channel service and instance catalogue contracts.
 
-use super::binding::canonical_schema_fingerprint;
-use crate::capability::descriptor::{
-    CapabilityDescriptor, CapabilityFacets, CapabilityId, CapabilityKind, CapabilityRevision,
-    SchemaRef,
+use crate::capability::descriptor::CapabilityId;
+use crate::capability::owned_resource::{
+    OwnedResource, ResourceContract, ResourceOrder, ResourceSource,
 };
-use crate::capability::ownership::{LifetimeScope, OwnerRef, VisibilityScope};
-use crate::capability::provider::{
-    ProviderHandle, ProviderId, ProviderLifecycle, ProviderTransport,
-};
-use crate::capability::provider_registry::{OwnedResourceExpiry, ProviderRegistration};
+use crate::capability::provider_registry::OwnedResourceExpiry;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::sync::LazyLock;
@@ -43,9 +38,13 @@ pub(crate) fn instance_schema() -> &'static Value {
 
 pub(crate) fn instance_registration(
     id: CapabilityId,
+    generation: super::ChannelInstanceGeneration,
     expiry: OwnedResourceExpiry,
-) -> ProviderRegistration {
-    registration_for(id, instance_schema()).with_owned_resource_expiry(expiry)
+) -> OwnedResource {
+    static CONTRACT: LazyLock<ResourceContract> = LazyLock::new(|| {
+        ResourceContract::operator(instance_schema(), ResourceOrder::ChannelInstance)
+    });
+    OwnedResource::new(id, &CONTRACT, ResourceSource::Channel(generation)).with_expiry(expiry)
 }
 
 pub(crate) fn channel_service_id() -> CapabilityId {
@@ -67,32 +66,8 @@ pub(crate) fn schema() -> &'static Value {
     &SCHEMA
 }
 
-pub(crate) fn registration() -> ProviderRegistration {
-    registration_for(channel_service_id(), schema())
-}
-
-fn registration_for(id: CapabilityId, schema: &Value) -> ProviderRegistration {
-    let provider_id =
-        ProviderId::new(format!("{}/{}", id.namespace, id.name)).expect("static Channel namespace");
-    ProviderRegistration::new(
-        CapabilityDescriptor {
-            id,
-            kind: CapabilityKind::Resource,
-            schema: SchemaRef {
-                version: CONTRACT_VERSION,
-                fingerprint: canonical_schema_fingerprint(schema),
-            },
-            revision: CapabilityRevision(0),
-            lifetime: LifetimeScope::Runtime,
-            owner: OwnerRef::Runtime,
-            visibility: VisibilityScope::default(),
-            facets: CapabilityFacets::new(),
-            services: Vec::new(),
-            metadata: Default::default(),
-        },
-        ProviderHandle::new(ProviderLifecycle::ready(
-            provider_id,
-            ProviderTransport::InProcess,
-        )),
-    )
+pub(crate) fn registration() -> OwnedResource {
+    static CONTRACT: LazyLock<ResourceContract> =
+        LazyLock::new(|| ResourceContract::operator(schema(), ResourceOrder::ChannelService));
+    OwnedResource::new(channel_service_id(), &CONTRACT, ResourceSource::Static)
 }

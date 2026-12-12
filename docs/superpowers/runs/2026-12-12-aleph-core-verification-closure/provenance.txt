@@ -1,0 +1,138 @@
+Toolchain and frozen starting point / 工具链和冻结起点
+
+ddc1ca9d0c82c23894c8e072e98f607dc29be5a3
+rustc 1.99.1 (58cf8f9c3 2026-10-13)
+binary: rustc
+commit-hash: 58cf8f9c35b355199727627d07ae34a4e2846d67
+commit-date: 2026-10-13
+host: aarch64-apple-darwin
+release: 1.99.1
+LLVM version: 23.1.1
+cargo 1.99.1 (5f94df478 2026-08-27)
+release: 1.99.1
+commit-hash: 5f94df4789f005f9a352888e8355ffc645b7ed0e
+commit-date: 2026-08-27
+host: aarch64-apple-darwin
+libgit2: 1.9.6 (sys:0.21.0 vendored)
+libcurl: 8.7.1 (sys:0.4.90+curl-8.21.0 system ssl:(SecureTransport) LibreSSL/3.3.6)
+ssl: OpenSSL 3.6.3 9 Jun 2026
+os: Mac OS 27.2.1 [64-bit]
+Darwin Mac-Mini-M4.lan 27.2.0 Darwin Kernel Version 27.2.0: Wed Oct 14 23:47:07 PDT 2026; root:xnu-13432.41.4~25/RELEASE_ARM64_T8132 arm64
+
+Baseline / 基线
+
+CARGO_BUILD_JOBS=4 cargo test --locked -p alephcore --lib --no-run --message-format=json
+
+6293ce627742f1e583c3675b1ede85e2a4f4ab2fa75cf3c96c990d7f59ba40da  $WORKTREE/../../target/debug/deps/alephcore-694538e4dd976058
+
+Fixture-only intermediate / 夹具修复中间产物
+
+b2d8b7995a57d16f1b6f06f8fd7806a410d213f44a59a152d03041fd64e06a48  $REPO/target/debug/deps/alephcore-694538e4dd976058
+
+Fork behavioral RED / Fork 行为反证产物
+
+304c7f19b3d51655f7ed5370719c7d2803366646c32ad191c4f6aaeaa48f15fa  $REPO/target/debug/deps/alephcore-694538e4dd976058
+
+Candidate Git tree / 候选 Git 树
+
+Tested product commit and tree / 实测产品提交与树
+c18cdd39486fa684b4e8271d6b897723ae348268
+38c792eba9535d5385592a386fa2e1de65084757
+Local main / 本地 main
+ddc1ca9d0c82c23894c8e072e98f607dc29be5a3
+
+Candidate build and hashes / 候选构建与哈希
+
+CARGO_BUILD_JOBS=2 cargo test --locked -p alephcore --lib --test parked_gate_integration --example zahir_projection_probe --no-run --message-format=json
+
+aleph-migrate	a470a17b198d8685f72b9b2729fc76efb5678d1ace16ec5cff559ea7d3736ee0	$REPO/target/debug/aleph-migrate
+aleph-server	ba82c8f5def790b63cb1b353dec92e1a0a05a58e873622c62ca0045a167b4726	$REPO/target/debug/aleph-server
+alephcore	ee093d84f85f40e54dec255af47dd81f2929aa65eb3c7b31dd1333b6ffa8fead	$REPO/target/debug/deps/alephcore-694538e4dd976058
+parked_gate_integration	8658f5b47790571b00807a782f83b7c7dbceb092295a6e61cf72baa3f953c93a	$REPO/target/debug/deps/parked_gate_integration-b4fc139dd2366220
+zahir_projection_probe	4c3e9f3f3a8bbc9998759b1acb272f2181ec74eb77c1e1bbf5527614d9d8d81e	$REPO/target/debug/examples/zahir_projection_probe-2b46e70b6951734d
+
+ba82c8f5def790b63cb1b353dec92e1a0a05a58e873622c62ca0045a167b4726  $HOME/.cache/aleph-core-candidate-q2eoh2f7/debug/aleph-server
+ec5cdf48a1b916d3c1631cf3cca6b9fc82ad1a22232c846e6931af34af79bf8f  $HOME/.cache/aleph-core-candidate-q2eoh2f7/debug/aleph-providers/mcp/dev-ec5cdf48a1b916d3c1631cf3cca6b9fc82ad1a22232c846e6931af34af79bf8f/aleph-mcp-provider
+2affd3148f5b81f5e83158caae34fe352affe2ddf8c9f20769587dc892c129d0  $HOME/.cache/aleph-core-candidate-q2eoh2f7/debug/aleph-providers/sandbox/dev-2affd3148f5b81f5e83158caae34fe352affe2ddf8c9f20769587dc892c129d0/aleph-sandbox-provider
+6d7ebb9f0a3593a773f077e482492ecaebc55982466672864f992686b2a960f1  $HOME/.cache/aleph-core-candidate-q2eoh2f7/debug/aleph-providers/skills/dev-6d7ebb9f0a3593a773f077e482492ecaebc55982466672864f992686b2a960f1/aleph-skills-provider
+35f73c0ab8a7385df625165baa4c6c7a7bd5a63b94ac17c020fdb73b35cc0502  $HOME/.cache/aleph-core-candidate-q2eoh2f7/debug/aleph-providers/subagents/dev-35f73c0ab8a7385df625165baa4c6c7a7bd5a63b94ac17c020fdb73b35cc0502/aleph-subagents-provider
+
+Frozen candidate test artifacts / 已冻结的候选测试产物
+
+alephcore	ee093d84f85f40e54dec255af47dd81f2929aa65eb3c7b31dd1333b6ffa8fead	$WORKTREE/.superpowers/core-verification/final/frozen-alephcore
+parked_gate_integration	8658f5b47790571b00807a782f83b7c7dbceb092295a6e61cf72baa3f953c93a	$WORKTREE/.superpowers/core-verification/final/frozen-parked_gate_integration
+zahir_projection_probe	4c3e9f3f3a8bbc9998759b1acb272f2181ec74eb77c1e1bbf5527614d9d8d81e	$WORKTREE/.superpowers/core-verification/final/frozen-zahir_projection_probe
+
+Skills test follow-up / Skills 测试补强
+
+21e96fee848ef9b679ecdaba21c92602fcc4ef14
+6cbd577f8e90a40d58d6b6742083d36b1f4b40c8
+
+CARGO_BUILD_JOBS=2 RUST_MIN_STACK=33554432 cargo test --locked -p alephcore --lib --no-run --message-format=json
+
+c0289f0353d125c9adab0704dd701e50a27acdc4de5c7dfb5e1347610de1fd1b  $REPO/target/debug/deps/alephcore-694538e4dd976058
+
+Frozen prior real Gateway for default exposure / 冻结的上一轮默认暴露实机对照
+
+ba66014c419f3585465ad1222db6bdf2a0bb602b8c2380a74fbd4d84eb23cf60
+
+Frozen prior real Gateway and companion hashes for managed providers / 冻结的上一轮 Gateway 和托管产物
+
+ba66014c419f3585465ad1222db6bdf2a0bb602b8c2380a74fbd4d84eb23cf60  $HOME/.cache/aleph-core-verification-fF1fNF/debug/aleph-server
+
+Sandbox provider build and staging / Sandbox provider 构建与安装
+
+CARGO_TARGET_DIR="$EVIDENCE/sandbox-provider-target" CARGO_BUILD_JOBS=2 cargo build --locked -p aleph-sandbox-provider --bin aleph-sandbox-provider
+CARGO_TARGET_DIR="$EVIDENCE/sandbox-provider-target" bash scripts/stage_dev_provider.sh debug sandbox
+
+Core filters / Core 筛选
+
+RUST_MIN_STACK=33554432 $CANDIDATE_CORE_TEST "$FILTER" --test-threads=1
+
+Repository CI includes the Core lib and integration targets. / Core 的库测试与集成测试由现有 CI 执行。
+
+Existing repo gates / 既有 CI 门禁
+
+python3 scripts/check_repo_contracts.py
+python3 scripts/test_agent_text_ablation.py
+python3 scripts/capability_wiring_audit.py
+CARGO_MANIFEST_DIR="$PWD" rustc --edition=2024 --test src/harness/tests/budget.rs -o "$EVIDENCE/harness-budget"
+"$EVIDENCE/harness-budget"
+RUST_MIN_STACK=33554432 cargo test --locked -p aleph-harness-runtime -p aleph-slot-api -p aleph-mcp-provider
+
+Targeted Graphify refresh / 定向图谱刷新
+
+graphify update .
+
+Updating code graph in . (no LLM needed)...
+  AST cache: 0/105 files served from cache (0%); 105 to extract
+  AST extraction: 100/105 uncached files (95%) [7 workers]
+  AST extraction: 105/105 uncached files (100%) [7 workers]
+  warning: 3 code file(s) yielded no symbols (0.00 MB) — a data file, or source this extractor models no symbols for: src/capability/code_workers/receipts/isolated/Cargo.toml, src/capability/code_workers/receipts/isolated/lib.rs, src/mcp/manager/mod.rs
+Graph has 5193 nodes (above 5000 limit). Building aggregated community view...
+graph.html written (aggregated: 154 community nodes, 1171 cross-community edges)
+Tip: run with --obsidian for full node-level detail.
+[graphify watch] Rebuilt: 5193 nodes, 14906 edges, 154 communities
+[graphify watch] graph.json, graph.html and GRAPH_REPORT.md updated in graphify-out
+Code graph updated. For doc/paper/image changes run /graphify --update in your AI assistant.
+Tip: set GEMINI_API_KEY or GOOGLE_API_KEY to use Gemini for semantic extraction.
+
+Updating code graph in . (no LLM needed)...
+[graphify watch] Incremental: re-extracting 1 of 109 scanned files that changed since the last build.
+  AST cache: 0/1 files served from cache (0%); 1 to extract
+[graphify watch] community set changed since labeling (0 saved labels, 159 communities now; renamed 34 community(ies) by their hub). Run `graphify label` to refresh names with the LLM.
+Graph has 5613 nodes (above 5000 limit). Building aggregated community view...
+graph.html written (aggregated: 159 community nodes, 1145 cross-community edges)
+Tip: run with --obsidian for full node-level detail.
+[graphify watch] Rebuilt: 5613 nodes, 16504 edges, 159 communities
+[graphify watch] graph.json, graph.html and GRAPH_REPORT.md updated in graphify-out
+Code graph updated. For doc/paper/image changes run /graphify --update in your AI assistant.
+Tip: set GEMINI_API_KEY or GOOGLE_API_KEY to use Gemini for semantic extraction.
+
+Test result commands use the observed executable paths and RUST_MIN_STACK=33554432. / 测试记录包含实测可执行路径与 RUST_MIN_STACK=33554432。
+
+Local fixture recovery / 现场夹具恢复
+
+The mounted-volume native provider was rejected before fork reached the model. The same Gateway hash passed in an operator-owned temporary staging directory. The Sandbox companion was rebuilt from the checked-out IPC protocol after the old protocol-1 artifact was rejected. / 挂载卷上的原生 provider 在 fork 到达模型前触发安装信任保护。将相同哈希的 Gateway 放入操作者持有的临时目录后通过。旧 Sandbox companion 的协议为 1，按本检出的 IPC 协议重建后通过。
+
+Full local outputs live under $WORKTREE/.superpowers/core-verification. / 本机完整输出位于所列目录。

@@ -15,7 +15,7 @@
 //!   `context_mode` — were cut instead: they had no reader on either side, and
 //!   `~/.aleph/flows/*.toml` is now loaded at boot, which would have shipped
 //!   them to users as knobs that accept a value and do nothing.
-//! * `BrainRef::Strict` **is** honoured — `llm::pick_llm` wraps the named
+//! * `BrainRef::Strict` **is** honoured — `bind_flow_model` wraps the named
 //!   provider in `ModelOverrideProvider`, stamping the pinned model onto every
 //!   request. This note claimed the opposite for four rounds while the code
 //!   right next to it did the work.
@@ -50,6 +50,7 @@ mod runner_impl;
 #[cfg(test)]
 #[cfg(test)]
 pub(crate) use llm::qualified_model_provider;
+pub use llm::ModeBindingGuard;
 
 pub mod context_estimate;
 pub mod replay_adapter;
@@ -102,7 +103,7 @@ pub struct AgentHarnessRunner {
     /// resolved the handler. `None` (tests / boot without the MCP registry)
     /// leaves the durable `identity` field unset.
     pub tool_descriptor_lookup: Option<Arc<dyn crate::tools::descriptor::ToolDescriptorLookup>>,
-    /// Live default-provider resolver. Each `pick_llm` call asks the handle
+    /// Live default-provider resolver. Each `pick_transport` call asks the handle
     /// for the current default so UI-driven `set_default` takes effect on the
     /// next turn (Step 5 hot-reload). Replaces the boot-time `Arc<dyn AiProvider>`
     /// snapshot that previously required a restart.

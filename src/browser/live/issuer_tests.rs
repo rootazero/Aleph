@@ -206,7 +206,28 @@ fn capture_requires_matching_owned_design_resource() {
     design.kind = PreviewKind::DesignCompanion;
     design.source = PreviewSource::ManagedTool;
     design.redaction = RedactionStatus::Pending;
+    assert_eq!(
+        f.resources.publish(design.clone()).unwrap_err(),
+        ResourceError::InvalidDraft
+    );
+
+    design.provenance = PreviewProvenance::Managed {
+        launcher: "design-preview".into(),
+        process_id: 4242,
+        launched_at_ms: chrono::Utc::now().timestamp_millis(),
+    };
+    assert_eq!(
+        f.resources.publish(design.clone()).unwrap_err(),
+        ResourceError::IdentityChanged
+    );
+    assert_eq!(
+        f.resources.get_active(&f.resource.resource_id).as_ref(),
+        Some(&f.resource)
+    );
+
+    design.binding.target.target_id = "design-target".into();
     let pending = f.resources.publish(design.clone()).unwrap();
+    assert_ne!(pending.resource_id, f.resource.resource_id);
     assert_eq!(
         f.state.design_resources(USER, "session-one"),
         vec![pending.clone()]
@@ -215,6 +236,8 @@ fn capture_requires_matching_owned_design_resource() {
 
     design.redaction = RedactionStatus::Safe;
     let resource = f.resources.publish(design).unwrap();
+    assert_eq!(resource.resource_id, pending.resource_id);
+    assert_eq!(resource.revision, pending.revision + 1);
     assert!(f
         .state
         .design_resources("another-user", "session-one")
@@ -245,44 +268,40 @@ fn capture_requires_matching_owned_design_resource() {
 
 #[test]
 fn permissions_narrow_without_implicitly_adding_frames_and_ttl_clamps() {
+    use ViewerPermission::{CaptureElement, Frames, HumanInput, Navigate};
+
     let f = fixture(Duration::from_secs(600));
-    for permissions in [
+    for requested in [
         vec![],
-        vec![ViewerPermission::HumanInput, ViewerPermission::Navigate],
+        vec![Frames],
+        vec![HumanInput],
+        vec![Navigate],
+        vec![Frames, HumanInput],
+        vec![Frames, Navigate],
+        vec![HumanInput, Navigate],
+        vec![Frames, HumanInput, Navigate],
     ] {
+        let mut with_capture = requested.clone();
+        with_capture.push(CaptureElement);
         assert!(f
             .state
-            .issue(USER, request(&f.resource, permissions))
+            .issue(USER, request(&f.resource, with_capture))
             .is_err());
+
+        let before = chrono::Utc::now().timestamp_millis();
+        let result = f.state.issue(USER, request(&f.resource, requested.clone()));
+        let after = chrono::Utc::now().timestamp_millis();
+        if requested.is_empty() {
+            assert!(result.is_err());
+            continue;
+        }
+        let response = result.unwrap();
+        let info = f.grants.grant_info(&response.grant_id).unwrap();
+        assert_eq!(info.permissions, requested);
+        assert!(response.expires_at_ms >= before + 300_000);
+        assert!(response.expires_at_ms <= after + 300_000);
+        assert!(response.expires_at_ms <= f.resource.expires_at_ms);
     }
-    let before = chrono::Utc::now().timestamp_millis();
-    let response = f
-        .state
-        .issue(
-            USER,
-            request(
-                &f.resource,
-                vec![
-                    ViewerPermission::Frames,
-                    ViewerPermission::HumanInput,
-                    ViewerPermission::Navigate,
-                ],
-            ),
-        )
-        .unwrap();
-    let after = chrono::Utc::now().timestamp_millis();
-    assert!(response.expires_at_ms >= before + 300_000);
-    assert!(response.expires_at_ms <= after + 300_000);
-    assert!(response.expires_at_ms <= f.resource.expires_at_ms);
-    assert_eq!(
-        f.grants.grant_info(&response.grant_id).unwrap().permissions,
-        vec![
-            ViewerPermission::Frames,
-            ViewerPermission::HumanInput,
-            ViewerPermission::Navigate,
-        ],
-        "the issuer grants the control permissions it allows, so the control plane can fire"
-    );
     let short = fixture(Duration::from_secs(60));
     let response = short
         .state
@@ -424,17 +443,21 @@ fn absolute_store_expiry_never_extends_and_invalid_ttls_deny() {
             1
         )
         .is_err());
-    assert!(f
-        .grants
-        .issue(
+    for ttl in [
+        Duration::ZERO,
+        Duration::from_millis(i64::MAX as u64),
+        Duration::from_secs(u64::MAX),
+    ] {
+        let result = f.grants.issue(
             f.draft.binding.principal.clone(),
             f.draft.binding.clone(),
             &f.resource.resource_id,
             &[ViewerPermission::Frames],
             f.state.origin.clone(),
-            Duration::from_secs(u64::MAX)
-        )
-        .is_err());
+            ttl,
+        );
+        assert!(result.is_err(), "invalid TTL {ttl:?} was accepted");
+    }
 }
 
 /// `browser.viewer.resource.list` returns exactly the caller's live, unexpired

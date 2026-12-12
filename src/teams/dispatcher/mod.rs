@@ -22,10 +22,10 @@ use std::time::Duration;
 
 use tokio::sync::{Mutex, Notify, Semaphore};
 
-use crate::tasks::coordination::{CoordTaskId, CoordTaskStore};
 use crate::gateway::channel_registry::ChannelRegistry;
 use crate::gateway::context::GatewayContext;
 use crate::sync_primitives::Arc;
+use crate::tasks::coordination::{ClaimId, CoordTaskId, CoordTaskStore};
 use crate::teams::artifacts::ArtifactStore;
 use crate::teams::context::TeamInboxContextProvider;
 use crate::teams::store::TeamStore;
@@ -151,12 +151,8 @@ pub struct TeamDispatcher {
     pub(crate) config: DispatcherConfig,
     pub(crate) signal: Arc<Notify>,
     pub(crate) semaphore: Arc<Semaphore>,
-    /// Tasks this process is actively running, mapped to their **owner**
-    /// (agent / ACP member id). The owner value powers in-flight-aware
-    /// per-owner fair scheduling in [`select_schedulable`](schedule::select_schedulable);
-    /// the keys alone preserve the original "don't re-claim a running task"
-    /// semantics for reclamation.
-    pub(crate) running: Arc<Mutex<HashMap<CoordTaskId, String>>>,
+    /// In-flight attempts indexed by task for scheduling and recovery.
+    running: Arc<Mutex<HashMap<CoordTaskId, (String, ClaimId)>>>,
     /// Workflow run ids whose terminal origin-channel notification has been
     /// attempted this process (see `schedule::settle`). In-memory claim for
     /// the send window; the durable `workflow_notified` metadata marker makes

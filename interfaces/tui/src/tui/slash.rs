@@ -679,18 +679,20 @@ mod tests {
 
     #[test]
     fn mode_aliases_are_resolved_by_the_gateway_catalog() {
-        for alias in ["/CHAT", "/WORK", "/CODE", "/DESIGN"] {
+        for alias in ["/AUTO", "/CHAT", "/WORK", "/CODE", "/DESIGN"] {
             assert_eq!(parse_input(alias), ParsedInput::Gateway(alias.into()));
             let with_args = format!("{alias} on the release notes");
             assert_eq!(parse_input(&with_args), ParsedInput::Gateway(with_args));
         }
-        assert_eq!(
-            parse_input("/mode design"),
-            ParsedInput::Local(LocalCommand::Knob {
-                knob: SessionKnob::Mode,
-                value: Some("design".into()),
-            })
-        );
+        for mode in ["auto", "design"] {
+            assert_eq!(
+                parse_input(&format!("/mode {mode}")),
+                ParsedInput::Local(LocalCommand::Knob {
+                    knob: SessionKnob::Mode,
+                    value: Some(mode.into()),
+                })
+            );
+        }
     }
 
     #[test]

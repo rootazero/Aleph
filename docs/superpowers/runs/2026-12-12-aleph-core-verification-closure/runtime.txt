@@ -1,0 +1,778 @@
+repo-contracts
+
+exit 0
+
+agent-ablation
+
+...
+----------------------------------------------------------------------
+Ran 3 tests in 0.001s
+
+OK
+
+wiring
+
+DECLARED public items in src/capability, src/canvas, src/clarification: 424
+SEVERED (no production consumer): 2
+    -  mount_with_runtime_and_events  src/capability/projection_host.rs:696
+    -  apply_terminal_config  src/capability/tool_adapters.rs:116
+INTERNAL-ONLY (public surface consumed only inside its own module - informational, not a severed wire): 21
+  -  HostRequest  src/capability/codemode/runtime.rs:51
+  -  ConditionalConstraint  src/capability/constraints.rs:167
+  -  ResourceConstraint  src/capability/constraints.rs:134
+  -  TimeConstraint  src/capability/constraints.rs:75
+  -  at_hour  src/capability/constraints.rs:21
+  -  with_active_resources  src/capability/constraints.rs:45
+  -  PrincipalEventAudience  src/capability/event_audience.rs:17
+  -  source_incarnation  src/capability/event_audience.rs:33
+  -  DEFAULT_EVENT_CAPACITY  src/capability/events.rs:277
+  -  EventSnapshot  src/capability/events.rs:252
+  -  EffectClaim  src/capability/ownership.rs:118
+  -  FencingToken  src/capability/ownership.rs:102
+  -  DEFAULT_PENDING_CAPACITY  src/capability/projection_host.rs:86
+  -  HostSnapshot  src/capability/projection_host.rs:128
+  -  MIN_PENDING_CAPACITY  src/capability/projection_host.rs:92
+  -  ProjectionHandle  src/capability/projection_host.rs:1411
+  -  ProviderIdError  src/capability/provider.rs:18
+  -  TERMINAL_ADAPTER_ID  src/capability/tool_adapters.rs:33
+  -  UI_ADAPTER_ID  src/capability/tool_adapters.rs:34
+  -  new_with_memory_and_policy  src/capability/zahir_facade.rs:451
+  -  new_with_providers  src/capability/zahir_facade.rs:298
+OK: no newly severed wires
+
+harness-budget
+
+running 3 tests
+test the_harness_inventory_matches_the_budget ... ok
+test the_harness_line_budget_does_not_grow ... ok
+test the_harness_names_no_concrete_backend ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+parked-gate
+
+RUST_MIN_STACK=33554432 $REPO/target/debug/deps/parked_gate_integration-b4fc139dd2366220 --test-threads=1
+
+running 1 test
+test a_gate_park_is_in_the_log_before_the_requester_is_reached ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+
+projection-probe
+
+RUST_MIN_STACK=33554432 $REPO/target/debug/examples/zahir_projection_probe-2b46e70b6951734d --test-threads=1
+
+running 8 tests
+test checks::discovery_and_host_agree_on_scopes_and_descriptors ... ok
+test checks::execution_attempt_round_trips_replay_attestation ... ok
+test checks::facet_subscription_resets_membership_after_queue_overflow ... ok
+test checks::facet_subscription_tracks_tool_membership_across_replacements ... ok
+test checks::replay_evidence_requires_one_unsettled_attested_root_admission ... ok
+test checks::running_subscriber_sees_registry_replacement_and_owner_revocation ... ok
+test checks::special_shadowing_respects_the_requested_scope ... ok
+test checks::sqlite_recovery_preserves_four_dispatch_outcomes ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+runtime-crates
+
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 19m 38s
+     Running unittests src/lib.rs (../../target/debug/deps/aleph_harness_runtime-4f3e5b09cc435d59)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/control.rs (../../target/debug/deps/control-c4976fa82b6d5eb2)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (../../target/debug/deps/aleph_mcp_provider-d38e2fb9dcd82102)
+test result: ok. 101 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.49s
+     Running unittests src/main.rs (../../target/debug/deps/aleph_mcp_provider-d53cf5765e70f63f)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/linux_guardian.rs (../../target/debug/deps/linux_guardian-b2f10db4613de94f)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/lib.rs (../../target/debug/deps/aleph_slot_api-67fa307f9f44118d)
+test result: ok. 287 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/ai_compat.rs (../../target/debug/deps/ai_compat-160f319c713687b6)
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/browser_compat.rs (../../target/debug/deps/browser_compat-827822cc5df593a3)
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+     Running tests/channel_compat.rs (../../target/debug/deps/channel_compat-1d386c562c123d47)
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/error_compat.rs (../../target/debug/deps/error_compat-5bd99993ea10870d)
+test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/hook_compat.rs (../../target/debug/deps/hook_compat-1647c354d037777c)
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/search_compat.rs (../../target/debug/deps/search_compat-6f7eda58b3756826)
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/tool_compat.rs (../../target/debug/deps/tool_compat-a76df0060e016c13)
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+   Doc-tests aleph_harness_runtime
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+   Doc-tests aleph_mcp_provider
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+   Doc-tests aleph_slot_api
+test result: ok. 2 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.44s
+
+Frozen MCP exposure / 冻结默认暴露
+
+  [PASS] boot installed the MCP face
+  [PASS] initialize returns an MCP session
+  [PASS] default tools/list stays within the effective allowlist
+  [FAIL] worker status is absent from default config and discovery
+  [FAIL] default worker call is rejected at the exposure boundary
+  [PASS] config.patch applies explicit exposure live
+  [PASS] explicit exposure adds only worker status
+  [PASS] an ordinary default tool remains callable
+  [PASS] explicit exposure still requires an admitted Code turn
+
+Frozen live fork / 冻结 Gateway fork
+
+   0.11s   PASS  the run for 'QA_PARENT_MARKER turn one: pick a colour' finished
+   0.19s   PASS  the run for 'QA_PARENT_MARKER turn two: pick a size' finished
+   1.02s   PASS  the run for 'turn three: fork two reviewers' finished
+   1.08s   PASS  the run for 'turn four: nothing to delegate' finished
+   1.20s   PASS  the run for 'turn five: fork one reviewer again' finished
+   1.32s   PASS  the run for 'turn six: one isolated checker' finished
+   1.32s   PASS  every parent run completed
+   1.35s   PASS  the fork 1 sub-agent reached the model
+   1.35s   PASS  the fork 2 sub-agent reached the model
+   1.35s   PASS  the fork 3 sub-agent reached the model
+   1.35s   PASS  the isolated sub-agent reached the model
+   1.35s   PASS  the two sibling forks are sent an identical system block
+   1.35s   PASS  the two sibling forks share an identical messages prefix (everything but the task)
+   1.35s   PASS  the fork prefix carries the parent's conversation
+   1.35s   PASS  the fork prefix ends on a complete assistant turn
+   1.35s   PASS  the fork prefix has no tool_use without its tool_result
+   1.35s   PASS  a fork two turns later is sent the same system block
+   1.35s   PASS  the earlier fork's messages prefix is a strict prefix of the later fork's
+   1.35s   PASS  the isolated sub-agent's request carries nothing of the parent conversation
+   1.35s VERDICT (fork only): PASS
+=== verdict: rc=0 ===
+
+mcp_face-handshake | exit 0
+
+{'CARGO_TARGET_DIR': '$HOME/.cache/aleph-core-candidate-q2eoh2f7', 'KEEP': '1', 'SKIP_BUILD': '1', 'QA_ROOT': '$WORKTREE/.superpowers/core-verification/final/mcp_face-handshake', 'GATEWAY_PORT': '18883', 'MOCK_PORT': '18884'}
+['bash', 'qa/mcp_face/run.sh', 'handshake']
+  [PASS] boot installed the MCP face
+  [PASS] initialize 2025-11-25: 200 with a session id
+  [PASS] initialize 2025-11-25: protocolVersion echoed
+  [PASS] initialize 2025-11-25: capabilities is exactly tools.listChanged
+  [PASS] initialize 2025-11-25: serverInfo.name == aleph
+  [PASS] 2025-11-25: notifications/initialized is 202
+  [PASS] 2025-11-25: ping answers {} and echoes the string id
+  [PASS] 2025-11-25: DELETE ends the session
+  [PASS] initialize 2025-06-18: 200 with a session id
+  [PASS] initialize 2025-06-18: protocolVersion echoed
+  [PASS] initialize 2025-06-18: capabilities is exactly tools.listChanged
+  [PASS] initialize 2025-06-18: serverInfo.name == aleph
+  [PASS] 2025-06-18: notifications/initialized is 202
+  [PASS] 2025-06-18: ping answers {} and echoes the string id
+  [PASS] 2025-06-18: DELETE ends the session
+  [PASS] initialize 2025-03-26: 200 with a session id
+  [PASS] initialize 2025-03-26: protocolVersion echoed
+  [PASS] initialize 2025-03-26: capabilities is exactly tools.listChanged
+  [PASS] initialize 2025-03-26: serverInfo.name == aleph
+  [PASS] 2025-03-26: notifications/initialized is 202
+  [PASS] 2025-03-26: ping answers {} and echoes the string id
+  [PASS] 2025-03-26: DELETE ends the session
+  [PASS] an unsupported version is answered with 2025-11-25
+  [PASS] a request without a session is 400
+  [PASS] an unknown session is 404
+
+mcp_face-tools | exit 0
+
+{'CARGO_TARGET_DIR': '$HOME/.cache/aleph-core-candidate-q2eoh2f7', 'KEEP': '1', 'SKIP_BUILD': '1', 'QA_ROOT': '$WORKTREE/.superpowers/core-verification/final/mcp_face-tools', 'GATEWAY_PORT': '18883', 'MOCK_PORT': '18884'}
+['bash', 'qa/mcp_face/run.sh', 'tools']
+  [PASS] boot installed the MCP face
+  [PASS] initialize
+  [PASS] tools/list is 200
+  [PASS] tools/list ⊆ expose
+  [PASS] grep is listed with an object inputSchema
+  [PASS] file_read is listed with an object inputSchema
+  [PASS] agent_list is listed with an object inputSchema
+  [PASS] bash is NOT listed
+  [PASS] agent_list returns a text content block, isError false
+  [PASS] the text names the main agent
+
+mcp_face-exposure | exit 0
+
+{'CARGO_TARGET_DIR': '$HOME/.cache/aleph-core-candidate-q2eoh2f7', 'KEEP': '1', 'SKIP_BUILD': '1', 'QA_ROOT': '$WORKTREE/.superpowers/core-verification/final/mcp_face-exposure', 'GATEWAY_PORT': '18883', 'MOCK_PORT': '18884'}
+['bash', 'qa/mcp_face/run.sh', 'exposure']
+  [PASS] boot installed the MCP face
+  [PASS] initialize returns an MCP session
+  [PASS] default tools/list stays within the effective allowlist
+  [PASS] worker status is absent from default config and discovery
+  [PASS] default worker call is rejected at the exposure boundary
+  [PASS] config.patch applies explicit exposure live
+  [PASS] explicit exposure adds only worker status
+  [PASS] an ordinary default tool remains callable
+  [PASS] explicit exposure still requires an admitted Code turn
+
+mcp_face-list_changed | exit 0
+
+{'CARGO_TARGET_DIR': '$HOME/.cache/aleph-core-candidate-q2eoh2f7', 'KEEP': '1', 'SKIP_BUILD': '1', 'QA_ROOT': '$WORKTREE/.superpowers/core-verification/final/mcp_face-list_changed', 'GATEWAY_PORT': '18883', 'MOCK_PORT': '18884'}
+['bash', 'qa/mcp_face/run.sh', 'list_changed']
+  [PASS] boot installed the MCP face
+  [PASS] initialize
+  [PASS] tools/list includes the exposed plugin tool only
+  [PASS] GET /mcp opens an event stream
+  [PASS] initial snapshot stays quiet
+  [PASS] plugin_manage disable qa-mcp-probe reports changed=True
+  [PASS] visible disable sends one list_changed frame
+  [PASS] tools/list reflects disable
+  [PASS] plugin_manage enable qa-mcp-probe reports changed=True
+  [PASS] visible enable sends one list_changed frame
+  [PASS] tools/list reflects enable
+  [PASS] plugin_manage enable qa-mcp-probe reports changed=False
+  [PASS] repeated enable stays quiet
+  [PASS] plugin_manage disable qa-mcp-hidden reports changed=True
+  [PASS] unexposed transition stays quiet
+  [PASS] unexposed transition leaves tools/list unchanged
+  [PASS] plugin_manage disable qa-mcp-probe reports changed=True
+  [PASS] config.patch applies the MCP allowlist live
+  [PASS] plugin and allowlist removal send one list_changed frame
+  [PASS] tools/list reflects both removals
+  [PASS] config.patch applies the MCP allowlist live
+  [PASS] subsequent allowlist change sends one list_changed frame
+  [PASS] tools/list reflects the subsequent allowlist change
+  [PASS] DELETE ends the SSE session
+  [PASS] cancelled session closes the SSE stream
+
+mcp_face-deny | exit 0
+
+{'CARGO_TARGET_DIR': '$HOME/.cache/aleph-core-candidate-q2eoh2f7', 'KEEP': '1', 'SKIP_BUILD': '1', 'QA_ROOT': '$WORKTREE/.superpowers/core-verification/final/mcp_face-deny', 'GATEWAY_PORT': '18883', 'MOCK_PORT': '18884'}
+['bash', 'qa/mcp_face/run.sh', 'deny']
+  [PASS] boot installed the MCP face
+  [PASS] initialize
+  [PASS] an unexposed tool is JSON-RPC -32602, not executed
+  [PASS] precondition: agent_delete is exposed AND registered on this host
+  [PASS] a confirmation-gated tool with no operator surface is isError:true
+  [PASS] …and answered at once, not after a parked card
+  [PASS] …the reason says nobody was asked
+  [PASS] …and names the Aleph Panel as where to grant it
+
+mcp_face-cold_wasm | exit 0
+
+{'CARGO_TARGET_DIR': '$HOME/.cache/aleph-core-candidate-q2eoh2f7', 'KEEP': '1', 'SKIP_BUILD': '1', 'QA_ROOT': '$WORKTREE/.superpowers/core-verification/final/mcp_face-cold_wasm', 'GATEWAY_PORT': '18883', 'MOCK_PORT': '18884'}
+['bash', 'qa/mcp_face/run.sh', 'cold_wasm']
+  [PASS] boot installed the MCP face
+  [PASS] initialize returns 200 with a session id
+  [PASS] notifications/initialized returns 202
+  [PASS] before first admitted call: tools/list returns 200
+  [PASS] before first admitted call: qa_cold_probe listed
+  [PASS] before first admitted call: qa_cold_hidden excluded by the allowlist
+  [PASS] unexposed tool: tools/call returns JSON-RPC -32602
+  [PASS] first admitted call returns the real WASM guest's text with isError false
+  [PASS] after first admitted call: tools/list returns 200
+  [PASS] after first admitted call: qa_cold_probe listed
+  [PASS] after first admitted call: qa_cold_hidden excluded by the allowlist
+  [PASS] plugin_manage disable reports changed=true and enabled=false
+  [PASS] after disable: tools/list returns 200
+  [PASS] after disable: qa_cold_probe withdrawn
+  [PASS] after disable: qa_cold_hidden excluded by the allowlist
+  [PASS] disabled tool: tools/call returns JSON-RPC -32602
+
+mcp_face-auth | exit 0
+
+{'CARGO_TARGET_DIR': '$HOME/.cache/aleph-core-candidate-q2eoh2f7', 'KEEP': '1', 'SKIP_BUILD': '1', 'QA_ROOT': '$WORKTREE/.superpowers/core-verification/final/mcp_face-auth', 'GATEWAY_PORT': '18883', 'MOCK_PORT': '18884'}
+['bash', 'qa/mcp_face/run.sh', 'auth']
+  [PASS] boot installed the MCP face
+  [PASS] remote without a bearer is 401
+  [PASS] …with WWW-Authenticate: Bearer
+  [PASS] remote with a wrong bearer is 401
+  [PASS] a shared gateway token exists
+  [PASS] remote with the shared token is admitted with a session
+  [PASS] …and can list tools
+  [PASS] loopback still needs nothing
+
+thread_continuity-fork | exit 0
+
+{'CARGO_TARGET_DIR': '$HOME/.cache/aleph-core-candidate-q2eoh2f7', 'KEEP': '1', 'SKIP_BUILD': '1', 'QA_ROOT': '$WORKTREE/.superpowers/core-verification/final/thread_continuity-fork', 'GATEWAY_PORT': '18885', 'MOCK_PORT': '18886'}
+['bash', 'qa/thread_continuity/run.sh', 'fork']
+   0.08s   PASS  the run for 'QA_PARENT_MARKER turn one: pick a colour' finished
+   0.14s   PASS  the run for 'QA_PARENT_MARKER turn two: pick a size' finished
+   1.58s   PASS  the run for 'turn three: fork two reviewers' finished
+   1.63s   PASS  the run for 'turn four: nothing to delegate' finished
+   1.73s   PASS  the run for 'turn five: fork one reviewer again' finished
+   1.83s   PASS  the run for 'turn six: one isolated checker' finished
+   1.83s   PASS  every parent run completed
+   1.86s   PASS  the fork 1 sub-agent reached the model
+   1.86s   PASS  the fork 2 sub-agent reached the model
+   1.86s   PASS  the fork 3 sub-agent reached the model
+   1.86s   PASS  the isolated sub-agent reached the model
+   1.86s   PASS  the two sibling forks are sent an identical system block
+   1.86s   PASS  the two sibling forks share an identical messages prefix (everything but the task)
+   1.86s   PASS  the fork prefix carries the parent's conversation
+   1.86s   PASS  the fork prefix ends on a complete assistant turn
+   1.86s   PASS  the fork prefix has no tool_use without its tool_result
+   1.86s   PASS  a fork two turns later is sent the same system block
+   1.86s   PASS  the earlier fork's messages prefix is a strict prefix of the later fork's
+   1.86s   PASS  the isolated sub-agent's request carries nothing of the parent conversation
+   1.86s VERDICT (fork only): PASS
+=== verdict: rc=0 ===
+
+frozen-skills-leases
+
+artifacts {"gateway_sha256": "ba66014c419f3585465ad1222db6bdf2a0bb602b8c2380a74fbd4d84eb23cf60"}
+
+gateway_connected {}
+
+skills_cold {"pids": [], "provider": {"generation": 0, "state": "Cold"}}
+
+skills_explicit {"command_visible": true, "pids": [54883], "provider": {"generation": 1, "state": "Ready"}}
+
+skills_disabled {"pids": [], "retired_pids": [54883]}
+
+skills_reenabled_cold {"pids": [], "provider": {"generation": 1, "state": "Cold"}}
+
+skills_recovered {"pids": [54898], "provider": {"generation": 2, "state": "Ready"}}
+
+skills_crash_recovered {"pids": [54967], "provider": {"generation": 3, "state": "Ready"}, "retired_pids": [54898]}
+
+gateway_shutdown {"retired_pids": [54967]}
+
+pass {"mode": "skills"}
+
+frozen-mcp
+
+artifacts {"gateway_sha256": "ba66014c419f3585465ad1222db6bdf2a0bb602b8c2380a74fbd4d84eb23cf60"}
+
+gateway_connected {}
+
+mcp_cold {"pids": [], "provider": {"state": "cold"}}
+
+mcp_ready_stdio {"pids": [53587], "provider": {"state": "ready"}}
+
+mcp_stopped {"pids": [], "retired_pids": [53587, 53593]}
+
+gateway_shutdown {"retired_pids": []}
+
+pass {"mode": "mcp"}
+
+final-skills
+
+artifacts {"gateway_sha256": "ba82c8f5def790b63cb1b353dec92e1a0a05a58e873622c62ca0045a167b4726"}
+
+gateway_connected {}
+
+skills_cold {"pids": [], "provider": {"generation": 0, "state": "Cold"}}
+
+skills_explicit {"command_visible": true, "pids": [6256], "provider": {"generation": 1, "state": "Ready"}}
+
+skills_disabled {"pids": [], "retired_pids": [6256]}
+
+skills_reenabled_cold {"pids": [], "provider": {"generation": 1, "state": "Cold"}}
+
+skills_recovered {"pids": [6270], "provider": {"generation": 2, "state": "Ready"}}
+
+skills_crash_recovered {"pids": [6276], "provider": {"generation": 3, "state": "Ready"}, "retired_pids": [6270]}
+
+gateway_shutdown {"retired_pids": [6276]}
+
+pass {"mode": "skills"}
+
+final-mcp
+
+artifacts {"gateway_sha256": "ba82c8f5def790b63cb1b353dec92e1a0a05a58e873622c62ca0045a167b4726"}
+
+gateway_connected {}
+
+mcp_cold {"pids": [], "provider": {"state": "cold"}}
+
+mcp_ready_stdio {"pids": [6307], "provider": {"state": "ready"}}
+
+mcp_stopped {"pids": [], "retired_pids": [6307, 6308]}
+
+gateway_shutdown {"retired_pids": []}
+
+pass {"mode": "mcp"}
+
+Sandbox through Gateway | exit 0
+
+{}
+['python3', '-B', 'qa/sandbox/gateway_execution.py', '--server', '$HOME/.cache/aleph-core-candidate-q2eoh2f7/debug/aleph-server', '--work-root', '$HOME/.cache/aleph-core-candidate-q2eoh2f7/sandbox-qa', '--receipt', '$WORKTREE/.superpowers/core-verification/final/sandbox-execution.json', '--observations', 'both']
+
+{
+  "first_cold": {
+    "active_revision": null,
+    "generation": 0,
+    "last_error": null,
+    "residual": null,
+    "selected_enabled": true,
+    "selected_revision": "bundled",
+    "state": "Cold"
+  },
+  "incumbent": {
+    "active_revision": "dev-2affd3148f5b81f5e83158caae34fe352affe2ddf8c9f20769587dc892c129d0",
+    "generation": 1,
+    "last_error": null,
+    "native": {
+      "generation": 1,
+      "modes": [
+        {
+          "last_terminal": {
+            "failure": null,
+            "reaped": true,
+            "spawned": true
+          },
+          "mode": "foreground",
+          "preflight": {
+            "state": "preconditions_checked"
+          }
+        },
+        {
+          "mode": "controlled_shell",
+          "preflight": {
+            "state": "preconditions_checked"
+          }
+        },
+        {
+          "mode": "managed",
+          "preflight": {
+            "state": "preconditions_checked"
+          }
+        }
+      ],
+      "platform": "macos/seatbelt"
+    },
+    "residual": null,
+    "selected_enabled": true,
+    "selected_revision": "bundled",
+    "state": "Ready"
+  },
+  "incumbent_processes": {
+    "6392": {
+      "parent": 6314,
+      "image": "$HOME/.cache/aleph-core-candidate-q2eoh2f7/sandbox-qa/sandbox-gateway-exec-bc51ce80c8d2404e9ced4ae193eb51c8/aleph-providers/sandbox/dev-2affd3148f5b81f5e83158caae34fe352affe2ddf8c9f20769587dc892c129d0/aleph-sandbox-provider",
+      "command": "$HOME/.cache/aleph-core-candidate-q2eoh2f7/sandbox-qa/sandbox-gateway-exec-bc51ce80c8d2404e9ced4ae193eb51c8/aleph-providers/sandbox/dev-2affd3148f5b81f5e83158caae34fe352affe2ddf8c9f20769587dc892c129d0/aleph-sandbox-provider serve 1"
+    }
+  },
+  "incompatible_patch": {
+    "applied_sections": [
+      "sandbox"
+    ],
+    "computer_use_provider": {
+      "active_revision": null,
+      "generation": null,
+      "intent": {
+        "enabled": true,
+        "revision": null
+      },
+      "ready": false,
+      "residual": null,
+      "unsettled_targets": 0
+    },
+    "diff": [
+      {
+        "new_value": "0.0.902",
+        "old_value": null,
+        "path": "sandbox.provider_revision"
+      }
+    ],
+    "health_check": null,
+    "reload_impact": {
+      "hint": "\u6b64\u6539\u52a8\u4f1a\u5199\u5165 config.toml\uff0c\u4f46\u9700\u91cd\u542f aleph-server \u540e\u624d\u4f1a\u751f\u6548\uff08\u8fd0\u884c\u65f6\u5728\u542f\u52a8\u65f6\u5df2\u6355\u83b7\u8be5\u914d\u7f6e\u6bb5\uff09\u3002",
+      "kind": "restart"
+    },
+    "success": true,
+    "warnings": [
+      "Sandbox configuration persisted; live application failed: execution failed: provider manifest revision, platform, protocol, or digest is invalid"
+    ]
+  },
+  "retained": {
+    "active_revision": "dev-2affd3148f5b81f5e83158caae34fe352affe2ddf8c9f20769587dc892c129d0",
+    "generation": 1,
+    "last_error": "execution failed: provider manifest revision, platform, protocol, or digest is invalid",
+    "native": {
+      "generation": 1,
+      "modes": [
+        {
+          "last_terminal": {
+            "failure": null,
+            "reaped": true,
+            "spawned": true
+          },
+          "mode": "foreground",
+          "preflight": {
+            "state": "preconditions_checked"
+          }
+        },
+        {
+          "mode": "controlled_shell",
+          "preflight": {
+            "state": "preconditions_checked"
+          }
+        },
+        {
+          "mode": "managed",
+          "preflight": {
+            "state": "preconditions_checked"
+          }
+        }
+      ],
+      "platform": "macos/seatbelt"
+    },
+    "residual": null,
+    "selected_enabled": true,
+    "selected_revision": "bundled",
+    "state": "Ready"
+  },
+  "replacement_patch": {
+    "applied_sections": [
+      "sandbox"
+    ],
+    "computer_use_provider": {
+      "active_revision": null,
+      "generation": null,
+      "intent": {
+        "enabled": true,
+        "revision": null
+      },
+      "ready": false,
+      "residual": null,
+      "unsettled_targets": 0
+    },
+    "diff": [
+      {
+        "new_value": "0.0.901",
+        "old_value": "0.0.902",
+        "path": "sandbox.provider_revision"
+      }
+    ],
+    "health_check": null,
+    "live_applied": [
+      "sandbox"
+    ],
+    "reload_impact": {
+      "hint": "\u6b64\u6539\u52a8\u4f1a\u5199\u5165 config.toml\uff0c\u4f46\u9700\u91cd\u542f aleph-server \u540e\u624d\u4f1a\u751f\u6548\uff08\u8fd0\u884c\u65f6\u5728\u542f\u52a8\u65f6\u5df2\u6355\u83b7\u8be5\u914d\u7f6e\u6bb5\uff09\u3002",
+      "kind": "restart"
+    },
+    "success": true,
+    "warnings": []
+  },
+  "successor": {
+    "active_revision": "0.0.901",
+    "generation": 2,
+    "last_error": null,
+    "native": {
+      "generation": 2,
+      "modes": [
+        {
+          "last_terminal": {
+            "failure": null,
+            "reaped": true,
+            "spawned": true
+          },
+          "mode": "foreground",
+          "preflight": {
+            "state": "preconditions_checked"
+          }
+        },
+        {
+          "mode": "controlled_shell",
+          "preflight": {
+            "state": "preconditions_checked"
+          }
+        },
+        {
+          "mode": "managed",
+          "preflight": {
+            "state": "preconditions_checked"
+          }
+        }
+      ],
+      "platform": "macos/seatbelt"
+    },
+    "residual": null,
+    "selected_enabled": true,
+    "selected_revision": "0.0.901",
+    "state": "Ready"
+  },
+  "successor_processes": {
+    "6400": {
+      "parent": 6314,
+      "image": "$HOME/.cache/aleph-core-candidate-q2eoh2f7/sandbox-qa/sandbox-gateway-exec-bc51ce80c8d2404e9ced4ae193eb51c8/aleph-providers/sandbox/0.0.901/aleph-sandbox-provider",
+      "command": "$HOME/.cache/aleph-core-candidate-q2eoh2f7/sandbox-qa/sandbox-gateway-exec-bc51ce80c8d2404e9ced4ae193eb51c8/aleph-providers/sandbox/0.0.901/aleph-sandbox-provider serve 2"
+    }
+  },
+  "disable_patch": {
+    "applied_sections": [
+      "sandbox"
+    ],
+    "computer_use_provider": {
+      "active_revision": null,
+      "generation": null,
+      "intent": {
+        "enabled": true,
+        "revision": null
+      },
+      "ready": false,
+      "residual": null,
+      "unsettled_targets": 0
+    },
+    "diff": [
+      {
+        "new_value": false,
+        "old_value": true,
+        "path": "sandbox.enabled"
+      }
+    ],
+    "health_check": null,
+    "live_applied": [
+      "sandbox"
+    ],
+    "reload_impact": {
+      "hint": "\u6b64\u6539\u52a8\u4f1a\u5199\u5165 config.toml\uff0c\u4f46\u9700\u91cd\u542f aleph-server \u540e\u624d\u4f1a\u751f\u6548\uff08\u8fd0\u884c\u65f6\u5728\u542f\u52a8\u65f6\u5df2\u6355\u83b7\u8be5\u914d\u7f6e\u6bb5\uff09\u3002",
+      "kind": "restart"
+    },
+    "success": true,
+    "warnings": []
+  },
+  "first_tool": {
+    "content": "{\"duration_ms\":16,\"exit_code\":0,\"language\":\"shell\",\"stderr\":\"\",\"stdout\":\"sandbox-gateway-bash-receipt\\n\",\"success\":true}",
+    "tool_use_id": "toolu_sandbox_qa",
+    "type": "tool_result"
+  },
+  "second_tool": {
+    "content": "{\"duration_ms\":15,\"exit_code\":0,\"language\":\"shell\",\"stderr\":\"\",\"stdout\":\"sandbox-gateway-bash-receipt\\n\",\"success\":true}",
+    "tool_use_id": "toolu_sandbox_qa",
+    "type": "tool_result"
+  },
+  "disabled_tool": {
+    "content": "{\"duration_ms\":0,\"exit_code\":-1,\"language\":\"shell\",\"stderr\":\"Sandbox error: sandbox disabled: set [sandbox] enabled = true in config to execute commands\",\"stdout\":\"\",\"success\":false}",
+    "tool_use_id": "toolu_sandbox_qa",
+    "type": "tool_result"
+  },
+  "rollback_patch": {
+    "applied_sections": [
+      "sandbox"
+    ],
+    "computer_use_provider": {
+      "active_revision": null,
+      "generation": null,
+      "intent": {
+        "enabled": true,
+        "revision": null
+      },
+      "ready": false,
+      "residual": null,
+      "unsettled_targets": 0
+    },
+    "diff": [
+      {
+        "new_value": true,
+        "old_value": false,
+        "path": "sandbox.enabled"
+      },
+      {
+        "new_value": "bundled",
+        "old_value": "0.0.901",
+        "path": "sandbox.provider_revision"
+      }
+    ],
+    "health_check": null,
+    "live_applied": [
+      "sandbox"
+    ],
+    "reload_impact": {
+      "hint": "\u6b64\u6539\u52a8\u4f1a\u5199\u5165 config.toml\uff0c\u4f46\u9700\u91cd\u542f aleph-server \u540e\u624d\u4f1a\u751f\u6548\uff08\u8fd0\u884c\u65f6\u5728\u542f\u52a8\u65f6\u5df2\u6355\u83b7\u8be5\u914d\u7f6e\u6bb5\uff09\u3002",
+      "kind": "restart"
+    },
+    "success": true,
+    "warnings": []
+  },
+  "restored": {
+    "active_revision": "dev-2affd3148f5b81f5e83158caae34fe352affe2ddf8c9f20769587dc892c129d0",
+    "generation": 3,
+    "last_error": null,
+    "native": {
+      "generation": 3,
+      "modes": [
+        {
+          "last_terminal": {
+            "failure": null,
+            "reaped": true,
+            "spawned": true
+          },
+          "mode": "foreground",
+          "preflight": {
+            "state": "preconditions_checked"
+          }
+        },
+        {
+          "mode": "controlled_shell",
+          "preflight": {
+            "state": "preconditions_checked"
+          }
+        },
+        {
+          "mode": "managed",
+          "preflight": {
+            "state": "preconditions_checked"
+          }
+        }
+      ],
+      "platform": "macos/seatbelt"
+    },
+    "residual": null,
+    "selected_enabled": true,
+    "selected_revision": "bundled",
+    "state": "Ready"
+  },
+  "restored_processes": {
+    "6406": {
+      "parent": 6314,
+      "image": "$HOME/.cache/aleph-core-candidate-q2eoh2f7/sandbox-qa/sandbox-gateway-exec-bc51ce80c8d2404e9ced4ae193eb51c8/aleph-providers/sandbox/dev-2affd3148f5b81f5e83158caae34fe352affe2ddf8c9f20769587dc892c129d0/aleph-sandbox-provider",
+      "command": "$HOME/.cache/aleph-core-candidate-q2eoh2f7/sandbox-qa/sandbox-gateway-exec-bc51ce80c8d2404e9ced4ae193eb51c8/aleph-providers/sandbox/dev-2affd3148f5b81f5e83158caae34fe352affe2ddf8c9f20769587dc892c129d0/aleph-sandbox-provider serve 3"
+    }
+  },
+  "rollback_tool": {
+    "content": "{\"duration_ms\":15,\"exit_code\":0,\"language\":\"shell\",\"stderr\":\"\",\"stdout\":\"sandbox-gateway-bash-receipt\\n\",\"success\":true}",
+    "tool_use_id": "toolu_sandbox_qa",
+    "type": "tool_result"
+  },
+  "server_sha256": "ba82c8f5def790b63cb1b353dec92e1a0a05a58e873622c62ca0045a167b4726",
+  "provider_sha256": "2affd3148f5b81f5e83158caae34fe352affe2ddf8c9f20769587dc892c129d0",
+  "work": "$HOME/.cache/aleph-core-candidate-q2eoh2f7/sandbox-qa/sandbox-gateway-exec-bc51ce80c8d2404e9ced4ae193eb51c8",
+  "replacement_provider_sha256": "2affd3148f5b81f5e83158caae34fe352affe2ddf8c9f20769587dc892c129d0",
+  "incompatible_provider_sha256": "2affd3148f5b81f5e83158caae34fe352affe2ddf8c9f20769587dc892c129d0",
+  "incompatible_provider_check": "manifest"
+}
+
+provider-skills
+
+{'PYTHONPATH': '$WORKTREE/qa/channels'}
+['python3', '-B', '$WORKTREE/.superpowers/core-verification/provider-smoke/gateway_smoke.py', '--gateway', '$HOME/.cache/aleph-core-candidate-q2eoh2f7/debug/aleph-server', '--output', 'final-skills']
+{"gateway": "$HOME/.cache/aleph-core-candidate-q2eoh2f7/debug/aleph-server", "gateway_sha256": "ba82c8f5def790b63cb1b353dec92e1a0a05a58e873622c62ca0045a167b4726", "manifest": {"platform": "macos-aarch64", "protocol": 1, "revision": "dev-6d7ebb9f0a3593a773f077e482492ecaebc55982466672864f992686b2a960f1", "sha256": "6d7ebb9f0a3593a773f077e482492ecaebc55982466672864f992686b2a960f1"}, "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O", "provider": "$HOME/.cache/aleph-core-candidate-q2eoh2f7/debug/aleph-providers/skills/dev-6d7ebb9f0a3593a773f077e482492ecaebc55982466672864f992686b2a960f1/aleph-skills-provider", "stage": "artifacts"}
+{"elapsed_ms": 359, "model_port": 50093, "pid": 6168, "port": 50094, "stage": "gateway_connected"}
+{"pids": [], "provider": {"catalog_revision": 2, "desired_revision": "bundled", "error": null, "generation": 0, "selected_revision": "dev-6d7ebb9f0a3593a773f077e482492ecaebc55982466672864f992686b2a960f1", "state": "Cold"}, "stage": "skills_cold"}
+{"command_visible": true, "pids": [6256], "provider": {"catalog_revision": 3, "desired_revision": "bundled", "error": null, "generation": 1, "selected_revision": "dev-6d7ebb9f0a3593a773f077e482492ecaebc55982466672864f992686b2a960f1", "state": "Ready"}, "read": {"ok": true, "result": {"available_files": ["reference.md"], "content": "SKILLS_QA_LEASED_RESOURCE\n", "file_name": "reference.md", "location": "/private/var/folders/qt/d007hr751cl59b3_8sptd8fr0000gp/T/aleph-macos-provider-zfj_25a4/home/.aleph/skills/skills-qa", "provenance": "user", "size": 26, "skill_id": "skills-qa", "success": true, "usage_hint": "To read a supporting file in this skill, call skill_read(skill_id=\"skills-qa\", file_name=\"<one of available_files>\"). Do not cat files from `location`."}, "tool_name": "skill_read"}, "stage": "skills_explicit"}
+{"pids": [], "refusal": {"code": -32603, "message": "tool 'skill_read' failed: Aleph error: Skills provider is disabled"}, "retired_pids": [6256], "stage": "skills_disabled"}
+{"pids": [], "provider": {"catalog_revision": 8, "desired_revision": "bundled", "error": null, "generation": 1, "selected_revision": "dev-6d7ebb9f0a3593a773f077e482492ecaebc55982466672864f992686b2a960f1", "state": "Cold"}, "stage": "skills_reenabled_cold"}
+{"pids": [6270], "provider": {"catalog_revision": 11, "desired_revision": "bundled", "error": null, "generation": 2, "selected_revision": "dev-6d7ebb9f0a3593a773f077e482492ecaebc55982466672864f992686b2a960f1", "state": "Ready"}, "read": {"ok": true, "result": {"available_files": ["reference.md"], "content": "SKILLS_QA_LEASED_RESOURCE\n", "file_name": "reference.md", "location": "/private/var/folders/qt/d007hr751cl59b3_8sptd8fr0000gp/T/aleph-macos-provider-zfj_25a4/home/.aleph/skills/skills-qa", "provenance": "user", "size": 26, "skill_id": "skills-qa", "success": true, "usage_hint": "To read a supporting file in this skill, call skill_read(skill_id=\"skills-qa\", file_name=\"<one of available_files>\"). Do not cat files from `location`."}, "tool_name": "skill_read"}, "stage": "skills_recovered"}
+{"pids": [6276], "provider": {"catalog_revision": 14, "desired_revision": "bundled", "error": null, "generation": 3, "selected_revision": "dev-6d7ebb9f0a3593a773f077e482492ecaebc55982466672864f992686b2a960f1", "state": "Ready"}, "read": {"ok": true, "result": {"available_files": ["reference.md"], "content": "SKILLS_QA_LEASED_RESOURCE\n", "file_name": "reference.md", "location": "/private/var/folders/qt/d007hr751cl59b3_8sptd8fr0000gp/T/aleph-macos-provider-zfj_25a4/home/.aleph/skills/skills-qa", "provenance": "user", "size": 26, "skill_id": "skills-qa", "success": true, "usage_hint": "To read a supporting file in this skill, call skill_read(skill_id=\"skills-qa\", file_name=\"<one of available_files>\"). Do not cat files from `location`."}, "tool_name": "skill_read"}, "retired_pids": [6270], "stage": "skills_crash_recovered"}
+{"exit_code": 0, "model_paths": [], "retired_pids": [6276], "stage": "gateway_shutdown"}
+{"mode": "skills", "stage": "pass"}
+
+provider-mcp
+
+{'PYTHONPATH': '$WORKTREE/qa/channels'}
+['python3', '-B', '$WORKTREE/.superpowers/core-verification/provider-smoke/gateway_smoke.py', '--gateway', '$HOME/.cache/aleph-core-candidate-q2eoh2f7/debug/aleph-server', '--output', 'final-mcp', '--mcp']
+{"gateway": "$HOME/.cache/aleph-core-candidate-q2eoh2f7/debug/aleph-server", "gateway_sha256": "ba82c8f5def790b63cb1b353dec92e1a0a05a58e873622c62ca0045a167b4726", "manifest": {"platform": "macos-aarch64", "protocol": 1, "revision": "dev-ec5cdf48a1b916d3c1631cf3cca6b9fc82ad1a22232c846e6931af34af79bf8f", "sha256": "ec5cdf48a1b916d3c1631cf3cca6b9fc82ad1a22232c846e6931af34af79bf8f"}, "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O", "provider": "$HOME/.cache/aleph-core-candidate-q2eoh2f7/debug/aleph-providers/mcp/dev-ec5cdf48a1b916d3c1631cf3cca6b9fc82ad1a22232c846e6931af34af79bf8f/aleph-mcp-provider", "stage": "artifacts"}
+{"elapsed_ms": 356, "model_port": 50096, "pid": 6283, "port": 50097, "stage": "gateway_connected"}
+{"pids": [], "provider": {"actual_revision": null, "desired_revision": null, "enabled": true, "error": null, "state": "cold"}, "stage": "mcp_cold"}
+{"dispatch": {"marker": "macos-stdio-ready-roundtrip", "method": "tools/call", "pid": 6308}, "echo": {"content": [{"text": "{\"content\":[{\"text\":\"<<<EXTERNAL_UNTRUSTED_CONTENT id=\\\"ebc9e4f066cc5cb2\\\" source=\\\"mcp_tool server=\\\"qa_provider\\\" tool=\\\"qa_provider__qa_echo\\\"\\\">\\n{\\\"arguments\\\": {\\\"marker\\\": \\\"macos-stdio-ready-roundtrip\\\"}, \\\"label\\\": \\\"qa-mcp-provider\\\"}\\n<<<END_EXTERNAL_UNTRUSTED_CONTENT id=\\\"ebc9e4f066cc5cb2\\\">\",\"type\":\"text\"}]}", "type": "text"}], "isError": false}, "pids": [6307], "provider": {"actual_revision": "dev-ec5cdf48a1b916d3c1631cf3cca6b9fc82ad1a22232c846e6931af34af79bf8f", "desired_revision": null, "enabled": true, "error": null, "state": "ready"}, "stage": "mcp_ready_stdio"}
+{"pids": [], "retired_pids": [6307, 6308], "stage": "mcp_stopped"}
+{"exit_code": 0, "model_paths": [], "retired_pids": [], "stage": "gateway_shutdown"}
+{"mode": "mcp", "stage": "pass"}
+
+approval-live
+
+{'PYTHONPATH': '$WORKTREE/qa/sandbox'}
+['python3', '-B', '$WORKTREE/.superpowers/core-verification/approval_live.py', '$HOME/.cache/aleph-core-candidate-q2eoh2f7/debug/aleph-server', '$HOME/.cache/aleph-core-candidate-q2eoh2f7/approval-live']
+{"decision": "deny", "injected_approval_append_failure": false, "park_observed_before_resolution": true, "recorded_events": ["tool_call_parked", "tool_call_denied"], "tool_executed": false, "warning_lines": 0}
+{"decision": "allow-once", "injected_approval_append_failure": false, "park_observed_before_resolution": true, "recorded_events": ["tool_call_parked", "tool_call_approved"], "tool_executed": true, "warning_lines": 0}
+{"decision": "allow-once", "injected_approval_append_failure": true, "park_observed_before_resolution": true, "recorded_events": ["tool_call_parked"], "tool_executed": true, "warning_lines": 1}
+
+mcp-persisted-exposure
+
+{'PYTHONPATH': '$WORKTREE/qa/sandbox'}
+['python3', '-B', '$WORKTREE/.superpowers/core-verification/persisted_exposure.py', '$HOME/.cache/aleph-core-verification-fF1fNF/debug/aleph-server', '$HOME/.cache/aleph-core-candidate-q2eoh2f7/debug/aleph-server', '$HOME/.cache/aleph-core-candidate-q2eoh2f7/mcp-persisted-exposure']
+{"code_turn_required": true, "generated_names": 37, "generated_prior_config_sha256": "d7ce5875bee49e520d5e95276665afad91ef7344ae68ef05ae98e951919a9d36", "persisted_list_preserved": true, "worker_listed": true}

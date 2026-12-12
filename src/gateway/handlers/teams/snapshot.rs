@@ -4,9 +4,9 @@ use serde::Deserialize;
 use serde_json::json;
 use tracing::debug;
 
-use crate::tasks::coordination::CoordTaskStore;
 use crate::resilience::StateDatabase;
 use crate::sync_primitives::Arc;
+use crate::tasks::coordination::CoordTaskStore;
 use crate::teams::snapshots::{capture_snapshot, restore_snapshot, SqliteSnapshotStore};
 use crate::teams::usage::{report_team_usage, TeamUsageVisibility};
 use crate::teams::TeamStore;

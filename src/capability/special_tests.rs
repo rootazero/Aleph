@@ -262,11 +262,16 @@ async fn mounted_facade_admits_and_invokes_only_current_special_capture() {
     let withdrawn = invoke_counted_special(&facade, &replacement).await;
     let final_writes = writes.load(Ordering::SeqCst);
 
+    use crate::session::events::{now_ms, SessionEvent, TurnId};
+    use crate::session::service::{SessionId, SessionService};
+    use crate::session::tool_execution::{ToolExecutionKey, ToolExecutionSettlement};
+    use crate::tools::execution_journal::ExecutionJournal;
+
     let service = special_terminal_tool_service(facade, tools);
-    let valid_list = crate::approval::with_call_identity(
+    let no_journal = crate::approval::with_call_identity(
         Some(crate::approval::CallIdentity {
-            turn_id: crate::session::events::TurnId::nil(),
-            call_id: "special-valid-list".into(),
+            turn_id: TurnId::new_v4(),
+            call_id: "special-missing-journal".into(),
         }),
         crate::tools::service::ToolService::execute_with_cancel(
             &service,
@@ -275,7 +280,42 @@ async fn mounted_facade_admits_and_invokes_only_current_special_capture() {
             CancellationToken::new(),
         ),
     )
-    .await;
+    .await
+    .expect_err("terminal execution requires a journal");
+    assert!(no_journal
+        .to_string()
+        .contains("terminal execution journal failed"));
+
+    let sessions = crate::session::in_process::new_test_session_service();
+    let session = SessionId::main("special-terminal-fixture");
+    let key = ToolExecutionKey {
+        turn_id: TurnId::new_v4(),
+        call_id: "special-valid-list".into(),
+    };
+    let input = json!({"operation": "list"});
+    let journal = ExecutionJournal::new(sessions.clone(), session.clone(), key.clone());
+    journal
+        .open(SessionEvent::ToolCallRequested {
+            turn_id: key.turn_id,
+            call_id: key.call_id.clone(),
+            name: "terminal_capability".into(),
+            input: input.clone(),
+            identity: None,
+            at: now_ms(),
+        })
+        .await
+        .unwrap();
+    let valid_list = ExecutionJournal::scope(
+        Some(journal),
+        crate::tools::service::ToolService::execute_with_cancel(
+            &service,
+            "terminal_capability",
+            input,
+            CancellationToken::new(),
+        ),
+    )
+    .await
+    .expect("conditional journal writes succeed");
     let invalid_list = crate::approval::with_call_identity(
         Some(crate::approval::CallIdentity {
             turn_id: crate::session::events::TurnId::nil(),
@@ -306,6 +346,25 @@ async fn mounted_facade_admits_and_invokes_only_current_special_capture() {
         valid_list.is_ok(),
         "actual registered List remains callable: {valid_list:?}"
     );
+    let rows = sessions.get_events(&session, None, None).await.unwrap();
+    let child = rows
+        .iter()
+        .find_map(|row| match &row.event {
+            SessionEvent::ToolExecutionTracked {
+                key: child,
+                parent: Some(parent),
+                ..
+            } if parent == &key => Some(child),
+            _ => None,
+        })
+        .expect("the terminal operation has its own tracked attempt under the Tool call");
+    for expected in [&key, child] {
+        assert!(rows.iter().any(|row| matches!(
+            &row.event,
+            SessionEvent::ToolExecutionSettled { key, settlement: ToolExecutionSettlement::Succeeded, .. }
+                if key == expected
+        )), "missing successful settlement for {expected:?}");
+    }
     assert!(
         matches!(invalid_list, Err(crate::tools::service::ToolError::ValidationFailed { ref cause, .. })
         if cause.contains("unexpected")),

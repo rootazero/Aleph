@@ -2,11 +2,12 @@ use std::net::IpAddr;
 
 use axum::http::{header::AUTHORIZATION, HeaderMap};
 
+use crate::gateway::security::authorization::PanelHttpAuthError;
 use crate::gateway::security::{DeviceTokenManager, SecurityStore, SharedTokenManager};
 use crate::gateway::trusted_proxy::ResolvedClient;
 use crate::sync_primitives::Arc;
 
-use super::panel_asset_route::{authenticate, PanelHttpAuthError};
+use super::panel_asset_route::authenticate;
 
 fn store() -> Arc<SecurityStore> {
     Arc::new(SecurityStore::in_memory().expect("security store"))
@@ -84,10 +85,7 @@ fn valid_shared_bearer_creates_route_owned_context() {
     )
     .expect("valid shared bearer");
 
-    assert_eq!(
-        context.user(),
-        crate::gateway::security::store::OWNER_USER_ID
-    );
+    assert_eq!(context.user, crate::gateway::security::store::OWNER_USER_ID);
 }
 
 #[test]
@@ -149,7 +147,7 @@ fn device_credentials_bind_current_user_and_revocation() {
         .unwrap();
     let request = headers(Some(&format!("Bearer {}", issued.device_token)));
     let auth = authenticate(&request, local_client(), &tokens, &store, &|_| false).unwrap();
-    assert_eq!(auth.user(), "panel-member");
+    assert_eq!(auth.user, "panel-member");
 
     store
         .update_user("panel-member", None, None, Some(UserStatus::Deactivated))

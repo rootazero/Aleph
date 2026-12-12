@@ -35,9 +35,9 @@
 use async_trait::async_trait;
 use std::collections::HashSet;
 
-use crate::tasks::coordination::{CoordTaskFilter, CoordTaskStatus, CoordTaskStore};
 use crate::event::{AlephEvent, EventContext, EventHandler, EventType, HandlerError};
 use crate::sync_primitives::{Arc, Mutex};
+use crate::tasks::coordination::{CoordTaskFilter, CoordTaskStatus, CoordTaskStore};
 use crate::teams::messages::aggregator::Aggregator;
 use crate::teams::messages::router::SendRequest;
 use crate::teams::messages::types::MessageType;

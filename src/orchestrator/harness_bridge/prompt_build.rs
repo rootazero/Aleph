@@ -1058,6 +1058,7 @@ async fn resolve_prompt_context(
     // exact partition the tool surface was built with. `None` on internal /
     // subagent dispatch leaves the mode line absent.
     resolved_context.session_mode = envelope.session_mode;
+    resolved_context.mode_instruction = envelope.mode_instruction.clone();
     // Muted memory is a fact the model must be told, for the same reason the
     // tier is: a turn whose curated memory and note index were withheld looks,
     // from the inside, exactly like a turn that never had any — so the model

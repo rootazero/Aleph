@@ -27,12 +27,7 @@ use crate::tools::service::{ToolDefinition, ToolError, ToolService};
 // -- Mock SessionService -----------------------------------------------------
 
 async fn durable_session() -> Arc<crate::session::InProcessActorSessionService> {
-    use crate::session::store::{migrate_add_session_events, SqliteEventStore};
-
-    let conn = rusqlite::Connection::open_in_memory().unwrap();
-    migrate_add_session_events(&conn).unwrap();
-    let service =
-        crate::session::InProcessActorSessionService::new(Arc::new(SqliteEventStore::new(conn)));
+    let service = crate::session::in_process::new_test_session_service();
     service
         .emit_batch(
             &sample_session_id(),
@@ -41,7 +36,7 @@ async fn durable_session() -> Arc<crate::session::InProcessActorSessionService> 
         )
         .await
         .unwrap();
-    Arc::new(service)
+    service
 }
 
 #[derive(Default)]
@@ -4475,7 +4470,10 @@ async fn parallel_calls_carry_their_scheduled_claim() {
     use crate::tools::concurrency::ConcurrencyClaim;
     assert_eq!(
         scheduled_claims_seen(Some(4)).await,
-        vec![Some(ConcurrencyClaim::Shared), Some(ConcurrencyClaim::Shared)]
+        vec![
+            Some(ConcurrencyClaim::Shared),
+            Some(ConcurrencyClaim::Shared)
+        ]
     );
     assert_eq!(scheduled_claims_seen(None).await, vec![None, None]);
 }

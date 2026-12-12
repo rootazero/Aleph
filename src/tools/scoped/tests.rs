@@ -2900,6 +2900,31 @@ async fn unattended_run_auto_denies_a_confirm_gated_tool_without_prompting() {
     assert!(svc.execute("search", json!({})).await.is_ok());
 }
 
+#[tokio::test]
+async fn configured_ask_default_reports_policy() {
+    use crate::config::types::policies::ExecTier;
+    use crate::extension::PermissionAction;
+    use crate::sandbox::exec_approval::gate::ApprovalOutcome;
+
+    let requester = StdArc::new(FakeRequester::new(ApprovalOutcome::Approved));
+    let svc = ScopedToolService::new(tier_registry(), BTreeSet::new())
+        .with_exec_tier(ExecTier::Auto)
+        .with_turn_context(turn_ctx("agent-policy-default-ask"))
+        .with_tool_permissions(perms(PermissionAction::Ask, &[]))
+        .with_confirmation(StdArc::clone(&requester) as _);
+
+    // Auto also asks for this tool. That tie belongs to the configured default.
+    let rule = svc.confirmation_rule("agent_delete", &json!({})).unwrap();
+    assert_eq!(rule.id(), "policy_ask");
+    assert!(rule.reason("agent_delete").contains("`default` = ask"));
+    svc.execute("agent_delete", json!({})).await.unwrap();
+    assert_eq!(requester.rule_ids(), vec![Some("policy_ask")]);
+
+    let svc = svc.with_tool_permissions(perms(PermissionAction::Allow, &[]));
+    let rule = svc.confirmation_rule("agent_delete", &json!({})).unwrap();
+    assert_eq!(rule.id(), "tier_raised");
+}
+
 /// Every card names the rule that raised it, in the token the trail keys on.
 ///
 /// `gate_chain`'s module doc has always called `GateRule::id` "the stable token
@@ -4306,8 +4331,11 @@ async fn planning_still_lists_the_tools_it_refuses() {
 /// it keeps reporting itself, and approving a plan does not lift it.
 #[tokio::test]
 async fn an_operator_deny_survives_the_plan_and_still_reports_itself() {
+    use crate::config::types::policies::ToolPermissionsConfig;
     use crate::extension::PermissionAction;
 
+    let global = perms(PermissionAction::Allow, &[("ba*", PermissionAction::Deny)]);
+    let merged = ToolPermissionsConfig::merge(&global, &ToolPermissionsConfig::default());
     let gate = StdArc::new(crate::tools::plan_gate::PlanGate::new(
         crate::config::types::policies::ExecTier::Auto,
     ));
@@ -4316,10 +4344,7 @@ async fn an_operator_deny_survives_the_plan_and_still_reports_itself() {
     let svc = ScopedToolService::new(plan_registry(), BTreeSet::new())
         .with_exec_tier(crate::config::types::policies::ExecTier::Plan)
         .with_turn_context(ctx)
-        .with_tool_permissions(perms(
-            PermissionAction::Allow,
-            &[("bash", PermissionAction::Deny)],
-        ));
+        .with_tool_permissions(merged);
 
     let names: Vec<String> = svc.list().await.into_iter().map(|d| d.name).collect();
     assert!(
@@ -4332,8 +4357,8 @@ async fn an_operator_deny_survives_the_plan_and_still_reports_itself() {
         panic!("expected a denial")
     };
     assert!(
-        reason.contains("tool permission policy"),
-        "an operator's deny must keep naming itself, not plan mode: {reason}"
+        reason.contains("`ba*` in the merged tool permission policy"),
+        "an operator's deny must cite the surviving merged rule: {reason}"
     );
 
     gate.release();
@@ -4622,35 +4647,17 @@ fn every_production_dispatch_into_the_scoped_gate_is_scoped_by_a_call_identity()
 
 /// Every production site that parks a call on a human — awaits an
 /// `ApprovalRequester` — either stamps `ToolCallParked` first (§6.1) or is
-/// named here with the reason it cannot. Derived from the source, equality on
-/// the set of originating files: a fourth site turns this red until it is
+/// named here with the reason it cannot. A new originating file must be
 /// classified.
 ///
-/// A file that DEFINES `fn request_approval(` / `fn request_approval_for_action(`
-/// implements or forwards the requester face (`ApprovalGate`, the guardian /
-/// adapter / operator requesters) and is not an originator. One unrelated
-/// method of the same name — `scratchpad.rs::request_approval`, the plan
-/// gate, which parks through `clarification::ask` and is stamped THERE — is
-/// excluded by the same rule; stated so nobody reads that exclusion as a
-/// classification. The blind spot is the same one the dispatch census has: an
-/// originator that also defines a method of that name is invisible here.
-///
-/// "Stamped first" is measured as a stamp call within `WINDOW_LINES` lines
-/// above the await with no `fn ` header in between (same function). The two
-/// real distances are 5 lines (`dispatch.rs`, `record_parked` → the await)
-/// and 17 (`workspace/mod.rs`, the multi-line `emit_for_ambient_call` → the
-/// await); the window is those plus slack, not a hand-tuned exact. The
-/// window is textual, not structural: a stamp in a SIBLING branch of the same
-/// function — one the await's own path never executes — would satisfy it if
-/// it fell within the lines. Both real sites are straight-line code, and the
-/// stamp firing on the executed path is what the behavioural tests beside
-/// this one (and the mutation that removed each stamp) prove; this census
-/// only proves the stamp is in the function.
+/// A file defining the requester method is a forwarding or adapter site for
+/// this scan. Within originating files, require a recognized approval park
+/// immediately above the request in the same function. Runtime tests check
+/// that the stamp and matching release occur on the executed path.
 #[test]
 fn every_production_approval_park_is_stamped_or_named_exempt() {
     use crate::utils::source_scan::{code_text, production_text, rust_sources_under};
     const AWAITS: [&str; 2] = [".request_approval(", ".request_approval_for_action("];
-    const STAMPS: [&str; 2] = ["record_parked(", "emit_for_ambient_call("];
     const WINDOW_LINES: usize = 20;
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     // file -> [(1-based line of the await, stamped within the window)]
@@ -4667,8 +4674,15 @@ fn every_production_approval_park_is_stamped_or_named_exempt() {
                 continue;
             }
             let window = &lines[i.saturating_sub(WINDOW_LINES)..i];
-            let same_fn = !window.iter().any(|l| l.contains("fn "));
-            let stamped = same_fn && window.iter().any(|l| STAMPS.iter().any(|s| l.contains(s)));
+            let function = window
+                .rsplit(|line| line.contains("fn "))
+                .next()
+                .unwrap_or_default()
+                .join("\n");
+            let stamped = function.contains("self.record_parked(")
+                || (function.contains("emit_for_ambient_call(")
+                    && function.contains("ToolCallParked {")
+                    && function.contains("ParkReason::Approval"));
             sites.entry(rel.clone()).or_default().push((i + 1, stamped));
         }
     }
@@ -4716,7 +4730,8 @@ fn every_production_approval_park_is_stamped_or_named_exempt() {
 
 /// The production files that park a tool call on a human's approval — the
 /// expected value both censuses above and below compare their derivation to.
-const APPROVAL_PARK_FILES: [&str; 2] = [
+const APPROVAL_PARK_FILES: [&str; 3] = [
+    "src/sandbox/workspace/approval.rs",
     "src/sandbox/workspace/mod.rs",
     "src/tools/scoped/dispatch.rs",
 ];
@@ -4752,7 +4767,7 @@ fn every_file_that_parks_on_an_approval_also_writes_both_releases() {
         if code.contains(&format!("fn {WRITER}")) || !code.contains(WRITER) {
             continue;
         }
-        if REASONS.iter().any(|r| code.contains(r)) {
+        if code.contains("ToolCallParked {") && REASONS.iter().any(|r| code.contains(r)) {
             parks.insert(rel.clone());
         }
         let written: Vec<&str> = RELEASES
@@ -7314,8 +7329,10 @@ mod r1a {
         )
         .await
         .unwrap();
+        let text = result.value.as_str().expect("canonical tool result text");
+        let decoded: Value = serde_json::from_str(text).expect("structured output encoded as JSON");
         assert_eq!(
-            result.value,
+            decoded,
             json!({
                 "session": session,
                 "run": "worker-carrier-run",

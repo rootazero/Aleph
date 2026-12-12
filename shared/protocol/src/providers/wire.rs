@@ -38,7 +38,7 @@
 //! over-sending a compile-time impossibility rather than a test someone has to
 //! remember to write.
 
-use serde::{Deserialize, Serialize, de};
+use serde::{de, Deserialize, Serialize};
 
 use super::catalog::{DiscoveredModel, RosterModel};
 

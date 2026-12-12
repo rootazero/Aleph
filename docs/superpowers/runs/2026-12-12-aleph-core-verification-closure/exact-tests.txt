@@ -1,0 +1,363 @@
+Exact test transcripts / 逐项测试收据
+
+Baseline | FAIL | exit 101
+
+RUST_MIN_STACK=33554432 $WORKTREE/../../target/debug/deps/alephcore-694538e4dd976058 agents::subagent_spawner::fork::tests::fork_kinds_track_the_prompt_builder --exact --test-threads=1
+
+running 1 test
+test agents::subagent_spawner::fork::tests::fork_kinds_track_the_prompt_builder ... FAILED
+
+failures:
+
+---- agents::subagent_spawner::fork::tests::fork_kinds_track_the_prompt_builder stdout ----
+
+thread 'agents::subagent_spawner::fork::tests::fork_kinds_track_the_prompt_builder' (92562018) panicked at src/agents/subagent_spawner/fork/tests.rs:159:5:
+assertion `left == right` failed: the event kinds `prompt.rs` renders and the kinds a fork carries have diverged. Left = mentioned by the prompt builder, right = carried by a fork. A kind on the left only is silently dropped from every forked child; a kind on the right only is dead weight copied for nothing.
+  left: ["AssistantMessage", "RunFinished", "SystemMessage", "ToolError", "ToolExecutionTracked", "ToolResult", "UserMessage"]
+ right: ["AssistantMessage", "RunFinished", "SystemMessage", "ToolCallRequested", "ToolError", "ToolResult", "UserMessage"]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    agents::subagent_spawner::fork::tests::fork_kinds_track_the_prompt_builder
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 21750 filtered out; finished in 0.13s
+
+Product candidate | PASS | exit 0
+
+RUST_MIN_STACK=33554432 $REPO/target/debug/deps/alephcore-694538e4dd976058 agents::subagent_spawner::fork::tests::fork_kinds_track_the_prompt_builder --exact --test-threads=1
+
+running 1 test
+test agents::subagent_spawner::fork::tests::fork_kinds_track_the_prompt_builder ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 21751 filtered out; finished in 0.01s
+
+Test follow-up | PASS | exit 0
+
+RUST_MIN_STACK=33554432 $REPO/target/debug/deps/alephcore-694538e4dd976058 agents::subagent_spawner::fork::tests::fork_kinds_track_the_prompt_builder --exact --test-threads=1
+
+running 1 test
+test agents::subagent_spawner::fork::tests::fork_kinds_track_the_prompt_builder ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 21751 filtered out; finished in 0.01s
+
+Baseline | FAIL | exit 101
+
+RUST_MIN_STACK=33554432 $WORKTREE/../../target/debug/deps/alephcore-694538e4dd976058 capability::census::tests::every_installed_global_is_a_capability_slot --exact --test-threads=1
+
+running 1 test
+test capability::census::tests::every_installed_global_is_a_capability_slot ... FAILED
+
+failures:
+
+---- capability::census::tests::every_installed_global_is_a_capability_slot stdout ----
+
+thread 'capability::census::tests::every_installed_global_is_a_capability_slot' (92562033) panicked at src/capability/census.rs:941:9:
+these are written at runtime but are not CapabilitySlots, so nothing can tell 'never installed' from 'installed with this value':
+  src/skill/provider/mod.rs::INSTALLED (OnceLock)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    capability::census::tests::every_installed_global_is_a_capability_slot
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 21750 filtered out; finished in 5.23s
+
+Product candidate | PASS | exit 0
+
+RUST_MIN_STACK=33554432 $REPO/target/debug/deps/alephcore-694538e4dd976058 capability::census::tests::every_installed_global_is_a_capability_slot --exact --test-threads=1
+
+running 1 test
+test capability::census::tests::every_installed_global_is_a_capability_slot ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 21751 filtered out; finished in 5.46s
+
+Test follow-up | PASS | exit 0
+
+RUST_MIN_STACK=33554432 $REPO/target/debug/deps/alephcore-694538e4dd976058 capability::census::tests::every_installed_global_is_a_capability_slot --exact --test-threads=1
+
+running 1 test
+test capability::census::tests::every_installed_global_is_a_capability_slot ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 21751 filtered out; finished in 7.05s
+
+Baseline | FAIL | exit 101
+
+RUST_MIN_STACK=33554432 $WORKTREE/../../target/debug/deps/alephcore-694538e4dd976058 capability::special_tests::mounted_facade_admits_and_invokes_only_current_special_capture --exact --test-threads=1
+
+running 1 test
+test capability::special_tests::mounted_facade_admits_and_invokes_only_current_special_capture ... FAILED
+
+failures:
+
+---- capability::special_tests::mounted_facade_admits_and_invokes_only_current_special_capture stdout ----
+
+thread 'capability::special_tests::mounted_facade_admits_and_invokes_only_current_special_capture' (92562275) panicked at src/capability/special_tests.rs:305:5:
+actual registered List remains callable: Err(Execution { name: "terminal_capability", cause: "<<<EXTERNAL_UNTRUSTED_CONTENT id=\"19cd40df9d9847f8\" source=\"tool_error tool=\"terminal_capability\"\">\nspecial capability handler failed: capability handler execution failed: terminal execution journal failed\n<<<END_EXTERNAL_UNTRUSTED_CONTENT id=\"19cd40df9d9847f8\">" })
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    capability::special_tests::mounted_facade_admits_and_invokes_only_current_special_capture
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 21750 filtered out; finished in 0.37s
+
+Product candidate | PASS | exit 0
+
+RUST_MIN_STACK=33554432 $REPO/target/debug/deps/alephcore-694538e4dd976058 capability::special_tests::mounted_facade_admits_and_invokes_only_current_special_capture --exact --test-threads=1
+
+running 1 test
+test capability::special_tests::mounted_facade_admits_and_invokes_only_current_special_capture ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 21751 filtered out; finished in 0.12s
+
+Test follow-up | PASS | exit 0
+
+RUST_MIN_STACK=33554432 $REPO/target/debug/deps/alephcore-694538e4dd976058 capability::special_tests::mounted_facade_admits_and_invokes_only_current_special_capture --exact --test-threads=1
+
+running 1 test
+test capability::special_tests::mounted_facade_admits_and_invokes_only_current_special_capture ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 21751 filtered out; finished in 0.18s
+
+Baseline | FAIL | exit 101
+
+RUST_MIN_STACK=33554432 $WORKTREE/../../target/debug/deps/alephcore-694538e4dd976058 gateway::mcp_face::config::tests::the_default_exposure_is_exactly_the_pinned_list --exact --test-threads=1
+
+running 1 test
+test gateway::mcp_face::config::tests::the_default_exposure_is_exactly_the_pinned_list ... FAILED
+
+failures:
+
+---- gateway::mcp_face::config::tests::the_default_exposure_is_exactly_the_pinned_list stdout ----
+
+thread 'gateway::mcp_face::config::tests::the_default_exposure_is_exactly_the_pinned_list' (92562284) panicked at src/gateway/mcp_face/config.rs:169:9:
+assertion `left == right` failed: default_expose() drifted from the pinned list
+  left: ["code_worker_status", "agent_info", "agent_list", "list_models", "read_config_guide", "search", "web_fetch", "ctx_search", "document_extract", "file_read", "grep", "find", "memory_search", "memory_browse", "memory_explore", "memory_timeline", "memory_trace", "recall_context", "recall_events", "governance_metrics", "session_list", "session_read", "session_search", "task_list", "task_read_artifact", "team_status", "team_digest", "team_usage", "heartbeat_list", "skill_list", "skill_read", "skill_status", "note_orient", "note_graph_query", "hub_catalog_search", "hub_resolve_spec", "hub_fetch_docs"]
+ right: ["agent_info", "agent_list", "list_models", "read_config_guide", "search", "web_fetch", "ctx_search", "document_extract", "file_read", "grep", "find", "memory_search", "memory_browse", "memory_explore", "memory_timeline", "memory_trace", "recall_context", "recall_events", "governance_metrics", "session_list", "session_read", "session_search", "task_list", "task_read_artifact", "team_status", "team_digest", "team_usage", "heartbeat_list", "skill_list", "skill_read", "skill_status", "note_orient", "note_graph_query", "hub_catalog_search", "hub_resolve_spec", "hub_fetch_docs"]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    gateway::mcp_face::config::tests::the_default_exposure_is_exactly_the_pinned_list
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 21750 filtered out; finished in 0.06s
+
+Product candidate | PASS | exit 0
+
+RUST_MIN_STACK=33554432 $REPO/target/debug/deps/alephcore-694538e4dd976058 gateway::mcp_face::config::tests::the_default_exposure_is_exactly_the_pinned_list --exact --test-threads=1
+
+running 1 test
+test gateway::mcp_face::config::tests::the_default_exposure_is_exactly_the_pinned_list ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 21751 filtered out; finished in 0.00s
+
+Test follow-up | PASS | exit 0
+
+RUST_MIN_STACK=33554432 $REPO/target/debug/deps/alephcore-694538e4dd976058 gateway::mcp_face::config::tests::the_default_exposure_is_exactly_the_pinned_list --exact --test-threads=1
+
+running 1 test
+test gateway::mcp_face::config::tests::the_default_exposure_is_exactly_the_pinned_list ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 21751 filtered out; finished in 0.00s
+
+Baseline | FAIL | exit 101
+
+RUST_MIN_STACK=33554432 $WORKTREE/../../target/debug/deps/alephcore-694538e4dd976058 harness::tests::task10_wiring::per_tool_budget_overrun_recovers_as_tool_error_not_run_abort --exact --test-threads=1
+
+running 1 test
+test harness::tests::task10_wiring::per_tool_budget_overrun_recovers_as_tool_error_not_run_abort ... FAILED
+
+failures:
+
+---- harness::tests::task10_wiring::per_tool_budget_overrun_recovers_as_tool_error_not_run_abort stdout ----
+
+thread 'harness::tests::task10_wiring::per_tool_budget_overrun_recovers_as_tool_error_not_run_abort' (92562288) panicked at src/harness/tests/task10_wiring/mod.rs:1058:5:
+a budget overrun must NOT abort the run; got: Err(Session(Other("this SessionService cannot commit tool execution conditionally")))
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    harness::tests::task10_wiring::per_tool_budget_overrun_recovers_as_tool_error_not_run_abort
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 21750 filtered out; finished in 0.24s
+
+Product candidate | PASS | exit 0
+
+RUST_MIN_STACK=33554432 $REPO/target/debug/deps/alephcore-694538e4dd976058 harness::tests::task10_wiring::per_tool_budget_overrun_recovers_as_tool_error_not_run_abort --exact --test-threads=1
+
+running 1 test
+test harness::tests::task10_wiring::per_tool_budget_overrun_recovers_as_tool_error_not_run_abort ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 21751 filtered out; finished in 0.01s
+
+Test follow-up | PASS | exit 0
+
+RUST_MIN_STACK=33554432 $REPO/target/debug/deps/alephcore-694538e4dd976058 harness::tests::task10_wiring::per_tool_budget_overrun_recovers_as_tool_error_not_run_abort --exact --test-threads=1
+
+running 1 test
+test harness::tests::task10_wiring::per_tool_budget_overrun_recovers_as_tool_error_not_run_abort ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 21751 filtered out; finished in 0.02s
+
+Baseline | FAIL | exit 101
+
+RUST_MIN_STACK=33554432 $WORKTREE/../../target/debug/deps/alephcore-694538e4dd976058 mcp::manager::handle::test_support::persisted_replacement_failure_keeps_old_definition --exact --test-threads=1
+
+running 1 test
+test mcp::manager::handle::test_support::persisted_replacement_failure_keeps_old_definition ... FAILED
+
+failures:
+
+---- mcp::manager::handle::test_support::persisted_replacement_failure_keeps_old_definition stdout ----
+
+thread 'mcp::manager::handle::test_support::persisted_replacement_failure_keeps_old_definition' (92562291) panicked at src/mcp/manager/test_support.rs:265:65:
+called `Option::unwrap()` on a `None` value
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    mcp::manager::handle::test_support::persisted_replacement_failure_keeps_old_definition
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 21750 filtered out; finished in 0.25s
+
+Product candidate | PASS | exit 0
+
+RUST_MIN_STACK=33554432 $REPO/target/debug/deps/alephcore-694538e4dd976058 mcp::manager::handle::test_support::persisted_replacement_failure_keeps_old_definition --exact --test-threads=1
+
+running 1 test
+test mcp::manager::handle::test_support::persisted_replacement_failure_keeps_old_definition ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 21751 filtered out; finished in 0.01s
+
+Test follow-up | PASS | exit 0
+
+RUST_MIN_STACK=33554432 $REPO/target/debug/deps/alephcore-694538e4dd976058 mcp::manager::handle::test_support::persisted_replacement_failure_keeps_old_definition --exact --test-threads=1
+
+running 1 test
+test mcp::manager::handle::test_support::persisted_replacement_failure_keeps_old_definition ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 21751 filtered out; finished in 0.02s
+
+Baseline | FAIL | exit 101
+
+RUST_MIN_STACK=33554432 $WORKTREE/../../target/debug/deps/alephcore-694538e4dd976058 tools::scoped::tests::every_file_that_parks_on_an_approval_also_writes_both_releases --exact --test-threads=1
+
+running 1 test
+test tools::scoped::tests::every_file_that_parks_on_an_approval_also_writes_both_releases ... FAILED
+
+failures:
+
+---- tools::scoped::tests::every_file_that_parks_on_an_approval_also_writes_both_releases stdout ----
+
+thread 'tools::scoped::tests::every_file_that_parks_on_an_approval_also_writes_both_releases' (92562295) panicked at src/tools/scoped/tests.rs:4767:5:
+assertion `left == right` failed: self-protection: the park set is the requester census's, or the scan is reading the wrong thing: {"src/sandbox/workspace/approval.rs", "src/sandbox/workspace/mod.rs", "src/tools/scoped/dispatch.rs"}
+  left: ["src/sandbox/workspace/approval.rs", "src/sandbox/workspace/mod.rs", "src/tools/scoped/dispatch.rs"]
+ right: ["src/sandbox/workspace/mod.rs", "src/tools/scoped/dispatch.rs"]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    tools::scoped::tests::every_file_that_parks_on_an_approval_also_writes_both_releases
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 21750 filtered out; finished in 4.22s
+
+Product candidate | PASS | exit 0
+
+RUST_MIN_STACK=33554432 $REPO/target/debug/deps/alephcore-694538e4dd976058 tools::scoped::tests::every_file_that_parks_on_an_approval_also_writes_both_releases --exact --test-threads=1
+
+running 1 test
+test tools::scoped::tests::every_file_that_parks_on_an_approval_also_writes_both_releases ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 21751 filtered out; finished in 4.20s
+
+Test follow-up | PASS | exit 0
+
+RUST_MIN_STACK=33554432 $REPO/target/debug/deps/alephcore-694538e4dd976058 tools::scoped::tests::every_file_that_parks_on_an_approval_also_writes_both_releases --exact --test-threads=1
+
+running 1 test
+test tools::scoped::tests::every_file_that_parks_on_an_approval_also_writes_both_releases ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 21751 filtered out; finished in 6.17s
+
+Baseline | FAIL | exit 101
+
+RUST_MIN_STACK=33554432 $WORKTREE/../../target/debug/deps/alephcore-694538e4dd976058 tools::scoped::tests::every_production_approval_park_is_stamped_or_named_exempt --exact --test-threads=1
+
+running 1 test
+test tools::scoped::tests::every_production_approval_park_is_stamped_or_named_exempt ... FAILED
+
+failures:
+
+---- tools::scoped::tests::every_production_approval_park_is_stamped_or_named_exempt stdout ----
+
+thread 'tools::scoped::tests::every_production_approval_park_is_stamped_or_named_exempt' (92562445) panicked at src/tools/scoped/tests.rs:4687:5:
+assertion `left == right` failed: a new site that parks a call on a human must stamp `ToolCallParked` first, or be named exempt here with its reason: {"src/sandbox/workspace/approval.rs": [(45, true)], "src/sandbox/workspace/mod.rs": [(771, true)], "src/tools/scoped/dispatch.rs": [(2519, true)]}
+  left: ["src/sandbox/workspace/approval.rs", "src/sandbox/workspace/mod.rs", "src/tools/scoped/dispatch.rs"]
+ right: ["src/sandbox/workspace/mod.rs", "src/tools/scoped/dispatch.rs"]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    tools::scoped::tests::every_production_approval_park_is_stamped_or_named_exempt
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 21750 filtered out; finished in 4.31s
+
+Product candidate | PASS | exit 0
+
+RUST_MIN_STACK=33554432 $REPO/target/debug/deps/alephcore-694538e4dd976058 tools::scoped::tests::every_production_approval_park_is_stamped_or_named_exempt --exact --test-threads=1
+
+running 1 test
+test tools::scoped::tests::every_production_approval_park_is_stamped_or_named_exempt ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 21751 filtered out; finished in 4.32s
+
+Test follow-up | PASS | exit 0
+
+RUST_MIN_STACK=33554432 $REPO/target/debug/deps/alephcore-694538e4dd976058 tools::scoped::tests::every_production_approval_park_is_stamped_or_named_exempt --exact --test-threads=1
+
+running 1 test
+test tools::scoped::tests::every_production_approval_park_is_stamped_or_named_exempt ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 21751 filtered out; finished in 6.08s
+
+Baseline | FAIL | exit 101
+
+RUST_MIN_STACK=33554432 $WORKTREE/../../target/debug/deps/alephcore-694538e4dd976058 tools::scoped::tests::r1a::canonical_code_worker_keeps_the_turn_and_workspace_after_admission --exact --test-threads=1
+
+running 1 test
+test tools::scoped::tests::r1a::canonical_code_worker_keeps_the_turn_and_workspace_after_admission ... FAILED
+
+failures:
+
+---- tools::scoped::tests::r1a::canonical_code_worker_keeps_the_turn_and_workspace_after_admission stdout ----
+
+thread 'tools::scoped::tests::r1a::canonical_code_worker_keeps_the_turn_and_workspace_after_admission' (92562481) panicked at src/tools/scoped/tests.rs:7317:9:
+assertion `left == right` failed
+  left: String("{\"checkout\":\"/var/folders/qt/d007hr751cl59b3_8sptd8fr0000gp/T/.tmp9yfOhq\",\"code_scope\":true,\"project\":\"/var/folders/qt/d007hr751cl59b3_8sptd8fr0000gp/T/.tmpjrSxSI\",\"run\":\"worker-carrier-run\",\"session\":\"agent:code-worker-carrier:main\"}")
+ right: Object {"checkout": String("/var/folders/qt/d007hr751cl59b3_8sptd8fr0000gp/T/.tmp9yfOhq"), "code_scope": Bool(true), "project": String("/var/folders/qt/d007hr751cl59b3_8sptd8fr0000gp/T/.tmpjrSxSI"), "run": String("worker-carrier-run"), "session": String("agent:code-worker-carrier:main")}
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    tools::scoped::tests::r1a::canonical_code_worker_keeps_the_turn_and_workspace_after_admission
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 21750 filtered out; finished in 0.23s
+
+Product candidate | PASS | exit 0
+
+RUST_MIN_STACK=33554432 $REPO/target/debug/deps/alephcore-694538e4dd976058 tools::scoped::tests::r1a::canonical_code_worker_keeps_the_turn_and_workspace_after_admission --exact --test-threads=1
+
+running 1 test
+test tools::scoped::tests::r1a::canonical_code_worker_keeps_the_turn_and_workspace_after_admission ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 21751 filtered out; finished in 0.00s
+
+Test follow-up | PASS | exit 0
+
+RUST_MIN_STACK=33554432 $REPO/target/debug/deps/alephcore-694538e4dd976058 tools::scoped::tests::r1a::canonical_code_worker_keeps_the_turn_and_workspace_after_admission --exact --test-threads=1
+
+running 1 test
+test tools::scoped::tests::r1a::canonical_code_worker_keeps_the_turn_and_workspace_after_admission ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 21751 filtered out; finished in 0.00s
