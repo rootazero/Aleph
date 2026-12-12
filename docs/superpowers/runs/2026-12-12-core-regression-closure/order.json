@@ -1,0 +1,272 @@
+{
+  "baseline": {
+    "probe-0": {
+      "names": [
+        "builtin_tools::strategy_manage::tests::revise_writes_loop_key_when_only_loop_strategy_exists"
+      ],
+      "passed": 1,
+      "failed": []
+    },
+    "probe-1": {
+      "names": [
+        "builtin_tools::decompress::tests::restore_capability_preserves_cursor_and_uses_only_the_injected_session",
+        "builtin_tools::strategy_manage::tests::revise_writes_loop_key_when_only_loop_strategy_exists"
+      ],
+      "passed": 1,
+      "failed": [
+        "builtin_tools::strategy_manage::tests::revise_writes_loop_key_when_only_loop_strategy_exists"
+      ]
+    },
+    "probe-2": {
+      "names": [
+        "memory::dreaming::lifecycle_tests::dream_manual_and_tick_share_admission",
+        "skill::preprocess::tests::published_skill_shell_uses_each_exact_owners_data_directory",
+        "tools::scoped::skill_inline_tests::a_plugin_skill_dir_is_data_to_its_inline_commands_and_they_wait_for_consent",
+        "tools::scoped::skill_inline_tests::a_skill_script_named_relative_to_its_dir_is_bound_to_its_content",
+        "tools::scoped::skill_inline_tests::a_skill_script_named_through_another_variable_is_never_filed_or_run",
+        "utils::paths::tests::get_all_skills_dirs_drops_plugin_dirs_invisible_to_the_project",
+        "utils::paths::tests::test_get_all_skills_dirs_appends_plugin_skills_last"
+      ],
+      "passed": 6,
+      "failed": [
+        "memory::dreaming::lifecycle_tests::dream_manual_and_tick_share_admission"
+      ]
+    },
+    "probe-3": {
+      "names": [
+        "gateway::handlers::plugins::handlers::tests::test_handle_call_tool_with_manager_plugin_not_found",
+        "memory::dreaming::lifecycle_tests::dream_manual_and_tick_share_admission",
+        "skill::preprocess::tests::published_skill_shell_uses_each_exact_owners_data_directory",
+        "tools::scoped::skill_inline_tests::a_plugin_skill_dir_is_data_to_its_inline_commands_and_they_wait_for_consent",
+        "tools::scoped::skill_inline_tests::a_skill_script_named_relative_to_its_dir_is_bound_to_its_content",
+        "tools::scoped::skill_inline_tests::a_skill_script_named_through_another_variable_is_never_filed_or_run",
+        "utils::paths::tests::get_all_skills_dirs_drops_plugin_dirs_invisible_to_the_project",
+        "utils::paths::tests::test_get_all_skills_dirs_appends_plugin_skills_last"
+      ],
+      "passed": 1,
+      "failed": [
+        "memory::dreaming::lifecycle_tests::dream_manual_and_tick_share_admission",
+        "skill::preprocess::tests::published_skill_shell_uses_each_exact_owners_data_directory",
+        "tools::scoped::skill_inline_tests::a_plugin_skill_dir_is_data_to_its_inline_commands_and_they_wait_for_consent",
+        "tools::scoped::skill_inline_tests::a_skill_script_named_relative_to_its_dir_is_bound_to_its_content",
+        "tools::scoped::skill_inline_tests::a_skill_script_named_through_another_variable_is_never_filed_or_run",
+        "utils::paths::tests::get_all_skills_dirs_drops_plugin_dirs_invisible_to_the_project",
+        "utils::paths::tests::test_get_all_skills_dirs_appends_plugin_skills_last"
+      ]
+    },
+    "probe-4": {
+      "names": [
+        "builtin_tools::strategy_manage::tests::revise_writes_loop_key_when_only_loop_strategy_exists"
+      ],
+      "passed": 1,
+      "failed": []
+    },
+    "probe-5": {
+      "names": [
+        "builtin_tools::decompress::tests::restore_capability_preserves_cursor_and_uses_only_the_injected_session",
+        "builtin_tools::strategy_manage::tests::revise_writes_loop_key_when_only_loop_strategy_exists"
+      ],
+      "passed": 1,
+      "failed": [
+        "builtin_tools::strategy_manage::tests::revise_writes_loop_key_when_only_loop_strategy_exists"
+      ]
+    },
+    "probe-6": {
+      "names": [
+        "memory::dreaming::lifecycle_tests::dream_manual_and_tick_share_admission",
+        "skill::preprocess::tests::published_skill_shell_uses_each_exact_owners_data_directory",
+        "tools::scoped::skill_inline_tests::a_plugin_skill_dir_is_data_to_its_inline_commands_and_they_wait_for_consent",
+        "tools::scoped::skill_inline_tests::a_skill_script_named_relative_to_its_dir_is_bound_to_its_content",
+        "tools::scoped::skill_inline_tests::a_skill_script_named_through_another_variable_is_never_filed_or_run",
+        "utils::paths::tests::get_all_skills_dirs_drops_plugin_dirs_invisible_to_the_project",
+        "utils::paths::tests::test_get_all_skills_dirs_appends_plugin_skills_last"
+      ],
+      "passed": 6,
+      "failed": [
+        "memory::dreaming::lifecycle_tests::dream_manual_and_tick_share_admission"
+      ]
+    },
+    "probe-7": {
+      "names": [
+        "gateway::handlers::plugins::handlers::tests::test_handle_call_tool_with_manager_plugin_not_found",
+        "memory::dreaming::lifecycle_tests::dream_manual_and_tick_share_admission",
+        "skill::preprocess::tests::published_skill_shell_uses_each_exact_owners_data_directory",
+        "tools::scoped::skill_inline_tests::a_plugin_skill_dir_is_data_to_its_inline_commands_and_they_wait_for_consent",
+        "tools::scoped::skill_inline_tests::a_skill_script_named_relative_to_its_dir_is_bound_to_its_content",
+        "tools::scoped::skill_inline_tests::a_skill_script_named_through_another_variable_is_never_filed_or_run",
+        "utils::paths::tests::get_all_skills_dirs_drops_plugin_dirs_invisible_to_the_project",
+        "utils::paths::tests::test_get_all_skills_dirs_appends_plugin_skills_last"
+      ],
+      "passed": 1,
+      "failed": [
+        "memory::dreaming::lifecycle_tests::dream_manual_and_tick_share_admission",
+        "skill::preprocess::tests::published_skill_shell_uses_each_exact_owners_data_directory",
+        "tools::scoped::skill_inline_tests::a_plugin_skill_dir_is_data_to_its_inline_commands_and_they_wait_for_consent",
+        "tools::scoped::skill_inline_tests::a_skill_script_named_relative_to_its_dir_is_bound_to_its_content",
+        "tools::scoped::skill_inline_tests::a_skill_script_named_through_another_variable_is_never_filed_or_run",
+        "utils::paths::tests::get_all_skills_dirs_drops_plugin_dirs_invisible_to_the_project",
+        "utils::paths::tests::test_get_all_skills_dirs_appends_plugin_skills_last"
+      ]
+    },
+    "spend-0": {
+      "names": [
+        "config::patcher::tests::browser_policy_patch_preflights_a_replacement_and_applies_passively",
+        "gateway::handlers::config::terminal_tests::terminal_idle_timeout_patches_leave_pending_revision_for_an_intent_retry"
+      ],
+      "passed": 2,
+      "failed": []
+    },
+    "spend-1": {
+      "names": [
+        "config::live_apply::tests::policies_spend_arm_fires_from_the_coarse_top_level_name",
+        "config::patcher::tests::browser_policy_patch_preflights_a_replacement_and_applies_passively",
+        "gateway::handlers::config::terminal_tests::terminal_idle_timeout_patches_leave_pending_revision_for_an_intent_retry"
+      ],
+      "passed": 1,
+      "failed": [
+        "config::patcher::tests::browser_policy_patch_preflights_a_replacement_and_applies_passively",
+        "gateway::handlers::config::terminal_tests::terminal_idle_timeout_patches_leave_pending_revision_for_an_intent_retry"
+      ]
+    },
+    "spend-2": {
+      "names": [
+        "config::patcher::tests::browser_policy_patch_preflights_a_replacement_and_applies_passively",
+        "gateway::handlers::config::terminal_tests::terminal_idle_timeout_patches_leave_pending_revision_for_an_intent_retry"
+      ],
+      "passed": 2,
+      "failed": []
+    },
+    "spend-3": {
+      "names": [
+        "config::live_apply::tests::policies_spend_arm_fires_from_the_coarse_top_level_name",
+        "config::patcher::tests::browser_policy_patch_preflights_a_replacement_and_applies_passively",
+        "gateway::handlers::config::terminal_tests::terminal_idle_timeout_patches_leave_pending_revision_for_an_intent_retry"
+      ],
+      "passed": 1,
+      "failed": [
+        "config::patcher::tests::browser_policy_patch_preflights_a_replacement_and_applies_passively",
+        "gateway::handlers::config::terminal_tests::terminal_idle_timeout_patches_leave_pending_revision_for_an_intent_retry"
+      ]
+    }
+  },
+  "candidate": {
+    "probe-0": {
+      "names": [
+        "builtin_tools::strategy_manage::tests::revise_writes_loop_key_when_only_loop_strategy_exists"
+      ],
+      "passed": 1,
+      "failed": []
+    },
+    "probe-1": {
+      "names": [
+        "builtin_tools::decompress::tests::restore_capability_preserves_cursor_and_uses_only_the_injected_session",
+        "builtin_tools::strategy_manage::tests::revise_writes_loop_key_when_only_loop_strategy_exists"
+      ],
+      "passed": 2,
+      "failed": []
+    },
+    "probe-2": {
+      "names": [
+        "memory::dreaming::lifecycle_tests::dream_manual_and_tick_share_admission",
+        "skill::preprocess::tests::published_skill_shell_uses_each_exact_owners_data_directory",
+        "tools::scoped::skill_inline_tests::a_plugin_skill_dir_is_data_to_its_inline_commands_and_they_wait_for_consent",
+        "tools::scoped::skill_inline_tests::a_skill_script_named_relative_to_its_dir_is_bound_to_its_content",
+        "tools::scoped::skill_inline_tests::a_skill_script_named_through_another_variable_is_never_filed_or_run",
+        "utils::paths::tests::get_all_skills_dirs_drops_plugin_dirs_invisible_to_the_project",
+        "utils::paths::tests::test_get_all_skills_dirs_appends_plugin_skills_last"
+      ],
+      "passed": 7,
+      "failed": []
+    },
+    "probe-3": {
+      "names": [
+        "gateway::handlers::plugins::handlers::tests::test_handle_call_tool_with_manager_plugin_not_found",
+        "memory::dreaming::lifecycle_tests::dream_manual_and_tick_share_admission",
+        "skill::preprocess::tests::published_skill_shell_uses_each_exact_owners_data_directory",
+        "tools::scoped::skill_inline_tests::a_plugin_skill_dir_is_data_to_its_inline_commands_and_they_wait_for_consent",
+        "tools::scoped::skill_inline_tests::a_skill_script_named_relative_to_its_dir_is_bound_to_its_content",
+        "tools::scoped::skill_inline_tests::a_skill_script_named_through_another_variable_is_never_filed_or_run",
+        "utils::paths::tests::get_all_skills_dirs_drops_plugin_dirs_invisible_to_the_project",
+        "utils::paths::tests::test_get_all_skills_dirs_appends_plugin_skills_last"
+      ],
+      "passed": 8,
+      "failed": []
+    },
+    "probe-4": {
+      "names": [
+        "builtin_tools::strategy_manage::tests::revise_writes_loop_key_when_only_loop_strategy_exists"
+      ],
+      "passed": 1,
+      "failed": []
+    },
+    "probe-5": {
+      "names": [
+        "builtin_tools::decompress::tests::restore_capability_preserves_cursor_and_uses_only_the_injected_session",
+        "builtin_tools::strategy_manage::tests::revise_writes_loop_key_when_only_loop_strategy_exists"
+      ],
+      "passed": 2,
+      "failed": []
+    },
+    "probe-6": {
+      "names": [
+        "memory::dreaming::lifecycle_tests::dream_manual_and_tick_share_admission",
+        "skill::preprocess::tests::published_skill_shell_uses_each_exact_owners_data_directory",
+        "tools::scoped::skill_inline_tests::a_plugin_skill_dir_is_data_to_its_inline_commands_and_they_wait_for_consent",
+        "tools::scoped::skill_inline_tests::a_skill_script_named_relative_to_its_dir_is_bound_to_its_content",
+        "tools::scoped::skill_inline_tests::a_skill_script_named_through_another_variable_is_never_filed_or_run",
+        "utils::paths::tests::get_all_skills_dirs_drops_plugin_dirs_invisible_to_the_project",
+        "utils::paths::tests::test_get_all_skills_dirs_appends_plugin_skills_last"
+      ],
+      "passed": 7,
+      "failed": []
+    },
+    "probe-7": {
+      "names": [
+        "gateway::handlers::plugins::handlers::tests::test_handle_call_tool_with_manager_plugin_not_found",
+        "memory::dreaming::lifecycle_tests::dream_manual_and_tick_share_admission",
+        "skill::preprocess::tests::published_skill_shell_uses_each_exact_owners_data_directory",
+        "tools::scoped::skill_inline_tests::a_plugin_skill_dir_is_data_to_its_inline_commands_and_they_wait_for_consent",
+        "tools::scoped::skill_inline_tests::a_skill_script_named_relative_to_its_dir_is_bound_to_its_content",
+        "tools::scoped::skill_inline_tests::a_skill_script_named_through_another_variable_is_never_filed_or_run",
+        "utils::paths::tests::get_all_skills_dirs_drops_plugin_dirs_invisible_to_the_project",
+        "utils::paths::tests::test_get_all_skills_dirs_appends_plugin_skills_last"
+      ],
+      "passed": 8,
+      "failed": []
+    },
+    "spend-0": {
+      "names": [
+        "config::patcher::tests::browser_policy_patch_preflights_a_replacement_and_applies_passively",
+        "gateway::handlers::config::terminal_tests::terminal_idle_timeout_patches_leave_pending_revision_for_an_intent_retry"
+      ],
+      "passed": 2,
+      "failed": []
+    },
+    "spend-1": {
+      "names": [
+        "config::live_apply::tests::policies_spend_arm_fires_from_the_coarse_top_level_name",
+        "config::patcher::tests::browser_policy_patch_preflights_a_replacement_and_applies_passively",
+        "gateway::handlers::config::terminal_tests::terminal_idle_timeout_patches_leave_pending_revision_for_an_intent_retry"
+      ],
+      "passed": 3,
+      "failed": []
+    },
+    "spend-2": {
+      "names": [
+        "config::patcher::tests::browser_policy_patch_preflights_a_replacement_and_applies_passively",
+        "gateway::handlers::config::terminal_tests::terminal_idle_timeout_patches_leave_pending_revision_for_an_intent_retry"
+      ],
+      "passed": 2,
+      "failed": []
+    },
+    "spend-3": {
+      "names": [
+        "config::live_apply::tests::policies_spend_arm_fires_from_the_coarse_top_level_name",
+        "config::patcher::tests::browser_policy_patch_preflights_a_replacement_and_applies_passively",
+        "gateway::handlers::config::terminal_tests::terminal_idle_timeout_patches_leave_pending_revision_for_an_intent_retry"
+      ],
+      "passed": 3,
+      "failed": []
+    }
+  }
+}
