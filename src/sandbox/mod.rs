@@ -14,6 +14,8 @@ use async_trait::async_trait;
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod atomic_pipe;
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+pub(crate) use atomic_pipe::tests::assert_revocation_blocks_pipe;
 pub mod automation_log;
 pub mod capabilities;
 pub mod command;

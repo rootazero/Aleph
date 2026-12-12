@@ -74,12 +74,14 @@ impl AtomicPipe {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use std::io::Read;
     use std::os::fd::OwnedFd;
-    #[test]
-    fn bash_interaction_only_the_live_guard_can_write_or_close() {
+    pub(crate) async fn assert_revocation_blocks_pipe(
+        origin: &crate::gateway::server::connection::dispatch::PairedShellOrigin,
+        revoke: impl std::future::Future<Output = ()>,
+    ) {
         let (mut reader, writer) = io::pipe().unwrap();
         let file = File::from(OwnedFd::from(writer));
         for fd in [reader.as_raw_fd(), file.as_raw_fd()] {
@@ -91,13 +93,16 @@ mod tests {
         }
         let mut pipe = AtomicPipe::new(file).unwrap();
         let mut buf = [0; 64];
-        let live = std::sync::atomic::AtomicBool::new(false);
         let mut attempt = |bytes| {
-            if !live.load(std::sync::atomic::Ordering::Acquire) {
-                return Err(Denied::Stale);
-            }
+            let _account = origin.try_effect_guard()?;
             pipe.apply(bytes)
         };
+        assert_eq!(
+            attempt(Some(b"line\n".as_slice())),
+            Ok(Delivery::Written(5))
+        );
+        assert_eq!(reader.read(&mut buf).unwrap(), 5);
+        revoke.await;
         for bytes in [Some(b"line\n".as_slice()), None] {
             assert_eq!(attempt(bytes), Err(Denied::Stale));
             assert_eq!(
@@ -105,12 +110,10 @@ mod tests {
                 io::ErrorKind::WouldBlock
             );
         }
-        live.store(true, std::sync::atomic::Ordering::Release);
-        assert_eq!(attempt(Some(b"line\n")), Ok(Delivery::Written(5)));
-        assert_eq!(reader.read(&mut buf).unwrap(), 5);
-        assert_eq!(attempt(None), Ok(Delivery::Closed));
+        // Only explicit fixture cleanup can produce EOF after revocation.
+        assert_eq!(pipe.apply(None), Ok(Delivery::Closed));
         assert_eq!(reader.read(&mut buf).unwrap(), 0);
-        assert_eq!(attempt(None), Ok(Delivery::AlreadyClosed));
-        assert_eq!(attempt(Some(b"line\n")), Err(Denied::NotWritable));
+        assert_eq!(pipe.apply(None), Ok(Delivery::AlreadyClosed));
+        assert_eq!(pipe.apply(Some(b"line\n")), Err(Denied::NotWritable));
     }
 }
