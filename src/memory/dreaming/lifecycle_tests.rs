@@ -11,6 +11,7 @@ use std::time::Duration;
 
 #[tokio::test]
 async fn dream_manual_and_tick_share_admission() {
+    let _home = crate::utils::paths::IsolatedDiscoveryHome::new();
     for scheduled in [false, true] {
         let directory = tempfile::tempdir().unwrap();
         let runtime = MemoryRuntime::new(
