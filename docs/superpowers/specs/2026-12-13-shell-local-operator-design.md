@@ -26,6 +26,13 @@ This amendment changes the trust-source restriction in the [original design](202
 - 在现有 `ShellAuthCapability` 上投影经绑定的目标。全局、Agent、Channel 三层策略和 Shell 硬拒绝先行，继续要求逐次批准和系统原生同意。授权消费与结果发布分别在活体权限、绑定代次及操作员会话保护下提交。关联数据不足时保持不可用，禁止推定默认操作员。 / Project eligible targets through `ShellAuthCapability`. Global, Agent, Channel and Shell hard denials precede any prompt. Each effect still requires separate approval and native consent. Recheck live authority, binding generation and operator session at release and publication. Never infer an operator.
 - 密码、私钥、令牌和设备码只在可信本机交互，屏幕采集和自动化保持隔离。沿用原设计对签名安装事务、凭据用途和浏览器登录独立读回的约束。绑定本身不安装、不解锁、不登录。 / Confine secrets and device codes to private local interaction. Isolate capture and automation. Preserve the original independent checks for package transactions, credential purposes and browser login. Enrollment has no external effect.
 
+## 实施边界提案 / Proposed implementation boundaries
+
+- 登记人须同时通过本机交互身份复验并持有当前 Core 的已认证操作员权限，限登记本人。无额外的机器管理员预批。安装须由原绑定操作员接手。系统如另需管理员认证，只能由系统原生界面处理，不得改变原操作员或批准范围。 / Self-enrollment requires a fresh local OS check and an authenticated Core operator. No prior machine administrator approval is required for enrollment. Keep the bound operator in charge even when the OS separately requires administrator authentication.
+- 沿用[发行流程](../../reference/RELEASE.md)内置应用公钥及签名清单，对照已验证归档中的 Core、宿主及助手身份，并核对系统平台安装证明。仅接受官方签名发行链，密钥轮换随受信更新交付。开发构建仅可在隔离夹具内模拟，禁止在正式环境注册。 / Pin the existing application update key and authenticated release manifest. Verify Core, host and helper against the official archive and platform installation proofs. Roll trust through authenticated updates. Development identities are confined to isolated tests.
+- 目标必须来自 Core 已登记的凭据用途或受信宿主的受限目录。首次 GitHub 登录由操作员在本机固定 github.com 及预期账号，权限集合来自该用途的受信定义。禁止从模型输入扩大范围。账户和范围均经独立核对后才恢复。 / Only existing Core credential purposes or bounded host catalog entries qualify. The local operator names the expected GitHub account on github.com before first login. The trusted purpose fixes required scopes. Verify both after login.
+- 每台机器、请求人和具体用途至多一个有效绑定，重复登记须先明确撤销。会话歧义不广播，须恢复为唯一可信会话再重新授权。三平台三类用途均按原设计验收，未能实测的组合保持隐藏并列为缺项。 / Allow one active binding per installation, requester and concrete purpose. Require revocation before replacement. Never broadcast to ambiguous sessions. Require fresh consent once unambiguous. All three operations on all three platforms retain their original acceptance criteria. Hidden, unverified combinations remain open.
+
 ## 验收 / Acceptance
 
 覆盖跨主体成功、未选用途、无绑定、伪造宿主、旧挑战重放、账号重建、机器克隆、会话切换、多桌面歧义、撤销与释放竞争、撤销与结果发布竞争、冷启动和宿主失联。审批拒绝、权限收紧和宿主缺失时，系统弹窗和外部效果均为零。每个平台单独报告真实认证、模拟测试和未验证项。审计记录主体、动作、主机、代次与结果，扫描记录、日志、模型上下文和错误文本确认不含秘密。平台 API、内部类型、存储迁移与测试夹具由实施者选定。
