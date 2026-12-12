@@ -34,7 +34,7 @@ import type { CanvasAttachment, CanvasSendResult } from "./chat/CanvasEditor";
 import { ConversationFiles, createConversationFiles, exportConversationArtifact } from "./chat/ConversationFiles";
 import { ModelPicker, type ChatModelChoice } from "./chat/ModelPicker";
 import { ReasoningPicker } from "./chat/ReasoningPicker";
-import { ChatSessionOptions } from "./chat/ChatSessionOptions";
+import { ChatSessionOptions, readExecutionTierCatalog } from "./chat/ChatSessionOptions";
 import { modeLabel, readModeCatalog } from "./chat/modeCommands";
 import { parseModeCommand, resolveModeValue, type ModeCatalog, type ModeCommand } from "./chat/sessionModes";
 import { ComposerChoice, ComposerPopover } from "./chat/ComposerPopover";
@@ -435,8 +435,8 @@ export function Chat(props: {
     }).catch(() => { /* The mode picker can retry the catalog request. */ });
   });
   const fixedMode = signal<string | null>(null);
-  let modeRead = 0;
-  let deferredModeRefresh: { key: string; epoch: number } | null = null;
+  let sessionOptionRead = 0;
+  let deferredSessionOptionRefresh: { key: string; epoch: number } | null = null;
   let firstMode: { key: string; run: string; value: string; finished: boolean } | null = null;
   const applyMode = (key: string, session: NonNullable<History["session"]>) => {
     const stored = session.mode ?? null;
@@ -450,6 +450,15 @@ export function Chat(props: {
     fixedMode.set(session.fixed_mode ?? null);
   };
   const sessionTier = signal<string | null>(null);
+  const draftTier = signal<{ value: string; submitted: boolean } | null>(null);
+  const tierPickerOpen = signal(false);
+  const applyModeAndTier = (key: string, session: NonNullable<History["session"]>) => {
+    applyMode(key, session);
+    batch(() => {
+      sessionTier.set(session.exec_tier ?? null);
+      draftTier.set(null);
+    });
+  };
   const modeCatalog = signal<ModeCatalog | null>(null);
   const modeHelp = signal<string | null>(null);
   const savingSessionOption = signal(false);
@@ -554,6 +563,8 @@ export function Chat(props: {
       sessionMode.set(null);
       fixedMode.set(null);
       sessionTier.set(null);
+      draftTier.set(null);
+      tierPickerOpen.set(false);
       occupancy.set(null);
       turnTokens.set(null);
       waitingForAdmission.set(true);
@@ -614,7 +625,7 @@ export function Chat(props: {
     if (!key || settling()) return;
     const request = ++historyRequest;
     if (firstMode && firstMode.key === key && firstMode.run === terminalRun) firstMode.finished = true;
-    const modeRequest = ++modeRead;
+    const optionRequest = ++sessionOptionRead;
     const revision = liveRevision;
     const currentQueueRevision = queueRevision;
     const currentRecoveryRevision = recoveryRevision;
@@ -656,8 +667,7 @@ export function Chat(props: {
         hasSessionRecord = true;
         sessionAgent.set(history.session.agent_id ?? null);
         reasoning.set(history.session.think_level ?? null);
-        if (modeRequest === modeRead) applyMode(key, history.session);
-        sessionTier.set(history.session.exec_tier ?? null);
+        if (optionRequest === sessionOptionRead) applyModeAndTier(key, history.session);
       }
       batch(() => {
         lastCommittedPrompt.set(committedPrompt);
@@ -685,7 +695,7 @@ export function Chat(props: {
           void loadChildren(key);
         }
       });
-      flushModeRefresh();
+      flushSessionOptionRefresh();
       void loadDetails(key, messages, true);
       // A live terminal or a committed finish marker can arrive before the projected row.
       if ((terminalRun && snapshot.unconfirmedRuns.includes(terminalRun)) ||
@@ -906,13 +916,15 @@ export function Chat(props: {
     conversationActionsOpen.set(false);
     confirmingClear.set(false);
     firstMode = null;
-    deferredModeRefresh = null;
+    deferredSessionOptionRefresh = null;
+    tierPickerOpen.set(false);
     const previous = sessionKey();
     if (previous !== key) rememberComposer(previous);
     if (props.desktop && previous !== key) {
-      if (!force && (draft() || attachments.files().length || (!previous && (sessionMode() || sessionTier())))) {
+      const tier = draftTier();
+      if (!force && (draft() || attachments.files().length || (!previous && (sessionMode() || tier)))) {
         desktopDrafts.set(previous, {
-          mode: sessionMode(), tier: sessionTier(),
+          mode: sessionMode(), tier: tier && !tier.submitted ? tier.value : null,
         });
       } else {
         desktopDrafts.delete(previous);
@@ -955,6 +967,7 @@ export function Chat(props: {
       waitingForAdmission.set(key !== null);
       historyFailed.set(false);
       recovering.set(false);
+      savingSessionOption.set(false);
       runState({ activeRun: null, missingPrefix: false, unconfirmed: false, droppedUnconfirmed: false, canResume: false });
       limited.set(false);
       notice.set(null);
@@ -966,7 +979,8 @@ export function Chat(props: {
       reasoning.set(null);
       sessionMode.set(restored?.mode ?? null);
       fixedMode.set(null);
-      sessionTier.set(restored?.tier ?? null);
+      sessionTier.set(null);
+      draftTier.set(restored?.tier ? { value: restored.tier, submitted: false } : null);
       showContext.set(false);
       thoughtTarget.set(null);
       setFullscreen(null);
@@ -1013,33 +1027,33 @@ export function Chat(props: {
     }
   };
 
-  const refreshSessionMode = (key: string) => {
+  const refreshSessionOptions = (key: string) => {
     if (key !== sessionKey() || !historyReady() || historyFailed()) return;
-    const request = ++modeRead;
+    const request = ++sessionOptionRead;
     const epoch = conversationEpoch;
     const room = roomProjectId();
     void sdk.invoke("chat.history", { session_key: key, limit: 1, ...(room ? { room_project_id: room } : {}) }).then((raw) => {
       const history = raw as History;
-      if (!sdk.active() || request !== modeRead || epoch !== conversationEpoch || historyFailed() ||
+      if (!sdk.active() || request !== sessionOptionRead || epoch !== conversationEpoch || historyFailed() ||
         history?.session_key !== key || !history.session) return;
       hasSessionRecord = true;
-      applyMode(key, history.session);
+      applyModeAndTier(key, history.session);
     }).catch(() => { /* Attach or the next update retries the read. */ });
   };
 
-  const flushModeRefresh = () => {
-    if (!historyReady() || savingSessionOption() || !deferredModeRefresh) return;
-    const { key, epoch } = deferredModeRefresh;
-    deferredModeRefresh = null;
-    if (epoch === conversationEpoch) refreshSessionMode(key);
+  const flushSessionOptionRefresh = () => {
+    if (!historyReady() || savingSessionOption() || !deferredSessionOptionRefresh) return;
+    const { key, epoch } = deferredSessionOptionRefresh;
+    deferredSessionOptionRefresh = null;
+    if (epoch === conversationEpoch) refreshSessionOptions(key);
   };
   const stopSessionUpdates = sdk.on("stream.session_updated", ({ data }) => {
     const update = data as { session_key?: unknown; origin_run_id?: unknown } | null;
     const key = sessionKey();
     if (!key || update?.session_key !== key) return;
-    deferredModeRefresh = { key, epoch: conversationEpoch };
-    if (!update.origin_run_id && !roomProjectId()) void refreshTitle(true).finally(flushModeRefresh);
-    else flushModeRefresh();
+    deferredSessionOptionRefresh = { key, epoch: conversationEpoch };
+    if (!update.origin_run_id && !roomProjectId()) void refreshTitle(true).finally(flushSessionOptionRefresh);
+    else flushSessionOptionRefresh();
   });
   cleanup(stopSessionUpdates);
   if (sessionTitle() === null) void refreshTitle();
@@ -1050,10 +1064,11 @@ export function Chat(props: {
     const option = { think_level: reasoning, session_mode: sessionMode, exec_tier: sessionTier }[field];
     const key = sessionKey();
     if (!key || !hasSessionRecord) {
-      option.set(value);
+      if (field === "exec_tier") draftTier.set(value === null ? null : { value, submitted: false });
+      else option.set(value);
       return true;
     }
-    ++modeRead;
+    ++sessionOptionRead;
     const epoch = conversationEpoch;
     const current = () => sdk.active() && key === sessionKey() && epoch === conversationEpoch;
     savingSessionOption.set(true);
@@ -1064,7 +1079,7 @@ export function Chat(props: {
       }) as { updated?: boolean; session_key?: string } | null;
       if (!current()) return false;
       if (result?.updated !== true || result.session_key !== key) throw new Error();
-      deferredModeRefresh = null;
+      deferredSessionOptionRefresh = null;
       await load();
       if (!current()) return false;
       if (historyFailed() || option() !== value) throw new Error();
@@ -1082,8 +1097,10 @@ export function Chat(props: {
       }
       return false;
     } finally {
-      savingSessionOption.set(false);
-      flushModeRefresh();
+      if (current()) {
+        savingSessionOption.set(false);
+        flushSessionOptionRefresh();
+      }
     }
   };
 
@@ -1290,7 +1307,8 @@ export function Chat(props: {
     if (!hasSessionRecord) {
       if (reasoning() !== null) options.thinking = reasoning();
       if (sessionMode() !== null) options.mode = sessionMode();
-      if (sessionTier() !== null) options.exec_tier = sessionTier();
+      const tier = draftTier();
+      if (tier && !tier.submitted) options.exec_tier = tier.value;
     }
     return options;
   };
@@ -1388,6 +1406,7 @@ export function Chat(props: {
           }
         }
         sessionKey.set(result.session_key);
+        if (typeof params.exec_tier === "string") draftTier.set({ value: params.exec_tier, submitted: true });
       });
       if (typeof params.mode === "string") firstMode = { key: result.session_key, run: result.run_id, value: params.mode, finished: false };
       if (key !== result.session_key) {
@@ -1443,11 +1462,55 @@ export function Chat(props: {
   };
 
   const sendDraftMessage = (text: string) => sendMessage(text, undefined, hasQueuedWork() ? "queue" : undefined);
-  const forceInsert = () => sendMessage(draft().trim(), undefined, "force_insert");
-  const send = async () => {
+  const runTierCommand = async (value: string | undefined) => {
+    const epoch = conversationEpoch;
+    const revision = draftRevision;
+    const files = attachments.files();
+    const isCurrent = () => sdk.active() && epoch === conversationEpoch && revision === draftRevision && files === attachments.files();
+    if (files.length) {
+      notice.set(chinese() ? "请单独提交权限档位命令，草稿和附件已保留。" : "Submit the tier command on its own. Your draft and attachments were kept.");
+      return;
+    }
+    if (value && /\s/.test(value)) {
+      notice.set(chinese() ? "用法：/tier <id> 或 /tier default" : "Use /tier <id> or /tier default.");
+      return;
+    }
+    const waitForIdle = () => notice.set(chinese() ? "请等待当前操作结束后再切换执行权限。" : "Wait for the current operation to finish before changing execution permissions.");
+    if (!canSend()) return waitForIdle();
+    if (value === undefined) {
+      notice.set(null);
+      draft.set("");
+      tierPickerOpen.set(true);
+      return;
+    }
+    if (value !== "default") {
+      const catalog = await readExecutionTierCatalog(sdk).catch(() => null);
+      if (!isCurrent()) return;
+      if (!catalog) {
+        notice.set(chinese() ? "无法读取执行权限目录。" : "Could not read the execution tier catalogue.");
+        return;
+      }
+      if (!catalog.choices.some(({ id }) => id === value)) {
+        const ids = catalog.choices.map(({ id }) => id).join(", ");
+        notice.set(chinese() ? `未知执行档位：${value}。可用档位：${ids || "无"}。`
+          : `Unknown execution tier: ${value}. ${ids ? `Choose ${ids}.` : "No execution tiers are available."}`);
+        return;
+      }
+      if (!canSend()) return waitForIdle();
+    }
+    if (await selectSessionOption("exec_tier", value === "default" ? null : value) && isCurrent()) {
+      notice.set(null);
+      tierPickerOpen.set(false);
+      draft.set("");
+    }
+  };
+  const send = async (insert?: "force_insert") => {
     const text = draft().trim();
+    const tier = /^\/tier(?:\s+(.+))?$/is.exec(text);
+    if (tier) return runTierCommand(tier[1]);
     const command = parseModeCommand(text);
     if (command) return runModeCommand(command);
+    if (insert) return sendMessage(text, undefined, insert);
     const match = /^\/([^\s/]+)(?:\s+(.*))?$/s.exec(text);
     if (!match) return sendDraftMessage(text);
     const epoch = conversationEpoch;
@@ -1485,6 +1548,7 @@ export function Chat(props: {
     }
     if (await selectSessionOption("session_mode", mode.id) && unchanged()) draft.set("");
   };
+  const forceInsert = () => send("force_insert");
 
   const stop = async () => {
     const runId = activeRun();
@@ -1748,6 +1812,8 @@ export function Chat(props: {
   const pickMode = () => <ChatSessionOptions sdk={sdk} kind="mode" value={fixedMode() ?? sessionMode()}
     fixed={fixedMode() !== null} chinese={chinese()} inherited={inheritedMode.set}
     select={(value) => selectSessionOption("session_mode", value)} disabled={composersBlocked() || savingSessionOption()} />;
+  const pickTier = () => <ChatSessionOptions sdk={sdk} kind="exec_tier" value={draftTier()?.value ?? sessionTier()}
+    open={tierPickerOpen} chinese={chinese()} select={(value) => selectSessionOption("exec_tier", value)} disabled={!canSend()} />;
   const attach = () => <PanelAction tone="quiet" icon class={composerToolbarIconClass()}
     disabled={sending() || savingSessionOption() || waitingForAdmission() || attachments.picking() || !attachments.available()}
     accessibilityLabel={chinese() ? "添加附件" : "Attach files"} onPress={() => void attachments.choose()}>
@@ -2107,7 +2173,7 @@ export function Chat(props: {
           <If when={visibleWorkspace() !== "approvals" && historyReady() && !waitingForAdmission() && sessionKey()}>
             <ExecutionApprovalList state={approvals} />
           </If>
-          <If when={!wideComposer()}>{pickModel}{pickMode}{pickReasoning}{pickWorkingDirectory}</If>
+          <If when={!wideComposer()}>{pickModel}{pickMode}{pickTier}{pickReasoning}{pickWorkingDirectory}</If>
           <View class="gap-1">
             <If when={attachments.files().length > 0}>
               <Text class="text-xs text-muted-foreground">512 KiB per message</Text>
@@ -2221,8 +2287,7 @@ export function Chat(props: {
                 {pickWorkingDirectory()}
                 {pickModel()}
                 {pickMode()}
-                <ChatSessionOptions sdk={sdk} kind="exec_tier" value={sessionTier()} chinese={chinese()}
-                  select={(value) => selectSessionOption("exec_tier", value)} disabled={composersBlocked() || savingSessionOption()} />
+                {pickTier()}
                 {pickReasoning()}
               </View>
               {conversationActions()}

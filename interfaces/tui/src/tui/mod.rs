@@ -469,7 +469,7 @@ fn enqueue_command_rpc<'a>(
     }
 }
 
-fn mode_update_for_session(event: &StreamEvent, state: &mut AppState) -> bool {
+fn session_options_update_for_session(event: &StreamEvent, state: &mut AppState) -> bool {
     match event {
         StreamEvent::SessionUpdated { session_key, .. } => session_key == &state.session_key,
         StreamEvent::RunComplete { run_id, .. } | StreamEvent::RunError { run_id, .. } => {
@@ -520,7 +520,7 @@ async fn main_loop<'c>(
     let mut pending_refresh_due = true;
     let mut pending_revision = 0_u64;
     let mut children_refresh_due = true;
-    let mut mode_refresh_due = false;
+    let mut session_options_refresh_due = false;
     let mut children_request = None;
     let mut approval_revision = 0_u64;
     let mut observed_run = state.current_run.clone();
@@ -546,7 +546,7 @@ async fn main_loop<'c>(
             pending_refresh_due = true;
             pending_refresh_after = std::time::Instant::now();
             children_refresh_due = true;
-            mode_refresh_due = false;
+            session_options_refresh_due = false;
             children_request = None;
         }
         if modal_scope.as_ref() != Some(&rpc_scope) {
@@ -668,7 +668,7 @@ async fn main_loop<'c>(
                     pending_revision = pending_revision.wrapping_add(1);
                     pending_refresh_due = true;
                 }
-                mode_refresh_due |= mode_update_for_session(&ge, state);
+                session_options_refresh_due |= session_options_update_for_session(&ge, state);
                 let mut action = state.handle_gateway_event(ge);
                 // Coalesce a burst: chunks already queued behind this one
                 // are state mutations that need ONE draw, not one draw
@@ -683,7 +683,7 @@ async fn main_loop<'c>(
                         pending_revision = pending_revision.wrapping_add(1);
                         pending_refresh_due = true;
                     }
-                    mode_refresh_due |= mode_update_for_session(&queued, state);
+                    session_options_refresh_due |= session_options_update_for_session(&queued, state);
                     let next = state.handle_gateway_event(queued);
                     if !matches!(next, Action::None) {
                         action = next;
@@ -728,10 +728,10 @@ async fn main_loop<'c>(
                                 children_refresh_due |= state.agents.merge_response(&state.session_key, request, value).unwrap_or(false);
                             }
                         }
-                        "chat.history" if completed.tag.identity.starts_with("mode:") => {
-                            if !mode_refresh_due && completed.tag.identity == format!("mode:{}", state.mode_revision) {
-                                if let Some(snapshot) = completed.result.ok().and_then(commands::session_mode_from_history) {
-                                    state.apply_mode_snapshot(snapshot);
+                        "chat.history" if completed.tag.identity.starts_with("session-options:") => {
+                            if !session_options_refresh_due && completed.tag.identity == format!("session-options:{}", state.session_options_revision) {
+                                if let Some(snapshot) = completed.result.ok().and_then(commands::session_options_from_history) {
+                                    state.apply_session_options_snapshot(snapshot);
                                 }
                             }
                         }
@@ -911,7 +911,7 @@ async fn main_loop<'c>(
         {
             let key = state.session_key.clone();
             let generation = state.transcript_generation;
-            let mode_revision = state.mode_revision;
+            let session_options_revision = state.session_options_revision;
             rpc_jobs.enqueue_work(
                 rpc_jobs::RpcTag {
                     scope: rpc_scope.clone(),
@@ -919,10 +919,15 @@ async fn main_loop<'c>(
                     identity: generation.to_string(),
                 },
                 Box::pin(async move {
-                    commands::acquire_session_snapshot(client, key, generation, mode_revision)
-                        .await
-                        .map_err(CliError::Config)
-                        .and_then(|s| serde_json::to_value(s).map_err(CliError::from))
+                    commands::acquire_session_snapshot(
+                        client,
+                        key,
+                        generation,
+                        session_options_revision,
+                    )
+                    .await
+                    .map_err(CliError::Config)
+                    .and_then(|s| serde_json::to_value(s).map_err(CliError::from))
                 }),
             );
         }
@@ -1023,19 +1028,19 @@ async fn main_loop<'c>(
                 }
             }
         }
-        if mode_refresh_due
+        if session_options_refresh_due
             && !state.session_key.is_empty()
             && rpc_jobs.enqueue(
                 client,
                 rpc_jobs::RpcTag {
                     scope: rpc_scope.clone(),
                     method: "chat.history",
-                    identity: format!("mode:{}", state.mode_revision),
+                    identity: format!("session-options:{}", state.session_options_revision),
                 },
                 Some(json!({ "session_key": state.session_key, "limit": 1 })),
             )
         {
-            mode_refresh_due = false;
+            session_options_refresh_due = false;
         }
         match action {
             Action::None => {}

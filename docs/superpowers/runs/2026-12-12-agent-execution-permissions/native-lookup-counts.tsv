@@ -1,0 +1,8 @@
+fixture	builds	none	default	exact	glob	result
+turn-start	0	0	0	0	0	pass
+capability-join	0	6	0	0	0	pass
+scoped-listing-and-glob	1	0	0	0	9	pass
+scoped-listing-and-exact	3	0	42	3	0	pass
+direct-short	0	1	0	0	0	pass
+direct-configured-refusal	0	3	0	0	0	pass
+ordinary-plan	0	0	0	0	0	pass

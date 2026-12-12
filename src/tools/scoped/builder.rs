@@ -9,7 +9,9 @@ use std::collections::BTreeSet;
 use serde_json::Value;
 
 use crate::agents::subagent_tool::SubagentTool;
+use crate::config::types::policies::{permission_decision, PermissionDecision, PermissionSource};
 use crate::extension::hooks::HookExecutor;
+use crate::extension::PermissionAction;
 use crate::sandbox::exec_approval::gate::ApprovalRequester;
 use crate::session::events::ToolOutput;
 use crate::sync_primitives::Arc;
@@ -315,62 +317,27 @@ impl ScopedToolService {
     // Helpers (shared with the trait impl in mod.rs and dispatch.rs)
     // -------------------------------------------------------------------------
 
-    /// Effective permission for `name` — the loop's enforcement chokepoint,
-    /// which every permission gate here funnels through.
-    ///
-    /// Precedence, most binding first:
-    /// -1. **the side-question floor**: this turn is a `/btw` side question
-    ///    and `name` is one of the two [`PLAN_REACHABLE_TOOLS`] carve-outs
-    ///    ([`crate::config::types::policies::PLAN_REACHABLE_TOOLS`]). Above
-    ///    the tier verdict, because it is not removable by any configuration
-    ///    and not resolvable by approving a plan — the two repairs the rules
-    ///    beneath it point at. `scratchpad` writes the MAIN session's
-    ///    execution list, and `subagent` can spawn a child that outlives the
-    ///    side session with no surface able to enumerate it, so both must
-    ///    stay denied even though `Plan` alone would let them through.
-    ///    Derived from the same constant [`ExecTier::rule_for`] reads for the
-    ///    carve-out, not a second list: a third member added there is denied
-    ///    for btw automatically, which is the safe direction.
-    /// 0. a tier verdict of **`Deny`** — a floor no entry below may outrank.
-    ///    Today that is [`ExecTier::Plan`] and only [`ExecTier::Plan`]: it is
-    ///    the one tier that refuses instead of asking, so an entry naming the
-    ///    tool cannot answer a question it never posed;
-    /// 1. **explicit exact-name** entry in the merged [`ToolPermissionsConfig`]
-    ///    — an operator who names a tool has made a deliberate decision;
-    /// 2. **explicit glob** entry (same call: [`ToolPermissionsConfig::resolve_explicit`]);
-    /// 3. the configured `default` (`Allow` when no policy is attached),
-    ///    TIGHTENED by the exec tier's rule ([`ExecTier::rule_for`], read off the
-    ///    tool's declared metadata, never off its name). Every tier but `Plan`
-    ///    can only raise a tool to `Ask`; none can lower a `Deny`.
-    ///
-    /// The precedence below rung -1 lives in
-    /// [`crate::config::types::policies::effective_permission`] — shared with the
-    /// gateway slash-command fast path so the two surfaces cannot drift. Rung
-    /// -1 is NOT shared with that fast path: neither carve-out is registered
-    /// as a direct-tool slash command there, so there is nothing for it to
-    /// gate yet — see the fast path's own `TurnPermissions` destructure.
-    ///
-    /// [`ToolPermissionsConfig`]: crate::config::types::policies::ToolPermissionsConfig
-    /// [`ToolPermissionsConfig::resolve_explicit`]: crate::config::types::policies::ToolPermissionsConfig::resolve_explicit
-    /// [`ExecTier::rule_for`]: crate::config::types::policies::ExecTier::rule_for
-    /// [`PLAN_REACHABLE_TOOLS`]: crate::config::types::policies::PLAN_REACHABLE_TOOLS
-    pub(super) fn permission_for(&self, name: &str) -> crate::extension::PermissionAction {
-        self.permission_for_descriptor(name, None)
+    /// Effective tool-name permission, including the side-question floor.
+    pub(super) fn permission_for(&self, name: &str) -> PermissionAction {
+        self.permission_decision_for_descriptor(name, None).action
     }
 
-    pub(super) fn permission_for_descriptor(
+    pub(super) fn permission_decision_for_descriptor(
         &self,
         name: &str,
         descriptor: Option<&crate::tools::descriptor::ToolCapabilityDescriptor>,
-    ) -> crate::extension::PermissionAction {
-        use crate::extension::PermissionAction;
-
+    ) -> PermissionDecision<'_> {
+        // Side questions also deny the Plan carve-outs: scratchpad writes the
+        // main session's execution list, and subagent can outlive this turn.
         if self.is_side_question()
             && crate::config::types::policies::PLAN_REACHABLE_TOOLS.contains(&name)
         {
-            return PermissionAction::Deny;
+            return PermissionDecision {
+                action: PermissionAction::Deny,
+                source: PermissionSource::SideQuestionFloor,
+            };
         }
-        crate::config::types::policies::effective_permission(
+        permission_decision(
             self.permissions_for_call(name),
             self.effective_exec_tier(),
             self.tool_facts_for_descriptor(name, descriptor),
@@ -426,59 +393,62 @@ impl ScopedToolService {
         }
     }
 
-    /// `true` when the ONLY thing denying `name` is that this conversation is
-    /// planning — i.e. the identical call resolves to something other than
-    /// `Deny` the instant the plan is approved.
-    ///
-    /// Two consumers, and they use it in opposite directions:
-    ///
-    /// * the LLM-facing listings keep such a tool VISIBLE (a plan that has to
-    ///   be implementable needs the vocabulary of what can be done; hiding
-    ///   half the toolbelt for the planning half of a turn would also churn
-    ///   the cached tools block at the handoff, twice per plan); and
-    /// * `deny_rule` names [`GateRule::PlanMode`](super::gate_chain::GateRule)
-    ///   instead of `PolicyDeny`, so the refusal the model reads points at the
-    ///   handoff rather than at a `[policies.tool_permissions]` entry that
-    ///   does not exist.
-    ///
-    /// Derived by DIFFERENCE — "would this be denied at the restore tier?" —
-    /// rather than by a table of plan-denied names, so it cannot drift from
-    /// whatever `ExecTier::Plan::rule_for` actually does.
-    pub(super) fn denied_only_by_plan(&self, name: &str) -> bool {
-        self.denied_only_by_plan_for_descriptor(name, None)
-    }
-
+    /// Whether a denied name would be admitted at the restore tier. Dispatch
+    /// uses this to admit read-only argument variants of Plan-denied tools.
     pub(super) fn denied_only_by_plan_for_descriptor(
         &self,
         name: &str,
         descriptor: Option<&crate::tools::descriptor::ToolCapabilityDescriptor>,
     ) -> bool {
-        use crate::config::types::policies::{effective_permission, ExecTier};
-        use crate::extension::PermissionAction;
+        use crate::config::types::policies::ExecTier;
 
-        // Keyed on the EFFECTIVE tier, not on "is there a gate": a released
-        // gate already reports the restore tier here, and a `Plan` service
-        // with no gate at all (a unit test, a caller that skipped the turn
-        // context) must still refuse with the right sentence rather than
-        // quoting a config entry that was never written.
-        if self.effective_exec_tier() != Some(ExecTier::Plan) {
+        let tier = self.effective_exec_tier();
+        if tier != Some(ExecTier::Plan) {
             return false;
         }
-        // The counterfactual tier: what this call would resolve to once the
-        // plan is approved. The gate knows; without one, the tier's own
-        // default is the honest stand-in — the answer only decides whether an
-        // operator's `deny` is being misattributed, and no tier makes that
-        // difference.
+        // Dispatch tests Plan's effect independently of the side-question floor.
+        let decision = permission_decision(
+            self.tool_permissions.as_ref(),
+            tier,
+            self.tool_facts_for_descriptor(name, descriptor),
+        );
+        self.plan_floor_alone_denies(name, descriptor, decision.source)
+    }
+
+    fn plan_floor_alone_denies(
+        &self,
+        name: &str,
+        descriptor: Option<&crate::tools::descriptor::ToolCapabilityDescriptor>,
+        source: PermissionSource<'_>,
+    ) -> bool {
+        source == PermissionSource::TierFloor
+            && self
+                .plan_restore_decision_for_descriptor(name, descriptor)
+                .action
+                != PermissionAction::Deny
+    }
+
+    /// The decision after the Plan handoff, consulted only for a tier floor.
+    pub(super) fn plan_restore_decision_for_descriptor(
+        &self,
+        name: &str,
+        descriptor: Option<&crate::tools::descriptor::ToolCapabilityDescriptor>,
+    ) -> PermissionDecision<'_> {
+        use crate::config::types::policies::ExecTier;
+
         let restore = self
             .turn_context
             .as_ref()
             .and_then(|t| t.plan_gate.as_ref())
             .map_or_else(ExecTier::default, |g| g.restore_to());
 
-        let facts = self.tool_facts_for_descriptor(name, descriptor);
-        let perms = self.tool_permissions.as_ref();
-        effective_permission(perms, Some(ExecTier::Plan), facts) == PermissionAction::Deny
-            && effective_permission(perms, Some(restore), facts) != PermissionAction::Deny
+        // Plan causality reads the merged turn policy. Pregrants only lift a
+        // name-level tier Ask, so they cannot remove a surviving policy Deny.
+        permission_decision(
+            self.tool_permissions.as_ref(),
+            Some(restore),
+            self.tool_facts_for_descriptor(name, descriptor),
+        )
     }
 
     /// The permission an override entry explicitly states for `name`, if any.
@@ -592,11 +562,6 @@ impl ScopedToolService {
             && crate::config::types::policies::ExecTier::floor_asks_for_arguments(name, input)
     }
 
-    /// `true` when the permission policy denies `name` outright.
-    pub(super) fn is_permission_denied(&self, name: &str) -> bool {
-        self.permission_for(name) == crate::extension::PermissionAction::Deny
-    }
-
     /// `true` when `name` must not appear in any LLM-facing listing.
     ///
     /// Denial and invisibility used to be the same predicate, and for an
@@ -613,7 +578,9 @@ impl ScopedToolService {
     /// to do instead ([`GateRule::PlanMode`](super::gate_chain::GateRule)),
     /// which is the A2 shape: let the model see the error and self-heal.
     pub(super) fn is_hidden_from_model(&self, name: &str) -> bool {
-        self.is_permission_denied(name) && !self.denied_only_by_plan(name)
+        let decision = self.permission_decision_for_descriptor(name, None);
+        decision.action == PermissionAction::Deny
+            && !self.plan_floor_alone_denies(name, None, decision.source)
     }
 
     pub(super) fn is_allowed(&self, name: &str) -> bool {

@@ -13294,6 +13294,232 @@ test("desktop Chat preserves session options and leaves memory policy to Core", 
   expect(rpcCalls(app, "sessions.patch")).toBe(1);
 });
 
+for (const width of [1100, 390]) test(`execution tier selector and slash command share the same selection at ${width}px`, async () => {
+  let execTier: string | null = "ask";
+  const { handlers } = chatGateway({
+    "config.get_tool_permissions": () => ({ exec_tier: "full", session_tiers: ["plan", "ask", "auto", "full"].map((id) => ({ id })) }),
+    "chat.history": () => ({ session_key: "s-1", messages: [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }],
+      session: { exec_tier: execTier } }),
+    "sessions.patch": (params) => {
+      execTier = (params as { metadata: { exec_tier: string | null } }).metadata.exec_tier;
+      return { session_key: "s-1", updated: true };
+    },
+  });
+  const app = await openChat(handlers, { width });
+  const command = async (text: string) => {
+    await app.type("label:Message", text);
+    await app.submit("label:Message");
+  };
+  await app.press("Execution permissions · Ask");
+  await app.press("label:Execution permissions Auto");
+  await app.waitFor("Execution permissions · Auto");
+  await command("/tier");
+  await app.waitFor("label:Execution permissions Auto");
+  expect(app.accessibility("label:Execution permissions Auto")?.selected).toBe(true);
+  expect(app.value("label:Message")).toBe("");
+  await app.press("Close");
+
+  await command("/tier plan");
+  await app.waitFor("Execution permissions · Plan");
+  await app.press("Execution permissions · Plan");
+  await app.waitFor("label:Execution permissions Plan");
+  expect(app.accessibility("label:Execution permissions Plan")?.selected).toBe(true);
+  await app.press("Close");
+
+  await command("/tier default");
+  await app.waitFor("Execution permissions · Default");
+  await command("/tier");
+  await app.waitFor("label:Use default · Full access");
+  expect(app.accessibility("label:Use default · Full access")?.selected).toBe(true);
+  expect(rpcParams(app, "sessions.patch")).toEqual([
+    { session_key: "s-1", metadata: { exec_tier: "auto" } },
+    { session_key: "s-1", metadata: { exec_tier: "plan" } },
+    { session_key: "s-1", metadata: { exec_tier: null } },
+  ]);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+});
+
+test("execution tier commands retain refused drafts and accept only Core's exact tier IDs", async () => {
+  let acknowledge = false;
+  const { handlers } = chatGateway({
+    "commands.list": () => ({ commands: [] }),
+    "config.get_tool_permissions": () => ({ exec_tier: "ask", session_tiers: [{ id: "ask" }, { id: "auto" }] }),
+    "chat.history": () => ({ session_key: "s-1", messages: [{ role: "assistant", content: "Earlier answer" }],
+      session: { exec_tier: "ask" } }),
+    "sessions.patch": () => acknowledge ? { session_key: "s-1", updated: true } : new FixtureRefusal("Denied"),
+  });
+  const app = await openChat(handlers);
+  await app.type("label:Message", "/tier invalid");
+  await app.submit("label:Message");
+  await app.waitFor("Unknown execution tier: invalid. Choose ask, auto.");
+  expect(app.value("label:Message")).toBe("/tier invalid");
+  await app.clear("label:Message");
+  await app.type("label:Message", "/tier full");
+  await app.submit("label:Message");
+  await app.waitFor("Unknown execution tier: full. Choose ask, auto.");
+  expect(app.value("label:Message")).toBe("/tier full");
+
+  app.onPick(() => [{ name: "note.txt", type: "text/plain", data: new Uint8Array([65, 66]) }]);
+  await app.press("label:Attach files");
+  await app.waitFor("note.txt");
+  await app.clear("label:Message");
+  await app.type("label:Message", "/tier auto");
+  await app.submit("label:Message");
+  await app.waitFor("Submit the tier command on its own. Your draft and attachments were kept.");
+  expect(app.value("label:Message")).toBe("/tier auto");
+  expect(app.shows("note.txt")).toBe(true);
+  expect(app.shows("Execution permissions · Ask")).toBe(true);
+  expect(rpcCalls(app, "sessions.patch")).toBe(0);
+  await app.press("label:Remove note.txt");
+
+  await app.submit("label:Message");
+  await app.waitFor("Could not confirm the conversation’s execution permissions.");
+  expect(app.value("label:Message")).toBe("/tier auto");
+  expect(app.shows("Execution permissions · Ask")).toBe(true);
+  acknowledge = true;
+  await app.submit("label:Message");
+  await app.waitUntil(() => rpcCalls(app, "sessions.patch") === 2);
+  await app.waitFor("Could not confirm the conversation’s execution permissions.");
+  expect(app.value("label:Message")).toBe("/tier auto");
+  expect(app.shows("Execution permissions · Ask")).toBe(true);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+
+  await app.clear("label:Message");
+  await app.type("label:Message", "/tiered");
+  await app.submit("label:Message");
+  expect(rpcParams(app, "chat.send").map((params) => params.message)).toEqual(["/tiered"]);
+});
+
+test("execution tier draft is carried by the first real send and then read back", async () => {
+  let storedTier: string | null = null;
+  let messages = [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }];
+  const { handlers } = chatGateway({
+    "config.get_tool_permissions": () => ({ exec_tier: "ask", session_tiers: [{ id: "ask" }, { id: "plan" }] }),
+    "chat.history": () => ({ session_key: "s-1", messages, session: { exec_tier: storedTier } }),
+    "chat.send": (params) => {
+      if (typeof (params as { exec_tier?: unknown }).exec_tier === "string") {
+        storedTier = (params as { exec_tier: string }).exec_tier;
+      }
+      return { session_key: "s-1", run_id: "r-1", streaming: true };
+    },
+  });
+  const app = await openChat(handlers);
+  await app.press("label:Start new conversation");
+  await app.type("label:Message", "/tier plan");
+  await app.submit("label:Message");
+  await app.waitFor("Execution permissions · Plan");
+  expect(app.value("label:Message")).toBe("");
+  expect(rpcCalls(app, "sessions.patch")).toBe(0);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+
+  await app.type("label:Message", "First message");
+  await app.submit("label:Message");
+  expect(rpcParams(app, "chat.send")[0]).toMatchObject({ message: "First message", exec_tier: "plan" });
+  expect(rpcParams(app, "chat.send")[0].session_key).toBeUndefined();
+  expect(storedTier).toBe("plan");
+  messages = [{ role: "assistant", content: "First answer", timestamp: "t1" }];
+  await app.host.send("aleph.event", { topic: "stream.run_complete", data: { type: "run_complete", run_id: "r-1" } });
+  await app.waitFor("First answer");
+  await app.waitFor("Execution permissions · Plan");
+  await app.type("label:Message", "Second message");
+  await app.submit("label:Message");
+  expect(rpcParams(app, "chat.send")[1]).toMatchObject({ session_key: "s-1", message: "Second message" });
+  expect(rpcParams(app, "chat.send")[1].exec_tier).toBeUndefined();
+  expect(rpcCalls(app, "sessions.patch")).toBe(0);
+});
+
+test("execution tier patch acknowledgement cannot change another conversation or consume its draft", async () => {
+  let acknowledge!: () => void;
+  const held = new Promise<void>((resolve) => { acknowledge = resolve; });
+  const sessions = [{ key: "s-1", label: "Release notes", message_count: 3 }, { key: "s-2", label: "Build notes", message_count: 1 }];
+  const { handlers } = chatGateway({
+    "sessions.list": () => ({ sessions: sessions.map((row) => ({ ...row })), count: sessions.length }),
+    "config.get_tool_permissions": () => ({ exec_tier: "ask", session_tiers: [{ id: "plan" }] }),
+    "chat.history": (params) => {
+      const key = (params as { session_key: string }).session_key;
+      return { session_key: key, messages: [{ role: "assistant", content: key === "s-1" ? "Earlier answer" : "Build answer" }],
+        session: { exec_tier: key === "s-1" ? "ask" : "full" } };
+    },
+    "sessions.patch": async () => {
+      await held;
+      return { session_key: "s-1", updated: true };
+    },
+  });
+  const app = await openChat(handlers);
+  await app.type("label:Message", "/tier plan");
+  const submitted = app.submit("label:Message");
+  try {
+    await app.waitUntil(() => rpcCalls(app, "sessions.patch") === 1);
+    sessions.shift();
+    await app.host.send("aleph.event", { topic: "stream.session_updated",
+      data: { type: "session_updated", session_key: "s-1" } });
+    await app.waitFor("This conversation was deleted in another window.");
+    await app.press("label:Open chat Build notes");
+    await app.waitFor("Execution permissions · Full access");
+    await app.type("label:Message", "/tier plan");
+  } finally {
+    acknowledge();
+    await submitted;
+  }
+  expect(app.value("label:Message")).toBe("/tier plan");
+  expect(app.shows("Execution permissions · Full access")).toBe(true);
+  expect(app.shows("Could not confirm the conversation’s execution permissions.")).toBe(false);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+});
+
+test("execution tier selector and command read back session updates and reconnects", async () => {
+  let execTier: string | null = "ask";
+  const { handlers } = chatGateway({
+    "config.get_tool_permissions": () => ({ exec_tier: "auto", session_tiers: ["ask", "auto", "full"].map((id) => ({ id })) }),
+    "chat.history": () => ({ session_key: "s-1", messages: [{ role: "assistant", content: "Earlier answer" }],
+      session: { exec_tier: execTier } }),
+  });
+  const app = await openChat(handlers);
+  execTier = "auto";
+  await app.host.send("aleph.event", { topic: "stream.session_updated",
+    data: { type: "session_updated", session_key: "s-1" } });
+  await app.waitFor("Execution permissions · Auto");
+  await app.type("label:Message", "/tier");
+  await app.submit("label:Message");
+  await app.waitFor("label:Execution permissions Auto");
+  expect(app.accessibility("label:Execution permissions Auto")?.selected).toBe(true);
+
+  execTier = "full";
+  await app.host.send("aleph.connection", { ...CONNECTED, state: "disconnected", subject: null });
+  await app.host.send("aleph.connection", CONNECTED);
+  await app.waitFor("Execution permissions · Full access");
+  await app.press("Execution permissions · Full access");
+  await app.waitFor("label:Execution permissions Full access");
+  expect(app.accessibility("label:Execution permissions Full access")?.selected).toBe(true);
+  expect(rpcCalls(app, "sessions.patch")).toBe(0);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+});
+
+test("execution tier commands stay local while a turn and its follow-up are queued", async () => {
+  const { handlers } = chatGateway({
+    "chat.history": () => ({ session_key: "s-1", queue_controls: true, active_run: "observed",
+      pending: [{ run_id: "waiting", ahead: 0, owned: true, message: "Existing follow-up" }],
+      messages: [{ role: "assistant", content: "Earlier answer" }], session: { exec_tier: "ask" } }),
+  });
+  const app = await openChat(handlers);
+  const busy = "Wait for the current operation to finish before changing execution permissions.";
+  await app.type("label:Message", "/tier default");
+  await app.press("label:Queue follow-up");
+  await app.waitFor(busy);
+  expect(app.value("label:Message")).toBe("/tier default");
+  await app.press("label:Force insert");
+  expect(app.value("label:Message")).toBe("/tier default");
+  await app.clear("label:Message");
+  await app.type("label:Message", "/tier plan");
+  await app.submit("label:Message");
+  await app.waitFor(busy);
+  expect(app.value("label:Message")).toBe("/tier plan");
+  expect(app.shows("Existing follow-up")).toBe(true);
+  expect(app.shows("Execution permissions · Ask")).toBe(true);
+  expect(rpcCalls(app, "sessions.patch")).toBe(0);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+});
+
 test("desktop Chat switches the mode with the /mode command without starting a turn", async () => {
   let mode: string | null = "work";
   const { handlers } = chatGateway({

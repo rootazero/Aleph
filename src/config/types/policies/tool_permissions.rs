@@ -281,6 +281,27 @@ mod tests {
     }
 
     #[test]
+    fn legacy_composed_glob_stays_denied() {
+        use super::super::exec_tier::{effective_permission, ToolFacts};
+        use PermissionAction::{Allow, Ask, Deny};
+
+        let [global, agent, channel] = [Deny, Ask, Allow].map(|default| ToolPermissionsConfig {
+            default,
+            overrides: [("catalog_*".to_string(), Allow)].into_iter().collect(),
+        });
+        let name = "catalog_read";
+        for layer in [&global, &agent, &channel] {
+            assert_eq!(layer.resolve(name), Allow);
+        }
+        let merged =
+            ToolPermissionsConfig::merge(&ToolPermissionsConfig::merge(&global, &agent), &channel);
+        assert_eq!(
+            effective_permission(Some(&merged), None, ToolFacts::for_tool(name, None)),
+            Deny
+        );
+    }
+
+    #[test]
     fn test_resolve_with_override() {
         let mut config = ToolPermissionsConfig::default();
         config
