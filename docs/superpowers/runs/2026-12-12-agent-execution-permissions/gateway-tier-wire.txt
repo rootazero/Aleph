@@ -1,0 +1,8 @@
+patch 'auto': both peers received an update and read back the saved tier
+patch 'plan': both peers received an update and read back the saved tier
+active turn kept Auto after the stored tier changed to Plan
+next turn captured Plan
+invalid tier rejected by Core, code -32602
+foreign session patch rejected by Core, code -32009
+patch None: both peers received an update and read back the saved tier
+clearing the stored tier returned the next turn to global Ask
