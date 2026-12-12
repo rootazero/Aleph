@@ -732,6 +732,43 @@ mod tests {
     }
 
     #[test]
+    fn owned_batch_error_priority_and_notifications() {
+        use crate::gateway::network_access as network;
+        let registry = ProviderRegistry::new();
+        let tree = OwnershipTree::new();
+        let mut changes = tree.subscribe_changes();
+        let mut callbacks = 0;
+        registry
+            .replace_owned_resources(&tree, &[], vec![], |_| callbacks += 1)
+            .unwrap();
+        assert_eq!(callbacks, 1);
+        assert!(changes.is_empty());
+        let tokens = registry
+            .replace_owned_resources(&tree, &[], vec![network::registration()], |_| {
+                assert!(changes.is_empty());
+                callbacks += 1;
+            })
+            .unwrap();
+        changes.try_recv().unwrap();
+        assert!(changes.is_empty());
+        let mut invalid = network::registration();
+        invalid.registration.descriptor.id.namespace = SKILL_NAMESPACE.into();
+        let error = registry
+            .replace_owned_resources(&tree, &[], vec![network::registration(), invalid], |_| {
+                callbacks += 1
+            })
+            .unwrap_err();
+        assert_eq!(
+            error,
+            ProviderRegistryError::Duplicate(tokens[0].capability().clone()).to_string()
+        );
+        assert_eq!(callbacks, 2);
+        assert_eq!(registry.revision(), 1);
+        assert!(changes.is_empty());
+        assert!(tree.registration_generation(&tokens[0]).is_some());
+    }
+
+    #[test]
     fn owned_batch_preflight_and_late_retirement() {
         use crate::gateway::{network_access as network, security::authorization as auth};
         for case in [
