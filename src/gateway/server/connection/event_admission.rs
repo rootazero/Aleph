@@ -587,7 +587,7 @@ mod tests {
             protocol::JsonRpcRequest,
         };
         use crate::scope::{with_scope, ScopeAttribution, ScopeId};
-        use crate::teams::{ScopedTeamStore, SqliteTeamStore, TeamStore};
+        use crate::teams::{ScopedTeamStore, SqliteTeamStore};
         if !crate::utils::test_process::in_fresh_test_process().await {
             return;
         }
