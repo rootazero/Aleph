@@ -5647,7 +5647,7 @@ test("Gateway memory uses one activation contract and shows capability group blo
   await app.press("label:Settings page: Memory");
   await app.waitFor("sqlite-vec");
   await app.press("Memory and Nebula");
-  await app.waitFor("Aleph · disabled · Currently disabled · The memory capability group is disabled");
+  await app.waitFor("Aleph · disabled · The memory capability group is disabled");
   const writes = rpcParams(app, "capabilities.settings.set");
   expect(writes).toHaveLength(1);
   const { idempotency_key, ...edit } = writes[0];
