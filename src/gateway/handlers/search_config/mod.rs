@@ -300,6 +300,10 @@ mod tests {
             Arc::new(SecurityStore::in_memory().unwrap()),
             dir.path().join("search.vault"),
         ));
+        vault.generate_token().unwrap();
+        vault
+            .store_secret(&vault_key("brave"), "fixture-key")
+            .unwrap();
         let mut base = Config::default();
         base.search
             .get_or_insert_with(Default::default)

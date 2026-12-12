@@ -1295,12 +1295,12 @@ mod tests {
         assert_eq!(listed["summary"]["total"], 1);
 
         let policy = Arc::new(ChannelPolicyProjection::default());
-        config
-            .write()
-            .await
-            .channels
-            .get_mut("cold-signal")
-            .unwrap()["allow_admin_from"] = json!("invalid");
+        {
+            let mut cfg = config.write().await;
+            let signal = cfg.channels.get_mut("cold-signal").unwrap();
+            signal["enabled"] = json!(true);
+            signal["allow_admin_from"] = json!("invalid");
+        }
         let rejected = handle_start(
             channel_request("channel.start"),
             registry.clone(),
@@ -1470,7 +1470,7 @@ mod tests {
         settings.channels.insert(
             "cold-telegram-mixed".into(),
             json!({
-                "type": "telegram", "enabled": false,
+                "type": "telegram", "enabled": true,
                 "accounts": [{"id": "main", "bot_token": "12345:fixture", "dm_policy": "invalid"}],
             }),
         );

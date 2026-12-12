@@ -539,9 +539,8 @@ mod tests {
         };
 
         let rel = "src/browser/page_state/roles.rs";
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(rel);
-        let src = std::fs::read_to_string(&path).expect("roles.rs is readable");
-        let code = code_keeping_literals(&production_text(std::path::Path::new(rel), &src));
+        let src = include_str!("roles.rs");
+        let code = code_keeping_literals(&production_text(std::path::Path::new(rel), src));
 
         let (tag_body, tag_literals) = string_literals_in_fn(&code, "pub fn role_for(");
         let mut allowed: Vec<String> = [

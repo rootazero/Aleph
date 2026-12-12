@@ -7940,7 +7940,7 @@ mod tests {
         for remove in [false, true] {
             let registry = Arc::new(ChannelRegistry::new());
             let id = registry
-                .register(Box::new(WebhookyChannel::new("wh", "/old")))
+                .register(Box::new(WebhookyChannel::new("wh", "/webhook/old")))
                 .await;
             registry.start_channel(&id).await.unwrap();
             let old = registry.get(&id).await.unwrap();
@@ -7952,7 +7952,10 @@ mod tests {
                     registry.unregister(&id).await;
                 } else {
                     registry
-                        .register_for_boot(Box::new(WebhookyChannel::new("wh", "/new")), false)
+                        .register_for_boot(
+                            Box::new(WebhookyChannel::new("wh", "/webhook/new")),
+                            false,
+                        )
                         .await;
                 }
             });
@@ -8007,7 +8010,7 @@ mod tests {
     async fn channel_retirement_cancellation_releases_the_incumbent() {
         let registry = Arc::new(ChannelRegistry::new());
         let id = registry
-            .register(Box::new(WebhookyChannel::new("wh", "/old")))
+            .register(Box::new(WebhookyChannel::new("wh", "/webhook/old")))
             .await;
         let barrier = Arc::new(tokio::sync::Barrier::new(2));
         tokio::select! {
@@ -8022,7 +8025,7 @@ mod tests {
     async fn unregister_returns_unstarted_adapter_after_releasing_retirement() {
         let registry = ChannelRegistry::new();
         let id = registry
-            .register(Box::new(WebhookyChannel::new("wh", "/old")))
+            .register(Box::new(WebhookyChannel::new("wh", "/webhook/old")))
             .await;
         assert!(registry.unregister(&id).await.is_some());
     }
