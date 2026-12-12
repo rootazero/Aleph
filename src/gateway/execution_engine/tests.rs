@@ -2317,6 +2317,7 @@ async fn confirmation_gated_tool_falls_through_even_for_an_operator() {
 /// `Auto` tier the delete falls through and the list still fast-paths.
 #[tokio::test]
 async fn auto_tier_destructive_file_ops_argument_falls_through_but_a_read_does_not() {
+    crate::session::in_process::install_test_session_service();
     let temp = tempfile::tempdir().unwrap();
     let agent = gate_test_agent(&temp, "slash-fileops").await;
     let registry = Arc::new(CountingToolRegistry::new());
@@ -2363,6 +2364,7 @@ async fn auto_tier_destructive_file_ops_argument_falls_through_but_a_read_does_n
 /// target keeps the old direct effect.
 #[tokio::test]
 async fn configured_slash_target_falls_through_and_unconfigured_target_fast_paths() {
+    crate::session::in_process::install_test_session_service();
     let temp = tempfile::tempdir().unwrap();
     let agent = gate_test_agent(&temp, "slash-capability-wire").await;
     let registry = Arc::new(CountingToolRegistry::new());

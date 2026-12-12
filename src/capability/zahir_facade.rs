@@ -1095,7 +1095,7 @@ impl ZahirFacade {
                 crate::capability::special::CapabilityDispatchError::Execution(error.to_string()),
             )
         };
-        let invoke = async {
+        let invoke = Box::pin(async {
             ExecutionJournal::invoke_typed(
                 ExecutionJournal::current(),
                 lease.descriptor.id.clone(),
@@ -1119,7 +1119,7 @@ impl ZahirFacade {
                 },
             )
             .await
-        };
+        });
         if let Some(parent) = ExecutionJournal::in_handler() {
             return parent
                 .dispatch_child_typed("terminal_capability", invoke, storage_failure)

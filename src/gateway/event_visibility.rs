@@ -691,6 +691,10 @@ pub(crate) fn classify(topic: &str, data: Option<&Value>) -> Option<SessionIdent
                 None => SessionIdentity::OperatorOnly,
             }
         }
+        "gateway.network.changed" => match data {
+            None | Some(Value::Null) => SessionIdentity::Global,
+            Some(_) => SessionIdentity::Withheld,
+        },
         "pairing.requested" | "pairing.completed" | "config.changed"
         | aleph_protocol::panel_voice::VOICE_CAPABILITIES_CHANGED_TOPIC => SessionIdentity::Global,
 
@@ -2304,6 +2308,18 @@ mod tests {
                 "an unattributable topic must pass for {caller:?}"
             );
         }
+    }
+
+    #[test]
+    fn network_refresh_only_broadcasts_an_empty_invalidation() {
+        let topic = "gateway.network.changed";
+        for data in [None, Some(&Value::Null)] {
+            assert_eq!(classify(topic, data), Some(SessionIdentity::Global));
+        }
+        assert_eq!(
+            classify(topic, Some(&serde_json::json!({"address": "private"}))),
+            Some(SessionIdentity::Withheld)
+        );
     }
 
     /// Every topic a raw `TopicEvent::new` publishes anywhere under `src/` is
