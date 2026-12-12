@@ -69,20 +69,7 @@ pub(crate) enum ShellEffectResult {
     Ambiguous,
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum ShellEffectDenied {
-    Busy,
-    Stale,
-    Expired,
-    NotWritable,
-    TooLarge,
-    Backpressure,
-    ReaderGone,
-    UnverifiedPolicy,
-    PolicyBlocked,
-    ApprovalRequired,
-    JournalUnavailable,
-}
+pub(crate) use super::shell_lifecycle::ShellEffectDenied;
 
 /// This sealed operation has no arbitrary callback and holds the exact live
 /// controller in memory. It is consumed once; delivery is never retried.

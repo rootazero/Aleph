@@ -425,7 +425,6 @@ impl ScopedToolService {
     /// Admit the limited private shell path without feeding record bytes into
     /// the ordinary tool replay or extension-hook machinery. Unsupported
     /// extension or Capability policies make this path unavailable.
-    #[cfg(target_os = "linux")]
     pub(crate) fn capture_paired_shell(
         &self,
     ) -> Result<
@@ -433,13 +432,14 @@ impl ScopedToolService {
             Arc<crate::capability::zahir_facade::ZahirFacade>,
             BackendLease,
         ),
-        crate::sandbox::shell_input::ShellEffectDenied,
+        crate::sandbox::shell_lifecycle::ShellEffectDenied,
     > {
-        use crate::sandbox::shell_input::ShellEffectDenied;
+        use crate::sandbox::shell_lifecycle::ShellEffectDenied;
         use crate::tools::service::ToolSource;
 
         const NAME: &str = "bash";
         if self.unattended
+            || self.original_shell_permission() == crate::extension::PermissionAction::Deny
             || !self.is_allowed(NAME)
             || self.inner.is_request_local(NAME)
             || self.hook_executor.as_ref().is_some_and(|hooks| {
@@ -490,6 +490,20 @@ impl ScopedToolService {
             return Err(ShellEffectDenied::UnverifiedPolicy);
         }
         Ok((facade.clone(), lease))
+    }
+    pub(crate) fn shell_route(
+        &self,
+    ) -> Result<
+        &crate::gateway::execution_engine::shell_authority::PairedShellRoute,
+        crate::sandbox::shell_lifecycle::ShellEffectDenied,
+    > {
+        self.paired_shell
+            .as_ref()
+            .ok_or(crate::sandbox::shell_lifecycle::ShellEffectDenied::Stale)
+    }
+
+    pub(crate) fn original_shell_permission(&self) -> crate::extension::PermissionAction {
+        self.permission_for("bash")
     }
 
     #[cfg(target_os = "linux")]
