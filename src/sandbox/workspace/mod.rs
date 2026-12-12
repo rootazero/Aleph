@@ -326,6 +326,50 @@ impl Sandbox for WorkspaceSandbox {
         .await
     }
 
+    async fn prepare_git(
+        &self,
+        workspace: &super::ShellWorkspace,
+        session_id: crate::session::service::SessionId,
+        timeout: std::time::Duration,
+    ) -> Result<super::provider::GitLaunch, SandboxError> {
+        if !super::context::current_exec_workspace_binding().is_some_and(|binding| {
+            !binding.is_owned_worktree() && workspace.is_current(binding.root()).unwrap_or(false)
+        }) {
+            return Err(SandboxError::CapabilityDenied {
+                reason: "Git workspace binding changed".into(),
+            });
+        }
+        let command = SandboxCommand {
+            session_id,
+            tool_name: "bash".into(),
+            program: "git".into(),
+            args: [
+                "--no-replace-objects",
+                "cat-file",
+                "--batch-check=%(objecttype)",
+            ]
+            .map(String::from)
+            .to_vec(),
+            env: Default::default(),
+            stdin: None,
+            cwd: Some(workspace.path().to_owned()),
+            capabilities: Default::default(),
+            timeout: Some(timeout),
+        };
+        let prepared = self.prepare_command(command, None, false).await?;
+        if prepared.active_proxy.is_some()
+            || !workspace.is_current(&prepared.cwd).unwrap_or(false)
+            || !matches!(prepared.profile.capabilities.network, NetworkPolicy::None)
+        {
+            return Err(SandboxError::CapabilityDenied {
+                reason: "fixed Git requires a pinned offline workspace".into(),
+            });
+        }
+        self.os_driver
+            .clone()
+            .prepare_git(prepared.profile, prepared.timeout)
+    }
+
     fn managed_preflight(&self) -> Result<(), SandboxError> {
         self.os_driver.managed_spawn_preflight()
     }

@@ -32,6 +32,7 @@ mod scratchpad_progress_sink;
 mod session_run_registry;
 mod settle;
 pub(crate) mod shell_authority;
+pub(crate) mod shell_dialogue;
 #[cfg(target_os = "linux")]
 pub(crate) mod shell_effect;
 #[cfg(all(test, target_os = "linux"))]

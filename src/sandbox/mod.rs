@@ -123,6 +123,15 @@ pub trait Sandbox: Send + Sync + 'static {
     }
 
     /// Check managed execution support before requesting any approval.
+    async fn prepare_git(
+        &self,
+        _workspace: &ShellWorkspace,
+        _session: crate::session::service::SessionId,
+        _timeout: std::time::Duration,
+    ) -> Result<provider::GitLaunch, SandboxError> {
+        Err(SandboxError::Disabled)
+    }
+
     fn managed_preflight(&self) -> Result<(), SandboxError> {
         Err(managed_spawn_unsupported())
     }

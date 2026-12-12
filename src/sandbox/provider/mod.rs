@@ -27,6 +27,8 @@ use super::managed::{ManagedChild, ManagedExit, ManagedProcess, ManagedStdio};
 use super::shell_lifecycle::ShellLifecycle;
 use super::{SandboxConfig, SandboxError, SandboxOutput};
 
+pub(crate) use transport::dialogue::GitJob;
+pub use transport::dialogue::GitLaunch;
 mod transport;
 use transport::{Connection, Job};
 
@@ -879,6 +881,14 @@ impl OsSandboxDriverTrait for SandboxProvider {
 
     async fn prepare_execution(&self) -> Result<Option<u64>, SandboxError> {
         self.ensure_ready().await.map(Some)
+    }
+
+    fn prepare_git(
+        self: Arc<Self>,
+        policy: ExecutionPolicy,
+        timeout: Duration,
+    ) -> Result<GitLaunch, SandboxError> {
+        GitLaunch::prepare(self, policy, timeout)
     }
 
     fn managed_spawn_preflight(&self) -> Result<(), SandboxError> {
