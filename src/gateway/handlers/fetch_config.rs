@@ -833,10 +833,33 @@ mod tests {
         context.bind_config(&config).unwrap();
         let lease = saved_lease(&context, &*config.read().await, "alpha");
         assert!(lease.admit().is_ok());
-        vault.store_secret("web_fetch:alpha", "second").unwrap();
-        crate::gateway::handlers::secrets::reconcile_secret(&vault, "web_fetch:alpha")
+        let hold = config.write().await;
+        let manager = vault.clone();
+        let request = tokio::spawn(async move {
+            crate::gateway::handlers::secrets::change_secret(
+                &manager,
+                "web_fetch:alpha",
+                Some("second".into()),
+            )
             .await
-            .unwrap();
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !vault
+                .get_secret("web_fetch:alpha")
+                .unwrap()
+                .is_some_and(|v| v.expose() == "second")
+            {
+                tokio::task::yield_now().await;
+            }
+            request.abort();
+            assert!(request.await.unwrap_err().is_cancelled());
+            drop(hold);
+            while lease.admit().is_ok() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("Committed credentials must fence the lease even after cancellation");
         assert!(lease.admit().is_err());
         assert!(!config.read().await.fetch.as_ref().unwrap().backends["alpha"].verified);
     }

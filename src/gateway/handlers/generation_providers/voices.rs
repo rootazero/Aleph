@@ -109,9 +109,8 @@ where
             String::new()
         };
 
-        if !voices_url.is_empty()
-            && (writer.registry.is_none() || lease.is_some_and(|lease| lease.admit().is_ok()))
-        {
+        let admission = lease.and_then(|lease| lease.begin().ok());
+        if !voices_url.is_empty() && (writer.registry.is_none() || admission.is_some()) {
             match fetch_voices(voices_url, api_key.unwrap_or_default()).await {
                 Ok(voices) if !voices.is_empty() => {
                     return JsonRpcResponse::success(
