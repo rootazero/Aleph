@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::json;
 
 use super::super::protocol::{JsonRpcRequest, JsonRpcResponse};
-use crate::config::types::policies::SessionMode;
+use crate::config::types::policies::{builtin_modes, ModeChoice};
 use crate::tool_metadata::namespace::{tool_namespace, TOOL_NAMESPACES};
 use crate::tool_metadata::{ChannelType, ToolCatalog, UnifiedTool};
 use aleph_protocol::commands::ModeAction;
@@ -142,13 +142,18 @@ fn build_command_tree(tools: Vec<UnifiedTool>) -> Vec<CommandTreeNode> {
 }
 
 fn add_mode_commands(tree: &mut Vec<CommandTreeNode>) {
-    tree.retain(|node| node.name != "mode" && SessionMode::from_id(&node.name).is_none());
-    let choices = SessionMode::ALL.map(SessionMode::id).join("|");
+    tree.retain(|node| node.name != "mode" && ModeChoice::from_id(&node.name).is_none());
+    let modes = builtin_modes();
+    let choices = modes
+        .iter()
+        .map(|mode| mode.id)
+        .collect::<Vec<_>>()
+        .join("|");
     tree.extend(
-        SessionMode::ALL
+        modes
             .into_iter()
             .map(|mode| {
-                let id = mode.id().to_owned();
+                let id = mode.id.to_owned();
                 (
                     id.clone(),
                     format!("Switch session mode to {id}"),
@@ -732,7 +737,7 @@ mod tests {
             "Other design tool",
             crate::tool_metadata::ToolSource::Builtin,
         )
-        .with_aliases(["chat", "mode", "design_draft"]);
+        .with_aliases(["auto", "chat", "mode", "design_draft"]);
         let mut tree = build_command_tree(vec![tool]);
         assert!(tree
             .iter()
@@ -748,15 +753,16 @@ mod tests {
             .collect();
         assert_eq!(
             actions.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
-            ["chat", "work", "code", "design", "mode"]
+            ["auto", "chat", "work", "code", "design", "mode"]
         );
+        assert_eq!(actions[0].1, &ModeAction::Set { id: "auto".into() });
         assert_eq!(
-            actions[3].1,
+            actions[4].1,
             &ModeAction::Set {
                 id: "design".into()
             }
         );
-        assert_eq!(actions[4].1, &ModeAction::Configure);
+        assert_eq!(actions[5].1, &ModeAction::Configure);
         assert!(tree
             .iter()
             .filter(|node| node.name != "design_draft")

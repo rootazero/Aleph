@@ -401,7 +401,7 @@ fn knob_validators() -> [(&'static str, KnobValidator); 4] {
             crate::config::types::policies::ExecTier::from_id(v).is_some()
         }),
         (crate::config::types::policies::MODE_SESSION_KEY, |v| {
-            crate::config::types::policies::SessionMode::from_id(v).is_some()
+            crate::config::types::policies::ModeChoice::parse_available(v).is_ok()
         }),
         (crate::agents::thinking::THINK_LEVEL_SESSION_KEY, |v| {
             crate::agents::thinking::normalize_think_level(v).is_some()
@@ -545,7 +545,11 @@ pub async fn handle_patch_db(
             return JsonRpcResponse::error(
                 request.id,
                 INVALID_PARAMS,
-                format!("Unknown {key}: {value}"),
+                if key == MODE_SESSION_KEY {
+                    format!("Unknown or unavailable {key}: {value}")
+                } else {
+                    format!("Unknown {key}: {value}")
+                },
             );
         }
     }
@@ -1471,6 +1475,7 @@ mod tests {
 
         for (requested, expected) in [
             (json!("unknown"), json!("work")),
+            (json!("auto"), json!("auto")),
             (json!("code"), json!("code")),
             (Value::Null, Value::Null),
         ] {

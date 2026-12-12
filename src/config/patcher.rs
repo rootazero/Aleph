@@ -146,6 +146,16 @@ impl<'a> PatchDestination<'a> {
     }
 
     fn merge(self, root: &mut serde_json::Value, patch: &serde_json::Value) -> Result<()> {
+        // Check only explicit selections. An unrelated patch may carry an
+        // existing preference for a mode that is temporarily uninstalled.
+        let mode = match self {
+            Self::Dotted("policies.mode") => patch.as_str(),
+            Self::Dotted("policies") => patch.get("mode").and_then(serde_json::Value::as_str),
+            _ => None,
+        };
+        if let Some(id) = mode {
+            crate::config::ModeChoice::parse_available(id).map_err(AlephError::invalid_config)?;
+        }
         match self {
             Self::Dotted(path) => set_nested_value(root, path, patch),
             Self::Channel(target) => {
@@ -2502,6 +2512,28 @@ mod tests {
             "undoing a live change must reach the runtime like making it did: {:?}",
             rolled.live_applied
         );
+    }
+
+    #[tokio::test]
+    async fn mode_patch_accepts_auto_and_rejects_unknown_choices() {
+        let tmp = TempDir::new().unwrap();
+        let (patcher, _, _) = setup_patcher(&tmp);
+        for (path, patch, valid) in [
+            ("policies.mode", json!("work"), true),
+            ("policies", json!({"mode":"auto"}), true),
+            ("policies.mode", json!("unknown"), false),
+            ("policies", json!({"mode":"unknown"}), false),
+        ] {
+            let result = patcher
+                .apply(PatchRequest {
+                    path: path.into(),
+                    patch,
+                    health_check: false,
+                    dry_run: true,
+                })
+                .await;
+            assert_eq!(result.is_ok(), valid, "{path}");
+        }
     }
 
     #[tokio::test]
