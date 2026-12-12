@@ -446,13 +446,20 @@ pub(crate) fn classify(topic: &str, data: Option<&Value>) -> Option<SessionIdent
     // `team.<id>.*` first, and structurally: these topics are raw strings from
     // `publish_team_event` / `CoordTaskStore`, so no exhaustive match downstream
     // can catch a suffix added later. Everything under a non-empty team id is
-    // that team's, whether or not this file has heard of the suffix. The global
-    // `team.changed` has no id and falls through to the match below.
+    // that team's. The directory update carries its id in the payload.
     if let Some(team_id) = team_topic_id(topic) {
         return Some(SessionIdentity::ByTeamId(team_id.to_string()));
     }
     Some(match topic {
-        t if t.starts_with("team.") && t != "team.changed" => SessionIdentity::Withheld,
+        "team.changed" => match data.and_then(|v| v.get("change")).and_then(Value::as_str) {
+            Some("created" | "updated") => data.and_then(|v| v.get("team_id"))
+                .and_then(Value::as_str).filter(|id| !id.is_empty())
+                .map(|id| SessionIdentity::ByTeamId(id.to_owned()))
+                .unwrap_or(SessionIdentity::Withheld),
+            // A deletion requires ownership captured before the row disappeared.
+            _ => SessionIdentity::Withheld,
+        },
+        t if t.starts_with("team.") => SessionIdentity::Withheld,
         "capability.event" | "capabilities.ui.display" | "thought.translation.update" => SessionIdentity::CapabilityAudience,
         "capability.event.status" => SessionIdentity::CapabilityStatus,
         // The two clarification frames are plain `BySessionKey`: they must
@@ -733,11 +740,6 @@ pub(crate) fn classify(topic: &str, data: Option<&Value>) -> Option<SessionIdent
         | "gateway.token.rotated"
         | "gateway.device.revoked"
         | "heartbeat.task.changed"
-        // The 2-segment team-LIST invalidation (`GatewayEventFrame::TeamChanged`,
-        // carrying only a team id + change kind): it names no team the grammar
-        // above can extract, and every user's sidebar needs the nudge to refetch
-        // its OWN — already owner-filtered — `teams.list`.
-        | "team.changed"
         | "surface.notify" => SessionIdentity::Global,
 
         // A per-session artifact invalidation (`event_emitter::artifact_ping`):
@@ -857,6 +859,15 @@ struct RunIndex {
 pub(crate) struct SessionOwnership {
     pub(crate) owner_user_id: Option<String>,
     pub(crate) scope_id: Option<String>,
+}
+
+impl From<&crate::teams::Team> for SessionOwnership {
+    fn from(team: &crate::teams::Team) -> Self {
+        Self {
+            owner_user_id: team.owner_user_id.clone(),
+            scope_id: team.scope_id.clone(),
+        }
+    }
 }
 
 impl SessionOwnership {
@@ -3032,13 +3043,17 @@ mod tests {
             SessionIdentity::ByTeamId("t-pin".to_string()),
             "CoordTaskStore::emit_task_topic's family must be team-scoped too"
         );
-        // ...and the one `team.` topic that genuinely belongs to everyone.
         assert_eq!(
             session_identity_of("team.changed", None),
-            SessionIdentity::Global,
-            "the global team-LIST invalidation must stay Global — every user's \
-             sidebar needs it to refetch its own (already filtered) teams.list"
+            SessionIdentity::Withheld
         );
+        for change in ["created", "updated"] {
+            let data = serde_json::json!({"change":change,"team_id":"t-pin"});
+            assert_eq!(
+                session_identity_of("team.changed", Some(&data)),
+                SessionIdentity::ByTeamId("t-pin".into())
+            );
+        }
     }
 
     /// The exhaustive, compile-anchored review pin: one instance of every
@@ -3528,8 +3543,8 @@ mod tests {
                 | GatewayEventFrame::TokenRotated
                 | GatewayEventFrame::DeviceRevoked { .. }
                 | GatewayEventFrame::HeartbeatTaskChanged { .. }
-                | GatewayEventFrame::TeamChanged { .. }
                 | GatewayEventFrame::SurfaceNotify { .. } => SessionIdentity::Global,
+                GatewayEventFrame::TeamChanged { team_id, .. } => SessionIdentity::ByTeamId(team_id.clone()),
                 // Self-reported canvas attribution; the admit arm delegates
                 // to `visibility::canvas_visible_to` (owner OR roster member).
                 GatewayEventFrame::CanvasUpdated {
