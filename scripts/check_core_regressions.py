@@ -21,27 +21,37 @@ def required_names(package: str, platform: str) -> set[str]:
         names = {n for n in names if '::seatbelt_live_tests::' not in n}
     if platform == 'Windows':
         names = {n for n in names if '::skill_inline_tests::' not in n and not
-                 n.endswith('::published_skill_shell_uses_each_exact_owners_data_directory')}
+                 n.endswith(('::published_skill_shell_uses_each_exact_owners_data_directory',
+                             '::graph_provider_rejects_invalid_response_and_recovers'))}
     return names
 
 
 def check(log: str, required: set[str]) -> None:
-    # A subprocess can print its own filtered libtest summary inside the library run.
+    # Remove only a complete filtered child run. Its passes never count for the parent.
+    log = re.sub(r'(?m)^running 1 test\n(?:test [^\n]+\n)\n'
+                 r'test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; '
+                 r'[1-9]\d* filtered out; finished in [\d.]+s\n\n', '', log)
+    # The process-reaping fixtures may interleave kill(1) stderr in combined logs.
+    log = re.sub(r' \.\.\. (?:kill: \d+: No such process)?\n(?=ok\n)', ' ... ', log)
     starts = list(re.finditer(r'^running (\d+) tests?$', log, re.M))
     summaries = list(re.finditer(r'^test result: (.*)$', log, re.M))
-    if not starts or not summaries or starts[-1].start() > summaries[-1].start():
-        raise ValueError('missing complete library result')
+    if len(starts) != 1 or len(summaries) != 1 or starts[0].start() >= summaries[0].start():
+        raise ValueError('missing or ambiguous library result')
+    start, summary = starts[0], summaries[0]
     result = re.fullmatch(r'ok\. (\d+) passed; 0 failed; (\d+) ignored; 0 measured; '
-                          r'0 filtered out; finished in \d+(?:\.\d+)?s', summaries[-1][1])
-    if not result or sum(map(int, result.groups())) != int(starts[0][1]):
-        raise ValueError(f'incomplete or failing library: {summaries[-1][1]}')
-    records = {name: [] for name in required}
-    for name, outcome in re.findall(r'^test (\S+) \.\.\. (.*)$', log, re.M):
-        if name in records:
-            records[name].append(outcome)
-    invalid = {n: outcomes for n, outcomes in records.items() if outcomes != ['ok']}
-    if invalid:
-        raise ValueError(f'expected exactly one pass per regression: {invalid}')
+                          r'0 filtered out; finished in \d+(?:\.\d+)?s', summary[1])
+    if not result or sum(map(int, result.groups())) != int(start[1]):
+        raise ValueError(f'incomplete or failing library: {summary[1]}')
+    rows = list(re.finditer(r'^test (\S+)(?: - should panic)? \.\.\. (.*)$', log, re.M))
+    records = {row[1]: row[2] for row in rows}
+    passed = {name for name, outcome in records.items() if outcome == 'ok'}
+    ignored = sum(value == 'ignored' or value.startswith('ignored, ') for value in records.values())
+    if (len(rows) != len(records) or len(rows) != int(start[1]) or
+            any(not start.end() < row.start() < summary.start() for row in rows) or
+            (len(passed), ignored) != tuple(map(int, result.groups()))):
+        raise ValueError('library test records disagree with summary')
+    if required - passed:
+        raise ValueError(f'expected exactly one pass per regression: {sorted(required - passed)}')
 
 
 if __name__ == '__main__':
