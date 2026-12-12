@@ -66,6 +66,22 @@ impl Entry {
         true
     }
 
+    fn fail_before_release(&self, reason: NativeStatus) -> NativeStatus {
+        let mut current = self.status.lock().unwrap();
+        let status = if *current == NativeStatus::Denied
+            || self.cancel.is_cancelled()
+            || Instant::now() >= self.deadline
+        {
+            NativeStatus::Denied
+        } else {
+            reason
+        };
+        *current = status;
+        drop(current);
+        self.cancel.cancel();
+        status
+    }
+
     fn visible_to(&self, caller: &str) -> bool {
         self.deadline > Instant::now() && self.request.paired_requester == caller
     }
@@ -118,6 +134,7 @@ impl NativeHandoffs {
         &self,
         request: NativeHandoffRequest,
         deadline: Instant,
+        requester: &CancellationToken,
     ) -> Result<Arc<Entry>, NativeStatus> {
         let mut entries = self.0.lock().unwrap();
         entries.retain(|_, entry| entry.deadline > Instant::now() || Arc::strong_count(entry) > 1);
@@ -135,7 +152,7 @@ impl NativeHandoffs {
             deadline,
             status: Mutex::new(NativeStatus::NeedsOperator),
             retry: Notify::new(),
-            cancel: CancellationToken::new(),
+            cancel: requester.child_token(),
         });
         entries.insert(entry.id, Arc::clone(&entry));
         Ok(entry)
@@ -271,12 +288,11 @@ async fn prepare_for(
     if cancel.is_cancelled() || deadline <= Instant::now() {
         return Err(NativeStatus::Denied);
     }
-    let entry = provider.native.insert(request, deadline)?;
+    let entry = provider.native.insert(request, deadline, &cancel)?;
     let cancel_on_drop = entry.cancel.clone().drop_guard();
     let waiting = prepare(provider, Arc::clone(&entry));
     let result = tokio::select! {
         biased;
-        _ = cancel.cancelled() => Err(NativeStatus::Denied),
         _ = entry.cancel.cancelled() => Err(NativeStatus::Denied),
         result = timeout_at(deadline, waiting) => result.unwrap_or_else(|_| {
             Err(match entry.visible_status() {
@@ -432,7 +448,7 @@ impl PendingConsent {
                 )
             });
             if !started || response.is_none() {
-                return Err(NativeStatus::Unavailable);
+                return Err(entry.fail_before_release(NativeStatus::Unavailable));
             }
         }
         Ok(ConsentWait {
@@ -444,15 +460,11 @@ impl PendingConsent {
 }
 
 impl ConsentWait {
-    pub(crate) async fn wait(
-        mut self,
-        cancel: &CancellationToken,
-    ) -> Result<ReadyNativeHandoff, NativeStatus> {
+    pub(crate) async fn wait(mut self) -> Result<ReadyNativeHandoff, NativeStatus> {
         if let Some(response) = self.response.take() {
             let entry = &self.ready.entry;
             let result = tokio::select! {
                 biased;
-                _ = cancel.cancelled() => Err(NativeStatus::Denied),
                 _ = entry.cancel.cancelled() => Err(NativeStatus::Denied),
                 _ = self.retired.cancelled() => Err(NativeStatus::Unavailable),
                 result = timeout_at(entry.deadline, response) => result.unwrap_or(Err(NativeStatus::Denied)),
@@ -464,9 +476,7 @@ impl ConsentWait {
                         Err(status @ (NativeStatus::Denied | NativeStatus::Unknown)) => status,
                         _ => NativeStatus::Unavailable,
                     };
-                    entry.set_status(status);
-                    entry.cancel.cancel();
-                    return Err(status);
+                    return Err(entry.fail_before_release(status));
                 }
             }
         }
@@ -548,6 +558,9 @@ impl ReadyNativeHandoff {
                 requester,
                 &self.entry.request.operation,
                 &mut || {
+                    if self.entry.cancel.is_cancelled() {
+                        return false;
+                    }
                     delivered |= release.try_release_before(self.entry.deadline.into_std());
                     delivered
                 },
