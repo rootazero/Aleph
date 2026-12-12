@@ -331,7 +331,10 @@ fi
             install(dest, 12, entries, 0)
             self.assertFalse((dest / "aleph-providers" / "a2a" / "default-revision").exists())
             # The current manifest may not omit the MCP checksum while retaining its protocol.
-            install(dest, 12, entries[:-1], 1, message="invalid companion checksum entry")
+            # On macOS the next entry is the bridge, which cannot fill a provider slot.
+            missing = (f"unexpected provider asset: aleph-bridge-{triple}" if helper_entry
+                       else "invalid companion checksum entry")
+            install(dest, 12, entries[:-1], 1, message=missing)
             # A pinned release with MCP IPC source cannot omit both metadata entries.
             install(dest, 11, entries[:-1], 1, message="has MCP source but omits its checksum entry")
             # The latest channel always requires MCP, even if the source probe would be unavailable.
