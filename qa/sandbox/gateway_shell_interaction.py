@@ -314,12 +314,12 @@ async def exercise_gateway(server, work, config, port, env, model, objects, evid
             evidence["phase"] = "git_refusals"
             other_session = f"agent:main:shell-qa-{uuid.uuid4().hex}"
             _, foreign = await turn(panel, model, answer(process_id, prompt, objects["blob"]), session=other_session)
-            check_refusal(foreign, "other_session", "no eligible route", "Git dialogue refused (Stale)")
+            check_refusal(foreign, "other_session", "no eligible route", "Protected Shell action refused (Stale)")
             evidence["other_session_input_refused"] = True
             _, stale = await turn(panel, model, answer(process_id, first_prompt, objects["commit"]), session=session)
-            check_refusal(stale, "superseded_prompt", "Git dialogue refused (NotWritable)")
+            check_refusal(stale, "superseded_prompt", "Protected Shell action refused (NotWritable)")
             _, invalid = await turn(panel, model, answer(process_id, prompt, CANARY), session=session)
-            check_refusal(invalid, "invalid_line", "Git dialogue refused (NotWritable)", "invalid protected Bash request")
+            check_refusal(invalid, "invalid_line", "Protected Shell action refused (NotWritable)", "invalid protected Bash request")
             _, reply = await turn(panel, model, answer(process_id, prompt, objects["tree"]), session=session)
             prompt = check_prompt(tool_value(reply, "current_prompt"), process_id, "tree", seen)
             evidence["superseded_prompt_and_invalid_line_refused"] = True
@@ -333,7 +333,7 @@ async def exercise_gateway(server, work, config, port, env, model, objects, evid
             if native_pids is not None:
                 require(not await asyncio.to_thread(git_pids, core_pid), "native_git_child_survived_close")
             _, late = await turn(panel, model, answer(process_id, prompt, objects["commit"]), session=session)
-            check_refusal(late, "closed_input", "no eligible route", "Git dialogue refused (NotWritable)")
+            check_refusal(late, "closed_input", "no eligible route", "Protected Shell action refused (NotWritable)")
             evidence["closed_with_real_allow_once"] = True
 
             evidence["phase"] = "reconnect"
@@ -348,7 +348,7 @@ async def exercise_gateway(server, work, config, port, env, model, objects, evid
             panel = Gateway(socket)
             await paired(panel, device_token=token)
             _, denied = await turn(panel, model, old_input, session=session)
-            check_refusal(denied, "reconnected_input", "no eligible route", "Git dialogue refused (Stale)")
+            check_refusal(denied, "reconnected_input", "no eligible route", "Protected Shell action refused (Stale)")
             evidence["reconnected_input_refused"] = True
 
     evidence["phase"] = "restart"
@@ -357,7 +357,7 @@ async def exercise_gateway(server, work, config, port, env, model, objects, evid
             panel = Gateway(socket)
             await paired(panel, device_token=token)
             _, denied = await turn(panel, model, old_input, session=session)
-            check_refusal(denied, "restarted_input", "no eligible route", "Git dialogue refused (Stale)")
+            check_refusal(denied, "restarted_input", "no eligible route", "Protected Shell action refused (Stale)")
             evidence["restarted_input_refused"] = True
         evidence["phase"] = "unattended"
         await check_unattended(operator, model)
