@@ -9,7 +9,6 @@ use rusqlite::{params, Connection, OptionalExtension, Result as SqliteResult};
 
 // An immediate transaction is held by the same connection as the canonical
 // store. The mutex also prevents temporarily changing other callers' timeout.
-#[cfg(target_os = "linux")]
 pub(crate) struct ShellAccountGuard<'a> {
     connection: std::sync::MutexGuard<'a, Connection>,
     previous_timeout: std::time::Duration,
@@ -18,7 +17,6 @@ pub(crate) struct ShellAccountGuard<'a> {
     role: UserRole,
 }
 
-#[cfg(target_os = "linux")]
 impl ShellAccountGuard<'_> {
     pub(crate) fn role_at_effect(&self) -> Option<UserRole> {
         (current_timestamp_ms() < self.expires_at_ms).then_some(self.role)
@@ -30,7 +28,6 @@ impl ShellAccountGuard<'_> {
     }
 }
 
-#[cfg(target_os = "linux")]
 impl Drop for ShellAccountGuard<'_> {
     fn drop(&mut self) {
         if self.reserved {
@@ -341,7 +338,6 @@ impl SecurityStore {
     /// Reserve this database's writer slot without blocking behind a competing
     /// writer, including one using a different SQLite connection. No rows change.
     /// The caller must keep the live connection guard until the final effect.
-    #[cfg(target_os = "linux")]
     pub(crate) fn try_shell_account_guard(
         &self,
         token_id: &str,

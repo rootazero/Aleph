@@ -42,7 +42,6 @@ pub(crate) mod shell_input;
 pub mod shell_lifecycle;
 #[cfg(target_os = "linux")]
 pub(crate) mod shell_policy;
-#[cfg(target_os = "linux")]
 pub(crate) mod shell_workspace;
 pub mod summary;
 pub mod workspace;
@@ -59,7 +58,6 @@ pub use hooks::{SandboxHookContext, SandboxHookResult, SandboxHooks};
 pub use live_tail::{LiveSnapshot, LiveStream, LiveTail};
 #[cfg(target_os = "linux")]
 pub use shell_policy::ShellPolicy;
-#[cfg(target_os = "linux")]
 pub use shell_workspace::ShellWorkspace;
 
 pub use summary::{NetworkState, PolicyTier, SandboxSummary};

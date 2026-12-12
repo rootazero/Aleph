@@ -107,6 +107,10 @@ impl ApprovalAction {
             Some(bytes) => format!("Send one JSON record ({bytes} bytes) to Shell job {job}"),
             None => format!("Close input to Shell job {job}"),
         };
+        Self::for_shell_effect(summary)
+    }
+
+    pub(crate) fn for_shell_effect(summary: String) -> Self {
         Self {
             tool_name: "bash".into(),
             summary,

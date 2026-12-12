@@ -149,9 +149,8 @@ pub struct ScopedToolService {
     pub(super) turn_context: Option<crate::tools::turn_context::TurnContext>,
     pub(super) desktop_invocation: Option<crate::gateway::desktop_capability::DesktopInvocation>,
     pub(super) remote_clarification: Option<crate::gateway::execution_adapter::ChatRunCancellation>,
-    #[cfg(target_os = "linux")]
     pub(super) paired_shell:
-        Option<crate::gateway::execution_engine::shell_effect::PairedShellRoute>,
+        Option<crate::gateway::execution_engine::shell_authority::PairedShellRoute>,
     /// Layer 2 of the tool-result budget: persists oversized outputs to
     /// disk and replaces them with a compact marker before they enter
     /// the conversation history.
@@ -833,10 +832,7 @@ impl ToolService for ScopedToolService {
         let gen_now = self.cache_generation.load(Ordering::Acquire);
         // The paired route can lose its live authority without a registry or
         // health generation change. Derive its profile from current owners.
-        #[cfg(target_os = "linux")]
         let cacheable = self.paired_shell.is_none();
-        #[cfg(not(target_os = "linux"))]
-        let cacheable = true;
 
         if cacheable {
             if let Some(ref cached) = **self.schema_cache.load() {

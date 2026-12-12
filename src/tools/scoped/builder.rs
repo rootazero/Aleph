@@ -31,10 +31,9 @@ impl ScopedToolService {
         self
     }
 
-    #[cfg(target_os = "linux")]
     pub(crate) fn with_paired_shell(
         mut self,
-        route: Option<crate::gateway::execution_engine::shell_effect::PairedShellRoute>,
+        route: Option<crate::gateway::execution_engine::shell_authority::PairedShellRoute>,
     ) -> Self {
         self.paired_shell = route;
         self
@@ -62,7 +61,6 @@ impl ScopedToolService {
             turn_context: None,
             desktop_invocation: None,
             remote_clarification: None,
-            #[cfg(target_os = "linux")]
             paired_shell: None,
             result_store: None,
             result_transport: Default::default(),
