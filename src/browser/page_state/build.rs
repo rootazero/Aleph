@@ -1455,55 +1455,7 @@ mod tests {
     /// slicing helper rather than a third copy of it.
     #[test]
     fn states_of_reads_no_attribute_outside_this_list() {
-        use crate::utils::source_scan::{
-            code_keeping_literals, production_text, string_literals_in_fn,
-        };
-
-        let rel = "src/browser/page_state/build.rs";
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(rel);
-        let src = std::fs::read_to_string(&path).expect("build.rs is readable");
-        let code = code_keeping_literals(&production_text(std::path::Path::new(rel), &src));
-        let (body, found) = string_literals_in_fn(&code, "fn states_of(");
-
-        assert!(
-            body.contains("NodeStates {"),
-            "the scan, not the tree: the slice does not contain the struct \
-             `states_of` builds, so it is reading some other function"
-        );
-
-        let mut allowed: Vec<String> = [
-            // The eleven attribute names, each with a row above.
-            "disabled",
-            "aria-disabled",
-            "checked",
-            "aria-checked",
-            "aria-expanded",
-            "selected",
-            "aria-selected",
-            "required",
-            "aria-required",
-            "readonly",
-            "aria-readonly",
-            // The two values `aria_bool` parses. Not attribute names, and the
-            // reason they are listed rather than filtered out: a filter would
-            // be a rule about what counts, and this list is supposed to be the
-            // rule.
-            "true",
-            "false",
-        ]
-        .iter()
-        .map(|s| (*s).to_string())
-        .collect();
-        allowed.sort();
-
-        assert_eq!(
-            found, allowed,
-            "`states_of` reads a literal this list does not name. Every page \
-             attribute it consults is one the model can be made to believe \
-             something by, so each needs a row in \
-             `every_attribute_states_of_reads_reaches_the_model` and a line \
-             here — or, if one was removed, a deliberate re-ruling."
-        );
+        crate::browser::source_guards::states_of_reads_no_attribute_outside_this_list();
     }
 
     /// **A page cannot write a state token into the model's observation.**

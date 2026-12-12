@@ -2276,25 +2276,6 @@ mod tests {
     /// runtime while quietly skipping the ready gate.
     #[test]
     fn engine_handle_is_built_in_exactly_one_production_place() {
-        use crate::utils::source_scan::{code_text, production_text, rust_sources_under};
-
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let sources = rust_sources_under(&root);
-        assert!(sources.len() > 100, "the source walk scanned nothing");
-
-        let mut sites: Vec<String> = Vec::new();
-        for (rel, text) in sources {
-            let code = code_text(&production_text(std::path::Path::new(&rel), &text));
-            for _ in 0..code.matches("EngineHandle::new(").count() {
-                sites.push(rel.clone());
-            }
-        }
-        assert_eq!(
-            sites,
-            vec!["src/browser/engine/registry.rs".to_string()],
-            "an engine handle is assembled somewhere other than \
-             EngineRegistry::handle — that path skips the launch, the CDP \
-             connect and ready_gate, and nothing at runtime would say so"
-        );
+        crate::browser::source_guards::engine_handle_is_built_in_exactly_one_production_place();
     }
 }

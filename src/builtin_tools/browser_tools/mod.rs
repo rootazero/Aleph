@@ -733,6 +733,17 @@ const MAX_SCREENSHOT_DECODE_EDGE: u32 = 16_384;
 /// a fixed ceiling instead of "whatever the capture turns out to be".
 const MAX_SCREENSHOT_DECODE_ALLOC: u64 = 256 * 1024 * 1024;
 
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ScreenshotLimitError {
+    #[error(
+        "the capture is over the screenshot budget ({bytes} bytes, edge cap {}px) and could not be decoded to fit it",
+        MAX_SCREENSHOT_EDGE
+    )]
+    Undecodable { bytes: usize },
+    #[error("the bounded capture could not be re-encoded as PNG")]
+    Reencode,
+}
+
 /// Downscale a screenshot to fit BOTH budgets — longest edge
 /// [`MAX_SCREENSHOT_EDGE`] px and payload [`MAX_SCREENSHOT_BYTES`] bytes —
 /// re-encoding as PNG (the screenshot format contract every consumer —
@@ -748,7 +759,7 @@ const MAX_SCREENSHOT_DECODE_ALLOC: u64 = 256 * 1024 * 1024;
 /// original back is exactly what the budgets exist to prevent, and a
 /// stand-in image would report a capture that never happened as a
 /// successful one.
-pub(crate) fn bound_screenshot_png(png_bytes: Vec<u8>) -> Result<Vec<u8>, String> {
+pub(crate) fn bound_screenshot_png(png_bytes: Vec<u8>) -> Result<Vec<u8>, ScreenshotLimitError> {
     let header = png_header_dimensions(&png_bytes);
     if let Some((width, height)) = header {
         if width.max(height) <= MAX_SCREENSHOT_EDGE && png_bytes.len() <= MAX_SCREENSHOT_BYTES {
@@ -770,11 +781,9 @@ pub(crate) fn bound_screenshot_png(png_bytes: Vec<u8>) -> Result<Vec<u8>, String
         if !over_edge_cap && png_bytes.len() <= MAX_SCREENSHOT_BYTES {
             return Ok(png_bytes);
         }
-        return Err(format!(
-            "the capture is over the screenshot budget ({} bytes, edge cap {MAX_SCREENSHOT_EDGE}px) \
-             and could not be decoded to fit it",
-            png_bytes.len()
-        ));
+        return Err(ScreenshotLimitError::Undecodable {
+            bytes: png_bytes.len(),
+        });
     };
     // Fast path: within both budgets → byte-for-byte passthrough.
     if decoded.width().max(decoded.height()) <= MAX_SCREENSHOT_EDGE
@@ -792,7 +801,7 @@ pub(crate) fn bound_screenshot_png(png_bytes: Vec<u8>) -> Result<Vec<u8>, String
         .write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png)
         .is_err()
     {
-        return Err("the bounded capture could not be re-encoded as PNG".to_string());
+        return Err(ScreenshotLimitError::Reencode);
     }
     if buf.len() <= MAX_SCREENSHOT_BYTES {
         return Ok(buf);
@@ -1135,7 +1144,7 @@ mod tests {
         let err = super::bound_screenshot_png(oversized)
             .expect_err("an undecodable oversized capture is a failure");
         assert!(
-            err.contains("could not be decoded"),
+            err.to_string().contains("could not be decoded"),
             "the reason names the cause: {err}"
         );
     }
@@ -1497,12 +1506,15 @@ mod tests {
                 ..
             }
         ));
-        let src =
-            crate::utils::source_scan::production_prefix(&include_str!("mod.rs").replace('\r', ""));
+        let src = crate::utils::source_scan::code_text(include_str!("mod.rs"));
         let fn_at = src
             .find("async fn precheck_ref(")
             .expect("precheck_ref exists");
         let body = &src[fn_at..];
+        let next_fn = body
+            .find("fn precheck_ref_entry(")
+            .expect("table helper exists");
+        let body = &body[..next_fn];
         let gate = body
             .find("is_minted_shape(ref_id)")
             .expect("the shape gate");
@@ -1511,6 +1523,7 @@ mod tests {
             gate < table,
             "the shape gate must run before the table is reached"
         );
+        crate::browser::source_guards::shape_gate_precedes_ref_table_lookup();
     }
 
     /// Honest asymmetry: off the cdp backend the precheck is a no-op (legacy

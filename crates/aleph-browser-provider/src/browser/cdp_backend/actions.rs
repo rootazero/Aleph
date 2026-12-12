@@ -12,7 +12,7 @@ use crate::browser::backend::EffectVerification;
 use crate::browser::engine::EngineHandle;
 use crate::browser::engine::{Cap, EngineCapabilities};
 use crate::browser::error::BrowserError;
-use crate::browser::page_state::{quote, RefId, StaleReason};
+use crate::browser::page_state::{quote, FrameVerdict, RefId, RefTable, StaleReason};
 use crate::browser::types::{ActionTarget, ScrollDirection};
 
 use super::{map_cdp_err, CdpBackend};
@@ -272,6 +272,316 @@ async fn scroll_offset(
     Ok((m.css_visual_viewport.page_x, m.css_visual_viewport.page_y))
 }
 
+fn require_minted_ref(ref_id: &str) -> Result<(), BrowserError> {
+    // A string that was never a ref of ours is a DIFFERENT failure from
+    // a ref that expired, and the remedies are opposites: re-snapshot
+    // fixes the second and loops forever on the first. The other driver
+    // takes a CSS selector here, so this really does arrive (measured:
+    // a `browser_exec` step carrying `ref_id: "#go"` on a cdp profile).
+    //
+    // ⚠️ Scope: this repairs the MESSAGE. Whether `ref_id` should mean
+    // one thing on both drivers is a contract question, and it is a
+    // blocker on Tasks 16 and 19 rather than a fix here — flipping the
+    // default driver would silently change what every stored
+    // `browser_exec` script means.
+    if !crate::browser::page_state::refs::is_minted_shape(ref_id) {
+        return Err(BrowserError::ActionFailed(format!(
+            "'{ref_id}' is not a ref this driver understands. Refs here \
+             look like `e12` and come only from browser_snapshot on this \
+             profile — a CSS selector is not one, and re-running \
+             browser_snapshot will never produce it. Snapshot the page \
+             and use the ref printed beside the element you want."
+        )));
+    }
+    Ok(())
+}
+
+fn ref_backend_node_id(refs: &RefTable, ref_id: &str) -> Result<u64, BrowserError> {
+    let resolved = refs.resolve(&RefId(ref_id.to_owned()));
+    let entry = resolved.map_err(|reason| BrowserError::StaleRef {
+        ref_id: ref_id.to_owned(),
+        reason,
+    })?;
+
+    let verdict = refs.renderer_of(&entry.key);
+
+    // **A ref in another RENDERER is refused — not a ref in another
+    // frame.**
+    //
+    // `backendNodeId` is scoped to ONE capture of ONE renderer. For an
+    // out-of-process frame the child's ids live in the child's space,
+    // and `DOM.resolveNode` against THIS page's session does not fail —
+    // measured on Chrome 152, it answers with a **different node** and
+    // `DOM.getBoxModel` then succeeds on it and produces a plausible
+    // box. The only reason a click did not land somewhere else and
+    // report success is that the colliding node happened to be a `Text`
+    // and the occlusion probe calls `getBoundingClientRect`, which
+    // `Text` does not have. That is not a node-space check; it cannot
+    // tell "the right element" from "some other element".
+    //
+    // ⚠️ The first version of this gate asked "is this the main
+    // frame", and that was WIDER than the hazard. A same-origin
+    // `<iframe>`, a `srcdoc`, an `about:blank` — each is its own
+    // `frameId` inside the PAGE's renderer, each resolves correctly
+    // against the page session, and each WORKED before that gate
+    // refused it. `frame != renderer` is `port != site` one level up,
+    // and this file re-introduced the very confusion the `frames`
+    // fixture had just been fixed for (判据 §5: a predicate wider than
+    // the hazard it names).
+    //
+    // So the predicate is the measured hazard and nothing wider. It
+    // still gives up nothing that works: a cross-renderer ref is
+    // exactly the operation that silently mis-resolves. READING is
+    // untouched at every depth — the snapshot still stitches those
+    // frames in, and the model can still see them.
+    //
+    // Acting in the frame's own session is a real capability and a real
+    // cost (four consumers need the session; `Target.attachToTarget` is
+    // NOT idempotent, so it needs a per-frame session lifetime; and a
+    // grandchild can only be placed by its immediate parent, so it is a
+    // chain walk). It is its own task. Until then the model is told
+    // where the capability does live, which is the point of having two
+    // drivers at all.
+    // `Unseen` is the staleness half, and it is NOT a conservative
+    // extra: a ref outlives its capture. `reset_for_document` clears
+    // `by_id` only when the MAIN loader changes, so a subframe that
+    // navigates leaves its refs resolvable — and if that subframe was
+    // out-of-process and has just become in-process, a frame-keyed
+    // check would call it safe and hand a renderer-2 id to the page's
+    // session. Keyed by document, its old `(frame, loader)` is simply
+    // not in the latest capture, and "I did not see this" is answered
+    // as "I do not know" rather than as permission (判据 §8).
+    //
+    // Reported through the ref vocabulary the model already has: the
+    // remedy for a document that is no longer there IS a fresh
+    // snapshot.
+    if verdict == FrameVerdict::Unseen {
+        return Err(BrowserError::StaleRef {
+            ref_id: ref_id.to_owned(),
+            reason: StaleReason::Unknown,
+        });
+    }
+    if verdict == FrameVerdict::OtherRenderer {
+        return Err(BrowserError::ActionFailed(format!(
+            "ref {ref_id} is inside an <iframe> from a different site, \
+             which this browser runs in a separate process. The cdp \
+             driver can READ that frame — the snapshot you just saw \
+             includes it — but cannot act inside it, so this action is \
+             refused rather than risk acting on the wrong element. A \
+             profile with driver = \"managed\" does act inside such \
+             frames; use one for this element, or act on something in \
+             the main document."
+        )));
+    }
+    Ok(entry.key.backend_node_id)
+}
+
+async fn resolve_live_node(
+    be: &CdpBackend,
+    handle: &EngineHandle,
+    session: &SessionId,
+    backend_node_id: u64,
+    ref_id: &str,
+) -> Result<String, BrowserError> {
+    let object_id = dom::resolve_node(
+        &handle.conn,
+        Some(session),
+        i64::try_from(backend_node_id).unwrap_or(i64::MAX),
+    )
+    .await
+    .map_err(|e| {
+        // Classified by the error's KIND, never by its wording. The
+        // engine was asked for a `backendNodeId` this table minted
+        // itself, in a document the three checks above just confirmed
+        // is the current one — and it answered no. `map_cdp_err`'s own
+        // doc is what makes that reading structural rather than a
+        // guess: "a protocol error is the engine's verdict about the
+        // page". This is that verdict, and for a node id it is the only
+        // verdict it can be.
+        //
+        // The other four kinds keep going to `map_cdp_err` unchanged.
+        // `Timeout` in particular must NOT land here: "the engine did
+        // not answer" read as "the node is gone" is 判据 §8's exact
+        // collapse, and its sentence (`EngineBusy` — retry, or switch
+        // engines) is the one the model needs.
+        if matches!(e, aleph_cdp::CdpError::Protocol { .. }) {
+            BrowserError::StaleRef {
+                ref_id: ref_id.to_owned(),
+                reason: StaleReason::NodeGone,
+            }
+        } else {
+            map_cdp_err(be.engine(), "DOM.resolveNode", e)
+        }
+    })?;
+
+    // **Ask the node whether it is still in the page.**
+    //
+    // The arm above is the whole answer only on an engine that refuses
+    // a dead id. obscura does not: measured, it resolves EVERY id —
+    // including ids that never existed — to a bare `Node`, so on the
+    // default engine `DOM.resolveNode` succeeding carries no
+    // information at all. Without this call the refusal on that engine
+    // comes from `DOM.scrollIntoViewIfNeeded` failing two steps later,
+    // or from `OCCLUSION_JS` throwing on an object with no
+    // `getBoundingClientRect` — two engine-side accidents, neither of
+    // them a gate anybody designed, and both removable by a two-line
+    // change that looks like a cleanup (Task 18 fix r1 §8.5 removed
+    // them and the click then reported SUCCESS).
+    //
+    // One question, one place, both engines — every ref-targeted verb
+    // passes through here, so this is not a per-verb check that the
+    // next verb can be written without (判据 §6, §9).
+    //
+    // **The cost, counted per CALL SITE rather than per verb**, because
+    // "one round trip per ref action" is short by one in two places
+    // (判据 §6 — 数错的方向永远是少一个):
+    //
+    // * one extra `Runtime.callFunctionOn` per `resolve_target`, and
+    //   `drag` calls `resolve_target` **twice** (from-target and
+    //   to-target), so a ref-to-ref drag pays it twice;
+    // * `scroll` by ref reached `point_for(…, hit_test: false)` and
+    //   therefore made **no** `Runtime.callFunctionOn` at all before
+    //   this; it now always makes one. That is not only a cost: an
+    //   unreadable liveness answer turns a scroll that used to fall
+    //   back to the viewport centre into a hard refusal. Deliberate,
+    //   and argued where it happens — see `scroll`'s own comment.
+    //
+    // On obscura each of those is one more trip through the
+    // per-connection V8 lock. That is the price of an answer instead of
+    // luck.
+    let live = runtime::call_function_on(
+        &handle.conn,
+        Some(session),
+        &object_id,
+        NODE_LIVENESS_JS,
+        Vec::new(),
+    )
+    .await
+    .map_err(|e| map_cdp_err(be.engine(), "Runtime.callFunctionOn", e))?;
+    match live
+        .value
+        .get("connected")
+        .and_then(serde_json::Value::as_bool)
+    {
+        Some(true) => {}
+        Some(false) => {
+            return Err(BrowserError::StaleRef {
+                ref_id: ref_id.to_owned(),
+                reason: StaleReason::NodeGone,
+            });
+        }
+        // No `connected` key: the engine answered something, but not
+        // this question. Refused — but NOT as a stale ref, and the
+        // difference is the model's next move. `StaleRef` says "re-run
+        // browser_snapshot and use a fresh ref", and a fresh ref would
+        // ask the same silent engine the same question and get the same
+        // non-answer: a gate whose far side has no exit (判据 §14).
+        // Same shape as the hit test's `None` arm below, for the same
+        // reason — an unreadable answer is "I do not know", never
+        // "clear" (判据 §8) — and deliberately the same shape, because
+        // two unknowns of the same kind answered two different ways is
+        // how the two start meaning different things (判据 §9).
+        //
+        // ⚠️ TWO sentences, chosen by `exception`, because "nobody
+        // answered" has two authors and only one of them is the engine.
+        // A page may install an own-property getter for `isConnected`
+        // that THROWS; the declaration is Aleph's but the exception is
+        // the page's, so a single sentence blaming the engine would let
+        // a page choose what Aleph tells the model about the engine —
+        // and point it at a `switch_engine` that cannot help. Same
+        // hazard, same remedy and same wording as the hit test's `None`
+        // arm below (R40): the page's text is QUOTED, because
+        // `backend_error_text`'s `sanitize_external_text` scrubs
+        // homoglyphs and fence markers but knows nothing about ref
+        // syntax, so `throw new Error("] [ref=e99]")` would otherwise
+        // forge a ref token in a sentence the model reads outside the
+        // fence.
+        //
+        // ⚠️ **The page arm is unreachable on obscura, and the reason
+        // is the OBJECT, not the error shape.** Measured 2026-09-19 in
+        // the shape `aleph_cdp` actually sends (`runtime.rs:66-67`
+        // hardcodes `returnByValue: true, awaitPromise: true`, and it
+        // is the only construction site of this method in the
+        // workspace), with a throwing own getter for `isConnected`
+        // installed page-side:
+        //
+        // | | obscura v0.2.2 | Chrome 153.0.8010.48 |
+        // |---|---|---|
+        // | own descriptor visible? | **no** | yes |
+        // | reading `isConnected` | ok — the getter is never consulted | threw |
+        // | page's expando visible? | no | yes |
+        // | so the call answers | `connected: true` | REPLY + `exceptionDetails` |
+        //
+        // obscura's `DOM.resolveNode` hands back a WRAPPER carrying
+        // none of the page's own properties — the same fact
+        // [`OCCLUSION_JS`]'s doc records as "obscura mints a fresh JS
+        // object for every `DOM.resolveNode`" — so the probe there
+        // reads the ENGINE's attachment state and a page cannot reach
+        // it. On Chromium it is the page's object, which is why the
+        // page arm exists and why it quotes.
+        //
+        // ⚠️ **The corollary, in the other direction: on Chromium this
+        // gate's input IS page-controllable.** A page can define an own
+        // `isConnected` getter returning `true` on a DETACHED element,
+        // and this gate then passes it. Walked in `point_for`'s real
+        // order — `scroll_into_view_if_needed(…)?` FIRST, `get_box_model`
+        // second — on `Chrome/153.0.8010.48`:
+        //
+        // ```text
+        // [2] NODE_LIVENESS_JS           -> {"connected": true}      (spoofed through)
+        // [3] DOM.scrollIntoViewIfNeeded -> -32000 "Node is detached from document"
+        // [4] DOM.getBoxModel            -> never sent: [3] took the `?`
+        // ```
+        //
+        // **So what refuses the spoof TODAY is step 3 — an engine-side
+        // accident, of exactly the shape this task exists to remove,
+        // and exactly the line Task 18's fix round deleted as a
+        // one-line "cleanup" (its M1).** `point_for`'s `Ok(None)`
+        // zero-box arm is the DESIGNED refusal standing behind it —
+        // measured in isolation, Chrome answers that call `-32000
+        // "Could not compute box model"` — and it becomes load-bearing
+        // the moment anyone performs that cleanup, which is a thing
+        // this file has already had proposed to it once. Not "delete it
+        // and the gate breaks": delete it today and the engine still
+        // refuses. The claim is conditional, and the condition is the
+        // likely future.
+        //
+        // On obscura none of this arises: the spoof fails at step 2
+        // (`connected: false`, for the reason above), and if it somehow
+        // did not, step 3 answers `{}` and step 4 returns a **zero-size
+        // model, not `Ok(None)`** — so that arm is not reachable there
+        // in any case.
+        //
+        // The verbs that do NOT call `point_for` (`fill`, `select`,
+        // `type_text`, `upload`) have no such backstop — but a spoof
+        // there only returns them to their PRE-18b behaviour, since
+        // before this probe they made no liveness check at all. It
+        // takes nothing away; it is stated so the asymmetry is not
+        // rediscovered as a regression.
+        None => {
+            return Err(BrowserError::ActionFailed(match &live.exception {
+                Some(detail) => format!(
+                    "checking whether ref {ref_id} is still in the page \
+                     threw ({}) — the page, not the engine, decided that. \
+                     Refusing to act on a node whose state the page will \
+                     not report; re-run browser_snapshot.",
+                    quote(detail)
+                ),
+                None => format!(
+                    "the {} engine did not say whether ref {ref_id} is \
+                     still in the page, so this action is refused rather \
+                     than sent to a node that may be gone. Re-run \
+                     browser_snapshot; if it keeps happening, move to \
+                     the other engine with \
+                     `browser_session{{action:\"switch_engine\"}}`.",
+                    be.engine().as_str()
+                ),
+            }));
+        }
+    }
+    Ok(object_id)
+}
+
 async fn resolve_target(
     be: &CdpBackend,
     handle: &EngineHandle,
@@ -281,307 +591,18 @@ async fn resolve_target(
 ) -> Result<Resolved, BrowserError> {
     match target {
         ActionTarget::Ref { ref_id } => {
-            // A string that was never a ref of ours is a DIFFERENT failure from
-            // a ref that expired, and the remedies are opposites: re-snapshot
-            // fixes the second and loops forever on the first. The other driver
-            // takes a CSS selector here, so this really does arrive (measured:
-            // a `browser_exec` step carrying `ref_id: "#go"` on a cdp profile).
-            //
-            // ⚠️ Scope: this repairs the MESSAGE. Whether `ref_id` should mean
-            // one thing on both drivers is a contract question, and it is a
-            // blocker on Tasks 16 and 19 rather than a fix here — flipping the
-            // default driver would silently change what every stored
-            // `browser_exec` script means.
-            if !crate::browser::page_state::refs::is_minted_shape(ref_id) {
-                return Err(BrowserError::ActionFailed(format!(
-                    "'{ref_id}' is not a ref this driver understands. Refs here \
-                     look like `e12` and come only from browser_snapshot on this \
-                     profile — a CSS selector is not one, and re-running \
-                     browser_snapshot will never produce it. Snapshot the page \
-                     and use the ref printed beside the element you want."
-                )));
-            }
-            let (resolved, verdict) = {
+            require_minted_ref(ref_id)?;
+            let backend_node_id = {
                 let tabs = handle.tabs.lock().await;
                 let tab = tabs
                     .entries
                     .get(tab_id)
                     .ok_or_else(|| BrowserError::TabNotFound(tab_id.to_string()))?;
-                let resolved = tab.refs.resolve(&RefId(ref_id.clone()));
-                let verdict = resolved.as_ref().ok().map(|e| tab.refs.renderer_of(&e.key));
-                (resolved, verdict)
+                ref_backend_node_id(&tab.refs, ref_id)?
             };
-            let entry = resolved.map_err(|reason| BrowserError::StaleRef {
-                ref_id: ref_id.clone(),
-                reason,
-            })?;
-
-            // **A ref in another RENDERER is refused — not a ref in another
-            // frame.**
-            //
-            // `backendNodeId` is scoped to ONE capture of ONE renderer. For an
-            // out-of-process frame the child's ids live in the child's space,
-            // and `DOM.resolveNode` against THIS page's session does not fail —
-            // measured on Chrome 152, it answers with a **different node** and
-            // `DOM.getBoxModel` then succeeds on it and produces a plausible
-            // box. The only reason a click did not land somewhere else and
-            // report success is that the colliding node happened to be a `Text`
-            // and the occlusion probe calls `getBoundingClientRect`, which
-            // `Text` does not have. That is not a node-space check; it cannot
-            // tell "the right element" from "some other element".
-            //
-            // ⚠️ The first version of this gate asked "is this the main
-            // frame", and that was WIDER than the hazard. A same-origin
-            // `<iframe>`, a `srcdoc`, an `about:blank` — each is its own
-            // `frameId` inside the PAGE's renderer, each resolves correctly
-            // against the page session, and each WORKED before that gate
-            // refused it. `frame != renderer` is `port != site` one level up,
-            // and this file re-introduced the very confusion the `frames`
-            // fixture had just been fixed for (判据 §5: a predicate wider than
-            // the hazard it names).
-            //
-            // So the predicate is the measured hazard and nothing wider. It
-            // still gives up nothing that works: a cross-renderer ref is
-            // exactly the operation that silently mis-resolves. READING is
-            // untouched at every depth — the snapshot still stitches those
-            // frames in, and the model can still see them.
-            //
-            // Acting in the frame's own session is a real capability and a real
-            // cost (four consumers need the session; `Target.attachToTarget` is
-            // NOT idempotent, so it needs a per-frame session lifetime; and a
-            // grandchild can only be placed by its immediate parent, so it is a
-            // chain walk). It is its own task. Until then the model is told
-            // where the capability does live, which is the point of having two
-            // drivers at all.
-            // `Unseen` is the staleness half, and it is NOT a conservative
-            // extra: a ref outlives its capture. `reset_for_document` clears
-            // `by_id` only when the MAIN loader changes, so a subframe that
-            // navigates leaves its refs resolvable — and if that subframe was
-            // out-of-process and has just become in-process, a frame-keyed
-            // check would call it safe and hand a renderer-2 id to the page's
-            // session. Keyed by document, its old `(frame, loader)` is simply
-            // not in the latest capture, and "I did not see this" is answered
-            // as "I do not know" rather than as permission (判据 §8).
-            //
-            // Reported through the ref vocabulary the model already has: the
-            // remedy for a document that is no longer there IS a fresh
-            // snapshot.
-            if verdict == Some(crate::browser::page_state::FrameVerdict::Unseen) {
-                return Err(BrowserError::StaleRef {
-                    ref_id: ref_id.clone(),
-                    reason: StaleReason::Unknown,
-                });
-            }
-            if verdict == Some(crate::browser::page_state::FrameVerdict::OtherRenderer) {
-                return Err(BrowserError::ActionFailed(format!(
-                    "ref {ref_id} is inside an <iframe> from a different site, \
-                     which this browser runs in a separate process. The cdp \
-                     driver can READ that frame — the snapshot you just saw \
-                     includes it — but cannot act inside it, so this action is \
-                     refused rather than risk acting on the wrong element. A \
-                     profile with driver = \"managed\" does act inside such \
-                     frames; use one for this element, or act on something in \
-                     the main document."
-                )));
-            }
-            let object_id = dom::resolve_node(
-                &handle.conn,
-                Some(session),
-                i64::try_from(entry.key.backend_node_id).unwrap_or(i64::MAX),
-            )
-            .await
-            .map_err(|e| {
-                // Classified by the error's KIND, never by its wording. The
-                // engine was asked for a `backendNodeId` this table minted
-                // itself, in a document the three checks above just confirmed
-                // is the current one — and it answered no. `map_cdp_err`'s own
-                // doc is what makes that reading structural rather than a
-                // guess: "a protocol error is the engine's verdict about the
-                // page". This is that verdict, and for a node id it is the only
-                // verdict it can be.
-                //
-                // The other four kinds keep going to `map_cdp_err` unchanged.
-                // `Timeout` in particular must NOT land here: "the engine did
-                // not answer" read as "the node is gone" is 判据 §8's exact
-                // collapse, and its sentence (`EngineBusy` — retry, or switch
-                // engines) is the one the model needs.
-                if matches!(e, aleph_cdp::CdpError::Protocol { .. }) {
-                    BrowserError::StaleRef {
-                        ref_id: ref_id.clone(),
-                        reason: StaleReason::NodeGone,
-                    }
-                } else {
-                    map_cdp_err(be.engine(), "DOM.resolveNode", e)
-                }
-            })?;
-
-            // **Ask the node whether it is still in the page.**
-            //
-            // The arm above is the whole answer only on an engine that refuses
-            // a dead id. obscura does not: measured, it resolves EVERY id —
-            // including ids that never existed — to a bare `Node`, so on the
-            // default engine `DOM.resolveNode` succeeding carries no
-            // information at all. Without this call the refusal on that engine
-            // comes from `DOM.scrollIntoViewIfNeeded` failing two steps later,
-            // or from `OCCLUSION_JS` throwing on an object with no
-            // `getBoundingClientRect` — two engine-side accidents, neither of
-            // them a gate anybody designed, and both removable by a two-line
-            // change that looks like a cleanup (Task 18 fix r1 §8.5 removed
-            // them and the click then reported SUCCESS).
-            //
-            // One question, one place, both engines — every ref-targeted verb
-            // passes through here, so this is not a per-verb check that the
-            // next verb can be written without (判据 §6, §9).
-            //
-            // **The cost, counted per CALL SITE rather than per verb**, because
-            // "one round trip per ref action" is short by one in two places
-            // (判据 §6 — 数错的方向永远是少一个):
-            //
-            // * one extra `Runtime.callFunctionOn` per `resolve_target`, and
-            //   `drag` calls `resolve_target` **twice** (from-target and
-            //   to-target), so a ref-to-ref drag pays it twice;
-            // * `scroll` by ref reached `point_for(…, hit_test: false)` and
-            //   therefore made **no** `Runtime.callFunctionOn` at all before
-            //   this; it now always makes one. That is not only a cost: an
-            //   unreadable liveness answer turns a scroll that used to fall
-            //   back to the viewport centre into a hard refusal. Deliberate,
-            //   and argued where it happens — see `scroll`'s own comment.
-            //
-            // On obscura each of those is one more trip through the
-            // per-connection V8 lock. That is the price of an answer instead of
-            // luck.
-            let live = runtime::call_function_on(
-                &handle.conn,
-                Some(session),
-                &object_id,
-                NODE_LIVENESS_JS,
-                Vec::new(),
-            )
-            .await
-            .map_err(|e| map_cdp_err(be.engine(), "Runtime.callFunctionOn", e))?;
-            match live
-                .value
-                .get("connected")
-                .and_then(serde_json::Value::as_bool)
-            {
-                Some(true) => {}
-                Some(false) => {
-                    return Err(BrowserError::StaleRef {
-                        ref_id: ref_id.clone(),
-                        reason: StaleReason::NodeGone,
-                    });
-                }
-                // No `connected` key: the engine answered something, but not
-                // this question. Refused — but NOT as a stale ref, and the
-                // difference is the model's next move. `StaleRef` says "re-run
-                // browser_snapshot and use a fresh ref", and a fresh ref would
-                // ask the same silent engine the same question and get the same
-                // non-answer: a gate whose far side has no exit (判据 §14).
-                // Same shape as the hit test's `None` arm below, for the same
-                // reason — an unreadable answer is "I do not know", never
-                // "clear" (判据 §8) — and deliberately the same shape, because
-                // two unknowns of the same kind answered two different ways is
-                // how the two start meaning different things (判据 §9).
-                //
-                // ⚠️ TWO sentences, chosen by `exception`, because "nobody
-                // answered" has two authors and only one of them is the engine.
-                // A page may install an own-property getter for `isConnected`
-                // that THROWS; the declaration is Aleph's but the exception is
-                // the page's, so a single sentence blaming the engine would let
-                // a page choose what Aleph tells the model about the engine —
-                // and point it at a `switch_engine` that cannot help. Same
-                // hazard, same remedy and same wording as the hit test's `None`
-                // arm below (R40): the page's text is QUOTED, because
-                // `backend_error_text`'s `sanitize_external_text` scrubs
-                // homoglyphs and fence markers but knows nothing about ref
-                // syntax, so `throw new Error("] [ref=e99]")` would otherwise
-                // forge a ref token in a sentence the model reads outside the
-                // fence.
-                //
-                // ⚠️ **The page arm is unreachable on obscura, and the reason
-                // is the OBJECT, not the error shape.** Measured 2026-09-19 in
-                // the shape `aleph_cdp` actually sends (`runtime.rs:66-67`
-                // hardcodes `returnByValue: true, awaitPromise: true`, and it
-                // is the only construction site of this method in the
-                // workspace), with a throwing own getter for `isConnected`
-                // installed page-side:
-                //
-                // | | obscura v0.2.2 | Chrome 153.0.8010.48 |
-                // |---|---|---|
-                // | own descriptor visible? | **no** | yes |
-                // | reading `isConnected` | ok — the getter is never consulted | threw |
-                // | page's expando visible? | no | yes |
-                // | so the call answers | `connected: true` | REPLY + `exceptionDetails` |
-                //
-                // obscura's `DOM.resolveNode` hands back a WRAPPER carrying
-                // none of the page's own properties — the same fact
-                // [`OCCLUSION_JS`]'s doc records as "obscura mints a fresh JS
-                // object for every `DOM.resolveNode`" — so the probe there
-                // reads the ENGINE's attachment state and a page cannot reach
-                // it. On Chromium it is the page's object, which is why the
-                // page arm exists and why it quotes.
-                //
-                // ⚠️ **The corollary, in the other direction: on Chromium this
-                // gate's input IS page-controllable.** A page can define an own
-                // `isConnected` getter returning `true` on a DETACHED element,
-                // and this gate then passes it. Walked in `point_for`'s real
-                // order — `scroll_into_view_if_needed(…)?` FIRST, `get_box_model`
-                // second — on `Chrome/153.0.8010.48`:
-                //
-                // ```text
-                // [2] NODE_LIVENESS_JS           -> {"connected": true}      (spoofed through)
-                // [3] DOM.scrollIntoViewIfNeeded -> -32000 "Node is detached from document"
-                // [4] DOM.getBoxModel            -> never sent: [3] took the `?`
-                // ```
-                //
-                // **So what refuses the spoof TODAY is step 3 — an engine-side
-                // accident, of exactly the shape this task exists to remove,
-                // and exactly the line Task 18's fix round deleted as a
-                // one-line "cleanup" (its M1).** `point_for`'s `Ok(None)`
-                // zero-box arm is the DESIGNED refusal standing behind it —
-                // measured in isolation, Chrome answers that call `-32000
-                // "Could not compute box model"` — and it becomes load-bearing
-                // the moment anyone performs that cleanup, which is a thing
-                // this file has already had proposed to it once. Not "delete it
-                // and the gate breaks": delete it today and the engine still
-                // refuses. The claim is conditional, and the condition is the
-                // likely future.
-                //
-                // On obscura none of this arises: the spoof fails at step 2
-                // (`connected: false`, for the reason above), and if it somehow
-                // did not, step 3 answers `{}` and step 4 returns a **zero-size
-                // model, not `Ok(None)`** — so that arm is not reachable there
-                // in any case.
-                //
-                // The verbs that do NOT call `point_for` (`fill`, `select`,
-                // `type_text`, `upload`) have no such backstop — but a spoof
-                // there only returns them to their PRE-18b behaviour, since
-                // before this probe they made no liveness check at all. It
-                // takes nothing away; it is stated so the asymmetry is not
-                // rediscovered as a regression.
-                None => {
-                    return Err(BrowserError::ActionFailed(match &live.exception {
-                        Some(detail) => format!(
-                            "checking whether ref {ref_id} is still in the page \
-                             threw ({}) — the page, not the engine, decided that. \
-                             Refusing to act on a node whose state the page will \
-                             not report; re-run browser_snapshot.",
-                            quote(detail)
-                        ),
-                        None => format!(
-                            "the {} engine did not say whether ref {ref_id} is \
-                             still in the page, so this action is refused rather \
-                             than sent to a node that may be gone. Re-run \
-                             browser_snapshot; if it keeps happening, move to \
-                             the other engine with \
-                             `browser_session{{action:\"switch_engine\"}}`.",
-                            be.engine().as_str()
-                        ),
-                    }));
-                }
-            }
+            let object_id = resolve_live_node(be, handle, session, backend_node_id, ref_id).await?;
             Ok(Resolved::Node {
-                backend_node_id: entry.key.backend_node_id,
+                backend_node_id,
                 object_id,
             })
         }
@@ -917,6 +938,49 @@ pub(super) async fn tab_ready(
         )));
     }
     Ok(session)
+}
+
+pub(super) async fn preflight_fill_refs(
+    be: &CdpBackend,
+    tab_id: &str,
+    fields: &[(ActionTarget, String)],
+) -> Result<(), BrowserError> {
+    let refs: Vec<_> = fields
+        .iter()
+        .filter_map(|(target, _)| match target {
+            ActionTarget::Ref { ref_id } => Some(ref_id.as_str()),
+            ActionTarget::Coordinates { .. } => None,
+        })
+        .collect();
+    if refs.is_empty() {
+        return Ok(());
+    }
+    be.mutate(Some(tab_id), false, async {
+        be.record_effect_verdict(None);
+        let handle = be.handle().await?;
+        let session = tab_ready(&handle, tab_id).await?;
+        // Read every ref from one table state before awaiting the engine.
+        let nodes = {
+            let tabs = handle.tabs.lock().await;
+            let tab = tabs
+                .entries
+                .get(tab_id)
+                .ok_or_else(|| BrowserError::TabNotFound(tab_id.to_string()))?;
+            refs.into_iter()
+                .map(|ref_id| {
+                    require_minted_ref(ref_id)?;
+                    Ok((ref_id, ref_backend_node_id(&tab.refs, ref_id)?))
+                })
+                .collect::<Result<Vec<_>, BrowserError>>()?
+        };
+        // Each fill still resolves its target immediately before writing in
+        // case the page changes after this read-only check.
+        for (ref_id, backend_node_id) in nodes {
+            resolve_live_node(be, &handle, &session, backend_node_id, ref_id).await?;
+        }
+        Ok(())
+    })
+    .await
 }
 
 /// `handle` + `session` + the resolved target: the preamble every verb shares.
@@ -1828,6 +1892,8 @@ mod tests {
     use crate::browser::page_state::{quote, RefKey, StaleReason};
     use crate::browser::types::ActionTarget;
 
+    use super::FILL_JS;
+
     /// A fake peer that answers `resolve_target`'s liveness probe with a LIVE
     /// node, and every other `Runtime.callFunctionOn` with `verb_js`.
     ///
@@ -2417,57 +2483,7 @@ mod tests {
     /// seen (判据 §5).
     #[test]
     fn fill_forms_exemption_holds_because_this_backend_does_not_override_it() {
-        use crate::utils::source_scan::{code_text, production_text, rust_sources_under};
-
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/browser/cdp_backend");
-        // `production_text` drops `#[cfg(test)]` items, so this test's own
-        // mention of the name cannot answer the question about it; `code_text`
-        // is lexer-based and additionally removes comment text and literal
-        // payloads, so prose about `fill_form` is not read as an override.
-        let read = |path: &std::path::Path, text: &str| code_text(&production_text(path, text));
-        let defines = |text: &str, name: &str| text.contains(&format!("fn {name}("));
-
-        // The two controls differ by exactly two characters — `// ` — and they
-        // run the same input through the same pipeline as the corpus below.
-        let probe = dir.join("actions.rs");
-        let decl = "pub(super) async fn fill_form(be: &CdpBackend) {}\n";
-        assert!(
-            defines(&read(&probe, decl), "fill_form"),
-            "the recogniser does not see a definition it is looking straight \
-             at, so the green below would only mean the recogniser is broken"
-        );
-        // This one is what makes the filter's presence a checked fact rather
-        // than prophylaxis indistinguishable from its absence: drop `code_text`
-        // from `read` and this reddens (判据 §2).
-        assert!(
-            !defines(&read(&probe, &format!("// {decl}")), "fill_form"),
-            "a `fn fill_form(` written in a COMMENT is being read as a \
-             definition, so this guard reports on prose"
-        );
-
-        let scanned: String = rust_sources_under(&dir)
-            .into_iter()
-            .map(|(rel, text)| read(std::path::Path::new(&rel), &text))
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(
-            scanned.contains("impl BrowserBackend for CdpBackend {"),
-            "found no `impl BrowserBackend for CdpBackend {{` under {} — either \
-             the scan is pointed at the wrong tree, or that impl was \
-             reformatted, renamed or moved and this literal needs updating",
-            dir.display()
-        );
-
-        assert!(
-            !defines(&scanned, "fill_form"),
-            "`CdpBackend` now DEFINES `fill_form`, so the reason it was exempt \
-             from the ref gate is FALSE: with an override here, \
-             `BrowserBackend::fill_form`'s shared default no longer runs, and \
-             the per-field `self.fill(..)` calls that each went through \
-             `prepare` no longer happen. Route the new override through \
-             `prepare`/`resolve_target`, or delete this test and say what \
-             replaced it."
-        );
+        crate::browser::source_guards::fill_forms_exemption_holds_because_this_backend_does_not_override_it();
     }
 
     /// A ref whose document the latest capture did not see is refused as
@@ -2699,6 +2715,134 @@ mod tests {
             !served.to_string().contains("different site"),
             "a main-frame field must not hit the renderer gate: {served}"
         );
+    }
+
+    fn fill_form_peer() -> impl Fn(&serde_json::Value) -> Responder + Send + Sync {
+        peer_with_effect_hit(
+            "input",
+            peer_with_live_node(|frame| match frame["method"].as_str() {
+                Some("DOM.resolveNode") if frame["params"]["backendNodeId"] == 43 => {
+                    Responder::Error {
+                        code: -32000,
+                        message: "node detached".into(),
+                    }
+                }
+                Some("DOM.resolveNode") => {
+                    Responder::Reply(json!({ "object": { "objectId": "OBJ1" } }))
+                }
+                Some("DOM.focus") => Responder::Reply(json!({})),
+                Some("Runtime.callFunctionOn") => Responder::Reply(
+                    json!({ "result": { "type": "object", "value": { "ok": true } } }),
+                ),
+                _ => Responder::Reply(json!({})),
+            }),
+        )
+    }
+
+    #[tokio::test]
+    async fn fill_form_refuses_a_later_detached_ref_before_any_write() {
+        let server = FakeCdpServer::start(fill_form_peer()).await;
+        wire_session(&server, "S1");
+        let (_reg, backend) = backend_with(&server, Engine::Chromium, open_guard()).await;
+        let handle = backend.handle().await.expect("handle");
+        let ref_id = seed_ref(&handle, "T1").await;
+        let detached = {
+            let mut tabs = handle.tabs.lock().await;
+            tabs.entries
+                .get_mut("T1")
+                .unwrap()
+                .refs
+                .mint(
+                    &RefKey {
+                        frame_id: "F1".into(),
+                        loader_id: "L1".into(),
+                        backend_node_id: 43,
+                    },
+                    2,
+                )
+                .0
+        };
+        let result = backend
+            .fill_form(
+                "T1",
+                &[
+                    (ActionTarget::Ref { ref_id }, "first".into()),
+                    (
+                        ActionTarget::Ref {
+                            ref_id: detached.clone(),
+                        },
+                        "second".into(),
+                    ),
+                ],
+            )
+            .await;
+        assert!(
+            matches!(result, Err(BrowserError::StaleRef { ref ref_id, reason: StaleReason::NodeGone }) if ref_id == &detached),
+            "{result:?}"
+        );
+        assert!(!methods(&server).iter().any(|method| method == "DOM.focus"));
+        assert!(fill_values(&server).is_empty());
+    }
+
+    fn fill_values(server: &FakeCdpServer) -> Vec<serde_json::Value> {
+        server
+            .received()
+            .iter()
+            .filter(|frame| {
+                frame["method"] == "Runtime.callFunctionOn"
+                    && frame["params"]["functionDeclaration"].as_str() == Some(FILL_JS)
+            })
+            .map(|frame| frame["params"]["arguments"][0]["value"].clone())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn fill_form_writes_valid_fields_in_order() {
+        let server = FakeCdpServer::start(fill_form_peer()).await;
+        wire_session(&server, "S1");
+        let (_reg, backend) = backend_with(&server, Engine::Chromium, open_guard()).await;
+        let handle = backend.handle().await.expect("handle");
+        let first = ActionTarget::Ref {
+            ref_id: seed_ref(&handle, "T1").await,
+        };
+        let count = backend
+            .fill_form(
+                "T1",
+                &[(first.clone(), "first".into()), (first, "second".into())],
+            )
+            .await
+            .expect("valid fields filled");
+        assert_eq!(count, 2);
+        assert_eq!(fill_values(&server), vec![json!("first"), json!("second")]);
+    }
+
+    #[tokio::test]
+    async fn fill_form_keeps_the_selector_diagnostic_for_non_minted_refs() {
+        let server = FakeCdpServer::start(fill_form_peer()).await;
+        wire_session(&server, "S1");
+        let (_reg, backend) = backend_with(&server, Engine::Chromium, open_guard()).await;
+        let handle = backend.handle().await.expect("handle");
+        let ref_id = seed_ref(&handle, "T1").await;
+        let result = backend
+            .fill_form(
+                "T1",
+                &[
+                    (ActionTarget::Ref { ref_id }, "first".into()),
+                    (
+                        ActionTarget::Ref {
+                            ref_id: "#go".into(),
+                        },
+                        "second".into(),
+                    ),
+                ],
+            )
+            .await;
+        assert!(
+            matches!(result, Err(BrowserError::ActionFailed(ref message))
+            if message.contains("'#go'") && message.contains("a CSS selector is not one")),
+            "{result:?}"
+        );
+        assert!(fill_values(&server).is_empty());
     }
 
     /// A `ref_id` that this driver never minted is refused as SUCH, not as a
@@ -3174,6 +3318,9 @@ mod tests {
             "dblclick",
             "hover",
             "fill",
+            // Batch ref validation checks the same dialog state before probing
+            // any node. Coordinate-only batches reach the gate in `fill`.
+            "preflight_fill_form",
             "select",
             "drag",
             "upload",

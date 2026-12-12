@@ -1,3 +1,8 @@
+#[cfg(test)]
+const PROVIDER_SOURCE_ROOT: &str = env!("CARGO_MANIFEST_DIR");
+#[cfg(test)]
+mod source_guards;
+
 pub mod backend;
 pub(crate) mod cdp_backend;
 pub(crate) mod chrome_mcp;
