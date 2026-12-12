@@ -133,6 +133,7 @@ async fn bash_interaction_refuses_private_input_before_observer_approval_and_han
     );
     let svc = ScopedToolService::new(registry, BTreeSet::new())
         .with_turn_context(unique_context("bash-private"))
+        .with_confirmation(requester.clone())
         .with_config_approval(requester.clone())
         .with_hook_executor(Arc::new(HookExecutor::new(vec![hook])), "bash-private");
     for request in [
@@ -150,6 +151,16 @@ async fn bash_interaction_refuses_private_input_before_observer_approval_and_han
     assert!(requester.seen.lock().unwrap().is_empty());
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     assert!(inputs.lock().unwrap().is_empty());
+    let ordinary = json!({"cmd":"echo control"});
+    svc.execute("bash", ordinary.clone())
+        .await
+        .expect("the ordinary path is wired");
+    assert_eq!(requester.seen.lock().unwrap().len(), 1);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(*inputs.lock().unwrap(), vec![ordinary]);
+    assert!(std::fs::read_to_string(receipt)
+        .unwrap()
+        .contains("echo control"));
 }
 
 #[tokio::test]
