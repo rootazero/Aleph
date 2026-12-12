@@ -1,5 +1,7 @@
 # Shell 本机操作员绑定 / Local Shell Operator Implementation Plan
 
+2026-12-13 · [验收记录 / Verification](../runs/2026-12-13-shell-local-operator.md) · 存储、挑战与授权复核已用测试宿主验证。登记与撤销入口、官方签署安装对端、操作系统认证和执行器尚未接通。 / Tests cover the store, challenges and consent checks. Native enrollment, release peer authentication, OS reauthentication and executors remain unavailable.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** 让本机用户显式登记和撤销自己可以接手的请求，并在原生授权前后核对。 / Let a local user enroll and revoke their own handoff scope and revalidate it around native consent.
@@ -33,11 +35,11 @@
 
 **Interfaces:** `BindingKey { installation: [u8; 32], requester: String, purpose: Purpose }`, `Purpose::{Install, Unlock(String), Login { host: String, account: String, scopes: Vec<String> }}`. `Binding` adds operator ID, stable OS account incarnation, timestamp and generation. `SecurityStore::enroll_operator(&self, proof: VerifiedEnrollment) -> Result<Binding, BindingError>`, `revoke_operator(&self, key: &BindingKey, generation: u64, actor: &str) -> Result<(), BindingError>`. Declare the opaque `VerifiedEnrollment` proof in Task 1, with no deserializer. Accept construction only from the Task 2 verifier. Use mapped Core IDs, canonical target catalog entries and stable purpose identifiers for uniqueness. Check live roles in the transaction.
 
-- [ ] 先测重复登记、撤销与重开。 / Write `shell_operator_unique_after_restart` with `assert_eq!(second, Err(BindingError::Occupied))` and `assert!(reenrolled.generation > first.generation)`. Assert a member cannot enroll or revoke another operator.
+- [x] 先测重复登记、撤销与重开。 / Write `shell_operator_unique_after_restart` with `assert_eq!(second, Err(BindingError::Occupied))` and `assert!(reenrolled.generation > first.generation)`. Assert a member cannot enroll or revoke another operator.
 - [ ] Run `cargo test --locked -p alephcore --lib shell_operator_unique` and observe missing APIs.
-- [ ] 在现有存储建表，唯一约束覆盖有效记录，保留撤销代次。 / Add transactional records, unique active scope and revocation history. Confine synthetic proof construction to tests.
-- [ ] Repeat the filter and require all cases passing on file and memory stores.
-- [ ] Commit `feat(shell): persist revocable local operator bindings` by the listed paths.
+- [x] 在现有存储建表，唯一约束覆盖有效记录，保留撤销代次。 / Add transactional records, unique active scope and revocation history. Confine synthetic proof construction to tests.
+- [x] Repeat the filter and require all cases passing on file and memory stores.
+- [x] Commit `feat(shell): persist revocable local operator bindings` by the listed paths.
 
 ### Task 2: 本机信任与一次性挑战 / Local trust and challenges
 
@@ -45,11 +47,11 @@
 
 **Interfaces:** `PendingEnrollment::issue(key: BindingKey, peer: VerifiedPeer, now: Instant) -> Self` and `consume(self, response: HostProof, now: Instant) -> Result<VerifiedEnrollment, BindingError>`. Scope a random 32-byte challenge to both principals, target, connection, OS session, installation and provider generation. Keep pending state on the live call. Define `EnrollmentChallenge` as the public nonce and bound fields and `HostProof` as its authenticated response in the shared module. `VerifiedPeer` requires both official release evidence and OS peer checks from Task 3.
 
-- [ ] Write `shell_operator_challenge` tests with `assert!(consume_at(60).is_err())`, `assert_eq!(simultaneous_successes, 1)` and negative altered-field, host-loss and replay cases.
+- [x] Write `shell_operator_challenge` tests with `assert!(consume_at(60).is_err())`, `assert_eq!(simultaneous_successes, 1)` and negative altered-field, host-loss and replay cases.
 - [ ] Run `cargo test --locked -p alephcore --lib shell_operator_challenge` and confirm missing challenge behavior.
-- [ ] 原子取走挑战后验签，再将消费凭据交给 Task 1。 / Remove challenges before verification, invalidate on cancellation and authenticate the canonical signed fields. Use a monotonic clock. Keep ordinary RPC unable to manufacture a proof.
-- [ ] Repeat the Core filter and run `cargo test --locked -p aleph-desktop --lib shell_auth`. Require zero successful forged or late enrollments.
-- [ ] Commit `feat(shell): authenticate one-use desktop enrollment responses`.
+- [x] 原子取走挑战后验签，再将消费凭据交给 Task 1。 / Remove challenges before verification, invalidate on cancellation and authenticate the canonical signed fields. Use a monotonic clock. Keep ordinary RPC unable to manufacture a proof.
+- [x] Repeat the Core filter and run `cargo test --locked -p aleph-desktop --lib shell_auth`. Require zero successful forged or late enrollments.
+- [x] Commit `feat(shell): authenticate one-use desktop enrollment responses`.
 
 ### Task 3: 本机登记和撤销 / Native enrollment and revocation
 
@@ -73,4 +75,4 @@
 - [ ] Run `cargo test --locked -p alephcore --lib shell_operator_ shell_auth::` and confirm absent enforcement.
 - [ ] 接入当前能力代次，分别在授权消费和发布时复核。 / Connect the authenticated adapter on demand. Verify at release and again before publishing. Require a fresh challenge after host restart. Keep unavailable executors hidden.
 - [ ] Repeat the filters and the original plan's Tasks 6–9 probes on all three platforms. Check no prompt after denial, no secret in audit or traces, and independent postcondition success per operation. Record missing native evidence as incomplete.
-- [ ] Update `docs/reference/SECURITY.md` and `docs/reference/FEATURE_LOCATOR.md` to match enabled routes. Commit `feat(shell): enforce local enrollment at release and verification`.
+- [x] Update `docs/reference/SECURITY.md` and `docs/reference/FEATURE_LOCATOR.md` to match enabled routes. Commit `feat(shell): enforce local enrollment at release and verification`.

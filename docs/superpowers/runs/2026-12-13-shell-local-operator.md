@@ -43,7 +43,7 @@ Both builds used the same dev profile and a local synthetic model. Each workload
 
 [默认](2026-12-12-shell-native-auth/enroll-default.json)和[流式](2026-12-12-shell-native-auth/enroll-streaming.json)冷启动各一次，分别为 477.27 → 444.62 和 524.10 → 443.18 毫秒。流式仅在隔离夹具内关闭个人信息检测。四组启动确认的 P95 均增加。没有证据表明整体加速。 / Cold start has one observation per mode per build. Streaming disables privacy filtering only inside this synthetic fixture. Launch P95 increased in every group. These measurements do not demonstrate a general speedup.
 
-[Git 查询](2026-12-12-shell-native-auth/enroll5-gateway.json)同一进程返回 commit、tree、blob、tag、missing。随后 30 次查询的模型工具往返为 176.06 / 194.49 毫秒，含 Gateway，不含用户等待。跨会话及失效问题被拒绝。作业 2 在断线后终止，重连和重启都需要新作业。未绑定的安装、解锁和网页登录调用均被拒绝。旧版本没有此查询入口。 / All five types and 30 measured queries used the same child PID. The baseline lacks this action. Cross-session input, stale prompts and all three unbound native selectors were refused. Reconnection and restart did not restore input rights.
+[Git 查询](2026-12-12-shell-native-auth/enroll5-gateway.json)同一进程返回 commit、tree、blob、tag、missing。随后 30 次查询的模型工具往返为 176.06 / 194.49 毫秒，含 Gateway，不含用户等待。跨会话及失效问题被拒绝。作业 2 在断线后终止，重连和重启都需要新作业。未绑定的安装、解锁和网页登录调用均被拒绝。[同一探针在旧版本](2026-12-12-shell-native-auth/base-discovery.json)发现 `bash`，但未发现 `git_object_type`。 / All five types and 30 measured queries used the same child PID. The baseline lacks this action. Cross-session input, stale prompts and all three unbound native selectors were refused. Reconnection and restart did not restore input rights.
 
 [此前一次探针](2026-12-12-shell-native-auth/hidden-check.json)在重启阶段等待会话历史超时，[不改产物重试](2026-12-12-shell-native-auth/hidden-check-retry.json)及本轮均通过。超时根因未确认。 / An earlier history timeout on restart remains unexplained. Both the unchanged retry and the latest build completed.
 
@@ -61,7 +61,7 @@ Each platform passed all eight standalone tests, including cancellation with a p
 
 这三组使用真实子进程和普通管道。产品没有公开通用布尔、枚举或文本输入。只有固定消费者可接收数据。[再跑五次 Gateway](2026-12-12-shell-native-auth/repeated-gateway.json)使用同一服务端、沙箱和清单摘要，五次均验证断线回收、重连与重启后拒绝旧输入和 EOF，且拒绝未绑定的三个原生动作。 / The platform fixtures use ordinary pipes. Arbitrary prompts are not a production interface. Five further runs of the same macOS Gateway and sandbox builds passed the disconnect, restart, replay and unpublished-action checks.
 
-用临时 P-256 密钥签发测试证明，经真实验证器写入内存 SQLite 后撤销。错误数据库和撤销后延迟提交均被拒绝。将登记代次清零或把申请人换成操作员，两种变异各导致 1 项失败。恢复后，直接编译相关源码的隔离套件 14 项通过。[签名到存储测试](../../../src/gateway/desktop_capability/shell_auth/enrollment.rs)位于 `shell_operator_` CI 筛选内。 / An ephemeral signer drove the actual verification and in-memory SQLite code. A wrong database and a stale proof after revocation both failed. Mutations to the epoch and requester failed independently. The focused source harness passed 14 cases after restoration.
+用临时 P-256 密钥签发测试证明，经真实验证器写入内存 SQLite 后撤销。错误数据库和撤销后延迟提交均被拒绝。将登记代次清零或把申请人换成操作员，[两种变异的失败输出](2026-12-12-shell-native-auth/enrollment-mutations.json)分别显示 `Stale` 和申请人不匹配。恢复后，直接编译相关源码的隔离套件 14 项通过。[签名到存储测试](../../../src/gateway/desktop_capability/shell_auth/enrollment.rs)位于 `shell_operator_` CI 筛选内。 / An ephemeral signer drove the actual verification and in-memory SQLite code. A wrong database and a stale proof after revocation both failed. Mutations to the epoch and requester failed independently. The focused source harness passed 14 cases after restoration.
 
 ## 复验入口 / Reproduction
 
@@ -75,6 +75,7 @@ python3 qa/sandbox/shell_interaction.py compare --base "$BASE" --candidate "$CAN
 python3 qa/sandbox/shell_interaction.py compare --base "$BASE" --candidate "$CANDIDATE" --streaming --out evidence/streaming
 ```
 
+- [macOS Core 定向测试](2026-12-12-shell-native-auth/core-consent.json)先通过 675 项，扩大筛选后通过 684 项，前者全部包含在后者中。唯一忽略的 Seatbelt 写入边界测试用同一产物移入受信安装目录后单独通过。生产代码为 `5fb02ab47d`，含 `75114c09aa` 的测试改动。后加的签名到存储用例 `f2e53bcd4a` 单独在上述隔离套件中执行。未在 Linux 运行 Core，macOS 的空筛选记录在附件中。 / The expanded macOS Core run passed 684 tests including all 675 from the first selection. The single ignored Seatbelt test passed separately from a trusted installation directory. The later signed-store test ran in the focused harness only. Filters without a match are listed in the evidence. Linux Core was not run.
 - Python QA 47 项通过。发行检查以临时签名清单验证三份归档，替换任意一份、替换公钥或改动已签名字节都会失败。没有使用正式签名密钥。 / All 47 QA tests passed. The release fixture rejected each archive substitution, a wrong public key and a changed manifest. No official signing key was used.
 - macOS 宿主与 NSH 串行 129 项通过，4 项忽略。共享授权 11 项、Provider 与 IPC 172 项通过。Panel 完整套件 698 / 704，详情见前次记录。打包套件的 `test_microphone_is_declared` 仍失败，产物缺少麦克风用途声明。未更改音频权限。 / Host and NSH passed 129 serial tests with four ignored. Shared consent passed 11 and provider plus IPC passed 172. Six Panel failures and a microphone packaging failure remain open. Audio permissions were unchanged.
 
