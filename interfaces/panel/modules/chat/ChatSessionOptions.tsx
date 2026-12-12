@@ -3,7 +3,8 @@ import type { PanelSdk } from "../../shell/sdk";
 import { WorkbenchIcon } from "../../shell/WorkbenchIcon";
 import { PanelAction } from "../../ui";
 import { ComposerChoice, ComposerPopover } from "./ComposerPopover";
-import { modeLabel, readModeCatalog } from "./modeCommands";
+import { modeLabel } from "./modeCommands";
+import type { ModeCatalog } from "./sessionModes";
 
 const TIER_LABELS: Record<string, [string, string]> = {
   plan: ["规划", "Plan"], ask: ["询问", "Ask"], auto: ["自动", "Auto"], full: ["完全访问", "Full access"],
@@ -51,6 +52,7 @@ export function ChatSessionOptions(props: {
   value: string | null;
   select: (value: string | null) => Promise<boolean>;
   inheritedMode?: Signal<string | null>;
+  loadModes?: () => Promise<ModeCatalog | null>;
   disabled: boolean;
   fixed?: boolean;
   chinese: boolean;
@@ -81,10 +83,10 @@ export function ChatSessionOptions(props: {
     failed.set(false);
     try {
       if (props.kind === "mode") {
-        const { modes, inherited } = await readModeCatalog(props.sdk);
+        const catalog = await props.loadModes?.();
         if (request === generation && props.sdk.active()) {
-          options.set({ choices: modes, inherited });
-          props.inheritedMode?.set(inherited);
+          if (catalog) options.set({ choices: catalog.ids.map(id => ({ id })), inherited: catalog.defaultId });
+          else failed.set(true);
         }
         return;
       }
