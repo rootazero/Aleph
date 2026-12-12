@@ -243,14 +243,23 @@ struct RegistryState {
     /// Insertion order of provider names, used for fallback when default is removed.
     provider_order: Vec<String>,
     default_name: String,
+    // The assembled chain owns its mount across withdrawal and re-login.
+    credential_mount: Option<(String, std::sync::Weak<crate::providers::CredentialMount>)>,
 }
 
 impl RegistryState {
+    fn default_without(&self, name: &str) -> Option<String> {
+        if self.default_name != name && self.providers.contains_key(&self.default_name) {
+            return Some(self.default_name.clone());
+        }
+        self.provider_order.iter().find(|key| *key != name).cloned()
+    }
+
     fn remove(&mut self, name: &str) -> Option<ProviderBinding> {
         let binding = self.providers.remove(name)?;
         self.provider_order.retain(|n| n != name);
         if self.default_name == name {
-            self.default_name = self.provider_order.first().cloned().unwrap_or_default();
+            self.default_name = self.default_without(name).unwrap_or_default();
         }
         Some(binding)
     }
@@ -260,6 +269,7 @@ impl RegistryState {
 pub struct MultiProviderRegistry {
     state: crate::sync_primitives::RwLock<RegistryState>,
     source: std::sync::Mutex<Option<ResourceSet>>,
+    closed: tokio_util::sync::CancellationToken,
 }
 
 impl MultiProviderRegistry {
@@ -299,6 +309,7 @@ impl MultiProviderRegistry {
         let registry = Self {
             state: Default::default(),
             source: std::sync::Mutex::new(None),
+            closed: tokio_util::sync::CancellationToken::new(),
         };
         registry.publish(&source, next, || {})?;
         *registry.source.lock().unwrap_or_else(|e| e.into_inner()) = Some(source);
@@ -335,8 +346,22 @@ impl MultiProviderRegistry {
     }
 
     pub fn register(&self, name: String, provider: Arc<dyn AiProvider>) {
-        if self.install(name, provider, false, None, None).is_err() {
+        if self.install(name, provider, false, None).is_err() {
             tracing::error!("Provider registration failed");
+        }
+    }
+
+    /// Associate the host's renewable route with this registry only. All future
+    /// installs update the mount at the same commit point as the registration.
+    pub(crate) fn attach_credential_mount(
+        &self,
+        name: &str,
+        mount: &Arc<crate::providers::CredentialMount>,
+    ) {
+        let writer = self.source.lock().unwrap_or_else(|e| e.into_inner());
+        if writer.is_some() {
+            let mut state = self.state.write().unwrap_or_else(|e| e.into_inner());
+            state.credential_mount = Some((name.into(), Arc::downgrade(mount)));
         }
     }
 
@@ -347,7 +372,6 @@ impl MultiProviderRegistry {
         provider: Arc<dyn AiProvider>,
         promote: bool,
         expected: Option<uuid::Uuid>,
-        mount: Option<&crate::providers::CredentialMount>,
     ) -> Result<Arc<dyn AiProvider>> {
         let writer = self.source.lock().unwrap_or_else(|e| e.into_inner());
         let source = writer
@@ -375,6 +399,11 @@ impl MultiProviderRegistry {
         if promote || next.providers.is_empty() {
             next.default_name = name.clone();
         }
+        let mount = next
+            .credential_mount
+            .as_ref()
+            .filter(|(key, _)| key == &name)
+            .and_then(|(_, mount)| mount.upgrade());
         next.providers.insert(name, binding);
         self.publish(source, next, || {
             if let Some(mount) = mount {
@@ -382,6 +411,21 @@ impl MultiProviderRegistry {
             }
         })?;
         Ok(installed)
+    }
+
+    pub fn default_name(&self) -> Option<String> {
+        let state = self.state.read().unwrap_or_else(|e| e.into_inner());
+        state
+            .providers
+            .contains_key(&state.default_name)
+            .then(|| state.default_name.clone())
+    }
+
+    pub(crate) fn default_after_removal(&self, name: &str) -> Option<String> {
+        self.state
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .default_without(name)
     }
 
     pub(crate) fn is_default(&self, name: &str) -> bool {
@@ -445,7 +489,7 @@ impl MultiProviderRegistry {
         promote: bool,
     ) -> Result<()> {
         let previous = self.provider_binding(name);
-        self.install(name.into(), provider, promote, None, None)
+        self.install(name.into(), provider, promote, None)
             .map(|_| ())
             .inspect_err(|_| {
                 if let Some(binding) = previous {
@@ -454,8 +498,17 @@ impl MultiProviderRegistry {
             })
     }
 
+    pub(crate) async fn closed(&self) {
+        self.closed.cancelled().await;
+    }
+
+    pub(crate) fn is_closed(&self) -> bool {
+        self.closed.is_cancelled()
+    }
+
     pub fn close(&self) {
         let mut writer = self.source.lock().unwrap_or_else(|e| e.into_inner());
+        self.closed.cancel();
         drop(writer.take());
         *self.state.write().unwrap_or_else(|e| e.into_inner()) = RegistryState::default();
     }

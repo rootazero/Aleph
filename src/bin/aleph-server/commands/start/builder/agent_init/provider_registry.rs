@@ -1,116 +1,31 @@
-//! Multi-provider registry construction.
-//!
-//! Extracted verbatim from `agent_init/mod.rs`. Builds the
-//! `MultiProviderRegistry` by registering every configured + keyed provider,
-//! injecting vault-stored API keys, and honoring the configured default.
-//!
-//! Behavior note: the original inline block assigned the resulting registry to
-//! the outer `multi_reg` local *and* returned it as the block value; the two
-//! were always equal. The caller now derives `multi_reg` from this fn's return
-//! value, preserving that invariant.
+//! Assemble all eligible transports before publishing the live registry.
 
+use alephcore::gateway::{create_claude_provider_from_env, create_openai_provider_from_env};
 use alephcore::sync_primitives::Arc;
+use alephcore::{AiProvider, Config, MultiProviderRegistry};
 
-use alephcore::gateway::{
-    available_provider_from_env, can_create_provider_from_env, create_provider_registry_from_env,
-};
-use alephcore::ProviderRegistry;
+type Transport = Arc<dyn AiProvider>;
 
-/// Build the multi-provider registry from env + config.
-///
-/// Returns `Some(registry)` when at least a default provider could be
-/// constructed (from env or config), otherwise `None`.
 pub(super) fn build_multi_provider_registry(
-    app_config: &alephcore::Config,
+    app_config: &Config,
     shared_token_mgr: &Arc<alephcore::gateway::security::SharedTokenManager>,
     daemon: bool,
     facade: Arc<alephcore::capability::zahir_facade::ZahirFacade>,
-) -> alephcore::Result<Option<Arc<alephcore::MultiProviderRegistry>>> {
-    use alephcore::providers::create_provider;
-
-    // Read api_key from vault for a given provider name
-    let vault_key_for = |name: &str| format!("ai:{name}");
-    let vault_lookup = |name: &str| -> Option<String> {
-        match shared_token_mgr.get_secret(&vault_key_for(name)) {
-            // A blank vault entry is "no key", not a key. Hydrating it would
-            // register the provider with an empty credential, and every
-            // request to that provider would then fail authentication.
-            Ok(Some(secret)) => {
-                let exposed = secret.expose();
-                (!exposed.trim().is_empty()).then(|| exposed.to_string())
-            }
-            _ => None,
-        }
+) -> alephcore::Result<Option<Arc<MultiProviderRegistry>>> {
+    let vault_lookup = |name: &str| {
+        let secret = shared_token_mgr.get_secret(&format!("ai:{name}")).ok()??;
+        (!secret.expose().trim().is_empty()).then(|| secret.expose().to_owned())
     };
-    // Hydrate a ProviderConfig clone with its vault api_key (if present)
-    let hydrate = |name: &str, cfg: &alephcore::ProviderConfig| -> alephcore::ProviderConfig {
-        let mut c = cfg.clone();
-        if c.api_key.as_ref().is_none_or(std::string::String::is_empty) {
-            c.api_key = vault_lookup(name);
-        }
-        c
+    let env_lookup = |name: &str| match name {
+        "anthropic" => create_claude_provider_from_env().ok(),
+        "openai" => create_openai_provider_from_env().ok(),
+        _ => None,
     };
-    let has_key = |name: &str, cfg: &alephcore::ProviderConfig| -> bool {
-        cfg.api_key.as_ref().is_some_and(|k| !k.is_empty()) || vault_lookup(name).is_some()
+    let Some((default, providers)) = assemble_providers(app_config, vault_lookup, env_lookup)
+    else {
+        return Ok(None);
     };
-
-    // Determine default provider name. The operator's explicit choice and the
-    // name-ordered fallback are decided ONCE here, so the two registry shapes
-    // below cannot drift apart on what "the default" means:
-    //
-    // - `configured_default`: the operator's explicit `default_provider`.
-    // - the fallback: the first enabled+keyed provider in NAME ORDER —
-    //   `providers` is a HashMap, so iterating it directly would pick a
-    //   different default across restarts (non-deterministic routing).
-    //
-    // The config-only registry starts on `default_name` (configured, else
-    // fallback). The env-seeded registry starts on the env provider and is
-    // overridden by `configured_default` alone — there the env provider
-    // already IS the fallback.
-    let configured_default = app_config.general.default_provider.clone();
-    let default_name = configured_default
-        .clone()
-        .or_else(|| first_enabled_keyed_provider(app_config, &has_key));
-
-    // Try env vars first for the initial provider
-    let env_provider = if can_create_provider_from_env() {
-        create_provider_registry_from_env().ok().map(|reg| {
-            let p = reg.default_provider();
-            let name = available_provider_from_env().unwrap_or("env");
-            (name, p)
-        })
-    } else {
-        None
-    };
-
-    // Assemble the entire source before publishing any registration.
-    let (seed, transport) = if let Some((name, provider)) = env_provider {
-        (name.to_string(), provider)
-    } else {
-        let Some(name) = default_name else {
-            return Ok(None);
-        };
-        let Some(cfg) = app_config.providers.get(&name).filter(|cfg| cfg.enabled) else {
-            return Ok(None);
-        };
-        let Ok(provider) = create_provider(&name, hydrate(&name, cfg)) else {
-            return Ok(None);
-        };
-        (name, provider)
-    };
-    let mut providers = vec![(seed.clone(), transport)];
-    for (name, cfg) in &app_config.providers {
-        if name == &seed || !cfg.enabled || (!has_key(name, cfg) && cfg.protocol() != "ollama") {
-            continue;
-        }
-        if let Ok(provider) = create_provider(name, hydrate(name, cfg)) {
-            providers.push((name.clone(), provider));
-        }
-    }
-    let default = configured_default
-        .filter(|name| providers.iter().any(|(key, _)| key == name))
-        .unwrap_or(seed);
-    let registry = alephcore::MultiProviderRegistry::with_zahir(facade, default, providers)?;
+    let registry = MultiProviderRegistry::with_zahir(facade, default, providers)?;
     if !daemon {
         println!(
             "  Providers: {} registered",
@@ -120,19 +35,111 @@ pub(super) fn build_multi_provider_registry(
     Ok(Some(Arc::new(registry)))
 }
 
-/// The first enabled+keyed provider in NAME ORDER.
-///
-/// `providers` is a HashMap, so iterating it directly would pick a different
-/// default across restarts (non-deterministic routing).
-fn first_enabled_keyed_provider(
-    app_config: &alephcore::Config,
-    has_key: &impl Fn(&str, &alephcore::ProviderConfig) -> bool,
-) -> Option<String> {
-    let mut candidates: Vec<(&String, &alephcore::ProviderConfig)> =
-        app_config.providers.iter().collect();
-    candidates.sort_by(|a, b| a.0.cmp(b.0));
-    candidates
-        .into_iter()
-        .find(|(name, cfg)| cfg.enabled && has_key(name, cfg))
-        .map(|(name, _)| name.clone())
+fn assemble_providers(
+    config: &Config,
+    vault_lookup: impl Fn(&str) -> Option<String>,
+    env_lookup: impl Fn(&str) -> Option<Transport>,
+) -> Option<(String, Vec<(String, Transport)>)> {
+    // Preserve env precedence, but never let an environment credential undo a disable.
+    let disabled = |name: &str| config.providers.get(name).is_some_and(|cfg| !cfg.enabled);
+    let env = ["anthropic", "openai"].into_iter().find_map(|name| {
+        // The Anthropic environment factory builds a transport named `claude`.
+        if disabled(name) || (name == "anthropic" && disabled("claude")) {
+            return None;
+        }
+        env_lookup(name).map(|provider| (name.to_owned(), provider))
+    });
+    let mut providers: Vec<_> = env.into_iter().collect();
+    let mut candidates: Vec<_> = config.providers.iter().collect();
+    candidates.sort_by_key(|(name, _)| *name);
+    for (name, cfg) in candidates {
+        if !cfg.enabled || providers.first().is_some_and(|(seed, _)| seed == name) {
+            continue;
+        }
+        let mut input = cfg.clone();
+        if input
+            .api_key
+            .as_deref()
+            .is_none_or(|key| key.trim().is_empty())
+        {
+            input.api_key = vault_lookup(name);
+        }
+        if input.api_key.is_none() && input.protocol() != "ollama" {
+            continue;
+        }
+        if let Ok(provider) = alephcore::providers::create_provider(name, input) {
+            providers.push((name.clone(), provider));
+        }
+    }
+    // A stale, disabled or unbuildable default must not hide usable transports.
+    let default = config
+        .general
+        .default_provider
+        .as_ref()
+        .filter(|name| providers.iter().any(|(key, _)| key == *name))
+        .unwrap_or(&providers.first()?.0)
+        .clone();
+    Some((default, providers))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn disabled_default_cannot_hide_a_backup_or_return_through_env() {
+        let mut config = Config::default();
+        config.providers.clear();
+        config.general.default_provider = Some("openai".into());
+        for name in ["openai", "zulu", "backup"] {
+            let mut cfg = alephcore::ProviderConfig::test_config("gpt-4o");
+            cfg.enabled = name != "openai";
+            cfg.api_key = None;
+            cfg.protocol = Some("openai".into());
+            config.providers.insert(name.into(), cfg);
+        }
+        for env_key in [None, Some("openai")] {
+            let (default, providers) = assemble_providers(
+                &config,
+                |_| Some("test-key".into()),
+                |name| (Some(name) == env_key).then(alephcore::providers::create_mock_provider),
+            )
+            .unwrap();
+            assert_eq!(default, "backup");
+            assert_eq!(
+                providers
+                    .iter()
+                    .map(|(key, _)| key.as_str())
+                    .collect::<Vec<_>>(),
+                ["backup", "zulu"]
+            );
+        }
+    }
+
+    #[test]
+    fn disabled_first_env_candidate_does_not_shadow_next_or_explicit_default() {
+        let mut config = Config::default();
+        config.providers.clear();
+        let mut backup = alephcore::ProviderConfig::test_config("gpt-4o");
+        backup.protocol = Some("openai".into());
+        config.providers.insert("backup".into(), backup.clone());
+        config.general.default_provider = Some("backup".into());
+        for disabled in ["anthropic", "claude"] {
+            let mut cfg = backup.clone();
+            cfg.enabled = false;
+            config.providers.insert(disabled.into(), cfg);
+            let (default, providers) = assemble_providers(
+                &config,
+                |_| None,
+                |name| {
+                    assert_eq!(name, "openai");
+                    Some(alephcore::providers::create_mock_provider())
+                },
+            )
+            .unwrap();
+            assert_eq!(providers[0].0, "openai");
+            assert_eq!(default, "backup");
+            config.providers.remove(disabled);
+        }
+    }
 }
