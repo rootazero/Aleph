@@ -88,6 +88,28 @@ class DialogueFixtureTests(unittest.TestCase):
                     child.wait(timeout=5)
                 reader.join(timeout=5)
 
+    def test_cancel_with_an_unfinished_answer_reaps_the_child_without_a_receipt(self):
+        with subprocess.Popen(
+            [sys.executable, str(FIXTURE), "dialogue"], stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        ) as child:
+            output = Queue()
+            reader = Thread(target=lambda: output.put(child.stdout.readline()), daemon=True)
+            reader.start()
+            try:
+                self.assertEqual(output.get(timeout=5), b"prompt boolean\n")
+                child.stdin.write(b"ye")
+                child.stdin.flush()
+                child.terminate()
+                self.assertNotEqual(child.wait(timeout=5), 0)
+                self.assertEqual(child.stdout.read(), b"")
+                self.assertEqual(child.stderr.read(), b"")
+            finally:
+                if child.poll() is None:
+                    child.kill()
+                    child.wait(timeout=5)
+                reader.join(timeout=5)
+
     def test_invalid_answers_stop_without_echo_or_consuming_next_frame(self):
         for prefix, kind, invalid in (
             (b"", "boolean", b"maybe"),
