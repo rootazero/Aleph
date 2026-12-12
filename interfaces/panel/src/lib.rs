@@ -1584,17 +1584,23 @@ mod tests {
                 view["slots"][0],
                 json!({ "key": "community.fixture:capabilities", "state": "unavailable", "renderer": "dom" })
             );
-            assert!(view["slots"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .all(|slot| slot["key"] != "aleph:capabilities" && slot["key"] != "aleph:sessions"));
+            assert!(
+                view["slots"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|slot| slot["key"] != "aleph:capabilities"
+                        && slot["key"] != "aleph:sessions")
+            );
             let saved: JsonValue = serde_json::from_str(view["stored"].as_str().unwrap()).unwrap();
             assert!(saved["order"].as_array().unwrap().contains(&community));
             assert!(!saved["order"].as_array().unwrap().contains(&retired));
             assert!(!saved["order"].as_array().unwrap().contains(&sessions));
             assert_eq!(saved["hidden"], json!([]));
-            assert_eq!(saved["active"], json!({ "plugin_id": "aleph", "tab_id": "overview" }));
+            assert_eq!(
+                saved["active"],
+                json!({ "plugin_id": "aleph", "tab_id": "overview" })
+            );
         }
     }
 

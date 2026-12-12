@@ -112,11 +112,20 @@ fn collect(dir: &Path, files: &mut Vec<PathBuf>, recursive: bool, is_source: fn(
 fn violations(root: &Path) -> Vec<String> {
     let mut found = violations_in(root, page_sources(root), RULES);
     let mut extra_sources = vec![root.join("nsh.json")];
-    collect(&root.join("ui"), &mut extra_sources, true, is_typescript_source);
+    collect(
+        &root.join("ui"),
+        &mut extra_sources,
+        true,
+        is_typescript_source,
+    );
     for dir in ["src", "../../desktop/nsh-shell/src"] {
-        collect(&root.join(dir), &mut extra_sources, true, |name| name.ends_with(".rs"));
+        collect(&root.join(dir), &mut extra_sources, true, |name| {
+            name.ends_with(".rs")
+        });
     }
-    collect(&root.join("web"), &mut extra_sources, false, |name| name.ends_with(".js"));
+    collect(&root.join("web"), &mut extra_sources, false, |name| {
+        name.ends_with(".js")
+    });
     extra_sources.sort();
     found.extend(violations_in(root, extra_sources, &[WINDOW_TOP_CHANNEL]));
     found
@@ -131,7 +140,11 @@ fn violations_in(root: &Path, paths: Vec<PathBuf>, rules: &[(&str, &str)]) -> Ve
     let mut found = Vec::new();
     for path in paths {
         let text = fs::read_to_string(&path).expect("read a source file");
-        let relative = path.strip_prefix(root).expect("a path relative to the Panel").to_string_lossy().replace('\\', "/");
+        let relative = path
+            .strip_prefix(root)
+            .expect("a path relative to the Panel")
+            .to_string_lossy()
+            .replace('\\', "/");
         let line_starts: Vec<usize> = std::iter::once(0)
             .chain(text.match_indices('\n').map(|(index, _)| index + 1))
             .collect();
@@ -145,7 +158,11 @@ fn violations_in(root: &Path, paths: Vec<PathBuf>, rules: &[(&str, &str)]) -> Ve
                 {
                     continue;
                 }
-                found.push(format!("{relative}:{}: {name}: {}", line + 1, lines[line].trim()));
+                found.push(format!(
+                    "{relative}:{}: {name}: {}",
+                    line + 1,
+                    lines[line].trim()
+                ));
             }
         }
     }
@@ -182,14 +199,24 @@ fn exemptions_name_a_rule_and_a_reason() {
             }
             let known = RULES.iter().any(|(rule, _)| {
                 !UNEXEMPTABLE_RULES.contains(rule)
-                    && exemption(line, rule).is_some_and(|reason| reason.chars().count() >= MIN_REASON_CHARS)
+                    && exemption(line, rule)
+                        .is_some_and(|reason| reason.chars().count() >= MIN_REASON_CHARS)
             });
             if !known {
-                bad.push(format!("{}:{}: {}", path.display(), number + 1, line.trim()));
+                bad.push(format!(
+                    "{}:{}: {}",
+                    path.display(),
+                    number + 1,
+                    line.trim()
+                ));
             }
         }
     }
-    assert!(bad.is_empty(), "an exemption needs an exemptable rule and a reason:\n{}", bad.join("\n"));
+    assert!(
+        bad.is_empty(),
+        "an exemption needs an exemptable rule and a reason:\n{}",
+        bad.join("\n")
+    );
 }
 
 fn sample_rule(name: &str) -> Regex {
@@ -223,8 +250,16 @@ fn rules_catch_known_escapes() {
     assert!(!import.is_match(r#"import { PanelDialog, PanelRadio } from "../ui";"#));
 
     let title_band_samples = [
-        ("window-top-channel", concat!(r#"host.call("aleph."#, r#"windowTop", x)"#), true),
-        ("window-top-channel", r#"host.call("aleph.windowChrome", x)"#, false),
+        (
+            "window-top-channel",
+            concat!(r#"host.call("aleph."#, r#"windowTop", x)"#),
+            true,
+        ),
+        (
+            "window-top-channel",
+            r#"host.call("aleph.windowChrome", x)"#,
+            false,
+        ),
         ("band-geometry", "paddingTop: TITLE_BAND_HEIGHT", true),
         ("band-geometry", "windowChrome()", true),
         (
@@ -252,11 +287,23 @@ fn rules_catch_known_escapes() {
         ("band-geometry", "style={{ paddingTop: 40.5 }}", false),
         ("band-geometry", "style={{ paddingTop: 4 }}", false),
         ("band-geometry", "style={{ paddingLeft: 40 }}", false),
-        ("band-geometry", "import { /* windowChrome */ watchWindowChrome } from '../ui';", false),
+        (
+            "band-geometry",
+            "import { /* windowChrome */ watchWindowChrome } from '../ui';",
+            false,
+        ),
         ("band-geometry", "watchWindowChrome()", false),
         ("band-geometry", "parseWindowChrome()", false),
-        ("band-geometry", "import { type WindowChrome } from '../ui';", false),
-        ("band-geometry", r#"host.call("aleph.windowChrome", x)"#, false),
+        (
+            "band-geometry",
+            "import { type WindowChrome } from '../ui';",
+            false,
+        ),
+        (
+            "band-geometry",
+            r#"host.call("aleph.windowChrome", x)"#,
+            false,
+        ),
         ("raw-window-drag", "<View windowDrag>", true),
     ];
     let mut mismatches = Vec::new();

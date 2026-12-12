@@ -961,8 +961,8 @@ mod tests {
 
     #[tokio::test]
     async fn ordered_workflow_gates_failure_and_human_review() {
-        use crate::tasks::coordination::acceptance::lead_review_required;
         use crate::gateway::goal_budget::ORIGIN_SESSION_METADATA_KEY;
+        use crate::tasks::coordination::acceptance::lead_review_required;
 
         let store = setup_store().await;
         let mut def = linear_def();

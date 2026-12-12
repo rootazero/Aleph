@@ -45,9 +45,10 @@ use base64::Engine as _;
 use serde_json::{json, Value};
 
 use aleph_protocol::canvas::{
-    ASSET_PUT_CHUNK_BYTES, AssetGetParams, AssetGetResult, AssetPutChunkParams, AssetPutParams,
-    AssetPutResult, AssetReadChunkParams, AssetReadChunkResult, CanvasApplyParams, CanvasApplyResult,
+    AssetGetParams, AssetGetResult, AssetPutChunkParams, AssetPutParams, AssetPutResult,
+    AssetReadChunkParams, AssetReadChunkResult, CanvasApplyParams, CanvasApplyResult,
     CanvasCreateParams, CanvasDoc, CanvasEnvelope, CanvasList, CanvasRef, SelectionSetParams,
+    ASSET_PUT_CHUNK_BYTES,
 };
 
 use super::{canvas_error, parse_params};
@@ -311,13 +312,24 @@ pub async fn handle_asset_put_chunk(
         Ok(params) => params,
         Err(response) => return response,
     };
-    if let Err(response) = gate_canvas(&store, request.id.clone(), CONTEXT, &params.canvas_id).await {
+    if let Err(response) = gate_canvas(&store, request.id.clone(), CONTEXT, &params.canvas_id).await
+    {
         return response;
     }
     let Some(connection) = crate::gateway::caller_identity::current_caller_conn_id() else {
-        return JsonRpcResponse::error(request.id, PERMISSION_DENIED, "canvas upload requires a live connection");
+        return JsonRpcResponse::error(
+            request.id,
+            PERMISSION_DENIED,
+            "canvas upload requires a live connection",
+        );
     };
-    let invalid = |id| canvas_error::respond(id, CONTEXT, &CanvasError::Invalid("invalid canvas upload chunk".into()));
+    let invalid = |id| {
+        canvas_error::respond(
+            id,
+            CONTEXT,
+            &CanvasError::Invalid("invalid canvas upload chunk".into()),
+        )
+    };
     if params.data.len() > ASSET_PUT_CHUNK_BYTES.div_ceil(3) * 4 {
         return invalid(request.id);
     }

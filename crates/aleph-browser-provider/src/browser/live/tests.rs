@@ -611,6 +611,21 @@ async fn releasing_the_last_viewer_keeps_the_target_mutable() {
     assert!(!control.is_live());
     assert!(owner.route_available("T1"));
     owner.mutate(Some("T1"), async { Ok(()) }).await.unwrap();
+
+    owner.dispatch(&Arc::new(aleph_cdp::CdpEvent {
+        session: None,
+        method: "Target.targetDestroyed".into(),
+        params: json!({"targetId": "T1"}),
+    }));
+    assert!(!owner.route_available("T1"));
+    assert!(owner
+        .mutate::<()>(Some("T1"), async {
+            panic!("destroyed target mutation started after release")
+        })
+        .await
+        .is_err());
+    owner.mutate(Some("T2"), async { Ok(()) }).await.unwrap();
+    owner.mutate(None, async { Ok(()) }).await.unwrap();
 }
 
 #[tokio::test]

@@ -39,6 +39,12 @@ async fn mixed_catalog_matches_the_rpc_contract() {
     let (cursor, entries) = facade.describe_special(&Scope::default());
     let specials = special_descriptions(entries);
     let names = [search(2, SPARSE), search(1, SPARSE)];
+    let instance = channels
+        .channel_instance_snapshot()
+        .await
+        .into_iter()
+        .find(|instance| instance.id == id)
+        .expect("registered webhook instance");
     let expected = [
         network_access::registration(),
         authorization::registration(),
@@ -46,7 +52,8 @@ async fn mixed_catalog_matches_the_rpc_contract() {
         search(2, SPARSE),
         channel::instance_registration(
             channel::instance_id(&id),
-            channels.channel_instance_snapshot().await[0].generation,
+            instance.generation,
+            instance.expiry,
         ),
         channel::registration(),
     ];

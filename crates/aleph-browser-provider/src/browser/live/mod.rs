@@ -512,6 +512,9 @@ impl LiveProfileOwner {
                     "browser live owner is closed".into(),
                 ));
             }
+            if let Some(id) = target_id.filter(|id| st.destroyed.contains(*id)) {
+                return Err(BrowserError::TabNotFound(id.into()));
+            }
             let mut controls: Vec<_> = st
                 .controls
                 .iter()

@@ -94,7 +94,11 @@ async fn describe_mounted(
             .into_iter()
             .map(|row| {
                 let mut descriptor = wire_descriptor(row.descriptor);
-                if let Some(instance) = row.status {
+                if let crate::capability::owned_resource::ResourceSource::Search(status) =
+                    row.source
+                {
+                    descriptor["provider_status"] = (*status).clone();
+                } else if let Some(instance) = row.status {
                     descriptor["provider_status"] = json!({
                         "channel_id": instance.id.0,
                         "platform": instance.platform.as_str(),
@@ -462,6 +466,10 @@ mod discovery_tests {
             response["capabilities"][0]["schema"]["contract"],
             "SearchProvider"
         );
+        let descriptor = &response["capabilities"][0]["descriptor"];
+        assert_eq!(descriptor["namespace"], SEARCH_PROVIDER_NAMESPACE);
+        assert_eq!(descriptor["provider_status"]["provider_type"], "tavily");
+        assert_eq!(descriptor["provider_status"]["state"], "ready");
         assert!(!response.to_string().contains("fixture-secret"));
         let member = crate::gateway::caller_identity::CALLER_ROLE
             .scope(

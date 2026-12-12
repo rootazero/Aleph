@@ -571,49 +571,66 @@ impl MountedChannels {
     fn publish_instances(
         &mut self,
         facade: &ZahirFacade,
+        tree: &OwnershipTree,
         snapshots: Vec<ChannelInstanceSnapshot>,
     ) -> Result<(), String> {
         let mut next: HashMap<_, _> = snapshots
             .into_iter()
-            .map(|row| {
-                (
-                    channel_capability::instance_id(&row.id),
-                    Some(row.generation),
-                )
-            })
+            .map(|row| (channel_capability::instance_id(&row.id), Some(row)))
             .collect();
+        next.retain(|id, _| !tree.is_revoked(id));
         next.insert(channel_capability::channel_service_id(), None);
-        let retiring: Vec<_> = self
-            .bindings
-            .iter()
-            .filter_map(|(id, (current, binding))| {
-                if next.get(id) == Some(current) {
-                    next.remove(id);
-                    None
-                } else {
-                    Some(binding.clone())
+        let retiring: Vec<_> =
+            self.bindings
+                .iter()
+                .filter_map(|(id, (current, binding))| {
+                    if next.get(id).is_some_and(|row| {
+                        row.as_ref().map(|instance| instance.generation) == *current
+                    }) {
+                        next.remove(id);
+                        None
+                    } else {
+                        Some(binding.clone())
+                    }
+                })
+                .collect();
+        let bindings = loop {
+            if next.is_empty() && retiring.is_empty() {
+                return Ok(());
+            }
+            let registrations = next
+                .iter()
+                .map(|(id, row)| match row {
+                    Some(row) => channel_capability::instance_registration(
+                        id.clone(),
+                        row.generation,
+                        row.expiry.clone(),
+                    ),
+                    None => channel_capability::registration(),
+                })
+                .collect();
+            match facade.replace_owned_resources(&retiring, registrations, |_, _| {}) {
+                Ok(bindings) => break bindings,
+                Err(error) => {
+                    // A revocation can race the prefilter and reject the whole batch.
+                    // Retry only when a pending publication was permanently removed.
+                    let pending = next.len();
+                    next.retain(|id, row| row.is_none() || !tree.is_revoked(id));
+                    if next.len() == pending {
+                        return Err(error);
+                    }
                 }
-            })
-            .collect();
-        if next.is_empty() && retiring.is_empty() {
-            return Ok(());
-        }
-        let registrations = next
-            .iter()
-            .map(|(id, generation)| match generation {
-                Some(generation) => {
-                    channel_capability::instance_registration(id.clone(), *generation)
-                }
-                None => channel_capability::registration(),
-            })
-            .collect();
-        let bindings = facade.replace_owned_resources(&retiring, registrations, |_, _| {})?;
+            }
+        };
         for binding in retiring {
             self.bindings.remove(binding.capability());
         }
         for binding in bindings {
             let id = binding.capability().clone();
-            let generation = next.remove(&id).expect("published Channel resource");
+            let generation = next
+                .remove(&id)
+                .expect("published Channel resource")
+                .map(|row| row.generation);
             self.bindings.insert(id, (generation, binding));
         }
         Ok(())
@@ -1030,7 +1047,7 @@ impl ProjectionHost {
             registry: Arc::clone(&registry),
             bindings: HashMap::new(),
         };
-        channels.publish_instances(&self.inner.facade, instances)?;
+        channels.publish_instances(&self.inner.facade, &self.inner.tree, instances)?;
         *mounted = Some(channels);
         let task = tokio::spawn(project_channel_instances(
             Arc::downgrade(&self.inner),
@@ -1076,7 +1093,7 @@ impl ProjectionHost {
                 .map(|instance| (channel_capability::instance_id(&instance.id), instance))
                 .collect();
             rows.retain_mut(|row| match row.source {
-                ResourceSource::Static => true,
+                ResourceSource::Static | ResourceSource::Search(_) => true,
                 ResourceSource::Channel(generation) => {
                     row.status = live
                         .remove(&row.descriptor.id)
@@ -1727,7 +1744,7 @@ async fn project_channel_instances(
         let Some(channels) = mounted.as_mut() else {
             return;
         };
-        if let Err(error) = channels.publish_instances(&inner.facade, snapshots) {
+        if let Err(error) = channels.publish_instances(&inner.facade, &inner.tree, snapshots) {
             tracing::warn!(%error, "Channel instance publication failed");
         }
     }
@@ -3081,7 +3098,11 @@ mod tests {
             bindings: HashMap::new(),
         };
         mounted
-            .publish_instances(&host.facade(), registry.channel_instance_snapshot().await)
+            .publish_instances(
+                &host.facade(),
+                &host.inner.tree,
+                registry.channel_instance_snapshot().await,
+            )
             .unwrap();
         *host.inner.channels.lock().unwrap() = Some(mounted);
         changes.borrow_and_update();
@@ -3101,13 +3122,13 @@ mod tests {
             .unwrap()
             .as_mut()
             .unwrap()
-            .publish_instances(&host.facade(), current)
+            .publish_instances(&host.facade(), &host.inner.tree, current)
             .unwrap();
         assert_eq!(read().await.len(), 1);
         host.close_and_await().await;
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "current_thread")]
     async fn channel_group_projects_each_instance_and_retires_only_the_removed_binding() {
         use crate::gateway::channel::ChannelId;
 
@@ -3121,7 +3142,7 @@ mod tests {
                 .await
                 .unwrap();
         }
-        let host = ProjectionHost::mount(ToolHandlerRegistry::new(), tree);
+        let host = ProjectionHost::mount(ToolHandlerRegistry::new(), tree.clone());
         host.mount_channels(channels.clone()).await.unwrap();
         let facade = host.facade();
         let scope = Scope {
@@ -3135,6 +3156,12 @@ mod tests {
         let first_ref = reference(&first);
         let first_lease = facade.resolve(first_ref.clone()).unwrap();
         let second_lease = facade.resolve(reference(&second)).unwrap();
+        let aggregate_lease = facade
+            .resolve(Reference {
+                id: channel_capability::channel_service_id(),
+                visibility: Default::default(),
+            })
+            .unwrap();
         assert_eq!(facade.describe(scope.clone()).capabilities.len(), 2);
         assert_eq!(
             host.describe_owned_resources(
@@ -3147,19 +3174,182 @@ mod tests {
         );
 
         channels.unregister_bound_channel(&first).await.unwrap();
+        // The source commit must fence the old entry before the worker runs.
+        assert!(matches!(
+            facade.resolve(first_ref.clone()),
+            Err(ResolveError::StaleProvider)
+        ));
+        assert!(matches!(
+            facade.validate_lease(&first_lease),
+            Err(ResolveError::StaleProvider)
+        ));
+        facade.validate_lease(&second_lease).unwrap();
+        facade.validate_lease(&aggregate_lease).unwrap();
+        assert_eq!(facade.describe(scope.clone()).capabilities.len(), 1);
+
         tokio::time::timeout(Duration::from_secs(2), async {
-            while facade.resolve(first_ref.clone()).is_ok() {
+            while tree
+                .generation(&first_ref.id, &first_ref.visibility)
+                .is_some()
+            {
                 tokio::task::yield_now().await;
             }
         })
         .await
         .unwrap();
-        assert!(facade.validate_lease(&first_lease).is_err());
-        assert!(facade.validate_lease(&second_lease).is_ok());
-        assert_eq!(facade.describe(scope.clone()).capabilities.len(), 1);
         host.close_and_await().await;
         assert!(facade.validate_lease(&second_lease).is_err());
         assert!(facade.describe(scope).capabilities.is_empty());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn channel_declaration_replacement_and_fallback_expire_previous_leases() {
+        use crate::gateway::channel::ChannelId;
+
+        let tree = Arc::new(OwnershipTree::new());
+        let channels = Arc::new(ChannelRegistry::new().with_webhook_ownership(tree.clone()));
+        let id = ChannelId::new("channel-fallback");
+        let mut config = crate::Config::default();
+        config.channels.insert(
+            id.as_str().into(),
+            serde_json::json!({ "type": "telegram" }),
+        );
+        channels.record_channel_instance_declarations(&config);
+        let host = ProjectionHost::mount(ToolHandlerRegistry::new(), tree);
+        host.mount_channels(channels.clone()).await.unwrap();
+        let facade = host.facade();
+        let reference = Reference {
+            id: channel_capability::instance_id(&id),
+            visibility: Default::default(),
+        };
+        let resolve_when_projected = || async {
+            tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    if let Ok(lease) = facade.resolve(reference.clone()) {
+                        break lease;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap()
+        };
+        let original = facade.resolve(reference.clone()).unwrap();
+
+        config
+            .channels
+            .insert(id.as_str().into(), serde_json::json!({ "type": "webhook" }));
+        channels.record_channel_instance_declarations(&config);
+        assert!(facade.resolve(reference.clone()).is_err());
+        assert!(facade.validate_lease(&original).is_err());
+        let declaration = resolve_when_projected().await;
+
+        channels
+            .register_webhook(&id, serde_json::json!({}), false)
+            .await
+            .unwrap();
+        assert!(facade.validate_lease(&declaration).is_err());
+        let publication = resolve_when_projected().await;
+
+        channels.unregister_bound_channel(&id).await.unwrap();
+        assert!(facade.resolve(reference.clone()).is_err());
+        assert!(facade.validate_lease(&publication).is_err());
+        let fallback = resolve_when_projected().await;
+        assert!(facade.validate_lease(&original).is_err());
+        assert!(facade.validate_lease(&declaration).is_err());
+        assert!(facade.validate_lease(&publication).is_err());
+        facade.validate_lease(&fallback).unwrap();
+        host.close_and_await().await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn revoked_channel_replacement_does_not_block_another_channels_fallback() {
+        use crate::capability::ownership::BoundRevoke;
+        use crate::gateway::channel::ChannelId;
+        use crate::gateway::interfaces::webhook::{WebhookChannel, WebhookChannelConfig};
+
+        let tree = Arc::new(OwnershipTree::new());
+        let channels = Arc::new(ChannelRegistry::new().with_webhook_ownership(tree.clone()));
+        let revoked = ChannelId::new("revoked-channel");
+        let fallback = ChannelId::new("fallback-channel");
+        let mut config = crate::Config::default();
+        for id in [&revoked, &fallback] {
+            config
+                .channels
+                .insert(id.as_str().into(), serde_json::json!({ "type": "webhook" }));
+        }
+        channels.record_channel_instance_declarations(&config);
+        let revoked_adapter = || {
+            Box::new(WebhookChannel::new(
+                revoked.as_str(),
+                WebhookChannelConfig::default(),
+            ))
+        };
+        channels.register(revoked_adapter()).await;
+        channels
+            .register_webhook(&fallback, serde_json::json!({}), false)
+            .await
+            .unwrap();
+        let host = ProjectionHost::mount(ToolHandlerRegistry::new(), tree.clone());
+        host.mount_channels(channels.clone()).await.unwrap();
+        let facade = host.facade();
+        let reference = |id| Reference {
+            id: channel_capability::instance_id(id),
+            visibility: Default::default(),
+        };
+        let revoked_ref = reference(&revoked);
+        let fallback_ref = reference(&fallback);
+        let revoked_lease = facade.resolve(revoked_ref.clone()).unwrap();
+        let runtime_lease = facade.resolve(fallback_ref.clone()).unwrap();
+        let revoked_generation = || async {
+            channels
+                .channel_instance_snapshot()
+                .await
+                .into_iter()
+                .find(|row| row.id == revoked)
+                .unwrap()
+                .generation
+        };
+        let original_generation = revoked_generation().await;
+        assert_eq!(
+            facade.revoke_observed_bound(&revoked_ref.id),
+            BoundRevoke::Revoked
+        );
+        assert!(facade.validate_lease(&revoked_lease).is_err());
+
+        channels.register(revoked_adapter()).await;
+        assert_ne!(revoked_generation().await, original_generation);
+        channels.unregister_bound_channel(&fallback).await.unwrap();
+        assert!(facade.validate_lease(&runtime_lease).is_err());
+        let fallback_lease = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if let Ok(lease) = facade.resolve(fallback_ref.clone()) {
+                    break lease;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(tree.is_revoked(&revoked_ref.id));
+        assert!(facade.resolve(revoked_ref).is_err());
+        assert!(facade.validate_lease(&runtime_lease).is_err());
+        facade.validate_lease(&fallback_lease).unwrap();
+        let rows = host
+            .describe_owned_resources(
+                &Scope::default(),
+                crate::capability::owned_resource::ResourceAudience::Operator,
+            )
+            .await;
+        let instances: Vec<_> = rows.into_iter().filter_map(|row| row.status).collect();
+        assert_eq!(instances.len(), 1);
+        assert_eq!(instances[0].id, fallback);
+        assert_eq!(instances[0].state.as_str(), "unavailable");
+        assert!(matches!(
+            instances[0].generation,
+            ChannelInstanceGeneration::Declared(_)
+        ));
+        host.close_and_await().await;
     }
 
     #[tokio::test]

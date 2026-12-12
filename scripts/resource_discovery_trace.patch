@@ -78,22 +78,15 @@
 +        held.stop(18);
          drop(state);
          if changed {
-@@ -336,10 +348,8 @@
-
-     pub(crate) fn entry(&self, id: &CapabilityId) -> Option<ProviderEntry> {
--        self.state
--            .read()
--            .unwrap_or_else(PoisonError::into_inner)
--            .entries
--            .get(&ProviderKey::global(id))
--            .cloned()
+@@ -382,5 +394,7 @@
+         read: impl FnOnce(Option<&ProviderEntry>) -> T,
+     ) -> T {
 +        let lock = crate::trace::start();
-+        let state = self.state.read().unwrap_or_else(PoisonError::into_inner);
+         let state = self.state.read().unwrap_or_else(PoisonError::into_inner);
 +        lock.stop(12);
-+        state.entries.get(&ProviderKey::global(id)).cloned()
+         read(state.entries.get(&ProviderKey::global(id)))
      }
-
-@@ -370,7 +380,8 @@
+@@ -412,7 +426,8 @@
      /// Observe one provider catalogue cut while checking its owned bindings.
      pub(crate) fn map_entries<T>(&self, map: impl FnMut(&ProviderEntry) -> Option<T>) -> Vec<T> {
 -        self.state
@@ -125,7 +118,7 @@
 +            let owner = crate::trace::start();
 +            let current = self.tree.registration_generation(&binding.token).is_some();
 +            owner.stop(2);
-+            if !current {
++            if !current || entry.owned_resource_expired() {
                  return None;
              }
 -            Some(ResourceDescription {
@@ -133,7 +126,7 @@
 +            let row = Some(ResourceDescription {
                  descriptor: entry.descriptor.clone(),
                  contract: binding.contract,
-                 source: binding.source,
+                 source: binding.source.clone(),
                  status: None,
 -            })
 +            });
@@ -157,7 +150,7 @@
              .map(|row| {
 +                let wire = crate::trace::start();
                  let mut descriptor = wire_descriptor(row.descriptor);
-                 if let Some(instance) = row.status {
+                 if let crate::capability::owned_resource::ResourceSource::Search(status) =
 @@ -102,11 +103,17 @@
                      });
                  }

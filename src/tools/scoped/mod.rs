@@ -122,6 +122,8 @@ pub struct ScopedToolService {
     pub(super) live_builtin_allowlist: &'static [&'static str],
     /// Startup restrictions shared with the mounted canonical facade.
     pub(super) capability_policy: Option<Arc<crate::capability::policy::PolicyEngine>>,
+    /// Resource restrictions from the trusted caller that owns this tool service.
+    pub(super) resource_visibility: crate::capability::ownership::VisibilityScope,
     visible_mcp_servers: Option<crate::tools::handlers::McpServerFilter>,
     pub(super) allowed: BTreeSet<String>,
     pub(super) subagent_tool: Option<Arc<SubagentTool>>,
