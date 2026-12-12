@@ -5,9 +5,13 @@ use super::{engine::ExecutionEngine, ExecutionError, RunRequest};
 use crate::capability::mode::{require_mode, route, ModeModel};
 use crate::config::types::policies::{ModeChoice, SessionMode, MODE_SESSION_KEY};
 use crate::executor::ToolRegistry;
-use crate::gateway::agent_instance::{AgentInstance, MessageRole, SessionMessage};
+use crate::gateway::agent_instance::AgentInstance;
 use crate::gateway::router::SessionKey;
+use crate::gateway::session_store::SessionStore;
+use crate::gateway::visibility::ambient_transcript_visible;
 use crate::orchestrator::harness_bridge::ModeBindingGuard;
+use crate::session::events::SessionEvent;
+use crate::session::store::{global_session_event_store, SessionEventStore};
 use crate::thinker::ProviderRegistry as ThinkerProviderRegistry;
 use std::collections::HashMap;
 use tokio::time::{Duration, Instant};
@@ -218,25 +222,13 @@ async fn decide(
     let start = Instant::now();
     let limit = deadline.min(start + Duration::from_secs(5));
     let inference = async {
-        // Compaction re-encodes system and tool records as User. Preserve the original roles.
-        let visible = match agent {
-            Some(agent) => agent.get_history(&request.session_key, Some(12)).await,
-            None => Vec::new(),
-        };
-        let previous = if visible.is_empty() {
-            None
-        } else {
-            match crate::session::store::global_session_event_store() {
-                Some(store) => store
-                    .last_run_envelope(&request.session_key)
-                    .await
-                    .ok()
-                    .flatten()
-                    .and_then(|env| SessionMode::from_id(env.session_mode.as_deref()?)),
-                None => None,
-            }
-        };
-        route(&route_context(request, &visible, previous), model).await
+        let context = route_context(
+            request,
+            agent.map(AgentInstance::session_store).as_deref(),
+            global_session_event_store().as_deref(),
+        )
+        .await;
+        route(&context, model).await
     };
     let (mode, reason) = tokio::select! {
         biased;
@@ -257,30 +249,69 @@ async fn decide(
     Decision::checked(mode, Some(reason.into())).await
 }
 
-fn route_context(
-    request: &RunRequest,
-    history: &[SessionMessage],
-    previous: Option<SessionMode>,
-) -> String {
-    let text = |m: &SessionMessage| m.content.chars().take(768).collect::<String>();
+fn latest_exchange(
+    history: impl Iterator<Item = SessionEvent>,
+    current: &str,
+) -> (Option<String>, Option<String>) {
+    let text = |s: &str| s.chars().take(768).collect::<String>();
     let mut assistant = None;
-    let mut user = None;
-    let history = match history.split_last() {
-        Some((last, before)) if last.role == MessageRole::User && last.content == request.input => {
-            before
-        }
-        _ => history,
-    };
-    for message in history.iter().rev() {
-        match message.role {
-            MessageRole::User => {
-                user = Some(text(message));
-                break;
+    let mut skip_current = true;
+    for event in history {
+        match event {
+            SessionEvent::UserMessage {
+                synthetic: false,
+                content,
+                ..
+            } if !content.text.trim().is_empty() => {
+                if skip_current && content.text == current {
+                    skip_current = false;
+                    continue;
+                }
+                return (Some(text(&content.text)), assistant);
             }
-            MessageRole::Assistant if assistant.is_none() => assistant = Some(text(message)),
+            SessionEvent::AssistantMessage { content, .. }
+                if assistant.is_none() && !content.text.trim().is_empty() =>
+            {
+                assistant = Some(text(&content.text));
+                skip_current = false;
+            }
             _ => {}
         }
     }
+    (None, assistant)
+}
+
+async fn route_context(
+    request: &RunRequest,
+    sessions: Option<&dyn SessionStore>,
+    events: Option<&dyn SessionEventStore>,
+) -> String {
+    let key = &request.session_key;
+    // The transcript projection loses `synthetic`. Never use it as a fallback.
+    let (user, assistant, previous) = match (sessions, events) {
+        (Some(sessions), Some(events))
+            if ambient_transcript_visible(sessions, &key.to_key_string()).await =>
+        {
+            let history = events
+                .recent_message_events(key, 12)
+                .await
+                .unwrap_or_default();
+            let (user, assistant) =
+                latest_exchange(history.into_iter().map(|r| r.event), &request.input);
+            let previous = if user.is_some() || assistant.is_some() {
+                events
+                    .last_run_envelope(key)
+                    .await
+                    .ok()
+                    .flatten()
+                    .and_then(|env| SessionMode::from_id(env.session_mode.as_deref()?))
+            } else {
+                None
+            };
+            (user, assistant, previous)
+        }
+        _ => (None, None, None),
+    };
     let attachments: Vec<_> = request
         .attachments
         .iter()
