@@ -333,17 +333,17 @@ impl ModeHost {
             None,
             lease.descriptor.id.name.clone(),
         );
-        self.facade
-            .invoke_special(
-                lease,
-                input,
-                CapabilityHandlerCall::new(context, Vec::new()),
-                CapabilityInvocationOrigin::GatewayDomain,
-                ResourceUse::Existing,
-                CancellationToken::new(),
-            )
-            .await
-            .map_err(|_| RouteError::Unavailable)
+        // Keep the full Zahir dispatch state out of the enclosing select and turn futures.
+        Box::pin(self.facade.invoke_special(
+            lease,
+            input,
+            CapabilityHandlerCall::new(context, Vec::new()),
+            CapabilityInvocationOrigin::GatewayDomain,
+            ResourceUse::Existing,
+            CancellationToken::new(),
+        ))
+        .await
+        .map_err(|_| RouteError::Unavailable)
     }
 
     async fn route(
