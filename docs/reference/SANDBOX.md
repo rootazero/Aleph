@@ -78,7 +78,7 @@ contains spawn/reap facts, a failure category and any available native evidence.
 Linux foreground and controlled shell can report the Landlock result from trusted
 init. Windows can report that its launcher was assigned to a Job Object. Windows
 token tier remains unknown. Closing admission withdraws the snapshot. Discovery
-does not start the provider. Core requires protocol 4 and rejects older peers before admission. Native observations remain an
+does not start the provider. Core requires protocol 5 and rejects older peers before admission. Native observations remain an
 optional extension to the current protocol.
 
 `Ready` 表示配置已确认、连接可准入。现有运维可见域下的 `provider_status.native`
@@ -86,7 +86,11 @@ optional extension to the current protocol.
 阻塞或未知。Core 校验终态后可添加 `last_terminal`，其中有创建、回收、失败类别及已取得的
 原生证据。Linux 前台与受控 Shell 可报告可信初始化进程取得的 Landlock 结果。Windows 可报告
 启动器已分配至 Job Object，目标 token 档位仍未知。关闭准入会撤下快照，查询不会启动 provider。
-Core 要求协议 4，在准入前拒绝旧版 Provider。原生观测仍是当前协议的可选扩展。
+Core 要求协议 5，在准入前拒绝旧版 Provider。原生观测仍是当前协议的可选扩展。
+
+对于固定 Git 作业，Core 在审批前相对工作区目录打开 `.git` 并检查对象格式。Provider 复核仓库身份后把同一目录句柄交给隔离进程。Core 只有收到全零对象查询对应的 `missing` 才发布首个问题。收到有效终态或当前代次的清理确认后才能释放作业名额，意外断连本身无法证明已回收。
+
+For a fixed Git job, Core opens the repository relative to the workspace before approval and checks the object format. The provider verifies the repository identity and passes that directory handle to the sandbox. Core waits for the null object probe to return `missing` before advertising input. Only a validated terminal event or a cleanup receipt for that generation releases the slot. An unexplained disconnect leaves it reserved.
 
 ## Shell safety / Shell 安全
 

@@ -258,6 +258,7 @@ impl GitJob {
             return true;
         }
         let id = self.job.id;
+        let closed = self.retirement();
         let drain = async {
             self.job
                 .connection
@@ -281,12 +282,17 @@ impl GitJob {
                 }
             }
         };
-        if matches!(time::timeout(STOP_WAIT, drain).await, Ok(Some(true))) {
+        // This runs in the job supervisor, outside the caller's shutdown
+        // budget. Keep receiving evidence until the connection retires.
+        if matches!(
+            tokio::select! { biased; _ = closed.cancelled() => None, done = drain => done },
+            Some(true)
+        ) {
             return true;
         }
         // A terminal receipt may already be queued when the control writer
         // disappears. Only a validated terminal or matching Stopped counts.
-        while let Ok(frame) = self.job.events.try_recv() {
+        while let Some(frame) = self.job.events.recv().await {
             if matches!(frame.event, SandboxEvent::Finished { .. }) {
                 self.job.finish();
                 return true;
@@ -363,6 +369,30 @@ impl GitJob {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[tokio::test]
+    async fn bash_interaction_late_scope_receipt_still_settles() {
+        use aleph_sandbox_provider_ipc::workspace_fd::git_pipe;
+        let (job, _requests) = connected_test_job().await;
+        let connection = job.connection.clone();
+        let (_reader, writer) = git_pipe().unwrap();
+        let mut git = GitJob {
+            job,
+            input: AtomicPipe::new(writer).unwrap(),
+            provider: SandboxProvider::new(crate::sandbox::SandboxConfig::default()),
+        };
+        let stop = git.stop();
+        tokio::pin!(stop);
+        assert!(
+            time::timeout(STOP_WAIT + Duration::from_millis(50), &mut stop)
+                .await
+                .is_err()
+        );
+        connection.cleanup_confirmed.cancel();
+        connection.retire();
+        assert!(stop.await);
+    }
+
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[tokio::test]
     async fn bash_interaction_retirement_requires_terminal_or_scope_evidence() {

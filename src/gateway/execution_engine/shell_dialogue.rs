@@ -87,13 +87,19 @@ impl Dialogue {
             .map_err(|_| Denied::Stale)??;
         let question = Prompt::git(repository.hex_len).map_err(|_| Denied::NotWritable)?;
         auth.check_before_approval(service, cancel).await?;
-        let launch = auth
+        let prepared = auth
             .sandbox()
             .prepare_git(
                 auth.workspace(),
                 session.clone(),
                 deadline.saturating_duration_since(Instant::now()),
             )
+            .await
+            .map_err(|_| Denied::PolicyBlocked)?;
+        auth.check_before_approval(service, cancel).await?;
+        repository.current(auth.workspace().path())?;
+        let launch = prepared
+            .confirm()
             .await
             .map_err(|_| Denied::PolicyBlocked)?;
         let attempt = auth
@@ -201,13 +207,15 @@ impl Dialogue {
         let close = bytes.is_none();
         let job = state.job.as_mut().ok_or(Denied::Stale)?;
         let attempt = tokio::select! {biased; _=self.control.cancelled()=>return Err(Denied::Stale), r=self.authorization.prepare(service,&action,approval,cancel)=>r?};
-        let submission = attempt.commit(|| {
-            self.control.with_live_shell(|| {
-                self.repository
-                    .current(self.authorization.workspace().path())?;
-                job.send(bytes)
+        let submission = attempt
+            .commit_git(|| {
+                self.control.with_live_shell(|| {
+                    self.repository
+                        .current(self.authorization.workspace().path())?;
+                    job.send(bytes)
+                })
             })
-        })?;
+            .await?;
         let mut guard = CancelOnDrop(Some(self.control.clone()));
         if matches!(submission, GitSubmission::Unknown) {
             return Ok(json!({"process_id":id,"status":"outcome_unknown","stopping":true}));

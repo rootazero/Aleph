@@ -335,7 +335,7 @@ impl Sandbox for WorkspaceSandbox {
         workspace: &super::ShellWorkspace,
         session_id: crate::session::service::SessionId,
         timeout: std::time::Duration,
-    ) -> Result<super::provider::GitLaunch, SandboxError> {
+    ) -> Result<PreparedGit, SandboxError> {
         if !self.can_run_git(workspace.path())
             || !super::context::current_exec_workspace_binding().is_some_and(|binding| {
                 !binding.is_owned_worktree()
@@ -363,7 +363,10 @@ impl Sandbox for WorkspaceSandbox {
             capabilities: Default::default(),
             timeout: Some(timeout),
         };
-        let prepared = self.prepare_command(command, None, false).await?;
+        let mut confirmation = None;
+        let prepared = self
+            .prepare_command(command, None, Admission::FixedGit(&mut confirmation))
+            .await?;
         if prepared.active_proxy.is_some()
             || !workspace.is_current(&prepared.cwd).unwrap_or(false)
             || !matches!(prepared.profile.capabilities.network, NetworkPolicy::None)
@@ -372,9 +375,22 @@ impl Sandbox for WorkspaceSandbox {
                 reason: "fixed Git requires a pinned offline workspace".into(),
             });
         }
-        self.os_driver
+        if !self.can_run_git(workspace.path()) {
+            return Err(SandboxError::Disabled);
+        }
+        let launch = self
+            .os_driver
             .clone()
-            .prepare_git(prepared.profile, prepared.timeout)
+            .prepare_git(prepared.profile, prepared.timeout)?;
+        Ok(PreparedGit {
+            launch,
+            confirmation: confirmation.map(|reason| GitConfirmation {
+                gate: self.approval_gate.clone(),
+                cmd: prepared.cmd,
+                cwd: prepared.cwd,
+                reason,
+            }),
+        })
     }
 
     fn managed_preflight(&self) -> Result<(), SandboxError> {
@@ -410,7 +426,7 @@ impl Sandbox for WorkspaceSandbox {
             profile,
             timeout,
             active_proxy,
-        } = self.prepare_command(cmd, None, true).await?;
+        } = self.prepare_command(cmd, None, Admission::Managed).await?;
         let spawned = self
             .os_driver
             .spawn_managed(&cmd.program, &cmd.args, &cmd.env, &cwd, &profile, timeout)
@@ -467,12 +483,12 @@ impl WorkspaceSandbox {
             if let WorkspaceExecution::FixedJsonl { deadline, .. } = mode {
                 return tokio::time::timeout_at(
                     deadline,
-                    self.prepare_command(cmd, Some(deadline), false),
+                    self.prepare_command(cmd, Some(deadline), Admission::Ordinary),
                 )
                 .await
                 .map_err(|_| fixed_jsonl_startup_expired())?;
             }
-            self.prepare_command(cmd, None, false).await
+            self.prepare_command(cmd, None, Admission::Ordinary).await
         };
         let prepared = if let Some(control) = lifecycle {
             tokio::select! {
@@ -636,6 +652,34 @@ impl DispatchPaths {
     }
 }
 
+enum Admission<'a> {
+    Ordinary,
+    Managed,
+    FixedGit(&'a mut Option<String>),
+}
+
+struct GitConfirmation {
+    gate: Arc<ApprovalGate>,
+    cmd: SandboxCommand,
+    cwd: PathBuf,
+    reason: String,
+}
+
+/// The caller checks live authority after preflight and before confirmation.
+pub struct PreparedGit {
+    launch: super::provider::GitLaunch,
+    confirmation: Option<GitConfirmation>,
+}
+
+impl PreparedGit {
+    pub(crate) async fn confirm(self) -> Result<super::provider::GitLaunch, SandboxError> {
+        if let Some(card) = self.confirmation {
+            approval::confirm_command(&card.gate, &card.cmd, &card.cwd, card.reason).await?;
+        }
+        Ok(self.launch)
+    }
+}
+
 /// Everything `execute` / `spawn_managed` need after the one shared admission
 /// pass: the (possibly proxy/DNS-rewritten) command, the checked cwd, the OS
 /// profile and the effective timeout. `active_proxy` must outlive the child.
@@ -653,7 +697,7 @@ impl WorkspaceSandbox {
         &self,
         mut cmd: SandboxCommand,
         startup_deadline: Option<tokio::time::Instant>,
-        managed: bool,
+        admission: Admission<'_>,
     ) -> Result<PreparedCommand, SandboxError> {
         let workspace = super::context::current_exec_workspace_binding();
         let owned_path = workspace
@@ -736,7 +780,15 @@ impl WorkspaceSandbox {
             }
         };
 
-        if let Some(reason) = confirmation {
+        let managed = matches!(admission, Admission::Managed);
+        if let Admission::FixedGit(pending) = admission {
+            if !cmd.capabilities.is_within(&ws.baseline) {
+                return Err(SandboxError::CapabilityDenied {
+                    reason: "fixed Git cannot elevate sandbox capabilities".into(),
+                });
+            }
+            *pending = confirmation;
+        } else if let Some(reason) = confirmation {
             approval::confirm_command(&self.approval_gate, &cmd, &cwd, reason).await?;
         }
 

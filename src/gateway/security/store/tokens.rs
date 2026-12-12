@@ -345,8 +345,15 @@ impl SecurityStore {
         expected_user: &str,
         expected_role: UserRole,
     ) -> SqliteResult<Option<ShellAccountGuard<'_>>> {
-        let Ok(connection) = self.conn.try_lock() else {
-            return Ok(None);
+        let connection = match self.conn.try_lock() {
+            Ok(connection) => connection,
+            Err(std::sync::TryLockError::WouldBlock) => {
+                return Err(rusqlite::Error::SqliteFailure(
+                    rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
+                    None,
+                ))
+            }
+            Err(std::sync::TryLockError::Poisoned(_)) => return Ok(None),
         };
         if !connection.is_autocommit() {
             return Ok(None);
@@ -413,6 +420,19 @@ mod tests {
 
     fn store() -> SecurityStore {
         SecurityStore::in_memory().unwrap()
+    }
+
+    #[test]
+    fn shell_account_contention_is_distinct_from_revocation() {
+        let store = store();
+        let check = || store.try_shell_account_guard("missing", "test", "test", UserRole::Member);
+        let locked = store.conn.lock().unwrap();
+        assert_eq!(
+            check().err().and_then(|e| e.sqlite_error_code()),
+            Some(rusqlite::ErrorCode::DatabaseBusy)
+        );
+        drop(locked);
+        assert!(check().unwrap().is_none());
     }
 
     fn seed_device(store: &SecurityStore, device_id: &str) {
@@ -509,7 +529,11 @@ mod tests {
             .unwrap();
 
         let guard = reserve().unwrap().unwrap();
-        assert!(reserve().unwrap().is_none(), "no local lock wait");
+        assert_eq!(
+            reserve().err().and_then(|e| e.sqlite_error_code()),
+            Some(ErrorCode::DatabaseBusy),
+            "no local lock wait"
+        );
         assert_eq!(guard.role_at_effect(), Some(UserRole::Member));
         let busy = mutator
             .update_user(user, None, None, Some(UserStatus::Deactivated))
