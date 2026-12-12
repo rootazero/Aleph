@@ -12,6 +12,8 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod atomic_pipe;
 pub mod automation_log;
 pub mod capabilities;
 pub mod command;
