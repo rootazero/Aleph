@@ -358,6 +358,9 @@ pub struct RunEnvelopeSnapshot {
     /// A run fact. It must never be restored as the user's mode preference.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode_route_reason: Option<String>,
+    /// The exact seed from human ingress. Missing on background and legacy runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub human_turn_id: Option<TurnId>,
     /// `ThinkLevel::id()`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub think_level: Option<String>,
@@ -432,6 +435,7 @@ impl RunEnvelopeSnapshot {
         self.exec_tier.is_none()
             && self.session_mode.is_none()
             && self.mode_route_reason.is_none()
+            && self.human_turn_id.is_none()
             && self.think_level.is_none()
             && self.memory_mode.is_none()
             && self.model.is_none()
@@ -1792,6 +1796,7 @@ mod tests {
                 exec_tier: Some("full".into()),
                 session_mode: Some("code".into()),
                 mode_route_reason: Some("model".into()),
+                human_turn_id: Some(TurnId::nil()),
                 think_level: Some("high".into()),
                 memory_mode: Some("off".into()),
                 model: Some("m-old".into()),
@@ -1810,6 +1815,7 @@ mod tests {
                 assert_eq!(env.exec_tier.as_deref(), Some("full"));
                 assert_eq!(env.session_mode.as_deref(), Some("code"));
                 assert_eq!(env.mode_route_reason.as_deref(), Some("model"));
+                assert_eq!(env.human_turn_id, Some(TurnId::nil()));
                 assert_eq!(env.think_level.as_deref(), Some("high"));
                 assert_eq!(env.memory_mode.as_deref(), Some("off"));
                 assert_eq!(env.model.as_deref(), Some("m-old"));
@@ -1900,6 +1906,7 @@ mod tests {
             exec_tier: Some("a".into()),
             session_mode: Some("b".into()),
             mode_route_reason: Some("model".into()),
+            human_turn_id: Some(TurnId::nil()),
             think_level: Some("c".into()),
             memory_mode: Some("d".into()),
             model: Some("e".into()),
@@ -1964,6 +1971,13 @@ mod tests {
     fn every_envelope_field_is_defaultable() {
         let e: RunEnvelopeSnapshot = serde_json::from_str("{}").unwrap();
         assert!(e.is_empty());
+        let legacy: RunEnvelopeSnapshot =
+            serde_json::from_str(r#"{"session_mode":"work"}"#).unwrap();
+        assert_eq!(legacy.human_turn_id, None);
+        assert_eq!(
+            serde_json::to_string(&legacy).unwrap(),
+            r#"{"session_mode":"work"}"#
+        );
     }
 
     /// The four `custom`-bag names in that array are the ones the session

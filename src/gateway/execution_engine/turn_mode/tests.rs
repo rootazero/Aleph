@@ -140,6 +140,20 @@ async fn mode_route_failure_is_visible_and_cancel_is_terminal() {
     assert_eq!(model.1.load(Ordering::Relaxed), 0);
 }
 
+#[test]
+fn mode_route_continuation_cannot_inherit_human_provenance() {
+    let request = human();
+    assert!(is_human_turn(&request));
+    let continuation = super::super::execute::continuation_request(
+        &request.session_key,
+        "machine checks".into(),
+        request.metadata,
+        None,
+        None,
+    );
+    assert!(!is_human_turn(&continuation));
+}
+
 #[tokio::test]
 async fn mode_route_context_is_visible_bounded_text() {
     use crate::gateway::session_store::file_backend::{FileSessionStore, FileSessionStoreConfig};
@@ -188,11 +202,11 @@ async fn mode_route_context_is_visible_bounded_text() {
         thinking: None,
         thinking_signature: None,
     };
-    let user = |body: &str| {
+    let user = |turn_id, body: &str| {
         let [_, message] = SessionEvent::user_turn(turn_id, text(body), None, 1);
         message
     };
-    let answer = |body: &str| SessionEvent::AssistantMessage {
+    let answer = |turn_id, body: &str| SessionEvent::AssistantMessage {
         turn_id,
         at: 1,
         usage: None,
@@ -205,22 +219,23 @@ async fn mode_route_context_is_visible_bounded_text() {
             ..text(body)
         },
     };
+    let started = |id: &str, human_turn_id, mode: &str| SessionEvent::RunStarted {
+        run_id: id.into(),
+        at: 1,
+        workspace_evidence: None,
+        project_root: None,
+        telecom_provenance:
+            crate::gateway::telecom::persisted_marker::PersistedTelecomMarker::Ordinary,
+        envelope: Some(crate::session::events::RunEnvelopeSnapshot {
+            human_turn_id,
+            session_mode: Some(mode.into()),
+            ..Default::default()
+        }),
+    };
+    let background = TurnId::new_v4();
     let rows = [
-        SessionEvent::RunStarted {
-            run_id: "previous".into(),
-            at: 1,
-            workspace_evidence: None,
-            project_root: None,
-            telecom_provenance:
-                crate::gateway::telecom::persisted_marker::PersistedTelecomMarker::Ordinary,
-            envelope: Some(crate::session::events::RunEnvelopeSnapshot {
-                session_mode: Some("design".into()),
-                ..Default::default()
-            }),
-        },
-        user("old"),
-        answer("old answer"),
-        user("last"),
+        user(turn_id, "last"),
+        started("previous", Some(turn_id), "design"),
         SessionEvent::synthetic_user(turn_id, "secret nudge".into()),
         SessionEvent::ToolResult {
             turn_id,
@@ -236,21 +251,32 @@ async fn mode_route_context_is_visible_bounded_text() {
             content: "secret instructions".into(),
             at: 1,
         },
-        answer(&"答".repeat(2000)),
-        answer(""),
-        user(&request.input),
+        answer(turn_id, &"答".repeat(2000)),
+        answer(turn_id, ""),
+        answer(TurnId::new_v4(), "secret unrelated reply"),
+        // Goal continuations are non-synthetic and seed before RunStarted.
+        user(background, "secret machine checks"),
+        started("automatic", None, "work"),
+        answer(background, "secret automatic answer"),
+        // A later unmarked run may also reuse the prior turn ID.
+        answer(turn_id, "secret later answer"),
         SessionEvent::synthetic_user(turn_id, "secret reminder".into()),
-        user("secret retired"),
+        user(turn_id, "secret retired"),
     ];
     for (seq, event) in (1..).zip(&rows) {
         events.append(key, seq, event, 1).await.unwrap();
     }
     events.retire_record(key, rows.len() as u64).await.unwrap();
     events
-        .append(&SessionKey::main("other"), 100, &user("secret foreign"), 1)
+        .append(
+            &SessionKey::main("other"),
+            100,
+            &user(turn_id, "secret foreign"),
+            1,
+        )
         .await
         .unwrap();
-    let tail = events.recent_message_events(key, 2).await.unwrap();
+    let tail = events.recent_routing_events(key, 2).await.unwrap();
     assert_eq!(tail.len(), 2);
     assert!(matches!(
         tail[0].event,
@@ -262,7 +288,7 @@ async fn mode_route_context_is_visible_bounded_text() {
     assert_eq!(tail[1].seq, rows.len() as u64 - 2);
     let context = route_context(&request, Some(&sessions), Some(&events));
     let value = with_scope(owner(), context).await;
-    assert!(!value.contains("old") && !value.contains("secret"));
+    assert!(!value.contains("secret"));
     let data: serde_json::Value = serde_json::from_str(&value).unwrap();
     assert_eq!(data["previous_mode"], "design");
     assert_eq!(data["previous_user"], "last");
@@ -284,11 +310,33 @@ async fn mode_route_context_is_visible_bounded_text() {
         with_scope(owner(), route_context(&request, Some(&sessions), None)).await,
         no_memory
     );
+    // The older question is now hidden. The remaining legacy-shaped envelope
+    // has a mode and a non-synthetic input but cannot establish human origin.
+    events.retire_record(key, 1).await.unwrap();
+    assert_eq!(
+        with_scope(
+            owner(),
+            route_context(&request, Some(&sessions), Some(&events))
+        )
+        .await,
+        no_memory
+    );
+    let next = TurnId::new_v4();
+    for (seq, event) in (1..).zip([
+        user(next, "next"),
+        started("next", Some(next), "chat"),
+        answer(next, "visible"),
+    ]) {
+        events
+            .append(key, rows.len() as u64 + seq, &event, 1)
+            .await
+            .unwrap();
+    }
     for seq in 1..=12 {
         events
             .append(
                 key,
-                rows.len() as u64 + seq,
+                rows.len() as u64 + 3 + seq,
                 &SessionEvent::synthetic_user(turn_id, "secret".into()),
                 1,
             )

@@ -297,9 +297,9 @@ pub trait SessionEventStore: Send + Sync + 'static {
     /// `(session_id, seq)` primary key.
     async fn load_head_seq(&self, session_id: &SessionId) -> Result<EventSeq, SessionError>;
 
-    /// Newest live user and assistant events first, retaining synthetic markers.
+    /// Newest live messages and run markers first, in one consistent routing window.
     /// Stores without a bounded read omit this optional routing context.
-    async fn recent_message_events(
+    async fn recent_routing_events(
         &self,
         _id: &SessionId,
         _limit: u32,
@@ -2180,7 +2180,7 @@ impl SessionEventStore for SqliteEventStore {
         Ok(changed == 1)
     }
 
-    async fn recent_message_events(
+    async fn recent_routing_events(
         &self,
         id: &SessionId,
         limit: u32,
@@ -2191,7 +2191,7 @@ impl SessionEventStore for SqliteEventStore {
             .prepare_cached(
                 "SELECT seq, payload_json, created_at FROM session_events
                  WHERE session_id = ?1 AND retired_at IS NULL
-                   AND event_type IN ('user_message', 'assistant_message')
+                   AND event_type IN ('user_message', 'assistant_message', 'run_started')
                  ORDER BY seq DESC LIMIT ?2",
             )
             .map_err(recovery_sql_error)?;

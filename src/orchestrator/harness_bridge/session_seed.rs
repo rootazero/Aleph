@@ -28,27 +28,36 @@ use crate::session::service::{SessionId, SessionService};
 /// Every emitted event shares a fresh `turn_id` except the trailing
 /// `UserMessage` of `History` and the `Multimodal` entries, which also emit a
 /// `TurnStarted` event so the harness loop identifies the new user turn
-/// correctly.
+/// correctly. Return the ID only for a framed turn with one unambiguous
+/// question. The caller independently verifies human ingress.
 pub(super) async fn seed_session(
     service: &dyn SessionService,
     session_id: &SessionId,
     input: FlowInput,
     origin: PersistedTelecomMarker,
     source_run_id: Option<&str>,
-) -> Result<(), FlowError> {
+) -> Result<Option<uuid::Uuid>, FlowError> {
     match input {
-        FlowInput::Prompt(text) => seed_prompt(service, session_id, text, origin).await,
-        FlowInput::Messages(msgs) => seed_messages(service, session_id, msgs, origin).await,
+        FlowInput::Prompt(text) => seed_prompt(service, session_id, text, origin)
+            .await
+            .map(|_| None),
+        FlowInput::Messages(msgs) => seed_messages(service, session_id, msgs, origin)
+            .await
+            .map(|_| None),
         FlowInput::History { turns, prompt } => {
-            seed_history(service, session_id, turns, prompt, origin).await
+            seed_history(service, session_id, turns, prompt, origin)
+                .await
+                .map(Some)
         }
         FlowInput::Multimodal(msgs) => {
-            seed_multimodal(service, session_id, msgs, origin, source_run_id).await
+            let single_message = msgs.len() == 1;
+            let turn_id = seed_multimodal(service, session_id, msgs, origin, source_run_id).await?;
+            Ok(single_message.then_some(turn_id))
         }
         FlowInput::PendingAttachments { .. } => Err(FlowError::Internal(
             "attachments must be resolved before session seeding".into(),
         )),
-        FlowInput::Resume => Ok(()),
+        FlowInput::Resume => Ok(None),
     }
 }
 
@@ -129,7 +138,7 @@ async fn seed_history(
     turns: Vec<FlowHistoryTurn>,
     prompt: String,
     origin: PersistedTelecomMarker,
-) -> Result<(), FlowError> {
+) -> Result<uuid::Uuid, FlowError> {
     // Decode the first live row before writing anything. A fold can retire
     // seq 1, so a missing row still requires checking the durable head before
     // importing history. Range upper bounds are exclusive and seq starts at 1.
@@ -181,7 +190,7 @@ async fn seed_history(
             .await
             .map_err(|e| FlowError::Internal(format!("session seed: {e}")))?;
     }
-    Ok(())
+    Ok(turn_id)
 }
 
 async fn seed_multimodal(
@@ -190,7 +199,7 @@ async fn seed_multimodal(
     msgs: Vec<MessageContent>,
     origin: PersistedTelecomMarker,
     source_run_id: Option<&str>,
-) -> Result<(), FlowError> {
+) -> Result<uuid::Uuid, FlowError> {
     // Same turn framing as `History`'s trailing prompt: a multimodal
     // turn continues an existing conversation, so it must open its own
     // turn — otherwise `current_turn_id` inherits the PREVIOUS turn's
@@ -232,7 +241,7 @@ async fn seed_multimodal(
             .await
             .map_err(|e| FlowError::Internal(format!("session seed: {e}")))?;
     }
-    Ok(())
+    Ok(turn_id)
 }
 
 /// The real seed `UserMessage` with a caller-chosen `turn_id` (so a
