@@ -684,6 +684,7 @@ mod tests {
                 entries[0]["descriptor"],
                 json!({
                     "id": "discovery/special",
+                    "namespace": "discovery",
                     "kind": "Terminal",
                     "revision": revision,
                     "schema": {
