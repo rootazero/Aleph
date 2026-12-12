@@ -23,7 +23,7 @@ use crate::capability::facade::{
     BackendLease, BackendSourceEvidence, CapabilityChange, CapabilityChangeStream,
     CapabilitySnapshot, Cursor, Reference, ResolveError, Scope, Zahir,
 };
-use crate::capability::owned_resource::{OwnedDelta, OwnedResource};
+use crate::capability::owned_resource::OwnedDelta;
 use crate::capability::ownership::{
     BindingValidationError, CapturedBinding, LifetimeScope, OwnerGeneration, OwnerRef,
     OwnershipTree, RegisterError, RegistrationToken, VisibilityScope,
@@ -2085,7 +2085,7 @@ impl ZahirFacade {
             }
             Some(ResourceDescription {
                 descriptor: entry.descriptor.clone(),
-                contract: binding.contract,
+                contract: binding.contract.clone(),
                 source: binding.source.clone(),
                 status: None,
             })
@@ -2114,26 +2114,10 @@ impl ZahirFacade {
             && !entry.owned_resource_expired()
     }
 
-    pub(crate) fn replace_owned_resources(
-        &self,
-        retiring: &[RegistrationToken],
-        installing: Vec<OwnedResource>,
-        publish: impl FnOnce(&Arc<OwnershipTree>, &[RegistrationToken]),
-    ) -> Result<Vec<RegistrationToken>, String> {
-        self.replace_owned_delta(
-            OwnedDelta {
-                retained: &[],
-                retiring,
-                installing,
-            },
-            publish,
-        )
-    }
-
     /// Skip identical snapshots at the source. A retained-only delta publishes
     /// routing changes without advancing the catalog. Do not re-enter either
     /// registry from `publish`; the tree handle is for the new snapshot only.
-    pub(crate) fn replace_owned_delta(
+    pub(crate) fn replace_owned_resources(
         &self,
         delta: OwnedDelta<'_>,
         publish: impl FnOnce(&Arc<OwnershipTree>, &[RegistrationToken]),
@@ -2145,7 +2129,7 @@ impl ZahirFacade {
         }
         self.provider_adapter
             .registry
-            .replace_owned_delta(&self.tree, delta, |bindings| publish(&self.tree, bindings))
+            .replace_owned_resources(&self.tree, delta, |bindings| publish(&self.tree, bindings))
     }
 
     pub(crate) fn mount_sandbox(&self, sandbox: Arc<crate::sandbox::provider::SandboxProvider>) {

@@ -140,13 +140,14 @@ async fn reembed_rejects_stale_or_pending_target_before_start() {
 
     let endpoint = wiremock::MockServer::start().await;
     let root = tempfile::tempdir().unwrap();
+    let ownership = Arc::new(OwnershipTree::new());
     let runtime = MemoryRuntime::new(
         MemoryRuntimeConfig {
             metadata_path: root.path().join("derived.db"),
             note_memory_dir: root.path().join("notes"),
             retrieval_tuning: Default::default(),
         },
-        Arc::new(OwnershipTree::new()),
+        ownership.clone(),
     );
     let raw: Arc<dyn RawMemoryStore> = Arc::new(
         MarkdownSessionStore::new(&root.path().join("raw"))
@@ -159,6 +160,13 @@ async fn reembed_rejects_stale_or_pending_target_before_start() {
     let mut config = alephcore::Config::default();
     config.memory.embedding.active_provider_id = provider_id.clone();
     config.memory.embedding.providers = vec![provider];
+    let vault = fixture_vault(root.path());
+    let facade =
+        alephcore::capability::zahir_facade::ZahirFacade::new(Default::default(), ownership);
+    let manager = runtime
+        .mount_embedding_resources(config.memory.embedding.clone(), facade, &vault)
+        .unwrap();
+    assert!(manager.require_active_provider().await.is_err());
     config.memory.dreaming.enabled = false;
     config.memory.profile.enabled = false;
     let config = Arc::new(tokio::sync::RwLock::new(config));
@@ -184,10 +192,11 @@ async fn reembed_rejects_stale_or_pending_target_before_start() {
         &config,
         None,
         &runtime,
-        &fixture_vault(root.path()),
+        &vault,
         false,
     );
     runtime.start().await.unwrap();
+    let old = manager.require_active_provider().await.unwrap();
 
     let handlers = server.handlers_mut();
     let stale = handlers
@@ -210,7 +219,19 @@ async fn reembed_rejects_stale_or_pending_target_before_start() {
     assert!(endpoint.received_requests().await.unwrap().is_empty());
 
     runtime.stop().await.unwrap();
+    assert!(manager.require_active_provider().await.is_err());
+    assert!(old.embed("stopped").await.is_err());
     runtime.start().await.unwrap();
+    assert_eq!(
+        manager
+            .require_active_provider()
+            .await
+            .unwrap()
+            .model_name(),
+        "new-model"
+    );
+    assert!(old.embed("stale").await.is_err());
+    assert!(endpoint.received_requests().await.unwrap().is_empty());
     let legacy = handlers
         .handle(&JsonRpcRequest::new("memory.reembed", None, Some(json!(3))))
         .await;

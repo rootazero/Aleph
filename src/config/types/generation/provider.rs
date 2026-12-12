@@ -35,7 +35,7 @@ use super::defaults::GenerationDefaults;
 /// quality = "hd"
 /// style = "vivid"
 /// ```
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct GenerationProviderConfig {
     /// Provider type identifier (openai, stability, elevenlabs, etc.)
     pub provider_type: String,

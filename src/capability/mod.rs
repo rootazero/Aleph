@@ -48,6 +48,7 @@ pub mod facade;
 pub mod group;
 pub mod mode;
 pub(crate) mod owned_resource;
+pub(crate) mod resource_set;
 pub mod ownership;
 pub mod policy;
 pub mod policy_runtime;

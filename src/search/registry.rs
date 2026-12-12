@@ -19,10 +19,7 @@ const UNCONFIGURED_DEFAULT: &str = "none";
 
 /// The name the SERP scrape fallback answers under.
 ///
-/// It is not a registered provider, so it has no `name()` to ask; the string
-/// reaches an operator's log line and a caller's `SearchAnswer.provider`, and
-/// two spellings of it would be two different backends to anyone grepping.
-const WEB_FETCH_FALLBACK_NAME: &str = "web-fetch-fallback";
+pub(super) const WEB_FETCH_FALLBACK_NAME: &str = "web-fetch-fallback";
 /// Search provider registry and router
 ///
 /// This module manages multiple search providers and routes requests
@@ -99,12 +96,12 @@ pub struct SearchRegistry {
     /// IP has hit a simultaneous rate-limit across paid APIs. `None`
     /// disables this last-resort branch (controlled by
     /// `SearchConfigInternal.web_fetch_fallback`, default-true).
-    web_fetch_fallback: Option<Arc<WebFetchSerpFallback>>,
+    pub(super) web_fetch_fallback: Option<Arc<dyn SearchProvider>>,
     /// Which backends failed recently. Read only by [`Self::ordered_candidates`],
     /// as a sort key within a capability group — never as permission to skip
     /// one. See [`crate::search::health`] for why that distinction is the
     /// whole design.
-    health: ProviderHealth,
+    pub(super) health: ProviderHealth,
 }
 
 impl SearchRegistry {
@@ -137,18 +134,10 @@ impl SearchRegistry {
     /// hermetic tests that must not make outbound HTTP under any
     /// circumstance.
     pub fn set_web_fetch_fallback(&mut self, fallback: Option<Arc<WebFetchSerpFallback>>) {
-        self.web_fetch_fallback = fallback;
+        self.web_fetch_fallback = fallback.map(|f| f as Arc<dyn SearchProvider>);
     }
 
     /// Returns true if a `WebFetch` SERP fallback is currently armed.
-    ///
-    /// Test-only today: the two consumers an earlier comment named (the
-    /// panel, `aleph doctor`) are separate processes that cannot call a Rust
-    /// method on a registry inside the server, and nothing in-crate reads it
-    /// outside this module's tests. If a real in-process consumer appears
-    /// (e.g. a `search.status` RPC surfacing "fallback armed"), drop the
-    /// gate rather than adding a second accessor.
-    #[cfg(test)]
     #[must_use]
     pub const fn has_web_fetch_fallback(&self) -> bool {
         self.web_fetch_fallback.is_some()
@@ -239,11 +228,25 @@ impl SearchRegistry {
         factories: &crate::search::ProviderFactoryRegistry,
         allow_private_network: bool,
     ) -> Option<Self> {
-        let cfg = config?;
-        if !cfg.enabled {
-            return None;
-        }
-        // rust-doctor-disable-next-line excessive-clone
+        Self::build_with(config, None, |name, backend| {
+            factories
+                .build(name, backend, allow_private_network)
+                .unwrap_or_else(|_| {
+                    log::warn!("search backend '{name}' could not be constructed");
+                    None
+                })
+        })
+    }
+
+    pub(super) fn build_with(
+        config: Option<&crate::config::types::SearchConfigInternal>,
+        previous_fallback: Option<Arc<dyn SearchProvider>>,
+        mut build: impl FnMut(
+            &str,
+            &crate::config::types::SearchBackendConfig,
+        ) -> Option<Arc<dyn SearchProvider>>,
+    ) -> Option<Self> {
+        let cfg = config.filter(|cfg| cfg.enabled)?;
         let mut registry = Self::new(cfg.default_provider.clone());
         let mut defaults = SearchOptions {
             max_results: cfg.max_results,
@@ -277,28 +280,12 @@ impl SearchRegistry {
             }
         }
         registry.config_defaults = Some(defaults);
-        let mut any_added = false;
         for (name, backend) in &cfg.backends {
-            match factories.build(name, backend, allow_private_network) {
-                Ok(Some(provider)) => {
-                    // rust-doctor-disable-next-line excessive-clone
-                    registry.add_provider(name.clone(), provider);
-                    any_added = true;
-                }
-                Ok(None) => {
-                    // Factory chose to skip (missing credentials, unknown
-                    // provider_type, etc.) — already logged at WARN by
-                    // either the factory itself or `ProviderFactoryRegistry::build`.
-                }
-                Err(e) => {
-                    log::warn!(
-                        "search backend '{name}' ({}) hard-construct failed: {e}",
-                        backend.provider_type
-                    );
-                }
+            if let Some(provider) = build(name, backend) {
+                registry.add_provider(name.clone(), provider);
             }
         }
-        if !any_added {
+        if registry.providers.is_empty() {
             log::warn!(
                 "[search] block parsed but no provider was constructable — \
                  search tool will use the configured Tavily key only when the \
@@ -313,7 +300,7 @@ impl SearchRegistry {
         // usable backends exist — unless the operator also happened to list
         // them under `fallback_providers`. Promote a deterministically-chosen
         // constructed provider to default so the working backends stay
-        // reachable. (`any_added` guarantees `providers` is non-empty here.)
+        // reachable.
         if !registry.providers.contains_key(&registry.default_provider) {
             if let Some(promoted) = registry.providers.keys().min() {
                 log::warn!(
@@ -348,6 +335,10 @@ impl SearchRegistry {
         // chain is fully exhausted, so the worst it can do on the
         // happy path is sit in memory unused (one `reqwest::Client`).
         if cfg.web_fetch_fallback {
+            if let Some(fallback) = previous_fallback {
+                registry.web_fetch_fallback = Some(fallback);
+                return Some(registry);
+            }
             match WebFetchSerpFallback::new() {
                 Ok(fb) => {
                     log::info!(
@@ -1058,6 +1049,9 @@ impl SearchRegistry {
                     ));
                 }
                 Ok(Err(e)) => {
+                    if super::capability::is_admission_error(&e) {
+                        return Err(e);
+                    }
                     let kind = SearchErrorKind::of(&e);
                     errors.push(failure_line(WEB_FETCH_FALLBACK_NAME, kind, &e));
                 }

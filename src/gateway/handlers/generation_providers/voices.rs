@@ -1,7 +1,8 @@
 use crate::config::Config;
-use crate::gateway::handlers::generation_providers::resolve_api_key;
+use crate::gateway::handlers::generation_providers::{resolve_api_key, GenerationWriter};
 use crate::gateway::handlers::parse_params;
 use crate::gateway::protocol::{JsonRpcRequest, JsonRpcResponse};
+#[cfg(test)]
 use crate::gateway::security::SharedTokenManager;
 use crate::generation::voice_catalog::static_voices_for_provider_type;
 use crate::sync_primitives::Arc;
@@ -22,12 +23,12 @@ mod test_transport;
 pub async fn handle_voices(
     request: JsonRpcRequest,
     config: Arc<RwLock<Config>>,
-    vault: Arc<SharedTokenManager>,
+    writer: impl Into<GenerationWriter>,
 ) -> JsonRpcResponse {
     handle_voices_with(
         request,
         config,
-        vault,
+        writer,
         crate::gateway::voice::provider::batch::list_voices,
     )
     .await
@@ -36,7 +37,7 @@ pub async fn handle_voices(
 async fn handle_voices_with<Fut>(
     request: JsonRpcRequest,
     config: Arc<RwLock<Config>>,
-    vault: Arc<SharedTokenManager>,
+    writer: impl Into<GenerationWriter>,
     fetch_voices: impl FnOnce(String, String) -> Fut,
 ) -> JsonRpcResponse
 where
@@ -69,11 +70,17 @@ where
     // the vault. A vault-only lookup therefore returned `None` for it, which
     // *skipped the dynamic fetch entirely*: the default local voice setup showed
     // an empty picker even though its server serves `/audio/voices`.
-    let api_key = provider_info
-        .as_ref()
-        .and_then(|(_, pcfg, _)| pcfg.api_key.clone())
-        .filter(|k| !k.is_empty())
-        .or_else(|| resolve_api_key(&params.provider_id, &vault));
+    let writer = writer.into();
+    let api_key = provider_info.as_ref().and_then(|(_, config, _)| {
+        if config.provider_type == crate::LOCAL_PROVIDER_TYPE {
+            return config.api_key.clone();
+        }
+        config
+            .api_key
+            .clone()
+            .filter(|k| !k.is_empty())
+            .or_else(|| resolve_api_key(&params.provider_id, &writer.vault))
+    });
 
     // Step 1: Try dynamic fetch from provider API. Gated on having a URL, NOT on
     // having a key — unauthenticated BYO endpoints are the common local case.
@@ -92,7 +99,20 @@ where
             String::new()
         };
 
-        if !voices_url.is_empty() {
+        if !voices_url.is_empty()
+            && writer.registry.as_ref().is_none_or(|registry| {
+                registry
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .admit_endpoint(
+                        &params.provider_id,
+                        &pcfg.provider_type,
+                        pcfg.base_url.as_deref(),
+                        pcfg.voices_url.as_deref(),
+                        api_key.as_deref(),
+                    )
+            })
+        {
             match fetch_voices(voices_url, api_key.unwrap_or_default()).await {
                 Ok(voices) if !voices.is_empty() => {
                     return JsonRpcResponse::success(
@@ -101,8 +121,8 @@ where
                     );
                 }
                 Ok(_) => {}
-                Err(e) => {
-                    tracing::debug!(error = %e, "dynamic voice fetch failed; using static list");
+                Err(_) => {
+                    tracing::debug!("Dynamic voice fetch failed; using static list");
                 }
             }
         }

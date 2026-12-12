@@ -1,9 +1,11 @@
 use crate::config::Config;
 use crate::gateway::event_bus::{ConfigChangedEvent, GatewayEvent, GatewayEventBus};
 use crate::gateway::handlers::search_config::dto::vault_key;
-use crate::gateway::handlers::{fetch_config::invalidate_shared_firecrawl, remove_from_chain};
+use crate::gateway::handlers::{
+    fetch_config::{invalidate_shared_firecrawl, FetchContext},
+    remove_from_chain,
+};
 use crate::gateway::protocol::{JsonRpcRequest, JsonRpcResponse, INTERNAL_ERROR, INVALID_PARAMS};
-use crate::gateway::security::SharedTokenManager;
 use crate::sync_primitives::Arc;
 use tokio::sync::RwLock;
 use tracing::warn;
@@ -13,8 +15,11 @@ pub async fn handle_delete_backend(
     request: JsonRpcRequest,
     config: Arc<RwLock<Config>>,
     event_bus: Arc<GatewayEventBus>,
-    vault: Arc<SharedTokenManager>,
+    context: impl Into<FetchContext>,
 ) -> JsonRpcResponse {
+    let context = context.into();
+    let vault = &context.vault;
+    let mut fetch_refresh = Ok(());
     #[derive(serde::Deserialize)]
     struct Params {
         name: String,
@@ -85,6 +90,9 @@ pub async fn handle_delete_backend(
         if let Err(e) = vault.delete_secret(&vault_key(&params.name)) {
             warn!(backend = %params.name, error = %e, "Failed to delete search API key from vault");
         }
+        if params.name == "firecrawl" {
+            fetch_refresh = context.refresh(&mut cfg);
+        }
     }
 
     // `[search]` is a declared-live section: deleting a backend must reach
@@ -98,6 +106,9 @@ pub async fn handle_delete_backend(
         crate::config::classify_verified("search", &landed)
     };
 
+    if let Err(message) = fetch_refresh {
+        return JsonRpcResponse::error(request.id, INTERNAL_ERROR, message);
+    }
     // Broadcast config change event
     let event = GatewayEvent::ConfigChanged(ConfigChangedEvent {
         section: Some("search".to_string()),

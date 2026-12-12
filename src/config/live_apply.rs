@@ -444,7 +444,7 @@ pub(crate) fn apply_live_sections_without_terminal(
             // (CLI process, tests, or a boot without the agent stack) is the
             // other `false`.
             "search" => match crate::search::handle::try_global_search_handle() {
-                Some(handle) => handle.apply_config(cfg),
+                Some(handle) => handle.apply_persisted(cfg),
                 None => false,
             },
             // Unreachable while the guard test below passes: a new entry in

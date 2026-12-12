@@ -483,10 +483,22 @@ impl ConfigPatcher {
         if let Some(runtime) = &self.group_runtime {
             runtime.preflight(&config, &candidate)?;
         }
+        crate::memory::embedding_manager::EmbeddingManager::validate(&candidate.memory.embedding)?;
         candidate.save_incremental_to_file(&self.config_path, sections)?;
         self.apply_group_and_terminal_change(&config, &candidate, false);
         *config = candidate;
         self.record_mtime();
+        self.publish_embedding(&config)
+    }
+
+    fn publish_embedding(&self, config: &Config) -> Result<()> {
+        if let Some(runtime) = &self.memory_runtime {
+            if let Some(source) = runtime.embedding_source()? {
+                source.reconcile(&config.memory.embedding).map_err(|_| {
+                    AlephError::config("Embedding settings persisted but publication failed")
+                })?;
+            }
+        }
         Ok(())
     }
 
@@ -1156,6 +1168,11 @@ impl ConfigPatcher {
         } else {
             Vec::new()
         };
+        if top_section == "memory" {
+            crate::memory::embedding_manager::EmbeddingManager::validate(
+                &final_config.memory.embedding,
+            )?;
+        }
         let previous = config.clone();
         *config = final_config;
         if let Err(e) = config.save_incremental_to_file(&self.config_path, &[top_section]) {
@@ -1183,6 +1200,9 @@ impl ConfigPatcher {
         let sandbox = sandbox_selection_changed(&previous.sandbox, &config.sandbox)
             .then(|| submit_sandbox_live(&config.sandbox, self.sandbox_owner.as_ref()));
         self.record_mtime();
+        if top_section == "memory" {
+            self.publish_embedding(&config)?;
+        }
         Ok((
             terminal,
             browser,
@@ -1511,6 +1531,7 @@ impl ConfigPatcher {
         //    structurally-invalid snapshot before it can be installed.
         let mut restored = Config::load_rollback_snapshot(&entry.path)?;
         restored.validate()?;
+        crate::memory::embedding_manager::EmbeddingManager::validate(&restored.memory.embedding)?;
 
         // 3. Rollback does not own the boot-only installation. Ignore the
         //    snapshot's value both in the preview and in the running config.
@@ -1589,6 +1610,9 @@ impl ConfigPatcher {
                 return Err(e);
             }
             config.inherit_feishu_intent(&previous);
+            if let Err(error) = self.publish_embedding(&config) {
+                warnings.push(error.to_string());
+            }
             self.record_channel_declarations(&config);
             self.apply_mcp_server_activation(&config);
             discovery_authority::config_replaced(&previous, &config);

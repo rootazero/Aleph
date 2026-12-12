@@ -42,7 +42,9 @@ async fn create_or_update_secret(
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    crate::gateway::handlers::secrets::reconcile_channel_secret(&key).await;
+    crate::gateway::handlers::secrets::reconcile_secret(&state.shared_token, &key)
+        .await
+        .map_err(|message| (StatusCode::INTERNAL_SERVER_ERROR, message.into()))?;
     Ok(Json(SecretSummary { key }))
 }
 
@@ -88,7 +90,9 @@ async fn delete_secret(
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     if removed {
-        crate::gateway::handlers::secrets::reconcile_channel_secret(&key).await;
+        crate::gateway::handlers::secrets::reconcile_secret(&state.shared_token, &key)
+            .await
+            .map_err(|message| (StatusCode::INTERNAL_SERVER_ERROR, message.into()))?;
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err((StatusCode::NOT_FOUND, format!("no secret: {key}")))

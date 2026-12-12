@@ -33,16 +33,13 @@ pub use aleph_slot_api::embedding::EmbeddingProvider;
 ///   this guard, a corrupted config row can repoint the client at e.g.
 ///   `http://169.254.169.254/` and exfiltrate the `Authorization` header.
 fn validate_api_base(api_base: &str, preset: &EmbeddingPreset) -> Result<(), AlephError> {
-    let parsed = url::Url::parse(api_base).map_err(|e| {
-        AlephError::config(format!(
-            "Embedding api_base {api_base:?} is not a valid URL: {e}"
-        ))
-    })?;
+    let parsed = url::Url::parse(api_base)
+        .map_err(|e| AlephError::config(format!("Embedding api_base is not a valid URL: {e}")))?;
 
     let scheme = parsed.scheme();
-    let host = parsed.host_str().ok_or_else(|| {
-        AlephError::config(format!("Embedding api_base {api_base:?} has no host"))
-    })?;
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| AlephError::config("Embedding api_base has no host"))?;
 
     let is_loopback_name = host.eq_ignore_ascii_case("localhost")
         || host.eq_ignore_ascii_case("ip6-localhost")
@@ -62,9 +59,9 @@ fn validate_api_base(api_base: &str, preset: &EmbeddingPreset) -> Result<(), Ale
                 && !(is_loopback_name
                     || matches!(parsed.host(), Some(url::Host::Ipv4(a)) if a.is_loopback()))
             {
-                return Err(AlephError::config(format!(
-                    "Embedding Ollama preset requires api_base to be https:// or http://localhost; got {api_base:?}"
-                )));
+                return Err(AlephError::config(
+                    "Embedding Ollama preset requires api_base to be https:// or http://localhost",
+                ));
             }
             if scheme != "http" && scheme != "https" {
                 return Err(AlephError::config(format!(
@@ -80,7 +77,7 @@ fn validate_api_base(api_base: &str, preset: &EmbeddingPreset) -> Result<(), Ale
             }
             if is_loopback_name || is_private_ip {
                 return Err(AlephError::config(format!(
-                    "Embedding preset {preset} api_base {api_base:?} targets a loopback or private address"
+                    "Embedding preset {preset} api_base targets a loopback or private address"
                 )));
             }
         }
@@ -149,9 +146,17 @@ pub struct RemoteEmbeddingProvider {
     /// reject unknown fields (Mistral) aren't sent it.
     send_dimensions: bool,
     provider_id: String,
+    admission: Option<Arc<dyn Fn() -> Result<(), AlephError> + Send + Sync>>,
 }
 
 impl RemoteEmbeddingProvider {
+    pub(crate) fn with_admission(
+        mut self,
+        admit: impl Fn() -> Result<(), AlephError> + Send + Sync + 'static,
+    ) -> Self {
+        self.admission = Some(Arc::new(admit));
+        self
+    }
     /// Create from `EmbeddingProviderConfig`
     pub fn from_config(config: &EmbeddingProviderConfig) -> Result<Self, AlephError> {
         // API key is populated from vault at runtime
@@ -177,6 +182,7 @@ impl RemoteEmbeddingProvider {
             send_dimensions: config.preset.sends_dimensions_param(),
             // rust-doctor-disable-next-line excessive-clone
             provider_id: config.id.clone(),
+            admission: None,
         })
     }
 
@@ -244,16 +250,18 @@ impl RemoteEmbeddingProvider {
             request = request.header("Authorization", format!("Bearer {}", self.api_key));
         }
 
-        let response = request
-            .send()
-            .await
-            .map_err(|e| AlephError::config(format!("Embedding API request failed: {e}")))?;
+        // Admission belongs to each HTTP dispatch, including later batch waves.
+        if let Some(admit) = &self.admission {
+            admit()?;
+        }
+        let response = request.send().await.map_err(|e| {
+            AlephError::config(format!("Embedding API request failed: {}", e.without_url()))
+        })?;
 
         if !response.status().is_success() {
-            let status = response.status();
-            let body = response.text().await.unwrap_or_default();
             return Err(AlephError::config(format!(
-                "Embedding API returned {status}: {body}"
+                "Embedding API returned HTTP {}",
+                response.status().as_u16()
             )));
         }
 
@@ -266,29 +274,18 @@ impl RemoteEmbeddingProvider {
             .to_string();
 
         if !content_type.contains("json") {
-            let body_snippet: String = response
-                .text()
-                .await
-                .unwrap_or_default()
-                .chars()
-                .take(200)
-                .collect();
-            return Err(AlephError::config(format!(
-                "Embedding API returned non-JSON response (content-type: {content_type}). \
-                 Check that api_base points to a valid OpenAI-compatible endpoint. Body: {body_snippet}"
-            )));
+            return Err(AlephError::config(
+                "Embedding API returned non-JSON response. Check the OpenAI-compatible API endpoint."
+            ));
         }
 
-        let raw_body = response.text().await.map_err(|e| {
-            AlephError::config(format!("Failed to read embedding response body: {e}"))
-        })?;
+        let raw_body = response
+            .text()
+            .await
+            .map_err(|_| AlephError::config("Failed to read embedding response body"))?;
 
-        let resp: serde_json::Value = serde_json::from_str(&raw_body).map_err(|e| {
-            let snippet: String = raw_body.chars().take(200).collect();
-            AlephError::config(format!(
-                "Failed to parse embedding response: {e}. Body: {snippet}"
-            ))
-        })?;
+        let resp: serde_json::Value = serde_json::from_str(&raw_body)
+            .map_err(|_| AlephError::config("Failed to parse embedding response"))?;
 
         let data = resp["data"]
             .as_array()
@@ -431,6 +428,7 @@ pub(crate) mod tests {
             max_input_chars,
             send_dimensions: true,
             provider_id: "test".to_string(),
+            admission: None,
         }
     }
 

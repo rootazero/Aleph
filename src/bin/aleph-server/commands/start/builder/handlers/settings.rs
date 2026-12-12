@@ -354,11 +354,15 @@ pub(in crate::commands::start) fn register_fs_handlers(
 #[allow(clippy::too_many_arguments)]
 pub(in crate::commands::start) fn register_config_handlers(
     server: &mut GatewayServer,
+    fetch_context: Arc<alephcore::gateway::handlers::fetch_config::FetchContext>,
     config: Arc<tokio::sync::RwLock<alephcore::Config>>,
     config_patcher: Arc<alephcore::ConfigPatcher>,
     terminal_source: Arc<alephcore::capability::tool_adapters::TerminalCapabilitySource>,
     event_bus: Arc<alephcore::gateway::event_bus::GatewayEventBus>,
     multi_registry: Option<Arc<alephcore::MultiProviderRegistry>>,
+    generation_registry: Arc<
+        alephcore::sync_primitives::RwLock<alephcore::generation::GenerationProviderRegistry>,
+    >,
     shared_token_mgr: Arc<alephcore::gateway::security::SharedTokenManager>,
     acp_manager: Option<Arc<alephcore::acp::manager::AcpAdapterManager>>,
     mcp_handle: Option<alephcore::mcp::manager::McpManagerHandle>,
@@ -634,6 +638,10 @@ pub(in crate::commands::start) fn register_config_handlers(
         event_bus
     );
     // Generation providers (vault-backed API key storage)
+    let generation_writer = Arc::new(generation_providers::GenerationWriter::new(
+        shared_token_mgr.clone(),
+        generation_registry,
+    ));
     register_handler!(
         server,
         "generation_providers.list",
@@ -654,7 +662,7 @@ pub(in crate::commands::start) fn register_config_handlers(
         generation_providers::handle_create,
         config,
         event_bus,
-        shared_token_mgr
+        generation_writer
     );
     register_handler!(
         server,
@@ -662,7 +670,7 @@ pub(in crate::commands::start) fn register_config_handlers(
         generation_providers::handle_update,
         config,
         event_bus,
-        shared_token_mgr
+        generation_writer
     );
     register_handler!(
         server,
@@ -670,7 +678,7 @@ pub(in crate::commands::start) fn register_config_handlers(
         generation_providers::handle_delete,
         config,
         event_bus,
-        shared_token_mgr
+        generation_writer
     );
     register_handler!(
         server,
@@ -678,21 +686,21 @@ pub(in crate::commands::start) fn register_config_handlers(
         generation_providers::handle_set_default,
         config,
         event_bus,
-        shared_token_mgr
+        generation_writer
     );
     register_handler!(
         server,
         "generation_providers.test",
         generation_providers::handle_test_connection,
         config,
-        shared_token_mgr
+        generation_writer
     );
     register_handler!(
         server,
         "generation_providers.voices",
         generation_providers::handle_voices,
         config,
-        shared_token_mgr
+        generation_writer
     );
     register_handler!(
         server,
@@ -795,9 +803,10 @@ pub(in crate::commands::start) fn register_config_handlers(
     register_handler!(
         server,
         "embedding_providers.setActive",
-        embedding_providers::handle_set_active,
+        embedding_providers::handle_set_active_with_vault,
         config,
-        event_bus
+        event_bus,
+        shared_token_mgr
     );
     register_handler!(
         server,
@@ -891,7 +900,7 @@ pub(in crate::commands::start) fn register_config_handlers(
         search_config::handle_update,
         config,
         event_bus,
-        shared_token_mgr
+        fetch_context
     );
     register_handler!(
         server,
@@ -906,7 +915,7 @@ pub(in crate::commands::start) fn register_config_handlers(
         search_config::handle_delete_backend,
         config,
         event_bus,
-        shared_token_mgr
+        fetch_context
     );
 
     // Fetch config (vault-backed API key storage)
@@ -915,7 +924,7 @@ pub(in crate::commands::start) fn register_config_handlers(
         "fetch_config.get",
         fetch_config::handle_get,
         config,
-        shared_token_mgr
+        fetch_context
     );
     register_handler!(
         server,
@@ -923,14 +932,14 @@ pub(in crate::commands::start) fn register_config_handlers(
         fetch_config::handle_update,
         config,
         event_bus,
-        shared_token_mgr
+        fetch_context
     );
     register_handler!(
         server,
         "fetch_config.test",
         fetch_config::handle_test,
         config,
-        shared_token_mgr
+        fetch_context
     );
 
     // Execution config
