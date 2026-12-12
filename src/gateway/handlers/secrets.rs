@@ -43,14 +43,32 @@ pub(crate) async fn change_secret(
             Some(source) if key.starts_with("gen:") => Some(source.lock_config().await?),
             _ => None,
         };
+        // Serialize from before the vault commit through publication with provider
+        // CRUD and OAuth renewal. Never replay a value captured before the lock.
+        let llm = match vault.connections.get() {
+            Some(saved) if key.starts_with("ai:") => Some(saved.lock_llm_config().await?),
+            _ => None,
+        };
         let name = key.to_owned();
         let manager = vault.clone();
         let changed = tokio::task::spawn_blocking(move || -> Result<bool, String> {
-            let changed = match value {
-                Some(value) => manager.store_secret(&name, &value).map(|()| true),
-                None => manager.delete_secret(&name),
+            let commit = || {
+                match value.as_deref() {
+                    Some(value) => manager.store_secret(&name, value).map(|()| true),
+                    None => manager.delete_secret(&name),
+                }
+                .map_err(|e| e.to_string())
+            };
+            if let (Some((mut cfg, registry)), Some(provider)) = (llm, name.strip_prefix("ai:")) {
+                return change_llm_secret(
+                    &mut cfg,
+                    registry.as_deref(),
+                    provider,
+                    value.as_deref(),
+                    commit,
+                );
             }
-            .map_err(|e| e.to_string())?;
+            let changed = commit()?;
             if let (Some(config), Some(source)) = (config, manager.generation.get()) {
                 source
                     .reconcile(&config, &manager)
@@ -67,6 +85,59 @@ pub(crate) async fn change_secret(
     })
     .await
     .map_err(|_| "Secret reconciliation task failed")?
+}
+
+fn change_llm_secret(
+    cfg: &mut crate::Config,
+    registry: Option<&crate::thinker::MultiProviderRegistry>,
+    name: &str,
+    value: Option<&str>,
+    commit: impl FnOnce() -> Result<bool, String>,
+) -> Result<bool, String> {
+    // Unconfigured names (including OAuth metadata) do not own an env-only route.
+    let Some(saved) = cfg.providers.get_mut(name) else {
+        return commit();
+    };
+    let prepared = value
+        .filter(|key| registry.is_some() && saved.enabled && !key.trim().is_empty())
+        .map(|key| {
+            let mut input = saved.clone();
+            input.api_key = Some(key.to_owned());
+            crate::providers::create_provider(name, input)
+        });
+    if !commit()? {
+        return Ok(false);
+    }
+    // A stale runtime-only key must never outlive a committed vault mutation.
+    saved.api_key = None;
+    let Some(registry) = registry else {
+        saved.verified = false;
+        return Ok(true);
+    };
+    let revision = || {
+        registry
+            .provider_binding(name)
+            .map(|binding| binding.revision)
+    };
+    let previous = revision();
+    let publication = match prepared {
+        Some(Ok(provider)) => {
+            let promote =
+                previous.is_none() && cfg.general.default_provider.as_deref() == Some(name);
+            registry.install_committed(name, provider, promote)
+        }
+        Some(Err(error)) => {
+            registry.withdraw(name);
+            Err(error)
+        }
+        None => {
+            registry.withdraw(name);
+            Ok(())
+        }
+    };
+    saved.verified &= previous.is_some() && previous == revision();
+    publication.map_err(|_| "LLM credential committed but publication failed")?;
+    Ok(true)
 }
 
 pub(crate) async fn reconcile_secret(
@@ -267,6 +338,42 @@ pub async fn handle_secrets_providers(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn llm_vault_commit_controls_revocation_even_when_rebuild_fails() {
+        use crate::providers::{adapter::RequestPayload, create_mock_provider};
+        use crate::thinker::MultiProviderRegistry;
+        let mut cfg = crate::Config::default();
+        let mut input = crate::ProviderConfig::test_config("gpt-4o");
+        input.protocol = Some("missing-fixture-protocol".into());
+        input.verified = true;
+        cfg.providers.insert("fixture".into(), input);
+        let registry = MultiProviderRegistry::new("fixture".into(), create_mock_provider());
+        let cached = registry.provider_binding("fixture").unwrap();
+        let change = |cfg: &mut crate::Config, commit| {
+            change_llm_secret(cfg, Some(&registry), "fixture", Some("next"), || commit)
+        };
+        assert!(change(&mut cfg, Err("store failed".into())).is_err());
+        assert!(cfg.providers["fixture"].verified);
+        assert_eq!(
+            registry.provider_binding("fixture").unwrap().revision,
+            cached.revision
+        );
+        assert_eq!(
+            change(&mut cfg, Ok(true)).unwrap_err(),
+            "LLM credential committed but publication failed"
+        );
+        assert!(!cfg.providers["fixture"].verified);
+        assert!(cfg.providers["fixture"].api_key.is_none());
+        assert!(registry.provider_binding("fixture").is_none());
+        assert!(matches!(
+            cached.provider.process(RequestPayload::new(&[])).await,
+            Err(crate::error::AlephError::PermissionDenied { .. })
+        ));
+        cfg.providers.get_mut("fixture").unwrap().enabled = false;
+        assert!(change(&mut cfg, Ok(true)).unwrap());
+        assert!(registry.provider_binding("fixture").is_none());
+    }
 
     #[test]
     fn validate_rejects_empty_and_invalid() {
