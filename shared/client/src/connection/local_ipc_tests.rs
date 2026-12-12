@@ -1,7 +1,11 @@
 use super::local_ipc::{read_frame, write_frame, HELLO_TIMEOUT, MAX_FRAME_BYTES};
 
 #[cfg(unix)]
-fn local_listener() -> (tempfile::TempDir, std::path::PathBuf, tokio::net::UnixListener) {
+fn local_listener() -> (
+    tempfile::TempDir,
+    std::path::PathBuf,
+    tokio::net::UnixListener,
+) {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir_in("/tmp").unwrap();
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
