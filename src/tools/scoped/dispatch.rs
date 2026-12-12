@@ -2878,7 +2878,7 @@ impl ScopedToolService {
             return Err(ToolError::Refused {
                 name: name.to_string(),
                 by: RefusedBy::Hook,
-                reason: "hook rewrite produced a fixed JSONL operation".into(),
+                reason: "hook rewrite produced a protected Shell request".into(),
             });
         }
         let same_authorized_bytes = already_authorized && effective_input == input;
