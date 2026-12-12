@@ -354,6 +354,7 @@ pub(in crate::commands::start) fn register_fs_handlers(
 #[allow(clippy::too_many_arguments)]
 pub(in crate::commands::start) fn register_config_handlers(
     server: &mut GatewayServer,
+    fetch_context: Arc<alephcore::gateway::handlers::fetch_config::FetchContext>,
     config: Arc<tokio::sync::RwLock<alephcore::Config>>,
     config_patcher: Arc<alephcore::ConfigPatcher>,
     terminal_source: Arc<alephcore::capability::tool_adapters::TerminalCapabilitySource>,
@@ -891,7 +892,7 @@ pub(in crate::commands::start) fn register_config_handlers(
         search_config::handle_update,
         config,
         event_bus,
-        shared_token_mgr
+        fetch_context
     );
     register_handler!(
         server,
@@ -906,7 +907,7 @@ pub(in crate::commands::start) fn register_config_handlers(
         search_config::handle_delete_backend,
         config,
         event_bus,
-        shared_token_mgr
+        fetch_context
     );
 
     // Fetch config (vault-backed API key storage)
@@ -915,7 +916,7 @@ pub(in crate::commands::start) fn register_config_handlers(
         "fetch_config.get",
         fetch_config::handle_get,
         config,
-        shared_token_mgr
+        fetch_context
     );
     register_handler!(
         server,
@@ -923,14 +924,14 @@ pub(in crate::commands::start) fn register_config_handlers(
         fetch_config::handle_update,
         config,
         event_bus,
-        shared_token_mgr
+        fetch_context
     );
     register_handler!(
         server,
         "fetch_config.test",
         fetch_config::handle_test,
         config,
-        shared_token_mgr
+        fetch_context
     );
 
     // Execution config
