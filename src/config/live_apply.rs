@@ -430,23 +430,7 @@ pub(crate) fn apply_live_sections_without_terminal(
             | GRAPH_RECOMPUTE_TARGET
             | SANDBOX_TARGET => continue,
             MCP_EXPOSE_TARGET => reconcile_mcp_expose(cfg),
-            // `[search]`'s handle is a boot-installed `SearchHandle`: an
-            // `ArcSwap` over the whole `SearchRegistry` plus the vault handle
-            // the rebuild needs, because `SearchBackendConfig::api_key` is
-            // `skip_serializing` and a patched `Config` provably carries no
-            // keys. The `search` tool reads a fresh snapshot off the cell on
-            // every call, so the store inside `apply_config` is what "live"
-            // means. A rebuild that cannot resolve its secrets keeps the old
-            // registry serving and returns `false` — the verdict downgrades
-            // to `Restart` rather than claiming a swap that did not happen,
-            // the same honesty rule the `[policies.spend]` arm above uses. A
-            // missing handle
-            // (CLI process, tests, or a boot without the agent stack) is the
-            // other `false`.
-            "search" => match crate::search::handle::try_global_search_handle() {
-                Some(handle) => handle.apply_persisted(cfg),
-                None => false,
-            },
+            "search" => reconcile_search(cfg),
             // Unreachable while the guard test below passes: a new entry in
             // LIVE_SECTIONS/LIVE_SUBSECTIONS without an arm here fails at
             // compile-review time via that test, not silently at runtime.
@@ -464,6 +448,13 @@ pub(crate) fn apply_live_sections_without_terminal(
     }
 
     applied
+}
+
+/// Re-resolve vault keys and withdraw unsafe bindings even on failed reloads.
+/// A missing handle or an incomplete reload cannot certify a live change.
+pub(crate) fn reconcile_search(config: &Config) -> bool {
+    crate::search::handle::try_global_search_handle()
+        .is_some_and(|handle| handle.apply_persisted(config))
 }
 
 pub(crate) fn reconcile_mcp_expose(config: &Config) -> bool {

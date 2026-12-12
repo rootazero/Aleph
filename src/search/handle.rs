@@ -352,6 +352,35 @@ impl SearchHandle {
         true
     }
 
+    /// Validate a proposed batch without publishing it or revoking any leases.
+    /// Offline patchers can still check factories with the available credentials.
+    pub(crate) fn preflight_patch(
+        cfg: &Config,
+        vault: Option<&SharedTokenManager>,
+    ) -> Result<(), SearchApplyError> {
+        let Some(mut search) = cfg.search.clone().filter(|s| s.enabled) else {
+            return Ok(());
+        };
+        let private = cfg.ssrf.allow_private_network;
+        if let Some(handle) = try_global_search_handle() {
+            let state = handle
+                .bindings
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let old = handle.registry.load_full();
+            Self::prepare(
+                &mut search,
+                private,
+                false,
+                Some(&handle.vault),
+                Some((&state, &old)),
+            )
+            .map(drop)
+        } else {
+            Self::prepare(&mut search, private, false, vault, None).map(drop)
+        }
+    }
+
     fn rebuild(
         &self,
         state: &mut Published,
@@ -359,6 +388,41 @@ impl SearchHandle {
         private: bool,
         startup: bool,
     ) -> Result<(), SearchApplyError> {
+        let old = self.registry.load_full();
+        // Re-read the vault and current bindings after persistence. A preview
+        // cannot authorize publishing a credential that has since changed.
+        if let Some((registry, inputs)) = Self::prepare(
+            search,
+            private,
+            startup,
+            Some(&self.vault),
+            Some((state, &old)),
+        )? {
+            self.publish(registry, state, startup)?;
+            state.inputs = Some(inputs);
+            state.needs_republish = false;
+        } else if let Some(facade) = &self.facade {
+            facade
+                .replace_owned_resources(
+                    crate::capability::owned_resource::OwnedDelta {
+                        retained: &state.tokens,
+                        retiring: &[],
+                        installing: vec![],
+                    },
+                    |_, _| {},
+                )
+                .map_err(SearchApplyError::Publication)?;
+        }
+        Ok(())
+    }
+
+    fn prepare(
+        search: &mut crate::config::types::SearchConfigInternal,
+        private: bool,
+        startup: bool,
+        vault: Option<&SharedTokenManager>,
+        previous: Option<(&Published, &SearchRegistry)>,
+    ) -> Result<Option<(SearchRegistry, Inputs)>, SearchApplyError> {
         // Finish hydration for every name so failure handling can compare
         // credentials independently of hash map iteration order.
         let mut failure = None;
@@ -370,8 +434,9 @@ impl SearchHandle {
                 continue;
             }
             if backend.api_key.is_none() {
+                let Some(vault) = vault else { continue };
                 let key = crate::gateway::handlers::search_config::dto::vault_key(name);
-                match self.vault.get_secret(&key) {
+                match vault.get_secret(&key) {
                     Ok(Some(secret)) => backend.api_key = Some(secret.expose().to_owned()),
                     Ok(None) => {}
                     Err(_) if startup => {
@@ -390,26 +455,16 @@ impl SearchHandle {
             return Err(error);
         }
         let inputs = Inputs::capture(search, private);
-        if !state.needs_republish && state.inputs.as_ref() == Some(&inputs) {
-            if let Some(facade) = &self.facade {
-                facade
-                    .replace_owned_resources(
-                        crate::capability::owned_resource::OwnedDelta {
-                            retained: &state.tokens,
-                            retiring: &[],
-                            installing: vec![],
-                        },
-                        |_, _| {},
-                    )
-                    .map_err(SearchApplyError::Publication)?;
-            }
-            return Ok(());
+        if previous.is_some_and(|(state, _)| {
+            !state.needs_republish && state.inputs.as_ref() == Some(&inputs)
+        }) {
+            return Ok(None);
         }
-        let old = self.registry.load_full();
+        let fallback = previous.and_then(|(_, old)| old.web_fetch_fallback.clone());
         let factories = super::ProviderFactoryRegistry::with_defaults();
         let mut failed = false;
-        let registry =
-            SearchRegistry::build_with(Some(search), old.web_fetch_fallback.clone(), |name, b| {
+        let registry = SearchRegistry::build_with(Some(search), fallback, |name, b| {
+            if let Some((state, old)) = previous {
                 if state
                     .inputs
                     .as_ref()
@@ -419,24 +474,22 @@ impl SearchHandle {
                         return Some(provider.clone());
                     }
                 }
-                match factories.build_for_reload(name, b, private) {
-                    Ok(provider) => provider,
-                    Err(_) => {
-                        failed = true;
-                        None
-                    }
+            }
+            match factories.build_for_reload(name, b, private) {
+                Ok(provider) => provider,
+                Err(_) => {
+                    failed = true;
+                    None
                 }
-            });
+            }
+        });
         if failed && !startup {
             return Err(SearchApplyError::Publication(
                 "Search backend construction failed".into(),
             ));
         }
         let registry = registry.unwrap_or_else(|| SearchRegistry::unconfigured(None));
-        self.publish(registry, state, startup)?;
-        state.inputs = Some(inputs);
-        state.needs_republish = false;
-        Ok(())
+        Ok(Some((registry, inputs)))
     }
 
     fn revoke(&self, state: &mut Published, name: &str) {
@@ -520,12 +573,22 @@ pub fn decline_global_search_handle(because: &'static str) {
     GLOBAL_SEARCH_HANDLE.decline(because);
 }
 
+// Isolate patcher tests from the process-wide, install-once boot slot.
+#[cfg(test)]
+tokio::task_local! {
+    static TEST_SEARCH_HANDLE: Arc<SearchHandle>;
+}
+
 /// Fetch the global handle if boot installed one. The config-write path uses
 /// this to hot-apply: present in a running daemon, `None` in a CLI process,
 /// a test, or before the agent stack is assembled — in which case the
 /// on-disk write still takes effect at the next start, and the caller must
 /// say so.
 pub fn try_global_search_handle() -> Option<Arc<SearchHandle>> {
+    #[cfg(test)]
+    if let Ok(handle) = TEST_SEARCH_HANDLE.try_with(Arc::clone) {
+        return Some(handle);
+    }
     GLOBAL_SEARCH_HANDLE.get().cloned()
 }
 
@@ -758,6 +821,98 @@ mod tests {
             "beta"
         );
         assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn search_delta_generic_patch_preflights_batch_and_reconciles_private_network() {
+        use crate::config::{
+            backup::ConfigBackup,
+            patcher::{ConfigPatcher, PatchRequest},
+        };
+        use serde_json::json;
+
+        let (dir, server, facade, mut cfg, handle) = projected_http_pair().await;
+        cfg.search.as_mut().unwrap().default_provider = "beta".into();
+        assert!(handle.apply_config(&cfg));
+        let handle = Arc::new(handle);
+        let original = handle.snapshot();
+        let alpha = facade.resolve(search_reference("alpha")).unwrap();
+        let beta = facade.resolve(search_reference("beta")).unwrap();
+        let path = dir.path().join("config.toml");
+        cfg.save_to_file(&path).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let shared = Arc::new(tokio::sync::RwLock::new(cfg));
+        let patcher = ConfigPatcher::new(
+            shared.clone(),
+            path.clone(),
+            ConfigBackup::new(dir.path().join("backups"), 5),
+        );
+        let apply = |path: &str, patch, dry_run| {
+            TEST_SEARCH_HANDLE.scope(
+                handle.clone(),
+                patcher.apply(PatchRequest {
+                    path: path.into(),
+                    patch,
+                    health_check: false,
+                    dry_run,
+                }),
+            )
+        };
+        for dry_run in [true, false] {
+            let error = apply(
+                "search.backends",
+                json!({
+                    "alpha": null,
+                    "beta": {"provider_type": "searxng", "base_url": "invalid"}
+                }),
+                dry_run,
+            )
+            .await
+            .unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("Search backend construction failed"),
+                "{error}"
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+            let current = shared.read().await;
+            let rows = &current.search.as_ref().unwrap().backends;
+            assert!(rows.contains_key("alpha"));
+            assert_eq!(rows["beta"].provider_type, "tavily");
+            assert!(Arc::ptr_eq(&original, &handle.snapshot()));
+            assert!(facade.validate_lease(&alpha).is_ok());
+            assert!(facade.validate_lease(&beta).is_ok());
+        }
+
+        let result = apply("ssrf.allow_private_network", json!(false), false)
+            .await
+            .unwrap();
+        assert!(!shared.read().await.ssrf.allow_private_network);
+        assert!(result.live_applied.contains(&"search"));
+        assert!(!result.live_applied.contains(&"ssrf"));
+        assert!(facade.validate_lease(&alpha).is_err());
+        assert!(facade.validate_lease(&beta).is_ok());
+        assert!(Arc::ptr_eq(
+            original.get_provider("beta").unwrap(),
+            handle.snapshot().get_provider("beta").unwrap()
+        ));
+        assert!(original
+            .get_provider("alpha")
+            .unwrap()
+            .search("stale", &SearchOptions::default())
+            .await
+            .is_err());
+        assert_eq!(server.received_requests().await.unwrap().len(), 0);
+
+        // A valid removal still lands through the same patcher after rejection.
+        let result = apply("search.backends", json!({"alpha": null}), false)
+            .await
+            .unwrap();
+        assert!(result.live_applied.contains(&"search"));
+        assert!(handle.snapshot().get_provider("alpha").is_none());
+        assert!(facade.resolve(search_reference("alpha")).is_err());
+        assert!(facade.validate_lease(&beta).is_ok());
     }
 
     #[tokio::test]
