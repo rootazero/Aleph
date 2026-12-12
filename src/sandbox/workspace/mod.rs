@@ -676,6 +676,7 @@ impl PreparedGit {
         if let Some(card) = self.confirmation {
             approval::confirm_command(&card.gate, &card.cmd, &card.cwd, card.reason).await?;
         }
+        self.launch.check_admission()?;
         Ok(self.launch)
     }
 }
