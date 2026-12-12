@@ -804,6 +804,50 @@ mod tests {
     }
 
     #[test]
+    fn foreign_tree_token_cannot_retire_local_binding() {
+        use crate::capability::ownership::BoundRevoke;
+
+        let fresh = || {
+            let tree = OwnershipTree::new();
+            let registry = ProviderRegistry::new();
+            let tokens = registry
+                .replace_owned_resources(
+                    &tree,
+                    &[],
+                    vec![crate::gateway::network_access::registration()],
+                    |_| {},
+                )
+                .unwrap();
+            (tree, registry, tokens)
+        };
+        let (issuer, _, foreign) = fresh();
+        let (tree, registry, local) = fresh();
+        let before = tree.registration_generation(&local[0]).unwrap();
+        let changes = tree.subscribe_changes();
+        let lookup = tree.registration_generation(&foreign[0]);
+        let admitted = tree.with_current_registration(&foreign[0], before, || ());
+        registry
+            .replace_owned_resources(&tree, &foreign, vec![], |_| {})
+            .unwrap();
+        let remaining = tree.registration_generation(&local[0]);
+        drop(issuer);
+        let (another, _, _) = fresh();
+        let revoked = another.revoke_registration(&foreign[0]);
+        let (last, _, _) = fresh();
+        let rolled_back = last.rollback_if_matches(&foreign[0]);
+        assert_eq!(
+            (lookup, admitted, remaining, revoked, rolled_back),
+            (None, None, Some(before), BoundRevoke::NotBound, false)
+        );
+        assert!(changes.is_empty());
+        registry
+            .replace_owned_resources(&tree, &local, vec![], |_| {})
+            .unwrap();
+        assert_eq!(tree.registration_generation(&local[0]), None);
+        assert!(!changes.is_empty());
+    }
+
+    #[test]
     fn owned_batch_cannot_retire_another_registry_binding() {
         let tree = OwnershipTree::new();
         let registry = ProviderRegistry::new();
