@@ -1747,6 +1747,8 @@ mod tests {
             "echo CANARY | sudo -S id",
             "sudo -u root -kS -- id",
             "sudo --prompt '' --stdin id",
+            "sudo --prompt '--' --stdin id",
+            "sudo -p -- -S id",
             r#"sudo -p "" -S id"#,
             "printf ok; tool --password=CANARY",
             "sudo --prompt='two words' --stdin true",
@@ -1777,6 +1779,7 @@ mod tests {
             "gh auth status --hostname github.com",
             "git status -S",
             "sudo git log -S word",
+            "sudo --prompt '-S' id",
         ] {
             let cmd = shell_cmd(script);
             assert!(

@@ -328,7 +328,12 @@ pub(crate) fn tokenize_segment(segment: &str) -> Option<Vec<String>> {
     let mut in_double = false;
     let mut escaped = false;
 
+    // Opening a quote starts an argument, even if it contributes no bytes.
+    let mut started = false;
     for ch in segment.chars() {
+        if !ch.is_whitespace() || escaped || in_single || in_double {
+            started = true;
+        }
         if escaped {
             buf.push(ch);
             escaped = false;
@@ -346,7 +351,8 @@ pub(crate) fn tokenize_segment(segment: &str) -> Option<Vec<String>> {
                 in_double = !in_double;
             }
             c if c.is_whitespace() && !in_single && !in_double => {
-                if !buf.is_empty() {
+                if started {
+                    started = false;
                     tokens.push(std::mem::take(&mut buf));
                 }
             }
@@ -360,7 +366,7 @@ pub(crate) fn tokenize_segment(segment: &str) -> Option<Vec<String>> {
         return None;
     }
 
-    if !buf.is_empty() {
+    if started {
         tokens.push(buf);
     }
 
@@ -426,6 +432,10 @@ mod tests {
 
     #[test]
     fn test_tokenize_simple() {
+        assert_eq!(
+            tokenize_segment(r#"a '' b """#).unwrap(),
+            ["a", "", "b", ""]
+        );
         let tokens = tokenize_segment("ls -la").unwrap();
         assert_eq!(tokens, vec!["ls", "-la"]);
     }

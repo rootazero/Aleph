@@ -24,9 +24,8 @@ pub(crate) fn protect(text: &str) -> bool {
 }
 
 fn sudo_input(args: &[String]) -> bool {
-    // Normalization can erase an empty quoted option value. Never consume a
-    // following switch as that value, or a credential flag could disappear.
-    let mut options = args.iter().peekable();
+    // A required option argument consumes exactly one word, including '-' and '--'.
+    let mut options = args.iter();
     while let Some(raw) = options.next() {
         let flag = raw.as_str();
         if flag == "--" || !flag.starts_with('-') {
@@ -50,7 +49,7 @@ fn sudo_input(args: &[String]) -> bool {
                     | "--close-from"
                     | "--other-user"
             ) {
-                options.next_if(|value| !value.starts_with('-'));
+                options.next();
             }
             continue;
         }
@@ -60,7 +59,7 @@ fn sudo_input(args: &[String]) -> bool {
             }
             if b"ughpCDRTrtU".contains(&b) {
                 if i + 1 == flag.len() {
-                    options.next_if(|value| !value.starts_with('-'));
+                    options.next();
                 }
                 break;
             }
@@ -174,12 +173,28 @@ mod tests {
     }
 
     #[test]
+    fn prompt_arguments_consume_one_word_even_when_they_look_like_flags() {
+        for option in ["-p", "--prompt", "-kp"] {
+            for value in ["''", r#""""#, "--", "'-S'", "'--stdin'", "'A | B'", "'a b'"] {
+                let prefix = format!("sudo {option} {value}");
+                assert!(!protect(&format!("{prefix} id")), "{prefix}");
+                for flag in ["-S", "-A", "--stdin", "--askpass"] {
+                    let command = format!("{prefix} {flag} id");
+                    assert!(protect(&command), "{command}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn recognizes_private_channels_without_confusing_wrapped_arguments() {
         for command in [
             "sh -c 'printf ok; tool --password=CANARY'",
             "bash -c 'printf ok\ntool --password=CANARY'",
             "sudo -p 'A\nB' --stdin true",
             "sudo --prompt '' --stdin id",
+            "sudo --prompt '--' --stdin id",
+            "sudo -p -- -S id",
             r#"sudo -p "" -S id"#,
             "sudo --prompt='two words' --stdin true",
             "sudo --prompt='A | B' --stdin true",
@@ -219,6 +234,7 @@ mod tests {
             "printf '%s' 'Usage: --password=PLACEHOLDER | --token=PLACEHOLDER'",
             "sudo -s",
             "sudo -u user git log -S word",
+            "sudo --prompt '-S' id",
             "sudo apt-get -s install jq",
             "gh auth status --hostname github.com",
             "git --password-store=system",
