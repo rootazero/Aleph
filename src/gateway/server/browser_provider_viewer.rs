@@ -63,7 +63,7 @@ impl ProviderViewerBackend {
             .ok_or_else(denied)?;
         let demand = self.runtime.hold(&lease).map_err(|_| denied())?;
         let mut events = lease.subscribe_control();
-        let bulk = lease.subscribe_bulk();
+        let frames = ProviderFrames::new(lease.subscribe_bulk(), &grant.permissions);
         let request = Request::AttachViewer {
             viewer: AttachViewer {
                 resource_id: grant.resource_id.clone(),
@@ -136,9 +136,8 @@ impl ProviderViewerBackend {
             state,
             transport,
             events,
-            bulk,
+            frames,
             previews: self.previews.clone(),
-            can_receive_frames: grant.permissions.contains(&ViewerPermission::Frames),
             expires_at_ms: grant.expires_at_ms,
         })
     }
@@ -189,10 +188,55 @@ pub(super) struct PreparedProviderViewer {
     state: BrowserLiveState,
     transport: Attachment,
     events: broadcast::Receiver<ControlEvent>,
-    bulk: broadcast::Receiver<BulkMessage>,
+    frames: ProviderFrames,
     previews: Arc<ProviderPreviews>,
-    can_receive_frames: bool,
     expires_at_ms: i64,
+}
+
+struct ProviderFrames {
+    bulk: broadcast::Receiver<BulkMessage>,
+    can_receive_frames: bool,
+}
+
+impl ProviderFrames {
+    fn new(bulk: broadcast::Receiver<BulkMessage>, permissions: &[ViewerPermission]) -> Self {
+        Self {
+            bulk,
+            can_receive_frames: permissions.contains(&ViewerPermission::Frames),
+        }
+    }
+
+    async fn recv(
+        &mut self,
+        attachment: &ViewerAttachment,
+        state: &BrowserLiveState,
+        last_frame: &mut Option<u64>,
+    ) -> Result<Option<Vec<u8>>, ()> {
+        if !self.can_receive_frames {
+            return std::future::pending().await;
+        }
+        match self.bulk.recv().await {
+            Ok(BulkMessage::Frame { frame })
+                if frame.attachment == *attachment
+                    && frame.header.binding == state.binding
+                    && frame.header.resource_id == state.resource_id
+                    && frame.header.connection_epoch == state.connection_epoch
+                    && frame.header.stream_epoch == state.stream_epoch
+                    && last_frame.is_none_or(|previous| frame.header.seq > previous) =>
+            {
+                *last_frame = Some(frame.header.seq);
+                ViewerWsFrame {
+                    header: frame.header,
+                    jpeg_payload: frame.jpeg,
+                }
+                .encode()
+                .map(Some)
+                .map_err(|_| ())
+            }
+            Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => Ok(None),
+            Err(broadcast::error::RecvError::Closed) => Err(()),
+        }
+    }
 }
 
 impl PreparedProviderViewer {
@@ -324,18 +368,12 @@ impl PreparedProviderViewer {
                     Some(Ok(Message::Ping(_) | Message::Pong(_))) => {},
                     _ => break,
                 },
-                frame = self.bulk.recv(), if self.can_receive_frames => match frame {
-                    Ok(BulkMessage::Frame { frame }) if frame.attachment == self.transport.attachment
-                        && frame.header.binding == self.state.binding && frame.header.resource_id == self.state.resource_id
-                        && frame.header.connection_epoch == self.state.connection_epoch && frame.header.stream_epoch == self.state.stream_epoch
-                        && last_frame.is_none_or(|previous| frame.header.seq > previous) => {
-                        last_frame = Some(frame.header.seq);
-                        let frame = ViewerWsFrame { header: frame.header, jpeg_payload: frame.jpeg };
-                        let Ok(bytes) = frame.encode() else { break };
+                frame = self.frames.recv(&self.transport.attachment, &self.state, &mut last_frame) => match frame {
+                    Ok(Some(bytes)) => {
                         if !self.send_frame(socket, bytes).await { break; }
                     }
-                    Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {},
-                    Err(broadcast::error::RecvError::Closed) => break,
+                    Ok(None) => {},
+                    Err(()) => break,
                 },
             }
         }
@@ -361,5 +399,96 @@ impl PreparedProviderViewer {
 
     async fn send(&self, socket: &mut WebSocket, message: ViewerServerMessage) -> bool {
         self.while_current(send_server(socket, &message)).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroU64;
+    use std::task::Poll;
+
+    use aleph_browser_provider_ipc::ViewerFrame;
+    use aleph_protocol::browser_live::{
+        BrowserTargetBinding, Controller, ConversationBinding, IssuerIdentity, ViewerBinding,
+        ViewerWsFrameHeader, ViewportCssPx,
+    };
+
+    use super::*;
+
+    #[tokio::test]
+    async fn provider_bulk_frames_require_frames_permission() {
+        let binding = ViewerBinding {
+            principal: IssuerIdentity::User {
+                user_id: "user-1".into(),
+            },
+            task: ConversationBinding {
+                session_key: "agent:main:demo".into(),
+                run_id: "run-1".into(),
+            },
+            target: BrowserTargetBinding {
+                profile: "default".into(),
+                browser_session_id: "bs-1".into(),
+                target_id: "target-1".into(),
+            },
+        };
+        let attachment = ViewerAttachment {
+            id: NonZeroU64::new(1).unwrap(),
+            generation: 1,
+            binding: binding.clone(),
+            document_epoch: 2,
+        };
+        let state = BrowserLiveState {
+            resource_id: "res-1".into(),
+            binding: binding.clone(),
+            connection_epoch: 7,
+            stream_epoch: 3,
+            viewport_css_px: ViewportCssPx {
+                width: 1280,
+                height: 800,
+            },
+            controller: Controller::Agent,
+            control_epoch: 0,
+        };
+        let jpeg = vec![0xFF, 0xD8, 0xFF, 0xD9];
+        let (bulk, control_only) = broadcast::channel(1);
+        let mut control_only = ProviderFrames::new(control_only, &[ViewerPermission::HumanInput]);
+        let mut with_frames = ProviderFrames::new(
+            bulk.subscribe(),
+            &[ViewerPermission::HumanInput, ViewerPermission::Frames],
+        );
+        bulk.send(BulkMessage::Frame {
+            frame: ViewerFrame {
+                attachment: attachment.clone(),
+                header: ViewerWsFrameHeader {
+                    version: 1,
+                    resource_id: "res-1".into(),
+                    binding: binding.clone(),
+                    connection_epoch: 7,
+                    stream_epoch: 3,
+                    seq: 1,
+                    captured_at_ms: 123,
+                    viewport_css_px: state.viewport_css_px.clone(),
+                    content_type: "image/jpeg".into(),
+                },
+                jpeg: jpeg.clone(),
+            },
+        })
+        .unwrap();
+
+        let mut last_frame = None;
+        assert!(
+            futures::poll!(control_only.recv(&attachment, &state, &mut last_frame)).is_pending(),
+            "a control-only viewer received a ready provider frame"
+        );
+
+        let mut last_frame = None;
+        let Poll::Ready(Ok(Some(bytes))) =
+            futures::poll!(with_frames.recv(&attachment, &state, &mut last_frame))
+        else {
+            panic!("a viewer with Frames did not receive the ready provider frame");
+        };
+        let frame = ViewerWsFrame::decode_for(&bytes, "res-1", &binding, 7, 3).unwrap();
+        assert_eq!(frame.header.seq, 1);
+        assert_eq!(frame.jpeg_payload, jpeg);
     }
 }
