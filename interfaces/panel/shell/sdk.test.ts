@@ -2,7 +2,7 @@
 import { expect, test } from "nsh/test";
 import { connectionChanged, createPanelRpc, type PanelRpcEnvelope, readConnection } from "./panelRpc";
 import { createGatewayPluginSettings } from "./gatewayPluginSettings";
-import { type CommandSpec, type ConnectionState, createSdk, type PanelEvent, type ShellAccess } from "./sdk";
+import { type CommandSpec, type ConnectionState, createChatSends, createSdk, type PanelEvent, type ShellAccess } from "./sdk";
 import { createReembedJob } from "./reembedJob";
 import { capabilityReceiptMessage, capabilityRevisionConflict, capabilitySettings, setCapabilitySetting, type CapabilitySetting } from "./capabilitySettings";
 
@@ -39,8 +39,6 @@ function standIn() {
   const events = new Set<(event: PanelEvent) => void>();
   const pending: { resolve(value: unknown): void; reject(error: Error): void }[] = [];
   let abortBinding: string | undefined;
-  let pendingSend: ((unknown: boolean) => void) | null = null;
-  let sendUnknown = false;
   const commands = new Map<string, CommandSpec>();
   const shell: ShellAccess = {
     rpc: createPanelRpc((topic, envelope) => {
@@ -72,18 +70,7 @@ function standIn() {
     acquireChatSend: () => null,
     observationPosition: () => null,
     rememberObservation: () => {},
-    beginChatSend() {
-      if (pendingSend) return null;
-      const finish = (unknown: boolean) => {
-        if (pendingSend !== finish) return;
-        pendingSend = null;
-        if (unknown) sendUnknown = true;
-      };
-      pendingSend = finish;
-      return finish;
-    },
-    chatSendUnknown: () => sendUnknown,
-    dismissChatSendUnknown: () => { sendUnknown = false; },
+    ...createChatSends(() => generation, () => connection.state === "connected", () => {}),
     onConnection(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -345,6 +332,23 @@ test("module commands from an older generation do not run", () => {
   expect(runs).toBe(1);
 });
 
+test("typed and voice sends reserve only their own session", async () => {
+  const fake = standIn();
+  const typed = createSdk("aleph:chat", 1, fake.shell);
+  const voice = createSdk("aleph:voice", 1, fake.shell);
+  const sending = typed.sendChat({ session_key: "A" }).catch((error: Error) => error.message);
+  const owned = voice.sendOwnedChat({ session_key: "B" });
+  const received = owned.receipt.catch((error: Error) => error.message);
+  expect(owned.dispatched()).toBe(true);
+  expect(fake.calls.length).toBe(2);
+  fake.answer({ run_id: "wrong", session_key: "B" });
+  expect(await sending).toBe("Invalid chat.send acknowledgement");
+  fake.answer({ run_id: "ok", session_key: "B" });
+  expect(await received).toEqual({ run_id: "ok", session_key: "B" });
+  expect(typed.chatSendUnknown("A")).toBe(true);
+  expect(typed.chatSendUnknown("B")).toBe(false);
+});
+
 test("typed and voice sends share the pending acknowledgement slot across tab disposal", async () => {
   const fake = standIn();
   const chat = createSdk("aleph:chat", 1, fake.shell);
@@ -361,8 +365,8 @@ test("typed and voice sends share the pending acknowledgement slot across tab di
   const owned = voice.sendOwnedChat({ message: "voice" });
   voice.dispose();
   const reopened = createSdk("aleph:chat", 1, fake.shell);
-  expect(reopened.chatSendUnknown()).toBe(true);
-  reopened.dismissChatSendUnknown();
+  expect(reopened.chatSendUnknown(null)).toBe(true);
+  reopened.dismissChatSendUnknown(null);
   expect(await reopened.sendChat({ message: "late typed" }).catch((error: Error) => error.message))
     .toBe("A send is already pending");
   expect(fake.calls.length).toBe(2);
@@ -370,7 +374,7 @@ test("typed and voice sends share the pending acknowledgement slot across tab di
   expect(await owned.receipt.catch((error: Error) => error.message)).toBe("disposed");
   expect(fake.calls[2].envelope.params).toEqual({ run_id: "owned", run_only: true });
   fake.answer({ run_id: "owned", aborted: true, dropped: 0 });
-  expect(reopened.chatSendUnknown()).toBe(false);
+  expect(reopened.chatSendUnknown(null)).toBe(false);
   const next = reopened.sendChat({ message: "final typed" });
   fake.answer({ run_id: "typed", session_key: "session" });
   expect(await next).toEqual({ run_id: "typed", session_key: "session" });

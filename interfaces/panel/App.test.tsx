@@ -11019,6 +11019,101 @@ test("fresh desktop workbench restores its draft after opening session history",
     .toEqual([[undefined, "Keep my desktop draft"]]);
 });
 
+test("Chat activity isolates sends, attachments, stop and late replies", async () => {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const { handlers } = chatGateway({
+    "sessions.list": () => ({ sessions: [
+      { key: "s-1", label: "Release notes" }, { key: "s-2", label: "Beta notes" },
+    ], count: 2 }),
+    "chat.history": (params) => {
+      const { session_key } = params as { session_key: string };
+      return { session_key, messages: [{ role: "assistant", content: session_key === "s-1" ? "Earlier answer" : "Beta answer", timestamp: "t0" }], active_run: null };
+    },
+    "chat.send": async (params) => {
+      const { session_key } = params as { session_key: string };
+      if (session_key === "s-1") await held;
+      return { session_key, run_id: session_key === "s-1" ? "run-a" : "run-b" };
+    },
+  });
+  const app = await openChat(handlers);
+  app.onPick(() => [{ name: "alpha.txt", type: "text/plain", data: new Uint8Array([65]) }]);
+  await app.press("label:Attach files");
+  await app.waitFor("alpha.txt");
+  await app.type("label:Message", "Alpha");
+  const submitted = app.press("Send");
+  try {
+    await app.waitUntil(() => rpcCalls(app, "chat.send") === 1);
+    await app.press("label:Open chat Beta notes");
+    await app.waitFor("Beta answer");
+    await app.type("label:Message", "Beta");
+    await app.press("Send");
+    await app.waitFor("Stop");
+    await app.type("label:Message", "Beta draft");
+    expect(rpcParams(app, "chat.send").map((entry) => entry.session_key)).toEqual(["s-1", "s-2"]);
+    expect(rpcParams(app, "chat.send")[1].attachments).toBe(undefined);
+  } finally {
+    release();
+    await submitted;
+  }
+  await app.press("Stop");
+  expect(rpcParams(app, "chat.abort").map((entry) => entry.run_id)).toEqual(["run-b"]);
+  expect(app.value("label:Message")).toBe("Beta draft");
+  expect(app.shows("alpha.txt")).toBe(false);
+});
+
+test("Chat activity isolates sends from a new draft with a late acknowledgement", async () => {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const { handlers } = chatGateway({ "chat.send": async () => {
+    await held;
+    return { session_key: "s-1", run_id: "run-a" };
+  } });
+  const app = await openPanel({ host: { handlers } });
+  await openModuleTab(app, "Chat");
+  await app.type("label:Message", "Alpha");
+  const submitted = app.press("Send");
+  try {
+    await app.waitUntil(() => rpcCalls(app, "chat.send") === 1);
+    await app.press("label:Open chat Release notes");
+    await app.waitFor("Earlier answer");
+    await app.press("label:Start new conversation");
+    await app.type("label:Message", "Brand new");
+  } finally {
+    release();
+    await submitted;
+  }
+  expect(app.value("label:Message")).toBe("Brand new");
+  expect(app.shows("Where shall we start?")).toBe(true);
+});
+
+test("Chat activity isolates sends with an unknown response until dismissal", async () => {
+  const { handlers } = chatGateway({
+    "sessions.list": () => ({ sessions: [
+      { key: "s-1", label: "Release notes" }, { key: "s-2", label: "Beta notes" },
+    ], count: 2 }),
+    "chat.history": (params) => ({ session_key: (params as { session_key: string }).session_key,
+      messages: [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }] }),
+    "chat.send": () => ({ session_key: "s-2", run_id: "run-b" }),
+  });
+  const base = handlers["aleph.rpc"];
+  const app = await openChat({ ...handlers, "aleph.rpc": async (call: { method: string; params: unknown }) =>
+    call.method === "chat.send" && (call.params as { session_key?: string }).session_key === "s-1"
+      ? { error: { code: -32090, message: "disconnected" } } : base(call) });
+  await app.type("label:Message", "Alpha");
+  await app.press("Send");
+  await app.waitFor("label:Dismiss send notice");
+  await app.press("label:Open chat Beta notes");
+  expect(app.shows("label:Dismiss send notice")).toBe(false);
+  await app.type("label:Message", "Beta");
+  await app.press("Send");
+  await app.waitFor("Stop");
+  await app.press("label:Open chat Release notes");
+  await app.waitFor("label:Dismiss send notice");
+  await app.press("label:Dismiss send notice");
+  expect(rpcParams(app, "chat.send").map(({ session_key }) => session_key)).toEqual(["s-1", "s-2"]);
+});
+
 test("Chat restores multiple session keyed drafts across remounts", async () => {
   const { handlers } = chatGateway({
     "sessions.list": () => ({ sessions: [

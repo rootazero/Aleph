@@ -476,7 +476,7 @@ export function Chat(props: {
   const modeHelp = signal<string | null>(null);
   const savingSessionOption = signal(false);
   let hasSessionRecord = false;
-  const sending = signal(false);
+  const sending = () => sdk.chatSendPending(sessionKey());
   let composing = false;
   const scrolling = signal(NO_SCROLLBACK);
   const loadingOlder = signal(false);
@@ -925,12 +925,13 @@ export function Chat(props: {
   });
   void load();
 
-  const canChangeConversation = () => !composing && !sending() && !savingSessionOption() && !attachments.picking();
+  const canChangeConversation = () => !composing && !savingSessionOption() && !attachments.picking();
   const switchConversation = (key: string | null, force = false,
     { name = null, preparedHistory }: { name?: string | null; preparedHistory?: History } = {},
   ) => {
     if ((!force && !canChangeConversation()) || (key !== null && key === sessionKey()) || !sdk.rememberChat(key)) return false;
     ++conversationEpoch;
+    submittingFollowUp = false;
     ++childNavigation;
     closeVoice();
     conversationActionsOpen.set(false);
@@ -950,6 +951,7 @@ export function Chat(props: {
         desktopDrafts.delete(previous);
       }
     }
+    if (key === null && sdk.newChatDraft()) desktopDrafts.delete(null);
     const restored = desktopDrafts.get(key);
     const retained = sdk.chatComposer(key);
     desktopDrafts.delete(key);
@@ -1204,7 +1206,7 @@ export function Chat(props: {
   };
 
   const canSubmit = () => sdk.active() && !composing && !sending() && !savingSessionOption() && !attachments.picking() &&
-    !waitingForAdmission() && !recovering() && !clarification.pending() && !sdk.chatSendUnknown() &&
+    !waitingForAdmission() && !recovering() && !clarification.pending() && !sdk.chatSendUnknown(sessionKey()) &&
     (clearing() === null || clearing() !== sessionKey());
   const hasQueuedWork = () => !!activeRun() || (queueControls() && queuedFollowUps().length > 0);
   const canQueue = () => queueControls() && canSubmit() && hasQueuedWork();
@@ -1364,9 +1366,7 @@ export function Chat(props: {
     const lease = sdk.acquireChatSend(key, { text: canvasAttachments ? "" : preserveDraft ? text : submittedText, files: canvasAttachments ? [] : submittedFiles });
     if (!lease) return "refused";
     closeVoice();
-    // Normally the composer prevents switching during a send. An external
-    // delete is the exception, so its late result must not reopen the old key.
-    const sendIsStale = () => key !== null && key !== sessionKey();
+    const sendIsStale = () => !sdk.active() || submittedEpoch !== conversationEpoch || key !== sessionKey();
     const params: Record<string, unknown> = {
       ...conversationTurnOptions(), message, channel: "gui:chat", stream: true, idempotency_key: newIdempotencyKey(),
     };
@@ -1377,7 +1377,6 @@ export function Chat(props: {
     const room = roomProjectId();
     if (room) params.project_id = room;
     ++childNavigation;
-    sending.set(true);
     haltLabel.set(null);
     notice.set(null);
     if (canvasAttachments) {
@@ -1385,23 +1384,18 @@ export function Chat(props: {
     } else if (submittedFiles.length) {
       try {
         const payload = await attachments.payload(submittedFiles);
+        if (!attachments.active() || sendIsStale() || submittedRevision !== draftRevision) {
+          lease.finish("refused");
+          return "refused";
+        }
         if (!encodedAttachmentsWithinLimit(payload)) {
           notice.set(ATTACHMENT_LIMIT_ERROR);
-          sending.set(false);
           lease.finish("refused");
           return "refused";
         }
         params.attachments = payload;
-        if (!attachments.active() || submittedEpoch !== conversationEpoch || submittedRevision !== draftRevision) {
-          lease.finish("refused");
-          if (sdk.active()) sending.set(false);
-          return "refused";
-        }
       } catch {
-        if (attachments.active()) {
-          notice.set("Could not read the selected attachments.");
-          sending.set(false);
-        }
+        if (attachments.active() && !sendIsStale()) notice.set("Could not read the selected attachments.");
         lease.finish("refused");
         return "refused";
       }
@@ -1418,7 +1412,10 @@ export function Chat(props: {
     try {
       submittingFollowUp = queueMode !== undefined;
       const result = await sdk.sendChat(params, lease);
-      if (sendIsStale()) return "refused";
+      if (sendIsStale()) {
+        if (sdk.active() && sessionKey() === result.session_key) void load();
+        return "sent";
+      }
       if (!queueMode) retryProvenance.set({ session: result.session_key, run: result.run_id, text: message,
         attachments: submittedFiles.length > 0 || (canvasAttachments?.length ?? 0) > 0 });
       if (!sdk.rememberChat(result.session_key)) return "unknown";
@@ -1448,6 +1445,7 @@ export function Chat(props: {
       }
       apply(model.resolveSend(result.session_key, result.run_id, Date.now()) as Patch);
       const canvas = pendingCanvasEvents?.get(result.run_id);
+      pendingCanvasEvents = null;
       if (canvas) revealCanvas(canvas);
       followRequest.update((revision) => revision + 1);
       if (key === null) void loadChildren(result.session_key);
@@ -1467,16 +1465,17 @@ export function Chat(props: {
         if (queueMode) void load();
         return "refused";
       }
-      if (sdk.chatSendUnknown()) {
+      if (sdk.chatSendUnknown(sessionKey())) {
         void load();
       } else {
         report(failure);
       }
       return "unknown";
     } finally {
-      submittingFollowUp = false;
-      pendingCanvasEvents = null;
-      if (sdk.active()) sending.set(false);
+      if (!sendIsStale()) {
+        submittingFollowUp = false;
+        pendingCanvasEvents = null;
+      }
     }
   };
 
@@ -1586,12 +1585,14 @@ export function Chat(props: {
   const stop = async () => {
     const runId = activeRun();
     if (!runId) return;
+    const epoch = conversationEpoch;
+    const current = () => sdk.active() && epoch === conversationEpoch && activeRun() === runId;
     flushReveal();
     try {
       const receipt = await sdk.invoke("chat.abort", { run_id: runId, session_key: sessionKey() }) as { dropped?: number } | null;
-      if (receipt?.dropped) void load();
+      if (receipt?.dropped && current()) void load();
     } catch (failure) {
-      report(failure);
+      if (current()) report(failure);
     }
   };
   sdk.commands.register({ id: "stop", label: "Stop reply", run: () => void stop() });
@@ -1639,9 +1640,10 @@ export function Chat(props: {
     },
     openTeam,
   }} />;
+  const needsNewDraft = () => !!sessionKey() || sending() || sdk.chatSendUnknown(null);
   const startConversation = () => {
     if (!canChangeConversation()) return;
-    if (sessionKey() ? switchConversation(null) : true) {
+    if (!needsNewDraft() || switchConversation(null)) {
       team.set(null);
       resetWorkspace();
       focusComposer();
@@ -1908,7 +1910,7 @@ export function Chat(props: {
       agent: () => <ChatAgentPicker sdk={sdk} chinese={chinese} selected={newChatAgent}
         onDefault={(id) => defaultChatAgent.set(id)}
         disabled={() => !canChangeConversation()} select={(id) => {
-          if (!canChangeConversation() || (sessionKey() && !switchConversation(null))) return;
+          if (!canChangeConversation() || (needsNewDraft() && !switchConversation(null))) return;
           newChatAgent.set(id);
           team.set(null);
           resetWorkspace();
@@ -2198,10 +2200,10 @@ export function Chat(props: {
         <If when={!fullscreen() && historyFailed()}>
           <PanelAction tone="quiet" class="self-start" onPress={() => { notice.set(null); void load(); }} label="Retry history" />
         </If>
-        <If when={!fullscreen() && sdk.chatSendUnknown()}>
+        <If when={!fullscreen() && sdk.chatSendUnknown(sessionKey())}>
           <View class="flex-row items-center gap-2">
             <PanelStatus message="A send may have reached Aleph. Check Sessions before sending again." />
-            <PanelAction tone="quiet" accessibilityLabel="Dismiss send notice" onPress={sdk.dismissChatSendUnknown} label="Dismiss" />
+            <PanelAction tone="quiet" accessibilityLabel="Dismiss send notice" onPress={() => sdk.dismissChatSendUnknown(sessionKey())} label="Dismiss" />
           </View>
         </If>
         <If when={!fullscreen()}>
