@@ -27,7 +27,7 @@
 - [原始记录删除](GATEWAY.md#memory-methods)使用显式桌面 IPC。[独立进程验证](../../qa/standalone_memory_delete_ipc.py)覆盖目标冲突、未绑定、端点不存在、成功与回执丢失。 / Raw record deletion supports explicit Desktop IPC. The live probe covers conflicting targets, unbound requests, missing endpoints, success and lost replies.
 - [团队事件准入](../../src/gateway/server/connection/event_admission.rs)按团队归属过滤目录变更。删除事件保留删除前的归属用于投递。 / Directory notifications use team visibility. Deletion captures ownership before removal.
 - [生成服务连接测试](../../src/gateway/handlers/generation_providers/handlers.rs)使用保存密钥前核对服务商、类型和地址。[回环测试](../../qa/standalone_generation_probe.py)覆盖地址或类型不符、显式草稿密钥、语音别名和状态回读。 / Core binds saved keys to the named provider, type and endpoint. Two loopback servers verify mismatches, inline draft keys, Voice aliases and persisted status.
-- [Skills 刷新](SKILLS_CAPABILITY.md)可能启动 Provider，走变更通道。 / An explicit Skills refresh can start the provider and uses the mutation lane.
+- [Skills 刷新](SKILLS_CAPABILITY.md)可能启动 Provider，走变更通道。[技能创建](../../src/builtin_tools/skill_manage.rs)等待新文件写入完成后再加载。 / Explicit refresh can start the provider and uses the mutation lane. Skill creation flushes the new manifest before reload.
 
 > 现状核对 / Last verified 2026-12-11（Harness、Zahir、Capability 与 Plugin / Harness, Zahir, Capability and Plugin）
 
