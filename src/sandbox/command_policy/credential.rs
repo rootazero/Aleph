@@ -24,7 +24,9 @@ pub(crate) fn protect(text: &str) -> bool {
 }
 
 fn sudo_input(args: &[String]) -> bool {
-    let mut options = args.iter();
+    // Normalization can erase an empty quoted option value. Never consume a
+    // following switch as that value, or a credential flag could disappear.
+    let mut options = args.iter().peekable();
     while let Some(raw) = options.next() {
         let flag = raw.as_str();
         if flag == "--" || !flag.starts_with('-') {
@@ -48,7 +50,7 @@ fn sudo_input(args: &[String]) -> bool {
                     | "--close-from"
                     | "--other-user"
             ) {
-                options.next();
+                options.next_if(|value| !value.starts_with('-'));
             }
             continue;
         }
@@ -58,7 +60,7 @@ fn sudo_input(args: &[String]) -> bool {
             }
             if b"ughpCDRTrtU".contains(&b) {
                 if i + 1 == flag.len() {
-                    options.next();
+                    options.next_if(|value| !value.starts_with('-'));
                 }
                 break;
             }
@@ -127,6 +129,23 @@ fn script_transport(script: &str, depth: usize) -> bool {
     segments(script).any(|segment| RULE.is_match(segment) && argument_transport(segment, depth))
 }
 
+pub(super) fn matches_command(program: &str, args: &[String], has_stdin: bool, view: &str) -> bool {
+    // Only unwrap an exact interpreter invocation with no other input. General
+    // command rules still inspect the complete program and argument vector.
+    if let [flag, script] = args {
+        if !has_stdin
+            && matches!(flag.as_str(), "-c" | "-lc")
+            && matches!(
+                program.rsplit('/').next(),
+                Some("sh" | "bash" | "zsh" | "dash")
+            )
+        {
+            return protect(script);
+        }
+    }
+    matches(view)
+}
+
 pub(super) fn matches(view: &str) -> bool {
     static PRIVATE: LazyLock<regex::Regex> =
         LazyLock::new(|| regex::Regex::new(private_commands!()).expect("private commands"));
@@ -138,11 +157,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn interpreter_boundaries_preserve_literal_help_and_subsequent_commands() {
+        let usage = "printf '%s' 'Usage:
+--password=PLACEHOLDER'";
+        for (script, expected) in [
+            (usage.to_string(), false),
+            (format!("{usage}; tool --password=CANARY"), true),
+        ] {
+            let full = format!("bash -c {script}");
+            let view = super::super::normalize::admission_view(&full).unwrap();
+            assert_eq!(
+                matches_command("bash", &["-c".into(), script], false, &view),
+                expected
+            );
+        }
+    }
+
+    #[test]
     fn recognizes_private_channels_without_confusing_wrapped_arguments() {
         for command in [
             "sh -c 'printf ok; tool --password=CANARY'",
             "bash -c 'printf ok\ntool --password=CANARY'",
             "sudo -p 'A\nB' --stdin true",
+            "sudo --prompt '' --stdin id",
+            r#"sudo -p "" -S id"#,
             "sudo --prompt='two words' --stdin true",
             "sudo --prompt='A | B' --stdin true",
             "sudo --prompt='A & B' --stdin true",

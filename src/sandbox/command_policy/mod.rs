@@ -268,10 +268,14 @@ impl CommandPolicy {
         // The original command is unchanged; this only affects what the regexes
         // see. Borrowed (no allocation) when clean.
         let normalized = normalize::normalize_for_matching(windowed);
-        self.evaluate_normalized(&normalized, true)
+        self.evaluate_normalized(&normalized, || credential::matches(&normalized))
     }
 
-    fn evaluate_normalized(&self, scan: &str, executable: bool) -> PolicyEvaluation {
+    fn evaluate_normalized(
+        &self,
+        scan: &str,
+        transports_credentials: impl Fn() -> bool,
+    ) -> PolicyEvaluation {
         let mut eval = PolicyEvaluation::default();
         let mut block_reason: Option<String> = None;
         let mut confirmation_reason: Option<String> = None;
@@ -282,7 +286,7 @@ impl CommandPolicy {
         let hardline_hits = self.hardline.matches(scan);
         for idx in hardline_hits.iter() {
             if let Some(name) = self.hardline_names.get(idx) {
-                if name == "credential_transport" && (!executable || !credential::matches(scan)) {
+                if name == "credential_transport" && !transports_credentials() {
                     continue;
                 }
                 eval.blocked.push(name.clone());
@@ -436,7 +440,7 @@ impl CommandPolicyHook {
     #[cfg(target_os = "linux")]
     pub(super) fn evaluate_complete_view(&self, view: &str) -> PolicyEvaluation {
         // The fixed jq consumer treats this stream as data. The launch was checked separately.
-        self.policy.evaluate_normalized(view, false)
+        self.policy.evaluate_normalized(view, || false)
     }
 }
 
@@ -446,7 +450,10 @@ impl SandboxBeforeHook for CommandPolicyHook {
         let Some(view) = admission_view(ctx.command) else {
             return incomplete_command();
         };
-        let eval = self.policy.evaluate_normalized(&view, true);
+        let eval = self.policy.evaluate_normalized(&view, || {
+            let cmd = ctx.command;
+            credential::matches_command(&cmd.program, &cmd.args, cmd.stdin.is_some(), &view)
+        });
         if eval.is_clean() {
             return SandboxHookResult::Allow;
         }
@@ -1739,6 +1746,9 @@ mod tests {
         for script in [
             "echo CANARY | sudo -S id",
             "sudo -u root -kS -- id",
+            "sudo --prompt '' --stdin id",
+            r#"sudo -p "" -S id"#,
+            "printf ok; tool --password=CANARY",
             "sudo --prompt='two words' --stdin true",
             "sudo --stdin id",
             "sudo -A id",
@@ -1760,6 +1770,8 @@ mod tests {
         }
         for script in [
             "printf '%s' '--password'",
+            "printf '%s' 'Usage:
+--password=PLACEHOLDER'",
             r#"print("Usage: --password=PLACEHOLDER")"#,
             "sudo apt-get install -s ripgrep",
             "gh auth status --hostname github.com",
