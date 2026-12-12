@@ -1,0 +1,109 @@
+from contextlib import redirect_stdout
+from io import StringIO
+import tempfile
+import unittest
+from pathlib import Path
+
+import measure_resource_discovery as timing
+
+
+def run_log():
+    for i in range(5, 35):
+        for n in (1, 2, 100, 1000):
+            yield f'RESOURCE,{n},{i},10,20,30,40'
+        for name, rows in [('dense', 1000), ('sparse', 10), ('empty', 0), ('reader', 1000),
+                           ('reader2', 1000), ('during_write', 1000), ('channels', 128)]:
+            yield f'DISCOVERY,{name},{i},{rows},123,2000000,1'
+        yield f'WRITE,{i},23'
+    yield 'test result: ok. 2 passed; 0 failed;'
+    yield 'PROBES_OK'
+
+
+class Measurement(unittest.TestCase):
+    def test_nearest_rank(self):
+        values = list(range(30, 0, -1))
+        self.assertEqual(timing.quantile(values, 50), 15.5)
+        self.assertEqual(timing.quantile(values, 95), 29)
+        self.assertEqual(timing.quantile(values, 99), 30)
+
+    def test_invalid_run(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / 'run'
+            text = '\n'.join(run_log())
+            path.write_text(text)
+            self.assertEqual(timing.samples(path)['during_write/replace'], [23] * 30)
+            for old, new in [('PROBES_OK', ''), ('WRITE,7,23', ''), ('WRITE,7,23', 'WRITE,8,23'),
+                             ('ok. 2 passed', 'FAILED. 1 passed'), ('dense,6,1000', 'dense,6,999'),
+                             ('1000,123,', '1000,0,'), ('dense,6,1000,123', 'dense,6,1000,121'), ('STAGE', 'STAGE'), ('LOCK', 'LOCK'),
+                             ('ok. 2 passed', 'ok. 2 incomplete'),
+                             ('test result: ok. 2 passed; 0 failed;', ''), ('0 failed;', '1 failed;'),
+                             ('PROBES_OK', 'COST,wall_ns,1\nCOST,wall_ns,2\nPROBES_OK'),
+                             ('PROBES_OK', 'COST,cpu_ns,0\nPROBES_OK')]:
+                with self.subTest(old=old, new=new):
+                    path.write_text(text.replace(old, new) if old != new else old + ',x\n' + text)
+                    self.assertRaises(ValueError, timing.samples, path)
+
+    def test_copied_round_cannot_count_twice(self):
+        from argparse import Namespace
+        with tempfile.TemporaryDirectory() as root:
+            args = Namespace(directory=Path(root), pairs=5, mounted=False, binaries=None)
+            for i in range(1, 6):
+                for arm in 'ab':
+                    ns = 100 * i + int(arm == 'b')
+                    text = '\n'.join(run_log()).replace('2000000', str(ns))
+                    (args.directory / f'{i}-{arm}.log').write_text(text)
+            copied = (args.directory / '1-a.log').read_text()
+            for metadata in ['', 'COST,wall_ns,42\n']:
+                with self.subTest(metadata=metadata), redirect_stdout(StringIO()):
+                    (args.directory / '5-b.log').write_text(copied.replace('PROBES_OK', metadata + 'PROBES_OK'))
+                    with self.assertRaisesRegex(ValueError, 'duplicate run'):
+                        timing.alternate(args, timing.samples)
+
+    def test_diagnostic_matrix(self):
+        from analyze_resource_contention import diagnostics
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / 'diag'
+            lines = []
+            for i in timing.SAMPLES:
+                for case, count in timing.CASES.items():
+                    if case == 'channels':
+                        continue
+                    lines.append(f'DISCOVERY,{case},{i},{1004 if count == 1000 else count},123,10,1')
+                    lines.append(f'LOCK,{case},{i},r,0,scan,1,2,3,4,5,1,1004,0,0,0,6')
+                    for name in 'scan read_lock ownership copy filter tree_lock sort channel wire schema json total entry_lock encode'.split():
+                        lines.append(f'STAGE,{case},{i},{name},{int(name != "entry_lock")},1,0,0')
+                lines.append(f'LOCK,writer,{i},w,0,write,1,4,6,8,9,2,2000,7,0,0,10')
+                lines.append(f'WRITE,{i},11')
+                for name in 'prepare write_lock preflight ownership_commit publish held tree_preflight tree_commit'.split():
+                    lines.append(f'WRITER,{i},{name},1,0,0')
+            text = '\n'.join(lines + ['test result: ok. 1 passed; 0 failed;', 'PROBES_OK'])
+            path.write_text(text)
+            a = diagnostics(path, True)
+            self.assertEqual(a['during_write/old_count'], [1] * 30)
+            path.write_text(text.replace('1004,123', '1004,456'))
+            b = diagnostics(path, True)
+            with self.subTest('diagnostic wire sizes'), redirect_stdout(StringIO()):
+                with self.assertRaisesRegex(ValueError, 'bytes'):
+                    timing.compare([{'a': a, 'b': b}])
+            for old, new in [('entry_lock,0', 'entry_lock,3'), ('1004,123', '1000,123'),
+                             ('r,0,scan', 'w,0,scan'), ('5,1,1004', '5,2,1004'),
+                             ('LOCK,dense,6', 'LOCK,dense,5'), ('WRITE,6,11', ''),
+                             ('encode,1,1', 'encode,1,-1'), ('scan,1,2,3', 'scan,-1,2,3')]:
+                with self.subTest(old=old):
+                    path.write_text(text.replace(old, new))
+                    self.assertRaises(ValueError, diagnostics, path, True)
+
+    def test_writer_overlap(self):
+        from analyze_resource_contention import writer_overlap
+        reads = [(1, 2, 3), (8, 17, 21)]
+        self.assertEqual(writer_overlap(reads, 5, 15), 7)
+        self.assertEqual(writer_overlap(reads, 5, 8), 0)
+        self.assertEqual(writer_overlap(reads, 9, 15), 6)
+        self.assertRaises(ValueError, writer_overlap, reads, 15, 5)
+
+    def test_waits_join_by_sample(self):
+        from analyze_resource_contention import total_wait
+        waits = [total_wait([(0, 1, 2), (3, 12, 13)]), total_wait([(0, 9, 10), (11, 12, 13)])]
+        self.assertEqual(waits, [10, 10])
+        self.assertRaises(ValueError, total_wait, [(0, 1, 3), (2, 3, 4)])
+        self.assertRaises(ValueError, total_wait, [(4, 1, 5)])
