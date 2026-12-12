@@ -69,25 +69,15 @@ pub struct DesktopArgs {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub keys: Option<Vec<String>>,
 
-    /// The application to launch, quit or restart — its name as shown in the
-    /// file manager, or its bundle id. Example: "Safari" or "com.apple.Safari".
-    ///
-    /// Both spellings work. If you do not know either, `system` with
-    /// `list_installed_apps` enumerates what is on the machine.
+    /// App to launch, quit or restart by name or bundle ID (Safari or com.apple.Safari). Discover via system.list_installed_apps.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bundle_id: Option<String>,
 
-    /// Target application for this action — app name, executable, or bundle id
-    /// (e.g. "Safari", "com.apple.safari"). Resolved against the running-app
-    /// list into a live pid, which is what [`DesktopArgs::pid`] carries; pass
-    /// whichever of the two you already have.
+    /// Running app name, executable or bundle ID. Resolves to the target pid.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub app: Option<String>,
 
-    /// Window ID (from `window_list` results). Focuses / moves / resizes that
-    /// window; on `screenshot` it captures that window alone; on a pointer or
-    /// keyboard action it identifies the target process when neither `pid` nor
-    /// `app` was given.
+    /// ID from window_list for focus, move, resize or single-window capture. Targets input if pid and app are absent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub window_id: Option<u64>,
 
@@ -186,13 +176,7 @@ pub struct DesktopArgs {
     // Pythonic action script — set when the model emits text in UI-TARS
     // format like `click(start_box='(500,500)')` instead of JSON.
     //
-    /// Coordinate space: "pixel" (default), "normalized", or "window".
-    ///
-    /// "window" means the coordinates are pixels **of the window-cropped
-    /// screenshot** identified by `window_id`; they are mapped back to the
-    /// global point space (`global = window_bounds.origin + pixel / scale`)
-    /// before dispatch. Without it, a pixel read off a window capture would be
-    /// resolved against the whole display and land in the wrong place.
+    /// Space: pixel (default), normalized, or window. Window pixels require window_id from the cropped screenshot. Global point = window origin + pixel / scale.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub coord_space: Option<String>,
 
@@ -201,18 +185,11 @@ pub struct DesktopArgs {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub coord_factors: Option<[u32; 2]>,
 
-    /// UI-TARS-style action script, e.g.
-    /// `Thought: ...\nAction: click(start_box='(500,500)')`. When present,
-    /// the parser expands into a sequential batch. Other action fields are
-    /// ignored; `action` may be set to "script" or left as any string.
+    /// UI-TARS script, e.g. Action: click(start_box='(500,500)'). Expands into a batch and overrides all action fields, including action.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub script: Option<String>,
 
-    /// Screenshot vision bridge (text-only-model support). When `true` on a
-    /// `screenshot` action, the captured image is augmented with an OCR text
-    /// layer (`ocr_text`) and, when a multimodal provider is wired, a scene
-    /// `description` — so a model that cannot see the image can still act.
-    /// Defaults to off, keeping the screenshot output byte-identical.
+    /// On screenshot, add ocr_text and, with a multimodal provider, a scene description for text-only models. Off by default.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub describe: Option<bool>,
 
@@ -251,11 +228,7 @@ pub struct DesktopArgs {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub observe: Option<String>,
 
-    /// Override the `type_text` focus pre-flight: type even when nothing holds
-    /// keyboard focus, or when the focused element reports it takes no typed
-    /// value. The escape hatch for apps whose accessibility tree lies (canvas,
-    /// terminal, some Electron shells). It does **not** override the refusal to
-    /// type into a secure/password field. Ignored by every other action.
+    /// type_text only: bypass missing or non-editable focus for canvas, terminals or unreliable accessibility trees. Secure/password fields remain forbidden.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub force: Option<bool>,
 
@@ -270,36 +243,15 @@ pub struct DesktopArgs {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub expect: Vec<StatePredicate>,
 
-    /// `verify_state` only: how many consecutive satisfied samples are required
-    /// before the state is called *stable* (default 2, max 5). One filters a
-    /// value that was momentarily right mid-transition. Ignored elsewhere.
+    /// verify_state only: consecutive passing samples for stability (default 2, max 5).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stable_samples: Option<u64>,
 }
 
-/// A single sub-action inside a `batch` operation.
-///
-/// Mirrors every field of `DesktopArgs` except the recursive `actions`
-/// field — nested batches are unrepresentable by construction.
-///
-/// This type exists so the JSON schema for `DesktopArgs.actions` is a clean
-/// `{"type": "array", "items": <object>}` instead of a multi-type
-/// `["array", "null"]` with a `serde_json::Value` (any-type) item — which
-/// `OpenAI`'s tool schema validator rejects even in non-strict mode.
+/// One desktop batch step. Nested batches are forbidden.
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 pub struct DesktopBatchAction {
-    /// The desktop operation to perform. See the tool DESCRIPTION for the full
-    /// per-action reference; the complete verb set is:
-    ///
-    /// Perception: "screenshot", "ocr", "screen_record", "wait_visual", "verify_state",
-    /// "`display_list`". Pointer: "click", "`double_click`", "drag", "hover",
-    /// "`cursor_position`", "`mouse_button`", "scroll". Keyboard/clipboard:
-    /// "`type_text`", "`key_combo`", "`key_button`", "paste", "`clipboard_read`",
-    /// "`clipboard_write`". Window/app: "`window_list`", "`focus_window`",
-    /// "`move_window`", "`resize_window`", "`launch_app`", "`quit_app`",
-    /// "`restart_app`". Semantic (macOS AX / Windows UIA / Linux AT-SPI):
-    /// "`set_value`",
-    /// "`ax_action`". Meta: "script".
+    /// Any desktop action except batch. See the top-level action list.
     pub action: String,
 
     /// Screen region for screenshot {"x":0,"y":0,"width":1920,"height":1080}. Optional.
@@ -330,25 +282,15 @@ pub struct DesktopBatchAction {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub keys: Option<Vec<String>>,
 
-    /// The application to launch, quit or restart — its name as shown in the
-    /// file manager, or its bundle id. Example: "Safari" or "com.apple.Safari".
-    ///
-    /// Both spellings work. If you do not know either, `system` with
-    /// `list_installed_apps` enumerates what is on the machine.
+    /// App to launch, quit or restart by name or bundle ID (Safari or com.apple.Safari). Discover via system.list_installed_apps.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bundle_id: Option<String>,
 
-    /// Target application for this action — app name, executable, or bundle id
-    /// (e.g. "Safari", "com.apple.safari"). Resolved against the running-app
-    /// list into a live pid, which is what [`DesktopArgs::pid`] carries; pass
-    /// whichever of the two you already have.
+    /// Running app name, executable or bundle ID. Resolves to the target pid.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub app: Option<String>,
 
-    /// Window ID (from `window_list` results). Focuses / moves / resizes that
-    /// window; on `screenshot` it captures that window alone; on a pointer or
-    /// keyboard action it identifies the target process when neither `pid` nor
-    /// `app` was given.
+    /// ID from window_list for focus, move, resize or single-window capture. Targets input if pid and app are absent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub window_id: Option<u64>,
 

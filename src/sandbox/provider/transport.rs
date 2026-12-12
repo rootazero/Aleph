@@ -374,6 +374,8 @@ impl Connection {
 #[derive(Clone)]
 pub(super) enum Launcher {
     Installed,
+    #[cfg(all(test, target_os = "macos"))]
+    FixtureInstallation(std::path::PathBuf),
     #[cfg(test)]
     Test(Arc<dyn Fn(u64, &str) -> io::Result<std::path::PathBuf> + Send + Sync>),
     #[cfg(test)]
@@ -686,6 +688,10 @@ impl LaunchTarget {
                     .map(Self::Installed)
                     .map_err(io::Error::other)
             }
+            #[cfg(all(test, target_os = "macos"))]
+            Launcher::FixtureInstallation(server) => resolve_sandbox_provider(&server, revision)
+                .map(Self::Installed)
+                .map_err(io::Error::other),
             #[cfg(test)]
             Launcher::Test(path) => {
                 path(_generation, revision.unwrap_or("bundled")).map(Self::Test)

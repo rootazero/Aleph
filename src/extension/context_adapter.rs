@@ -849,24 +849,25 @@ mod tests {
         .unwrap();
         manager.load_all().await.unwrap();
         // Assemble BEFORE mount: no static list can make this test pass.
+        let key = manager
+            .get_plugin_registry()
+            .await
+            .get_plugin("context-guest")
+            .unwrap()
+            .instance_key()
+            .runtime_key();
+        let context = format!("{key}:fixture/context");
         let resolver = manager.context_handler_resolver();
         let fabric = ContextFabric::builder(manager.plugin_registry_handle())
             .handler_resolver(resolver.clone())
             .build();
-        assert!(resolver("context-guest:fixture/context").is_none());
+        assert!(resolver(&context).is_none());
         assert!(manager
             .set_plugin_enabled("context-guest", true)
             .await
             .unwrap()
             .changed());
-        assert_eq!(
-            manager
-                .context_declarations("context-guest")
-                .await
-                .unwrap()
-                .len(),
-            2
-        );
+        assert_eq!(manager.context_declarations(&key).await.unwrap().len(), 2);
         assert!(manager
             .plugin_registry_handle()
             .read()
@@ -897,7 +898,7 @@ mod tests {
         // Incomplete advertised bundle and unknown ids do not mutate authority.
         assert!(manager
             .grant_context_capabilities(
-                "context-guest",
+                &key,
                 &["absent".into()],
                 &caller(),
                 approval.clone(),
@@ -908,7 +909,7 @@ mod tests {
         assert_eq!(
             manager
                 .grant_context_capabilities(
-                    "context-guest",
+                    &key,
                     &[first.descriptor.id.clone()],
                     &caller(),
                     approval.clone(),
@@ -921,7 +922,7 @@ mod tests {
         assert_eq!(
             manager
                 .grant_context_capabilities(
-                    "context-guest",
+                    &key,
                     &[second.descriptor.id.clone()],
                     &caller(),
                     approval.clone(),
@@ -934,7 +935,7 @@ mod tests {
         let other = AuthenticatedCaller::from_host_boundary("session-b").unwrap();
         manager
             .grant_context_capabilities(
-                "context-guest",
+                &key,
                 &[first.descriptor.id.clone()],
                 &other,
                 approval.clone(),
@@ -952,10 +953,7 @@ mod tests {
                 .preflight(&mut messages, &pressure, 0, &caller(), None)
                 .await
                 .unwrap();
-            assert_eq!(
-                outcome.owner,
-                ContextOwner::Plugin("context-guest:fixture/context".into())
-            );
+            assert_eq!(outcome.owner, ContextOwner::Plugin(context.clone()));
             assert_eq!(
                 serde_json::to_value(&messages).unwrap(),
                 serde_json::to_value(&expected).unwrap()
@@ -968,14 +966,14 @@ mod tests {
         )
         .unwrap();
         assert!(manager
-            .context_declarations("context-guest")
+            .context_declarations(&key)
             .await
             .unwrap()
             .iter()
             .any(|d| d.descriptor.id == first.descriptor.id));
         assert!(manager
             .grant_context_capabilities(
-                "context-guest",
+                &key,
                 &["forged/new".into()],
                 &caller(),
                 approval.clone(),
@@ -984,7 +982,7 @@ mod tests {
             .await
             .is_err());
         std::fs::write(&manifest_path, &original_manifest).unwrap();
-        let retained = resolver("context-guest:fixture/context").unwrap();
+        let retained = resolver(&context).unwrap();
         let mut direct = request(&first);
         direct.phase = ContextPhase::Preflight;
         direct.operation = ContextOperation::Preflight;
@@ -998,7 +996,7 @@ mod tests {
             registry
                 .write()
                 .await
-                .revoke_context_grants("context-guest", "session-a"),
+                .revoke_context_grants(&key, "session-a"),
             2
         );
         assert!(retained
@@ -1017,7 +1015,7 @@ mod tests {
             .unwrap();
         assert_eq!(revoked.owner, ContextOwner::Builtin);
         manager.unmount("context-guest").await.unwrap();
-        assert!(resolver("context-guest:fixture/context").is_none());
+        assert!(resolver(&context).is_none());
         assert!(registry
             .read()
             .await
@@ -1026,7 +1024,7 @@ mod tests {
         manager.mount("context-guest").await.unwrap();
         manager
             .grant_context_capabilities(
-                "context-guest",
+                &key,
                 &[first.descriptor.id.clone()],
                 &caller(),
                 approval,
@@ -1041,7 +1039,7 @@ mod tests {
                 .is_err(),
             "old handler must not rebind to the replacement"
         );
-        assert!(resolver("context-guest:fixture/context")
+        assert!(resolver(&context)
             .unwrap()
             .invoke_authenticated(direct, &caller())
             .await
