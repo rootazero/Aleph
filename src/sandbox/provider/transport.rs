@@ -205,12 +205,12 @@ impl Connection {
     }
 
     fn retire(&self) {
+        // Serialize retirement with Git card publication and actual pipe writes.
+        // Failed descriptor and packet sends already hold this same lock.
+        let mut jobs = self.jobs.lock().unwrap_or_else(|error| error.into_inner());
         self.closed.cancel();
         self.capacity.close();
-        self.jobs
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .clear();
+        jobs.clear();
     }
 
     pub async fn execute<A>(
@@ -910,6 +910,13 @@ pub(super) async fn connected_test_job() -> (
 
 #[cfg(test)]
 impl Connection {
+    pub(super) fn publication_holds_jobs(&self) -> bool {
+        matches!(
+            self.jobs.try_lock(),
+            Err(std::sync::TryLockError::WouldBlock)
+        )
+    }
+
     pub(super) fn receive_test_event(&self, event: SandboxEvent) -> io::Result<()> {
         let result = self.route(event);
         if result.is_err() {
@@ -929,6 +936,27 @@ mod tests {
         future::{poll_fn, Future},
         task::Poll,
     };
+
+    #[test]
+    fn bash_interaction_retirement_cannot_cross_card_publication() {
+        let (connection, _frames) = test_connection(1);
+        let guard = connection.jobs.lock().unwrap();
+        let (started, ready) = std::sync::mpsc::sync_channel(0);
+        let closing = connection.clone();
+        let retirement = std::thread::spawn(move || {
+            started.send(()).unwrap();
+            closing.retire();
+        });
+        ready.recv().unwrap();
+        // The old implementation changed the token before acquiring jobs.
+        for _ in 0..1024 {
+            assert!(!connection.closed.is_cancelled());
+            std::thread::yield_now();
+        }
+        drop(guard);
+        retirement.join().unwrap();
+        assert!(connection.closed.is_cancelled());
+    }
 
     #[tokio::test]
     async fn old_git_writer_protocol_is_rejected_before_configuration() {
