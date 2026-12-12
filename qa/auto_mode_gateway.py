@@ -4,6 +4,7 @@ import argparse
 from contextlib import contextmanager
 import json
 from pathlib import Path
+import re
 import sys
 import tempfile
 from threading import Event
@@ -29,6 +30,29 @@ TURNS = [
     ('Continue', None, None, 'work', None),
     ('Explain mutexes', 'auto', 'chat', 'chat', None),
 ]
+
+
+def json_bytes(value):
+    return len(json.dumps(value, separators=(',', ':'), ensure_ascii=False).encode())
+
+
+def attach_route_timings(home, rows):
+    # Redirected servers write the Core's route timer only to rotating files.
+    by_run = {}
+    for path in (home / 'logs').glob('aleph-server.log.*'):
+        with path.open(encoding='utf-8', errors='replace') as log:
+            for line in log:
+                if 'mode route' not in line:
+                    continue
+                run = re.search(r'\brun_id=([^,\s]+)', line)
+                elapsed = re.search(r'\belapsed_ms=(\d+)\b', line)
+                if run and elapsed:
+                    by_run.setdefault(run[1], []).append(int(elapsed[1]))
+    for row in rows:
+        values = by_run.get(row['run_id'], [])
+        if len(values) != int(row['eligible']):
+            raise ValueError(f'Unexpected route timer count for {row["run_id"]}: {len(values)}')
+        row['routing_ms'] = values[0] if values else None
 
 
 def replay(call, chunks, calls, baseline):
@@ -91,10 +115,13 @@ def replay(call, chunks, calls, baseline):
             assert route is None
             if index >= 5:
                 assert session.get('mode') == expected
-        tools = executions[0].get('tools', [])
-        schema = json.dumps(tools, separators=(',', ':'), ensure_ascii=False).encode()
-        yield dict(text=text, first_ms=first_ms, route=route, saved=session.get('mode'),
-                   calls=len(decisions), tools=len(tools), tool_bytes=len(schema), mode=expected)
+        execution = executions[0]
+        tools = execution.get('tools', [])
+        yield dict(text=text, run_id=run_id, first_ms=first_ms, route=route, saved=session.get('mode'),
+                   eligible=response is not None, reason=route and route['reason'], calls=len(decisions),
+                   prompt_bytes=json_bytes({key: execution[key] for key in ('system', 'messages')}),
+                   routing_prompt_bytes=len(decisions[0]['messages'][0]['content'].encode()) if decisions else 0,
+                   tools=len(tools), tool_bytes=json_bytes(tools), mode=expected)
 
 
 def exercise_interrupts(call, calls, chunks, started, release):
@@ -134,7 +161,7 @@ def exercise_interrupts(call, calls, chunks, started, release):
 
 
 @contextmanager
-def desktop_core(server, output, reply, observe=None):
+def desktop_core(server, output, reply, observe=None, *, timed_turns=None):
     output.mkdir(parents=True, exist_ok=True)
     failures = []
 
@@ -153,18 +180,25 @@ def desktop_core(server, output, reply, observe=None):
         port = fixture_port()
         write_config(home, port, None, tls_enabled=False)
         config = home / 'config.toml'
-        config.write_text(config.read_text().replace('[gateway]\n', '[gateway]\nnetwork_enabled = false\n'))
+        config.write_text(config.read_text(encoding='utf-8').replace(
+            '[gateway]\n', '[gateway]\nnetwork_enabled = false\n'), encoding='utf-8')
         release = root / 'release'
         release.touch()
         provider = install(home, root / 'ready', release, release, output / 'provider.log', reply_for=checked_reply)
         try:
             with boot(server, home, output, 'desktop', '--desktop-ipc-auto', '--desktop-local',
                       '--desktop-shutdown-stdin') as (process, _):
-                endpoint = native_endpoint(server, home, process)
-                with desktop_rpc(endpoint, name='auto-mode-qa', observe_event=observe) as call:
-                    wait_state(call, 'disabled')
-                    yield call, home, process, port
-                stop_core(process)
+                try:
+                    endpoint = native_endpoint(server, home, process)
+                    with desktop_rpc(endpoint, name='auto-mode-qa', observe_event=observe) as call:
+                        wait_state(call, 'disabled')
+                        yield call, home, process, port
+                    assert process.poll() is None, 'Core exited before the desktop shutdown request'
+                finally:
+                    if process.poll() is None:
+                        stop_core(process)
+                if timed_turns is not None:
+                    attach_route_timings(home, timed_turns)
         finally:
             provider.shutdown()
             provider.server_close()
@@ -172,8 +206,9 @@ def desktop_core(server, output, reply, observe=None):
                 raise failures[0]
 
 
-def run(server, output, baseline, interrupts):
-    calls, chunks, receipts = [], {}, []
+def run(server, output, baseline, interrupts, *, timed_turns=None):
+    calls, chunks = [], {}
+    receipts = timed_turns if timed_turns is not None else []
     started, unblock = Event(), Event()
 
     def reply(body):
@@ -190,13 +225,15 @@ def run(server, output, baseline, interrupts):
         if frame['method'] == 'stream.response_chunk' and data.get('delta'):
             chunks.setdefault(data['run_id'], time.monotonic())
 
-    with desktop_core(server, output, reply, observe) as (call, *_):
+    with desktop_core(server, output, reply, observe, timed_turns=timed_turns) as (call, *_):
         for row in replay(call, chunks, calls, baseline):
             receipts.append(row)
-            print(row, flush=True)
+            if timed_turns is None:
+                print(json.dumps(row), flush=True)
         if interrupts:
             exercise_interrupts(call, calls, chunks, started, unblock)
-    (output / 'receipt.json').write_text(json.dumps(receipts, indent=2))
+    if timed_turns is None:
+        (output / 'receipt.json').write_text(json.dumps(receipts, indent=2), encoding='utf-8')
 
 
 if __name__ == '__main__':
@@ -207,4 +244,4 @@ if __name__ == '__main__':
     variants.add_argument('--interrupts', action='store_true', help='Also hold classification during cancellation and timeout')
     variants.add_argument('--baseline', action='store_true', help='Expect the former Work default and omit unsupported Auto')
     args = parser.parse_args()
-    run(args.server.resolve(), args.output, args.baseline, args.interrupts)
+    run(args.server.resolve(), args.output.resolve(), args.baseline, args.interrupts)
