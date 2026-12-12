@@ -1620,6 +1620,9 @@ async fn start_server_body(
         browser_provider.clone(),
     )
     .await?;
+    if let Some(registry) = agent_result.multi_registry.as_ref() {
+        startup_resources.install_llm_registry(registry.clone());
+    }
     if let Some(catalog) = &agent_result.tool_catalog {
         config_patcher.bind_capability_settings_catalog(catalog);
     }
@@ -1927,10 +1930,11 @@ async fn start_server_body(
             Arc::new(alephcore::agents::AgentRegistry::with_builtins());
         let cfg_snapshot = app_config.read().await.clone();
         let stop_hook_configs = cfg_snapshot.stop_hooks.clone();
-        let primary_provider_key = cfg_snapshot
-            .general
-            .default_provider
-            .clone()
+        let primary_provider_key = agent_result
+            .multi_registry
+            .as_ref()
+            .and_then(|registry| registry.default_name())
+            .or_else(|| cfg_snapshot.general.default_provider.clone())
             .unwrap_or_default();
         // Gateway always supplies a per-request `ScopedToolService` via
         // `FlowRequest::tool_service`, so the runner's fallback is never
@@ -2328,12 +2332,7 @@ async fn start_server_body(
         args.daemon,
     );
 
-    // Codex/ChatGPT OAuth token self-heal. The access token expires after ~1h;
-    // without this a long task that crosses that boundary dies on a stale-token
-    // 401. Proactive: a background loop refreshes before expiry and hot-swaps
-    // the live provider. Reactive: the global is read by the dispatch retry path
-    // to refresh-and-retry on a `token_expired` error. Only when the chatgpt
-    // provider is configured and the live registry exists.
+    // Proactive renewal and OAuth status polls share one host-owned refresher.
     if let Some(registry) = agent_result.multi_registry.clone() {
         let has_chatgpt = app_config_for_oauth
             .read()
@@ -2358,7 +2357,7 @@ async fn start_server_body(
             // install sites by the path written here — an unqualified call
             // makes those two indistinguishable to it.
             alephcore::gateway::codex_token_refresher::set_global(refresher.clone());
-            refresher.spawn_background();
+            startup_resources.install_codex_worker(refresher.spawn_background());
             if !args.daemon {
                 println!("OAuth: Codex token auto-refresh enabled");
             }

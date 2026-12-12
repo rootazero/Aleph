@@ -93,7 +93,10 @@ mod admission_tests {
         ));
         registry.register("chatgpt".into(), old.clone());
         registry.register("beta".into(), target.clone());
-        let mount = CredentialMount::new(registry.provider_by_name("chatgpt").unwrap());
+        let mount = Arc::new(CredentialMount::new(
+            registry.provider_by_name("chatgpt").unwrap(),
+        ));
+        registry.attach_credential_mount("chatgpt", &mount);
         let chain = FailoverProvider::new(
             registry.clone(),
             vec![FailoverNode {
@@ -119,7 +122,6 @@ mod admission_tests {
                     recording("chatgpt"),
                     false,
                     Some(revision),
-                    Some(&mount),
                 )
                 .unwrap();
             assert!(Arc::ptr_eq(&mount.current(), &renewed));
@@ -129,7 +131,6 @@ mod admission_tests {
                     recording("chatgpt"),
                     false,
                     Some(revision),
-                    Some(&mount)
                 )
                 .is_err());
             assert!(Arc::ptr_eq(&mount.current(), &renewed));
