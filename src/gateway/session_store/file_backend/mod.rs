@@ -702,6 +702,10 @@ fn new_session_meta(
 
 #[async_trait]
 impl SessionStore for FileSessionStore {
+    fn supports_shell_session_guard(&self) -> bool {
+        true
+    }
+
     async fn prepare_shell_session(
         &self,
         key: &SessionKey,
