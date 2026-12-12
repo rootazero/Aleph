@@ -883,6 +883,41 @@ impl OsSandboxDriverTrait for SandboxProvider {
         self.ensure_ready().await.map(Some)
     }
 
+    fn can_run_git(&self) -> bool {
+        // Do not publish a launch mode without a working native isolation path.
+        if !cfg!(any(target_os = "macos", target_os = "linux")) || !self.is_supported() {
+            return false;
+        }
+        #[cfg(target_os = "linux")]
+        {
+            use aleph_sandbox_provider_ipc::linux_preflight::{
+                check_immutable_system_executable, BWRAP,
+            };
+            if !self.config.linux.no_new_privs
+                || !self.config.linux.include_platform_defaults
+                || !self.config.deny_read_globs.is_empty()
+                || check_immutable_system_executable(BWRAP).is_err()
+                || check_immutable_system_executable("/usr/bin/git").is_err()
+            {
+                return false;
+            }
+        }
+        let revision = {
+            let owner = self.owner.state();
+            if self.admitted(&owner).is_err() {
+                return false;
+            }
+            owner.selected_revision.clone()
+        };
+        std::env::current_exe().is_ok_and(|server| {
+            crate::gateway::pty::provider_install::resolve_sandbox_provider(
+                &server,
+                revision.as_deref(),
+            )
+            .is_ok()
+        })
+    }
+
     fn prepare_git(
         self: Arc<Self>,
         policy: ExecutionPolicy,

@@ -326,6 +326,10 @@ impl Sandbox for WorkspaceSandbox {
         .await
     }
 
+    fn can_run_git(&self) -> bool {
+        self.os_driver.can_run_git()
+    }
+
     async fn prepare_git(
         &self,
         workspace: &super::ShellWorkspace,

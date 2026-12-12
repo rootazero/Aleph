@@ -123,6 +123,10 @@ pub trait Sandbox: Send + Sync + 'static {
     }
 
     /// Check managed execution support before requesting any approval.
+    fn can_run_git(&self) -> bool {
+        false
+    }
+
     async fn prepare_git(
         &self,
         _workspace: &ShellWorkspace,
