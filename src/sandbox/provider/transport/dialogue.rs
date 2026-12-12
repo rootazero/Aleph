@@ -249,6 +249,10 @@ impl GitJob {
         }
     }
 
+    pub(crate) fn retirement(&self) -> CancellationToken {
+        self.job.connection.closed.clone()
+    }
+
     pub(crate) async fn stop(&mut self) -> bool {
         if self.job.finished {
             return true;
@@ -277,7 +281,22 @@ impl GitJob {
                 }
             }
         };
-        matches!(time::timeout(STOP_WAIT, drain).await, Ok(Some(true)))
+        if matches!(time::timeout(STOP_WAIT, drain).await, Ok(Some(true))) {
+            return true;
+        }
+        // A terminal receipt may already be queued when the control writer
+        // disappears. Only a validated terminal or matching Stopped counts.
+        while let Ok(frame) = self.job.events.try_recv() {
+            if matches!(frame.event, SandboxEvent::Finished { .. }) {
+                self.job.finish();
+                return true;
+            }
+        }
+        if self.job.connection.cleanup_confirmed.is_cancelled() {
+            self.job.finish();
+            return true;
+        }
+        false
     }
 
     pub(crate) async fn ready(&mut self) -> Result<(), Denied> {
@@ -344,6 +363,37 @@ impl GitJob {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[tokio::test]
+    async fn bash_interaction_retirement_requires_terminal_or_scope_evidence() {
+        use aleph_sandbox_provider_ipc::{workspace_fd::git_pipe, Completion};
+        for (stopped, terminal) in [(false, false), (false, true), (true, false)] {
+            let (job, requests) = connected_test_job().await;
+            let connection = job.connection.clone();
+            if terminal {
+                connection
+                    .receive_test_event(SandboxEvent::Finished {
+                        id: job.id,
+                        completion: Completion::default(),
+                    })
+                    .unwrap();
+            }
+            if stopped {
+                connection.cleanup_confirmed.cancel();
+            }
+            connection.retire();
+            drop(requests);
+            let (_reader, writer) = git_pipe().unwrap();
+            let mut git = GitJob {
+                job,
+                input: AtomicPipe::new(writer).unwrap(),
+                provider: SandboxProvider::new(crate::sandbox::SandboxConfig::default()),
+            };
+            assert!(git.retirement().is_cancelled());
+            assert_eq!(git.stop().await, stopped || terminal);
+        }
+    }
+
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[tokio::test]
     async fn bash_interaction_launcher_ready_is_not_a_git_reply() {

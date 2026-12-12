@@ -125,6 +125,7 @@ impl Dialogue {
                 return Err(error);
             }
         };
+        let retired = job.retirement();
         let dialogue = Arc::new(Self {
             started,
             authorization: auth,
@@ -142,6 +143,7 @@ impl Dialogue {
             tokio::select! {
                 _ = supervisor.control.cancelled() => (),
                 _ = disconnected.cancelled() => supervisor.control.request_cancel(),
+                _ = retired.cancelled() => supervisor.control.request_cancel(),
                 _ = tokio::time::sleep_until(deadline.into()) => supervisor.control.request_cancel(),
             }
             let mut state = supervisor.state.lock().await;
