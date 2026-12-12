@@ -92,15 +92,28 @@ async fn describe_mounted(
                 });
             }
         }
-        descriptions.extend(
-            facade
-                .describe_owned_group(crate::search::SEARCH_PROVIDER_NAMESPACE, &scope)
-                .into_iter()
-                .map(|descriptor| CapabilityDescription {
-                    descriptor: wire_descriptor(&descriptor),
+        let search_providers = crate::search::try_global_search_handle()
+            .and_then(|handle| handle.describe_providers(&facade, &scope));
+        if let Some(providers) = search_providers {
+            descriptions.extend(providers.into_iter().map(|(descriptor, status)| {
+                let mut descriptor = wire_descriptor(&descriptor);
+                descriptor["provider_status"] = status;
+                CapabilityDescription {
+                    descriptor,
                     schema: crate::search::search_provider_schema().clone(),
-                }),
-        );
+                }
+            }));
+        } else {
+            descriptions.extend(
+                facade
+                    .describe_owned_group(crate::search::SEARCH_PROVIDER_NAMESPACE, &scope)
+                    .into_iter()
+                    .map(|descriptor| CapabilityDescription {
+                        descriptor: wire_descriptor(&descriptor),
+                        schema: crate::search::search_provider_schema().clone(),
+                    }),
+            );
+        }
         let channel_instances = host.describe_channel_instances(&scope).await;
         descriptions.extend(channel_instances.into_iter().map(|(descriptor, instance)| {
             let mut descriptor = wire_descriptor(&descriptor);

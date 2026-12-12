@@ -105,6 +105,12 @@ genuine one, in the same run, indistinguishable by eye. The structural
 assertions now parse (`payload()`); the phases that assert on prose still use
 substrings, where the encoding does not matter.
 
+## 合并对照 / Merge comparison
+
+Run `bash qa/web_search/bench_merge.sh BASE_REVISION` with the Rust dependencies cached locally. The release probes compare the selected Git revision with the working tree. After timing, the script checks canonical keys, complete ordered results, source indices and duplicate counts across 8,320 deterministic inputs. The intentional change for non-default ports has its own unit test.
+
+本机已缓存 Rust 依赖时，用 `bash qa/web_search/bench_merge.sh BASE_REVISION` 对比指定 Git 版本与工作区的 release 实现。计时后脚本会对照 8,320 组确定性输入的规范化键、完整结果顺序、来源索引和重复数。非默认端口的预期行为变化由单元测试单独覆盖。
+
 ## Running
 
 ```
@@ -114,11 +120,24 @@ substrings, where the encoding does not matter.
 ./qa/web_search/run.sh empty
 ./qa/web_search/run.sh fanout
 ./qa/web_search/run.sh demote
+./qa/web_search/run.sh catalogue
 
 KEEP=1 ./qa/web_search/run.sh reach    # keep the scratch dir
 SKIP_BUILD=1 ./qa/web_search/run.sh …  # reuse the binary already built
 ```
 
+`catalogue` verifies exact-match discovery, two disabled Webhook instances, the aggregate Channel service, and hot addition and deletion of a second SearXNG provider via the settings RPC. / `catalogue` 通过真实 Gateway 验证精确分组、两个禁用的 Webhook 实例、聚合频道服务，以及用设置 RPC 热增删同类型搜索供应商。
+
 Ports default to 18821 (gateway), 18822 (mock provider), 18823/18824 (mock
 SearXNG); override with `GATEWAY_PORT` / `MOCK_PORT` / `SEARX_A_PORT` /
 `SEARX_B_PORT`.
+
+The SearXNG fixtures bind to the local RFC 1918 IPv4 address selected from
+routing. Set `QA_SEARX_HOST` to an address on the test machine to select a
+different interface. The Gateway and mock model continue to use loopback.
+Search request validation rejects loopback upstreams even when private
+networks are enabled.
+
+SearXNG 夹具绑定路由选定的本机 RFC 1918 IPv4 地址。可设置 `QA_SEARX_HOST`
+选择测试机上的其他接口。Gateway 和模拟模型仍使用回环地址。即使搜索配置允许
+私网，实际搜索请求也会拒绝使用回环上游。
