@@ -189,6 +189,24 @@ impl ShellAuthority {
         &self.route.sandbox
     }
 
+    pub(super) async fn prepare_start<'a>(
+        &'a self,
+        service: &crate::tools::ScopedToolService,
+        launch: &crate::sandbox::provider::GitLaunch,
+        approval: &crate::approval::operator_requester::OperatorApprovalRequester,
+        cancellation: &'a tokio_util::sync::CancellationToken,
+    ) -> Result<Attempt<'a>, ShellEffectDenied> {
+        self.prepare_effect(
+            service,
+            "Start a read-only Git object type query".to_owned(),
+            false,
+            approval,
+            cancellation,
+            || launch.approval_guard().ok(),
+        )
+        .await
+    }
+
     pub(crate) async fn prepare<'a>(
         &'a self,
         service: &crate::tools::ScopedToolService,
@@ -199,15 +217,21 @@ impl ShellAuthority {
         use crate::builtin_tools::bash_interaction::Interaction;
 
         let (summary, require_once) = match action {
-            Interaction::Start => ("Start a read-only Git object type query".to_owned(), false),
             Interaction::Answer { id, .. } => {
                 (format!("Query one object type in Git job {id}"), false)
             }
             Interaction::Close { id } => (format!("Close input to Git job {id}"), true),
             _ => return Err(ShellEffectDenied::UnverifiedPolicy),
         };
-        self.prepare_effect(service, summary, require_once, approval, cancellation)
-            .await
+        self.prepare_effect(
+            service,
+            summary,
+            require_once,
+            approval,
+            cancellation,
+            || Some(()),
+        )
+        .await
     }
 
     pub(super) async fn authorize_native(
@@ -221,7 +245,7 @@ impl ShellAuthority {
         let summary = target
             .approval_summary()
             .ok_or(ShellEffectDenied::UnverifiedPolicy)?;
-        self.prepare_effect(service, summary, true, approval, cancellation)
+        self.prepare_effect(service, summary, true, approval, cancellation, || Some(()))
             .await?
             .native(host, target)
             .await
@@ -257,13 +281,14 @@ impl ShellAuthority {
         }
     }
 
-    async fn prepare_effect<'a>(
+    async fn prepare_effect<'a, G>(
         &'a self,
         service: &crate::tools::ScopedToolService,
         summary: String,
         require_once: bool,
         approval: &crate::approval::operator_requester::OperatorApprovalRequester,
         cancellation: &'a tokio_util::sync::CancellationToken,
+        enter: impl FnOnce() -> Option<G>,
     ) -> Result<Attempt<'a>, ShellEffectDenied> {
         use crate::sandbox::exec_approval::{
             gate::record_gate_decision, ApprovalAction, ApprovalOutcome,
@@ -279,7 +304,7 @@ impl ShellAuthority {
                     + crate::approval::operator_requester::OperatorApprovalRequester::ONCE_WINDOW,
             );
             let decision = approval
-                .request_operator_once(&card, cancellation, deadline.into())
+                .request_operator_once_guarded(&card, cancellation, deadline.into(), enter)
                 .await;
             if decision.outcome != ApprovalOutcome::Approved {
                 return Err(ShellEffectDenied::ApprovalRequired);
