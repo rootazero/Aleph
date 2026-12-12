@@ -12,7 +12,7 @@ use crate::acp::manager::SessionKey;
 use crate::capability::descriptor::CapabilityId;
 use crate::sync_primitives::{Mutex, PoisonError};
 use std::cmp::Ordering;
-use std::collections::{HashMap, HashSet};
+use std::collections::{hash_map::Entry, HashMap, HashSet};
 use tokio::sync::broadcast;
 
 /// Per-binding owner generation.
@@ -644,20 +644,33 @@ impl OwnershipTree {
         {
             return Err(SourceBindingError::Conflict(token.capability.clone()));
         }
-        let retiring: HashSet<_> = previous
-            .filter(|token| Self::source_binding(&inner, token).is_some())
-            .map(|token| Self::key(&token.capability, &token.visibility))
-            .collect();
-        let mut pending = HashMap::new();
+        let mut retiring = HashSet::with_capacity(previous.size_hint().0);
+        for token in previous {
+            let key = Self::key(&token.capability, &token.visibility);
+            if Self::matching_binding(&inner, &key, token.binding_nonce).is_some() {
+                retiring.insert(key);
+            }
+        }
+        let withdrew = !retiring.is_empty();
+        let registrations = registrations.into_iter();
+        let mut pending = HashMap::with_capacity(registrations.size_hint().0);
         for (capability, owner, lifetime, visibility) in registrations {
             Self::guard(&inner, &capability, lifetime)
                 .map_err(|error| SourceBindingError::Rejected(capability.clone(), error))?;
-            let key = Self::key(&capability, &visibility);
-            if inner.bindings.contains_key(&key) && !retiring.contains(&key) {
-                return Err(SourceBindingError::Conflict(capability));
+            let key = BindingKey {
+                capability,
+                visibility,
+            };
+            if !retiring.remove(&key) && inner.bindings.contains_key(&key) {
+                return Err(SourceBindingError::Conflict(key.capability));
             }
-            if pending.insert(key, (owner, lifetime)).is_some() {
-                return Err(SourceBindingError::Conflict(capability));
+            match pending.entry(key) {
+                Entry::Vacant(slot) => {
+                    slot.insert((owner, lifetime));
+                }
+                Entry::Occupied(slot) => {
+                    return Err(SourceBindingError::Conflict(slot.key().capability.clone()))
+                }
             }
         }
         if !pending.is_empty() {
@@ -671,7 +684,6 @@ impl OwnershipTree {
                 .ok_or(SourceBindingError::Exhausted)?;
             inner.generation_nonce = generation;
         }
-        let withdrew = !retiring.is_empty();
         for key in retiring {
             inner.bindings.remove(&key);
         }
@@ -771,10 +783,19 @@ impl OwnershipTree {
         inner: &'a OwnershipInner,
         token: &RegistrationToken,
     ) -> Option<&'a Binding> {
+        let key = Self::key(&token.capability, &token.visibility);
+        Self::matching_binding(inner, &key, token.binding_nonce)
+    }
+
+    fn matching_binding<'a>(
+        inner: &'a OwnershipInner,
+        key: &BindingKey,
+        nonce: u64,
+    ) -> Option<&'a Binding> {
         inner
             .bindings
-            .get(&Self::key(&token.capability, &token.visibility))
-            .filter(|binding| binding.binding_nonce == token.binding_nonce)
+            .get(key)
+            .filter(|binding| binding.binding_nonce == nonce)
     }
 
     /// Remove one binding only when the exact registration incarnation remains

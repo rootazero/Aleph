@@ -11,8 +11,8 @@
          }
 +        tree_pre.stop(19);
 +        let tree_commit = crate::trace::start();
-         let withdrew = !retiring.is_empty();
          for key in retiring {
+             inner.bindings.remove(&key);
 @@ -712,4 +715,5 @@
              );
          }
@@ -43,18 +43,20 @@
      }
 --- a/src/capability/provider_registry.rs
 +++ b/src/capability/provider_registry.rs
-@@ -233,5 +233,11 @@
+@@ -233,7 +233,13 @@
          publish: impl FnOnce(&[RegistrationToken]),
      ) -> Result<Vec<RegistrationToken>, String> {
 +        let prep = crate::trace::start();
+         let mut retiring = HashMap::with_capacity(previous.len());
+         let mut pending = HashMap::with_capacity(registrations.len());
 +        prep.stop(13);
 +        let lock = crate::trace::start();
          let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
 +        lock.stop(14);
 +        let held = crate::trace::start();
 +        let pre = crate::trace::start();
-         let retiring: HashMap<_, _> = previous
-             .iter()
+         for token in previous {
+             if state
 @@ -275,4 +281,6 @@
              return Err("Resource revision exhausted".into());
          }
@@ -154,7 +156,7 @@
              .into_iter()
              .map(|row| {
 +                let wire = crate::trace::start();
-                 let mut descriptor = wire_descriptor(&row.descriptor);
+                 let mut descriptor = wire_descriptor(row.descriptor);
                  if let Some(instance) = row.status {
 @@ -102,11 +103,17 @@
                      });
