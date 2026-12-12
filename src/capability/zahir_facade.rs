@@ -2027,16 +2027,11 @@ impl ZahirFacade {
         {
             return Vec::new();
         }
-        let mut descriptors: Vec<_> = self
-            .provider_adapter
-            .entries()
-            .into_iter()
-            .filter(|entry| {
-                entry.descriptor.id.namespace == namespace
-                    && self.owned_resource_visible(entry, scope)
-            })
-            .map(|entry| entry.descriptor)
-            .collect();
+        let mut descriptors = self.provider_adapter.registry.map_entries(|entry| {
+            (entry.descriptor.id.namespace == namespace
+                && self.owned_resource_visible(entry, scope))
+            .then(|| entry.descriptor.clone())
+        });
         descriptors.sort_unstable_by(|a, b| a.id.name.cmp(&b.id.name));
         descriptors
     }
@@ -2140,21 +2135,17 @@ impl ZahirFacade {
     }
     fn resources_in_scope(&self, scope: &Scope) -> Vec<CapabilityDescriptor> {
         let sandbox = crate::sandbox::provider::capability_id();
-        let mut capabilities: Vec<_> = self
-            .provider_adapter
-            .entries()
-            .into_iter()
-            .filter(|entry| {
-                if entry.resource_binding.is_some() {
-                    return !self.adapter.registry.is_closed()
-                        && self.owned_resource_visible(entry, scope);
-                }
+        let open = !self.adapter.registry.is_closed();
+        let mut capabilities = self.provider_adapter.registry.map_entries(|entry| {
+            let visible = if entry.resource_binding.is_some() {
+                open && self.owned_resource_visible(entry, scope)
+            } else {
                 ToolBackendAdapter::descriptor_in_scope(&entry.descriptor, scope)
                     && (entry.descriptor.id != sandbox
                         || self.tree.generation(&sandbox, &scope.visibility).is_some())
-            })
-            .map(|entry| entry.descriptor)
-            .collect();
+            };
+            visible.then(|| entry.descriptor.clone())
+        });
         capabilities.extend(self.provider_adapter.describe_skills(scope, &self.tree));
         if self
             .provider_adapter

@@ -134,7 +134,7 @@ pub(in crate::commands::start) async fn register_agent_handlers(
     workspace_manager: Option<Arc<alephcore::gateway::AgentEnvStore>>,
     agent_manager: Arc<alephcore::AgentManager>,
     acp_manager: Option<Arc<alephcore::acp::manager::AcpAdapterManager>>,
-    acp_facade: std::sync::Weak<alephcore::capability::zahir_facade::ZahirFacade>,
+    capability_facade: std::sync::Weak<alephcore::capability::zahir_facade::ZahirFacade>,
     // A2A outbound tool handle — filled by A2A subsystem init *after* the
     // builtin tool registry is built (see commands/start/mod.rs). `None` when
     // A2A is disabled, in which case the a2a_* tools are not registered.
@@ -414,9 +414,11 @@ pub(in crate::commands::start) async fn register_agent_handlers(
         // `Arc` travels with it because a patched `Config` provably carries no
         // API keys (`SearchBackendConfig::api_key` is `skip_serializing`) and
         // the live rebuild must re-resolve them — see `search::handle`'s doc.
-        let search_facade = alephcore::capability::projection_host::projection_host()
-            .expect("capability projection is mounted before agent initialization")
-            .facade();
+        let search_facade = capability_facade.upgrade().ok_or_else(|| {
+            alephcore::AlephError::other(
+                "capability projection is unavailable during agent initialization",
+            )
+        })?;
         let search_handle = Arc::new(
             alephcore::search::SearchHandle::new_projected(
                 search_registry.unwrap_or_else(|| {
@@ -536,7 +538,7 @@ pub(in crate::commands::start) async fn register_agent_handlers(
             agent_manager: Some(agent_manager.clone()),
             extension_manager: extension_manager.clone(),
             acp_manager: acp_manager.clone(),
-            acp_facade: Some(acp_facade.clone()),
+            acp_facade: Some(capability_facade.clone()),
             a2a_tool_handle: a2a_tool_handle.clone(),
             cron_service: cron_service.clone(),
             heartbeat_service: heartbeat_service.clone(),
@@ -1685,7 +1687,7 @@ pub(in crate::commands::start) async fn register_agent_handlers(
             daemon,
             tool_catalog.clone(),
             canonical_tools,
-            acp_facade.upgrade(),
+            capability_facade.upgrade(),
             capability_policy,
             event_bus.clone(),
             agent_reg.clone(),
