@@ -507,6 +507,13 @@ jobs:
           fi
           cp scripts/install.sh scripts/install.ps1 artifacts/
 
+      - name: Verify signed NSH archives with the desktop public key
+        shell: bash
+        run: |
+          if test -f artifacts/aleph-update.json || test -f artifacts/latest.json.sig; then
+            python3 scripts/verify_nsh_release.py artifacts
+          fi
+
       - uses: actions/upload-artifact@v7
         with:
           name: desktop-archives-${{ github.sha }}
