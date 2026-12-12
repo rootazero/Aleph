@@ -62,7 +62,7 @@ async fn mixed_catalog_matches_the_rpc_contract() {
     for (row, registration) in rows.into_iter().zip(expected) {
         let source = &registration.registration().descriptor;
         let schema = registration.contract.schema;
-        let mut descriptor = wire_descriptor(source);
+        let mut descriptor = wire_descriptor(source.clone());
         descriptor["revision"] = row.descriptor["revision"].clone();
         assert!(descriptor["revision"].as_u64().unwrap() > 0);
         if source.id == channel::instance_id(&id) {

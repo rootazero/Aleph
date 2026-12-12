@@ -21,6 +21,14 @@ fn static_resource(id: CapabilityId) -> OwnedResource {
 }
 
 #[test]
+fn fingerprint_matches_lowercase_hex_for_every_byte() {
+    for start in (0..256).step_by(32) {
+        let bytes = std::array::from_fn(|i| (start + i) as u8);
+        assert_eq!(fingerprint_hex(&bytes), hex::encode(bytes));
+    }
+}
+
+#[test]
 fn wire_fields_preserve_protocol_bytes() {
     use crate::capability::{
         descriptor::{CapabilityFacets, CapabilityKind, CapabilityRevision},
@@ -48,7 +56,7 @@ fn wire_fields_preserve_protocol_bytes() {
         "facets": {"callable": true, "external_effect": false, "provider_lifecycle": true}
     });
     assert_eq!(
-        serde_json::to_vec(&wire_descriptor(&descriptor)).unwrap(),
+        serde_json::to_vec(&wire_descriptor(descriptor)).unwrap(),
         serde_json::to_vec(&expected).unwrap()
     );
 }
@@ -160,7 +168,7 @@ async fn declared_resource_round_trip() {
     assert_eq!(replaced["cursor"], data["cursor"]);
     assert_eq!(
         replaced["capabilities"][0]["descriptor"],
-        wire_descriptor(&current.descriptor)
+        wire_descriptor(current.descriptor.clone())
     );
     assert_ne!(replaced["capabilities"], data["capabilities"]);
     facade
