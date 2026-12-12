@@ -112,9 +112,7 @@ struct BoundChannelRegistration {
 /// registry publication cut for diagnostics and future descriptor projection;
 /// an unrelated channel publication must not invalidate this capture.
 ///
-/// This contract is intentionally crate-private and not mounted into a
-/// capability route until the provider binding gate closes.
-#[allow(dead_code)]
+/// Bound captures can only be used through the lifecycle and effect admission gates.
 #[derive(Clone)]
 pub(crate) struct ChannelCapture {
     channel_id: ChannelId,
@@ -122,6 +120,7 @@ pub(crate) struct ChannelCapture {
     entry: Arc<ChannelRegistrationEntry>,
     source_revision: u64,
     handle: ChannelHandle,
+    bound: Option<Box<BoundChannelCapture>>,
 }
 
 #[allow(dead_code)]
@@ -672,15 +671,52 @@ impl ChannelRegistry {
         channel: Box<dyn Channel>,
         boot_intent: DesiredChannelState,
     ) -> ChannelId {
+        let channel_id = channel.id().clone();
         let _source_publication = self.source_publication_sync.lock().await;
+        let _ = self.publish_legacy(channel, boot_intent).await;
+        channel_id
+    }
+
+    /// Keep the source publication guard from incumbent validation to installation.
+    pub(crate) async fn restart_configured_channel(
+        self: &Arc<Self>,
+        expected: &ChannelCapture,
+        replacement: Option<Box<dyn Channel>>,
+    ) -> ChannelResult<()> {
+        let Some(channel) = replacement else {
+            return self.start_captured(expected).await;
+        };
+        if channel.id() != &expected.channel_id {
+            return Err(ChannelError::ConfigError(
+                "Channel factory changed instance ID".into(),
+            ));
+        }
+        let published = {
+            let _publication = self.source_publication_sync.lock().await;
+            self.validate_channel_capture(expected)
+                .await
+                .ok_or_else(Self::stale_capture)?;
+            self.publish_legacy(channel, DesiredChannelState::Enabled)
+                .await?
+        };
+        self.start_captured(&published).await
+    }
+
+    async fn publish_legacy(
+        &self,
+        channel: Box<dyn Channel>,
+        boot_intent: DesiredChannelState,
+    ) -> ChannelResult<ChannelCapture> {
         let channel_id = channel.id().clone();
         if self.next_bound_revision().is_err() {
             warn!(channel = %channel_id, "legacy registration refused; source revision exhausted");
-            return channel_id;
+            return Err(ChannelError::Internal(
+                "Channel source revision exhausted".into(),
+            ));
         }
         if let Err(error) = self.reject_bound_legacy_access(&channel_id).await {
             warn!(channel = %channel_id, %error, "legacy registration refused; bound incumbent retained");
-            return channel_id;
+            return Err(error);
         }
 
         // Observe the replacement policy before touching the outgoing channel
@@ -699,7 +735,7 @@ impl ChannelRegistry {
                 %error,
                 "channel replacement refused before channel teardown"
             );
-            return channel_id;
+            return Err(error);
         }
 
         if let Err(error) = self.stop_outgoing_channel(&channel_id).await {
@@ -710,7 +746,7 @@ impl ChannelRegistry {
                 %error,
                 "channel replacement refused; incumbent retained"
             );
-            return channel_id;
+            return Err(error);
         }
 
         // A replacement instance has not started, so it owns no handler. Drop
@@ -724,22 +760,22 @@ impl ChannelRegistry {
         // a retained mount is refused once this id denotes a different publication.
         let Ok(publication_revision) = self.try_advance_source_revision() else {
             warn!(channel = %channel_id, "legacy registration refused; source revision exhausted");
-            return channel_id;
+            return Err(ChannelError::Internal(
+                "Channel source revision exhausted".into(),
+            ));
         };
-        self.publish_channel_instance(
-            &mut channels,
-            &channel_id,
-            Arc::new(ChannelRegistrationEntry {
-                instance_runtime: ChannelInstanceRuntime::new(channel.as_ref()),
-                channel: Arc::new(RwLock::new(channel)),
-                registration: ChannelRegistration::Legacy {
-                    publication_revision,
-                },
-                runtime: Mutex::new(binding::EntryRuntime::default()),
-                drained: tokio::sync::Notify::new(),
-                forwarder_task: Mutex::new(None),
-            }),
-        );
+        let entry = Arc::new(ChannelRegistrationEntry {
+            instance_runtime: ChannelInstanceRuntime::new(channel.as_ref()),
+            channel: Arc::new(RwLock::new(channel)),
+            registration: ChannelRegistration::Legacy {
+                publication_revision,
+            },
+            runtime: Mutex::new(binding::EntryRuntime::default()),
+            drained: tokio::sync::Notify::new(),
+            forwarder_task: Mutex::new(None),
+        });
+        self.publish_channel_instance(&mut channels, &channel_id, entry.clone());
+        let capture = self.capture_entry(&channel_id, &entry);
 
         // This unconditional write is intentional: replacement gets the new
         // registration's boot intent rather than inheriting the old instance's.
@@ -748,7 +784,7 @@ impl ChannelRegistry {
         drop(desired);
         drop(channels);
         info!("Registered channel: {}", channel_id);
-        channel_id
+        Ok(capture)
     }
 
     /// Publish and start a config-only declaration without replacing an incumbent.
@@ -908,13 +944,26 @@ impl ChannelRegistry {
     /// revalidate it through [`Self::validate_channel_capture`].
     #[allow(dead_code)]
     pub(crate) async fn capture_channel(&self, channel_id: &ChannelId) -> Option<ChannelCapture> {
+        self.capture_registration(channel_id)
+            .await
+            .filter(|capture| capture.bound.is_none())
+    }
+
+    pub(crate) async fn capture_registration(
+        &self,
+        channel_id: &ChannelId,
+    ) -> Option<ChannelCapture> {
         let _lifecycle = self.lifecycle_sync.lock().await;
         let channels = self.channels.read().await;
-        let entry = channels.get(channel_id)?;
-        if !matches!(entry.registration, ChannelRegistration::Legacy { .. }) {
-            return None;
-        }
-        Some(ChannelCapture {
+        Some(self.capture_entry(channel_id, channels.get(channel_id)?))
+    }
+
+    fn capture_entry(
+        &self,
+        channel_id: &ChannelId,
+        entry: &Arc<ChannelRegistrationEntry>,
+    ) -> ChannelCapture {
+        ChannelCapture {
             channel_id: channel_id.clone(),
             source: self.source.clone(),
             entry: entry.clone(),
@@ -922,7 +971,25 @@ impl ChannelRegistry {
                 .source_revision
                 .load(std::sync::atomic::Ordering::Relaxed),
             handle: entry.channel.clone(),
-        })
+            bound: self.bound_capture_for(entry).ok().map(Box::new),
+        }
+    }
+
+    fn stale_capture() -> ChannelError {
+        ChannelError::Busy("Channel registration changed".into())
+    }
+
+    async fn registered_channel(&self, id: &ChannelId) -> ChannelResult<ChannelCapture> {
+        let capture = self
+            .capture_registration(id)
+            .await
+            .ok_or_else(|| ChannelError::NotConnected(format!("Channel not found: {id}")))?;
+        #[cfg(test)]
+        if let Ok(barrier) = CHANNEL_CAPTURE_PAUSE.try_with(Arc::clone) {
+            barrier.wait().await;
+            barrier.wait().await;
+        }
+        Ok(capture)
     }
 
     /// Revalidate a source-owned capture at the use boundary.
@@ -930,7 +997,6 @@ impl ChannelRegistry {
     /// An unrelated publication may advance the source revision without
     /// invalidating this entry. Replacement or unregister always changes the
     /// registered `Arc` identity, so stale work fails closed here.
-    #[allow(dead_code)]
     pub(crate) async fn validate_channel_capture(
         &self,
         capture: &ChannelCapture,
@@ -1169,7 +1235,7 @@ impl ChannelRegistry {
                     .await
                     .map(|_| ())
             } else {
-                self.reconcile_enabled_feishu(&id, false).await
+                self.reconcile_enabled_feishu(&id, false, None).await
             };
             if let Err(error) = result {
                 failures.push((id, error.to_string()));
@@ -1388,12 +1454,19 @@ impl ChannelRegistry {
         })
     }
 
-    pub(crate) async fn start_configured_feishu(
+    #[cfg(test)]
+    async fn start_configured_feishu(self: &Arc<Self>, id: &ChannelId) -> ChannelResult<()> {
+        self.start_captured_feishu(id, self.capture_registration(id).await.as_ref())
+            .await
+    }
+
+    pub(crate) async fn start_captured_feishu(
         self: &Arc<Self>,
         id: &ChannelId,
+        expected: Option<&ChannelCapture>,
     ) -> ChannelResult<()> {
         let _reconcile = self.feishu_reconcile.lock().await;
-        self.reconcile_enabled_feishu(id, true).await
+        self.reconcile_enabled_feishu(id, true, expected).await
     }
 
     fn ensure_feishu_unpublished_reaped(&self, id: &ChannelId) -> ChannelResult<()> {
@@ -1427,6 +1500,7 @@ impl ChannelRegistry {
         self: &Arc<Self>,
         id: &ChannelId,
         explicit: bool,
+        expected: Option<&ChannelCapture>,
     ) -> ChannelResult<()> {
         use super::interfaces::feishu::bound::FeishuBoundChannel;
         self.wait_for_bound_driver(id).await;
@@ -1438,8 +1512,17 @@ impl ChannelRegistry {
         let (declared, config, revision) =
             Self::resolve_saved_feishu(&*source.read().await, vault, id).ok_or_else(changed)?;
         let incumbent = self.channels.read().await.get(id).cloned();
+        if explicit
+            && !match (expected, incumbent.as_ref()) {
+                (None, None) => true,
+                (Some(capture), Some(entry)) => Arc::ptr_eq(&capture.entry, entry),
+                _ => false,
+            }
+        {
+            return Err(Self::stale_capture());
+        }
         let retirement_authority =
-            binding::FeishuRetirementAuthority::capture(&config, incumbent.as_ref());
+            binding::RetirementAuthority::capture(&config, incumbent.as_ref());
         let stop = || async {
             Self::observe_bound_lifecycle(
                 self.stop_bound_channel_at_intent(id, Some(revision), Some(retirement_authority))
@@ -1692,7 +1775,7 @@ impl ChannelRegistry {
         };
         let (_, fallback_config, _) = current().await?;
         let fallback_authority =
-            binding::FeishuRetirementAuthority::capture(&fallback_config, Some(&published));
+            binding::RetirementAuthority::capture(&fallback_config, Some(&published));
         if fallback_authority.provider != Some((ProviderState::Failed, generation)) {
             return Err(changed());
         }
@@ -1935,6 +2018,7 @@ impl ChannelRegistry {
             ));
         };
         let _activation = self.webhook_activation_sync.lock().await;
+        let captured = self.capture_registration(id).await;
         let declaration = {
             let config = app_config.read().await;
             config
@@ -1957,16 +2041,15 @@ impl ChannelRegistry {
             let activation_id = id.clone();
             let policy = Arc::clone(policy);
             return self
-                .apply_webhook_config(id, runtime, move || {
+                .apply_webhook_config(id, captured.as_ref(), runtime, move || {
                     policy.set_activation(activation_id.as_str(), config, pair_loop);
                 })
                 .await;
         }
-        let entry = self.channels.read().await.get(id).cloned();
-        if let Some(entry) = entry {
-            let is_webhook = entry.channel.read().await.channel_type() == "webhook";
+        if let Some(capture) = captured {
+            let is_webhook = capture.handle.read().await.channel_type() == "webhook";
             if is_webhook {
-                self.stop_channel(id).await?;
+                self.stop_captured(&capture).await?;
             }
         }
         Ok(())
@@ -1989,6 +2072,7 @@ impl ChannelRegistry {
     pub(crate) async fn start_configured_webhook(
         self: &Arc<Self>,
         id: &ChannelId,
+        expected: Option<ChannelCapture>,
         config: serde_json::Value,
         install_policy: impl FnOnce() + Send + 'static,
     ) -> ChannelResult<()> {
@@ -1996,7 +2080,7 @@ impl ChannelRegistry {
         let id = id.clone();
         tokio::spawn(async move {
             registry
-                .apply_webhook_config(&id, config, install_policy)
+                .apply_webhook_config(&id, expected.as_ref(), config, install_policy)
                 .await
         })
         .await
@@ -2006,6 +2090,7 @@ impl ChannelRegistry {
     async fn apply_webhook_config(
         self: &Arc<Self>,
         id: &ChannelId,
+        expected: Option<&ChannelCapture>,
         config: serde_json::Value,
         install_policy: impl FnOnce(),
     ) -> ChannelResult<()> {
@@ -2013,23 +2098,48 @@ impl ChannelRegistry {
         config.validate().map_err(ChannelError::ConfigError)?;
         let _route = self.webhook_mounts.reserve(&config.path, id).await?;
         let (channel, contract, ownership) = self.configured_webhook(id, config)?;
-        if self.contains(id).await {
-            self.replace_bound_channel(id, channel, contract, ownership, ChannelInitialState::Cold)
-                .await
-                .map_err(|error| ChannelError::Internal(error.to_string()))?;
+        let published = if let Some(capture) = expected {
+            self.replace_bound_channel_at_intent(
+                id,
+                channel,
+                contract,
+                ownership,
+                ChannelInitialState::Cold,
+                None,
+                Some(binding::RetirementAuthority::for_entry(Some(
+                    &capture.entry,
+                ))),
+            )
+            .await
         } else {
-            self.publish_bound_channel(
+            self.publish_bound_channel_at_intent(
                 channel,
                 contract,
                 ownership,
                 ChannelInitialState::Cold,
                 true,
+                None,
             )
             .await
-            .map_err(|error| ChannelError::Internal(error.to_string()))?;
         }
-        install_policy();
-        self.start_channel(id).await
+        .map_err(|error| ChannelError::Internal(error.to_string()))?;
+        {
+            let entries = self.channels.read().await;
+            if !entries
+                .get(id)
+                .is_some_and(|entry| Arc::ptr_eq(entry, &published))
+            {
+                return Err(Self::stale_capture());
+            }
+            install_policy();
+        }
+        self.require_channel_enabled(id).await?;
+        Self::observe_bound_lifecycle(
+            self.start_published_bound_channel(id, Some(&published))
+                .await
+                .map(|(result, _)| result),
+        )
+        .await
     }
 
     #[cfg(test)]
@@ -2147,7 +2257,13 @@ impl ChannelRegistry {
     ) -> Result<BoundChannelCapture, ChannelBindingError> {
         let _lifecycle = self.lifecycle_sync.lock().await;
         let channels = self.channels.read().await;
-        let entry = channels.get(id).ok_or(ChannelBindingError::NotFound)?;
+        self.bound_capture_for(channels.get(id).ok_or(ChannelBindingError::NotFound)?)
+    }
+
+    fn bound_capture_for(
+        &self,
+        entry: &Arc<ChannelRegistrationEntry>,
+    ) -> Result<BoundChannelCapture, ChannelBindingError> {
         let ChannelRegistration::Bound(bound) = &entry.registration else {
             return Err(ChannelBindingError::UnboundLegacy);
         };
@@ -2236,20 +2352,6 @@ impl ChannelRegistry {
                 "bound channel runtime is not implemented".into(),
             )),
         }
-    }
-
-    async fn legacy_entry(&self, id: &ChannelId) -> ChannelResult<Arc<ChannelRegistrationEntry>> {
-        let channels = self.channels.read().await;
-        let entry = channels
-            .get(id)
-            .cloned()
-            .ok_or_else(|| ChannelError::NotConnected(format!("Channel not found: {id}")))?;
-        if matches!(entry.registration, ChannelRegistration::Bound(_)) {
-            return Err(ChannelError::UnsupportedFeature(
-                "bound channel runtime is not implemented".into(),
-            ));
-        }
-        Ok(entry)
     }
 
     async fn begin_legacy_operation(
@@ -2456,21 +2558,24 @@ impl ChannelRegistry {
     }
 
     pub async fn start_channel(self: &Arc<Self>, channel_id: &ChannelId) -> ChannelResult<()> {
+        let capture = self.registered_channel(channel_id).await?;
+        self.start_captured(&capture).await
+    }
+
+    async fn start_captured(self: &Arc<Self>, capture: &ChannelCapture) -> ChannelResult<()> {
+        let channel_id = &capture.channel_id;
+        let entry = &capture.entry;
         self.require_channel_enabled(channel_id).await?;
-        if self
-            .channels
-            .read()
-            .await
-            .get(channel_id)
-            .is_some_and(|entry| matches!(entry.registration, ChannelRegistration::Bound(_)))
-        {
-            let result = self.start_bound_channel(channel_id).await;
+        if capture.bound.is_some() {
+            let result = self
+                .start_published_bound_channel(channel_id, Some(entry))
+                .await
+                .map(|(result, _)| result);
             return Self::observe_bound_lifecycle(result).await;
         }
-        let entry = self.legacy_entry(channel_id).await?;
-        let marker = self.begin_legacy_operation(channel_id, &entry).await?;
-        let result = self.start_channel_inner(channel_id, &entry).await;
-        self.finish_legacy_operation(&entry, &marker).await;
+        let marker = self.begin_legacy_operation(channel_id, entry).await?;
+        let result = self.start_channel_inner(channel_id, entry).await;
+        self.finish_legacy_operation(entry, &marker).await;
         result
     }
 
@@ -2552,34 +2657,22 @@ impl ChannelRegistry {
         let Some((config, _, _)) = &self.feishu_source else {
             return Vec::new();
         };
-        let running: Vec<_> = self
-            .desired_state
-            .read()
-            .await
-            .iter()
-            .filter(|(_, state)| **state == DesiredChannelState::Running)
-            .map(|(id, _)| id.clone())
-            .collect();
-        let mut disabled = {
+        let running = self.capture_desired(DesiredChannelState::Running).await;
+        let disabled = {
             let config = config.read().await;
             running
                 .into_iter()
-                .filter(|id| !config.channel_is_enabled(id.as_str()))
+                .filter(|capture| {
+                    capture.bound.is_none()
+                        && !config.channel_is_enabled(capture.channel_id.as_str())
+                })
                 .collect::<Vec<_>>()
         };
-        {
-            let entries = self.channels.read().await;
-            disabled.retain(|id| {
-                entries.get(id).is_some_and(|row| {
-                    matches!(row.registration, ChannelRegistration::Legacy { .. })
-                })
-            });
-        }
         let mut failures = Vec::new();
-        for id in disabled {
-            if !self.channel_is_enabled(&id).await {
-                if let Err(error) = self.stop_channel(&id).await {
-                    failures.push((id, error.to_string()));
+        for capture in disabled {
+            if !self.channel_is_enabled(&capture.channel_id).await {
+                if let Err(error) = self.stop_captured(&capture).await {
+                    failures.push((capture.channel_id, error.to_string()));
                 }
             }
         }
@@ -2588,20 +2681,23 @@ impl ChannelRegistry {
 
     /// Stop a channel
     pub async fn stop_channel(self: &Arc<Self>, channel_id: &ChannelId) -> ChannelResult<()> {
-        if self
-            .channels
-            .read()
-            .await
-            .get(channel_id)
-            .is_some_and(|entry| matches!(entry.registration, ChannelRegistration::Bound(_)))
-        {
-            let result = self.stop_bound_channel(channel_id).await;
+        let capture = self.registered_channel(channel_id).await?;
+        self.stop_captured(&capture).await
+    }
+
+    async fn stop_captured(self: &Arc<Self>, capture: &ChannelCapture) -> ChannelResult<()> {
+        let channel_id = &capture.channel_id;
+        let entry = &capture.entry;
+        if capture.bound.is_some() {
+            let expected = binding::RetirementAuthority::for_entry(Some(entry));
+            let result = self
+                .stop_bound_channel_at_intent(channel_id, None, Some(expected))
+                .await;
             return Self::observe_bound_lifecycle(result).await;
         }
-        let entry = self.legacy_entry(channel_id).await?;
-        let marker = self.begin_legacy_operation(channel_id, &entry).await?;
-        let result = self.stop_channel_inner(channel_id, &entry).await;
-        self.finish_legacy_operation(&entry, &marker).await;
+        let marker = self.begin_legacy_operation(channel_id, entry).await?;
+        let result = self.stop_channel_inner(channel_id, entry).await;
+        self.finish_legacy_operation(entry, &marker).await;
         result
     }
 
@@ -2664,36 +2760,43 @@ impl ChannelRegistry {
         self.stop_all().await
     }
 
+    async fn capture_desired(&self, state: DesiredChannelState) -> Vec<ChannelCapture> {
+        let channels = self.channels.read().await;
+        let desired = self.desired_state.read().await;
+        channels
+            .iter()
+            .filter(|(id, _)| desired.get(*id) == Some(&state))
+            .map(|(id, entry)| self.capture_entry(id, entry))
+            .collect()
+    }
+
     /// Start all configured-enabled channels.
     pub async fn start_all(self: &Arc<Self>) -> Vec<(ChannelId, ChannelResult<()>)> {
-        let desired = self.desired_state.read().await;
-        let mut channel_ids: Vec<ChannelId> = desired
-            .iter()
-            .filter_map(|(id, state)| {
-                (*state == DesiredChannelState::Enabled).then_some(id.clone())
-            })
-            .collect();
-        drop(desired);
-        channel_ids.sort_unstable_by(|left, right| left.as_str().cmp(right.as_str()));
-
-        let mut results = Vec::with_capacity(channel_ids.len());
-        for channel_id in channel_ids {
-            let result = self.start_channel(&channel_id).await;
-            results.push((channel_id, result));
+        let mut captures = self.capture_desired(DesiredChannelState::Enabled).await;
+        captures.sort_unstable_by(|left, right| {
+            left.channel_id.as_str().cmp(right.channel_id.as_str())
+        });
+        let mut results = Vec::with_capacity(captures.len());
+        for capture in captures {
+            let result = self.start_captured(&capture).await;
+            results.push((capture.channel_id, result));
         }
         results
     }
 
     /// Stop all registered channels
     pub async fn stop_all(self: &Arc<Self>) -> Vec<(ChannelId, ChannelResult<()>)> {
-        let channels = self.channels.read().await;
-        let channel_ids: Vec<ChannelId> = channels.keys().cloned().collect();
-        drop(channels);
-
-        let mut results = Vec::with_capacity(channel_ids.len());
-        for channel_id in channel_ids {
-            let result = self.stop_channel(&channel_id).await;
-            results.push((channel_id, result));
+        let captures: Vec<_> = self
+            .channels
+            .read()
+            .await
+            .iter()
+            .map(|(id, entry)| self.capture_entry(id, entry))
+            .collect();
+        let mut results = Vec::with_capacity(captures.len());
+        for capture in captures {
+            let result = self.stop_captured(&capture).await;
+            results.push((capture.channel_id, result));
         }
         results
     }
@@ -2871,9 +2974,41 @@ impl ChannelRegistry {
         message: OutboundMessage,
         derived_origin: bool,
     ) -> SendReport {
-        let bound = self.capture_bound_channel(channel_id).await.ok();
+        let capture = match self.registered_channel(channel_id).await {
+            Ok(capture) => capture,
+            Err(error) => {
+                return SendReport {
+                    queue: self.maybe_enqueue(channel_id, &message, &error, None).await,
+                    result: Err(error),
+                    policy: None,
+                }
+            }
+        };
+        self.send_captured(capture, message, derived_origin).await
+    }
+
+    async fn send_captured(
+        &self,
+        capture: ChannelCapture,
+        message: OutboundMessage,
+        derived_origin: bool,
+    ) -> SendReport {
+        let channel_id = &capture.channel_id;
+        if !self
+            .channels
+            .read()
+            .await
+            .get(channel_id)
+            .is_some_and(|current| Arc::ptr_eq(current, &capture.entry))
+        {
+            return SendReport {
+                result: Err(Self::stale_capture()),
+                queue: QueueDisposition::NotQueueable,
+                policy: None,
+            };
+        }
         if derived_origin {
-            if let Some(capture) = &bound {
+            if let Some(capture) = capture.bound.as_deref() {
                 let opted_in = matches!(&capture.entry.registration, ChannelRegistration::Bound(entry) if entry.contract.ingress.is_some());
                 if opted_in
                     || capture
@@ -2903,13 +3038,13 @@ impl ChannelRegistry {
             .await;
         }
 
-        if let Some(capture) = bound {
+        if let Some(bound) = capture.bound {
             return self
-                .send_bound_reported(channel_id, capture, message, BoundSendMode::Ordinary)
+                .send_bound_reported(channel_id, *bound, message, BoundSendMode::Ordinary)
                 .await;
         }
 
-        // `send_attempt` borrows the message (it clones once per transport
+        // `send_on` borrows the message (it clones once per transport
         // attempt internally), so the persist-on-failure path costs no extra
         // deep copy of the payload — which for a message carrying inline
         // attachment bytes is the difference between one and two copies of the
@@ -2919,7 +3054,9 @@ impl ChannelRegistry {
         } else {
             AttemptKind::Fresh
         };
-        let attempt = self.send_attempt(channel_id, &message, kind).await;
+        let attempt = self
+            .send_on(&capture.handle, channel_id, &message, kind)
+            .await;
         match attempt.result {
             Ok(sent) => SendReport {
                 result: Ok(sent),
@@ -3396,6 +3533,26 @@ impl ChannelRegistry {
             // Prepare the operation, policy, and any replay stamp under this
             // guard; its owned future performs the transport call after release.
             let channel = channel_arc.read().await;
+            // An observer, queue flush or retry delay may have outlived the registration.
+            // Never await the map while holding the adapter: list takes them in reverse.
+            let current = match self.channels.try_read() {
+                Ok(entries) => entries
+                    .get(channel_id)
+                    .is_some_and(|entry| Arc::ptr_eq(&entry.channel, channel_arc)),
+                Err(_) => {
+                    drop(channel);
+                    drop(self.channels.read().await);
+                    continue;
+                }
+            };
+            if !current {
+                return Attempt {
+                    result: Err(Self::stale_capture()),
+                    policy: None,
+                    replay_refused: true,
+                    unproved_destination: false,
+                };
+            }
             let policy = channel.outbound_delivery_policy();
             if matches!(kind, AttemptKind::DerivedOrigin)
                 && channel.info().channel_type.eq_ignore_ascii_case("feishu")
@@ -3839,18 +3996,13 @@ impl ChannelRegistry {
     ///
     /// Bound restart drains the current generation before starting another.
     pub async fn restart_channel(self: &Arc<Self>, channel_id: &ChannelId) -> ChannelResult<()> {
+        let capture = self.registered_channel(channel_id).await?;
         self.require_channel_enabled(channel_id).await?;
-        if self
-            .channels
-            .read()
-            .await
-            .get(channel_id)
-            .is_some_and(|entry| matches!(entry.registration, ChannelRegistration::Bound(_)))
-        {
-            self.stop_channel(channel_id).await?;
-            return self.start_channel(channel_id).await;
+        if capture.bound.is_some() {
+            self.stop_captured(&capture).await?;
+            return self.start_captured(&capture).await;
         }
-        let entry = self.legacy_entry(channel_id).await?;
+        let entry = capture.entry;
         let marker = self.begin_legacy_operation(channel_id, &entry).await?;
         let result = self.restart_channel_inner(channel_id, &entry).await;
         self.finish_legacy_operation(&entry, &marker).await;
@@ -4114,6 +4266,7 @@ pub struct ChannelHealthSummary {
 
 #[cfg(test)]
 tokio::task_local! {
+    static CHANNEL_CAPTURE_PAUSE: Arc<tokio::sync::Barrier>;
     static FEISHU_FALLBACK_FIXTURE: (std::path::PathBuf, std::net::SocketAddr, bool);
 }
 
@@ -5900,6 +6053,7 @@ mod tests {
         state: ChannelState,
         fail_times: Arc<AtomicU32>,
         attempts: Arc<AtomicU32>,
+        stops: Arc<AtomicU32>,
         terminal: bool,
         delivery_policy: OutboundDeliveryPolicy,
         retry_after_secs: u64,
@@ -5921,6 +6075,7 @@ mod tests {
                 state: ChannelState::new(8),
                 fail_times: Arc::new(AtomicU32::new(fail_times)),
                 attempts,
+                stops: Arc::new(AtomicU32::new(0)),
                 terminal,
                 delivery_policy: OutboundDeliveryPolicy::Automatic,
                 retry_after_secs: 0,
@@ -5944,6 +6099,7 @@ mod tests {
             self.check_start.as_ref().map_or(Ok(()), |check| check())
         }
         async fn stop(&mut self) -> ChannelResult<()> {
+            self.stops.fetch_add(1, Ordering::SeqCst);
             Ok(())
         }
         fn send(&self, _message: OutboundMessage) -> SendOperation {
@@ -5965,6 +6121,61 @@ mod tests {
                 })
             })
         }
+    }
+
+    #[tokio::test]
+    async fn channel_recreated_after_capture() {
+        let registry = Arc::new(ChannelRegistry::new());
+        let id = registry
+            .register(Box::new(FlakyChannel::new(0, false, Arc::default())))
+            .await;
+        let capture = registry.capture_channel(&id).await.unwrap();
+        assert!(registry.validate_channel_capture(&capture).await.is_some());
+        let barrier = Arc::new(tokio::sync::Barrier::new(4));
+        let operations = CHANNEL_CAPTURE_PAUSE.scope(barrier.clone(), async {
+            tokio::join!(
+                registry.start_channel(&id),
+                registry.stop_channel(&id),
+                registry.send_reported(&id, OutboundMessage::text("c", "hello"))
+            )
+        });
+        let effects = Arc::new(AtomicU32::new(0));
+        let mut next = FlakyChannel::new(0, false, effects.clone());
+        next.stops = effects.clone();
+        let starts = effects.clone();
+        next.check_start = Some(Box::new(move || {
+            starts.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }));
+        let recreate = async {
+            barrier.wait().await;
+            registry.unregister(&id).await;
+            registry.register(Box::new(next)).await;
+            barrier.wait().await;
+        };
+        let ((started, stopped, sent), ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(operations, recreate)
+        })
+        .await
+        .unwrap();
+        assert!(registry
+            .restart_configured_channel(
+                &capture,
+                Some(Box::new(FlakyChannel::new(0, false, Arc::default())))
+            )
+            .await
+            .is_err());
+        let successor_effects = effects.load(Ordering::SeqCst);
+        assert_eq!(successor_effects, 0);
+        assert!(started.is_err() && stopped.is_err() && sent.result.is_err());
+        assert_eq!(sent.queue, QueueDisposition::NotQueueable);
+        registry.start_channel(&id).await.unwrap();
+        registry
+            .send(&id, OutboundMessage::text("c", "fresh"))
+            .await
+            .unwrap();
+        registry.stop_channel(&id).await.unwrap();
+        assert_eq!(effects.load(Ordering::SeqCst), 3);
     }
 
     #[tokio::test]
@@ -7229,6 +7440,7 @@ mod tests {
                 "/webhook/revisioned-legacy",
             )))
             .await;
+        let captured = registry.capture_registration(&id).await.unwrap();
         let before = registry.capture_bound_channel(&id).await.unwrap();
         let owner_generation = tree
             .generation(&before.descriptor.id, &VisibilityScope::default())
@@ -7249,6 +7461,13 @@ mod tests {
             )
             .await
             .unwrap();
+        assert!(registry.start_captured(&captured).await.is_err());
+        assert!(registry.stop_captured(&captured).await.is_err());
+        let stale = registry
+            .send_captured(captured, OutboundMessage::text("c", "stale"), false)
+            .await;
+        assert!(stale.result.is_err());
+        assert_eq!(stale.queue, QueueDisposition::NotQueueable);
         let after = registry.capture_bound_channel(&id).await.unwrap();
         assert_eq!(after.source_revision, 3);
         assert_eq!(after.descriptor_revision, 2);
