@@ -79,6 +79,7 @@ pub struct MultiSearchAnswer {
 /// Maintains a pool of configured providers and routes search requests
 /// to the appropriate backend based on configuration.
 pub struct SearchRegistry {
+    pub(super) publication: Option<super::capability::SearchPublication>,
     providers: HashMap<String, Arc<dyn SearchProvider>>,
     default_provider: String,
     fallback_providers: Vec<String>,
@@ -110,6 +111,7 @@ impl SearchRegistry {
     /// Create an empty registry
     pub fn new(default_provider: impl Into<String>) -> Self {
         Self {
+            publication: None,
             providers: HashMap::new(),
             default_provider: default_provider.into(),
             fallback_providers: Vec::new(),
@@ -191,9 +193,14 @@ impl SearchRegistry {
         if let Some(registry) = configured {
             return Arc::clone(registry);
         }
+        Arc::new(Self::unconfigured(api_key))
+    }
+
+    #[must_use]
+    pub fn unconfigured(api_key: Option<&str>) -> Self {
         api_key
             .and_then(Self::from_tavily_key)
-            .map_or_else(|| Arc::new(Self::new(UNCONFIGURED_DEFAULT)), Arc::new)
+            .unwrap_or_else(|| Self::new(UNCONFIGURED_DEFAULT))
     }
 
     /// Build a `SearchRegistry` from `[search]` TOML configuration.
@@ -202,12 +209,9 @@ impl SearchRegistry {
     /// to construct each backend; unknown `provider_type` values and
     /// missing credentials are skipped with a warning rather than aborting
     /// the load. Returns `None` when the config is `None`, search is
-    /// disabled, or no usable backend was constructed — caller should
-    /// then leave `BuiltinToolConfig.search_handle = None`, and
-    /// [`SearchRegistry::for_tool`] will synthesize a one-backend registry
-    /// from a Tavily key supplied by config/vault (via
-    /// [`SearchRegistry::from_tavily_key`]) when the `search` block is absent
-    /// and the caller has verified that the configured default is Tavily.
+    /// disabled, or no usable backend was constructed. Boot and live apply
+    /// then use [`SearchRegistry::unconfigured`] with the eligible Tavily key,
+    /// if one is available.
     ///
     /// `allow_private_network` is the operator's `[ssrf]` switch, forwarded
     /// to provider construction: it admits loopback / private `base_url`s
@@ -569,6 +573,15 @@ impl SearchRegistry {
     /// caller fixing a typo should not have to re-run to discover the second
     /// one.
     fn resolve_named(&self, names: &[String]) -> Result<Vec<(String, &Arc<dyn SearchProvider>)>> {
+        let visibility = self
+            .publication
+            .as_ref()
+            .map(|_| super::capability::invocation_visibility());
+        let allows = |name: &str| {
+            visibility
+                .as_ref()
+                .is_none_or(|scope| super::capability::permits_provider(scope, name))
+        };
         let mut resolved = Vec::with_capacity(names.len());
         let mut missing: Vec<&str> = Vec::new();
         let mut seen = HashSet::new();
@@ -576,13 +589,22 @@ impl SearchRegistry {
             if !seen.insert(name.as_str()) {
                 continue; // naming a backend twice asks it once
             }
-            match self.providers.get(name).filter(|p| p.is_available()) {
+            match self
+                .providers
+                .get(name)
+                .filter(|p| allows(name) && p.is_available())
+            {
                 Some(p) => resolved.push((name.clone(), p)),
                 None => missing.push(name.as_str()),
             }
         }
         if !missing.is_empty() {
-            let mut known: Vec<&str> = self.providers.keys().map(String::as_str).collect();
+            let mut known: Vec<&str> = self
+                .providers
+                .keys()
+                .map(String::as_str)
+                .filter(|name| allows(name))
+                .collect();
             known.sort_unstable();
             return Err(AlephError::invalid_config(format!(
                 "search provider(s) {} not configured or not available; configured: {}",
@@ -614,7 +636,7 @@ impl SearchRegistry {
 
         let outcomes = futures::future::join_all(named.iter().map(|(name, p)| async move {
             let result = tokio::time::timeout(
-                std::time::Duration::from_secs(options.validated_timeout().min(60)),
+                std::time::Duration::from_secs(options.validated_timeout()),
                 p.search(query, options),
             )
             .await
@@ -821,6 +843,10 @@ impl SearchRegistry {
         self.fallback_providers = providers;
     }
 
+    pub(super) fn provider_names(&self) -> impl Iterator<Item = &str> {
+        self.providers.keys().map(String::as_str)
+    }
+
     /// Get a provider by name
     #[must_use]
     pub fn get_provider(&self, name: &str) -> Option<&Arc<dyn SearchProvider>> {
@@ -873,7 +899,20 @@ impl SearchRegistry {
         // request asks for is tried before one that cannot. `ordered_candidates`
         // already dropped anything not in `self.providers`, so the lookup
         // below cannot miss.
-        for provider_name in self.ordered_candidates(options) {
+        let visibility = self
+            .publication
+            .as_ref()
+            .map(|_| super::capability::invocation_visibility());
+        let allows = |name: &str| {
+            visibility
+                .as_ref()
+                .is_none_or(|scope| super::capability::permits_provider(scope, name))
+        };
+        for provider_name in self
+            .ordered_candidates(options)
+            .into_iter()
+            .filter(|name| allows(name))
+        {
             let Some(provider) = self.providers.get(&provider_name) else {
                 continue;
             };
@@ -888,7 +927,7 @@ impl SearchRegistry {
                 continue;
             }
             match tokio::time::timeout(
-                std::time::Duration::from_secs(options.validated_timeout().min(60)),
+                std::time::Duration::from_secs(options.validated_timeout()),
                 provider.search(query, options),
             )
             .await
@@ -958,13 +997,20 @@ impl SearchRegistry {
         // blocked egress or an expired credential that still answers
         // 200 as it is a true zero, which is exactly the situation this
         // fallback exists for. See [`WebFetchSerpFallback`] module docs.
-        if let Some(ref fallback) = self.web_fetch_fallback {
+        if let Some(fallback) = self
+            .web_fetch_fallback
+            .as_ref()
+            .filter(|_| allows(WEB_FETCH_FALLBACK_NAME))
+        {
+            if let Some(publication) = &self.publication {
+                publication.admit()?;
+            }
             log::info!(
                 target: "search",
                 "no provider returned results; attempting WebFetch SERP fallback"
             );
             match tokio::time::timeout(
-                std::time::Duration::from_secs(options.validated_timeout().min(60)),
+                std::time::Duration::from_secs(options.validated_timeout()),
                 fallback.search(query, options),
             )
             .await
@@ -1342,6 +1388,22 @@ mod tests {
         let registry = SearchRegistry::new("tavily".to_string());
         assert_eq!(registry.default_provider, "tavily");
         assert!(registry.providers.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn configured_timeout_applies_to_default_and_named_provider() {
+        let mut registry = SearchRegistry::new("slow".to_string());
+        let mut provider = MockProvider::new("slow", false, 1);
+        provider.delay = Some(std::time::Duration::from_secs(61));
+        registry.add_provider("slow".to_string(), Arc::new(provider));
+
+        let options = SearchOptions::default_with_timeout(65);
+        let default = registry.search("example", &options).await.unwrap();
+        let mut options = options;
+        options.providers.push("slow".to_string());
+        let named = registry.search("example", &options).await.unwrap();
+        assert_eq!(default.results, named.results);
+        assert_eq!(default.results.len(), 1);
     }
 
     #[tokio::test]
