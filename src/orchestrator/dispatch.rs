@@ -1070,6 +1070,7 @@ pub trait HarnessRunner: Send + Sync {
         _spec: &FlowSpec,
         _directive: Option<RunModelDirective>,
         _prompt: &str,
+        _binding: &std::sync::OnceLock<super::harness_bridge::ModeBindingGuard>,
     ) -> Result<String, String> {
         Err("mode inference unavailable".into())
     }
@@ -1211,12 +1212,13 @@ impl Orchestrator {
         session: &crate::gateway::router::SessionKey,
         directive: Option<RunModelDirective>,
         prompt: &str,
+        binding: &std::sync::OnceLock<super::harness_bridge::ModeBindingGuard>,
     ) -> Result<String, String> {
         let spec = self
             .resolve_agent_spec(session.agent_id())
             .map_err(|_| "mode agent unavailable")?;
         self.harness
-            .decide_mode(session, &spec, directive, prompt)
+            .decide_mode(session, &spec, directive, prompt, binding)
             .await
     }
 

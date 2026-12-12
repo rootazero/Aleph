@@ -50,6 +50,7 @@ mod runner_impl;
 #[cfg(test)]
 #[cfg(test)]
 pub(crate) use llm::qualified_model_provider;
+pub use llm::ModeBindingGuard;
 
 pub mod context_estimate;
 pub mod replay_adapter;

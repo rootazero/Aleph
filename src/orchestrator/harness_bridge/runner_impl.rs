@@ -149,7 +149,12 @@ impl HarnessRunner for AgentHarnessRunner {
         let session_pref_key = parsed_session_key
             .as_ref()
             .map_or_else(|| session_key.clone(), SessionKey::to_key_string);
-        let binding = self.bind_flow_model(&spec.brain, &session_pref_key, turn_model)?;
+        let binding = self.bind_flow_model(
+            &spec.brain,
+            &session_pref_key,
+            turn_model,
+            envelope.mode_binding.as_ref(),
+        )?;
         let (initial_provider, initial_model) = binding.initial_route();
         let _ = events.send(FlowStreamEvent::ModelResolved(
             crate::providers::health::ModelInfo {
@@ -1093,6 +1098,7 @@ impl HarnessRunner for AgentHarnessRunner {
         spec: &FlowSpec,
         directive: Option<crate::orchestrator::dispatch::RunModelDirective>,
         prompt: &str,
+        binding: &std::sync::OnceLock<super::ModeBindingGuard>,
     ) -> Result<String, String> {
         use crate::providers::adapter::{RequestPayload, StopReason, ToolChoice};
         use crate::providers::message::UnifiedMessage;
@@ -1100,8 +1106,9 @@ impl HarnessRunner for AgentHarnessRunner {
 
         self.ensure_agent_available(&spec.agent)
             .map_err(|_| "mode agent unavailable")?;
-        let (transport, model) =
+        let (transport, model, guard) =
             self.bind_mode_model(&spec.brain, &session.to_key_string(), directive)?;
+        binding.set(guard).map_err(|_| "mode already bound")?;
         let provider = MeteringProvider::new(transport, None, format!("mode-route/{}", spec.agent));
         let messages = [UnifiedMessage::user(prompt)];
         let request = RequestPayload::new(&messages)
@@ -1134,7 +1141,7 @@ impl HarnessRunner for AgentHarnessRunner {
 
         let canonical_key = session.to_key_string();
         let binding = self
-            .bind_flow_model(&spec.brain, &canonical_key, None)
+            .bind_flow_model(&spec.brain, &canonical_key, None, None)
             .ok()?;
         let (provider_id, serving_model) = binding.context_route(&spec.brain);
         let provider = binding.transport.as_ref();

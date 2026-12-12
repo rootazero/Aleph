@@ -45,6 +45,26 @@ fn pick_transport(
 
 /// The transport and initial target selected for a flow. Failover can report a
 /// different serving target after dispatch through the provider route witness.
+/// Only valid for the live turn. A hot reload must not silently change the
+/// recipient of execution after a different provider has classified the turn.
+#[derive(Debug, Clone)]
+pub struct ModeBindingGuard {
+    catalog: std::sync::Weak<crate::providers::session_model_handle::SelectableModelsSnapshot>,
+    transport: std::sync::Weak<dyn AiProvider>,
+    provider: String,
+    model: String,
+}
+
+impl PartialEq for ModeBindingGuard {
+    fn eq(&self, other: &Self) -> bool {
+        self.catalog.ptr_eq(&other.catalog)
+            && self.transport.ptr_eq(&other.transport)
+            && self.provider == other.provider
+            && self.model == other.model
+    }
+}
+impl Eq for ModeBindingGuard {}
+
 pub(super) struct ModelBinding {
     pub(super) transport: Arc<dyn AiProvider>,
     pub(super) directive: Option<(Option<String>, String)>,
@@ -126,11 +146,26 @@ impl super::AgentHarnessRunner {
         brain: &BrainRef,
         session_key: &str,
         turn: Option<RunModelDirective>,
+        routed: Option<&ModeBindingGuard>,
     ) -> Result<ModelBinding, FlowError> {
         let pin = stored_pin(session_key, turn.as_ref());
-        let _fence = (pin.is_some() || matches!(turn, Some(RunModelDirective::Selected { .. })))
-            .then(mutation_fence);
-        Ok(self.bind_transport(brain, turn, pin)?.into_execution(brain))
+        let _fence = (routed.is_some()
+            || pin.is_some()
+            || matches!(turn, Some(RunModelDirective::Selected { .. })))
+        .then(mutation_fence);
+        let binding = self.bind_transport(brain, turn, pin)?;
+        if let Some(guard) = routed {
+            let (provider, hint) = binding.initial_route();
+            if provider != guard.provider
+                || binding.fixed_model(brain).or(hint.as_deref()) != Some(guard.model.as_str())
+                || !selectable_models().is_some_and(|s| guard.catalog.ptr_eq(&Arc::downgrade(&s)))
+                || !exact_transport(&binding.transport, &provider)
+                    .is_some_and(|t| guard.transport.ptr_eq(&Arc::downgrade(&t)))
+            {
+                return Err(FlowError::ProviderUnavailable(guard.provider.clone()));
+            }
+        }
+        Ok(binding.into_execution(brain))
     }
 
     pub(super) fn bind_mode_model(
@@ -138,7 +173,7 @@ impl super::AgentHarnessRunner {
         brain: &BrainRef,
         session_key: &str,
         turn: Option<RunModelDirective>,
-    ) -> Result<(Arc<dyn AiProvider>, String), String> {
+    ) -> Result<(Arc<dyn AiProvider>, String, ModeBindingGuard), String> {
         // Resolve the override and auxiliary against one publication. Release the fence before I/O.
         let pin = stored_pin(session_key, turn.as_ref());
         let _fence = mutation_fence();
@@ -179,7 +214,13 @@ impl super::AgentHarnessRunner {
         if !selectable_models().is_some_and(|current| Arc::ptr_eq(&current, &snapshot)) {
             return Err("mode catalog changed".into());
         }
-        Ok((transport, auxiliary.unwrap_or(model).to_owned()))
+        let guard = ModeBindingGuard {
+            catalog: Arc::downgrade(&snapshot),
+            transport: Arc::downgrade(&transport),
+            provider,
+            model: model.to_owned(),
+        };
+        Ok((transport, auxiliary.unwrap_or(model).to_owned(), guard))
     }
 
     fn bind_transport(

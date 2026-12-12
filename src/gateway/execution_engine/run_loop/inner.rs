@@ -1484,7 +1484,8 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                 envelope: crate::thinker::TurnEnvelope {
                     exec_tier: Some(exec_tier),
                     session_mode: Some(session_mode),
-                    mode_route_reason: decision.reason,
+                    mode_route_reason: decision.reason.clone(),
+                    mode_binding: decision.binding.clone(),
                     //   - `memory_mode` is the mode `prompt_build` gates the
                     //     three injected memory envelopes on, so the prompt's
                     //     statement about what this turn remembers matches what
