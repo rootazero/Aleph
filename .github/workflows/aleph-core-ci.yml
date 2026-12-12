@@ -6,6 +6,7 @@ on:
     paths:
       - 'crates/aleph-browser-provider*/**'
       - 'qa/browser_live/*provider_authorization.py'
+      - 'qa/browser_live/evaluate_probe.py'
       - 'qa/browser_managed/qa_rpc.py'
       - 'src/**'
       - 'build.rs'
@@ -38,6 +39,7 @@ on:
     paths:
       - 'crates/aleph-browser-provider*/**'
       - 'qa/browser_live/*provider_authorization.py'
+      - 'qa/browser_live/evaluate_probe.py'
       - 'qa/browser_managed/qa_rpc.py'
       - 'src/**'
       - 'build.rs'
