@@ -41,6 +41,12 @@ macOS 上 Chrome DevTools MCP 需要显式提供已启动浏览器的 `--browser
 
 请求绑定已授权的 profile 和代际。控制通道有序，独立 bulk 通道运送可跳帧的画面和经大小与摘要校验的文件。若请求可能已派发而回复丢失，工具返回 `OutcomeUnknown`，由调用方决定如何查证效果。 / Requests bind the authorized profile and generation. An ordered control channel carries replies and lifecycle events. A separate bulk channel carries frames and size- and digest-verified artifacts. A lost reply after possible dispatch yields `OutcomeUnknown` so the caller can verify the effect. [Wire protocol](../../crates/aleph-browser-provider-ipc/) · [Core client](../../src/browser/provider_call.rs)
 
+## 批量填写 / Batch form filling
+
+Chromium 和 Obscura 在首个字段写入前通过原生 CDP 检查整批快照引用。若发现已脱离文档的节点，整批停止。预检不调用页面 getter，也不分配 Runtime 对象句柄。随后按原顺序逐字段复验和填写。页面在填写中途变化时，已完成的写入不会回滚。入口为 `crates/aleph-browser-provider/src/browser/cdp_backend/actions.rs` 中的 `preflight_fill_refs`。
+
+Chromium and Obscura check all snapshot references through native CDP before the first write. A detached node stops the batch. This check invokes no page getters and allocates no Runtime handles. Each field is checked again in order. Later page changes can still interrupt the batch after earlier writes.
+
 ## 验证入口 / Verification entry points
 
 [三平台 CI](../../.github/workflows/aleph-core-ci.yml) 串行运行 `cargo test --locked -p aleph-browser-provider --lib -- --test-threads=1`。录像需要 ffmpeg 与 ffprobe。macOS 受管 Playwright CLI 在解析可执行文件前返回 `provider-containment`，使用 CDP 驱动。测试用进程输出验证重连、截图和回收，Linux 还运行真实子进程夹具。 / Three-platform CI runs the serial library suite above. Recording needs ffmpeg and ffprobe. On macOS, managed Playwright CLI refuses before binary resolution. Use CDP. Tests supply process output for reconnection, screenshots and cleanup. Linux also exercises subprocess fixtures.

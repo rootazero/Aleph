@@ -21,6 +21,14 @@
 
 ## Current state / 当前现状
 
+### Core 回归检查 / Core regression checks
+
+- [原 70 项和 Provider 对应项](../../scripts/check_core_regressions.py)核对各平台的实际执行结果。CI 从检出的 `skills` 和 `plugins` 子模块构建。浏览器检查由 [Provider 源码守卫](../../crates/aleph-browser-provider/src/browser/source_guards.rs)共享，批量填写在首个字段前检查全部快照引用。 / The platform checks verify actual test outcomes. Build with the pinned submodules. Core and Provider share the source guards. Batch filling checks snapshot references before the first write.
+- [原始记录删除](GATEWAY.md#memory-methods)使用显式桌面 IPC。[独立进程验证](../../qa/standalone_memory_delete_ipc.py)覆盖目标冲突、未绑定、端点不存在、成功与回执丢失。 / Raw record deletion supports explicit Desktop IPC. The live probe covers conflicting targets, unbound requests, missing endpoints, success and lost replies.
+- [团队事件准入](../../src/gateway/server/connection/event_admission.rs)按团队归属过滤目录变更。删除事件保留删除前的归属用于投递。 / Directory notifications use team visibility. Deletion captures ownership before removal.
+- [生成服务连接测试](../../src/gateway/handlers/generation_providers/handlers.rs)使用保存密钥前核对服务商、类型和地址。[回环测试](../../qa/standalone_generation_probe.py)覆盖地址或类型不符、显式草稿密钥、语音别名和状态回读。 / Core binds saved keys to the named provider, type and endpoint. Two loopback servers verify mismatches, inline draft keys, Voice aliases and persisted status.
+- [Skills 刷新](SKILLS_CAPABILITY.md)可能启动 Provider，走变更通道。 / An explicit Skills refresh can start the provider and uses the mutation lane.
+
 > 现状核对 / Last verified 2026-12-11（Harness、Zahir、Capability 与 Plugin / Harness, Zahir, Capability and Plugin）
 
 > This section is the current-state entry for architecture and lifecycle questions. The historical and round-specific entries below remain evidence indexes; they do not override this section or the owning reference documents.

@@ -278,11 +278,15 @@ All three answer with `aleph_protocol::SubscriptionList`: `subscribed` (one patt
 
 ### Memory Methods
 
+`aleph memory delete <id> --desktop-ipc <endpoint>` 通过指定的桌面 IPC 建立绑定身份。不能同时指定 `--server`。仅提供 WebSocket 地址不会自动改连本机。Core 拒绝未绑定请求，对不可见和不存在的记录返回相同结果。发送后若未收到确认，请先在同一实例核对记录，CLI 不自动重试。
+
+The explicit Desktop IPC endpoint binds the caller. It conflicts with `--server`. A WebSocket target never redirects to the local instance. Core rejects unbound requests and treats invisible and missing records alike. If the reply is lost after sending, the CLI reports an unknown outcome without retrying. Check the same instance before acting again.
+
 | Method | Description | Parameters |
 |--------|-------------|------------|
 | `memory.store` | Store fact | `content`, `metadata?` |
 | `memory.search` | Search facts | `query`, `limit?` |
-| `memory.delete` | Delete fact | `fact_id` |
+| `memory.delete` | 删除当前主体可见的原始会话记录 / Delete a visible raw conversation record | `id`, `idempotency_key` (client) |
 | `memory.stats` | Get statistics | - |
 | `memory.reembed` | 校验运行中的服务商并启动重嵌入，返回任务 ID / Validate the live provider and start re-embedding, returning a task ID | `target_dim?`, `expected_provider_id?` |
 | `memory.reembed.status` | 查询运行中或最新结束的任务 / Read the active or latest finished migration | `task_id?` |

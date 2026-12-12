@@ -19,7 +19,7 @@ Core applies the skill's invocation and eligibility policy, prompt budget and op
 | Entry / 入口 | Behavior / 行为 |
 | --- | --- |
 | `skills.status` | Observe provider state and the available management catalog without starting a companion. A running, ready provider can rebuild an invalidated catalog. Ready responses include the observed `catalog_revision`. / 读取提供者状态及可用管理目录，保持休眠进程状态不变。已经就绪的提供者可重建失效目录。就绪响应携带观测到的 `catalog_revision`。 |
-| `skills.refresh` | Authorized administration request to observe the installed catalog. / 已授权管理员显式刷新安装目录。 |
+| `skills.refresh` | Admin mutation that can start the provider and refresh the installed catalog. / 管理员刷新走变更通道，可能启动 Provider 并刷新已安装目录。 |
 | `capabilities.settings.list` · `capabilities.settings.set` | Read and change the configured activation of `skill:<id>` through the shared Capability contract. Core checks the revision, editability and authorization. / 通过共享 Capability 契约读取与修改 `skill:<id>` 的启用配置。Core 校验修订、可编辑性及授权。 |
 | `skills.update` | Persist scope or store the declared credential in the local Vault. Older clients can still persist enabled settings here. Replies expose `api_key_set`. Core supplies the credential only to consented inline commands for the selected skill source. / 保存作用域或把声明的凭证写入本地 Vault。旧客户端仍可通过此入口保存启用配置。回执提供 `api_key_set`。Core 仅向选中技能来源下经过同意的内联命令提供该凭证。 |
 | `skills.install`, `skills.install_dep`, `skills.remove` | Use the existing install and dependency authorization. Removal checks for a removable global or workspace source and revokes its published view. / 沿用安装及依赖授权。删除验证来源是否属于可移除的全局或工作区目录，并撤销对应发布视图。 |
