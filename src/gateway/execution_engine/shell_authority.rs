@@ -165,6 +165,12 @@ impl ShellAuthority {
         })
     }
 
+    pub(super) fn same_route(&self, service: &crate::tools::ScopedToolService) -> bool {
+        service
+            .shell_route()
+            .is_ok_and(|current| self.route.same_owners(current))
+    }
+
     pub(crate) fn workspace(&self) -> &crate::sandbox::ShellWorkspace {
         &self.workspace
     }

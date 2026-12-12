@@ -395,13 +395,16 @@ impl ScopedToolService {
 
     fn rewrite_request_definitions(&self, definitions: &mut [ToolDefinition]) {
         self.apply_definition_rewriters(definitions);
-        #[cfg(target_os = "linux")]
         if let Some(bash) = definitions
             .iter_mut()
             .find(|definition| definition.name == "bash")
         {
+            #[cfg(target_os = "linux")]
             if self.can_offer_shell_jsonl() {
                 crate::builtin_tools::bash_jsonl::extend_definition(bash);
+            }
+            if self.can_offer_git_dialogue() {
+                crate::builtin_tools::bash_interaction::extend_definition(bash);
             }
         }
     }

@@ -234,7 +234,6 @@ impl ReadySnapshot {
 #[derive(Clone)]
 pub struct CanonicalEntryLease {
     entry: RegistryEntry,
-    #[cfg(target_os = "linux")]
     registry: Weak<RegistryShared>,
     revision: u64,
     provider_generation: u64,
@@ -592,7 +591,6 @@ impl RegistryEntry {
 pub struct CanonicalPublication {
     entries: Arc<HashMap<String, RegistryEntry>>,
     pub(crate) plugin_packages: Arc<PluginPackageVisibility>,
-    #[cfg(target_os = "linux")]
     registry: Weak<RegistryShared>,
     revision: u64,
     closed: bool,
@@ -654,7 +652,6 @@ impl CanonicalPublication {
         }
         Some(CanonicalEntryLease {
             entry,
-            #[cfg(target_os = "linux")]
             registry: self.registry.clone(),
             revision: self.revision,
             provider_generation: self.provider_generation,
@@ -2285,7 +2282,6 @@ impl ToolHandlerRegistry {
         let entry = read.callable_entry(self, read.state.value.entry(name)?)?;
         Some(CanonicalEntryLease {
             entry,
-            #[cfg(target_os = "linux")]
             registry: Arc::downgrade(&self.shared),
             revision: read.state.revision,
             provider_generation: read.provider_generation,
@@ -2513,7 +2509,6 @@ impl ToolHandlerRegistry {
         CanonicalPublication {
             entries,
             plugin_packages: Arc::clone(&read.state.value.plugin_packages),
-            #[cfg(target_os = "linux")]
             registry: Arc::downgrade(&self.shared),
             revision: read.state.revision,
             closed: read.state.closed,

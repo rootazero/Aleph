@@ -519,6 +519,18 @@ impl ScopedToolService {
             && self.capture_paired_shell().is_ok()
     }
 
+    pub(super) fn can_offer_git_dialogue(&self) -> bool {
+        self.paired_shell.is_some()
+            && self.turn_context.is_some()
+            && matches!(
+                self.config_approval_requester,
+                Some(super::ConfigApprovalRequester::Operator(_))
+            )
+            && self.capture_paired_shell().is_ok()
+            && aleph_sandbox_provider_ipc::execution_modes()
+                .contains(&aleph_sandbox_provider_ipc::ExecutionMode::GitObjectType)
+    }
+
     pub(super) async fn dispatch_protected_shell(
         &self,
         name: &str,
@@ -533,19 +545,72 @@ impl ScopedToolService {
         if name != "bash" || input.get("cmd").is_some() || input.get("command").is_some() {
             return Err(refuse("Protected shell arguments cannot be executed as a command. Never request, supply, or print credentials. Use only an advertised native authorization action."));
         }
+        use crate::builtin_tools::process_registry::process_registry as registry;
+        use crate::gateway::execution_engine::shell_dialogue::Dialogue;
+        use crate::session::tool_execution::ToolExecutionSettlement as Settlement;
+        let dialogue = self.turn_context.as_ref().and_then(|turn| {
+            registry().dialogue(input.get("process_id")?.as_u64()?, &turn.session_key)
+        });
         let legacy = input.get("stdin_profile").and_then(Value::as_str)
             == Some(bash_jsonl::PROFILE)
             || input.get("record").is_some()
-            || input["process_action"] == "close_stdin";
+            || (input["process_action"] == "close_stdin" && dialogue.is_none());
         if !legacy {
-            let _request =
+            let action =
                 Interaction::parse(input).map_err(|cause| ToolError::ValidationFailed {
                     name: name.into(),
                     cause: cause.into(),
                 })?;
-            return Err(refuse(
-                "This session has no eligible route for this protected Shell operation.",
-            ));
+            let unavailable =
+                || refuse("This session has no eligible route for this protected Shell operation.");
+            let Some(super::ConfigApprovalRequester::Operator(approval)) =
+                &self.config_approval_requester
+            else {
+                return Err(unavailable());
+            };
+            let target = CapabilityId {
+                namespace: TOOL_NAMESPACE.into(),
+                name: name.to_owned(),
+            };
+            return ExecutionJournal::invoke_typed(
+                ExecutionJournal::current(),
+                target,
+                ToolExecutionInputEvidence::Withheld,
+                None,
+                || {
+                    if self.can_offer_git_dialogue() && !cancel.is_cancelled() {
+                        Ok(())
+                    } else {
+                        Err(unavailable())
+                    }
+                },
+                async {
+                    let value = match action {
+                        Interaction::Start => Dialogue::start(self, approval, &cancel).await,
+                        Interaction::Answer { .. } | Interaction::Close { .. } => {
+                            dialogue
+                                .ok_or_else(unavailable)?
+                                .interact(self, approval, &cancel, action)
+                                .await
+                        }
+                        _ => return Err(unavailable()),
+                    }
+                    .map_err(|reason| refuse(&format!("Git dialogue refused ({reason:?})")))?;
+                    Ok(ToolOutput {
+                        value,
+                        metadata: Default::default(),
+                    })
+                },
+                |error| error,
+                |result| match result {
+                    Ok(output) if output.value["status"] == "outcome_unknown" => {
+                        Settlement::OutcomeUnknown
+                    }
+                    Ok(_) => Settlement::Succeeded,
+                    Err(_) => Settlement::Failed,
+                },
+            )
+            .await;
         }
         let unavailable = || refuse("fixed JSONL input requires an eligible paired Bash call");
         #[cfg(not(target_os = "linux"))]

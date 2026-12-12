@@ -20,6 +20,8 @@ use tokio_util::sync::CancellationToken;
 use super::{execution_error, NativeProviderObservation, SandboxError, TerminalObservation};
 use crate::gateway::pty::provider_install::{resolve_sandbox_provider, InstalledTerminalProvider};
 
+pub(super) mod dialogue;
+
 const HELLO_WAIT: Duration = Duration::from_secs(3);
 const CONFIG_WAIT: Duration = Duration::from_secs(5);
 const STOP_WAIT: Duration = Duration::from_secs(3);
@@ -32,12 +34,18 @@ pub(super) struct Connection {
     pub pid: u32,
     pub out: Outbound<SandboxRequest>,
     sequence: tokio::sync::Mutex<u64>,
+    writer: Option<Arc<tokio::sync::Mutex<Wire>>>,
     capacity: Arc<Semaphore>,
     jobs: Mutex<HashMap<ExecutionId, JobRoute>>,
     native: Option<Mutex<NativeProviderObservation>>,
     pub closed: CancellationToken,
     #[cfg(target_os = "linux")]
     descriptors: aleph_sandbox_provider_ipc::workspace_fd::DescriptorSocket,
+}
+
+struct Wire {
+    stdin: tokio::process::ChildStdin,
+    launched: u64,
 }
 
 struct JobRoute {
@@ -51,6 +59,13 @@ struct JobRoute {
 impl JobRoute {
     fn record(&mut self, event: &SandboxEvent) -> io::Result<bool> {
         match event {
+            SandboxEvent::DialogueInputWritten { .. }
+                if self.mode != ExecutionMode::GitObjectType =>
+            {
+                return Err(io::Error::other(
+                    "dialogue receipt for a non-interactive job",
+                ));
+            }
             SandboxEvent::OutputEof { stream, .. } => {
                 let eof = &mut self.eof[usize::from(*stream == OutputStream::Stderr)];
                 if std::mem::replace(eof, true) {
@@ -291,6 +306,7 @@ impl Connection {
             | SandboxEvent::LiveOutput { id, .. }
             | SandboxEvent::LivePid { id, .. }
             | SandboxEvent::StdinCredit { id }
+            | SandboxEvent::DialogueInputWritten { id, .. }
             | SandboxEvent::Output { id, .. }
             | SandboxEvent::OutputEof { id, .. }
             | SandboxEvent::ManagedReaped { id, .. }
@@ -452,9 +468,14 @@ pub(super) async fn serve(
         }
     };
 
-    let (out, frames) = outbound();
+    let (out, mut frames) = outbound();
+    let wire = Arc::new(tokio::sync::Mutex::new(Wire {
+        stdin: writer,
+        launched: 0,
+    }));
     let connection = Arc::new(Connection {
         generation,
+        writer: Some(wire.clone()),
         revision: match &target {
             LaunchTarget::Installed(installed) => installed.revision.clone(),
             #[cfg(test)]
@@ -471,7 +492,16 @@ pub(super) async fn serve(
         #[cfg(target_os = "linux")]
         descriptors: child.descriptors,
     });
-    let mut writer_task = tokio::spawn(frames.write_to(writer));
+    let mut writer_task = tokio::spawn(async move {
+        while let Some(frame) = frames.receive().await {
+            let mut wire = wire.lock().await;
+            write_frame(&mut wire.stdin, &frame).await?;
+            if let SandboxRequest::Execute { id, .. } = frame {
+                wire.launched = id.sequence;
+            }
+        }
+        Ok::<_, io::Error>(())
+    });
     let (stopped, mut stopped_rx) = oneshot::channel();
     let mut reader_task = tokio::spawn({
         let connection = connection.clone();
@@ -503,6 +533,7 @@ pub(super) async fn serve(
                 _ => Err("sandbox provider did not confirm scope cleanup".to_owned()),
             }
         }
+        _ = connection.closed.cancelled() => Err("sandbox provider write was incomplete".to_owned()),
         result = &mut reader_task => Err(format!("sandbox provider reader disconnected: {result:?}")),
         result = &mut writer_task => Err(format!("sandbox provider writer disconnected: {result:?}")),
     };
@@ -815,6 +846,7 @@ pub(super) fn test_connection(
         generation,
         revision: "bundled".into(),
         pid: 0,
+        writer: None,
         out,
         sequence: Default::default(),
         capacity: Arc::new(Semaphore::new(MAX_IN_FLIGHT_JOBS)),

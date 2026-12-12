@@ -66,6 +66,26 @@ impl ShellLifecycle {
         fence.discard_input();
     }
 
+    pub(crate) fn with_live_shell<T>(
+        &self,
+        effect: impl FnOnce() -> Result<T, ShellEffectDenied>,
+    ) -> Result<T, ShellEffectDenied> {
+        let _fence = self
+            .spawn_fence
+            .try_lock()
+            .map_err(|_| ShellEffectDenied::Busy)?;
+        if self.cancellation_requested()
+            || !matches!(self.phase.load(Ordering::Acquire), PREPARING | RUNNING)
+        {
+            return Err(ShellEffectDenied::Stale);
+        }
+        effect()
+    }
+
+    pub(crate) fn cancellation(&self) -> CancellationToken {
+        self.cancel.clone()
+    }
+
     pub(crate) fn cancellation_requested(&self) -> bool {
         self.cancel.is_cancelled()
     }
