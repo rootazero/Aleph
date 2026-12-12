@@ -535,12 +535,11 @@ mod tests {
     #[test]
     fn no_tag_or_aria_token_is_routed_by_hand_outside_the_tables() {
         use crate::utils::source_scan::{
-            code_keeping_literals, production_text, string_literals_in_fn,
+            code_keeping_literals, production_prefix, string_literals_in_fn,
         };
 
-        let rel = "src/browser/page_state/roles.rs";
-        let src = include_str!("roles.rs");
-        let code = code_keeping_literals(&production_text(std::path::Path::new(rel), src));
+        // Core imports this provider module through a test-only parent.
+        let code = code_keeping_literals(&production_prefix(include_str!("roles.rs")));
 
         let (tag_body, tag_literals) = string_literals_in_fn(&code, "pub fn role_for(");
         let mut allowed: Vec<String> = [
