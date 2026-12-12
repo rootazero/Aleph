@@ -146,13 +146,26 @@ pub struct RemoteEmbeddingProvider {
     /// reject unknown fields (Mistral) aren't sent it.
     send_dimensions: bool,
     provider_id: String,
-    admission: Option<Arc<dyn Fn() -> Result<(), AlephError> + Send + Sync>>,
+    admission: Option<
+        Arc<
+            dyn Fn() -> Result<
+                    Option<crate::capability::policy_runtime::RunningCapabilityCall>,
+                    AlephError,
+                > + Send
+                + Sync,
+        >,
+    >,
 }
 
 impl RemoteEmbeddingProvider {
     pub(crate) fn with_admission(
         mut self,
-        admit: impl Fn() -> Result<(), AlephError> + Send + Sync + 'static,
+        admit: impl Fn() -> Result<
+                Option<crate::capability::policy_runtime::RunningCapabilityCall>,
+                AlephError,
+            > + Send
+            + Sync
+            + 'static,
     ) -> Self {
         self.admission = Some(Arc::new(admit));
         self
@@ -251,9 +264,7 @@ impl RemoteEmbeddingProvider {
         }
 
         // Admission belongs to each HTTP dispatch, including later batch waves.
-        if let Some(admit) = &self.admission {
-            admit()?;
-        }
+        let _admission = self.admission.as_ref().map(|admit| admit()).transpose()?;
         let response = request.send().await.map_err(|e| {
             AlephError::config(format!("Embedding API request failed: {}", e.without_url()))
         })?;

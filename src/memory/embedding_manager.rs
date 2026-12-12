@@ -136,7 +136,7 @@ impl EmbeddingManager {
         });
         let manager = Arc::new(manager);
         vault.bind_embedding(&manager)?;
-        manager.publish_saved(&mut manager.state())?;
+        manager.publish_saved(&mut manager.state(), false)?;
         Ok(manager)
     }
 
@@ -158,9 +158,12 @@ impl EmbeddingManager {
         Ok(())
     }
 
-    fn publish_saved(&self, state: &mut State) -> Result<(), AlephError> {
+    fn publish_saved(&self, state: &mut State, retire: bool) -> Result<(), AlephError> {
         Self::validate(&state.settings)?;
         let Some(resources) = &self.resources else {
+            if retire {
+                state.live = None;
+            }
             return Ok(());
         };
         let vault = resources
@@ -205,7 +208,10 @@ impl EmbeddingManager {
         })?;
         resources
             .saved
-            .publish(specs, |leases| {
+            .publish_retiring(specs, retire.then_some(&resources.runtime), |leases| {
+                if retire {
+                    state.live = None;
+                }
                 for (id, entry) in &mut candidate {
                     entry.lease = Some(leases[id].clone());
                 }
@@ -231,16 +237,17 @@ impl EmbeddingManager {
     pub(crate) fn reconcile(&self, settings: &EmbeddingSettings) -> Result<(), AlephError> {
         let mut state = self.state();
         // Persistence has committed. A later publication error must not restore authority.
-        if state.live.as_ref().is_some_and(|live| {
+        let retire = state.live.as_ref().is_some_and(|live| {
             !settings
                 .providers
                 .iter()
                 .any(|p| p.enabled && p.id == live.snapshot.embedder.provider_id())
-        }) {
+        });
+        state.settings = settings.clone();
+        let result = self.publish_saved(&mut state, retire);
+        if retire && result.is_err() {
             self.retire(&mut state);
         }
-        state.settings = settings.clone();
-        let result = self.publish_saved(&mut state);
         if let (Err(_), Some(resources)) = (&result, &self.resources) {
             state.saved.retain(|id, old| {
                 if settings
@@ -259,18 +266,21 @@ impl EmbeddingManager {
 
     pub(crate) fn secret_changed(&self, id: &str, removed: bool) -> Result<(), AlephError> {
         let mut state = self.state();
-        if removed
+        let retire = removed
             && state
                 .live
                 .as_ref()
-                .is_some_and(|l| l.snapshot.embedder.provider_id() == id)
-        {
-            self.retire(&mut state);
-        }
+                .is_some_and(|l| l.snapshot.embedder.provider_id() == id);
         if !state.settings.providers.iter().any(|p| p.id == id) {
+            if retire {
+                self.retire(&mut state);
+            }
             return Ok(());
         }
-        let result = self.publish_saved(&mut state);
+        let result = self.publish_saved(&mut state, retire);
+        if retire && result.is_err() {
+            self.retire(&mut state);
+        }
         if let (Err(_), Some(resources)) = (&result, &self.resources) {
             resources.saved.revoke(id);
             state.saved.remove(id);
@@ -333,10 +343,11 @@ impl EmbeddingManager {
                 let current: Arc<Option<ResourceLease>> = weak
                     .upgrade()
                     .ok_or_else(|| AlephError::config("Embedding runtime retired"))?;
-                if let Some(lease) = current.as_ref() {
-                    lease.admit()?;
-                }
-                Ok(())
+                current
+                    .as_ref()
+                    .as_ref()
+                    .map(ResourceLease::begin)
+                    .transpose()
             });
             state.live = Some(Live {
                 snapshot: ActiveEmbeddingProvider {
@@ -473,7 +484,7 @@ impl EmbeddingManager {
         let (config, lease) = self.probe_target(provider_id)?;
         let mut provider = RemoteEmbeddingProvider::from_config(&config)?;
         if let Some(lease) = lease {
-            provider = provider.with_admission(move || lease.admit());
+            provider = provider.with_admission(move || lease.begin().map(Some));
         }
         provider.test_connection().await
     }

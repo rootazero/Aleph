@@ -20,11 +20,11 @@ impl ProviderAdmission {
         self.0.get_or_init(|| lease.clone());
     }
 
-    pub(crate) fn admit(&self) -> Result<()> {
+    pub(crate) fn admit(&self) -> Result<crate::capability::policy_runtime::RunningCapabilityCall> {
         self.0
             .get()
             .ok_or_else(|| AlephError::provider("Provider is not mounted"))?
-            .admit()
+            .begin()
     }
 
     pub(super) fn bind(
@@ -34,12 +34,14 @@ impl ProviderAdmission {
         if let Some(http) = provider.as_http_provider() {
             // A downcast must not bypass admission, including on an internal retry.
             http.bind_admission(self.clone())?;
+            return Ok(provider);
         }
         if let Some(ollama) = provider.as_ollama_provider() {
             ollama
                 .admission
                 .set(self.clone())
                 .map_err(|_| AlephError::provider("Transport already bound"))?;
+            return Ok(provider);
         }
         Ok(Arc::new(BoundProvider {
             provider,
@@ -59,7 +61,7 @@ impl AiProvider for BoundProvider {
         payload: RequestPayload<'a>,
     ) -> Pin<Box<dyn Future<Output = Result<ProviderResponse>> + Send + 'a>> {
         Box::pin(async move {
-            self.admission.admit()?;
+            let _admission = self.admission.admit()?;
             self.provider.process(payload).await
         })
     }
@@ -70,7 +72,7 @@ impl AiProvider for BoundProvider {
         sink: &'a dyn DeltaSink,
     ) -> Pin<Box<dyn Future<Output = Result<ProviderResponse>> + Send + 'a>> {
         Box::pin(async move {
-            self.admission.admit()?;
+            let _admission = self.admission.admit()?;
             self.provider.execute_streaming_dyn(payload, sink).await
         })
     }
