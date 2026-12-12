@@ -55,12 +55,7 @@ for (const width of [1024, 390]) {
       } },
     });
     await app.waitFor("Gateway: healthy");
-    if (width < 500) {
-      await app.press("label:More");
-      await app.press("label:More: Alerts");
-    } else {
-      await app.press("label:Alerts");
-    }
+    await app.press("label:Alerts");
     await app.waitFor("Install package");
     expect(app.shows("Host: local-host")).toBe(true);
     expect(app.shows("Source: vendor")).toBe(true);
