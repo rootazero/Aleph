@@ -29,18 +29,18 @@
 
 use arc_swap::ArcSwap;
 
+use super::capability::{registrations, BoundSearchProvider, SEARCH_PROVIDER_NAMESPACE};
+use crate::capability::facade::{BackendLease, Zahir};
+use crate::capability::ownership::RegistrationToken;
+use crate::capability::zahir_facade::ZahirFacade;
 use crate::capability::{CapabilitySlot, MissingSemantics, SlotStatus};
 use crate::config::Config;
+use crate::error::{AlephError, Result as AlephResult};
 use crate::gateway::security::SharedTokenManager;
-use crate::search::SearchRegistry;
-use crate::sync_primitives::Arc;
+use crate::search::{SearchAnswer, SearchOptions, SearchRegistry};
+use crate::sync_primitives::{Arc, Mutex, PoisonError};
 
 /// Why a live `[search]` apply did not happen.
-///
-/// Library error type (thiserror, per project convention). The only failure
-/// mode today is the vault read: every per-backend construction problem is
-/// already absorbed by [`SearchRegistry::from_config`], which logs and skips
-/// the offender rather than failing the build.
 #[derive(Debug, thiserror::Error)]
 pub enum SearchApplyError {
     /// A backend's API key could not be re-resolved from the vault. Building
@@ -49,6 +49,8 @@ pub enum SearchApplyError {
     /// backend. Keeping the old registry and saying so is the honest answer.
     #[error("vault read for search backend '{backend}' failed: {message}")]
     VaultRead { backend: String, message: String },
+    #[error("search provider publication failed: {0}")]
+    Publication(String),
 }
 
 /// Live search registry shared between the `search` tool (reader) and the
@@ -64,6 +66,8 @@ pub struct SearchHandle {
     /// Boot's vault handle, kept so a live rebuild can re-resolve the API
     /// keys a patched `Config` provably does not carry (see the module doc).
     vault: Arc<SharedTokenManager>,
+    facade: Option<Arc<ZahirFacade>>,
+    bindings: Mutex<Vec<RegistrationToken>>,
 }
 
 impl SearchHandle {
@@ -76,7 +80,97 @@ impl SearchHandle {
         Self {
             registry: Arc::new(ArcSwap::new(initial)),
             vault,
+            facade: None,
+            bindings: Mutex::default(),
         }
+    }
+
+    /// Mount the production search router and its provider capabilities together.
+    pub fn new_projected(
+        initial: SearchRegistry,
+        vault: Arc<SharedTokenManager>,
+        facade: Arc<ZahirFacade>,
+    ) -> Result<Self, SearchApplyError> {
+        let mut handle = Self::new(Arc::new(SearchRegistry::unconfigured(None)), vault);
+        handle.facade = Some(facade);
+        handle.publish(
+            initial,
+            &mut handle
+                .bindings
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        )?;
+        Ok(handle)
+    }
+
+    fn publish(
+        &self,
+        mut registry: SearchRegistry,
+        bindings: &mut Vec<RegistrationToken>,
+    ) -> Result<(), SearchApplyError> {
+        let Some(facade) = &self.facade else {
+            self.registry.store(Arc::new(registry));
+            return Ok(());
+        };
+        let registrations = registrations(&registry);
+        let providers: std::collections::HashMap<_, _> = registrations
+            .iter()
+            .map(|registration| {
+                (
+                    registration.descriptor.id.clone(),
+                    registration.provider.clone(),
+                )
+            })
+            .collect();
+        *bindings = facade
+            .replace_owned_resources(bindings, registrations, |tree, tokens| {
+                for token in tokens {
+                    let id = token.capability();
+                    let inner = registry
+                        .get_provider(&id.name)
+                        .expect("compiled search provider")
+                        .clone();
+                    let provider = providers
+                        .get(id)
+                        .expect("published search provider")
+                        .clone();
+                    registry.add_provider(
+                        id.name.clone(),
+                        Arc::new(BoundSearchProvider {
+                            inner,
+                            tree: Arc::clone(tree),
+                            binding: token.clone(),
+                            generation: provider.generation(),
+                            provider,
+                        }),
+                    );
+                }
+                self.registry.store(Arc::new(registry));
+            })
+            .map_err(SearchApplyError::Publication)?;
+        Ok(())
+    }
+
+    /// Call a specific provider captured through Zahir. Named routing preserves
+    /// the provider timeout, result budget and attribution used by the search tool.
+    pub async fn search_provider(
+        &self,
+        lease: &BackendLease,
+        query: &str,
+        options: &SearchOptions,
+    ) -> AlephResult<SearchAnswer> {
+        let registry = self.snapshot();
+        let facade = self
+            .facade
+            .as_ref()
+            .filter(|_| lease.descriptor.id.namespace == SEARCH_PROVIDER_NAMESPACE)
+            .ok_or_else(|| AlephError::provider("Expected a Search provider lease"))?;
+        facade.validate_lease(lease).map_err(|error| {
+            AlephError::provider(format!("Search provider lease rejected: {error:?}"))
+        })?;
+        let mut options = options.clone();
+        options.providers = vec![lease.descriptor.id.name.clone()];
+        registry.search(query, &options).await
     }
 
     /// The swap cell, for the tool face to hold. Reading it is lock-free.
@@ -97,11 +191,11 @@ impl SearchHandle {
     /// as live (`apply_live_sections` binds this to `landed`).
     #[must_use]
     pub fn apply_config(&self, cfg: &Config) -> bool {
-        match rebuild_registry(cfg, &self.vault) {
-            Ok(registry) => {
-                self.registry.store(registry);
-                true
-            }
+        let mut bindings = self.bindings.lock().unwrap_or_else(PoisonError::into_inner);
+        match rebuild_registry(cfg, &self.vault)
+            .and_then(|registry| self.publish(registry, &mut bindings))
+        {
+            Ok(()) => true,
             Err(e) => {
                 tracing::warn!(
                     error = %e,
@@ -124,7 +218,7 @@ impl SearchHandle {
 fn rebuild_registry(
     cfg: &Config,
     vault: &SharedTokenManager,
-) -> Result<Arc<SearchRegistry>, SearchApplyError> {
+) -> Result<SearchRegistry, SearchApplyError> {
     let mut search = cfg.search.clone();
     if let Some(ref mut search_cfg) = search {
         for (name, backend) in &mut search_cfg.backends {
@@ -150,7 +244,7 @@ fn rebuild_registry(
 
     let registry =
         match SearchRegistry::from_config(search.as_ref(), cfg.ssrf.allow_private_network) {
-            Some(registry) => Arc::new(registry),
+            Some(registry) => registry,
             None => {
                 let tavily_key = search
                     .as_ref()
@@ -158,7 +252,7 @@ fn rebuild_registry(
                     .and_then(|s| s.backends.get(&s.default_provider))
                     .filter(|b| b.provider_type == "tavily")
                     .and_then(|b| b.api_key.clone());
-                SearchRegistry::for_tool(None, tavily_key.as_deref())
+                SearchRegistry::unconfigured(tavily_key.as_deref())
             }
         };
     Ok(registry)
@@ -245,6 +339,97 @@ mod tests {
             )]),
             ..Default::default()
         }
+    }
+
+    #[tokio::test]
+    async fn projected_provider_retires_leases_while_admitted_search_finishes() {
+        use crate::capability::descriptor::CapabilityId;
+        use crate::capability::facade::{Reference, Scope};
+        use crate::capability::ownership::OwnershipTree;
+        use crate::search::{SearchProvider, SearchResult};
+        use tokio::sync::Notify;
+
+        #[derive(Default)]
+        struct WaitingProvider {
+            started: Notify,
+            finish: Notify,
+        }
+
+        #[async_trait::async_trait]
+        impl SearchProvider for WaitingProvider {
+            fn name(&self) -> &str {
+                "office"
+            }
+            fn is_available(&self) -> bool {
+                true
+            }
+            async fn search(
+                &self,
+                query: &str,
+                _: &SearchOptions,
+            ) -> AlephResult<Vec<SearchResult>> {
+                self.started.notify_one();
+                self.finish.notified().await;
+                Ok(vec![SearchResult::new(
+                    query,
+                    "https://example.org",
+                    "fixture",
+                )])
+            }
+        }
+
+        let scope = Scope {
+            namespace: Some(SEARCH_PROVIDER_NAMESPACE.into()),
+            ..Scope::default()
+        };
+        let facade = ZahirFacade::new(Default::default(), Arc::new(OwnershipTree::new()));
+        let provider = Arc::new(WaitingProvider::default());
+        let mut registry = SearchRegistry::new("office");
+        registry.add_provider("office".into(), provider.clone());
+        let handle =
+            SearchHandle::new_projected(registry, vault_with_token(), facade.clone()).unwrap();
+        let reference = Reference {
+            id: CapabilityId {
+                namespace: SEARCH_PROVIDER_NAMESPACE.into(),
+                name: "office".into(),
+            },
+            visibility: scope.visibility.clone(),
+        };
+        let lease = facade.resolve(reference.clone()).unwrap();
+        assert_eq!(
+            facade
+                .describe_owned_group(SEARCH_PROVIDER_NAMESPACE, &scope)
+                .len(),
+            1
+        );
+        let previous = handle.snapshot();
+        let opts = SearchOptions::default();
+        let (result, ()) =
+            tokio::join!(handle.search_provider(&lease, "in flight", &opts), async {
+                provider.started.notified().await;
+                assert!(handle.apply_config(&Config {
+                    search: Some(ddg_config(5)),
+                    ..Config::default()
+                }));
+                assert!(facade.resolve(reference).is_err());
+                assert!(facade.validate_lease(&lease).is_err());
+                assert!(handle
+                    .search_provider(&lease, "stale lease", &opts)
+                    .await
+                    .is_err());
+                let retired = previous.get_provider("office").unwrap();
+                assert!(retired.search("stale route", &opts).await.is_err());
+                let current = facade.describe_owned_group(SEARCH_PROVIDER_NAMESPACE, &scope);
+                assert_eq!(
+                    current
+                        .iter()
+                        .map(|item| item.id.name.as_str())
+                        .collect::<Vec<_>>(),
+                    ["ddg"]
+                );
+                provider.finish.notify_one();
+            });
+        assert_eq!(result.unwrap().results[0].title, "in flight");
     }
 
     /// The whole point of the handle: a config write swaps the registry, and
