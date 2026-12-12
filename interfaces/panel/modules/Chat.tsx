@@ -405,9 +405,16 @@ export function Chat(props: {
   let observedSession = sessionKey();
   let observedComposer = sdk.chatComposer(observedSession);
   const workingDirectory = signal<ChatWorkingDirectory | null>(observedComposer?.workingDirectory ?? null);
+  const firstTurn = observedSession === null ? observedComposer?.firstTurn : undefined;
+  const newChatAgent = signal<string | null>(firstTurn?.agent ?? null);
+  const sessionMode = signal<string | null>(firstTurn?.mode ?? null);
+  const draftTier = signal<{ value: string; submitted: boolean } | null>(firstTurn?.tier ? { value: firstTurn.tier, submitted: false } : null);
   const rememberComposer = (key: string | null) => {
     const directory = workingDirectory();
-    sdk.rememberChatComposer(key, { text: draft(), files: attachments.files(), ...(directory ? { workingDirectory: directory } : {}) });
+    sdk.rememberChatComposer(key, {
+      text: draft(), files: attachments.files(), ...(directory ? { workingDirectory: directory } : {}),
+      ...(key === null ? { firstTurn: { agent: newChatAgent(), mode: sessionMode(), tier: draftTier()?.value ?? null } } : {}),
+    });
   };
   if (observedComposer) {
     draft.set(observedComposer.text);
@@ -431,11 +438,10 @@ export function Chat(props: {
     observedComposer = retained;
   });
   effect(() => rememberComposer(sessionKey()));
-  const desktopDrafts = new Map<string | null, {
+  const desktopDrafts = new Map<string, {
     mode: string | null; tier: string | null;
   }>();
   const focusSessions = signal<{ search: boolean } | null>(null);
-  const newChatAgent = signal<string | null>(null);
   const defaultChatAgent = signal<string | null>(null);
   const sessionAgent = signal<string | null>(null);
   const teamLeader = () => sessionKey() && sessionAgent() ? sessionAgent() : newChatAgent() ?? defaultChatAgent();
@@ -456,7 +462,6 @@ export function Chat(props: {
   };
   const selectedModel = signal<ChatModelChoice | null>(null);
   const reasoning = signal<string | null>(null);
-  const sessionMode = signal<string | null>(null);
   const inheritedMode = signal<string | null>(null);
   let defaultModeRevision = 0;
   const fixedMode = signal<string | null>(null);
@@ -490,7 +495,6 @@ export function Chat(props: {
     modeRoute.set(session.mode_route ?? null);
   };
   const sessionTier = signal<string | null>(null);
-  const draftTier = signal<{ value: string; submitted: boolean } | null>(null);
   const tierPickerOpen = signal(false);
   const applyModeAndTier = (key: string, session: NonNullable<History["session"]>) => {
     batch(() => {
@@ -741,7 +745,7 @@ export function Chat(props: {
         const terminal = liveRevision === revision ? readOutcome(history.outcome) : null;
         if (terminal) {
           const row = snapshot.rows.find((row) => row.kind === "text" && row.settled_run_id === terminal.result.run_id && row.text.trim());
-          if (row || terminal.kind === "failed" || history.outcome_without_reply === true) {
+          if (row || history.outcome_without_reply === true) {
             outcome.set({ ...terminal, row: row?.key ?? null });
           }
         }
@@ -980,9 +984,9 @@ export function Chat(props: {
     tierPickerOpen.set(false);
     const previous = sessionKey();
     if (previous !== key) rememberComposer(previous);
-    if (props.desktop && previous !== key) {
+    if (props.desktop && previous !== null && previous !== key) {
       const tier = draftTier();
-      if (!force && (draft() || attachments.files().length || (!previous && (sessionMode() || tier)))) {
+      if (!force && (draft() || attachments.files().length)) {
         desktopDrafts.set(previous, {
           mode: sessionMode(), tier: tier && !tier.submitted ? tier.value : null,
         });
@@ -991,10 +995,9 @@ export function Chat(props: {
       }
     }
     const changedDraft = key === null && sdk.newChatDraft(restoreDraft);
-    if (changedDraft) desktopDrafts.delete(null);
-    const restored = desktopDrafts.get(key);
     const retained = sdk.chatComposer(key);
-    desktopDrafts.delete(key);
+    const restored = key === null ? retained?.firstTurn : desktopDrafts.get(key);
+    if (key !== null) desktopDrafts.delete(key);
     companionComplete.set(false);
     composing = false;
     resetWorkspace();
@@ -1041,6 +1044,7 @@ export function Chat(props: {
       draft.set(retained?.text ?? "");
       selectedModel.set(null);
       reasoning.set(null);
+      if (key === null && retained?.firstTurn) newChatAgent.set(retained.firstTurn.agent);
       sessionMode.set(restored?.mode ?? null);
       fixedMode.set(null);
       modeRoute.set(null);

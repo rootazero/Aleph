@@ -115,6 +115,7 @@ export type ChatComposerState = {
   text: string;
   files: unknown[];
   workingDirectory?: ChatWorkingDirectory;
+  firstTurn?: { agent: string | null; mode: string | null; tier: string | null };
   revision?: number;
   transferred?: boolean;
   transferFiles?: (files: unknown[]) => void;

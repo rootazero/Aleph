@@ -11326,10 +11326,10 @@ test("Chat activity visible receipt keeps offscreen and unmatched results unread
   await app.waitUntil(() => rpcCalls(app, "sessions.acknowledge") === 1);
 });
 
-test("Chat activity confirms a bodyless success only when Core verifies it", async () => {
+for (const result of [outcomeA, outcomeB]) test(`Chat activity confirms a bodyless ${result.kind} only when Core verifies it`, async () => {
   let confirmed = false;
   const { handlers } = chatGateway({
-    "chat.history": () => ({ session_key: "s-1", outcome: outcomeA, outcome_without_reply: confirmed,
+    "chat.history": () => ({ session_key: "s-1", outcome: result, outcome_without_reply: confirmed,
       messages: [{ role: "assistant", content: "Earlier answer", timestamp: "t0", run_id: "old" }] }),
     "sessions.acknowledge": () => ({ changed: true }),
   });
@@ -11338,9 +11338,9 @@ test("Chat activity confirms a bodyless success only when Core verifies it", asy
   expect(rpcCalls(app, "sessions.acknowledge")).toBe(0);
   confirmed = true;
   await app.host.send("aleph.event", { topic: "connection.stale", data: { dropped: 1 } });
-  await app.waitFor("id:chat-outcome-completed");
+  await app.waitFor(`id:chat-outcome-${result.kind}`);
   await app.waitUntil(() => rpcCalls(app, "sessions.acknowledge") === 1);
-  expect(rpcParams(app, "sessions.acknowledge")).toEqual([{ session_key: "s-1", result: outcomeA.result }]);
+  expect(rpcParams(app, "sessions.acknowledge")).toEqual([{ session_key: "s-1", result: result.result }]);
 });
 
 test("Chat activity visible receipt retries a bodyless failure only after recovery", async () => {
@@ -11348,7 +11348,7 @@ test("Chat activity visible receipt retries a bodyless failure only after recove
   let attempts = 0;
   const { handlers } = chatGateway({
     "chat.history": () => ++reads === 1 ? new FixtureRefusal("History denied") : {
-      session_key: "s-1", outcome: outcomeB, messages: [],
+      session_key: "s-1", outcome: outcomeB, outcome_without_reply: true, messages: [],
     },
     "sessions.acknowledge": () => ++attempts === 1 ? new FixtureRefusal("Temporarily offline") : { changed: true },
   });
@@ -15615,6 +15615,44 @@ test("Chat refuses an oversized first acknowledgement migration visibly and reta
   await app.press("label:Remove source.bin");
   await app.press("Send");
   await app.waitUntil(() => rpcParams(app, "chat.send").length === 2);
+});
+
+test("Chat restores the agent, mode and execution level with the detached draft", async () => {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const { handlers } = chatGateway({
+    "agents.list": () => ({ agents: [{ id: "main", name: "Main Agent" }, { id: "work", name: "Work Agent" }], default_id: "main" }),
+    "config.get_tool_permissions": () => ({ mode: "chat", modes: [{ id: "chat" }, { id: "work" }],
+      exec_tier: "auto", session_tiers: [{ id: "ask" }, { id: "auto" }] }),
+    "chat.send": async () => { await held; return new FixtureRefusal("First send failed"); },
+  });
+  const app = await openPanel({ storage: {}, host: { handlers } });
+  await app.waitFor("label:Agent for new conversations: Main Agent");
+  await app.press("label:Agent for new conversations: Main Agent");
+  await app.press("Work Agent");
+  await app.press("Mode · Default");
+  await app.press("label:Mode Work");
+  await app.press("Execution permissions · Default");
+  await app.press("label:Execution permissions Ask");
+  await app.type("label:Message", "Work secret");
+  const submitted = app.press("Send");
+  try {
+    await app.waitUntil(() => rpcCalls(app, "chat.send") === 1);
+    await app.press("label:Agent for new conversations: Work Agent");
+    await app.press("Main Agent");
+    await app.type("label:Message", "Main draft");
+  } finally { release(); await submitted; }
+  await app.waitFor("label:Restore failed draft");
+  await app.press("label:Restore failed draft");
+  await app.press("Send");
+  await app.waitFor("First send failed");
+  expect(rpcCalls(app, "chat.send")).toBe(2);
+  for (const request of rpcParams(app, "chat.send")) {
+    expect(request).toMatchObject({ message: "Work secret", agent_id: "work", mode: "work", exec_tier: "ask" });
+  }
+  await app.press("label:Return to saved draft");
+  expect(app.value("label:Message")).toBe("Main draft");
+  expect(app.shows("label:Agent for new conversations: Main Agent")).toBe(true);
 });
 
 for (const outcome of ["refused", "unknown", "interrupted"]) test(`Chat recovers a detached first draft after ${outcome}`, async () => {
