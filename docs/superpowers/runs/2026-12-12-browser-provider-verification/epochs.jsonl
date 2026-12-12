@@ -1,0 +1,14 @@
+{"check": "fixture_ready", "paired_owner": true, "sibling_open": true}
+{"check": "publication", "provider_generation": 1, "redaction": "safe", "resource": "res_lf6bB9Q7DUyBjOPYGKShm7HF7kMbD1cqeo-brolfBuA", "revision": 2, "target": "0B61D94F1F916D61973F423F1ECFEBBA"}
+{"check": "overlap", "connection_epoch": 1, "control_binary": 0, "control_ws_generation": 1, "permissions": ["human_input"], "resource": "res_lf6bB9Q7DUyBjOPYGKShm7HF7kMbD1cqeo-brolfBuA", "sequence": [2, 3, 4], "source_ws_generation": 1, "stream_epoch": 0, "target": "0B61D94F1F916D61973F423F1ECFEBBA"}
+{"check": "overlap", "connection_epoch": 1, "control_binary": 0, "control_ws_generation": 1, "permissions": ["navigate"], "resource": "res_lf6bB9Q7DUyBjOPYGKShm7HF7kMbD1cqeo-brolfBuA", "sequence": [5, 6, 7], "source_ws_generation": 1, "stream_epoch": 0, "target": "0B61D94F1F916D61973F423F1ECFEBBA"}
+{"check": "overlap", "connection_epoch": 1, "control_binary": 0, "control_ws_generation": 1, "permissions": ["human_input", "navigate"], "resource": "res_lf6bB9Q7DUyBjOPYGKShm7HF7kMbD1cqeo-brolfBuA", "sequence": [8, 9, 10], "source_ws_generation": 1, "stream_epoch": 0, "target": "0B61D94F1F916D61973F423F1ECFEBBA"}
+{"acknowledged": true, "check": "revoke", "credentials_denied": true, "stream_ended": true}
+{"agent_error": "HumanHasControl", "attach_epoch": 3, "check": "take", "control_epoch": 4, "page_unchanged": true}
+{"agent_retry": true, "check": "disconnect_handback", "mutation": 1}
+{"check": "navigation", "demoted_revision": 3, "new_connection_epoch": 1, "new_first_sequence": 1, "new_last_sequence": 3, "new_resource": "res_LTyschbS9Bbxp_0vlJZDJI_AMts3vLcyUG4_tbZ8-hs", "new_stream_epoch": 2, "new_ws_generation": 1, "old_connection_epoch": 1, "old_credentials_denied": true, "old_first_sequence": 1, "old_last_sequence": 3, "old_resource": "res_lf6bB9Q7DUyBjOPYGKShm7HF7kMbD1cqeo-brolfBuA", "old_stream_ended": true, "old_stream_epoch": 1, "old_ws_generation": 1, "target": "0B61D94F1F916D61973F423F1ECFEBBA", "tool_to_close_ms": 10.027}
+{"check": "target_destroyed", "ipc_evaluate_error": "TabNotFound", "lifecycle": "target_closed", "resource": "res_LTyschbS9Bbxp_0vlJZDJI_AMts3vLcyUG4_tbZ8-hs", "sibling": "405AB354B006BE6EBA0932D9F0D80436", "sibling_mutation": 1, "switch_error": "TabNotFound", "target": "0B61D94F1F916D61973F423F1ECFEBBA"}
+{"boundary_to_close_us": 727, "check": "ticket_invalidation", "resource": "res_lf6bB9Q7DUyBjOPYGKShm7HF7kMbD1cqeo-brolfBuA", "tool_to_boundary_us": 9300}
+{"attachments": 5, "check": "internal_epochs", "document_epoch": 3, "provider_generation": 1, "resource": "res_lf6bB9Q7DUyBjOPYGKShm7HF7kMbD1cqeo-brolfBuA", "target": "0B61D94F1F916D61973F423F1ECFEBBA", "verified": true}
+{"attachments": 1, "check": "internal_epochs", "document_epoch": 6, "provider_generation": 1, "resource": "res_LTyschbS9Bbxp_0vlJZDJI_AMts3vLcyUG4_tbZ8-hs", "target": "0B61D94F1F916D61973F423F1ECFEBBA", "verified": true}
+{"check": "authorization_passed"}

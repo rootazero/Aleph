@@ -1,0 +1,7 @@
+{"check": "fixture_ready", "paired_owner": true, "sibling_open": true}
+{"check": "publication", "provider_generation": 1, "redaction": "safe", "resource": "res_TSffGdJRq5FPMRzuHidG40i4QUa4wmTHH7oVsbTxx84", "revision": 2, "target": "93476B73298322E8C278645DA00AB728"}
+{"check": "overlap", "connection_epoch": 1, "control_binary": 0, "control_ws_generation": 1, "permissions": ["human_input"], "resource": "res_TSffGdJRq5FPMRzuHidG40i4QUa4wmTHH7oVsbTxx84", "sequence": [2, 3, 4], "source_ws_generation": 1, "stream_epoch": 0, "target": "93476B73298322E8C278645DA00AB728"}
+{"check": "overlap", "connection_epoch": 1, "control_binary": 0, "control_ws_generation": 1, "permissions": ["navigate"], "resource": "res_TSffGdJRq5FPMRzuHidG40i4QUa4wmTHH7oVsbTxx84", "sequence": [5, 6, 7], "source_ws_generation": 1, "stream_epoch": 0, "target": "93476B73298322E8C278645DA00AB728"}
+{"check": "overlap", "connection_epoch": 1, "control_binary": 0, "control_ws_generation": 1, "permissions": ["human_input", "navigate"], "resource": "res_TSffGdJRq5FPMRzuHidG40i4QUa4wmTHH7oVsbTxx84", "sequence": [8, 9, 10], "source_ws_generation": 1, "stream_epoch": 0, "target": "93476B73298322E8C278645DA00AB728"}
+{"acknowledged": true, "check": "revoke", "credentials_denied": true, "stream_ended": true}
+{"check": "authorization_failed", "reason": "HumanInput Take failed (reason=stale_control, expected_epoch=0, result_epoch=3)"}
