@@ -44,6 +44,8 @@ pub(super) struct AgentOpts {
     /// dropped it would silently turn a deliberately fault-tolerant synthesis
     /// step back into one the first failure kills.
     pub(super) tolerate_failed_deps: bool,
+    /// Preserve the spelling until import can reject invalid declarations.
+    pub(super) execution_mode: Option<String>,
     /// Per-step timeout — parsed from `timeoutSecs: <n>`.
     pub(super) timeout_secs: Option<u64>,
     /// Per-step retry ceiling — parsed from `maxRetries: <n>`.
@@ -300,6 +302,7 @@ fn assign_bare_opt(opts: &mut AgentOpts, key: &str, raw: &str) {
         // boundary the most permissive of the three import paths: the author's
         // (mistaken) "no timeout" became the dispatcher's global budget with no
         // word to anyone.
+        "executionMode" => opts.execution_mode = Some(raw.to_owned()),
         "timeoutSecs" => opts.timeout_secs = raw.parse::<u64>().ok(),
         "maxRetries" => opts.max_retries = raw.parse::<u32>().ok(),
         _ => {}
@@ -312,6 +315,7 @@ fn assign_string_opt(opts: &mut AgentOpts, key: &str, val: String) {
     match key {
         "label" => opts.label = Some(val),
         "phase" => opts.phase = Some(val),
+        "executionMode" => opts.execution_mode = Some(val),
         "model" => opts.model = Some(val),
         "isolation" => opts.isolation = Some(val),
         "agentType" => opts.agent_type = Some(val),

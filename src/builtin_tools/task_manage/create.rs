@@ -61,7 +61,8 @@ pub struct TaskCreateArgs {
     /// `task_timeout_secs`). Accepts the legacy `timeout_secs` spelling.
     #[serde(default, alias = "timeout_secs")]
     pub timeout_seconds: Option<u64>,
-    /// Arbitrary metadata JSON
+    /// Optional metadata. Set `execution_mode` to a concrete Aleph mode ID for
+    /// native agents. Omit it for the default Chat mode. ACP does not support it.
     #[serde(default)]
     pub metadata: Option<serde_json::Value>,
 }
