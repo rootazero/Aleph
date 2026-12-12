@@ -125,7 +125,7 @@ pub async fn handle_transcribe(
 pub async fn handle_format(
     request: JsonRpcRequest,
     config: Arc<RwLock<Config>>,
-    vault: Arc<SharedTokenManager>,
+    registry: Option<Arc<crate::MultiProviderRegistry>>,
 ) -> JsonRpcResponse {
     #[derive(serde::Deserialize)]
     struct Params {
@@ -137,21 +137,9 @@ pub async fn handle_format(
         Err(e) => return e,
     };
 
-    // Snapshot the format config; disabled → unchanged passthrough.
-    let format = { config.read().await.voice_local.format.clone() };
-    if !format.enabled {
-        return JsonRpcResponse::success(
-            request.id,
-            serde_json::json!({ "formatted": params.text }),
-        );
-    }
-
     let formatted =
-        crate::gateway::voice::format::format_text(&params.text, &format, &config, &vault)
-            .await
-            // `format_text` degrades to the raw text on any failure, so this is
-            // belt-and-suspenders: never surface an error for display polish.
-            .unwrap_or(params.text);
+        crate::gateway::voice::format::format_text(&params.text, &config, registry.as_deref())
+            .await;
 
     JsonRpcResponse::success(request.id, serde_json::json!({ "formatted": formatted }))
 }

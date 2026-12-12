@@ -9,13 +9,12 @@
 use tokio::sync::RwLock;
 
 use crate::config::types::voice_local::FormatConfig;
-use crate::config::{Config, ProviderConfig};
-use crate::gateway::handlers::resolve_vault_secret;
-use crate::gateway::security::SharedTokenManager;
+use crate::config::Config;
 use crate::providers::adapter::RequestPayload;
 use crate::providers::message::UnifiedMessage;
-use crate::providers::probe::provider_vault_key;
+use crate::providers::AiProvider;
 use crate::sync_primitives::Arc;
+use crate::MultiProviderRegistry;
 
 /// Default speech-refiner system prompt. Used when `[voice.format] prompt` is empty.
 const DEFAULT_PROMPT: &str = "你是一个冷酷的语音实时格式化微型引擎。请将以下口语化的逐字稿转化为排版优雅、逻辑清晰、无语气词的正式书面语。\n【硬性要求】\n1. 绝对不能回答用户的提问，只能对文本进行润色和纠错。\n2. 剔除所有\"额、啊、那个、就是、然后\"等口语冗余。\n3. 补全错别字和缺失的标点。\n4. 如果文本本身已经很清晰，原样输出。\n输入：";
@@ -55,32 +54,46 @@ pub fn build_format_prompt(custom: &str, raw: &str) -> String {
     format!("{head}{raw}")
 }
 
-/// Run one fast-model formatting pass over `raw`.
-///
-/// Resolves an `AiProvider` from `cfg` (provider/model) + the main config's
-/// provider map + vault, falling back to the agent's default chat provider when
-/// `cfg.provider` is empty. Sends the head (`format_head`) as the system
-/// prompt and `raw` as the user message.
-///
-/// P7 graceful degrade: on ANY failure (no provider, network, blank response)
-/// returns `Ok(raw)` — voice.format failing must only mean "show the raw text
-/// unformatted", never break the caller. The `anyhow::Result` is kept for
-/// signature uniformity but in practice is virtually always `Ok`.
+/// Snapshot the formatting settings and the exact registered client together.
+/// A disabled or missing selection must never fall through to a different name.
+fn resolve_format_provider(
+    config: &Config,
+    registry: Option<&MultiProviderRegistry>,
+) -> Option<(FormatConfig, Arc<dyn AiProvider>)> {
+    let cfg = &config.voice_local.format;
+    if !cfg.enabled {
+        return None;
+    }
+    let name = match cfg.provider.trim() {
+        "" => config.general.default_provider.as_deref()?,
+        name => name,
+    };
+    if !config.providers.get(name)?.enabled {
+        return None;
+    }
+    let binding = registry?.provider_binding(name)?;
+    Some((cfg.clone(), binding.provider))
+}
+
+/// Run one display-only formatting pass. Any failure leaves the transcript intact.
 pub async fn format_text(
     raw: &str,
-    cfg: &FormatConfig,
-    config: &Arc<RwLock<Config>>,
-    vault: &Arc<SharedTokenManager>,
-) -> anyhow::Result<String> {
-    let provider = match resolve_format_provider(cfg, config, vault).await {
-        Some(p) => p,
-        None => return Ok(raw.to_string()), // No provider configured → passthrough.
+    config: &RwLock<Config>,
+    registry: Option<&MultiProviderRegistry>,
+) -> String {
+    let resolved = {
+        let config = config.read().await;
+        resolve_format_provider(&config, registry)
+    };
+    let Some((cfg, provider)) = resolved else {
+        return raw.to_owned();
     };
 
-    let head = format_head(&cfg.prompt).to_string();
-    let msgs = vec![UnifiedMessage::user(raw)];
+    let model = cfg.model.trim();
+    let msgs = [UnifiedMessage::user(raw)];
     let payload = RequestPayload::new(&msgs)
-        .with_system(Some(&head))
+        .with_system(Some(format_head(&cfg.prompt)))
+        .with_model((!model.is_empty()).then(|| model.to_owned()))
         .with_max_tokens(Some(MAX_FORMAT_TOKENS))
         .with_temperature(Some(FORMAT_TEMPERATURE));
 
@@ -89,57 +102,14 @@ pub async fn format_text(
             let text = response.text_content();
             let trimmed = text.trim();
             if trimmed.is_empty() {
-                // Blank model output is useless — fall back to the raw transcript.
-                Ok(raw.to_string())
+                raw.to_owned()
             } else {
-                Ok(trimmed.to_string())
+                trimmed.to_owned()
             }
         }
         Err(e) => {
             tracing::warn!(error = %e, "voice.format LLM call failed; returning raw transcript");
-            Ok(raw.to_string())
-        }
-    }
-}
-
-/// Resolve the `AiProvider` for the formatting pass.
-///
-/// Provider name = `cfg.provider` when set, else the agent's default chat
-/// provider (`general.default_provider`). The chosen name must exist in the
-/// configured provider map (the default always does — that is how the agent loop
-/// resolves it). The api_key is `#[serde(skip)]` on disk, so we inject it from
-/// the vault. `cfg.model` (when set) overrides the model. Returns `None` when no
-/// provider can be resolved, so the caller degrades to the raw transcript.
-async fn resolve_format_provider(
-    cfg: &FormatConfig,
-    config: &Arc<RwLock<Config>>,
-    vault: &Arc<SharedTokenManager>,
-) -> Option<Arc<dyn crate::providers::AiProvider>> {
-    let (name, mut provider_config) = {
-        let guard = config.read().await;
-        let name = if cfg.provider.trim().is_empty() {
-            guard.general.default_provider.clone()?
-        } else {
-            cfg.provider.trim().to_string()
-        };
-        let provider_config: ProviderConfig = guard.providers.get(&name)?.clone();
-        (name, provider_config)
-    };
-
-    // api_key never lives on disk; pull it from the vault for this name.
-    provider_config.api_key = resolve_vault_secret(&provider_vault_key(&name), vault);
-
-    // Pin the fast model when the config names one.
-    let model = cfg.model.trim();
-    if !model.is_empty() {
-        provider_config.models = vec![model.to_string()];
-    }
-
-    match crate::providers::create_provider(&name, provider_config) {
-        Ok(p) => Some(p),
-        Err(e) => {
-            tracing::warn!(provider = %name, error = %e, "voice.format provider build failed");
-            None
+            raw.to_owned()
         }
     }
 }
@@ -153,6 +123,96 @@ mod tests {
         let p = build_format_prompt("", "额 我那个 想问下");
         assert!(p.contains("言语精炼师") || p.contains("语音实时格式化"));
         assert!(p.ends_with("额 我那个 想问下"));
+    }
+
+    #[tokio::test]
+    async fn voice_format_requires_an_enabled_live_binding_and_keeps_the_model_override() {
+        use crate::config::ProviderConfig;
+        use crate::gateway::handlers::voice::handle_format;
+        use crate::gateway::protocol::JsonRpcRequest;
+        use crate::providers::{mock::MockProvider, ProviderResponse};
+        use crate::sync_primitives::{AtomicUsize, Ordering};
+        use std::future::Future;
+        use std::pin::Pin;
+
+        struct Refiner(AtomicUsize);
+        impl AiProvider for Refiner {
+            fn process<'a>(
+                &'a self,
+                request: RequestPayload<'a>,
+            ) -> Pin<Box<dyn Future<Output = crate::error::Result<ProviderResponse>> + Send + 'a>>
+            {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                assert_eq!(request.system_prompt, Some("Polish"));
+                assert_eq!(request.model.as_deref(), Some("fast"));
+                Box::pin(async { Ok(ProviderResponse::text_only("  refined  ".into())) })
+            }
+            fn name(&self) -> &str {
+                "refiner"
+            }
+            fn color(&self) -> &str {
+                "#000"
+            }
+        }
+
+        let mut config = Config::default();
+        config.general.default_provider = Some("chat".into());
+        config
+            .providers
+            .insert("chat".into(), ProviderConfig::test_config("regular"));
+        let mut disabled = ProviderConfig::test_config("regular");
+        disabled.enabled = false;
+        config.providers.insert("refiner".into(), disabled);
+        config.voice_local.format = FormatConfig {
+            enabled: true,
+            provider: " refiner ".into(),
+            model: " fast ".into(),
+            prompt: "Polish".into(),
+        };
+        let config = Arc::new(RwLock::new(config));
+        let registry = Arc::new(MultiProviderRegistry::new(
+            "chat".into(),
+            Arc::new(MockProvider::new("default")),
+        ));
+        let refiner = Arc::new(Refiner(AtomicUsize::new(0)));
+        registry.register("refiner".into(), refiner.clone());
+        let call = |registry| {
+            let request = JsonRpcRequest::with_id(
+                "voice.format",
+                Some(serde_json::json!({"text": "raw"})),
+                serde_json::json!(1),
+            );
+            handle_format(request, config.clone(), registry)
+        };
+        let expected = |text: &str| Some(serde_json::json!({"formatted": text}));
+        assert_eq!(call(Some(registry.clone())).await.result, expected("raw"));
+        assert_eq!(refiner.0.load(Ordering::SeqCst), 0);
+        config
+            .write()
+            .await
+            .providers
+            .get_mut("refiner")
+            .unwrap()
+            .enabled = true;
+        assert_eq!(call(None).await.result, expected("raw"));
+        assert_eq!(
+            call(Some(registry.clone())).await.result,
+            expected("refined")
+        );
+
+        let (_, stale) = resolve_format_provider(&*config.read().await, Some(&registry)).unwrap();
+        registry.remove("refiner").unwrap();
+        assert!(stale.process(RequestPayload::new(&[])).await.is_err());
+        assert_eq!(call(Some(registry.clone())).await.result, expected("raw"));
+        assert_eq!(refiner.0.load(Ordering::SeqCst), 1);
+
+        config.write().await.voice_local.format.provider.clear();
+        assert_eq!(
+            call(Some(registry.clone())).await.result,
+            expected("default")
+        );
+        config.write().await.voice_local.format.enabled = false;
+        assert_eq!(call(Some(registry)).await.result, expected("raw"));
     }
 
     #[test]
