@@ -31,11 +31,9 @@ pub(super) fn init_generation_registry(
     daemon: bool,
 ) -> alephcore::Result<GenerationLifetime> {
     let mut rx = event_bus.subscribe();
-    let registry = Arc::new(RwLock::new(GenerationProviderRegistry::new_projected(
-        facade,
-    )));
-    GenerationProviderRegistry::reconcile(&registry, &app_config.generation, &vault, true)
-        .map_err(alephcore::AlephError::provider)?;
+    let registry =
+        GenerationProviderRegistry::mount(&app_config_arc, &app_config.generation, &vault, facade)
+            .map_err(alephcore::AlephError::provider)?;
     let count = registry
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -58,9 +56,12 @@ pub(super) fn init_generation_registry(
                     };
                     let config_changed = value["topic"] == "config.changed"
                         && value["data"]["section"].as_str().is_none_or(|section| {
-                            section == "generation" || section.starts_with("generation.")
+                            matches!(section.split('.').next(), Some("generation" | "voice"))
                         });
-                    if value["topic"] != GENERATION_PROVIDERS_CHANGED_TOPIC && !config_changed {
+                    if value["topic"] != GENERATION_PROVIDERS_CHANGED_TOPIC
+                        && value["topic"] != "config.reloaded"
+                        && !config_changed
+                    {
                         continue;
                     }
                 }
