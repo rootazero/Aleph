@@ -445,6 +445,7 @@ fn with_receipt() -> (Arc<ComputerUseProvider>, Arc<ReceiptRuntime>) {
     p.state.lock().unwrap().active = Some(Active {
         generation: 1,
         runtime: runtime.clone(),
+        native_retired: tokio_util::sync::CancellationToken::new(),
         pins: Arc::new(AtomicUsize::new(0)),
     });
     (p, runtime)
