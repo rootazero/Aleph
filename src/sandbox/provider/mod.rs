@@ -81,6 +81,13 @@ pub struct NativeProviderObservation {
 }
 
 impl NativeProviderObservation {
+    fn git_checked(&self) -> bool {
+        self.modes.iter().any(|entry| {
+            entry.mode == ExecutionMode::GitObjectType
+                && entry.preflight == PreflightOutcome::PreconditionsChecked
+        })
+    }
+
     fn new(generation: u64, report: NativePreflight) -> Self {
         Self {
             generation,
@@ -888,6 +895,16 @@ impl OsSandboxDriverTrait for SandboxProvider {
         if !cfg!(any(target_os = "macos", target_os = "linux")) || !self.is_supported() {
             return false;
         }
+        let status = self.status();
+        if status.state == ProviderState::Ready
+            && !status.native.is_some_and(|report| report.git_checked())
+        {
+            return false;
+        }
+        #[cfg(target_os = "macos")]
+        if aleph_sandbox_provider_ipc::git_workspace::trusted_macos_git().is_err() {
+            return false;
+        }
         #[cfg(target_os = "linux")]
         {
             use aleph_sandbox_provider_ipc::linux_preflight::{
@@ -1534,6 +1551,28 @@ mod tests {
         let status = provider.status();
         assert_eq!(status.selected_revision, "bundled");
         assert_eq!(status.native.unwrap().generation, generation);
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn git_discovery_requires_checked_current_mode() {
+        use aleph_sandbox_provider_ipc::PreflightBlocker;
+        for outcome in [
+            PreflightOutcome::PreconditionsChecked,
+            PreflightOutcome::Unknown,
+            PreflightOutcome::Blocked(PreflightBlocker::GitObjectTypePrerequisites),
+        ] {
+            let mut report =
+                NativeProviderObservation::new(1, transport::preflight_fixture(outcome));
+            assert_eq!(
+                report.git_checked(),
+                outcome == PreflightOutcome::PreconditionsChecked
+            );
+            report
+                .modes
+                .retain(|entry| entry.mode != ExecutionMode::GitObjectType);
+            assert!(!report.git_checked());
+        }
     }
 
     #[tokio::test]

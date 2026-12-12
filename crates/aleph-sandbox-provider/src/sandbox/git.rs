@@ -63,32 +63,4 @@ pub fn open_git_directory(workspace: &File) -> io::Result<File> {
 }
 
 #[cfg(target_os = "macos")]
-pub fn trusted_macos_git() -> std::io::Result<std::path::PathBuf> {
-    use std::{io, os::unix::fs::MetadataExt, path::Path};
-
-    // /usr/bin/git is an xcrun shim and cannot run under a no-fork profile.
-    const CANDIDATES: [&str; 2] = [
-        "/Library/Developer/CommandLineTools/usr/bin/git",
-        "/Applications/Xcode.app/Contents/Developer/usr/bin/git",
-    ];
-    for candidate in CANDIDATES.map(Path::new) {
-        if !candidate.ancestors().all(|entry| {
-            entry.symlink_metadata().is_ok_and(|metadata| {
-                metadata.uid() == 0
-                    && metadata.mode() & 0o022 == 0
-                    && if entry == candidate {
-                        metadata.is_file() && metadata.mode() & 0o111 != 0
-                    } else {
-                        metadata.is_dir()
-                    }
-            })
-        }) {
-            continue;
-        }
-        return Ok(candidate.to_owned());
-    }
-    Err(io::Error::new(
-        io::ErrorKind::NotFound,
-        "root-owned Apple Git installation unavailable",
-    ))
-}
+pub use aleph_sandbox_provider_ipc::git_workspace::trusted_macos_git;

@@ -69,7 +69,8 @@ impl PairedShellRoute {
     }
 
     pub(crate) fn can_offer_git(&self) -> bool {
-        self.sandbox.can_run_git()
+        self.store.supports_shell_session_guard()
+            && self.sandbox.can_run_git()
             && self
                 .agent
                 .workspace()
