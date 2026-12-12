@@ -1253,19 +1253,26 @@ opening many idle sockets.
 
 ### Serving lifecycle / 监听生命周期
 
-| 启动方式 / Startup | 服务 / Listeners |
-| --- | --- |
-| `aleph-server start` | HTTP、WebSocket 和配置的网络入口 / HTTP, WebSocket, and configured network ingress |
-| `aleph-server --desktop-ipc <socket> start` | 网络与 Desktop IPC / Network and Desktop IPC |
-| `aleph-server --desktop-ipc <socket> --desktop-ipc-only start` | 仅 Desktop IPC / Desktop IPC only |
+| 启动方式 / Startup | 省略 `gateway.network_enabled` / Unset | `true` | `false` |
+| --- | --- | --- | --- |
+| `aleph-server start`（旧 HTTP 壳同默认 / legacy HTTP shell default） | 网络 / Network | 网络 / Network | 启动报错，提示本地恢复 / Startup fails with local recovery instructions |
+| `--desktop-ipc <socket>` 或 / or `--desktop-ipc-auto` | 双监听 / Dual | 双监听 / Dual | 私有 IPC / Private IPC |
+| 原生 / Native Local（macOS、Linux） | 私有 IPC / Private IPC | 双监听 / Dual | 私有 IPC / Private IPC |
+| 带私有端点的 / With a private endpoint, `--desktop-ipc-only` | 私有 IPC / Private IPC | 私有 IPC / Private IPC | 私有 IPC / Private IPC |
 
-macOS 和 Linux 的原生 Local 使用仅 IPC 模式及自动生成的私有端点。`status --json` 验证记录写入者的进程启动时间后报告端点。带网络地址的发现记录继续使用 v1，仅 IPC 使用无 URL 的 v2。`aleph-server stop` 核验进程身份后停止实例。`/v1/admin/*` 管理命令、新建浏览器配对票据、Web、Remote 和入站 Webhook 依赖网络监听。 / Native Local on macOS and Linux uses IPC-only mode and an automatically allocated private endpoint. `status --json` verifies the writer process start time before reporting a Desktop IPC endpoint. Network discovery records remain v1, while IPC-only records use v2 without a URL. `aleph-server stop` verifies process identity before requesting shutdown. HTTP admin commands, creation of browser pairing tickets, Web, Remote, and inbound webhooks require a network listener.
+Core 经授权 IPC 持续提供聊天、会话与计划任务。Web、Remote、入站 Webhook、新建配对票据、CLI 网络调用及节点登记需要实际 HTTP 或 WebSocket 监听。`ChannelRegistry` 持有已有 Channel 的生命周期。原生 Local 和其他常规桌面 IPC 启动可在同一 Core 中启停 TCP/TLS。端口冲突时 IPC 仍可用。操作员可释放端口后从「设置 → 网络」用当前 revision 重试。仅网络启动按启动配置绑定，关网后可通过本机配置中的 `[gateway] network_enabled = true` 恢复。Windows Local 仍受发行门槛约束。
 
-`GatewayServer` gives HTTP, TLS, and private IPC a common serving lifecycle. `/health` reports liveness and `/ready` reports acceptance after the requested listeners are bound. Readiness and shutdown contend under one lock. The CLI publishes the actual bound endpoints, including an OS-assigned port when applicable. Dual mode requires both listeners and withdraws readiness if either exits. Startup publication and withdrawal share the run's readiness lock. When shutdown or listener exit wins, the CLI skips publication and `GatewayStart`. When publication wins, the hook runs outside the lock and later shutdown can overlap its execution. Shutdown withdraws readiness before drain, joins serving and maintenance workers, and removes the matching discovery record. `GatewayStop` runs after worker cleanup and before Runtime capability withdrawal so its hook still has authority. Cron and heartbeat timer loops are joined; already dispatched work can outlive the hook.
+Core keeps chat, sessions and scheduled work available over authorized IPC. Web, Remote, inbound webhooks, new pairing tickets, network CLI calls and node enrollment require an active HTTP or WebSocket listener. `ChannelRegistry` owns existing channel lifetimes. Native Local and other normal Desktop IPC launches can start and stop TCP/TLS within the same Core. IPC stays available during a bind conflict. After freeing the port, retry in Settings → Network with the current revision. A network-only launch binds from its startup configuration. To recover it after disabling networking, set `[gateway] network_enabled = true` in local configuration. Windows Local remains subject to its release gate. [能力设置 / Capability settings](CAPABILITY_SETTINGS.md#gateway-network-access--gateway-网络接入)
 
-`GatewayServer` 为 HTTP、TLS 与私有 IPC 共用监听生命周期。`/health` 报告存活，`/ready` 在请求的监听器完成绑定后报告就绪。就绪提交与关停使用同一把锁。CLI 发布实际绑定的端点，启用网络时包括操作系统分配的端口。双监听要求两边都就绪，任一退出都会撤销整轮就绪。启动发布与撤销共用本轮就绪锁。关停或监听退出先取得锁时，CLI 跳过发布和 `GatewayStart`。发布先取得锁时，Hook 在锁外执行，其运行可与后续关停重叠。关停先撤销就绪，再排空请求、等待监听和维护任务退出，并移除匹配的发现记录。`GatewayStop` 在任务收尾后、Runtime 能力撤回前执行，保留 Hook 的授权。Cron 和 heartbeat 定时循环会退出，已派发的任务可能晚于 Hook 结束。
+原生 Local 自动生成私有端点。`status --json` 校验写入者的进程启动时间。网络监听绑定后原子发布含实际地址的 v1 发现文件，并注册 mDNS。停用时收回网络发现，改为保留同一 IPC 身份的 v2 文件。`aleph-server stop` 核验进程身份后停止实例。
 
-[Serving owner](../../src/gateway/server/mod.rs) · [CLI bind observer and discovery](../../src/bin/aleph-server/commands/start/mod.rs) · [CLI cleanup](../../src/bin/aleph-server/commands/start/builder/startup_resources.rs)
+Native Local allocates its private endpoint automatically. `status --json` verifies the writer's process start time. A successful network bind atomically publishes v1 discovery with the bound address and registers mDNS. Disabling networking withdraws network discovery and publishes v2 with the same IPC identity. `aleph-server stop` verifies process identity before stopping the instance.
+
+Core 就绪与桌面 IPC 一起建立。每代网络监听单独控制新请求准入、排空和撤回。停用时停止新连接，给已接收的 HTTP 请求最多 3 秒排空，并使用 WebSocket 关闭码 1001 结束本代连接。远端发出的停用请求先收到 RPC 回执。网络切换期间 `GatewayStart`、`GatewayStop`、Cron 与 heartbeat 继续沿 Core 进程生命周期运行。
+
+Core readiness follows Desktop IPC. Each network generation owns its admission, draining and withdrawal. Disabling ingress stops new connections, gives accepted HTTP requests up to three seconds to drain, and closes that generation's WebSockets with code 1001. A remote caller receives the disable RPC response before its connection closes. `GatewayStart`, `GatewayStop`, Cron and heartbeat follow the Core process lifecycle across network transitions.
+
+[Core lifecycle](../../src/gateway/server/mod.rs) · [Network listener](../../src/gateway/server/network_listener.rs) · [Live process replay](../../qa/gateway_network_live.py)
 
 ### Panel recovery / Panel 恢复
 
@@ -1363,18 +1370,30 @@ collapses to the proxy's socket address, so the per-IP protections bound the
 upstream (the proxy) if you need per-client limits, and treat the Gateway
 token as the transport auth.
 
-### Method-level authorization
+### Gateway 凭据授权 / Gateway credential authorization
 
-The connection-level barrier is the **login wall**: a remote connection that has
-not presented a valid Gateway credential is `guest` and may only issue `connect`
-(§Connect handshake). Once authorized it is `operator`, identical to local —
-there is no finer per-RPC operator-vs-guest tier on the Panel surface. A separate
-classifier survives at the *channel* tool-dispatch tier
-(`src/gateway/method_authz.rs`, consumed by `ScopedToolService`): the
-`inbound_router` caps a chat-tier channel (Telegram/Slack, default `guest`) so it
-cannot run Aleph's self-config tools. Limiting *what an agent may do* (vs *who may
-connect*) is the job of the per-channel tool-permission layer, orthogonal to
-connection trust.
+`aleph/gateway/authorization` 是 Core 发布的 Capability。操作者通过 `capabilities.describe` 查找兼容 RPC。目录公开方法名和契约版本。`gateway.token.current` 与 `gateway.token.rotate` 的授权回执沿用旧版 Token 字段。`gateway:network` 管理 TCP/TLS 准入和发现，凭据与浏览器会话的生命周期由 Core 授权服务持有。
+
+`aleph/gateway/authorization` is a Core Capability. Operators discover its compatibility RPCs through `capabilities.describe`. The catalog exposes method names and the contract version. Authorized responses from `gateway.token.current` and `gateway.token.rotate` retain the legacy token field. `gateway:network` manages TCP/TLS ingress and discovery. Core authorization owns Gateway credentials and browser sessions.
+
+| 入口 / Entry point | 凭据与身份 / Credentials and identity | 失效与回执 / Invalidation and receipt |
+|---|---|---|
+| `/ws` → `connect` | Literal loopback 沿用本机放行。远程可提交设备 Token、bootstrap 票据或旧共享 Token，显式无效设备凭据沿用拒绝规则。Core 在握手完成前复验设备和共享凭据。 / Literal loopback retains its local grant. Remote peers present a device token, bootstrap ticket or legacy shared token. Explicit invalid device credentials retain their denial semantics. Core rechecks device and shared credentials before stamping the handshake. | 设备撤销和用户停用撤回已绑定身份。共享 Token 轮换撤回远端共享资格，并触发现有 Panel 设备批量撤销。 / Revocation and user deactivation withdraw bound device grants. Shared-token rotation withdraws remote shared grants and revokes paired Panel devices. |
+| `/v1/session` → `/v1/ws` | TLS 上兑换票据或设备凭据，取得绑定来源、设备和用户的 `Secure`、`HttpOnly`、`SameSite=Strict` Cookie。Remote Panel 浏览器和 iOS `WKWebView` 使用此入口。 / Exchange a ticket or device credential over TLS for a `Secure`, `HttpOnly`, `SameSite=Strict` Cookie scoped to origin, device and user. The Remote Panel browser and iOS `WKWebView` use this path. | Cookie 可在同一 Core 的网络重绑后接续。重连重新检查设备、用户和角色。失效凭据返回 401。 / A Cookie can reconnect after a network rebind on the same Core. Reconnect checks current device, user and role. Invalid credentials receive 401. |
+| `gateway.{ticket,devices,token}.*` | 兼容操作者 RPC 复用凭据和设备存储。签发票据读取实际监听地址，配对 URL 继续按可达接口投影。 / Compatible operator RPCs use the same credential and device stores. Ticket issuance reads the live listener address and projects URLs for reachable interfaces. | IPC 可以离线查询和撤销。轮换报告撤销失败，并保留幂等回执以便请求方重试。 / IPC supports offline listing and revocation. Rotation reports revocation failures and keeps the idempotent receipt for retries. |
+| `/tabs/*`、附件和 `/mcp` / Panel assets, attachments and `/mcp` | 各 HTTP 路由解析 Bearer，再用 Core 权威检查设备或共享凭据。路由执行自己的来源、传输、资源和方法权限。 / HTTP routes parse Bearer credentials and use Core to check device or shared credentials. Each route enforces its own origin, transport, resource and method gates. | 后续 HTTP 请求重新校验凭据。 / Later HTTP requests revalidate credentials. |
+| Desktop IPC | OS 对端身份映射本机所有者，Core 方法表执行 ACL。 / OS peer identity maps to the local owner and the Core method table enforces its ACL. | 网络关闭和 Gateway Token 轮换后，已建立的私有 IPC 仍可使用。 / Established private IPC remains available after network disable and Gateway-token rotation. |
+| 下载能力、入站 Webhook、Cluster / Scoped downloads, incoming Webhooks and Cluster | 下载能力使用会话或 Canvas 范围，入站 Webhook 由 provider 验签，Cluster 使用节点注册和设备记录。 / Download capabilities have session or Canvas scope, incoming Webhooks use provider signature checks, and Cluster uses node enrollment and device records. | 每种专用凭据沿自己的授权和撤销路径处理。 / Each dedicated credential follows its own authorization and revocation contract. |
+
+Classic `/ws` 在 literal loopback 拒绝显式无效设备凭据。在 LAN 或 Remote 上，若同时提供仍有效的旧共享 Token，兼容握手可以使用共享 Token 授权。`/v1/session` 按请求中选择的凭据类型兑换，失效时返回 401。离线 `aleph-server pair` 通过 Core 授权服务操作同一安全存储。启动时的共享 Token 初始化与只读 `bootstrap-token` 使用 Gateway 的 `SharedTokenManager`，供本机进程读取兼容值。
+
+Classic `/ws` refuses explicitly invalid device credentials on literal loopback. On LAN or Remote, a simultaneously presented valid legacy shared token can still authorize the compatibility handshake. `/v1/session` exchanges the selected credential type and returns 401 when it is invalid. Offline `aleph-server pair` uses the Core authorization service and the same security store. Shared-token startup provisioning and the read-only `bootstrap-token` command use Gateway's `SharedTokenManager` for local access to the compatibility value.
+
+### 方法权限 / Method-level authorization
+
+远端连接通过 `connect` 建立连接身份，Core 按设备绑定用户的当前角色执行方法权限。共享 Token 获取旧版操作者权限。Channel 工具调用还经过 `ScopedToolService` 使用的 `src/gateway/method_authz.rs` 分类器，按该 Channel 的角色限制配置类工具。
+
+Remote connections establish identity through `connect`. Core authorizes methods using the current role of the device-bound user. Shared-token connections retain the legacy operator grant. Channel tool dispatch also uses the classifier in `src/gateway/method_authz.rs` through `ScopedToolService` to enforce that channel's role against configuration tools.
 
 ### Distributed-trace correlation
 
@@ -1565,9 +1584,13 @@ Panel 首次进入看板、计划或回放时可从 `teams.list` 返回的目录
 
 `teams.task.pause`、`teams.task.resume` 和 `team_task_control` 使用协调任务库中的同一状态转换。Core 先校验任务可达性，再基于当前存储状态提交。任务调度领取也验证当前状态。暂停已暂停任务返回成功。恢复旧评审挂起任务时沿用持久标记回到 `waiting_review`，普通恢复返回 `pending`。看板继续派生依赖阻塞状态。 / `teams.task.pause`, `teams.task.resume`, and `team_task_control` share the coordination store's transition. Core checks task reachability, then commits against the current task. Dispatcher claim also checks current state. Repeating pause succeeds. A legacy review marker restores `waiting_review`. Ordinary resume returns `pending`, and the board still derives blocked states from dependencies. [Core transition](../../src/tasks/coordination/store/crud.rs)
 
+Gateway 的步骤批准和拒绝继续使用原来的请求字段及团队可达性校验。Core 解析对应的已结束尝试或成员显式提交的尝试，并与任务状态一起提交评审判决。若快照已过期，RPC 返回可识别的冲突，评论和事件仅来自成功提交。 / The step approval and rejection methods take the existing request fields and enforce team reachability. Core resolves the finished attempt or explicit member submission and commits its verdict with the task transition. A stale review returns a conflict, and comments and events follow a committed review. [Gateway review](../../src/gateway/handlers/teams/workflow.rs) · [Core review](../../src/tasks/coordination/store/runs.rs)
+
 ### Persona Roundtable / Persona 圆桌
 
-`group_chat.start` 使用 preset 或 inline Persona 创建独立会话。`group_chat.continue`、`mention`、`end` 和 `history` 按圆桌会话 ID 寻址，`list` 按调用者可见性过滤。服务构建环境默认 Provider 后才挂载真实执行器和渠道 `/groupchat`。若执行器不可用，RPC 返回服务不可用。执行器有 StateDatabase 时写入会话和轮次记录。`history` 读取当前进程中的会话。团队聊天使用 `teams.chat.*` 和 Team ID。 / `group_chat.start` creates a separate session from a preset or inline Persona. `group_chat.continue`, `mention`, `end`, and `history` address the roundtable session ID. `list` filters by caller visibility. Boot mounts the real executor and the channel `/groupchat` path after creating the default provider from the environment. RPC reports unavailable when the executor is absent. A configured StateDatabase records session and turn rows. `history` reads the live session. Team Chat uses `teams.chat.*` and a Team ID. [Roundtable handlers](../../src/gateway/handlers/group_chat.rs) · [Channel path](../../src/gateway/inbound_router/group_chat_handler.rs) · [Owner checks](../../src/gateway/method_visibility.rs)
+`group_chat.start` 使用 preset 或 inline Persona 创建独立会话。`group_chat.continue`、`mention`、`end` 和 `history` 按圆桌会话 ID 寻址，`list` 按调用者可见性过滤。服务构建环境默认 Provider 后才挂载真实执行器和渠道 `/groupchat`。若执行器不可用，RPC 返回服务不可用。执行器有 StateDatabase 时写入会话和轮次记录。`history` 只读活动会话。`end` 或重启后，数据库仍可保留记录，RPC 返回会话不存在。团队聊天使用 `teams.chat.*` 和 Team ID。 / `group_chat.start` creates a separate session from a preset or inline Persona. `group_chat.continue`, `mention`, `end`, and `history` address the roundtable session ID. `list` filters by caller visibility. Boot mounts the real executor and the channel `/groupchat` path after creating the default provider from the environment. RPC reports unavailable when the executor is absent. A configured StateDatabase records session and turn rows. `history` reads active sessions. After `end` or a restart, the database may still hold the records, and the RPC returns session not found. Team Chat uses `teams.chat.*` and a Team ID. [Roundtable handlers](../../src/gateway/handlers/group_chat.rs) · [Channel path](../../src/gateway/inbound_router/group_chat_handler.rs) · [Owner checks](../../src/gateway/method_visibility.rs)
+
+RPC 启动时默认使用 `rpc:direct`。渠道 `/groupchat` 使用其渠道和会话地址查找活动圆桌。 / By default RPC starts sessions at `rpc:direct`. The channel `/groupchat` path looks up its active roundtable by channel and conversation. [Gateway handlers](../../src/gateway/handlers/group_chat.rs) · [Channel QA](../../qa/team_coordination/persona_webhook.py)
 
 ### Chat queued drafts / Chat 排队草稿
 

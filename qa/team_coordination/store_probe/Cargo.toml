@@ -1,0 +1,26 @@
+[workspace]
+
+[package]
+name = "coordination-probe"
+version = "0.1.0"
+edition = "2021"
+
+[features]
+candidate = []
+store-experiment = []
+
+[dependencies]
+async-trait = "0.1"
+chrono = "0.4"
+rusqlite = { version = "=0.40.2", features = ["bundled", "fallible_uint"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.11"
+tempfile = "3.8"
+thiserror = "2"
+tokio = { version = "1.53", features = ["macros", "rt-multi-thread", "sync", "time"] }
+tracing = "0.1"
+uuid = { version = "1.28", features = ["v4", "serde"] }
+
+[profile.release]
+debug = 0

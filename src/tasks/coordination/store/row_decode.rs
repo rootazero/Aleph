@@ -61,6 +61,9 @@ pub(super) fn read_task_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<CoordTa
         completed_at: row.get(11)?,
         locked_by: row.get(12)?,
         locked_at: row.get(13)?,
+        claim_id: row
+            .get::<_, Option<String>>("claim_id")?
+            .map(super::super::ClaimId),
     })
 }
 
@@ -183,7 +186,7 @@ pub(super) fn derive_status(
 /// Fully load a task including dependencies and derived status.
 pub(super) fn load_task(conn: &Connection, task_id: &str) -> rusqlite::Result<Option<CoordTask>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT id, team_id, subject, description, status, owner, priority, result, metadata, created_at, started_at, completed_at, locked_by, locked_at FROM coord_tasks WHERE id = ?1",
+        "SELECT id, team_id, subject, description, status, owner, priority, result, metadata, created_at, started_at, completed_at, locked_by, locked_at, claim_id FROM coord_tasks WHERE id = ?1",
     )?;
     let task_opt: Option<CoordTask> = stmt.query_row(params![task_id], read_task_row).optional()?;
 

@@ -352,6 +352,7 @@ async fn bound_connection_cleanup_is_local() {
         ping_interval_secs: 15,
         idle_timeout_secs: 60,
         require_idempotency_key: true,
+        authorization: Default::default(),
         security_store: None,
         device_token_mgr: None,
         client_ip: "127.0.0.1".parse().unwrap(),

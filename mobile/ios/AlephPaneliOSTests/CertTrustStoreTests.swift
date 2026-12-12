@@ -14,16 +14,16 @@ import WebKit
     }
 
     @Test("matching fingerprint allows")
-    func matchingFPAllows() {
+    func matchingFPAllows() throws {
         let store = InMemoryCertStore()
-        store.pin("h:1", "AA:BB")
+        try store.pin("h:1", "AA:BB")
         #expect(certDecision(host: "h:1", presentedFP: "AA:BB", store: store) == .allow)
     }
 
     @Test("changed fingerprint warns")
-    func changedFPWarns() {
+    func changedFPWarns() throws {
         let store = InMemoryCertStore()
-        store.pin("h:1", "AA:BB")
+        try store.pin("h:1", "AA:BB")
         if case .warnChanged = certDecision(host: "h:1", presentedFP: "CC:DD", store: store) {
         } else {
             Issue.record("expected warn")
@@ -83,15 +83,15 @@ import WebKit
     @Test("pin then lookup round-trips the fingerprint")
     func roundTrip() throws {
         let host = "172.245.43.211:18790"
-        store.pin(host, "49:3D:51:AA")
+        try store.pin(host, "49:3D:51:AA")
         #expect(store.lookup(host) == "49:3D:51:AA")
     }
 
     @Test("pin overwrites a previous fingerprint for the same host")
     func overwrite() throws {
         let host = "overwrite-host:1"
-        store.pin(host, "OLD")
-        store.pin(host, "NEW")
+        try store.pin(host, "OLD")
+        try store.pin(host, "NEW")
         #expect(store.lookup(host) == "NEW")
     }
 

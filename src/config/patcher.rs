@@ -289,6 +289,7 @@ pub struct ConfigPatcher {
     memory_runtime: Option<Arc<crate::memory::runtime::MemoryRuntime>>,
     sandbox_owner: Option<Arc<crate::sandbox::provider::SandboxProvider>>,
     group_runtime: Option<Arc<crate::capability::group::GroupRuntime>>,
+    gateway_network: Option<crate::gateway::network_access::GatewayNetworkAccess>,
     a2a_mounted: std::sync::atomic::AtomicBool,
     acp_mounted: std::sync::atomic::AtomicBool,
     settings_channels: std::sync::OnceLock<std::sync::Weak<crate::gateway::ChannelRegistry>>,
@@ -313,6 +314,7 @@ impl ConfigPatcher {
             memory_runtime: None,
             sandbox_owner: None,
             group_runtime: None,
+            gateway_network: None,
             a2a_mounted: std::sync::atomic::AtomicBool::new(false),
             acp_mounted: std::sync::atomic::AtomicBool::new(false),
             settings_channels: std::sync::OnceLock::new(),
@@ -662,6 +664,20 @@ impl ConfigPatcher {
             .store(true, std::sync::atomic::Ordering::Release);
     }
 
+    pub fn with_gateway_network(
+        mut self,
+        access: crate::gateway::network_access::GatewayNetworkAccess,
+    ) -> Self {
+        self.gateway_network = Some(access);
+        self
+    }
+
+    pub(crate) fn gateway_network(
+        &self,
+    ) -> Option<&crate::gateway::network_access::GatewayNetworkAccess> {
+        self.gateway_network.as_ref()
+    }
+
     pub(crate) fn a2a_mounted(&self) -> bool {
         self.a2a_mounted.load(std::sync::atomic::Ordering::Acquire)
     }
@@ -821,6 +837,7 @@ impl ConfigPatcher {
                 let config = self.config.read().await;
                 self.check_conflict().await?;
                 check_precondition(&config, precondition)?;
+                self.submit_gateway_network(&request, &config);
             }
             let health_check = if request.health_check {
                 Some(self.run_provider_health_check(&request.path).await)
@@ -1083,6 +1100,15 @@ impl ConfigPatcher {
         // persisted and installed live under concurrency.
         let final_config = self.validate_candidate(re_patched.clone())?;
         ensure_offline_stt_unchanged(&config.desktop, &final_config.desktop)?;
+        if config.gateway.network_enabled != final_config.gateway.network_enabled
+            && !(precondition.is_some()
+                && request.path == crate::gateway::network_access::CONFIG_PATH)
+        {
+            return Err(AlephError::invalid_config(
+                "Use capabilities.settings.set to change Gateway network access",
+            )
+            .into());
+        }
         if let Some(capability) = &self.subagents {
             capability
                 .preflight_settings(&config.execution, &final_config.execution)
@@ -1120,6 +1146,9 @@ impl ConfigPatcher {
             return Err(e.into());
         }
         config.inherit_feishu_intent(&previous);
+        if precondition.is_some() {
+            self.submit_gateway_network(request, &config);
+        }
         self.apply_mcp_server_activation(&config);
         discovery_authority::config_replaced(&previous, &config);
         let expose_applied = (dotted_prefix_matches(&request.path, MCP_EXPOSE_TARGET)
@@ -1143,6 +1172,16 @@ impl ConfigPatcher {
             expose_applied,
             webhook_activation_changes,
         ))
+    }
+
+    fn submit_gateway_network(&self, request: &PatchRequest, config: &Config) {
+        if request.path == crate::gateway::network_access::CONFIG_PATH {
+            if let (Some(access), Some(enabled)) =
+                (&self.gateway_network, config.gateway.network_enabled)
+            {
+                access.set_committed_intent(enabled);
+            }
+        }
     }
 
     fn apply_terminal_change(

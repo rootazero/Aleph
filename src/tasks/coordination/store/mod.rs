@@ -28,6 +28,7 @@ mod row_decode;
 mod runs;
 mod schema;
 mod settlement;
+mod workflow_settlement;
 
 #[cfg(test)]
 mod tests;
@@ -40,8 +41,8 @@ use tokio::sync::Mutex;
 
 use super::{
     CoordTask, CoordTaskComment, CoordTaskFilter, CoordTaskId, CoordTaskRun, CoordTaskStore,
-    CoordTaskUpdate, NewCoordTask, ReviewVerdict, ReviewerKind, ScheduledClaim, TaskControl,
-    TaskObservation, TaskObservationCut, TaskRunStatus, TaskSettlementSnapshot,
+    CoordTaskUpdate, NewCoordTask, ScheduledClaim, TaskControl, TaskObservation,
+    TaskObservationCut, TaskSettlementSnapshot,
 };
 
 use helpers::{now_epoch, summarize};
@@ -249,7 +250,57 @@ impl CoordTaskStore for SqliteCoordTaskStore {
         id: &str,
         update: CoordTaskUpdate,
     ) -> crate::error::Result<CoordTask> {
-        crud::update_task(self, id, update).await
+        crud::update_task(self, id, update, crud::TaskWrite::Internal)
+            .await?
+            .ok_or_else(|| helpers::not_found_err(id))
+    }
+
+    async fn edit_task(
+        &self,
+        id: &str,
+        update: CoordTaskUpdate,
+    ) -> crate::error::Result<CoordTask> {
+        crud::update_task(self, id, update, crud::TaskWrite::Boundary)
+            .await?
+            .ok_or_else(|| helpers::not_found_err(id))
+    }
+
+    async fn update_task_if_current(
+        &self,
+        observed: &CoordTask,
+        update: CoordTaskUpdate,
+    ) -> crate::error::Result<Option<CoordTask>> {
+        crud::update_task(
+            self,
+            &observed.id,
+            update,
+            crud::TaskWrite::IfCurrent(observed),
+        )
+        .await
+    }
+
+    async fn complete_claim(
+        &self,
+        observed: &CoordTask,
+        update: CoordTaskUpdate,
+    ) -> crate::error::Result<Option<CoordTask>> {
+        crud::update_task(
+            self,
+            &observed.id,
+            update,
+            crud::TaskWrite::CompleteClaim(observed),
+        )
+        .await
+    }
+
+    async fn retry_task(&self, observed: &CoordTask) -> crate::error::Result<Option<CoordTask>> {
+        crud::update_task(
+            self,
+            &observed.id,
+            CoordTaskUpdate::default(),
+            crud::TaskWrite::Retry(observed),
+        )
+        .await
     }
 
     async fn control_task(
@@ -264,12 +315,35 @@ impl CoordTaskStore for SqliteCoordTaskStore {
         &self,
         selected: &CoordTask,
         claim: ScheduledClaim,
-    ) -> crate::error::Result<Option<CoordTask>> {
+    ) -> crate::error::Result<Option<super::ClaimedTask>> {
         crud::claim_scheduled_task(self, selected, claim).await
+    }
+
+    async fn settle_scheduled_run(
+        &self,
+        claim: &super::ClaimedTask,
+        outcome: super::ScheduledRunOutcome,
+    ) -> crate::error::Result<super::SettlementDisposition> {
+        crud::settle_scheduled_run(self, claim, outcome).await
     }
 
     async fn list_tasks(&self, filter: CoordTaskFilter) -> crate::error::Result<Vec<CoordTask>> {
         crud::list_tasks(self, filter).await
+    }
+
+    async fn list_workflow_settlement_run_ids(
+        &self,
+        after: Option<&str>,
+        limit: std::num::NonZeroUsize,
+    ) -> crate::error::Result<Vec<String>> {
+        workflow_settlement::list_run_ids(self, after, limit).await
+    }
+
+    async fn load_workflow_settlement_run(
+        &self,
+        run_id: &str,
+    ) -> crate::error::Result<Option<super::WorkflowSettlementSnapshot>> {
+        workflow_settlement::load_run(self, run_id).await
     }
 
     async fn read_task_observation(
@@ -314,14 +388,16 @@ impl CoordTaskStore for SqliteCoordTaskStore {
 
     // --- Run history -------------------------------------------------------
 
+    #[cfg(test)]
     async fn start_task_run(&self, task_id: &str, agent_id: &str) -> crate::error::Result<String> {
         runs::start_task_run(self, task_id, agent_id).await
     }
 
+    #[cfg(test)]
     async fn finish_task_run(
         &self,
         run_id: &str,
-        status: TaskRunStatus,
+        status: super::TaskRunStatus,
         summary: Option<String>,
         error: Option<String>,
     ) -> crate::error::Result<()> {
@@ -329,29 +405,41 @@ impl CoordTaskStore for SqliteCoordTaskStore {
     }
 
     async fn list_task_runs(&self, task_id: &str) -> crate::error::Result<Vec<CoordTaskRun>> {
-        runs::list_task_runs(self, task_id).await
+        runs::list_task_runs(self, task_id, None).await
     }
 
-    async fn abandon_orphaned_runs(&self, live_task_ids: &[String]) -> crate::error::Result<usize> {
-        runs::abandon_orphaned_runs(self, live_task_ids).await
+    async fn list_prior_task_runs(
+        &self,
+        attempt: &CoordTask,
+    ) -> crate::error::Result<Vec<CoordTaskRun>> {
+        runs::list_task_runs(self, &attempt.id, attempt.claim_id.as_ref()).await
+    }
+
+    async fn abandon_orphaned_runs(&self, live_run_ids: &[String]) -> crate::error::Result<usize> {
+        runs::abandon_orphaned_runs(self, live_run_ids).await
     }
 
     async fn stamp_abandoned_run_summary(
         &self,
-        task_id: &str,
+        task: &CoordTask,
         summary: &str,
     ) -> crate::error::Result<bool> {
-        runs::stamp_abandoned_run_summary(self, task_id, summary).await
+        runs::stamp_abandoned_run_summary(self, task, summary).await
     }
 
-    async fn record_run_review(
+    async fn read_review_target(
         &self,
-        task_id: &str,
-        verdict: ReviewVerdict,
-        reviewer_kind: ReviewerKind,
-        reviewer_id: Option<&str>,
-    ) -> crate::error::Result<()> {
-        runs::record_run_review(self, task_id, verdict, reviewer_kind, reviewer_id).await
+        observed: &CoordTask,
+    ) -> crate::error::Result<Option<super::ReviewTarget>> {
+        runs::read_review_target(self, observed).await
+    }
+
+    async fn review_task_attempt(
+        &self,
+        target: super::ReviewTarget,
+        decision: super::TaskReviewDecision,
+    ) -> crate::error::Result<super::ReviewDisposition> {
+        crud::review_task_attempt(self, target, decision).await
     }
 
     // --- Comments ----------------------------------------------------------
@@ -405,7 +493,8 @@ mod review_tests {
     use super::SqliteCoordTaskStore;
     use crate::tasks::coordination::{
         CoordTaskFilter, CoordTaskStatus, CoordTaskStore, CoordTaskUpdate, NewCoordTask, Priority,
-        ReviewVerdict, ReviewerKind, TaskRunStatus,
+        ReviewDisposition, ReviewVerdict, ReviewerKind, TaskReviewDecision, TaskReviewVerdict,
+        TaskRunStatus,
     };
 
     async fn make_store() -> SqliteCoordTaskStore {
@@ -416,7 +505,7 @@ mod review_tests {
     }
 
     #[tokio::test]
-    async fn record_run_review_stamps_latest_finished_run() {
+    async fn legacy_waiting_review_remains_reviewable() {
         let store = make_store().await;
         let task = store
             .create_task(NewCoordTask {
@@ -437,15 +526,42 @@ mod review_tests {
             .await
             .unwrap();
 
-        store
-            .record_run_review(
+        let task = store
+            .update_task(
                 &task.id,
-                ReviewVerdict::Approved,
-                ReviewerKind::User,
-                Some("alice"),
+                CoordTaskUpdate {
+                    status: Some(CoordTaskStatus::WaitingReview),
+                    ..Default::default()
+                },
             )
             .await
             .unwrap();
+        store
+            .conn
+            .lock()
+            .await
+            .execute("ALTER TABLE coord_tasks DROP COLUMN claim_id", [])
+            .unwrap();
+        store.migrate().await.unwrap();
+        store.migrate().await.unwrap();
+        assert_eq!(
+            store
+                .submit_review(
+                    &task,
+                    TaskReviewDecision {
+                        verdict: TaskReviewVerdict::Approve,
+                        reviewer_kind: ReviewerKind::User,
+                        reviewer_id: Some("alice".into()),
+                    }
+                )
+                .await
+                .unwrap(),
+            ReviewDisposition::Applied
+        );
+        assert_eq!(
+            store.get_task(&task.id).await.unwrap().unwrap().status,
+            CoordTaskStatus::Completed
+        );
 
         let runs = store.list_task_runs(&task.id).await.unwrap();
         let last = runs.last().expect("at least one run");
@@ -473,7 +589,7 @@ mod review_tests {
 
         // Sweep with only `live` in flight → dead's row closes as Abandoned.
         let closed = store
-            .abandon_orphaned_runs(std::slice::from_ref(&live.id))
+            .abandon_orphaned_runs(std::slice::from_ref(&live_run))
             .await
             .unwrap();
         assert_eq!(closed, 1);
@@ -719,7 +835,7 @@ mod abandoned_summary_tests {
         store.start_task_run(&task.id, "worker").await.unwrap();
 
         let stamped = store
-            .stamp_abandoned_run_summary(&task.id, "got as far as reading the file")
+            .stamp_abandoned_run_summary(&task, "got as far as reading the file")
             .await
             .unwrap();
         assert!(stamped, "the still-running row is the crashed attempt");
@@ -749,7 +865,7 @@ mod abandoned_summary_tests {
             .unwrap();
 
         let stamped = store
-            .stamp_abandoned_run_summary(&task.id, "a fragment")
+            .stamp_abandoned_run_summary(&task, "a fragment")
             .await
             .unwrap();
         assert!(
@@ -770,11 +886,11 @@ mod abandoned_summary_tests {
         store.start_task_run(&task.id, "worker").await.unwrap();
 
         assert!(store
-            .stamp_abandoned_run_summary(&task.id, "first reading")
+            .stamp_abandoned_run_summary(&task, "first reading")
             .await
             .unwrap());
         assert!(!store
-            .stamp_abandoned_run_summary(&task.id, "poorer second reading")
+            .stamp_abandoned_run_summary(&task, "poorer second reading")
             .await
             .unwrap());
         let runs = store.list_task_runs(&task.id).await.unwrap();

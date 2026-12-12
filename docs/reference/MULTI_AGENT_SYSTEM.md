@@ -28,6 +28,8 @@ The main LLM composes generic subagents. Fixed MoA fan-out and semantic model ro
 
 Use the Capability contract for operations that an agent or an external runtime discovers, invokes, replaces, manages, or subscribes to dynamically. New tool and RPC adapters for the same team operation should authorize the caller and delegate to one Core operation, as task pause and resume do. Team records, task instances, and group definitions use stable application IDs inside their own domain. / Agent 或外部 Runtime 需要动态发现、调用、替换、管理或订阅的操作走 Capability 契约。同一团队操作新增工具和 RPC 入口时，两个入口都应先授权，再进入同一个 Core 实现。任务暂停与恢复沿用这一做法。团队记录、任务实例和能力组定义沿用各自领域的稳定 ID。 [Capability research](../research/Everything-externally-composable-is-a-Capability.md) · [Subsystem routing](SUBSYSTEM_ROUTING.md)
 
+The Core task store applies metadata patches and validates the current attempt in the write transaction. Each finished run has one review verdict and a matching task transition. Workflow uses an indexed run cursor and complete per-run snapshots to decide when to notify. / Core 任务库在写事务中应用 metadata patch 并校验当前尝试。每个被评审的运行只有一个判决，与任务转换一起提交。Workflow 按索引游标遍历运行，并用完整运行快照判断通知时机。 [Task write contract](FEATURE_LOCATOR.md#44-协调任务--coordinated-tasks) · [Pass 3 verification](../superpowers/runs/2026-12-12-team-coordination-pass3.md)
+
 ## Mode Comparison
 
 | | Spawn | Delegate | Team | A2A |

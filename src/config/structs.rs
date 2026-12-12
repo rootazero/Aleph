@@ -70,6 +70,9 @@ impl CommandsConfig {
 /// Application configuration
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Config {
+    /// Operator-managed network intent. The startup loader owns the other Gateway keys.
+    #[serde(default)]
+    pub gateway: crate::gateway::config::GatewayNetworkConfig,
     /// General settings
     #[serde(default)]
     pub general: GeneralConfig,
@@ -557,6 +560,7 @@ impl Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            gateway: crate::gateway::config::GatewayNetworkConfig::default(),
             general: GeneralConfig::default(),
             memory: MemoryConfig::default(),
             skills: crate::skill::provider::SkillsConfig::default(),

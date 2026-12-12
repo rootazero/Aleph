@@ -13,12 +13,13 @@
 use async_trait::async_trait;
 use tracing::debug;
 
-use crate::tasks::coordination::{
-    CoordTask, CoordTaskFilter, CoordTaskStatus, CoordTaskStore, CoordTaskUpdate,
-};
 use crate::error::{AlephError, Result};
 use crate::providers::AiProvider;
 use crate::sync_primitives::Arc;
+use crate::tasks::coordination::{
+    CoordTask, CoordTaskFilter, CoordTaskStatus, CoordTaskStore, CoordTaskUpdate,
+    TaskMetadataUpdate,
+};
 use crate::tools::turn_context::current_turn_context;
 use crate::tools::AlephTool;
 use crate::workflow::{
@@ -1023,24 +1024,21 @@ impl AlephTool for WorkflowTool {
                     // the key's own module rather than re-derived here — the
                     // unit and the thing it is the unit of belong in one place.
                     let stamped_at = crate::workflow::compile::now_epoch_secs();
-                    let merged = crate::tasks::coordination::merge_metadata_patch(
-                        &anchor.metadata,
-                        serde_json::json!({
-                            crate::workflow::WORKFLOW_NOTIFIED_KEY: stamped_at,
-                            // This IS the stamper the re-arm grace exists for —
-                            // written before the status writes below land. Say
-                            // so, so the sweep applies the grace here and only
-                            // here.
-                            crate::workflow::WORKFLOW_NOTIFIED_BY_KEY:
-                                crate::workflow::NOTIFIED_BY_CANCEL,
-                        }),
-                    );
+                    let patch = serde_json::json!({
+                        crate::workflow::WORKFLOW_NOTIFIED_KEY: stamped_at,
+                        // This IS the stamper the re-arm grace exists for —
+                        // written before the status writes below land. Say
+                        // so, so the sweep applies the grace here and only
+                        // here.
+                        crate::workflow::WORKFLOW_NOTIFIED_BY_KEY:
+                            crate::workflow::NOTIFIED_BY_CANCEL,
+                    });
                     if let Err(e) = self
                         .coord_store
                         .update_task(
                             &anchor.id,
                             CoordTaskUpdate {
-                                metadata: Some(merged),
+                                metadata: Some(TaskMetadataUpdate(patch)),
                                 ..Default::default()
                             },
                         )
@@ -1125,19 +1123,16 @@ impl AlephTool for WorkflowTool {
                         // otherwise mis-restore this never-run step to
                         // WaitingReview on resume.
                         CoordTaskStatus::Pending | CoordTaskStatus::Blocked => {
-                            let cleared = crate::tasks::coordination::merge_metadata_patch(
-                                &live.metadata,
-                                serde_json::json!({
-                                    crate::tasks::coordination::PAUSED_FROM_KEY:
-                                        serde_json::Value::Null,
-                                }),
-                            );
+                            let patch = serde_json::json!({
+                                crate::tasks::coordination::PAUSED_FROM_KEY:
+                                    serde_json::Value::Null,
+                            });
                             self.coord_store
                                 .update_task(
                                     &task.id,
                                     CoordTaskUpdate {
                                         status: Some(CoordTaskStatus::Paused),
-                                        metadata: Some(cleared),
+                                        metadata: Some(TaskMetadataUpdate(patch)),
                                         ..Default::default()
                                     },
                                 )
@@ -1153,19 +1148,16 @@ impl AlephTool for WorkflowTool {
                         // the no-longer-Paused task and the stale stamp is
                         // inert.
                         CoordTaskStatus::WaitingReview => {
-                            let stamped = crate::tasks::coordination::merge_metadata_patch(
-                                &live.metadata,
-                                serde_json::json!({
-                                    crate::tasks::coordination::PAUSED_FROM_KEY:
-                                        crate::tasks::coordination::PAUSED_FROM_WAITING_REVIEW,
-                                }),
-                            );
+                            let patch = serde_json::json!({
+                                crate::tasks::coordination::PAUSED_FROM_KEY:
+                                    crate::tasks::coordination::PAUSED_FROM_WAITING_REVIEW,
+                            });
                             self.coord_store
                                 .update_task(
                                     &task.id,
                                     CoordTaskUpdate {
                                         status: Some(CoordTaskStatus::Paused),
-                                        metadata: Some(stamped),
+                                        metadata: Some(TaskMetadataUpdate(patch)),
                                         ..Default::default()
                                     },
                                 )
@@ -1185,18 +1177,15 @@ impl AlephTool for WorkflowTool {
                         // read while a task is Paused, or by the orphan reclaim).
                         CoordTaskStatus::InProgress => {
                             in_flight += 1;
-                            let stamped = crate::tasks::coordination::merge_metadata_patch(
-                                &live.metadata,
-                                serde_json::json!({
-                                    crate::tasks::coordination::PAUSED_FROM_KEY:
-                                        crate::tasks::coordination::PAUSED_FROM_IN_PROGRESS,
-                                }),
-                            );
+                            let patch = serde_json::json!({
+                                crate::tasks::coordination::PAUSED_FROM_KEY:
+                                    crate::tasks::coordination::PAUSED_FROM_IN_PROGRESS,
+                            });
                             self.coord_store
                                 .update_task(
                                     &task.id,
                                     CoordTaskUpdate {
-                                        metadata: Some(stamped),
+                                        metadata: Some(TaskMetadataUpdate(patch)),
                                         ..Default::default()
                                     },
                                 )
@@ -1253,19 +1242,16 @@ impl AlephTool for WorkflowTool {
                         // `workflow(action='resume')` clears it"; this is the
                         // line that makes that sentence true.
                         if crate::tasks::coordination::paused_from(&live.metadata).is_some() {
-                            let cleared = crate::tasks::coordination::merge_metadata_patch(
-                                &live.metadata,
-                                serde_json::json!({
-                                    crate::tasks::coordination::PAUSED_FROM_KEY:
-                                        serde_json::Value::Null,
-                                }),
-                            );
+                            let patch = serde_json::json!({
+                                crate::tasks::coordination::PAUSED_FROM_KEY:
+                                    serde_json::Value::Null,
+                            });
                             if let Err(e) = self
                                 .coord_store
                                 .update_task(
                                     &task.id,
                                     CoordTaskUpdate {
-                                        metadata: Some(cleared),
+                                        metadata: Some(TaskMetadataUpdate(patch)),
                                         ..Default::default()
                                     },
                                 )
@@ -1302,18 +1288,15 @@ impl AlephTool for WorkflowTool {
                         }
                         _ => CoordTaskStatus::Pending,
                     };
-                    let cleared = crate::tasks::coordination::merge_metadata_patch(
-                        &live.metadata,
-                        serde_json::json!({
-                            crate::tasks::coordination::PAUSED_FROM_KEY: serde_json::Value::Null,
-                        }),
-                    );
+                    let patch = serde_json::json!({
+                        crate::tasks::coordination::PAUSED_FROM_KEY: serde_json::Value::Null,
+                    });
                     self.coord_store
                         .update_task(
                             &task.id,
                             CoordTaskUpdate {
                                 status: Some(restore),
-                                metadata: Some(cleared),
+                                metadata: Some(TaskMetadataUpdate(patch)),
                                 ..Default::default()
                             },
                         )
@@ -1435,44 +1418,8 @@ impl AlephTool for WorkflowTool {
                     ) {
                         continue;
                     }
-                    // Snapshot the leftover lock holder BEFORE the reset, so it
-                    // can be released with its ACTUAL holder below — the store
-                    // checks holder equality, so releasing with "" never clears
-                    // a genuinely held lock and would leave the step
-                    // pending-but-unschedulable until the stale-lock sweep runs
-                    // (the same reason `workflow_step_review`'s retry arm does
-                    // this).
-                    let locked_by = live.locked_by.clone();
-                    // Re-arm the automatic retry ladder: without the budget
-                    // anchor the step dies on its first new failure, having
-                    // already spent its attempts on the cause the caller just
-                    // fixed.
-                    let metadata = crate::tasks::coordination::retry::with_retry_budget_reset_at(
-                        live.metadata.clone(),
-                        crate::workflow::compile::now_epoch_secs(),
-                    );
-                    self.coord_store
-                        .update_task(
-                            &live.id,
-                            CoordTaskUpdate {
-                                status: Some(CoordTaskStatus::Pending),
-                                // Clear the failure text: it describes the
-                                // attempt being replaced, and `status` would
-                                // otherwise report it against a step that is
-                                // queued to run again.
-                                result: Some(String::new()),
-                                metadata: Some(metadata),
-                                ..Default::default()
-                            },
-                        )
-                        .await?;
-                    if let Some(holder) = locked_by.as_deref() {
-                        if let Err(e) = self.coord_store.release_lock(&live.id, holder).await {
-                            tracing::warn!(
-                                task_id = %live.id, holder = %holder, error = %e,
-                                "workflow rerun_failed: could not release leftover lock"
-                            );
-                        }
+                    if self.coord_store.retry_task(&live).await?.is_none() {
+                        continue;
                     }
                     rearmed.push(live.id.clone());
                 }
@@ -3937,6 +3884,7 @@ mod tests {
             completed_at: None,
             locked_by: None,
             locked_at: None,
+            claim_id: None,
         }
     }
 
