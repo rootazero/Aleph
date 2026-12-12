@@ -13,10 +13,10 @@ import time
 QA = Path(__file__).resolve().parent
 sys.path.insert(0, str(QA / 'nsh_s2_shell'))
 from desktop_ipc import desktop_rpc
-from run import fixture_port, write_config
+from run import Gateway, fixture_port, write_config
 sys.path.insert(0, str(QA / 'nsh_s3_chat'))
 from fixture_provider import install
-from gateway_network_access import boot, native_endpoint
+from gateway_network_access import boot, fixture_env, native_endpoint
 from gateway_network_live import stop_core, wait_state
 
 # Text, explicit selection, scripted routing answer, expected execution, memory override.
@@ -161,7 +161,7 @@ def exercise_interrupts(call, calls, chunks, started, release):
 
 
 @contextmanager
-def desktop_core(server, output, reply, observe=None, *, timed_turns=None):
+def desktop_core(server, output, reply, observe=None, *, timed_turns=None, web=False, cron=False):
     output.mkdir(parents=True, exist_ok=True)
     failures = []
 
@@ -178,14 +178,30 @@ def desktop_core(server, output, reply, observe=None, *, timed_turns=None):
         home = root / 'home'
         home.mkdir(mode=0o700)
         port = fixture_port()
-        write_config(home, port, None, tls_enabled=False)
+        write_config(home, port, None, tls_enabled=web, cron_enabled=cron)
         config = home / 'config.toml'
         config.write_text(config.read_text(encoding='utf-8').replace(
-            '[gateway]\n', '[gateway]\nnetwork_enabled = false\n'), encoding='utf-8')
+            '[gateway]\n', f'[gateway]\nnetwork_enabled = {str(web).lower()}\n'), encoding='utf-8')
         release = root / 'release'
         release.touch()
         provider = install(home, root / 'ready', release, release, output / 'provider.log', reply_for=checked_reply)
         try:
+            if web:
+                from model_usage_gateway import paired_web_rpc
+                env = fixture_env(home)
+                with (output / 'web.log').open('wb') as log:
+                    gateway = Gateway(server, root, env, port, log)
+                    try:
+                        gateway.start(graceful_shutdown=True)
+                        with paired_web_rpc(server, root, env, home, port, 'u-owner', observe_event=observe) as call:
+                            yield call, home, gateway.child, port
+                    finally:
+                        if gateway.child is not None:
+                            code = gateway.stop()
+                    assert code == 0, code
+                if timed_turns is not None:
+                    attach_route_timings(home, timed_turns)
+                return
             with boot(server, home, output, 'desktop', '--desktop-ipc-auto', '--desktop-local',
                       '--desktop-shutdown-stdin') as (process, _):
                 try:
@@ -206,7 +222,7 @@ def desktop_core(server, output, reply, observe=None, *, timed_turns=None):
                 raise failures[0]
 
 
-def run(server, output, baseline, interrupts, *, timed_turns=None):
+def run(server, output, baseline, interrupts, *, timed_turns=None, web=False):
     calls, chunks = [], {}
     receipts = timed_turns if timed_turns is not None else []
     started, unblock = Event(), Event()
@@ -225,7 +241,7 @@ def run(server, output, baseline, interrupts, *, timed_turns=None):
         if frame['method'] == 'stream.response_chunk' and data.get('delta'):
             chunks.setdefault(data['run_id'], time.monotonic())
 
-    with desktop_core(server, output, reply, observe, timed_turns=timed_turns) as (call, *_):
+    with desktop_core(server, output, reply, observe, timed_turns=timed_turns, web=web) as (call, *_):
         for row in replay(call, chunks, calls, baseline):
             receipts.append(row)
             if timed_turns is None:
@@ -240,8 +256,9 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('server', type=Path)
     parser.add_argument('output', type=Path)
+    parser.add_argument('--web', action='store_true', help='Use a paired loopback Web v1 client')
     variants = parser.add_mutually_exclusive_group()
     variants.add_argument('--interrupts', action='store_true', help='Also hold classification during cancellation and timeout')
     variants.add_argument('--baseline', action='store_true', help='Expect the former Work default and omit unsupported Auto')
     args = parser.parse_args()
-    run(args.server.resolve(), args.output.resolve(), args.baseline, args.interrupts)
+    run(args.server.resolve(), args.output.resolve(), args.baseline, args.interrupts, web=args.web)
