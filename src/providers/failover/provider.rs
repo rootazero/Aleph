@@ -10,7 +10,9 @@ use crate::error::{AlephError, Result};
 use crate::providers::adapter::{ProviderResponse, RequestPayload};
 use crate::providers::capability_gate::{retain_capable_models, RequestRequirements};
 use crate::providers::llm_retry::{backoff_delay, is_transient_overload};
-use crate::providers::{AiProvider, DefaultProviderHandle, DeltaSink, ProviderDelta};
+use crate::providers::{
+    AiProvider, DefaultProviderHandle, DeltaSink, ProviderDelta, StaticDefault,
+};
 use crate::sync_primitives::Arc;
 
 use super::decision::{cooldown_window, decide, strike_for, Decision, FailureKind};
@@ -164,10 +166,12 @@ impl DeltaSink for EmissionGuard<'_> {
 }
 
 /// An `AiProvider` that fails over across an ordered provider/model chain.
+#[derive(Clone)]
 pub struct FailoverProvider {
-    /// Live primary slot. `current()` is read on every call so a UI
-    /// `set_default` swap takes effect on the next turn (hot-reload).
+    /// Live by default. A guarded turn binds this slot to its validated transport.
     primary: Arc<dyn DefaultProviderHandle>,
+    /// Keep fallback membership and lookup live even when the primary is frozen.
+    fallback_registry: Arc<dyn DefaultProviderHandle>,
     /// Static fallback chain, tried after the primary in order.
     fallbacks: Vec<FailoverNode>,
     /// Reuse the named route's credential mount without changing slot order.
@@ -190,7 +194,7 @@ pub struct FailoverProvider {
     /// Wired only in production (`build_failover_chain`), one registry cloned
     /// across all chains like [`FailoverHealth`].
     provider_cooldown: Option<ProviderCooldown>,
-    /// Derive the fallback set *live* from the primary handle's registry on
+    /// Derive the fallback set *live* from the registry on
     /// every request, instead of the boot-time static `fallbacks` snapshot.
     ///
     /// `false` (the default, tests, and any chain with an explicit
@@ -220,6 +224,7 @@ impl FailoverProvider {
         config: FailoverConfig,
     ) -> Self {
         Self {
+            fallback_registry: Arc::clone(&primary),
             primary,
             fallbacks,
             renewable_fallback: None,
@@ -229,6 +234,15 @@ impl FailoverProvider {
             model_cooldown: None,
             provider_cooldown: None,
             derive_fallbacks_live: false,
+        }
+    }
+
+    /// Bind the exact instance checked by the mode guard without pinning a model.
+    #[must_use]
+    pub(crate) fn with_frozen_primary(&self, primary: Arc<dyn AiProvider>) -> Self {
+        Self {
+            primary: Arc::new(StaticDefault::new(primary)),
+            ..self.clone()
         }
     }
 
@@ -340,7 +354,7 @@ impl FailoverProvider {
     /// the walk: a boot node when the operator configured the chain, otherwise
     /// a live registry lookup for an auto-derived chain.
     fn fallback_nodes(&self, primary_name: &str) -> Vec<FailoverNode> {
-        let live_names = self.primary.provider_names();
+        let live_names = self.fallback_registry.provider_names();
         let configured: Vec<String> = self.fallbacks.iter().map(|n| n.name.clone()).collect();
         effective_fallback_names(
             &live_names,
@@ -356,7 +370,7 @@ impl FailoverProvider {
             // catalogs. An operator-configured chain uses its boot node verbatim
             // (that node already carries all three).
             if self.derive_fallbacks_live {
-                if let Some(provider) = self.primary.provider_by_name(&name) {
+                if let Some(provider) = self.fallback_registry.provider_by_name(&name) {
                     return Some(FailoverNode {
                         models: self.model_catalog.get(&name).cloned().unwrap_or_default(),
                         name,
