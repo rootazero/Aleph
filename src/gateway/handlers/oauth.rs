@@ -216,13 +216,10 @@ async fn update_config_api_key(
         provider.api_key = None;
         cfg.providers.insert(provider_name.into(), provider);
         if let (Some(registry), Some(transport)) = (registry, prepared) {
-            let owner = crate::gateway::codex_token_refresher::global();
-            let mount = owner.as_ref().and_then(|live| live.mount_for(registry));
             if registry
-                .install(provider_name.into(), transport, false, None, mount)
+                .install_committed(provider_name, transport, false)
                 .is_err()
             {
-                registry.withdraw(provider_name);
                 return Err("Failed to publish OAuth provider");
             }
         }
@@ -854,9 +851,26 @@ mod tests {
             state.clone(),
             config.clone(),
             vault.clone(),
-            registry,
+            registry.clone(),
             Some(CodexRefreshRoute::new(route.clone(), chain.codex_mount)),
         );
+        // A normal provider edit must also move the explicit chain to the
+        // committed lease before either refresh caller attempts renewal.
+        {
+            let mut cfg = config.write().await;
+            let current = cfg.providers.get_mut(PROVIDER).unwrap();
+            current.timeout_seconds += 1;
+            let mut input = current.clone();
+            input.api_key = Some("old-fixture".into());
+            let edited = crate::providers::create_provider(PROVIDER, input).unwrap();
+            registry.install_committed(PROVIDER, edited, false).unwrap();
+        }
+        let edited = exact_transport();
+        assert!(!Arc::ptr_eq(&original, &edited));
+        assert!(Arc::ptr_eq(
+            &edited,
+            &registry.provider_binding(PROVIDER).unwrap().provider
+        ));
         with_test_selectable_models(Some(snapshot), async {
             {
                 let mut config = config.write().await;
@@ -901,7 +915,7 @@ mod tests {
             };
             assert_eq!(tokio::join!(fetch, wait), (true, true));
             let renewed = exact_transport();
-            assert!(!Arc::ptr_eq(&original, &renewed));
+            assert!(!Arc::ptr_eq(&edited, &renewed));
             assert_eq!(vault.get_secret(key).unwrap().unwrap().expose(), "new-fixture");
             queued.validate_dispatch_model().unwrap();
             let messages = [UnifiedMessage::user("hi")];

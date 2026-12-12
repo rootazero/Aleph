@@ -239,12 +239,24 @@ async fn update_provider_inner(
         // H5-04: persist a candidate copy and publish it to the shared config
         // only after the save succeeded — a failed save must not leave the
         // in-memory config diverged from the file.
+        let replace_default = !provider_config.enabled
+            && cfg.general.default_provider.as_deref() == Some(params.name.as_str());
         let mut cfg_candidate = (*cfg).clone();
         cfg_candidate
             .providers
             .insert(params.name.clone(), provider_config);
+        let sections: &[&str] = if replace_default {
+            // Persist the same successor that withdrawal selects. An env-only
+            // successor has no config key, so leave automatic selection enabled.
+            cfg_candidate.general.default_provider = registry
+                .and_then(|live| live.default_after_removal(&params.name))
+                .filter(|name| cfg_candidate.providers.get(name).is_some_and(|p| p.enabled));
+            &["providers", "general"]
+        } else {
+            &["providers"]
+        };
 
-        if let Err(e) = save_config(&cfg_candidate, &["providers"]).await {
+        if let Err(e) = save_config(&cfg_candidate, sections).await {
             error!(error = %e, "Failed to save config");
             return JsonRpcResponse::error(
                 request.id,
@@ -1069,7 +1081,7 @@ async fn set_default_provider_inner(
         if let (Some(registry), Some(new_provider)) = (multi_registry, built_provider) {
             #[cfg(test)]
             default_promotion_tests::assert_promotion_holds_write_lock(config);
-            match registry.install(name.clone(), new_provider, true, None, None) {
+            match registry.install(name.clone(), new_provider, true, None) {
                 Ok(_) => (true, Some((registry, name))),
                 Err(e) => {
                     return JsonRpcResponse::error(
