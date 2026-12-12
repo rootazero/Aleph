@@ -54,6 +54,21 @@ struct Host {
 
 #[async_trait::async_trait]
 impl ShellAuthCapability for Host {
+    async fn observe(
+        &self,
+        _: &aleph_desktop::shell_auth::NativeTarget,
+    ) -> aleph_desktop::shell_auth::Observation {
+        use aleph_desktop::shell_auth::{NativeProof, Observation};
+        if self.requested.load(Ordering::SeqCst) > 0 {
+            wait_for(|| self.settled.load(Ordering::SeqCst)).await;
+        }
+        if self.delivered.load(Ordering::SeqCst) > 0 {
+            Observation::Present(NativeProof::Unlocked(TargetLabel::new("fixture").unwrap()))
+        } else {
+            Observation::Absent
+        }
+    }
+
     async fn verified_sessions(&self) -> Result<Vec<OperatorSession>, NativeStatus> {
         Ok(self.sessions.lock().unwrap().clone())
     }
@@ -171,11 +186,29 @@ async fn native_handoff_routes_recovery_to_requester_and_consent_to_os_operator(
     let mut ready = task.await.unwrap().unwrap();
     assert!(ready.try_release());
     assert!(!ready.try_release());
-    ready.finish(NativeStatus::Verified);
+    assert_eq!(ready.verify().await, NativeStatus::Verified);
     wait_for(|| host.settled.load(Ordering::SeqCst)).await;
     assert_eq!(host.requested.load(Ordering::SeqCst), 1);
     assert_eq!(host.delivered.load(Ordering::SeqCst), 1);
     assert_eq!(provider.native.cards("u-requester")[0].status, "verified");
+}
+
+#[tokio::test]
+async fn native_handoff_does_not_ask_twice_for_verified_access() {
+    let host = Arc::new(Host::default());
+    host.delivered.store(1, Ordering::SeqCst);
+    *host.sessions.lock().unwrap() =
+        vec![OperatorSession::new(request().binding, "session-1").unwrap()];
+    let provider = provider(Arc::clone(&host));
+    let result = prepare_for(
+        &provider,
+        request(),
+        Instant::now() + Duration::from_secs(5),
+        CancellationToken::new(),
+    )
+    .await;
+    assert!(matches!(result, Err(NativeStatus::Verified)));
+    assert_eq!(host.requested.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]
