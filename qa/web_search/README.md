@@ -113,6 +113,8 @@ Run `bash qa/web_search/bench_merge.sh BASE_REVISION` with the Rust dependencies
 
 ## Running
 
+macOS 和 Linux 默认开放 Desktop IPC。Windows 交付构建在命名管道完成异账户验收前会拒绝启动 IPC。Windows 上的 `desktop` 场景仅用于隔离的原生诊断构建，默认构建可直接运行 `gateway`。详见[发行限制](../../docs/reference/DESKTOP_SHELL.md)和[本次回执](../../docs/superpowers/runs/2026-12-12-search-provider-capability-verification.md)。 / Desktop IPC is available by default on macOS and Linux. Windows builds refuse IPC pending cross-account Named Pipe verification. Use an isolated diagnostic build for Windows `desktop` scenarios. Default Windows builds support `gateway`. See the [release constraints](../../docs/reference/DESKTOP_SHELL.md) and [verification receipt](../../docs/superpowers/runs/2026-12-12-search-provider-capability-verification.md).
+
 ```
 ./qa/web_search/run.sh reach
 ./qa/web_search/run.sh order
@@ -126,7 +128,19 @@ KEEP=1 ./qa/web_search/run.sh reach    # keep the scratch dir
 SKIP_BUILD=1 ./qa/web_search/run.sh …  # reuse the binary already built
 ```
 
-`catalogue` verifies exact-match discovery, two disabled Webhook instances, the aggregate Channel service, and hot addition and deletion of a second SearXNG provider via the settings RPC. / `catalogue` 通过真实 Gateway 验证精确分组、两个禁用的 Webhook 实例、聚合频道服务，以及用设置 RPC 热增删同类型搜索供应商。
+第二个参数可选 `desktop` 或 `gateway`。省略时保留 Gateway 模式。以下命令分别运行本机 IPC 和 Gateway WebSocket 回放。 / The optional second argument selects `desktop` or `gateway`. Omitting it preserves Gateway mode. Run both transports with the loop below.
+
+```bash
+for transport in desktop gateway; do
+  for phase in catalogue reach order degrade empty fanout demote; do
+    bash qa/web_search/run.sh "$phase" "$transport" || exit 1
+  done
+done
+```
+
+本机夹具使用 `aleph-desktop-host` 的真实启动器和绑定 PID 的客户端，以临时配置启动并复用 Core。它检查 Gateway 网络已关闭，全程经桌面 IPC 调用，结束时由宿主请求退出。无需打开图形窗口。使用 `SKIP_BUILD=1` 时需预先构建 `aleph-server` 和 `search_ipc` 示例。 / The native fixture uses the production launcher and PID-bound client in `aleph-desktop-host`. It starts and reuses a Core with a temporary profile, checks that Gateway ingress is off, calls Desktop IPC, and requests shutdown through the owner. It opens no GUI. With `SKIP_BUILD=1`, build both `aleph-server` and the `search_ipc` example first.
+
+`catalogue` 检查精确分组、两个禁用的 Webhook 实例、聚合频道服务的 `descriptor.namespace` 值 `aleph/gateway`，以及搜索供应商和禁用频道的热增删。本机还核对逐频道状态和发送参数拒绝，无真实收件人。`reach` 在本机另测草稿与已保存配置的验证标记。 / `catalogue` checks exact namespaces, two disabled Webhook instances, the aggregate Channel service’s `descriptor.namespace` value of `aleph/gateway`, and live addition and removal of a Search provider and a disabled channel. Native checks also cover per-channel status and invalid send parameters without a recipient. Native `reach` verifies the distinct draft and saved probe flags.
 
 Ports default to 18821 (gateway), 18822 (mock provider), 18823/18824 (mock
 SearXNG); override with `GATEWAY_PORT` / `MOCK_PORT` / `SEARX_A_PORT` /
