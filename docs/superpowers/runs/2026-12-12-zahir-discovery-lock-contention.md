@@ -350,7 +350,13 @@ Each test-profile server used its matching webhook companion. Five alternating p
 | AC | rpc | 128/channels_list | 2.841·3.306·3.592 | 2.823·3.167·3.450 | 2.923–3.592 → 2.925–3.365 | 1.04391 | 3·2·1 | 1000/1000 |
 | AC | rpc | webhook | 0.776·1.628·2.787 | 0.724·0.965·1.220 | 0.908–2.487 → 0.832–1.129 | 1.68742 | 3·5·5 | 27/5 |
 
-liveEvidence
+[授权夹具](../../../qa/gateway_authorization.py)验证轮换撤销、重绑、设备降级和停用，三组重放与过期均返回 401。[网络夹具](../../../qa/gateway_network_live.py)覆盖端口冲突、禁网期间 IPC 和定时任务、排空及重绑。A 首轮 `lsof` 超过 10 秒，原样重跑通过，未确定超时原因。三组各有两个 WebSocket 收到 1001，排空 HTTP 返回 200。关闭耗时 A/B/C 为 26.85/24.79/26.65 ms，各一次，仅作正确性检查。
+
+Authorization covered revocation on rotation, rebind, device demotion and deactivation. All returned 401 on replay and expiry. Network checks exercised conflict, IPC and cron with ingress off, drain and rebind. A's initial lsof timed out after 10 s. An unchanged rerun passed. The cause is unknown. Each arm closed two WebSockets with 1001 and drained HTTP with 200. The single close observations above are functional checks only.
+
+飞书初次从工作树运行时签名校验通过，但五项都被制品可信路径检查拒绝。`/Volumes/TBU` 为组可写的 0775。按[检查逻辑](../../../src/gateway/pty/provider_install.rs)将同一已构建的 app 临时复制到 `/private/tmp/aleph-zahir-qa.XXXXXXXX` 私有目录，分别验证服务器和提供方签名，退出删除临时副本。三组均 5/5，覆盖冷启动回收、停用后重启、过时发布、失败回退和策略降级。没有更改卷权限或放宽校验。
+
+The first Feishu bundle passed signature verification but all five tests failed artifact trust checks. The worktree has a group-writable 0775 volume ancestor. Run the identical built app from a private temporary directory, verify both signatures, then remove the temporary copy. All three arms passed 5/5, covering cold-child reaping, disable/re-enable, stale publication, fallback and policy downgrade. Volume permissions and trust checks were unchanged.
 
 ## 正确性检查 / Correctness checks
 
@@ -368,13 +374,13 @@ The focused logs cover switching from operator to member, namespace, facet, weak
 
 The wiring audit was byte-identical to baseline. Two of 438 declared items already lacked production consumers, named above. Graphify refreshed the capability and handler scopes before and after. Only the handler graph changed, from 5,290 nodes and 14,802 edges to 5,307 and 14,848.
 
-日志检查的六项 Python 测试与三项独立 Rust 测试通过。复制一份完整日志到另一轮曾被接受。新回归用例先重现，再按每组原始文件 SHA-256 拒绝重复。420 份矩阵进程日志重算得到的 24 份 CSV 均与首次汇总逐字节相同。本地 `measurements.sha256` 另列 517 个文件，包含原始矩阵、受控事件、RPC 样本和分析入口。
+日志检查的六项 Python 测试与三项独立 Rust 测试通过。复制一份完整日志到另一轮曾被接受。新回归用例先重现，再按组对排序后的原始测量行计算 SHA-256，忽略进程开销和测试框架文本，拒绝重复。420 份矩阵进程日志重算得到的 24 份 CSV 均与首次汇总逐字节相同。本地 `measurements.sha256` 另列 517 个文件，包含原始矩阵、受控事件、RPC 样本和分析入口。
 
-Six Python and three standalone Rust tests passed. A regression reproduced replay accepting a copied log under a different round. Per-comparison SHA-256 checks now reject byte-identical runs. All 24 CSVs replayed byte-for-byte from 420 matrix process logs. The local manifest covers 517 files, including the matrix, forced events, RPC samples and analysis commands.
+Six Python and three standalone Rust tests passed. A regression reproduced replay accepting a copied log under a different round. Per-comparison SHA-256 checks reject duplicate sorted measurement rows even when process costs or test harness output differ. All 24 CSVs replayed byte-for-byte from 420 matrix process logs. The local manifest covers 517 files, including the matrix, forced events, RPC samples and analysis commands.
 
-相对起点，生产源码净变化 0 行。测试、脚本和诊断补丁合计新增 1,013 行、删除 72 行，净增 941 行，不计文档。没有达到百倍提速或代码减半。
+相对起点，生产源码净变化 0 行。测试、脚本和诊断补丁合计新增 1,028 行、删除 74 行，净增 954 行，不计文档。没有达到百倍提速或代码减半。
 
-The production diff is empty. Tests, scripts and the diagnostic patch added 1,013 lines and removed 72, net +941 excluding documentation. Neither the 100× speed target nor a 50% reduction was achieved.
+The production diff is empty. Tests, scripts and the diagnostic patch added 1,028 lines and removed 74, net +954 excluding documentation. Neither the 100× speed target nor a 50% reduction was achieved.
 
 ### 全库失败对照 / Full library failures
 

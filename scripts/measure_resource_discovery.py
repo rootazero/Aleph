@@ -23,12 +23,13 @@ def samples(path, mounted=False):
 
 def parse_matrix(path, text, mounted, diagnostic):
     result = {}
-    counts = re.findall(r'test result: ok\. (\d+) passed;', text)
+    expected_passes = 1 if mounted or diagnostic else 2
+    summary = rf'^test result: ok\. {expected_passes} passed; 0 failed;'
+    summary += r'(?: 0 ignored; 0 measured; \d+ filtered out; finished in [\d.]+s)?$'
     if (re.search(r'FAILED|panicked at|CONTROL,', text)
             or (not diagnostic and re.search(r'(?:STAGE|WRITER|LOCK),', text))
             or not text.rstrip().endswith('PROBES_OK') or text.count('PROBES_OK') != 1
-            or text.count('test result:') != len(counts)
-            or counts and counts != ['1' if mounted or diagnostic else '2']):
+            or text.count('test result:') != 1 or not re.search(summary, text, re.MULTILINE)):
         raise ValueError(f'{path}: incomplete, failed or instrumented run')
     expected = {('DISCOVERY', case) for case in CASES if not mounted or case != 'channels'}
     if not mounted and not diagnostic:
@@ -88,7 +89,7 @@ def quantile(values, percent):
     return sorted(values)[math.ceil(len(values) * percent / 100) - 1]
 
 
-def compare(pairs):
+def compare(pairs, diagnostic=False):
     print('metric,q,n,a,a_min,a_max,b,b_min,b_max,a_over_b,faster_pairs,a_over_2ms,b_over_2ms,a_sum,b_sum')
     names = pairs[0]['a'].keys()
     if any(run.keys() != names for pair in pairs for run in pair.values()):
@@ -100,6 +101,8 @@ def compare(pairs):
                 raise ValueError(f'{name}: different response sizes across revisions')
         elif name.endswith(('/bytes', '/rows')) and a != b:
             raise ValueError(f'{name} differs between arms')
+        if diagnostic and name.endswith(('/bytes', '/rows')):
+            continue  # Keep the diagnostic CSV schema stable after validating wire sizes.
         pooled = [[v for group in arm for v in group] for arm in (a, b)]
         timing = not name.endswith(('/bytes', '/rows', '_bytes', '_count', '_hits', '_revision'))
         tails = [sum(v > 2_000_000 for v in arm) if timing else '' for arm in pooled]
@@ -129,10 +132,6 @@ def run(binary, path, mounted, diagnostic=False):
         if process.wait():
             raise ValueError(f'{path}: nonzero exit {process.returncode}')
         log.write(f'\nCOST,wall_ns,{time.monotonic_ns()-started}\n')
-        log.seek(0)
-        output = log.read()
-        if 'test result:' in output and f'test result: ok. {len(tests)} passed;' not in output:
-            raise ValueError(f'{path}: unexpected probe count')
         log.write('PROBES_OK\n')
 
 
@@ -148,13 +147,14 @@ def alternate(args, parse, diagnostic=False):
             if args.binaries:
                 binary = args.binaries['ab'.index(arm)].resolve(strict=True)
                 run(binary, path, args.mounted, diagnostic)
-            signature = hashlib.sha256(path.read_bytes()).digest()
+            records = re.findall(rb'(?:DISCOVERY|WRITE|RESOURCE),[^\r\n]+', path.read_bytes())
+            signature = hashlib.sha256(b'\n'.join(sorted(row.strip() for row in records))).digest()
             if signature in seen:
                 raise ValueError(f'{path}: duplicate run of {seen[signature]}')
             seen[signature] = path
             pair[arm] = parse(path, args.mounted)
         pairs.append(pair)
-    compare(pairs)
+    compare(pairs, diagnostic=diagnostic)
 
 
 def arguments(description):
