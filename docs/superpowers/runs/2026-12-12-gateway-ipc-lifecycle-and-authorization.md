@@ -119,6 +119,10 @@ Gateway 单测比较核对了失败用例名和断言。日志的不同之处来
 
 The Gateway test comparison checked failure names and assertions. Log differences came from the baseline directory, random UUIDs, and the additional `gateway.network.changed` event in the existing failing source census. Two mDNS constructor smoke tests were removed and one credential registration test was added. The live mDNS replay verifies publication, SRV and withdrawal. The starting revision's server binary tests had an import error for a private test helper. Removing the duplicate test preserved coverage in the library and allowed the binary suite to run to the two failures listed above.
 
+`RUST_MIN_STACK=268435456 cargo clippy --locked --offline -p alephcore --lib --bin aleph-server --no-deps` 退出 0，Core 库报告 90 条警告。Clippy 在本轮修改过的 Rust 文件中指向的四处警告位置均早于基线。Gateway 的五个 Python 夹具通过 Ruff。证据见 `final-clippy.log`。
+
+`RUST_MIN_STACK=268435456 cargo clippy --locked --offline -p alephcore --lib --bin aleph-server --no-deps` exited 0 and reported 90 warnings for the Core library. The four warnings pointing to Rust files changed in this run identify source lines that predate the baseline. Ruff passed for the five Gateway Python fixtures. See `final-clippy.log`.
+
 Graphify 在基线和生产提交上刷新 `src/gateway`。节点、边、社区分别由 23,612、66,263、588 变为 23,682、66,404、586。并发写入与排空验证提交 `cf6e6318f9` 后的全仓图谱为 172,363 个节点、399,682 条边、4,455 个社区。
 
 Graphify refreshed `src/gateway` on the baseline and production commits. Nodes, edges and communities went from 23,612, 66,263 and 588 to 23,682, 66,404 and 586. The whole-repository refresh after verification commit `cf6e6318f9` produced 172,363 nodes, 399,682 edges and 4,455 communities.
@@ -132,6 +136,22 @@ All three builds use production commit `cb8fd8e42ed5c2bf808754b0461a4e76cf6baecb
 两台 PVE 主机均通过已有的严格 SSH 主机身份配置连接。Debian Core 链接完成后，`debian-retire-fixture-swap.sh` 确认内存余量，回收了该次构建专用的 8 GiB 交换文件，退出 0。Windows 构建期间回收的旧缓存先备份到本机并验证 SHA-256，见 `windows-cache-backup-verify.log`（12,223 个文件）和 `windows-remaining-cache-verify.log`（6,753 个文件）。两次回收均退出 0。
 
 Both PVE hosts used the existing strict SSH host-key configuration. After the Debian Core linked, `debian-retire-fixture-swap.sh` checked memory headroom, reclaimed the build's 8 GiB scratch swap file and exited 0. The Windows cache was backed up locally and verified by SHA-256 before reclamation. See `windows-cache-backup-verify.log` (12,223 files) and `windows-remaining-cache-verify.log` (6,753 files). Both reclamation commands exited 0.
+
+Windows 原生 Shell 构建过程中也备份并校验了前轮验收目录的 230 个文件。`bash windows-reclaim-prior-validation.sh` 和同脚本的 `package` 模式分别复验旧 ZIP 及 41 个已备份的解包文件，回收验收和打包目录中的两份副本。两次退出 0，分别恢复 418,627,584 和 417,366,016 字节。见 `windows-previous-validation-{backup,reclaim}.log` 与 `windows-previous-package-reclaim.log`。
+
+During the Windows native shell build, all 230 files from the prior validation directory were backed up and verified. `bash windows-reclaim-prior-validation.sh` and its `package` mode each reverified the prior ZIP and 41 backed-up files before reclaiming duplicate unpacked copies from the validation and packaging directories. Both exited 0, recovering 418,627,584 and 417,366,016 bytes respectively. See `windows-previous-validation-{backup,reclaim}.log` and `windows-previous-package-reclaim.log`.
+
+随后 `bash windows-reclaim-prior-workbench-package.sh` 复验回退 ZIP 和前轮 Workbench 的两份旧解包目录。每份 41 个文件都与本机备份一致，两份合计回收 797,007,872 字节。以 `output` 模式验证同样的 41 个文件后，另回收前轮构建输出中的 401,530,880 字节。两次退出 0。见 `windows-prior-workbench-package-{backup,reclaim}.log` 和 `windows-prior-workbench-output-reclaim.log`。
+
+`bash windows-reclaim-prior-workbench-package.sh` then reverified the rollback ZIP and two older Workbench unpacked directories. All 41 files in each directory matched the local backup, and reclamation recovered 797,007,872 bytes total. Its `output` mode verified the same 41 files and recovered another 401,530,880 bytes from the prior build output. Both commands exited 0. See `windows-prior-workbench-package-{backup,reclaim}.log` and `windows-prior-workbench-output-reclaim.log`.
+
+`bash windows-compact-prior-replay.sh` 在前轮空闲更新夹具上启用 NTFS 压缩，前后 51 个文件的 SHA-256 一致，退出 0。压缩期间 C 盘可用空间从 881,803,264 增至 1,163,866,112 字节。见 `windows-compact-prior-replay.log`。
+
+`bash windows-compact-prior-replay.sh` enabled NTFS compression on the idle prior update fixture, verified matching SHA-256 values for all 51 files before and after, and exited 0. Free space on C increased from 881,803,264 to 1,163,866,112 bytes during the operation. See `windows-compact-prior-replay.log`.
+
+当前夹具的输出目录和后续解包继承 NTFS 压缩。对 Cargo 已完成的 release 中间产物启用透明压缩后，每个文件均通过压缩前后的 SHA-256 复验。三条命令退出 0。见 `windows-mark-replay-compressed.log`、`windows-compress-completed-build.log` 和 `windows-compress-completed-support.log`。
+
+The output directory and future extracted files in the current fixture inherit NTFS compression. Completed Cargo release intermediates passed a SHA-256 check before and after transparent compression. All three commands exited 0. See `windows-mark-replay-compressed.log`, `windows-compress-completed-build.log`, and `windows-compress-completed-support.log`.
 
 | 输入清单 / Input manifest | SHA-256 |
 | --- | --- |
@@ -156,9 +176,9 @@ Both PVE hosts used the existing strict SSH host-key configuration. After the De
 
 `python3 qa/gateway_network_bind.py "$core" "$evidence"` holds the packaged Core's TLS certificate read with a FIFO while the original IPC connection disables the listener in `starting`. Releasing the certificate left the withdrawn listener unpublished. Re-enabling returned HTTP 200 with strict certificate verification on the original PID and IPC instance. Core PID 82142 exited 0. See `cancel-tls-bind-tracked/report.json`. The extended live replay verified that only one of two concurrent IPC writes with the same config revision succeeded. Shutdown during the resulting HTTP drain exited normally after 3,030.598 ms and cleared the discovery record and IPC socket. See `live-shutdown/report.json`.
 
-进程日志和 SHA-256 清单由 `macos-pinned-core.path` 定位。`python3 qa/gateway_network_mdns.py "$core" "$evidence"` 对包内 Core 退出 0，`dns-sd` 读取到 SRV 端口 50934，随后在接口 1 和 14 观察到撤回。真实窗口和菜单退出使用 `bash macos-pinned-validate.sh gui`，要求当前 macOS 图形会话解锁。首次等待窗口结束时系统仍报告 `IOConsoleLocked=Yes`，等待器退出 124，回执为 `macos-pinned-console.first-wait.exit`。
+进程日志和 SHA-256 清单由 `macos-pinned-core.path` 定位。`python3 qa/gateway_network_mdns.py "$core" "$evidence"` 对包内 Core 退出 0，`dns-sd` 读取到 SRV 端口 50934，随后在接口 1 和 14 观察到撤回。早期试跑能枚举窗口，但 `onscreen=false`。固定提交包的 `bash macos-pinned-validate.sh gui` 等待当前图形会话解锁。两轮等待均以 124 退出，系统仍报告 `IOConsoleLocked=Yes`。可见窗口和菜单退出尚未验收。回执见 `macos-pinned-console.first-wait.exit` 和 `macos-pinned-console.second-wait.exit`。
 
-`macos-pinned-core.path` locates the process logs and SHA-256 manifest. `python3 qa/gateway_network_mdns.py "$core" "$evidence"` exited 0 against the packaged Core. `dns-sd` resolved SRV port 50934 and then observed withdrawal on interfaces 1 and 14. The native window and menu-quit replay runs through `bash macos-pinned-validate.sh gui` and requires an unlocked macOS graphical session. The first wait expired with `IOConsoleLocked=Yes`, exit 124, recorded in `macos-pinned-console.first-wait.exit`.
+`macos-pinned-core.path` locates the process logs and SHA-256 manifest. `python3 qa/gateway_network_mdns.py "$core" "$evidence"` exited 0 against the packaged Core. `dns-sd` resolved SRV port 50934 and then observed withdrawal on interfaces 1 and 14. An earlier attempt found the windows with `onscreen=false`. The pinned package's `bash macos-pinned-validate.sh gui` awaits an unlocked graphical session. Both waits exited 124 while the system reported `IOConsoleLocked=Yes`. Visible window and menu quit remain unverified. See `macos-pinned-console.first-wait.exit` and `macos-pinned-console.second-wait.exit`.
 
 ### iOS Simulator arm64
 
@@ -212,3 +232,33 @@ An idle sleep transition rebooted Windows during the first build. Task Scheduler
 Rust 发行目标在 142 分 05 秒完成。`bash windows-linked-preflight.sh` 用链接产物 `aleph-server.exe`（SHA-256 `b930e2b9498e25917a2613ceb5ee4a64f7bd475f907002f94f3fa6f04ea25686`）验证 Windows 保留的纯网络入口。旧配置和手动重启后启用网络的进程均退出 0，在约 5.63 和 5.68 秒内撤回监听。显式禁网时，缺少 Desktop IPC 入口的进程按发行守卫约定退出 1。夹具退出 0，证据为 `pulled/windows/linked-preflight-4feaf39582/report.json`。
 
 The Rust release targets finished in 142 minutes 05 seconds. `bash windows-linked-preflight.sh` ran the linked `aleph-server.exe`, SHA-256 `b930e2b9498e25917a2613ceb5ee4a64f7bd475f907002f94f3fa6f04ea25686`, through the Windows network-only path. The legacy and manually re-enabled runs exited 0 and withdrew the listener in about 5.63 and 5.68 seconds. With network access explicitly disabled, the process without a Desktop IPC endpoint exited 1 as required by the release guard. The harness exited 0. See `pulled/windows/linked-preflight-4feaf39582/report.json`.
+
+Windows MSVC 计划任务和构建子进程退出均为 0。便携包 `Aleph-26.9.1-windows-x86_64.zip` 在源主机与本机的 SHA-256 均为 `2f3f0044487ac459bf17c44b2d12489813a5cb2699787fa44199230980ae93da`，`unzip -t` 通过。包内 Core SHA-256 与链接产物一致，桌面程序 `Aleph.exe` 为 `e5ece1428813900f5732c8996eb1eaa99942dad1746f392843db36dd1611495f`。测试机缺少 Inno Setup，本轮 Windows 发行资产为 ZIP。
+
+The Windows MSVC scheduled task and build child both exited 0. The portable archive `Aleph-26.9.1-windows-x86_64.zip` matched SHA-256 `2f3f0044487ac459bf17c44b2d12489813a5cb2699787fa44199230980ae93da` on the build host and locally. `unzip -t` passed. The packaged Core digest matched the linked artifact, and the desktop `Aleph.exe` digest was `e5ece1428813900f5732c8996eb1eaa99942dad1746f392843db36dd1611495f`. The Windows test host lacked Inno Setup and produced the ZIP release asset.
+
+首次包内验收、Named Pipe 守卫编译和更新公共夹具传输均因 C 盘空间耗尽失败。`bash windows-reclaim-new-output.sh` 保留首次失败日志，校验本机及测试机的 ZIP 后回收不完整的测试解包，并逐一比对 41 个完整打包文件在 ZIP 内的 SHA-256，再回收同一份散装输出目录。脚本退出 0，可用空间从 0 增至 642,940,928 字节。
+
+The first archive replay, Named Pipe guard compilation, and public update-fixture transfer failed when the C drive filled. `bash windows-reclaim-new-output.sh` preserved the failure logs, verified the ZIP on both hosts and reclaimed the partial test extraction. It then matched all 41 package output files to the ZIP contents by SHA-256 and reclaimed the duplicate directory. The script exited 0, increasing available space from 0 to 642,940,928 bytes.
+
+`bash windows-archive-runner-cache.sh` 从已完成的 Windows runner 构建归档 1,055 个中间产物到本机，在两端校验 SHA-256 后回收远端副本。命令退出 0，可用空间从 626,876,416 增至 2,958,553,088 字节。随后 `bash windows-release-retry.sh` 使用同一 ZIP 重试，`bash windows-packaged-network.sh` 对重新解包的 Core 独立验证纯网络入口并退出 0。
+
+`bash windows-archive-runner-cache.sh` archived 1,055 intermediates from the completed Windows runner build and verified SHA-256 on both hosts before reclaiming the remote copies. It exited 0, with available space increasing from 626,876,416 to 2,958,553,088 bytes. `bash windows-release-retry.sh` then reused the same ZIP. `bash windows-packaged-network.sh` exercised the network-only path against the newly extracted Core and exited 0.
+
+非提权 Windows Console Session 1 的授权 Remote 回放中，真实 Microsoft Pinyin 输入 `ni`，提交 `你`，由 SQLite 回读确认。原生 Save As 对话框第一次取消后未创建文件，第二次保存 44 字节至指定位置，SHA-256 为 `bf1a21bef1847c986db088c3fb728489afa578ae617e92724749a17bf81deed3`。两个场景退出 0。夹具使用强制清理，Shell、Core 记录为 `-1`，两次均检查监听已撤回。首次未提交凭据的三个 GUI 预检停在 Authorize，对应子进程退出 1。证据见 `pulled/windows/collected-authorized-01c92ce059/`，其中 15 个报告、截图和回执均通过 SHA-256 复验。
+
+The authorized Remote replay used unelevated Windows Console Session 1. Microsoft Pinyin entered `ni` and committed `你`, verified by SQLite readback. The native Save As dialog left no file on cancellation and then wrote 44 bytes to the selected path, SHA-256 `bf1a21bef1847c986db088c3fb728489afa578ae617e92724749a17bf81deed3`. Both scenarios exited 0. The harness forced cleanup, recorded `-1` for Shell and Core, and confirmed the listener closed in both cases. The three initial GUI prechecks submitted no credentials, stopped at Authorize, and exited 1. All 15 reports, screenshots and receipts under `pulled/windows/collected-authorized-01c92ce059/` passed SHA-256 verification.
+
+`bash windows-await-guard.sh` 使用 ZIP 内的 Core 和同提交通过 `cargo build --locked --release -p aleph-nsh-shell --bin aleph-nsh-shell --no-default-features -j 2` 编译的状态 CLI。CLI SHA-256 为 `5c1997ff5e5316e45d3e4f0346e1fddaa4593aa65e376ce8a53918ee4b7bb7ca`。两条命令都明确返回 `Desktop IPC is unavailable on this platform`，各退出 1。没有创建管道、配置目录或锁。守卫夹具退出 0，见 `windows-guard-ssh.log` 中的 `GUARD_EXIT=0`。早期聚合包装器的退出 1 保留，因为它还包含未授权窗口预检和对普通打包 UI 调用状态命令的超时。授权原生 UI、包内网络和独立发行守卫均有各自的退出 0 回执。
+
+`bash windows-await-guard.sh` used the packaged Core and a status CLI built at the same revision with `cargo build --locked --release -p aleph-nsh-shell --bin aleph-nsh-shell --no-default-features -j 2`. The CLI SHA-256 was `5c1997ff5e5316e45d3e4f0346e1fddaa4593aa65e376ce8a53918ee4b7bb7ca`. Both commands reported `Desktop IPC is unavailable on this platform` and exited 1 without creating a pipe, profile directory, or lock. The guard harness exited 0. See `GUARD_EXIT=0` in `windows-guard-ssh.log`. The earlier aggregate wrapper retained exit 1 for the unauthorized window prechecks and a timeout calling the status command on the packaged UI. Authorized native UI, packaged network, and the standalone release guard each have exit 0 receipts.
+
+### 签名更新与回退 / Signed replacement and rollback
+
+`bash collect-and-sign.sh` 生成覆盖 macOS、Debian 和 Windows 本轮发行包的单一开发签名清单。清单 `out/latest.json` SHA-256 为 `1c957c69a25e9b1863253803cf8d3b361dce2fd4fba6744c5de552d962846bbf`，签名 `out/latest.json.sig` SHA-256 为 `a132c0f50c2cd3477a4b4ad3ba4521167760d7cc4303756b7076d5cc6564b397`。`bash deploy-public-replacement.sh` 重传同一份清单及公开的测试材料，开发私钥保留在本机。
+
+`bash collect-and-sign.sh` created one development-signed manifest for the macOS, Debian, and Windows release archives. Manifest `out/latest.json` has SHA-256 `1c957c69a25e9b1863253803cf8d3b361dce2fd4fba6744c5de552d962846bbf`, and signature `out/latest.json.sig` has SHA-256 `a132c0f50c2cd3477a4b4ad3ba4521167760d7cc4303756b7076d5cc6564b397`. `bash deploy-public-replacement.sh` retransmitted that exact manifest and public fixture material. The development private key stayed local.
+
+`bash replay-already-signed.sh` 分别以 `macos`、`linux` 和 `windows` 运行，三次均退出 0。三端的 updater、实际 Core 数据往返和预配对包场景均退出 0，安装目录完成替换并还原。证据见 `updater-ref/replay.xU89FlOi/`、`pulled/debian/replay.8zDUSQsH/` 和 `pulled/windows/replay-a4615026ee3a/` 中的 `receipt.exit`、`update.log` 与场景报告。
+
+`bash replay-already-signed.sh` exited 0 for `macos`, `linux`, and `windows`. The updater, live Core data round trip, and prepaired package scenario all exited 0 on each platform. Installation directories were replaced and restored. See `receipt.exit`, `update.log`, and the scenario reports under `updater-ref/replay.xU89FlOi/`, `pulled/debian/replay.8zDUSQsH/`, and `pulled/windows/replay-a4615026ee3a/`.
