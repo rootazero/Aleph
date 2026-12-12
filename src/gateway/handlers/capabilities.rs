@@ -359,6 +359,30 @@ mod discovery_tests {
         };
         let response = describe_mounted(Some(json!(1)), scope, &host).await;
         let data = response.result.unwrap();
+        let instance_scope = Scope {
+            namespace: Some(
+                crate::gateway::channel_registry::capability::CHANNEL_INSTANCE_NAMESPACE.into(),
+            ),
+            ..Scope::default()
+        };
+        let instance = describe_mounted(Some(json!(2)), instance_scope.clone(), &host)
+            .await
+            .result
+            .unwrap();
+        let instances = instance["capabilities"].as_array().unwrap();
+        assert_eq!(instances.len(), 1);
+        let projected = &instances[0]["descriptor"];
+        assert_eq!(projected["namespace"], "aleph/gateway/channels");
+        assert_eq!(projected["provider_status"]["channel_id"], id.0);
+        assert_eq!(projected["provider_status"]["state"], "disabled");
+        assert!(!projected["id"].as_str().unwrap().contains(&id.0));
+        let member = crate::gateway::caller_identity::CALLER_ROLE
+            .scope(
+                Some("member".into()),
+                describe_mounted(Some(json!(3)), instance_scope, &host),
+            )
+            .await;
+        assert_eq!(member.result.unwrap()["capabilities"], json!([]));
         host.close_and_await().await;
         assert!(data.get("channel_cursor").is_none());
         let entries = data["capabilities"].as_array().unwrap();
@@ -392,6 +416,51 @@ mod discovery_tests {
             .lookup("/webhook/generic")
             .await
             .is_none());
+    }
+
+    #[tokio::test]
+    async fn search_discovery_lists_resource_identity_without_credentials() {
+        use crate::gateway::security::{SecurityStore, SharedTokenManager};
+        use crate::search::{SearchHandle, SearchRegistry, SEARCH_PROVIDER_NAMESPACE};
+
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Arc::new(SharedTokenManager::new(
+            Arc::new(SecurityStore::in_memory().unwrap()),
+            dir.path().join("t.vault"),
+        ));
+        let host = ProjectionHost::mount(Default::default(), Arc::new(OwnershipTree::new()));
+        let _search = SearchHandle::new_projected(
+            SearchRegistry::unconfigured(Some("fixture-secret")),
+            vault,
+            host.facade(),
+        )
+        .unwrap();
+        let scope = Scope {
+            namespace: Some(SEARCH_PROVIDER_NAMESPACE.into()),
+            ..Scope::default()
+        };
+        let response = describe_mounted(Some(json!(1)), scope.clone(), &host)
+            .await
+            .result
+            .unwrap();
+        assert_eq!(response["capabilities"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            response["capabilities"][0]["descriptor"]["id"],
+            "aleph/search/providers/tavily"
+        );
+        assert_eq!(
+            response["capabilities"][0]["schema"]["contract"],
+            "SearchProvider"
+        );
+        assert!(!response.to_string().contains("fixture-secret"));
+        let member = crate::gateway::caller_identity::CALLER_ROLE
+            .scope(
+                Some("member".into()),
+                describe_mounted(Some(json!(2)), scope, &host),
+            )
+            .await;
+        assert_eq!(member.result.unwrap()["capabilities"], json!([]));
+        host.close_and_await().await;
     }
 }
 

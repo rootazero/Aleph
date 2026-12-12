@@ -41,33 +41,8 @@ pub(crate) fn instance_schema() -> &'static Value {
     &SCHEMA
 }
 
-pub(crate) fn instance_registration(
-    channel_id: &crate::gateway::channel::ChannelId,
-) -> ProviderRegistration {
-    let id = instance_id(channel_id);
-    let provider_id = ProviderId::new(format!("{}/{}", id.namespace, id.name))
-        .expect("static Channel instance namespace");
-    ProviderRegistration::new(
-        CapabilityDescriptor {
-            id,
-            kind: CapabilityKind::Resource,
-            schema: SchemaRef {
-                version: CONTRACT_VERSION,
-                fingerprint: canonical_schema_fingerprint(instance_schema()),
-            },
-            revision: CapabilityRevision(0),
-            lifetime: LifetimeScope::Runtime,
-            owner: OwnerRef::Runtime,
-            visibility: VisibilityScope::default(),
-            facets: CapabilityFacets::new(),
-            services: Vec::new(),
-            metadata: Default::default(),
-        },
-        ProviderHandle::new(ProviderLifecycle::ready(
-            provider_id,
-            ProviderTransport::InProcess,
-        )),
-    )
+pub(crate) fn instance_registration(id: CapabilityId) -> ProviderRegistration {
+    registration_for(id, instance_schema())
 }
 
 pub(crate) fn channel_service_id() -> CapabilityId {
@@ -90,13 +65,19 @@ pub(crate) fn schema() -> &'static Value {
 }
 
 pub(crate) fn registration() -> ProviderRegistration {
+    registration_for(channel_service_id(), schema())
+}
+
+fn registration_for(id: CapabilityId, schema: &Value) -> ProviderRegistration {
+    let provider_id =
+        ProviderId::new(format!("{}/{}", id.namespace, id.name)).expect("static Channel namespace");
     ProviderRegistration::new(
         CapabilityDescriptor {
-            id: channel_service_id(),
+            id,
             kind: CapabilityKind::Resource,
             schema: SchemaRef {
                 version: CONTRACT_VERSION,
-                fingerprint: canonical_schema_fingerprint(schema()),
+                fingerprint: canonical_schema_fingerprint(schema),
             },
             revision: CapabilityRevision(0),
             lifetime: LifetimeScope::Runtime,
@@ -107,7 +88,7 @@ pub(crate) fn registration() -> ProviderRegistration {
             metadata: Default::default(),
         },
         ProviderHandle::new(ProviderLifecycle::ready(
-            ProviderId::new("aleph/gateway/channels").expect("static Channel provider id"),
+            provider_id,
             ProviderTransport::InProcess,
         )),
     )

@@ -43,10 +43,8 @@ use binding::{
     canonical_descriptor_fingerprint, lock_runtime, BoundChannelCapture, ChannelBindingError,
     ChannelInitialState, ChannelLifecycleContract,
 };
-pub(crate) use instances::{
-    ChannelInstanceGeneration, ChannelInstancePlatform, ChannelInstanceSnapshot, ChannelInstanceState,
-};
 use instances::{ChannelInstanceDeclarations, ChannelInstanceRuntime};
+pub(crate) use instances::{ChannelInstanceGeneration, ChannelInstanceSnapshot};
 use std::collections::HashMap;
 use std::sync::atomic::AtomicU64;
 use std::time::Duration;
