@@ -134,7 +134,7 @@ def exercise_interrupts(call, calls, chunks, started, release):
 
 
 @contextmanager
-def desktop_core(server, output, reply, observe=None):
+def desktop_profile(output, reply):
     output.mkdir(parents=True, exist_ok=True)
     failures = []
 
@@ -158,18 +158,30 @@ def desktop_core(server, output, reply, observe=None):
         release.touch()
         provider = install(home, root / 'ready', release, release, output / 'provider.log', reply_for=checked_reply)
         try:
-            with boot(server, home, output, 'desktop', '--desktop-ipc-auto', '--desktop-local',
-                      '--desktop-shutdown-stdin') as (process, _):
-                endpoint = native_endpoint(server, home, process)
-                with desktop_rpc(endpoint, name='auto-mode-qa', observe_event=observe) as call:
-                    wait_state(call, 'disabled')
-                    yield call, home, process, port
-                stop_core(process)
+            yield home, port
         finally:
             provider.shutdown()
             provider.server_close()
             if failures:
                 raise failures[0]
+
+
+@contextmanager
+def start_desktop(server, home, output, observe=None, *, name='desktop'):
+    with boot(server, home, output, name, '--desktop-ipc-auto', '--desktop-local',
+              '--desktop-shutdown-stdin') as (process, _):
+        endpoint = native_endpoint(server, home, process)
+        with desktop_rpc(endpoint, name='auto-mode-qa', observe_event=observe) as call:
+            wait_state(call, 'disabled')
+            yield call, process
+        stop_core(process)
+
+
+@contextmanager
+def desktop_core(server, output, reply, observe=None):
+    with desktop_profile(output, reply) as (home, port), \
+            start_desktop(server, home, output, observe) as (call, process):
+        yield call, home, process, port
 
 
 def run(server, output, baseline, interrupts):
