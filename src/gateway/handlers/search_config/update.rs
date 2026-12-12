@@ -3,10 +3,10 @@ use crate::config::types::SearchBackendConfig;
 use crate::config::Config;
 use crate::gateway::event_bus::{ConfigChangedEvent, GatewayEvent, GatewayEventBus};
 use crate::gateway::handlers::{
-    fetch_config::invalidate_shared_firecrawl, normalize_optional_string, present, CredentialChange,
+    fetch_config::{invalidate_shared_firecrawl, FetchContext},
+    normalize_optional_string, present, CredentialChange,
 };
 use crate::gateway::protocol::{JsonRpcRequest, JsonRpcResponse, INTERNAL_ERROR, INVALID_PARAMS};
-use crate::gateway::security::SharedTokenManager;
 use crate::sync_primitives::Arc;
 use serde::Deserialize;
 use serde_json::Value;
@@ -80,8 +80,11 @@ pub async fn handle_update(
     request: JsonRpcRequest,
     config: Arc<RwLock<Config>>,
     event_bus: Arc<GatewayEventBus>,
-    vault: Arc<SharedTokenManager>,
+    context: impl Into<FetchContext>,
 ) -> JsonRpcResponse {
+    let context = context.into();
+    let vault = context.vault.clone();
+    let mut fetch_refresh = Ok(());
     let invalid =
         |message: String| JsonRpcResponse::error(request.id.clone(), INVALID_PARAMS, message);
     let internal =
@@ -117,6 +120,7 @@ pub async fn handle_update(
         return invalid("timeout_seconds must be between 1 and 300".into());
     }
 
+    let firecrawl_touched = patch.backends.iter().any(|row| row.name == "firecrawl");
     let search_changed = patch.enabled.is_some()
         || patch.default_provider.is_some()
         || patch.max_results.is_some()
@@ -243,7 +247,8 @@ pub async fn handle_update(
                     && new_key.is_none()
                     && stored.is_some_and(|prior| same_connection(prior, &row));
                 if change.name == "firecrawl" {
-                    shared_firecrawl_changed |= new_key.is_some()
+                    shared_firecrawl_changed |= stored.is_none()
+                        || new_key.is_some()
                         || stored.and_then(|prior| prior.base_url.as_ref())
                             != row.base_url.as_ref();
                 }
@@ -278,6 +283,9 @@ pub async fn handle_update(
         }
 
         if CredentialChange::apply_all(&vault, &key_changes).is_err() {
+            if firecrawl_touched {
+                let _ = context.refresh(&mut cfg);
+            }
             return internal("Failed to store search API key".into());
         }
         if privacy_changed {
@@ -315,9 +323,15 @@ pub async fn handle_update(
             };
             if let Err(error) = saved {
                 CredentialChange::restore_all(&vault, &key_changes);
+                if firecrawl_touched {
+                    let _ = context.refresh(&mut cfg);
+                }
                 return internal(format!("Failed to save config: {error}"));
             }
             *cfg = next;
+            if firecrawl_touched {
+                fetch_refresh = context.refresh(&mut cfg);
+            }
         }
         if privacy_changed {
             crate::pii::PiiEngine::reload(cfg.privacy.clone());
@@ -333,10 +347,14 @@ pub async fn handle_update(
         crate::config::ReloadImpact::Live
     };
 
+    if let Err(message) = fetch_refresh {
+        return internal(message.into());
+    }
     if let Some(backends) = fields.get_mut("backends").and_then(Value::as_array_mut) {
         for backend in backends {
             if let Some(row) = backend.as_object_mut() {
                 row.remove("api_key");
+                row.remove("base_url");
             }
         }
     }

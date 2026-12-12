@@ -2123,8 +2123,14 @@ async fn start_server_body(
     // (e.g. the task reaper that reads `tasks_reaper` after handlers are
     // registered). `register_config_handlers` owns it via `Arc`, so the
     // extra reference count is the only cost.
+    let fetch_context = alephcore::gateway::handlers::fetch_config::FetchContext::mount(
+        &mut *app_config.write().await,
+        auth_bundle.auth_ctx.shared_token_mgr.clone(),
+        projection_host.facade(),
+    )?;
     let config_patcher = register_config_handlers(
         &mut server,
+        fetch_context,
         app_config.clone(),
         config_patcher,
         terminal_source.clone(),
