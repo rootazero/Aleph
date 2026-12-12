@@ -15,6 +15,8 @@ use crate::gateway::handlers::generation_providers::{
 use crate::gateway::handlers::parse_params;
 use crate::gateway::protocol::{JsonRpcRequest, JsonRpcResponse, INTERNAL_ERROR, INVALID_PARAMS};
 use crate::gateway::security::SharedTokenManager;
+use crate::generation::probe::openai_voice_default_base_url;
+use crate::generation::providers::canonical_provider_type;
 use crate::generation::GenerationType;
 use crate::sync_primitives::Arc;
 use aleph_protocol::providers::{
@@ -637,6 +639,76 @@ mod probe_verification_tests {
         cfg.generation.image_providers.remove("target");
         assert!(snapshot(&cfg, "rotated-key").is_none());
     }
+
+    #[test]
+    fn omitted_voice_probe_url_is_bound_to_the_saved_provider() {
+        let mut generation = Config::default().generation;
+        generation.speech_providers.insert(
+            "siliconflow".into(),
+            GenerationProviderConfig {
+                provider_type: "openai_tts".into(),
+                base_url: Some("https://api.siliconflow.cn".into()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            saved_voice_probe_base_url(&generation, "siliconflow", "tts", false),
+            Ok(Some("https://api.siliconflow.cn".into()))
+        );
+        assert!(saved_voice_probe_base_url(&generation, "siliconflow", "tts", true).is_err());
+        assert!(saved_voice_probe_base_url(&generation, "siliconflow", "whisper", false).is_err());
+        assert!(saved_voice_probe_base_url(&generation, "unknown", "tts", false).is_err());
+        generation.image_providers.insert(
+            "wrong-modality".into(),
+            generation.speech_providers["siliconflow"].clone(),
+        );
+        assert!(saved_voice_probe_base_url(&generation, "wrong-modality", "tts", false).is_err());
+
+        for base_url in [None, Some("  ".into())] {
+            generation
+                .speech_providers
+                .get_mut("siliconflow")
+                .unwrap()
+                .base_url = base_url.clone();
+            assert_eq!(
+                saved_voice_probe_base_url(&generation, "siliconflow", "tts", false),
+                Ok(base_url.clone())
+            );
+            assert_eq!(
+                saved_voice_probe_base_url(&generation, "siliconflow", "tts", true).is_ok(),
+                base_url.is_none()
+            );
+        }
+    }
+}
+
+/// Bind an omitted Voice probe URL to the backend selected by the saved config.
+fn saved_voice_probe_base_url(
+    generation: &crate::config::types::generation::GenerationConfig,
+    name: &str,
+    provider_type: &str,
+    has_inline_key: bool,
+) -> Result<Option<String>, &'static str> {
+    let no_provider = "未找到匹配的已保存语音服务商，无法测试连接";
+    let canonical = canonical_provider_type(provider_type);
+    let modality =
+        crate::gateway::voice::provider::batch::dedicated_type(&canonical).ok_or(no_provider)?;
+    let type_key = find_provider_type(generation, name).ok_or(no_provider)?;
+    let saved = get_typed_provider_map(generation, &type_key)
+        .get(name)
+        .filter(|saved| {
+            canonical_provider_type(&saved.provider_type) == canonical
+                && if type_key == "legacy" {
+                    saved.capabilities.contains(&modality)
+                } else {
+                    type_key == modality_str(modality)
+                }
+        })
+        .ok_or(no_provider)?;
+    if has_inline_key && saved.base_url.is_some() {
+        return Err("请明确指定 base_url 以测试已保存的语音服务商");
+    }
+    Ok(saved.base_url.clone())
 }
 
 /// The typed map key of the saved provider `name`, when the probed settings
@@ -691,41 +763,54 @@ pub async fn handle_test_connection(
     };
 
     let provider_name = params.name;
-
-    // If no inline api_key, resolve from vault
-    let api_key = match super::super::normalize_optional_string(params.api_key) {
-        Some(k) => Some(k),
-        None => provider_name
-            .as_ref()
-            .and_then(|name| resolve_api_key(name, &vault)),
+    let inline_key = super::super::normalize_optional_string(params.api_key);
+    let (api_key, base_url, snapshot) = if let Some(name) = provider_name.as_deref() {
+        let cfg = config.read().await;
+        // An omitted Voice URL must agree with the backend selected by name.
+        let base_url = if params.base_url.is_none()
+            && openai_voice_default_base_url(&params.provider_type).is_some()
+        {
+            saved_voice_probe_base_url(
+                &cfg.generation,
+                name,
+                &params.provider_type,
+                inline_key.is_some(),
+            )
+        } else {
+            Ok(params.base_url)
+        };
+        let api_key = inline_key.or_else(|| resolve_api_key(name, &vault));
+        let snapshot = match (api_key.as_deref(), &base_url) {
+            (Some(key), Ok(url)) => saved_generation_probe(
+                &cfg.generation,
+                &vault,
+                name,
+                &params.provider_type,
+                url.as_deref(),
+                key,
+            ),
+            _ => None,
+        };
+        (api_key, base_url, snapshot)
+    } else {
+        (inline_key, Ok(params.base_url), None)
     };
 
-    // Real connectivity probe: an authenticated `GET` against the provider's
-    // endpoint (no media generated, so it costs nothing). An API key is
-    // required because the probe validates credential acceptance.
-    let result = match api_key {
-        None => TestConnectionResult {
+    // An authenticated GET checks credentials without generating media.
+    let result = match (api_key, base_url) {
+        (None, _) => TestConnectionResult {
             success: false,
             message: "API key is required".to_string(),
         },
-        Some(key) => {
-            let snapshot = if let Some(name) = provider_name.as_ref() {
-                let cfg = config.read().await;
-                saved_generation_probe(
-                    &cfg.generation,
-                    &vault,
-                    name,
-                    &params.provider_type,
-                    params.base_url.as_deref(),
-                    &key,
-                )
-            } else {
-                None
-            };
+        (Some(_), Err(message)) => TestConnectionResult {
+            success: false,
+            message: message.to_string(),
+        },
+        (Some(key), Ok(base_url)) => {
             let outcome = crate::generation::probe_generation_provider(
                 &params.provider_type,
                 &key,
-                params.base_url.as_deref(),
+                base_url.as_deref(),
             )
             .await;
 
@@ -740,7 +825,7 @@ pub async fn handle_test_connection(
                     &vault,
                     name,
                     &params.provider_type,
-                    params.base_url.as_deref(),
+                    base_url.as_deref(),
                     &key,
                 );
                 if let Some((type_str, _)) =
