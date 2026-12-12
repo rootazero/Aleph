@@ -61,6 +61,7 @@ pub(in crate::commands::start) struct AgentHandlersResult {
         Option<Arc<tokio::sync::OnceCell<Arc<alephcore::clarification::ClarificationManager>>>>,
     /// Generation provider registry for TTS voice output
     pub generation_registry: Option<Arc<RwLock<alephcore::generation::GenerationProviderRegistry>>>,
+    _generation_lifetime: generation_init::GenerationLifetime,
     /// Builtin tool registry (for heartbeat probe executor)
     pub tool_registry: Option<Arc<BuiltinToolRegistry>>,
     /// Team store for panel RPC handlers
@@ -283,13 +284,17 @@ pub(in crate::commands::start) async fn register_agent_handlers(
 
     // Generation provider registry (TTS / image / video) — independent of
     // the chat AI provider. Also spawns the panel hot-reload subscriber.
-    let generation_registry = init_generation_registry(
+    let generation_lifetime = init_generation_registry(
         app_config,
         app_config_arc.clone(),
         event_bus.clone(),
         shared_token_mgr.clone(),
+        capability_facade.upgrade().ok_or_else(|| {
+            alephcore::AlephError::other("Generation capability projection unavailable")
+        })?,
         daemon,
-    );
+    )?;
+    let generation_registry = generation_lifetime.registry.clone();
 
     // Build MultiProviderRegistry: register ALL configured providers (vault
     // key hydration, deterministic default selection). The returned registry
@@ -1729,6 +1734,7 @@ pub(in crate::commands::start) async fn register_agent_handlers(
         channel_registry_cell: channel_reg_cell,
         clarification_manager_cell: clar_mgr_cell,
         generation_registry: Some(generation_registry),
+        _generation_lifetime: generation_lifetime,
         tool_registry: tool_reg_out,
         team_store,
         background_team_stores,

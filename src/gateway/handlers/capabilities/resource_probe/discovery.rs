@@ -58,7 +58,14 @@ async fn mixed_catalog_matches_the_rpc_contract() {
         channel::registration(),
     ];
     let tokens = facade
-        .replace_owned_resources(&[], names.into(), |_, _| {})
+        .replace_owned_resources(
+            OwnedDelta {
+                retained: &[],
+                retiring: &[],
+                installing: names.into(),
+            },
+            |_, _| {},
+        )
         .unwrap();
     let response = describe_mounted(Some(json!(19)), Scope::default(), &host).await;
     assert_eq!(response.id, Some(json!(19)));
@@ -71,7 +78,7 @@ async fn mixed_catalog_matches_the_rpc_contract() {
     assert_eq!(resources.len(), expected.len());
     for (row, registration) in resources.iter().zip(expected) {
         let source = &registration.registration().descriptor;
-        let schema = registration.contract.schema;
+        let schema = registration.contract.schema.as_ref();
         let mut descriptor = wire_descriptor(source.clone());
         descriptor["revision"] = row.descriptor["revision"].clone();
         assert!(descriptor["revision"].as_u64().unwrap() > 0);
@@ -101,7 +108,14 @@ async fn mixed_catalog_matches_the_rpc_contract() {
         .iter()
         .all(|row| row.descriptor["provider_status"].is_null()));
     facade
-        .replace_owned_resources(&tokens, vec![], |_, _| {})
+        .replace_owned_resources(
+            OwnedDelta {
+                retained: &[],
+                retiring: &tokens,
+                installing: vec![],
+            },
+            |_, _| {},
+        )
         .unwrap();
     host.close_and_await().await;
 }
@@ -168,7 +182,14 @@ async fn discovery_matrix() {
     let host = ProjectionHost::mount(Default::default(), tree.clone());
     let facade = host.facade();
     let mut tokens = facade
-        .replace_owned_resources(&[], catalog(), |_, _| {})
+        .replace_owned_resources(
+            OwnedDelta {
+                retained: &[],
+                retiring: &[],
+                installing: catalog(),
+            },
+            |_, _| {},
+        )
         .unwrap();
     for (case, namespace, rows) in [
         ("dense", None, SIZE),
@@ -202,7 +223,14 @@ async fn discovery_matrix() {
                     barrier.wait();
                     let start = Instant::now();
                     let next = facade
-                        .replace_owned_resources(&tokens, batch, |_, _| {})
+                        .replace_owned_resources(
+                            OwnedDelta {
+                                retained: &[],
+                                retiring: &tokens,
+                                installing: batch,
+                            },
+                            |_, _| {},
+                        )
                         .unwrap();
                     let elapsed = start.elapsed().as_nanos();
                     if sample >= WARMUP {
@@ -233,7 +261,14 @@ async fn discovery_matrix() {
         }
     }
     facade
-        .replace_owned_resources(&tokens, vec![], |_, _| {})
+        .replace_owned_resources(
+            OwnedDelta {
+                retained: &[],
+                retiring: &tokens,
+                installing: vec![],
+            },
+            |_, _| {},
+        )
         .unwrap();
     host.close_and_await().await;
     let host = ProjectionHost::mount(Default::default(), tree.clone());

@@ -67,6 +67,8 @@ impl MemoryBundle {
             let services = MemoryServices::initialize(
                 config,
                 inputs,
+                runtime.embedding_source()?,
+                self.subscribe_stop(),
                 self.backend.clone(),
                 self.graph_recompute.clone(),
             )

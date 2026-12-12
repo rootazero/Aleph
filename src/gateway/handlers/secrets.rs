@@ -30,10 +30,17 @@ const INVALID_PARAMS: i32 = -32602;
 const INTERNAL_ERROR: i32 = -32603;
 const NOT_FOUND: i32 = -32004;
 
-pub(crate) async fn reconcile_channel_secret(key: &str) {
+pub(crate) async fn reconcile_secret(
+    vault: &Arc<crate::gateway::security::SharedTokenManager>,
+    key: &str,
+) -> Result<(), &'static str> {
+    if let Some(saved) = vault.connections.get() {
+        saved.reconcile(vault, key).await?;
+    }
     if let Some(registry) = crate::gateway::event_emitter::origin_fanout::channel_registry() {
         registry.refresh_feishu_after_secret_change(key).await;
     }
+    Ok(())
 }
 
 pub async fn handle_secrets_list(
@@ -91,7 +98,9 @@ pub async fn handle_secrets_set(request: JsonRpcRequest, ctx: Arc<AuthContext>) 
 
     match ctx.shared_token_mgr.store_secret(&key, &params.value) {
         Ok(()) => {
-            reconcile_channel_secret(&key).await;
+            if let Err(message) = reconcile_secret(&ctx.shared_token_mgr, &key).await {
+                return JsonRpcResponse::error(request.id, INTERNAL_ERROR, message);
+            }
             // Vault writes are the highest-privilege mutation on the admin
             // surface; they used to leave no forensic row. The audit entry
             // records the key NAME only — never the value.
@@ -143,7 +152,9 @@ pub async fn handle_secrets_delete(
 
     match ctx.shared_token_mgr.delete_secret(&key) {
         Ok(true) => {
-            reconcile_channel_secret(&key).await;
+            if let Err(message) = reconcile_secret(&ctx.shared_token_mgr, &key).await {
+                return JsonRpcResponse::error(request.id, INTERNAL_ERROR, message);
+            }
             if let Some(log) = crate::security::audit::global() {
                 log.log(crate::security::audit::AuditEntry::authority_change(
                     crate::gateway::caller_identity::current_caller_user(),

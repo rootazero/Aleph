@@ -15,7 +15,7 @@ use crate::gateway::handlers::generation_providers::{
 use crate::gateway::handlers::parse_params;
 use crate::gateway::protocol::{JsonRpcRequest, JsonRpcResponse, INTERNAL_ERROR, INVALID_PARAMS};
 use crate::gateway::security::SharedTokenManager;
-use crate::generation::GenerationType;
+use crate::generation::{GenerationProviderRegistry, GenerationType};
 use crate::sync_primitives::Arc;
 use aleph_protocol::providers::{
     GenerationPresetRow, GenerationProviderConfigJson, GenerationProviderRow,
@@ -31,6 +31,94 @@ use tracing::{error, warn};
 /// plane: `event_visibility::classify` names it, so the raw-producer census
 /// sees every publish site.
 pub const GENERATION_PROVIDERS_CHANGED_TOPIC: &str = "config.generation.providers.changed";
+
+/// Shared by all management transports. The config write guard serializes
+/// preparation, persistence and live publication with event reconciliation.
+#[derive(Clone)]
+pub struct GenerationWriter {
+    pub(super) vault: Arc<SharedTokenManager>,
+    pub(super) registry: Option<Arc<crate::sync_primitives::RwLock<GenerationProviderRegistry>>>,
+}
+
+impl GenerationWriter {
+    pub fn new(
+        vault: Arc<SharedTokenManager>,
+        registry: Arc<crate::sync_primitives::RwLock<GenerationProviderRegistry>>,
+    ) -> Self {
+        Self {
+            vault,
+            registry: Some(registry),
+        }
+    }
+
+    fn save(
+        &self,
+        current: &mut Config,
+        mut next: Config,
+        edited: Option<(&str, &str)>,
+    ) -> Result<(), String> {
+        let mut prepared = self
+            .registry
+            .as_ref()
+            .map(|registry| {
+                GenerationProviderRegistry::preview(registry, &next.generation, &self.vault)
+            })
+            .transpose()?;
+        let secret = edited.and_then(|(kind, name)| {
+            get_typed_provider_map_mut(&mut next.generation, kind)
+                .get_mut(name)?
+                .api_key
+                .take()
+                .map(|key| {
+                    if let Some(update) = prepared.as_mut() {
+                        update.expect_stored_key(name, &key);
+                    }
+                    (vault_key(name), key)
+                })
+        });
+        let receipt = self
+            .vault
+            .store_secret_batch_with_receipt(secret.as_slice())
+            .map_err(|_| "Failed to store generation credential")?;
+        if let Err(error) = save_config(&next) {
+            if self.vault.rollback_secret_batch(receipt).is_err() {
+                if let Some(registry) = &self.registry {
+                    let _ = GenerationProviderRegistry::reconcile(
+                        registry,
+                        &current.generation,
+                        &self.vault,
+                        false,
+                    );
+                }
+                return Err("Generation config save and credential rollback failed".into());
+            }
+            return Err(format!("Failed to save config: {error}"));
+        }
+        *current = next;
+        if let (Some(update), Some(registry)) = (prepared, &self.registry) {
+            update
+                .commit(registry, &self.vault)
+                .map_err(|_| "Generation configuration saved but not applied")?;
+        }
+        Ok(())
+    }
+}
+
+impl From<Arc<GenerationWriter>> for GenerationWriter {
+    fn from(writer: Arc<GenerationWriter>) -> Self {
+        (*writer).clone()
+    }
+}
+
+// Preserve the original vault-only handler API for standalone callers.
+impl From<Arc<SharedTokenManager>> for GenerationWriter {
+    fn from(vault: Arc<SharedTokenManager>) -> Self {
+        Self {
+            vault,
+            registry: None,
+        }
+    }
+}
 
 /// List all generation providers
 pub async fn handle_list(
@@ -128,8 +216,9 @@ pub async fn handle_create(
     request: JsonRpcRequest,
     config: Arc<RwLock<Config>>,
     event_bus: Arc<GatewayEventBus>,
-    vault: Arc<SharedTokenManager>,
+    writer: impl Into<GenerationWriter>,
 ) -> JsonRpcResponse {
+    let writer = writer.into();
     #[derive(Deserialize)]
     struct Params {
         name: String,
@@ -184,30 +273,11 @@ pub async fn handle_create(
             );
         }
 
-        // Store API key in vault
-        if let Some(ref api_key) = provider_config.api_key {
-            if let Err(e) = vault.store_secret(&vault_key(&params.name), api_key) {
-                error!(error = %e, "Failed to store generation API key in vault");
-                return JsonRpcResponse::error(
-                    request.id,
-                    INTERNAL_ERROR,
-                    format!("Failed to store API key: {e}"),
-                );
-            }
-        }
-        provider_config.api_key = None;
-
-        // Insert into the correct typed map
-        get_typed_provider_map_mut(&mut cfg.generation, gen_type_str)
+        let mut next = cfg.clone();
+        get_typed_provider_map_mut(&mut next.generation, gen_type_str)
             .insert(params.name.clone(), provider_config);
-
-        // Save to file
-        if let Err(e) = save_config(&cfg) {
-            return JsonRpcResponse::error(
-                request.id,
-                INTERNAL_ERROR,
-                format!("Failed to save config: {e}"),
-            );
+        if let Err(error) = writer.save(&mut cfg, next, Some((gen_type_str, &params.name))) {
+            return JsonRpcResponse::error(request.id, INTERNAL_ERROR, error);
         }
     }
 
@@ -228,8 +298,9 @@ pub async fn handle_update(
     request: JsonRpcRequest,
     config: Arc<RwLock<Config>>,
     event_bus: Arc<GatewayEventBus>,
-    vault: Arc<SharedTokenManager>,
+    writer: impl Into<GenerationWriter>,
 ) -> JsonRpcResponse {
+    let writer = writer.into();
     #[derive(Deserialize)]
     struct Params {
         name: String,
@@ -282,31 +353,12 @@ pub async fn handle_update(
             );
         }
 
-        // Store new API key in vault if provided
-        if let Some(ref api_key) = provider_config.api_key {
-            if let Err(e) = vault.store_secret(&vault_key(&params.name), api_key) {
-                error!(error = %e, "Failed to store generation API key in vault");
-                return JsonRpcResponse::error(
-                    request.id,
-                    INTERNAL_ERROR,
-                    format!("Failed to store API key: {e}"),
-                );
-            }
-        }
-        provider_config.api_key = None;
-
-        // Update provider — config change resets verified
+        let mut next = cfg.clone();
         provider_config.verified = false;
-        get_typed_provider_map_mut(&mut cfg.generation, &gen_type_str)
+        get_typed_provider_map_mut(&mut next.generation, &gen_type_str)
             .insert(params.name.clone(), provider_config);
-
-        // Save to file
-        if let Err(e) = save_config(&cfg) {
-            return JsonRpcResponse::error(
-                request.id,
-                INTERNAL_ERROR,
-                format!("Failed to save config: {e}"),
-            );
+        if let Err(error) = writer.save(&mut cfg, next, Some((&gen_type_str, &params.name))) {
+            return JsonRpcResponse::error(request.id, INTERNAL_ERROR, error);
         }
     }
 
@@ -327,8 +379,9 @@ pub async fn handle_delete(
     request: JsonRpcRequest,
     config: Arc<RwLock<Config>>,
     event_bus: Arc<GatewayEventBus>,
-    vault: Arc<SharedTokenManager>,
+    writer: impl Into<GenerationWriter>,
 ) -> JsonRpcResponse {
+    let writer = writer.into();
     #[derive(Deserialize)]
     struct Params {
         name: String,
@@ -394,17 +447,9 @@ pub async fn handle_delete(
         // Remove provider from the correct typed map in the cloned config
         get_typed_provider_map_mut(&mut next_cfg.generation, &gen_type_str).remove(&params.name);
 
-        // Save to file first
-        if let Err(e) = next_cfg.save_incremental(&["generation"]) {
-            return JsonRpcResponse::error(
-                request.id,
-                INTERNAL_ERROR,
-                format!("Failed to save config: {e}"),
-            );
+        if let Err(error) = writer.save(&mut cfg, next_cfg, None) {
+            return JsonRpcResponse::error(request.id, INTERNAL_ERROR, error);
         }
-
-        // Apply the cloned config to shared state
-        *cfg = next_cfg;
 
         // The config no longer names the provider, so the vault entry is now
         // an orphan: it can no longer be loaded, but it is still a live
@@ -412,7 +457,7 @@ pub async fn handle_delete(
         // vault I/O error), and that failure has to reach the caller —
         // reporting plain success is what makes the leftover secret
         // invisible.
-        if let Err(e) = vault.delete_secret(&vault_key(&params.name)) {
+        if let Err(e) = writer.vault.delete_secret(&vault_key(&params.name)) {
             warn!(provider = %params.name, error = %e, "Failed to delete generation API key from vault");
             credential_cleanup_error = Some(e.to_string());
         }
@@ -440,8 +485,9 @@ pub async fn handle_set_default(
     request: JsonRpcRequest,
     config: Arc<RwLock<Config>>,
     event_bus: Arc<GatewayEventBus>,
-    vault: Arc<SharedTokenManager>,
+    writer: impl Into<GenerationWriter>,
 ) -> JsonRpcResponse {
+    let writer = writer.into();
     #[derive(Deserialize)]
     struct Params {
         name: String,
@@ -495,7 +541,7 @@ pub async fn handle_set_default(
         let supports_modality = if gen_type_str == "legacy" {
             let mut provider = provider_config.clone();
             if provider.api_key.as_deref().is_none_or(|key| key.is_empty()) {
-                provider.api_key = resolve_api_key(&params.name, &vault);
+                provider.api_key = resolve_api_key(&params.name, &writer.vault);
             }
             provider.capabilities.contains(&params.generation_type)
                 && crate::generation::providers::create_provider(
@@ -518,32 +564,17 @@ pub async fn handle_set_default(
             );
         }
 
-        // Set as default
-        match params.generation_type {
-            GenerationType::Image => {
-                cfg.generation.default_image_provider = Some(params.name.clone());
-            }
-            GenerationType::Video => {
-                cfg.generation.default_video_provider = Some(params.name.clone());
-            }
-            GenerationType::Audio => {
-                cfg.generation.default_audio_provider = Some(params.name.clone());
-            }
-            GenerationType::Speech => {
-                cfg.generation.default_speech_provider = Some(params.name.clone());
-            }
-            GenerationType::Transcription => {
-                cfg.generation.default_transcription_provider = Some(params.name.clone());
-            }
-        }
-
-        // Save to file
-        if let Err(e) = cfg.save_incremental(&["generation"]) {
-            return JsonRpcResponse::error(
-                request.id,
-                INTERNAL_ERROR,
-                format!("Failed to save config: {e}"),
-            );
+        let mut next = cfg.clone();
+        let default = match params.generation_type {
+            GenerationType::Image => &mut next.generation.default_image_provider,
+            GenerationType::Video => &mut next.generation.default_video_provider,
+            GenerationType::Audio => &mut next.generation.default_audio_provider,
+            GenerationType::Speech => &mut next.generation.default_speech_provider,
+            GenerationType::Transcription => &mut next.generation.default_transcription_provider,
+        };
+        *default = Some(params.name.clone());
+        if let Err(error) = writer.save(&mut cfg, next, None) {
+            return JsonRpcResponse::error(request.id, INTERNAL_ERROR, error);
         }
     }
 
@@ -673,8 +704,10 @@ fn saved_generation_probe(
 pub async fn handle_test_connection(
     request: JsonRpcRequest,
     config: Arc<RwLock<Config>>,
-    vault: Arc<SharedTokenManager>,
+    writer: impl Into<GenerationWriter>,
 ) -> JsonRpcResponse {
+    let writer = writer.into();
+    let vault = writer.vault;
     #[derive(Deserialize)]
     struct Params {
         /// Provider name (if provided, persist verified=true on success)
@@ -693,7 +726,9 @@ pub async fn handle_test_connection(
     let provider_name = params.name;
 
     // If no inline api_key, resolve from vault
-    let api_key = match super::super::normalize_optional_string(params.api_key) {
+    let inline_key = super::super::normalize_optional_string(params.api_key);
+    let uses_vault = inline_key.is_none();
+    let api_key = match inline_key {
         Some(k) => Some(k),
         None => provider_name
             .as_ref()
@@ -722,6 +757,28 @@ pub async fn handle_test_connection(
             } else {
                 None
             };
+            // Unsaved inline credentials are supplied by the operator. Vault
+            // credentials may only be sent to the installed, authorized target.
+            if uses_vault
+                && writer.registry.as_ref().is_some_and(|registry| {
+                    !registry
+                        .read()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .admit_endpoint(
+                            provider_name.as_deref().unwrap_or_default(),
+                            &params.provider_type,
+                            params.base_url.as_deref(),
+                            None,
+                            Some(&key),
+                        )
+                })
+            {
+                return JsonRpcResponse::error(
+                    request.id,
+                    INVALID_PARAMS,
+                    "Generation provider is unavailable",
+                );
+            }
             let outcome = crate::generation::probe_generation_provider(
                 &params.provider_type,
                 &key,

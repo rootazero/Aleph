@@ -94,6 +94,97 @@ async fn active_webhook(
 }
 
 #[tokio::test]
+async fn channel_types_match_boot_paths() {
+    use crate::capability::facade::{Scope, Zahir};
+    use crate::capability::owned_resource::{ResourceAudience, ResourceSource};
+    use crate::capability::projection_host::ProjectionHost;
+    use crate::gateway::interfaces::{plugin, register_channel_plugins};
+    use crate::tools::registry::ToolHandlerRegistry;
+    use std::collections::BTreeSet;
+
+    register_channel_plugins();
+    let mut supported_boot_types: BTreeSet<_> = plugin::channel_types()
+        .into_iter()
+        .map(String::from)
+        .collect();
+    assert_eq!(supported_boot_types.len(), 16);
+    supported_boot_types.extend(["feishu", "imessage", "webhook"].map(String::from));
+    let registry = Arc::new(ChannelRegistry::new());
+    let (receipts, _ticks) = PollingReceipts::new();
+    let directory = tempfile::TempDir::new().unwrap();
+    registry
+        .register(Box::new(PollingSocketChannel::new(
+            "cold",
+            "127.0.0.1:1".parse().unwrap(),
+            directory.path().join("cold.sqlite3"),
+            receipts.clone(),
+        )))
+        .await;
+    let host = ProjectionHost::mount(ToolHandlerRegistry::new(), Arc::new(OwnershipTree::new()));
+    let facade = host.facade();
+    let scope = Scope {
+        namespace: Some("aleph/gateway/channel-types".into()),
+        ..Scope::default()
+    };
+    let before = facade.provider_revision_for_test();
+    host.mount_channels(registry).await.unwrap();
+    assert_eq!(facade.provider_revision_for_test(), before + 1);
+    let initial = facade.describe(Scope::default()).capabilities;
+    let service = initial
+        .iter()
+        .find(|row| row.id == super::capability::channel_service_id())
+        .unwrap();
+    let instance = initial
+        .iter()
+        .find(|row| row.id == super::capability::instance_id(&ChannelId::new("cold")))
+        .unwrap();
+    assert_eq!(service.revision, instance.revision);
+    let rows = host
+        .describe_owned_resources(&scope, ResourceAudience::Operator)
+        .await;
+    let types = rows
+        .iter()
+        .map(|row| row.descriptor.id.name.clone())
+        .collect::<BTreeSet<_>>();
+    assert_eq!(types, supported_boot_types);
+    assert_eq!(rows.len(), 19);
+    for row in rows {
+        assert_eq!(row.descriptor.revision, service.revision);
+        let ResourceSource::Status(status) = row.source else {
+            panic!("missing channel support status")
+        };
+        assert_eq!(status["configurable"], true);
+        match row.descriptor.id.name.as_str() {
+            "feishu" => assert_eq!(
+                status["transports"],
+                serde_json::json!(["websocket", "webhook"])
+            ),
+            "webhook" => assert_eq!(status["transports"], serde_json::json!(["http"])),
+            "imessage" => {
+                let transports = status["transports"].as_array().unwrap();
+                assert!(transports.iter().any(|v| v == "bluebubbles"));
+                assert_eq!(
+                    transports.iter().any(|v| v == "local"),
+                    cfg!(target_os = "macos")
+                );
+            }
+            _ => assert!(status.get("transports").is_none()),
+        }
+    }
+    assert!(host
+        .describe_owned_resources(&scope, ResourceAudience::Member)
+        .await
+        .is_empty());
+    let (starts, sends) = (
+        receipts.count(TCP_CONNECT_ATTEMPT),
+        receipts.count(SEND_ATTEMPT),
+    );
+    assert_eq!((starts, sends), (0, 0));
+    host.close_and_await().await;
+    assert!(facade.describe(scope).capabilities.is_empty());
+}
+
+#[tokio::test]
 async fn production_webhook_uses_configured_ids_and_bound_dispatch() {
     use crate::gateway::webhook_receiver::WebhookReceiver;
     use axum::http::StatusCode;

@@ -143,6 +143,19 @@ pub struct WebFetchSerpFallback {
     cooldowns: Mutex<HashMap<&'static str, Instant>>,
 }
 
+#[async_trait::async_trait]
+impl crate::search::SearchProvider for WebFetchSerpFallback {
+    fn name(&self) -> &str {
+        super::registry::WEB_FETCH_FALLBACK_NAME
+    }
+    fn is_available(&self) -> bool {
+        true
+    }
+    async fn search(&self, query: &str, options: &SearchOptions) -> Result<Vec<SearchResult>> {
+        WebFetchSerpFallback::search(self, query, options).await
+    }
+}
+
 impl WebFetchSerpFallback {
     /// Construct with a fresh HTTP client. Returns `Err` only if
     /// `reqwest::Client::builder()` itself fails (effectively

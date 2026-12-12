@@ -1138,14 +1138,7 @@ async fn start_server_body(
             }
         }
 
-        // Embedding providers: vault key "embed:<id>"
-        for provider_cfg in &mut loaded_app_config.memory.embedding.providers {
-            if provider_cfg.api_key.is_none() {
-                if let Ok(Some(secret)) = vault.get_secret(&format!("embed:{}", provider_cfg.id)) {
-                    provider_cfg.api_key = Some(secret.expose().to_string());
-                }
-            }
-        }
+        // Embedding credentials are resolved by the source at activation.
 
         // NOTE: no vault hydration for `policies.web_fetch.crawl4ai.token`
         // here — that struct field has no reader (the legacy section only
@@ -1195,6 +1188,13 @@ async fn start_server_body(
 
     // Wrap app config in Arc<RwLock> early so agent handlers can read output_mode dynamically
     let app_config = Arc::new(tokio::sync::RwLock::new(loaded_app_config));
+
+    // Saved providers outlive memory activation. Runtime leases do not.
+    let _embedding_source = memory_runtime.mount_embedding_resources(
+        app_config.read().await.memory.embedding.clone(),
+        projection_host.facade(),
+        &auth_bundle.auth_ctx.shared_token_mgr,
+    )?;
 
     // Bind the real PTY source only after the shared Config exists. The
     // canonical adapter was published during host mount; its weak slot is now
@@ -2123,13 +2123,24 @@ async fn start_server_body(
     // (e.g. the task reaper that reads `tasks_reaper` after handlers are
     // registered). `register_config_handlers` owns it via `Arc`, so the
     // extra reference count is the only cost.
+    let fetch_context = alephcore::gateway::handlers::fetch_config::FetchContext::mount(
+        &mut *app_config.write().await,
+        auth_bundle.auth_ctx.shared_token_mgr.clone(),
+        projection_host.facade(),
+    )?;
+    fetch_context.bind_config(&app_config)?;
     let config_patcher = register_config_handlers(
         &mut server,
+        fetch_context,
         app_config.clone(),
         config_patcher,
         terminal_source.clone(),
         event_bus.clone(),
         agent_result.multi_registry.clone(),
+        agent_result
+            .generation_registry
+            .clone()
+            .ok_or("Generation registry unavailable")?,
         auth_bundle.auth_ctx.shared_token_mgr.clone(),
         acp_manager.clone(),
         mcp_handle.clone(),
