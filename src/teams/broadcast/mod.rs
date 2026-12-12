@@ -130,10 +130,7 @@ pub fn over_depth(chain_depth: u32, max: u32) -> bool {
 /// talking to the team in team chat is the operator watching that Panel. Marking
 /// it would auto-deny a human-in-the-loop path that works.
 ///
-/// Also carries the pinned usage mode (`teams::run_mode`). Without it the run
-/// falls through to the global `[policies] mode`, and a chat-mode install
-/// defers the `task`/`team` families this member's prompt tells it to call.
-#[must_use]
+/// Queue complete team runs even when a sibling is busy.
 fn member_run_metadata(
     team_id: &str,
     chain_depth: u32,
@@ -1178,18 +1175,10 @@ mod tests {
         );
     }
 
-    /// A member run must declare its mode rather than inherit the global
-    /// `[policies] mode` — chat defers the `task`/`team` families the member
-    /// and leader prompts contract these agents to call.
     #[test]
-    fn member_metadata_pins_the_team_run_mode() {
+    fn member_metadata_leaves_execution_mode_to_the_task() {
         let metadata = member_run_metadata("team-1", 0);
-        assert_eq!(
-            metadata
-                .get(crate::config::types::policies::MODE_SESSION_KEY)
-                .map(String::as_str),
-            Some("work")
-        );
+        assert!(!metadata.contains_key(crate::config::types::policies::MODE_SESSION_KEY));
     }
 
     #[test]

@@ -31,7 +31,7 @@ use std::collections::HashMap;
 use crate::gateway::context::GatewayContext;
 use crate::gateway::event_emitter::team_fanout;
 use crate::gateway::event_emitter::NoOpEventEmitter;
-use crate::gateway::execution_engine::{ExecutionError, RunRequest};
+use crate::gateway::execution_engine::{ExecutionError, RunRequest, TaskMode};
 use crate::gateway::router::SessionKey;
 use crate::sandbox::{context::ExecWorkspace, worktree as worktree_mod, WorktreeHandle};
 use crate::sync_primitives::Arc;
@@ -173,9 +173,8 @@ pub struct MemberRunOutcome {
 
 /// Build the request metadata for one dispatched member task.
 ///
-/// Named (rather than inline) so the pinned usage mode is assertable: this and
-/// `broadcast::member_run_metadata` are the only two team run producers, and
-/// both must stamp it — see `teams::run_mode`.
+/// The shared team stamp sets the queue policy. Native launches also carry a
+/// task declaration or a direct parent's mode.
 ///
 /// Deliberately carries no `UNATTENDED_KEY`, unlike cron / heartbeat / A2A /
 /// goal continuations: a member run has no channel, so a confirm-gated tool
@@ -204,11 +203,13 @@ pub(in crate::teams::dispatcher) fn task_run_metadata(
     team_id: &str,
     task_id: &str,
     think_level: Option<&str>,
+    task_mode: TaskMode,
 ) -> HashMap<String, String> {
     let mut m = HashMap::new();
     m.insert("team_id".to_string(), team_id.to_string());
     m.insert("task_id".to_string(), task_id.to_string());
     crate::teams::run_mode::stamp(&mut m);
+    task_mode.stamp(&mut m);
     // `run_loop` rebuilds the run's scope from `request.metadata` and NOTHING
     // else, and `ensure_session_under_request_scope` stamps the session row
     // from the same map — the task-local alone does not cross the spawn.
@@ -278,7 +279,7 @@ pub(in crate::teams::dispatcher) fn task_run_metadata(
 /// `team_delegate`) pass the SAME id as the tracker `request_id`, so the run
 /// is addressable for cancellation; callers with no such registration (the
 /// autonomous dispatcher) just supply a fresh id.
-pub async fn execute_member_task(
+pub(crate) async fn execute_member_task(
     context: &GatewayContext,
     target: &MemberDispatchTarget,
     team_id: &str,
@@ -289,6 +290,7 @@ pub async fn execute_member_task(
     worktree_projects: Option<&crate::projects::ProjectStore>,
     model_override: Option<crate::gateway::model_override::ModelOverride>,
     think_level: Option<String>,
+    task_mode: TaskMode,
 ) -> MemberRunOutcome {
     // ACP-backed members short-circuit through the adapter pool — they
     // never visit the in-process registry, never take a worktree handle.
@@ -334,6 +336,16 @@ pub async fn execute_member_task(
                     )),
                 };
             }
+        }
+        if let Some(mode) = task_mode.declared {
+            return MemberRunOutcome {
+                status: MemberRunStatus::Failed,
+                reply: None,
+                error: Some(format!(
+                    "ACP member '{agent_id}' does not support execution_mode '{}'",
+                    mode.id()
+                )),
+            };
         }
         return execute_acp_member_task(
             context,
@@ -432,7 +444,7 @@ pub async fn execute_member_task(
         crate::teams::run_mode::TEAM_TASK_TASK_TYPE,
         task_id,
     );
-    let metadata = task_run_metadata(team_id, task_id, think_level.as_deref());
+    let metadata = task_run_metadata(team_id, task_id, think_level.as_deref(), task_mode);
 
     let worktree_handle = worktree_handle.map(Arc::new);
 
@@ -1057,13 +1069,12 @@ mod tests {
     }
 
     #[test]
-    fn task_run_metadata_pins_the_team_run_mode() {
-        let m = task_run_metadata("t1", "task-9", None);
-        assert_eq!(
-            m.get(crate::config::types::policies::MODE_SESSION_KEY)
-                .map(String::as_str),
-            Some("work")
-        );
+    fn task_run_metadata_does_not_pin_a_mode() {
+        let m = task_run_metadata("t1", "task-9", None, TaskMode::default());
+        assert!(!m.contains_key(crate::config::types::policies::MODE_SESSION_KEY));
+        assert!(!m.contains_key("task_execution_mode"));
+        assert!(!m.contains_key("inherited_session_mode"));
+        assert_eq!(m.get("busy_input_mode").map(String::as_str), Some("queue"));
         assert_eq!(m.get("team_id").map(String::as_str), Some("t1"));
         assert_eq!(m.get("task_id").map(String::as_str), Some("task-9"));
         assert!(
@@ -1072,10 +1083,23 @@ mod tests {
         );
     }
 
+    #[test]
+    fn native_metadata_keeps_declared_and_inherited_modes_separate() {
+        use crate::config::types::policies::SessionMode;
+        let mode = TaskMode {
+            declared: Some(SessionMode::Design),
+            inherited: Some(SessionMode::Code),
+        };
+        let m = task_run_metadata("t1", "task-9", None, mode);
+        assert_eq!(m["task_execution_mode"], "design");
+        assert_eq!(m["inherited_session_mode"], "code");
+        assert!(!m.contains_key("execution_mode"));
+    }
+
     /// The per-step `effort` override still rides the same metadata map.
     #[test]
     fn task_run_metadata_carries_a_declared_think_level() {
-        let m = task_run_metadata("t1", "task-9", Some("high"));
+        let m = task_run_metadata("t1", "task-9", Some("high"), TaskMode::default());
         assert_eq!(
             m.get(crate::agents::thinking::THINK_LEVEL_SESSION_KEY)
                 .map(String::as_str),
@@ -1093,7 +1117,7 @@ mod tests {
         let m = crate::scope::with_scope(
             Some(attr),
             crate::scope::with_room_author(Some("u-bob".to_string()), async {
-                task_run_metadata("t1", "task-9", None)
+                task_run_metadata("t1", "task-9", None, TaskMode::default())
             }),
         )
         .await;
@@ -1113,7 +1137,7 @@ mod tests {
     /// behaviour.
     #[test]
     fn task_run_metadata_without_a_caller_stamps_nothing() {
-        let m = task_run_metadata("t1", "task-9", None);
+        let m = task_run_metadata("t1", "task-9", None, TaskMode::default());
         assert!(crate::scope::scope_from_metadata(&m).is_none());
         assert!(!m.contains_key("caller_role"));
         assert!(!m.contains_key(crate::gateway::execution_engine::AUTHOR_USER_KEY));
@@ -1152,7 +1176,7 @@ mod tests {
         let (metadata, admitted) = crate::teams::dispatcher::schedule::spawn_under_authority(
             Some(granted.carried()),
             async {
-                let m = task_run_metadata("t1", "task-9", None);
+                let m = task_run_metadata("t1", "task-9", None, TaskMode::default());
                 // The same expression the Agent arm of `execute_member_task`
                 // evaluates (runner.rs, "The agent axis" block).
                 let allowed = vec!["u-alice".to_string()];
@@ -1191,7 +1215,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod disabled_acp_tests {
+mod acp_tests {
     use super::*;
     use crate::gateway::execution_adapter::ExecutionAdapter;
     struct UnusedExecution;
@@ -1215,12 +1239,63 @@ mod disabled_acp_tests {
             0
         }
     }
-    #[tokio::test]
-    #[cfg(unix)]
-    async fn disabled_acp_team_member_never_starts_harness() {
+    fn member_context(directory: &std::path::Path) -> GatewayContext {
         use crate::gateway::session_store::sqlite_backend::{
             SqliteSessionStore, SqliteSessionStoreConfig,
         };
+        let store = SqliteSessionStore::new(SqliteSessionStoreConfig {
+            db_path: directory.join("sessions.db"),
+            ..Default::default()
+        })
+        .unwrap();
+        GatewayContext::new(
+            Arc::new(store),
+            Arc::new(crate::gateway::AgentRegistry::new()),
+            Arc::new(UnusedExecution),
+            Arc::new(crate::gateway::inter_agent_policy::AgentToAgentPolicy::permissive()),
+        )
+    }
+
+    #[tokio::test]
+    async fn explicit_acp_mode_rejected_before_adapter_lookup() {
+        use crate::config::types::policies::SessionMode;
+        let directory = tempfile::tempdir().unwrap();
+        let context = member_context(directory.path());
+        let target = MemberDispatchTarget::AcpSession {
+            agent_id: "member".into(),
+            harness_id: "external".into(),
+            cwd: directory.path().to_string_lossy().into_owned(),
+            session_name: None,
+        };
+        for (declared, expected) in [
+            (Some(SessionMode::Code), "execution_mode"),
+            (None, "acp manager not configured"),
+        ] {
+            let outcome = execute_member_task(
+                &context,
+                &target,
+                "team",
+                "task",
+                "hello".into(),
+                "run".into(),
+                3,
+                None,
+                None,
+                None,
+                TaskMode {
+                    declared,
+                    inherited: Some(SessionMode::Design),
+                },
+            )
+            .await;
+            assert_eq!(outcome.status, MemberRunStatus::Failed);
+            assert!(outcome.error.unwrap().contains(expected));
+        }
+    }
+
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn disabled_acp_team_member_never_starts_harness() {
         let directory = tempfile::tempdir().unwrap();
         let marker = directory.path().join("started");
         let entry = crate::config::types::acp::AcpAdapterEntry {
@@ -1234,18 +1309,7 @@ mod disabled_acp_tests {
         let manager = Arc::new(crate::acp::manager::AcpAdapterManager::from_entries(
             std::collections::HashMap::from([("blocked".into(), entry)]),
         ));
-        let store = SqliteSessionStore::new(SqliteSessionStoreConfig {
-            db_path: directory.path().join("sessions.db"),
-            ..Default::default()
-        })
-        .unwrap();
-        let context = GatewayContext::new(
-            Arc::new(store),
-            Arc::new(crate::gateway::AgentRegistry::new()),
-            Arc::new(UnusedExecution),
-            Arc::new(crate::gateway::inter_agent_policy::AgentToAgentPolicy::permissive()),
-        )
-        .with_acp_manager(manager);
+        let context = member_context(directory.path()).with_acp_manager(manager);
         let outcome = execute_acp_member_task(
             &context,
             "member",

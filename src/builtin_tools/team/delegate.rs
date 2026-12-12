@@ -15,6 +15,7 @@ use tracing::info;
 
 use crate::error::{AlephError, Result};
 use crate::gateway::context::GatewayContext;
+use crate::gateway::execution_engine::TaskMode;
 use crate::sync_primitives::Arc;
 use crate::tasks::coordination::{
     CoordTaskStatus, CoordTaskStore, CoordTaskUpdate, NewCoordTask, Priority,
@@ -25,6 +26,13 @@ use crate::teams::dispatcher::{
 };
 use crate::teams::TeamStore;
 use crate::tools::AlephTool;
+
+fn direct_task_mode() -> TaskMode {
+    TaskMode {
+        declared: None,
+        inherited: crate::tools::turn_context::current_session_mode(),
+    }
+}
 
 // =============================================================================
 // Args / Output
@@ -472,6 +480,7 @@ impl AlephTool for TeamDelegateTool {
                 // model and thinking depth.
                 None,
                 None,
+                direct_task_mode(),
             );
             tokio::pin!(member_run);
             let cancelled = async {
@@ -603,6 +612,18 @@ impl AlephTool for TeamDelegateTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn direct_delegate_inherits_code() {
+        use crate::config::types::policies::SessionMode;
+        use crate::tools::turn_context::TURN_SESSION_MODE;
+        let mode = TURN_SESSION_MODE
+            .scope(SessionMode::Code, async { direct_task_mode() })
+            .await;
+        assert_eq!(mode.inherited, Some(SessionMode::Code));
+        assert_eq!(mode.declared, None);
+        assert_eq!(direct_task_mode(), TaskMode::default());
+    }
 
     #[test]
     fn team_delegate_timeout_accepts_canonical_and_legacy_alias() {

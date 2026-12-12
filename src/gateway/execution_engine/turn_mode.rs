@@ -2,7 +2,8 @@
 //! Admission and local commands can read/stamp a choice without making a model call.
 
 use super::{engine::ExecutionEngine, ExecutionError, RunRequest};
-use crate::capability::mode::{require_mode, route, ModeModel};
+use crate::capability::mode::{active, require_mode, ModeHost, ModeModel};
+use crate::config::types::policies::session_mode::ToolPresentation;
 use crate::config::types::policies::{ModeChoice, SessionMode, MODE_SESSION_KEY};
 use crate::executor::ToolRegistry;
 use crate::gateway::agent_instance::AgentInstance;
@@ -20,6 +21,54 @@ use tracing::warn;
 
 const USER_TURN: &str = "mode_user_turn";
 pub(super) const INHERITED_MODE: &str = "inherited_session_mode";
+
+const DECLARED_MODE: &str = "task_execution_mode";
+
+/// Set only at a Core-owned task handoff. Scheduling alone creates no inheritance.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct TaskMode {
+    pub declared: Option<SessionMode>,
+    pub inherited: Option<SessionMode>,
+}
+
+impl TaskMode {
+    pub(crate) fn is_task_reason(reason: &str) -> bool {
+        matches!(reason, "declared" | "inherited" | "background")
+    }
+
+    pub(crate) fn stamp(&self, metadata: &mut HashMap<String, String>) {
+        metadata.remove(USER_TURN);
+        for (key, mode) in [
+            (DECLARED_MODE, self.declared),
+            (INHERITED_MODE, self.inherited),
+        ] {
+            if let Some(mode) = mode {
+                metadata.insert(key.into(), mode.id().into());
+            } else {
+                metadata.remove(key);
+            }
+        }
+    }
+
+    fn resolve(self) -> (SessionMode, &'static str) {
+        match (self.declared, self.inherited) {
+            (Some(mode), _) => (mode, "declared"),
+            (_, Some(mode)) => (mode, "inherited"),
+            _ => (SessionMode::Chat, "background"),
+        }
+    }
+}
+
+fn concrete(request: &RunRequest, key: &str) -> Result<Option<SessionMode>, ExecutionError> {
+    request
+        .metadata
+        .get(key)
+        .map(|id| {
+            SessionMode::from_id(id)
+                .ok_or_else(|| ExecutionError::Failed(format!("Invalid {key}: {id}")))
+        })
+        .transpose()
+}
 
 /// Only human ingress paths opt in. Queue serialization preserves this marker.
 pub(crate) fn mark_user_turn(metadata: &mut HashMap<String, String>) {
@@ -44,7 +93,42 @@ fn resolve_session_mode(
     requested.or(stored).unwrap_or(global)
 }
 
+pub(super) enum Selection {
+    User(ModeChoice),
+    Task(TaskMode),
+    Resume(SessionMode),
+}
+
+impl Selection {
+    pub(super) fn direct(self) -> Result<SessionMode, ExecutionError> {
+        require_mode(match self {
+            Self::User(ModeChoice::Auto) => SessionMode::Chat,
+            Self::User(ModeChoice::Fixed(mode)) | Self::Resume(mode) => mode,
+            Self::Task(task) => task.resolve().0,
+        })
+        .map_err(ExecutionError::Failed)
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct ResolvedMode {
+    pub mode: SessionMode,
+    pub reason: Option<String>,
+}
+
+impl ResolvedMode {
+    pub(super) fn stamp(&self, metadata: &mut HashMap<String, String>) {
+        metadata.insert(MODE_SESSION_KEY.into(), self.mode.id().into());
+        if let Some(reason) = &self.reason {
+            metadata.insert("mode_route_reason".into(), reason.clone());
+        } else {
+            metadata.remove("mode_route_reason");
+        }
+    }
+}
+
 pub(super) struct Decision {
+    pub presentation: ToolPresentation,
     pub mode: SessionMode,
     pub reason: Option<String>,
     pub binding: Option<ModeBindingGuard>,
@@ -52,27 +136,29 @@ pub(super) struct Decision {
 }
 
 impl Decision {
-    async fn checked(mode: SessionMode, reason: Option<String>) -> Result<Self, ExecutionError> {
+    pub(super) fn resolved(&self) -> ResolvedMode {
+        ResolvedMode {
+            mode: self.mode,
+            reason: self.reason.clone(),
+        }
+    }
+
+    async fn checked(
+        host: &ModeHost,
+        mode: SessionMode,
+        reason: Option<String>,
+    ) -> Result<Self, ExecutionError> {
         Ok(Self {
+            presentation: ToolPresentation::Profile(mode),
             mode,
-            instruction: crate::capability::mode::instruction(mode)
+            instruction: host
+                .instruction(mode)
                 .await
                 .map_err(ExecutionError::Failed)?,
             reason,
             binding: None,
         })
     }
-}
-
-pub(super) fn direct_mode(
-    choice: ModeChoice,
-    default: SessionMode,
-) -> Result<SessionMode, ExecutionError> {
-    require_mode(match choice {
-        ModeChoice::Auto => default,
-        ModeChoice::Fixed(mode) => mode,
-    })
-    .map_err(ExecutionError::Failed)
 }
 
 struct TurnModel<'a> {
@@ -97,16 +183,20 @@ impl ModeModel for TurnModel<'_> {
 }
 
 impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionEngine<P, R> {
-    pub(super) async fn resolve_turn_mode(&self, request: &RunRequest) -> ModeChoice {
-        if crate::teams::run_mode::is_team_session(&request.session_key) {
-            return ModeChoice::Fixed(crate::teams::run_mode::TEAM_RUN_MODE);
+    pub(super) async fn resolve_turn_mode(
+        &self,
+        request: &RunRequest,
+    ) -> Result<Selection, ExecutionError> {
+        if request.is_resume() {
+            return Ok(Selection::Resume(
+                concrete(request, MODE_SESSION_KEY)?.unwrap_or_default(),
+            ));
         }
-        if let Some(mode) = request
-            .metadata
-            .get(INHERITED_MODE)
-            .and_then(|id| SessionMode::from_id(id))
-        {
-            return ModeChoice::Fixed(mode);
+        if !is_human_turn(request) {
+            return Ok(Selection::Task(TaskMode {
+                declared: concrete(request, DECLARED_MODE)?,
+                inherited: concrete(request, INHERITED_MODE)?,
+            }));
         }
         let requested = request
             .metadata
@@ -120,7 +210,9 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             Some(cfg) => cfg.read().await.policies.mode,
             None => ModeChoice::default(),
         };
-        resolve_session_mode(global, requested, stored)
+        Ok(Selection::User(resolve_session_mode(
+            global, requested, stored,
+        )))
     }
 
     pub(super) async fn execution_mode(
@@ -130,13 +222,14 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         cancel: &CancellationToken,
         deadline: Instant,
     ) -> Result<Decision, ExecutionError> {
-        let choice = self.resolve_turn_mode(request).await;
+        let choice = self.resolve_turn_mode(request).await?;
         let model = TurnModel {
             orchestrator: self.orchestrator.get().map(AsRef::as_ref),
             request,
             binding: Default::default(),
         };
-        let mut decision = decide(request, choice, agent, &model, cancel, deadline).await?;
+        let mut decision =
+            decide(active(), request, choice, agent, &model, cancel, deadline).await?;
         decision.binding = model.binding.into_inner();
         Ok(decision)
     }
@@ -195,8 +288,9 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
 }
 
 async fn decide(
+    host: &ModeHost,
     request: &RunRequest,
-    choice: ModeChoice,
+    choice: Selection,
     agent: Option<&AgentInstance>,
     model: &dyn ModeModel,
     cancel: &CancellationToken,
@@ -205,22 +299,43 @@ async fn decide(
     if cancel.is_cancelled() {
         return Err(ExecutionError::Cancelled);
     }
-    if let ModeChoice::Fixed(mode) = choice {
-        let reason = if request.is_resume() {
-            request.metadata.get("mode_route_reason").cloned()
-        } else {
-            None
-        };
-        return Decision::checked(mode, reason).await;
-    }
-    if request.is_resume() {
-        return Decision::checked(SessionMode::Chat, Some("legacy".into())).await;
-    }
-    if !is_human_turn(request) {
-        return Decision::checked(SessionMode::Work, None).await;
+    match choice {
+        Selection::Resume(mode) => {
+            let reason = request
+                .metadata
+                .get("mode_route_reason")
+                .cloned()
+                .or_else(|| {
+                    (!request.metadata.contains_key(MODE_SESSION_KEY)).then(|| "legacy".into())
+                });
+            let mut decision = Decision::checked(host, mode, reason).await?;
+            if decision
+                .reason
+                .as_deref()
+                .is_some_and(TaskMode::is_task_reason)
+                || matches!(
+                    request.session_key,
+                    SessionKey::Task { .. } | SessionKey::Subagent { .. }
+                )
+                || super::is_unattended(&request.metadata)
+            {
+                decision.presentation = ToolPresentation::PreserveConfigured;
+            }
+            return Ok(decision);
+        }
+        Selection::Task(task) => {
+            let (mode, source) = task.resolve();
+            let mut decision = Decision::checked(host, mode, Some(source.into())).await?;
+            decision.presentation = ToolPresentation::PreserveConfigured;
+            return Ok(decision);
+        }
+        Selection::User(ModeChoice::Fixed(mode)) => {
+            return Decision::checked(host, mode, None).await
+        }
+        Selection::User(ModeChoice::Auto) => {}
     }
     if request.input.trim().is_empty() {
-        return Decision::checked(SessionMode::Chat, Some("no_text".into())).await;
+        return Decision::checked(host, SessionMode::Chat, Some("no_text".into())).await;
     }
 
     let start = Instant::now();
@@ -232,7 +347,7 @@ async fn decide(
             global_session_event_store().as_deref(),
         )
         .await;
-        route(&context, model).await
+        host.route(&context, model).await
     };
     let result = tokio::select! {
         biased;
@@ -248,12 +363,13 @@ async fn decide(
     }
     let decision = match result {
         Ok((mode, instruction)) => Decision {
+            presentation: ToolPresentation::Profile(mode),
             mode,
             instruction,
             reason: Some("model".into()),
             binding: None,
         },
-        Err(reason) => Decision::checked(SessionMode::Chat, Some(reason.into())).await?,
+        Err(reason) => Decision::checked(host, SessionMode::Chat, Some(reason.into())).await?,
     };
     tracing::info!(run_id = %request.run_id, mode = decision.mode.id(), reason = decision.reason.as_deref(), elapsed_ms = start.elapsed().as_millis(), "mode route");
     Ok(decision)

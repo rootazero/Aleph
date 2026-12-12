@@ -135,9 +135,7 @@ impl PromptLayer for OperatingEnvelopeLayer {
             output.push_str(&format!("- {}\n", tier.approval_prompt_line()));
         }
 
-        // Usage-mode register (chat / work / code): names the partition the tool
-        // surface was built with, so the model knows which families are deferred
-        // behind `tool_search` instead of discovering absences by failed calls.
+        // Profile instructions describe purpose independently of tool authorization.
         if let Some(mode) = ctx.session_mode {
             output.push_str(&format!("- {}\n", mode.prompt_line()));
             if let Some(instruction) = &ctx.mode_instruction {

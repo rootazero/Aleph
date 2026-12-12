@@ -67,18 +67,24 @@ fn every_mode_can_be_removed_and_reinstalled_independently() {
 }
 
 #[tokio::test]
-async fn replace_revokes_old_reference() {
+async fn replacement_does_not_mix_profiles() {
     let host = ModeHost::new();
-    let replace = Model(|_: &str| {
-        host.install_mode(Code, "Implement firmware").unwrap();
+    let replace = Model(|prompt: &str| {
+        assert!(!prompt.contains("private board spec"));
+        host.install_profile(Code, "Implement firmware", "private board spec")
+            .unwrap();
         Ok("code".into())
     });
     assert_eq!(host.route("{}", &replace).await, Err(RouteError::Revoked));
     let next = Model(|prompt: &str| {
         assert!(prompt.contains("Implement firmware"));
+        assert!(!prompt.contains("private board spec"));
         Ok("code".into())
     });
-    assert_eq!(host.route("{}", &next).await, Ok((Code, None)));
+    assert_eq!(
+        host.route("{}", &next).await,
+        Ok((Code, Some("private board spec".into())))
+    );
 }
 
 #[tokio::test]
