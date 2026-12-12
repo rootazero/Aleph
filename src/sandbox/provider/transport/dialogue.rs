@@ -85,6 +85,18 @@ impl GitLaunch {
         })
     }
 
+    /// An operator may leave a rule confirmation open across provider retirement.
+    pub(crate) fn check_admission(&self) -> Result<(), SandboxError> {
+        let current = self.provider.connection()?;
+        if !Arc::ptr_eq(&current, &self.connection) || current.closed.is_cancelled() {
+            return Err(execution_error("fixed Git provider retired"));
+        }
+        if Instant::now() >= self.deadline {
+            return Err(execution_error("fixed Git approval expired"));
+        }
+        Ok(())
+    }
+
     pub(crate) fn start(
         self,
         workspace: &ShellWorkspace,

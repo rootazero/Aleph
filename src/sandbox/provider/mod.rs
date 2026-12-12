@@ -1458,6 +1458,27 @@ mod tests {
         (stop, finish, generation)
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn bash_interaction_rechecks_provider_after_command_confirmation() {
+        let provider = SandboxProvider::new(SandboxConfig::default());
+        let (_, finish, generation) = pending_test_launch(&provider, ProviderState::Ready);
+        let policy = ExecutionPolicy {
+            capabilities: super::super::SandboxCapabilities::strict(),
+            root: tempfile::tempdir().unwrap().path().to_owned(),
+            dispatch_paths: None,
+            provider_generation: Some(generation),
+        };
+        let launch = GitLaunch::prepare(provider.clone(), policy, Duration::from_secs(15)).unwrap();
+        launch.check_admission().unwrap();
+        let mut disable = std::pin::pin!(provider.apply_selection(false, None));
+        assert!(futures::poll!(&mut disable).is_pending());
+        assert!(launch.check_admission().is_err());
+        finish.send(Ok(())).unwrap();
+        disable.await.unwrap();
+        assert!(launch.check_admission().is_err());
+    }
+
     #[tokio::test]
     async fn sandbox_stop_timeout_blocks_reenable() {
         let provider = SandboxProvider::new(SandboxConfig::default());

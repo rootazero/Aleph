@@ -102,6 +102,7 @@ impl Dialogue {
             .confirm()
             .await
             .map_err(|_| Denied::PolicyBlocked)?;
+        repository.current(auth.workspace().path())?;
         let attempt = auth
             .prepare(service, &Interaction::Start, approval, cancel)
             .await?;
