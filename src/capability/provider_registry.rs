@@ -9,6 +9,7 @@ use crate::capability::descriptor::{
 };
 use crate::capability::facade::{ResolveError, Scope};
 use crate::capability::owned_resource::{OwnedDelta, ResourceBinding};
+pub(crate) use crate::capability::ownership::OwnedResourceExpiry;
 use crate::capability::ownership::{
     LifetimeScope, OwnerRef, OwnershipTree, RegisterError, RegistrationToken, SourcePrerequisites,
     VisibilityScope,
@@ -16,7 +17,6 @@ use crate::capability::ownership::{
 use crate::capability::provider::{ProviderCallError, ProviderHandle, ProviderId};
 use crate::sync_primitives::{Arc, PoisonError, RwLock};
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::broadcast;
 
 pub(crate) const SKILL_NAMESPACE: &str = "skill";
@@ -52,28 +52,6 @@ fn is_skill_source_id(id: &CapabilityId) -> bool {
     };
     !root.is_empty() && !skill.is_empty() && *id == skill_source_id(root, skill)
 }
-
-/// A source-owned retirement marker for an owned Resource publication.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct OwnedResourceExpiry(Arc<AtomicBool>);
-
-impl OwnedResourceExpiry {
-    pub(crate) fn expire(&self) {
-        self.0.store(true, Ordering::Release);
-    }
-
-    fn is_expired(&self) -> bool {
-        self.0.load(Ordering::Acquire)
-    }
-}
-
-impl PartialEq for OwnedResourceExpiry {
-    fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
-    }
-}
-
-impl Eq for OwnedResourceExpiry {}
 
 #[derive(Clone)]
 pub struct ProviderRegistration {
@@ -326,11 +304,12 @@ impl ProviderRegistry {
                         .is_some_and(|binding| binding.token == *token)
                 })
         };
-        if retained
-            .iter()
-            .any(|token| current(token).is_none_or(ProviderEntry::owned_resource_expired))
-        {
-            return Err("Stale retained Resource binding".into());
+        let mut expiries = Vec::new();
+        for token in retained {
+            let Some(entry) = current(token).filter(|entry| !entry.owned_resource_expired()) else {
+                return Err("Stale retained Resource binding".into());
+            };
+            expiries.extend(entry.owned_resource_expiry.iter().cloned());
         }
         let mut previous = HashMap::with_capacity(retiring.len());
         for token in retiring {
@@ -345,11 +324,11 @@ impl ProviderRegistry {
                 return Err(ProviderRegistryError::Duplicate(id.clone()).to_string());
             }
         }
-        if pending
-            .iter()
-            .any(|(entry, _, _)| entry.owned_resource_expired())
-        {
-            return Err("Expired Resource candidate".into());
+        for (entry, _, _) in &pending {
+            if entry.owned_resource_expired() {
+                return Err("Expired Resource candidate".into());
+            }
+            expiries.extend(entry.owned_resource_expiry.iter().cloned());
         }
         let changed = !previous.is_empty() || !pending.is_empty();
         let next = state.revision.checked_add(1);
@@ -359,7 +338,7 @@ impl ProviderRegistry {
         let (bindings, withdrew) = tree
             .replace_source_bindings_checked(
                 previous.values().copied(),
-                SourcePrerequisites::Retained(retained),
+                SourcePrerequisites::Retained(retained, &expiries),
                 registrations,
                 |bindings| {
                     if changed {
@@ -860,6 +839,80 @@ mod tests {
             assert_eq!(revision_after, revision_before);
             assert_eq!(publishes, 0);
             assert_eq!(tree.registration_generation(&old[0]), generation);
+            assert!(events.is_empty());
+        }
+    }
+
+    #[test]
+    fn owned_batch_expiry_while_waiting_for_tree_aborts() {
+        use crate::capability::ownership::BEFORE_SOURCE_LOCK;
+        use crate::gateway::{network_access as network, security::authorization as auth};
+        for expire_retained in [true, false] {
+            let registry = ProviderRegistry::new();
+            let tree = OwnershipTree::new();
+            let retained = OwnedResourceExpiry::default();
+            let candidate = OwnedResourceExpiry::default();
+            let old = registry
+                .replace_owned_resources(
+                    &tree,
+                    OwnedDelta {
+                        retained: &[],
+                        retiring: &[],
+                        installing: vec![
+                            network::registration().with_expiry(retained.clone()),
+                            auth::registration(),
+                        ],
+                    },
+                    |_| {},
+                )
+                .unwrap();
+            let revision = registry.revision();
+            let generation = tree.registration_generation(&old[1]).unwrap();
+            let events = tree.subscribe_changes();
+            let mut publishes = 0;
+            let (reached, waiting) = crate::sync_primitives::mpsc::channel();
+            let result = std::thread::scope(|scope| {
+                let update = tree
+                    .with_current_binding(
+                        old[1].capability(),
+                        &Default::default(),
+                        generation,
+                        &OwnerRef::Runtime,
+                        &LifetimeScope::Runtime,
+                        || {
+                            let update = scope.spawn(|| {
+                                BEFORE_SOURCE_LOCK
+                                    .set(Some(Box::new(move || reached.send(()).unwrap())));
+                                registry.replace_owned_resources(
+                                    &tree,
+                                    OwnedDelta {
+                                        retained: &old[..1],
+                                        retiring: &old[1..],
+                                        installing: vec![
+                                            auth::registration().with_expiry(candidate.clone())
+                                        ],
+                                    },
+                                    |_| publishes += 1,
+                                )
+                            });
+                            waiting
+                                .recv_timeout(std::time::Duration::from_secs(5))
+                                .unwrap();
+                            if expire_retained {
+                                retained.expire();
+                            } else {
+                                candidate.expire();
+                            }
+                            update
+                        },
+                    )
+                    .unwrap();
+                update.join().unwrap()
+            });
+            assert!(result.is_err(), "expire_retained={expire_retained}");
+            assert_eq!(registry.revision(), revision);
+            assert_eq!(publishes, 0);
+            assert_eq!(tree.registration_generation(&old[1]), Some(generation));
             assert!(events.is_empty());
         }
     }
