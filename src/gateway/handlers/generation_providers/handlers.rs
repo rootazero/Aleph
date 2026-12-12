@@ -640,6 +640,56 @@ mod probe_verification_tests {
         assert!(snapshot(&cfg, "rotated-key").is_none());
     }
 
+    #[tokio::test]
+    async fn saved_voice_key_requires_the_saved_destination_before_io() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Arc::new(SharedTokenManager::new(
+            Arc::new(SecurityStore::in_memory().unwrap()),
+            dir.path().join("test.vault"),
+        ));
+        vault.generate_token().unwrap();
+        vault
+            .store_secret(&vault_key("voice"), "saved-key")
+            .unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let mut cfg = Config::default();
+        cfg.generation.speech_providers.insert(
+            "voice".into(),
+            GenerationProviderConfig {
+                provider_type: "openai_tts".into(),
+                base_url: Some(url.clone()),
+                ..Default::default()
+            },
+        );
+        assert!(saved_generation_probe(
+            &cfg.generation,
+            &vault,
+            "voice",
+            "tts",
+            Some(&url),
+            "saved-key"
+        )
+        .is_some());
+        let config = Arc::new(RwLock::new(cfg));
+        for (provider_type, base_url) in [("whisper", url.clone()), ("tts", format!("{url}/other"))]
+        {
+            let params = serde_json::json!({"name":"voice", "provider_type":provider_type, "base_url":base_url});
+            let response = handle_test_connection(
+                JsonRpcRequest::with_id("generation_providers.test", Some(params), 1.into()),
+                config.clone(),
+                vault.clone(),
+            )
+            .await;
+            assert_eq!(response.result.unwrap()["success"], false);
+            assert_eq!(
+                listener.accept().unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
+        }
+    }
+
     #[test]
     fn omitted_voice_probe_url_is_bound_to_the_saved_provider() {
         let mut generation = Config::default().generation;
@@ -729,7 +779,7 @@ fn saved_generation_probe(
 ) -> Option<(String, serde_json::Value)> {
     let type_key = find_provider_type(generation, name)?;
     let saved = get_typed_provider_map(generation, &type_key).get(name)?;
-    if saved.provider_type != provider_type {
+    if canonical_provider_type(&saved.provider_type) != canonical_provider_type(provider_type) {
         return None;
     }
     if saved.base_url.as_deref() != base_url {
@@ -779,6 +829,7 @@ pub async fn handle_test_connection(
         } else {
             Ok(params.base_url)
         };
+        let using_vault = inline_key.is_none();
         let api_key = inline_key.or_else(|| resolve_api_key(name, &vault));
         let snapshot = match (api_key.as_deref(), &base_url) {
             (Some(key), Ok(url)) => saved_generation_probe(
@@ -790,6 +841,13 @@ pub async fn handle_test_connection(
                 key,
             ),
             _ => None,
+        };
+        // The saved key may only travel to its own configured backend. A draft
+        // can still test a different destination with an explicit inline key.
+        let base_url = if using_vault && snapshot.is_none() && base_url.is_ok() {
+            Err("服务商类型或地址与保存配置不符，请为草稿提供 API 密钥")
+        } else {
+            base_url
         };
         (api_key, base_url, snapshot)
     } else {
