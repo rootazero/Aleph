@@ -623,7 +623,7 @@ impl OwnershipTree {
             Item = (CapabilityId, OwnerRef, LifetimeScope, VisibilityScope),
         >,
     ) -> Result<Option<Vec<RegistrationToken>>, RegisterError> {
-        match self.replace_source_bindings_checked(previous, required, registrations) {
+        match self.replace_source_bindings_checked(previous.iter(), required, registrations) {
             Ok(tokens) => Ok(Some(tokens)),
             Err(SourceBindingError::Conflict(_)) => Ok(None),
             Err(SourceBindingError::Rejected(_, error)) => Err(error),
@@ -631,9 +631,9 @@ impl OwnershipTree {
         }
     }
 
-    pub(crate) fn replace_source_bindings_checked(
+    pub(crate) fn replace_source_bindings_checked<'a>(
         &self,
-        previous: &[RegistrationToken],
+        previous: impl Iterator<Item = &'a RegistrationToken>,
         required: Option<&RegistrationToken>,
         registrations: impl IntoIterator<
             Item = (CapabilityId, OwnerRef, LifetimeScope, VisibilityScope),
@@ -645,7 +645,6 @@ impl OwnershipTree {
             return Err(SourceBindingError::Conflict(token.capability.clone()));
         }
         let retiring: HashSet<_> = previous
-            .iter()
             .filter(|token| Self::source_binding(&inner, token).is_some())
             .map(|token| Self::key(&token.capability, &token.visibility))
             .collect();

@@ -58,6 +58,7 @@ mod web_fetch_fallback;
 /// }
 /// ```
 // Re-exports
+#[cfg(test)]
 pub(crate) use capability::search_provider_schema;
 pub use capability::SEARCH_PROVIDER_NAMESPACE;
 pub use factory::{ProviderFactory, ProviderFactoryRegistry};

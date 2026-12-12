@@ -33,8 +33,13 @@ pub(crate) fn schema() -> &'static serde_json::Value {
     &SCHEMA
 }
 
-pub(crate) fn registration() -> crate::capability::provider_registry::ProviderRegistration {
-    super::resource_registration(capability_id(), schema())
+pub(crate) fn registration() -> crate::capability::owned_resource::OwnedResource {
+    use crate::capability::owned_resource::{
+        OwnedResource, ResourceContract, ResourceOrder, ResourceSource,
+    };
+    static CONTRACT: std::sync::LazyLock<ResourceContract> =
+        std::sync::LazyLock::new(|| ResourceContract::operator(schema(), ResourceOrder::Network));
+    OwnedResource::new(capability_id(), &CONTRACT, ResourceSource::Static)
 }
 
 /// The launch entry point determines how an absent setting is interpreted.

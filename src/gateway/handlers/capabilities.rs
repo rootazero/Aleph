@@ -53,7 +53,9 @@ async fn describe_mounted(
             )),
         });
     }
-    if !crate::gateway::caller_identity::caller_is_member() {
+    use crate::capability::owned_resource::ResourceAudience;
+    let member = crate::gateway::caller_identity::caller_is_member();
+    if !member {
         if let Some((descriptor, status)) = facade.describe_graph_recompute(&scope) {
             let mut descriptor = wire_descriptor(&descriptor);
             descriptor["provider_status"] = json!(status);
@@ -80,49 +82,33 @@ async fn describe_mounted(
                 schema: crate::sandbox::provider::status_schema().clone(),
             });
         }
-        use crate::gateway::{network_access, security::authorization};
-        for (id, schema) in [
-            (network_access::capability_id(), network_access::schema()),
-            (authorization::capability_id(), authorization::schema()),
-        ] {
-            if let Some(descriptor) = facade.describe_owned_resource(id, &scope) {
-                descriptions.push(CapabilityDescription {
-                    descriptor: wire_descriptor(&descriptor),
-                    schema: schema.clone(),
-                });
-            }
-        }
-        descriptions.extend(
-            facade
-                .describe_owned_group(crate::search::SEARCH_PROVIDER_NAMESPACE, &scope)
-                .into_iter()
-                .map(|descriptor| CapabilityDescription {
-                    descriptor: wire_descriptor(&descriptor),
-                    schema: crate::search::search_provider_schema().clone(),
-                }),
-        );
-        let channel_instances = host.describe_channel_instances(&scope).await;
-        descriptions.extend(channel_instances.into_iter().map(|(descriptor, instance)| {
-            let mut descriptor = wire_descriptor(&descriptor);
-            descriptor["provider_status"] = json!({
-                "channel_id": instance.id.0,
-                "platform": instance.platform.as_str(),
-                "state": instance.state.as_str(),
-            });
-            CapabilityDescription {
-                descriptor,
-                schema: crate::gateway::channel_registry::capability::instance_schema().clone(),
-            }
-        }));
-        if let Some(descriptor) = facade.describe_channel_service(&scope) {
-            descriptions.push(CapabilityDescription {
-                descriptor: wire_descriptor(&descriptor),
-                schema: crate::gateway::channel_registry::capability::schema().clone(),
-            });
-        }
     }
+    let audience = if member {
+        ResourceAudience::Member
+    } else {
+        ResourceAudience::Operator
+    };
+    descriptions.extend(
+        host.describe_owned_resources(&scope, audience)
+            .await
+            .into_iter()
+            .map(|row| {
+                let mut descriptor = wire_descriptor(&row.descriptor);
+                if let Some(instance) = row.status {
+                    descriptor["provider_status"] = json!({
+                        "channel_id": instance.id.0,
+                        "platform": instance.platform.as_str(),
+                        "state": instance.state.as_str(),
+                    });
+                }
+                CapabilityDescription {
+                    descriptor,
+                    schema: row.contract.schema.clone(),
+                }
+            }),
+    );
     let mut response = encode_descriptions(id, cursor, descriptions);
-    if !crate::gateway::caller_identity::caller_is_member()
+    if !member
         && scope
             .namespace
             .as_deref()
@@ -351,7 +337,7 @@ mod discovery_tests {
         let channels = Arc::new(ChannelRegistry::new().with_webhook_ownership(ownership.clone()));
         let id = ChannelId::new("qa-webhook-cold");
         channels
-            .register_webhook(&id, json!({}), false)
+            .register_webhook(&id, json!({"secret":"fixture-channel-secret"}), false)
             .await
             .unwrap();
         let host = ProjectionHost::mount(Default::default(), ownership);
@@ -378,6 +364,8 @@ mod discovery_tests {
         assert_eq!(projected["namespace"], "aleph/gateway/channels");
         assert_eq!(projected["provider_status"]["channel_id"], id.0);
         assert_eq!(projected["provider_status"]["state"], "disabled");
+        assert_eq!(projected["provider_status"].as_object().unwrap().len(), 3);
+        assert!(!instance.to_string().contains("fixture-channel-secret"));
         assert!(!projected["id"].as_str().unwrap().contains(&id.0));
         let member = crate::gateway::caller_identity::CALLER_ROLE
             .scope(
