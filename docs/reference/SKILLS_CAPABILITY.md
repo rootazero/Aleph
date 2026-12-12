@@ -16,6 +16,8 @@ Core applies the skill's invocation and eligibility policy, prompt budget and op
 
 ## Management / 管理
 
+[`skill_manage`](../../src/builtin_tools/skill_manage.rs) 创建技能时独占新建 `SKILL.md`，等待异步写入完成后再加载。若写入失败，调用返回错误，不发布新清单。这项保证不包括断电持久性。 / Skill creation opens a new manifest exclusively and flushes pending writes before reload. Write failures return an error before publication. This does not guarantee durability across power loss.
+
 | Entry / 入口 | Behavior / 行为 |
 | --- | --- |
 | `skills.status` | Observe provider state and the available management catalog without starting a companion. A running, ready provider can rebuild an invalidated catalog. Ready responses include the observed `catalog_revision`. / 读取提供者状态及可用管理目录，保持休眠进程状态不变。已经就绪的提供者可重建失效目录。就绪响应携带观测到的 `catalog_revision`。 |
