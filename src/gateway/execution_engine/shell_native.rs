@@ -32,7 +32,7 @@ fn unique_targets(targets: Vec<NativeTarget>) -> Vec<(Value, NativeTarget)> {
     entries
         .iter()
         .filter(|(value, t)| {
-            t.valid()
+            t.approval_summary().is_some()
                 && Interaction::parse(value.clone()).is_ok()
                 && entries.iter().filter(|(v, _)| v == value).count() == 1
         })
@@ -93,8 +93,9 @@ pub(crate) async fn execute(
         })
         .ok_or(Denied::UnverifiedPolicy)?;
     let auth = ShellAuthority::bind(service, Instant::now() + Duration::from_secs(180)).await?;
-    let attempt = auth.prepare(service, action, approval, cancel).await?;
-    let status = attempt.native(&host, target).await?;
+    let status = auth
+        .authorize_native(service, &host, target, approval, cancel)
+        .await?;
     Ok(match status {
         NativeStatus::Unknown => {
             json!({"status":"outcome_unknown","next_action":"verify_before_retry"})

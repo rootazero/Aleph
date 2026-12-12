@@ -125,6 +125,88 @@ pub enum Observation {
 }
 
 impl NativeTarget {
+    /// Build the entire one-use card from the same immutable target used at release.
+    /// If the operator cannot review the full transaction, do not offer it.
+    pub fn approval_summary(&self) -> Option<String> {
+        use std::fmt::Write;
+        const MAX_REVIEW_BYTES: usize = 8192;
+        fn digest(bytes: &[u8; 32]) -> String {
+            bytes.iter().map(|b| format!("{b:02x}")).collect()
+        }
+        if !self.valid() {
+            return None;
+        }
+        let mut text = format!("On {}: ", self.binding.host());
+        match &self.operation {
+            NativeRequest::Install(plan) => {
+                let (kind, root) = match &plan.trust {
+                    PackageTrust::SystemRepository(root) => ("system repository", root),
+                    PackageTrust::Signed(root) => ("signer", root),
+                };
+                write!(
+                    text,
+                    "Install from {} ({kind} {}, installer {}).",
+                    plan.source.as_str(),
+                    digest(root),
+                    digest(&plan.installer)
+                )
+                .ok()?;
+                for (idx, artifact) in std::iter::once(&plan.package)
+                    .chain(&plan.dependencies)
+                    .enumerate()
+                {
+                    let role = if idx == 0 { "Package" } else { "Dependency" };
+                    write!(
+                        text,
+                        " {role} {} {} (SHA-256 {}, {} scripts",
+                        artifact.name.as_str(),
+                        artifact.version.as_str(),
+                        digest(&artifact.digest),
+                        artifact.scripts.len()
+                    )
+                    .ok()?;
+                    for script in &artifact.scripts {
+                        write!(text, " {}", digest(script)).ok()?;
+                    }
+                    text.push_str(").");
+                    if text.len() > MAX_REVIEW_BYTES {
+                        return None;
+                    }
+                }
+            }
+            NativeRequest::GitHubLogin {
+                host,
+                account,
+                scopes,
+                profile_digest,
+            } => {
+                let scopes = scopes
+                    .iter()
+                    .map(TargetLabel::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                write!(
+                    text,
+                    "Authorize GitHub CLI for {} on {} with scopes {} (profile {}).",
+                    account.as_str(),
+                    host.as_str(),
+                    scopes,
+                    digest(profile_digest)
+                )
+                .ok()?;
+            }
+            NativeRequest::Unlock { purpose } => {
+                write!(
+                    text,
+                    "Request system credential access for {}.",
+                    purpose.as_str()
+                )
+                .ok()?;
+            }
+        }
+        Some(text)
+    }
+
     /// Continue only for a verified target known to require the effect.
     pub fn preflight(&self, observation: Observation) -> std::ops::ControlFlow<NativeStatus> {
         use std::ops::ControlFlow::{Break, Continue};

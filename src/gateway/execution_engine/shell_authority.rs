@@ -197,31 +197,46 @@ impl ShellAuthority {
         cancellation: &'a tokio_util::sync::CancellationToken,
     ) -> Result<Attempt<'a>, ShellEffectDenied> {
         use crate::builtin_tools::bash_interaction::Interaction;
-        use crate::sandbox::exec_approval::{
-            gate::record_gate_decision, ApprovalAction, ApprovalOutcome,
-        };
+
         let (summary, require_once) = match action {
             Interaction::Start => ("Start a read-only Git object type query".to_owned(), false),
             Interaction::Answer { id, .. } => {
                 (format!("Query one object type in Git job {id}"), false)
             }
             Interaction::Close { id } => (format!("Close input to Git job {id}"), true),
-            Interaction::Install {
-                source,
-                package,
-                version,
-            } => (
-                format!("Install {package} {version} from {source} on the bound desktop"),
-                true,
-            ),
-            Interaction::Login { account } => (
-                format!("Authorize GitHub CLI for {account} on github.com"),
-                true,
-            ),
-            Interaction::Unlock { purpose } => (
-                format!("Request system credential access for {purpose}"),
-                true,
-            ),
+            _ => return Err(ShellEffectDenied::UnverifiedPolicy),
+        };
+        self.prepare_effect(service, summary, require_once, approval, cancellation)
+            .await
+    }
+
+    pub(super) async fn authorize_native(
+        &self,
+        service: &crate::tools::ScopedToolService,
+        host: &Arc<dyn aleph_desktop::platform::ShellAuthCapability>,
+        target: aleph_desktop::shell_auth::NativeTarget,
+        approval: &crate::approval::operator_requester::OperatorApprovalRequester,
+        cancellation: &tokio_util::sync::CancellationToken,
+    ) -> Result<aleph_desktop::shell_auth::NativeStatus, ShellEffectDenied> {
+        let summary = target
+            .approval_summary()
+            .ok_or(ShellEffectDenied::UnverifiedPolicy)?;
+        self.prepare_effect(service, summary, true, approval, cancellation)
+            .await?
+            .native(host, target)
+            .await
+    }
+
+    async fn prepare_effect<'a>(
+        &'a self,
+        service: &crate::tools::ScopedToolService,
+        summary: String,
+        require_once: bool,
+        approval: &crate::approval::operator_requester::OperatorApprovalRequester,
+        cancellation: &'a tokio_util::sync::CancellationToken,
+    ) -> Result<Attempt<'a>, ShellEffectDenied> {
+        use crate::sandbox::exec_approval::{
+            gate::record_gate_decision, ApprovalAction, ApprovalOutcome,
         };
         if !self.route.same_owners(service.shell_route()?) {
             return Err(ShellEffectDenied::Stale);
@@ -273,7 +288,7 @@ impl ShellAuthority {
 impl Attempt<'_> {
     /// Drop the session lock while the local operator responds. Neither the original
     /// approval nor this later handoff survives the original deadline.
-    pub(super) async fn native(
+    async fn native(
         self,
         host: &Arc<dyn aleph_desktop::platform::ShellAuthCapability>,
         target: aleph_desktop::shell_auth::NativeTarget,
