@@ -1,0 +1,87 @@
+diff --git a/crates/aleph-browser-provider/src/browser/live/tests.rs b/crates/aleph-browser-provider/src/browser/live/tests.rs
+index bb70ddce30..638b3b0376 100644
+--- a/crates/aleph-browser-provider/src/browser/live/tests.rs
++++ b/crates/aleph-browser-provider/src/browser/live/tests.rs
+@@ -15,6 +15,47 @@ use super::LiveProfileOwner;
+ use crate::browser::engine::{Engine, EngineHandle, TabEntry};
+ use crate::browser::error::BrowserError;
+
++#[tokio::test]
++async fn bench_reconnect() {
++    use aleph_protocol::browser_live::*;
++    use std::time::Instant;
++    let (_server, owner, _handle) = fixture().await;
++    let mut target = binding("T1");
++    target.browser_session_id = owner.browser_session_id().into();
++    let connect = || async {
++        let attachment = owner.acquire_attachment(target.clone()).await.unwrap();
++        let control = owner.bind_control(
++            "resource",
++            ViewerBinding {
++                principal: IssuerIdentity::User { user_id: "user".into() },
++                task: ConversationBinding { session_key: "session".into(), run_id: "run".into() },
++                target: target.clone(),
++            },
++            ViewportCssPx { width: 800, height: 600 },
++            Arc::new(|_| Ok(())),
++        ).await.unwrap();
++        let lease = control.register_viewer("viewer", 1, i64::MAX, vec![ViewerPermission::Frames]).unwrap();
++        (attachment, control, lease)
++    };
++    let mut current = connect().await;
++    for i in 0..55 {
++        let (attachment, old, lease) = current;
++        let start = Instant::now();
++        old.revoke(&lease, InterventionEnd::Revoked).unwrap();
++        attachment.release().await;
++        current = connect().await;
++        owner.mutate(Some("T1"), async { Ok(()) }).await.unwrap();
++        let ns = start.elapsed().as_nanos();
++        assert!(!old.is_live());
++        assert!(current.1.is_live());
++        assert!(owner.route_available("T1"));
++        if i >= 5 {
++            println!("SAMPLE reconnect {ns}");
++        }
++    }
++    current.0.release().await;
++}
++
+ pub(super) fn binding(target: &str) -> BrowserTargetBinding {
+     BrowserTargetBinding {
+         profile: "p".to_string(),
+diff --git a/src/browser/live/issuer_tests.rs b/src/browser/live/issuer_tests.rs
+index 0abce7b316..cc7b27384a 100644
+--- a/src/browser/live/issuer_tests.rs
++++ b/src/browser/live/issuer_tests.rs
+@@ -5,5 +5,30 @@ use aleph_protocol::browser_live::{
+     PreviewKind, PreviewProvenance, PreviewSource, ViewerBinding,
+ };
+
++#[test]
++fn bench_issue() {
++    use std::time::Instant;
++    let f = fixture(Duration::from_secs(600));
++    for i in 0..1100 {
++        for owned in [true, false] {
++            let who = if owned { USER } else { "foreign" };
++            let req = request(&f.resource, vec![ViewerPermission::Frames]);
++            let start = Instant::now();
++            let result = f.state.issue(who, req);
++            let ns = start.elapsed().as_nanos();
++            assert_eq!(result.is_ok(), owned);
++            if let Ok(response) = result {
++                let info = f.grants.grant_info(&response.grant_id).unwrap();
++                assert_eq!(info.permissions, vec![ViewerPermission::Frames]);
++                assert!(f.grants.revoke(&response.grant_id));
++            }
++            if i >= 100 {
++                let label = if owned { "issue" } else { "deny" };
++                println!("SAMPLE {label} {ns}");
++            }
++        }
++    }
++}
++
+ pub(crate) const USER: &str = "issuer-user";
+ pub(crate) const ORIGIN: &str = "https://viewer.example.test";

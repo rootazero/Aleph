@@ -1,0 +1,13 @@
+test gateway::server::browser_provider_viewer::tests::provider_bulk_frames_require_frames_permission ... ok
+test gateway::server::browser_viewer_issuer_tests::issuer_and_gateway_mounted_route_share_one_store_and_replace_denying_registration ... ok
+test gateway::server::browser_viewer_issuer_tests::issuer_uninstalled_state_never_mounts_a_consumable_route ... ok
+test gateway::server::browser_viewer_route::tests::oversized_json_body_is_refused_before_parsing ... ok
+test gateway::server::browser_viewer_route::tests::viewer_accepts_http2_authority_without_host ... ok
+test gateway::server::browser_viewer_route::tests::viewer_credential_cannot_cross_scope ... ok
+test gateway::server::browser_viewer_route::tests::ws_frames_require_frames_permission ... ok
+test gateway::server::browser_viewer_route::tests::ws_full_session_frames_input_and_revoke ... ok
+test gateway::server::browser_viewer_route::tests::ws_origin_mismatch_is_unauthorized ... ok
+test gateway::server::browser_viewer_route::tests::ws_rejects_malformed_binary_and_oversize_hello ... ok
+test gateway::server::browser_viewer_route::tests::ws_unknown_grant_is_unauthorized ... ok
+test gateway::server::browser_viewer_route::tests::ws_without_hello_times_out ... ok
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 21769 filtered out; finished in 0.17s
