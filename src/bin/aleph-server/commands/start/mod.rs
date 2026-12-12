@@ -2084,7 +2084,7 @@ async fn start_server_body(
         auth_bundle.auth_ctx.shared_token_mgr.clone(),
         projection_host.facade(),
     )?;
-    fetch_context.bind_config(&app_config)?;
+    fetch_context.bind_config_with_llm(&app_config, agent_result.multi_registry.as_ref())?;
     let config_patcher = register_config_handlers(
         &mut server,
         fetch_context,
