@@ -39,6 +39,7 @@ mod lexer;
 mod opts;
 mod scan;
 
+use crate::config::types::policies::SessionMode;
 use crate::error::{AlephError, Result};
 use crate::workflow::interop::consts::collect_consts;
 use crate::workflow::interop::export::{EMBED_PREFIX, EMBED_SUFFIX};
@@ -381,6 +382,12 @@ fn scan_bare(raw: &str) -> Result<ImportOutcome> {
                     choices: vec![],
                     review: call.opts.review,
                     timeout_secs: call.opts.timeout_secs,
+                    execution_mode: match call.opts.execution_mode {
+                        Some(id) => Some(SessionMode::from_id(&id).ok_or_else(|| {
+                            AlephError::invalid_input(format!("invalid executionMode '{id}'"))
+                        })?),
+                        None => None,
+                    },
                     max_retries: call.opts.max_retries,
                     parallel_group: None,
                     collect_from: Vec::new(),
@@ -431,6 +438,7 @@ fn scan_bare(raw: &str) -> Result<ImportOutcome> {
                     require_grounding: false,
                     tolerate_failed_deps: false,
                     timeout_secs: None,
+                    execution_mode: None,
                     max_retries: None,
                     parallel_group: None,
                     collect_from: Vec::new(),
@@ -658,6 +666,7 @@ await agent('deploy to prod', { "phase": "Ship", review: true, timeoutSecs: 900 
                     require_grounding: false,
                     tolerate_failed_deps: false,
                     timeout_secs: None,
+                    execution_mode: None,
                     max_retries: None,
                     parallel_group: None,
                     collect_from: Vec::new(),
@@ -681,6 +690,7 @@ await agent('deploy to prod', { "phase": "Ship", review: true, timeoutSecs: 900 
                     require_grounding: false,
                     tolerate_failed_deps: false,
                     timeout_secs: None,
+                    execution_mode: None,
                     max_retries: None,
                     parallel_group: None,
                     collect_from: Vec::new(),
@@ -782,6 +792,7 @@ const r = await pipeline(items, s1, s2)
                 require_grounding: false,
                 tolerate_failed_deps: false,
                 timeout_secs: None,
+                execution_mode: None,
                 max_retries: None,
                 parallel_group: None,
                 collect_from: Vec::new(),
@@ -831,6 +842,20 @@ const r = await pipeline(items, s1, s2)
             1,
             "exactly one honesty note regardless of step count"
         );
+    }
+
+    #[test]
+    fn bare_agent_import_preserves_only_concrete_execution_modes() {
+        let src =
+            "export const meta = { name: 'wf' }\nawait agent('build', { executionMode: 'code' })";
+        let outcome = parse_workflow_js(src).unwrap();
+        assert_eq!(
+            outcome.manifest.steps[0].execution_mode,
+            Some(SessionMode::Code)
+        );
+        for invalid in ["'auto'", "'unknown'", "42"] {
+            assert!(parse_workflow_js(&src.replace("'code'", invalid)).is_err());
+        }
     }
 
     #[test]
@@ -1010,6 +1035,7 @@ await agent('fix more')
                 require_grounding: false,
                 tolerate_failed_deps: false,
                 timeout_secs: None,
+                execution_mode: None,
                 max_retries: None,
                 parallel_group: None,
                 collect_from: Vec::new(),
@@ -1108,6 +1134,7 @@ await agent('fix more')
                 require_grounding: false,
                 tolerate_failed_deps: true,
                 timeout_secs: None,
+                execution_mode: None,
                 max_retries: None,
                 parallel_group: None,
                 collect_from: Vec::new(),
@@ -1412,6 +1439,7 @@ await agent('fix more')
                 require_grounding: false,
                 tolerate_failed_deps: false,
                 timeout_secs: None,
+                execution_mode: None,
                 max_retries: None,
                 parallel_group: None,
                 collect_from: Vec::new(),
@@ -1455,6 +1483,7 @@ await agent('fix more')
                 require_grounding: false,
                 tolerate_failed_deps: false,
                 timeout_secs: None,
+                execution_mode: None,
                 max_retries: None,
                 parallel_group: None,
                 collect_from: Vec::new(),
@@ -1504,6 +1533,7 @@ await agent('fix more')
             require_grounding: false,
             tolerate_failed_deps: false,
             timeout_secs: None,
+            execution_mode: None,
             max_retries: None,
             parallel_group: None,
             collect_from: Vec::new(),
@@ -1721,6 +1751,7 @@ await agent('fix more')
                     require_grounding: false,
                     tolerate_failed_deps: false,
                     timeout_secs: None,
+                    execution_mode: None,
                     max_retries: None,
                     parallel_group: None,
                     collect_from: Vec::new(),
@@ -1744,6 +1775,7 @@ await agent('fix more')
                     require_grounding: false,
                     tolerate_failed_deps: false,
                     timeout_secs: None,
+                    execution_mode: None,
                     max_retries: None,
                     parallel_group: None,
                     collect_from: Vec::new(),
@@ -1840,6 +1872,7 @@ await agent('write it up')
                 require_grounding: false,
                 tolerate_failed_deps: false,
                 timeout_secs: None,
+                execution_mode: None,
                 max_retries: None,
                 parallel_group: None,
                 collect_from: Vec::new(),

@@ -4,6 +4,7 @@
 //! - `CoordTask`: A unit of work assigned to an agent
 //! - `CoordTaskStore`: Async persistence trait for tasks
 
+use crate::config::types::policies::SessionMode;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
@@ -349,6 +350,28 @@ pub struct CoordTaskUpdate {
     pub owner: Option<AgentId>,
     pub result: Option<String>,
     pub metadata: Option<TaskMetadataUpdate>,
+}
+
+pub(crate) const EXECUTION_MODE_KEY: &str = "execution_mode";
+
+/// Read a concrete declaration at write time and recheck availability at dispatch.
+pub(crate) fn task_execution_mode(
+    metadata: &serde_json::Value,
+) -> crate::error::Result<Option<SessionMode>> {
+    use crate::error::AlephError;
+
+    let Some(value) = metadata.get(EXECUTION_MODE_KEY) else {
+        return Ok(None);
+    };
+    let mode = value
+        .as_str()
+        .and_then(SessionMode::from_id)
+        .ok_or_else(|| {
+            AlephError::invalid_input("metadata.execution_mode must be a concrete mode ID")
+        })?;
+    crate::capability::mode::require_mode(mode)
+        .map(Some)
+        .map_err(AlephError::invalid_input)
 }
 
 pub const MANAGED_BY_KEY: &str = "managed_by";
