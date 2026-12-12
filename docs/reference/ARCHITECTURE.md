@@ -308,9 +308,15 @@ The coordination store allocates a durable attempt ID when claiming a scheduled 
 
 ### Channel Resource and ownership / Channel Resource 与所有权
 
-`ProjectionHost::mount_channels` registers one versioned Channel `Resource` under `aleph/gateway`. The mount retains the `ChannelRegistry` already used by Gateway dispatch and Capability settings. The shared `OwnershipTree` and Provider registry resolve the service and retire its Core leases on host close. Instance lifecycle, authorization and generation admission stay inside `ChannelRegistry`. [Gateway contract](GATEWAY.md#channel-capability--频道-capability)
+`ProjectionHost::mount_channels` registers the Channel service under `aleph/gateway` and projects each instance under `aleph/gateway/channels`. `ChannelRegistry` supplies declaration and runtime identities, state and authorization. The shared `OwnershipTree` and Provider registry retire the affected instance lease on publication replacement and withdraw the group on host close. [Gateway contract](GATEWAY.md#channel-capability--频道-capability)
 
-`ProjectionHost::mount_channels` 在 `aleph/gateway` 下注册一个带版本的 Channel `Resource`。挂载持有 Gateway 派发和 Capability 设置已使用的同一个 `ChannelRegistry`。共享的 `OwnershipTree` 和 Provider 注册表负责解析服务，宿主关闭时收回 Core 租约。实例生命周期、授权和代次准入由 `ChannelRegistry` 管理。
+`ProjectionHost::mount_channels` 在 `aleph/gateway` 注册频道服务，在 `aleph/gateway/channels` 下逐个投影频道实例。`ChannelRegistry` 提供声明和运行身份、状态及授权。共享 `OwnershipTree` 与 Provider 注册表在换代时撤销受影响实例的租约，并在宿主关闭时撤回整组。
+
+### Search provider Resources / 搜索供应商 Resource
+
+`SearchHandle` publishes configured provider Resources under `aleph/search/providers` with the runtime registry used by the agent `search` tool. A typed Core caller resolves a provider lease and invokes `SearchHandle::search_provider`. Replacing a binding closes new admission through its old route and allows work already admitted to finish. Search Settings retains its draft-probe and saved-credential paths. [Search locator](FEATURE_LOCATOR.md#search-provider-capability--搜索供应商-capability)
+
+`SearchHandle` 在 `aleph/search/providers` 下发布已配置供应商的 Resource，同时发布 Agent `search` 工具共用的运行注册表。Core 的类型化调用者解析供应商租约，再调用 `SearchHandle::search_provider`。换代后旧路由拒绝新的准入，已准入调用可以结束。搜索设置沿用草稿探测和已保存凭据的处理路径。
 
 ### Generic Webhook production Capability / Generic Webhook 生产 Capability
 

@@ -64,9 +64,9 @@ Core publishes `aleph/gateway/authorization` for the operator credential RPCs. T
 
 ### Channel Capability / 频道 Capability
 
-Gateway mounts one versioned `Resource` with namespace `aleph/gateway` and name `channels`. Operator `capabilities.describe` advertises existing Channel RPC methods, settings and pairing. Use `channels.list` and `channels.status` for per-instance availability, including disabled declarations and failed platforms. `ChannelRegistry` owns the instances, routes and runtime state. Discovery remains available with zero instances and does not load credentials, open a transport or start a companion. [Contract and migration](GATEWAY.md#channel-capability--频道-capability) · [Core declaration](../../src/gateway/channel_registry/capability.rs)
+Gateway mounts the Channel service under `aleph/gateway` and one Resource per configured or running instance under `aleph/gateway/channels`. Operator `capabilities.describe` filters by exact namespace and reports each instance's channel ID, platform and state. `ChannelRegistry` owns the routes and runtime state. Discovery reads that state without opening transports or starting companions. [Gateway contract](GATEWAY.md#channel-capability--频道-capability) · [Core declaration](../../src/gateway/channel_registry/capability.rs)
 
-Gateway 挂载一个带版本的 `Resource`，命名空间为 `aleph/gateway`，名称为 `channels`。操作员通过 `capabilities.describe` 发现现有通道 RPC、设置和配对方法，通过 `channels.list` 和 `channels.status` 查询各实例的运行态，包括已停用的声明和启动失败的平台。实例、路由和运行态由 `ChannelRegistry` 持有。零实例时仍可发现，查询无需读取凭据、连接平台或启动子进程。
+Gateway 在 `aleph/gateway` 下挂载频道服务，在 `aleph/gateway/channels` 下为每个已配置或运行的实例注册一个 Resource。操作员通过 `capabilities.describe` 的精确命名空间过滤查看实例的频道 ID、平台和状态。`ChannelRegistry` 持有路由和运行状态，发现操作直接读取状态，无需连接平台或启动子进程。
 
 ### Generic Webhook production slice / Generic Webhook 当前生产切片
 
@@ -2280,11 +2280,23 @@ SSOT（`unicode_guard::is_invisible_char`）长出了零宽与方向标记，补
 ### 3.18 Web 搜索面：七个字段两个写入点，与十五个等着它们的译码器 (Web Search Face · 2026-08-31)
 
 - **口语关键词**：web 搜索、`search` 工具、Tavily / SearXNG / Brave / Exa / Jina、时效性 / recency / 新鲜度、域名过滤 / site:、full_content、provider 覆写、**多后端扇出 / 合并去重 / URL 归一化**、**搜索后端连接测试**、**凭据脱敏**、搜索后端排序、搜索降级说明、**多查询 / 并发搜索（`queries`）**、**搜索报 quota / 429 / 限流**、**auth 失败 / 401 / 403**、**fetch provider 配了不生效 / crawl4ai / firecrawl 抓取链摘除**、**Panel 改搜索后端没生效 / 保存后要重启**、**PDF 抓取是乱码 / 扫描件报错 / web_fetch 读 PDF**、**YouTube 字幕 / transcript / yt-dlp**
-- **锚点**：`src/search/options.rs`（`Recency` 四词表 + 每 provider 映射器 + `providers` 列表）· `src/search/provider.rs`（`SearchCapabilities`，**签名吃 `&SearchOptions`**）· `src/search/error.rs`（`SearchErrorKind`，**派生非携带**）· **`src/search/handle.rs`（`SearchHandle`：`ArcSwap` 热替换 + live-apply 臂，`[search]` 免重启）** · `src/search/providers/capability_census.rs`（源码级守卫，**三态 `Declared`**）· `src/search/providers/error_funnel_census.rs`（**HTTP 漏斗的源码级守卫**，三条）· `src/search/providers/base.rs`（**HTTP 错误单一漏斗 `send` + 脱敏 + `retain_usable`**）· `src/search/registry.rs`（能力感知排序 · 空结果续链 · **`fan_out` / `attributed`** · `SearchAnswer`）· **`src/search/merge.rs`（结果身份：URL 归一化 + 按名次交错）** · `src/search/notes.rs`（省略与降级的单一源）· `src/builtin_tools/search.rs`（工具面）· **`src/builtin_tools/web_fetch/{pdf,youtube}.rs`（特判提取：lopdf 文本层 / yt-dlp 字幕，软硬失败分类）** · `shared/protocol/src/search/`（后端清单单一源）· **`src/gateway/handlers/search_config/test.rs`（连接测试 → factory）** · `interfaces/webchat/.../settings/search.rs`（卡片派生）· 真机 `qa/web_search/`
+- **锚点**：`src/search/options.rs`（`Recency` 四词表 + 每 provider 映射器 + `providers` 列表）· `src/search/provider.rs`（`SearchCapabilities`，**签名吃 `&SearchOptions`**）· `src/search/error.rs`（`SearchErrorKind`，**派生非携带**）· **`src/search/handle.rs`（`SearchHandle`：`ArcSwap` 热替换 + live-apply 臂，`[search]` 免重启）** · `src/search/providers/capability_census.rs`（源码级守卫，**三态 `Declared`**）· `src/search/providers/error_funnel_census.rs`（**HTTP 漏斗的源码级守卫**，三条）· `src/search/providers/base.rs`（**HTTP 错误单一漏斗 `send` + 脱敏 + `retain_usable`**）· `src/search/registry.rs`（能力感知排序 · 空结果续链 · **`fan_out` / `attributed`** · `SearchAnswer`）· **`src/search/merge.rs`（结果身份：URL 归一化 + 按名次交错）** · `src/search/notes.rs`（省略与降级的单一源）· `src/builtin_tools/search.rs`（工具面）· **`src/builtin_tools/web_fetch/{pdf,youtube}.rs`（特判提取：lopdf 文本层 / yt-dlp 字幕，软硬失败分类）** · `shared/protocol/src/search/`（后端清单单一源）· **`src/gateway/handlers/search_config/test.rs`（连接测试 → factory）** · `interfaces/panel/shell/GatewaySearch.tsx` 和 `interfaces/panel/shell/searchSettings.ts`（共享 Panel）· 真机 `qa/web_search/`
 - **职责**：把 `SearchOptions` 的字段接到模型够得到的工具面上，让接不上的维度**出声**而不是静默消失，消灭「哪些后端存在」与「怎么从配置造一个后端」的重复表述，并让一次调用能问多个后端、把它们的答案合成一个集合。
 - **状态**：✅ 四轮落地（第一轮 15 任务计划 `docs/superpowers/plans/2026-08-30-web-search-face.md`，spec 同日；第二轮 2026-09-01，见下方「第二轮」；深度重构轮 + live-apply/PDF/YouTube 续轮 2026-09-01，见下方「深度重构轮」）。
 
-**开工时的缺口（四条，全部是既有判据的新实例）**
+#### Search provider Capability / 搜索供应商 Capability
+
+本机 Desktop 经 IPC 调用 `capabilities.describe`、`search_config.*` 与 `chat.send`。Web 和远程连接使用 Gateway。两条路径的验收入口见[搜索回放](../../qa/web_search/README.md#running)。 / Native Desktop uses IPC for discovery, Search settings and chat. Web and remote clients connect through the Gateway. See the [replay instructions](../../qa/web_search/README.md#running) for both paths.
+
+Operator `capabilities.describe` with `{"namespace":"aleph/search/providers"}` lists each live search provider by configured name, implementation type, readiness and supported dimensions for default options. `SearchHandle` publishes the matching routes together with the Resources. The existing `search` Tool carries the authorized invocation scope into named requests, fallback and fan-out. Each dispatch checks the current provider binding, lease and provider-specific Core constraints. A rule for `aleph/search/providers/office` can separately limit that instance’s active calls. [Core binding](../../src/search/capability.rs) · [Core router](../../src/search/handle.rs) · [Gateway discovery](../../src/gateway/handlers/capabilities.rs)
+
+操作员可以用 `{"namespace":"aleph/search/providers"}` 调用 `capabilities.describe`，查看各运行中供应商的配置名、实现类型、就绪状态和默认选项下支持的维度。`SearchHandle` 同时发布对应路由和 Resource。现有 `search` 工具的显式选取、回退和扇出沿用已授权调用的作用域，各供应商在派发时校验当前绑定、租约和 Core 约束。`aleph/search/providers/office` 可单独设置该实例的在途调用上限。
+
+Trusted Core callers can narrow Resource visibility via [`ScopedToolService::with_resource_visibility`](../../src/tools/scoped/builder.rs). The tool allowlist controls the `search` Tool separately. Without an explicit Resource scope, the default scope adds no ID or kind filter. Provider policy, ownership and generation checks still apply.
+
+可信的 Core 调用方可用 [`ScopedToolService::with_resource_visibility`](../../src/tools/scoped/builder.rs) 缩小 Resource 可见范围。工具白名单单独控制能否调用 `search`。未指定 Resource 范围时，默认不额外按 ID 或种类过滤，仍校验供应商策略、所有权和代数。
+
+**2026-08-30 搜索改造前的缺口 / Gaps before the 2026-08-30 search work**
 
 1. **两端完整而中间没线**：`SearchOptions` 七个字段，`date_range` 与 `include_full_content` 在 `src/` + `shared/` + `interfaces/` **零写入点**（定义文件除外），而下游有十五个 per-provider 译码器在等它们——**七个映射器翻译一个没有任何调用者能设置的新鲜度值**。dead-code 分析对这一类结构性失明：两端都有测试。
 2. **四词表被抄了七遍，每一份都以静默丢弃收尾**：`pd`/`Day`/`d1`/`qdr:d`/… 各写在各自的映射器里，且每个都对不认识的值答 `None` ⇒ 传 `"7d"` 的调用者拿到一次**无约束**的搜索，同时相信自己约束了它。收敛成闭集 `Recency`，拒绝发生在工具边界并点名合法值。
