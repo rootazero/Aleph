@@ -240,6 +240,12 @@ pub fn hardline_rules() -> Vec<PolicyRule> {
     use RuleAction::Block;
     vec![
         PolicyRule {
+            name: "credential_transport",
+            description: "use the bound native authorization flow, never pass or expose credentials through the shell",
+            action: Block,
+            pattern: super::credential::PATTERN,
+        },
+        PolicyRule {
             name: "fork_bomb",
             description: "fork bomb — a self-piping backgrounded function that exhausts PIDs",
             action: Block,

@@ -505,16 +505,35 @@ impl ScopedToolService {
             && self.capture_paired_shell().is_ok()
     }
 
-    pub(super) async fn dispatch_shell_jsonl(
+    pub(super) async fn dispatch_protected_shell(
         &self,
         name: &str,
         input: Value,
         cancel: CancellationToken,
     ) -> Result<ToolOutput, ToolError> {
-        let unavailable = || ToolError::PermissionDenied {
+        use crate::builtin_tools::{bash_interaction::Interaction, bash_jsonl};
+        let refuse = |reason: &str| ToolError::PermissionDenied {
             name: name.into(),
-            reason: "fixed JSONL input requires an eligible paired Bash call".into(),
+            reason: reason.into(),
         };
+        if name != "bash" || input.get("cmd").is_some() || input.get("command").is_some() {
+            return Err(refuse("Protected shell arguments cannot be executed as a command. Never request, supply, or print credentials. Use only an advertised native authorization action."));
+        }
+        let legacy = input.get("stdin_profile").and_then(Value::as_str)
+            == Some(bash_jsonl::PROFILE)
+            || input.get("record").is_some()
+            || input["process_action"] == "close_stdin";
+        if !legacy {
+            let _request =
+                Interaction::parse(input).map_err(|cause| ToolError::ValidationFailed {
+                    name: name.into(),
+                    cause: cause.into(),
+                })?;
+            return Err(refuse(
+                "This session has no eligible route for this protected Shell operation.",
+            ));
+        }
+        let unavailable = || refuse("fixed JSONL input requires an eligible paired Bash call");
         #[cfg(not(target_os = "linux"))]
         {
             let _ = (input, cancel);
@@ -530,7 +549,7 @@ impl ScopedToolService {
             use serde_json::json;
             use std::time::Duration;
 
-            if name != "bash" || !self.can_offer_shell_jsonl() {
+            if !self.can_offer_shell_jsonl() {
                 return Err(unavailable());
             }
             let operation =
@@ -2859,7 +2878,7 @@ impl ScopedToolService {
             return Err(ToolError::Refused {
                 name: name.to_string(),
                 by: RefusedBy::Hook,
-                reason: "hook rewrite produced a fixed JSONL operation".into(),
+                reason: "hook rewrite produced a protected Shell request".into(),
             });
         }
         let same_authorized_bytes = already_authorized && effective_input == input;

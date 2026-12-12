@@ -156,6 +156,15 @@ pub fn normalize_for_matching(text: &str) -> Cow<'_, str> {
     normalize(text, false).0
 }
 
+/// Refuse truncated views and undecodable payloads before effectful dispatch.
+pub(super) fn admission_view(text: &str) -> Option<Cow<'_, str>> {
+    if text.len() > super::MAX_COMMAND_TEXT_BYTES {
+        return None;
+    }
+    let (view, complete) = normalize(text, false);
+    complete.then_some(view)
+}
+
 /// A fixed data profile may reject records requiring the bounded shell
 /// decoder. It must never approve a prefix after silently dropping a view.
 #[cfg(target_os = "linux")]
@@ -284,20 +293,21 @@ fn append_views(
         return complete && !ENCODED_COMMAND_RE.is_match(&posix);
     }
     if depth >= MAX_DECODE_ROUNDS || *budget == 0 {
-        return complete;
+        return complete && !ENCODED_COMMAND_RE.is_match(&posix);
     }
     for caps in ENCODED_COMMAND_RE.captures_iter(&posix) {
         if *budget == 0 || out.len() >= MAX_VIEW_BYTES {
-            break;
+            return false;
         }
         let Some(token) = caps.get(1) else {
             continue;
         };
         let Some(decoded) = decode_encoded_command(token.as_str()) else {
+            complete = false;
             continue;
         };
         *budget -= 1;
-        append_views(&decoded, depth + 1, budget, out, false);
+        complete &= append_views(&decoded, depth + 1, budget, out, false);
     }
     complete
 }

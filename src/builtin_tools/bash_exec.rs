@@ -402,7 +402,7 @@ impl AlephTool for BashExecTool {
     type Output = super::code_exec::CodeExecOutput;
 
     fn validate_json_args(&self, args: &serde_json::Value) -> Result<()> {
-        if super::bash_jsonl::is_private(Self::NAME, args) {
+        if crate::tools::protected_input::is_protected(Self::NAME, args) {
             return Err(crate::error::AlephError::Validation(
                 "fixed JSONL input requires an eligible paired Bash call".into(),
             ));
@@ -1558,8 +1558,37 @@ mod tests {
         assert!(v.get("partial_stdout").is_none());
     }
 
-    /// Rider (a): the drain bytes are PRE-scrub. Ordinary secrets are redacted
-    /// like the finished path redacts them...
+    #[test]
+    fn bash_interaction_split_secret_is_never_published() {
+        let token = b"ghp_0123456789abcdefghijklmnopqrstuvwx\n";
+        for split in 1..token.len() {
+            let first = running_payload(
+                1,
+                LiveProcessState::Running,
+                0,
+                Some(snapshot(&token[..split], b"", split as u64, 0)),
+                None,
+            );
+            assert!(first["partial_stdout"]
+                .as_str()
+                .unwrap_or_default()
+                .is_empty());
+        }
+        let complete = running_payload(
+            1,
+            LiveProcessState::Running,
+            0,
+            Some(snapshot(token, b"", token.len() as u64, 0)),
+            None,
+        );
+        assert!(complete["partial_stdout"]
+            .as_str()
+            .is_some_and(|s| s.contains("[REDACTED:")));
+        assert!(!complete
+            .to_string()
+            .contains("0123456789abcdefghijklmnopqrstuvwx"));
+    }
+
     #[test]
     fn partial_output_is_scrubbed_like_the_finished_path() {
         let raw = b"token=ghp_0123456789abcdefghijklmnopqrstuvwx\n";
