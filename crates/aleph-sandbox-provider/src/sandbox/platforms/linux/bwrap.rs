@@ -619,8 +619,9 @@ impl OsSandboxDriverTrait for BubblewrapDriver {
         &self,
         _root: &Path,
         workspace: &std::fs::File,
+        stdin: std::fs::File,
         lifecycle: &crate::sandbox::shell_lifecycle::ShellLifecycle,
-    ) -> Result<(crate::sandbox::managed::ManagedChild, std::fs::File), SandboxError> {
+    ) -> Result<crate::sandbox::managed::ManagedChild, SandboxError> {
         use crate::sandbox::{
             git,
             managed::{ManagedChild, TokioManagedProcess},
@@ -636,7 +637,7 @@ impl OsSandboxDriverTrait for BubblewrapDriver {
         let repository = git::open_git_directory(workspace).map_err(setup)?;
         let repository_fd = repository.as_raw_fd();
         let init_fd = init.as_raw_fd();
-        let (stdin, writer) = git::stdin_pipe().map_err(setup)?;
+
         let mut cmd = Command::new(BWRAP);
         cmd.args([
             "--unshare-all",
@@ -712,13 +713,10 @@ impl OsSandboxDriverTrait for BubblewrapDriver {
         }
         self.apply_no_new_privs(&mut cmd);
         let child = lifecycle.spawn(|| cmd.spawn().map_err(setup))?;
-        Ok((
-            ManagedChild {
-                process: Box::new(TokioManagedProcess::new(child)?),
-                keepalive: None,
-            },
-            writer,
-        ))
+        Ok(ManagedChild {
+            process: Box::new(TokioManagedProcess::new(child)?),
+            keepalive: None,
+        })
     }
 
     async fn run_fixed_jsonl(

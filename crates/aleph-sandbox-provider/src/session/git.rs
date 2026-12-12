@@ -22,6 +22,7 @@ pub(super) struct Run {
     pub root: PathBuf,
     pub identity: WorkspaceIdentity,
     pub workspace: io::Result<File>,
+    pub stdin: io::Result<File>,
     pub object_id_hex_len: u8,
     pub deadline: Instant,
     pub max_output_bytes: usize,
@@ -60,10 +61,10 @@ pub(super) async fn execute(
         )?;
         #[cfg(target_os = "macos")]
         let _ = config;
-        let (child, writer) = driver.spawn_git_object_type(&run.root, &workspace, control)?;
+        let stdin = run.stdin.map_err(workspace_error)?;
+        let child = driver.spawn_git_object_type(&run.root, &workspace, stdin, control)?;
         supervise(
             child,
-            writer,
             output,
             control,
             run.deadline,
@@ -87,7 +88,7 @@ fn workspace_error(error: impl std::fmt::Display) -> SandboxError {
 
 async fn supervise(
     mut child: ManagedChild,
-    writer: File,
+
     output: &Output,
     control: &ShellLifecycle,
     deadline: Instant,
@@ -96,19 +97,15 @@ async fn supervise(
 ) -> Result<SandboxOutput, SandboxError> {
     let start = Instant::now();
     let pipes = child.process.take_stdio();
-    let readiness = control.ready_with_input(writer).await;
+    control.ready().await;
 
     let expire = || tokio::time::sleep_until(deadline);
     let wait = async {
-        let result = if readiness.is_ok() {
-            tokio::select! {
+        let result = tokio::select! {
                 biased;
                 _ = control.cancelled() => None,
                 _ = expire() => None,
                 result = child.process.wait() => Some(result),
-            }
-        } else {
-            None
         };
         let result = match result {
             Some(result) => result,
@@ -125,9 +122,6 @@ async fn supervise(
         result
     };
     let drain = async {
-        if readiness.is_err() {
-            return Ok(());
-        }
         // Git errors can contain repository paths or configuration text.
         // The fixed operation only emits bounded, normalized type records.
         let stderr = async {
@@ -151,9 +145,7 @@ async fn supervise(
     if Instant::now() >= deadline && !control.cancellation_requested() {
         return Err(timeout_before_spawn(start.elapsed()));
     }
-    readiness
-        .and(drain)
-        .map_err(|e| SandboxError::Io(e.to_string()))?;
+    drain.map_err(|e| SandboxError::Io(e.to_string()))?;
     Ok(SandboxOutput {
         exit_code: exit.code,
         ..Default::default()

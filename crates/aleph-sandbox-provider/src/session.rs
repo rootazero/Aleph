@@ -113,7 +113,7 @@ where
             }
         }
     });
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     let reports_descriptors = Arc::new(tokio::sync::Mutex::new(descriptors.clone()));
     let mut sequence = Sequence::new(generation);
     let mut jobs: HashMap<ExecutionId, Job> = HashMap::new();
@@ -186,7 +186,7 @@ where
                     observe_native: observations.is_some(),
                     out: out.clone(),
                     disconnected: disconnected.clone(),
-                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    #[cfg(target_os = "linux")]
                     descriptors: reports_descriptors.clone(),
                 }));
                 let (input, stdin) = mpsc::channel(2);
@@ -231,6 +231,10 @@ where
                 let workspace =
                     aleph_sandbox_provider_ipc::git_workspace::WorkspaceIdentity::open(&root)
                         .map(|(_, file)| file);
+                let stdin = descriptors.receive(
+                    aleph_sandbox_provider_ipc::workspace_fd::RecordKind::GitReader,
+                    id,
+                );
                 let remaining = expires_at
                     .duration_since(std::time::SystemTime::now())
                     .unwrap_or_default()
@@ -244,6 +248,7 @@ where
                     observe_native: observations.is_some(),
                     out: out.clone(),
                     disconnected: disconnected.clone(),
+                    #[cfg(target_os = "linux")]
                     descriptors: reports_descriptors.clone(),
                 }));
                 let output = Output::new(id, out.clone(), disconnected.clone());
@@ -259,6 +264,7 @@ where
                 let config = config.clone();
                 running.spawn(async move {
                     let run = git::Run {
+                        stdin,
                         root,
                         identity,
                         workspace,

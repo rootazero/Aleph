@@ -16,6 +16,55 @@ const FD_CAPACITY: usize = 2;
 pub enum RecordKind {
     Workspace = 1,
     FixedStdin = 2,
+    GitReader = 3,
+}
+
+/// Core only transfers the reader. An inherited writer could delay EOF after approval.
+#[cfg(target_os = "linux")]
+pub fn git_pipe() -> io::Result<(File, File)> {
+    let (reader, writer) = io::pipe()?;
+    // SAFETY: the newly created writer is live and still exclusively owned.
+    if unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok((
+        File::from(OwnedFd::from(reader)),
+        File::from(OwnedFd::from(writer)),
+    ))
+}
+
+/// Darwin lacks MSG_CMSG_CLOEXEC and pipe2. Open both ends with O_CLOEXEC
+/// at creation and remove the private name before admitting any child.
+#[cfg(target_os = "macos")]
+pub fn git_pipe() -> io::Result<(File, File)> {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+    let dir = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()?;
+    let path = dir.path().join("input");
+    let name = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+    // SAFETY: name is a valid NUL-terminated path under our private directory.
+    if unsafe { libc::mkfifo(name.as_ptr(), 0o600) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let flags = libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    let reader = File::options().read(true).custom_flags(flags).open(&path)?;
+    let writer = File::options()
+        .write(true)
+        .custom_flags(flags)
+        .open(&path)?;
+    std::fs::remove_file(path)?;
+    let r = reader.metadata()?;
+    let w = writer.metadata()?;
+    if !r.file_type().is_fifo() || (r.dev(), r.ino()) != (w.dev(), w.ino()) || w.nlink() != 0 {
+        return Err(invalid("Git pipe identity changed"));
+    }
+    // SAFETY: the reader is live and has not yet been shared with Git.
+    if unsafe { libc::fcntl(reader.as_raw_fd(), libc::F_SETFL, 0) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok((reader, writer))
 }
 
 pub struct DescriptorSocket(OwnedFd);

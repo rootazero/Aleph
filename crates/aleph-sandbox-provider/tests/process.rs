@@ -579,7 +579,7 @@ async fn git_object_type_rejects_the_generic_execution_envelope() {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[tokio::test]
-async fn git_object_type_hands_off_sole_writer_and_drains_on_parent_eof() {
+async fn git_object_type_keeps_writer_in_parent_and_drains_on_parent_eof() {
     use aleph_sandbox_provider_ipc::{
         git_workspace::WorkspaceIdentity, workspace_fd::RecordKind, StreamChunk,
     };
@@ -679,10 +679,25 @@ async fn git_object_type_hands_off_sole_writer_and_drains_on_parent_eof() {
         .unwrap()
         .send(RecordKind::Workspace, id, &_workspace)
         .unwrap();
+    let (reader, mut writer) = aleph_sandbox_provider_ipc::workspace_fd::git_pipe().unwrap();
+    provider
+        .descriptors
+        .as_ref()
+        .unwrap()
+        .send(RecordKind::GitReader, id, &reader)
+        .unwrap();
+    drop(reader);
     provider.send(request(id)).await;
     assert!(matches!(provider.event().await, SandboxEvent::Ready { id: job, .. } if job == id));
     let descriptors = provider.descriptors.as_ref().unwrap();
-    let mut writer = descriptors.receive(RecordKind::FixedStdin, id).unwrap();
+    // SAFETY: the writer is owned by this test.
+    let fd_flags = unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_GETFD) };
+    assert!(fd_flags >= 0 && fd_flags & libc::FD_CLOEXEC != 0);
+    let mut other = tokio::process::Command::new("/bin/sleep")
+        .arg("60")
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
     // SAFETY: the File owns the descriptor through fcntl.
     let status_flags = unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_GETFL) };
     assert!(status_flags >= 0 && status_flags & libc::O_NONBLOCK != 0);
@@ -755,6 +770,8 @@ async fn git_object_type_hands_off_sole_writer_and_drains_on_parent_eof() {
             event => panic!("unexpected Git EOF event: {event:?}"),
         }
     }
+    assert!(other.try_wait().unwrap().is_none());
+    other.kill().await.unwrap();
     provider.stop().await;
 
     #[cfg(target_os = "macos")]
@@ -762,21 +779,19 @@ async fn git_object_type_hands_off_sole_writer_and_drains_on_parent_eof() {
         let mut provider = Provider::start().await;
         drop(provider.descriptors.take());
         provider.send(request(id)).await;
-        let completion = loop {
+        loop {
             match provider.event().await {
                 SandboxEvent::OutputEof { id: job, .. } if job == id => {}
                 SandboxEvent::Finished {
                     id: job,
                     completion,
-                } if job == id => break completion,
-                event => panic!("failed Git readiness produced an unexpected event: {event:?}"),
+                } if job == id => {
+                    assert!(!completion.spawned && completion.error.is_some());
+                    break;
+                }
+                event => panic!("missing Git reader: {event:?}"),
             }
-        };
-        assert!(completion.spawned && completion.reaped && !completion.stopped);
-        assert!(
-            matches!(completion.error, Some(ExecutionFailure::Io { .. })),
-            "{completion:?}"
-        );
+        }
         provider.stop().await;
     }
 }
