@@ -13,8 +13,6 @@ use serde_json::json;
 use super::super::protocol::{JsonRpcRequest, JsonRpcResponse, INTERNAL_ERROR, INVALID_PARAMS};
 use super::parse_params;
 use super::plugins::get_extension_manager;
-#[cfg(test)]
-use super::plugins::is_extension_manager_initialized;
 use crate::extension::{ServiceInfo, ServiceState};
 
 // ============================================================================
@@ -334,6 +332,15 @@ mod tests {
     use crate::gateway::handlers::plugins::init_extension_manager;
     use crate::sync_primitives::Arc;
 
+    async fn mount_isolated_test_manager() -> bool {
+        if !crate::utils::test_process::in_fresh_test_process().await {
+            return false;
+        }
+        let manager = test_manager_without_claude_root().await;
+        assert!(init_extension_manager(Arc::new(manager)).is_ok());
+        true
+    }
+
     #[test]
     fn test_start_params() {
         let json = json!({
@@ -495,10 +502,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_handle_list_no_params() {
-        // Initialize manager if not already done
-        if !is_extension_manager_initialized() {
-            let manager = test_manager_without_claude_root().await;
-            let _ = init_extension_manager(Arc::new(manager));
+        if !mount_isolated_test_manager().await {
+            return;
         }
 
         let request = JsonRpcRequest::with_id("services.list", None, json!(1));
@@ -513,10 +518,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_handle_list_with_filters() {
-        // Initialize manager if not already done
-        if !is_extension_manager_initialized() {
-            let manager = test_manager_without_claude_root().await;
-            let _ = init_extension_manager(Arc::new(manager));
+        if !mount_isolated_test_manager().await {
+            return;
         }
 
         let request = JsonRpcRequest::new(
@@ -537,10 +540,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_handle_status_not_found() {
-        // Initialize manager if not already done
-        if !is_extension_manager_initialized() {
-            let manager = test_manager_without_claude_root().await;
-            let _ = init_extension_manager(Arc::new(manager));
+        if !mount_isolated_test_manager().await {
+            return;
         }
 
         let request = JsonRpcRequest::new(
@@ -561,10 +562,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_handle_start_service_not_registered() {
-        // Initialize manager if not already done
-        if !is_extension_manager_initialized() {
-            let manager = test_manager_without_claude_root().await;
-            let _ = init_extension_manager(Arc::new(manager));
+        if !mount_isolated_test_manager().await {
+            return;
         }
 
         let request = JsonRpcRequest::new(
@@ -590,10 +589,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_handle_stop_service_not_registered() {
-        // Initialize manager if not already done
-        if !is_extension_manager_initialized() {
-            let manager = test_manager_without_claude_root().await;
-            let _ = init_extension_manager(Arc::new(manager));
+        if !mount_isolated_test_manager().await {
+            return;
         }
 
         let request = JsonRpcRequest::new(

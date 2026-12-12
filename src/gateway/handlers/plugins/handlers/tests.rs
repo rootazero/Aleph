@@ -68,46 +68,39 @@ async fn test_handle_call_tool_invalid_params() {
 }
 
 #[tokio::test]
-#[serial_test::serial(extension_manager)]
 async fn test_handle_call_tool_without_manager() {
-    // When extension manager is not initialized, should return INTERNAL_ERROR.
-    //
-    // The `serial` annotation on the extension_manager group serializes this
-    // test with `test_handle_call_tool_with_manager_plugin_not_found` (and any
-    // other test that mutates the process-global manager), so the
-    // `is_extension_manager_initialized()` check is race-free against
-    // concurrent initializers.
-    if !is_extension_manager_initialized() {
-        let request = JsonRpcRequest::new(
-            "plugins.callTool",
-            Some(json!({
-                "pluginId": "test-plugin",
-                "handler": "testHandler",
-                "args": {}
-            })),
-            Some(json!(1)),
-        );
-        let response = handle_call_tool(request).await;
-
-        assert!(response.is_error());
-        assert_eq!(response.error.as_ref().unwrap().code, INTERNAL_ERROR);
-        assert!(response
-            .error
-            .as_ref()
-            .unwrap()
-            .message
-            .contains("not initialized"));
+    if !crate::utils::test_process::in_fresh_test_process().await {
+        return;
     }
+    assert!(!is_extension_manager_initialized());
+    let request = JsonRpcRequest::new(
+        "plugins.callTool",
+        Some(json!({
+            "pluginId": "test-plugin",
+            "handler": "testHandler",
+            "args": {}
+        })),
+        Some(json!(1)),
+    );
+    let response = handle_call_tool(request).await;
+
+    assert!(response.is_error());
+    assert_eq!(response.error.as_ref().unwrap().code, INTERNAL_ERROR);
+    assert!(response
+        .error
+        .as_ref()
+        .unwrap()
+        .message
+        .contains("not initialized"));
 }
 
 #[tokio::test]
-#[serial_test::serial(extension_manager)]
 async fn test_handle_call_tool_with_manager_plugin_not_found() {
-    // Initialize manager if not already done
-    if !is_extension_manager_initialized() {
-        let manager = test_manager_without_claude_root().await;
-        let _ = init_extension_manager(Arc::new(manager));
+    if !crate::utils::test_process::in_fresh_test_process().await {
+        return;
     }
+    let manager = test_manager_without_claude_root().await;
+    assert!(init_extension_manager(Arc::new(manager)).is_ok());
 
     let request = JsonRpcRequest::new(
         "plugins.callTool",
