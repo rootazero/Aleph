@@ -5,7 +5,9 @@
 //! exists to prevent is a click that returned success while landing on a cookie
 //! banner.
 
-use aleph_cdp::methods::{dom, input, page, runtime};
+use std::collections::HashSet;
+
+use aleph_cdp::methods::{dom, dom_snapshot, input, page, runtime};
 use aleph_cdp::SessionId;
 
 use crate::browser::backend::EffectVerification;
@@ -969,18 +971,75 @@ pub(super) async fn preflight_fill_refs(
             refs.into_iter()
                 .map(|ref_id| {
                     require_minted_ref(ref_id)?;
-                    Ok((ref_id, ref_backend_node_id(&tab.refs, ref_id)?))
+                    let id = ref_backend_node_id(&tab.refs, ref_id)?;
+                    Ok((ref_id, i64::try_from(id).unwrap_or(i64::MAX)))
                 })
                 .collect::<Result<Vec<_>, BrowserError>>()?
         };
-        // Each fill still resolves its target immediately before writing in
-        // case the page changes after this read-only check.
-        for (ref_id, backend_node_id) in nodes {
-            resolve_live_node(be, &handle, &session, backend_node_id, ref_id).await?;
+        let mut unchecked: HashSet<_> = nodes.iter().map(|(_, id)| *id).collect();
+        let snapshot =
+            dom_snapshot::capture_snapshot(&handle.conn, Some(&session), &[], false, false)
+                .await
+                .and_then(|snapshot| snapshot.document_backend_node_ids())
+                .map_err(|e| map_cdp_err(be.engine(), "DOMSnapshot.captureSnapshot", e))?;
+        let document_root = snapshot[0][0];
+        for id in snapshot.into_iter().flatten() {
+            unchecked.remove(&id);
         }
+        // Chromium's snapshot skips unassigned light DOM. Obscura caps its
+        // snapshot at 20,000 nodes. Check any misses against the native tree
+        // rooted at the document, without enabling the DOM agent or using JS.
+        if !unchecked.is_empty() {
+            check_connected_dom_subtrees(be, &handle, &session, document_root, &mut unchecked)
+                .await?;
+        }
+        for (ref_id, id) in nodes {
+            if unchecked.contains(&id) {
+                return Err(BrowserError::StaleRef {
+                    ref_id: ref_id.to_owned(),
+                    reason: StaleReason::NodeGone,
+                });
+            }
+        }
+        // Each fill still resolves its target immediately before writing.
         Ok(())
     })
     .await
+}
+
+async fn check_connected_dom_subtrees(
+    be: &CdpBackend,
+    handle: &EngineHandle,
+    session: &SessionId,
+    document_root: i64,
+    unchecked: &mut HashSet<i64>,
+) -> Result<(), BrowserError> {
+    // Bound the nesting of each CDP reply, including on very deep documents.
+    const DEPTH: i64 = 32;
+    let mut roots = vec![document_root];
+    let mut visited_roots = HashSet::new();
+    while let Some(root_id) = roots.pop() {
+        if !visited_roots.insert(root_id) {
+            continue;
+        }
+        let root = dom::describe_node_tree(&handle.conn, Some(session), root_id, DEPTH)
+            .await
+            .map_err(|e| map_cdp_err(be.engine(), "DOM.describeNode", e))?;
+        let mut pending = vec![&root];
+        while let Some(node) = pending.pop() {
+            unchecked.remove(&node.backend_node_id);
+            if unchecked.is_empty() {
+                return Ok(());
+            }
+            if node.backend_node_id != root_id && node.child_node_count > node.children.len() {
+                roots.push(node.backend_node_id);
+            }
+            pending.extend(&node.children);
+            pending.extend(&node.shadow_roots);
+            pending.extend(node.content_document.as_deref());
+        }
+    }
+    Ok(())
 }
 
 /// `handle` + `session` + the resolved target: the preamble every verb shares.
@@ -2721,6 +2780,12 @@ mod tests {
         peer_with_effect_hit(
             "input",
             peer_with_live_node(|frame| match frame["method"].as_str() {
+                Some("DOMSnapshot.captureSnapshot") => Responder::Reply(json!({
+                    "documents": [{ "nodes": { "backendNodeId": [1, 42] } }]
+                })),
+                Some("DOM.describeNode") => Responder::Reply(json!({ "node": {
+                    "nodeId": 1, "backendNodeId": 1, "nodeType": 9, "nodeName": "#document"
+                } })),
                 Some("DOM.resolveNode") if frame["params"]["backendNodeId"] == 43 => {
                     Responder::Error {
                         code: -32000,
@@ -2741,47 +2806,73 @@ mod tests {
 
     #[tokio::test]
     async fn fill_form_refuses_a_later_detached_ref_before_any_write() {
-        let server = FakeCdpServer::start(fill_form_peer()).await;
-        wire_session(&server, "S1");
-        let (_reg, backend) = backend_with(&server, Engine::Chromium, open_guard()).await;
-        let handle = backend.handle().await.expect("handle");
-        let ref_id = seed_ref(&handle, "T1").await;
-        let detached = {
-            let mut tabs = handle.tabs.lock().await;
-            tabs.entries
-                .get_mut("T1")
-                .unwrap()
-                .refs
-                .mint(
-                    &RefKey {
-                        frame_id: "F1".into(),
-                        loader_id: "L1".into(),
-                        backend_node_id: 43,
-                    },
-                    2,
-                )
-                .0
-        };
-        let result = backend
-            .fill_form(
-                "T1",
-                &[
-                    (ActionTarget::Ref { ref_id }, "first".into()),
-                    (
-                        ActionTarget::Ref {
-                            ref_id: detached.clone(),
-                        },
-                        "second".into(),
-                    ),
-                ],
-            )
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        for engine in [Engine::Chromium, Engine::Obscura] {
+            let getter_calls = Arc::new(AtomicUsize::new(0));
+            let page_getter_calls = getter_calls.clone();
+            let peer = fill_form_peer();
+            let server = FakeCdpServer::start(move |frame| {
+                if frame["method"] == "Runtime.callFunctionOn"
+                    && frame["params"]["functionDeclaration"].as_str()
+                        == Some(super::NODE_LIVENESS_JS)
+                {
+                    // Model an own isConnected getter that mutates page state.
+                    page_getter_calls.fetch_add(1, Ordering::Relaxed);
+                }
+                peer(frame)
+            })
             .await;
-        assert!(
-            matches!(result, Err(BrowserError::StaleRef { ref ref_id, reason: StaleReason::NodeGone }) if ref_id == &detached),
-            "{result:?}"
-        );
-        assert!(!methods(&server).iter().any(|method| method == "DOM.focus"));
-        assert!(fill_values(&server).is_empty());
+            wire_session(&server, "S1");
+            let (_reg, backend) = backend_with(&server, engine, open_guard()).await;
+            let handle = backend.handle().await.expect("handle");
+            let ref_id = seed_ref(&handle, "T1").await;
+            let detached = {
+                let mut tabs = handle.tabs.lock().await;
+                tabs.entries
+                    .get_mut("T1")
+                    .unwrap()
+                    .refs
+                    .mint(
+                        &RefKey {
+                            frame_id: "F1".into(),
+                            loader_id: "L1".into(),
+                            backend_node_id: 43,
+                        },
+                        2,
+                    )
+                    .0
+            };
+            let result = backend
+                .fill_form(
+                    "T1",
+                    &[
+                        (ActionTarget::Ref { ref_id }, "first".into()),
+                        (
+                            ActionTarget::Ref {
+                                ref_id: detached.clone(),
+                            },
+                            "second".into(),
+                        ),
+                    ],
+                )
+                .await;
+            assert!(
+                matches!(result, Err(BrowserError::StaleRef { ref ref_id, reason: StaleReason::NodeGone }) if ref_id == &detached),
+                "{engine:?}: {result:?}"
+            );
+            assert_eq!(getter_calls.load(Ordering::Relaxed), 0, "{engine:?}");
+            assert!(
+                !methods(&server).iter().any(|method| {
+                    matches!(method.as_str(), "DOM.resolveNode" | "DOM.focus")
+                        || (method.starts_with("Runtime.") && method != "Runtime.enable")
+                }),
+                "{engine:?}: {:?}",
+                methods(&server)
+            );
+            assert!(fill_values(&server).is_empty());
+        }
     }
 
     fn fill_values(server: &FakeCdpServer) -> Vec<serde_json::Value> {
@@ -2798,22 +2889,104 @@ mod tests {
 
     #[tokio::test]
     async fn fill_form_writes_valid_fields_in_order() {
-        let server = FakeCdpServer::start(fill_form_peer()).await;
-        wire_session(&server, "S1");
-        let (_reg, backend) = backend_with(&server, Engine::Chromium, open_guard()).await;
-        let handle = backend.handle().await.expect("handle");
-        let first = ActionTarget::Ref {
-            ref_id: seed_ref(&handle, "T1").await,
-        };
-        let count = backend
-            .fill_form(
-                "T1",
-                &[(first.clone(), "first".into()), (first, "second".into())],
-            )
-            .await
-            .expect("valid fields filled");
-        assert_eq!(count, 2);
-        assert_eq!(fill_values(&server), vec![json!("first"), json!("second")]);
+        for engine in [Engine::Chromium, Engine::Obscura] {
+            let server = FakeCdpServer::start(fill_form_peer()).await;
+            wire_session(&server, "S1");
+            let (_reg, backend) = backend_with(&server, engine, open_guard()).await;
+            let handle = backend.handle().await.expect("handle");
+            let first = ActionTarget::Ref {
+                ref_id: seed_ref(&handle, "T1").await,
+            };
+            let count = backend
+                .fill_form(
+                    "T1",
+                    &[(first.clone(), "first".into()), (first, "second".into())],
+                )
+                .await
+                .expect("valid fields filled");
+            assert_eq!(count, 2, "{engine:?}");
+            assert_eq!(fill_values(&server), vec![json!("first"), json!("second")]);
+            let frames = server.received();
+            let checks: Vec<_> = frames
+                .iter()
+                .filter_map(|frame| match frame["method"].as_str()? {
+                    method @ ("DOMSnapshot.captureSnapshot" | "DOM.resolveNode" | "DOM.focus") => {
+                        Some(method)
+                    }
+                    "Runtime.callFunctionOn"
+                        if frame["params"]["functionDeclaration"].as_str()
+                            == Some(super::NODE_LIVENESS_JS) =>
+                    {
+                        Some("liveness")
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                checks,
+                [
+                    "DOMSnapshot.captureSnapshot",
+                    "DOM.resolveNode",
+                    "liveness",
+                    "DOM.focus",
+                    "DOM.resolveNode",
+                    "liveness",
+                    "DOM.focus",
+                ],
+                "{engine:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn fill_form_accepts_a_connected_ref_beyond_the_snapshot() {
+        for engine in [Engine::Chromium, Engine::Obscura] {
+            let peer = fill_form_peer();
+            let server = FakeCdpServer::start(move |frame| match frame["method"].as_str() {
+                Some("DOMSnapshot.captureSnapshot") => Responder::Reply(json!({
+                    "documents": [{ "nodes": { "backendNodeId": [1] } }]
+                })),
+                Some("DOM.describeNode") if frame["params"]["backendNodeId"] == 1 => {
+                    assert_eq!(frame["params"]["pierce"], true);
+                    Responder::Reply(json!({ "node": {
+                        "nodeId": 1, "backendNodeId": 1, "nodeType": 9, "nodeName": "#document",
+                        "children": [{ "nodeId": 7, "backendNodeId": 7, "nodeType": 1,
+                            "nodeName": "DIV", "childNodeCount": 1 }]
+                    } }))
+                }
+                Some("DOM.describeNode") if frame["params"]["backendNodeId"] == 7 => {
+                    Responder::Reply(json!({ "node": {
+                        "nodeId": 7, "backendNodeId": 7, "nodeType": 1, "nodeName": "DIV",
+                        "children": [{ "nodeId": 42, "backendNodeId": 42,
+                            "nodeType": 1, "nodeName": "INPUT" }]
+                    } }))
+                }
+                _ => peer(frame),
+            })
+            .await;
+            wire_session(&server, "S1");
+            let (_reg, backend) = backend_with(&server, engine, open_guard()).await;
+            let handle = backend.handle().await.expect("handle");
+            let target = ActionTarget::Ref {
+                ref_id: seed_ref(&handle, "T1").await,
+            };
+            assert_eq!(
+                backend
+                    .fill_form("T1", &[(target, "value".into())])
+                    .await
+                    .unwrap(),
+                1,
+                "{engine:?}"
+            );
+            assert_eq!(fill_values(&server), vec![json!("value")]);
+            let described: Vec<_> = server
+                .received()
+                .iter()
+                .filter(|frame| frame["method"] == "DOM.describeNode")
+                .map(|frame| frame["params"]["backendNodeId"].as_i64().unwrap())
+                .collect();
+            assert_eq!(described, [1, 7], "{engine:?}");
+        }
     }
 
     #[tokio::test]
