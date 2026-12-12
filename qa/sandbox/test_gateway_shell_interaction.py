@@ -27,6 +27,24 @@ def prompt(process_id, prompt_id, object_type=None):
 
 
 class GatewayGitFixtureTests(unittest.IsolatedAsyncioTestCase):
+    async def test_no_signer_means_no_native_catalog_or_forged_action(self):
+        model = GitDialogueModel()
+        model.schema = {}
+        model.bash_description = "bash"
+        deny = refusal("Protected Shell action refused (UnverifiedPolicy)")
+        with patch.object(probe, "turn", AsyncMock(return_value=("s", deny))) as send:
+            await probe.check_hidden_actions(None, model, "s")
+            self.assertEqual(send.await_count, 3)
+            model.schema = {"native_action": {}}
+            with self.assertRaises(GatewayProbeError):
+                await probe.check_hidden_actions(None, model, "s")
+            model.schema = {}
+            for unexpected in (result(status="verified"), refusal("irrelevant"),
+                               refusal("CANARY UnverifiedPolicy")):
+                send.return_value = ("s", unexpected)
+                with self.assertRaises(GatewayProbeError):
+                    await probe.check_hidden_actions(None, model, "s")
+
     async def test_timeout_stage_never_discloses_rpc_details(self):
         from asyncio import get_running_loop
         response = get_running_loop().create_future()
