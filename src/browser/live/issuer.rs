@@ -105,12 +105,6 @@ impl BrowserViewerIssuerState {
             lifecycle,
             origin,
             launch_base,
-            // The three permissions the viewer surface can carry. `Frames` is
-            // the view; `HumanInput` and `Navigate` are the control
-            // permissions — without them every `take` and every input event
-            // is denied, so the control plane (and with it the intervention
-            // path) could never fire. A request is still filtered through
-            // this list, and a grant without `Frames` is refused downstream.
             allowed_permissions: vec![
                 ViewerPermission::Frames,
                 ViewerPermission::HumanInput,
