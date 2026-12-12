@@ -1092,8 +1092,9 @@ mod tests {
                 endpoint.answer(LISTING).await;
                 release.send(()).unwrap();
             });
+            let first = first?;
             assert!(
-                matches!(first, Ok(RefreshOutcome::Fresh(_))),
+                matches!(first, RefreshOutcome::Fresh(_)),
                 "the first listing must be fresh: {first:?}"
             );
             assert!(selectable(PROVIDER, "vendor-model"));
@@ -1147,8 +1148,10 @@ mod tests {
                 endpoint.answer(LISTING).await;
                 release.send(()).unwrap();
             });
-            assert!(matches!(a, Ok(RefreshOutcome::Fresh(_))), "{a:?}");
-            assert!(matches!(b, Ok(RefreshOutcome::Fresh(_))), "{b:?}");
+            for result in [a, b] {
+                let outcome = result?;
+                assert!(matches!(outcome, RefreshOutcome::Fresh(_)), "{outcome:?}");
+            }
             assert!(selectable(PROVIDER, "vendor-model"));
             // The cached listing is a read: it answers without a request.
             let cached = call(&config, PROVIDER, RefreshMode::PreferFreshCache).await?;
@@ -1717,8 +1720,9 @@ mod tests {
                     other_endpoint.answer(LISTING).await;
                     release.send(()).unwrap();
                 });
+            let other_listing = other_listing?;
             assert!(
-                matches!(other_listing, Ok(RefreshOutcome::Fresh(_))),
+                matches!(other_listing, RefreshOutcome::Fresh(_)),
                 "{other_listing:?}"
             );
             // A vault write for the provider's credential revokes its
@@ -1934,14 +1938,16 @@ mod tests {
                                 endpoint.answer(LISTING).await;
                                 release.send(()).unwrap();
                             });
-                        assert!(matches!(result, Ok(RefreshOutcome::Fresh(_))), "{result:?}");
+                        let result = result?;
+                        assert!(matches!(result, RefreshOutcome::Fresh(_)), "{result:?}");
                         // A listing never makes an unpublished provider
                         // selectable, and it never grants readiness.
                         assert!(!selectable(PROVIDER, "vendor-model"));
                         assert!(selectable(&other_provider(PROVIDER), "unrelated-model"));
+                        Ok::<_, DiscoveryError>(())
                     },
                 )
-                .await;
+                .await?;
             }
             Ok(())
         })
