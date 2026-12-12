@@ -574,7 +574,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                     .await
                 })))
             } else {
-                tokio::spawn(crate::memory::runtime::carry(owner))
+                tokio::spawn(crate::memory::runtime::carry(Box::pin(owner)))
             };
             task.await.map_err(|_| {
                 ExecutionError::Failed(
