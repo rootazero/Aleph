@@ -530,7 +530,7 @@ impl ToolService for ScopedToolService {
         input: Value,
         cancel: CancellationToken,
     ) -> Result<ToolOutput, ToolError> {
-        let handler = self.dispatch_shell_jsonl(name, input, cancel);
+        let handler = self.dispatch_protected_shell(name, input, cancel);
         if let Some(parent) = crate::tools::execution_journal::ExecutionJournal::in_handler() {
             return parent.dispatch_child(name, handler).await;
         }
