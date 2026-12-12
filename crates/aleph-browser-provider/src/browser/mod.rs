@@ -24,3 +24,24 @@ pub(crate) mod wait_probe;
 
 pub use discovery::find_chromium;
 pub use error::BrowserError;
+
+#[cfg(all(test, unix))]
+fn screenshot_test_driver(
+    native: impl FnOnce() -> playwright_cli::PlaywrightCliDriver,
+) -> playwright_cli::PlaywrightCliDriver {
+    #[cfg(target_os = "macos")]
+    {
+        drop(native);
+        playwright_cli::PlaywrightCliDriver::with_output_fixture(|session, args, timeout| {
+            assert_eq!(session, "aleph-unit-screenshot-staging");
+            assert_eq!(timeout, std::time::Duration::from_secs(15));
+            let ["screenshot", "--filename", path] = args else {
+                panic!("unexpected screenshot arguments: {args:?}");
+            };
+            std::fs::write(path, b"PNGDATA").expect("write into the backend's staging directory");
+            playwright_cli::test_cli_output(0, "", "", 0)
+        })
+    }
+    #[cfg(not(target_os = "macos"))]
+    native()
+}
