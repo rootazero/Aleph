@@ -2,27 +2,127 @@
 
 use std::sync::LazyLock;
 
-// Stop at sudo's command operand. A wrapped command may use -S for unrelated flags.
-pub(crate) const PATTERN: &str = r#"(?ix)
-    \bsudo\b['"]?
-      (?:[\t\x20]+['"]?-(?:(?:[a-z]*[ughpCDRTrt]|-(?:user|group|host|prompt|chdir|chroot|role|type))['"]?[\t\x20]+)?(?:'[^'\n]*'|"[^"\n]*"|[^\s;|&]+))*
-      [\t\x20]+['"]?(?:--(?:stdin|askpass)\b|-[a-z]*?(?-i:[SA])[a-z]*\b)
-    | \bsshpass\b['"]?(?:[\t\x20]+-v)*[\t\x20]+['"]?-[pefd]
+macro_rules! private_commands {
+    () => { r#"(?ix) \bsshpass\b['"]?(?:[\t\x20]+-v)*[\t\x20]+['"]?-[pefd]
     | \bgh(?:\.exe)?['"]?\s+['"]?auth['"]?\s+['"]?(?:login\b|token\b|status\b[^\n;|&]*?\s['"]?(?:--show-token|-[a-z]*t)\b)
     | \bsecurity['"]?\s+['"]?find-(?:generic|internet)-password\b[^\n;|&]*?\s['"]?-[gw]\b
     | \bConvertTo-SecureString\b[^\n;|&]*?\s['"]?-AsPlainText\b
-    | (?:^|[\s;|&])['"]?--password(?:-stdin)?(?:=|\s|['"]|$)
-"#;
+"# };
+}
+
+// Locate candidates with the shared RegexSet. Resolve ambiguous flags as shell words.
+pub(crate) const PATTERN: &str = concat!(
+    private_commands!(),
+    r#"
+    | \bsudo\b[^\n;|&]*?-(?:-(?:stdin|askpass)\b|[a-z]*?(?-i:[SA]))
+    | --password(?:-stdin)?(?:=|\s|['"]|$)
+"#
+);
 
 pub(crate) fn protect(text: &str) -> bool {
     super::normalize::admission_view(text).is_none_or(|view| matches(&view))
 }
 
-fn matches(view: &str) -> bool {
-    static RULE: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(PATTERN).expect("credential transport pattern must compile")
+fn sudo_input(args: &[String]) -> bool {
+    let mut options = args.iter();
+    while let Some(raw) = options.next() {
+        let flag = raw.as_str();
+        if flag == "--" || !flag.starts_with('-') {
+            break;
+        }
+        if matches!(flag, "--askpass" | "--stdin") {
+            return true;
+        }
+        if flag.starts_with("--") {
+            if matches!(
+                flag,
+                "--user"
+                    | "--group"
+                    | "--host"
+                    | "--prompt"
+                    | "--chdir"
+                    | "--chroot"
+                    | "--role"
+                    | "--type"
+                    | "--command-timeout"
+                    | "--close-from"
+                    | "--other-user"
+            ) {
+                options.next();
+            }
+            continue;
+        }
+        for (i, b) in flag.bytes().enumerate().skip(1) {
+            if matches!(b, b'S' | b'A') {
+                return true;
+            }
+            if b"ughpCDRTrtU".contains(&b) {
+                if i + 1 == flag.len() {
+                    options.next();
+                }
+                break;
+            }
+        }
+    }
+    false
+}
+
+fn argument_transport(segment: &str, depth: usize) -> bool {
+    let Some(words) = crate::exec::parser::tokenize_segment(segment) else {
+        return true;
+    };
+    let program = match words.as_slice() {
+        [shell, flag, ..]
+            if matches!(shell.rsplit('/').next(), Some("bash" | "sh" | "zsh"))
+                && flag.ends_with('c') =>
+        {
+            2
+        }
+        _ => 0,
+    };
+    let literal_output = words.get(program).is_some_and(|word| {
+        matches!(word.as_str(), "echo" | "printf")
+            || word.starts_with("print(") && segment.trim_end().ends_with(')')
     });
+    for (index, word) in words.iter().enumerate() {
+        let name = word.rsplit(['/', '\\', '(']).next().unwrap_or(word);
+        if name.eq_ignore_ascii_case("sudo") && sudo_input(&words[index + 1..]) {
+            return true;
+        }
+        // A quoted script or command substitution can contain another argument list.
+        if word.contains(char::is_whitespace)
+            && !literal_output
+            && (word.contains("sudo") || word.contains("--password"))
+        {
+            if depth >= 3 || argument_transport(word, depth + 1) {
+                return true;
+            }
+        }
+        if word.contains("$(") && word.contains("sudo") {
+            return true;
+        }
+        if !literal_output {
+            let flag = word.split('=').next().unwrap_or_default();
+            if flag.eq_ignore_ascii_case("--password")
+                || flag.eq_ignore_ascii_case("--password-stdin")
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub(super) fn matches(view: &str) -> bool {
+    static RULE: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(PATTERN).expect("credential transport pattern"));
+    static PRIVATE: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(private_commands!()).expect("private commands"));
     RULE.is_match(view)
+        && (PRIVATE.is_match(view)
+            || view
+                .split(['\n', ';', '|', '&'])
+                .any(|segment| RULE.is_match(segment) && argument_transport(segment, 0)))
 }
 
 #[cfg(test)]
@@ -32,6 +132,11 @@ mod tests {
     #[test]
     fn recognizes_private_channels_without_confusing_wrapped_arguments() {
         for command in [
+            "sudo --prompt='two words' --stdin true",
+            r#"bash -c 'sudo -S id'"#,
+            r#"echo "$(sudo -S id)""#,
+            "tool echo --password=CANARY",
+            "sudo -p'local password' -S true",
             "sudo -ku root -S true",
             "sudo '-S' id",
             "sudo -p 'local password' -S id",
@@ -56,6 +161,9 @@ mod tests {
             assert!(matches(command), "{command}");
         }
         for command in [
+            "printf '%s' '--password'",
+            "printf '%s' '--password' | wc -c",
+            r#"print("Usage: --password=PLACEHOLDER")"#,
             "sudo -s",
             "sudo -u user git log -S word",
             "sudo apt-get -s install jq",

@@ -169,11 +169,16 @@ mod tests {
     fn ordinary_tool_arguments_need_no_projection() {
         for (name, input) in [
             ("bash", json!({"command": "pwd"})),
+            ("bash", json!({"cmd": "printf '%s' '--password'"})),
+            (
+                "code_exec",
+                json!({"code": r#"print("Usage: --password=PLACEHOLDER")"#}),
+            ),
             ("other-tool", json!({"record": "ordinary"})),
             ("write_file", json!({"code": "sudo -S id"})),
             ("bsh", json!({"cmd": "git status"})),
         ] {
-            assert!(!is_protected(name, &input));
+            assert!(!is_protected(name, &input), "{name} {input}");
             assert_eq!(project_arguments(name, &input), None);
         }
     }
