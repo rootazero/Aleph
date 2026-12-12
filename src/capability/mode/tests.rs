@@ -1,0 +1,196 @@
+use super::*;
+use SessionMode::{Chat, Code, Design, Work};
+
+struct Model<F>(F);
+
+#[async_trait::async_trait]
+impl<F> ModeModel for Model<F>
+where
+    F: Fn(&str) -> Result<String, String> + Send + Sync,
+{
+    async fn decide(&self, prompt: &str) -> Result<String, String> {
+        (self.0)(prompt)
+    }
+}
+
+#[tokio::test]
+async fn removed_mode_is_not_a_candidate() {
+    let host = ModeHost::new();
+    assert_eq!(host.installed_modes(), [Chat, Work, Code, Design]);
+    host.remove_mode(Design).unwrap();
+    assert!(!host.installed_modes().contains(&Design));
+    let model = Model(|prompt: &str| {
+        assert!(!prompt.contains("design"));
+        assert!(prompt.contains(r#"{"task":"continue"}"#));
+        host.install_mode(Design, "Visual previews").unwrap();
+        Ok("design".into())
+    });
+    assert_eq!(
+        host.route(r#"{"task":"continue"}"#, &model).await,
+        Err(RouteError::InvalidOutput)
+    );
+}
+
+#[test]
+fn every_mode_can_be_removed_and_reinstalled_independently() {
+    let host = ModeHost::new();
+    for mode in [Chat, Work, Code, Design] {
+        assert!(host.remove_mode(mode).unwrap());
+        assert!(!host.remove_mode(mode).unwrap());
+        assert!(host.require_mode(mode).unwrap_err().contains(mode.id()));
+        assert_eq!(host.installed_modes().len(), 3);
+        host.install_mode(mode, "Replacement").unwrap();
+        assert_eq!(host.require_mode(mode), Ok(mode));
+    }
+}
+
+#[tokio::test]
+async fn replace_revokes_old_reference() {
+    let host = ModeHost::new();
+    let replace = Model(|_: &str| {
+        host.install_mode(Code, "Implement firmware").unwrap();
+        Ok("code".into())
+    });
+    assert_eq!(host.route("{}", &replace).await, Err(RouteError::Revoked));
+    let next = Model(|prompt: &str| {
+        assert!(prompt.contains("Implement firmware"));
+        Ok("code".into())
+    });
+    assert_eq!(host.route("{}", &next).await, Ok(Code));
+}
+
+#[tokio::test]
+async fn revoked_mode_cannot_finish_a_route() {
+    let host = ModeHost::new();
+    let model = Model(|_: &str| {
+        host.facade.revoke_observed_bound(&id("chat"));
+        Ok("chat".into())
+    });
+    assert_eq!(host.route("{}", &model).await, Err(RouteError::Revoked));
+    assert!(host.require_mode(Chat).is_err());
+}
+
+struct FixedRouter(&'static str);
+
+#[async_trait::async_trait]
+impl CapabilityHandler for FixedRouter {
+    async fn invoke(
+        &self,
+        _: Value,
+        _: CapabilityHandlerCall,
+        _: CancellationToken,
+    ) -> Result<Value, CapabilityDispatchError> {
+        Ok(json!(self.0))
+    }
+}
+
+#[tokio::test]
+async fn router_replacement_and_removal_affect_live_calls() {
+    let host = ModeHost::new();
+    let replace = Model(|_: &str| {
+        host.install_router(Arc::new(FixedRouter("work"))).unwrap();
+        Ok("code".into())
+    });
+    assert_eq!(host.route("{}", &replace).await, Err(RouteError::Revoked));
+    let unused = Model(|_: &str| panic!("unexpected model request"));
+    assert_eq!(host.route("{}", &unused).await, Ok(Work));
+    host.remove_mode(Work).unwrap();
+    assert_eq!(
+        host.route("{}", &unused).await,
+        Err(RouteError::InvalidOutput)
+    );
+    host.remove_router().unwrap();
+    assert_eq!(
+        host.route("{}", &unused).await,
+        Err(RouteError::Unavailable)
+    );
+    assert_eq!(host.require_mode(Chat), Ok(Chat));
+    host.install_router(Arc::new(FixedRouter("chat"))).unwrap();
+    assert_eq!(host.route("{}", &unused).await, Ok(Chat));
+}
+
+#[tokio::test]
+async fn only_bare_live_ids_are_accepted() {
+    let host = ModeHost::new();
+    for text in [
+        "auto",
+        "",
+        "CODE",
+        " code",
+        "code\n",
+        "\"work\"",
+        "chat or work",
+        "unknown",
+    ] {
+        let model = Model(|_: &str| Ok(text.to_owned()));
+        assert_eq!(
+            host.route("{}", &model).await,
+            Err(RouteError::InvalidOutput)
+        );
+    }
+    let failed = Model(|_: &str| Err("provider details".into()));
+    assert_eq!(host.route("{}", &failed).await, Err(RouteError::Model));
+}
+
+#[test]
+fn unscoped_callers_cannot_see_or_resolve_modes_or_router() {
+    let host = ModeHost::new();
+    assert!(host
+        .facade
+        .describe(Scope {
+            namespace: Some(NAMESPACE.into()),
+            ..Scope::default()
+        })
+        .capabilities
+        .is_empty());
+    for name in ["chat", "work", "code", "design", "mode.route"] {
+        assert!(host
+            .facade
+            .resolve(Reference {
+                id: id(name),
+                visibility: VisibilityScope::default(),
+            })
+            .is_err());
+    }
+}
+
+#[tokio::test]
+async fn routing_with_only_code_never_suggests_a_removed_fallback() {
+    let host = ModeHost::new();
+    for mode in [Chat, Work, Design] {
+        host.remove_mode(mode).unwrap();
+    }
+    let model = Model(|prompt: &str| {
+        assert!(!prompt.contains("chat"));
+        Ok("code".into())
+    });
+    assert_eq!(host.route("{}", &model).await, Ok(Code));
+    host.remove_mode(Code).unwrap();
+    let unused = Model(|_: &str| panic!("no candidates"));
+    assert_eq!(
+        host.route("{}", &unused).await,
+        Err(RouteError::Unavailable)
+    );
+}
+
+#[tokio::test]
+async fn concurrent_turns_use_their_own_model_and_context() {
+    struct Turn(&'static str, &'static str);
+    #[async_trait::async_trait]
+    impl ModeModel for Turn {
+        async fn decide(&self, prompt: &str) -> Result<String, String> {
+            tokio::task::yield_now().await;
+            assert!(prompt.contains(self.0));
+            Ok(self.1.into())
+        }
+    }
+    let host = Arc::new(ModeHost::new());
+    let run = |turn: Turn| {
+        let host = host.clone();
+        tokio::spawn(async move { host.route(turn.0, &turn).await })
+    };
+    let first = run(Turn(r#"{"task":"fix login"}"#, "code"));
+    let second = run(Turn(r#"{"task":"weekly report"}"#, "work"));
+    assert_eq!(first.await.unwrap(), Ok(Code));
+    assert_eq!(second.await.unwrap(), Ok(Work));
+}
