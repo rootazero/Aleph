@@ -139,16 +139,23 @@ fn encode_descriptions(
     cursor: Cursor,
     descriptions: Vec<CapabilityDescription>,
 ) -> JsonRpcResponse {
-    match serde_json::to_value(descriptions) {
-        Ok(data) => {
-            JsonRpcResponse::success(id, json!({ "capabilities": data, "cursor": cursor.0 }))
+    let object = |fields: [(&str, Value); 2]| {
+        let mut map = serde_json::Map::with_capacity(fields.len());
+        for (key, value) in fields {
+            map.insert(key.into(), value);
         }
-        Err(error) => JsonRpcResponse::error(
-            id,
-            INVALID_PARAMS,
-            format!("failed to encode capability descriptions: {error}"),
-        ),
-    }
+        Value::Object(map)
+    };
+    let capabilities = descriptions
+        .into_iter()
+        .map(|CapabilityDescription { descriptor, schema }| {
+            object([("descriptor", descriptor), ("schema", schema)])
+        })
+        .collect();
+    JsonRpcResponse::success(
+        id,
+        object([("capabilities", capabilities), ("cursor", cursor.0.into())]),
+    )
 }
 
 fn wire_descriptor(descriptor: &CapabilityDescriptor) -> serde_json::Value {
