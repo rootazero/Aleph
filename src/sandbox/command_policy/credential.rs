@@ -14,7 +14,7 @@ macro_rules! private_commands {
 pub(crate) const PATTERN: &str = concat!(
     private_commands!(),
     r#"
-    | \bsudo\b[^\n]*?-(?:-(?:stdin|askpass)\b|[a-z]*?(?-i:[SA]))
+    | \bsudo\b(?s:.*?)-(?:-(?:stdin|askpass)\b|[a-z]*?(?-i:[SA]))
     | --password(?:-stdin)?(?:=|\s|['"]|$)
 "#
 );
@@ -71,16 +71,7 @@ fn argument_transport(segment: &str, depth: usize) -> bool {
     let Some(words) = crate::exec::parser::tokenize_segment(segment) else {
         return true;
     };
-    let program = match words.as_slice() {
-        [shell, flag, ..]
-            if matches!(shell.rsplit('/').next(), Some("bash" | "sh" | "zsh"))
-                && flag.ends_with('c') =>
-        {
-            2
-        }
-        _ => 0,
-    };
-    let literal_output = words.get(program).is_some_and(|word| {
+    let literal_output = words.first().is_some_and(|word| {
         matches!(word.as_str(), "echo" | "printf")
             || word.starts_with("print(") && segment.trim_end().ends_with(')')
     });
@@ -90,16 +81,13 @@ fn argument_transport(segment: &str, depth: usize) -> bool {
             return true;
         }
         // A quoted script or command substitution can contain another argument list.
-        if word.contains(char::is_whitespace)
-            && !literal_output
-            && (word.contains("sudo") || word.contains("--password"))
-        {
-            if depth >= 3 || argument_transport(word, depth + 1) {
+        if word.contains(char::is_whitespace) && RULE.is_match(word) {
+            if word.contains("$(") || word.contains('`') {
                 return true;
             }
-        }
-        if word.contains("$(") && word.contains("sudo") {
-            return true;
+            if !literal_output && (depth >= 3 || script_transport(word, depth + 1)) {
+                return true;
+            }
         }
         if !literal_output {
             let flag = word.split('=').next().unwrap_or_default();
@@ -125,24 +113,24 @@ fn segments(line: &str) -> impl Iterator<Item = &str> {
             '\\' if quote != Some('\'') => escaped = true,
             '\'' | '"' if quote == Some(ch) => quote = None,
             '\'' | '"' if quote.is_none() => quote = Some(ch),
-            ';' | '|' | '&' if quote.is_none() => return true,
+            ';' | '|' | '&' | '\n' if quote.is_none() => return true,
             _ => (),
         }
         false
     })
 }
 
+static RULE: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(PATTERN).expect("credential transport pattern"));
+
+fn script_transport(script: &str, depth: usize) -> bool {
+    segments(script).any(|segment| RULE.is_match(segment) && argument_transport(segment, depth))
+}
+
 pub(super) fn matches(view: &str) -> bool {
-    static RULE: LazyLock<regex::Regex> =
-        LazyLock::new(|| regex::Regex::new(PATTERN).expect("credential transport pattern"));
     static PRIVATE: LazyLock<regex::Regex> =
         LazyLock::new(|| regex::Regex::new(private_commands!()).expect("private commands"));
-    RULE.is_match(view)
-        && (PRIVATE.is_match(view)
-            || view
-                .lines()
-                .flat_map(segments)
-                .any(|segment| RULE.is_match(segment) && argument_transport(segment, 0)))
+    RULE.is_match(view) && (PRIVATE.is_match(view) || script_transport(view, 0))
 }
 
 #[cfg(test)]
@@ -152,6 +140,9 @@ mod tests {
     #[test]
     fn recognizes_private_channels_without_confusing_wrapped_arguments() {
         for command in [
+            "sh -c 'printf ok; tool --password=CANARY'",
+            "bash -c 'printf ok\ntool --password=CANARY'",
+            "sudo -p 'A\nB' --stdin true",
             "sudo --prompt='two words' --stdin true",
             "sudo --prompt='A | B' --stdin true",
             "sudo --prompt='A & B' --stdin true",
@@ -183,6 +174,7 @@ mod tests {
             assert!(matches(command), "{command}");
         }
         for command in [
+            "printf '%s' 'Usage:\n--password=PLACEHOLDER'",
             "printf '%s' '--password'",
             "printf '%s' '--password' | wc -c",
             r#"print("Usage: --password=PLACEHOLDER")"#,
