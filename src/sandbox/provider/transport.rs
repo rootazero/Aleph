@@ -211,10 +211,15 @@ impl Connection {
     fn retire_with(&self, on_contention: impl FnOnce()) {
         // Serialize retirement with Git card publication and actual pipe writes.
         // Failed descriptor and packet sends already hold this same lock.
-        let mut jobs = self.jobs.try_lock().unwrap_or_else(|_| {
-            on_contention();
-            self.jobs.lock().unwrap_or_else(|error| error.into_inner())
-        });
+        use std::sync::TryLockError;
+        let mut jobs = match self.jobs.try_lock() {
+            Ok(guard) => guard,
+            Err(TryLockError::Poisoned(error)) => error.into_inner(),
+            Err(TryLockError::WouldBlock) => {
+                on_contention();
+                self.jobs.lock().unwrap_or_else(|error| error.into_inner())
+            }
+        };
         self.closed.cancel();
         self.capacity.close();
         jobs.clear();
@@ -958,6 +963,21 @@ mod tests {
         drop(guard);
         retirement.join().unwrap();
         assert!(connection.closed.is_cancelled());
+    }
+
+    #[test]
+    fn bash_interaction_poisoned_jobs_retire_without_relocking() {
+        let (connection, _frames) = test_connection(1);
+        let corrupted = connection.clone();
+        let poison = std::thread::spawn(move || {
+            let _guard = corrupted.jobs.lock().unwrap();
+            panic!("simulate interrupted job routing");
+        });
+        assert!(poison.join().is_err());
+        assert!(connection.jobs.is_poisoned());
+        connection.retire_with(|| panic!("poisoned guard mistaken for contention"));
+        assert!(connection.closed.is_cancelled());
+        assert!(connection.capacity.is_closed());
     }
 
     #[tokio::test]
