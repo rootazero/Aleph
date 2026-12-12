@@ -161,6 +161,12 @@ fn compose_skill_md(fm: &ComposedFrontmatter<'_>, body: &str) -> Result<String> 
     Ok(format!("---\n{block}\n---\n\n{body}\n"))
 }
 
+async fn write_manifest(mut file: tokio::fs::File, bytes: &[u8]) -> std::io::Result<()> {
+    use tokio::io::AsyncWriteExt;
+    file.write_all(bytes).await?;
+    file.flush().await
+}
+
 #[derive(Clone)]
 pub struct SkillManageTool {
     system: SkillSystem,
@@ -537,16 +543,15 @@ impl SkillManageTool {
         tokio::fs::create_dir_all(&skill_dir)
             .await
             .map_err(|e| AlephError::tool(format!("Failed to create skill directory: {e}")))?;
-        let mut new_file = tokio::fs::OpenOptions::new()
+        let new_file = tokio::fs::OpenOptions::new()
             .create_new(true)
             .write(true)
             .open(&path)
             .await
             .map_err(|e| AlephError::tool(format!("Failed to create SKILL.md: {e}")))?;
-        tokio::io::AsyncWriteExt::write_all(&mut new_file, full.as_bytes())
+        write_manifest(new_file, full.as_bytes())
             .await
             .map_err(|e| AlephError::tool(format!("Failed to write SKILL.md: {e}")))?;
-        drop(new_file);
 
         // The standalone registry retains its own root inventory.
         self.system.ensure_dir_registered(root).await;
@@ -893,6 +898,16 @@ mod tests {
             content: Some(body.to_string()),
             ..args_default()
         }
+    }
+
+    #[tokio::test]
+    async fn manifest_write_surfaces_a_deferred_io_error_before_reload() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("SKILL.md");
+        std::fs::write(&path, "prior").unwrap();
+        let read_only = tokio::fs::File::open(&path).await.unwrap();
+        write_manifest(read_only, b"replacement").await.unwrap_err();
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "prior");
     }
 
     #[tokio::test]
