@@ -230,14 +230,11 @@ async fn decide(
         .await;
         route(&context, model).await
     };
-    let (mode, reason) = tokio::select! {
+    let result = tokio::select! {
         biased;
         _ = cancel.cancelled() => return Err(ExecutionError::Cancelled),
-        _ = tokio::time::sleep_until(limit) => (SessionMode::Chat, "timeout"),
-        result = inference => match result {
-            Ok(mode) => (mode, "model"),
-            Err(e) => (SessionMode::Chat, e.code()),
-        }
+        _ = tokio::time::sleep_until(limit) => Err("timeout"),
+        result = inference => result.map_err(|e| e.code()),
     };
     if cancel.is_cancelled() {
         return Err(ExecutionError::Cancelled);
@@ -245,8 +242,17 @@ async fn decide(
     if Instant::now() >= deadline {
         return Err(ExecutionError::Timeout);
     }
-    tracing::info!(run_id = %request.run_id, mode = mode.id(), reason, elapsed_ms = start.elapsed().as_millis(), "mode route");
-    Decision::checked(mode, Some(reason.into())).await
+    let decision = match result {
+        Ok((mode, instruction)) => Decision {
+            mode,
+            instruction,
+            reason: Some("model".into()),
+            binding: None,
+        },
+        Err(reason) => Decision::checked(SessionMode::Chat, Some(reason.into())).await?,
+    };
+    tracing::info!(run_id = %request.run_id, mode = decision.mode.id(), reason = decision.reason.as_deref(), elapsed_ms = start.elapsed().as_millis(), "mode route");
+    Ok(decision)
 }
 
 fn latest_exchange(

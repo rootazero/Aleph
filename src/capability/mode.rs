@@ -51,7 +51,10 @@ pub fn require_mode(mode: SessionMode) -> Result<SessionMode, String> {
     active().require_mode(mode)
 }
 
-pub async fn route(context: &str, model: &dyn ModeModel) -> Result<SessionMode, RouteError> {
+pub(crate) async fn route(
+    context: &str,
+    model: &dyn ModeModel,
+) -> Result<(SessionMode, Option<String>), RouteError> {
     active().route(context, model).await
 }
 
@@ -318,10 +321,7 @@ impl ModeHost {
         if declaration["id"] != mode.id() {
             return Err(unavailable());
         }
-        Ok(declaration["instruction"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned))
+        Ok(profile_instruction(&declaration))
     }
 
     async fn invoke(&self, lease: &BackendLease, input: Value) -> Result<Value, RouteError> {
@@ -346,14 +346,20 @@ impl ModeHost {
             .map_err(|_| RouteError::Unavailable)
     }
 
-    async fn route(&self, context: &str, model: &dyn ModeModel) -> Result<SessionMode, RouteError> {
+    async fn route(
+        &self,
+        context: &str,
+        model: &dyn ModeModel,
+    ) -> Result<(SessionMode, Option<String>), RouteError> {
         let leases = self.snapshot();
         let router = leases.get(ROUTER).ok_or(RouteError::Unavailable)?;
         let mut modes = Vec::new();
+        let mut profiles = Vec::new();
         for mode in SessionMode::ALL {
             if let Some(lease) = leases.get(mode.id()) {
                 let declaration = self.invoke(lease, json!({})).await?;
                 modes.push(json!({"id": mode.id(), "purpose": declaration["purpose"]}));
+                profiles.push((mode, declaration));
             }
         }
         if modes.is_empty() {
@@ -381,8 +387,20 @@ impl ModeHost {
                 .validate_lease(lease)
                 .map_err(|_| RouteError::Revoked)?;
         }
-        Ok(mode)
+        // Use the validated generation even if the same ID is replaced immediately after selection.
+        let (_, profile) = profiles
+            .into_iter()
+            .find(|(id, _)| *id == mode)
+            .ok_or(RouteError::InvalidOutput)?;
+        Ok((mode, profile_instruction(&profile)))
     }
+}
+
+fn profile_instruction(declaration: &Value) -> Option<String> {
+    declaration["instruction"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
 }
 
 struct Mode {

@@ -11,10 +11,13 @@ async fn replacement_changes_the_execution_instruction_without_leaking_it_to_the
         assert!(!prompt.contains("local test rig"));
         Ok("code".into())
     });
-    assert_eq!(host.route("{}", &next).await, Ok(Code));
+    let routed = host.route("{}", &next).await.unwrap();
+    host.install_profile(Code, "New profile", "New instruction")
+        .unwrap();
+    assert_eq!(routed, (Code, Some("Use the local test rig".into())));
     assert_eq!(
         host.instruction(Code).await.unwrap().as_deref(),
-        Some("Use the local test rig")
+        Some("New instruction")
     );
     host.remove_mode(Code).unwrap();
     assert!(host.instruction(Code).await.is_err());
@@ -75,7 +78,7 @@ async fn replace_revokes_old_reference() {
         assert!(prompt.contains("Implement firmware"));
         Ok("code".into())
     });
-    assert_eq!(host.route("{}", &next).await, Ok(Code));
+    assert_eq!(host.route("{}", &next).await, Ok((Code, None)));
 }
 
 #[tokio::test]
@@ -112,7 +115,7 @@ async fn router_replacement_and_removal_affect_live_calls() {
     });
     assert_eq!(host.route("{}", &replace).await, Err(RouteError::Revoked));
     let unused = Model(|_: &str| panic!("unexpected model request"));
-    assert_eq!(host.route("{}", &unused).await, Ok(Work));
+    assert_eq!(host.route("{}", &unused).await, Ok((Work, None)));
     host.remove_mode(Work).unwrap();
     assert_eq!(
         host.route("{}", &unused).await,
@@ -125,7 +128,7 @@ async fn router_replacement_and_removal_affect_live_calls() {
     );
     assert_eq!(host.require_mode(Chat), Ok(Chat));
     host.install_router(Arc::new(FixedRouter("chat"))).unwrap();
-    assert_eq!(host.route("{}", &unused).await, Ok(Chat));
+    assert_eq!(host.route("{}", &unused).await, Ok((Chat, None)));
 }
 
 #[tokio::test]
@@ -183,7 +186,7 @@ async fn routing_with_only_code_never_suggests_a_removed_fallback() {
         assert!(!prompt.contains("chat"));
         Ok("code".into())
     });
-    assert_eq!(host.route("{}", &model).await, Ok(Code));
+    assert_eq!(host.route("{}", &model).await, Ok((Code, None)));
     host.remove_mode(Code).unwrap();
     let unused = Model(|_: &str| panic!("no candidates"));
     assert_eq!(
@@ -210,6 +213,6 @@ async fn concurrent_turns_use_their_own_model_and_context() {
     };
     let first = run(Turn(r#"{"task":"fix login"}"#, "code"));
     let second = run(Turn(r#"{"task":"weekly report"}"#, "work"));
-    assert_eq!(first.await.unwrap(), Ok(Code));
-    assert_eq!(second.await.unwrap(), Ok(Work));
+    assert_eq!(first.await.unwrap(), Ok((Code, None)));
+    assert_eq!(second.await.unwrap(), Ok((Work, None)));
 }
