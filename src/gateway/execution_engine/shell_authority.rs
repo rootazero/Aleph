@@ -9,6 +9,7 @@ use crate::extension::PermissionAction;
 use crate::gateway::agent_instance::{AgentInstance, AgentRegistry};
 use crate::gateway::busy_queue::paired_shell_owners_for_run;
 use crate::gateway::router::SessionKey;
+use crate::gateway::security::store::Binding;
 use crate::gateway::server::connection::dispatch::PairedShellOrigin;
 use crate::gateway::session_store::file_backend::{ShellSessionGuard, ShellSessionIdentity};
 use crate::gateway::session_store::SessionStore;
@@ -239,6 +240,7 @@ impl ShellAuthority {
         service: &crate::tools::ScopedToolService,
         host: &Arc<dyn aleph_desktop::platform::ShellAuthCapability>,
         target: aleph_desktop::shell_auth::NativeTarget,
+        binding: &Binding,
         approval: &crate::approval::operator_requester::OperatorApprovalRequester,
         cancellation: &tokio_util::sync::CancellationToken,
     ) -> Result<aleph_desktop::shell_auth::NativeStatus, ShellEffectDenied> {
@@ -247,7 +249,7 @@ impl ShellAuthority {
             .ok_or(ShellEffectDenied::UnverifiedPolicy)?;
         self.prepare_effect(service, summary, true, approval, cancellation, || Some(()))
             .await?
-            .native(host, target)
+            .native(host, target, binding)
             .await
     }
 
@@ -329,6 +331,7 @@ impl Attempt<'_> {
         self,
         host: &Arc<dyn aleph_desktop::platform::ShellAuthCapability>,
         target: aleph_desktop::shell_auth::NativeTarget,
+        binding: &Binding,
     ) -> Result<aleph_desktop::shell_auth::NativeStatus, ShellEffectDenied> {
         use crate::gateway::desktop_capability::{
             prepare_native, NativeHandoffRequest, NativeOrigin,
@@ -345,7 +348,7 @@ impl Attempt<'_> {
         if !approved || !target.valid() {
             return Err(ShellEffectDenied::UnverifiedPolicy);
         }
-        self.commit(|| Ok(()))?;
+        self.check_and_apply(Some(binding), || Ok(()))?;
         let request = NativeHandoffRequest {
             action_id: uuid::Uuid::new_v4().to_string(),
             session_key: route.session.to_key_string(),
@@ -371,7 +374,7 @@ impl Attempt<'_> {
                 Err(status) => return Ok(status),
             };
         if ready.requires_release() {
-            recheck().await?.commit(|| {
+            recheck().await?.check_and_apply(Some(binding), || {
                 ready
                     .try_release()
                     .then_some(())
@@ -384,7 +387,7 @@ impl Attempt<'_> {
         // Publish under the same authority that allows the requester to resume.
         let result = recheck()
             .await
-            .and_then(|current| current.commit(|| Ok(proof.publish())));
+            .and_then(|current| current.check_and_apply(Some(binding), || Ok(proof.publish())));
         Ok(result.unwrap_or(NativeStatus::Unknown))
     }
 
@@ -393,18 +396,20 @@ impl Attempt<'_> {
         effect: impl FnOnce() -> Result<T, ShellEffectDenied>,
     ) -> Result<T, ShellEffectDenied> {
         let mut effect = Some(effect);
-        retry_admission(|| self.check_and_apply(|| Ok(effect.take().expect("one effect")()))).await
+        retry_admission(|| self.check_and_apply(None, || Ok(effect.take().expect("one effect")())))
+            .await
     }
 
     pub(super) fn commit<T>(
         self,
         effect: impl FnOnce() -> Result<T, ShellEffectDenied>,
     ) -> Result<T, ShellEffectDenied> {
-        self.check_and_apply(effect)
+        self.check_and_apply(None, effect)
     }
 
     fn check_and_apply<T>(
         &self,
+        binding: Option<&Binding>,
         effect: impl FnOnce() -> Result<T, ShellEffectDenied>,
     ) -> Result<T, ShellEffectDenied> {
         let auth = self.authority;
@@ -450,7 +455,13 @@ impl Attempt<'_> {
             }
             require_permission(auth.original, live, self.approved)?;
             require_permission(self.current, live, self.approved)?;
-            effect()
+            match binding {
+                None => effect(),
+                Some(binding) => account
+                    .account()
+                    .try_with_binding(binding, effect)
+                    .map_err(|_| ShellEffectDenied::Stale)?,
+            }
         })
     }
 }

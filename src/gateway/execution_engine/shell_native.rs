@@ -3,6 +3,7 @@ use super::shell_authority::ShellAuthority;
 use crate::approval::operator_requester::OperatorApprovalRequester;
 use crate::builtin_tools::bash_interaction::Interaction;
 use crate::gateway::desktop_capability::shell_host;
+use crate::gateway::security::store::{Binding, BindingKey, Purpose, ShellAccountGuard};
 use crate::sandbox::shell_lifecycle::ShellEffectDenied as Denied;
 use crate::tools::{service::ToolDefinition, ScopedToolService};
 use aleph_desktop::shell_auth::{NativeRequest, NativeStatus, NativeTarget};
@@ -40,6 +41,63 @@ fn unique_targets(targets: Vec<NativeTarget>) -> Vec<(Value, NativeTarget)> {
         .collect()
 }
 
+fn resolve_binding(
+    account: &ShellAccountGuard<'_>,
+    requester: &str,
+    target: &NativeTarget,
+) -> Option<Binding> {
+    let (installation, os_account) = target.binding.identity()?;
+    let purpose = match &target.operation {
+        NativeRequest::Install(_) => Purpose::Install,
+        NativeRequest::Unlock { purpose } => Purpose::Unlock(purpose.as_str().to_owned()),
+        NativeRequest::GitHubLogin {
+            host,
+            account,
+            scopes,
+            ..
+        } => {
+            let mut names: Vec<_> = scopes.iter().map(|s| s.as_str().to_owned()).collect();
+            names.sort_unstable();
+            names.dedup();
+            Purpose::Login {
+                host: host.as_str().to_owned(),
+                account: account.as_str().to_ascii_lowercase(),
+                scopes: names,
+            }
+        }
+    };
+    let binding = account
+        .operator_binding(&BindingKey {
+            installation,
+            requester: requester.to_owned(),
+            purpose,
+        })
+        .ok()?;
+    (binding.operator_id == target.binding.operator()
+        && binding.os_account_incarnation == os_account)
+        .then_some(binding)
+}
+
+fn bound_targets(
+    origin: &crate::gateway::server::connection::dispatch::PairedShellOrigin,
+    targets: Vec<NativeTarget>,
+) -> Vec<(Value, NativeTarget, Binding)> {
+    let candidates = unique_targets(targets);
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+    let Ok(guard) = origin.try_effect_guard() else {
+        return Vec::new();
+    };
+    candidates
+        .into_iter()
+        .filter_map(|(value, target)| {
+            let binding = resolve_binding(guard.account(), origin.user_id(), &target)?;
+            Some((value, target, binding))
+        })
+        .collect()
+}
+
 pub(crate) fn advertise(service: &ScopedToolService, definition: &mut ToolDefinition) {
     let Some(host) = shell_host() else { return };
     let Ok(route) = service.shell_route() else {
@@ -48,7 +106,7 @@ pub(crate) fn advertise(service: &ScopedToolService, definition: &mut ToolDefini
     if service.capture_paired_shell().is_err() {
         return;
     }
-    let targets = unique_targets(host.targets(route.origin.user_id()));
+    let targets = bound_targets(&route.origin, host.targets(route.origin.user_id()));
     if targets.is_empty() {
         return;
     }
@@ -59,7 +117,7 @@ pub(crate) fn advertise(service: &ScopedToolService, definition: &mut ToolDefini
     else {
         return;
     };
-    for (selector, _) in &targets {
+    for (selector, _, _) in &targets {
         for (key, v) in selector.as_object().expect("typed selector") {
             let property = fields
                 .entry(key.clone())
@@ -72,7 +130,7 @@ pub(crate) fn advertise(service: &ScopedToolService, definition: &mut ToolDefini
         }
     }
     definition.description.push_str(" For a matching request, initiate the native action yourself. Use only one exact object below, with no command or input. The local operator handles consent. Never request or transmit passwords, tokens, keys or device codes. Only verified means complete. Never retry an unknown result. Available actions: ");
-    for (entry, _) in targets {
+    for (entry, _, _) in targets {
         definition.description.push_str(&entry.to_string());
         definition.description.push(' ');
     }
@@ -86,15 +144,15 @@ pub(crate) async fn execute(
 ) -> Result<Value, Denied> {
     let host = shell_host().ok_or(Denied::UnverifiedPolicy)?;
     let route = service.shell_route()?;
-    let target = unique_targets(host.targets(route.origin.user_id()))
+    let (target, binding) = bound_targets(&route.origin, host.targets(route.origin.user_id()))
         .into_iter()
-        .find_map(|(selector, t)| {
-            (Interaction::parse(selector).as_ref() == Ok(action)).then_some(t)
+        .find_map(|(selector, t, binding)| {
+            (Interaction::parse(selector).as_ref() == Ok(action)).then_some((t, binding))
         })
         .ok_or(Denied::UnverifiedPolicy)?;
     let auth = ShellAuthority::bind(service, Instant::now() + Duration::from_secs(180)).await?;
     let status = auth
-        .authorize_native(service, &host, target, approval, cancel)
+        .authorize_native(service, &host, target, &binding, approval, cancel)
         .await?;
     Ok(match status {
         NativeStatus::Unknown => {
