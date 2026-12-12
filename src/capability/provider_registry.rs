@@ -14,6 +14,7 @@ use crate::capability::ownership::{
 use crate::capability::provider::{ProviderCallError, ProviderHandle, ProviderId};
 use crate::sync_primitives::{Arc, PoisonError, RwLock};
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::broadcast;
 
 pub(crate) const SKILL_NAMESPACE: &str = "skill";
@@ -50,12 +51,35 @@ fn is_skill_source_id(id: &CapabilityId) -> bool {
     !root.is_empty() && !skill.is_empty() && *id == skill_source_id(root, skill)
 }
 
+/// A source-owned retirement marker for an owned Resource publication.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct OwnedResourceExpiry(Arc<AtomicBool>);
+
+impl OwnedResourceExpiry {
+    pub(crate) fn expire(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+
+    fn is_expired(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
+impl PartialEq for OwnedResourceExpiry {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for OwnedResourceExpiry {}
+
 #[derive(Clone)]
 pub struct ProviderRegistration {
     pub descriptor: CapabilityDescriptor,
     pub provider: ProviderHandle,
     pub owner: OwnerRef,
     pub visibility: VisibilityScope,
+    owned_resource_expiry: Option<OwnedResourceExpiry>,
 }
 
 impl ProviderRegistration {
@@ -66,7 +90,13 @@ impl ProviderRegistration {
             visibility: descriptor.visibility.clone(),
             descriptor,
             provider,
+            owned_resource_expiry: None,
         }
+    }
+
+    pub(crate) fn with_owned_resource_expiry(mut self, expiry: OwnedResourceExpiry) -> Self {
+        self.owned_resource_expiry = Some(expiry);
+        self
     }
 }
 
@@ -115,9 +145,16 @@ pub(crate) struct ProviderEntry {
     pub(crate) provider_id: ProviderId,
     pub(crate) skill_binding: Option<SkillBinding>,
     pub(crate) resource_binding: Option<RegistrationToken>,
+    owned_resource_expiry: Option<OwnedResourceExpiry>,
 }
 
 impl ProviderEntry {
+    pub(crate) fn owned_resource_expired(&self) -> bool {
+        self.owned_resource_expiry
+            .as_ref()
+            .is_some_and(OwnedResourceExpiry::is_expired)
+    }
+
     fn new(registration: ProviderRegistration, provider_id: ProviderId) -> Self {
         Self {
             descriptor: registration.descriptor,
@@ -127,6 +164,7 @@ impl ProviderEntry {
             provider_id,
             skill_binding: None,
             resource_binding: None,
+            owned_resource_expiry: registration.owned_resource_expiry,
         }
     }
 }
@@ -323,12 +361,16 @@ impl ProviderRegistry {
     }
 
     pub(crate) fn entry(&self, id: &CapabilityId) -> Option<ProviderEntry> {
-        self.state
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .entries
-            .get(&ProviderKey::global(id))
-            .cloned()
+        self.with_entry(id, |entry| entry.cloned())
+    }
+
+    pub(crate) fn with_entry<T>(
+        &self,
+        id: &CapabilityId,
+        read: impl FnOnce(Option<&ProviderEntry>) -> T,
+    ) -> T {
+        let state = self.state.read().unwrap_or_else(PoisonError::into_inner);
+        read(state.entries.get(&ProviderKey::global(id)))
     }
 
     pub(crate) fn skill_entry(

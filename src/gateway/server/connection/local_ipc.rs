@@ -506,6 +506,10 @@ async fn execute(
     request: &JsonRpcRequest,
 ) -> io::Result<String> {
     if !super::v1_request_mounted(request)
+        && !matches!(
+            request.method.as_str(),
+            "capabilities.describe" | "channels.status" | "channel.send"
+        )
         && !is_native_capture_method(&request.method)
         && request.method != aleph_protocol::browser_workspace::BROWSER_WORKSPACE_METHOD
         && request.method != aleph_protocol::browser_live::DESIGN_PREVIEW_METHOD

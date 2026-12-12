@@ -1511,7 +1511,7 @@ impl super::ChannelRegistry {
         bound.descriptor.revision =
             crate::capability::descriptor::CapabilityRevision(descriptor_revision);
         bound.descriptor_fingerprint = canonical_descriptor_fingerprint(&bound.descriptor);
-        channels.insert(id.clone(), candidate.clone());
+        self.publish_channel_instance(&mut channels, id, candidate.clone());
         self.allow_bound_ingress_publication_locked(id);
         desired.insert(id.clone(), super::DesiredChannelState::Stopped);
         self.notify_channel_instances();
@@ -1558,7 +1558,7 @@ impl super::ChannelRegistry {
         }
         channels.remove(id);
         desired.remove(id);
-        self.notify_channel_instance_unregistered(id);
+        self.notify_channel_instance_unregistered(id, &incumbent);
         Ok(())
     }
 

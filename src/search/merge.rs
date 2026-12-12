@@ -75,7 +75,8 @@ pub(crate) fn identity(url: &str) -> String {
     }
     pairs.sort_unstable();
     key.push('?');
-    let mut serializer = url::form_urlencoded::Serializer::new(key);
+    let query_start = key.len();
+    let mut serializer = url::form_urlencoded::Serializer::for_suffix(key, query_start);
     serializer.extend_pairs(pairs);
     serializer.finish()
 }
@@ -188,7 +189,7 @@ mod tests {
         // Order is not identity: one backend may re-serialize the query.
         assert_eq!(
             identity("https://example.com/p?b=2&a=1"),
-            identity("https://example.com/p?a=1&b=2")
+            "https://example.com/p?a=1&b=2"
         );
         // http and https are different origins and stay different results.
         assert_ne!(

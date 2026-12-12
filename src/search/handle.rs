@@ -29,7 +29,9 @@
 
 use arc_swap::ArcSwap;
 
-use super::capability::{registrations, BoundSearchProvider, SEARCH_PROVIDER_NAMESPACE};
+use super::capability::{
+    registrations, BoundSearchProvider, SearchPublication, SEARCH_LEASE, SEARCH_PROVIDER_NAMESPACE,
+};
 use crate::capability::facade::{BackendLease, Zahir};
 use crate::capability::ownership::RegistrationToken;
 use crate::capability::zahir_facade::ZahirFacade;
@@ -56,17 +58,15 @@ pub enum SearchApplyError {
 /// Live search registry shared between the `search` tool (reader) and the
 /// config-write path (writer).
 ///
-/// The registry lives behind one [`ArcSwap`] inside an [`Arc`] so the tool
-/// can hold the cell (`registry_cell`) without holding the vault half of
-/// this struct. A hot-apply publishes the whole rebuilt registry atomically;
-/// a caller racing a writer gets the whole old registry or the whole new one
-/// for one call, never a torn mix.
+/// The publication gate coordinates router snapshots with Zahir replacement.
+/// Vault reads and provider construction finish before taking the gate.
 pub struct SearchHandle {
-    registry: Arc<ArcSwap<SearchRegistry>>,
+    registry: ArcSwap<SearchRegistry>,
     /// Boot's vault handle, kept so a live rebuild can re-resolve the API
     /// keys a patched `Config` provably does not carry (see the module doc).
     vault: Arc<SharedTokenManager>,
     facade: Option<Arc<ZahirFacade>>,
+    publication_gate: Arc<Mutex<()>>,
     bindings: Mutex<Vec<RegistrationToken>>,
 }
 
@@ -78,11 +78,28 @@ impl SearchHandle {
     #[must_use]
     pub fn new(initial: Arc<SearchRegistry>, vault: Arc<SharedTokenManager>) -> Self {
         Self {
-            registry: Arc::new(ArcSwap::new(initial)),
+            registry: ArcSwap::new(initial),
             vault,
             facade: None,
+            publication_gate: Arc::new(Mutex::new(())),
             bindings: Mutex::default(),
         }
+    }
+
+    /// Preserve usable startup backends when one credential cannot be read.
+    pub fn from_config(
+        cfg: &Config,
+        vault: Arc<SharedTokenManager>,
+        facade: Arc<ZahirFacade>,
+    ) -> Result<Self, SearchApplyError> {
+        Self::new_projected(
+            rebuild_registry(cfg, &vault, |error| {
+                tracing::warn!(%error, "[search] startup credential unavailable");
+                Ok(())
+            })?,
+            vault,
+            facade,
+        )
     }
 
     /// Mount the production search router and its provider capabilities together.
@@ -122,6 +139,11 @@ impl SearchHandle {
                 )
             })
             .collect();
+        let _commit = self
+            .publication_gate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        registry.publication = Some(SearchPublication::new(Arc::clone(&self.publication_gate)));
         *bindings = facade
             .replace_owned_resources(bindings, registrations, |tree, tokens| {
                 for token in tokens {
@@ -140,10 +162,13 @@ impl SearchHandle {
                             inner,
                             tree: Arc::clone(tree),
                             binding: token.clone(),
-                            generation: provider.generation(),
                             provider,
+                            facade: Arc::clone(facade),
                         }),
                     );
+                }
+                if let Some(publication) = &self.registry.load().publication {
+                    publication.retire();
                 }
                 self.registry.store(Arc::new(registry));
             })
@@ -165,24 +190,69 @@ impl SearchHandle {
             .as_ref()
             .filter(|_| lease.descriptor.id.namespace == SEARCH_PROVIDER_NAMESPACE)
             .ok_or_else(|| AlephError::provider("Expected a Search provider lease"))?;
-        facade.validate_lease(lease).map_err(|error| {
-            AlephError::provider(format!("Search provider lease rejected: {error:?}"))
-        })?;
+        facade
+            .validate_lease(lease)
+            .map_err(super::capability::resolve_error)?;
         let mut options = options.clone();
         options.providers = vec![lease.descriptor.id.name.clone()];
-        registry.search(query, &options).await
+        SEARCH_LEASE
+            .scope(lease.clone(), registry.search(query, &options))
+            .await
     }
 
-    /// The swap cell, for the tool face to hold. Reading it is lock-free.
-    #[must_use]
-    pub fn registry_cell(&self) -> Arc<ArcSwap<SearchRegistry>> {
-        Arc::clone(&self.registry)
-    }
-
-    /// One coherent snapshot of the live registry (single lock-free RCU load).
+    /// Capture the current route after its Zahir registration batch commits.
     #[must_use]
     pub fn snapshot(&self) -> Arc<SearchRegistry> {
+        let _commit = self
+            .publication_gate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         self.registry.load_full()
+    }
+
+    pub(crate) fn describe_providers(
+        &self,
+        facade: &Arc<ZahirFacade>,
+        scope: &crate::capability::facade::Scope,
+    ) -> Option<
+        Vec<(
+            crate::capability::descriptor::CapabilityDescriptor,
+            serde_json::Value,
+        )>,
+    > {
+        if !self
+            .facade
+            .as_ref()
+            .is_some_and(|mounted| Arc::ptr_eq(mounted, facade))
+        {
+            return None;
+        }
+        let _commit = self
+            .publication_gate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let registry = self.registry.load();
+        let options = registry.default_options();
+        Some(
+            facade
+                .describe_owned_group(SEARCH_PROVIDER_NAMESPACE, scope)
+                .into_iter()
+                .filter_map(|descriptor| {
+                    let provider = registry.get_provider(&descriptor.id.name)?;
+                    let capabilities = provider.capabilities(&options);
+                    let status = serde_json::json!({
+                        "provider_type": provider.name(),
+                        "state": if provider.is_available() { "ready" } else { "unavailable" },
+                        "supports": {
+                            "domain_filter": capabilities.domain_filter,
+                            "recency": capabilities.recency,
+                            "full_content": capabilities.full_content,
+                        }
+                    });
+                    Some((descriptor, status))
+                })
+                .collect(),
+        )
     }
 
     /// Rebuild the registry from `cfg` — re-resolving backend API keys from
@@ -192,7 +262,7 @@ impl SearchHandle {
     #[must_use]
     pub fn apply_config(&self, cfg: &Config) -> bool {
         let mut bindings = self.bindings.lock().unwrap_or_else(PoisonError::into_inner);
-        match rebuild_registry(cfg, &self.vault)
+        match rebuild_registry(cfg, &self.vault, Err)
             .and_then(|registry| self.publish(registry, &mut bindings))
         {
             Ok(()) => true,
@@ -209,18 +279,15 @@ impl SearchHandle {
 
 /// Build the registry `cfg` describes, hydrating API keys from `vault`.
 ///
-/// Split from [`SearchHandle::apply_config`] so the decision is testable
-/// without the swap cell. Mirrors the boot path exactly: vault hydration
-/// (`start/mod.rs`) then [`SearchRegistry::from_config`], and when that
-/// yields nothing usable, the same fallback the tool face resolves at boot
-/// ([`SearchRegistry::for_tool`] over a bare Tavily key, else an empty
-/// registry) — because that fallback is what a restart would install.
+/// Boot logs credential failures and keeps usable backends. Live reload
+/// returns the error and keeps the already-published generation.
 fn rebuild_registry(
     cfg: &Config,
     vault: &SharedTokenManager,
+    mut on_vault_error: impl FnMut(SearchApplyError) -> Result<(), SearchApplyError>,
 ) -> Result<SearchRegistry, SearchApplyError> {
     let mut search = cfg.search.clone();
-    if let Some(ref mut search_cfg) = search {
+    if let Some(search_cfg) = search.as_mut().filter(|search| search.enabled) {
         for (name, backend) in &mut search_cfg.backends {
             if backend.api_key.is_none() {
                 // The one definition of this key format lives next to the
@@ -232,30 +299,34 @@ fn rebuild_registry(
                     // warning, exactly as it does for a keyless boot config.
                     Ok(None) => {}
                     Err(e) => {
-                        return Err(SearchApplyError::VaultRead {
+                        on_vault_error(SearchApplyError::VaultRead {
                             backend: name.clone(),
                             message: e.to_string(),
-                        });
+                        })?;
                     }
                 }
             }
         }
     }
 
-    let registry =
-        match SearchRegistry::from_config(search.as_ref(), cfg.ssrf.allow_private_network) {
-            Some(registry) => registry,
-            None => {
-                let tavily_key = search
-                    .as_ref()
-                    .filter(|s| s.enabled)
-                    .and_then(|s| s.backends.get(&s.default_provider))
-                    .filter(|b| b.provider_type == "tavily")
-                    .and_then(|b| b.api_key.clone());
-                SearchRegistry::unconfigured(tavily_key.as_deref())
-            }
-        };
-    Ok(registry)
+    Ok(build_registry(
+        search.as_ref(),
+        cfg.ssrf.allow_private_network,
+    ))
+}
+
+fn build_registry(
+    search: Option<&crate::config::types::SearchConfigInternal>,
+    allow_private_network: bool,
+) -> SearchRegistry {
+    SearchRegistry::from_config(search, allow_private_network).unwrap_or_else(|| {
+        let tavily_key = search
+            .filter(|search| search.enabled)
+            .and_then(|search| search.backends.get(&search.default_provider))
+            .filter(|backend| backend.provider_type == "tavily")
+            .and_then(|backend| backend.api_key.as_deref());
+        SearchRegistry::unconfigured(tavily_key)
+    })
 }
 
 /// Process-global live handle. Installed once at boot from the loaded config
@@ -340,14 +411,23 @@ mod tests {
 
     #[tokio::test]
     async fn projected_provider_retires_leases_while_admitted_search_finishes() {
+        use crate::builtin_tools::SearchTool;
         use crate::capability::descriptor::CapabilityId;
         use crate::capability::facade::{Reference, Scope};
-        use crate::capability::ownership::OwnershipTree;
+        use crate::capability::ownership::{LifetimeScope, OwnershipTree, VisibilityScope};
         use crate::search::{SearchProvider, SearchResult};
+        use crate::tools::adapters::McpRegistryTool;
+        use crate::tools::descriptor::ToolCapabilityDescriptor;
+        use crate::tools::handlers::builtin::BuiltinHandler;
+        use crate::tools::runtime::LoopToolRegistry;
+        use crate::tools::service::{ToolError, ToolOutput, ToolService};
+        use crate::tools::ScopedToolService;
+        use std::sync::atomic::{AtomicUsize, Ordering};
         use tokio::sync::Notify;
 
         #[derive(Default)]
         struct WaitingProvider {
+            entered: AtomicUsize,
             started: Notify,
             finish: Notify,
         }
@@ -365,8 +445,11 @@ mod tests {
                 query: &str,
                 _: &SearchOptions,
             ) -> AlephResult<Vec<SearchResult>> {
-                self.started.notify_one();
-                self.finish.notified().await;
+                self.entered.fetch_add(1, Ordering::Relaxed);
+                if query == "in flight" {
+                    self.started.notify_one();
+                    self.finish.notified().await;
+                }
                 Ok(vec![SearchResult::new(
                     query,
                     "https://example.org",
@@ -379,12 +462,26 @@ mod tests {
             namespace: Some(SEARCH_PROVIDER_NAMESPACE.into()),
             ..Scope::default()
         };
-        let facade = ZahirFacade::new(Default::default(), Arc::new(OwnershipTree::new()));
+        let tree = Arc::new(OwnershipTree::new());
+        let rules = toml::from_str::<Config>(
+            "[policies.capability_constraints.\"aleph/search/providers/office\"]\nresource = { unit = \"active_calls\", max_active = 1 }\n",
+        ).unwrap();
+        let policy =
+            crate::capability::production_init::build_capability_policy(&rules, tree.clone())
+                .unwrap();
+        let tools = Arc::new(crate::tools::registry::ToolHandlerRegistry::default());
+        let facade = ZahirFacade::new_with_specials_and_policy(
+            tools.as_ref().clone(),
+            tree.clone(),
+            Default::default(),
+            policy,
+        );
         let provider = Arc::new(WaitingProvider::default());
         let mut registry = SearchRegistry::new("office");
         registry.add_provider("office".into(), provider.clone());
         let (_dir, vault) = vault_with_token();
-        let handle = SearchHandle::new_projected(registry, vault, facade.clone()).unwrap();
+        let handle =
+            Arc::new(SearchHandle::new_projected(registry, vault, facade.clone()).unwrap());
         let reference = Reference {
             id: CapabilityId {
                 namespace: SEARCH_PROVIDER_NAMESPACE.into(),
@@ -392,6 +489,73 @@ mod tests {
             },
             visibility: scope.visibility.clone(),
         };
+        let tool = SearchTool::with_handle(handle.clone());
+        let handler: Arc<dyn crate::tools::handlers::ToolHandler> =
+            Arc::new(BuiltinHandler::new(SearchTool::NAME.into(), Arc::new(tool)));
+        let descriptor = ToolCapabilityDescriptor::from_definition(&handler.definition(), 0);
+        tools.register(descriptor, handler).unwrap();
+        let mut loop_tools = LoopToolRegistry::new();
+        loop_tools.bind_canonical_registry(tools.clone(), Arc::new(|_| true));
+        assert!(loop_tools.bind_canonical_facade(facade.clone()));
+        let entries = tools.entries_snapshot();
+        let search_entry = &entries[SearchTool::NAME];
+        loop_tools.register(Box::new(McpRegistryTool::from_registry_entry(
+            search_entry.handler.clone(),
+            &search_entry.descriptor,
+        )));
+        async fn call_tool(
+            service: &ScopedToolService,
+            call_id: String,
+            providers: Vec<&str>,
+        ) -> Result<ToolOutput, ToolError> {
+            crate::approval::with_call_identity(
+                Some(crate::approval::CallIdentity {
+                    turn_id: crate::session::events::TurnId::nil(),
+                    call_id,
+                }),
+                service.execute(
+                    SearchTool::NAME,
+                    serde_json::json!({
+                        "query": "boundary test", "providers": providers,
+                    }),
+                ),
+            )
+            .await
+        }
+
+        let loop_tools = Arc::new(loop_tools);
+        let allowed = std::collections::BTreeSet::from([SearchTool::NAME.to_owned()]);
+        let restricted_tools = ScopedToolService::new(loop_tools.clone(), allowed.clone())
+            .with_resource_visibility(VisibilityScope {
+                allowed_ids: Some(vec!["other".into()]),
+                ..Default::default()
+            });
+        for (index, providers) in [vec!["office"], Vec::new()].into_iter().enumerate() {
+            let error = call_tool(
+                &restricted_tools,
+                format!("search-scope-{index}"),
+                providers,
+            )
+            .await
+            .unwrap_err();
+            assert!(error.to_string().contains("outside the call scope"));
+        }
+        assert_eq!(provider.entered.load(Ordering::Relaxed), 0);
+        let scoped_tools = ScopedToolService::new(loop_tools, allowed);
+
+        let stale = facade.resolve(reference.clone()).unwrap();
+        let snapshot = handle.snapshot();
+        let routed = snapshot.get_provider("office").unwrap();
+        tree.bump(LifetimeScope::Runtime).unwrap();
+        let stale_result = SEARCH_LEASE
+            .scope(
+                stale,
+                routed.search("stale owner", &SearchOptions::default()),
+            )
+            .await;
+        assert!(stale_result.is_err());
+        assert_eq!(provider.entered.load(Ordering::Relaxed), 0);
+
         let lease = facade.resolve(reference.clone()).unwrap();
         assert_eq!(
             facade
@@ -404,6 +568,15 @@ mod tests {
         let (result, ()) =
             tokio::join!(handle.search_provider(&lease, "in flight", &opts), async {
                 provider.started.notified().await;
+                for (index, providers) in [vec!["office"], Vec::new()].into_iter().enumerate() {
+                    let result =
+                        call_tool(&scoped_tools, format!("search-policy-{index}"), providers).await;
+                    assert!(result
+                        .unwrap_err()
+                        .to_string()
+                        .contains("Search provider policy denied invocation"));
+                }
+                assert_eq!(provider.entered.load(Ordering::Relaxed), 1);
                 assert!(handle.apply_config(&Config {
                     search: Some(ddg_config(5)),
                     ..Config::default()
@@ -416,6 +589,7 @@ mod tests {
                     .is_err());
                 let retired = previous.get_provider("office").unwrap();
                 assert!(retired.search("stale route", &opts).await.is_err());
+                assert!(previous.publication.as_ref().unwrap().admit().is_err());
                 let current = facade.describe_owned_group(SEARCH_PROVIDER_NAMESPACE, &scope);
                 assert_eq!(
                     current
@@ -427,6 +601,7 @@ mod tests {
                 provider.finish.notify_one();
             });
         assert_eq!(result.unwrap().results[0].title, "in flight");
+        assert_eq!(provider.entered.load(Ordering::Relaxed), 1);
     }
 
     #[test]

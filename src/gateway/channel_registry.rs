@@ -604,8 +604,9 @@ impl ChannelRegistry {
         let publication_revision = self
             .try_advance_source_revision()
             .map_err(|error| ChannelError::Internal(error.to_string()))?;
-        channels.insert(
-            channel_id.clone(),
+        self.publish_channel_instance(
+            &mut channels,
+            &channel_id,
             Arc::new(ChannelRegistrationEntry {
                 instance_runtime: ChannelInstanceRuntime::new(channel.as_ref()),
                 channel: Arc::new(RwLock::new(channel)),
@@ -725,8 +726,9 @@ impl ChannelRegistry {
             warn!(channel = %channel_id, "legacy registration refused; source revision exhausted");
             return channel_id;
         };
-        channels.insert(
-            channel_id.clone(),
+        self.publish_channel_instance(
+            &mut channels,
+            &channel_id,
             Arc::new(ChannelRegistrationEntry {
                 instance_runtime: ChannelInstanceRuntime::new(channel.as_ref()),
                 channel: Arc::new(RwLock::new(channel)),
@@ -788,7 +790,7 @@ impl ChannelRegistry {
                 forwarder_task: Mutex::new(None),
             });
             before_publish(&id);
-            channels.insert(id.clone(), entry.clone());
+            self.publish_channel_instance(&mut channels, &id, entry.clone());
             desired.insert(id.clone(), DesiredChannelState::Stopped);
             self.notify_channel_instances();
             entry
@@ -857,7 +859,7 @@ impl ChannelRegistry {
         self.try_advance_source_revision().ok()?;
         let entry = channels.remove(channel_id).expect("channel checked above");
         desired.remove(channel_id);
-        self.notify_channel_instance_unregistered(channel_id);
+        self.notify_channel_instance_unregistered(channel_id, &entry);
         drop(desired);
         drop(channels);
 
@@ -2126,7 +2128,7 @@ impl ChannelRegistry {
         bound.descriptor_revision = descriptor_revision;
         bound.descriptor.revision = CapabilityRevision(descriptor_revision);
         bound.descriptor_fingerprint = canonical_descriptor_fingerprint(&bound.descriptor);
-        channels.insert(channel_id.clone(), entry.clone());
+        self.publish_channel_instance(&mut channels, &channel_id, entry.clone());
         self.allow_bound_ingress_publication_locked(&channel_id);
         let desired_state = if claim_ownership && matches!(initial, ChannelInitialState::Cold) {
             DesiredChannelState::Enabled

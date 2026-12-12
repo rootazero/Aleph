@@ -146,7 +146,7 @@ pub(crate) struct FacadeEntriesSnapshot {
     pub(crate) resources: Vec<CapabilityDescriptor>,
 }
 
-/// Live facts from the captured Tool provider, never from request parameters.
+/// Live readiness and concurrency facts of the captured provider.
 struct ToolPolicyFacts {
     provider: ProviderHandle,
     generation: u64,
@@ -1235,6 +1235,36 @@ impl ZahirFacade {
         result
     }
 
+    /// Prepare constraints from the captured provider lifecycle for a Resource call.
+    pub(crate) fn admit_provider_policy_for_call(
+        &self,
+        lease: &BackendLease,
+        provider: &ProviderHandle,
+        generation: u64,
+        call: &CapabilityCallContext,
+    ) -> Result<
+        crate::capability::policy_runtime::RunningCapabilityCall,
+        crate::capability::policy::PolicyDenial,
+    > {
+        let policy = &self.policy;
+        let facts = Arc::new(ToolPolicyFacts {
+            generation,
+            // Configuration replacement keeps the same provider quota and counts in-flight calls.
+            key: PolicyFactSourceKey::for_source(provider, &lease.descriptor.id, 0),
+            provider: provider.clone(),
+        });
+        let attachment = policy.prepare_attachment(lease, facts).map_err(|error| {
+            policy.observe_refusal(lease, call, &error);
+            error
+        })?;
+        policy.admit_runtime(
+            lease,
+            Some(&attachment),
+            call,
+            crate::capability::policy_runtime::ResourceUse::Allocate,
+        )
+    }
+
     /// The shared provider lifecycle gate for this facade's Tool surface.
     #[must_use]
     pub fn provider(&self) -> ProviderHandle {
@@ -1805,10 +1835,43 @@ impl ZahirFacade {
                 required_resources: Vec::new(),
             });
         }
-        let entry = self
-            .provider_adapter
-            .entry(&reference.id)
-            .ok_or(ResolveError::Unknown)?;
+        self.provider_adapter
+            .registry
+            .with_entry(&reference.id, |entry| {
+                self.resolve_provider_entry(reference, entry.ok_or(ResolveError::Unknown)?)
+            })
+    }
+
+    /// Resolve a global Resource under the caller's restrictions while retaining
+    /// its actual binding scope in the lease.
+    pub(crate) fn resolve_public_resource_for_call(
+        &self,
+        id: &CapabilityId,
+        visibility: &VisibilityScope,
+    ) -> Result<BackendLease, ResolveError> {
+        self.provider_adapter.registry.with_entry(id, |entry| {
+            let entry = entry.ok_or(ResolveError::Unknown)?;
+            if entry.resource_binding.is_none()
+                || entry.visibility != VisibilityScope::default()
+                || !visibility.permits("Resource", &id.name)
+            {
+                return Err(ResolveError::NotVisible);
+            }
+            self.resolve_provider_entry(
+                &Reference {
+                    id: id.clone(),
+                    visibility: entry.visibility.clone(),
+                },
+                entry,
+            )
+        })
+    }
+
+    fn resolve_provider_entry(
+        &self,
+        reference: &Reference,
+        entry: &crate::capability::provider_registry::ProviderEntry,
+    ) -> Result<BackendLease, ResolveError> {
         if self.adapter.registry.is_closed() && entry.resource_binding.is_some() {
             return Err(ResolveError::Unknown);
         }
@@ -1837,6 +1900,9 @@ impl ZahirFacade {
             .tree
             .owner_of(&reference.id, &reference.visibility)
             .ok_or(ResolveError::NotVisible)?;
+        if entry.owned_resource_expired() {
+            return Err(ResolveError::StaleProvider);
+        }
         let mut descriptor = entry.descriptor.clone();
         descriptor.visibility = reference.visibility.clone();
         Ok(BackendLease {
@@ -1919,6 +1985,9 @@ impl ZahirFacade {
             .provider
             .acquire_call(provider_generation)
             .map_err(|_| ResolveError::StaleProvider)?;
+        if entry.owned_resource_expired() {
+            return Err(ResolveError::StaleProvider);
+        }
         let mut descriptor = entry.descriptor;
         descriptor.visibility = lease.descriptor.visibility.clone();
         if descriptor != lease.descriptor {
@@ -2047,6 +2116,7 @@ impl ZahirFacade {
                 .as_ref()
                 .is_some_and(|binding| self.tree.registration_generation(binding).is_some())
             && ToolBackendAdapter::descriptor_in_scope(&entry.descriptor, scope)
+            && !entry.owned_resource_expired()
     }
 
     pub(crate) fn register_channel_service(
@@ -2597,6 +2667,9 @@ impl Zahir for ZahirFacade {
                     return None;
                 }
                 self.tree.registration_generation(binding)?;
+                if entry.owned_resource_expired() {
+                    return None;
+                }
             } else if reference.id == crate::sandbox::provider::capability_id() {
                 self.tree.generation(&reference.id, &reference.visibility)?;
             }
