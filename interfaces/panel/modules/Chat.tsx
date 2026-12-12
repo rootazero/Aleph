@@ -1185,8 +1185,8 @@ export function Chat(props: {
   // The catalogue is cached for the completion list, but every command re-reads
   // it so a mode Core adds later is offered and accepted.
   const loadModeCatalog = async (refresh = false): Promise<ModeCatalog | null> => {
-    const cached = modeCatalog();
-    if (cached && !refresh) return cached;
+    // The open-menu effect writes this signal. A refresh must not subscribe to its own result.
+    if (!refresh && modeCatalog()) return modeCatalog();
     const request = ++modeCatalogRequest;
     const revision = defaultModeRevision;
     const response = await readModeCatalog(sdk).catch(() => null);
@@ -1904,7 +1904,7 @@ export function Chat(props: {
   const pickTier = () => <ChatSessionOptions sdk={sdk} kind="exec_tier" value={draftTier()?.value ?? sessionTier()}
     open={tierPickerOpen} chinese={chinese()} select={(value) => selectSessionOption("exec_tier", value)} disabled={!canSend()} />;
   const attach = () => <PanelAction tone="quiet" icon class={composerToolbarIconClass()}
-    disabled={sending() || savingSessionOption() || waitingForAdmission() || attachments.picking() || !attachments.available()}
+    disabled={savingSessionOption() || waitingForAdmission() || attachments.picking() || !attachments.available()}
     accessibilityLabel={chinese() ? "添加附件" : "Attach files"} onPress={() => void attachments.choose()}>
     <WorkbenchIcon name="attach" color="muted-foreground" />
   </PanelAction>;
@@ -2287,11 +2287,11 @@ export function Chat(props: {
                   )}</If>
                   <Text class="flex-1 text-sm text-foreground">{draftAttachmentName(entry())}</Text>
                   <If when={trayAvailable() && (!("capture" in entry()) || !!draftAttachmentImage(entry()))}>
-                    <PanelAction disabled={sending() || pinningDraft()}
+                    <PanelAction disabled={pinningDraft()}
                       accessibilityLabel={`${chinese() ? "固定" : "Pin"} ${draftAttachmentName(entry())}`} onPress={() => void pinDraft(entry())}
                       label={chinese() ? "固定" : "Pin"} />
                   </If>
-                  <PanelAction tone="quiet" disabled={sending() || attachments.picking()} accessibilityLabel={`Remove ${draftAttachmentName(entry())}`}
+                  <PanelAction tone="quiet" disabled={attachments.picking()} accessibilityLabel={`Remove ${draftAttachmentName(entry())}`}
                     onPress={() => attachments.remove(entry().id)} label="Remove" />
                 </View>
               )}
@@ -2410,7 +2410,7 @@ export function Chat(props: {
         </Each>
         <If when={visibleWorkspace() === "tray"}>
           <WorkspaceTray sdk={sdk} chinese={chinese()} capacity={attachments.capacity}
-            attachmentTarget={() => sending() || attachments.picking() ? null : String(conversationEpoch)}
+            attachmentTarget={() => attachments.picking() ? null : String(conversationEpoch)}
             attach={attachments.addEncoded} attached={closeWorkspace} />
         </If>
         <If when={canvasMounted()}>

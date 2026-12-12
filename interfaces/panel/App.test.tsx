@@ -7357,7 +7357,7 @@ test("Leaving an inline project room fences a pending send acknowledgement", asy
     await app.press("All projects");
     await enterRoom();
     await app.type("label:Message", "New room draft");
-    await app.press("Send");
+    expect(app.enabled("Send")).toBe(false);
     expect(rpcParams(app, "chat.send")).toHaveLength(1);
   } finally {
     acknowledge({ run_id: "late-room", session_key: key, streaming: true });
@@ -12694,7 +12694,7 @@ test("Chat settles a held refusal in its session after remount and keeps newer t
     app.onPick(() => [{ name: "newer.txt", type: "text/plain", data: new Uint8Array([66]) }]);
     await app.press("label:Attach files");
     await app.waitFor("newer.txt");
-    await app.press("Send");
+    expect(app.enabled("Send")).toBe(false);
     expect(rpcParams(app, "chat.send")).toHaveLength(1);
     expect(app.value("label:Message")).toBe("replacement text");
     expect(app.shows("newer.txt")).toBe(true);
@@ -13864,7 +13864,9 @@ test("desktop Chat preserves session options and leaves memory policy to Core", 
     },
   });
   const app = await openChat(handlers, { clock: {}, reducedMotion: true });
+  const beforeOpen = rpcCalls(app, "config.get_tool_permissions");
   await app.press("Mode · Work");
+  expect(rpcCalls(app, "config.get_tool_permissions")).toBe(beforeOpen + 1);
   await app.press("label:Mode Code");
   await app.waitFor("Mode · Code");
   expect(app.shows("Memory · Off")).toBe(false);
