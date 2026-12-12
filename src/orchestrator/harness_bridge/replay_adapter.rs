@@ -275,7 +275,7 @@ impl ReplayInvoker for PermitInvoker {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::session::events::ToolOutput;
     use crate::tools::descriptor::{
@@ -820,6 +820,28 @@ mod tests {
             adapter.prepare(&session(), &req),
             ReplayPrepare::Refused
         ));
+    }
+
+    pub(crate) async fn replay_registered_tool(
+        registry: Arc<ToolHandlerRegistry>,
+        name: &str,
+        input: Value,
+    ) -> Result<Value, String> {
+        let identity = ToolDescriptorLookup::tool_call_identity(registry.as_ref(), name).unwrap();
+        let (store, req) = admit(request(name, identity, Some(input))).await;
+        let adapter = ReplayAdapter::fixture(registry);
+        let ReplayPrepare::Ready(permit) = adapter.prepare(&session(), &req) else {
+            panic!("registered Safe tool must prepare");
+        };
+        match invoke(permit, &store, &req).await {
+            Some(SessionEvent::ToolResult { output, .. }) => Ok(output.value),
+            Some(SessionEvent::ToolError {
+                error,
+                delivery_unavailable: false,
+                ..
+            }) => Err(error),
+            _ => panic!("replay must deliver an outcome"),
+        }
     }
 
     #[tokio::test]

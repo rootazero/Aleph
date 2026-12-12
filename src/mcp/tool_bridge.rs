@@ -827,6 +827,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stdio_alone_never_publishes_login() {
+        let registry = ToolHandlerRegistry::new();
+        let manager = ManagerFixture::new([server_config("local")]);
+        let mut scopes = CapabilityScopes::new();
+        let (mut resource, mut prompt, mut login) = (false, false, false);
+        reconcile_capability_tools(
+            &manager.handle,
+            &registry,
+            &mut scopes,
+            &mut resource,
+            &mut prompt,
+            &mut login,
+        )
+        .await;
+        assert!(!login);
+        assert!(!registry.snapshot().contains_key(LOGIN_TOOL));
+    }
+
+    #[tokio::test]
     async fn bridge_scope_shutdown_removes_server_and_capability_tools() {
         let registry = ToolHandlerRegistry::new();
         let manager = ManagerFixture::capable(&["remote"]);
