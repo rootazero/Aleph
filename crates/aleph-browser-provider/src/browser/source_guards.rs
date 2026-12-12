@@ -13,6 +13,19 @@ fn sources_under(subtree: &str) -> Vec<(String, String)> {
         .expect("the Provider source tree is readable")
 }
 
+fn provider_code() -> &'static [(String, String)] {
+    static CODE: std::sync::OnceLock<Vec<(String, String)>> = std::sync::OnceLock::new();
+    CODE.get_or_init(|| {
+        sources_under("src")
+            .into_iter()
+            .map(|(rel, text)| {
+                let code = scanned_code(&rel, &text);
+                (rel, code)
+            })
+            .collect()
+    })
+}
+
 fn production_source(rel: &str) -> String {
     let path = provider_root().join(rel);
     let text = std::fs::read_to_string(&path)
@@ -77,15 +90,14 @@ pub(crate) fn fill_forms_exemption_holds_because_this_backend_does_not_override_
 }
 
 pub(crate) fn engine_handle_is_built_in_exactly_one_production_place() {
-    let sources = sources_under("src");
+    let sources = provider_code();
     assert!(sources.len() >= 60, "the source walk scanned nothing");
-    check_engine_handle_sites(&sources);
+    check_engine_handle_sites(sources);
 }
 
 fn check_engine_handle_sites(sources: &[(String, String)]) {
     let mut sites: Vec<String> = Vec::new();
-    for (rel, text) in sources {
-        let code = scanned_code(rel, text);
+    for (rel, code) in sources {
         for _ in 0..code.matches("EngineHandle::new(").count() {
             sites.push(rel.clone());
         }
@@ -181,7 +193,7 @@ fn check_wire_fields(files: &[(String, String)]) {
 }
 
 pub(crate) fn page_state_has_at_most_one_builder_call_site_outside_the_module() {
-    let sources = sources_under("src");
+    let sources = provider_code();
     assert!(
         sources.len() >= 60,
         "the source walk found only {} files under src/ — the census \
@@ -202,12 +214,12 @@ pub(crate) fn page_state_has_at_most_one_builder_call_site_outside_the_module() 
          the tree, is what is broken"
     );
 
-    check_builder_sites(&sources);
+    check_builder_sites(sources);
 }
 
 fn check_builder_sites(sources: &[(String, String)]) {
     let mut outside: Vec<String> = Vec::new();
-    for (rel, text) in sources {
+    for (rel, code) in sources {
         if rel.starts_with("src/browser/page_state/") {
             continue;
         }
@@ -216,7 +228,6 @@ fn check_builder_sites(sources: &[(String, String)]) {
         // would hand this walk 100% of a test file as production.
         // `code_text` on top, so a mention inside a string literal or a
         // doc comment is not a call site.
-        let code = scanned_code(rel, text);
         for _ in 0..code.matches("PageState::build(").count() {
             outside.push(rel.clone());
         }
@@ -345,12 +356,11 @@ pub(crate) fn chromium_capture_reads_the_live_properties() {
 }
 
 pub(crate) fn only_the_page_state_fetchers_construct_a_raw_dom() {
-    let sources = sources_under("src");
+    let sources = provider_code();
     assert!(sources.len() >= 60, "the source walk scanned nothing");
 
-    let mut builders: Vec<String> = Vec::new();
-    for (rel, text) in sources {
-        let code = scanned_code(&rel, &text);
+    let mut builders = Vec::new();
+    for (rel, code) in sources {
         if code.contains("RawDom {") {
             builders.push(rel);
         }
@@ -674,7 +684,7 @@ pub(crate) mod engine_arm_census {
 #[test]
 #[should_panic(expected = "an engine handle is assembled somewhere other than")]
 fn a_missing_engine_handle_constructor_is_rejected() {
-    let mut sources = sources_under("src");
+    let mut sources = provider_code().to_vec();
     let (_, registry) = sources
         .iter_mut()
         .find(|(rel, _)| rel == "src/browser/engine/registry.rs")
@@ -688,7 +698,7 @@ fn a_missing_engine_handle_constructor_is_rejected() {
 #[test]
 #[should_panic(expected = "the Provider snapshot must construct a PageState")]
 fn a_snapshot_without_a_page_state_builder_is_rejected() {
-    let mut sources = sources_under("src");
+    let mut sources = provider_code().to_vec();
     let (_, snapshot) = sources
         .iter_mut()
         .find(|(rel, _)| rel == "src/browser/cdp_backend/snapshot.rs")
