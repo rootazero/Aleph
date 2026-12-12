@@ -30,18 +30,29 @@ const NAMESPACE: &str = "aleph/modes";
 const ROUTER: &str = "mode.route";
 const CORE: &str = "aleph.core.mode";
 
-pub(crate) static MODES: LazyLock<ModeHost> = LazyLock::new(ModeHost::new);
+// Embedders without a projection host still use the same typed capabilities.
+fn active() -> &'static ModeHost {
+    static STANDALONE: LazyLock<ModeHost> = LazyLock::new(ModeHost::new);
+    match super::projection_host::projection_host() {
+        Some(runtime) => runtime.modes(),
+        None => &STANDALONE,
+    }
+}
+
+pub(crate) async fn instruction(mode: SessionMode) -> Result<Option<String>, String> {
+    active().instruction(mode).await
+}
 
 pub fn installed_modes() -> Vec<SessionMode> {
-    MODES.installed_modes()
+    active().installed_modes()
 }
 
 pub fn require_mode(mode: SessionMode) -> Result<SessionMode, String> {
-    MODES.require_mode(mode)
+    active().require_mode(mode)
 }
 
 pub async fn route(context: &str, model: &dyn ModeModel) -> Result<SessionMode, RouteError> {
-    MODES.route(context, model).await
+    active().route(context, model).await
 }
 
 #[async_trait::async_trait]
@@ -82,7 +93,7 @@ fn id(name: &str) -> CapabilityId {
     }
 }
 
-pub(crate) struct ModeHost {
+pub struct ModeHost {
     facade: Arc<ZahirFacade>,
     // Serialize a registration swap with snapshot capture, never with inference.
     lifecycle: Mutex<()>,
@@ -91,23 +102,32 @@ pub(crate) struct ModeHost {
 impl ModeHost {
     fn new() -> Self {
         let tree = Arc::new(OwnershipTree::new());
-        for name in SessionMode::ALL
+        let host = Self::attached(ZahirFacade::new(ToolHandlerRegistry::new(), tree.clone()));
+        host.mount(&tree).expect("standalone built-in modes");
+        host
+    }
+
+    pub(crate) fn attached(facade: Arc<ZahirFacade>) -> Self {
+        Self {
+            facade,
+            lifecycle: Mutex::new(()),
+        }
+    }
+
+    pub(crate) fn mount(&self, tree: &OwnershipTree) -> Result<(), String> {
+        let names = SessionMode::ALL
             .into_iter()
             .map(SessionMode::id)
-            .chain([ROUTER])
-        {
-            tree.register(
+            .chain([ROUTER]);
+        tree.register_if_absent_batch(names.map(|name| {
+            (
                 id(name),
                 OwnerRef::Runtime,
                 LifetimeScope::Runtime,
                 visibility(),
             )
-            .expect("private mode ownership");
-        }
-        let host = Self {
-            facade: ZahirFacade::new(ToolHandlerRegistry::new(), tree),
-            lifecycle: Mutex::new(()),
-        };
+        }))
+        .map_err(|error| format!("mode ownership: {error:?}"))?;
         for preset in SessionMode::ALL {
             let purpose = match preset {
                 SessionMode::Chat => {
@@ -121,17 +141,28 @@ impl ModeHost {
                     "Visual proposals, prototypes, previews and element feedback."
                 }
             };
-            host.install_mode(preset, purpose).expect("built-in mode");
+            self.install_mode(preset, purpose)
+                .map_err(|e| e.to_string())?;
         }
-        host.install_router(Arc::new(ModelRouter))
-            .expect("built-in router");
-        host
+        self.install_router(Arc::new(ModelRouter))
+            .map_err(|e| e.to_string())
     }
 
-    pub(crate) fn install_mode(
+    pub fn install_mode(
         &self,
         preset: SessionMode,
         purpose: &str,
+    ) -> Result<(), CapabilityRegistryError> {
+        self.install_profile(preset, purpose, "")
+    }
+
+    /// Install an in-process profile. Only its public purpose goes to the router.
+    /// The stable preset keeps its existing tool and authorization boundaries.
+    pub fn install_profile(
+        &self,
+        preset: SessionMode,
+        purpose: &str,
+        instruction: &str,
     ) -> Result<(), CapabilityRegistryError> {
         self.install(
             preset.id(),
@@ -139,11 +170,12 @@ impl ModeHost {
             Arc::new(Mode {
                 preset,
                 purpose: purpose.into(),
+                instruction: instruction.into(),
             }),
         )
     }
 
-    pub(crate) fn install_router(
+    pub fn install_router(
         &self,
         router: Arc<dyn CapabilityHandler>,
     ) -> Result<(), CapabilityRegistryError> {
@@ -159,11 +191,11 @@ impl ModeHost {
         )
     }
 
-    pub(crate) fn remove_mode(&self, preset: SessionMode) -> Result<bool, CapabilityRegistryError> {
+    pub fn remove_mode(&self, preset: SessionMode) -> Result<bool, CapabilityRegistryError> {
         self.remove(preset.id())
     }
 
-    pub(crate) fn remove_router(&self) -> Result<bool, CapabilityRegistryError> {
+    pub fn remove_router(&self) -> Result<bool, CapabilityRegistryError> {
         self.remove(ROUTER)
     }
 
@@ -245,7 +277,7 @@ impl ModeHost {
             .collect()
     }
 
-    fn installed_modes(&self) -> Vec<SessionMode> {
+    pub fn installed_modes(&self) -> Vec<SessionMode> {
         let leases = self.snapshot();
         SessionMode::ALL
             .into_iter()
@@ -253,11 +285,43 @@ impl ModeHost {
             .collect()
     }
 
+    fn resolve_mode(&self, mode: SessionMode) -> Result<BackendLease, String> {
+        let _guard = self.lifecycle_guard();
+        let unavailable = || format!("Session mode '{}' is unavailable", mode.id());
+        let lease = self
+            .facade
+            .resolve(Reference {
+                id: id(mode.id()),
+                visibility: visibility(),
+            })
+            .map_err(|_| unavailable())?;
+        self.facade
+            .validate_lease(&lease)
+            .map_err(|_| unavailable())?;
+        Ok(lease)
+    }
+
     fn require_mode(&self, mode: SessionMode) -> Result<SessionMode, String> {
-        self.installed_modes()
-            .contains(&mode)
-            .then_some(mode)
-            .ok_or_else(|| format!("Session mode '{}' is unavailable", mode.id()))
+        self.resolve_mode(mode).map(|_| mode)
+    }
+
+    async fn instruction(&self, mode: SessionMode) -> Result<Option<String>, String> {
+        let lease = self.resolve_mode(mode)?;
+        let unavailable = || format!("Session mode '{}' is unavailable", mode.id());
+        let declaration = self
+            .invoke(&lease, json!({}))
+            .await
+            .map_err(|_| unavailable())?;
+        self.facade
+            .validate_lease(&lease)
+            .map_err(|_| unavailable())?;
+        if declaration["id"] != mode.id() {
+            return Err(unavailable());
+        }
+        Ok(declaration["instruction"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned))
     }
 
     async fn invoke(&self, lease: &BackendLease, input: Value) -> Result<Value, RouteError> {
@@ -288,7 +352,8 @@ impl ModeHost {
         let mut modes = Vec::new();
         for mode in SessionMode::ALL {
             if let Some(lease) = leases.get(mode.id()) {
-                modes.push(self.invoke(lease, json!({})).await?);
+                let declaration = self.invoke(lease, json!({})).await?;
+                modes.push(json!({"id": mode.id(), "purpose": declaration["purpose"]}));
             }
         }
         if modes.is_empty() {
@@ -323,6 +388,7 @@ impl ModeHost {
 struct Mode {
     preset: SessionMode,
     purpose: String,
+    instruction: String,
 }
 
 #[async_trait::async_trait]
@@ -333,7 +399,9 @@ impl CapabilityHandler for Mode {
         _: CapabilityHandlerCall,
         _: CancellationToken,
     ) -> Result<Value, CapabilityDispatchError> {
-        Ok(json!({"id": self.preset.id(), "purpose": self.purpose}))
+        Ok(
+            json!({"id": self.preset.id(), "purpose": self.purpose, "instruction": self.instruction}),
+        )
     }
 }
 

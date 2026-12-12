@@ -669,6 +669,7 @@ struct HostInner {
 /// The live, long-lived projection of the two authority sources.
 pub struct ProjectionHost {
     inner: Arc<HostInner>,
+    modes: super::mode::ModeHost,
 }
 
 impl ProjectionHost {
@@ -881,6 +882,7 @@ impl ProjectionHost {
         });
 
         let host = Arc::new(ProjectionHost {
+            modes: super::mode::ModeHost::attached(inner.facade.clone()),
             inner: Arc::clone(&inner),
         });
 
@@ -1103,6 +1105,7 @@ impl ProjectionHost {
         if self.inner.closed.load(Ordering::Acquire) || mounted.is_some() {
             return Err("Gateway resources already mounted or host closed".into());
         }
+        self.modes.mount(&self.inner.tree)?;
         let facade = &self.inner.facade;
         let network =
             facade.register_owned_resource(crate::gateway::network_access::registration())?;
@@ -1117,6 +1120,11 @@ impl ProjectionHost {
         };
         *mounted = Some([network, authorization]);
         Ok(())
+    }
+
+    /// Lifecycle controls for trusted, in-process mode providers.
+    pub fn modes(&self) -> &super::mode::ModeHost {
+        &self.modes
     }
 
     /// The single special-capability registry mounted with this host.
@@ -2280,6 +2288,29 @@ mod tests {
                 .cmp(&(right.id.namespace.as_str(), right.id.name.as_str()))
         });
         descriptors
+    }
+
+    #[tokio::test]
+    async fn gateway_modes_follow_the_mounted_registry_and_its_shutdown() {
+        use crate::config::types::policies::SessionMode::{Chat, Code, Design};
+        let host =
+            ProjectionHost::mount(ToolHandlerRegistry::new(), Arc::new(OwnershipTree::new()));
+        host.mount_gateway_resources().unwrap();
+        let design = crate::capability::descriptor::CapabilityId {
+            namespace: "aleph/modes".into(),
+            name: "design".into(),
+        };
+        assert!(host.specials().unregister(&design).unwrap());
+        assert!(!host.modes().installed_modes().contains(&Design));
+        host.modes()
+            .install_mode(Design, "Visual proposals")
+            .unwrap();
+        assert!(host.specials().capture(&design).is_some());
+        host.modes().remove_mode(Chat).unwrap();
+        assert!(host.modes().installed_modes().contains(&Code));
+        host.clone().close_and_await().await;
+        assert!(host.modes().installed_modes().is_empty());
+        assert!(host.modes().install_mode(Chat, "Conversation").is_err());
     }
 
     #[tokio::test]
