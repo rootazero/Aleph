@@ -50,13 +50,15 @@ def sha256(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
-def benchmark(server, output):
+def benchmark(server, output, *, web=False):
     metadata = dict(server_sha256=sha256(server), platform=platform.platform(),
+                    transport='web-v1' if web else 'desktop-ipc',
                     python=platform.python_version(), websockets=websockets.__version__,
                     fixture_sha256={path.name: sha256(path) for path in (
                         Path(__file__), Path(gateway.__file__), gateway.QA / 'nsh_s3_chat/fixture_provider.py',
                         gateway.QA / 'nsh_s2_shell/run.py', gateway.QA / 'nsh_s2_shell/desktop_ipc.py',
                         gateway.QA / 'nsh_desktop_ipc_windows.py', gateway.QA / 'gateway_network_access.py',
+                        gateway.QA / 'model_usage_gateway.py', gateway.QA / 'gateway_network_live.py',
                     )})
     output.mkdir(parents=True, exist_ok=True)
     runs = []
@@ -66,7 +68,7 @@ def benchmark(server, output):
         directory.mkdir()
         run = dict(index=index, warmup=index == 0, error=None, turns=[])
         try:
-            gateway.run(server, directory, baseline=False, interrupts=False, timed_turns=run['turns'])
+            gateway.run(server, directory, baseline=False, interrupts=False, timed_turns=run['turns'], web=web)
         except Exception as error:
             # Keep the failing location without copying RPC error payloads into evidence.
             run['error'] = type(error).__name__
@@ -84,9 +86,10 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('server', type=Path)
     parser.add_argument('output', type=Path, help='fresh evidence directory')
+    parser.add_argument('--web', action='store_true', help='Use a paired loopback Web v1 client')
     args = parser.parse_args()
     if not __debug__:
         parser.error('replay requires Python assertions')
-    result = benchmark(args.server.resolve(strict=True), args.output.resolve())
+    result = benchmark(args.server.resolve(strict=True), args.output.resolve(), web=args.web)
     print(json.dumps(result, indent=2))
     sys.exit(int(result['failed_runs'] != 0))
