@@ -1,11 +1,4 @@
-use std::{
-    collections::HashMap,
-    fs::File,
-    io,
-    path::{Path, PathBuf},
-    sync::Arc,
-    time::Duration,
-};
+use std::{collections::HashMap, fs::File, io, path::PathBuf, sync::Arc, time::Duration};
 
 use aleph_sandbox_provider_ipc::{
     queue::{outbound, Outbound},
@@ -212,6 +205,7 @@ where
                 id,
                 root,
                 identity,
+                repository,
                 object_id_hex_len,
                 timeout,
                 expires_at,
@@ -267,6 +261,7 @@ where
                         stdin,
                         root,
                         identity,
+                        repository,
                         workspace,
                         object_id_hex_len,
                         deadline,
@@ -531,53 +526,17 @@ fn check_protected_read_roots(
 
 #[cfg(not(target_os = "macos"))]
 fn check_protected_read_paths<'a>(
-    roots: impl Iterator<Item = &'a Path>,
+    roots: impl Iterator<Item = &'a std::path::Path>,
     config: &aleph_sandbox_provider_ipc::config::NativeSandboxConfig,
     platform: &'static str,
 ) -> Result<(), SandboxError> {
-    use crate::sandbox::protected_paths::{normalize_read_path, read_paths_overlap};
-
-    if config.protected_read_paths.is_empty() {
-        return Ok(());
-    }
-    let unsupported = || SandboxError::UnsupportedPolicy {
-        platform,
-        feature: "protected_read_paths".into(),
-        reason: "read grants overlap a protected location or could not be verified".into(),
-    };
-    if cfg!(target_os = "windows") && !config.windows.use_app_container {
-        return Err(SandboxError::UnsupportedPolicy {
+    aleph_sandbox_provider_ipc::protected_paths::check_protected_read_paths(roots, config).map_err(
+        |reason| SandboxError::UnsupportedPolicy {
             platform,
             feature: "protected_read_paths".into(),
-            reason: "protected reads require AppContainer".into(),
-        });
-    }
-    let protected = config
-        .protected_read_paths
-        .iter()
-        .map(|path| normalize_read_path(path).ok_or_else(&unsupported))
-        .collect::<Result<Vec<_>, _>>()?;
-    #[cfg(target_os = "linux")]
-    let roots = roots.chain(
-        aleph_sandbox_provider_ipc::platform::LINUX_PLATFORM_DEFAULT_READ_ROOTS
-            .iter()
-            .filter(|_| config.linux.include_platform_defaults)
-            .map(Path::new),
-    );
-    for root in roots {
-        let resolved = normalize_read_path(root).ok_or_else(&unsupported)?;
-        if config
-            .protected_read_paths
-            .iter()
-            .zip(&protected)
-            .any(|(path, canonical)| {
-                read_paths_overlap(root, path) || read_paths_overlap(&resolved, canonical)
-            })
-        {
-            return Err(unsupported());
-        }
-    }
-    Ok(())
+            reason: reason.into(),
+        },
+    )
 }
 
 fn validate(plan: &ExecutionPlan, driver: &dyn OsSandboxDriverTrait) -> Result<(), SandboxError> {

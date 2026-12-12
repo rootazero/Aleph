@@ -1008,7 +1008,7 @@ impl OsSandboxDriverTrait for SeatbeltDriver {
     fn spawn_git_object_type(
         &self,
         root: &Path,
-        workspace: &std::fs::File,
+        repository: &std::fs::File,
         stdin: std::fs::File,
         lifecycle: &crate::sandbox::shell_lifecycle::ShellLifecycle,
     ) -> Result<crate::sandbox::managed::ManagedChild, SandboxError> {
@@ -1033,10 +1033,6 @@ impl OsSandboxDriverTrait for SeatbeltDriver {
                 &format!("(allow process-exec (literal \"{executable}\"))"),
                 1,
             );
-        let repository =
-            git::open_git_directory(workspace).map_err(|err| SandboxError::CapabilityDenied {
-                reason: format!("fixed Git directory refused: {err}"),
-            })?;
         let profile = format!("{profile}\n(allow file-read* (literal \"{executable}\"))\n(deny file-write* (subpath \"{root_literal}\"))\n(deny file-read* (regex #\"/objects/info/alternates$\"))");
 
         let mut cmd = Command::new(SANDBOX_EXEC_PATH);

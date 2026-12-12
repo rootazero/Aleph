@@ -1,7 +1,9 @@
 use std::{fs::File, io, path::PathBuf, time::Duration};
 
 use aleph_sandbox_provider_ipc::{
-    config::NativeSandboxConfig, git_workspace::WorkspaceIdentity, OutputStream, StreamChunk,
+    config::NativeSandboxConfig,
+    git_workspace::{open_git_directory, WorkspaceIdentity},
+    OutputStream, StreamChunk,
 };
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
@@ -21,6 +23,7 @@ const MAX_GIT_RECORD: usize = 64 + b" missing\r\n".len();
 pub(super) struct Run {
     pub root: PathBuf,
     pub identity: WorkspaceIdentity,
+    pub repository: WorkspaceIdentity,
     pub workspace: io::Result<File>,
     pub stdin: io::Result<File>,
     pub object_id_hex_len: u8,
@@ -48,11 +51,16 @@ pub(super) async fn execute(
         if !matches!(run.object_id_hex_len, 40 | 64) || !run.root.is_absolute() {
             return Err(workspace_error("invalid Git workspace or object ID format"));
         }
-        // Hold the identity through reaping. Launchers use this file directly
-        // or lock the path it denotes before allowing the service to run.
         run.identity
             .verify(&workspace, &run.root)
             .map_err(workspace_error)?;
+        let repository_error = |err| SandboxError::CapabilityDenied {
+            reason: format!("fixed Git directory refused: {err}"),
+        };
+        let repository = open_git_directory(&workspace).map_err(repository_error)?;
+        run.repository
+            .verify(&repository, &run.root.join(".git"))
+            .map_err(repository_error)?;
         #[cfg(not(target_os = "macos"))]
         super::check_protected_read_paths(
             std::iter::once(run.root.as_path()),
@@ -62,7 +70,7 @@ pub(super) async fn execute(
         #[cfg(target_os = "macos")]
         let _ = config;
         let stdin = run.stdin.map_err(workspace_error)?;
-        let child = driver.spawn_git_object_type(&run.root, &workspace, stdin, control)?;
+        let child = driver.spawn_git_object_type(&run.root, &repository, stdin, control)?;
         supervise(
             child,
             output,

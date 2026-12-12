@@ -27,8 +27,8 @@ pub mod workspace_fd;
 pub use framing::{packet, read_frame, write_frame, MAX_PAYLOAD_BYTES};
 
 pub const PROVIDER_ID: &str = "aleph-sandbox-provider";
-// v4 sends Git's reader from Core. v3 providers sent the writer in the opposite direction.
-pub const PROTOCOL_VERSION: u16 = 4;
+// v5 binds fixed Git requests to the approved repository directory identity.
+pub const PROTOCOL_VERSION: u16 = 5;
 pub const OBSERVATIONS_ENV: &str = "ALEPH_SANDBOX_OBSERVATIONS";
 pub const MAX_STREAM_BYTES: usize = 64 * 1024;
 pub const QUEUE_FRAMES: usize = 16;
@@ -175,6 +175,7 @@ pub enum SandboxRequest {
         id: ExecutionId,
         root: PathBuf,
         identity: git_workspace::WorkspaceIdentity,
+        repository: git_workspace::WorkspaceIdentity,
         object_id_hex_len: u8,
         timeout: Duration,
         expires_at: SystemTime,
