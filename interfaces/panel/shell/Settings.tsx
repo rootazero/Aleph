@@ -42,7 +42,7 @@ import type { FilterFocusRegistration } from "./ListFilter";
 
 export type SettingsNavigationGuard = (action: () => void, stay?: () => void) => void;
 
-const CAPABILITY_SECTIONS: readonly SettingsSection[] = ["browser", "execution", "memory", "commands", "capability-groups", "mcp", "acp", "channels", "plugins"];
+const CAPABILITY_SECTIONS: readonly SettingsSection[] = ["browser", "execution", "memory", "commands", "capability-groups", "mcp", "acp", "channels", "plugins", "network"];
 
 export function Settings(props: {
   section: () => SettingsSection;
@@ -160,8 +160,11 @@ export function Settings(props: {
         <If when={shows("network")}>
           {() => <GatewayServiceConnection connection={props.gatewayConnection} onReconnect={props.onReconnect} chinese={props.chinese} />}
         </If>
+        <If when={capabilities && shows("network")}>
+          {() => capabilities && <CapabilityActivation model={capabilities} kinds={["resource"]} filter={(item) => item.id === "gateway:network"} chinese={props.chinese} />}
+        </If>
         <If when={sdk && shows("network")}>
-          {() => sdk && <GatewayNetwork sdk={sdk} chinese={props.chinese} />}
+          {() => sdk && <GatewayNetwork sdk={sdk} chinese={props.chinese} networkAvailable={() => capabilities?.items().find((item) => item.id === "gateway:network")?.effective_enabled !== false} />}
         </If>
         <If when={sdk && shows("workspaces")}>
           {() => sdk && <GatewayWorkspaces sdk={sdk} editor={props.workspaceEditor} chinese={props.chinese} density={() => props.prefs().density} />}

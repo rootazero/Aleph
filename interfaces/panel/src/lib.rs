@@ -1242,9 +1242,6 @@ impl NebulaModel {
                 let insight = !surprising.is_empty()
                     && surprising.contains(&pair(&ids[edge.from as usize], &ids[edge.to as usize]));
                 let mut value = json!({ "from": edge.from, "to": edge.to, "kind": edge.row.kind });
-                if let Some(confidence) = edge.row.confidence {
-                    value["confidence"] = json!(confidence);
-                }
                 if insight {
                     value["surprising"] = json!(true);
                 }
@@ -1356,7 +1353,7 @@ mod tests {
             scene["edges"],
             json!([
                 {"from": 0, "to": 1, "kind": "refers", "surprising": true},
-                {"from": 1, "to": 0, "kind": "related_similarity", "confidence": 0.75, "surprising": true}
+                {"from": 1, "to": 0, "kind": "related_similarity", "surprising": true}
             ])
         );
     }

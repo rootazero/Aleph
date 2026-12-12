@@ -123,6 +123,7 @@ def observe(server, binary, env, endpoint, port, start, rpc_samples, log_path, *
         if occupied and not ipc_only and 'Address already in use' in log_path.read_text():
             return {'outcome': 'port_conflict', 'exit_code': server.returncode}
         raise RuntimeError(f'Core exited early with {server.returncode}: {log_path}')
+    socket_ms = (time.perf_counter_ns() - start) / 1e6
     with desktop_rpc(endpoint, name='standalone-ipc-qa') as rpc:
         hello_ms = (time.perf_counter_ns() - start) / 1e6
         values = []
@@ -178,7 +179,7 @@ def observe(server, binary, env, endpoint, port, start, rpc_samples, log_path, *
             pass
         else:
             raise AssertionError(f'IPC listener still accepts after stop: {endpoint}')
-    return {'outcome': 'ready', 'hello_ms': hello_ms, 'health_ms': values,
+    return {'outcome': 'ready', 'ipc_socket_ms': socket_ms, 'hello_ms': hello_ms, 'health_ms': values,
             'tcp_listener_count': len(listeners)}
 
 
@@ -266,8 +267,10 @@ def summarize(rows):
         ready = [row for row in selected if row['outcome'] == 'ready']
         report[f'{key[0]}:{"occupied" if key[1] else "free"}'] = {
             'ready': len(ready), 'attempts': len(selected),
+            'ipc_socket_ms': distribution([row['ipc_socket_ms'] for row in ready]),
             'first_hello_ms': distribution([row['hello_ms'] for row in ready]),
             'health_ms': distribution([ms for row in ready for ms in row['health_ms']]),
+            'tcp_listener_counts': sorted({row['tcp_listener_count'] for row in ready}),
         }
     return report
 
@@ -279,6 +282,8 @@ def main():
     parser.add_argument('--evidence', type=Path, required=True)
     parser.add_argument('--samples', type=int, default=20)
     parser.add_argument('--rpc-samples', type=int, default=25)
+    parser.add_argument('--matched-modes', action='store_true',
+                        help='Compare both binaries with identical dual and IPC-only launch options.')
     args = parser.parse_args()
     if args.samples < 1 or args.rpc_samples < 1:
         parser.error('sample counts must be positive')
@@ -292,18 +297,21 @@ def main():
 
     rows = []
     with (args.evidence / 'samples.jsonl').open('w') as raw:
-        for occupied in (False, True):
-            for index in range(args.samples):
-                variants = tuple(binaries)
-                if index % 2:
-                    variants = variants[::-1]
-                for variant in variants:
-                    row = run_sample(binaries[variant], ipc_only=variant == 'candidate',
-                                     occupied=occupied, rpc_samples=args.rpc_samples,
-                                     evidence=args.evidence, name=f'{variant}-{occupied}-{index}')
-                    row.update(variant=variant, occupied=occupied, index=index)
-                    rows.append(row)
-                    print(json.dumps(row), file=raw, flush=True)
+        for mode in ((False, True) if args.matched_modes else (None,)):
+            for occupied in (False, True):
+                for index in range(args.samples):
+                    variants = tuple(binaries)
+                    if index % 2:
+                        variants = variants[::-1]
+                    for variant in variants:
+                        ipc_only = variant == 'candidate' if mode is None else mode
+                        label = variant if mode is None else f'{variant}-{"ipc" if mode else "dual"}'
+                        row = run_sample(binaries[variant], ipc_only=ipc_only,
+                                         occupied=occupied, rpc_samples=args.rpc_samples,
+                                         evidence=args.evidence, name=f'{label}-{occupied}-{index}')
+                        row.update(variant=label, occupied=occupied, index=index)
+                        rows.append(row)
+                        print(json.dumps(row), file=raw, flush=True)
     dual = run_sample(binaries['candidate'], ipc_only=False, occupied=False,
                       rpc_samples=args.rpc_samples, evidence=args.evidence, name='candidate-dual')
     blocked_dual = run_sample(binaries['candidate'], ipc_only=False, occupied=True,
