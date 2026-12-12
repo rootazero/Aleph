@@ -29,7 +29,11 @@ pub(crate) async fn in_fresh_test_process() -> bool {
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        output.status.success() && stdout.contains("test result: ok. 1 passed; 0 failed;"),
+        output.status.success()
+            && stdout
+                .lines()
+                .any(|row| row == format!("test {test} ... ok"))
+            && stdout.contains("test result: ok. 1 passed; 0 failed; 0 ignored;"),
         "isolated test {test} did not pass exactly once: {}\n{stdout}\n{stderr}",
         output.status
     );
