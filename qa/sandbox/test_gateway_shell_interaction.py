@@ -27,6 +27,16 @@ def prompt(process_id, prompt_id, object_type=None):
 
 
 class GatewayGitFixtureTests(unittest.IsolatedAsyncioTestCase):
+    async def test_timeout_stage_never_discloses_rpc_details(self):
+        from asyncio import get_running_loop
+        response = get_running_loop().create_future()
+        response.set_result(result())
+        model = SimpleNamespace(arm=lambda _: ("qa", response))
+        for stage, replies in [("send", []), ("history", [{"run_id": "r", "session_key": "s"}])]:
+            rpc = SimpleNamespace(result=AsyncMock(side_effect=[*replies, TimeoutError("CANARY")]))
+            with self.assertRaisesRegex(GatewayProbeError, f"^turn_{stage}_timeout$"):
+                await probe.turn(rpc, model)
+
     async def test_only_public_refusal_categories_are_reported(self):
         with self.assertRaisesRegex(GatewayProbeError, "^close_tool_error_stale$"):
             tool_value(refusal("Protected Shell action refused (Stale)"), "close")
