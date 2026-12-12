@@ -153,7 +153,7 @@ static ENCODED_COMMAND_RE: Lazy<Regex> = Lazy::new(|| {
 /// by `append_views`, newline-joined.
 #[must_use]
 pub fn normalize_for_matching(text: &str) -> Cow<'_, str> {
-    normalize(text, false).0
+    normalize(text, View::Pattern).0
 }
 
 /// Refuse truncated views and undecodable payloads before effectful dispatch.
@@ -161,7 +161,7 @@ pub(super) fn admission_view(text: &str) -> Option<Cow<'_, str>> {
     if text.len() > super::MAX_COMMAND_TEXT_BYTES {
         return None;
     }
-    let (view, complete) = normalize(text, false);
+    let (view, complete) = normalize(text, View::Pattern);
     complete.then_some(view)
 }
 
@@ -172,17 +172,30 @@ pub(crate) fn normalize_complete(text: &str) -> Option<Cow<'_, str>> {
     if text.len() > MAX_VIEW_BYTES {
         return None;
     }
-    let (view, complete) = normalize(text, true);
+    let (view, complete) = normalize(text, View::FixedData);
     complete.then_some(view)
 }
 
-fn normalize(text: &str, require_complete: bool) -> (Cow<'_, str>, bool) {
+#[derive(Clone, Copy, PartialEq)]
+enum View {
+    Pattern,
+    FixedData,
+    Words,
+}
+
+/// Preserve quoted word boundaries while expanding the same nested payloads.
+pub(super) fn credential_words(text: &str) -> Option<Cow<'_, str>> {
+    let (view, complete) = normalize(text, View::Words);
+    complete.then_some(view)
+}
+
+fn normalize(text: &str, view: View) -> (Cow<'_, str>, bool) {
     if is_plain(text) {
         return (Cow::Borrowed(text), true);
     }
     let mut out = String::with_capacity(text.len() * 2);
     let mut budget = MAX_DECODED_PAYLOADS;
-    let complete = append_views(text, 0, &mut budget, &mut out, require_complete);
+    let complete = append_views(text, 0, &mut budget, &mut out, view);
     (Cow::Owned(out), complete)
 }
 
@@ -232,13 +245,7 @@ fn is_plain(text: &str) -> bool {
 /// A rule matches if *any* view matches, so no single reading can hide a
 /// command from the others. `depth` and `budget` bound the `-EncodedCommand`
 /// recursion; [`MAX_VIEW_BYTES`] bounds the buffer.
-fn append_views(
-    raw: &str,
-    depth: usize,
-    budget: &mut usize,
-    out: &mut String,
-    require_complete: bool,
-) -> bool {
+fn append_views(raw: &str, depth: usize, budget: &mut usize, out: &mut String, view: View) -> bool {
     if out.len() >= MAX_VIEW_BYTES {
         return false;
     }
@@ -265,12 +272,16 @@ fn append_views(
         None
     };
 
-    let mut complete = push_view(out, &posix);
-    if let Some(n) = &native {
-        complete &= push_view(out, n);
+    let mut complete = true;
+    for escaped in std::iter::once(&posix).chain(&native) {
+        complete &= if view == View::Words && escaped.contains("IFS") {
+            push_view(out, &IFS_REFERENCE_RE.replace_all(escaped, " "))
+        } else {
+            push_view(out, escaped)
+        };
     }
 
-    if needs_word_view(&canonical) {
+    if view != View::Words && needs_word_view(&canonical) {
         let word = shell_word_fold(&posix);
         let word_differs = word != posix;
         if word_differs {
@@ -289,7 +300,7 @@ fn append_views(
     if !may_carry_encoded_payload(&posix) {
         return complete;
     }
-    if require_complete {
+    if view == View::FixedData {
         return complete && !ENCODED_COMMAND_RE.is_match(&posix);
     }
     if depth >= MAX_DECODE_ROUNDS || *budget == 0 {
@@ -307,7 +318,7 @@ fn append_views(
             continue;
         };
         *budget -= 1;
-        complete &= append_views(&decoded, depth + 1, budget, out, false);
+        complete &= append_views(&decoded, depth + 1, budget, out, view);
     }
     complete
 }

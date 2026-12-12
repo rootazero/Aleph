@@ -20,7 +20,17 @@ pub(crate) const PATTERN: &str = concat!(
 );
 
 pub(crate) fn protect(text: &str) -> bool {
-    super::normalize::admission_view(text).is_none_or(|view| matches(&view))
+    super::normalize::admission_view(text).is_none_or(|view| {
+        if !RULE.is_match(&view) {
+            return false;
+        }
+        if matches!(view, std::borrow::Cow::Borrowed(_)) {
+            return matches(&view);
+        }
+        private_command(&view)
+            || super::normalize::credential_words(text)
+                .is_none_or(|words| script_transport(&words, 0))
+    })
 }
 
 fn sudo_input(args: &[String]) -> bool {
@@ -78,11 +88,15 @@ fn argument_transport(segment: &str, depth: usize) -> bool {
     });
     for (index, word) in words.iter().enumerate() {
         let name = word.rsplit(['/', '\\', '(']).next().unwrap_or(word);
-        if name.eq_ignore_ascii_case("sudo") && sudo_input(&words[index + 1..]) {
+        if (!literal_output || word.contains("$(") || word.contains('`'))
+            && name.eq_ignore_ascii_case("sudo")
+            && sudo_input(&words[index + 1..])
+        {
             return true;
         }
         // A quoted script or command substitution can contain another argument list.
-        if word.contains(char::is_whitespace) && RULE.is_match(word) {
+        if word.contains(char::is_whitespace) && (RULE.is_match(word) || word.contains(['\'', '"']))
+        {
             if word.contains("$(") || word.contains('`') {
                 return true;
             }
@@ -125,7 +139,10 @@ static RULE: LazyLock<regex::Regex> =
     LazyLock::new(|| regex::Regex::new(PATTERN).expect("credential transport pattern"));
 
 fn script_transport(script: &str, depth: usize) -> bool {
-    segments(script).any(|segment| RULE.is_match(segment) && argument_transport(segment, depth))
+    segments(script).any(|segment| {
+        (segment.contains(['\'', '"']) || RULE.is_match(segment))
+            && argument_transport(segment, depth)
+    })
 }
 
 pub(super) fn matches_command(program: &str, args: &[String], has_stdin: bool, view: &str) -> bool {
@@ -145,10 +162,14 @@ pub(super) fn matches_command(program: &str, args: &[String], has_stdin: bool, v
     matches(view)
 }
 
-pub(super) fn matches(view: &str) -> bool {
+fn private_command(view: &str) -> bool {
     static PRIVATE: LazyLock<regex::Regex> =
         LazyLock::new(|| regex::Regex::new(private_commands!()).expect("private commands"));
-    RULE.is_match(view) && (PRIVATE.is_match(view) || script_transport(view, 0))
+    PRIVATE.is_match(view)
+}
+
+pub(super) fn matches(view: &str) -> bool {
+    private_command(view) || script_transport(view, 0)
 }
 
 #[cfg(test)]
@@ -174,13 +195,15 @@ mod tests {
 
     #[test]
     fn prompt_arguments_consume_one_word_even_when_they_look_like_flags() {
-        for option in ["-p", "--prompt", "-kp"] {
-            for value in ["''", r#""""#, "--", "'-S'", "'--stdin'", "'A | B'", "'a b'"] {
-                let prefix = format!("sudo {option} {value}");
-                assert!(!protect(&format!("{prefix} id")), "{prefix}");
-                for flag in ["-S", "-A", "--stdin", "--askpass"] {
-                    let command = format!("{prefix} {flag} id");
-                    assert!(protect(&command), "{command}");
+        for program in ["sudo", "'sudo'", "s'ud'o", "s\"ud\"o", "/usr/bin/sudo"] {
+            for option in ["-p", "--prompt", "-kp"] {
+                for value in ["''", r#""""#, "--", "'-S'", "'--stdin'", "'A | B'", "'a b'"] {
+                    let prefix = format!("{program} {option} {value}");
+                    assert!(!protect(&format!("{prefix} id")), "{prefix}");
+                    for flag in ["-S", "-A", "--stdin", "--askpass"] {
+                        let command = format!("{prefix} {flag} id");
+                        assert!(protect(&command), "{command}");
+                    }
                 }
             }
         }
@@ -194,6 +217,11 @@ mod tests {
             "sudo -p 'A\nB' --stdin true",
             "sudo --prompt '' --stdin id",
             "sudo --prompt '--' --stdin id",
+            "s'ud'o --prompt '' --stdin id",
+            "s'ud'o --prompt 'A B' --stdin id",
+            "s'ud'o --prompt='help -S label' --stdin id",
+            "s'ud'o${IFS}-S id",
+            "printf '%s' $(sudo -S id)",
             "sudo -p -- -S id",
             r#"sudo -p "" -S id"#,
             "sudo --prompt='two words' --stdin true",
@@ -224,7 +252,7 @@ mod tests {
             "security find-generic-password -a test -w",
             "ConvertTo-SecureString a -AsPlainText",
         ] {
-            assert!(matches(command), "{command}");
+            assert!(protect(command), "{command}");
         }
         for command in [
             "printf '%s' 'Usage:\n--password=PLACEHOLDER'",
@@ -235,11 +263,14 @@ mod tests {
             "sudo -s",
             "sudo -u user git log -S word",
             "sudo --prompt '-S' id",
+            "sudo --prompt='help -S label' -l",
+            "s'ud'o --prompt 'help -S label' -l",
+            "printf '%s' sudo -S",
             "sudo apt-get -s install jq",
             "gh auth status --hostname github.com",
             "git --password-store=system",
         ] {
-            assert!(!matches(command), "{command}");
+            assert!(!protect(command), "{command}");
         }
     }
 }

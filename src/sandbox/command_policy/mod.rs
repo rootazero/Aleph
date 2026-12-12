@@ -268,7 +268,7 @@ impl CommandPolicy {
         // The original command is unchanged; this only affects what the regexes
         // see. Borrowed (no allocation) when clean.
         let normalized = normalize::normalize_for_matching(windowed);
-        self.evaluate_normalized(&normalized, || credential::matches(&normalized))
+        self.evaluate_normalized(&normalized, || credential::protect(windowed))
     }
 
     fn evaluate_normalized(
@@ -1748,6 +1748,7 @@ mod tests {
             "sudo -u root -kS -- id",
             "sudo --prompt '' --stdin id",
             "sudo --prompt '--' --stdin id",
+            "s'ud'o --prompt '' --stdin id",
             "sudo -p -- -S id",
             r#"sudo -p "" -S id"#,
             "printf ok; tool --password=CANARY",
@@ -1780,6 +1781,8 @@ mod tests {
             "git status -S",
             "sudo git log -S word",
             "sudo --prompt '-S' id",
+            "printf '%s' sudo -S",
+            "sudo --prompt='help -S label' -l",
         ] {
             let cmd = shell_cmd(script);
             assert!(
