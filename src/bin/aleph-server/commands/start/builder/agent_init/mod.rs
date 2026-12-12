@@ -134,7 +134,7 @@ pub(in crate::commands::start) async fn register_agent_handlers(
     workspace_manager: Option<Arc<alephcore::gateway::AgentEnvStore>>,
     agent_manager: Arc<alephcore::AgentManager>,
     acp_manager: Option<Arc<alephcore::acp::manager::AcpAdapterManager>>,
-    acp_facade: std::sync::Weak<alephcore::capability::zahir_facade::ZahirFacade>,
+    capability_facade: std::sync::Weak<alephcore::capability::zahir_facade::ZahirFacade>,
     // A2A outbound tool handle — filled by A2A subsystem init *after* the
     // builtin tool registry is built (see commands/start/mod.rs). `None` when
     // A2A is disabled, in which case the a2a_* tools are not registered.
@@ -379,48 +379,19 @@ pub(in crate::commands::start) async fn register_agent_handlers(
     let dispatch_signal = std::sync::Arc::new(tokio::sync::Notify::new());
 
     if let Some(provider_registry) = provider_registry {
-        // Extract Tavily API key from search config (legacy fallback for the
-        // case where SearchRegistry can't be built — keeps the old behaviour).
-        let tavily_api_key = app_config
-            .search
-            .as_ref()
-            .filter(|s| s.enabled)
-            .and_then(|s| s.backends.get(&s.default_provider))
-            .filter(|b| b.provider_type == "tavily")
-            .and_then(|b| b.api_key.clone());
-
-        // Build a SearchRegistry from `[search]` config so non-Tavily backends
-        // (SearXNG, Brave, etc.) actually reach the `search` builtin tool.
-        // Without this, the user can configure `[search.backends.searxng]` all
-        // they want but `SearchTool` has no usable configured registry.
-        //
-        // The operator's `[ssrf] allow_private_network` switch is threaded
-        // into provider construction: it is what admits a self-hosted SearXNG
-        // on the LAN (loopback / RFC1918 base_url). Cloud metadata endpoints
-        // stay refused under every policy — the switch is not a waiver for
-        // those, only for internal services.
-        let search_registry = alephcore::search::SearchRegistry::from_config(
-            app_config.search.as_ref(),
-            app_config.ssrf.allow_private_network,
-        )
-        .map(Arc::new);
-
-        // `[search]` is a declared-live config section: publish the registry
-        // behind a process-global `SearchHandle` so a Panel `search_config.update`
-        // (or a `config.patch` of `search.*`) hot-applies via
-        // `config::live_apply` instead of waiting for a restart. The seed is
-        // exactly the registry the tool face would have resolved without a
-        // handle (configured, else bare Tavily key, else empty), so installing
-        // the handle changes nothing until the first write lands. The vault
-        // `Arc` travels with it because a patched `Config` provably carries no
-        // API keys (`SearchBackendConfig::api_key` is `skip_serializing`) and
-        // the live rebuild must re-resolve them — see `search::handle`'s doc.
-        let search_handle = Arc::new(alephcore::search::SearchHandle::new(
-            search_registry.unwrap_or_else(|| {
-                alephcore::search::SearchRegistry::for_tool(None, tavily_api_key.as_deref())
-            }),
-            shared_token_mgr.clone(),
-        ));
+        let search_facade = capability_facade.upgrade().ok_or_else(|| {
+            alephcore::AlephError::other(
+                "capability projection is unavailable during agent initialization",
+            )
+        })?;
+        let search_handle = Arc::new(
+            alephcore::search::SearchHandle::from_config(
+                app_config,
+                shared_token_mgr.clone(),
+                search_facade,
+            )
+            .map_err(|error| alephcore::AlephError::provider(error.to_string()))?,
+        );
         let _ = alephcore::search::install_global_search_handle(search_handle.clone());
 
         // Create agent registry before tool config so agent management tools can use it
@@ -522,7 +493,7 @@ pub(in crate::commands::start) async fn register_agent_handlers(
             computer_use_provider: true,
             memory_runtime: Some(memory_runtime.clone()),
             raw_memory_store: Some(raw_store.clone()),
-            tavily_api_key,
+            tavily_api_key: None,
             search_handle: Some(search_handle.clone()),
             agent_registry: Some(agent_registry.clone()),
             workspace_manager: workspace_manager.clone(),
@@ -530,7 +501,7 @@ pub(in crate::commands::start) async fn register_agent_handlers(
             agent_manager: Some(agent_manager.clone()),
             extension_manager: extension_manager.clone(),
             acp_manager: acp_manager.clone(),
-            acp_facade: Some(acp_facade.clone()),
+            acp_facade: Some(capability_facade.clone()),
             a2a_tool_handle: a2a_tool_handle.clone(),
             cron_service: cron_service.clone(),
             heartbeat_service: heartbeat_service.clone(),
@@ -1679,7 +1650,7 @@ pub(in crate::commands::start) async fn register_agent_handlers(
             daemon,
             tool_catalog.clone(),
             canonical_tools,
-            acp_facade.upgrade(),
+            capability_facade.upgrade(),
             capability_policy,
             event_bus.clone(),
             agent_reg.clone(),

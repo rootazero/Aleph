@@ -93,6 +93,18 @@ pub struct VisibilityScope {
     pub approval: Option<String>,
 }
 
+impl VisibilityScope {
+    pub(crate) fn permits(&self, kind: &str, name: &str) -> bool {
+        self.allowed_kinds
+            .as_ref()
+            .is_none_or(|kinds| kinds.iter().any(|value| value == kind))
+            && self
+                .allowed_ids
+                .as_ref()
+                .is_none_or(|ids| ids.iter().any(|value| value == name))
+    }
+}
+
 /// Opaque fence token, issued by the owner layer.
 ///
 /// The field is deliberately private and `Copy`: a fence is an unforgeable

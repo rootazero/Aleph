@@ -1898,6 +1898,13 @@ impl ScopedToolService {
                     cancel: settlement_cancel.clone(),
                     deadline,
                 });
+            let search_call = (entry.descriptor.name == crate::builtin_tools::SearchTool::NAME)
+                .then(|| {
+                    (
+                        self.capability_call_context(&call_id),
+                        self.resource_visibility.clone(),
+                    )
+                });
             // The canonical owner carries the admitted invocation's turn and
             // its optional desktop or A2A authority through settlement. Pin the
             // owner before adding the carried task-local scopes to keep the
@@ -1951,6 +1958,12 @@ impl ScopedToolService {
                                 ),
                             )),
                         );
+                        let invocation = async move {
+                            match search_call {
+                                Some((call, visibility)) => crate::search::SEARCH_CALL.scope(call, crate::search::SEARCH_VISIBILITY.scope(visibility, invocation)).await,
+                                None => invocation.await,
+                            }
+                        };
                         let invocation = crate::capability::codemode::with_invocation(mode, invocation);
                         let invocation = async move {
                             match acp_worker {
