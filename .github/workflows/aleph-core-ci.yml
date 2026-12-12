@@ -8,6 +8,7 @@ on:
       - 'plugins'
       - 'interfaces/cli/**'
       - 'qa/standalone_memory_delete_ipc.py'
+      - 'qa/standalone_generation_probe.py'
       - 'scripts/*check_core_regressions.py'
       - 'docs/superpowers/runs/2026-12-12-browser-provider-verification/core.json'
       - 'crates/aleph-browser-provider*/**'
@@ -46,6 +47,7 @@ on:
       - 'skills'
       - 'plugins'
       - 'interfaces/cli/**'
+      - 'qa/standalone_generation_probe.py'
       - 'qa/standalone_memory_delete_ipc.py'
       - 'scripts/*check_core_regressions.py'
       - 'docs/superpowers/runs/2026-12-12-browser-provider-verification/core.json'
@@ -402,6 +404,7 @@ jobs:
           python -m pip install --target "$RUNNER_TEMP/mode-deps" 'websockets>=15,<17'
           export PYTHONPATH="$RUNNER_TEMP/mode-deps"
           cargo test --locked -p aleph-cli --test memory_delete
+          python qa/standalone_generation_probe.py target/debug/aleph-server
           python qa/standalone_memory_delete_ipc.py --server target/debug/aleph-server --cli target/debug/aleph
           python qa/auto_mode_dual.py target/debug/aleph-server "$RUNNER_TEMP/mode-dual"
           python qa/auto_mode_gateway.py target/debug/aleph-server "$RUNNER_TEMP/mode-ipc" --interrupts
