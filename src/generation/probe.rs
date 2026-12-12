@@ -28,7 +28,9 @@
 
 use crate::config::types::generation::presets::get_preset_by_type;
 use crate::generation::providers::canonical_provider_type;
-use crate::generation::providers::url_normalize::{resolve_base_url, ResolvedUrl};
+use crate::generation::providers::url_normalize::{
+    resolve_base_url, ResolvedUrl, OPENAI_VOICE_DEFAULT_BASE_URL,
+};
 use std::time::Duration;
 
 /// Result of one generation-provider connectivity probe. The gateway maps this
@@ -85,28 +87,37 @@ fn default_endpoint_for(canonical: &str) -> Option<&'static str> {
     }
 }
 
+pub(crate) fn openai_voice_default_base_url(provider_type: &str) -> Option<&'static str> {
+    match canonical_provider_type(provider_type).as_ref() {
+        "openai_tts" | "openai_whisper" => Some(OPENAI_VOICE_DEFAULT_BASE_URL),
+        _ => None,
+    }
+}
+
 /// Resolve the cheap endpoint to GET for a connectivity probe.
 ///
-/// Falls back to the preset's default base URL when the caller did not supply
-/// one (e.g. testing a saved provider that relies on the preset default), and
-/// then to the provider's own built-in endpoint when the preset carries none.
-/// Returns `None` when no base URL can be determined at all (e.g. an
-/// `openai_compat` provider with no `base_url` configured) — the caller turns
-/// that into a clear error rather than a misleading "success".
-///
-/// The provider type is canonicalized before the preset lookup. An alias such
-/// as `"dalle"` can use its canonical preset's base URL. If several presets
-/// share the type but use different hosts, they require an explicit base URL.
+/// OpenAI Voice uses the backend's default only when `base_url` is absent.
+/// Other types fall back to a preset with an unambiguous base URL, then to
+/// the provider's built-in endpoint if available.
 fn probe_url(base_url: Option<&str>, provider_type: &str) -> Option<String> {
-    let raw = base_url
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            let canonical = canonical_provider_type(provider_type);
-            get_preset_by_type(canonical.as_ref())
-                .and_then(|p| p.base_url)
-                .or_else(|| default_endpoint_for(canonical.as_ref()))
-        })?;
+    let raw = if let Some(default) = openai_voice_default_base_url(provider_type) {
+        let url = base_url.unwrap_or(default);
+        let parsed = reqwest::Url::parse(url).ok()?;
+        if !matches!(parsed.scheme(), "http" | "https") || parsed.host().is_none() {
+            return None;
+        }
+        url
+    } else {
+        base_url
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                let canonical = canonical_provider_type(provider_type);
+                get_preset_by_type(canonical.as_ref())
+                    .and_then(|p| p.base_url)
+                    .or_else(|| default_endpoint_for(canonical.as_ref()))
+            })?
+    };
 
     match resolve_base_url(raw) {
         ResolvedUrl::Standard(base) => Some(format!("{base}/v1/models")),
@@ -212,9 +223,14 @@ pub async fn probe_generation_provider(
     let pt = normalized.as_str();
 
     let Some(url) = probe_url(base_url, pt) else {
+        let message = if base_url.is_some() && openai_voice_default_base_url(pt).is_some() {
+            "base_url 必须是有效的 HTTP(S) URL，无法测试连接"
+        } else {
+            "未配置 base_url，无法测试连接"
+        };
         return GenerationProbeOutcome {
             success: false,
-            message: "未配置 base_url，无法测试连接".to_string(),
+            message: message.to_string(),
         };
     };
 
@@ -336,8 +352,7 @@ mod tests {
         assert_eq!(probe_url(None, "definitely_not_a_real_provider_type"), None);
     }
 
-    /// An alias uses its canonical type for preset lookup. Shared protocols
-    /// still need an explicit base URL when their presets use different hosts.
+    /// An alias uses its canonical type for preset and backend lookup.
     #[test]
     fn probe_url_resolves_an_alias_to_its_canonical_preset() {
         for (alias, canonical) in [
@@ -367,13 +382,29 @@ mod tests {
                 "alias '{alias}' has no preset to fall back on"
             );
         }
+    }
 
+    #[test]
+    fn openai_voice_probe_uses_backend_default_or_explicit_endpoint() {
         for (alias, profiles) in [
             ("tts", ["openai-tts", "siliconflow-tts"]),
             ("whisper", ["openai-whisper", "siliconflow-stt"]),
         ] {
-            assert_eq!(probe_url(None, alias), None, "ambiguous alias '{alias}'");
-            assert_eq!(probe_url(Some("  "), alias), None);
+            assert_eq!(
+                probe_url(None, alias).as_deref(),
+                Some("https://api.openai.com/v1/models"),
+            );
+            for invalid in ["", "  ", "not a URL", "https://", "file:///tmp/audio"] {
+                assert_eq!(probe_url(Some(invalid), alias), None, "{alias}: {invalid}");
+            }
+            assert_eq!(
+                probe_url(Some("https://custom.test/audio"), alias).as_deref(),
+                Some("https://custom.test/audio"),
+            );
+            assert_eq!(
+                auth_header_for(alias, "test-key"),
+                ("Authorization", "Bearer test-key".to_string()),
+            );
             for profile in profiles {
                 let base_url = get_preset(profile).unwrap().base_url.unwrap();
                 assert_eq!(

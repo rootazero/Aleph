@@ -10,10 +10,7 @@ mod tests {
         let provider = OpenAiTtsProvider::new("sk-test-key", None, None, None, None).unwrap();
 
         assert_eq!(provider.api_key, "sk-test-key");
-        assert_eq!(
-            provider.endpoint,
-            format!("{}/v1/audio/speech", DEFAULT_ENDPOINT)
-        );
+        assert_eq!(provider.endpoint, "https://api.openai.com/v1/audio/speech");
         assert_eq!(provider.model, DEFAULT_MODEL);
         assert_eq!(provider.default_voice, DEFAULT_VOICE);
     }
