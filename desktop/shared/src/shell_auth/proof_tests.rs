@@ -106,6 +106,11 @@ fn github_requires_an_active_secure_account_and_independent_scope_evidence() {
         )
     };
     assert!(accepts(json!([status])));
+    let mut omitted = status.clone();
+    omitted.as_object_mut().unwrap().remove("refreshable");
+    assert!(accepts(json!([omitted])));
+    omitted.as_object_mut().unwrap().remove("scopes");
+    assert!(!accepts(json!([omitted])));
     assert!(!accepts(json!([])));
     assert!(!accepts(json!([status, status])));
     assert!(!verify_account(
