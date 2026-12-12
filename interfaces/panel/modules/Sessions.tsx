@@ -10,11 +10,13 @@ import {
   NavigationRow, PANEL_DIVIDER, PanelAction, PanelDialog, PanelEmpty, PanelSheet, PanelInput, PanelSection, PanelStatus, rowSurface, springNextLayout,
 } from "../ui";
 import { WorkbenchIcon } from "../shell/WorkbenchIcon";
+import { SessionActivityBadge, type SessionActivity } from "./chat/SessionActivity";
 import { TeamDetails } from "./TeamDetails";
 import type { TeamConversation } from "./chat/TeamConversation";
 import { newIdempotencyKey } from "./chatIdempotency";
 
 export type SessionRow = {
+  activity?: SessionActivity | null;
   key: string;
   agent_id?: string | null;
   label?: string | null;
@@ -214,7 +216,7 @@ export function Sessions(props: {
         // The Core scope stays authoritative: the filter is only an extra RPC argument.
         const scoped = filterAgentId();
         const result = await props.sdk.invoke("sessions.list", scoped ? { agent_id: scoped } : undefined) as { sessions?: SessionRow[] } | null;
-        if (active()) {
+        if (active() && !sessionsStale && scoped === filterAgentId()) {
           const rows = result?.sessions ?? [];
           sessions.set(rows);
           // A rename or delete form open on a conversation deleted elsewhere
@@ -235,12 +237,14 @@ export function Sessions(props: {
 
   // Mutations change titles or membership. Settled turns change activity,
   // message counts, and the last-run disposition for rows already shown.
-  const stopUpdates = props.sdk.on("stream.session_updated", ({ data }) => {
-    const update = data as { session_key?: unknown } | null;
-    if (typeof update?.session_key !== "string") return;
-    const key = update.session_key;
-    if (props.workspace?.selected() === key || sessions()?.some((row) => row.key === key)) void load(false);
+  const invalidate = () => { void load(false); };
+  const stopUpdates = props.sdk.on("stream.", ({ topic, data }) => {
+    if (topic === "stream.running_set_changed" || topic === "stream.ask_user" || topic === "stream.clarification_ended") return invalidate();
+    if (topic !== "stream.session_updated" && topic !== "stream.session_receipt_changed") return;
+    const key = (data as { session_key?: unknown } | null)?.session_key;
+    if (typeof key === "string" && key) invalidate();
   });
+  const stopApprovals = props.sdk.on("approval.", invalidate);
   // Frames are not replayed: after a gap, a rename made meanwhile is only
   // found by reading again.
   const stopGaps = props.sdk.on("connection.", ({ topic }) => {
@@ -253,6 +257,7 @@ export function Sessions(props: {
   }) : undefined;
   cleanup(() => {
     stopUpdates();
+    stopApprovals();
     stopGaps();
     stopTeamUpdates?.();
   });
@@ -525,6 +530,9 @@ export function Sessions(props: {
                     <If when={statusLabel(row())}>{(status) => <Text class="text-xs text-foreground" style={{ numberOfLines: 1 }}>{status()}</Text>}</If>
                   </View>
                 </View>
+                <SessionActivityBadge session={key} chinese={() => props.chinese?.() ?? false}
+                  foreground={props.sdk.chatForeground}
+                  activity={() => props.workspace?.selected() === key && !props.selectedTeam?.() ? null : row().activity ?? null} />
                 <If when={!directory}>
                   <View class="shrink-0 flex-col">
                     <PanelAction tone="quiet" icon={desktop} disabled={actionDisabled()} accessibilityLabel={`Rename ${title(row())}`}

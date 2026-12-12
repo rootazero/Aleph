@@ -11247,6 +11247,171 @@ test("inline filter matches tabs without changing the active route on wide Web",
   await app.waitFor("label:Open Dashboard");
 });
 
+const outcomeA = { kind: "completed", result: { generation: "life", run_id: "run-a", seq: "19" } };
+const outcomeB = { kind: "failed", result: { generation: "life", run_id: "run-b", seq: "25" } };
+
+test("Chat activity badges show one localized state per background conversation", async () => {
+  let unread = true;
+  const { handlers } = chatGateway({
+    "sessions.list": () => ({ sessions: [
+      { key: "s-1", label: "Release notes", activity: { kind: "running" } },
+      { key: "s-2", label: "Beta notes", activity: { kind: "waiting" } },
+      { key: "s-3", label: "Gamma", activity: { kind: "queued" } },
+      { key: "s-4", label: "Delta", activity: outcomeB },
+      { key: "s-5", label: "Epsilon", activity: unread ? outcomeA : undefined },
+      { key: "s-6", label: "Clean", last_run: { disposition: "clean" } },
+    ], count: 6 }),
+    "chat.history": (params) => ({ session_key: (params as { session_key: string }).session_key, messages: [] }),
+  });
+  const app = await openPanel({ storage: {}, host: { handlers }, reducedMotion: true });
+  await app.setViewport(1440, 1000);
+  await app.waitFor("label:Open chat Release notes");
+  for (const label of ["Running", "Needs your input", "Queued", "Unread failure", "Unread completion"]) {
+    await app.waitFor(`label:${label}`);
+  }
+  expect(app.shows("id:session-activity-s-6")).toBe(false);
+  await app.press("label:Open chat Release notes");
+  expect(app.shows("id:session-activity-s-1")).toBe(false);
+  await app.press("label:Open chat Beta notes");
+  await app.waitFor("id:session-activity-s-1");
+  expect(app.shows("id:session-activity-s-2")).toBe(false);
+  unread = false;
+  const before = rpcCalls(app, "sessions.list");
+  await app.host.send("aleph.event", { topic: "stream.session_receipt_changed", data: { session_key: "s-5" } });
+  await app.waitFor("id:session-activity-s-5", { state: "gone" });
+  expect(rpcCalls(app, "sessions.list")).toBe(before + 1);
+  expect(rpcCalls(app, "sessions.acknowledge")).toBe(0);
+});
+
+test("Chat activity visible receipt requires foreground and measured result, once", async () => {
+  const { handlers } = chatGateway({
+    "chat.history": () => ({ session_key: "s-1", outcome: outcomeA, messages: [
+      { role: "assistant", content: "Earlier answer", timestamp: "t0", run_id: "run-a" },
+    ] }),
+    "sessions.acknowledge": () => ({ changed: true }),
+  });
+  const app = await openPanel({ storage: {}, host: { handlers }, reducedMotion: true });
+  await app.waitFor("label:Open chat Release notes");
+  await app.setLifecycle("background");
+  await app.press("label:Open chat Release notes");
+  await app.waitFor("Earlier answer");
+  await app.setLifecycle("inactive");
+  await app.wait(80);
+  expect(rpcCalls(app, "sessions.acknowledge")).toBe(0);
+  await app.setLifecycle("active");
+  await app.waitUntil(() => rpcCalls(app, "sessions.acknowledge") === 1);
+  await app.setLifecycle("background");
+  await app.setLifecycle("active");
+  await app.wait(80);
+  expect(rpcParams(app, "sessions.acknowledge")).toEqual([{ session_key: "s-1", result: outcomeA.result }]);
+});
+
+test("Chat activity visible receipt keeps offscreen and unmatched results unread", async () => {
+  let match = false;
+  const { handlers } = chatGateway({
+    "chat.history": () => ({ session_key: "s-1", outcome: outcomeA, messages: [
+      ...Array.from({ length: 65 }, (_, i) => ({ role: "user", content: `Previous ${i}`, timestamp: `m${i}` })),
+      { role: "assistant", content: "Earlier answer", timestamp: "t0", run_id: match ? "run-a" : "old" },
+    ] }),
+    "sessions.acknowledge": () => ({ changed: true }),
+  });
+  const app = await openChat(handlers, { reducedMotion: true });
+  await app.scroll("id:chat-transcript", -1600);
+  await app.waitFor("Jump to bottom");
+  match = true;
+  await app.host.send("aleph.event", { topic: "connection.stale", data: { dropped: 1 } });
+  await app.wait(100);
+  expect(rpcCalls(app, "sessions.acknowledge")).toBe(0);
+  await app.keyboard.press("ctrl+end");
+  await app.waitUntil(() => rpcCalls(app, "sessions.acknowledge") === 1);
+});
+
+test("Chat activity visible receipt retries a bodyless failure only after recovery", async () => {
+  let reads = 0;
+  let attempts = 0;
+  const { handlers } = chatGateway({
+    "chat.history": () => ++reads === 1 ? new FixtureRefusal("History denied") : {
+      session_key: "s-1", outcome: outcomeB, messages: [],
+    },
+    "sessions.acknowledge": () => ++attempts === 1 ? new FixtureRefusal("Temporarily offline") : { changed: true },
+  });
+  const app = await openPanel({ storage: {}, host: { handlers } });
+  await app.waitFor("label:Open chat Release notes");
+  await app.press("label:Open chat Release notes");
+  await app.waitFor("History denied");
+  expect(attempts).toBe(0);
+  const recover = () => app.host.send("aleph.event", { topic: "connection.stale", data: { dropped: 1 } });
+  await recover();
+  await app.waitFor("id:chat-outcome-failed");
+  await app.waitUntil(() => attempts === 1);
+  await app.wait(100);
+  expect(attempts).toBe(1);
+  await recover();
+  await app.waitUntil(() => attempts === 2);
+  expect(rpcParams(app, "sessions.acknowledge")).toEqual(Array(2).fill({ session_key: "s-1", result: outcomeB.result }));
+});
+
+test("Chat activity visible receipt ignores obscured history and an old account", async () => {
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  let old = false;
+  const { handlers } = chatGateway({
+    "chat.history": async () => {
+      if (old) await held;
+      return { session_key: "s-1", outcome: outcomeA, messages: [
+        { role: "assistant", content: "Earlier answer", timestamp: "t0", run_id: "run-a" },
+      ] };
+    },
+    "sessions.acknowledge": () => ({ changed: true }),
+  });
+  const app = await openPanel({ storage: {}, host: { handlers } });
+  await app.waitFor("label:Open chat Release notes");
+  await app.host.send("aleph.chat.foreground", false);
+  await app.press("label:Open chat Release notes");
+  await app.waitFor("Earlier answer");
+  await app.press("label:Context");
+  await app.host.send("aleph.chat.foreground", true);
+  await app.wait(100);
+  expect(rpcCalls(app, "sessions.acknowledge")).toBe(0);
+  old = true;
+  const loading = app.host.send("aleph.event", { topic: "connection.stale", data: { dropped: 1 } });
+  try {
+    await app.waitUntil(() => rpcCalls(app, "chat.history") >= 2);
+    await app.host.send("aleph.connection", { ...CONNECTED, subject: "second-account" });
+  } finally {
+    release();
+    await loading;
+  }
+  await app.wait(100);
+  expect(rpcCalls(app, "sessions.acknowledge")).toBe(0);
+  expect(app.shows("Earlier answer")).toBe(false);
+});
+
+test("Chat activity badges refresh on actionable changes and reject stale running sets", async () => {
+  let kind = "queued";
+  const { handlers } = chatGateway({
+    "sessions.list": () => ({ sessions: [{ key: "s-1", label: "Release notes", activity: { kind } }] }),
+    "gateway.metrics.run_concurrency": () => ({ running_seq: 2, running_sessions: ["s-1"],
+      registrations: { "s-1": { run_id: "run-a", phase: "queued" } } }),
+  });
+  const app = await openPanel({ storage: {}, host: { handlers } });
+  await app.waitFor("label:Queued");
+  const push = (topic: string, data: object = { session_key: "s-1" }) => app.host.send("aleph.event", { topic, data });
+  for (const [topic, next] of [["stream.ask_user", "waiting"], ["stream.clarification_ended", "running"],
+    ["approval.requested", "waiting"], ["approval.resolved", "running"], ["approval.requested", "waiting"], ["approval.expired", "running"]]) {
+    kind = next;
+    await push(topic);
+    await app.waitFor(next === "waiting" ? "label:Needs your input" : "label:Running");
+  }
+  kind = "queued";
+  await push("stream.running_set_changed", { seq: 4, running: ["s-1"], registrations: { "s-1": { run_id: "run-b", phase: "queued" } } });
+  await app.waitFor("label:Queued");
+  const reads = rpcCalls(app, "sessions.list");
+  await push("stream.running_set_changed", { seq: 3, running: [] });
+  expect(rpcCalls(app, "sessions.list")).toBe(reads);
+  expect(app.shows("1 active session")).toBe(true);
+});
+
 test("Chat sidebar displays the latest authorized running-session snapshot", async () => {
   let active = ["s-1"];
   let snapshotSequence = 7;

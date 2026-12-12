@@ -1,6 +1,7 @@
 import { cleanup, Clipboard, effect, keymap, List, reduceMotion, signal, Text, untracked, View, type ListRef, type ScrollEvent, type Signal, type ViewRef } from "nsh";
 import { PanelAction, PanelEmpty, PanelStatus } from "../../ui";
 import type { ChatRow, Scrollback, ToolRow } from "../Chat";
+import type { OutcomeRef } from "./SessionActivity";
 import type { PanelSdk } from "../../shell/sdk";
 import type { DiffSource } from "./Diff";
 import { MessageBody, type Diagram } from "./MessageBody";
@@ -13,6 +14,8 @@ type Reader = ReturnType<typeof outputReader>;
 
 function TranscriptItem(props: {
   row: () => ChatRow | undefined;
+  bindBody: (key: string, ref?: ViewRef) => void;
+  layoutBody: (key: string) => void;
   reveal: () => RevealPhase;
   typingSpeed: () => number;
   onRevealPending: (pending: boolean) => void;
@@ -33,6 +36,14 @@ function TranscriptItem(props: {
     return row?.kind === "text" ? row : null;
   };
   const tool = () => props.row() as ToolRow;
+  const bodyRef = signal<ViewRef | undefined>(undefined);
+  effect(() => {
+    const row = body();
+    const ref = bodyRef();
+    if (!ref || !row?.settled_run_id) return;
+    untracked(() => props.bindBody(row.key, ref));
+    cleanup(() => props.bindBody(row.key));
+  });
   const launcherRef = signal<ViewRef | undefined>(undefined);
   effect(() => {
     const row = props.row();
@@ -58,8 +69,10 @@ function TranscriptItem(props: {
             </View>
             <If when={copyStatus()}>{(status) => <Text class="text-xs text-muted-foreground">{status()}</Text>}</If>
           <If when={body()?.role === "assistant"} else={<Text class="text-foreground">{body()?.text}</Text>}>
-            <MessageBody text={body()?.text ?? ""} streaming={body()?.streaming ?? false} reveal={props.reveal()}
-              typingSpeed={props.typingSpeed} onRevealPending={props.onRevealPending} layout={props.diagram} />
+            <View ref={(node) => bodyRef.set(node)} onLayout={() => props.layoutBody(body()?.key ?? "")}>
+              <MessageBody text={body()?.text ?? ""} streaming={body()?.streaming ?? false} reveal={props.reveal()}
+                typingSpeed={props.typingSpeed} onRevealPending={props.onRevealPending} layout={props.diagram} />
+            </View>
             <If when={body()?.settled_run_id}>
               {(run) => <PanelAction tone="quiet" class="self-start"
                 onPress={() => props.onThoughts(run())} label="Thought blocks" />}
@@ -89,6 +102,10 @@ export function TranscriptList(props: {
   canJump: () => boolean;
   row: (key: string) => Signal<ChatRow> | undefined;
   session: () => string | null;
+  outcome: () => { result: OutcomeRef; row: string | null } | null;
+  canViewOutcome: () => boolean;
+  onOutcomeVisible: (key: string, result: OutcomeRef) => void;
+  chinese: () => boolean;
   revealPhase: (key: string) => RevealPhase;
   typingSpeed: () => number;
   onRevealPending: (key: string, pending: boolean) => void;
@@ -130,6 +147,43 @@ export function TranscriptList(props: {
       counts.running && `${counts.running} running`].filter(Boolean).join(" · ");
   };
   let list: ListRef | undefined;
+  const bodies = new Map<string, ViewRef>();
+  let failure: ViewRef | undefined;
+  let measureFrame: number | undefined;
+  let measureVersion = 0;
+  const measureOutcome = () => {
+    ++measureVersion;
+    if (measureFrame !== undefined || !props.outcome() || !props.canViewOutcome()) return;
+    measureFrame = requestAnimationFrame(() => {
+      measureFrame = undefined;
+      const key = props.session();
+      const outcome = props.outcome();
+      if (!list || !key || !outcome || !props.canViewOutcome()) return;
+      const node = outcome.row === null ? failure : bodies.get(outcome.row);
+      if (!node) return;
+      const version = measureVersion;
+      void Promise.all([list.measure(), node.measure()]).then(([viewport, body]) => {
+        if (version !== measureVersion || outcome !== props.outcome() || key !== props.session() ||
+            !props.canViewOutcome() || !viewport || !body) return;
+        const top = Math.max(viewport.pagePosition.y, body.pagePosition.y);
+        const bottom = Math.min(viewport.pagePosition.y + viewport.bounds.size.height, body.pagePosition.y + body.bounds.size.height);
+        if (body.bounds.size.width > 0 && bottom - top >= Math.min(16, body.bounds.size.height) && bottom > top) {
+          props.onOutcomeVisible(key, outcome.result);
+        }
+      });
+    });
+  };
+  const layoutBody = (key: string) => { if (props.outcome()?.row === key) measureOutcome(); };
+  const bindBody = (key: string, node?: ViewRef) => {
+    if (node) bodies.set(key, node);
+    else bodies.delete(key);
+    layoutBody(key);
+  };
+  effect(measureOutcome);
+  cleanup(() => {
+    ++measureVersion;
+    if (measureFrame !== undefined) cancelAnimationFrame(measureFrame);
+  });
   let restoreFocus: string | null = null;
   let frame: number | undefined;
   let layoutFrame: number | undefined;
@@ -164,8 +218,10 @@ export function TranscriptList(props: {
     following.set(true);
     newRows.set(0);
     list?.scrollToEnd({ animated: false });
+    measureOutcome();
   };
   const observe = (event: ScrollEvent) => {
+    measureOutcome();
     follow.observe(event, allowResume);
     following.set(follow.following());
     if (follow.following()) {
@@ -296,7 +352,7 @@ export function TranscriptList(props: {
     });
   });
   keymap.bind("escape", leaveFullscreen, { when: "always", passThrough: true });
-  const renderItem = (key: () => string) => <TranscriptItem row={() => props.row(key())?.()}
+  const renderItem = (key: () => string) => <TranscriptItem bindBody={bindBody} layoutBody={layoutBody} row={() => props.row(key())?.()}
     reveal={() => following() && !reduceMotion() ? props.revealPhase(key()) : "immediate"} typingSpeed={props.typingSpeed}
     onRevealPending={(pending) => props.onRevealPending(key(), pending)}
     reader={(call) => open().get(call)} diff={props.diff} diagram={props.diagram} fullscreen={props.fullscreen}
@@ -337,6 +393,12 @@ export function TranscriptList(props: {
           is enabled. Keep network reads explicit: only the button fetches. */}
       <List testID="chat-transcript" ref={(ref) => { list = ref; }} each={props.keys()} keyExtractor={(key) => key}
         empty={<PanelEmpty text="No messages yet" />}
+        onLayout={measureOutcome}
+        footer={() => <If when={props.outcome()?.row === null}>
+          <View ref={(node) => { failure = node; }} onLayout={measureOutcome} testID="chat-outcome-failed">
+            <PanelStatus error message={props.chinese() ? "本轮执行失败。" : "This turn failed."} />
+          </View>
+        </If>}
         onLoadMoreAtStart={() => undefined}
         initialScrollAtEnd maintainVisibleContentPosition={{}}
         onScroll={observe}
