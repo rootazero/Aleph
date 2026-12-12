@@ -135,6 +135,7 @@ type ConnectionTable = RwLock<HashMap<String, ConnectionState>>;
 /// final effect authorization must hold the authority guards through delivery.
 #[derive(Clone)]
 pub(crate) struct PairedShellOrigin {
+    pub(crate) disconnected: tokio_util::sync::CancellationToken,
     connections: Arc<ConnectionTable>,
     conn_id: String,
     store: Arc<crate::gateway::security::SecurityStore>,
@@ -330,6 +331,7 @@ impl DispatchPeer {
             return None;
         }
         Some(PairedShellOrigin {
+            disconnected: state.disconnected.child_token(),
             connections: self.connections.clone(),
             conn_id: self.conn_id.clone(),
             store,

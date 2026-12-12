@@ -73,7 +73,9 @@ impl Dialogue {
         let started = Instant::now();
         let deadline = started + LIFETIME;
         let auth = ShellAuthority::bind(service, deadline).await?;
-        let session = service.shell_route()?.session.clone();
+        let route = service.shell_route()?;
+        let disconnected = route.origin.disconnected.clone();
+        let session = route.session.clone();
         let root = auth.workspace().path().to_owned();
         let hex_len = tokio::task::spawn_blocking(move || object_width(&root))
             .await
@@ -129,7 +131,11 @@ impl Dialogue {
         let mut state = dialogue.state.lock().await;
         let supervisor = dialogue.clone();
         tokio::spawn(async move {
-            tokio::select! { _=supervisor.control.cancelled()=>(), _=tokio::time::sleep_until(deadline.into())=>supervisor.control.request_cancel() }
+            tokio::select! {
+                _ = supervisor.control.cancelled() => (),
+                _ = disconnected.cancelled() => supervisor.control.request_cancel(),
+                _ = tokio::time::sleep_until(deadline.into()) => supervisor.control.request_cancel(),
+            }
             let mut state = supervisor.state.lock().await;
             let Some(mut job) = state.job.take() else {
                 return;
