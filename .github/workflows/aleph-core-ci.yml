@@ -168,7 +168,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update && sudo apt-get install -y \
-            protobuf-compiler bubblewrap \
+            protobuf-compiler bubblewrap ffmpeg \
             libxcb1-dev libxcb-randr0-dev libxcb-shm0-dev libxcb-xfixes0-dev \
             libxcb-shape0-dev libxcb-xtest0-dev libxkbcommon-dev libxss-dev \
             libx11-dev libxrandr-dev libxi-dev libxtst-dev \
@@ -177,17 +177,27 @@ jobs:
 
       - name: Install system dependencies (macOS)
         if: runner.os == 'macOS'
-        run: brew install protobuf
+        run: brew install protobuf ffmpeg
 
       - name: Install system dependencies (Windows)
         if: runner.os == 'Windows'
-        run: choco install protoc
+        run: choco install protoc ffmpeg -y
 
-      - name: Run live browser provider tests
+      - name: Run browser provider library tests
         shell: bash
+        env:
+          RUST_MIN_STACK: '33554432'
         run: |
-          cargo test --locked -p aleph-browser-provider --lib browser::live:: -- --test-threads=1 | tee "$RUNNER_TEMP/provider-live.log"
-          grep -Fq 'test browser::live::tests::releasing_the_last_viewer_keeps_the_target_mutable ... ok' "$RUNNER_TEMP/provider-live.log"
+          set -euo pipefail
+          ffmpeg -version
+          ffprobe -version
+          log="$RUNNER_TEMP/provider.log"
+          cargo test --locked -p aleph-browser-provider --lib -- --test-threads=1 | tee "$log"
+          grep -Fq 'test browser::live::tests::releasing_the_last_viewer_keeps_the_target_mutable ... ok' "$log"
+          grep -Fq 'test runtime::source_scan::tests::no_module_hand_rolls_the_cfg_test_prefix_cut ... ok' "$log"
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            grep -Fq 'test browser::playwright_cli::attach_tests::macos_refuses_before_resolution_or_spawn ... ok' "$log"
+          fi
 
       # Wrapped, because this is the step that dies on ubuntu and exit 143 is
       # not a diagnosis: the runner is terminated, so nothing can be read
