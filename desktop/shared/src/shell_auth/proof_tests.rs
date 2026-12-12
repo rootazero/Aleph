@@ -5,6 +5,23 @@ fn label(s: &str) -> TargetLabel {
     TargetLabel::new(s).unwrap()
 }
 
+#[test]
+fn host_targets_must_match_the_approved_binding_and_fresh_observation() {
+    let target = NativeTarget {
+        binding: plan().binding.clone(),
+        operation: NativeRequest::Install(Box::new(plan())),
+    };
+    assert!(target.valid());
+    let mut changed = target.clone();
+    changed.binding = HostBinding::new("other", "operator").unwrap();
+    assert!(!changed.valid());
+    assert!(!target.verifies(&NativeProof::Unlocked(label("fixture"))));
+    assert!(target.verifies(&NativeProof::Installed(Box::new(plan()))));
+    let mut different = plan();
+    different.package.scripts.push([7; 32]);
+    assert!(!target.verifies(&NativeProof::Installed(Box::new(different))));
+}
+
 fn plan() -> InstallPlan {
     let package = |name: &str| Artifact {
         name: label(name),

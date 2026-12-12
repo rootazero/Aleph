@@ -88,8 +88,13 @@ impl ShellAuthCapability for Host {
     fn try_with_operator(
         &self,
         operator: &OperatorSession,
+        requester: &str,
+        operation: &NativeRequest,
         release: &mut dyn FnMut() -> bool,
     ) -> bool {
+        if requester != "u-requester" || *operation != request().operation {
+            return false;
+        }
         let Ok(sessions) = self.sessions.try_lock() else {
             return false;
         };

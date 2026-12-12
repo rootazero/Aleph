@@ -89,20 +89,93 @@ impl TargetLabel {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NativeRequest {
-    Install {
-        source: TargetLabel,
-        package: TargetLabel,
-        version: TargetLabel,
-        transaction_digest: [u8; 32],
-    },
+    Install(Box<InstallPlan>),
     GitHubLogin {
         host: TargetLabel,
         account: TargetLabel,
         profile_digest: [u8; 32],
+        scopes: Vec<TargetLabel>,
     },
     Unlock {
         purpose: TargetLabel,
     },
+}
+
+/// Only an authenticated desktop source can offer a concrete target.
+#[derive(Clone, PartialEq, Eq)]
+pub struct NativeTarget {
+    pub binding: HostBinding,
+    pub operation: NativeRequest,
+}
+
+/// The host must complete a fresh observation after release. No process output crosses this seam.
+pub enum NativeProof {
+    Installed(Box<InstallPlan>),
+    Account(VerifiedAccount),
+    Unlocked(TargetLabel),
+}
+
+pub struct VerifiedAccount(NativeTarget);
+
+impl NativeTarget {
+    pub fn valid(&self) -> bool {
+        match &self.operation {
+            NativeRequest::Install(plan) => plan.binding == self.binding && plan.permits(plan),
+            NativeRequest::GitHubLogin {
+                host,
+                account,
+                profile_digest,
+                scopes,
+            } => {
+                host.as_str() == "github.com"
+                    && account.as_str().len() <= 39
+                    && account
+                        .as_str()
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                    && !account.as_str().starts_with('-')
+                    && !account.as_str().ends_with('-')
+                    && !account.as_str().contains("--")
+                    && *profile_digest != [0; 32]
+                    && (1..=32).contains(&scopes.len())
+            }
+            NativeRequest::Unlock { .. } => true,
+        }
+    }
+
+    pub fn account_proof(&self, private_status: &[u8]) -> Option<NativeProof> {
+        let NativeRequest::GitHubLogin {
+            host,
+            account,
+            scopes,
+            ..
+        } = &self.operation
+        else {
+            return None;
+        };
+        if !self.valid() {
+            return None;
+        }
+        let required: Vec<_> = scopes.iter().map(TargetLabel::as_str).collect();
+        verify_account(private_status, host.as_str(), account.as_str(), &required)
+            .then(|| NativeProof::Account(VerifiedAccount(self.clone())))
+    }
+
+    pub fn verifies(&self, proof: &NativeProof) -> bool {
+        self.valid()
+            && match (&self.operation, proof) {
+                (NativeRequest::Install(approved), NativeProof::Installed(actual)) => {
+                    approved.permits(actual)
+                }
+                (NativeRequest::GitHubLogin { .. }, NativeProof::Account(account)) => {
+                    &account.0 == self
+                }
+                (NativeRequest::Unlock { purpose }, NativeProof::Unlocked(actual)) => {
+                    purpose == actual
+                }
+                _ => false,
+            }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

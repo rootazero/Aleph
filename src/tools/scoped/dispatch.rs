@@ -565,6 +565,12 @@ impl ScopedToolService {
                 })?;
             let unavailable =
                 || refuse("This session has no eligible route for this protected Shell operation.");
+            let native = matches!(
+                action,
+                Interaction::Login { .. }
+                    | Interaction::Unlock { .. }
+                    | Interaction::Install { .. }
+            );
             let Some(super::ConfigApprovalRequester::Operator(approval)) =
                 &self.config_approval_requester
             else {
@@ -580,7 +586,13 @@ impl ScopedToolService {
                 ToolExecutionInputEvidence::Withheld,
                 None,
                 || {
-                    if self.can_offer_git_dialogue() && !cancel.is_cancelled() {
+                    if !cancel.is_cancelled()
+                        && if native {
+                            self.turn_context.is_some() && self.capture_paired_shell().is_ok()
+                        } else {
+                            self.can_offer_git_dialogue()
+                        }
+                    {
                         Ok(())
                     } else {
                         Err(unavailable())
@@ -595,9 +607,16 @@ impl ScopedToolService {
                                 .interact(self, approval, &cancel, action)
                                 .await
                         }
-                        _ => return Err(unavailable()),
+                        _ => {
+                            crate::gateway::execution_engine::shell_native::execute(
+                                self, approval, &cancel, &action,
+                            )
+                            .await
+                        }
                     }
-                    .map_err(|reason| refuse(&format!("Git dialogue refused ({reason:?})")))?;
+                    .map_err(|reason| {
+                        refuse(&format!("Protected Shell action refused ({reason:?})"))
+                    })?;
                     Ok(ToolOutput {
                         value,
                         metadata: Default::default(),

@@ -35,6 +35,7 @@ pub(crate) mod shell_authority;
 pub(crate) mod shell_dialogue;
 #[cfg(target_os = "linux")]
 pub(crate) mod shell_effect;
+pub(crate) mod shell_native;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use shell_effect::tests::assert_paired_shell_effect_order;
 mod simple;
