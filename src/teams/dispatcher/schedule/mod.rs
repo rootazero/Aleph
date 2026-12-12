@@ -30,6 +30,7 @@ use futures::FutureExt;
 use super::handoff::build_handoff_context;
 use super::runner::{execute_member_task, MemberDispatchTarget, MemberRunStatus};
 use super::TeamDispatcher;
+use crate::gateway::execution_engine::TaskMode;
 use crate::sync_primitives::Arc;
 use crate::tasks::coordination::retry::is_retry_eligible;
 use crate::tasks::coordination::timeout::effective_timeout_secs;
@@ -40,6 +41,13 @@ use crate::tasks::coordination::{
 use crate::teams::artifacts::{ArtifactType, NewArtifact, TaskStatus};
 use crate::teams::context::InboxContextProvider;
 use crate::teams::types::TeamMemberKind;
+
+fn queued_task_mode(metadata: &serde_json::Value) -> crate::error::Result<TaskMode> {
+    Ok(TaskMode {
+        declared: crate::tasks::coordination::task_execution_mode(metadata)?,
+        inherited: None,
+    })
+}
 
 impl TeamDispatcher {
     /// One scheduling tick: reconcile, select, claim, launch.
@@ -298,6 +306,14 @@ impl TeamDispatcher {
         let task_id = task.id.clone();
         let team_id = task.team_id.clone().unwrap_or_default();
 
+        let task_mode = match queued_task_mode(&task.metadata) {
+            Ok(mode) => mode,
+            Err(error) => {
+                self.fail_claim(&task, &error.to_string()).await;
+                return;
+            }
+        };
+
         // Assemble the deterministic handoff context for the member.
         let inbox: Option<&dyn InboxContextProvider> = self
             .inbox_provider
@@ -368,6 +384,7 @@ impl TeamDispatcher {
             isolate.then_some(self.projects.as_ref()),
             model_override,
             think_level,
+            task_mode,
         )
         .await;
 
@@ -478,5 +495,32 @@ impl TeamDispatcher {
         {
             tracing::warn!(task_id = %task_id, error = %e, "dispatcher: persist_artifact create_artifact failed");
         }
+    }
+}
+
+#[cfg(test)]
+mod mode_tests {
+    use super::*;
+    use crate::config::types::policies::SessionMode;
+    use crate::tools::turn_context::TURN_SESSION_MODE;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn queued_does_not_inherit_creator() {
+        let mut metadata = json!({
+            "origin_session": "leader", "session_mode": "code",
+            "inherited_session_mode": "work", "task_execution_mode": "work"
+        });
+        let mode = TURN_SESSION_MODE
+            .scope(SessionMode::Code, async { queued_task_mode(&metadata) })
+            .await
+            .unwrap();
+        assert_eq!(mode, TaskMode::default());
+        metadata["execution_mode"] = json!("design");
+        let mode = queued_task_mode(&metadata).unwrap();
+        assert_eq!(mode.declared, Some(SessionMode::Design));
+        assert_eq!(mode.inherited, None);
+        metadata["execution_mode"] = json!("auto");
+        assert!(queued_task_mode(&metadata).is_err());
     }
 }

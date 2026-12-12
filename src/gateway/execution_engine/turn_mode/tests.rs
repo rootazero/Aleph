@@ -28,8 +28,9 @@ async fn run(
     model: &Model,
     cancel: &CancellationToken,
 ) -> Result<Decision, ExecutionError> {
-    let choice = test_engine().resolve_turn_mode(request).await;
+    let choice = test_engine().resolve_turn_mode(request).await?;
     decide(
+        crate::capability::mode::active(),
         request,
         choice,
         None,
@@ -38,6 +39,44 @@ async fn run(
         Instant::now() + Duration::from_secs(10),
     )
     .await
+}
+
+#[tokio::test]
+async fn required_profile_unavailable() {
+    let host = ModeHost::new();
+    let model = Model("code", AtomicUsize::new(0));
+    let mut request = human();
+    request.input.clear();
+    for mode in [SessionMode::Code, SessionMode::Chat] {
+        assert!(host.remove_mode(mode).unwrap());
+    }
+    for choice in [
+        Selection::User(ModeChoice::Fixed(SessionMode::Code)),
+        Selection::Task(TaskMode {
+            declared: Some(SessionMode::Code),
+            inherited: None,
+        }),
+        Selection::Task(TaskMode {
+            declared: None,
+            inherited: Some(SessionMode::Code),
+        }),
+        Selection::Resume(SessionMode::Code),
+        Selection::Task(TaskMode::default()),
+        Selection::User(ModeChoice::Auto),
+    ] {
+        let result = decide(
+            &host,
+            &request,
+            choice,
+            None,
+            &model,
+            &CancellationToken::new(),
+            Instant::now() + Duration::from_secs(1),
+        )
+        .await;
+        assert!(matches!(result, Err(ExecutionError::Failed(message)) if !message.is_empty()));
+    }
+    assert_eq!(model.1.load(Ordering::Relaxed), 0);
 }
 
 #[test]
@@ -87,22 +126,23 @@ async fn mode_route_only_for_new_human_turns() {
         run(&request, &model, &cancel).await.unwrap().mode,
         SessionMode::Chat
     );
+    let mut background = human();
+    background.metadata.clear();
+    let decision = run(&background, &model, &cancel).await.unwrap();
+    assert_eq!(decision.mode, SessionMode::Chat);
+    assert_eq!(decision.presentation, ToolPresentation::PreserveConfigured);
     for task in [
         crate::teams::run_mode::TEAM_CHAT_TASK_TYPE,
         crate::teams::run_mode::TEAM_TASK_TASK_TYPE,
     ] {
-        request.session_key = SessionKey::task("main", task, "task-1");
+        let mut team = human();
+        team.session_key = SessionKey::task("main", task, "task-1");
+        team.metadata.insert(MODE_SESSION_KEY.into(), "work".into());
         assert_eq!(
-            run(&request, &model, &cancel).await.unwrap().mode,
-            SessionMode::Work
+            run(&team, &model, &cancel).await.unwrap().mode,
+            SessionMode::Chat
         );
     }
-    let mut background = human();
-    background.metadata.clear();
-    assert_eq!(
-        run(&background, &model, &cancel).await.unwrap().mode,
-        SessionMode::Work
-    );
     background
         .metadata
         .insert(INHERITED_MODE.into(), "design".into());
@@ -110,7 +150,62 @@ async fn mode_route_only_for_new_human_turns() {
         run(&background, &model, &cancel).await.unwrap().mode,
         SessionMode::Design
     );
+    TaskMode {
+        declared: Some(SessionMode::Work),
+        inherited: Some(SessionMode::Code),
+    }
+    .stamp(&mut background.metadata);
+    let task = run(&background, &model, &cancel).await.unwrap();
+    assert_eq!(task.mode, SessionMode::Work);
+    assert_eq!(task.reason.as_deref(), Some("declared"));
     assert_eq!(model.1.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn steering_rescue_keeps_the_resolved_profile_without_reclassifying() {
+    for (choice, selected, calls) in [
+        (None, "code", 1),
+        (Some("auto"), "design", 1),
+        (Some("work"), "work", 0),
+    ] {
+        let mut request = human();
+        if let Some(id) = choice {
+            request.metadata.insert(MODE_SESSION_KEY.into(), id.into());
+        }
+        let model = Model(selected, AtomicUsize::new(0));
+        let cancel = CancellationToken::new();
+        let decision = run(&request, &model, &cancel).await.unwrap();
+        request.metadata.insert("resume".into(), "true".into());
+        decision.resolved().stamp(&mut request.metadata);
+        let rescued = run(&request, &model, &cancel).await.unwrap();
+        assert_eq!(rescued.mode.id(), selected);
+        assert_eq!(rescued.reason, decision.reason);
+        assert_eq!(model.1.load(Ordering::Relaxed), calls);
+    }
+}
+
+#[tokio::test]
+async fn resume_does_not_read_new_declaration() {
+    let mut request = human();
+    request.metadata.insert("resume".into(), "true".into());
+    request
+        .metadata
+        .insert(MODE_SESSION_KEY.into(), "code".into());
+    request
+        .metadata
+        .insert(INHERITED_MODE.into(), "work".into());
+    request
+        .metadata
+        .insert("task_execution_mode".into(), "design".into());
+    let model = Model("work", AtomicUsize::new(0));
+    assert_eq!(
+        run(&request, &model, &CancellationToken::new())
+            .await
+            .unwrap()
+            .mode,
+        SessionMode::Code
+    );
+    assert_eq!(model.1.load(Ordering::Relaxed), 0);
 }
 
 #[tokio::test]

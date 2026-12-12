@@ -15,6 +15,7 @@ use crate::sync_primitives::{Arc, AtomicU64};
 use super::super::{
     tool_service_builder::build_scoped_request_tool_service, ExecutionError, RunRequest,
 };
+use crate::config::types::policies::session_mode::ToolPresentation;
 use crate::config::types::policies::{ExecTier, SessionMode};
 use crate::extension::hooks::{budget_hook_contexts, join_messages, HookExecutor};
 use crate::extension::visibility::{
@@ -55,7 +56,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         visibility: &VisibilityCtx,
         extension_manager: Option<&Arc<ExtensionManager>>,
         slash_skill_scope: Option<&HashSet<String>>,
-        session_mode: SessionMode,
+        presentation: ToolPresentation,
         mode_core_tools: &mut Vec<String>,
         require_host: bool,
     ) -> Result<(Arc<LoopToolRegistry>, BTreeSet<String>, Arc<DeferredTools>), ExecutionError> {
@@ -83,7 +84,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                             &mut loop_registry_inner,
                             visibility,
                             &visible,
-                            session_mode,
+                            presentation,
                             |name| {
                                 agent.is_tool_allowed(name)
                                     && super::super::slash_skill_scope::admits(
@@ -169,12 +170,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         // `tool_search` shrinks it when the model discovers a tool. Two
         // independent sets here would make deferred tools permanently
         // uncallable, which is exactly the bug this replaced.
-        // Mode-deferred families join the same tier: the session mode's
-        // static name partition (chat defers desktop/browser/media/teams/
-        // automation, code defers desktop/media, work defers nothing) is
-        // computed against the registry's REAL names, so a family that is
-        // not registered costs nothing. One shared handle with
-        // `tool_search` keeps every deferred tool promotable (R7).
+        // Task profiles retain configured families and the shared browser deferrals.
         let mut deferred_names = if self.config.defer_mcp_tools {
             mcp_tool_names
         } else {
@@ -183,7 +179,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         deferred_names.extend(
             loop_registry_inner
                 .names()
-                .filter(|name| session_mode.defers_tool(name))
+                .filter(|name| presentation.defers_tool(name))
                 .map(str::to_owned),
         );
         let deferred = if deferred_names.is_empty() {
@@ -456,14 +452,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         {
             t = t.with_strategy(crate::strategy::render_strategy_summary(&s));
         }
-        // The child's tool surface is built from the parent's mode
-        // partition (`parent_view_for_children` above), so tell the
-        // child which mode that was. Work is the identity partition —
-        // skip the weld to keep those child prompts byte-identical.
-        if session_mode != crate::config::types::policies::SessionMode::Work {
-            t = t.with_session_mode(session_mode);
-        }
-        Ok(t)
+        Ok(t.with_session_mode(session_mode))
     }
 
     pub(in crate::gateway::execution_engine) async fn launch_native_loop_batch_item(
@@ -546,9 +535,9 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                 None => None,
             };
             let visibility = VisibilityCtx::for_authorized_run();
-            let choice = self.resolve_turn_mode(request).await;
-            let mode = super::super::turn_mode::direct_mode(choice, SessionMode::Work)?;
-            let mut core_tools = mode.effective_core_tools(&self.config.core_tools);
+            let mode = self.resolve_turn_mode(request).await?.direct()?;
+            let presentation = ToolPresentation::PreserveConfigured;
+            let mut core_tools = presentation.effective_core_tools(&self.config.core_tools);
             let (registry, allowed, deferred) = self
                 .project_request_tools(
                     &request.run_id,
@@ -556,26 +545,29 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                     &visibility,
                     extension_manager.as_ref(),
                     slash_skill_scope.as_ref(),
-                    mode,
+                    presentation,
                     &mut core_tools,
                     true,
                 )
                 .await?;
             let context = turn.turn_context(request, &request.run_id, true);
-            let parent_view = super::super::build_request_tool_service(
-                registry,
-                allowed,
-                None,
-                Some(context.without_telecom_authority()),
-                hook_executor,
-                request.session_key.to_key_string(),
-                policy,
-                turn.tier,
-                true,
-                &core_tools,
-                self.config.truncate_tool_descriptions,
-                deferred,
-                self.tool_health.clone(),
+            let parent_view = Arc::new(
+                build_scoped_request_tool_service(
+                    registry,
+                    allowed,
+                    None,
+                    Some(context.without_telecom_authority()),
+                    hook_executor,
+                    request.session_key.to_key_string(),
+                    policy,
+                    turn.tier,
+                    true,
+                    &core_tools,
+                    self.config.truncate_tool_descriptions,
+                    deferred,
+                    self.tool_health.clone(),
+                )
+                .with_session_mode(mode),
             );
             let tool = self
                 .native_subagent_tool(
@@ -1132,9 +1124,11 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         let session_mode = decision.mode;
         output
             .mode
-            .set(session_mode)
+            .set(decision.resolved())
             .map_err(|_| ExecutionError::Failed("turn mode already selected".into()))?;
-        let mut mode_core_tools = session_mode.effective_core_tools(&self.config.core_tools);
+        let mut mode_core_tools = decision
+            .presentation
+            .effective_core_tools(&self.config.core_tools);
 
         // Unattended security tax, emitter leg. `UnattendedRedactingSink` below
         // covers the TraceSink leg only — persistence, the scratchpad channel
@@ -1198,7 +1192,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                     &visibility,
                     extension_manager.as_ref(),
                     slash_skill_scope.as_ref(),
-                    session_mode,
+                    decision.presentation,
                     &mut mode_core_tools,
                     false,
                 )
@@ -1208,8 +1202,8 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             // without a `/<skill>`'s pre-grant: a person typed that for this
             // turn, and a child's task is model-written
             // (`TurnToolPolicy::for_children`).
-            let parent_view_for_children: Arc<dyn crate::tools::service::ToolService> =
-                super::super::build_request_tool_service(
+            let parent_view_for_children: Arc<dyn crate::tools::service::ToolService> = Arc::new(
+                build_scoped_request_tool_service(
                     loop_registry.clone(),
                     allowed_names.clone(),
                     None,
@@ -1226,7 +1220,9 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                     self.config.truncate_tool_descriptions,
                     deferred.clone(),
                     self.tool_health.clone(),
-                );
+                )
+                .with_session_mode(session_mode),
+            );
 
             // R5 progress side-channel: when enabled and this run is bound to a
             // user channel, scratchpad progress + watchdog-boundary events
@@ -1319,13 +1315,14 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                 deferred.clone(),
                 self.tool_health.clone(),
             )
+            .with_session_mode(session_mode)
             .with_remote_clarification(chat_cancellation);
             #[cfg(target_os = "linux")]
             let tool_service = tool_service.with_paired_shell(
                 super::super::shell_effect::PairedShellRoute::for_turn(request, agent.clone()),
             );
             let tool_service: Arc<dyn crate::tools::service::ToolService> =
-                if session_mode == SessionMode::Code {
+                if decision.presentation.includes_code_tools() {
                     tool_service.into_code_mode_service()
                 } else {
                     Arc::new(tool_service)
@@ -1472,9 +1469,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                 // never advertise a regime the runtime does not apply:
                 //   - `exec_tier` is the tier handed to the `ScopedToolService`
                 //     gate above (codex `<approval_policy>` parity, R9);
-                //   - `session_mode` is the mode that partitioned the tool
-                //     surface above (R9: behavioural half in the prompt, code
-                //     only partitions);
+                //   - `session_mode` is the concrete profile selected for this run;
                 //   - `cwd` is `effective_workspace`, the same path published
                 //     as `sandbox::context::EXEC_WORKSPACE` and used by
                 //     `WorkspaceSandbox` as this run's jail root — i.e. where a
@@ -1849,7 +1844,7 @@ impl CanonicalToolCut {
         registry: &mut LoopToolRegistry,
         visibility: &VisibilityCtx,
         visible_mcp: &crate::tools::handlers::McpServerFilter,
-        session_mode: SessionMode,
+        presentation: ToolPresentation,
         admits: impl Fn(&str) -> bool,
     ) -> BTreeSet<String> {
         let winners = plugin_request_winners(self, visibility, &admits);
@@ -1858,7 +1853,7 @@ impl CanonicalToolCut {
             registry,
             |provider, entry| {
                 if crate::capability::codemode::is_code_only_tool(provider)
-                    && session_mode != SessionMode::Code
+                    && !presentation.includes_code_tools()
                 {
                     return None;
                 }

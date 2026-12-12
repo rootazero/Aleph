@@ -61,6 +61,12 @@ This keeps the new code to a schema + a file store + a deterministic compiler
   (`StepPins` — model / effort / phase / output contract) plus the
   `tolerate_failed_deps` flag when a step sets it.
 
+## Agent 步骤的执行模式 / Agent step execution mode
+
+在 Agent 步骤上可选填 `execution_mode`，值为 `chat`、`work`、`code` 或 `design`。编译器把声明写入该步骤的协调任务元数据。省略时遵循[任务模式优先级](MODE_SYSTEM.md)，不会触发 Auto 推理。Clarify 和 Collect 步骤不执行 Agent，不能声明模式。JavaScript 导入使用带引号的字面量，如 `agent('build', { executionMode: 'code' })`。
+
+An Agent step may set `execution_mode` to `chat`, `work`, `code` or `design`. [Compilation](../../src/workflow/compile.rs) copies the declaration to that step's coordination task. An omitted mode follows [task precedence](MODE_SYSTEM.md) without invoking Auto. Clarify and Collect reject mode declarations. JavaScript imports require a quoted `executionMode` literal.
+
 ## LLM surface (R8 — everything is a tool)
 
 The `workflow` builtin tool (`src/builtin_tools/workflow_tool.rs`) exposes

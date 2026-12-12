@@ -54,6 +54,7 @@ pub use config::{
 
 pub use crate::tasks::shared::error::TaskError;
 
+use crate::capability::mode::require_mode;
 use crate::capability::{CapabilitySlot, MissingSemantics, SlotStatus};
 use crate::sync_primitives::Arc;
 use clock::{Clock, SystemClock};
@@ -336,6 +337,9 @@ impl CronService {
                     job.id
                 )));
             }
+            if let Some(mode) = job.execution_mode {
+                require_mode(mode).map_err(TaskError::invalid)?;
+            }
             chain::validate(&store, &job.id, job.chain().as_ref()).map_err(TaskError::invalid)?;
             let id = service::ops::add_job(&mut store, job, self.state.clock.as_ref());
             store.persist().map_err(TaskError::internal)?;
@@ -353,6 +357,9 @@ impl CronService {
     ) -> Result<(), TaskError> {
         {
             let mut store = self.state.store.lock().await;
+            if let Some(Some(mode)) = updates.execution_mode {
+                require_mode(mode).map_err(TaskError::invalid)?;
+            }
             // Same predicate as `add_job`, held under the same lock as the
             // write it guards — validating outside the lock would let a
             // concurrent delete turn a checked target into a missing one.

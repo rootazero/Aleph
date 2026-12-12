@@ -135,6 +135,7 @@ pub fn skeleton_from_chain(chain: &[String], observations: u32) -> Option<Workfl
             require_grounding: false,
             tolerate_failed_deps: false,
             timeout_seconds: None,
+            execution_mode: None,
             max_retries: None,
             parallel_group: None,
             collect_from: Vec::new(),

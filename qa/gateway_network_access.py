@@ -10,6 +10,7 @@ import shutil
 import socket
 import ssl
 import subprocess
+import sys
 import tempfile
 import time
 import tomllib
@@ -21,12 +22,26 @@ from channels.webhook_provider_lifecycle import (
     select_provider, stage_provider,
 )
 from nsh_s2_shell.desktop_ipc import desktop_rpc
-from standalone_desktop_ipc import CONFIG, await_socket, fixture_env, tcp_listeners
+from standalone_desktop_ipc import CONFIG, await_socket, fixture_env as desktop_env, tcp_listeners
 
 
 SETTING_ID = 'gateway:network'
 LIST = 'capabilities.settings.list'
 SET = 'capabilities.settings.set'
+
+
+def fixture_env(home):
+    env = {key: value for key, value in desktop_env(home).items()
+           if not key.startswith('ALEPH_') and not key.lower().endswith('_proxy')}
+    env.update(ALEPH_HOME=str(home), NO_PROXY='localhost,127.0.0.1,::1',
+               RUST_LOG='aleph_server=info,alephcore=info')
+    if sys.platform == 'win32':
+        roaming, local = home / 'AppData' / 'Roaming', home / 'AppData' / 'Local'
+        roaming.mkdir(parents=True, exist_ok=True)
+        local.mkdir(parents=True, exist_ok=True)
+        env.update(USERPROFILE=str(home), APPDATA=str(roaming), LOCALAPPDATA=str(local),
+                   TEMP=str(home), TMP=str(home))
+    return env
 
 
 @contextmanager
@@ -58,8 +73,9 @@ def native_endpoint(binary, home, process):
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline and process.poll() is None:
         record = status(binary, home)
-        if record.get('endpoint_verified') and record['pid'] == process.pid:
-            return Path(record['desktop_ipc']['path'])
+        endpoint = record.get('desktop_ipc') or {}
+        if record.get('endpoint_verified') and record['pid'] == process.pid and endpoint.get('path'):
+            return Path(endpoint['path'])
         time.sleep(.05)
     raise AssertionError(f'Native endpoint discovery failed, Core exit={process.poll()}')
 
