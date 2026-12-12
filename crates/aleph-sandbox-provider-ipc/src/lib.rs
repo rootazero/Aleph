@@ -24,7 +24,7 @@ pub mod safe_regex;
 #[cfg(target_os = "linux")]
 pub mod workspace_fd;
 
-pub use framing::{read_frame, write_frame, MAX_PAYLOAD_BYTES};
+pub use framing::{packet, read_frame, write_frame, MAX_PAYLOAD_BYTES};
 
 pub const PROVIDER_ID: &str = "aleph-sandbox-provider";
 pub const PROTOCOL_VERSION: u16 = 2;

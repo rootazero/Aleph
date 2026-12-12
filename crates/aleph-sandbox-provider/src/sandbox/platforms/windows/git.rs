@@ -48,6 +48,47 @@ pub(super) fn trusted_program() -> io::Result<PathBuf> {
     Ok(program)
 }
 
+fn local_app_data_known_folder() -> io::Result<String> {
+    use windows_sys::Win32::{
+        System::Com::CoTaskMemFree,
+        UI::Shell::{FOLDERID_LocalAppData, SHGetKnownFolderPath, KF_FLAG_DONT_VERIFY},
+    };
+
+    let mut path = std::ptr::null_mut();
+    // SAFETY: the out-pointer is writable and the ID has static lifetime.
+    let result = unsafe {
+        SHGetKnownFolderPath(
+            &FOLDERID_LocalAppData,
+            KF_FLAG_DONT_VERIFY as u32,
+            std::ptr::null_mut(),
+            &mut path,
+        )
+    };
+    let value = if result < 0 || path.is_null() {
+        Err(io::Error::other(format!(
+            "LocalAppData known folder lookup failed: {result:#010x}"
+        )))
+    } else {
+        // SAFETY: a successful call returns a NUL-terminated UTF-16 string.
+        unsafe {
+            let mut length = 0;
+            while *path.add(length) != 0 {
+                length += 1;
+            }
+            String::from_utf16(std::slice::from_raw_parts(path, length)).map_err(io::Error::other)
+        }
+    };
+    // SAFETY: the API returns CoTaskMem-owned memory; a null pointer is accepted.
+    unsafe { CoTaskMemFree(path.cast()) };
+    value.and_then(|path| {
+        if path.is_empty() {
+            Err(io::Error::other("LocalAppData known folder is empty"))
+        } else {
+            Ok(path)
+        }
+    })
+}
+
 fn lock_directories(path: &Path) -> io::Result<Vec<File>> {
     let mut components = path.components();
     if !matches!(components.next(), Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
@@ -106,10 +147,15 @@ pub(super) fn spawn(
             .map(str::to_owned)
             .ok_or_else(|| failure(io::Error::other("fixed Git path is not UTF-8")))
     };
+    let mut env = git::environment(utf8(&git_dir)?);
+    env.insert(
+        "LOCALAPPDATA".into(),
+        local_app_data_known_folder().map_err(failure)?,
+    );
     let spec = ManagedLaunchSpec {
         program: utf8(&program)?,
         args: git::ARGS.map(str::to_owned).into(),
-        env: git::environment(utf8(&git_dir)?),
+        env,
         // Keep the Git DLL search cwd inside the machine installation.
         cwd: executable_dir.to_owned(),
         app_container_capabilities: Vec::new(),
