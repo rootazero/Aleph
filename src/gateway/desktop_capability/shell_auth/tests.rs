@@ -1,0 +1,216 @@
+use super::*;
+use crate::{
+    capability::computer_use::{ComputerUseError, ComputerUseResidual, ComputerUseRuntime},
+    gateway::desktop_capability::provider::{ComputerUseDriver, ComputerUseIntent},
+};
+use aleph_desktop::shell_auth::{native_rendezvous, TargetLabel};
+use std::{
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+    time::Duration,
+};
+
+struct Driver;
+
+#[async_trait::async_trait]
+impl ComputerUseDriver for Driver {
+    async fn start(
+        &self,
+        _generation: u64,
+        _revision: Option<&str>,
+        _stop: CancellationToken,
+    ) -> Result<Arc<dyn ComputerUseRuntime>, ComputerUseError> {
+        Ok(Arc::new(Self))
+    }
+}
+
+#[async_trait::async_trait]
+impl ComputerUseRuntime for Driver {
+    fn revision(&self) -> &str {
+        "fixture"
+    }
+
+    fn is_native_serving(&self) -> bool {
+        true
+    }
+
+    async fn retire(&self, _deadline: Instant) -> Result<(), ComputerUseResidual> {
+        Ok(())
+    }
+
+    async fn isolate_shell_consent(&self) -> Result<ShellConsentIsolation, ComputerUseError> {
+        Ok(Arc::new(
+            Arc::new(tokio::sync::RwLock::new(())).write_owned().await,
+        ))
+    }
+}
+
+#[derive(Default)]
+struct Host {
+    sessions: Mutex<Vec<OperatorSession>>,
+    requested: AtomicUsize,
+    delivered: Arc<AtomicUsize>,
+    settled: Arc<AtomicBool>,
+}
+
+#[async_trait::async_trait]
+impl ShellAuthCapability for Host {
+    async fn verified_sessions(&self) -> Result<Vec<OperatorSession>, NativeStatus> {
+        Ok(self.sessions.lock().unwrap().clone())
+    }
+
+    async fn prepare(
+        &self,
+        operator: &OperatorSession,
+        request: &NativeRequest,
+        isolation: ShellConsentIsolation,
+        _cancel: CancellationToken,
+        _generation_retired: CancellationToken,
+    ) -> Result<NativeRelease, NativeStatus> {
+        assert_eq!(operator.binding().operator(), "os-operator");
+        assert!(matches!(request, NativeRequest::Unlock { .. }));
+        self.requested.fetch_add(1, Ordering::SeqCst);
+        let (release, waiting) = native_rendezvous();
+        let delivered = Arc::clone(&self.delivered);
+        let settled = Arc::clone(&self.settled);
+        tokio::task::spawn_blocking(move || {
+            if waiting.wait(Duration::from_secs(2)) {
+                delivered.fetch_add(1, Ordering::SeqCst);
+            }
+            drop(isolation);
+            settled.store(true, Ordering::SeqCst);
+        });
+        while !release.is_waiting() {
+            tokio::task::yield_now().await;
+        }
+        Ok(release)
+    }
+
+    fn try_with_operator(
+        &self,
+        operator: &OperatorSession,
+        release: &mut dyn FnMut() -> bool,
+    ) -> bool {
+        let Ok(sessions) = self.sessions.try_lock() else {
+            return false;
+        };
+        resolve_operator(operator.binding(), &sessions)
+            .ok()
+            .as_ref()
+            == Some(operator)
+            && release()
+    }
+}
+
+fn request() -> NativeHandoffRequest {
+    NativeHandoffRequest {
+        action_id: "action-1".into(),
+        session_key: "agent:main:session-1".into(),
+        paired_requester: Some("u-requester".into()),
+        origin: NativeOrigin::PairedPanel,
+        binding: HostBinding::new("fixture-host", "os-operator").unwrap(),
+        operation: NativeRequest::Unlock {
+            purpose: TargetLabel::new("fixture").unwrap(),
+        },
+    }
+}
+
+fn provider(host: Arc<Host>) -> Arc<ComputerUseProvider> {
+    let mut provider = ComputerUseProvider::new(
+        Arc::new(Driver),
+        ComputerUseIntent {
+            enabled: true,
+            revision: None,
+        },
+    );
+    provider.shell_host = Some(host);
+    Arc::new(provider)
+}
+
+async fn wait_for(predicate: impl Fn() -> bool) {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !predicate() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn native_handoff_routes_recovery_to_requester_and_consent_to_os_operator() {
+    let host = Arc::new(Host::default());
+    let provider = provider(Arc::clone(&host));
+    let route = Arc::clone(&provider);
+    let task = tokio::spawn(async move {
+        prepare_for(
+            &route,
+            request(),
+            Instant::now() + Duration::from_secs(5),
+            CancellationToken::new(),
+        )
+        .await
+    });
+    wait_for(|| !provider.native.cards("u-requester").is_empty()).await;
+    let id = provider.native.cards("u-requester")[0].id;
+    assert!(provider.native.cards("os-operator").is_empty());
+    assert!(provider.native.cards("u-other-admin").is_empty());
+    assert!(!provider
+        .native
+        .control("u-other-admin", id, NativeControl::Retry));
+    assert_eq!(host.requested.load(Ordering::SeqCst), 0);
+    *host.sessions.lock().unwrap() =
+        vec![OperatorSession::new(request().binding, "session-1").unwrap()];
+    assert!(provider
+        .native
+        .control("u-requester", id, NativeControl::Retry));
+    let mut ready = task.await.unwrap().unwrap();
+    assert!(ready.try_release());
+    assert!(!ready.try_release());
+    ready.finish(NativeStatus::Verified);
+    wait_for(|| host.settled.load(Ordering::SeqCst)).await;
+    assert_eq!(host.requested.load(Ordering::SeqCst), 1);
+    assert_eq!(host.delivered.load(Ordering::SeqCst), 1);
+    assert_eq!(provider.native.cards("u-requester")[0].status, "verified");
+}
+
+#[tokio::test]
+async fn native_handoff_rejects_cancel_user_switch_and_provider_withdrawal() {
+    for invalidation in ["cancel", "switch", "withdraw"] {
+        let host = Arc::new(Host::default());
+        *host.sessions.lock().unwrap() =
+            vec![OperatorSession::new(request().binding, "session-1").unwrap()];
+        let provider = provider(Arc::clone(&host));
+        let mut ready = prepare_for(
+            &provider,
+            request(),
+            Instant::now() + Duration::from_secs(5),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        let id = provider.native.cards("u-requester")[0].id;
+        let mut shutdown = None;
+        match invalidation {
+            "cancel" => assert!(provider
+                .native
+                .control("u-requester", id, NativeControl::Cancel)),
+            "switch" => {
+                *host.sessions.lock().unwrap() =
+                    vec![OperatorSession::new(request().binding, "session-2").unwrap()]
+            }
+            _ => {
+                let retiring = Arc::clone(&provider);
+                shutdown = Some(tokio::spawn(async move { retiring.shutdown().await }));
+                wait_for(|| !provider.snapshot().intent.enabled).await;
+            }
+        }
+        assert!(!ready.try_release(), "{invalidation}");
+        drop(ready);
+        wait_for(|| host.settled.load(Ordering::SeqCst)).await;
+        assert_eq!(host.requested.load(Ordering::SeqCst), 1);
+        assert_eq!(host.delivered.load(Ordering::SeqCst), 0);
+        if let Some(shutdown) = shutdown {
+            shutdown.await.unwrap().unwrap();
+        }
+    }
+}

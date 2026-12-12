@@ -378,6 +378,7 @@ pub(super) const V1_METHODS: &[&str] = &[
     "clarification.resolve",
     "exec.approvals.pending",
     "exec.approval.resolve",
+    "exec.native.control",
     "telecom.approval.pending",
     "telecom.approval.review",
     "telecom.approval.resolve",

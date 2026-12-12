@@ -1,5 +1,11 @@
 //! Platform aggregator trait.
 
+use std::sync::Arc;
+
+use crate::shell_auth::{NativeRelease, NativeRequest, NativeStatus, OperatorSession};
+use tokio::sync::OwnedRwLockWriteGuard;
+use tokio_util::sync::CancellationToken;
+
 use crate::traits::{
     AccessibilityCapability, AutomationCapability, MediaCapability, PermissionCapability,
     PimCapability, PowerCapability, ScreenCapability, SystemCapability,
@@ -22,6 +28,32 @@ pub trait EscapeAbort: Send + Sync {
     }
     /// Reset the abort flag (prepare for next action).
     fn reset(&self);
+}
+
+/// The generation-spanning guard for a trusted consent surface.
+/// Retain it until the surface and any private observations are gone.
+pub type ShellConsentIsolation = Arc<OwnedRwLockWriteGuard<()>>;
+
+#[async_trait::async_trait]
+pub trait ShellAuthCapability: Send + Sync {
+    /// Return only OS-verified, live interactive sessions on this execution host.
+    async fn verified_sessions(&self) -> Result<Vec<OperatorSession>, NativeStatus>;
+
+    /// Obtain native consent and authenticate the waiting executor before
+    /// returning its one-use release. Retain isolation until the UI closes,
+    /// including if this future is cancelled or the provider retires.
+    async fn prepare(
+        &self,
+        operator: &OperatorSession,
+        request: &NativeRequest,
+        isolation: ShellConsentIsolation,
+        cancel: CancellationToken,
+        generation_retired: CancellationToken,
+    ) -> Result<NativeRelease, NativeStatus>;
+
+    /// Try to hold live, unique OS-session proof through the synchronous release.
+    /// Return false on contention, user switch, ambiguity or unavailable proof.
+    fn try_with_operator(&self, operator: &OperatorSession, release: &mut dyn FnMut() -> bool) -> bool;
 }
 
 /// Aggregator that provides access to all desktop capabilities on a given platform.
