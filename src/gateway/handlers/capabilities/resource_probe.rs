@@ -20,6 +20,62 @@ fn static_resource(id: CapabilityId) -> OwnedResource {
     OwnedResource::new(id, &CONTRACT, ResourceSource::Static)
 }
 
+#[tokio::test]
+async fn owned_batch_identity() {
+    use crate::capability::owned_resource::OwnedDelta;
+    use crate::gateway::caller_identity::CALLER_ROLE;
+    let host = ProjectionHost::mount(Default::default(), Arc::new(OwnershipTree::new()));
+    let facade = host.facade();
+    let resource = |namespace: &str| {
+        static_resource(CapabilityId {
+            namespace: namespace.into(),
+            name: "shared".into(),
+        })
+    };
+    let tokens = facade
+        .replace_owned_delta(
+            OwnedDelta {
+                retained: &[],
+                retiring: &[],
+                installing: vec![resource("test/a"), resource("test/b")],
+            },
+            |_, _| {},
+        )
+        .unwrap();
+    assert!(facade
+        .replace_owned_resources(
+            &tokens,
+            vec![resource("test/a"), resource("test/a")],
+            |_, _| panic!("duplicate publication")
+        )
+        .is_err());
+    let mut ids = std::collections::HashSet::new();
+    for namespace in ["test/a", "test/b"] {
+        let scope = Scope {
+            namespace: Some(namespace.into()),
+            ..Default::default()
+        };
+        let result = describe_mounted(None, scope.clone(), &host)
+            .await
+            .result
+            .unwrap();
+        let rows = result["capabilities"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["schema"], *network_access::schema());
+        ids.insert(rows[0]["descriptor"]["id"].as_str().unwrap().to_owned());
+        let member = CALLER_ROLE
+            .scope(Some("member".into()), describe_mounted(None, scope, &host))
+            .await;
+        assert_eq!(member.result.unwrap()["capabilities"], json!([]));
+    }
+    let distinct_ids = ids.len();
+    assert_eq!(distinct_ids, 2);
+    facade
+        .replace_owned_resources(&tokens, vec![], |_, _| {})
+        .unwrap();
+    host.close_and_await().await;
+}
+
 #[test]
 fn fingerprint_matches_lowercase_hex_for_every_byte() {
     for start in (0..256).step_by(32) {
