@@ -12,7 +12,7 @@ use crate::acp::manager::SessionKey;
 use crate::capability::descriptor::CapabilityId;
 use crate::sync_primitives::{Mutex, PoisonError};
 use std::cmp::Ordering;
-use std::collections::{hash_map::Entry, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use tokio::sync::broadcast;
 
 /// Per-binding owner generation.
@@ -317,6 +317,13 @@ impl RegistrationToken {
     pub(crate) fn capability(&self) -> &CapabilityId {
         &self.capability
     }
+}
+
+/// Lifecycle callers tolerate independently replaced old entries. A resource
+/// delta must also prove every retirement unless it is only cleaning up.
+pub(crate) enum SourcePrerequisites<'a> {
+    Lifecycle(Option<&'a RegistrationToken>),
+    Retained(&'a [RegistrationToken]),
 }
 
 #[derive(Debug)]
@@ -635,7 +642,12 @@ impl OwnershipTree {
             Item = (CapabilityId, OwnerRef, LifetimeScope, VisibilityScope),
         >,
     ) -> Result<Option<Vec<RegistrationToken>>, RegisterError> {
-        match self.replace_source_bindings_checked(previous.iter(), required, registrations) {
+        match self.replace_source_bindings_checked(
+            previous.iter(),
+            SourcePrerequisites::Lifecycle(required),
+            registrations,
+            |_| {},
+        ) {
             Ok((tokens, _)) => Ok(Some(tokens)),
             Err(SourceBindingError::Conflict(_)) => Ok(None),
             Err(SourceBindingError::Rejected(_, error)) => Err(error),
@@ -643,46 +655,66 @@ impl OwnershipTree {
         }
     }
 
+    /// The commit callback must only swap prepared state. It runs under the
+    /// tree mutex so revocation cannot interleave validation and publication.
     pub(crate) fn replace_source_bindings_checked<'a>(
         &self,
         previous: impl Iterator<Item = &'a RegistrationToken>,
-        required: Option<&RegistrationToken>,
+        required: SourcePrerequisites<'_>,
         registrations: impl IntoIterator<
             Item = (CapabilityId, OwnerRef, LifetimeScope, VisibilityScope),
         >,
+        commit: impl FnOnce(&[RegistrationToken]),
     ) -> Result<(Vec<RegistrationToken>, bool), SourceBindingError> {
+        let pending: Vec<_> = registrations
+            .into_iter()
+            .map(|(capability, owner, lifetime, visibility)| {
+                (
+                    BindingKey {
+                        capability,
+                        visibility,
+                    },
+                    (owner, lifetime),
+                )
+            })
+            .collect();
+        let mut seen = HashSet::with_capacity(pending.len());
+        for (key, _) in &pending {
+            if !seen.insert(key) {
+                return Err(SourceBindingError::Conflict(key.capability.clone()));
+            }
+        }
+        let (required, check_retiring) = match required {
+            SourcePrerequisites::Lifecycle(token) => {
+                (token.map_or(&[][..], std::slice::from_ref), false)
+            }
+            SourcePrerequisites::Retained(tokens) => {
+                (tokens, !tokens.is_empty() || !pending.is_empty())
+            }
+        };
         let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(token) = required.filter(|token| Self::source_binding(&inner, token).is_none())
-        {
-            return Err(SourceBindingError::Conflict(token.capability.clone()));
+        for token in required {
+            if Self::source_binding(&inner, token).is_none() {
+                return Err(SourceBindingError::Conflict(token.capability.clone()));
+            }
         }
         let mut retiring = HashSet::with_capacity(previous.size_hint().0);
         for token in previous {
             let key = Self::key(&token.capability, &token.visibility);
             if Self::matching_binding(&inner, &key, token.binding_nonce).is_some() {
                 retiring.insert(key);
+            } else if check_retiring && !inner.revoked.contains(&key.capability) {
+                // A permanent tombstone is already withdrawn and cannot be
+                // reinstalled. Any other stale input must abort the batch.
+                return Err(SourceBindingError::Conflict(key.capability));
             }
         }
         let withdrew = !retiring.is_empty();
-        let registrations = registrations.into_iter();
-        let mut pending = HashMap::with_capacity(registrations.size_hint().0);
-        for (capability, owner, lifetime, visibility) in registrations {
-            Self::guard(&inner, &capability, lifetime)
-                .map_err(|error| SourceBindingError::Rejected(capability.clone(), error))?;
-            let key = BindingKey {
-                capability,
-                visibility,
-            };
-            if !retiring.remove(&key) && inner.bindings.contains_key(&key) {
-                return Err(SourceBindingError::Conflict(key.capability));
-            }
-            match pending.entry(key) {
-                Entry::Vacant(slot) => {
-                    slot.insert((owner, lifetime));
-                }
-                Entry::Occupied(slot) => {
-                    return Err(SourceBindingError::Conflict(slot.key().capability.clone()))
-                }
+        for (key, (_, lifetime)) in &pending {
+            Self::guard(&inner, &key.capability, *lifetime)
+                .map_err(|error| SourceBindingError::Rejected(key.capability.clone(), error))?;
+            if !retiring.remove(key) && inner.bindings.contains_key(key) {
+                return Err(SourceBindingError::Conflict(key.capability.clone()));
             }
         }
         if !pending.is_empty() {
@@ -723,13 +755,19 @@ impl OwnershipTree {
                 },
             );
         }
+        commit(&tokens);
         Ok((tokens, withdrew))
     }
 
     /// Invalidate projections after a source has committed its matching snapshot.
     pub(crate) fn notify_source_bindings_changed(&self) {
-        let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        let _ = inner.changes.send(OwnershipChange::SourceBindingsChanged);
+        let changes = self
+            .inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .changes
+            .clone();
+        let _ = changes.send(OwnershipChange::SourceBindingsChanged);
     }
 
     /// Read the live generation of an exact source binding, provided its
@@ -2057,6 +2095,37 @@ mod tests {
     }
 
     #[test]
+    fn owned_batch_checks_every_prerequisite_before_committing() {
+        let tree = OwnershipTree::new();
+        let batch = |name| {
+            (
+                cap_id(name),
+                OwnerRef::Runtime,
+                LifetimeScope::Runtime,
+                full_vis(),
+            )
+        };
+        let old = tree
+            .replace_source_bindings(&[], None, [batch("keep"), batch("stale"), batch("change")])
+            .unwrap()
+            .unwrap();
+        assert!(tree.rollback_if_matches(&old[1]));
+        let result = tree.replace_source_bindings_checked(
+            old[2..].iter(),
+            SourcePrerequisites::Retained(&old[..2]),
+            [batch("change")],
+            |_| panic!("stale publication"),
+        );
+        assert!(matches!(result, Err(SourceBindingError::Conflict(id)) if id == cap_id("stale")));
+        assert!(tree.registration_generation(&old[2]).is_some());
+        assert!(tree
+            .replace_source_bindings(&old[2..], Some(&old[1]), [])
+            .unwrap()
+            .is_none());
+        assert!(tree.registration_generation(&old[2]).is_some());
+    }
+
+    #[test]
     fn source_replacement_uses_registration_nonce_across_bumps() {
         let tree = OwnershipTree::new();
         let id = cap_id("replace");
@@ -2070,7 +2139,12 @@ mod tests {
             )]
         };
         let (old, withdrew) = tree
-            .replace_source_bindings_checked([].iter(), None, batch())
+            .replace_source_bindings_checked(
+                [].iter(),
+                SourcePrerequisites::Retained(&[]),
+                batch(),
+                |_| {},
+            )
             .unwrap();
         assert!(!withdrew);
         tree.bump(LifetimeScope::Runtime).unwrap();
@@ -2078,14 +2152,24 @@ mod tests {
             .claim(&id, &scope, OwnerRef::Runtime, "reader".into())
             .unwrap();
         let (current, withdrew) = tree
-            .replace_source_bindings_checked(old.iter(), None, batch())
+            .replace_source_bindings_checked(
+                old.iter(),
+                SourcePrerequisites::Retained(&[]),
+                batch(),
+                |_| {},
+            )
             .unwrap();
         assert!(withdrew);
         assert_eq!(tree.claim_state(&claim, &id, &scope), ClaimState::Unknown);
         assert!(tree.registration_generation(&old[0]).is_none());
         let generation = tree.registration_generation(&current[0]).unwrap();
         assert!(matches!(
-            tree.replace_source_bindings_checked(old.iter(), None, batch()),
+            tree.replace_source_bindings_checked(
+                old.iter(),
+                SourcePrerequisites::Retained(&[]),
+                batch(),
+                |_| {}
+            ),
             Err(SourceBindingError::Conflict(_))
         ));
         assert_eq!(tree.registration_generation(&current[0]), Some(generation));

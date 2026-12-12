@@ -55,6 +55,13 @@ pub(crate) enum ResourceSource {
     Channel(ChannelInstanceGeneration),
 }
 
+/// Expected live bindings and the prepared changes for one source publication.
+pub(crate) struct OwnedDelta<'a> {
+    pub(crate) retained: &'a [RegistrationToken],
+    pub(crate) retiring: &'a [RegistrationToken],
+    pub(crate) installing: Vec<OwnedResource>,
+}
+
 pub(crate) struct OwnedResource {
     pub(super) registration: ProviderRegistration,
     pub(crate) contract: &'static ResourceContract,
