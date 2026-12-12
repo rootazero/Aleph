@@ -1568,6 +1568,7 @@ model = "claude-opus-4-5"
 
     #[tokio::test]
     async fn test_handle_validate() {
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
         let (watcher, _temp_file) = create_test_watcher().await;
 
         let request = JsonRpcRequest {
@@ -1586,6 +1587,7 @@ model = "claude-opus-4-5"
 
     #[tokio::test]
     async fn test_handle_reload() {
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
         let (watcher, _temp_file) = create_test_watcher().await;
 
         let request = JsonRpcRequest {
