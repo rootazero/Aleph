@@ -143,16 +143,7 @@ impl HarnessRunner for AgentHarnessRunner {
             return Err(FlowError::Cancelled);
         }
 
-        // Step 2: verify the agent exists. A directory-form agent registered only
-        // in the gateway registry (config `[[agents.list]]` / team-created) has no
-        // AgentDef here, but its identity loads from disk by agent_id (see
-        // `build_system_prompt`). Trust the gateway: reject only when neither an
-        // AgentDef nor an on-disk `~/.aleph/agents/<id>/` identity directory exists.
-        if self.agent_registry.get(&spec.agent).is_none() && !agent_identity_dir_exists(&spec.agent)
-        {
-            // rust-doctor-disable-next-line excessive-clone
-            return Err(FlowError::UnknownAgent(spec.agent.clone()));
-        }
+        self.ensure_agent_available(&spec.agent)?;
 
         let parsed_session_key = SessionKey::from_key_string(&session_key);
         let session_pref_key = parsed_session_key
@@ -1096,6 +1087,44 @@ impl HarnessRunner for AgentHarnessRunner {
         run_result.map(|()| outcome)
     }
 
+    async fn decide_mode(
+        &self,
+        session: &SessionKey,
+        spec: &FlowSpec,
+        directive: Option<crate::orchestrator::dispatch::RunModelDirective>,
+        prompt: &str,
+    ) -> Result<String, String> {
+        use crate::providers::adapter::{RequestPayload, StopReason, ToolChoice};
+        use crate::providers::message::UnifiedMessage;
+        use crate::providers::{AiProvider, MeteringProvider};
+
+        self.ensure_agent_available(&spec.agent)
+            .map_err(|_| "mode agent unavailable")?;
+        let (transport, model) =
+            self.bind_mode_model(&spec.brain, &session.to_key_string(), directive)?;
+        let provider = MeteringProvider::new(transport, None, format!("mode-route/{}", spec.agent));
+        let messages = [UnifiedMessage::user(prompt)];
+        let request = RequestPayload::new(&messages)
+            .with_model(Some(model))
+            .with_tool_choice(Some(ToolChoice::None))
+            .with_max_tokens(Some(128));
+        let response = provider
+            .process(request)
+            .await
+            .map_err(|_| "mode request failed")?;
+        if response.provider_error.is_some()
+            || response.has_tool_calls()
+            || response.truncated_tool_call.is_some()
+            || !matches!(
+                response.stop_reason,
+                StopReason::EndTurn | StopReason::StopSequence
+            )
+        {
+            return Err("incomplete mode response".into());
+        }
+        response.text.ok_or_else(|| "missing mode response".into())
+    }
+
     async fn estimate_context(
         &self,
         session: &SessionKey,
@@ -1168,6 +1197,14 @@ impl HarnessRunner for AgentHarnessRunner {
 }
 
 impl AgentHarnessRunner {
+    fn ensure_agent_available(&self, agent: &str) -> Result<(), FlowError> {
+        // Gateway-created agents can have a directory identity without a registry entry.
+        if self.agent_registry.get(agent).is_none() && !agent_identity_dir_exists(agent) {
+            return Err(FlowError::UnknownAgent(agent.to_owned()));
+        }
+        Ok(())
+    }
+
     fn bound_context_window(&self, model: &str, provider: &str) -> u32 {
         use crate::providers::model_catalog::{
             resolve_context_window, resolve_context_window_with_override,
