@@ -18,15 +18,19 @@ SAMPLES = range(5, 35)
 
 
 def samples(path, mounted=False):
+    return parse_matrix(path, path.read_text(), mounted, diagnostic=False)
+
+def parse_matrix(path, text, mounted, diagnostic):
     result = {}
-    text = path.read_text()
     counts = re.findall(r'test result: ok\. (\d+) passed;', text)
-    if (re.search(r'(?:STAGE|WRITER|LOCK),|FAILED|panicked at', text)
+    if (re.search(r'FAILED|panicked at|CONTROL,', text)
+            or (not diagnostic and re.search(r'(?:STAGE|WRITER|LOCK),', text))
             or not text.rstrip().endswith('PROBES_OK') or text.count('PROBES_OK') != 1
-            or counts and counts != ['1' if mounted else '2']):
+            or text.count('test result:') != len(counts)
+            or counts and counts != ['1' if mounted or diagnostic else '2']):
         raise ValueError(f'{path}: incomplete, failed or instrumented run')
     expected = {('DISCOVERY', case) for case in CASES if not mounted or case != 'channels'}
-    if not mounted:
+    if not mounted and not diagnostic:
         expected.update(('RESOURCE', str(n)) for n in (1, 2, 100, 1000))
     expected.add(('WRITE',))
     remaining = {(*prefix, str(i)) for prefix in expected for i in SAMPLES}
@@ -67,7 +71,12 @@ def samples(path, mounted=False):
                 allowed.add(min(values) + 1000)
             if set(values) - allowed:
                 raise ValueError(f'{path}: inconsistent wire size {key}')
-    for field, value in re.findall(r'COST,(\w+),(\d+)', text):
+    costs = re.findall(r'COST,(\w+),(\d+)\s*$', text, re.MULTILINE)
+    fields = {name for name, _ in costs}
+    if (len(fields) != len(costs) or len(costs) != text.count('COST,')
+            or fields not in (set(), {'wall_ns'}, {'wall_ns', 'cpu_ns', 'rss_bytes'})):
+        raise ValueError(f'{path}: invalid process metrics')
+    for field, value in costs:
         add(field, value)
     return result
 
