@@ -194,6 +194,31 @@ async fn native_handoff_routes_recovery_to_requester_and_consent_to_os_operator(
 }
 
 #[tokio::test]
+async fn native_handoff_never_confirms_a_previous_operator_session() {
+    let host = Arc::new(Host::default());
+    *host.sessions.lock().unwrap() =
+        vec![OperatorSession::new(request().binding, "first").unwrap()];
+    let provider = provider(host.clone());
+    let mut ready = prepare_for(
+        &provider,
+        request(),
+        Instant::now() + Duration::from_secs(5),
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    assert!(ready.try_release());
+    *host.sessions.lock().unwrap() =
+        vec![OperatorSession::new(request().binding, "second").unwrap()];
+    assert_eq!(ready.verify().await, NativeStatus::Unknown);
+    assert_eq!(
+        provider.native.cards("u-requester")[0].status,
+        NativeStatus::Unknown.as_str()
+    );
+    assert_eq!(host.delivered.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
 async fn native_handoff_does_not_ask_twice_for_verified_access() {
     let host = Arc::new(Host::default());
     host.delivered.store(1, Ordering::SeqCst);

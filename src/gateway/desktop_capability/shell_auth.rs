@@ -348,6 +348,9 @@ async fn prepare(
         _ = retired.cancelled() => return Err(NativeStatus::Unavailable),
         result = host.observe(&target) => result,
     };
+    if !operator_current(&call, &*host, &operator, &entry) {
+        return Err(NativeStatus::Unavailable);
+    }
     if let std::ops::ControlFlow::Break(status) = target.preflight(observed) {
         return Err(status);
     }
@@ -374,6 +377,23 @@ async fn prepare(
     })
 }
 
+// A private observation for one OS login cannot certify a later login.
+fn operator_current(
+    call: &ComputerUseCall,
+    host: &dyn ShellAuthCapability,
+    operator: &OperatorSession,
+    entry: &Entry,
+) -> bool {
+    call.try_claim_native(&mut || {
+        host.try_with_operator(
+            operator,
+            &entry.request.paired_requester,
+            &entry.request.operation,
+            &mut || !entry.cancel.is_cancelled() && Instant::now() < entry.deadline,
+        )
+    })
+}
+
 pub(crate) struct ReadyNativeHandoff {
     entry: Arc<Entry>,
     host: Arc<dyn ShellAuthCapability>,
@@ -393,6 +413,7 @@ impl ReadyNativeHandoff {
         };
         let observation = timeout_at(self.entry.deadline, self.host.observe(&target)).await;
         let status = if matches!(observation,Ok(aleph_desktop::shell_auth::Observation::Present(value)) if target.verifies(&value))
+            && operator_current(&self.call, &*self.host, &self.operator, &self.entry)
         {
             NativeStatus::Verified
         } else {
