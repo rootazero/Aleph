@@ -4,6 +4,8 @@ on:
   workflow_dispatch:
   push:
     paths:
+      - 'crates/aleph-sandbox-provider*/**'
+      - 'qa/sandbox/**'
       - 'crates/aleph-browser-provider*/**'
       - 'src/**'
       - 'build.rs'
@@ -34,6 +36,8 @@ on:
       - '.github/workflows/aleph-core-ci.yml'
   pull_request:
     paths:
+      - 'crates/aleph-sandbox-provider*/**'
+      - 'qa/sandbox/**'
       - 'crates/aleph-browser-provider*/**'
       - 'src/**'
       - 'build.rs'
@@ -227,6 +231,13 @@ jobs:
       - name: Run sandbox tests
         run: cargo test -p alephcore --lib sandbox
 
+      - name: Verify Shell consent and fixed-input provider contracts
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          cargo test --locked -p aleph-desktop --lib shell_auth
+          cargo test --locked -p aleph-sandbox-provider-ipc -p aleph-sandbox-provider
+
       # `--lib` does not reach `src/bin/`. Those 94 tests — among them the
       # census that pins boot to installing the spend policy and the spend
       # ledger unconditionally — had never run on a cloud machine: this
@@ -354,6 +365,7 @@ jobs:
         run: |
           python -m pip install --target "$RUNNER_TEMP/mode-deps" 'websockets>=15,<17'
           export PYTHONPATH="$RUNNER_TEMP/mode-deps"
+          python -m unittest discover -s qa/sandbox -p 'test_*.py'
           python qa/auto_mode_dual.py target/debug/aleph-server "$RUNNER_TEMP/mode-dual"
           python qa/auto_mode_gateway.py target/debug/aleph-server "$RUNNER_TEMP/mode-ipc" --interrupts
 
