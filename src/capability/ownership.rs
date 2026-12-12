@@ -624,7 +624,7 @@ impl OwnershipTree {
         >,
     ) -> Result<Option<Vec<RegistrationToken>>, RegisterError> {
         match self.replace_source_bindings_checked(previous.iter(), required, registrations) {
-            Ok(tokens) => Ok(Some(tokens)),
+            Ok((tokens, _)) => Ok(Some(tokens)),
             Err(SourceBindingError::Conflict(_)) => Ok(None),
             Err(SourceBindingError::Rejected(_, error)) => Err(error),
             Err(SourceBindingError::Exhausted) => Err(RegisterError::GenerationExhausted),
@@ -638,7 +638,7 @@ impl OwnershipTree {
         registrations: impl IntoIterator<
             Item = (CapabilityId, OwnerRef, LifetimeScope, VisibilityScope),
         >,
-    ) -> Result<Vec<RegistrationToken>, SourceBindingError> {
+    ) -> Result<(Vec<RegistrationToken>, bool), SourceBindingError> {
         let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(token) = required.filter(|token| Self::source_binding(&inner, token).is_none())
         {
@@ -671,6 +671,7 @@ impl OwnershipTree {
                 .ok_or(SourceBindingError::Exhausted)?;
             inner.generation_nonce = generation;
         }
+        let withdrew = !retiring.is_empty();
         for key in retiring {
             inner.bindings.remove(&key);
         }
@@ -698,7 +699,7 @@ impl OwnershipTree {
                 },
             );
         }
-        Ok(tokens)
+        Ok((tokens, withdrew))
     }
 
     /// Invalidate projections after a source has committed its matching snapshot.
