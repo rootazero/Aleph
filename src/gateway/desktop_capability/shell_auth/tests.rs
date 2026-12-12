@@ -48,6 +48,7 @@ impl ComputerUseRuntime for Driver {
 struct Host {
     sessions: Mutex<Vec<OperatorSession>>,
     cancel_at_commit: Mutex<Option<CancellationToken>>,
+    prompt_cancel: Mutex<Option<CancellationToken>>,
     requested: AtomicUsize,
     delivered: Arc<AtomicUsize>,
     settled: Arc<AtomicBool>,
@@ -82,11 +83,12 @@ impl ShellAuthCapability for Host {
         operator: &OperatorSession,
         request: &NativeRequest,
         isolation: ShellConsentIsolation,
-        _cancel: CancellationToken,
+        cancel: CancellationToken,
         _generation_retired: CancellationToken,
     ) -> ConsentResponse {
         assert_eq!(operator.binding().operator(), "os-operator");
         assert!(matches!(request, NativeRequest::Unlock { .. }));
+        *self.prompt_cancel.lock().unwrap() = Some(cancel);
         self.requested.fetch_add(1, Ordering::SeqCst);
         let (release, waiting) = native_rendezvous();
         let delivered = Arc::clone(&self.delivered);
@@ -229,8 +231,11 @@ async fn shell_operator_cancel_inside_operator_guard_stops_consent_and_release()
             assert_eq!(host.requested.load(Ordering::SeqCst), 0);
         } else {
             let mut ready = pending.begin().unwrap().wait().await.unwrap();
+            let prompt_cancel = host.prompt_cancel.lock().unwrap().take().unwrap();
+            assert!(!prompt_cancel.is_cancelled());
             *host.cancel_at_commit.lock().unwrap() = Some(cancel);
             assert!(!ready.try_release());
+            assert!(prompt_cancel.is_cancelled());
             drop(ready);
             wait_for(|| host.settled.load(Ordering::SeqCst)).await;
         }
