@@ -583,25 +583,27 @@ impl MountedChannels {
         next.extend(self.supported_types.iter().cloned().map(|id| (id, None)));
         next.retain(|id, _| !tree.is_revoked(id));
         next.insert(channel_capability::channel_service_id(), None);
-        let mut retained = Vec::new();
-        let mut retiring = Vec::new();
-        for (id, (current, binding)) in &self.bindings {
-            if next
-                .get(id)
-                .is_some_and(|row| row.as_ref().map(|instance| instance.generation) == *current)
-            {
-                next.remove(id);
-                retained.push(binding.clone());
-            } else {
-                retiring.push(binding.clone());
+        let unchanged = |id: &CapabilityId, row: &Option<ChannelInstanceSnapshot>| {
+            self.bindings.get(id).is_some_and(|(current, _)| {
+                row.as_ref().map(|instance| instance.generation) == *current
+            })
+        };
+        let (bindings, retiring) = loop {
+            let mut retained = Vec::new();
+            let mut retiring = Vec::new();
+            for (id, (_, binding)) in &self.bindings {
+                if next.get(id).is_some_and(|row| unchanged(id, row)) {
+                    retained.push(binding.clone());
+                } else {
+                    retiring.push(binding.clone());
+                }
             }
-        }
-        let bindings = loop {
-            if next.is_empty() && retiring.is_empty() {
+            if next.len() == retained.len() && retiring.is_empty() {
                 return Ok(());
             }
             let registrations = next
                 .iter()
+                .filter(|(id, row)| !unchanged(id, row))
                 .map(|(id, row)| match row {
                     Some(row) => channel_capability::instance_registration(
                         id.clone(),
@@ -620,10 +622,10 @@ impl MountedChannels {
                 installing: registrations,
             };
             match facade.replace_owned_resources(delta, |_, _| {}) {
-                Ok(bindings) => break bindings,
+                Ok(bindings) => break (bindings, retiring),
                 Err(error) => {
-                    // A revocation can race the prefilter and reject the whole batch.
-                    // Retry only when a pending publication was permanently removed.
+                    // A permanent revocation can also invalidate a retained token.
+                    // Reclassify the full snapshot, retrying only on strict progress.
                     let pending = next.len();
                     next.retain(|id, _| {
                         id.namespace == channel_capability::CHANNEL_NAMESPACE
@@ -3294,6 +3296,55 @@ mod tests {
         assert!(facade.validate_lease(&declaration).is_err());
         assert!(facade.validate_lease(&publication).is_err());
         facade.validate_lease(&fallback).unwrap();
+        host.close_and_await().await;
+    }
+
+    #[tokio::test]
+    async fn channel_retained_revocation_during_publish_retries_without_another_signal() {
+        use crate::capability::ownership::BEFORE_SOURCE_LOCK;
+        use crate::gateway::channel::ChannelId;
+
+        let tree = Arc::new(OwnershipTree::new());
+        let host = ProjectionHost::mount(ToolHandlerRegistry::new(), tree.clone());
+        let registry = Arc::new(ChannelRegistry::new());
+        let mut mounted = MountedChannels {
+            registry: registry.clone(),
+            supported_types: Vec::new(),
+            bindings: HashMap::new(),
+        };
+        let mut config = crate::Config::default();
+        let mut declare = |name: &str| {
+            config
+                .channels
+                .insert(name.into(), serde_json::json!({ "type": "webhook" }));
+            registry.record_channel_instance_declarations(&config);
+            channel_capability::instance_id(&ChannelId::new(name))
+        };
+        let retained = declare("retained");
+        mounted
+            .publish_instances(
+                &host.facade(),
+                &tree,
+                registry.channel_instance_snapshot().await,
+            )
+            .unwrap();
+        let mut changes = registry.subscribe_channel_instances();
+        let added = declare("added");
+        assert!(changes.has_changed().unwrap());
+        changes.borrow_and_update();
+        let rows = registry.channel_instance_snapshot().await;
+        let authority = tree.clone();
+        let revoke = retained.clone();
+        BEFORE_SOURCE_LOCK.set(Some(Box::new(move || assert!(authority.revoke(&revoke)))));
+        mounted
+            .publish_instances(&host.facade(), &tree, rows)
+            .unwrap();
+        assert!(tree.is_revoked(&retained));
+        assert!(!mounted.bindings.contains_key(&retained));
+        assert!(tree
+            .registration_generation(&mounted.bindings[&added].1)
+            .is_some());
+        assert!(!changes.has_changed().unwrap());
         host.close_and_await().await;
     }
 
