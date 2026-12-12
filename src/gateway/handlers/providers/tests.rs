@@ -682,6 +682,61 @@ async fn a_panel_edit_keeps_server_context_editing_on() {
 }
 
 #[tokio::test]
+async fn disabled_create_replaces_env_only_binding_even_after_rpc_disconnect() {
+    use crate::thinker::MultiProviderRegistry;
+    let _home = crate::utils::paths::IsolatedDiscoveryHome::new();
+    let (_scratch, vault) = test_vault();
+    let mut initial = config_with_provider("backup");
+    initial.providers.remove("openai");
+    initial.general.default_provider = Some("openai".into());
+    let config = Arc::new(RwLock::new(initial));
+    let registry = Arc::new(MultiProviderRegistry::new(
+        "openai".into(),
+        crate::providers::create_mock_provider(),
+    ));
+    registry.register("backup".into(), crate::providers::create_mock_provider());
+    let held = config.write().await;
+    let rpc = handle_create_hot(
+        JsonRpcRequest::with_id(
+            "providers.create",
+            Some(json!({
+                "name":"openai", "config": {"enabled":false, "protocol":"openai", "model":"gpt-4o", "api_key":"test-key"}
+            })),
+            json!(1),
+        ),
+        config.clone(),
+        Arc::new(crate::gateway::event_bus::GatewayEventBus::new()),
+        vault,
+        registry.clone(),
+    );
+    tokio::select! {
+        biased;
+        _ = rpc => panic!("config write must wait for the lock"),
+        _ = std::future::ready(()) => {}
+    }
+    drop(held);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while !config.read().await.providers.contains_key("openai") {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("a disconnected caller must not cancel an accepted mutation");
+    assert!(registry.provider_binding("openai").is_none());
+    assert_eq!(registry.default_name().as_deref(), Some("backup"));
+    assert_eq!(
+        config.read().await.general.default_provider.as_deref(),
+        Some("backup")
+    );
+    let saved: toml::Value =
+        toml::from_str(&std::fs::read_to_string(Config::effective_path()).unwrap()).unwrap();
+    assert_eq!(
+        saved["providers"]["openai"]["enabled"].as_bool(),
+        Some(false)
+    );
+}
+
+#[tokio::test]
 async fn disabling_the_default_persists_the_live_successor_and_guards_the_last_provider() {
     use crate::thinker::MultiProviderRegistry;
     let _home = crate::utils::paths::IsolatedDiscoveryHome::new();
