@@ -9,7 +9,7 @@ use crate::capability::ownership::{LifetimeScope, OwnerRef, VisibilityScope};
 use crate::capability::provider::{
     ProviderHandle, ProviderId, ProviderLifecycle, ProviderTransport,
 };
-use crate::capability::provider_registry::ProviderRegistration;
+use crate::capability::provider_registry::{OwnedResourceExpiry, ProviderRegistration};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::sync::LazyLock;
@@ -41,8 +41,11 @@ pub(crate) fn instance_schema() -> &'static Value {
     &SCHEMA
 }
 
-pub(crate) fn instance_registration(id: CapabilityId) -> ProviderRegistration {
-    registration_for(id, instance_schema())
+pub(crate) fn instance_registration(
+    id: CapabilityId,
+    expiry: OwnedResourceExpiry,
+) -> ProviderRegistration {
+    registration_for(id, instance_schema()).with_owned_resource_expiry(expiry)
 }
 
 pub(crate) fn channel_service_id() -> CapabilityId {

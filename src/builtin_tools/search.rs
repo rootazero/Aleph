@@ -2,7 +2,7 @@
 //!
 //! Implements `AlephTool` trait for AI agent integration.
 
-use arc_swap::ArcSwap;
+use crate::search::SearchHandle;
 use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -307,18 +307,16 @@ fn render_all(
     (mapped, notes)
 }
 
-/// Web search tool over the provider registry.
-///
-/// The registry is read through an [`ArcSwap`] cell on every call rather
-/// than captured at construction: `[search]` is a declared-live config
-/// section, and the cell is how a hot-applied rebuild
-/// ([`crate::search::SearchHandle`]) reaches the very next search without a
-/// restart. A tool built from a bare registry wraps it in a cell nobody
-/// swaps — the pre-live-apply behaviour, kept for construction sites with
-/// no handle (tests, one-shot callers).
+/// Web search tool over a fixed or hot-reloaded provider registry.
 #[derive(Clone)]
 pub struct SearchTool {
-    registry: Arc<ArcSwap<SearchRegistry>>,
+    route: SearchRoute,
+}
+
+#[derive(Clone)]
+enum SearchRoute {
+    Fixed(Arc<SearchRegistry>),
+    Live(Arc<SearchHandle>),
 }
 
 impl SearchTool {
@@ -350,26 +348,18 @@ impl SearchTool {
          or more asks them all at once and merges the answers, which spends one \
          call's quota per backend — breadth for a research question, waste for a lookup.";
 
-    /// Create with a `SearchRegistry`, wrapped in a cell nobody swaps.
-    ///
-    /// Build the argument with [`SearchRegistry::for_tool`] rather than
-    /// deciding here what an install with nothing configured should get: that
-    /// decision has two callers, and it used to be written out at both.
-    ///
-    /// Construction sites that CAN have a live handle (the daemon's tool
-    /// registry) must use [`Self::with_registry_cell`] instead — a tool built
-    /// here never observes a `[search]` hot-apply.
+    /// Create over a fixed registry for a one-shot caller.
     pub fn with_registry(registry: Arc<SearchRegistry>) -> Self {
-        Self::with_registry_cell(Arc::new(ArcSwap::new(registry)))
+        Self {
+            route: SearchRoute::Fixed(registry),
+        }
     }
 
-    /// Create over the live swap cell a [`crate::search::SearchHandle`]
-    /// publishes to. Every call reads the current generation, so a
-    /// `[search]` config write hot-applied by `config::live_apply` is what
-    /// the very next search runs on.
-    pub fn with_registry_cell(registry: Arc<ArcSwap<SearchRegistry>>) -> Self {
-        info!("SearchTool initialized over the provider registry cell");
-        Self { registry }
+    /// Capture hot-reloaded providers across the Zahir publication boundary.
+    pub fn with_handle(handle: Arc<SearchHandle>) -> Self {
+        Self {
+            route: SearchRoute::Live(handle),
+        }
     }
 
     /// Execute a web search over the configured backends.
@@ -395,7 +385,10 @@ impl SearchTool {
         // One coherent registry generation for this whole call: a hot-apply
         // landing mid-call must not mix the old chain's defaults with the new
         // chain's providers.
-        let registry = self.registry.load_full();
+        let registry = match &self.route {
+            SearchRoute::Fixed(registry) => Arc::clone(registry),
+            SearchRoute::Live(handle) => handle.snapshot(),
+        };
 
         // Start from the operator's `[search]` defaults (max_results /
         // timeout_seconds); whatever the model named still wins.
