@@ -297,6 +297,16 @@ pub trait SessionEventStore: Send + Sync + 'static {
     /// `(session_id, seq)` primary key.
     async fn load_head_seq(&self, session_id: &SessionId) -> Result<EventSeq, SessionError>;
 
+    /// Newest live user and assistant events first, retaining synthetic markers.
+    /// Stores without a bounded read omit this optional routing context.
+    async fn recent_message_events(
+        &self,
+        _id: &SessionId,
+        _limit: u32,
+    ) -> Result<Vec<SessionEventRecord>, SessionError> {
+        Ok(Vec::new())
+    }
+
     /// Optional hint for a new turn. Never load a full transcript just to obtain it.
     async fn last_run_envelope(
         &self,
@@ -761,6 +771,9 @@ pub fn migrate_add_session_events(conn: &Connection) -> Result<(), AlephError> {
                 "CREATE INDEX IF NOT EXISTS idx_session_events_live_run_boundary
                  ON session_events(session_id, seq)
                  WHERE retired_at IS NULL AND event_type IN ('run_started', 'run_finished');
+                 CREATE INDEX IF NOT EXISTS idx_session_events_live_message
+                 ON session_events(session_id, seq)
+                 WHERE retired_at IS NULL AND event_type IN ('user_message', 'assistant_message');
                  CREATE INDEX IF NOT EXISTS idx_replay_cursor_active
                  ON session_replay_cursors(session_id, claim_generation, lease_until)
                  WHERE state = 'active';
@@ -2167,6 +2180,25 @@ impl SessionEventStore for SqliteEventStore {
         Ok(changed == 1)
     }
 
+    async fn recent_message_events(
+        &self,
+        id: &SessionId,
+        limit: u32,
+    ) -> Result<Vec<SessionEventRecord>, SessionError> {
+        let key = session_id_to_string(id)?;
+        let conn = self.conn.lock().await;
+        let mut stmt = conn
+            .prepare_cached(
+                "SELECT seq, payload_json, created_at FROM session_events
+                 WHERE session_id = ?1 AND retired_at IS NULL
+                   AND event_type IN ('user_message', 'assistant_message')
+                 ORDER BY seq DESC LIMIT ?2",
+            )
+            .map_err(recovery_sql_error)?;
+        fold_strict(query_decoded_rows(&mut stmt, params![key, limit])?)
+            .map_err(SessionError::UndecodableRecord)
+    }
+
     async fn last_run_envelope(
         &self,
         id: &SessionId,
@@ -3065,6 +3097,10 @@ pub(crate) const SESSION_EVENT_STORE_READERS: &[(&str, &str)] = &[
         "src/gateway/execution_engine/run_loop/inner.rs",
         "the legacy `messages`→`session_events` backfill is skipped in silence (the read is \
          paired with the service handle; no `else` arm)",
+    ),
+    (
+        "src/gateway/execution_engine/turn_mode.rs",
+        "Auto routes without previous messages or a previous mode hint",
     ),
     (
         "src/gateway/handlers/chat.rs",
