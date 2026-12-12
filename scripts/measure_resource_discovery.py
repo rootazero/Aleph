@@ -10,7 +10,34 @@ import statistics
 import subprocess
 
 
-def samples(path):
+def delta_samples(text, path, candidate):
+    expected = {(str(size), mode, str(i)) for size in (1, 100, 1000)
+                for mode in ('noop', 'single', 'all', 'concurrent') for i in range(35)}
+    groups = {}
+    for line in re.findall(r'DELTA,[\w,]+', text):
+        _, size, mode, index, duration, read, builds, revisions, events, errors = line.split(',')
+        key = size, mode, index
+        if key not in expected:
+            raise ValueError(f'{path}: invalid provider sample {key}')
+        expected.remove(key)
+        changes = int(size) if mode == 'all' else int(mode != 'noop')
+        if int(errors) or (candidate and (int(builds), int(revisions), int(events)) !=
+                           (changes, changes, int(changes > 0))):
+            raise ValueError(f'{path}: unexpected provider turnover {line}')
+        if int(index) < 5:
+            continue
+        metrics = dict(update=int(duration), builds=int(builds), revisions=int(revisions),
+                       events=int(events), errors=int(errors))
+        if mode == 'concurrent':
+            metrics['three_reads'] = int(read)
+        for metric, value in metrics.items():
+            groups.setdefault(f'providers/{size}/{mode}/{metric}', []).append(value)
+    if expected:
+        raise ValueError(f'{path}: missing {len(expected)} provider samples')
+    return groups
+
+
+def samples(path, providers=False, candidate=False):
     result = {}
 
     def add(key, value):
@@ -45,6 +72,8 @@ def samples(path):
             add('during_write/replace', fields[1])
     if remaining:
         raise ValueError(f'{path}: missing or repeated samples')
+    if providers:
+        result.update(delta_samples(text, path, candidate))
     return result
 
 
@@ -74,7 +103,11 @@ def main():
     parser.add_argument('directory', type=Path)
     parser.add_argument('--binaries', nargs=2, type=Path, metavar=('BASE', 'CANDIDATE'))
     parser.add_argument('--pairs', type=int, default=5)
+    parser.add_argument('--providers', action='store_true', help='Include the Search delta matrix')
     args = parser.parse_args()
+    probes = ['resource_timings', 'discovery_matrix']
+    if args.providers:
+        probes.append('provider_delta_matrix')
     if args.pairs < 5:
         parser.error('use at least five pairs')
     if args.binaries:
@@ -87,16 +120,16 @@ def main():
             if args.binaries:
                 binary = args.binaries['ab'.index(arm)].resolve(strict=True)
                 with path.open('x+') as log:
-                    subprocess.run([binary, 'resource_timings', 'discovery_matrix', '--ignored',
+                    subprocess.run([binary, *probes, '--ignored',
                                     '--nocapture', '--test-threads=1'], stdout=log,
                                    stderr=subprocess.STDOUT, check=True,
                                    env={**os.environ, 'RUST_MIN_STACK': '33554432'})
                     log.seek(0)
                     output = log.read()
-                    if 'test result:' in output and 'test result: ok. 2 passed;' not in output:
-                        raise ValueError(f'{path}: expected both ignored probes to pass')
+                    if f'test result: ok. {len(probes)} passed;' not in output:
+                        raise ValueError(f'{path}: expected {len(probes)} ignored probes to pass')
                     log.write('\nPROBES_OK\n')
-            pair[arm] = samples(path)
+            pair[arm] = samples(path, args.providers, arm == 'b')
         pairs.append(pair)
     compare(pairs)
 

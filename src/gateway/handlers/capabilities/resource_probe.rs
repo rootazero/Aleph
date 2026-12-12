@@ -12,6 +12,7 @@ use crate::capability::owned_resource::{
     OwnedDelta, OwnedResource, ResourceContract, ResourceOrder, ResourceSource,
 };
 mod discovery;
+mod provider_delta;
 
 fn static_resource(id: CapabilityId) -> OwnedResource {
     static CONTRACT: std::sync::LazyLock<ResourceContract> = std::sync::LazyLock::new(|| {

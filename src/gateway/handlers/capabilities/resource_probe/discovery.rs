@@ -45,7 +45,7 @@ async fn mixed_catalog_matches_the_rpc_contract() {
         .into_iter()
         .find(|instance| instance.id == id)
         .expect("registered webhook instance");
-    let expected = [
+    let mut expected = vec![
         network_access::registration(),
         authorization::registration(),
         search(1, SPARSE),
@@ -57,6 +57,18 @@ async fn mixed_catalog_matches_the_rpc_contract() {
         ),
         channel::registration(),
     ];
+    let types = channel::supported_types();
+    let type_count = types.len();
+    expected.extend(types.into_iter().map(channel::type_registration));
+    expected.sort_by(|a, b| {
+        a.contract.order.cmp(&b.contract.order).then_with(|| {
+            a.registration()
+                .descriptor
+                .id
+                .name
+                .cmp(&b.registration().descriptor.id.name)
+        })
+    });
     let tokens = facade
         .replace_owned_resources(
             OwnedDelta {
@@ -82,6 +94,9 @@ async fn mixed_catalog_matches_the_rpc_contract() {
         let mut descriptor = wire_descriptor(source.clone());
         descriptor["revision"] = row.descriptor["revision"].clone();
         assert!(descriptor["revision"].as_u64().unwrap() > 0);
+        if let ResourceSource::Status(status) = &registration.source {
+            descriptor["provider_status"] = (**status).clone();
+        }
         if source.id == channel::instance_id(&id) {
             descriptor["provider_status"] =
                 json!({"channel_id": "mixed", "platform": "webhook", "state": "disabled"});
@@ -103,10 +118,11 @@ async fn mixed_catalog_matches_the_rpc_contract() {
         serde_json::from_value(after["capabilities"].clone()).unwrap();
     let (prefix, resources) = remaining.split_at(specials.len());
     assert_eq!(prefix, specials);
-    assert_eq!(resources.len(), 5);
+    assert_eq!(resources.len(), 5 + type_count);
     assert!(resources
         .iter()
-        .all(|row| row.descriptor["provider_status"].is_null()));
+        .all(|row| row.descriptor["provider_status"].is_null()
+            || row.descriptor["provider_status"]["configurable"] == true));
     facade
         .replace_owned_resources(
             OwnedDelta {
