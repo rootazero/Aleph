@@ -15,6 +15,20 @@ from compare import binary, names, required_names
 
 CORE = 'alephcore'
 PROVIDER = 'aleph-browser-provider'
+BASE = 'bf02e5536814030992c75c97425e55f51b6050cc'
+BATCH = '12e268879564f86b8c18aa540c4ed693e88e2313'
+FINAL = 'd54b3ee33f5241f915f9c96ec1716e81a68ada25'
+
+
+def verify_revision(root, revision):
+    git = ['git', '-C', root]
+    if subprocess.run([*git, 'merge-base', '--is-ancestor', revision, 'HEAD'],
+                      stderr=subprocess.PIPE).returncode:
+        raise ValueError(f'{root} does not contain stage {revision}')
+    paths = ['--', '.', ':!docs']
+    if (subprocess.run([*git, 'diff', '--quiet', revision, *paths]).returncode or
+            subprocess.check_output([*git, 'ls-files', '--others', '--exclude-standard', *paths])):
+        raise ValueError(f'{root} differs from {revision} outside docs')
 
 
 def groups(root):
@@ -86,8 +100,11 @@ def main():
     parser.add_argument('--groups', nargs='+')
     args = parser.parse_args()
     roots = [r.resolve() for r in args.roots]
-    if len(set(roots)) != len(roots) or len(roots) < 2 or args.rounds < 10:
-        parser.error('use distinct checkouts and at least 10 rounds')
+    if len(set(roots)) != len(roots) or len(roots) not in (2, 3) or args.rounds < 10:
+        parser.error('use BASE [BATCH] FINAL and at least 10 rounds')
+    stages = [BASE, FINAL] if len(roots) == 2 else [BASE, BATCH, FINAL]
+    for root, revision in zip(roots, stages, strict=True):
+        verify_revision(root, revision)
     selected = groups(roots[0])
     versions = range(len(roots))
     binaries = {}

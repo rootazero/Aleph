@@ -28,14 +28,14 @@ for mode in default serial provider exact; do
     ALEPH_HOME=$(mktemp -d "$root/target/home-XXXXXXXX")
     export HOME ALEPH_HOME
     unset RUST_MIN_STACK
-    pkg=core; args=(); work=$root; exe=$(<"$e/alephcore.bin")
+    pkg=core; set --; work=$root; exe=$(<"$e/alephcore.bin")
     case $mode in
-        serial) args=(--test-threads=1); export RUST_MIN_STACK=134217728 ;;
-        provider) args=(--test-threads=1); export RUST_MIN_STACK=33554432
+        serial) set -- --test-threads=1; export RUST_MIN_STACK=134217728 ;;
+        provider) set -- --test-threads=1; export RUST_MIN_STACK=33554432
             pkg=provider; work=$root/crates/aleph-browser-provider; exe=$(<"$e/aleph-browser-provider.bin") ;;
         exact) python3 "$here/compare.py" --focused .; continue ;;
     esac
     log="$e/$pkg-$mode.log"
-    (cd "$work" && "$exe" "${args[@]}") >"$log" 2>"$log.stderr"
+    (cd "$work" && "$exe" "$@") >"$log" 2>"$log.stderr"
     python3 scripts/check_core_regressions.py "$pkg" "$log" --platform macOS
 done

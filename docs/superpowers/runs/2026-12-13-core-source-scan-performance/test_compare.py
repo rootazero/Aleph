@@ -15,6 +15,34 @@ class Comparison(unittest.TestCase):
                 compare(old, changed)
         self.assertEqual(compare(old, {**old, 'c': 'ok'}), ['c'])
 
+    def test_stage_identity(self):
+        import subprocess
+        from measure import verify_revision
+
+        with tempfile.TemporaryDirectory(dir='target') as tmp:
+            root = Path(tmp).resolve()
+            def git(*args):
+                return subprocess.check_output(['git', '-C', root, *args], text=True).strip()
+
+            git('init', '-q')
+            (root / 'lib.rs').write_text('fn a() {}')
+            git('add', '.')
+            git('-c', 'user.name=Test', '-c', 'user.email=test@example.org',
+                'commit', '-qm', 'source', '--no-gpg-sign')
+            revision = git('rev-parse', 'HEAD')
+            verify_revision(root, revision)
+            with self.assertRaises(ValueError):
+                verify_revision(root, '0' * 40)
+            (root / 'lib.rs').write_text('fn b() {}')
+            with self.assertRaises(ValueError):
+                verify_revision(root, revision)
+            git('restore', 'lib.rs')
+            (root / 'extra.rs').touch()
+            with self.assertRaises(ValueError):
+                verify_revision(root, revision)
+            (root / 'extra.rs').unlink()
+            verify_revision(root, revision)
+
     def test_checkout(self):
         with tempfile.TemporaryDirectory(dir='target') as tmp:
             root = Path(tmp).resolve()

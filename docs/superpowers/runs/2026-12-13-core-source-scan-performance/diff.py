@@ -94,6 +94,11 @@ def main(base, candidate):
             files.append(output)
         if not filecmp.cmp(*files, shallow=False):
             raise ValueError('source views, findings or errors differ')
+        for root, label in [(base, 'base-repair'), (candidate, 'candidate-repair')]:
+            corpus = tmp / label
+            corpus.mkdir()
+            exe = build(root, corpus, corpus / 'out', deps, 'repair.rs')
+            sp.run([exe], check=True)
 
 
 if __name__ == '__main__':
