@@ -95,7 +95,12 @@ class Measurement(unittest.TestCase):
             path = Path(root) / 'run'
             text = '\n'.join(run_log())
             path.write_text(text)
-            self.assertEqual(timing.samples(path)['during_write/replace'], [23] * 30)
+            with self.assertRaisesRegex(ValueError, 'missing.*race'):
+                timing.samples(path)
+            self.assertEqual(timing.samples(path, legacy=True)['during_write/replace'], [23] * 30)
+            with self.assertRaisesRegex(ValueError, 'DISCOVERY,dense,5,999'):
+                path.write_text(text.replace('dense,5,1000', 'dense,5,999'))
+                timing.samples(path, legacy=True)
             for old, new in [('PROBES_OK', ''), ('WRITE,7,23', ''), ('WRITE,7,23', 'WRITE,8,23'),
                              ('ok. 2 passed', 'FAILED. 1 passed'), ('dense,6,1000', 'dense,6,999'),
                              ('1000,123,', '1000,0,'), ('dense,6,1000,123', 'dense,6,1000,121'), ('STAGE', 'STAGE'), ('LOCK', 'LOCK'),
@@ -105,12 +110,12 @@ class Measurement(unittest.TestCase):
                              ('PROBES_OK', 'COST,cpu_ns,0\nPROBES_OK')]:
                 with self.subTest(old=old, new=new):
                     path.write_text(text.replace(old, new) if old != new else old + ',x\n' + text)
-                    self.assertRaises(ValueError, timing.samples, path)
+                    self.assertRaises(ValueError, timing.samples, path, legacy=True)
 
     def test_copied_round_cannot_count_twice(self):
         from argparse import Namespace
         with tempfile.TemporaryDirectory() as root:
-            args = Namespace(directory=Path(root), pairs=5, mounted=False, binaries=None)
+            args = Namespace(directory=Path(root), pairs=5, mounted=False, binaries=None, legacy=True)
             for i in range(1, 6):
                 for arm in 'ab':
                     ns = 100 * i + int(arm == 'b')
@@ -142,10 +147,10 @@ class Measurement(unittest.TestCase):
                     lines.append(f'WRITER,{i},{name},1,0,0')
             text = '\n'.join(lines + ['test result: ok. 1 passed; 0 failed;', 'PROBES_OK'])
             path.write_text(text)
-            a = diagnostics(path, True)
+            a = diagnostics(path, True, legacy=True)
             self.assertEqual(a['during_write/old_count'], [1] * 30)
             path.write_text(text.replace('1004,123', '1004,456'))
-            b = diagnostics(path, True)
+            b = diagnostics(path, True, legacy=True)
             with self.subTest('diagnostic wire sizes'), redirect_stdout(StringIO()):
                 with self.assertRaisesRegex(ValueError, 'bytes'):
                     timing.compare([{'a': a, 'b': b}])
@@ -155,7 +160,7 @@ class Measurement(unittest.TestCase):
                              ('encode,1,1', 'encode,1,-1'), ('scan,1,2,3', 'scan,-1,2,3')]:
                 with self.subTest(old=old):
                     path.write_text(text.replace(old, new))
-                    self.assertRaises(ValueError, diagnostics, path, True)
+                    self.assertRaises(ValueError, diagnostics, path, True, legacy=True)
 
     def test_modern_matrix_requires_real_cleanup(self):
         from analyze_resource_contention import diagnostics, HELD
@@ -185,7 +190,13 @@ class Measurement(unittest.TestCase):
             text = '\n'.join(lines)
             path.write_text(text)
             self.assertEqual(diagnostics(path, False)['writer/stage_tokens_free_count'], [1]*30)
-            for before, after in [('tokens,33,34,0,0,1,16', 'tokens,33,34,0,0,0,0'),
+            path.write_text('\n'.join(line for line in lines if not line.startswith('RACE,')))
+            with self.subTest('all races removed'), self.assertRaisesRegex(ValueError, 'missing.*race'):
+                diagnostics(path, False)
+            for before, after in [('RACE,during_write,5,7,7,30', 'RACE,during_write,5,7,7,18'),
+                                  ('dense,5,1000,123,10,1', 'dense,5,1000,123,1,1'),
+                                  ('dense,5,1000,123,10,1', 'dense,5,1000,123,10,0'),
+                                  ('tokens,33,34,0,0,1,16', 'tokens,33,34,0,0,0,0'),
                                   ('0,build', '1,build'), ('1:w', '2:w'), ('1,scan,21', '2,scan,21')]:
                 with self.subTest(before=before), self.assertRaises(ValueError):
                     path.write_text(text.replace(before, after, 1))
