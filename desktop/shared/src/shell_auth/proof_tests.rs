@@ -15,34 +15,205 @@ fn host_targets_must_match_the_approved_binding_and_fresh_observation() {
     let mut changed = target.clone();
     changed.binding = HostBinding::new("other", "operator").unwrap();
     assert!(!changed.valid());
-    assert!(!target.verifies(&NativeProof::Unlocked {
-        binding: target.binding.clone(),
-        purpose: label("fixture")
-    }));
+    assert!(!target.verifies(&verified_unlock()));
     assert!(target.verifies(&installed(plan())));
     let mut different = plan();
     different.package.scripts.push([7; 32]);
     assert!(!target.verifies(&installed(different)));
 }
 
-#[test]
-fn unlock_evidence_cannot_cross_hosts_or_accounts() {
-    let target = NativeTarget {
-        binding: HostBinding::new("local", "alice").unwrap(),
+fn local_session() -> OperatorSession {
+    let binding = HostBinding::new("local", "alice")
+        .unwrap()
+        .with_identity([1; 32], "alice-incarnation")
+        .unwrap();
+    OperatorSession::new(binding, "login-1").unwrap()
+}
+
+fn unlock_target() -> NativeTarget {
+    NativeTarget {
+        binding: local_session().binding().clone(),
         operation: NativeRequest::Unlock {
             purpose: label("fixture"),
         },
+    }
+}
+
+fn released(target: &NativeTarget, operator: &OperatorSession) -> ReleasedProtectedOperation {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let (release, waiting) = target
+        .protected_rendezvous(operator, deadline, Default::default(), Default::default())
+        .unwrap();
+    deliver(release, waiting, deadline)
+}
+
+fn deliver(
+    mut release: NativeRelease,
+    waiting: WaitingProtectedOperation,
+    deadline: Instant,
+) -> ReleasedProtectedOperation {
+    let waiter = std::thread::spawn(move || waiting.wait());
+    while !release.is_waiting() {
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    assert!(release.try_release_before(deadline));
+    assert!(!release.try_release_before(deadline));
+    waiter.join().unwrap().unwrap()
+}
+
+fn verified_unlock() -> NativeProof {
+    let operator = local_session();
+    let released = released(&unlock_target(), &operator);
+    let purpose = label("fixture");
+    let authentication = ProtectedKeyAuthentication {
+        operator: &operator,
+        purpose: &purpose,
+        reauthenticated_at: Instant::now(),
     };
-    let proof = NativeProof::Unlocked {
-        binding: target.binding.clone(),
-        purpose: label("fixture"),
-    };
+    released
+        .use_protected_key(
+            &authentication,
+            live,
+            |approved| approved == &purpose,
+            || {
+                let now = Instant::now();
+                Some(ProtectedKeyReadback {
+                    operator: &operator,
+                    purpose: &purpose,
+                    used_at: now,
+                    plaintext_fallback: false,
+                })
+            },
+        )
+        .unwrap()
+}
+
+fn live(action: &mut dyn FnMut() -> bool) -> bool {
+    action()
+}
+
+#[test]
+fn unlock_evidence_cannot_cross_hosts_accounts_or_purposes() {
+    let target = unlock_target();
+    let proof = verified_unlock();
     assert!(target.verifies(&proof));
+    assert_eq!(
+        unlock_target().preflight(Observation::Present(proof)),
+        std::ops::ControlFlow::Break(NativeStatus::Unknown)
+    );
+    let proof = verified_unlock();
     for (host, user) in [("other", "alice"), ("local", "bob")] {
         let mut changed = target.clone();
         changed.binding = HostBinding::new(host, user).unwrap();
         assert!(!changed.verifies(&proof));
     }
+    let mut different = target;
+    different.operation = NativeRequest::Unlock {
+        purpose: label("other"),
+    };
+    assert!(!different.verifies(&proof));
+}
+
+#[test]
+fn unlock_requires_current_session_and_fresh_protected_key_use() {
+    let target = unlock_target();
+    let operator = local_session();
+    let changed_session = OperatorSession::new(operator.binding().clone(), "login-2").unwrap();
+    let started_earlier = Instant::now() - Duration::from_secs(1);
+    for failure in [
+        "session",
+        "purpose",
+        "authentication",
+        "use",
+        "future",
+        "fallback",
+    ] {
+        let released = released(&target, &operator);
+        let purpose = label(if failure == "purpose" {
+            "other"
+        } else {
+            "fixture"
+        });
+        let authentication = ProtectedKeyAuthentication {
+            operator: &operator,
+            purpose: &purpose,
+            reauthenticated_at: if failure == "authentication" {
+                started_earlier
+            } else {
+                Instant::now()
+            },
+        };
+        let used = std::cell::Cell::new(false);
+        let proof = released.use_protected_key(
+            &authentication,
+            live,
+            |_| {
+                used.set(true);
+                true
+            },
+            || {
+                let now = Instant::now();
+                Some(ProtectedKeyReadback {
+                    operator: if failure == "session" {
+                        &changed_session
+                    } else {
+                        &operator
+                    },
+                    purpose: &purpose,
+                    used_at: match failure {
+                        "use" => started_earlier,
+                        "future" => now + Duration::from_secs(1),
+                        _ => now,
+                    },
+                    plaintext_fallback: failure == "fallback",
+                })
+            },
+        );
+        assert!(proof.is_none(), "{failure}");
+        assert_eq!(used.get(), !matches!(failure, "authentication" | "purpose"));
+    }
+}
+
+#[test]
+fn protected_use_never_crosses_revocation_or_an_unreleased_rendezvous() {
+    let target = unlock_target();
+    let operator = local_session();
+    let purpose = label("fixture");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let retired = tokio_util::sync::CancellationToken::new();
+    let create = || {
+        target
+            .protected_rendezvous(&operator, deadline, cancel.clone(), retired.clone())
+            .unwrap()
+    };
+    let (mut release, waiting) = create();
+    assert!(!release.try_release_before(deadline));
+    assert!(waiting.wait().is_none());
+    let (release, waiting) = create();
+    drop(release);
+    assert!(waiting.wait().is_none());
+    let (release, waiting) = create();
+    let released = deliver(release, waiting, deadline);
+    let authentication = ProtectedKeyAuthentication {
+        operator: &operator,
+        purpose: &purpose,
+        reauthenticated_at: Instant::now(),
+    };
+    cancel.cancel();
+    assert!(released
+        .use_protected_key(
+            &authentication,
+            live,
+            |_| panic!("revoked use"),
+            || panic!("revoked readback")
+        )
+        .is_none());
+    assert!(matches!(
+        target.protected_rendezvous(&operator, deadline, cancel, retired),
+        Err(NativeStatus::Denied)
+    ));
 }
 
 #[test]
@@ -185,6 +356,7 @@ fn approval_discloses_the_exact_host_transaction_and_access() {
         operation: NativeRequest::GitHubLogin {
             host: label("github.com"),
             account: label("alice"),
+            executable_digest: [2; 32],
             profile_digest: [1; 32],
             scopes: vec![label("read:org"), label("repo")],
         },
@@ -224,38 +396,85 @@ fn install_consent_covers_the_complete_resolved_transaction() {
     assert!(!invalid.permits(&invalid));
 }
 
-#[test]
-fn github_readback_binds_service_account_and_protected_profile() {
-    let target = NativeTarget {
-        binding: HostBinding::new("local", "operator").unwrap(),
+fn github_target() -> NativeTarget {
+    NativeTarget {
+        binding: local_session().binding().clone(),
         operation: NativeRequest::GitHubLogin {
             host: label("github.com"),
             account: label("alice"),
             scopes: vec![label("read:org")],
+            executable_digest: [2; 32],
             profile_digest: [7; 32],
         },
-    };
-    let status = br#"{"hosts":{"github.com":[{"state":"success","active":true,"host":"github.com","login":"alice","tokenSource":"keyring","scopes":"read:org","gitProtocol":"https"}]}}"#;
-    let readback = GitHubReadback {
+    }
+}
+
+const GITHUB_STATUS: &[u8] = br#"{"hosts":{"github.com":[{"state":"success","active":true,"host":"github.com","login":"alice","tokenSource":"keyring","scopes":"read:org","gitProtocol":"https"}]}}"#;
+
+fn github_grant() -> GitHubGrantReadback<'static> {
+    GitHubGrantReadback {
         host: "github.com",
-        service_login: "Alice",
-        service_scopes: &["read:org"],
+        login: "Alice",
+        scopes: &["read:org"],
+        expires_at: None,
+        observed_at: Instant::now(),
+    }
+}
+
+fn github_readback(operator: &OperatorSession) -> GitHubReadback<'_> {
+    let store_observed_at = Instant::now();
+    GitHubReadback {
+        operator,
+        service: github_grant(),
+        executable_digest: [2; 32],
         protected_profile: Some([7; 32]),
+        store_observed_at,
         plaintext_fallback: false,
-    };
-    let proof = target.account_proof(status, &readback).unwrap();
-    assert!(target.verifies(&proof));
+    }
+}
+
+#[test]
+fn github_readback_binds_service_account_and_protected_profile() {
+    let target = github_target();
+    let operator = local_session();
+    let readback = github_readback(&operator);
+    let proof = target.account_proof(GITHUB_STATUS, &readback).unwrap();
+    assert!(!target.verifies(&proof));
+    assert_eq!(
+        target.preflight(Observation::Present(proof)),
+        std::ops::ControlFlow::Break(NativeStatus::Verified)
+    );
+    for service in [
+        GitHubGrantReadback {
+            host: "other",
+            ..readback.service
+        },
+        GitHubGrantReadback {
+            login: "other",
+            ..readback.service
+        },
+        GitHubGrantReadback {
+            scopes: &["repo"],
+            ..readback.service
+        },
+        GitHubGrantReadback {
+            expires_at: Some(chrono::Utc::now() - chrono::Duration::seconds(1)),
+            ..readback.service
+        },
+    ] {
+        assert!(target
+            .account_proof(
+                GITHUB_STATUS,
+                &GitHubReadback {
+                    service,
+                    ..readback
+                }
+            )
+            .is_none());
+    }
     for changed in [
         GitHubReadback {
-            host: "other",
-            ..readback
-        },
-        GitHubReadback {
-            service_login: "other",
-            ..readback
-        },
-        GitHubReadback {
-            service_scopes: &["repo"],
+            executable_digest: [3; 32],
             ..readback
         },
         GitHubReadback {
@@ -271,8 +490,84 @@ fn github_readback_binds_service_account_and_protected_profile() {
             ..readback
         },
     ] {
-        assert!(target.account_proof(status, &changed).is_none());
+        assert!(target.account_proof(GITHUB_STATUS, &changed).is_none());
     }
+}
+
+#[test]
+fn github_login_opens_only_the_official_url_and_requires_guarded_storage_and_fresh_readback() {
+    use std::cell::Cell;
+    const DEVICE_URL: &str = "https://github.com/login/device";
+    let target = github_target();
+    let operator = local_session();
+    let opened = Cell::new(0);
+    let saved = Cell::new(0);
+    let open = |_: &str| {
+        opened.set(opened.get() + 1);
+        true
+    };
+    let save = |profile: &[u8; 32]| {
+        assert_eq!(profile, &[7; 32]);
+        saved.set(saved.get() + 1);
+        true
+    };
+    let current = |action: &mut dyn FnMut() -> bool| {
+        let started = action();
+        assert!(!action());
+        started
+    };
+    let revoked = |_: &mut dyn FnMut() -> bool| false;
+
+    for url in [
+        "https://github.com.evil/login/device",
+        "https://github.com/login/device?code=private",
+        "http://github.com/login/device",
+    ] {
+        assert!(released(&target, &operator)
+            .begin_github(url, &[2; 32], &[7; 32], current, open)
+            .is_none());
+    }
+    assert!(released(&target, &operator)
+        .begin_github(DEVICE_URL, &[3; 32], &[7; 32], current, open)
+        .is_none());
+    assert!(released(&target, &operator)
+        .begin_github(DEVICE_URL, &[2; 32], &[8; 32], current, open)
+        .is_none());
+    assert!(released(&target, &operator)
+        .begin_github(DEVICE_URL, &[2; 32], &[7; 32], revoked, open)
+        .is_none());
+    assert_eq!(opened.get(), 0);
+    let begin = || {
+        released(&target, &operator)
+            .begin_github(DEVICE_URL, &[2; 32], &[7; 32], current, open)
+            .unwrap()
+    };
+    assert!(begin().save(&github_grant(), revoked, save).is_err());
+    let login = begin();
+    let grant = GitHubGrantReadback {
+        scopes: &["read:org", "repo"],
+        ..github_grant()
+    };
+    assert!(login.save(&grant, current, save).is_err());
+    assert_eq!(saved.get(), 0);
+
+    let login = begin();
+    let old_readback = github_readback(&operator);
+    let pending = login.save(&github_grant(), current, save).unwrap();
+    assert!(pending.verify(GITHUB_STATUS, &old_readback).is_none());
+
+    let login = begin();
+    let pending = login.save(&github_grant(), current, save).unwrap();
+    let proof = pending
+        .verify(GITHUB_STATUS, &github_readback(&operator))
+        .unwrap();
+    assert!(target.verifies(&proof));
+    assert_eq!(
+        target.preflight(Observation::Present(proof)),
+        std::ops::ControlFlow::Break(NativeStatus::Unknown)
+    );
+    assert_eq!(saved.get(), 2);
+    assert_eq!(opened.get(), 4);
 }
 
 #[test]
