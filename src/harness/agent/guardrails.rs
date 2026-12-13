@@ -80,7 +80,7 @@ impl AgentHarness {
                             started,
                             iteration,
                             callback,
-                            "guardrail rewrite produced a fixed JSONL operation".into(),
+                            "guardrail rewrite produced a protected Shell request".into(),
                         )
                         .await;
                 }

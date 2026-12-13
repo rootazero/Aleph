@@ -44,6 +44,7 @@ jobs:
           export PATH="$HOME/.nsh/bin:$PATH"
           read -r _ nsh_version _ <<< "$(nsh --version)"
           test "$nsh_version" = "${NSH_VERSION#v}"
+          python3 -m unittest discover -s scripts/tests -p test_nsh_package.py -k ReleaseManifestSelection
           bindgen_version=$(awk '$0 == "name = \"wasm-bindgen\"" { getline; split($0, field, "\""); print field[2]; exit }' Cargo.lock)
           cargo install --locked wasm-bindgen-cli --version "${bindgen_version:?}"
           scripts/nsh_web_package.sh
@@ -346,6 +347,14 @@ jobs:
           python qa/subagents/provider_lifecycle.py --server "$install/aleph-server$SUFFIX" \
             --companion "target/release-assets/aleph-subagents-provider-$TRIPLE$SUFFIX"
 
+      - name: Verify Shell dialogue framing with the system Git
+        shell: bash
+        run: |
+          git --version
+          python -m unittest discover -s qa/sandbox -p test_interaction_fixture.py
+          python -m unittest discover -s qa/sandbox -p test_native_build.py
+          python -m unittest discover -s qa/sandbox -p test_native_ipc_peer.py
+
       - name: Exercise the packaged Sandbox provider
         shell: bash
         env:
@@ -499,6 +508,8 @@ jobs:
           done
           if [ -n "$NSH_UPDATE_SECRET_KEY" ]; then
             scripts/nsh_update_manifest.sh --out artifacts "${archives[@]}"
+            test -s artifacts/aleph-update.json
+            test -s artifacts/latest.json.sig
           elif [ "$SIGN_CANDIDATE" = true ]; then
             echo 'Signing was requested but NSH_UPDATE_SECRET_KEY is unavailable.' >&2
             exit 1
@@ -506,6 +517,13 @@ jobs:
             echo 'Preparing manual downloads without an update manifest.'
           fi
           cp scripts/install.sh scripts/install.ps1 artifacts/
+
+      - name: Verify signed NSH archives with the desktop public key
+        shell: bash
+        run: |
+          if test -f artifacts/aleph-update.json || test -f artifacts/latest.json.sig; then
+            python3 scripts/verify_nsh_release.py artifacts
+          fi
 
       - uses: actions/upload-artifact@v7
         with:

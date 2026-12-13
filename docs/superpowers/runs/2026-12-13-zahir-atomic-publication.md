@@ -319,6 +319,10 @@ python3 "$E/verify-final.py"
 (cd "$E" && shasum -a 256 -c measurements.sha256)
 ```
 
+**同步附记**。相对第一父提交 `c5d9751621`，本地合并 `4007e82af2` 保留 `OwnedDelta` 生产实现，Rust 仅新增跨域回滚测试。原始目标工作树及 `codex/zahir-atomic-publication` 已清理，本地恢复材料不属于原始证据。诊断现用 `ResourceSource::Status` 标记批次，并按实际目录检查数验证；Channel 探针扫描 148 项，响应含 128 个实例。同步远端 `91e22d2a7b` 未产生文本冲突，其 `5c0d82abf6` 已更新原版 7 项失败所涉及的测试。后续复验应以最终同步提交为准。
+
+**Synchronization note.** Compared with its first parent `c5d9751621`, local merge `4007e82af2` preserves the `OwnedDelta` production implementation. The only Rust addition is a rollback test. The task worktree and branch were removed. Local recovery material is not original evidence. Diagnostics now use `ResourceSource::Status` and validate catalog inspection counts; the Channel probe scans 148 entries and returns 128 instances. Remote `91e22d2a7b` merged without text conflicts. Its `5c0d82abf6` updates the tests behind all seven baseline failures. Treat the final synchronized revision as the verification target.
+
 ### 变更行数 / Line accounting
 
 相对 `f43154b5c93a`，按 `git diff --numstat` 统计。诊断补丁归工具，Rust 测试和两份 Python 测试归测试。撤回差异和本地原始证据不计入提交。 / Against the local base, count the trace patch as tooling and Rust and Python tests as tests. Rejected diffs and raw local evidence are excluded.

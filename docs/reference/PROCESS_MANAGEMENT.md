@@ -64,6 +64,10 @@ browser consumers before joining the provider and closing the projection.
 
 ## Agent Shell 子进程 (Agent Shell children)
 
+受控 Git 作业在同一登记表占用名额。Core 持有唯一写端，Provider 只接收读端。每次回答绑定最新问题，显式 EOF 要求单次批准。断开配对连接、取消或达到 180 秒上限都会请求回收。若发送后未能确认结果，调用方会收到 `outcome_unknown`，应先核实作业状态，避免重发。
+
+The Git object-type process occupies a normal Shell slot. Core owns the sole writer and passes only the reader to the Provider. Each answer requires the current prompt. Explicit EOF requires one-time approval. Disconnect, cancellation and the 180-second deadline request cleanup. A lost receipt after submission yields `outcome_unknown`. Check the job before taking further action.
+
 `bash` 将所有托管 Shell 作业登记在 `src/builtin_tools/process_registry.rs`。先占名额再启动：每会话 8 个、全局 32 个活跃作业，`starting` 和 `stopping` 都占用名额。只有原生驱动启动并完成设置后才报 `running`；`kill` 是取消请求，`killed` 则要求确认未启动或已回收直接子进程。没有确认就不释放名额、不写已终结记录；已经结束的自然退出结果不被覆盖。
 
 The orderly shutdown hook `shutdown_background_jobs` closes shell admission, requests cancellation, and waits within a bounded window. It reports unconfirmed cleanup rather than treating a dropped task as a reaped process. The registry journal retains prior-run evidence and cannot reopen a live process handle or cursor. Chromium installers still use their legacy task cancellation, and browser companions and human PTYs retain their own supervisors. Ordinary Shell reaping confirms the direct child.

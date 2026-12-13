@@ -99,6 +99,7 @@ enum ProcState {
 }
 
 struct ProcEntry {
+    dialogue: Option<Arc<crate::gateway::execution_engine::shell_dialogue::Dialogue>>,
     command: String,
     session_label: Option<String>,
     started: Instant,
@@ -446,6 +447,39 @@ impl ProcessRegistry {
         self.register_inner(command.into(), session_label, ProcessOwner::Shell(control))
     }
 
+    pub(crate) fn attach_dialogue(
+        &self,
+        id: u64,
+        control: &Arc<ShellLifecycle>,
+        dialogue: Arc<crate::gateway::execution_engine::shell_dialogue::Dialogue>,
+    ) -> bool {
+        let mut entries = self.lock();
+        let Some(entry) = entries.get_mut(&id) else {
+            return false;
+        };
+        if !matches!(&entry.owner, ProcessOwner::Shell(owner) if Arc::ptr_eq(owner,control))
+            || !matches!(entry.state, ProcState::Running)
+            || entry.dialogue.is_some()
+        {
+            return false;
+        }
+        entry.dialogue = Some(dialogue);
+        true
+    }
+
+    pub(crate) fn dialogue(
+        &self,
+        id: u64,
+        session: &SessionId,
+    ) -> Option<Arc<crate::gateway::execution_engine::shell_dialogue::Dialogue>> {
+        let caller = encode_session_label(session);
+        let entries = self.lock();
+        let entry = entries.get(&id)?;
+        owns(entry, Some(&caller))
+            .then(|| entry.dialogue.clone())
+            .flatten()
+    }
+
     /// Bind the input authority to its exact live shell reservation.
     #[cfg(target_os = "linux")]
     pub(crate) fn attach_shell_input(
@@ -602,6 +636,7 @@ impl ProcessRegistry {
             procs.insert(
                 id,
                 ProcEntry {
+                    dialogue: None,
                     command: preview.clone(),
                     session_label: session_label.clone(),
                     started: Instant::now(),

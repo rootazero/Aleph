@@ -221,6 +221,16 @@ output masking) is a separate subsystem — see **Exec Kernel** below.
 
 ## Exec Tier (Plan / Ask / Auto / Full)
 
+Shell 沿用全局、Agent、Channel 三层权限。受控输入另外检查原连接、账户、会话、工作区与能力代次。无法在提交时复核通道权限时，不发布该入口。系统同意不能覆盖 Core 的拒绝。
+
+Shell follows the Global, Agent and Channel policy merge. Controlled input also checks the original connection, account, session, workspace and capability generation. The route stays hidden when channel authority cannot be revalidated at commit. Native consent cannot override a Core denial.
+
+**本机操作员绑定 / Local operator binding**
+
+Core 安全库（版本 20）按安装公钥指纹、请求人和用途登记操作员。登记与主动撤销要求有效的 Core 管理员，且只能撤销自己的绑定。登录用途还限定账户和权限集合。一次性挑战在 60 秒时失效，撤销和角色或状态变更会使待提交的旧证明失效。发起本机提示、交付授权和发布结果前，Core 分别在当前权限及绑定事务内复核操作员。请求取消会传递给本机授权流程。交付后若无法核验，结果为未知，禁止自动重试。当前发行宿主没有登记入口，三个原生动作均隐藏。
+
+The Core store (schema 20) binds an installation key, requester and purpose to one operator. Enrollment and explicit revocation require an active Core administrator. Only the original operator can revoke a binding. Login also fixes the account and scopes. A challenge expires at 60 seconds. Revocation or a role or status change invalidates outstanding proofs. Core revalidates the operator and binding under live permissions before prompting, releasing authorization or publishing a result. Request cancellation propagates to local consent. An unverifiable outcome after release requires an independent check before any retry. The bundled host has no enrollment entry point. See [desktop authorization](DESKTOP_BRIDGE.md#shell-本机授权--native-shell-authorization).
+
 **Location**: `src/config/types/policies/exec_tier.rs` (rules + the single
 precedence composition point), `src/tools/scoped/` (enforcement),
 `src/gateway/execution_engine/turn_permissions.rs` (per-turn resolution).
@@ -241,7 +251,7 @@ Plan 硬拒绝，再查显式条目，最后让档位收紧默认值。调用门
 | `Plan` *(session only)* | nothing — it **refuses** | read-only planning. Every non-idempotent tool is denied outright, not carded: an approval per mutating call turns "hold everything until the plan is reviewed" into "review the plan one edit at a time". Three carve-outs, each circular without it: `ask_user`, `scratchpad` (the plan file **and** the handoff), `subagent` (a child runs on the parent's own gated service). See **Plan → build handoff** below |
 | `Ask` | every mutating / side-effecting tool | read-only tools stay allowed, so the model can still investigate |
 | `Auto` *(default)* | the irreversible tail only | `*_delete`, `vault_*`, `team_disband`, an MCP server's `destructiveHint`, and `file_ops` `delete` / `move` (argument-level) |
-| `Full` | nothing *(the tier asks nothing — see the two floors below)* | the command-policy floor and each tool's own `requires_confirmation` declaration both survive |
+| `Full` | No additional tier prompt | The command floor, tool confirmation and gate-changing `self_config` argument checks remain. Only an exact tool override can exempt the last check. |
 
 `Plan` is strictest, so it composes through `most_restrictive` as the floor of
 the lattice: the channel clamp and the non-operator ceiling both leave it alone.
@@ -279,6 +289,8 @@ explicit [policies.tool_permissions] entry   (exact name > glob)
         ↓  (nothing named this tool)
 configured `default`   TIGHTENED BY   the tier's verdict
         ↓  (restrictive_min — the tier can only raise, never widen)
+gate-changing self_config arguments          (exact tool override only)
+        ↓
 tool-declared confirmation gate              (CONFIRMATION_REQUIRED_TOOLS + MCP destructiveHint)
         ↓  (read by check_confirmation_gate independently of the tier)
 [sandbox.command_policy] hardline floor      (no tier can lower it — not even Full)
@@ -304,7 +316,7 @@ An earlier regression test asserted the opposite; the
 three replacement tests in `exec_tier.rs` pin the scope of the inversion.
 
 ⚠️ **`Full` means "the tier gates nothing", not "nothing is gated."** The
-second-from-bottom row is easy to miss because it is not part of
+tool confirmation row is easy to miss because it is not part of
 `effective_permission`'s lattice at all: `ScopedToolService::check_confirmation_gate`
 consults `requires_confirmation(name)` **independently of the tier and of any
 explicit `allow`**. So `vault_store` / `agent_delete` / `team_disband` /
@@ -316,8 +328,7 @@ permissive tier. The variant doc on `ExecTier::Full` and the model-facing
 `approval_prompt_line` both used to say "nothing pauses for confirmation", which
 was the same statement told three times and false in all three.
 
-`effective_permission(permissions, tier, facts)` is the **only** place this
-precedence exists. Both consumers — `ScopedToolService::permission_for` (the
+`permission_decision(permissions, tier, facts)` resolves the policy and tier verdict. Both consumers — `ScopedToolService::permission_for` (the
 loop) and the gateway slash-command fast path — call it, so the two surfaces
 cannot drift apart. Consulting the tier *before* the default (the pre-2026-07-14
 shape) inverted a `default = "deny"` install into ask-by-default for exactly the

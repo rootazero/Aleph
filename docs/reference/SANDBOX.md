@@ -78,8 +78,7 @@ contains spawn/reap facts, a failure category and any available native evidence.
 Linux foreground and controlled shell can report the Landlock result from trusted
 init. Windows can report that its launcher was assigned to a Job Object. Windows
 token tier remains unknown. Closing admission withdraws the snapshot. Discovery
-does not start the provider. The protected read paths require protocol 2. Core
-refuses a protocol 1 peer before admitting work. Native observations remain an
+does not start the provider. Core requires protocol 5 and rejects older peers before admission. Native observations remain an
 optional extension to the current protocol.
 
 `Ready` 表示配置已确认、连接可准入。现有运维可见域下的 `provider_status.native`
@@ -87,7 +86,11 @@ optional extension to the current protocol.
 阻塞或未知。Core 校验终态后可添加 `last_terminal`，其中有创建、回收、失败类别及已取得的
 原生证据。Linux 前台与受控 Shell 可报告可信初始化进程取得的 Landlock 结果。Windows 可报告
 启动器已分配至 Job Object，目标 token 档位仍未知。关闭准入会撤下快照，查询不会启动 provider。
-固定拒读路径要求协议 2。Core 在准入前拒绝协议 1 的 Provider。原生观测仍是当前协议的可选扩展。
+Core 要求协议 5，在准入前拒绝旧版 Provider。原生观测仍是当前协议的可选扩展。
+
+对于固定 Git 作业，Core 在审批前相对工作区目录打开 `.git` 并检查对象格式。Provider 复核仓库身份后把同一目录句柄交给隔离进程。Core 只有收到全零对象查询对应的 `missing` 才发布首个问题。收到有效终态或当前代次的清理确认后才能释放作业名额，意外断连本身无法证明已回收。
+
+For a fixed Git job, Core opens the repository relative to the workspace before approval and checks the object format. The provider verifies the repository identity and passes that directory handle to the sandbox. Core waits for the null object probe to return `missing` before advertising input. Only a validated terminal event or a cleanup receipt for that generation releases the slot. An unexplained disconnect leaves it reserved.
 
 ## Shell safety / Shell 安全
 
@@ -1061,8 +1064,7 @@ audits a slightly larger suspicious set; it never reasons about model intent.
   `chmod 777` of a system path, writes to `/etc/{passwd,shadow,sudoers}`,
   `/dev/tcp/` reverse shells, host shutdown/reboot (`shutdown`/`reboot`/
   `poweroff`/`init 0|6`/`systemctl poweroff` + Windows `shutdown /s`/
-  `Stop-Computer`), `sudo -S`/`--stdin`/`--askpass`/`-s` (password-stdin /
-  privilege escalation), and writes into `~/.ssh/authorized_keys` (SSH
+  `Stop-Computer`), `sudo -s`, and writes into `~/.ssh/authorized_keys` (SSH
   backdoor persistence).
 - **Windows shapes** (added 2026-06-15, deepened 2026-07-27 — the `cmd.exe` /
   PowerShell command surface an agent reaches via `cmd /c …` /
@@ -1138,8 +1140,8 @@ audits a slightly larger suspicious set; it never reasons about model intent.
   action, description}`, the clawshell `[[patterns]]` analogue). A malformed
   custom regex fails **safe** — boot logs the offending rule by name and
   falls back to the curated defaults rather than running with no filter.
-- **Scan target:** `program` + space-joined `args` + any UTF-8 `stdin`
-  payload (the `bash -s` large-script path), bounded to 256 KiB.
+- **Command admission / 命令准入** — The hook requires a complete UTF-8 view of the program, arguments and script input within 512 KiB. Normalization has a separate 2 MiB ceiling. An incomplete scan denies execution. The mandatory credential rule blocks recognized password delivery such as `sudo -S`, `--stdin`, `-A` and `--askpass`. A fixed jq record is data and still goes through its separate policy check.
+  命令、参数与脚本输入必须能在 512 KiB 内完整检查，归一化视图上限 2 MiB。扫描不完整或检测到上述凭据传递方式时拒绝执行。固定 jq 的数据帧单独检查。
 - **Audit:** matches log to the `command_policy` tracing target (parallel to
   `capability_ledger` / `sandbox_rate_limit`) **and**, since 2026-08-20, to the
   durable `security_audit_log` table as `event_type = 'command_policy'` —

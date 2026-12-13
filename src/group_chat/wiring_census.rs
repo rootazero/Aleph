@@ -63,7 +63,7 @@ fn the_group_chat_executor_is_wired_to_the_provider_registry() {
     assert!(
         lines
             .iter()
-            .any(|line| line.contains("executor.with_provider_registry(")),
+            .any(|line| line.contains("GroupChatExecutor::from_registry(registry)")),
         "the group-chat executor is not wired to the provider registry"
     );
 }

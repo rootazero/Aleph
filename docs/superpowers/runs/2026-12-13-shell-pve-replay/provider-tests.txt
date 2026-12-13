@@ -1,0 +1,39 @@
+mac-unsupported exit=0
+test result: ok. 110 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.02s
+test git_object_type_rejects_the_generic_execution_envelope ... ok
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.34s
+test result: ok. 49 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.36s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+deb-prov-final exit=0
+test result: ok. 100 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.60s
+test git_object_type_rejects_the_generic_execution_envelope ... ok
+test linux_configured_policy_refuses_without_a_process ... ignored, requires native bubblewrap to reach configured policy validation
+test result: ok. 9 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.29s
+test result: ok. 50 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.55s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+deb-ignored-5fa8 exit=0
+test linux_configured_policy_refuses_without_a_process ... ok
+test linux_native_completion_uses_the_private_init_receipt ... 2026-12-13T04:37:31.435920Z  WARN aleph_sandbox_provider::sandbox::cgroup_v2: cgroup subtree_control write rejected (No such file or directory (os error 2)); SP-5 skipped
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 0.08s
+
+win-product2 exit=1
+test result: ok. 105 passed; 0 failed; 5 ignored; 0 measured; 0 filtered out; finished in 10.10s
+test git_object_type_rejects_the_generic_execution_envelope ... FAILED
+assertion failed: matches!(completion.error, Some(ExecutionFailure::CapabilityDenied { .. }))
+test result: FAILED. 11 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 31.40s
+current_provider_exit=101
+
+win-prov5fa8d exit=0
+test=bb73b2d8143a8e5a314fac0eb4c260a8a80637304ab6cdad9e93349d2f6933e3
+Incremental test only, 3 GiB minimum start, 2 GiB reserve
+test result: ok. 105 passed; 0 failed; 5 ignored; 0 measured; 0 filtered out; finished in 9.70s
+test git_object_type_rejects_the_generic_execution_envelope ... ok
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 29.52s
+test result: ok. 42 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.62s
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.26s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+current_provider_exit=0

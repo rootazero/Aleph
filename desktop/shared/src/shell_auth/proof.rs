@@ -1,0 +1,115 @@
+//! Host evidence checked by Core. No field may contain a bearer or a device code.
+use super::{HostBinding, TargetLabel};
+use chrono::{DateTime, Utc};
+use serde::Deserialize;
+
+/// The platform must authenticate this repository snapshot or signer before constructing a plan.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PackageTrust {
+    SystemRepository([u8; 32]),
+    Signed([u8; 32]),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Artifact {
+    pub name: TargetLabel,
+    pub version: TargetLabel,
+    pub digest: [u8; 32],
+    /// Digests in execution order, including lifecycle hooks.
+    pub scripts: Vec<[u8; 32]>,
+}
+
+/// Resolved by the local source. Never deserialize a plan from tool arguments.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstallPlan {
+    pub binding: HostBinding,
+    pub installer: [u8; 32],
+    pub source: TargetLabel,
+    pub trust: PackageTrust,
+    pub package: Artifact,
+    pub dependencies: Vec<Artifact>,
+}
+
+impl InstallPlan {
+    pub fn permits(&self, current: &Self) -> bool {
+        let (PackageTrust::SystemRepository(root) | PackageTrust::Signed(root)) = self.trust;
+        if self.installer == [0; 32] || root == [0; 32] || self.dependencies.len() > 256 {
+            return false;
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        std::iter::once(&self.package)
+            .chain(&self.dependencies)
+            .all(|artifact| {
+                artifact.digest != [0; 32]
+                    && artifact.scripts.len() <= 64
+                    && !artifact.scripts.contains(&[0; 32])
+                    && seen.insert(artifact.name.as_str().to_ascii_lowercase())
+            })
+            && self == current
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Report {
+    hosts: Hosts,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Hosts {
+    #[serde(rename = "github.com")]
+    github: [Account; 1],
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Account {
+    state: String,
+    active: bool,
+    host: String,
+    login: String,
+    token_source: String,
+    #[serde(default)]
+    scopes: String,
+    token_expires_at: Option<DateTime<Utc>>,
+    #[serde(rename = "gitProtocol")]
+    _protocol: String,
+    #[serde(default, rename = "refreshable")]
+    _refreshable: bool,
+    #[serde(rename = "refreshTokenExpiresAt")]
+    _refresh_expiry: Option<DateTime<Utc>>,
+}
+
+pub(super) fn github_login(account: &str) -> bool {
+    !account.is_empty()
+        && account.len() <= 39
+        && !account.starts_with('-')
+        && !account.ends_with('-')
+        && !account.contains("--")
+        && account
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// Check the private output of gh auth status --active --no-refresh --json hosts.
+/// gh can exit successfully for an empty host map or a failed authentication check.
+pub fn verify_account(status: &[u8], host: &str, account: &str, required: &[&str]) -> bool {
+    if status.len() > 16384 || host != "github.com" || required.is_empty() || !github_login(account)
+    {
+        return false;
+    }
+    let Ok(report) = serde_json::from_slice::<Report>(status) else {
+        return false;
+    };
+    let [entry] = report.hosts.github;
+    entry.active
+        && entry.state == "success"
+        && entry.host == host
+        && entry.login.eq_ignore_ascii_case(account)
+        && entry.token_source == "keyring"
+        && entry
+            .token_expires_at
+            .is_none_or(|expiry| expiry > Utc::now())
+        && required.iter().all(|wanted| {
+            !wanted.is_empty() && entry.scopes.split(',').any(|s| s.trim() == *wanted)
+        })
+}

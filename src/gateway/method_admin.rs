@@ -417,6 +417,7 @@ const MEMBER_CARVE_OUTS: &[&str] = &[
     // reason.
     "exec.approvals.pending",
     "exec.approval.resolve",
+    "exec.native.control",
     // The same gate's peacetime face (2026-08-11): a member who answered
     // "allow for this session" must be able to SEE that grant and take it
     // back. Refusing them the list is the shape that made the resolve RPCs a
