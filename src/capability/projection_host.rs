@@ -47,7 +47,7 @@ use crate::capability::zahir_facade::{FacadeEntriesSnapshot, ZahirFacade};
 use crate::capability::{CapabilitySlot, MissingSemantics, SlotStatus};
 use crate::gateway::channel_registry::capability as channel_capability;
 use crate::gateway::channel_registry::{
-    ChannelInstanceGeneration, ChannelInstanceSnapshot, ChannelRegistry,
+    ChannelInstanceGeneration, ChannelInstanceSnapshot, ChannelPublisher, ChannelRegistry,
 };
 use crate::sync_primitives::{Arc, AtomicBool, AtomicU64, Mutex, Ordering, PoisonError, Weak};
 use crate::tools::registry::{
@@ -564,6 +564,7 @@ impl ApplierTestGate {
 }
 
 struct MountedChannels {
+    mount: uuid::Uuid,
     registry: Arc<ChannelRegistry>,
     supported_types: Vec<CapabilityId>,
     bindings: HashMap<CapabilityId, (Option<ChannelInstanceGeneration>, RegistrationToken)>,
@@ -1045,7 +1046,15 @@ impl ProjectionHost {
     pub async fn mount_channels(&self, registry: Arc<ChannelRegistry>) -> Result<(), String> {
         let changes = registry.subscribe_channel_instances();
         let supported_types = channel_capability::supported_types();
-        let instances = registry.channel_instance_snapshot().await;
+        let publisher = registry
+            .mount_instances()
+            .map_err(|_| "Channel instance publisher unavailable")?;
+        registry.refresh_instance_declarations().await;
+        let (revision, instances) = registry.instance_batch().await;
+        let target = revision
+            .ok()
+            .flatten()
+            .ok_or("Channel publisher closed during mount")?;
         let _publish = self
             .inner
             .publish
@@ -1060,16 +1069,21 @@ impl ProjectionHost {
             return Err("Channel service already mounted or host closed".into());
         }
         let mut channels = MountedChannels {
+            mount: publisher.mount,
             registry: Arc::clone(&registry),
             supported_types,
             bindings: HashMap::new(),
         };
-        channels.publish_instances(&self.inner.facade, &self.inner.tree, instances)?;
+        if !publisher.commit(target, || {
+            channels.publish_instances(&self.inner.facade, &self.inner.tree, instances)
+        })? {
+            return Err("Channel source changed during mount".into());
+        }
         *mounted = Some(channels);
         let task = tokio::spawn(project_channel_instances(
             Arc::downgrade(&self.inner),
             self.inner.cancel.clone(),
-            registry,
+            publisher,
             changes,
         ));
         *self
@@ -1102,7 +1116,7 @@ impl ProjectionHost {
                 .as_ref()
                 .map(|channels| Arc::clone(&channels.registry));
             let snapshots = match registry {
-                Some(registry) => registry.channel_instance_snapshot().await,
+                Some(registry) => registry.instance_batch().await.1,
                 None => Vec::new(),
             };
             let mut live: HashMap<_, _> = snapshots
@@ -1738,21 +1752,21 @@ async fn wait_diagnostic_hold(
 async fn project_channel_instances(
     weak: Weak<HostInner>,
     cancel: CancellationToken,
-    registry: Arc<ChannelRegistry>,
+    publisher: ChannelPublisher,
     mut changes: tokio::sync::watch::Receiver<u64>,
 ) {
+    let mut retry = false;
     loop {
-        let changed = tokio::select! {
+        let retrying = tokio::select! {
             () = cancel.cancelled() => return,
-            changed = changes.changed() => changed,
+            changed = changes.changed() => {if changed.is_err(){return;}false},
+            ()=tokio::time::sleep(std::time::Duration::from_millis(50)),if retry=>true,
         };
-        if changed.is_err() {
-            return;
-        }
-        let snapshots = tokio::select! {
+        let (revision, snapshots) = tokio::select! {
             () = cancel.cancelled() => return,
-            snapshots = registry.channel_instance_snapshot() => snapshots,
+            batch = publisher.registry.instance_batch() => batch,
         };
+        let Ok(Some(target)) = revision else { return };
         let Some(inner) = weak.upgrade() else {
             return;
         };
@@ -1764,9 +1778,15 @@ async fn project_channel_instances(
         let Some(channels) = mounted.as_mut() else {
             return;
         };
-        if let Err(error) = channels.publish_instances(&inner.facade, &inner.tree, snapshots) {
-            tracing::warn!(%error, "Channel instance publication failed");
-        }
+        retry = match publisher.commit(target, || {
+            channels.publish_instances(&inner.facade, &inner.tree, snapshots)
+        }) {
+            Ok(_) => false,
+            Err(error) => {
+                tracing::warn!(%error,"Channel instance publication failed");
+                !retrying
+            }
+        };
     }
 }
 
@@ -1792,6 +1812,7 @@ fn request_local_close(inner: &Arc<HostInner>) {
             .unwrap_or_else(PoisonError::into_inner)
             .take();
         if let Some(channels) = mounted {
+            channels.registry.close_publisher(channels.mount);
             let bindings: Vec<_> = channels
                 .bindings
                 .into_values()
@@ -3118,6 +3139,7 @@ mod tests {
             .await
             .unwrap();
         let mut mounted = MountedChannels {
+            mount: uuid::Uuid::nil(),
             registry: registry.clone(),
             supported_types: channel_capability::supported_types(),
             bindings: HashMap::new(),
@@ -3308,6 +3330,7 @@ mod tests {
         let host = ProjectionHost::mount(ToolHandlerRegistry::new(), tree.clone());
         let registry = Arc::new(ChannelRegistry::new());
         let mut mounted = MountedChannels {
+            mount: uuid::Uuid::nil(),
             registry: registry.clone(),
             supported_types: Vec::new(),
             bindings: HashMap::new(),
