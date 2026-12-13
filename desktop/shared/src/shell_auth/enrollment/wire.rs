@@ -1,13 +1,20 @@
 use super::{EnrollmentChallenge, HostProof, NativeEnrollmentIntent, ENROLLMENT_TIMEOUT};
 use crate::shell_auth::identity::{IdentityError, PeerRole, VerifiedLocalPeer, VerifiedRelease};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
-use std::io::{self, Read, Write};
-use std::net::Shutdown;
 use std::num::NonZeroU64;
-use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
+
+#[cfg(unix)]
+use unix as transport;
+#[cfg(windows)]
+use windows as transport;
+#[cfg(unix)]
+mod unix;
+#[cfg(windows)]
+mod windows;
+pub use transport::EnrollmentEndpoint;
 
 const IO_INTERVAL: Duration = Duration::from_millis(50);
 const MAX_JSON: usize = 8192;
@@ -50,7 +57,7 @@ pub struct EnrollmentChannel {
 
 impl EnrollmentChannel {
     pub fn open_core(
-        stream: UnixStream,
+        stream: EnrollmentEndpoint,
         release: Arc<VerifiedRelease>,
         nonce: [u8; 32],
         retired: CancellationToken,
@@ -68,7 +75,7 @@ impl EnrollmentChannel {
     }
 
     fn open(
-        stream: UnixStream,
+        stream: EnrollmentEndpoint,
         release: Arc<VerifiedRelease>,
         nonce: [u8; 32],
         retired: CancellationToken,
@@ -82,9 +89,8 @@ impl EnrollmentChannel {
             deadline,
         };
         wire.check(&|| false)?;
-        wire.stream.set_nonblocking(false).map_err(endpoint)?;
         let peer = Arc::new(VerifiedLocalPeer::verify(
-            &wire.stream,
+            transport::identity_endpoint(&wire.stream)?,
             release,
             local,
             remote,
@@ -171,10 +177,10 @@ impl EnrollmentChannel {
 }
 
 /// Run on the signed host's native worker with intent captured locally and the existing
-/// paired device credential borrowed from native storage. This takes the dedicated stream.
+/// paired device credential borrowed from native storage. This takes the dedicated endpoint.
 /// An error after sending proof leaves the outcome unknown if the commit receipt was lost.
 pub fn serve_local_enrollment(
-    stream: UnixStream,
+    stream: EnrollmentEndpoint,
     release: Arc<VerifiedRelease>,
     nonce: [u8; 32],
     retired: CancellationToken,
@@ -216,7 +222,7 @@ pub fn serve_local_enrollment(
 }
 
 struct Wire {
-    stream: UnixStream,
+    stream: EnrollmentEndpoint,
     retired: CancellationToken,
     deadline: Instant,
 }
@@ -265,25 +271,14 @@ impl Wire {
         &self,
         mut len: usize,
         retired: &impl Fn() -> bool,
-        mut io: impl FnMut(&UnixStream, Duration) -> io::Result<usize>,
+        mut io: impl FnMut() -> Result<usize, IdentityError>,
     ) -> Result<(), IdentityError> {
         while len != 0 {
-            let timeout = self.check(retired)?;
-            match io(&self.stream, timeout) {
-                Ok(0) => return Err(IdentityError::EndpointUnverified),
-                Ok(count) => len -= count,
-                Err(err)
-                    if matches!(
-                        err.kind(),
-                        io::ErrorKind::Interrupted
-                            | io::ErrorKind::WouldBlock
-                            | io::ErrorKind::TimedOut
-                    ) =>
-                {
-                    ()
-                }
-                Err(err) => return Err(endpoint(err)),
+            let count = io()?;
+            if count == 0 {
+                return Err(IdentityError::EndpointUnverified);
             }
+            len -= count;
         }
         self.check(retired)?;
         Ok(())
@@ -295,9 +290,8 @@ impl Wire {
         retired: &impl Fn() -> bool,
     ) -> Result<usize, IdentityError> {
         let read = |mut output: &mut [u8]| {
-            self.transfer(output.len(), retired, |mut stream, timeout| {
-                stream.set_read_timeout(Some(timeout))?;
-                let count = stream.read(output)?;
+            self.transfer(output.len(), retired, || {
+                let count = transport::read(&self.stream, output, || self.check(retired))?;
                 output = std::mem::take(&mut output).split_at_mut(count).1;
                 Ok(count)
             })
@@ -314,9 +308,8 @@ impl Wire {
 
     fn send(&self, bytes: &[u8], retired: &impl Fn() -> bool) -> Result<(), IdentityError> {
         let write = |mut input: &[u8]| {
-            self.transfer(input.len(), retired, |mut stream, timeout| {
-                stream.set_write_timeout(Some(timeout))?;
-                let count = stream.write(input)?;
+            self.transfer(input.len(), retired, || {
+                let count = transport::write(&self.stream, input, || self.check(retired))?;
                 input = &input[count..];
                 Ok(count)
             })
@@ -354,20 +347,19 @@ impl Wire {
 impl Drop for Wire {
     fn drop(&mut self) {
         self.retired.cancel();
-        let _ = self.stream.shutdown(Shutdown::Both);
+        #[cfg(unix)]
+        transport::shutdown(&self.stream);
     }
 }
 
-fn endpoint(_: io::Error) -> IdentityError {
-    IdentityError::EndpointUnverified
-}
-
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use std::io::{Read, Write};
+    use std::net::Shutdown;
 
-    fn pair(deadline: Instant) -> (Wire, UnixStream) {
-        let (stream, other) = UnixStream::pair().unwrap();
+    fn pair(deadline: Instant) -> (Wire, EnrollmentEndpoint) {
+        let (stream, other) = EnrollmentEndpoint::pair().unwrap();
         (
             Wire {
                 stream,

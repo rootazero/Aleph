@@ -3,13 +3,15 @@
 use super::TargetLabel;
 use serde::{Deserialize, Serialize};
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 mod wire;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-pub use wire::{serve_local_enrollment, EnrollmentChannel, EnrollmentOffer, MAX_CREDENTIAL};
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+pub use wire::{
+    serve_local_enrollment, EnrollmentChannel, EnrollmentEndpoint, EnrollmentOffer, MAX_CREDENTIAL,
+};
 
 /// The private exchange is unavailable on platforms without an accepted transport adapter.
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
 pub fn serve_local_enrollment(
     _endpoint: super::identity::LocalEndpoint<'_>,
     _release: std::sync::Arc<super::identity::VerifiedRelease>,

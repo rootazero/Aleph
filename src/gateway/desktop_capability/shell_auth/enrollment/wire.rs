@@ -1,10 +1,9 @@
 use super::{admit_verified_enrollment, EnrollmentGeneration};
 use crate::gateway::security::store::{Binding, BindingError, SecurityStore};
 use aleph_desktop::shell_auth::enrollment::{
-    EnrollmentChannel, EnrollmentOffer, ENROLLMENT_TIMEOUT, MAX_CREDENTIAL,
+    EnrollmentChannel, EnrollmentEndpoint, EnrollmentOffer, ENROLLMENT_TIMEOUT, MAX_CREDENTIAL,
 };
 use aleph_desktop::shell_auth::identity::{IdentityError, VerifiedRelease};
-use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use std::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -15,7 +14,7 @@ use zeroize::Zeroizing;
 /// the supplied token before closing or handing off either endpoint.
 pub(crate) async fn admit_local_enrollment(
     store: Arc<SecurityStore>,
-    stream: UnixStream,
+    stream: EnrollmentEndpoint,
     release: Arc<VerifiedRelease>,
     nonce: [u8; 32],
     retired: CancellationToken,
@@ -30,7 +29,7 @@ pub(crate) async fn admit_local_enrollment(
 
 fn run(
     store: Arc<SecurityStore>,
-    stream: UnixStream,
+    stream: EnrollmentEndpoint,
     release: Arc<VerifiedRelease>,
     nonce: [u8; 32],
     retired: CancellationToken,
