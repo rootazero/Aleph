@@ -53,6 +53,10 @@ wasm = [
     "dep:web-sys"
 ]
 
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+notify = { workspace = true }
+tempfile = "3.8"
+
 [dev-dependencies]
 # Same 1.4 alephcore pins as a dev-dep (root Cargo.toml `[dev-dependencies]`).
 # Only `transcript::step`'s width/boundary property tests use it.
