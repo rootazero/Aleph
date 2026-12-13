@@ -313,6 +313,8 @@ jobs:
             gateway::execution_engine::shell_native::tests::ambiguous_operators_never_publish_a_shared_selector \
             gateway::security::store::tests::shell_operator_account_recreation_retires_binding_and_pending_proof \
             gateway::server::connection::rpc::tests::shell_origin_cannot_be_replayed_or_rebound \
+            sandbox::exec_approval::gate::tests::shell_channel_approval_rechecks_the_source_before_and_after_the_wait \
+            sandbox::workspace::tests::shell_channel_retired_while_waiting_to_cache_elevation_leaves_no_grant \
             sandbox::provider::transport::tests::shell_channel_retired_while_waiting_for_writer_never_queues_an_execute \
             sandbox::shell_policy::tests::shell_policy_approval_binds_one_frame_and_never_discloses_it
           cargo test --locked -p aleph-desktop --lib shell_auth | tee "$RUNNER_TEMP/desktop-shell.log"

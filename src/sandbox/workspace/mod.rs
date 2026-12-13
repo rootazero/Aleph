@@ -906,7 +906,18 @@ impl WorkspaceSandbox {
                     .approval_gate
                     .request_approval_for_action(&action)
                     .await;
-                let outcome = response.outcome;
+                // The approval ledger and the grant lock may both suspend. Never
+                // publish a session elevation using an earlier admission check.
+                let outcome = if response.outcome.is_approved() {
+                    let mut granted = ws.granted_elevations.write().await;
+                    super::context::with_shell_submission(|| {
+                        granted.insert(normalized_caps);
+                        response.outcome
+                    })
+                    .unwrap_or(ApprovalOutcome::Unavailable)
+                } else {
+                    response.outcome
+                };
                 match outcome {
                     // Every grant flavour elevates; this path already caches the
                     // grant per-session in `granted_elevations`, so a one-shot
@@ -923,7 +934,6 @@ impl WorkspaceSandbox {
                     ApprovalOutcome::Approved
                     | ApprovalOutcome::ApprovedForSession
                     | ApprovalOutcome::ApprovedAlways => {
-                        ws.granted_elevations.write().await.insert(normalized_caps);
                         // A yes ends the run of consecutive refusals the
                         // brute-force breaker counts. Both gates share one
                         // session bucket (`led_key`), so the reset belongs at
@@ -3261,6 +3271,55 @@ mod tests {
             "3 distinct elevation denials must pause the session — the breaker is \
              reachable at the elevation gate, so the trip-edge purge can fire here"
         );
+    }
+
+    #[tokio::test]
+    async fn shell_channel_retired_while_waiting_to_cache_elevation_leaves_no_grant() {
+        use crate::sandbox::context::{ShellSubmission, SHELL_SUBMISSION};
+        use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+        struct Source(AtomicBool);
+        impl ShellSubmission for Source {
+            fn submit(&self, send: Box<dyn FnOnce() + '_>) {
+                if self.0.load(SeqCst) {
+                    send();
+                }
+            }
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let driver = Arc::new(FakeDriver::new());
+        let requester = FixedRequester::new(ApprovalOutcome::Approved);
+        let calls = requester.calls.clone();
+        let gate = Arc::new(ApprovalGate::new(Some(Arc::new(requester))));
+        let sandbox = build_sandbox(&tmp, driver.clone(), gate, SandboxHooks::new());
+        let mut cmd = workspace_probe_command(None);
+        cmd.capabilities.network = NetworkPolicy::AllowAll;
+        let session = &cmd.session_id;
+        let ws = sandbox
+            .for_session(session, sandbox.jail_root_for(session, None), false)
+            .await
+            .unwrap();
+        let reader = ws.granted_elevations.read().await;
+        let live = Arc::new(Source(AtomicBool::new(true)));
+        let mut pending =
+            Box::pin(SHELL_SUBMISSION.scope(Some(live.clone()), sandbox.execute(cmd)));
+        tokio::select! {
+            biased;
+            _ = &mut pending => panic!("the grant writer must wait for the reader"),
+            _ = async {
+                while *calls.read().await == 0 {
+                    tokio::task::yield_now().await;
+                }
+            } => {},
+            _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => panic!("approval not requested"),
+        }
+        live.0.store(false, SeqCst);
+        drop(reader);
+        assert!(matches!(
+            pending.await,
+            Err(SandboxError::CapabilityDenied { .. })
+        ));
+        assert!(ws.granted_elevations.read().await.is_empty());
+        assert_eq!(*driver.run_count.read().await, 0);
     }
 
     #[tokio::test]
