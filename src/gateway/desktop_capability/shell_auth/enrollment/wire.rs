@@ -71,6 +71,16 @@ fn run(
     if session.operator != intent.operator() {
         return Err(BindingError::Unauthorized);
     }
+    // This runs on the blocking transport worker. Drain ordinary desktop work
+    // only after authenticating both ends and the operator, with no store lock.
+    let _isolation = tokio::runtime::Handle::current()
+        .block_on(session.link.isolate(started + ENROLLMENT_TIMEOUT))?;
+    session
+        .store
+        .check_enrollment_device(&session.device, &session.operator)?;
+    if !session.link.try_with_current(&mut || true) {
+        return Err(BindingError::Stale);
+    }
     channel.admit_device(&is_retired).map_err(transport_error)?;
     let public_key = channel.receive_key(&is_retired).map_err(transport_error)?;
     let enrollment = session.begin(public_key, intent, started)?;

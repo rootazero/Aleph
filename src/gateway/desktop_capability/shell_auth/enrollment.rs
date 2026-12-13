@@ -94,7 +94,26 @@ impl EnrollmentLink {
                 .is_some_and(|generation| generation.retired.is_cancelled())
     }
 
-    #[cfg(test)]
+    async fn isolate(
+        &self,
+        deadline: Instant,
+    ) -> Result<aleph_desktop::platform::ShellConsentIsolation, BindingError> {
+        let generation = self.generation().ok_or(BindingError::Stale)?;
+        if Instant::now() >= deadline || self.is_retired() {
+            return Err(BindingError::Stale);
+        }
+        let guard = tokio::select! {
+            biased;
+            _ = self.cancelled() => return Err(BindingError::Stale),
+            _ = tokio::time::sleep_until(deadline.into()) => return Err(BindingError::Stale),
+            result = generation.call.runtime().isolate_shell_consent() => result.map_err(|_| BindingError::Stale)?,
+        };
+        if Instant::now() >= deadline || self.is_retired() {
+            return Err(BindingError::Stale);
+        }
+        Ok(guard)
+    }
+
     async fn cancelled(&self) {
         if let Some(generation) = self.generation() {
             tokio::select! {
@@ -796,8 +815,48 @@ mod tests {
         assert_ne!(replacement.call.generation(), generation);
     }
 
+    #[tokio::test]
+    async fn local_enrollment_drains_automation_and_cancels_before_key_access() {
+        let driver = Arc::new(NativeDriver::default());
+        let provider = Arc::new(ComputerUseProvider::new(
+            driver.clone(),
+            ComputerUseIntent::default(),
+        ));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let first = provider
+            .clone()
+            .acquire(CancellationToken::new(), deadline.into())
+            .await
+            .unwrap();
+        drop(first);
+        let link = EnrollmentLink {
+            source: PeerSource::Fixture(Some(EnrollmentGeneration::acquire(&provider).unwrap())),
+            retired: CancellationToken::new(),
+        };
+        let automation = driver.automation.read().await;
+        let pending = link.isolate(deadline);
+        tokio::pin!(pending);
+        tokio::select! { biased; _ = &mut pending => panic!("did not drain"), _ = tokio::task::yield_now() => {} }
+        link.retired.cancel();
+        assert!(matches!(pending.await, Err(BindingError::Stale)));
+        drop(automation);
+        let link = EnrollmentLink {
+            source: PeerSource::Fixture(Some(EnrollmentGeneration::acquire(&provider).unwrap())),
+            retired: CancellationToken::new(),
+        };
+        assert!(matches!(
+            link.isolate(Instant::now()).await,
+            Err(BindingError::Stale)
+        ));
+        let held = link.isolate(deadline).await.unwrap();
+        assert!(driver.automation.try_read().is_err());
+        drop(held);
+        assert!(driver.automation.try_read().is_ok());
+    }
+
     #[derive(Clone, Default)]
     struct NativeDriver {
+        automation: Arc<tokio::sync::RwLock<()>>,
         native_unavailable: Arc<AtomicBool>,
     }
 
@@ -817,6 +876,12 @@ mod tests {
     impl ComputerUseRuntime for NativeDriver {
         fn revision(&self) -> &str {
             "fixture"
+        }
+
+        async fn isolate_shell_consent(
+            &self,
+        ) -> Result<aleph_desktop::platform::ShellConsentIsolation, ComputerUseError> {
+            Ok(Arc::new(self.automation.clone().write_owned().await))
         }
 
         fn is_native_serving(&self) -> bool {
