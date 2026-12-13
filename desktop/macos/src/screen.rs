@@ -943,14 +943,15 @@ sys.stdout.flush()
         assert_eq!(shot.scale_factor, Some(2.0));
 
         let log = std::fs::read_to_string(&log_path).unwrap();
-        assert!(log.contains("\"method\":\"screen.capture\""), "{log}");
+        let request: serde_json::Value = serde_json::from_str(&log).unwrap();
+        assert_eq!(request["method"], "screen.capture");
         // The display is named, not implied: no default-display fallback can
         // express itself as a missing id.
-        assert!(log.contains("\"display_id\":42"), "{log}");
+        assert_eq!(request["params"]["display_id"], 42);
         // The region travels in display-local points, unchanged.
-        assert!(
-            log.contains("\"region\":{\"x\":10.0,\"y\":20.0,\"width\":30.0,\"height\":40.0}"),
-            "{log}"
+        assert_eq!(
+            request["params"]["region"],
+            serde_json::json!({"x": 10.0, "y": 20.0, "width": 30.0, "height": 40.0})
         );
         std::fs::remove_dir_all(dir).unwrap();
     }
