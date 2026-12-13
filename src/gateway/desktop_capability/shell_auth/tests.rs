@@ -3,7 +3,10 @@ use crate::{
     capability::computer_use::{ComputerUseError, ComputerUseResidual, ComputerUseRuntime},
     gateway::desktop_capability::provider::{ComputerUseDriver, ComputerUseIntent},
 };
-use aleph_desktop::shell_auth::{native_rendezvous, TargetLabel};
+use aleph_desktop::shell_auth::{
+    GitHubGrantReadback, GitHubReadback, NativeProof, NativeTarget, Observation,
+    ProtectedKeyAuthentication, ProtectedKeyReadback, TargetLabel,
+};
 use std::{
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
     time::Duration,
@@ -58,16 +61,20 @@ struct Host {
     prompt_cancel: Mutex<Option<CancellationToken>>,
     requested: AtomicUsize,
     delivered: Arc<AtomicUsize>,
+    proof: Arc<Mutex<Option<NativeProof>>>,
     settled: Arc<AtomicBool>,
 }
 
 #[async_trait::async_trait]
 impl ShellAuthCapability for Host {
-    async fn observe(
-        &self,
-        target: &aleph_desktop::shell_auth::NativeTarget,
-    ) -> aleph_desktop::shell_auth::Observation {
-        use aleph_desktop::shell_auth::{NativeProof, Observation};
+    async fn observe(&self, target: &NativeTarget) -> Observation {
+        if matches!(target.operation, NativeRequest::GitHubLogin { .. }) {
+            let sessions = self.sessions.lock().unwrap();
+            return sessions
+                .first()
+                .and_then(|operator| existing_account(target, operator))
+                .map_or(Observation::Unknown, Observation::Present);
+        }
         if self.requested.load(Ordering::SeqCst) > 0 {
             let gate = self.observation_gate.lock().unwrap().take();
             self.observation_started.store(true, Ordering::SeqCst);
@@ -76,19 +83,14 @@ impl ShellAuthCapability for Host {
             }
             wait_for(|| self.settled.load(Ordering::SeqCst)).await;
         }
-        if self.delivered.load(Ordering::SeqCst) > 0 {
-            let purpose = if self.wrong_proof.load(Ordering::SeqCst) {
-                "private-mismatched-purpose"
-            } else {
-                "fixture"
-            };
-            Observation::Present(NativeProof::Unlocked {
-                binding: target.binding.clone(),
-                purpose: TargetLabel::new(purpose).unwrap(),
-            })
-        } else {
-            Observation::Absent
+        if self.delivered.load(Ordering::SeqCst) == 0 {
+            return Observation::Absent;
         }
+        self.proof
+            .lock()
+            .unwrap()
+            .take()
+            .map_or(Observation::Unknown, Observation::Present)
     }
 
     async fn verified_sessions(&self) -> Result<Vec<OperatorSession>, NativeStatus> {
@@ -101,18 +103,57 @@ impl ShellAuthCapability for Host {
         request: &NativeRequest,
         isolation: ShellConsentIsolation,
         cancel: CancellationToken,
-        _generation_retired: CancellationToken,
+        generation_retired: CancellationToken,
     ) -> ConsentResponse {
         assert_eq!(operator.binding().operator(), "os-operator");
         assert!(matches!(request, NativeRequest::Unlock { .. }));
-        *self.prompt_cancel.lock().unwrap() = Some(cancel);
+        *self.prompt_cancel.lock().unwrap() = Some(cancel.clone());
         self.requested.fetch_add(1, Ordering::SeqCst);
-        let (release, waiting) = native_rendezvous();
+        let target = NativeTarget {
+            binding: operator.binding().clone(),
+            operation: request.clone(),
+        };
+        let (release, waiting) = target
+            .protected_rendezvous(
+                operator,
+                std::time::Instant::now() + Duration::from_secs(2),
+                cancel,
+                generation_retired,
+            )
+            .unwrap();
+        let operator = operator.clone();
+        let purpose = if self.wrong_proof.load(Ordering::SeqCst) {
+            "private-mismatched-purpose"
+        } else {
+            "fixture"
+        };
         let delivered = Arc::clone(&self.delivered);
+        let proof = Arc::clone(&self.proof);
         let settled = Arc::clone(&self.settled);
         tokio::task::spawn_blocking(move || {
-            if waiting.wait(Duration::from_secs(2)) {
+            if let Some(released) = waiting.wait() {
                 delivered.fetch_add(1, Ordering::SeqCst);
+                let purpose = TargetLabel::new(purpose).unwrap();
+                let authenticated_purpose = TargetLabel::new("fixture").unwrap();
+                let authentication = ProtectedKeyAuthentication {
+                    operator: &operator,
+                    purpose: &authenticated_purpose,
+                    reauthenticated_at: std::time::Instant::now(),
+                };
+                *proof.lock().unwrap() = released.use_protected_key(
+                    &authentication,
+                    |action| action(),
+                    |_| true,
+                    || {
+                        let now = std::time::Instant::now();
+                        Some(ProtectedKeyReadback {
+                            operator: &operator,
+                            purpose: &purpose,
+                            used_at: now,
+                            plaintext_fallback: false,
+                        })
+                    },
+                );
             }
             drop(isolation);
             settled.store(true, Ordering::SeqCst);
@@ -142,7 +183,9 @@ impl ShellAuthCapability for Host {
         operation: &NativeRequest,
         release: &mut dyn FnMut() -> bool,
     ) -> bool {
-        if requester != "u-requester" || *operation != request().operation {
+        if requester != "u-requester"
+            || (*operation != request().operation && *operation != github_request().operation)
+        {
             return false;
         }
         let Ok(sessions) = self.sessions.try_lock() else {
@@ -165,11 +208,49 @@ fn request() -> NativeHandoffRequest {
         session_key: "agent:main:session-1".into(),
         paired_requester: "u-requester".into(),
         origin: NativeOrigin::PairedPanel,
-        binding: HostBinding::new("fixture-host", "os-operator").unwrap(),
+        binding: HostBinding::new("fixture-host", "os-operator")
+            .unwrap()
+            .with_identity([1; 32], "os-operator-incarnation")
+            .unwrap(),
         operation: NativeRequest::Unlock {
             purpose: TargetLabel::new("fixture").unwrap(),
         },
     }
+}
+
+fn github_request() -> NativeHandoffRequest {
+    NativeHandoffRequest {
+        operation: NativeRequest::GitHubLogin {
+            host: TargetLabel::new("github.com").unwrap(),
+            account: TargetLabel::new("fixture-operator").unwrap(),
+            scopes: vec![TargetLabel::new("read:org").unwrap()],
+            executable_digest: [2; 32],
+            profile_digest: [7; 32],
+        },
+        ..request()
+    }
+}
+
+fn existing_account(target: &NativeTarget, operator: &OperatorSession) -> Option<NativeProof> {
+    let status = br#"{"hosts":{"github.com":[{"state":"success","active":true,"host":"github.com","login":"fixture-operator","tokenSource":"keyring","scopes":"read:org","gitProtocol":"https"}]}}"#;
+    let now = std::time::Instant::now();
+    target.account_proof(
+        status,
+        &GitHubReadback {
+            operator,
+            service: GitHubGrantReadback {
+                host: "github.com",
+                login: "fixture-operator",
+                scopes: &["read:org"],
+                expires_at: None,
+                observed_at: now,
+            },
+            executable_digest: [2; 32],
+            protected_profile: Some([7; 32]),
+            store_observed_at: now,
+            plaintext_fallback: false,
+        },
+    )
 }
 
 fn provider(host: Arc<Host>) -> Arc<ComputerUseProvider> {
@@ -348,15 +429,14 @@ async fn native_handoff_never_confirms_a_previous_operator_session() {
 }
 
 #[tokio::test]
-async fn native_handoff_does_not_ask_twice_for_verified_access() {
+async fn native_handoff_does_not_ask_twice_for_verified_github_access() {
     let host = Arc::new(Host::default());
-    host.delivered.store(1, Ordering::SeqCst);
     *host.sessions.lock().unwrap() =
         vec![OperatorSession::new(request().binding, "session-1").unwrap()];
     let provider = provider(Arc::clone(&host));
     let result = prepare_for(
         &provider,
-        request(),
+        github_request(),
         Instant::now() + Duration::from_secs(5),
         CancellationToken::new(),
     )
@@ -374,14 +454,16 @@ async fn native_handoff_does_not_ask_twice_for_verified_access() {
 async fn native_handoff_cannot_publish_when_requester_recheck_fails() {
     for existing in [true, false] {
         let host = Arc::new(Host::default());
-        host.delivered
-            .store(usize::from(existing), Ordering::SeqCst);
         *host.sessions.lock().unwrap() =
             vec![OperatorSession::new(request().binding, "session-1").unwrap()];
         let provider = provider(host);
         let mut ready = prepare_for(
             &provider,
-            request(),
+            if existing {
+                github_request()
+            } else {
+                request()
+            },
             Instant::now() + Duration::from_secs(5),
             CancellationToken::new(),
         )
@@ -522,6 +604,7 @@ async fn native_handoff_stops_private_observation_on_requester_or_generation_los
         .await
         .unwrap();
         assert!(ready.try_release());
+        wait_for(|| host.settled.load(Ordering::SeqCst)).await;
         let (respond, gate) = oneshot::channel();
         *host.observation_gate.lock().unwrap() = Some(gate);
         let observation = tokio::spawn(ready.observe());
