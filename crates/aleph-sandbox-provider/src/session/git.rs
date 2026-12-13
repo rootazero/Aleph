@@ -10,7 +10,7 @@ use tokio::{
     time::Instant,
 };
 
-use super::{invalid, prepare_terminal, timeout_before_spawn, Output, PendingTerminal};
+use super::{invalid, prepare_terminal, Output, PendingTerminal};
 use crate::sandbox::{
     driver::OsSandboxDriverTrait,
     managed::{ManagedChild, ManagedOutput},
@@ -83,7 +83,11 @@ pub(super) async fn execute(
     }
     .await;
     if !control.settled() {
-        return Err(io::Error::other("Git sandbox job cleanup is unconfirmed"));
+        let reason = match result {
+            Err(error) => format!("Git sandbox job cleanup is unconfirmed: {error}"),
+            Ok(_) => "Git sandbox job cleanup is unconfirmed".into(),
+        };
+        return Err(io::Error::other(reason));
     }
     prepare_terminal(result, output, control, false).await
 }
@@ -96,7 +100,6 @@ fn workspace_error(error: impl std::fmt::Display) -> SandboxError {
 
 async fn supervise(
     mut child: ManagedChild,
-
     output: &Output,
     control: &ShellLifecycle,
     deadline: Instant,
@@ -118,14 +121,23 @@ async fn supervise(
         let result = match result {
             Some(result) => result,
             None => {
-                let _ = child.process.start_kill();
-                tokio::time::timeout(Duration::from_secs(2), child.process.wait())
-                    .await
-                    .map_err(io::Error::other)?
+                let kill = child.process.start_kill();
+                match tokio::time::timeout(Duration::from_secs(2), child.process.wait()).await {
+                    Ok(result) => result,
+                    Err(error) => {
+                        let operation = match kill {
+                            Ok(()) => "wait after Git job termination".into(),
+                            Err(kill_error) => {
+                                format!("wait after Git job termination failed ({kill_error})")
+                            }
+                        };
+                        Err(io::Error::other(format!("{operation}: {error}")))
+                    }
+                }
             }
         };
-        if result.is_ok() {
-            control.reaped(control.cancellation_requested());
+        if result.is_err() {
+            control.request_cancel();
         }
         result
     };
@@ -140,22 +152,34 @@ async fn supervise(
         };
         tokio::select! {
             biased;
-            _ = control.cancelled() => Ok(()),
-            _ = expire() => Err(io::Error::new(io::ErrorKind::TimedOut, "Git output timed out")),
+            _ = control.cancelled() => None,
+            _ = expire() => None,
             result = async { tokio::try_join!(read_output(pipes.stdout, output, oid_len, max_output_bytes), stderr).map(|_| ()) } => {
                 if result.is_err() { control.request_cancel(); }
-                result
+                Some(result)
             },
         }
     };
     let (exit, drain) = tokio::join!(wait, drain);
     let exit = exit.map_err(|e| SandboxError::ExecutionFailed(e.to_string()))?;
-    if Instant::now() >= deadline && !control.cancellation_requested() {
-        return Err(timeout_before_spawn(start.elapsed()));
+    // The process can exit while a pipe or output credit is still pending.
+    let cancelled = control.cancellation_requested();
+    control.reaped(cancelled);
+    if Instant::now() >= deadline && !cancelled {
+        return Err(SandboxError::Timeout {
+            elapsed_ms: start.elapsed().as_millis().try_into().unwrap_or(u64::MAX),
+            partial_stdout: Vec::new(),
+            partial_stderr: Vec::new(),
+            drain_incomplete: drain.is_none(),
+        });
     }
-    drain.map_err(|e| SandboxError::Io(e.to_string()))?;
+    let drain_incomplete = drain.is_none();
+    if let Some(drain) = drain {
+        drain.map_err(|e| SandboxError::Io(e.to_string()))?;
+    }
     Ok(SandboxOutput {
         exit_code: exit.code,
+        drain_incomplete,
         ..Default::default()
     })
 }
@@ -228,6 +252,207 @@ async fn read_output(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sandbox::managed::{ManagedExit, ManagedProcess, ManagedStdio};
+    use aleph_sandbox_provider_ipc::{
+        queue::outbound, read_frame, Completion, ExecutionId, SandboxEvent,
+    };
+    use tokio::io::{AsyncWriteExt, DuplexStream};
+    use tokio_util::sync::CancellationToken;
+
+    struct FinishedGit {
+        pipes: ManagedStdio,
+        exit: io::Result<ManagedExit>,
+    }
+
+    #[async_trait::async_trait]
+    impl ManagedProcess for FinishedGit {
+        fn service_pid(&self) -> u32 {
+            1
+        }
+
+        fn take_stdio(&mut self) -> ManagedStdio {
+            std::mem::take(&mut self.pipes)
+        }
+
+        fn start_kill(&mut self) -> io::Result<()> {
+            panic!("the child has already returned from wait")
+        }
+
+        async fn wait(&mut self) -> io::Result<ManagedExit> {
+            std::mem::replace(&mut self.exit, Err(io::Error::other("duplicate wait")))
+        }
+    }
+
+    async fn finished_git(
+        exit: io::Result<ManagedExit>,
+    ) -> (ManagedChild, DuplexStream, Output, DuplexStream) {
+        let (stdout, mut records) = tokio::io::duplex(64);
+        records.write_all(b"blob\r\n").await.unwrap();
+        drop(records);
+        let (stderr, stderr_writer) = tokio::io::duplex(64);
+        let child = ManagedChild {
+            process: Box::new(FinishedGit {
+                pipes: ManagedStdio {
+                    stdin: None,
+                    stdout: Some(Box::new(stdout)),
+                    stderr: Some(Box::new(stderr)),
+                },
+                exit,
+            }),
+            keepalive: None,
+        };
+        let (out, frames) = outbound();
+        let (writer, reader) = tokio::io::duplex(1024);
+        tokio::spawn(frames.write_to(writer));
+        let id = ExecutionId {
+            generation: 1,
+            sequence: 1,
+        };
+        (
+            child,
+            stderr_writer,
+            Output::new(id, out, CancellationToken::new()),
+            reader,
+        )
+    }
+
+    async fn read_blob(reader: &mut DuplexStream, id: ExecutionId) {
+        let Some(SandboxEvent::Output {
+            id: actual,
+            stream: OutputStream::Stdout,
+            chunk,
+        }) = read_frame(reader).await.unwrap()
+        else {
+            panic!("missing normalized stdout");
+        };
+        assert_eq!(actual, id);
+        assert_eq!(chunk.into_bytes(), b"blob\n");
+    }
+
+    async fn publish_terminal(
+        result: Result<SandboxOutput, SandboxError>,
+        output: Output,
+        control: &ShellLifecycle,
+        reader: &mut DuplexStream,
+    ) -> Completion {
+        let (send, terminal) = prepare_terminal(result, &output, control, false)
+            .await
+            .unwrap()
+            .unwrap();
+        send.send(terminal);
+        let id = output.id;
+        drop(output);
+        let mut eof = [false; 2];
+        for _ in 0..2 {
+            match read_frame(reader).await.unwrap() {
+                Some(SandboxEvent::OutputEof { id: actual, stream }) if actual == id => {
+                    let index = usize::from(stream == OutputStream::Stderr);
+                    assert!(!eof[index], "duplicate EOF for {stream:?}");
+                    eof[index] = true;
+                }
+                event => panic!("expected EOF before Finished, got {event:?}"),
+            }
+        }
+        let Some(SandboxEvent::Finished {
+            id: actual,
+            completion,
+        }) = read_frame(reader).await.unwrap()
+        else {
+            panic!("missing terminal receipt");
+        };
+        assert_eq!(actual, id);
+        assert!(read_frame::<_, SandboxEvent>(reader)
+            .await
+            .unwrap()
+            .is_none());
+        completion
+    }
+
+    #[tokio::test]
+    async fn git_terminal_follows_both_drains_and_preserves_the_exit_code() {
+        let (child, mut stderr, output, mut reader) =
+            finished_git(Ok(ManagedExit { code: Some(17) })).await;
+        let control = ShellLifecycle::default();
+        control.spawn(|| Ok(())).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let result = {
+            let run = supervise(child, &output, &control, deadline, 40, 128);
+            tokio::pin!(run);
+            tokio::select! {
+                biased;
+                result = &mut run => panic!("Git completed with stderr still open: {result:?}"),
+                _ = read_blob(&mut reader, output.id) => {},
+            }
+            stderr.write_all(b"private error text").await.unwrap();
+            drop(stderr);
+            run.await
+        };
+        let completion = publish_terminal(result, output, &control, &mut reader).await;
+        assert_eq!(completion.exit_code, Some(17));
+        assert!(completion.spawned && completion.reaped);
+        assert!(!completion.stopped && !completion.drain_incomplete);
+        assert!(completion.error.is_none());
+    }
+
+    #[tokio::test]
+    async fn git_timeout_after_exit_marks_an_unfinished_drain_in_the_receipt() {
+        let (child, stderr, output, mut reader) =
+            finished_git(Ok(ManagedExit { code: Some(0) })).await;
+        let control = ShellLifecycle::default();
+        control.spawn(|| Ok(())).unwrap();
+        let deadline = Instant::now() + Duration::from_millis(50);
+        let run = supervise(child, &output, &control, deadline, 40, 128);
+        let output_frame = read_blob(&mut reader, output.id);
+        let (result, ()) = tokio::join!(run, output_frame);
+        let completion = publish_terminal(result, output, &control, &mut reader).await;
+        drop(stderr);
+        assert!(completion.spawned && completion.reaped);
+        assert!(!completion.stopped && completion.drain_incomplete);
+        assert!(matches!(
+            completion.error,
+            Some(aleph_sandbox_provider_ipc::ExecutionFailure::Timeout { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn git_cancel_during_drain_after_exit_reports_a_stopped_incomplete_receipt() {
+        let (child, stderr, output, mut reader) =
+            finished_git(Ok(ManagedExit { code: Some(0) })).await;
+        let control = ShellLifecycle::default();
+        control.spawn(|| Ok(())).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let run = supervise(child, &output, &control, deadline, 40, 128);
+        let cancel = async {
+            read_blob(&mut reader, output.id).await;
+            control.request_cancel();
+        };
+        let (result, ()) = tokio::join!(run, cancel);
+        let completion = publish_terminal(result, output, &control, &mut reader).await;
+        drop(stderr);
+        assert_eq!(completion.exit_code, Some(0));
+        assert!(completion.spawned && completion.reaped);
+        assert!(completion.stopped && completion.drain_incomplete);
+    }
+
+    #[tokio::test]
+    async fn git_failed_wait_stops_waiting_for_pipes_and_leaves_cleanup_unconfirmed() {
+        let (child, _stderr, output, _reader) =
+            finished_git(Err(io::Error::other("job accounting failed"))).await;
+        let control = ShellLifecycle::default();
+        control.spawn(|| Ok(())).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let result = tokio::time::timeout(
+            Duration::from_secs(1),
+            supervise(child, &output, &control, deadline, 40, 128),
+        )
+        .await
+        .expect("wait failure must end drain without waiting for the execution deadline");
+        assert!(
+            matches!(result, Err(SandboxError::ExecutionFailed(reason)) if reason.contains("job accounting failed"))
+        );
+        assert!(control.was_spawned() && !control.was_reaped());
+        assert!(!control.settled());
+    }
 
     #[test]
     fn git_output_normalizes_crlf_and_sha256_missing() {
