@@ -322,6 +322,10 @@ Operator discovery uses `capabilities.describe`. A source supplies its effective
 
 `ProjectionHost::mount_channels` 在一次事务内注册通道服务、平台类型与初始实例。后续代次变更只替换受影响的实例。挂载持有 Gateway 派发和 Capability 设置已使用的同一个 `ChannelRegistry`。共享的 `OwnershipTree` 和 Provider 注册表负责解析服务，宿主关闭时收回 Core 租约。实例生命周期、授权和代次准入由 `ChannelRegistry` 管理。
 
+[来源确认](../../src/gateway/channel_registry/publication.rs)用挂载标识和单调序号对应一次或多次合并发布。写入在来源锁内记录目标，释放锁后等待。发布器只确认当前挂载上的完整批次。关闭和重挂使旧等待者失败。文件和 Vault 可能已先行持久化。
+
+[Publication acknowledgements](../../src/gateway/channel_registry/publication.rs) pair a mount ID with a monotonic sequence. A writer records its target under the source lock and waits after releasing it. A complete batch can acknowledge several writes on the current mount. Closing or remounting fails old waiters. Files and the Vault may already have committed.
+
 ### Generic Webhook production Capability / Generic Webhook 生产 Capability
 
 The Core owns the public HTTP listener, route and sender authorization. A trusted `aleph-webhook-provider` process per running instance owns payload decoding and signed callback HTTP behind private, bounded, versioned stdio. Replacement preflights the new executable, fences the incumbent, confirms retirement and admits the candidate under a fresh generation. A failed activation can restore the retained trusted revision under a fresh generation and the same effective authorized config. [Gateway](GATEWAY.md#channel-webhook-ingestion--通道-webhook-入站)

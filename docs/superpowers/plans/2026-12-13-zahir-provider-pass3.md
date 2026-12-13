@@ -1,5 +1,19 @@
 # Zahir Provider Pass 3 Implementation Plan / Zahir 提供商第三轮实施计划
 
+## 执行记录 / Execution status
+
+本轮设计和计划均获批准。[验收报告](../runs/2026-12-13-zahir-provider-pass3.md)记录样本、失败、撤回和复跑入口。下表记录实际执行状态。下方原计划的复选框保留审批时的内容，包括按条件跳过的方案。 / Design and plan approved. The report records samples, failures, rejections and reproduction. This table records execution. The original checklists below retain the approved wording, including conditional alternatives.
+
+| 任务 / Tasks | 结论 / Outcome |
+|---|---|
+| 1–2 | 双侧不变量、空目录、受控交错和诊断补丁已验证。 / Verified symmetric invariants, empty registry, ordered contention and trace patch. |
+| 3 | 撤回 Browser 短路。未发现逐项取锁值得替换的证据。 / Rejected the Browser shortcut. Per-entry checks retained. |
+| 4–5 | 分开测量构造、发布与释放。撤回 TLS 共享和双线程候选。 / Measured construction, publication and drop. Rejected shared TLS and two-worker trials. |
+| 6–9 | 已验证 Channel 发布、写入确认、重叠读取、退役、取消与关停。 / Verified publication, writes, overlapping reads, retirement, cancellation and shutdown. |
+| 10–11 | 已检验七类来源。修正 Search 和 MCP，合并五处撤回构造。 / Checked seven sources, fixed Search and MCP, and consolidated five withdrawals. |
+| 12 | 真实双通道及两轮配对完成。完整 Core 库测试构建受内存保护中止，分组验证。 / Live transports and two paired runs completed. The memory guard stopped full Core library test builds. Used split checks. |
+| 13 | 复核改动和证据，记录审计旧债。未合并、推送或部署。 / Reviewed changes and evidence. Existing audit failures recorded. No merge, push or deployment. |
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** 用同口径证据降低发现与替换成本，保证 Channel 成功后可读，收敛重复生命周期。 / Reduce measured discovery and replacement costs, make acknowledged Channel writes readable and consolidate duplicate lifecycle handling.
