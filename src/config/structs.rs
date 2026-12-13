@@ -201,6 +201,9 @@ pub struct Config {
     pub channels: HashMap<String, serde_json::Value>,
     #[serde(skip)]
     pub(crate) feishu_intent_revisions: HashMap<String, (u64, tokio_util::sync::CancellationToken)>,
+    /// Only saved probes need a write-back witness. A reload drops all witnesses.
+    #[serde(skip)]
+    pub(crate) search_probe_witnesses: HashMap<String, std::sync::Arc<()>>,
     /// Dedicated public telecom history. Absent keeps one-turn-only behavior;
     /// configured keys and retention are applied at startup, not live.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -595,6 +598,7 @@ impl Default for Config {
             prompt: PromptSectionConfig::default(),
             channels: HashMap::new(),
             feishu_intent_revisions: HashMap::new(),
+            search_probe_witnesses: HashMap::new(),
             telecom_public_history: None,
             telecom_private_read: None,
             a2a: crate::a2a::config::A2AConfig::default(),

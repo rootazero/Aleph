@@ -257,9 +257,10 @@ pub async fn handle_update(
                 {
                     return invalid(format!("Cannot construct Search backend '{}'", change.name));
                 }
-                row.verified = row.verified
-                    && new_key.is_none()
-                    && stored.is_some_and(|prior| same_connection(prior, &row));
+                if new_key.is_some() || !stored.is_some_and(|prior| same_connection(prior, &row)) {
+                    next.search_probe_witnesses.remove(&change.name);
+                    row.verified = false;
+                }
                 if change.name == "firecrawl" {
                     shared_firecrawl_changed |= stored.is_none()
                         || new_key.is_some()

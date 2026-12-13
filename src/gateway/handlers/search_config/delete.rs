@@ -60,6 +60,7 @@ pub async fn handle_delete_backend(
         }
 
         search.backends.remove(&params.name);
+        next.search_probe_witnesses.remove(&params.name);
 
         // Scrub the deleted backend from the fallback list so it does not
         // linger as a dangling reference (mirrors AI-provider deletion). The
