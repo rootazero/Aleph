@@ -70,6 +70,24 @@ impl crate::sandbox::context::ShellSubmission for ShellIngress {
 }
 
 impl ShellIngress {
+    #[cfg(test)]
+    pub(crate) fn capture_for_test(
+        agent: &Arc<AgentInstance>,
+        session: &SessionKey,
+        registry: &Arc<crate::gateway::channel_registry::ChannelRegistry>,
+        pin: crate::gateway::session_store::file_backend::ChannelShellSession,
+    ) -> Option<Arc<Self>> {
+        let config = crate::Config::default();
+        let tier = config.policies.exec_tier;
+        let permissions = config.policies.tool_permissions.clone();
+        let policy = ChannelShellPolicy::new(&Arc::new(RwLock::new(config)), tier, permissions);
+        let snapshot = Arc::new(ChannelShellSnapshot {
+            policy,
+            session: pin,
+        });
+        Self::capture(Some(snapshot), agent, session, Some(registry))
+    }
+
     pub(super) fn capture(
         policy: Option<Arc<ChannelShellSnapshot>>,
         agent: &Arc<AgentInstance>,
