@@ -34,6 +34,32 @@ def fixture_port():
             return port
 
 
+def check_pipe_child(kernel, handle, child, expected, *, server):
+    """Compare a native pipe peer with the Windows child retained by this fixture."""
+    import ctypes
+    from ctypes import wintypes
+    require(child.poll() is None, 'IPC child has exited')
+    identify = kernel.GetNamedPipeServerProcessId if server else kernel.GetNamedPipeClientProcessId
+    identify.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.ULONG)]
+    identify.restype = wintypes.BOOL
+    pid = wintypes.ULONG()
+    require(identify(handle, ctypes.byref(pid)), 'missing pipe peer PID')
+    require(pid.value == child.pid, 'unexpected peer PID')
+    query = kernel.QueryFullProcessImageNameW
+    query.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
+    query.restype = wintypes.BOOL
+    path = ctypes.create_unicode_buffer(32768)
+    size = wintypes.DWORD(len(path))
+    # CPython's Popen holds the original process handle until the child is reaped.
+    require(query(child._handle, 0, path, ctypes.byref(size)), 'missing peer executable path')
+    check_image(child, Path(path.value), expected)
+
+
+def check_image(child, image, expected):
+    require(sha256(image) == expected, 'unexpected peer executable digest')
+    require(child.poll() is None, 'peer exited during measurement')
+
+
 def check_child(stream, child, expected):
     """Observe our own unreaped child. This is never an enrollment credential."""
     require(child.poll() is None, 'IPC child has exited')
@@ -51,8 +77,7 @@ def check_child(stream, child, expected):
         pid, uid, _ = struct.unpack('iII', creds)
         require(pid == child.pid and uid == os.geteuid(), 'unexpected peer process or UID')
         image = Path(f'/proc/{pid}/exe')
-    require(sha256(image) == expected, 'unexpected peer executable digest')
-    require(child.poll() is None, 'peer exited during measurement')
+    check_image(child, image, expected)
 
 
 def probe_peers(endpoint, child, digests, host, root, env):
