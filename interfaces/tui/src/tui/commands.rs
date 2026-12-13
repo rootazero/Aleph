@@ -1414,11 +1414,10 @@ pub(super) async fn acquire_session_snapshot(
     key: String,
     generation: u64,
     session_options_revision: u64,
-) -> Result<SessionAcquisition, String> {
+) -> CliResult<SessionAcquisition> {
     let history: Value = client
         .call("chat.history", Some(json!({ "session_key": key })))
-        .await
-        .map_err(|e| e.to_string())?;
+        .await?;
     let active_run = active_run_from_history(&history)
         .flatten()
         .map(|active| active.run_id);
