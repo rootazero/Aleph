@@ -2109,6 +2109,12 @@ impl ScopedToolService {
                                 None => invocation.await,
                             }
                         };
+                        let invocation: futures::future::BoxFuture<'_, _> = Box::pin(
+                            crate::sandbox::context::SHELL_SUBMISSION.scope(
+                                shell_ingress.clone().map(|source| source as Arc<dyn crate::sandbox::context::ShellSubmission>),
+                                invocation,
+                            ),
+                        );
                         let invocation = Box::pin(crate::capability::codemode::with_invocation(mode, invocation));
                         let invocation = async move {
                             match acp_worker {
@@ -2139,10 +2145,6 @@ impl ScopedToolService {
                                 }
                                 invocation.await
                             },
-                        );
-                        let invocation = crate::sandbox::context::SHELL_SUBMISSION.scope(
-                            shell_ingress.clone().map(|source| source as Arc<dyn crate::sandbox::context::ShellSubmission>),
-                            invocation,
                         );
                         let result = ExecutionJournal::invoke(
                             journal,
