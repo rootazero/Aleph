@@ -1,7 +1,7 @@
 use std::io::{Cursor, Read};
 use std::path::Path;
 
-use base64::{Engine as _, engine::general_purpose::STANDARD};
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use ring::{digest, signature};
 use serde::Deserialize;
 
@@ -19,6 +19,7 @@ const MAX_MEMBER: u64 = 512 * 1024 * 1024;
 struct App {
     id: String,
     name: String,
+    version: String,
     updater: Updater,
 }
 
@@ -138,7 +139,7 @@ impl VerifiedRelease {
         verify_signature(&app.updater.public_key, manifest, signature)?;
         let platform = Platform::current()?;
         let manifest: Manifest = serde_json::from_slice(manifest).map_err(|_| invalid)?;
-        if manifest.id != app.id || !valid_version(&manifest.version) {
+        if manifest.id != app.id || !app.accepts_version(&manifest.version) {
             return Err(invalid);
         }
         let asset = match platform {
@@ -190,12 +191,16 @@ impl VerifiedRelease {
     }
 }
 
-fn valid_version(version: &str) -> bool {
-    let parts: Vec<_> = version.split('.').collect();
-    parts.len() == 3
-        && parts.into_iter().all(|part| {
-            !part.is_empty() && part.len() <= 10 && part.bytes().all(|byte| byte.is_ascii_digit())
-        })
+impl App {
+    fn accepts_version(&self, version: &str) -> bool {
+        version == self.version
+            && version.split('.').count() == 3
+            && version.split('.').all(|part| {
+                !part.is_empty()
+                    && part.len() <= 10
+                    && part.bytes().all(|byte| byte.is_ascii_digit())
+            })
+    }
 }
 
 fn verify_signature(

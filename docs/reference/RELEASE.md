@@ -61,4 +61,16 @@ Linux 的独立服务和 NSH 包共用紧凑 Gateway 构建。发布构建仅对
 
 Before uploading signed artifacts, CI checks the exact manifest bytes against the configured application key. It checks the app ID, version and all three archive names, sizes and SHA-256 digests. From each verified file handle it requires one nonempty regular file per executable and reports the SHA-256 of the desktop host and Core. Archive measurements alone cannot identify a live peer or enable native authorization.
 
+在对应平台使用同版本检出和正式签名产物目录，单独复跑 Shell 归档检查。目录需要包含 `aleph-update.json`、`latest.json.sig` 和该平台的原始归档。先用 `--list` 确认恰好命中一项。该检查调用生产校验器，要求版本与编译进应用的 NSH 配置完全一致，并核对本平台定义的成员。Linux 还需要身份服务成员。Windows 尚未定义受信安装助手成员，不能据此验收 UAC。
+
+Run the Shell archive check on the target OS from a matching checkout. Set `ALEPH_SHELL_RELEASE_DIR` to the directory containing the signed manifest, signature and original platform archive. Confirm a single match first. The production verifier requires the exact embedded NSH version and the platform's declared members. Linux also requires the identity broker. Windows has no declared installer helper yet. This check cannot validate UAC.
+
+```bash
+test -n "$ALEPH_SHELL_RELEASE_DIR"
+export ALEPH_SHELL_RELEASE_DIR
+archive_case=shell_auth::identity::release::tests::shell_auth_official_archive_members
+cargo test --locked -p aleph-desktop --lib -- --list --ignored --exact "$archive_case"
+cargo test --locked -p aleph-desktop --lib -- --ignored --exact "$archive_case"
+```
+
 旧版 Windows NSH 0.6.0 签名更新器逐项替换整包根目录。正常完成后使用新包自带的默认 Provider，旧包目录中的并行版本会随整包替换。强制中断可能留下混合文件。恢复时先用 **Quit Aleph and Stop Server** 停止应用持有的服务，确认本地端口已关闭，再以已校验的完整包恢复应用目录。独立管理的 Gateway 按其服务管理流程停止和恢复。保留已有数据。 / The legacy Windows NSH 0.6.0 signed updater swaps root entries individually. A completed full-app update replaces the previous provider tree with the packaged default. Forced interruption can leave a mixture of old and new files. To recover, choose **Quit Aleph and Stop Server**, verify that the local port has closed and restore the app directory from a verified full package. Use the existing service manager for separately managed Gateways and preserve user data. [Rollback procedure](#桌面切换与回退--desktop-cutover-and-rollback)
