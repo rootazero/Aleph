@@ -290,6 +290,7 @@ dependencies = [
  "dirs 7.0.0",
  "dispatch2",
  "enigo",
+ "flate2",
  "image",
  "libc",
  "objc2",
@@ -298,8 +299,10 @@ dependencies = [
  "objc2-core-media",
  "objc2-foundation",
  "objc2-screen-capture-kit",
+ "ring",
  "serde",
  "serde_json",
+ "tar",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -309,6 +312,8 @@ dependencies = [
  "windows-collections 0.3.2",
  "x11rb 0.14.0",
  "xcap",
+ "zbus",
+ "zip",
 ]
 
 [[package]]
