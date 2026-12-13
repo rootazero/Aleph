@@ -91,7 +91,7 @@ async fn announce_one(
     };
     let id = done.process_id;
 
-    announce_delivery::deliver(
+    let delivery = announce_delivery::deliver(
         adapter,
         registry,
         event_bus,
@@ -108,14 +108,15 @@ async fn announce_one(
             // parent that is busy is quite often busy inside the very `wait`
             // that collects this job.
             already_delivered: Box::new(move || {
-                process_registry().is_reported(id) || !global_event.can_deliver()
+                process_registry().is_reported(id)
+                    || crate::event::global_bus::with_delivery_guard(|| ()).is_none()
             }),
             // Durable "the session knows", so a restart does not re-deliver a
             // notice that already landed.
             on_delivered: Box::new(move || process_journal::record_announced(id)),
         },
-    )
-    .await;
+    );
+    global_event.delivery_scope(delivery).await;
 }
 
 /// The `[system]` notice the parent's turn reads.
