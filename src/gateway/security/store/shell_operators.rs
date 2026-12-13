@@ -125,6 +125,14 @@ impl VerifiedEnrollment {
 
 #[cfg(test)]
 impl VerifiedEnrollment {
+    pub(super) fn for_device(mut self, token: &str, device: &str) -> Self {
+        self.validity.device = EnrollmentDevice::Paired {
+            token: token.into(),
+            device: device.into(),
+        };
+        self
+    }
+
     pub(crate) fn new_for_test(
         epoch: [u8; 32],
         key: BindingKey,
@@ -134,6 +142,7 @@ impl VerifiedEnrollment {
         Self {
             validity: EnrollmentValidity {
                 epoch,
+                device: EnrollmentDevice::Fixture,
                 deadline: std::time::Instant::now() + std::time::Duration::from_secs(60),
                 retired: tokio_util::sync::CancellationToken::new(),
             },
@@ -194,7 +203,32 @@ pub(super) fn active_binding(conn: &Connection, key: &BindingKey) -> Result<Bind
     .ok_or(BindingError::Stale)
 }
 
+pub(crate) enum EnrollmentDevice {
+    Paired {
+        token: String,
+        device: String,
+    },
+    #[cfg(test)]
+    Fixture,
+}
+
+impl EnrollmentDevice {
+    fn require_operator(&self, conn: &Connection, operator: &str) -> Result<(), BindingError> {
+        match self {
+            Self::Paired { token, device } => {
+                match super::tokens::active_device_principal_on(conn, token, device)? {
+                    Some((user, UserRole::Admin, _)) if user == operator => Ok(()),
+                    _ => Err(BindingError::Unauthorized),
+                }
+            }
+            #[cfg(test)]
+            Self::Fixture => Ok(()),
+        }
+    }
+}
+
 pub(crate) struct EnrollmentValidity {
+    pub(crate) device: EnrollmentDevice,
     pub(crate) epoch: [u8; 32],
     pub(crate) deadline: std::time::Instant,
     pub(crate) retired: tokio_util::sync::CancellationToken,
@@ -219,9 +253,11 @@ impl SecurityStore {
         &self,
         key: &BindingKey,
         actor: &str,
+        device: &EnrollmentDevice,
     ) -> Result<[u8; 32], BindingError> {
         let mut conn = self.conn.lock().map_err(|_| BindingError::Stale)?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        device.require_operator(&tx, actor)?;
         require_enrollment_users(&tx, actor, &key.requester)?;
         let (kind, target, account) = key.purpose.scope_columns();
         let occupied: bool = tx.query_row(
@@ -290,6 +326,7 @@ impl SecurityStore {
             )
             .optional()?
             .ok_or(BindingError::Occupied)?;
+        validity.device.require_operator(&tx, &operator_id)?;
         // A revocation or role change invalidates all outstanding enrollment challenges.
         if current_epoch(&tx)? != validity.epoch
             || validity.retired.is_cancelled()

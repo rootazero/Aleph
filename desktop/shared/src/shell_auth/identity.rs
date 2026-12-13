@@ -167,6 +167,21 @@ impl VerifiedLocalPeer {
         Ok(())
     }
 
+    /// A challenge may only be issued to a currently authenticated host. Link retirement
+    /// propagates to pending Core transactions without giving them control of the link.
+    pub fn enrollment_lifetime(&self) -> Result<CancellationToken, IdentityError> {
+        self.require_host()?;
+        self.revalidate()?;
+        Ok(self.retired.child_token())
+    }
+
+    fn require_host(&self) -> Result<(), IdentityError> {
+        if (self.local, self.remote) != (PeerRole::Core, PeerRole::Host) {
+            return Err(IdentityError::EndpointUnverified);
+        }
+        Ok(())
+    }
+
     /// Validate first enrollment possession on the authenticated Core-to-host transport.
     /// Core owns nonce freshness, operator policy, replay protection, binding, and revocation.
     pub fn verify_host_proof(
@@ -175,9 +190,7 @@ impl VerifiedLocalPeer {
         public_key: [u8; 65],
         proof: &HostProof,
     ) -> Result<(), IdentityError> {
-        if (self.local, self.remote) != (PeerRole::Core, PeerRole::Host) {
-            return Err(IdentityError::EndpointUnverified);
-        }
+        self.require_host()?;
         let message = self.enrollment_message(challenge, &public_key)?;
         self.revalidate()?;
         verify_enrollment_signature(&message, &public_key, &proof.signature)?;

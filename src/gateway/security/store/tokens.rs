@@ -65,7 +65,7 @@ impl Drop for ShellAccountGuard<'_> {
     }
 }
 
-fn active_device_principal_on(
+pub(super) fn active_device_principal_on(
     conn: &Connection,
     token_id: &str,
     device_id: &str,
