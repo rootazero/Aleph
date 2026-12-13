@@ -45,6 +45,19 @@ class SizeScope(unittest.TestCase):
             self.assertEqual(dict(sources("HEAD")), root)
 
 
+class LinuxResources(unittest.TestCase):
+    def test_ticks_and_kib_with_parentheses_and_spaces_in_comm(self):
+        from mode_round2.probe import linux_resources
+
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = Path(tmp)
+            (proc / "stat").write_text("42 (my ) app) S " + "0 " * 10 + "250 50 99 99")
+            (proc / "status").write_text("VmHWM:	2048 kB\nVmRSS: 512 kB\n")
+            self.assertEqual(
+                linux_resources(proc, 250), dict(cpu_ms=1200, peak_mib=2, rss_mib=0.5)
+            )
+
+
 class PairedRuns(unittest.TestCase):
     def test_first_and_repeat_costs_stay_paired_within_each_workload(self):
         from mode_round2.report import report
