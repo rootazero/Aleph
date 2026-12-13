@@ -193,6 +193,7 @@ mod tests {
                 .enumerate()
                 .map(|(i, s)| PlanItem {
                     text: format!("step {i}"),
+                    number: None,
                     status: *s,
                 })
                 .collect(),
