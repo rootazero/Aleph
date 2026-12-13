@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::path::Path;
-use std::process::Stdio;
+use std::process::{ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 #[cfg(windows)]
@@ -21,45 +21,60 @@ async fn read_provider_event(
     phase: &str,
     limit: Duration,
     started: Instant,
-) -> SandboxEvent {
+) -> std::io::Result<SandboxEvent> {
     let waiting = Instant::now();
     eprintln!(
         "provider IPC waiting for {phase}: elapsed={:?}",
         started.elapsed()
     );
-    let event = timeout(limit, read_frame(output)).await;
-    let timing = || {
-        format!(
-            "elapsed={:?} wait={:?}",
-            started.elapsed(),
-            waiting.elapsed()
-        )
+    let event = match timeout(limit, read_frame(output)).await {
+        Err(_) => Err((std::io::ErrorKind::TimedOut, "timed out")),
+        Ok(Err(error)) => Err((error.kind(), "read failed")),
+        Ok(Ok(None)) => Err((std::io::ErrorKind::UnexpectedEof, "closed")),
+        Ok(Ok(Some(event))) => Ok(event),
     };
-    let event = match event {
-        Err(_) => panic!("provider IPC timed out waiting for {phase}: {}", timing()),
-        Ok(Err(_)) => panic!("provider IPC read failed waiting for {phase}: {}", timing()),
-        Ok(Ok(None)) => panic!("provider IPC closed waiting for {phase}: {}", timing()),
-        Ok(Ok(Some(event))) => event,
-    };
-    eprintln!("provider IPC frame while waiting for {phase}: {}", timing());
-    event
+    let timing = format!(
+        "elapsed={:?} wait={:?}",
+        started.elapsed(),
+        waiting.elapsed()
+    );
+    match event {
+        Ok(event) => {
+            eprintln!("provider IPC frame while waiting for {phase}: {timing}");
+            Ok(event)
+        }
+        Err((kind, outcome)) => Err(std::io::Error::new(
+            kind,
+            format!("provider IPC {outcome} waiting for {phase}: {timing} kind={kind:?}"),
+        )),
+    }
 }
 
 #[tokio::test]
-#[should_panic(expected = "provider IPC timed out waiting for Hello: elapsed=")]
 async fn provider_ipc_timeout_reports_the_wait_phase() {
-    let (mut reader, _writer) = tokio::io::duplex(64);
-    read_provider_event(
+    let (mut reader, writer) = tokio::io::duplex(64);
+    let error = read_provider_event(
         &mut reader,
         "Hello",
         Duration::from_millis(1),
         Instant::now(),
     )
-    .await;
+    .await
+    .unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+    assert!(error.to_string().contains("timed out waiting for Hello"));
+
+    drop(writer);
+    let error = read_provider_event(&mut reader, "Hello", LIMIT, Instant::now())
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof);
+    assert!(error.to_string().contains("closed waiting for Hello"));
 }
 
 struct Provider {
     started: Instant,
+    pid: u32,
     child: Child,
     input: ChildStdin,
     output: ChildStdout,
@@ -85,6 +100,8 @@ impl Provider {
             .stdout(Stdio::piped())
             .stderr(stderr)
             .kill_on_drop(true);
+        #[cfg(windows)]
+        command.env("ALEPH_SANDBOX_PROVIDER_STARTUP_TRACE", "1");
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         let (descriptors, inherited) = {
             use aleph_sandbox_provider_ipc::workspace_fd::{set_close_on_exec, DescriptorSocket};
@@ -99,13 +116,25 @@ impl Provider {
             (parent, inherited)
         };
         let started = Instant::now();
-        let mut child = command.spawn().unwrap();
+        eprintln!("provider IPC process spawn starting");
+        let mut child = command.spawn().unwrap_or_else(|error| {
+            panic!(
+                "provider IPC process spawn failed: elapsed={:?} {error}",
+                started.elapsed()
+            )
+        });
+        let pid = child.id().unwrap();
+        eprintln!(
+            "provider IPC process spawned: pid={pid} elapsed={:?}",
+            started.elapsed()
+        );
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         drop(inherited);
         let output = child.stdout.take().unwrap();
         let input = child.stdin.take().unwrap();
         Self {
             started,
+            pid,
             child,
             input,
             output,
@@ -153,7 +182,44 @@ impl Provider {
     }
 
     async fn event_at(&mut self, phase: &str) -> SandboxEvent {
-        read_provider_event(&mut self.output, phase, LIMIT, self.started).await
+        match read_provider_event(&mut self.output, phase, LIMIT, self.started).await {
+            Ok(event) => event,
+            Err(error) => {
+                eprintln!("{error} pid={}", self.pid);
+                let exit = self.reap_after_ipc_failure().await;
+                panic!("{error} pid={} cleanup={exit:?}", self.pid);
+            }
+        }
+    }
+
+    async fn reap_after_ipc_failure(&mut self) -> std::io::Result<ExitStatus> {
+        let pid = self.pid;
+        let status = self.child.try_wait();
+        eprintln!("provider IPC process status before cleanup: pid={pid} status={status:?}");
+        if let Ok(Some(status)) = status {
+            return Ok(status);
+        }
+        let kill = self.child.start_kill();
+        eprintln!("provider IPC process termination requested: pid={pid} result={kill:?}");
+        Self::wait_for_exit(&mut self.child, pid, "cleanup").await
+    }
+
+    async fn wait_for_exit(
+        child: &mut Child,
+        pid: u32,
+        phase: &str,
+    ) -> std::io::Result<ExitStatus> {
+        let waiting = Instant::now();
+        eprintln!("provider IPC process wait starting: pid={pid} phase={phase}");
+        let result = match timeout(LIMIT, child.wait()).await {
+            Ok(status) => status,
+            Err(error) => Err(std::io::Error::new(std::io::ErrorKind::TimedOut, error)),
+        };
+        eprintln!(
+            "provider IPC process wait finished: pid={pid} phase={phase} wait={:?} result={result:?}",
+            waiting.elapsed()
+        );
+        result
     }
 
     async fn event_json(&mut self) -> serde_json::Value {
@@ -176,11 +242,66 @@ impl Provider {
             }
         ));
         drop(self.input);
-        assert!(timeout(LIMIT, self.child.wait())
-            .await
-            .unwrap()
-            .unwrap()
-            .success());
+        assert!(
+            Self::wait_for_exit(&mut self.child, self.pid, "after Stopped")
+                .await
+                .unwrap()
+                .success()
+        );
+    }
+}
+
+#[tokio::test]
+async fn provider_ipc_failure_cleanup_reaps_a_provider_waiting_for_configure() {
+    let mut provider = Provider::spawn(Stdio::inherit(), None);
+    assert!(matches!(
+        provider.event_at("Hello").await,
+        SandboxEvent::Hello { .. }
+    ));
+    assert!(provider.child.try_wait().unwrap().is_none());
+    let error = read_provider_event(
+        &mut provider.output,
+        "Configured",
+        Duration::from_millis(1),
+        provider.started,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+    let status = provider.reap_after_ipc_failure().await.unwrap();
+    assert!(!status.success());
+    assert_eq!(provider.child.try_wait().unwrap(), Some(status));
+    assert_eq!(provider.reap_after_ipc_failure().await.unwrap(), status);
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_provider_startup_trace_reaches_stderr_through_hello_flush() {
+    use tokio::io::AsyncReadExt;
+
+    let mut provider = Provider::start_with_stderr(Stdio::piped()).await;
+    let mut stderr = provider.child.stderr.take().unwrap();
+    let read_trace = tokio::spawn(async move {
+        let mut trace = String::new();
+        stderr.read_to_string(&mut trace).await?;
+        Ok::<_, std::io::Error>(trace)
+    });
+    provider.stop().await;
+    let trace = timeout(LIMIT, read_trace).await.unwrap().unwrap().unwrap();
+    let mut lines = trace.lines();
+    for phase in [
+        "entered serve",
+        "arguments validated",
+        "protocol handles sealed",
+        "tracing initialized",
+        "runtime initialized",
+        "writing Hello",
+        "Hello flushed",
+    ] {
+        assert!(
+            lines.any(|line| line.starts_with("provider IPC startup ") && line.ends_with(phase)),
+            "missing or out-of-order stage {phase}"
+        );
     }
 }
 

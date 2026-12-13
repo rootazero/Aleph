@@ -32,6 +32,7 @@ pub async fn serve<R, W>(
     generation: u64,
     mut reader: R,
     mut writer: W,
+    startup: impl Fn(&str),
     #[cfg(any(target_os = "linux", target_os = "macos"))] descriptors: Arc<
         aleph_sandbox_provider_ipc::workspace_fd::DescriptorSocket,
     >,
@@ -44,6 +45,7 @@ where
     let observations = (std::env::var(OBSERVATIONS_ENV).as_deref()
         == Ok(ObservationVersion::V1_ENV_VALUE))
     .then_some(ObservationVersion::V1);
+    startup("writing Hello");
     write_frame(
         &mut writer,
         &SandboxEvent::Hello {
@@ -55,6 +57,7 @@ where
         },
     )
     .await?;
+    startup("Hello flushed");
     let Some(SandboxRequest::Configure {
         generation: configured,
         mut config,

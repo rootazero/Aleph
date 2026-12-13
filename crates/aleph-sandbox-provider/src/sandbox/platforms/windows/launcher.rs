@@ -599,7 +599,11 @@ mod tests {
         ManagedLaunchSpec {
             program,
             args: args.iter().map(|s| s.to_string()).collect(),
-            env: HashMap::new(),
+            // Supply the profile path without inheriting the test user's environment.
+            env: HashMap::from([(
+                "LOCALAPPDATA".into(),
+                std::env::var("LOCALAPPDATA").expect("test user local application data path"),
+            )]),
             cwd: cwd.to_path_buf(),
             app_container_capabilities: Vec::new(),
             // No workspace grant: tests must not touch ACLs outside a temp dir.
@@ -610,13 +614,7 @@ mod tests {
     }
 
     fn sort_spec(cwd: &std::path::Path) -> ManagedLaunchSpec {
-        let mut spec = spec(system32("sort.exe"), &[], cwd);
-        // Supply the profile path without inheriting the test user's environment.
-        spec.env.insert(
-            "LOCALAPPDATA".into(),
-            std::env::var("LOCALAPPDATA").expect("test user local application data path"),
-        );
-        spec
+        spec(system32("sort.exe"), &[], cwd)
     }
 
     fn req() -> NetworkRequest {
@@ -809,25 +807,32 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let backend = RecordingBackend::default();
         let events = Arc::clone(&backend.events);
-        let s = spec(system32("PING.EXE"), &["-n", "30", "127.0.0.1"], dir.path());
+        let s = sort_spec(dir.path());
         let mut proc = tokio::task::spawn_blocking(move || {
             launch(s, backend, &req(), &TEST_CAPS, Duration::from_secs(10))
         })
         .await
-        .unwrap()
-        .unwrap();
-        let _io = proc.take_stdio();
+        .expect("join AppContainer launch")
+        .expect("launch sort in AppContainer");
+        // Keep sort alive on stdin while the first wait is cancelled.
+        let io = proc.take_stdio();
+        assert!(io.stdin.is_some());
+        assert_eq!(proc.job.active_process_count().unwrap(), 1);
         assert!(
             tokio::time::timeout(Duration::from_millis(200), proc.wait())
                 .await
-                .is_err()
+                .is_err(),
+            "wait returned with sort still blocked on stdin"
         );
-        proc.start_kill().unwrap();
+        assert!(proc.pending.is_some());
+        proc.start_kill()
+            .expect("request AppContainer job termination");
         let exit = tokio::time::timeout(Duration::from_secs(30), proc.wait())
             .await
-            .unwrap()
-            .unwrap();
+            .expect("wait for AppContainer job after termination")
+            .expect("reap AppContainer job");
         assert_eq!(exit.code, Some(1));
+        assert_eq!(proc.job.active_process_count().unwrap(), 0);
         assert_eq!(events.lock().unwrap().last().unwrap(), "remove:true");
     }
 
