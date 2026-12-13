@@ -2,6 +2,7 @@
 
 pub mod enrollment;
 pub mod identity;
+pub mod install;
 #[cfg(test)]
 mod identity_tests;
 mod proof;
