@@ -192,7 +192,7 @@ index c97a4672fc..78b611e2bb 100644
                      if error.is_none() {
                          let receipt = result.as_ref().and_then(plan_receipt).unwrap_or_default();
 diff --git a/src/gateway/handlers/chat.rs b/src/gateway/handlers/chat.rs
-index 9d8a3452fb..18cf88a66f 100644
+index 9d8a3452fb..92a229b51a 100644
 --- a/src/gateway/handlers/chat.rs
 +++ b/src/gateway/handlers/chat.rs
 @@ -941,6 +941,7 @@ pub async fn handle_history(
@@ -230,7 +230,32 @@ index 9d8a3452fb..18cf88a66f 100644
              let total = page.total;
              let scrollback = page.scrollback.map(|state| {
                  let (status, next_before) = match state {
-@@ -1283,6 +1288,7 @@ pub async fn handle_history(
+@@ -1181,6 +1186,7 @@ pub async fn handle_history(
+             // (criterion #8). A row this build cannot decode is not an
+             // absence: the log was opened and refused, and the refusal is
+             // named under its own tag, as the list face and the doctor name it.
++            let _recovery = crate::plan_probe::span("recovery", 0);
+             let mut without_reply = None;
+             session_snapshot.last_run = match events {
+                 Some(events_store) => match events_store.load_recovery_events(&session_key).await {
+@@ -1223,6 +1229,8 @@ pub async fn handle_history(
+                 },
+                 None => None,
+             };
++            drop(_recovery);
++            let _messages = crate::plan_probe::span("messages", 0);
+             let chat_messages: Vec<ChatMessage> = page
+                 .rows
+                 .into_iter()
+@@ -1268,6 +1276,7 @@ pub async fn handle_history(
+                 })
+                 .collect();
+
++            drop(_messages);
+             let count = chat_messages.len();
+             // The lane's waiting messages, by the SAME canonical key and at
+             // the same post-gate position as `active_run` and `plan` above,
+@@ -1283,6 +1292,7 @@ pub async fn handle_history(
                          crate::gateway::busy_queue::recovery::summaries(&canonical, &owner)
                      })
                      .unwrap_or_default();
@@ -238,7 +263,7 @@ index 9d8a3452fb..18cf88a66f 100644
              let mut result = json!({
                      "session_key": params.session_key,
                      "messages": chat_messages,
-@@ -1307,6 +1313,7 @@ pub async fn handle_history(
+@@ -1307,6 +1317,7 @@ pub async fn handle_history(
                      "plan_stamp": change.plan_stamp,
                      "session": session_snapshot,
              });
@@ -281,7 +306,7 @@ index 54a8e2b5ea..db57da9abe 100644
  pub mod approval;
  pub mod artifacts;
 diff --git a/src/memory/scratchpad/manager.rs b/src/memory/scratchpad/manager.rs
-index d4a7dbfc4c..b4982f4b17 100644
+index d4a7dbfc4c..ac6dbb6ba2 100644
 --- a/src/memory/scratchpad/manager.rs
 +++ b/src/memory/scratchpad/manager.rs
 @@ -429,6 +429,7 @@ impl ScratchpadManager {
@@ -292,7 +317,15 @@ index d4a7dbfc4c..b4982f4b17 100644
          match fs::read_to_string(self.scratchpad_path()).await {
              Ok(content) => Ok(Some(content)),
              Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-@@ -454,9 +455,11 @@ impl ScratchpadManager {
+@@ -438,6 +439,7 @@ impl ScratchpadManager {
+
+     /// Read scratchpad content
+     pub async fn read(&self) -> Result<String, AlephError> {
++        let _disk_read = crate::plan_probe::span("disk_read", 0);
+         fs::read_to_string(self.scratchpad_path())
+             .await
+             .map_err(|e| AlephError::other(format!("Failed to read scratchpad: {e}")))
+@@ -454,9 +456,11 @@ impl ScratchpadManager {
          previous: Option<&str>,
          content: &str,
      ) -> Result<(), AlephError> {
@@ -304,7 +337,7 @@ index d4a7dbfc4c..b4982f4b17 100644
              let backup_path = live_path.with_extension("md.bak");
              if let Err(e) =
                  crate::utils::atomic_write::atomic_write_file(&backup_path, existing).await
-@@ -465,6 +468,7 @@ impl ScratchpadManager {
+@@ -465,6 +469,7 @@ impl ScratchpadManager {
              }
          }
 
@@ -312,7 +345,7 @@ index d4a7dbfc4c..b4982f4b17 100644
          crate::utils::atomic_write::atomic_write_file(&live_path, content).await
      }
 
-@@ -646,6 +650,7 @@ impl ScratchpadManager {
+@@ -646,6 +651,7 @@ impl ScratchpadManager {
          before: &ScratchpadSnapshot,
          last: u32,
      ) -> Result<String, AlephError> {
@@ -410,7 +443,7 @@ index 0000000000..d07cd355b1
 +    }
 +}
 diff --git a/src/tools/result_processing.rs b/src/tools/result_processing.rs
-index 2af552a1ab..171d5fc0e7 100644
+index 2af552a1ab..43e868bf9a 100644
 --- a/src/tools/result_processing.rs
 +++ b/src/tools/result_processing.rs
 @@ -350,6 +350,7 @@ pub fn apply_result_budget(
@@ -437,3 +470,18 @@ index 2af552a1ab..171d5fc0e7 100644
      let store = store?;
      // A blob nothing can read back is a fail-dead handle: the caller cuts
      // instead, and says so.
+@@ -788,10 +791,14 @@ fn offload(
+     {
+         return None;
+     }
++    let _persist = crate::plan_probe::span("persist", rendered.text.len());
+     let marker = store.persist(tool_call_id, tool_name, &rendered.text)?;
++    drop(_persist);
+     let path = extract_persisted_path(&marker).map(PathBuf::from);
+     // Index for future turns as well, since tool availability is turn-scoped.
++    let _index = crate::plan_probe::span("index", rendered.text.len());
+     let indexed = store.index_output(tool_call_id, tool_name, &rendered.text);
++    drop(_index);
+     let sections = indexed.as_ref().map(|o| o.sections);
+     let hint = match indexed.as_ref().filter(|o| o.sections > 0) {
+         Some(outcome) if recovery.ctx_search => search_hint(outcome, !rendered.fenced),

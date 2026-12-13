@@ -22,10 +22,11 @@ CHILDREN = {
     'format': 'encode_numbers',
     'decode_old': 'decode', 'decode_new': 'decode', 'decode': 'markdown decode_numbers',
     'record': 'publish', 'publish': 'preview event_value event_json event_typed event_send',
-    'history': 'activity page read_committed history_json',
+    'history': 'activity page read_committed recovery messages history_json',
     'read_committed': 'session_wait path_wait read_hold',
     'read_hold': 'disk_read decode dto',
-    'admit': 'event_parse', 'budget': 'spill', 'spill': 'offload',
+    'admit': 'event_parse', 'budget': 'spill offload', 'spill': 'offload',
+    'offload': 'persist index',
 }
 
 
@@ -45,6 +46,8 @@ def decode_spans(lines, meta):
             continue
         parents = [i for i, parent in enumerate(rows) if parent['stage'] in valid
                    and parent['start'] <= row['start'] <= row['end'] <= parent['end']]
+        if row['stage'] == 'offload' and any(rows[i]['stage'] == 'spill' for i in parents):
+            parents = [i for i in parents if rows[i]['stage'] == 'spill']
         if len(parents) != 1:
             # Generic event and storage helpers also run outside checklist requests.
             if row['stage'] in ('decode', 'disk_read', 'dto', 'session_wait', 'path_wait', 'publish',
