@@ -112,6 +112,13 @@ class PairedMeasurements(unittest.TestCase):
         self.assertEqual(rows[0]['unlinked'], 'ambiguous')
         self.assertEqual(rows[3]['unlinked'], 'outside')
 
+    def test_offload_can_be_direct_or_via_spill(self):
+        from stages import decode_spans
+        rows = decode_spans(['offload 2 9 0 0 0', 'budget 1 10 0 0 0',
+                             'offload 20 29 0 0 0', 'spill 19 30 0 0 0', 'budget 18 31 0 0 0'], {})
+        self.assertEqual([r['parent'] for r in rows], ['budget', None, 'spill', 'budget', None])
+        self.assertEqual([r['self_ns'] for r in rows], [7, 2, 9, 2, 2])
+
     def test_span_identity(self):
         from stages import decode_spans
         rows = decode_spans(['decode_new 10 80 9 91 32', 'latch 30 60 8 80 0',
