@@ -550,6 +550,26 @@ async fn git_object_type_rejects_the_generic_execution_envelope() {
         generation: GENERATION,
         sequence: 1,
     };
+    #[cfg(windows)]
+    {
+        use aleph_sandbox_provider_ipc::git_workspace::WorkspaceIdentity;
+        let repository = root.path().join(".git");
+        std::fs::create_dir(&repository).unwrap();
+        // Even a fixed request with filesystem identities cannot admit a Windows Git job.
+        // Its ID must remain available for the generic envelope refusal below.
+        provider
+            .send(SandboxRequest::ExecuteGitObjectType {
+                id,
+                root: root.path().to_owned(),
+                identity: WorkspaceIdentity::open(root.path()).unwrap().0,
+                repository: WorkspaceIdentity::open(&repository).unwrap().0,
+                object_id_hex_len: 40,
+                timeout: LIMIT,
+                expires_at: std::time::SystemTime::now() + LIMIT,
+                max_output_bytes: 128,
+            })
+            .await;
+    }
     let mut execution = plan(ExecutionMode::GitObjectType, root.path());
     execution.program = "/usr/bin/true".into();
     execution.live_output = false;
@@ -559,15 +579,26 @@ async fn git_object_type_rejects_the_generic_execution_envelope() {
             plan: Box::new(execution),
         })
         .await;
-    let completion = loop {
+    let mut eof = [false; 2];
+    for _ in 0..2 {
         match provider.event().await {
-            SandboxEvent::OutputEof { id: received, .. } if received == id => {}
-            SandboxEvent::Finished {
+            SandboxEvent::OutputEof {
                 id: received,
-                completion,
-            } if received == id => break completion,
-            event => panic!("generic Git envelope produced an unexpected event: {event:?}"),
+                stream,
+            } if received == id => {
+                let index = usize::from(stream == OutputStream::Stderr);
+                assert!(!eof[index], "duplicate EOF for {stream:?}");
+                eof[index] = true;
+            }
+            event => panic!("expected EOF before the generic Git refusal: {event:?}"),
         }
+    }
+    let completion = match provider.event().await {
+        SandboxEvent::Finished {
+            id: received,
+            completion,
+        } if received == id => completion,
+        event => panic!("expected the generic Git terminal refusal: {event:?}"),
     };
     assert!(!completion.spawned && !completion.reaped);
     #[cfg(windows)]
