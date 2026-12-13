@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Collect offline desktop signature evidence without attempting local consent."""
+"""Collect desktop signature and local kernel peer evidence without attempting consent."""
 
 import argparse
 from contextlib import ExitStack
@@ -8,7 +8,11 @@ from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
+import select
+import socket
+import struct
 import sys
+import tempfile
 
 
 # Security.framework headers: CSCommon.h, SecStaticCode.h, and SecCode.h.
@@ -127,15 +131,94 @@ def probe(installation: str | Path):
     }
 
 
+def _darwin_peer_token(connection):
+    # Darwin sys/un.h and bsm/audit.h define the option and audit token layout.
+    return struct.unpack('=8I', connection.getsockopt(0, 6, 32))
+
+
+def live_peer_probe():
+    """Exercise the kernel endpoint and hangup checks using an isolated local process."""
+    if sys.platform != 'darwin':
+        return {'platform': sys.platform, 'kernel_peer_probe': 'unavailable'}
+    with tempfile.TemporaryDirectory(prefix='aleph-id-', dir='/tmp') as work:
+        path = str(Path(work) / 'peer.sock')
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+            listener.bind(path)
+            listener.listen(1)
+            listener.settimeout(3)
+            pid = os.fork()
+            if pid == 0:
+                status = 1
+                try:
+                    listener.close()
+                    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+                        client.settimeout(3)
+                        client.connect(path)
+                        token = _darwin_peer_token(client)
+                        status = int(token[5] != os.getppid() or token[1] != os.getuid())
+                        client.sendall(bytes([status]))
+                        if client.recv(1) != b'\0':
+                            status = 1
+                except (OSError, struct.error):
+                    status = 1
+                finally:
+                    os._exit(status)
+            try:
+                with listener.accept()[0] as connection:
+                    connection.settimeout(3)
+                    token = _darwin_peer_token(connection)
+                    client_result = connection.recv(1)
+                    connection.sendall(b'\0')
+                    poll = select.poll()
+                    poll.register(connection, select.POLLIN | select.POLLHUP)
+                    closed = any(flags & select.POLLHUP for _, flags in poll.poll(3000))
+            finally:
+                _, child_status = os.waitpid(pid, 0)
+    return {
+        'platform': sys.platform,
+        'kernel_peer_probe': 'observed',
+        'bidirectional_pid_and_account': (
+            token[5] == pid and token[1] == os.getuid() and client_result == b'\0'
+            and child_status == 0
+        ),
+        'audit_session_present': token[6] != 0,
+        'disconnected_peer_observed': bool(closed),
+        'official_peer_eligible': False,
+        'probe_prompt_attempts': 0,
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(
         description=__doc__,
         epilog='Signed publication evidence is outside this offline probe. '
                'A null release verdict means eligibility is unknown.',
     )
-    parser.add_argument('installation', type=Path, help='path of the desktop installation to inspect')
+    parser.add_argument('installation', type=Path, nargs='?', help='path of installation to inspect')
+    parser.add_argument('--live-peer-probe', action='store_true', help='exercise a private local kernel endpoint')
     args = parser.parse_args()
-    print(json.dumps(probe(args.installation), indent=2))
+    if args.live_peer_probe == (args.installation is not None):
+        parser.error('supply an installation path or --live-peer-probe')
+    if args.live_peer_probe:
+        try:
+            report = live_peer_probe()
+        except (OSError, struct.error):
+            report = {
+                'platform': sys.platform,
+                'kernel_peer_probe': 'failed',
+                'official_peer_eligible': False,
+                'probe_prompt_attempts': 0,
+            }
+    else:
+        report = probe(args.installation)
+    print(json.dumps(report, indent=2))
+    if report.get('kernel_peer_probe') == 'failed' or (
+        report.get('kernel_peer_probe') == 'observed'
+        and not all(report[field] for field in (
+            'bidirectional_pid_and_account', 'audit_session_present', 'disconnected_peer_observed'
+        ))
+    ):
+        raise SystemExit(1)
 
 
 if __name__ == '__main__':
