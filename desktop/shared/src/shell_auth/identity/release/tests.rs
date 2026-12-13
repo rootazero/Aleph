@@ -1,5 +1,16 @@
 use super::*;
 
+#[test]
+fn shell_auth_identity_pins_the_packaged_version() {
+    let app: App = serde_json::from_slice(APP_CONFIG).unwrap();
+    assert!(app.accepts_version(&app.version));
+    for other in ["0.0.1", "1.2.3", "999.999.999"] {
+        if other != app.version {
+            assert!(!app.accepts_version(other));
+        }
+    }
+}
+
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn enrollment_rejects_same_process_on_both_ends_before_any_exchange() {
@@ -62,6 +73,44 @@ fn enrollment_rejects_same_process_on_both_ends_before_any_exchange() {
     );
     assert_eq!(result, Err(IdentityError::EndpointUnverified));
     assert_eq!(other.read(&mut [0; 1]).unwrap(), 0);
+}
+
+/// Exercise the production verifier on an official local release without launching it.
+#[test]
+#[ignore = "requires ALEPH_SHELL_RELEASE_DIR with the signed release for this build"]
+fn shell_auth_official_archive_members() {
+    let dir = std::path::PathBuf::from(
+        std::env::var_os("ALEPH_SHELL_RELEASE_DIR").expect("missing release directory"),
+    );
+    let read = |file: &str, limit: usize| {
+        let path = dir.join(file);
+        let meta = path.symlink_metadata().expect("missing release input");
+        assert!(meta.is_file() && meta.len() <= limit as u64);
+        let mut data = Vec::new();
+        std::fs::File::open(path)
+            .unwrap()
+            .take(limit as u64 + 1)
+            .read_to_end(&mut data)
+            .unwrap();
+        assert_eq!(data.len() as u64, meta.len());
+        data
+    };
+    let app: App = serde_json::from_slice(APP_CONFIG).unwrap();
+    let platform = Platform::current().unwrap();
+    let file = format!("{}-{}-{}", app.name, app.version, platform.asset_suffix());
+    let release = VerifiedRelease::verify(
+        &read("aleph-update.json", MAX_MANIFEST),
+        &read("latest.json.sig", 128),
+        &read(&file, MAX_ARCHIVE),
+    )
+    .expect("official archive verification failed");
+    // Check only roles modeled by this platform. Windows has no installer member yet.
+    for (role, _) in platform.members(&app.version) {
+        assert!(
+            release.members.iter().any(|member| member.role == role),
+            "archive lacks {role:?}"
+        );
+    }
 }
 
 #[test]
