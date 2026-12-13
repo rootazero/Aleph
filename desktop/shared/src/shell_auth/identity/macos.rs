@@ -28,11 +28,20 @@ const NESTED: u32 = 1 << 3;
 const STRICT: u32 = 1 << 4;
 const SIGNING_INFO: u32 = 1 << 1;
 const AUDIT_PID: usize = 5;
+pub(super) const INSTALL_ROOT: &str = "/Applications";
 const AUDIT_SESSION: usize = 6;
 const EUID: usize = 1;
 const RUID: usize = 3;
 
 pub(super) struct Endpoint(UnixStream);
+
+pub(crate) fn launch_peer_pid(socket: &UnixStream) -> Result<u32, IdentityError> {
+    unix::check_socket(socket)?;
+    let token: [u32; 8] = unix::socket_option(socket, libc::SOL_LOCAL, libc::LOCAL_PEERTOKEN)?;
+    (token[AUDIT_PID] != 0)
+        .then_some(token[AUDIT_PID])
+        .ok_or(IdentityError::EndpointUnverified)
+}
 
 impl Endpoint {
     pub(super) fn new(socket: &UnixStream) -> Result<Self, IdentityError> {
@@ -69,7 +78,7 @@ impl Endpoint {
             verified_process(release, local, std::process::id() as i32, uid, None)?;
         let (peer_process, remote_root) =
             verified_process(release, remote, pid, uid, Some(&token))?;
-        if install_root != remote_root || install_root != Path::new("/Applications") {
+        if install_root != remote_root || install_root != Path::new(INSTALL_ROOT) {
             return Err(IdentityError::InstallUntrusted);
         }
         unix::check_socket(&self.0)?;

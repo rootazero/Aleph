@@ -80,6 +80,11 @@ pub struct Args {
     )]
     pub desktop_local: bool,
 
+    /// Connect the owned native launcher's one-shot enrollment transport.
+    #[cfg(target_os = "macos")]
+    #[arg(long, hide = true, requires = "desktop_local", value_name = "ENDPOINT")]
+    pub desktop_enrollment: Option<PathBuf>,
+
     /// Force start even if port appears to be in use
     #[arg(long)]
     pub force: bool,
@@ -698,6 +703,32 @@ mod tests {
                 .chain(std::iter::once("start"));
             assert!(Args::try_parse_from(argv).is_err());
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn private_enrollment_requires_the_owned_native_local_launch() {
+        let endpoint = "/private/tmp/aleph-shell-fixture/core.sock";
+        for flags in [
+            &[][..],
+            &["--desktop-shutdown-stdin", "--desktop-ipc-auto"][..],
+        ] {
+            let argv = std::iter::once("aleph-server")
+                .chain(flags.iter().copied())
+                .chain(["--desktop-enrollment", endpoint, "start"]);
+            assert!(Args::try_parse_from(argv).is_err());
+        }
+        let bundled = parse(&[
+            "aleph-server",
+            "--desktop-shutdown-stdin",
+            "--desktop-ipc-auto",
+            "--desktop-local",
+            "--desktop-enrollment",
+            endpoint,
+            "start",
+        ]);
+        assert_eq!(bundled.desktop_enrollment, Some(PathBuf::from(endpoint)));
+        assert!(parse(&["aleph-server", "start"]).desktop_enrollment.is_none());
     }
 
     #[test]
