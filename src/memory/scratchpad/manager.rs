@@ -733,7 +733,7 @@ impl ScratchpadManager {
 
         // Count and rewrite ONLY inside `## Plan`.
         //
-        // The read side (`parse_snapshot`) has always scoped itself with
+        // The read side (`numbering::decode`) has always scoped itself with
         // `extract_section(content, PLAN_HEADER)`, but this write side scanned
         // the whole document, so "item N" had two different answers on any
         // scratchpad carrying a checkbox outside the plan — and one is reachable
@@ -837,12 +837,12 @@ impl ScratchpadManager {
 }
 
 /// Canonical section headers — single source for both the parse side
-/// ([`parse_snapshot`]) and the write side ([`upsert_section`]).
+/// ([`numbering::decode`]) and the write side ([`upsert_section`]).
 pub(crate) const OBJECTIVE_HEADER: &str = "## Objective";
 pub(crate) const PLAN_HEADER: &str = "## Plan";
 /// Free-form scratch notes, newest first. See [`ScratchpadManager::append_note`].
 pub(crate) const NOTES_HEADER: &str = "## Notes";
-/// Placeholder written when the plan is emptied; [`parse_snapshot`] drops it.
+/// Placeholder written when the plan is emptied; [`plan_item`] drops it.
 const PLAN_PLACEHOLDER: &str = "- [ ] ...";
 /// Start of the trailing metadata block (`---` / `_Last updated_` / `_Session_`).
 const FOOTER_MARK: &str = "\n---\n";
@@ -978,26 +978,9 @@ fn plan_item(line: &str) -> Option<(&str, PlanItemStatus)> {
         .map(|text| (text.trim(), PlanItemStatus::Done))
 }
 
-pub(crate) fn parse_snapshot(content: &str) -> ScratchpadSnapshot {
-    let objective = extract_section(content, OBJECTIVE_HEADER)
-        .map(str::trim)
-        .filter(|o| !o.is_empty() && *o != "[No active task]")
-        .map(str::to_string);
-
-    let items = extract_section(content, PLAN_HEADER)
-        .map(|plan| {
-            plan.lines()
-                .filter_map(plan_item)
-                .map(|(text, status)| PlanItem {
-                    number: None,
-                    text: text.to_string(),
-                    status,
-                })
-                .collect::<Vec<PlanItem>>()
-        })
-        .unwrap_or_default();
-
-    ScratchpadSnapshot { objective, items }
+#[cfg(test)]
+fn parse_snapshot(content: &str) -> ScratchpadSnapshot {
+    numbering::decode(content).unwrap().0
 }
 
 #[cfg(test)]
