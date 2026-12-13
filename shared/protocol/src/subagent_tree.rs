@@ -16,6 +16,13 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
+mod chat;
+
+pub use chat::{
+    ChatChange, ChatDelta, ChatMetrics, ChatNotice, ChatNoticeKind, ChatPhase, ChatRun,
+    ChatSnapshot, RunCounts, WorkflowOrigin,
+};
+
 /// Gateway topic the live tree events are published under. One constant for
 /// the producer (`gateway::subagent_tree_relay`), the visibility scoper, and
 /// every client filter — a topic string is a wire key, and wire keys kept as

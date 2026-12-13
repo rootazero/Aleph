@@ -57,7 +57,7 @@ pub struct PlanStamp {
     pub revision: u64,
 }
 
-mod decimal_revision {
+pub(crate) mod decimal_revision {
     use serde::{de::Error, Deserialize, Deserializer, Serializer};
 
     pub fn serialize<S: Serializer>(revision: &u64, serializer: S) -> Result<S::Ok, S::Error> {
@@ -67,7 +67,7 @@ mod decimal_revision {
     pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
         let text = String::deserialize(deserializer)?;
         if !text.bytes().all(|b| b.is_ascii_digit()) {
-            return Err(D::Error::custom("expected a decimal plan revision"));
+            return Err(D::Error::custom("expected a decimal revision"));
         }
         text.parse().map_err(D::Error::custom)
     }
