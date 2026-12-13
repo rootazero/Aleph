@@ -22,11 +22,15 @@ def receipt():
         yield f'WRITE,{i},7'
         for case in ('sparse', 'empty', 'channels'):
             yield f'WRITE,{case},{i},7'
-    for size in (1, 100, 1000):
-        for mode in ('noop', 'single', 'all', 'concurrent'):
-            n = size if mode == 'all' else int(mode != 'noop')
+    for size in (1, 2, 100, 1000):
+        modes = ['noop', 'single', 'all', 'concurrent'] if size != 2 else []
+        if size > 1:
+            modes.append('route')
+        for mode in modes:
+            n = size if mode == 'all' else int(mode in ('single', 'concurrent'))
             for i in range(35):
-                yield f'DELTA,{size},{mode},{i},1,2,{n},{n},{int(n > 0)},0'
+                swap = int(mode == 'route')
+                yield f'DELTA,{size},{mode},{i},1,2,{n},{n},{int(n > 0)},0,{swap},8'
     yield 'PROBES_OK'
 
 
@@ -47,6 +51,61 @@ class ReceiptTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     measure.samples(path, True)
 
+    def test_diagnostic_costs_are_disjoint_before_percentiles(self):
+        from summarize_resource_trace import totals
+        row = {'write_lock': 5, 'tree_write_lock': 4, 'prepare': 1, 'held': 33, 'ownership_commit': 25,
+                   'tree_preflight': 2, 'tree_commit': 3, 'publish': 5, 'factory_hits': 100, 'notify_hits': 1,
+                   'hydrate': 10, 'vault': 9, 'reload_wait': 1, 'publish_wait': 2, 'clone': 4, 'inputs': 4,
+                   'factory': 200, 'publication': 69, 'apply': 300}
+        totals('delta_100_all', 'write', row)
+        self.assertEqual((row['wait'], row['tree_other'], row['apply_other']), (12, 11, 12))
+        with self.assertRaisesRegex(ValueError, 'overlapping'):
+            totals('delta_100_all', 'write', dict(row, apply=280))
+
+    def test_rotation_rejects_early_success(self):
+        from unittest.mock import Mock
+
+        from measure_search_overlap import accept_ready
+        listener, child = Mock(), Mock()
+        listener.accept.side_effect = TimeoutError()
+        child.poll.return_value = 0
+        with self.assertRaisesRegex(RuntimeError, 'exited before'):
+            accept_ready(listener, [child])
+        listener.accept.assert_called_once()
+
+    def test_rotations_require_overlap_and_factory_counts(self):
+        from measure_search_overlap import overlap, samples, windows
+        log = ['test result: ok. 1 passed;']
+        for i in range(35):
+            log.append(f'WINDOW,{i},{i * 10},{i * 10 + 4}')
+            log.append(f'DELTA,100,all,{i},1,0,100,100,1,0,0,5')
+            if i >= 5:
+                log.append(f'USAGE,23,ThreadId(2),delta_100_all,{i},write,2,3,4')
+                for name, n in [('factory', 100), ('vault', 0), ('notify', 1)]:
+                    log.append(f'DETAIL,23,ThreadId(2),delta_100_all,{i},write,{name},{n},4,5,6')
+        text = '\n'.join(log)
+        intervals = windows(text)
+        self.assertEqual(overlap(intervals, intervals), [4] * 30)
+        with self.assertRaisesRegex(ValueError, 'did not overlap'):
+            overlap(intervals, [(a + 4, b + 4) for a, b in intervals])
+        self.assertEqual(samples(text, False)['factory_ns'], [4] * 30)
+        with self.assertRaisesRegex(ValueError, 'factory'):
+            samples(text.replace('factory,100', 'factory,99', 1), False)
+
+    def test_route_requires_real_transition(self):
+        path = self.root / 'run.log'
+        path.write_text(self.data)
+        result = measure.samples(path, True)
+        self.assertNotIn('providers/1/route/update', result)
+        for size in (2, 100, 1000):
+            prefix = f'providers/{size}/route/'
+            self.assertEqual(result[prefix + 'route_changes'], [1] * 30)
+            self.assertEqual(result[prefix + 'turnover'], [0] * 30)
+            self.assertEqual(result[prefix + 'release'], [8] * 30)
+        path.write_text(self.data.replace('route,5,1,2,0,0,0,0,1', 'route,5,1,2,0,0,0,0,0'))
+        with self.assertRaisesRegex(ValueError, 'route'):
+            measure.samples(path, True)
+
     def test_requires_true_empty_and_named_writes(self):
         path = self.root / 'run.log'
         path.write_text(self.data)
@@ -65,7 +124,7 @@ class ReceiptTest(unittest.TestCase):
         path.write_text(self.data.replace('WIRE,dense,5,abc', 'WIRE,dense,5,def'))
         b = measure.samples(path)
         with self.assertRaisesRegex(ValueError, 'dense/wire'):
-            measure.compare([dict(a=a, b=b)])
+            measure.compare([{'a': a, 'b': b}])
 
     def test_invalid_runs(self):
         path = self.root / 'run.log'
