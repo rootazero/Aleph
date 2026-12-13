@@ -202,6 +202,57 @@ fn install_consent_covers_the_complete_resolved_transaction() {
 }
 
 #[test]
+fn github_readback_binds_service_account_and_protected_profile() {
+    let target = NativeTarget {
+        binding: HostBinding::new("local", "operator").unwrap(),
+        operation: NativeRequest::GitHubLogin {
+            host: label("github.com"),
+            account: label("alice"),
+            scopes: vec![label("read:org")],
+            profile_digest: [7; 32],
+        },
+    };
+    let status = br#"{"hosts":{"github.com":[{"state":"success","active":true,"host":"github.com","login":"alice","tokenSource":"keyring","scopes":"read:org","gitProtocol":"https"}]}}"#;
+    let readback = GitHubReadback {
+        host: "github.com",
+        service_login: "Alice",
+        service_scopes: &["read:org"],
+        protected_profile: Some([7; 32]),
+        plaintext_fallback: false,
+    };
+    let proof = target.account_proof(status, &readback).unwrap();
+    assert!(target.verifies(&proof));
+    for changed in [
+        GitHubReadback {
+            host: "other",
+            ..readback
+        },
+        GitHubReadback {
+            service_login: "other",
+            ..readback
+        },
+        GitHubReadback {
+            service_scopes: &["repo"],
+            ..readback
+        },
+        GitHubReadback {
+            protected_profile: None,
+            ..readback
+        },
+        GitHubReadback {
+            protected_profile: Some([8; 32]),
+            ..readback
+        },
+        GitHubReadback {
+            plaintext_fallback: true,
+            ..readback
+        },
+    ] {
+        assert!(target.account_proof(status, &changed).is_none());
+    }
+}
+
+#[test]
 fn github_requires_an_active_secure_account_and_independent_scope_evidence() {
     let status = json!({"state":"success", "active":true, "login":"Alice", "host":"github.com", "tokenSource":"keyring", "scopes":"repo, read:org", "gitProtocol":"https", "refreshable":false});
     let accepts = |entries: serde_json::Value| {
@@ -231,6 +282,9 @@ fn github_requires_an_active_secure_account_and_independent_scope_evidence() {
         ("state", json!("error")),
         ("login", json!("other")),
         ("scopes", json!("repo:status,read:org")),
+        ("scopes", json!("repo,read:org,repo")),
+        ("scopes", json!("repo,,read:org")),
+        ("scopes", json!("repo,read:org,unknown value")),
         ("host", json!("github.com.invalid")),
         ("tokenSource", json!("hosts.yml")),
         ("tokenSource", json!("GH_TOKEN")),
