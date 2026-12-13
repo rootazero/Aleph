@@ -867,6 +867,25 @@ pub(super) mod tests {
             .await
             .expect("fixed consumer never attached");
 
+            // Closing the input on cancellation can let jq exit normally before
+            // the provider receives Cancel. Both outcomes require a reap receipt.
+            let check_cleanup = async |expected: &str| {
+                job.request_cancel();
+                match registry
+                    .wait(id, Some(&caller), Duration::from_secs(4))
+                    .await
+                {
+                    WaitOutcome::Killed => assert!(job.stopped()),
+                    WaitOutcome::Done(output) => {
+                        assert!(job.started() && job.settled());
+                        assert_eq!(output.exit_code, 0);
+                        assert_eq!(output.stdout.trim_end(), expected);
+                        assert!(output.stderr.is_empty());
+                    }
+                    _ => panic!("missing terminal receipt for {case}"),
+                }
+                assert!(!job.has_explicit_eof());
+            };
             let apply = |action| Box::pin(service.input_paired_shell(id, &cancel, action));
             if matches!(case, "withdraw-write" | "withdraw-eof") {
                 let action = if case == "withdraw-eof" {
@@ -881,11 +900,7 @@ pub(super) mod tests {
                 assert_eq!(denied.await, Err(ShellEffectDenied::Stale));
                 check_resolved(&mut events);
                 assert_eq!(job.input_progress_for_test().unwrap(), (0, false));
-                job.request_cancel();
-                let _ = registry
-                    .wait(id, Some(&caller), Duration::from_secs(4))
-                    .await;
-                assert!(job.stopped());
+                check_cleanup("").await;
                 return;
             }
             for (mutation, error) in [
@@ -965,11 +980,7 @@ pub(super) mod tests {
                     }
                 }
                 assert_eq!(job.input_progress_for_test().unwrap(), (6, false));
-                job.request_cancel();
-                let _ = registry
-                    .wait(id, Some(&caller), Duration::from_secs(4))
-                    .await;
-                assert!(job.stopped());
+                check_cleanup(r#"{"kind":"array","count":2}"#).await;
                 return;
             }
 
