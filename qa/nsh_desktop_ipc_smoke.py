@@ -34,7 +34,52 @@ def fixture_port():
             return port
 
 
-def smoke(server, host, log, *, ipc_only):
+def check_child(stream, child, expected):
+    """Observe our own unreaped child. This is never an enrollment credential."""
+    require(child.poll() is None, 'IPC child has exited')
+    if sys.platform == 'darwin':
+        import ctypes
+        pid = stream.getsockopt(0, 2)  # SOL_LOCAL, LOCAL_PEERPID
+        require(pid == child.pid, 'unexpected peer PID')
+        path = ctypes.create_string_buffer(4096)
+        proc_pidpath = ctypes.CDLL('/usr/lib/libproc.dylib').proc_pidpath
+        require(proc_pidpath(pid, path, len(path)) > 0, 'missing peer executable path')
+        image = Path(os.fsdecode(path.value))
+    else:
+        import struct
+        creds = stream.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize('iII'))
+        pid, uid, _ = struct.unpack('iII', creds)
+        require(pid == child.pid and uid == os.geteuid(), 'unexpected peer process or UID')
+        image = Path(f'/proc/{pid}/exe')
+    require(sha256(image) == expected, 'unexpected peer executable digest')
+    require(child.poll() is None, 'peer exited during measurement')
+
+
+def probe_peers(endpoint, child, digests, host, root, env):
+    with socket.socket(socket.AF_UNIX) as client:
+        client.settimeout(10)
+        client.connect(str(endpoint))
+        check_child(client, child, digests['server_sha256'])
+    # Hold the status client at hello on a separate listener. Never forward its frames.
+    probe = root / 'peer.sock'
+    with socket.socket(socket.AF_UNIX) as listener:
+        listener.settimeout(10)
+        listener.bind(str(probe))
+        listener.listen(1)
+        with subprocess.Popen([str(host), '--desktop-ipc-status', str(probe)], cwd=root,
+                              env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as caller:
+            try:
+                with listener.accept()[0] as connection:
+                    check_child(connection, caller, digests['host_sha256'])
+                output, _ = caller.communicate(timeout=10)
+                require(caller.returncode > 0 and not output, 'unexpected success without hello')
+            finally:
+                if caller.poll() is None:
+                    caller.kill()
+    print('PASS both socket peers match launched child PIDs and pre-launch file digests', flush=True)
+
+
+def smoke(server, host, log, *, ipc_only, digests=None):
     with tempfile.TemporaryDirectory(prefix='aleph-ipc-', dir='/tmp') as directory:
         root = Path(directory)
         home, aleph = root / 'home', root / 'aleph'
@@ -116,6 +161,8 @@ enabled = false
             require(child.poll() is None and endpoint.exists(), 'isolated Gateway did not mount IPC')
             require(stat.S_ISSOCK(endpoint.lstat().st_mode), 'endpoint is not a Unix socket')
             require(stat.S_IMODE(root.lstat().st_mode) == 0o700, 'endpoint parent is not private')
+            if digests is not None:
+                probe_peers(endpoint, child, digests, host, root, env)
             result = run_host()
             require(result.returncode == 0 and not result.stderr, 'NSH health command failed')
             reply = json.loads(result.stdout)
@@ -145,16 +192,17 @@ def main():
     parser.add_argument('host', type=Path)
     parser.add_argument('log', type=Path, help='new file for the isolated server log')
     parser.add_argument('--ipc-only', action='store_true', help='start without Gateway TCP')
+    parser.add_argument('--check-peers', action='store_true',
+                        help='check native socket peer PIDs and executable digests on private connections')
     args = parser.parse_args()
     if sys.platform != 'darwin' and not sys.platform.startswith('linux'):
         parser.error('Desktop IPC smoke requires native macOS or Linux')
     server = args.server.resolve(strict=True)
     host = args.host.resolve(strict=True)
-    print(json.dumps({
-        'server_sha256': sha256(server), 'host_sha256': sha256(host), 'platform': sys.platform,
-    }), flush=True)
+    digests = {'server_sha256': sha256(server), 'host_sha256': sha256(host)}
+    print(json.dumps({**digests, 'platform': sys.platform}), flush=True)
     with args.log.open('x', encoding='utf-8') as log:
-        smoke(server, host, log, ipc_only=args.ipc_only)
+        smoke(server, host, log, ipc_only=args.ipc_only, digests=digests if args.check_peers else None)
 
 
 if __name__ == '__main__':

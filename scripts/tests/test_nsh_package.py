@@ -772,6 +772,12 @@ class MacosPackage(unittest.TestCase):
     def test_archive_holds_the_server_and_no_appledouble_files(self):
         with tarfile.open(self.archive()) as tar:
             names = tar.getnames()
+        from scripts.verify_nsh_release import peer_digests
+        with self.archive().open("rb") as stream:
+            digests = peer_digests(stream, "macos-aarch64")
+        for role, basename in (("desktop", "Aleph"), ("core", "aleph-server")):
+            with (self.app / "Contents/MacOS" / basename).open("rb") as executable:
+                self.assertEqual(hashlib.file_digest(executable, "sha256").hexdigest(), digests[role])
         self.assertIn("Aleph.app/Contents/MacOS/aleph-server", names)
         self.assertIn("Aleph.app/Contents/MacOS/AlephBridge", names)
         self.assertFalse([name for name in names if Path(name).name.startswith("._")])
