@@ -5646,8 +5646,12 @@ test("Gateway memory uses one activation contract and shows capability group blo
   const overviewReads = rpcCalls(app, "memory_config.summary");
   await app.press("label:Settings page: Memory");
   await app.waitFor("sqlite-vec");
-  await app.press("Memory and Nebula");
-  await app.waitFor("Aleph · disabled · Currently disabled · The memory capability group is disabled");
+  await app.waitFor("Aleph · disabled");
+  const toggle = "label:Memory and Nebula";
+  expect(app.accessibility(toggle)?.checked).toBe("false");
+  await app.press(toggle);
+  await app.waitFor("Aleph · disabled · The memory capability group is disabled");
+  expect(app.accessibility(toggle)?.checked).toBe("true");
   const writes = rpcParams(app, "capabilities.settings.set");
   expect(writes).toHaveLength(1);
   const { idempotency_key, ...edit } = writes[0];
@@ -8370,26 +8374,27 @@ test("Agent detail pages reuse workspace options and leave Files with only the s
 });
 
 test("Agent detail pages cold opens defer options until the selected detail is loaded", async () => {
-  let release!: (value: unknown) => void;
-  const held = new Promise((resolve) => { release = resolve; });
+  let optionReadsBeforeDetail: number[] | undefined;
   const fixture = agentReconciliationFixture({
-    "agents.get": (params) => (params as { id: string }).id === "quality" ? held
-      : { definition: { id: "main", name: "Current main" }, file_count: 0 },
+    "agents.get": async (params) => {
+      if ((params as { id: string }).id !== "quality") {
+        return { definition: { id: "main", name: "Current main" }, file_count: 0 };
+      }
+      // Observe the loading state from the RPC callback before it replies.
+      await app.waitFor("Loading agent details…");
+      optionReadsBeforeDetail = [rpcCalls(app, "providers.catalog"), rpcCalls(app, "users.list")];
+      return { definition: { id: "quality", name: "Loaded quality" }, file_count: 0 };
+    },
     "providers.catalog": () => ({ items: [] }),
     "users.list": () => ({ users: [] }),
   }, 390);
   const app = await fixture.open();
   expect(rpcCalls(app, "providers.catalog")).toBe(0);
-  const selection = app.press("label:Open agent Release reviewer");
-  try {
-    await app.waitUntil(() => rpcParams(app, "agents.get").some((params) => params.id === "quality"));
-    expect(rpcCalls(app, "providers.catalog")).toBe(0);
-    release({ definition: { id: "quality", name: "Loaded quality" }, file_count: 0 });
-    await selection;
-    await app.waitFor("Loaded quality");
-    expect(rpcCalls(app, "providers.catalog")).toBe(1);
-    expect(rpcCalls(app, "users.list")).toBe(1);
-  } finally { release(null); await selection; }
+  await app.press("label:Open agent Release reviewer");
+  await app.waitFor("Loaded quality");
+  expect(optionReadsBeforeDetail).toEqual([0, 0]);
+  expect(rpcCalls(app, "providers.catalog")).toBe(1);
+  expect(rpcCalls(app, "users.list")).toBe(1);
 });
 
 test("Agent settings confirms an acknowledged write after leaving Overview without a second update", async () => {
@@ -12638,13 +12643,18 @@ test("Chat reveals live Canvas output and respects dismissal within that run", a
   const canvas = (id: string) => ({ id, title: id, revision: 0, shapes: [], created_at_ms: 1, updated_at_ms: 1 });
   let run = "first-run";
   let running: string | null = null;
-  let admit: (() => void) | null = null;
+  let workspaceClosedBeforeAcknowledgement: boolean | undefined;
   const { handlers } = chatGateway({
     "chat.history": () => ({ session_key: "s-1", active_run: running,
       messages: [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }] }),
     "chat.send": async () => {
       running = run;
-      if (run === "second-run") await new Promise<void>((resolve) => { admit = resolve; });
+      if (run === "second-run") {
+        // Deliver both events before the host returns the new run ID.
+        await completion(run, 1, "second-drawing");
+        await completion("another-run", 2, "another-drawing");
+        workspaceClosedBeforeAcknowledgement = app.shows("label:Open workspace");
+      }
       return { session_key: "s-1", run_id: run, streaming: true };
     },
     "canvas.list": () => ({ canvases: [] }),
@@ -12675,16 +12685,8 @@ test("Chat reveals live Canvas output and respects dismissal within that run", a
   await app.waitUntil(() => !app.shows("Stop"));
   run = "second-run";
   await app.type("label:Message", "Draw a circle");
-  const sending = app.press("Send");
-  try {
-    await app.waitUntil(() => admit !== null);
-    await completion(run, 1, "second-drawing");
-    await completion("another-run", 2, "another-drawing");
-    expect(app.shows("label:Open workspace")).toBe(true);
-  } finally {
-    (admit as (() => void) | null)?.();
-    await sending;
-  }
+  await app.press("Send");
+  expect(workspaceClosedBeforeAcknowledgement).toBe(true);
   await app.waitFor("Back to canvases");
   await app.waitUntil(() => rpcCalls(app, "canvas.get") === 3);
   expect(rpcParams(app, "canvas.get")).toEqual([
@@ -13587,7 +13589,10 @@ test("desktop Chat preserves session options and leaves memory policy to Core", 
     },
   });
   const app = await openChat(handlers, { clock: {}, reducedMotion: true });
+  const modeReads = rpcCalls(app, "config.get_tool_permissions");
   await app.press("Mode · Work");
+  await app.waitFor("label:Mode Code");
+  expect(rpcCalls(app, "config.get_tool_permissions") - modeReads).toBe(1);
   await app.press("label:Mode Code");
   await app.waitFor("Mode · Code");
   expect(app.shows("Memory · Off")).toBe(false);
