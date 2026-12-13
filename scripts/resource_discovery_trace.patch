@@ -11,13 +11,22 @@
 +        let tree_pre = phase("tree_check");
          if let Some(token) = required.filter(|token| Self::source_binding(&inner, token).is_none())
          {
-@@ -713,4 +717,6 @@
-             inner.generation_nonce = generation;
+@@ -703,3 +707,4 @@
          }
-+        drop(tree_pre);
-+        let _tree_commit = phase("tree_commit");
++        let _tree_commit;
+         if !pending.is_empty() {
+             let generation = inner
+@@ -711,5 +716,10 @@
+                 .checked_add(pending.len() as u64)
+                 .ok_or(SourceBindingError::Exhausted)?;
++            drop(tree_pre);
++            _tree_commit = phase("tree_commit");
+             inner.generation_nonce = generation;
++        } else {
++            drop(tree_pre);
++            _tree_commit = phase("tree_commit");
+         }
          for key in retiring {
-             inner.bindings.remove(&key);
 --- a/src/capability/provider_registry.rs
 +++ b/src/capability/provider_registry.rs
 @@ -271,7 +271,16 @@
