@@ -1412,10 +1412,15 @@ mod tests {
         version::record(None, session, None).unwrap();
         let old = version::stamp(session);
         drop(
-            scratchpad_registry::purge_session_scratchpad(session)
+            scratchpad_registry::prepare_session_deletion(session)
                 .await
                 .unwrap(),
         );
+        assert_eq!(version::stamp(session), old);
+        scratchpad_registry::prepare_session_deletion(session)
+            .await
+            .unwrap()
+            .commit_blocking();
         let fresh = version::stamp(session);
         assert!(fresh.revision > old.revision);
         version::record(None, session, None).unwrap();

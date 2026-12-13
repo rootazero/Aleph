@@ -223,11 +223,46 @@ pub fn clear(session: &str) {
 }
 
 /// Keep the returned session guard until the backend has removed the session.
-pub async fn purge_session_scratchpad(
-    session: &str,
-) -> std::io::Result<tokio::sync::OwnedMutexGuard<()>> {
-    let mut guards = lock(session, None).await;
-    let session_guard = guards.remove(0);
+/// The backend owns this reservation until its DELETE or rename commits.
+/// Cancellation and backend errors restore the binding before unlocking the path.
+#[must_use]
+pub(crate) struct PendingDeletion {
+    session: String,
+    project: Option<String>,
+    _guards: Vec<tokio::sync::OwnedMutexGuard<()>>,
+}
+
+impl Drop for PendingDeletion {
+    fn drop(&mut self) {
+        if let Some(project) = self.project.take() {
+            if let Err(error) = try_bind(&self.session, Some(&project)) {
+                tracing::error!(%error, session = %self.session, "failed to restore scratchpad binding after delete abort");
+            }
+        }
+    }
+}
+
+impl PendingDeletion {
+    pub(crate) fn commit_blocking(&mut self) {
+        super::scratchpad::version::forget(&self.session);
+        let Some(project) = self.project.take() else {
+            return;
+        };
+        let bindings = active_lock().bindings.clone();
+        if owners(&project, bindings).is_empty() {
+            let manager =
+                crate::memory::scratchpad::ScratchpadManager::new(&project, &self.session);
+            if let Err(error) = crate::memory::scratchpad::ScratchpadManager::purge_blocking(
+                manager.scratchpad_path(),
+            ) {
+                tracing::warn!(%error, "failed to purge session scratchpad");
+            }
+        }
+    }
+}
+
+pub(crate) async fn prepare_session_deletion(session: &str) -> std::io::Result<PendingDeletion> {
+    let guards = lock(session, None).await;
     let project = {
         let mut registry = active_lock();
         let project = registry.bindings.get(session).cloned();
@@ -236,27 +271,12 @@ pub async fn purge_session_scratchpad(
         }
         project
     };
-    super::scratchpad::version::forget(session);
-    let Some(project) = project else {
-        return Ok(session_guard);
-    };
     try_bind(session, None)?;
-    // A failed deletion still owns its file until the durable retry succeeds.
-    let bindings = active_lock().bindings.clone();
-    if owners(&project, bindings).is_empty() {
-        let manager = crate::memory::scratchpad::ScratchpadManager::new(&project, session);
-        // A cancelled caller cannot release the path while a blocking remove is in flight.
-        let removal = tokio::spawn(async move {
-            let _hold = guards;
-            if let Err(error) = manager.purge().await {
-                tracing::warn!(%error, "failed to purge session scratchpad");
-            }
-        });
-        if let Err(error) = removal.await {
-            tracing::warn!(%error, session, "purge task interrupted");
-        }
-    }
-    Ok(session_guard)
+    Ok(PendingDeletion {
+        session: session.to_owned(),
+        project,
+        _guards: guards,
+    })
 }
 
 pub async fn clear_superseded_epochs(base_key: &str, current_epoch: u32) {
@@ -401,7 +421,7 @@ mod tests {
         std::fs::rename(&path, &saved).unwrap();
         std::fs::create_dir(&path).unwrap();
 
-        assert!(purge_session_scratchpad("deleted").await.is_err());
+        assert!(prepare_session_deletion("deleted").await.is_err());
         assert_eq!(active("deleted"), None);
         assert_eq!(active("survivor").as_deref(), Some("shared"));
         assert_eq!(sharing("shared"), ["survivor"]);
@@ -409,11 +429,36 @@ mod tests {
 
         std::fs::remove_dir(&path).unwrap();
         std::fs::rename(saved, &path).unwrap();
-        drop(purge_session_scratchpad("deleted").await.unwrap());
+        prepare_session_deletion("deleted")
+            .await
+            .unwrap()
+            .commit_blocking();
         assert_eq!(
             read_store(&path),
             Bindings::from([("survivor".into(), "shared".into())])
         );
+    }
+
+    #[tokio::test]
+    async fn scratchpad_cancelled_deletion_restores_binding_file_on_abort() {
+        if !crate::utils::test_process::in_fresh_test_process().await {
+            return;
+        }
+        let home = tempfile::tempdir().unwrap();
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
+        let path = home.path().join("bindings.json");
+        init_persistence(path.clone());
+        let session = "sess-cancelled-delete";
+        let project = "project-cancelled-delete";
+        let manager = crate::memory::scratchpad::ScratchpadManager::new(project, session);
+        manager.initialize(Some("Keep this")).await.unwrap();
+        set_active(session, project);
+        let pending = prepare_session_deletion(session).await.unwrap();
+        assert_eq!(active(session), None);
+        drop(pending);
+        assert_eq!(active(session).as_deref(), Some(project));
+        assert_eq!(read_store(&path)[session], project);
+        assert!(manager.exists());
     }
 
     #[tokio::test]
@@ -425,7 +470,10 @@ mod tests {
         assert!(manager.exists());
         set_active("sess-purge-owner", "proj-purge");
 
-        drop(purge_session_scratchpad("sess-purge-owner").await.unwrap());
+        prepare_session_deletion("sess-purge-owner")
+            .await
+            .unwrap()
+            .commit_blocking();
 
         assert_eq!(active("sess-purge-owner"), None);
         assert!(
@@ -443,7 +491,10 @@ mod tests {
         set_active("sess-shared-a", "proj-shared");
         set_active("sess-shared-b", "proj-shared");
 
-        drop(purge_session_scratchpad("sess-shared-a").await.unwrap());
+        prepare_session_deletion("sess-shared-a")
+            .await
+            .unwrap()
+            .commit_blocking();
 
         assert_eq!(active("sess-shared-a"), None);
         assert_eq!(active("sess-shared-b"), Some("proj-shared".to_string()));

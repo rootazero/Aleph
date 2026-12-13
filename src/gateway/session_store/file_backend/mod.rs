@@ -886,7 +886,7 @@ impl SessionStore for FileSessionStore {
         let key_str = key.to_key_string();
         // Keep the key reserved until the archive move completes.
         let mut scratchpad =
-            crate::builtin_tools::scratchpad_registry::purge_session_scratchpad(&key_str)
+            crate::builtin_tools::scratchpad_registry::prepare_session_deletion(&key_str)
                 .await
                 .map_err(|e| {
                     SessionStoreError::DatabaseError(format!("Failed to unbind scratchpad: {e}"))
@@ -930,6 +930,9 @@ impl SessionStore for FileSessionStore {
             // the permit until the filesystem operation has actually returned.
             let (held, reserved, renamed) = tokio::task::spawn_blocking(move || {
                 let renamed = std::fs::rename(source, target);
+                if renamed.is_ok() {
+                    scratchpad.commit_blocking();
+                }
                 (permit, scratchpad, renamed)
             })
             .await

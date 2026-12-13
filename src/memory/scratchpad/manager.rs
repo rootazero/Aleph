@@ -477,8 +477,14 @@ impl ScratchpadManager {
     /// success, not an error.
     pub async fn purge(&self) -> Result<(), AlephError> {
         let path = self.scratchpad_path();
+        tokio::task::spawn_blocking(move || Self::purge_blocking(path))
+            .await
+            .map_err(|e| AlephError::other(format!("Scratchpad purge interrupted: {e}")))?
+    }
+
+    pub(crate) fn purge_blocking(path: PathBuf) -> Result<(), AlephError> {
         for target in [path.with_extension("md.bak"), path] {
-            match fs::remove_file(&target).await {
+            match std::fs::remove_file(&target) {
                 Ok(()) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => {
