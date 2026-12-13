@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
 """Compare artifact evidence from harmless macOS packages without installing them."""
 
-import argparse
 import hashlib
 import json
 from pathlib import Path
+import plistlib
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import xml.etree.ElementTree as ET
+
+from native_receipt import ReceiptParser, add_modes, identify_binary, write_receipt
 
 
 PRODUCT_ID = 'org.aleph.qa.native-install'
@@ -184,16 +187,121 @@ def run_self_test():
         }
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--self-test', required=True, action='store_true',
-                        help='build and inspect temporary macOS packages')
-    parser.parse_args()
+def query_package(*args):
+    result = subprocess.run(
+        args, env={'LC_ALL': 'C'}, stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10, check=False,
+    )
+    if result.returncode:
+        raise ProbeError('package query failed')
+    return result.stdout
+
+
+def windows_msi_versions(product):
+    import winreg
+
+    key_path = r'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall' + '\\' + product
+    versions = []
+    for view in (winreg.KEY_WOW64_32KEY, winreg.KEY_WOW64_64KEY):
+        try:
+            key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key_path, 0, winreg.KEY_READ | view)
+        except FileNotFoundError:
+            continue
+        with key:
+            marker = winreg.QueryValueEx(key, 'WindowsInstaller')
+            version, kind = winreg.QueryValueEx(key, 'DisplayVersion')
+            if marker != (1, winreg.REG_DWORD) or kind != winreg.REG_SZ:
+                raise ValueError('invalid MSI registry values')
+            versions.append(version)
+    return versions
+
+
+PACKAGE_ID = {
+    'darwin': r'[A-Za-z0-9][A-Za-z0-9.-]{0,254}',
+    'linux': r'[a-z0-9][a-z0-9+.-]{1,119}(?::[a-z0-9][a-z0-9-]{0,31})?',
+    'win32': r'\{[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\}',
+}
+VERSION_TEXT = r'[A-Za-z0-9][A-Za-z0-9.:+~_-]{0,127}'
+DPKG_FORMAT = '--showformat=${Status}\t${Package}\t${Architecture}\t${Version}\n'
+
+
+def observe_version(platform, package, version):
+    if platform not in PACKAGE_ID:
+        return 'unsupported_platform'
+    if not re.fullmatch(PACKAGE_ID[platform], package) or not re.fullmatch(VERSION_TEXT, version):
+        return 'invalid_target'
+    try:
+        if platform == 'win32':
+            versions = windows_msi_versions(package.upper())
+            if not versions:
+                return 'package_not_installed'
+            if len(versions) != 1:
+                return 'ambiguous_package_record'
+            actual = versions[0]
+        elif platform == 'darwin':
+            data = query_package(PKGUTIL, '--pkg-info-plist', package)
+            if len(data) > 16384:
+                return 'invalid_package_record'
+            record = plistlib.loads(data)
+            if not isinstance(record, dict) or not isinstance(record.get('pkgid'), str):
+                return 'invalid_package_record'
+            if record['pkgid'] != package:
+                return 'package_mismatch'
+            actual = record.get('pkg-version')
+        else:
+            data = query_package('/usr/bin/dpkg-query', '--admindir=/var/lib/dpkg',
+                                 '--show', DPKG_FORMAT, '--', package)
+            if len(data) > 16384 or data.count(b'\n') != 1 or not data.endswith(b'\n'):
+                return 'invalid_package_record'
+            state, name, arch, actual = data[:-1].decode('ascii').split('\t')
+            status = state.split()
+            if len(status) != 3 or not re.fullmatch(r'[a-z0-9][a-z0-9-]{0,31}', arch):
+                return 'invalid_package_record'
+            observed_package = f'{name}:{arch}' if ':' in package else name
+            if observed_package != package:
+                return 'package_mismatch'
+            if status[1:] != ['ok', 'installed']:
+                return 'package_not_installed'
+    except (OSError, ProbeError, subprocess.SubprocessError):
+        return 'query_failed'
+    except (ValueError, plistlib.InvalidFileException, ET.ParseError, RecursionError):
+        return 'invalid_package_record'
+    if not isinstance(actual, str) or not re.fullmatch(VERSION_TEXT, actual):
+        return 'invalid_package_record'
+    return 'version_matches' if actual == version else 'version_mismatch'
+
+
+def main(argv=None):
+    parser = ReceiptParser(description=__doc__)
+    add_modes(parser, 'build and inspect temporary macOS packages')
+    parser.add_argument('--package', help='pkg receipt ID, Debian package name, or MSI product GUID')
+    parser.add_argument('--version', help='exact expected installed version')
+    args = parser.parse_args(argv)
+    native_args = (args.binary, args.out, args.package, args.version)
+    if args.native:
+        if args.binary is None or args.out is None or (args.package is None) != (args.version is None):
+            parser.error('invalid native arguments')
+        return write_receipt(parser, args.out, 'native-install.json', {
+            'platform': sys.platform,
+            'acceptance': 'unverifiable',
+            'binary': identify_binary(args.binary),
+            'observation': 'target_not_supplied' if args.package is None else observe_version(
+                sys.platform, args.package, args.version,
+            ),
+            'missing_evidence': [
+                'verified_official_release_and_live_peers',
+                'approved_immutable_transaction_and_os_consent',
+                'bound_one_use_commit_refusal_revocation_and_no_duplicate_install',
+            ],
+        })
+    if any(arg is not None for arg in native_args):
+        parser.error('unexpected self-test arguments')
     try:
         print(json.dumps(run_self_test(), indent=2, sort_keys=True))
     except (ProbeError, OSError, KeyError, ET.ParseError, subprocess.SubprocessError) as error:
         parser.exit(1, f'FAIL: {error}\n')
+    return 0
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())
