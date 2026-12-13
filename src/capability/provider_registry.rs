@@ -732,6 +732,50 @@ mod tests {
     }
 
     #[test]
+    fn scope_conflict_rolls_back_the_entire_replacement() {
+        use crate::gateway::{network_access as network, security::authorization as auth};
+        let registry = ProviderRegistry::new();
+        let tree = OwnershipTree::new();
+        let old = registry
+            .replace_owned_resources(
+                &tree,
+                &[],
+                vec![network::registration(), auth::registration()],
+                |_| {},
+            )
+            .unwrap();
+        let scope = VisibilityScope {
+            principal: Some("occupied".into()),
+            ..Default::default()
+        };
+        tree.register(
+            auth::capability_id(),
+            OwnerRef::Runtime,
+            LifetimeScope::Runtime,
+            scope.clone(),
+        )
+        .unwrap();
+        let mut moved = auth::registration();
+        moved.registration.descriptor.visibility = scope.clone();
+        moved.registration.visibility = scope;
+        let events = tree.subscribe_changes();
+        let error = registry
+            .replace_owned_resources(&tree, &old, vec![network::registration(), moved], |_| {
+                panic!("published a conflicting batch")
+            })
+            .unwrap_err();
+        assert!(error.contains(&auth::capability_id().name), "{error}");
+        assert!(events.is_empty());
+        assert_eq!(registry.revision(), 1);
+        for token in old {
+            assert!(tree.registration_generation(&token).is_some());
+            let entry = registry.entry(token.capability()).unwrap();
+            assert_eq!(entry.resource_binding.unwrap().token, token);
+            assert_eq!(entry.descriptor.revision, CapabilityRevision(1));
+        }
+    }
+
+    #[test]
     fn owned_batch_error_priority_and_notifications() {
         use crate::gateway::network_access as network;
         let registry = ProviderRegistry::new();
