@@ -32,13 +32,6 @@ impl EnrollmentOffer {
             generation,
         }
     }
-
-    fn generation(&self, peer: &VerifiedLocalPeer) -> Result<u64, IdentityError> {
-        if self.version != WIRE_VERSION || self.connection != peer.connection() {
-            return Err(IdentityError::InvalidProof);
-        }
-        Ok(self.generation.get())
-    }
 }
 
 /// Owns the dedicated stream and its matching kernel peer evidence for one exchange.
@@ -178,6 +171,7 @@ pub fn serve_local_enrollment(
     release: Arc<VerifiedRelease>,
     nonce: [u8; 32],
     retired: CancellationToken,
+    expected_generation: NonZeroU64,
     intent: NativeEnrollmentIntent,
     credential: &str,
 ) -> Result<NonZeroU64, IdentityError> {
@@ -194,8 +188,9 @@ pub fn serve_local_enrollment(
         return Err(IdentityError::InvalidProof);
     }
     let current = || false;
-    let offer: EnrollmentOffer = channel.wire.receive_json(&current)?;
-    let generation = offer.generation(&channel.peer)?;
+    channel
+        .wire
+        .receive_offer(channel.peer.connection(), expected_generation)?;
     channel.wire.send_json(&intent, &current)?;
     channel.peer.revalidate()?;
     channel.wire.send(credential.as_bytes(), &current)?;
@@ -206,7 +201,7 @@ pub fn serve_local_enrollment(
 
     let challenge: EnrollmentChallenge = channel.wire.receive_json(&current)?;
     channel.wire.check(&current)?;
-    if !intent.matches(&challenge, generation) {
+    if !intent.matches(&challenge, expected_generation.get()) {
         return Err(IdentityError::InvalidProof);
     }
     let proof = key.sign_enrollment(&challenge)?;
@@ -222,6 +217,21 @@ struct Wire {
 }
 
 impl Wire {
+    fn receive_offer(
+        &self,
+        connection: &str,
+        expected_generation: NonZeroU64,
+    ) -> Result<(), IdentityError> {
+        let offer: EnrollmentOffer = self.receive_json(&|| false)?;
+        if offer.version != WIRE_VERSION || offer.connection != connection {
+            return Err(IdentityError::InvalidProof);
+        }
+        if offer.generation != expected_generation {
+            return Err(IdentityError::Retired);
+        }
+        Ok(())
+    }
+
     fn open_admitted_key<T>(
         &self,
         action: super::BindingAction,
@@ -376,6 +386,29 @@ mod tests {
             },
             other,
         )
+    }
+
+    #[test]
+    fn enrollment_wire_rejects_a_changed_generation_before_sending_intent() {
+        let (wire, mut core) = pair(Instant::now() + Duration::from_secs(1));
+        let offer = EnrollmentOffer {
+            version: WIRE_VERSION,
+            connection: "link-1".into(),
+            generation: NonZeroU64::new(4).unwrap(),
+        };
+        let encoded = serde_json::to_vec(&offer).unwrap();
+        core.write_all(&(encoded.len() as u16).to_be_bytes())
+            .unwrap();
+        core.write_all(&encoded).unwrap();
+        assert!(matches!(
+            wire.receive_offer("link-1", NonZeroU64::new(3).unwrap()),
+            Err(IdentityError::Retired)
+        ));
+        core.set_nonblocking(true).unwrap();
+        assert_eq!(
+            core.read(&mut [0; 1]).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
     }
 
     #[test]
