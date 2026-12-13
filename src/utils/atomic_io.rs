@@ -106,10 +106,17 @@ pub(crate) fn write_atomic_checked(
     Ok(())
 }
 
-/// RAII guard returned by `with_file_lock`. Drops the underlying
-/// `File`, which releases the OS-level fs2 lock.
+/// Holds the advisory lock until the protected operation returns.
 pub struct FileLockGuard {
     _file: File,
+}
+
+#[cfg(unix)]
+impl Drop for FileLockGuard {
+    fn drop(&mut self) {
+        // A concurrent fork can keep the open file description alive until exec.
+        let _ = FileExt::unlock(&self._file);
+    }
 }
 
 /// Acquire an exclusive fs2 advisory lock on `lock_path`, run `f`, and
@@ -291,17 +298,14 @@ mod tests {
         assert_eq!(entries, vec!["foo.bin".to_string()]);
     }
 
-    /// The negative half of the retry gate: only fs2's contention error may
-    /// be absorbed into the deadline loop. A permission or not-found error
-    /// from the lock file must surface immediately, not after a 5 s spin —
-    /// otherwise a bad ACL on `<data>/*.lock` would turn every caller into
-    /// a 5 s stall that then reports `TimedOut` with a misleading "peer
-    /// held" message.
     #[test]
     fn shell_archive_lock_on_first_use_excludes_writers() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml.lock");
         let first = try_file_lock(&path).unwrap();
+        // A forked child can hold a duplicate until it calls exec.
+        #[cfg(unix)]
+        let _inherited = first._file.try_clone().unwrap();
         let peer = File::options().write(true).open(&path).unwrap();
         assert!(is_lock_contended(&peer.try_lock_exclusive().unwrap_err()));
         drop(first);
