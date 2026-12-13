@@ -70,6 +70,7 @@ windows = { version = "0.62", features = [
     "Win32_System_Pipes",
     "Win32_System_RemoteDesktop",
     "Win32_System_StationsAndDesktops",
+    "Win32_System_WindowsProgramming",
     # OCR (WinRT Media.Ocr)
     "Media_Ocr",
     "Globalization",
