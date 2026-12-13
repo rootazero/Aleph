@@ -40,6 +40,7 @@ use serde_json::{json, Value};
 use tokio::sync::{mpsc, OwnedSemaphorePermit, Semaphore};
 use uuid::Uuid;
 
+mod appearance;
 pub(crate) mod artifact_save;
 mod layout_storage;
 mod remote;
@@ -61,6 +62,7 @@ const VOICE_VISIBILITY: &str = "aleph.voice.visibility";
 const AUTOSTART_STATUS: &str = "aleph.autostart.status";
 const AUTOSTART_SET: &str = "aleph.autostart.set";
 const FUNCTIONS: &[&str] = &[
+    appearance::METHOD,
     "aleph.rpc",
     "aleph.pair",
     "aleph.connect",
@@ -182,6 +184,7 @@ struct Shared {
     turn: tokio::sync::Mutex<()>,
     voice_slots: VoiceSlots,
     ordinary_slots: Arc<Semaphore>,
+    appearance_watch: std::sync::OnceLock<shared_ui_logic::prefs::store::Subscription>,
     artifact_binding: Uuid,
     autostart: crate::autostart::Reader,
     autostart_call: Mutex<Option<AutostartCall>>,
@@ -286,6 +289,7 @@ impl Handle {
             turn: tokio::sync::Mutex::new(()),
             voice_slots: VoiceSlots::default(),
             ordinary_slots: Arc::new(Semaphore::new(ORDINARY_RPC_SLOTS)),
+            appearance_watch: std::sync::OnceLock::new(),
             artifact_binding: Uuid::new_v4(),
             autostart: crate::autostart::Reader::new(None),
             autostart_call: Mutex::new(None),
@@ -544,6 +548,7 @@ impl Shared {
 
     fn dispatch(self: Arc<Self>, mut call: HostCall) {
         match call.name() {
+            appearance::METHOD => appearance::dispatch(&self, call),
             artifact_save::BINDING_METHOD => {
                 call.resolve(json!(self.artifact_binding.to_string()));
             }
