@@ -423,7 +423,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn failed_purge_hides_the_binding_until_retry_and_spares_shared_plans() {
+    async fn failed_unbind_keeps_both_owners_until_retry() {
         if !crate::utils::test_process::in_fresh_test_process().await {
             return;
         }
@@ -437,10 +437,12 @@ mod tests {
         std::fs::create_dir(&path).unwrap();
 
         assert!(prepare_session_deletion("deleted").await.is_err());
-        assert_eq!(active("deleted"), None);
+        assert_eq!(active("deleted").as_deref(), Some("shared"));
         assert_eq!(active("survivor").as_deref(), Some("shared"));
-        assert_eq!(sharing("shared"), ["survivor"]);
-        assert!(try_bind("deleted", Some("shared")).is_err());
+        let mut owners = sharing("shared");
+        owners.sort();
+        assert_eq!(owners, ["deleted", "survivor"]);
+        try_bind("deleted", Some("shared")).unwrap();
 
         std::fs::remove_dir(&path).unwrap();
         std::fs::rename(saved, &path).unwrap();

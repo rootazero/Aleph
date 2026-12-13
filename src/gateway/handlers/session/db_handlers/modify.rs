@@ -1351,7 +1351,13 @@ mod tests {
         manager.get_or_create(&key).await.unwrap();
         let store: Arc<dyn SessionStore> = Arc::new(manager);
         let session = key.to_key_string();
+        use crate::builtin_tools::scratchpad::version::read_committed;
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
+        let plan = crate::memory::scratchpad::ScratchpadManager::new("project", &session);
+        plan.initialize(Some("Keep this")).await.unwrap();
         registry::set_active(&session, "project");
+        let before = read_committed(&session).await.unwrap();
+        assert!(before.plan.is_some());
         registry::init_persistence(temp.path().to_owned());
         let request = || JsonRpcRequest {
             jsonrpc: "2.0".into(),
@@ -1363,7 +1369,8 @@ mod tests {
         let response = handle_delete_db(request(), store.clone()).await;
         assert_eq!(response.error.unwrap().code, INTERNAL_ERROR);
         assert!(store.get_metadata(&key).await.unwrap().is_some());
-        assert_eq!(registry::active(&session), None);
+        assert_eq!(read_committed(&session).await.unwrap(), before);
+        registry::try_bind(&session, Some("project")).unwrap();
 
         registry::init_persistence(temp.path().join("bindings.json"));
         let response = handle_delete_db(request(), store.clone()).await;
