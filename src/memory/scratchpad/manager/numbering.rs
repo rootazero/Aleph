@@ -1,6 +1,7 @@
 //! Persistent display identities. Source order is still the tool's index space.
 use super::{
-    extract_section, parse_snapshot, AlephError, PlanItem, ScratchpadSnapshot, PLAN_HEADER,
+    extract_section, plan_item, AlephError, PlanItem, ScratchpadSnapshot, OBJECTIVE_HEADER,
+    PLAN_HEADER,
 };
 use std::{collections::HashSet, num::NonZeroU32};
 
@@ -18,13 +19,30 @@ fn invalid() -> AlephError {
 }
 
 pub(super) fn decode(content: &str) -> Result<(ScratchpadSnapshot, u32), AlephError> {
-    let mut snapshot = parse_snapshot(content);
-    let mut marked = extract_section(content, PLAN_HEADER)
+    let objective = extract_section(content, OBJECTIVE_HEADER)
+        .map(str::trim)
+        .filter(|o| !o.is_empty() && *o != "[No active task]")
+        .map(str::to_string);
+    let mut items = Vec::new();
+    let mut marker = None;
+    for line in extract_section(content, PLAN_HEADER)
         .unwrap_or_default()
         .lines()
-        .map(str::trim)
-        .filter(|line| line.starts_with("<!-- aleph-plan-"));
-    let Some(line) = marked.next() else {
+    {
+        if let Some((text, status)) = plan_item(line) {
+            items.push(PlanItem {
+                number: None,
+                text: text.to_string(),
+                status,
+            });
+        } else if line.trim_start().starts_with("<!-- aleph-plan-")
+            && marker.replace(line.trim()).is_some()
+        {
+            return Err(invalid());
+        }
+    }
+    let mut snapshot = ScratchpadSnapshot { objective, items };
+    let Some(line) = marker else {
         let last = u32::try_from(snapshot.items.len()).map_err(|_| invalid())?;
         for (item, index) in snapshot.items.iter_mut().zip(1..=last) {
             item.number = NonZeroU32::new(index);
@@ -36,7 +54,7 @@ pub(super) fn decode(content: &str) -> Result<(ScratchpadSnapshot, u32), AlephEr
         .and_then(|s| s.strip_suffix(" -->"))
         .ok_or_else(invalid)?;
     let Numbers { last, numbers } = serde_json::from_str(json).map_err(|_| invalid())?;
-    if marked.next().is_some() || numbers.len() != snapshot.items.len() {
+    if numbers.len() != snapshot.items.len() {
         return Err(invalid());
     }
     let mut seen = HashSet::with_capacity(numbers.len());
