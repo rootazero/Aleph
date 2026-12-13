@@ -113,6 +113,10 @@ The initial full Panel results were 695/700 and 704/709. Both failed the same fo
 
 Both client suites passed 78 tests with the same local voice abort timeout. Checks cover the changed area and related suites. Full workspace, remote CI and native Linux and Windows runs were not performed.
 
+修正用例后的 Panel 全套通过 705/709，四项失败均与基线重合，清单九项全过。另用 390 px Web 检查仅有目标时显示目标、无计数，Desktop IPC 删除后该目标消失。见 `nsh-repeat.log` 和 `obj-web.log`。
+
+The full Panel rerun passed 705/709. All four failures also occurred on the baseline and all nine checklist tests passed. At 390 px, Web showed the objective without a count and dropped it after deletion over Desktop IPC.
+
 ## 代码与文档 / Code and documentation
 
 `f43154b5c9..cf8b435c17` 共 74 个文件，+6,269 / −1,264。按 Git 差异行和 Rust 语法树中的测试范围分类。固定这 74 个路径全量重数时，生产行从 43,929 增至 45,182，增幅 2.85%。两行未改动的文本在测试边界内外变换分类，因此净值与差异数相差两行。计数含空行和注释，包含跨模块文件的其他职责。两种口径均未达到减半。统计不含本报告及随后两行测试修正。
@@ -144,10 +148,12 @@ export CARGO_PROFILE_TEST_DEBUG=0
 bash qa/session_plan/check.sh
 SESSION_PLAN_SERVER=target/release/aleph-server SESSION_PLAN_RELEASE_TEST=1 python3 -B -m unittest discover -s qa/session_plan -p 'test_*.py'
 python3 -B qa/session_plan/deletion.py --server target/release/aleph-server
+python3 -B qa/session_plan/recovery.py --server target/release/aleph-server --tui target/release/aleph-tui --out target/investigation/session-plan/review-green
 python3 qa/session_plan/run.py --case control --root ../task-plan-control --out target/investigation/control
 python3 qa/session_plan/run.py --case control --root . --out target/investigation/control-final
 python3 -B qa/session_plan/run.py --case live --root . --out target/investigation/session-plan/live-five
 python3 qa/session_plan/measure.py --base ../task-plan-control --candidate . --out target/investigation/session-plan/measure-five
+python3 qa/session_plan/measure.py --base ../task-plan-control --candidate . --out target/investigation/session-plan/single-six --gateway-case 1000 --pairs 6 --trials 10
 python3 qa/session_plan/terminal_latency.py --base ../task-plan-control --candidate . --tui target/release/aleph-tui --out target/investigation/session-plan/latency-five
 ~~~
 
