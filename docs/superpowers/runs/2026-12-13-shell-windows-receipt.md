@@ -52,3 +52,33 @@ Session 0 以 `zou` 运行，位于 `Service-0x0-62a4f4e$`，提权状态 `1`，
 清理先注销本轮任务。旧上传连接遗留的零字节归档仍被打开，通过专属 EncodedCommand 签名及 `zou` 所有者确认两项 PowerShell 进程归属后关闭，复查匹配数为 0。清理再次运行后读回专用目录不存在、计划任务不存在、归属进程 0，C 盘可用 4,845,707,264 字节。11:08:42 UTC 通过独立的只读 SSH 查询复核这三项结果，C 盘可用 4,845,703,168 字节。 / Cleanup first unregistered the task. A zero-byte archive from the stalled upload still had an open handle. The task’s unique EncodedCommand signature and `zou` ownership identified two PowerShell processes. Both were stopped and the matching count returned to zero. The cleanup retry confirmed that the task directory and scheduled task were absent, with zero owned processes and 4,845,707,264 bytes free on C. A separate read-only SSH query confirmed all three findings at 11:08:42 UTC, with 4,845,703,168 bytes free.
 
 本轮原生 MSVC 构建和 Session 0 精确选测已核实。另一路 Windows Provider 线协议筛选在三次 SSH 握手失败后结束，进程测试未启动。Windows 上实际的 Job 回收和管道排空、测试夹具调整后的 MSVC 复验，以及交互 Git 对照仍缺成功回执。 / The native MSVC build and exact test selection in Session 0 were verified. The separate Windows Provider wire-test run ended after three SSH handshake failures, before its tests started. Native job reaping and pipe drain, MSVC replay with the fixture change, and the interactive Git comparison still lack a successful receipt.
+
+## `dbdf5f8a3f` Launcher 原生复验 / Native Launcher replay
+
+复验使用 Windows-test 的独立目录 `aleph-shell43-launcher-dbdf5f-298c61`。固定主工作树的已知主机密钥与严格 SSH、SFTP 参数，PowerShell 命令以 UTF-16LE 编码。预检发现 `zou` 的活动控制台会话为 1，C 盘可用 4,845,641,728 字节，有 4 个逻辑处理器和约 10.4 GiB 可用物理内存。构建使用独立 HOME、Cargo 缓存、目标目录和临时目录。这两个精确测试使用记录型网络后端，无服务端口。
+
+The replay used the isolated `aleph-shell43-launcher-dbdf5f-298c61` directory on Windows-test, with the pinned main-worktree host key, strict SSH and SFTP options, and UTF-16LE PowerShell commands. Preflight found an active console session for `zou` (session 1), 4,845,641,728 bytes free on C, four logical processors and about 10.4 GiB of available physical memory. The build used a separate HOME, Cargo cache, target and temporary directory. The two exact tests use a recording network backend and open no service port.
+
+复用 `8e90adf33d` 的源码归档并补齐工作区清单入口，从 `dbdf5f8a3f` 覆盖两份变化的源文件。本地与远端均校验六项输入。`launcher.rs` 的 SHA-256 为 `86b6b908bb55eec6e632c14e52a04c4a3f0c872f98114a79a379be352e950b06`。仅构建 Launcher 所在的 Provider 二进制测试入口。Rust 为 `1.99.1`、主机目标 `x86_64-pc-windows-msvc`，Visual Studio 2026 初始化 `vcvars64.bat` 后选用 `Hostx64\x64\cl.exe`。
+
+The build reused the `8e90adf33d` source archive, added the workspace manifest targets and overlaid the two changed source files from `dbdf5f8a3f`. Six inputs were verified on both ends. `launcher.rs` has SHA-256 `86b6b908bb55eec6e632c14e52a04c4a3f0c872f98114a79a379be352e950b06`. Cargo selected only the Provider binary test target that contains the Launcher suite. Rust `1.99.1` reported host `x86_64-pc-windows-msvc`, and Visual Studio 2026 selected `Hostx64\x64\cl.exe` after `vcvars64.bat` ran.
+
+```powershell
+cargo test --frozen --target x86_64-pc-windows-msvc -p aleph-sandbox-provider --bin aleph-sandbox-provider --no-run
+```
+
+Cargo 报告 15 分 11 秒，构建于 `11:36:49.6982672Z` 成功退出。C 盘剩余 4,043,800,576 字节。PE 机器类型为 `0x8664`，产物 `aleph_sandbox_provider-34f2db14bb3e23dd.exe` 的 SHA-256 为 `87c8984c85a2302323043b06b9df697249f5d198c1f7cb48a61c16d43c261cc1`。
+
+Cargo reported 15 minutes and 11 seconds. The build succeeded at `11:36:49.6982672Z`, with 4,043,800,576 bytes free on C. PE machine type was `0x8664`, and `aleph_sandbox_provider-34f2db14bb3e23dd.exe` had SHA-256 `87c8984c85a2302323043b06b9df697249f5d198c1f7cb48a61c16d43c261cc1`.
+
+构建期间在同一活动会话注册两个 Interactive/Limited 探针。Windows PowerShell 桌面探针从 Running（267009）变为 Ready，最后结果 `267014`（`0x41306`），未写出入口日志。仅执行一次目录回显的 `cmd.exe` 探针写入本轮目录并返回 0，证实调度器可以启动这个入口。两项探针均未提供 WinSta0、前台 PID 和测试进程提权状态的完整证据。
+
+Two Interactive/Limited probes were registered in the same active session while the build ran. The Windows PowerShell desktop probe moved from Running (267009) to Ready with result `267014` (`0x41306`) and did not write its bootstrap log. The `cmd.exe` probe echoed its working directory to a file in the isolated directory and returned 0, confirming that the scheduler could start that action. Neither probe supplied the full WinSta0, foreground PID and test-process elevation evidence.
+
+同一产物在 SSH Session 0 诊断中以 `zou`、提权状态 `1`、前台 PID `0` 运行。两个 `--exact --ignored --list` 均命中 1 项，随后的两次运行均退出 0。自然退出测试通过排序输出和成功退出断言（0.92 秒）。待决等待丢弃测试通过空 Job 读回、隔离拆除顺序和两路 EOF 断言（0.83 秒）。通过 `cmd.exe` 引导的桌面复跑遇到本轮目录清理，未能写出启动脚本或执行测试。
+
+The same artifact ran in SSH Session 0 as `zou`, with elevation `1` and foreground PID `0`. Each `--exact --ignored --list` selected one test and both runs exited 0. The natural-exit test verified sorted output and successful exit (0.92 seconds). The dropped-wait test verified an empty job, confinement teardown order and EOF on both pipes (0.83 seconds). The desktop replay using the `cmd.exe` bootstrap reached its script write during cleanup and produced no test run.
+
+清理删除本轮目录并注销本轮计划任务。删除前启动的一次只读复核读到目录仍在。删除后重新连接，于 `11:40:55.5130307Z` 启动独立复核，确认目录不存在、任务不存在、归属进程为 0，C 盘可用 4,837,961,728 字节。运行前后各有 14 个 `aleph-sandbox-*` AppContainer 映射，名称集合一致。原始记录保存在 `target/shell43-launcher-replay/`，包括 `inputs.sha256`、`build-1.log`、`native-cargo.log`、`native-ssh.log`、`status-cmd-2.log` 与 `cleanup-verify-final.log`。
+
+Cleanup removed the isolated directory and unregistered its scheduled tasks. A read-only check started during deletion still saw the directory. A separate read-only connection started the post-deletion check at `11:40:55.5130307Z` and confirmed the directory and tasks were absent, the owned-process count was 0, and C had 4,837,961,728 bytes free. The before and after sets contained the same 14 `aleph-sandbox-*` AppContainer mappings. Raw evidence is in `target/shell43-launcher-replay/`, including `inputs.sha256`, `build-1.log`, `native-cargo.log`, `native-ssh.log`, `status-cmd-2.log` and `cleanup-verify-final.log`.
