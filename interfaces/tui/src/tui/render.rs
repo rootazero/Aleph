@@ -426,6 +426,28 @@ mod tests {
     }
 
     #[test]
+    fn tasks_panel_renders_only_the_objective_without_a_toggle() {
+        use crossterm::event::{MouseButton, MouseEventKind::Down};
+        let mut term = Terminal::new(TestBackend::new(40, 12)).unwrap();
+        let mut state = new_state();
+        state.mouse = true;
+        let mut p = plan();
+        p.items.clear();
+        set_plan(&mut state, p);
+        for expanded in [false, true] {
+            state.tasks_panel.expand(expanded);
+            term.draw(|f| render(f, &mut state, &TextArea::default()))
+                .unwrap();
+            let screen = buffer_text(&term);
+            let y = exact_row(&screen, "ship it");
+            assert!(!screen.contains("0/0"));
+            assert_eq!(state.tasks_panel.area.height, 1);
+            task_mouse(&mut state, Down(MouseButton::Left), 3, y);
+            assert_eq!(state.tasks_panel.expanded, expanded);
+        }
+    }
+
+    #[test]
     fn tasks_panel_single_active_summary_is_clickable() {
         use crossterm::event::{MouseButton, MouseEventKind::Down};
         let mut term = Terminal::new(TestBackend::new(40, 12)).unwrap();
