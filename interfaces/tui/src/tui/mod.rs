@@ -492,50 +492,78 @@ fn finish_history_read(
     plan_read: &mut Option<PlanRead>,
     session_options_refresh_due: bool,
 ) {
-    if plan_read
-        .as_ref()
-        .is_some_and(|(tag, _)| tag == &completed.tag)
-    {
-        if let Some((_, ticket)) = plan_read.take() {
-            let history = completed.result.as_ref().ok().and_then(|value| {
-                if completed.tag.method == "session.snapshot" {
-                    value.get("history")
-                } else {
-                    Some(value)
-                }
-            });
-            state.finish_plan_request(ticket, history);
-        }
+    use aleph_protocol::jsonrpc::{AUTH_REQUIRED, PERMISSION_DENIED, RESOURCE_NOT_FOUND};
+
+    // The loop has checked the connection and session scope. Each read also
+    // has a local generation that can change without switching connections.
+    let ticket = plan_read
+        .take_if(|(tag, _)| tag == &completed.tag)
+        .map(|(_, ticket)| ticket)
+        .filter(|&ticket| Some(ticket) == state.plan_request());
+    let snapshot = completed.tag.method == "session.snapshot";
+    let current = if snapshot {
+        completed.tag.identity == state.transcript_generation.to_string()
+    } else if completed.tag.identity.starts_with("session-options:") {
+        !session_options_refresh_due
+            && completed.tag.identity
+                == format!("session-options:{}", state.session_options_revision)
+    } else {
+        ticket.is_some()
+    };
+    if !current || !state.is_connected {
+        return;
     }
-    match completed.tag.method {
-        "chat.history" if completed.tag.identity.starts_with("session-options:") => {
-            if !session_options_refresh_due
-                && completed.tag.identity
-                    == format!("session-options:{}", state.session_options_revision)
-            {
-                if let Some(snapshot) = completed
-                    .result
-                    .ok()
-                    .and_then(commands::session_options_from_history)
-                {
-                    state.apply_session_options_snapshot(snapshot);
-                }
-            }
+
+    let denied = match &completed.result {
+        // The first run can adopt a key before its session row exists.
+        Err(CliError::Rpc {
+            code: RESOURCE_NOT_FOUND,
+            ..
+        }) => !state.session_is_draft || state.plan.snapshot().is_some(),
+        Err(CliError::Rpc {
+            code: PERMISSION_DENIED | AUTH_REQUIRED,
+            ..
+        }) => true,
+        _ => false,
+    };
+    if denied {
+        state.plan_deleted();
+        if snapshot {
+            state.transcript_needs_resync = false;
+            state.add_system_message("This conversation is no longer available.".into());
         }
-        "session.snapshot" => {
-            match completed
-                .result
-                .and_then(|v| serde_json::from_value(v).map_err(CliError::from))
-            {
-                Ok(snapshot) => {
-                    commands::apply_acquired_session(state, snapshot, AttachMode::Replace);
-                }
-                Err(_) => state.add_system_message(
-                    "Conversation recovery failed; keeping the current view and retrying.".into(),
-                ),
+        return;
+    }
+    if let Some(ticket) = ticket {
+        let history = completed.result.as_ref().ok().and_then(|value| {
+            if snapshot {
+                value.get("history")
+            } else {
+                Some(value)
             }
+        });
+        state.finish_plan_request(ticket, history);
+    }
+    if snapshot {
+        match completed
+            .result
+            .and_then(|v| serde_json::from_value(v).map_err(CliError::from))
+        {
+            Ok(snapshot) => {
+                commands::apply_acquired_session(state, snapshot, AttachMode::Replace);
+            }
+            Err(_) => state.add_system_message(
+                "Conversation recovery failed; keeping the current view and retrying.".into(),
+            ),
         }
-        _ => {}
+    } else if ticket.is_none() {
+        if let Some(snapshot) = completed
+            .result
+            .ok()
+            .and_then(commands::session_options_from_history)
+        {
+            state.apply_session_options_snapshot(snapshot);
+        }
     }
 }
 
@@ -1004,7 +1032,6 @@ async fn main_loop<'c>(
                         session_options_revision,
                     )
                     .await
-                    .map_err(CliError::Config)
                     .and_then(|s| serde_json::to_value(s).map_err(CliError::from))
                 }),
             ) && plan_read.is_none()
@@ -1795,6 +1822,17 @@ mod history_tests {
         assert!(state.plan.snapshot().is_some());
         finish_history_read(
             &mut state,
+            RpcResult {
+                tag: options.clone(),
+                result: Err(CliError::Timeout("late".into())),
+            },
+            &mut None,
+            false,
+        );
+        assert!(state.plan.snapshot().is_some());
+        assert_eq!(Some(ticket), state.plan_request());
+        finish_history_read(
+            &mut state,
             denied(options, RESOURCE_NOT_FOUND),
             &mut None,
             false,
@@ -1809,21 +1847,30 @@ mod history_tests {
     fn current_plan_and_reconnect_denials_clear_but_timeouts_retain() {
         for method in ["chat.history", "session.snapshot"] {
             let mut state = loaded();
-            let id = state.transcript_generation.to_string();
-            let request = tag(&state, method, id);
-            let mut pending = Some((request.clone(), state.plan_request().unwrap()));
+            let request = |state: &AppState| {
+                let ticket = state.plan_request().unwrap();
+                let id = if method == "session.snapshot" {
+                    state.transcript_generation.to_string()
+                } else {
+                    format!("plan:{}:{}", ticket.0, ticket.1)
+                };
+                (tag(state, method, id), ticket)
+            };
+            let (first, ticket) = request(&state);
+            let mut pending = Some((first.clone(), ticket));
             let timeout = RpcResult {
-                tag: request.clone(),
+                tag: first,
                 result: Err(CliError::Timeout("late".into())),
             };
             finish_history_read(&mut state, timeout, &mut pending, false);
             assert!(state.plan.snapshot().is_some());
             assert!(state.plan.needs_retry());
             state.plan_lost();
-            pending = Some((request.clone(), state.plan_request().unwrap()));
+            let (retry, ticket) = request(&state);
+            pending = Some((retry.clone(), ticket));
             finish_history_read(
                 &mut state,
-                denied(request, PERMISSION_DENIED),
+                denied(retry, PERMISSION_DENIED),
                 &mut pending,
                 false,
             );

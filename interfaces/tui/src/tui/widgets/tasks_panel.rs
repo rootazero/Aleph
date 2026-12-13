@@ -80,6 +80,14 @@ pub fn render_tasks_panel(frame: &mut Frame, view: &PlanView, panel: &mut TasksP
     let title = Style::default()
         .fg(colors.primary)
         .add_modifier(Modifier::BOLD);
+    let width = usize::from(area.width);
+    if plan.items.is_empty() {
+        if let Some(objective) = &plan.objective {
+            let line = Line::from(Span::styled(objective.clone(), title));
+            frame.render_widget(Paragraph::new(fit_line(line, width)), area);
+        }
+        return;
+    }
     let task = |source: usize| {
         let item = &plan.items[source];
         let (glyph, style) = match item.status {
@@ -110,7 +118,6 @@ pub fn render_tasks_panel(frame: &mut Frame, view: &PlanView, panel: &mut TasksP
         let more = rows.total() - indices.len();
         (more > 0).then(|| Span::styled(format!("{more} more"), title))
     };
-    let width = usize::from(area.width);
     if let Some(button) = button {
         header = fit_line(header, width.saturating_sub(2 + button.width()));
         header.push_span("  ");

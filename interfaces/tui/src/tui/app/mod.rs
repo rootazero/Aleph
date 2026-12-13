@@ -1723,6 +1723,11 @@ impl AppState {
         self.apply_plan(PlanInput::Lost);
     }
 
+    pub(super) fn plan_deleted(&mut self) {
+        self.apply_plan(PlanInput::Deleted);
+        self.tasks_panel = TasksPanel::default();
+    }
+
     pub(super) fn plan_request(&self) -> Option<(u64, u64)> {
         self.plan
             .pending_request()
