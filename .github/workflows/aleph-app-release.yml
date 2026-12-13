@@ -352,6 +352,7 @@ jobs:
         run: |
           git --version
           python -m unittest discover -s qa/sandbox -p test_interaction_fixture.py
+          python -m unittest discover -s qa/sandbox -p test_native_build.py
 
       - name: Exercise the packaged Sandbox provider
         shell: bash
