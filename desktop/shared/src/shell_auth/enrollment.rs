@@ -17,7 +17,7 @@ pub fn serve_local_enrollment(
     _retired: tokio_util::sync::CancellationToken,
     _intent: NativeEnrollmentIntent,
     _credential: &str,
-) -> Result<(), super::identity::IdentityError> {
+) -> Result<std::num::NonZeroU64, super::identity::IdentityError> {
     Err(super::identity::IdentityError::PlatformUnavailable)
 }
 

@@ -12,7 +12,7 @@ use tokio_util::sync::CancellationToken;
 const IO_INTERVAL: Duration = Duration::from_millis(50);
 const MAX_JSON: usize = 8192;
 pub const MAX_CREDENTIAL: usize = 256;
-const COMMITTED: [u8; 1] = [1];
+const COMMITTED: u8 = 1;
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -154,8 +154,10 @@ impl EnrollmentChannel {
         })
     }
 
-    pub fn acknowledge_commit(&mut self) -> Result<(), IdentityError> {
-        self.wire.send(&COMMITTED, &|| false)
+    pub fn acknowledge_commit(&mut self, generation: NonZeroU64) -> Result<(), IdentityError> {
+        let mut receipt = [COMMITTED; 9];
+        receipt[1..].copy_from_slice(&generation.get().to_be_bytes());
+        self.wire.send(&receipt, &|| false)
     }
 }
 
@@ -169,7 +171,7 @@ pub fn serve_local_enrollment(
     retired: CancellationToken,
     intent: NativeEnrollmentIntent,
     credential: &str,
-) -> Result<(), IdentityError> {
+) -> Result<NonZeroU64, IdentityError> {
     let channel = EnrollmentChannel::open(
         stream,
         release,
@@ -199,11 +201,7 @@ pub fn serve_local_enrollment(
     let proof = key.sign_enrollment(&challenge)?;
     channel.wire.send(&proof.signature, &current)?;
 
-    let mut receipt = [0; 1];
-    if channel.wire.receive(&mut receipt, &current)? != 1 || receipt != COMMITTED {
-        return Err(IdentityError::InvalidProof);
-    }
-    Ok(())
+    channel.wire.receipt(challenge.operation)
 }
 
 struct Wire {
@@ -213,6 +211,21 @@ struct Wire {
 }
 
 impl Wire {
+    // This is the database binding generation, distinct from the provider's offer.
+    fn receipt(&self, operation: super::BindingAction) -> Result<NonZeroU64, IdentityError> {
+        let mut frame = [0; 9];
+        if self.receive(&mut frame, &|| false)? != frame.len() || frame[0] != COMMITTED {
+            return Err(IdentityError::InvalidProof);
+        }
+        let generation = NonZeroU64::new(u64::from_be_bytes(frame[1..].try_into().unwrap()))
+            .ok_or(IdentityError::InvalidProof)?;
+        if matches!(operation, super::BindingAction::Revoke { binding_generation } if binding_generation != generation)
+        {
+            return Err(IdentityError::InvalidProof);
+        }
+        Ok(generation)
+    }
+
     fn check(&self, retired: &impl Fn() -> bool) -> Result<Duration, IdentityError> {
         if self.retired.is_cancelled() || retired() {
             return Err(IdentityError::Retired);
@@ -339,6 +352,33 @@ mod tests {
             },
             other,
         )
+    }
+
+    #[test]
+    fn enrollment_wire_receipt_returns_the_committed_binding_generation_only() {
+        use super::super::BindingAction::*;
+        let generation = NonZeroU64::new(37).unwrap();
+        let revoke = Revoke {
+            binding_generation: generation,
+        };
+        for (operation, value, expected) in [
+            (Enroll, 37u64, Some(generation)),
+            (Inspect, 37, Some(generation)),
+            (revoke, 37, Some(generation)),
+            (revoke, 38, None),
+            (Inspect, 0, None),
+        ] {
+            let (wire, mut other) = pair(Instant::now() + Duration::from_secs(2));
+            other.write_all(&[0, 9, 1]).unwrap();
+            other.write_all(&value.to_be_bytes()).unwrap();
+            assert_eq!(wire.receipt(operation).ok(), expected);
+        }
+        for frame in [&[0, 1, 1][..], &[0, 9, 0, 0, 0, 0, 0, 0, 0, 0, 37], &[]] {
+            let (wire, mut other) = pair(Instant::now() + Duration::from_secs(2));
+            other.write_all(frame).unwrap();
+            drop(other);
+            assert!(wire.receipt(Inspect).is_err());
+        }
     }
 
     #[test]
