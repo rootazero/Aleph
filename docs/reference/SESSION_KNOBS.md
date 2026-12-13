@@ -41,7 +41,7 @@ The viewer binding is not a session knob: it derives from the grant and resource
 
 - **优先级：快照 > 会话 > 全局**，对 model / think / mode / memory 四根成立——它们经既有的 request rung 载荷回放。日志是唯一真源（`identity_meta.custom` 里没有逐键时间戳），所以「快照胜」是唯一能从日志派生出来的规则。
 - **`exec_tier` 只收紧，从不放宽。** 它**不走** request rung（那一根会赢过会话与全局，于是一个 `full` 快照能把操作员事后调紧的对话重新拉开），而是走 `RESUME_TIER_CEILING_KEY` 这个**天花板**键：三根 rung 照常解析完之后，`ExecTier::most_restrictive` 再压一次。两个方向不对称是有意的——恢复得太紧只是多一次审批，恢复得太松是在无人值守下跑一个已经被收回的档位（判据 #14）。
-- **恢复不 stamp。** 四个 `turn_*.rs` 共用 `execution_engine::knob_to_stamp`，`RunRequest::is_resume()` 为真时一律不写回会话行——否则一次恢复会撤销用户在崩溃**之后**为驯服这个 run 所做的改动（④-D8）。
+- **恢复不 stamp。** 模式、记忆、推理深度和执行权限经 [session_preference](../../src/gateway/execution_engine/engine.rs) 单独读取，复用 `knob_to_stamp` 判断是否写回。各自的解析器决定优先级。`RunRequest::is_resume()` 为真时一律不写回会话行——否则一次恢复会撤销用户在崩溃**之后**为驯服这个 run 所做的改动（④-D8）。 / Mode, memory, thinking and permission preferences share storage and write suppression. Each resolver retains its own precedence. Restoring a run never writes these values back over later session edits.
 - **model 先校验再回放。** `validate_snapshot_model` 复用 `model_catalog::lifecycle_for` 与 `pinnable_providers()`：退役且有继任 → 换继任；无继任、或 provider 已不在本机配置里 → 落回 agent 默认链。任一降级都写进 `ResumeReport.degraded`，并**对模型说一句**（有悬空调用时附在第一条边界修复的 `ToolError` 上，没有时单独追加一条 `SystemMessage`）。`project_root` 消失走同一条路（裁定 A9）。
 - **载体是 `RunRequest.model_override`**，它从不写回会话行——所以崩溃之后用户新调的 `select_model` 仍然从**下一条消息**起生效，正是 `select_model` 打印给模型的那句承诺。
 - **没有快照的 marker 计入 `ResumeReport.unsnapshotted`**（envelope 出现之前写下的 marker，以及 `RunStarted` 追加失败的那种 run）。它们照旧按今天的会话/全局值恢复——数出来，而不是假装不存在。
