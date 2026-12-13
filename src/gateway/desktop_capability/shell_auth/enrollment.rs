@@ -50,13 +50,17 @@ pub(super) struct PendingEnrollment {
 impl PendingEnrollment {
     pub(super) fn issue(
         store: &SecurityStore,
-        key: BindingKey,
+        mut key: BindingKey,
         peer: VerifiedPeer,
         now: Instant,
     ) -> Result<Self, BindingError> {
         if key.installation != peer.installation() || peer.retired.is_cancelled() {
             return Err(BindingError::Unauthorized);
         }
+        if let Purpose::Login { account, .. } = &mut key.purpose {
+            account.make_ascii_lowercase();
+        }
+        let epoch = store.begin_enrollment(&key, &peer.operator)?;
         let purpose = match key.purpose {
             Purpose::Install => EnrollmentPurpose::Install,
             Purpose::Unlock(purpose) => EnrollmentPurpose::Unlock { purpose },
@@ -69,7 +73,7 @@ impl PendingEnrollment {
                 scopes.dedup();
                 EnrollmentPurpose::Login {
                     host,
-                    account: account.to_ascii_lowercase(),
+                    account,
                     scopes,
                 }
             }
@@ -92,7 +96,7 @@ impl PendingEnrollment {
             peer,
             challenge,
             issued: now,
-            epoch: store.enrollment_epoch()?,
+            epoch,
         })
     }
 
@@ -159,7 +163,13 @@ mod tests {
     };
 
     fn fixture(now: Instant) -> (PendingEnrollment, HostProof) {
-        fixture_for(&SecurityStore::in_memory().unwrap(), now)
+        let store = SecurityStore::in_memory().unwrap();
+        use crate::gateway::security::store::UserRole;
+        store
+            .create_user("alice", "Alice", UserRole::Admin)
+            .unwrap();
+        store.create_user("bob", "Bob", UserRole::Member).unwrap();
+        fixture_for(&store, now)
     }
 
     fn fixture_for(store: &SecurityStore, now: Instant) -> (PendingEnrollment, HostProof) {
@@ -191,6 +201,47 @@ mod tests {
                 signature: signature.as_ref().to_owned(),
             },
         )
+    }
+
+    #[test]
+    fn shell_operator_does_not_prompt_for_ineligible_or_occupied_scope() {
+        use crate::gateway::security::store::UserRole;
+        let now = Instant::now();
+        let store = SecurityStore::in_memory().unwrap();
+        let issue = |peer: VerifiedPeer| {
+            let key = BindingKey {
+                installation: peer.installation(),
+                requester: "bob".into(),
+                purpose: Purpose::Install,
+            };
+            PendingEnrollment::issue(&store, key, peer, now)
+        };
+        assert!(matches!(
+            issue(fixture(now).0.peer),
+            Err(BindingError::Unauthorized)
+        ));
+        store
+            .create_user("alice", "Alice", UserRole::Admin)
+            .unwrap();
+        assert!(matches!(
+            issue(fixture(now).0.peer),
+            Err(BindingError::Unauthorized)
+        ));
+        store.create_user("bob", "Bob", UserRole::Member).unwrap();
+        let (pending, proof) = fixture_for(&store, now);
+        let mut peer = fixture(now).0.peer;
+        peer.public_key = pending.peer.public_key;
+        let binding = store
+            .enroll_operator(pending.consume(proof, now).unwrap())
+            .unwrap();
+        assert!(matches!(issue(peer), Err(BindingError::Occupied)));
+        let mut member = fixture(now).0.peer;
+        member.operator = "bob".into();
+        assert!(matches!(issue(member), Err(BindingError::Unauthorized)));
+        store
+            .revoke_operator(&binding.key, binding.generation, "alice")
+            .unwrap();
+        assert!(issue(fixture(now).0.peer).is_ok());
     }
 
     #[test]
