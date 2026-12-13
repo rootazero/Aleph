@@ -4693,7 +4693,11 @@ fn every_production_dispatch_into_the_scoped_gate_is_scoped_by_a_call_identity()
 #[test]
 fn every_production_approval_park_is_stamped_or_named_exempt() {
     use crate::utils::source_scan::{code_text, production_text, rust_sources_under};
-    const AWAITS: [&str; 2] = [".request_approval(", ".request_approval_for_action("];
+    const AWAITS: [&str; 3] = [
+        ".request_approval(",
+        ".request_approval_for_action(",
+        ".request_approval_at(",
+    ];
     const WINDOW_LINES: usize = 20;
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     // file -> [(1-based line of the await, stamped within the window)]
