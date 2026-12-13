@@ -795,8 +795,17 @@ impl SessionManager {
     /// Delete a session entirely
     pub async fn delete_session(&self, key: &SessionKey) -> Result<bool, SessionManagerError> {
         let key_str = key.to_key_string();
+        // Persist the unbind before the stable key can be reused. Keep the
+        // session lock through deletion to prevent an intervening rebind.
+        let scratchpad =
+            crate::builtin_tools::scratchpad_registry::purge_session_scratchpad(&key_str)
+                .await
+                .map_err(|e| {
+                    SessionManagerError::DatabaseError(format!("Failed to unbind scratchpad: {e}"))
+                })?;
         let delete_key = key_str.clone();
         let deleted = self.query_blocking(move |conn| {
+            let _scratchpad = scratchpad;
             let key_str = delete_key;
 
             // Sync FTS5: remove entries before deleting messages
@@ -828,15 +837,6 @@ impl SessionManager {
             .map_err(|e| SessionManagerError::DatabaseError(e.to_string()))
         })
         .await?;
-
-        // The transcript is gone; the working memory it produced must go with
-        // it. The scratchpad plan file sits beside the resume snapshot the
-        // delete handler already purges: both are keyed by the *stable*
-        // session key, so a session re-created under that key would otherwise
-        // inherit the deleted conversation's execution list — and the
-        // goal-loop would keep vetoing stop until the new session worked
-        // through someone else's plan.
-        crate::builtin_tools::scratchpad_registry::purge_session_scratchpad(&key_str).await;
 
         debug!("Deleted session: {}", key_str);
 

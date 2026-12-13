@@ -35,7 +35,14 @@ use crate::sync_primitives::Mutex;
 
 type Bindings = HashMap<String, String>;
 
-static ACTIVE: Lazy<Mutex<Bindings>> = Lazy::new(|| Mutex::new(HashMap::new()));
+#[derive(Default)]
+struct Registry {
+    bindings: Bindings,
+    // Retain the project for a durable retry, but hide it from readers and fan-out.
+    pending_purge: std::collections::HashSet<String>,
+}
+
+static ACTIVE: Lazy<Mutex<Registry>> = Lazy::new(Default::default);
 
 static LOCKS: Lazy<crate::sync_primitives::KeyedAsyncLocks> = Lazy::new(Default::default);
 
@@ -62,7 +69,7 @@ pub(crate) async fn lock(
 ) -> Vec<tokio::sync::OwnedMutexGuard<()>> {
     let mut guards = vec![LOCKS.slot(&format!("session:{session}")).lock_owned().await];
     loop {
-        let old = active(session);
+        let old = active_lock().bindings.get(session).cloned();
         let mut paths: Vec<_> = old
             .as_deref()
             .into_iter()
@@ -74,7 +81,7 @@ pub(crate) async fn lock(
         for path in paths {
             guards.push(LOCKS.slot(&path).lock_owned().await);
         }
-        if active(session) == old {
+        if active_lock().bindings.get(session) == old.as_ref() {
             return guards;
         }
         guards.truncate(1);
@@ -82,7 +89,16 @@ pub(crate) async fn lock(
 }
 
 pub(crate) fn sharing(project: &str) -> Vec<String> {
-    let map = active_lock().clone();
+    let map = {
+        let registry = active_lock();
+        let mut map = registry.bindings.clone();
+        map.retain(|session, _| !registry.pending_purge.contains(session));
+        map
+    };
+    owners(project, map)
+}
+
+fn owners(project: &str, map: Bindings) -> Vec<String> {
     use crate::memory::scratchpad::ScratchpadManager;
     let path = ScratchpadManager::plan_dir_for(project);
     map.into_iter()
@@ -99,7 +115,7 @@ pub(crate) fn sharing(project: &str) -> Vec<String> {
 /// pre-persistence behavior); `init_persistence` sets it at boot.
 static STORE_PATH: Lazy<Mutex<Option<PathBuf>>> = Lazy::new(|| Mutex::new(None));
 
-fn active_lock() -> crate::sync_primitives::MutexGuard<'static, Bindings> {
+fn active_lock() -> crate::sync_primitives::MutexGuard<'static, Registry> {
     ACTIVE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -152,12 +168,18 @@ fn commit_binding(
 }
 
 pub(crate) fn try_bind(session: &str, project: Option<&str>) -> std::io::Result<()> {
+    let mut registry = active_lock();
+    if project.is_some() && registry.pending_purge.contains(session) {
+        return Err(std::io::Error::other("Scratchpad deletion pending retry"));
+    }
     commit_binding(
-        &mut active_lock(),
+        &mut registry.bindings,
         store_path().as_deref(),
         session,
         project,
-    )
+    )?;
+    registry.pending_purge.remove(session);
+    Ok(())
 }
 
 /// Enable persistence and reload any bindings written by a prior process.
@@ -173,7 +195,7 @@ pub fn init_persistence(path: PathBuf) {
     }
     let mut map = active_lock();
     for (k, v) in loaded {
-        map.entry(k).or_insert(v);
+        map.bindings.entry(k).or_insert(v);
     }
 }
 
@@ -188,7 +210,11 @@ pub fn active(session_key: &str) -> Option<String> {
     if session_key.is_empty() {
         return None;
     }
-    active_lock().get(session_key).cloned()
+    let registry = active_lock();
+    if registry.pending_purge.contains(session_key) {
+        return None;
+    }
+    registry.bindings.get(session_key).cloned()
 }
 
 #[cfg(test)]
@@ -196,22 +222,32 @@ pub fn clear(session: &str) {
     try_bind(session, None).unwrap();
 }
 
-pub async fn purge_session_scratchpad(session: &str) {
-    let _guards = lock(session, None).await;
-    let Some(project) = active(session) else {
-        super::scratchpad::version::forget(session);
-        return;
+/// Keep the returned session guard until the backend has removed the session.
+pub async fn purge_session_scratchpad(
+    session: &str,
+) -> std::io::Result<tokio::sync::OwnedMutexGuard<()>> {
+    let mut guards = lock(session, None).await;
+    let session_guard = guards.remove(0);
+    let project = {
+        let mut registry = active_lock();
+        let project = registry.bindings.get(session).cloned();
+        if project.is_some() {
+            registry.pending_purge.insert(session.to_owned());
+        }
+        project
     };
-    if let Err(error) = try_bind(session, None) {
-        tracing::warn!(%error, session, "failed to remove scratchpad binding");
-        return;
-    }
     super::scratchpad::version::forget(session);
-    if sharing(&project).is_empty() {
+    let Some(project) = project else {
+        return Ok(session_guard);
+    };
+    try_bind(session, None)?;
+    // A failed deletion still owns its file until the durable retry succeeds.
+    let bindings = active_lock().bindings.clone();
+    if owners(&project, bindings).is_empty() {
         let manager = crate::memory::scratchpad::ScratchpadManager::new(&project, session);
         // A cancelled caller cannot release the path while a blocking remove is in flight.
         let removal = tokio::spawn(async move {
-            let _hold = _guards;
+            let _hold = guards;
             if let Err(error) = manager.purge().await {
                 tracing::warn!(%error, "failed to purge session scratchpad");
             }
@@ -220,6 +256,7 @@ pub async fn purge_session_scratchpad(session: &str) {
             tracing::warn!(%error, session, "purge task interrupted");
         }
     }
+    Ok(session_guard)
 }
 
 pub async fn clear_superseded_epochs(base_key: &str, current_epoch: u32) {
@@ -227,6 +264,7 @@ pub async fn clear_superseded_epochs(base_key: &str, current_epoch: u32) {
         return;
     }
     let stale: Vec<_> = active_lock()
+        .bindings
         .keys()
         .filter(|key| is_superseded_epoch(key, base_key, current_epoch))
         .cloned()
@@ -363,14 +401,15 @@ mod tests {
         std::fs::rename(&path, &saved).unwrap();
         std::fs::create_dir(&path).unwrap();
 
-        purge_session_scratchpad("deleted").await;
+        assert!(purge_session_scratchpad("deleted").await.is_err());
         assert_eq!(active("deleted"), None);
         assert_eq!(active("survivor").as_deref(), Some("shared"));
         assert_eq!(sharing("shared"), ["survivor"]);
+        assert!(try_bind("deleted", Some("shared")).is_err());
 
         std::fs::remove_dir(&path).unwrap();
         std::fs::rename(saved, &path).unwrap();
-        purge_session_scratchpad("deleted").await;
+        drop(purge_session_scratchpad("deleted").await.unwrap());
         assert_eq!(
             read_store(&path),
             Bindings::from([("survivor".into(), "shared".into())])
@@ -386,7 +425,7 @@ mod tests {
         assert!(manager.exists());
         set_active("sess-purge-owner", "proj-purge");
 
-        purge_session_scratchpad("sess-purge-owner").await;
+        drop(purge_session_scratchpad("sess-purge-owner").await.unwrap());
 
         assert_eq!(active("sess-purge-owner"), None);
         assert!(
@@ -404,7 +443,7 @@ mod tests {
         set_active("sess-shared-a", "proj-shared");
         set_active("sess-shared-b", "proj-shared");
 
-        purge_session_scratchpad("sess-shared-a").await;
+        drop(purge_session_scratchpad("sess-shared-a").await.unwrap());
 
         assert_eq!(active("sess-shared-a"), None);
         assert_eq!(active("sess-shared-b"), Some("proj-shared".to_string()));
