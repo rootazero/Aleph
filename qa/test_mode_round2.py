@@ -152,6 +152,15 @@ class PairedRuns(unittest.TestCase):
         self.assertEqual(result["ci"]["p95"], [-1000, -1000])
         self.assertEqual(result["ci"]["median"], [-501, -501])
 
+    def test_single_session_sample_has_no_second_session_summary(self):
+        samples = [run(1, side, [30, 12, 10]) for side in ("control", "candidate")]
+        for sample in samples:
+            for row in sample["rows"]:
+                row.update(routing_ms=2, eligible=row["turn"] < 3)
+        result = runner.summary(samples)
+        self.assertNotIn("new_session", result)
+        self.assertEqual(result["auto"]["candidate"]["count"], 2)
+
     def test_fresh_session_first_turns_complete_the_auto_partition(self):
         samples = []
         for side in ["control", "candidate"]:

@@ -114,7 +114,10 @@ def summary(runs, search=False):
             ),
             ("later_auto", lambda r: r["turn"] != 1 and r["eligible"]),
         ]:
-            result[key] = compare(select(pred))
+            subset = select(pred)
+            if key == "new_session" and not any(subset.values()):
+                continue
+            result[key] = compare(subset)
         result["routing"] = compare(select(lambda r: r["eligible"]), "routing_ms")
     return result
 
