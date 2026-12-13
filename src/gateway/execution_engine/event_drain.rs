@@ -42,6 +42,7 @@ pub(crate) struct DrainState {
     /// `tool_summaries` already provides for tool rows. `Some(empty)` after a
     /// `clear`, so the panel hides rather than freezing on the last checklist.
     plan: Option<aleph_protocol::plan::PlanSnapshot>,
+    plan_stamp: Option<aleph_protocol::plan::PlanStamp>,
 }
 
 /// Map one `FlowStreamEvent` to the appropriate `EventEmitter` call(s).
@@ -126,7 +127,9 @@ pub(crate) async fn emit_flow_event(
             {
                 let mut s = state.lock().await;
                 s.assembler.reset_iteration();
-                if name == SCRATCHPAD_TOOL {
+                if name == SCRATCHPAD_TOOL
+                    && args.get("action").and_then(serde_json::Value::as_str) != Some("read")
+                {
                     let clears =
                         args.get("action").and_then(serde_json::Value::as_str) == Some("clear");
                     s.scratchpad_calls.insert(id.clone(), clears);
@@ -162,10 +165,25 @@ pub(crate) async fn emit_flow_event(
                 // the latch either — a rejected `clear` used to blank the strip.
                 if let Some(clears) = s.scratchpad_calls.remove(&id) {
                     if error.is_none() {
-                        if clears {
-                            s.plan = Some(aleph_protocol::plan::PlanSnapshot::default());
-                        } else if let Some(plan) = result.as_ref().and_then(extract_plan_snapshot) {
-                            s.plan = Some(plan);
+                        let receipt = result.as_ref().and_then(plan_receipt).unwrap_or_default();
+                        let plan = if clears {
+                            Some(Default::default())
+                        } else {
+                            receipt.snapshot
+                        };
+                        if let Some(plan) = plan {
+                            let stale = match (&s.plan_stamp, &receipt.plan_stamp) {
+                                (Some(_), None) => true,
+                                (Some(old), Some(new)) => {
+                                    old.instance_id != new.instance_id
+                                        || new.revision < old.revision
+                                }
+                                (None, _) => false,
+                            };
+                            if !stale {
+                                s.plan = Some(plan);
+                                s.plan_stamp = receipt.plan_stamp;
+                            }
                         }
                     }
                 }
@@ -334,6 +352,7 @@ async fn flush_text_boundary(
 pub(crate) struct HeldComplete {
     outcome: FlowOutcome,
     plan: Option<aleph_protocol::plan::PlanSnapshot>,
+    plan_stamp: Option<aleph_protocol::plan::PlanStamp>,
 }
 
 /// Everything the `Complete` arm of [`emit_flow_event`] does *except* send the
@@ -352,8 +371,12 @@ pub(crate) async fn hold_complete(
     // Drain any partial-tag tail the scrubber held back at end of run before
     // the terminal summary, so a trailing non-fence fragment isn't lost.
     flush_text_boundary(emitter, run_id, state).await?;
-    let plan = state.lock().await.plan.clone();
-    Ok(HeldComplete { outcome, plan })
+    let state = state.lock().await;
+    Ok(HeldComplete {
+        outcome,
+        plan: state.plan.clone(),
+        plan_stamp: state.plan_stamp.clone(),
+    })
 }
 
 /// Send a frame captured by [`hold_complete`].
@@ -362,16 +385,9 @@ pub(crate) async fn emit_held_complete(
     run_id: &str,
     held: &HeldComplete,
 ) -> Result<(), EventEmitError> {
-    emit_complete(emitter, run_id, &held.outcome, held.plan.clone()).await
-}
-
-async fn emit_complete(
-    emitter: &Arc<dyn EventEmitter>,
-    run_id: &str,
-    outcome: &FlowOutcome,
-    plan: Option<aleph_protocol::plan::PlanSnapshot>,
-) -> Result<(), EventEmitError> {
-    let summary = build_run_summary(outcome, plan);
+    let outcome = &held.outcome;
+    let mut summary = build_run_summary(outcome, held.plan.clone());
+    summary.plan_stamp = held.plan_stamp.clone();
     let seq = emitter.next_seq();
     emitter
         .emit(StreamEvent::RunComplete {
@@ -476,34 +492,28 @@ pub(crate) fn build_run_summary(
         tool_summaries,
         errors,
         plan,
+        plan_stamp: None,
     }
 }
 
 /// Tool whose result carries the execution list.
 const SCRATCHPAD_TOOL: &str = "scratchpad";
 
-/// Read the `snapshot` the `scratchpad` tool attaches to its output.
-///
-/// One known shape — the raw `ScratchpadOutput` JSON, which `act.rs` hands to
-/// `on_tool_call_done` inside the whole `ToolOutput` and `BroadcastCallback`
-/// then puts on `FlowStreamEvent::ToolCallDone.result` as `.value` —
-/// deliberately enumerated rather than searched for at any depth, so a future
-/// tool that happens to have a `snapshot` field cannot silently hijack the
-/// plan slot.
-fn extract_plan_snapshot(result: &serde_json::Value) -> Option<aleph_protocol::plan::PlanSnapshot> {
-    // The shared reader, because the harness hands this drain the tool's
-    // output as a JSON-encoded STRING (`Value::String`), not an object: a
-    // `result.get("snapshot")` here was `None` on every real run, the latch
-    // never moved, and `RunSummary.plan` never left the server — while the
-    // tests below fed an object and stayed green (qa/agents_viz P2,
-    // 2026-09-02). The Panel's reader already decoded the string; this one
-    // and the TUI's did not (§16).
-    aleph_protocol::plan::snapshot_from_tool_output(result)
-        .inspect_err(|e| {
-            tracing::warn!(error = %e, ?result, "scratchpad snapshot deserialization failed");
-        })
-        .ok()
-        .flatten()
+#[derive(Default, serde::Deserialize)]
+struct PlanReceipt {
+    snapshot: Option<aleph_protocol::plan::PlanSnapshot>,
+    plan_stamp: Option<aleph_protocol::plan::PlanStamp>,
+}
+
+// Decode both fields together so a terminal frame cannot combine different commits.
+fn plan_receipt(result: &serde_json::Value) -> Option<PlanReceipt> {
+    use serde::Deserialize;
+    match result {
+        serde_json::Value::String(text) => serde_json::from_str(text),
+        object => PlanReceipt::deserialize(object),
+    }
+    .inspect_err(|e| tracing::warn!(error=%e,"Invalid scratchpad receipt"))
+    .ok()
 }
 
 /// Per-tool emoji used by [`build_run_summary`] when constructing
@@ -963,6 +973,12 @@ mod tests {
         .expect("done ok");
         let plan = state.lock().await.plan.clone();
         plan
+    }
+
+    #[tokio::test]
+    async fn scratchpad_unbound_read_cannot_become_a_terminal_plan() {
+        let foreign = serde_json::json!({"snapshot":{"objective":"other project","items":[],"complete":false}});
+        assert!(drain_scratchpad("read", foreign).await.is_none());
     }
 
     #[tokio::test]

@@ -256,7 +256,13 @@ fn snapshot_from_block(block: &ContentBlock) -> Option<ScratchpadSnapshot> {
                 Some("in_progress") => PlanItemStatus::InProgress,
                 _ => PlanItemStatus::Pending,
             };
-            Some(PlanItem { text, status })
+            Some(PlanItem {
+                text,
+                status,
+                number: item
+                    .get("number")
+                    .and_then(|v| serde_json::from_value(v.clone()).ok()),
+            })
         })
         .collect::<Vec<_>>();
     if items.is_empty() {
@@ -288,11 +294,13 @@ fn parse_progress(text: &str) -> ParsedCarry {
             objective = Some(rest.trim().to_string());
         } else if let Some(rest) = line.strip_prefix("- [x] ") {
             items.push(PlanItem {
+                number: None,
                 text: rest.trim().to_string(),
                 status: PlanItemStatus::Done,
             });
         } else if let Some(rest) = line.strip_prefix("- [~] ") {
             items.push(PlanItem {
+                number: None,
                 text: rest.trim().to_string(),
                 status: PlanItemStatus::InProgress,
             });

@@ -357,7 +357,8 @@ impl ToolRegistry for BuiltinToolRegistry {
                         .clone()
                         .with_clarification(Arc::clone(cm), Arc::clone(cr)),
                     _ => self.scratchpad_tool.clone(),
-                };
+                }
+                .with_event_bus(self.gateway_event_bus.get().cloned());
                 tool.call_json(arguments).await
             }),
             "goal" => Box::pin(async move { self.goal_tool.call_json(arguments).await }),

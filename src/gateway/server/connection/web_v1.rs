@@ -1096,11 +1096,16 @@ async fn serve(
         let writer = async {
             use futures_util::SinkExt;
             while let Some(item) = replies.recv().await {
-                timeout(IO_TIMEOUT, sink.send(item.frame))
+                let Some((frame, sent)) = item
+                    .admit(&ctx, &conn_id, &peer, |wire| {
+                        wire_message(&wire, None, INTERNAL_ERROR, false)
+                    })
                     .await
-                    .ok()?
-                    .ok()?;
-                let _ = item.sent.send(());
+                else {
+                    continue;
+                };
+                timeout(IO_TIMEOUT, sink.send(frame)).await.ok()?.ok()?;
+                let _ = sent.send(());
             }
             Some(())
         };
@@ -1118,6 +1123,10 @@ async fn serve(
                             None => continue,
                             Some(V1Event::Send(frame)) => {
                                 writes.flush(wire_message(&frame, None, INTERNAL_ERROR, false)?).await?;
+                                continue;
+                            }
+                            Some(V1Event::Plan(wire)) => {
+                                writes.enqueue_plan(wire)?.await.ok()?;
                                 continue;
                             }
                             Some(V1Event::ToolPresentation(frame)) => {
