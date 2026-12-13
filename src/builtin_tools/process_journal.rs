@@ -446,7 +446,9 @@ pub struct JobRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub announced_boot: Option<u64>,
     /// An authenticated channel receipt cannot be reconstructed from a session label.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    /// Older records omitted both the source and explicit false. Keep them readable
+    /// but require a live source rather than retrying them by session label.
+    #[serde(default = "legacy_requires_live_ingress")]
     requires_live_ingress: bool,
     /// Which driver owns the row. `#[serde(default)]` = `Bash`, so every row
     /// written before the field existed keeps decoding as what it was.
@@ -473,6 +475,10 @@ pub struct JobRecord {
     /// never a verdict.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tombstone: Option<Tombstone>,
+}
+
+fn legacy_requires_live_ingress() -> bool {
+    true
 }
 
 impl JobRecord {
@@ -2011,6 +2017,17 @@ mod tests {
     // ========================================================================
     // The pid, the probe, and the two-arm tombstone
     // ========================================================================
+
+    #[test]
+    fn legacy_completion_without_ingress_provenance_stays_local() {
+        let mut row = serde_json::json!({"id":7,"owner":"o","command":"c","started_ms":1,
+            "phase":"settled", "outcome":Verdict::Completed.label(), "ended_ms":100});
+        let decode = |value| serde_json::from_value::<JobRecord>(value).unwrap();
+        assert!(!is_undelivered_completion(&decode(row.clone()), 101));
+        row["requires_live_ingress"] = false.into();
+        let saved = serde_json::to_value(decode(row)).unwrap();
+        assert!(is_undelivered_completion(&decode(saved), 101));
+    }
 
     /// Every row written before `kind` / `pid` / `tombstone` existed must keep
     /// decoding — as the Bash row it always was, with nothing probed.
