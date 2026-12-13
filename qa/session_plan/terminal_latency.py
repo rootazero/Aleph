@@ -2,6 +2,7 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -10,6 +11,14 @@ import time
 from measure import SIDES, compare, schedule
 from run import gateway, turn
 from views import plan, terminal
+
+
+def screen_input(case):
+    seed, update = plan(case), plan(case)
+    update['items'][1]['status'] = 'completed'
+    update['items'][2]['status'] = 'in_progress'
+    raw = json.dumps([seed, update], sort_keys=True).encode()
+    return seed, update, hashlib.sha256(raw).hexdigest()
 
 
 def visible(screen, number, title):
@@ -35,7 +44,7 @@ def observe(tmux, predicate, phase, case, trial, start, out):
 
 def interaction(fixture, binary, case, trial, out, pool):
     url, work, script = fixture
-    action = plan(case)
+    action, changed, _ = screen_input(case)
     key, seed = turn(url, script, [action], f'load{trial}', None)
     if not seed[0][0]['success']:
         raise ValueError('Failed to seed plan')
@@ -46,10 +55,8 @@ def interaction(fixture, binary, case, trial, out, pool):
         start = time.monotonic_ns()
         tmux('send-keys', '-l', draft)
         yield observe(tmux, lambda s: draft in s and visible(s, 2, 'Check 2'), 'input_echo', case, trial, start, out)
-        action['items'][1]['status'] = 'completed'
-        action['items'][2]['status'] = 'in_progress'
         start = time.monotonic_ns()
-        task = pool.submit(turn, url, script, [action], f'push{trial}', None, key)
+        task = pool.submit(turn, url, script, [changed], f'push{trial}', None, key)
         update = observe(tmux, lambda s: draft in s and visible(s, 3, 'Check 3'),
                          'submit_to_row', case, trial, start, out)
         actual, results = task.result()

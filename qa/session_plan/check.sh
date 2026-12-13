@@ -13,7 +13,8 @@ SESSION_PLAN_SERVER= SESSION_PLAN_RELEASE_TEST= python3 -S -B -m unittest discov
 for name in test_balanced_orders test_grid_rejects_symmetric_loss test_constant_difference test_group_reversal \
     test_spill_rejects_same_wrong_history test_profile_isolation test_provenance \
     test_stale_row_is_not_visible test_frozen_margin test_zero_baseline_uses_absolute_delta \
-    test_reject_duplicate_sessions test_control_tamper test_peak_per_child; do
+    test_reject_duplicate_sessions test_control_tamper test_peak_per_child \
+    test_peak_is_one_pair_per_process_group test_screen_input_identity; do
     grep -Eq "^$name .* \.\.\. ok$" "$log" || { echo "Missing passing measurement test $name" >&2; exit 1; }
 done
 
