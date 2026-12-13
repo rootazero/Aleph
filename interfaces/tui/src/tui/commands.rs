@@ -577,6 +577,10 @@ pub(super) async fn execute_local_command(
             }
         }
         LocalCommand::TodoHelp => state.add_system_message("Usage: /todo [expand|collapse|next|prev|retry]".into()),
+        // Only the direct submission path owns the appearance controller.
+        LocalCommand::Config(_) => state.add_system_message(
+            "Settings unchanged. Submit /config directly in the TUI.".into(),
+        ),
         LocalCommand::Theme { name } => execute_theme(state, name.as_deref()),
         LocalCommand::Browser { resource_id } => {
             execute_browser(state, client, &resource_id).await;
@@ -2479,6 +2483,17 @@ pub(super) async fn fetch_my_user_id(client: &AlephClient) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn appearance_config_is_listed_in_local_help() {
+        let state = AppState::new("s".into(), "m".into());
+        let help = build_help_text(&state);
+        assert!(help
+            .lines()
+            .any(|line| line.trim_start().starts_with("/config ")
+                && line.contains("font")
+                && line.contains("theme")));
+    }
 
     #[test]
     fn clear_resets_locally_without_a_gateway_reply() {
