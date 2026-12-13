@@ -2,8 +2,8 @@
 
 use super::identity::{LocalEndpoint, PeerRole, VerifiedLocalPeer, VerifiedRelease};
 use super::{
-    native_rendezvous, InstallPlan, InstalledInventory, NativeRelease, NativeStatus, Observation,
-    OperatorSession, WaitingNativeExecutor,
+    native_rendezvous, InstallPlan, InstallPrivileges, InstalledInventory, NativeRelease,
+    NativeStatus, Observation, OperatorSession, TargetLabel, WaitingNativeExecutor,
 };
 use std::ops::ControlFlow::{self, Break, Continue};
 use std::sync::Arc;
@@ -97,11 +97,14 @@ trait InstallPlatform {
     /// paired requester policy, enrollment and operator guard for this plan.
     /// On contention or lost authority, leave it uncalled.
     fn with_live_authority(&self, attempt: InstallAttempt<'_>, action: &mut dyn FnMut());
-    /// Read from the platform independently of installer status or output.
+    /// Read independent platform evidence using only the destination and package selectors.
     /// Return None only for confirmed absence with no unsettled prior effect.
     fn inventory(
         &self,
-        approved: &InstallPlan,
+        destination: &TargetLabel,
+        privileges: InstallPrivileges,
+        package: &TargetLabel,
+        dependencies: &[&TargetLabel],
     ) -> Result<Option<InstalledInventory>, InstallFailure>;
     /// Resolve and stage immutable artifacts without locking the destination.
     fn stage(&self, approved: &InstallPlan) -> Result<Box<dyn StagedInstall + '_>, InstallFailure>;
@@ -217,7 +220,17 @@ impl<'a> Execution<'a> {
     fn probe(&self) -> Result<Observation, InstallFailure> {
         let approved = self.attempt.approved;
         self.authorized(|| ())?;
-        let inventory = self.platform.inventory(approved);
+        let dependencies: Vec<_> = approved
+            .dependencies
+            .iter()
+            .map(|item| &item.name)
+            .collect();
+        let inventory = self.platform.inventory(
+            &approved.destination,
+            approved.privileges,
+            &approved.package.name,
+            &dependencies,
+        );
         self.authorized(|| match inventory {
             Ok(None) => Observation::Absent,
             Ok(Some(inventory)) => approved
@@ -286,14 +299,14 @@ impl WaitingInstall<'_> {
     ) -> Result<NativeStatus, InstallFailure> {
         execution.authorized(|| ())?;
         let mut locked = staged.try_lock()?;
-        let approved = execution.attempt.approved;
-        if !approved.permits(&locked.current_plan()?) {
-            return Err(InstallFailure::Denied);
-        }
         match execution.probe()? {
             Observation::Present(_) => return Ok(NativeStatus::Verified),
             Observation::Unknown => return Ok(NativeStatus::Unknown),
             Observation::Absent => {}
+        }
+        let approved = execution.attempt.approved;
+        if !approved.permits(&locked.current_plan()?) {
+            return Err(InstallFailure::Denied);
         }
         execution.authorized(|| locked.start())??;
         locked
