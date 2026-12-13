@@ -163,10 +163,7 @@ pub fn test_text(path: &std::path::Path, src: &str) -> String {
 /// scanned as an ordinary one — the pre-existing behaviour, not a new claim.
 #[must_use]
 pub fn production_text(path: &std::path::Path, src: &str) -> String {
-    if declared_as_a_test_module(path) {
-        return String::new();
-    }
-    production_prefix(src)
+    ModuleDeclarations::default().production_text(path, src)
 }
 
 /// Whether `path` is test code by DECLARATION: its parent module declares it
@@ -237,59 +234,93 @@ pub fn production_text(path: &std::path::Path, src: &str) -> String {
 /// drift from the first. Call [`production_text`]; use this predicate only to
 /// COUNT what that skipped.
 pub(crate) fn declared_as_a_test_module(path: &std::path::Path) -> bool {
-    let absolute;
-    let path = if path.is_absolute() {
-        path
-    } else {
-        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        absolute = manifest.join(path);
-        #[cfg(test)]
-        if !absolute.exists() && env!("CARGO_PKG_NAME") == "aleph-browser-provider" {
-            return declared_as_a_test_module(&manifest.join("../..").join(path));
-        }
-        &absolute
-    };
-    // A directory module is named by its DIRECTORY, and its parent is one
-    // level further up: `src/config/tests/mod.rs` is `mod tests;` declared in
-    // `src/config/mod.rs`, not `mod mod;` declared in `src/config/tests/`.
-    // Without this the lookup asks for a module called `mod` and every
-    // directory-shaped test module answers "not a test module".
-    let (stem, dir) = if path.file_name().is_some_and(|n| n == "mod.rs") {
-        let dir = path.parent();
-        match (
-            dir.and_then(std::path::Path::file_name),
-            dir.and_then(std::path::Path::parent),
-        ) {
-            (Some(name), Some(up)) => (name.to_owned(), up),
-            _ => return false,
-        }
-    } else {
-        match (path.file_stem(), path.parent()) {
-            (Some(stem), Some(dir)) => (stem.to_owned(), dir),
-            _ => return false,
-        }
-    };
-    let declaration = format!("mod {};", stem.to_string_lossy());
-    module_file_declares_under_cfg_test(dir, &declaration) || directory_is_a_test_module(dir)
+    ModuleDeclarations::default().is_test_module(path)
 }
 
-/// Whether the module file of `dir` — `dir/mod.rs` or `dir.rs`, both tried —
-/// has a `#[cfg(test)]`-attributed item whose HEAD line, visibility stripped,
-/// is `line`. The one reading of "declared under `#[cfg(test)]`" that both the
-/// direct-parent lookup and the ancestor climb share, so they cannot disagree
-/// about what a declaration looks like.
-///
-/// Head line, not any line: see [`cfg_test_item_heads`] for the production
-/// file this hid.
-fn module_file_declares_under_cfg_test(dir: &std::path::Path, line: &str) -> bool {
-    [dir.join("mod.rs"), dir.with_extension("rs")]
-        .iter()
-        .filter_map(|parent| std::fs::read_to_string(parent).ok())
-        .any(|text| {
-            cfg_test_item_heads(&text)
-                .iter()
-                .any(|head| strip_visibility(head) == line)
-        })
+/// One immutable source batch. Unreadable parents remain eligible for a later lookup.
+#[derive(Default)]
+pub(crate) struct ModuleDeclarations {
+    heads: std::collections::BTreeMap<std::path::PathBuf, Vec<String>>,
+}
+
+impl ModuleDeclarations {
+    pub(crate) fn production_text(&mut self, path: &std::path::Path, src: &str) -> String {
+        if self.is_test_module(path) {
+            return String::new();
+        }
+        production_prefix(src)
+    }
+
+    pub(crate) fn production_code_text(&mut self, path: &std::path::Path, src: &str) -> String {
+        if self.is_test_module(path) {
+            return String::new();
+        }
+        code_text(&partition_on_cfg_test(src, Removed::Blanked).0)
+    }
+
+    fn is_test_module(&mut self, path: &std::path::Path) -> bool {
+        let absolute;
+        let path = if path.is_absolute() {
+            path
+        } else {
+            let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+            absolute = manifest.join(path);
+            #[cfg(test)]
+            if !absolute.exists() && env!("CARGO_PKG_NAME") == "aleph-browser-provider" {
+                return self.is_test_module(&manifest.join("../..").join(path));
+            }
+            &absolute
+        };
+        // A directory module is named by its DIRECTORY, and its parent is one
+        // level further up: `src/config/tests/mod.rs` is `mod tests;` declared in
+        // `src/config/mod.rs`, not `mod mod;` declared in `src/config/tests/`.
+        // Without this the lookup asks for a module called `mod` and every
+        // directory-shaped test module answers "not a test module".
+        let (stem, dir) = if path.file_name().is_some_and(|n| n == "mod.rs") {
+            let dir = path.parent();
+            match (
+                dir.and_then(std::path::Path::file_name),
+                dir.and_then(std::path::Path::parent),
+            ) {
+                (Some(name), Some(up)) => (name.to_owned(), up),
+                _ => return false,
+            }
+        } else {
+            match (path.file_stem(), path.parent()) {
+                (Some(stem), Some(dir)) => (stem.to_owned(), dir),
+                _ => return false,
+            }
+        };
+        let declaration = format!("mod {};", stem.to_string_lossy());
+        self.module_file_declares_under_cfg_test(dir, &declaration)
+            || directory_is_a_test_module(self, dir)
+    }
+
+    /// Whether the module file of `dir` — `dir/mod.rs` or `dir.rs`, both tried —
+    /// has a `#[cfg(test)]`-attributed item whose HEAD line, visibility stripped,
+    /// is `line`. The one reading of "declared under `#[cfg(test)]`" that both the
+    /// direct-parent lookup and the ancestor climb share, so they cannot disagree
+    /// about what a declaration looks like.
+    ///
+    /// Head line, not any line: see [`cfg_test_item_heads`] for the production
+    /// file this hid.
+    fn module_file_declares_under_cfg_test(&mut self, dir: &std::path::Path, line: &str) -> bool {
+        use std::collections::btree_map::Entry;
+        [dir.join("mod.rs"), dir.with_extension("rs")]
+            .into_iter()
+            .any(|parent| {
+                let heads = match self.heads.entry(parent) {
+                    Entry::Occupied(entry) => entry.into_mut(),
+                    Entry::Vacant(entry) => {
+                        let Ok(text) = std::fs::read_to_string(entry.key()) else {
+                            return false;
+                        };
+                        entry.insert(cfg_test_item_heads(&text))
+                    }
+                };
+                heads.iter().any(|head| strip_visibility(head) == line)
+            })
+    }
 }
 
 /// The first line of every `#[cfg(test)]`-attributed item in `src`, trimmed
@@ -316,7 +347,7 @@ fn module_file_declares_under_cfg_test(dir: &std::path::Path, line: &str) -> boo
 /// such a line would already be mis-cut there, and the tree has none.
 ///
 /// Two more head shapes the equality compare in
-/// [`module_file_declares_under_cfg_test`] does not see, both absent from
+/// [`ModuleDeclarations::module_file_declares_under_cfg_test`] does not see, both absent from
 /// the tree (grep, 2026-09-13) and stated so the count of recognised shapes
 /// reads as "five", not "all": a head with a trailing comment (`mod tests {
 /// // …`) is returned with the comment still on it, and a `#[cfg(test)]
@@ -328,7 +359,7 @@ fn cfg_test_item_heads(src: &str) -> Vec<String> {
     let mut heads = Vec::new();
     let mut i = 0usize;
     while i < lines.len() {
-        let Some(after_attr) = after_test_cfg(lines[i]) else {
+        let Some(after_attr) = after_test_cfg(i, lines[i]) else {
             i += 1;
             continue;
         };
@@ -372,7 +403,7 @@ fn cfg_test_item_heads(src: &str) -> Vec<String> {
 /// the filesystem root — each read fails, each answer is `false` — and ends
 /// when `parent()` is `None`. Harmless, but the crate boundary is this
 /// function's caller's fact, not its own.
-fn directory_is_a_test_module(dir: &std::path::Path) -> bool {
+fn directory_is_a_test_module(batch: &mut ModuleDeclarations, dir: &std::path::Path) -> bool {
     let crate_src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut dir = dir;
     while dir != crate_src {
@@ -380,8 +411,8 @@ fn directory_is_a_test_module(dir: &std::path::Path) -> bool {
             return false;
         };
         let name = name.to_string_lossy();
-        if module_file_declares_under_cfg_test(up, &format!("mod {name};"))
-            || module_file_declares_under_cfg_test(up, &format!("mod {name} {{"))
+        if batch.module_file_declares_under_cfg_test(up, &format!("mod {name};"))
+            || batch.module_file_declares_under_cfg_test(up, &format!("mod {name} {{"))
         {
             return true;
         }
@@ -429,7 +460,12 @@ enum Removed {
 
 /// Read a one-line cfg that requires a test build. A `test` predicate in an
 /// `all` is sufficient, while one buried inside an `any` is not.
-fn after_test_cfg(line: &str) -> Option<&str> {
+fn after_test_cfg(index: usize, line: &str) -> Option<&str> {
+    let line = if index == 0 {
+        line.strip_prefix('\u{feff}').unwrap_or(line)
+    } else {
+        line
+    };
     let (predicate, rest) = line.trim_start().strip_prefix("#[cfg(")?.split_once(")]")?;
     let predicate = predicate.trim();
     if predicate == "test" {
@@ -463,7 +499,7 @@ fn partition_on_cfg_test(src: &str, removed: Removed) -> (String, String) {
     let mut test: Vec<&str> = Vec::new();
     let mut i = 0usize;
     while i < lines.len() {
-        let Some(after_attr) = after_test_cfg(lines[i]) else {
+        let Some(after_attr) = after_test_cfg(i, lines[i]) else {
             out.push(lines[i]);
             i += 1;
             continue;
@@ -942,10 +978,7 @@ pub fn production_code_lines(src: &str) -> String {
 /// (no line numbers, literals kept) is [`production_text`].
 #[must_use]
 pub fn production_code_text(path: &std::path::Path, src: &str) -> String {
-    if declared_as_a_test_module(path) {
-        return String::new();
-    }
-    code_text(&partition_on_cfg_test(src, Removed::Blanked).0)
+    ModuleDeclarations::default().production_code_text(path, src)
 }
 
 /// `src` reduced to the code a compiler would see: comment text removed,
@@ -1413,6 +1446,76 @@ mod tests {
     /// entirely tests, so a census asking it for that file's test code is
     /// handed nothing and skips the file in silence. If that ever stops being
     /// true, this test says so instead of quietly becoming a tautology.
+    #[test]
+    fn batch_declarations_follow_the_root_and_refresh_between_scans() {
+        let dir = tempfile::tempdir().unwrap();
+        let child = |root: &str, declaration: &str| {
+            let root = dir.path().join(root);
+            std::fs::create_dir(&root).unwrap();
+            std::fs::write(root.join("mod.rs"), declaration).unwrap();
+            root.join("same.rs")
+        };
+        let test = child("left", "#[cfg(test)]\npub(crate) mod same;");
+        let shipped = child("right", "mod same;");
+        let text = "fn after() {}";
+        let check = |batch: &mut ModuleDeclarations, file: &std::path::Path, expected: &str| {
+            assert_eq!(batch.production_text(file, text), expected);
+            assert_eq!(production_text(file, text), expected);
+            assert_eq!(
+                batch.production_code_text(file, text),
+                production_code_text(file, text)
+            );
+        };
+        let mut batch = ModuleDeclarations::default();
+        check(&mut batch, &test, "");
+        check(&mut batch, &shipped, text);
+        check(&mut batch, &test, "");
+        std::thread::scope(|scope| {
+            scope.spawn(|| check(&mut ModuleDeclarations::default(), &test, ""));
+            scope.spawn(|| check(&mut ModuleDeclarations::default(), &shipped, text));
+        });
+        std::fs::write(test.with_file_name("mod.rs"), "mod same;").unwrap();
+        assert_eq!(batch.production_text(&test, text), "");
+        check(&mut ModuleDeclarations::default(), &test, text);
+
+        let late = dir.path().join("late/child.rs");
+        let parent = late.with_file_name("mod.rs");
+        std::fs::create_dir(parent.parent().unwrap()).unwrap();
+        std::fs::write(&parent, [0xff]).unwrap();
+        check(&mut batch, &late, text);
+        std::fs::write(parent, "#[cfg(test)]\nmod child;").unwrap();
+        check(&mut batch, &late, "");
+    }
+
+    #[test]
+    fn a_leading_bom_cannot_hide_a_test_attribute() {
+        for newline in ["\n", "\r\n"] {
+            for prefix in ["", "\u{feff}"] {
+                let src =
+                    format!("{prefix}#[cfg(test)]{newline}mod hidden;{newline}fn kept() {{}}");
+                let code = production_code_lines(&src);
+                assert!(!code.contains("hidden"), "{src:?} => {code:?}");
+                assert_eq!(code.lines().nth(2), Some("fn kept() {}"));
+                assert_eq!(cfg_test_item_heads(&src), ["mod hidden;"]);
+            }
+        }
+    }
+
+    #[test]
+    fn batch_preserves_production_lines_after_tests() {
+        let path = std::path::Path::new("src/utils/source_scan.rs");
+        let text = "fn before() {}\r\n#[cfg(test)]\r\nfn hidden() {}\r\nfn after() { f(\"payload\"); }\r\n";
+        let mut batch = ModuleDeclarations::default();
+        let literals = batch.production_text(path, text);
+        let code = batch.production_code_text(path, text);
+        assert_eq!(literals, production_text(path, text));
+        assert_eq!(code, production_code_text(path, text));
+        assert!(literals.contains("payload"));
+        assert!(!code.contains("payload"));
+        assert!(!code.contains("hidden"));
+        assert!(code.lines().nth(3).unwrap().contains("after"));
+    }
+
     #[test]
     fn test_text_sees_a_whole_file_test_module_that_cfg_test_portion_cannot() {
         let root = repository();
@@ -2380,7 +2483,7 @@ pub fn after() {}
                 continue;
             };
             let stem = stem.to_string_lossy();
-            let direct = module_file_declares_under_cfg_test(
+            let direct = ModuleDeclarations::default().module_file_declares_under_cfg_test(
                 &repository().join(dir),
                 &format!("mod {stem};"),
             );
@@ -2586,7 +2689,11 @@ pub fn after() {}
             // The literal cut can retain compound test-only items before its
             // first #[cfg(test)] marker. Its length is not a production floor
             // for those files.
-            if old.lines().any(|line| after_test_cfg(line).is_some()) {
+            if old
+                .lines()
+                .enumerate()
+                .any(|(i, line)| after_test_cfg(i, line).is_some())
+            {
                 continue;
             }
             // "old cut was right" == nothing but whitespace follows the test

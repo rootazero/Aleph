@@ -580,16 +580,15 @@ pub(crate) mod tests {
     }
 
     fn scan_rpc_methods(sources: &[(String, String)]) -> (BTreeMap<String, String>, Vec<String>) {
-        use crate::utils::source_scan::{
-            code_keeping_literals, production_code_text, production_text,
-        };
+        use crate::utils::source_scan::{code_keeping_literals, ModuleDeclarations};
         use std::path::Path;
 
         const MCP_HANDLERS: &str = "src/bin/aleph-server/commands/start/builder/handlers/mcp.rs";
+        let mut batch = ModuleDeclarations::default();
         let production: Vec<_> = sources
             .iter()
             .map(|(rel, source)| {
-                let code = code_keeping_literals(&production_text(Path::new(rel), source));
+                let code = code_keeping_literals(&batch.production_text(Path::new(rel), source));
                 (rel.clone(), code)
             })
             .collect();
@@ -636,7 +635,7 @@ pub(crate) mod tests {
             }
             // Parse the intact Rust file. Removing a test item can leave an
             // incomplete expression, so filter the parsed calls by source line.
-            let production_code = production_code_text(Path::new(rel), source);
+            let production_code = batch.production_code_text(Path::new(rel), source);
             if !production_code.contains("register") {
                 continue;
             }

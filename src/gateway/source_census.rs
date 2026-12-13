@@ -45,6 +45,7 @@ use std::path::Path;
 
 use crate::utils::source_scan::{
     code_keeping_literals, production_text, rust_sources_under, strip_visibility,
+    ModuleDeclarations,
 };
 
 /// One `TopicEvent::new(<topic>, …)` call in the production half of a file
@@ -139,10 +140,11 @@ fn agent_lifecycle_topics() -> Vec<String> {
 /// `(repo-relative path, production code with comments removed and literal
 /// payloads KEPT)` for every `.rs` file under `root`.
 pub(crate) fn production_sources(root: &Path) -> Vec<(String, String)> {
+    let mut batch = ModuleDeclarations::default();
     rust_sources_under(root)
         .into_iter()
         .map(|(rel, text)| {
-            let code = code_keeping_literals(&production_text(Path::new(&rel), &text));
+            let code = code_keeping_literals(&batch.production_text(Path::new(&rel), &text));
             (rel, code)
         })
         .collect()
