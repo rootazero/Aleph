@@ -87,6 +87,24 @@ For managed browser coverage, use the `open` and `reap` scenarios below.
 
 Linux 固定 JSONL 路径可运行 `fixed_jsonl_real_workspace_process`。将测试二进制放在已校验的安装目录，与该安装的 `aleph-providers` 并列。在已委托的 cgroup v2 supervisor 子组中执行测试。 / Run `fixed_jsonl_real_workspace_process` on a Linux host with the fixed system executables and a delegated cgroup v2 supervisor subgroup. Build the Core test executable with `cargo test -p alephcore --lib --no-run`, place it alongside `aleph-providers` in the trusted installation, then run `<core-test-executable> fixed_jsonl_real_workspace_process --ignored`. The fixture checks EOF, stop, timeout, and shutdown through the installed provider. [Linux native fixture](../src/sandbox/fixed_jsonl_provider_tests.rs)
 
+单独验证 Provider 时，在未委托的普通 SSH 会话中运行以下两次探针。第一轮应拒绝启动，第二轮在 systemd 临时委托组中检查同一 jq 进程的逐条输出、EOF、退出和回收。需要系统 jq、bubblewrap 和可委托的 cgroup v2。保留输出目录用于核对回执。此探针不经过 Core 审批。
+
+To test the Provider directly, run both probes from an ordinary SSH session without delegation. The first expects refusal. The second checks the live jq replies before EOF, exit and cleanup inside a transient delegated scope. Use system jq, bubblewrap and cgroup v2 delegation. The output directory retains receipts. This check does not exercise Core approval.
+
+```bash
+root=$(mktemp -d "$HOME/aleph-jq.XXXXXXXX")
+mkdir "$root/tmp"
+install -m 700 "${CARGO_TARGET_DIR:-target}/debug/aleph-sandbox-provider" "$root/"
+probe="$PWD/qa/sandbox/fixed_jsonl_linux.py"
+timeout 25s python3 -B "$probe" "$root" "$root/result" ssh
+systemd-run --user --wait --pipe --collect -p Delegate=yes -p DelegateSubgroup=supervisor \
+  -p RuntimeMaxSec=35s --working-directory="$root" /usr/bin/python3 -B "$probe" "$root" "$root/result" delegated
+```
+
+验证配对审批至 jq 的完整调用时，使用同一版本的服务端、已安装的沙箱 Provider 和 Core 测试二进制。运行 `bash qa/sandbox/paired_jsonl_linux.sh STAGED_SERVER CORE_TEST_BINARY`。脚本将测试程序临时复制到服务端旁边，以便按当前可执行文件目录发现 Provider。测试结束后自动清理，未运行指定用例也会失败。
+
+For the paired approval path through jq, use the same revision of the server, installed sandbox provider and Core test binary. Run the command above in a private staging directory with systemd user delegation. The runner places a temporary test executable beside the server for provider discovery, removes it on exit and requires one named pass.
+
 逐平台结果见验收记录。 / The validation record lists results by platform.
 [验收记录 / Validation record](../docs/superpowers/runs/2026-12-02-sandbox-provider-validation.md)
 

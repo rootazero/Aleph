@@ -1959,7 +1959,7 @@ export function Chat(props: {
     }
   }
   const resyncingConversation = () => recovering() && !historyFailed();
-  const awaitingApproval = () => approvals.entries().length > 0;
+  const awaitingApproval = () => approvals.pendingCount() > 0;
   const replying = () => !recovering() && !awaitingApproval() && ((activeRun() && !canResume()) || sending());
   const showNewConversation = () => !props.projectRoom && (!desktop() || !props.desktop?.showSidebar());
   const showHistoryTools = () => historyReady() && !waitingForAdmission();

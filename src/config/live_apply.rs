@@ -80,7 +80,7 @@ pub fn install_computer_use_provider_weak(provider: Weak<ComputerUseProvider>) {
         .unwrap() = provider;
 }
 
-fn computer_use_provider() -> Option<Arc<ComputerUseProvider>> {
+pub(crate) fn computer_use_provider() -> Option<Arc<ComputerUseProvider>> {
     COMPUTER_USE_PROVIDER.get()?.read().unwrap().upgrade()
 }
 

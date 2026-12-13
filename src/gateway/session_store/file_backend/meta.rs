@@ -85,13 +85,19 @@ impl MetaLocks {
         MetaGuard::read_under(self.acquire(key).await, path).await
     }
 
-    #[cfg(target_os = "linux")]
     pub(super) async fn try_lock_existing(
         &self,
         key: &str,
         path: PathBuf,
     ) -> Result<Option<MetaGuard>, SessionStoreError> {
-        let Ok(permit) = self.slot(key).try_lock_owned() else {
+        // Wait only at preparation, before taking any other effect guard. Read
+        // fresh metadata after a concurrent turn or approval writer commits.
+        let Ok(permit) = tokio::time::timeout(
+            std::time::Duration::from_millis(250),
+            self.slot(key).lock_owned(),
+        )
+        .await
+        else {
             return Ok(None);
         };
         let guard = MetaGuard::read_under(permit, path).await?;
@@ -131,7 +137,6 @@ impl MetaGuard {
         })
     }
 
-    #[cfg(target_os = "linux")]
     pub(super) fn mutex(&self) -> &Arc<tokio::sync::Mutex<()>> {
         tokio::sync::OwnedMutexGuard::mutex(&self.permit)
     }

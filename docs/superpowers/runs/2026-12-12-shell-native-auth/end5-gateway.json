@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "status": "failed",
+  "build": {
+    "server_sha256": "37feac9ed3ccba0db0a495ff689bbec1e38792fe7c5af4933e7911a1fd3fabeb",
+    "sandbox_provider_sha256": "2d0d8c0de7f375ecc1d0d9441e768c1c2d6ddf3b6e854a1b8c0429bd53baab00",
+    "sandbox_manifest_sha256": "0fc005029db2fafeede6033ec0f1670a54dbcc7bd69b071688c242b3a349a465"
+  },
+  "measure_input": true,
+  "paired": true,
+  "phase": "git_refusals",
+  "schema": {
+    "bash_available": true,
+    "git_object_type": true,
+    "validated": true
+  },
+  "unpaired_start_refused": true,
+  "object_types": [
+    "commit",
+    "tree",
+    "blob",
+    "tag",
+    "missing"
+  ],
+  "original_read_answer_process_id": 1,
+  "native_git_pid_across_reads": 81279,
+  "write_stdin_roundtrip_ns": [
+    176095000,
+    362674875,
+    312528292,
+    198275583,
+    239780084,
+    174173000,
+    171997375,
+    172381541,
+    169621708,
+    171448375,
+    171982042,
+    169789209,
+    169663583,
+    170306791,
+    180438709,
+    170763584,
+    170787667,
+    166443500,
+    168578125,
+    178473375,
+    171506500,
+    170883416,
+    168764166,
+    171909208,
+    171468292,
+    172745666,
+    170954834,
+    171532916,
+    177123500,
+    173108125
+  ],
+  "other_session_input_refused": true,
+  "failure": "turn_result_timeout"
+}

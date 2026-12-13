@@ -20,6 +20,8 @@ use tokio_util::sync::CancellationToken;
 use super::{execution_error, NativeProviderObservation, SandboxError, TerminalObservation};
 use crate::gateway::pty::provider_install::{resolve_sandbox_provider, InstalledTerminalProvider};
 
+pub(super) mod dialogue;
+
 const HELLO_WAIT: Duration = Duration::from_secs(3);
 const CONFIG_WAIT: Duration = Duration::from_secs(5);
 const STOP_WAIT: Duration = Duration::from_secs(3);
@@ -32,12 +34,19 @@ pub(super) struct Connection {
     pub pid: u32,
     pub out: Outbound<SandboxRequest>,
     sequence: tokio::sync::Mutex<u64>,
+    writer: Option<Arc<tokio::sync::Mutex<Wire>>>,
     capacity: Arc<Semaphore>,
     jobs: Mutex<HashMap<ExecutionId, JobRoute>>,
     native: Option<Mutex<NativeProviderObservation>>,
     pub closed: CancellationToken,
-    #[cfg(target_os = "linux")]
+    cleanup_confirmed: CancellationToken,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     descriptors: aleph_sandbox_provider_ipc::workspace_fd::DescriptorSocket,
+}
+
+struct Wire {
+    stdin: tokio::process::ChildStdin,
+    launched: u64,
 }
 
 struct JobRoute {
@@ -196,12 +205,24 @@ impl Connection {
     }
 
     fn retire(&self) {
+        self.retire_with(|| ());
+    }
+
+    fn retire_with(&self, on_contention: impl FnOnce()) {
+        // Serialize retirement with Git card publication and actual pipe writes.
+        // Failed descriptor and packet sends already hold this same lock.
+        use std::sync::TryLockError;
+        let mut jobs = match self.jobs.try_lock() {
+            Ok(guard) => guard,
+            Err(TryLockError::Poisoned(error)) => error.into_inner(),
+            Err(TryLockError::WouldBlock) => {
+                on_contention();
+                self.jobs.lock().unwrap_or_else(|error| error.into_inner())
+            }
+        };
         self.closed.cancel();
         self.capacity.close();
-        self.jobs
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .clear();
+        jobs.clear();
     }
 
     pub async fn execute<A>(
@@ -454,9 +475,14 @@ pub(super) async fn serve(
         }
     };
 
-    let (out, frames) = outbound();
+    let (out, mut frames) = outbound();
+    let wire = Arc::new(tokio::sync::Mutex::new(Wire {
+        stdin: writer,
+        launched: 0,
+    }));
     let connection = Arc::new(Connection {
         generation,
+        writer: Some(wire.clone()),
         revision: match &target {
             LaunchTarget::Installed(installed) => installed.revision.clone(),
             #[cfg(test)]
@@ -470,10 +496,20 @@ pub(super) async fn serve(
         jobs: Default::default(),
         native: native.map(|native| Mutex::new(NativeProviderObservation::new(generation, native))),
         closed: CancellationToken::new(),
-        #[cfg(target_os = "linux")]
+        cleanup_confirmed: CancellationToken::new(),
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         descriptors: child.descriptors,
     });
-    let mut writer_task = tokio::spawn(frames.write_to(writer));
+    let mut writer_task = tokio::spawn(async move {
+        while let Some(frame) = frames.receive().await {
+            let mut wire = wire.lock().await;
+            write_frame(&mut wire.stdin, &frame).await?;
+            if let SandboxRequest::Execute { id, .. } = frame {
+                wire.launched = id.sequence;
+            }
+        }
+        Ok::<_, io::Error>(())
+    });
     let (stopped, mut stopped_rx) = oneshot::channel();
     let mut reader_task = tokio::spawn({
         let connection = connection.clone();
@@ -505,9 +541,13 @@ pub(super) async fn serve(
                 _ => Err("sandbox provider did not confirm scope cleanup".to_owned()),
             }
         }
+        _ = connection.closed.cancelled() => Err("sandbox provider write was incomplete".to_owned()),
         result = &mut reader_task => Err(format!("sandbox provider reader disconnected: {result:?}")),
         result = &mut writer_task => Err(format!("sandbox provider writer disconnected: {result:?}")),
     };
+    if outcome.is_ok() {
+        connection.cleanup_confirmed.cancel();
+    }
     connection.retire();
     reader_task.abort();
     writer_task.abort();
@@ -669,7 +709,7 @@ pub(super) async fn probe(
 
 struct Spawned {
     process: Child,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     descriptors: aleph_sandbox_provider_ipc::workspace_fd::DescriptorSocket,
 }
 
@@ -720,7 +760,7 @@ fn spawn(generation: u64, target: &LaunchTarget) -> io::Result<Spawned> {
     command.process_group(0);
     #[cfg(windows)]
     command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NEW_PROCESS_GROUP);
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let (descriptors, child_socket) = {
         use aleph_sandbox_provider_ipc::workspace_fd::{set_close_on_exec, DescriptorSocket};
         use std::os::fd::AsRawFd;
@@ -742,11 +782,11 @@ fn spawn(generation: u64, target: &LaunchTarget) -> io::Result<Spawned> {
         LaunchTarget::Test(_) => {}
     }
     let process = command.spawn()?;
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     drop(child_socket);
     Ok(Spawned {
         process,
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         descriptors,
     })
 }
@@ -821,6 +861,7 @@ pub(super) fn test_connection(
         generation,
         revision: "bundled".into(),
         pid: 0,
+        writer: None,
         out,
         sequence: Default::default(),
         capacity: Arc::new(Semaphore::new(MAX_IN_FLIGHT_JOBS)),
@@ -830,7 +871,8 @@ pub(super) fn test_connection(
             preflight_fixture(aleph_sandbox_provider_ipc::PreflightOutcome::Unknown),
         ))),
         closed: CancellationToken::new(),
-        #[cfg(target_os = "linux")]
+        cleanup_confirmed: CancellationToken::new(),
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         descriptors: aleph_sandbox_provider_ipc::workspace_fd::DescriptorSocket::pair()
             .unwrap()
             .0,
@@ -886,6 +928,13 @@ pub(super) async fn connected_test_job() -> (
 
 #[cfg(test)]
 impl Connection {
+    pub(super) fn publication_holds_jobs(&self) -> bool {
+        matches!(
+            self.jobs.try_lock(),
+            Err(std::sync::TryLockError::WouldBlock)
+        )
+    }
+
     pub(super) fn receive_test_event(&self, event: SandboxEvent) -> io::Result<()> {
         let result = self.route(event);
         if result.is_err() {
@@ -905,6 +954,54 @@ mod tests {
         future::{poll_fn, Future},
         task::Poll,
     };
+
+    #[test]
+    fn bash_interaction_retirement_cannot_cross_card_publication() {
+        let (connection, _frames) = test_connection(1);
+        let guard = connection.jobs.lock().unwrap();
+        let (started, ready) = std::sync::mpsc::sync_channel(0);
+        let closing = connection.clone();
+        let retirement = std::thread::spawn(move || {
+            closing.retire_with(|| started.send(()).unwrap());
+        });
+        ready.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert!(!connection.closed.is_cancelled());
+        drop(guard);
+        retirement.join().unwrap();
+        assert!(connection.closed.is_cancelled());
+    }
+
+    #[test]
+    fn bash_interaction_poisoned_jobs_retire_without_relocking() {
+        let (connection, _frames) = test_connection(1);
+        let corrupted = connection.clone();
+        let poison = std::thread::spawn(move || {
+            let _guard = corrupted.jobs.lock().unwrap();
+            panic!("simulate interrupted job routing");
+        });
+        assert!(poison.join().is_err());
+        assert!(connection.jobs.is_poisoned());
+        connection.retire_with(|| panic!("poisoned guard mistaken for contention"));
+        assert!(connection.closed.is_cancelled());
+        assert!(connection.capacity.is_closed());
+    }
+
+    #[tokio::test]
+    async fn old_git_writer_protocol_is_rejected_before_configuration() {
+        for protocol in [3, 4] {
+            let mut wire = Vec::new();
+            let hello = serde_json::json!({
+                "event": "hello", "provider": PROVIDER_ID, "protocol": protocol,
+                "generation": 7, "modes": execution_modes(),
+            });
+            write_frame(&mut wire, &hello).await.unwrap();
+            let mut sent = Vec::new();
+            assert!(handshake(&mut &wire[..], &mut sent, 7, Default::default())
+                .await
+                .is_err());
+            assert!(sent.is_empty());
+        }
+    }
 
     #[tokio::test]
     async fn configured_observation_requires_negotiated_complete_mode_set() {

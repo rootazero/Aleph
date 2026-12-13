@@ -22,6 +22,16 @@ The Core-to-provider pipe uses bounded typed frames and a handshake covering pro
 
 The provider starts cold. Set `[policies.computer_use] enabled = false` to retire it, or select a trusted installed revision with `provider_revision` (`bundled` selects the package default). A cold provider stays cold after changing selection. An active replacement probes the candidate before retiring the incumbent. The default idle timeout is five minutes after calls and live native snapshot pins release. On installed macOS packages, verify the designated requirement and TCC attribution of `ai.aleph.bridge`. A first migration or revision switch can require a new permission grant. / provider 初始为冷态，可通过 `[policies.computer_use]` 停用或选择已安装版本，`bundled` 对应包的默认版本。冷态更改版本只更新选择，运行中替换先探测候选，再回收旧代际。调用和有效快照凭据释放五分钟后进入空闲回收。macOS 安装包应验证 `ai.aleph.bridge` 的签名要求与 TCC 归属，首次迁移或切换版本可能需要重新授权。
 
+### Shell 本机授权 / Native Shell authorization
+
+`ShellAuthCapability` 由可信桌面宿主提供。Core 对照请求人的已配对身份、目标机器、操作员登录会话和当前代次。只有发起请求的账户能在 Panel 查看状态、重试查找桌面或取消。重试不会批准操作。授权期间暂停同一路径的桌面采集和输入。默认打包的 Provider 未注册此执行器，普通桌面权限无法启用安装、密钥解锁或浏览器授权。
+
+Core checks the paired requester, target machine, live operator session and provider generation. The requester can see status, retry desktop discovery or cancel. Consent remains with the local operator. The handoff holds exclusive access against ordinary Computer Use operations. The bundled provider has no registered consent executor. Desktop access alone cannot enable installation, key unlock or browser login. See [Shell policy](SECURITY.md#exec-tier-plan--ask--auto--full).
+
+[登记校验](SECURITY.md#exec-tier-plan--ask--auto--full)需要可信的发行归档、系统核验的运行进程、受保护的安装密钥及当前交互账户。桌面 IPC 配对和临时签名都不足以建立本机操作员身份。`python3 qa/sandbox/native_identity.py /Applications/Aleph.app` 只检查本地签名，不启动应用。它能排除无效安装，无法单独确认资格。
+
+The desktop must establish release provenance, running process identity, protected key possession and the active OS account. A paired IPC connection or an ad hoc signature is insufficient. The offline signature probe can rule an installation out. It cannot establish eligibility on its own.
+
 ### Process topology
 
 ```text

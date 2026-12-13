@@ -68,7 +68,7 @@ impl LocalService {
                     .block_on(async {
                         let mut bundled = child.lock().unwrap();
                         bundled.owns_listener = false;
-                        let listener_pid = match &mode {
+                        let listener_pid: Option<u32> = match &mode {
                             BundledMode::Http => {
                                 ensure_compatible_ready(&mut bundled.child).await?;
                                 None

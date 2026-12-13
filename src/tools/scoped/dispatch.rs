@@ -425,7 +425,6 @@ impl ScopedToolService {
     /// Admit the limited private shell path without feeding record bytes into
     /// the ordinary tool replay or extension-hook machinery. Unsupported
     /// extension or Capability policies make this path unavailable.
-    #[cfg(target_os = "linux")]
     pub(crate) fn capture_paired_shell(
         &self,
     ) -> Result<
@@ -433,13 +432,14 @@ impl ScopedToolService {
             Arc<crate::capability::zahir_facade::ZahirFacade>,
             BackendLease,
         ),
-        crate::sandbox::shell_input::ShellEffectDenied,
+        crate::sandbox::shell_lifecycle::ShellEffectDenied,
     > {
-        use crate::sandbox::shell_input::ShellEffectDenied;
+        use crate::sandbox::shell_lifecycle::ShellEffectDenied;
         use crate::tools::service::ToolSource;
 
         const NAME: &str = "bash";
         if self.unattended
+            || self.original_shell_permission() == crate::extension::PermissionAction::Deny
             || !self.is_allowed(NAME)
             || self.inner.is_request_local(NAME)
             || self.hook_executor.as_ref().is_some_and(|hooks| {
@@ -491,6 +491,20 @@ impl ScopedToolService {
         }
         Ok((facade.clone(), lease))
     }
+    pub(crate) fn shell_route(
+        &self,
+    ) -> Result<
+        &crate::gateway::execution_engine::shell_authority::PairedShellRoute,
+        crate::sandbox::shell_lifecycle::ShellEffectDenied,
+    > {
+        self.paired_shell
+            .as_ref()
+            .ok_or(crate::sandbox::shell_lifecycle::ShellEffectDenied::Stale)
+    }
+
+    pub(crate) fn original_shell_permission(&self) -> crate::extension::PermissionAction {
+        self.permission_for("bash")
+    }
 
     #[cfg(target_os = "linux")]
     pub(super) fn can_offer_shell_jsonl(&self) -> bool {
@@ -505,16 +519,121 @@ impl ScopedToolService {
             && self.capture_paired_shell().is_ok()
     }
 
-    pub(super) async fn dispatch_shell_jsonl(
+    pub(super) fn can_offer_git_dialogue(&self) -> bool {
+        self.paired_shell
+            .as_ref()
+            .is_some_and(|route| route.can_offer_git())
+            && self.turn_context.is_some()
+            && matches!(
+                self.config_approval_requester,
+                Some(super::ConfigApprovalRequester::Operator(_))
+            )
+            && self.capture_paired_shell().is_ok()
+            && aleph_sandbox_provider_ipc::execution_modes()
+                .contains(&aleph_sandbox_provider_ipc::ExecutionMode::GitObjectType)
+    }
+
+    pub(super) async fn dispatch_protected_shell(
         &self,
         name: &str,
         input: Value,
         cancel: CancellationToken,
     ) -> Result<ToolOutput, ToolError> {
-        let unavailable = || ToolError::PermissionDenied {
+        use crate::builtin_tools::{bash_interaction::Interaction, bash_jsonl};
+        let refuse = |reason: &str| ToolError::PermissionDenied {
             name: name.into(),
-            reason: "fixed JSONL input requires an eligible paired Bash call".into(),
+            reason: reason.into(),
         };
+        if name != "bash" || input.get("cmd").is_some() || input.get("command").is_some() {
+            return Err(refuse("Protected shell arguments cannot be executed as a command. Never request, supply, or print credentials. Use only an advertised native authorization action."));
+        }
+        use crate::builtin_tools::process_registry::process_registry as registry;
+        use crate::gateway::execution_engine::shell_dialogue::Dialogue;
+        use crate::session::tool_execution::ToolExecutionSettlement as Settlement;
+        let dialogue = self.turn_context.as_ref().and_then(|turn| {
+            registry().dialogue(input.get("process_id")?.as_u64()?, &turn.session_key)
+        });
+        let legacy = input.get("stdin_profile").and_then(Value::as_str)
+            == Some(bash_jsonl::PROFILE)
+            || input.get("record").is_some()
+            || (input["process_action"] == "close_stdin" && dialogue.is_none());
+        if !legacy {
+            let action =
+                Interaction::parse(input).map_err(|cause| ToolError::ValidationFailed {
+                    name: name.into(),
+                    cause: cause.into(),
+                })?;
+            let unavailable =
+                || refuse("This session has no eligible route for this protected Shell operation.");
+            let native = matches!(
+                action,
+                Interaction::Login { .. }
+                    | Interaction::Unlock { .. }
+                    | Interaction::Install { .. }
+            );
+            let Some(super::ConfigApprovalRequester::Operator(approval)) =
+                &self.config_approval_requester
+            else {
+                return Err(unavailable());
+            };
+            let target = CapabilityId {
+                namespace: TOOL_NAMESPACE.into(),
+                name: name.to_owned(),
+            };
+            return ExecutionJournal::invoke_typed(
+                ExecutionJournal::current(),
+                target,
+                ToolExecutionInputEvidence::Withheld,
+                None,
+                || {
+                    if !cancel.is_cancelled()
+                        && if native {
+                            self.turn_context.is_some() && self.capture_paired_shell().is_ok()
+                        } else {
+                            self.can_offer_git_dialogue()
+                        }
+                    {
+                        Ok(())
+                    } else {
+                        Err(unavailable())
+                    }
+                },
+                async {
+                    let value = match action {
+                        Interaction::Start => Dialogue::start(self, approval, &cancel).await,
+                        Interaction::Answer { .. } | Interaction::Close { .. } => {
+                            dialogue
+                                .ok_or_else(unavailable)?
+                                .interact(self, approval, &cancel, action)
+                                .await
+                        }
+                        _ => {
+                            crate::gateway::execution_engine::shell_native::execute(
+                                self, approval, &cancel, &action,
+                            )
+                            .await
+                        }
+                    }
+                    .map_err(|reason| {
+                        refuse(&format!("Protected Shell action refused ({reason:?})"))
+                    })?;
+                    Ok(ToolOutput {
+                        value,
+                        metadata: Default::default(),
+                    })
+                },
+                |error| error,
+                |result| match result {
+                    Ok(output) if output.value["status"] == "outcome_unknown" => {
+                        Settlement::OutcomeUnknown
+                    }
+                    Ok(_) => Settlement::Succeeded,
+                    Err(_) => Settlement::Failed,
+                },
+            )
+            .await;
+        }
+        let unavailable = || refuse("fixed JSONL input requires an eligible paired Bash call");
         #[cfg(not(target_os = "linux"))]
         {
             let _ = (input, cancel);
@@ -530,7 +649,7 @@ impl ScopedToolService {
             use serde_json::json;
             use std::time::Duration;
 
-            if name != "bash" || !self.can_offer_shell_jsonl() {
+            if !self.can_offer_shell_jsonl() {
                 return Err(unavailable());
             }
             let operation =
@@ -2859,7 +2978,7 @@ impl ScopedToolService {
             return Err(ToolError::Refused {
                 name: name.to_string(),
                 by: RefusedBy::Hook,
-                reason: "hook rewrite produced a fixed JSONL operation".into(),
+                reason: "hook rewrite produced a protected Shell request".into(),
             });
         }
         let same_authorized_bytes = already_authorized && effective_input == input;

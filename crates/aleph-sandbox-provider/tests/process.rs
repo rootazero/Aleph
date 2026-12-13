@@ -20,8 +20,8 @@ struct Provider {
     child: Child,
     input: ChildStdin,
     output: ChildStdout,
-    #[cfg(target_os = "linux")]
-    _descriptors: aleph_sandbox_provider_ipc::workspace_fd::DescriptorSocket,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    descriptors: Option<aleph_sandbox_provider_ipc::workspace_fd::DescriptorSocket>,
 }
 
 impl Provider {
@@ -42,7 +42,7 @@ impl Provider {
             .stdout(Stdio::piped())
             .stderr(stderr)
             .kill_on_drop(true);
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         let (descriptors, inherited) = {
             use aleph_sandbox_provider_ipc::workspace_fd::{set_close_on_exec, DescriptorSocket};
             use std::os::fd::{AsRawFd, BorrowedFd};
@@ -56,7 +56,7 @@ impl Provider {
             (parent, inherited)
         };
         let mut child = command.spawn().unwrap();
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         drop(inherited);
         let output = child.stdout.take().unwrap();
         let input = child.stdin.take().unwrap();
@@ -64,8 +64,8 @@ impl Provider {
             child,
             input,
             output,
-            #[cfg(target_os = "linux")]
-            _descriptors: descriptors,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            descriptors: Some(descriptors),
         }
     }
 
@@ -158,7 +158,7 @@ fn plan(mode: ExecutionMode, root: &Path) -> ExecutionPlan {
 }
 
 #[tokio::test]
-async fn v2_wire_shape_without_native_observations() {
+async fn v5_wire_shape_without_native_observations() {
     let mut provider = Provider::spawn(Stdio::inherit(), None);
     let hello = provider.event_json().await;
     assert_eq!(
@@ -166,7 +166,7 @@ async fn v2_wire_shape_without_native_observations() {
         serde_json::json!({
             "event": "hello",
             "provider": "aleph-sandbox-provider",
-            "protocol": 2,
+            "protocol": 5,
             "generation": GENERATION,
             "modes": aleph_sandbox_provider_ipc::execution_modes(),
         })
@@ -540,6 +540,346 @@ async fn refused_execution_has_no_pid_and_stale_controls_do_not_stop_the_provide
         event => panic!("refused execution reported a process event: {event:?}"),
     }
     provider.stop().await;
+}
+
+#[tokio::test]
+async fn git_object_type_rejects_the_generic_execution_envelope() {
+    let root = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start().await;
+    let id = ExecutionId {
+        generation: GENERATION,
+        sequence: 1,
+    };
+    let mut execution = plan(ExecutionMode::GitObjectType, root.path());
+    execution.program = "/usr/bin/true".into();
+    execution.live_output = false;
+    provider
+        .send(SandboxRequest::Execute {
+            id,
+            plan: Box::new(execution),
+        })
+        .await;
+    let completion = loop {
+        match provider.event().await {
+            SandboxEvent::OutputEof { id: received, .. } if received == id => {}
+            SandboxEvent::Finished {
+                id: received,
+                completion,
+            } if received == id => break completion,
+            event => panic!("generic Git envelope produced an unexpected event: {event:?}"),
+        }
+    };
+    assert!(!completion.spawned && !completion.reaped);
+    #[cfg(windows)]
+    assert!(matches!(
+        completion.error,
+        Some(ExecutionFailure::UnsupportedPolicy { ref feature, .. }) if feature == "GitObjectType"
+    ));
+    #[cfg(not(windows))]
+    assert!(matches!(
+        completion.error,
+        Some(ExecutionFailure::CapabilityDenied { .. })
+    ));
+    provider.stop().await;
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn native_git_for_test() -> Option<std::path::PathBuf> {
+    #[cfg(target_os = "macos")]
+    let git = aleph_sandbox_provider_ipc::git_workspace::trusted_macos_git().ok();
+    #[cfg(target_os = "linux")]
+    let git = {
+        use aleph_sandbox_provider_ipc::linux_preflight::{
+            check_immutable_system_executable, BWRAP,
+        };
+        let git = "/usr/bin/git";
+        if check_immutable_system_executable(BWRAP).is_err()
+            || check_immutable_system_executable(git).is_err()
+        {
+            eprintln!("native Git tests require system Git and bwrap");
+            return None;
+        }
+        Some(git.into())
+    };
+    if git.is_none() {
+        eprintln!("native Git tests require system Git");
+    }
+    git
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn git_object_type_refuses_replaced_repository_before_spawn() {
+    use aleph_sandbox_provider_ipc::{
+        git_workspace::{open_git_directory, WorkspaceIdentity},
+        workspace_fd::{git_pipe, RecordKind},
+    };
+
+    if native_git_for_test().is_none() {
+        return;
+    }
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().canonicalize().unwrap();
+    let git_dir = root.join(".git");
+    std::fs::create_dir(&git_dir).unwrap();
+    let (identity, workspace) = WorkspaceIdentity::open(&root).unwrap();
+    let approved = open_git_directory(&workspace).unwrap();
+    let repository = WorkspaceIdentity::from_file(&approved).unwrap();
+    std::fs::rename(&git_dir, root.join("approved-repository")).unwrap();
+    std::fs::create_dir(&git_dir).unwrap();
+    identity.verify(&workspace, &root).unwrap();
+
+    let id = ExecutionId {
+        generation: GENERATION,
+        sequence: 1,
+    };
+    let mut provider = Provider::start().await;
+    let descriptors = provider.descriptors.as_ref().unwrap();
+    #[cfg(target_os = "linux")]
+    descriptors
+        .send(RecordKind::Workspace, id, &workspace)
+        .unwrap();
+    let (reader, _writer) = git_pipe().unwrap();
+    descriptors
+        .send(RecordKind::GitReader, id, &reader)
+        .unwrap();
+    drop(reader);
+    provider
+        .send(SandboxRequest::ExecuteGitObjectType {
+            id,
+            root,
+            identity,
+            repository,
+            object_id_hex_len: 40,
+            timeout: LIMIT,
+            expires_at: std::time::SystemTime::now() + LIMIT,
+            max_output_bytes: 256,
+        })
+        .await;
+    let completion = loop {
+        match provider.event().await {
+            SandboxEvent::OutputEof { id: job, .. } if job == id => {}
+            SandboxEvent::Finished {
+                id: job,
+                completion,
+            } if job == id => break completion,
+            event => panic!("replaced Git repository produced an unexpected event: {event:?}"),
+        }
+    };
+    assert!(!completion.spawned && !completion.reaped);
+    assert!(
+        matches!(
+            completion.error,
+            Some(ExecutionFailure::CapabilityDenied { ref reason })
+                if reason.starts_with("fixed Git directory refused:")
+        ),
+        "{completion:?}"
+    );
+    provider.stop().await;
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn git_object_type_keeps_writer_in_parent_and_drains_on_parent_eof() {
+    use aleph_sandbox_provider_ipc::{
+        git_workspace::{open_git_directory, WorkspaceIdentity},
+        workspace_fd::RecordKind,
+        StreamChunk,
+    };
+    use std::{io::Write, os::fd::AsRawFd};
+
+    let Some(git) = native_git_for_test() else {
+        return;
+    };
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().canonicalize().unwrap();
+    let invoke = |args: &[&str], stdin: &[u8]| {
+        let mut cmd = std::process::Command::new(&git);
+        let mut child = cmd
+            .current_dir(&root)
+            .env_clear()
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(stdin).unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    invoke(&["init", "--object-format=sha1"], b"");
+    let blob = invoke(&["hash-object", "-w", "--stdin"], b"fixture");
+    let tree = invoke(&["mktree"], format!("100644 blob {blob}\tx\n").as_bytes());
+    let commit = invoke(
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit-tree",
+            &tree,
+        ],
+        b"fixture\n",
+    );
+    invoke(
+        &["update-ref", &format!("refs/replace/{commit}"), &blob],
+        b"",
+    );
+    invoke(&["config", "core.repositoryformatversion", "1"], b"");
+    invoke(&["config", "extensions.partialClone", "origin"], b"");
+    invoke(&["config", "remote.origin.promisor", "true"], b"");
+    invoke(
+        &["config", "remote.origin.url", "ext::unsupported-transport"],
+        b"",
+    );
+    let (identity, _workspace) = WorkspaceIdentity::open(&root).unwrap();
+    let approved = open_git_directory(&_workspace).unwrap();
+    let repository = WorkspaceIdentity::from_file(&approved).unwrap();
+    let request = |id| SandboxRequest::ExecuteGitObjectType {
+        id,
+        root: root.clone(),
+        identity,
+        repository,
+        object_id_hex_len: 40,
+        timeout: LIMIT,
+        expires_at: std::time::SystemTime::now() + LIMIT,
+        max_output_bytes: 256,
+    };
+    let id = ExecutionId {
+        generation: GENERATION,
+        sequence: 1,
+    };
+    let mut provider = Provider::start().await;
+    #[cfg(target_os = "linux")]
+    provider
+        .descriptors
+        .as_ref()
+        .unwrap()
+        .send(RecordKind::Workspace, id, &_workspace)
+        .unwrap();
+    let (reader, mut writer) = aleph_sandbox_provider_ipc::workspace_fd::git_pipe().unwrap();
+    provider
+        .descriptors
+        .as_ref()
+        .unwrap()
+        .send(RecordKind::GitReader, id, &reader)
+        .unwrap();
+    drop(reader);
+    provider.send(request(id)).await;
+    assert!(matches!(provider.event().await, SandboxEvent::Ready { id: job, .. } if job == id));
+    let descriptors = provider.descriptors.as_ref().unwrap();
+    // SAFETY: the writer is owned by this test.
+    let fd_flags = unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_GETFD) };
+    assert!(fd_flags >= 0 && fd_flags & libc::FD_CLOEXEC != 0);
+    let mut other = tokio::process::Command::new("/bin/sleep")
+        .arg("60")
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    // SAFETY: the File owns the descriptor through fcntl.
+    let status_flags = unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_GETFL) };
+    assert!(status_flags >= 0 && status_flags & libc::O_NONBLOCK != 0);
+    assert_eq!(
+        descriptors
+            .receive(RecordKind::FixedStdin, id)
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+
+    provider
+        .send(SandboxRequest::Stdin {
+            id,
+            chunk: StreamChunk::new(format!("{tree}\n").into_bytes()).unwrap(),
+        })
+        .await;
+    provider.send(SandboxRequest::StdinEof { id }).await;
+    for (oid, expected) in [(commit, "commit\n"), (tree, "tree\n"), (blob, "blob\n")] {
+        assert_eq!(writer.write(format!("{oid}\n").as_bytes()).unwrap(), 41);
+        match provider.event().await {
+            SandboxEvent::Output {
+                id: job,
+                stream: OutputStream::Stdout,
+                chunk,
+            } if job == id => {
+                assert_eq!(chunk.into_bytes(), expected.as_bytes());
+            }
+            event => panic!("unexpected Git input response: {event:?}"),
+        }
+        provider
+            .send(SandboxRequest::OutputCredit {
+                id,
+                stream: OutputStream::Stdout,
+            })
+            .await;
+    }
+    assert_eq!(
+        writer
+            .write(format!("{}\n", "0".repeat(40)).as_bytes())
+            .unwrap(),
+        41
+    );
+    drop(writer);
+    let mut tail = false;
+    let mut eofs = Vec::new();
+    loop {
+        match provider.event().await {
+            SandboxEvent::Output {
+                id: job,
+                stream: OutputStream::Stdout,
+                chunk,
+            } if job == id && !tail => {
+                assert_eq!(chunk.into_bytes(), b"missing\n");
+                tail = true;
+            }
+            SandboxEvent::OutputEof { id: job, stream } if job == id => eofs.push(stream),
+            SandboxEvent::Finished {
+                id: job,
+                completion,
+            } if job == id => {
+                assert!(tail);
+                assert_eq!(eofs.len(), 2);
+                assert_ne!(eofs[0], eofs[1]);
+                assert!(completion.spawned && completion.reaped && !completion.stopped);
+                assert!(completion.error.is_none(), "{completion:?}");
+                assert_eq!(completion.exit_code, Some(0));
+                break;
+            }
+            event => panic!("unexpected Git EOF event: {event:?}"),
+        }
+    }
+    assert!(other.try_wait().unwrap().is_none());
+    other.kill().await.unwrap();
+    provider.stop().await;
+
+    #[cfg(target_os = "macos")]
+    {
+        let mut provider = Provider::start().await;
+        drop(provider.descriptors.take());
+        provider.send(request(id)).await;
+        loop {
+            match provider.event().await {
+                SandboxEvent::OutputEof { id: job, .. } if job == id => {}
+                SandboxEvent::Finished {
+                    id: job,
+                    completion,
+                } if job == id => {
+                    assert!(!completion.spawned && completion.error.is_some());
+                    break;
+                }
+                event => panic!("missing Git reader: {event:?}"),
+            }
+        }
+        provider.stop().await;
+    }
 }
 
 #[tokio::test]

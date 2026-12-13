@@ -235,6 +235,7 @@ pub(crate) mod tests {
         ("exec.approvals.pending", Class::Open),
         ("exec.grant.revoke", Class::Open),
         ("exec.grants.list", Class::Open),
+        ("exec.native.control", Class::Open),
         ("execution_config.get", Class::Admin),
         ("execution_config.update", Class::Admin),
         ("extensions.catalog", Class::Admin),

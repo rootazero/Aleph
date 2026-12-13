@@ -37,6 +37,17 @@ where
     writer.flush().await
 }
 
+/// Construct one bounded packet for a nonblocking, single-write submission.
+pub fn packet<T: Serialize>(value: &T) -> io::Result<Vec<u8>> {
+    let mut payload = Payload(vec![0; HEADER_BYTES]);
+    serde_json::to_writer(&mut payload, value).map_err(invalid_data)?;
+    let mut bytes = payload.0;
+    let header =
+        encode_header(bytes.len() - HEADER_BYTES, MAX_PAYLOAD_BYTES).map_err(frame_error)?;
+    bytes[..HEADER_BYTES].copy_from_slice(&header);
+    Ok(bytes)
+}
+
 #[derive(Default)]
 struct Payload(Vec<u8>);
 
