@@ -122,15 +122,21 @@ impl McpBinding {
             self.catalog
                 .resource(&item_id(&self.key().server_id, namespace, name))
         };
-        let _admission = if let Some(resource) = snapshot.resources.iter().find(|resource| {
-            resource.uri == uri || self.without_server_prefix(&resource.uri) == uri
-        }) {
-            item("mcp.resource", &resource.uri)
+        // The provider strips one prefix on dispatch. Only concrete catalog keys
+        // carry that prefix. Templates describe the URI the server receives.
+        let transport_uri = self.without_server_prefix(uri);
+        let catalog_uri = format!("{}:{transport_uri}", self.key().server_id);
+        let _admission = if snapshot
+            .resources
+            .iter()
+            .any(|resource| resource.uri == catalog_uri)
+        {
+            item("mcp.resource", &catalog_uri)
         } else {
             snapshot
                 .resource_templates
                 .iter()
-                .filter(|template| matches_template_literals(&template.uri_template, uri))
+                .filter(|template| matches_template_literals(&template.uri_template, transport_uri))
                 .find_map(|template| item("mcp.resource-template", &template.uri_template))
         }
         .ok_or(unavailable())?;
@@ -160,10 +166,15 @@ impl McpBinding {
             .ready()
             .filter(|_| self.allows(access))
             .ok_or(unavailable())?;
+        let catalog_name = format!(
+            "{}:{}",
+            self.key().server_id,
+            self.without_server_prefix(name)
+        );
         let prompt = snapshot
             .prompts
             .iter()
-            .find(|prompt| prompt.name == name || self.without_server_prefix(&prompt.name) == name)
+            .find(|prompt| prompt.name == catalog_name)
             .ok_or(unavailable())?;
         let _admission = self
             .catalog
@@ -174,7 +185,7 @@ impl McpBinding {
                 &snapshot,
                 Request::GetPrompt {
                     key: self.key().clone(),
-                    name: prompt.name.clone(),
+                    name: catalog_name,
                     arguments,
                 },
             )
@@ -222,6 +233,8 @@ fn matches_template_literals(mut template: &str, uri: &str) -> bool {
     const UNIT: &str = r"(?:[A-Za-z0-9._~-]|%[0-9A-Fa-f]{2})";
     const RESERVED: &str = r"(?:[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=-]|%[0-9A-Fa-f]{2})";
     let mut pattern = String::from(r"\A");
+    let mut fields = Vec::new();
+    let mut groups = Vec::new();
     static NAME: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(
             r"\A(?:[A-Za-z0-9_]|%[0-9a-fA-F]{2})+(?:\.(?:[A-Za-z0-9_]|%[0-9a-fA-F]{2})+)*\z",
@@ -256,26 +269,31 @@ fn matches_template_literals(mut template: &str, uri: &str) -> bool {
         } else {
             UNIT
         };
+        let base = fields.len();
         for spec in expression.split(',') {
             let explode = spec.ends_with('*');
-            let (name, value) = if let Some((name, length)) = spec.split_once(':') {
+            let (name, limit) = if let Some((name, length)) = spec.split_once(':') {
                 let Ok(n @ 1..=9999) = length.parse::<usize>() else {
                     return false;
                 };
                 if length.starts_with('0') || length.len() > 4 {
                     return false;
                 }
-                (name, format!("{unit}{{0,{n}}}"))
+                (name, Some(n))
             } else {
-                (
-                    spec.strip_suffix('*').unwrap_or(spec),
-                    format!("{unit}*(?:,{unit}*)*"),
-                )
+                (spec.strip_suffix('*').unwrap_or(spec), None)
             };
             if !NAME.is_match(name) {
                 return false;
             }
-            let part = if matches!(operator, Some('?' | '&' | ';')) {
+            let named = matches!(operator, Some('?' | '&' | ';'));
+            fields.push((name, limit, named && !explode));
+            let value = if limit.is_some() {
+                format!("{unit}*")
+            } else {
+                format!("{unit}*(?:,{unit}*)*")
+            };
+            let part = if named {
                 let key = if explode {
                     format!("{UNIT}+")
                 } else {
@@ -303,9 +321,11 @@ fn matches_template_literals(mut template: &str, uri: &str) -> bool {
             if i > 0 {
                 pattern.push('|');
             }
-            pattern.push_str(first);
+            pattern.push_str(&format!("({first})"));
+            // Each variable has one capture per possible first defined variable.
+            groups.extend(base + i..fields.len());
             for other in &choices[i + 1..] {
-                pattern.push_str(&format!("(?:{separator}{other})?"));
+                pattern.push_str(&format!("(?:{separator}({other}))?"));
                 if pattern.len() > 1 << 20 {
                     return false;
                 }
@@ -318,7 +338,41 @@ fn matches_template_literals(mut template: &str, uri: &str) -> bool {
     }
     pattern.push_str(&regex::escape(template));
     pattern.push_str(r"\z");
-    regex::Regex::new(&pattern).is_ok_and(|matcher| matcher.is_match(uri))
+    let Ok(matcher) = regex::Regex::new(&pattern) else {
+        return false;
+    };
+    let Some(found) = matcher.captures(uri) else {
+        return false;
+    };
+    let mut values = vec![None; fields.len()];
+    for (index, matched) in groups.into_iter().zip(found.iter().skip(1)) {
+        let Some(raw) = matched else { continue };
+        let value = if fields[index].2 {
+            raw.as_str().split_once('=').map_or("", |(_, value)| value)
+        } else {
+            raw.as_str()
+        };
+        let Ok(decoded) = percent_encoding::percent_decode_str(value).decode_utf8() else {
+            return false;
+        };
+        values[index] = Some(decoded);
+    }
+    // Repeated variables share a value. The longest expansion must reproduce
+    // every shorter prefix, measured in Unicode characters after decoding.
+    let mut longest = std::collections::HashMap::new();
+    for ((name, _, _), value) in fields.iter().zip(&values) {
+        let witness = longest.entry(name).or_insert(value.as_deref());
+        if value.as_deref().map(str::len) > witness.map(str::len) {
+            *witness = value.as_deref();
+        }
+    }
+    fields.iter().zip(&values).all(|((name, limit, _), value)| {
+        let expected = longest[name].map(|s| match limit {
+            Some(n) => &s[..s.char_indices().nth(*n).map_or(s.len(), |(i, _)| i)],
+            None => s,
+        });
+        value.as_deref() == expected
+    })
 }
 
 #[test]
@@ -354,6 +408,18 @@ fn template_operators_cannot_claim_other_paths() {
         ("{x", "", false),
         ("{q:0}", "", false),
         ("{!q}", "", false),
+        ("{x}/{x}", "a/b", false),
+        ("{x}/{x}", "a/a", true),
+        ("{x}/{x}", "a/", false),
+        ("{x:1}", "%C3%A9", true),
+        ("{x:1}", "%C3%A9x", false),
+        ("{x:1}", "%C3", false),
+        ("{x:1}/{x}", "%C3%A9/%C3%A9x", true),
+        ("{x:1}/{x}", "a/bc", false),
+        ("{x}{?x}", "a?x=b", false),
+        ("{x}{?x}", "a?x=a", true),
+        ("{?x,y}{&x}", "?y=b&x=a", false),
+        ("{?x,y}{&x}", "?x=a&y=b&x=a", true),
     ] {
         assert_eq!(
             matches_template_literals(&format!("docs:///{expr}"), &format!("docs:///{path}")),
