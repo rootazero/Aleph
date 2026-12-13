@@ -1,4 +1,5 @@
 use aleph_protocol::plan::{PlanItemStatus, PlanSnapshot};
+use aleph_protocol::terminate::UiLocale;
 use ratatui::{
     layout::{Position, Rect},
     style::{Modifier, Style},
@@ -54,10 +55,8 @@ pub fn tasks_panel_height(
     let Some(plan) = plan.filter(|p| visible && p.has_content()) else {
         return 0;
     };
-    let total = plan.total();
-    let count = if expanded { total } else { total.min(4) };
-    let rows = count.saturating_add(1 + usize::from(total > 4));
-    budget.min(u16::try_from(rows).unwrap_or(u16::MAX))
+    let items = if expanded { plan.total() } else { 0 };
+    budget.min(u16::try_from(items.saturating_add(1)).unwrap_or(u16::MAX))
 }
 
 pub fn render_tasks_panel(frame: &mut Frame, view: &PlanView, panel: &mut TasksPanel, area: Rect) {
@@ -70,14 +69,8 @@ pub fn render_tasks_panel(frame: &mut Frame, view: &PlanView, panel: &mut TasksP
     };
     let rows = view.rows();
     let indices = rows.visible(panel.expanded);
-    let pinned = indices
-        .first()
-        .is_some_and(|&i| plan.items[i].status == PlanItemStatus::InProgress);
-    let control = rows.total() > 4 && area.height >= 3;
-    let inline = control && area.height == 3;
-    let available = usize::from(area.height) - 1 - usize::from(control && !inline);
-    let fixed = usize::from(pinned).min(available);
-    if panel.expanded && available > fixed {
+    let available = usize::from(area.height - 1);
+    if panel.expanded && available > 0 {
         panel.max_offset = indices.len().saturating_sub(available);
     }
     panel.offset = panel.offset.min(panel.max_offset);
@@ -87,50 +80,57 @@ pub fn render_tasks_panel(frame: &mut Frame, view: &PlanView, panel: &mut TasksP
     let title = Style::default()
         .fg(colors.primary)
         .add_modifier(Modifier::BOLD);
-    let mut header = format!("  Todos ({}/{})", rows.done_count(), rows.total());
-    if let Some(objective) = &plan.objective {
-        header.push_str(" · ");
-        header.push_str(objective);
-    }
-    let line = |text, style| fit_line(Line::from(Span::styled(text, style)), area.width.into());
-    let mut lines = vec![line(header, title)];
-    let visible = indices[..fixed]
-        .iter()
-        .chain(indices[fixed..].iter().skip(panel.offset))
-        .take(available);
-    for (position, &source) in visible.enumerate() {
+    let task = |source: usize| {
         let item = &plan.items[source];
         let (glyph, style) = match item.status {
             PlanItemStatus::Completed => ("✓", muted.add_modifier(Modifier::DIM)),
             PlanItemStatus::InProgress => ("◐", title.fg(colors.tool_running)),
             PlanItemStatus::Pending => ("○", Style::default().fg(colors.primary)),
         };
-        let guide = if position + 1 == available {
-            "└"
-        } else {
-            "├"
-        };
-        lines.push(line(
-            format!("  {guide} {glyph} #{} {}", rows.number(source), item.text),
+        Span::styled(
+            format!("{glyph} #{} {}", rows.number(source), item.text),
             style,
-        ));
-    }
-    if control {
-        use aleph_protocol::terminate::UiLocale;
-        let caption = match (UiLocale::from_env(), panel.expanded) {
-            (UiLocale::Zh, true) => "  收起".to_owned(),
-            (UiLocale::En, true) => "  collapse".to_owned(),
-            (UiLocale::Zh, false) => format!("  more {} 条", rows.total() - available),
-            (UiLocale::En, false) => format!("  more {}", rows.total() - available),
+        )
+    };
+    let mut header = Line::from(Span::styled(
+        format!("{}/{}", rows.done_count(), rows.total()),
+        title,
+    ));
+    let button = if panel.expanded {
+        let label = match UiLocale::from_env() {
+            UiLocale::Zh => "收起",
+            UiLocale::En => "Collapse",
         };
-        let button = line(caption, title);
-        let y = if inline { area.y } else { area.bottom() - 1 };
-        panel.control = Rect::new(area.x, y, button.width() as u16, 1);
-        if inline {
-            let mut header = std::mem::replace(&mut lines[0], button);
-            lines[0].spans.append(&mut header.spans);
-        } else {
-            lines.push(button);
+        Some(Span::styled(label, title))
+    } else {
+        if let Some(&active) = indices.first() {
+            header.push_span("  ");
+            header.push_span(task(active));
+        }
+        let more = rows.total() - indices.len();
+        (more > 0).then(|| Span::styled(format!("{more} more"), title))
+    };
+    let width = usize::from(area.width);
+    if let Some(button) = button {
+        header = fit_line(header, width.saturating_sub(2 + button.width()));
+        header.push_span("  ");
+        panel.control = Rect::new(
+            area.x + header.width() as u16,
+            area.y,
+            button.width() as u16,
+            1,
+        );
+        header.push_span(button);
+    } else {
+        header = fit_line(header, width);
+        if !indices.is_empty() {
+            panel.control = Rect::new(area.x, area.y, header.width() as u16, 1);
+        }
+    }
+    let mut lines = vec![header];
+    if panel.expanded {
+        for &source in indices.iter().skip(panel.offset).take(available) {
+            lines.push(fit_line(Line::from(task(source)), width));
         }
     }
     frame.render_widget(Paragraph::new(lines), area);
@@ -148,7 +148,7 @@ mod tests {
         assert_eq!(tasks_panel_height(Some(&plan), true, true, 9), 0);
         plan.objective = Some("ship it".into());
         assert_eq!(tasks_panel_height(Some(&plan), true, false, 9), 1);
-        for (n, height) in [(1, 2), (4, 5), (5, 6), (12, 6)] {
+        for (n, height) in [(1, 2), (4, 5), (5, 6), (12, 9)] {
             plan.items.resize(
                 n,
                 PlanItem {
@@ -157,9 +157,9 @@ mod tests {
                     status: PlanItemStatus::Completed,
                 },
             );
-            assert_eq!(tasks_panel_height(Some(&plan), true, false, 9), height);
+            assert_eq!(tasks_panel_height(Some(&plan), true, false, 9), 1);
+            assert_eq!(tasks_panel_height(Some(&plan), true, true, 9), height);
         }
-        assert_eq!(tasks_panel_height(Some(&plan), true, true, 9), 9);
         assert_eq!(tasks_panel_height(Some(&plan), false, true, 9), 0);
     }
 }
