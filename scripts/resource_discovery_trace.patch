@@ -1,106 +1,162 @@
---- a/src/capability/ownership.rs
-+++ b/src/capability/ownership.rs
-@@ -641,4 +641,5 @@
-     ) -> Result<(Vec<RegistrationToken>, bool), SourceBindingError> {
-         let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-+        let tree_pre = crate::trace::start();
-         if let Some(token) = required.filter(|token| Self::source_binding(&inner, token).is_none())
-         {
-@@ -685,4 +686,6 @@
-             inner.generation_nonce = generation;
-         }
-+        tree_pre.stop(19);
-+        let tree_commit = crate::trace::start();
-         for key in retiring {
-             inner.bindings.remove(&key);
-@@ -712,4 +715,5 @@
-             );
-         }
-+        tree_commit.stop(20);
-         Ok((tokens, withdrew))
-     }
-@@ -738,5 +742,7 @@
-         token: &RegistrationToken,
-     ) -> Option<OwnerGeneration> {
-+        let lock = crate::trace::start();
-         let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-+        lock.stop(5);
-         Self::source_binding(&inner, token).map(|binding| binding.generation)
-     }
---- a/src/capability/projection_host.rs
-+++ b/src/capability/projection_host.rs
-@@ -1055,4 +1055,5 @@
-         }
-         let mut rows = self.inner.facade.describe_owned_resources(scope, audience);
-+        let channel = crate::trace::start();
-         if rows
-             .iter()
-@@ -1087,4 +1088,5 @@
-             }
-         }
-+        channel.stop(7);
-         rows
-     }
 --- a/src/capability/provider_registry.rs
 +++ b/src/capability/provider_registry.rs
-@@ -233,7 +233,13 @@
+@@ -249,6 +249,7 @@
+         delta: OwnedDelta<'_>,
          publish: impl FnOnce(&[RegistrationToken]),
      ) -> Result<Vec<RegistrationToken>, String> {
-+        let prep = crate::trace::start();
-         let mut retiring = HashMap::with_capacity(previous.len());
-         let mut pending = HashMap::with_capacity(registrations.len());
-+        prep.stop(13);
-+        let lock = crate::trace::start();
++        let prepare = crate::trace::start();
+         let OwnedDelta {
+             retained,
+             retiring,
+@@ -292,7 +293,16 @@
+         // Late cleanup is idempotent. A mixed publication must prove ownership
+         // of every input, including entries it intends to replace or remove.
+         let cleanup = retained.is_empty() && pending.is_empty();
++        prepare.stop(13);
++        if crate::trace::watching("write_blocked") && self.state.try_write().is_err() {
++            crate::trace::point("write_blocked");
++        }
++        let wait = crate::trace::start();
          let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
-+        lock.stop(14);
++        wait.stop(14);
 +        let held = crate::trace::start();
++        crate::trace::point("write_held");
 +        let pre = crate::trace::start();
-         for token in previous {
-             if state
-@@ -275,4 +281,6 @@
+         let current = |token: &RegistrationToken| {
+             state
+                 .entries
+@@ -335,12 +345,15 @@
+         if next.is_none() && !pending.is_empty() {
              return Err("Resource revision exhausted".into());
          }
 +        pre.stop(15);
 +        let own = crate::trace::start();
          let (bindings, withdrew) = tree
              .replace_source_bindings_checked(
-@@ -290,4 +298,6 @@
+                 previous.values().copied(),
+                 SourcePrerequisites::Retained(retained, &expiries),
+                 registrations,
+                 |bindings| {
++                    let publish_timer = crate::trace::start();
+                     if changed {
+                         // At the revision ceiling only the authority withdrawal can commit.
+                         let Some(revision) = next else { return };
+@@ -367,10 +380,13 @@
+                         return;
+                     }
+                     publish(bindings);
++                    publish_timer.stop(17);
+                 },
              )
              .map_err(|error| error.to_string())?;
 +        own.stop(16);
-+        let publish_timer = crate::trace::start();
-         let Some(revision) = next else {
-             drop(state);
-@@ -328,4 +338,6 @@
-         }
-         publish(&bindings);
-+        publish_timer.stop(17);
-+        held.stop(18);
          drop(state);
-         if changed {
-@@ -382,5 +394,7 @@
++        held.stop(18);
+         if changed && (next.is_some() || withdrew) {
+             tree.notify_source_bindings_changed();
+         }
+@@ -386,8 +402,18 @@
+         id: &CapabilityId,
          read: impl FnOnce(Option<&ProviderEntry>) -> T,
      ) -> T {
++        if crate::trace::watching("entry_blocked") && self.state.try_read().is_err() {
++            crate::trace::point("entry_blocked");
++        }
 +        let lock = crate::trace::start();
          let state = self.state.read().unwrap_or_else(PoisonError::into_inner);
+-        read(state.entries.get(&ProviderKey::global(id)))
 +        lock.stop(12);
-         read(state.entries.get(&ProviderKey::global(id)))
++        let held = crate::trace::start();
++        let result = read(state.entries.get(&ProviderKey::global(id)));
++        drop(state);
++        held.stop(21);
++        crate::trace::point("entry_released");
++        result
      }
-@@ -412,7 +426,8 @@
+
+     pub(crate) fn skill_entry(
+@@ -416,14 +442,23 @@
+
      /// Observe one provider catalogue cut while checking its owned bindings.
      pub(crate) fn map_entries<T>(&self, map: impl FnMut(&ProviderEntry) -> Option<T>) -> Vec<T> {
 -        self.state
 -            .read()
 -            .unwrap_or_else(PoisonError::into_inner)
++        if crate::trace::watching("scan_blocked") && self.state.try_read().is_err() {
++            crate::trace::point("scan_blocked");
++        }
 +        let lock = crate::trace::start();
 +        let state = self.state.read().unwrap_or_else(PoisonError::into_inner);
 +        lock.stop(1);
-+        state
++        let held = crate::trace::start();
++        crate::trace::point("scan_held");
++        let result = state
              .entries
              .values()
+             .filter(|entry| entry.skill_binding.is_none())
+             .filter_map(map)
+-            .collect()
++            .collect();
++        drop(state);
++        held.stop(22);
++        result
+     }
+
+     pub(crate) fn map_skill_entries<T>(
+--- a/src/capability/ownership.rs
++++ b/src/capability/ownership.rs
+@@ -727,7 +727,11 @@
+         if let Some(before_lock) = BEFORE_SOURCE_LOCK.take() {
+             before_lock();
+         }
++        let lock = crate::trace::start();
+         let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
++        lock.stop(25);
++        let held = crate::trace::start();
++        let pre = crate::trace::start();
+         for token in required {
+             if Self::source_binding(&inner, token).is_none() {
+                 return Err(SourceBindingError::Conflict(token.capability.clone()));
+@@ -768,6 +772,8 @@
+                 .ok_or(SourceBindingError::Exhausted)?;
+             inner.generation_nonce = generation;
+         }
++        pre.stop(19);
++        let timer = crate::trace::start();
+         for key in retiring {
+             inner.bindings.remove(&key);
+         }
+@@ -795,7 +801,10 @@
+                 },
+             );
+         }
++        timer.stop(20);
+         commit(&tokens);
++        drop(inner);
++        held.stop(28);
+         Ok((tokens, withdrew))
+     }
+
+@@ -827,8 +836,14 @@
+         &self,
+         token: &RegistrationToken,
+     ) -> Option<OwnerGeneration> {
++        let lock = crate::trace::start();
+         let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+-        Self::source_binding(&inner, token).map(|binding| binding.generation)
++        lock.stop(5);
++        let held = crate::trace::start();
++        let current = Self::source_binding(&inner, token).map(|binding| binding.generation);
++        drop(inner);
++        held.stop(27);
++        current
+     }
+
+     /// Commit admission against the exact registration under the tree lock.
 --- a/src/capability/zahir_facade.rs
 +++ b/src/capability/zahir_facade.rs
-@@ -2009,16 +2009,32 @@
+@@ -2078,18 +2078,34 @@
+         if self.adapter.registry.is_closed() {
              return Vec::new();
          }
 +        let scan = crate::trace::start();
@@ -108,16 +164,16 @@
 -            let binding = entry.resource_binding.as_ref()?;
 -            if binding.contract.audience != audience || !self.owned_resource_visible(entry, scope) {
 +            let filter = crate::trace::start();
-+            let allowed = entry.resource_binding.as_ref().filter(|b| {
++            let binding = entry.resource_binding.as_ref().filter(|b| {
 +                b.contract.audience == audience
 +                    && entry.visibility == scope.visibility
 +                    && ToolBackendAdapter::descriptor_in_scope(&entry.descriptor, scope)
 +            });
 +            filter.stop(4);
-+            let binding = allowed?;
-+            let owner = crate::trace::start();
++            let binding = binding?;
++            let own = crate::trace::start();
 +            let current = self.tree.registration_generation(&binding.token).is_some();
-+            owner.stop(2);
++            own.stop(2);
 +            if !current || entry.owned_resource_expired() {
                  return None;
              }
@@ -125,7 +181,7 @@
 +            let copy = crate::trace::start();
 +            let row = Some(ResourceDescription {
                  descriptor: entry.descriptor.clone(),
-                 contract: binding.contract,
+                 contract: binding.contract.clone(),
                  source: binding.source.clone(),
                  status: None,
 -            })
@@ -137,43 +193,191 @@
 +        let sort = crate::trace::start();
          rows.sort_unstable_by(|a, b| {
              a.contract
-@@ -2028,4 +2044,5 @@
+                 .order
+@@ -2097,6 +2113,7 @@
+                 .then_with(|| a.descriptor.id.name.cmp(&b.descriptor.id.name))
                  .then_with(|| a.descriptor.id.namespace.cmp(&b.descriptor.id.namespace))
          });
 +        sort.stop(6);
          rows
      }
+
+--- a/src/capability/projection_host.rs
++++ b/src/capability/projection_host.rs
+@@ -1090,6 +1090,7 @@
+             return Vec::new();
+         }
+         let mut rows = self.inner.facade.describe_owned_resources(scope, audience);
++        let channel = crate::trace::start();
+         if rows
+             .iter()
+             .any(|row| matches!(row.source, ResourceSource::Channel(_)))
+@@ -1122,6 +1123,7 @@
+                 rows.clear();
+             }
+         }
++        channel.stop(7);
+         rows
+     }
+
 --- a/src/gateway/handlers/capabilities.rs
 +++ b/src/gateway/handlers/capabilities.rs
-@@ -94,4 +94,5 @@
+@@ -54,11 +54,13 @@
+         });
+     }
+     use crate::capability::owned_resource::ResourceAudience;
++    let role = crate::trace::start();
+     let audience = if crate::gateway::caller_identity::caller_is_member() {
+         ResourceAudience::Member
+     } else {
+         ResourceAudience::Operator
+     };
++    role.stop(26);
+     if audience == ResourceAudience::Operator {
+         if let Some((descriptor, status)) = facade.describe_graph_recompute(&scope) {
+             let mut descriptor = wire_descriptor(descriptor);
+@@ -92,6 +94,7 @@
+             .await
              .into_iter()
              .map(|row| {
 +                let wire = crate::trace::start();
                  let mut descriptor = wire_descriptor(row.descriptor);
-                 if let crate::capability::owned_resource::ResourceSource::Search(status) =
-@@ -102,11 +103,17 @@
+                 if let crate::capability::owned_resource::ResourceSource::Status(status) =
+                     row.source
+@@ -104,13 +107,19 @@
+                         "state": instance.state.as_str(),
                      });
                  }
 -                CapabilityDescription {
 +                wire.stop(8);
 +                let schema = crate::trace::start();
-+                let row = CapabilityDescription {
++                let description = CapabilityDescription {
                      descriptor,
-                     schema: row.contract.schema.clone(),
+                     schema: (*row.contract.schema).clone(),
 -                }
 +                };
 +                schema.stop(9);
-+                row
++                description
              }),
      );
 +    let json_span = crate::trace::start();
      let mut response = encode_descriptions(id, cursor, descriptions);
 +    json_span.stop(10);
-     if !member
+     if audience == ResourceAudience::Operator
          && scope
+             .namespace
 --- a/src/gateway/handlers/capabilities/resource_probe/discovery.rs
 +++ b/src/gateway/handlers/capabilities/resource_probe/discovery.rs
-@@ -123,6 +123,12 @@
+@@ -216,6 +216,107 @@
+         .collect()
+ }
+
++#[tokio::test]
++#[ignore = "explicit lock schedules"]
++async fn controlled_discovery_matrix() {
++    use crate::trace::{expect, schedule};
++    let host = ProjectionHost::mount(Default::default(), Arc::new(OwnershipTree::new()));
++    let facade = host.facade();
++    let mut tokens = facade
++        .replace_owned_resources(
++            OwnedDelta {
++                retained: &[],
++                retiring: &[],
++                installing: catalog(),
++            },
++            |_, _| {},
++        )
++        .unwrap();
++    for case in ["writer_first", "reader_first", "between"] {
++        for sample in 0..WARMUP + SAMPLES {
++            let runtime = tokio::runtime::Handle::current();
++            let (tx, rx) = std::sync::mpsc::channel();
++            let batch = catalog();
++            let read_first = case == "reader_first";
++            let before = measure(&host, "before", Some(SPARSE), 10, 0).await.unwrap();
++            let (next, observed) = std::thread::scope(|threads| {
++                let reader = || {
++                    schedule(
++                        tx.clone(),
++                        match case {
++                            "writer_first" => vec!["entry_blocked"],
++                            "reader_first" => vec!["scan_held"],
++                            _ => vec!["entry_released", "scan_blocked"],
++                        },
++                    );
++                    runtime
++                        .block_on(measure(&host, case, Some(SPARSE), 10, sample))
++                        .unwrap()
++                };
++                let writer = || {
++                    schedule(
++                        tx.clone(),
++                        vec![if read_first {
++                            "write_blocked"
++                        } else {
++                            "write_held"
++                        }],
++                    );
++                    crate::trace::reset();
++                    let next = facade
++                        .replace_owned_resources(
++                            OwnedDelta {
++                                retained: &[],
++                                retiring: &tokens,
++                                installing: batch,
++                            },
++                            |_, _| {},
++                        )
++                        .unwrap();
++                    if sample >= WARMUP {
++                        crate::trace::writer(case, sample);
++                    }
++                    next
++                };
++                let (w, r) = match case {
++                    "writer_first" => {
++                        let w = threads.spawn(writer);
++                        let held = expect(&rx, "write_held");
++                        let r = threads.spawn(reader);
++                        expect(&rx, "entry_blocked").send(()).unwrap();
++                        held.send(()).unwrap();
++                        (w, r)
++                    }
++                    "reader_first" => {
++                        let r = threads.spawn(reader);
++                        let held = expect(&rx, "scan_held");
++                        let w = threads.spawn(writer);
++                        expect(&rx, "write_blocked").send(()).unwrap();
++                        held.send(()).unwrap();
++                        (w, r)
++                    }
++                    _ => {
++                        let r = threads.spawn(reader);
++                        let first = expect(&rx, "entry_released");
++                        let w = threads.spawn(writer);
++                        let held = expect(&rx, "write_held");
++                        first.send(()).unwrap();
++                        expect(&rx, "scan_blocked").send(()).unwrap();
++                        held.send(()).unwrap();
++                        (w, r)
++                    }
++                };
++                (w.join().unwrap(), r.join().unwrap())
++            });
++            tokens = next;
++            let after = measure(&host, "after", Some(SPARSE), 10, 0).await.unwrap();
++            assert_eq!(after, before + 1);
++            assert_eq!(observed, if read_first { before } else { after });
++        }
++    }
++    host.close_and_await().await;
++}
++
+ async fn measure(
+     host: &ProjectionHost,
+     case: &str,
+@@ -228,13 +329,29 @@
+         ..Default::default()
      };
      let start = Instant::now();
 +    crate::trace::reset();
@@ -181,26 +385,46 @@
      let response = describe_mounted(None, scope, host).await;
 +    total.stop(11);
      let describe = start.elapsed().as_nanos();
+     let start = Instant::now();
++    let serialize = crate::trace::start();
+     let bytes = serde_json::to_vec(&response).unwrap();
++    serialize.stop(24);
+     let encode = start.elapsed().as_nanos();
 +    if sample >= WARMUP {
 +        crate::trace::report(case, sample);
 +    }
-     let start = Instant::now();
-     let bytes = serde_json::to_vec(&response).unwrap();
-@@ -190,4 +196,5 @@
-                     barrier.wait();
-                     let start = Instant::now();
-+                    crate::trace::reset();
-                     let next = facade
-                         .replace_owned_resources(&tokens, batch, |_, _| {})
-@@ -195,4 +202,5 @@
-                     let elapsed = start.elapsed().as_nanos();
-                     if sample >= WARMUP {
-+                        crate::trace::writer(sample);
-                         println!("WRITE,{sample},{elapsed}");
-                     }
+     let result = response.result.unwrap();
+     let data = result["capabilities"].as_array().unwrap();
++    if sample >= WARMUP {
++        println!(
++            "REVISION,{case},{sample},{}",
++            data.first()
++                .and_then(|row| row["descriptor"]["revision"].as_u64())
++                .unwrap_or(0)
++        );
++    }
+     assert_eq!(data.len(), rows, "{case}");
+     for pair in data.windows(2) {
+         let a = &pair[0]["descriptor"];
+@@ -313,6 +430,7 @@
+                 runtime.block_on(measure(host, &label, namespace, rows, sample))
+             });
+             gate.wait();
++            crate::trace::reset();
+             let started = Instant::now();
+             let next = facade
+                 .replace_owned_resources(
+@@ -326,6 +444,7 @@
+                 .unwrap();
+             let ns = started.elapsed().as_nanos();
+             if sample >= WARMUP {
++                crate::trace::writer(case, sample);
+                 if case == "dense" {
+                     println!("WRITE,{sample},{ns}");
+                 } else {
 --- /dev/null
 +++ b/src/trace.rs
-@@ -0,0 +1,123 @@
+@@ -0,0 +1,276 @@
 +//! Temporary instrumentation for a separate diagnostic build.
 +use std::alloc::{GlobalAlloc, Layout, System};
 +use std::cell::Cell;
@@ -216,7 +440,7 @@
 +
 +thread_local! {
 +    static TOTAL: Cell<Stats> = const { Cell::new(Stats { calls: 0, bytes: 0, ns: 0, hits: 0 }) };
-+    static STAGES: Cell<[Stats; 21]> = Cell::new([Stats::default(); 21]);
++    static STAGES: Cell<[Stats; 29]> = Cell::new([Stats::default(); 29]);
 +}
 +
 +#[global_allocator]
@@ -257,7 +481,9 @@
 +}
 +impl Mark {
 +    pub fn stop(self, index: usize) {
-+        let elapsed = self.0.elapsed().as_nanos() as u64;
++        let end = Instant::now();
++        let elapsed = end.duration_since(self.0).as_nanos() as u64;
++        record(index, self.0, end);
 +        let cur = TOTAL.get();
 +        let mut stages = STAGES.get();
 +        let stat = &mut stages[index];
@@ -269,9 +495,14 @@
 +    }
 +}
 +pub fn reset() {
-+    STAGES.set([Stats::default(); 21]);
++    let _ = *EPOCH;
++    SPANS.with(|s| s.borrow_mut().clear());
++    #[cfg(target_os = "linux")]
++    USAGE.set(usage());
++    STAGES.set([Stats::default(); 29]);
 +}
 +pub fn report(case: &str, sample: usize) {
++    extra(case, sample, "read");
 +    let mut s = STAGES.get();
 +    // Remove nested spans before printing the exclusive stage costs.
 +    for (parent, child) in [(0, 1), (0, 2), (0, 3), (0, 4), (2, 5)] {
@@ -298,13 +529,19 @@
 +    .zip(s)
 +    {
 +        println!(
-+            "STAGE,{case},{sample},{name},{},{},{},{}",
-+            stat.hits, stat.ns, stat.calls, stat.bytes
++            "STAGE,{},{:?},{case},{sample},{name},{},{},{},{}",
++            std::process::id(),
++            std::thread::current().id(),
++            stat.hits,
++            stat.ns,
++            stat.calls,
++            stat.bytes
 +        );
 +    }
 +}
 +
-+pub fn writer(sample: usize) {
++pub fn writer(case: &str, sample: usize) {
++    extra(case, sample, "write");
 +    for (name, stat) in [
 +        "prepare",
 +        "write_lock",
@@ -319,14 +556,155 @@
 +    .zip(&STAGES.get()[13..])
 +    {
 +        println!(
-+            "WRITER,{sample},{name},{},{},{}",
-+            stat.ns, stat.calls, stat.bytes
++            "WRITER,{},{:?},{case},{sample},{name},{},{},{}",
++            std::process::id(),
++            std::thread::current().id(),
++            stat.ns,
++            stat.calls,
++            stat.bytes
 +        );
 +    }
 +}
++
++fn extra(case: &str, sample: usize, op: &str) {
++    let thread = std::thread::current().id();
++    let pid = std::process::id();
++    #[cfg(target_os = "linux")]
++    {
++        let (cpu, delay, rss) = usage();
++        let (old_cpu, old_delay, _) = USAGE.get();
++        println!(
++            "USAGE,{pid},{thread:?},{case},{sample},{op},{},{},{rss}",
++            cpu - old_cpu,
++            delay - old_delay
++        );
++    }
++    emit(case, sample, op);
++    for (name, stat) in [
++        "entry_held",
++        "scan_held",
++        "pause",
++        "serialize",
++        "tree_write_lock",
++        "caller",
++        "tree_read_held",
++        "tree_write_held",
++    ]
++    .iter()
++    .zip(&STAGES.get()[21..])
++    {
++        println!(
++            "DETAIL,{pid},{thread:?},{case},{sample},{op},{name},{},{},{},{}",
++            stat.hits, stat.ns, stat.calls, stat.bytes
++        );
++    }
++}
++use std::sync::mpsc::{self, Receiver, Sender};
++use std::time::Duration;
++
++pub type Event = (&'static str, Sender<()>);
++thread_local! {
++    static STEP: std::cell::RefCell<Option<(Sender<Event>, Vec<&'static str>)>> = const { std::cell::RefCell::new(None) };
++}
++
++pub fn schedule(tx: Sender<Event>, events: Vec<&'static str>) {
++    STEP.with(|s| *s.borrow_mut() = Some((tx, events)));
++}
++
++pub fn point(name: &'static str) {
++    STEP.with(|s| {
++        let mut hook = s.borrow_mut();
++        let Some((tx, pending)) = hook.as_mut() else {
++            return;
++        };
++        if pending.first() != Some(&name) {
++            return;
++        }
++        pending.remove(0);
++        let (ack, rx) = mpsc::channel();
++        let pause = start();
++        tx.send((name, ack)).unwrap();
++        rx.recv_timeout(Duration::from_secs(10)).unwrap();
++        pause.stop(23);
++    });
++}
++
++pub fn expect(rx: &Receiver<Event>, expected: &'static str) -> Sender<()> {
++    let (observed, ack) = rx.recv_timeout(Duration::from_secs(10)).unwrap();
++    assert_eq!(observed, expected);
++    ack
++}
++
++pub fn watching(name: &'static str) -> bool {
++    STEP.with(|s| {
++        s.borrow()
++            .as_ref()
++            .is_some_and(|(_, events)| events.first() == Some(&name))
++    })
++}
++
++#[cfg(target_os = "linux")]
++fn usage() -> (u64, u64, u64) {
++    let mut ru = std::mem::MaybeUninit::<libc::rusage>::uninit();
++    // SAFETY: the kernel writes a full rusage on success, checked before reading it.
++    let usage = unsafe {
++        assert_eq!(libc::getrusage(libc::RUSAGE_THREAD, ru.as_mut_ptr()), 0);
++        ru.assume_init()
++    };
++    let micros = |tv: libc::timeval| (tv.tv_sec as u64 * 1_000_000) + tv.tv_usec as u64;
++    let stat = std::fs::read_to_string("/proc/thread-self/schedstat").unwrap();
++    let delay: u64 = stat.split_whitespace().nth(1).unwrap().parse().unwrap();
++    (
++        micros(usage.ru_utime) + micros(usage.ru_stime),
++        delay,
++        usage.ru_maxrss as u64,
++    )
++}
++
++#[cfg(target_os = "linux")]
++thread_local! {
++    static USAGE: Cell<(u64,u64,u64)> = const { Cell::new((0,0,0)) };
++}
++
++thread_local! {
++    static SPANS: std::cell::RefCell<Vec<(usize, u64, u64)>> = std::cell::RefCell::new(Vec::with_capacity(2050));
++}
++static EPOCH: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
++
++fn record(index: usize, begin: Instant, end: Instant) {
++    if matches!(index, 1 | 5 | 12 | 14 | 18 | 21..=23 | 25 | 27 | 28) {
++        SPANS.with(|spans| {
++            let mut spans = spans.borrow_mut();
++            if spans.len() < spans.capacity() {
++                spans.push((
++                    index,
++                    begin.duration_since(*EPOCH).as_nanos() as u64,
++                    end.duration_since(*EPOCH).as_nanos() as u64,
++                ));
++            }
++        });
++    }
++}
++fn emit(case: &str, sample: usize, op: &str) {
++    SPANS.with(|spans| {
++        let data = spans.borrow();
++        assert!(
++            data.len() < data.capacity(),
++            "diagnostic interval buffer full"
++        );
++        for (seq, (index, begin, end)) in data.iter().enumerate() {
++            println!(
++                "SPAN,{},{:?},{case},{sample},{op},{seq},{index},{begin},{end}",
++                std::process::id(),
++                std::thread::current().id()
++            );
++        }
++    });
++}
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -279,2 +279,5 @@
+@@ -278,3 +278,6 @@
+
  // Event handler types (for backward compatibility)
  pub use crate::event_handler::{ErrorType, McpServerError, McpStartupReport, ProcessingState};
 +

@@ -64,13 +64,19 @@ def samples(path: Path, providers: bool = False) -> dict[str, list[int]]:
     if 'STAGE,' in text or not text.rstrip().endswith('PROBES_OK'):
         raise ValueError(f'{path}: incomplete or instrumented run')
     expected = {('RESOURCE', str(n)) for n in (1, 2, 100, 1000)}
-    cases = ('dense', 'sparse', 'empty', 'reader', 'reader2', 'during_write', 'channels')
+    cases = ['dense', 'reader', 'reader2', 'during_write']
+    for case in ('true_empty', 'sparse', 'empty', 'channels'):
+        cases.extend([case, f'{case}_reader', f'{case}_reader2'])
+        if case != 'true_empty':
+            cases.append(f'{case}_during_write')
+            expected.add(('WRITE', case))
     expected.update(('DISCOVERY', case) for case in cases)
+    expected.update(('WIRE', case) for case in cases if not case.endswith('during_write'))
     expected.add(('WRITE',))
     remaining = {(*prefix, str(i)) for prefix in expected for i in range(5, 35)}
-    for line in re.findall(r'(?:RESOURCE|DISCOVERY|WRITE),[\w,]+', text):
+    for line in re.findall(r'(?:RESOURCE|DISCOVERY|WRITE|WIRE),[\w,]+', text):
         kind, *fields = line.split(',')
-        key = (kind, *fields[:1 if kind == 'WRITE' else 2])
+        key = (kind, *(fields[:-1] if kind == 'WRITE' else fields[:2]))
         if key not in remaining:
             raise ValueError(f'{path}: invalid sample {key}')
         remaining.remove(key)
@@ -79,6 +85,9 @@ def samples(path: Path, providers: bool = False) -> dict[str, list[int]]:
             for name, ns in zip(('install', 'replace', 'describe', 'withdraw'),
                                 (install, replace, describe, withdraw), strict=True):
                 add(f'{size}/{name}', ns)
+        elif kind == 'WIRE':
+            case, _, digest = fields
+            add(f'{case}/wire', int(digest, 16))
         elif kind == 'DISCOVERY':
             case, _, rows, size, describe, encode = fields
             add(f'{case}/rows', rows)
@@ -86,7 +95,8 @@ def samples(path: Path, providers: bool = False) -> dict[str, list[int]]:
             add(f'{case}/describe', describe)
             add(f'{case}/serialize', encode)
         else:
-            add('during_write/replace', fields[1])
+            prefix = f'{fields[0]}_' if len(fields) == 3 else ''
+            add(f'{prefix}during_write/replace', fields[-1])
     if remaining:
         raise ValueError(f'{path}: missing or repeated samples')
     if providers:
@@ -112,10 +122,15 @@ def rate(groups):
 
 
 def compare(pairs):
+    for name in pairs[0]['a']:
+        if name.endswith('/wire') and any(p['a'][name] != p['b'][name] for p in pairs):
+            raise ValueError(f'{name} differs between arms')
     print('metric,a50,a95,a99,a_min50,a_max50,a_pairs,b50,b95,b99,b_min50,b_max50,b_pairs,a50_over_b50,faster_pairs,a_sections_s,b_sections_s')
     for name in sorted(pairs[0]['a']):
+        if name.endswith('/wire'):
+            continue
         a, b = [[pair[arm][name] for pair in pairs] for arm in 'ab']
-        if name == 'during_write/bytes':
+        if name.endswith('during_write/bytes'):
             if [set(g) for g in a] != [set(g) for g in b]:
                 raise ValueError(f'{name}: different response sizes across revisions')
         elif name.endswith(('/bytes', '/rows')) and a != b:
