@@ -21,6 +21,9 @@ Treat this document as the next session’s instructions. Use the named skills. 
 
 - [上次验收和复现命令 / Prior report and commands](../runs/2026-12-13-session-task-capability.md#final-results) · [设计 / Design](../specs/2026-12-13-session-task-capability-design.md) · [实施计划 / Plan](../plans/2026-12-13-session-task-capability.md)。旧版本的前四行窗口和按状态移动已被单行折叠、固定编号替代。 / The final single-line, fixed-number contract supersedes earlier four-row and status-sorted designs.
 - [子系统路由 / Routing](../../reference/SUBSYSTEM_ROUTING.md) · [架构红线 / Redlines](../../reference/REDLINES.md) · [功能入口 / Locator](../../reference/FEATURE_LOCATOR.md) · [会话协议 / Wire contract](../../reference/GATEWAY.md#session-checklist) · [显示 / Rendering](../../reference/TRANSCRIPT_RENDERING.md) · [模块化 / Modules](../../research/aleph_modularization_plan.md) · [Capability](../../research/Everything-externally-composable-is-a-Capability.md)。
+- 合入 `f11e6a2c03` 后，先读[并发会话与已读回执](../runs/2026-12-12-chat-session-activity.md)和[资源注册与生命周期](../runs/2026-12-12-zahir-provider-granularity.md)。检查 `src/capability/projection_host.rs` 的 `OwnedDelta` 是否保留清单注册，`src/gateway/server/connection/event_admission.rs` 是否同时保护清单与已读回执。在同一版本运行 `qa/chat_session_activity.py` 和清单夹具，区分历史读取新增的会话活动开销与清单开销。跨会话并发发送、未读状态和草稿必须互不干扰。
+
+  After integrating `f11e6a2c03`, review the linked [session activity](../runs/2026-12-12-chat-session-activity.md) and [resource lifecycle](../runs/2026-12-12-zahir-provider-granularity.md) reports. Preserve plan registration via `OwnedDelta` and both delivery checks. Exercise concurrent sends and account receipts on the same build as the checklist fixtures. Separate activity and plan costs in history reads. Protect independent drafts and unread states.
 - 先在隔离副本中用 `graphify update . --no-cluster` 刷新任务范围图谱，检查 `graphify-out/` 的版本、文件覆盖及遗漏。参考项目也先刷新相关范围。macOS 从 `/Volumes/TBU4/Github/`，Windows 从 `T:\Github\`，Linux 从 `/home/zou/mnt/macmini/TBU4/` 找 `rpiv-mono` 的 pi/todo、`pi-tasks`、`pi-cc-extensions`、`cordis`、`pi` 的 durable、`deepseek-harness` 的 todo 和 cordis。若缺 `rpiv-mono`，上次用 `https://github.com/juicesharp/rpiv-mono.git` 的 `7c669d0837cd08497dc34c53a7a17fdfa1a949ee`。记录实际版本。按身份与编号、持久化次数、分发与恢复、渲染成本列差异表。图谱用于定位，以代码和实测为准。无需重复整轮 UI 设计。
 
   Refresh scoped Graphify maps in isolated copies before using them. Check version, coverage and omissions. Compare the listed reference projects against Aleph for identity, numbering, persistence, delivery, recovery and render cost. Record revisions. Verify against source and execution. Preserve the approved UI.
@@ -30,6 +33,10 @@ Treat this document as the next session’s instructions. Use the named skills. 
 原版 A 为 `f43154b5c9`，上轮最终生产代码 `1cbf32c145`，验收提交 `726e81d2e8`。B 可能已包含其他合并。先检查 `git diff 726e81d2e8..main` 涉及路径。需要 A 时另建专用只读对照树。A 只衡量历史差距，B 与 C 才决定新改动的效果。上次本机归档位于主仓库 `target/session-task-20261213-726e81d2e8/task-capability-chat/target/investigation/`。从该树的归档根执行 `shasum -a 256 -c target/investigation/delivery.sha256`。归档不随 Git 分发，缺失时按报告重测。所有新证据写入本轮候选树的 `target/investigation/`。
 
 A is the pre-feature revision. Verify how B differs from the prior delivery before measuring. Use an isolated historical control for A if needed. Use B versus C to decide whether to keep a change. Archived local evidence is optional and untracked. Verify its manifest from the archived task root or reproduce it. Write fresh evidence only under C.
+
+合并提交 `b681aa34b4` 的功能复验使用本机开发构建，验收脚本修正见 `5bcca3f333`。Core 选测 440 项、清单专项 78 项、NSH Panel 725 项、客户端 79 项均通过。逐名确认旧 Panel 四项和客户端语音超时用例本次都通过。下轮以新测 B 为准，复发时保留日志并对照，不预先豁免。合并后尚未重测 release 性能，下表仅属于合并前的历史版本。
+
+Functional checks on merge `b681aa34b4` used local development builds with the fixture fix in `5bcca3f333`. All 440 selected Core tests, 78 checklist checks, 725 NSH Panel tests and 79 client tests passed, including the four previous Panel failures and the voice timeout case. Rebaseline B and investigate recurrences. Release performance after integration remains unmeasured. The following table predates the merge.
 
 | 上次同轮 p95 / Previous matched p95 | A | 上轮最终 / Prior final | 胜组 / Wins |
 |---|---:|---:|---:|
@@ -68,9 +75,9 @@ The final 360 observations had zero errors. The earlier 19,200 mixed observation
 - Panel Chat 与 TUI 输入框上方默认单行 `1/7 ◐ #2 Check 2 6 more`。多项执行取最小编号，无活动时全部计入 more，仅一项活动不显示 0 more。展开按固定编号升序，`✓ ◐ ○`，追加接历史最大编号，保留滚动、键鼠、窄屏、中英文、草稿和仅目标显示。共享逻辑见 `shared/protocol/src/plan.rs`、`shared/ui_logic/src/session_plan.rs`、`shared/ui_logic/src/transcript/chat_panel.rs`、`interfaces/panel/modules/Chat.tsx`、`interfaces/panel/modules/chat/Activity.tsx`、`interfaces/tui/src/tui/widgets/tasks_panel.rs`。
 
   Preserve the single collapsed row, lowest active number, correct hidden count, fixed numeric expansion, append numbering, scrolling, keyboard and mouse, narrow screens, both languages, drafts and objective-only rendering. Use the existing shared model.
-- 开发与验证并行启用同一 Core 的 Desktop IPC 和独立 Gateway。本机原生 Panel 经 Desktop IPC 启动运行，Web 与远程 TUI 经网络。真实运行 `live`、`views`、`deletion.py`、`recovery.py` 和 handoff、deny、floor。核查 IPC 与 Gateway 6 → 7 → 0、成员与拒绝连接、重连、重启、丢终态及输入保留。锁屏可先用 `web-tui` 对照，解锁后仍须补原生。上次合入复测曾有一次追加时 IPC JSON 解码失败、一次 macOS 窗口激活超时，随后原生通过。记录出现率和阶段，重现时先保留帧长度、时序和脱敏错误证据，禁止用静默重试掩盖。
+- 开发与验证并行启用同一 Core 的 Desktop IPC 和独立 Gateway。本机原生 Panel 经 Desktop IPC 启动运行，Web 与远程 TUI 经网络。真实运行 `live`、`views`、`deletion.py`、`recovery.py` 和 handoff、deny、floor。核查 IPC 与 Gateway 6 → 7 → 0、成员与拒绝连接、重连、重启、丢终态及输入保留。锁屏可先用 `web-tui` 对照，解锁后仍须补原生。合入复测时，旧 `views.py` 在首次清单事件后停读 IPC，延迟 8 秒再追加可复现帧头声明 182 字节、正文读到 0 字节。保留逐轮读完清单事件和同版终态的检查。另一次 macOS 窗口激活超时后复跑通过。记录异常出现率和阶段，重现时先保留帧长度、时序和脱敏错误证据，禁止用静默重试掩盖。
 
-  Always exercise Desktop IPC and independently enabled network Gateway on one Core. Verify native desktop, Web and TUI concurrently, including membership, rejection, missing terminals, restart, recovery and drafts. Run the real fixtures. A locked-screen Web check cannot establish native success. Investigate intermittent IPC decoding and window activation failures if reproduced. Preserve sanitized timing and frame evidence.
+  Always exercise Desktop IPC and independently enabled network Gateway on one Core. Verify native desktop, Web and TUI concurrently, including membership, rejection, missing terminals, restart, recovery and drafts. Run the real fixtures. A locked-screen Web check cannot establish native success. The earlier fixture stopped reading after the first plan event. An eight-second pause reproduced a 182-byte header declaration with zero payload bytes read. Drain and check the matching terminal and plan before UI waits. A separate macOS window activation timeout passed on rerun. Preserve sanitized timing and frame evidence on recurrence.
 
 ### 起步命令 / Starting commands
 
@@ -86,17 +93,24 @@ mkdir -p "$OUT"
 for repo in "$BASE" .; do
   (cd "$repo" && cargo build --locked --release -p alephcore --bin aleph-server -p aleph-tui --bin aleph-tui)
 done
+# Run B/B first. Each side starts its own process with a separate temporary root.
+python3 -B qa/session_plan/measure.py --base "$BASE" --candidate "$BASE" --gateway-case 1000 --pairs 6 --trials 10 --out "$OUT/control-bb"
+# Inspect order effects and predeclare the noise tolerance before testing changes.
 python3 -B qa/session_plan/measure.py --base "$BASE" --candidate . --gateway-case 1000 --pairs 6 --trials 10 --out "$OUT/isolated"
+# Repeat the confirmation in a fresh output directory for each independent batch.
+python3 -B qa/session_plan/measure.py --base "$BASE" --candidate . --gateway-case 1000 --pairs 20 --trials 30 --out "$OUT/confirm"
 python3 -B qa/session_plan/measure.py --base "$BASE" --candidate . --out "$OUT/mixed"
 python3 -B qa/session_plan/terminal_latency.py --base "$BASE" --candidate . --out "$OUT/terminal"
 bash qa/session_plan/check.sh
 SESSION_PLAN_SERVER=target/release/aleph-server SESSION_PLAN_RELEASE_TEST=1 python3 -B -m unittest discover -s qa/session_plan -p 'test_*.py'
 python3 -B qa/session_plan/run.py --case live --root . --out "$OUT/live"
+# Use a short temporary path for the macOS Desktop IPC socket.
+TMPDIR=/tmp python3 -B qa/chat_session_activity.py target/release/aleph-server "$OUT/activity"
 python3 -B qa/session_plan/deletion.py --server target/release/aleph-server
 python3 -B qa/session_plan/recovery.py --server target/release/aleph-server --tui target/release/aleph-tui --out "$OUT/recovery"
 NODE_PATH="$PWD/target/view-tools/node_modules" python3 -B qa/session_plan/run.py --case views --root . --out "$OUT/views"
 ```
 
-每个缺陷先复现，再优先用设计和类型消除错误，其次用 lint、行为回归、脚本与 CI 固化，检查零命中。复跑受影响的 Core、协议、共享 UI、客户端、TUI、Panel、原生与 Web 套件。旧 Panel 四项和客户端语音超时须重建 B 对照。校对索引和参考文档，以现役代码为准并说明差异。交付双语报告、前后表、可运行脚本、原始样本、日志、截图、校验清单、独立审阅结论和提交 SHA。不要提交本机原始数据。检查 `git diff --check` 和干净状态，说明保留或撤回了什么、剩余风险和未验证平台。
+每个缺陷先复现，再优先用设计和类型消除错误，其次用 lint、行为回归、脚本与 CI 固化，检查零命中。复跑受影响的 Core、协议、共享 UI、客户端、TUI、Panel、原生与 Web 套件。校对索引和参考文档，以现役代码为准并说明差异。交付双语报告、前后表、可运行脚本、原始样本、日志、截图、校验清单、独立审阅结论和提交 SHA。不要提交本机原始数据。检查 `git diff --check` 和干净状态，说明保留或撤回了什么、剩余风险和未验证平台。
 
 Reproduce failures before fixing. Prefer design and type guarantees, then lint, behavioral tests, scripts and CI with nonzero test counts. Rebaseline prior failures and run affected suites. Reconcile reference docs with code. Deliver a bilingual report, before/after tables, runnable scripts, local raw evidence and checksums, independent review and commit IDs. Keep raw data out of Git. Verify diffs and cleanliness, explaining retained or reverted changes, risks and platform gaps.
