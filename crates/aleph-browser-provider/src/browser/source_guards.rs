@@ -2,7 +2,9 @@
 
 use std::path::Path;
 
-use crate::utils::source_scan::{code_text, production_text, rust_sources_under_root};
+use crate::utils::source_scan::{
+    code_text, production_text, rust_sources_under_root, ModuleDeclarations,
+};
 
 fn provider_root() -> &'static Path {
     Path::new(super::PROVIDER_SOURCE_ROOT)
@@ -15,15 +17,7 @@ fn sources_under(subtree: &str) -> Vec<(String, String)> {
 
 fn provider_code() -> &'static [(String, String)] {
     static CODE: std::sync::OnceLock<Vec<(String, String)>> = std::sync::OnceLock::new();
-    CODE.get_or_init(|| {
-        sources_under("src")
-            .into_iter()
-            .map(|(rel, text)| {
-                let code = scanned_code(&rel, &text);
-                (rel, code)
-            })
-            .collect()
-    })
+    CODE.get_or_init(|| scanned_sources("src").collect())
 }
 
 fn production_source(rel: &str) -> String {
@@ -33,8 +27,12 @@ fn production_source(rel: &str) -> String {
     production_text(&path, &text)
 }
 
-fn scanned_code(rel: &str, text: &str) -> String {
-    code_text(&production_text(&provider_root().join(rel), text))
+fn scanned_sources(subtree: &str) -> impl Iterator<Item = (String, String)> {
+    let mut batch = ModuleDeclarations::default();
+    sources_under(subtree).into_iter().map(move |(rel, text)| {
+        let code = code_text(&batch.production_text(&provider_root().join(&rel), &text));
+        (rel, code)
+    })
 }
 
 pub(crate) fn fill_forms_exemption_holds_because_this_backend_does_not_override_it() {
@@ -64,9 +62,8 @@ pub(crate) fn fill_forms_exemption_holds_because_this_backend_does_not_override_
          definition, so this guard reports on prose"
     );
 
-    let scanned: String = sources_under("src/browser/cdp_backend")
-        .into_iter()
-        .map(|(rel, text)| scanned_code(&rel, &text))
+    let scanned: String = scanned_sources("src/browser/cdp_backend")
+        .map(|(_, code)| code)
         .collect::<Vec<_>>()
         .join("\n");
     assert!(
@@ -171,11 +168,16 @@ fn check_wire_fields(files: &[(String, String)]) {
         files.len()
     );
 
-    let offenders: Vec<&str> = files
-        .iter()
-        .filter(|(rel, text)| scanned_code(rel, text).contains("skip_serializing_if"))
-        .map(|(rel, _)| rel.as_str())
-        .collect();
+    let mut batch = ModuleDeclarations::default();
+    let mut offenders = Vec::new();
+    let mut saw_default = false;
+    for (rel, text) in files {
+        let code = code_text(&batch.production_text(&provider_root().join(rel), text));
+        if code.contains("skip_serializing_if") {
+            offenders.push(rel.as_str());
+        }
+        saw_default |= rel.ends_with("raw.rs") && code.contains("serde(default)");
+    }
     assert!(
         offenders.is_empty(),
         "a wire field skips itself on some values: {offenders:?}. \"we \
@@ -185,8 +187,7 @@ fn check_wire_fields(files: &[(String, String)]) {
     );
 
     assert!(
-        files.iter().any(|(rel, text)| rel.ends_with("raw.rs")
-            && scanned_code(rel, text).contains("serde(default)")),
+        saw_default,
         "the instrument, not the tree: the scan can no longer see a serde \
          attribute it is known to contain, so its clean sheet means nothing"
     );
@@ -263,10 +264,11 @@ pub(crate) fn only_the_two_page_state_fetchers_touch_a_sessions_dom_agent() {
         files.len()
     );
 
+    let mut batch = ModuleDeclarations::default();
     let mut enablers: Vec<String> = Vec::new();
     let mut disablers: Vec<String> = Vec::new();
     for (rel, text) in files {
-        let production = production_text(&provider_root().join(&rel), &text);
+        let production = batch.production_text(&provider_root().join(&rel), &text);
         let code = crate::utils::source_scan::strip_comment_lines(&production);
         // Four spellings of "turn the agent on". The two raw strings are
         // here because the wrappers are not the only way to send a frame —
