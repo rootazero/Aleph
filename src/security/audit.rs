@@ -677,33 +677,10 @@ mod tests {
             "discord.command.dispatch",
         ),
         (
-            "src/gateway/interfaces/discord/draft.rs",
-            "discord.draft.chunk",
-        ),
-        (
-            "src/gateway/interfaces/discord/reconnect.rs",
-            "discord.reconnect.backoff",
-        ),
-        (
-            "src/gateway/interfaces/discord/reconnect.rs",
-            "discord.reconnect.cooldown",
-        ),
-        (
-            "src/gateway/interfaces/discord/reconnect.rs",
-            "discord.reconnect.proceed",
-        ),
-        (
-            "src/gateway/interfaces/discord/reconnect.rs",
-            "discord.reconnect.zombie_detected",
-        ),
-        (
-            "src/gateway/interfaces/discord/security/audit_hooks.rs",
-            "discord.command.approval.requested",
-        ),
-        (
             "src/gateway/interfaces/discord/security/audit_hooks.rs",
             "discord.command.approval.resolved",
         ),
+        ("src/skill/management.rs", "skills.update"),
     ];
 
     /// The verb each `AuditEntry::authority_change(` call in `code` records:
@@ -806,6 +783,11 @@ mod tests {
             verbs_recorded_in("AuditEntry::authority_change(None, detail);\nlet s = \"x.y: z\";")
                 .is_err(),
             "a non-literal detail must not borrow the next literal in the file"
+        );
+        assert!(
+            verbs_recorded_in(r#"AuditEntry::auth_failure(ip, "skills.update: denied")"#)
+                .unwrap()
+                .is_empty()
         );
         assert!(verbs_recorded_in("AuditEntry::authority_change(None, \"no verb here\")").is_err());
         assert!(

@@ -172,6 +172,14 @@ impl SandboxProvider {
         Self::with_launcher(config, transport::Launcher::Installed)
     }
 
+    #[cfg(all(test, target_os = "macos"))]
+    pub(crate) fn from_fixture_installation(server: std::path::PathBuf) -> Arc<Self> {
+        Self::with_launcher(
+            SandboxConfig::default(),
+            transport::Launcher::FixtureInstallation(server),
+        )
+    }
+
     fn with_launcher(config: SandboxConfig, launcher: transport::Launcher) -> Arc<Self> {
         let id = ProviderId::new("sandbox").expect("static provider ID");
         let handle = ProviderHandle::new(ProviderLifecycle::new(id, ProviderTransport::Bridge));

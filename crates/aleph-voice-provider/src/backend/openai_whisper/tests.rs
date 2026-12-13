@@ -16,10 +16,9 @@ fn rejects_empty_api_key() {
 #[test]
 fn endpoint_includes_transcription_path() {
     let provider = OpenAiWhisperProvider::new("sk-test", None, None, None).unwrap();
-    assert!(
-        provider.endpoint.ends_with("/v1/audio/transcriptions"),
-        "expected resolved transcription endpoint, got: {}",
-        provider.endpoint
+    assert_eq!(
+        provider.endpoint,
+        "https://api.openai.com/v1/audio/transcriptions"
     );
 }
 

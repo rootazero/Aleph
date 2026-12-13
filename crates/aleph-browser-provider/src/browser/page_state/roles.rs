@@ -534,74 +534,7 @@ mod tests {
     /// comes from the lexer so a `//` inside a literal cannot cut a line short.
     #[test]
     fn no_tag_or_aria_token_is_routed_by_hand_outside_the_tables() {
-        use crate::utils::source_scan::{
-            code_keeping_literals, production_prefix, string_literals_in_fn,
-        };
-
-        // Core imports this provider module through a test-only parent.
-        let code = code_keeping_literals(&production_prefix(include_str!("roles.rs")));
-
-        let (tag_body, tag_literals) = string_literals_in_fn(&code, "pub fn role_for(");
-        let mut allowed: Vec<String> = [
-            // Tags whose role is NOT a constant — each has its own test above.
-            "a", "area", "input", "select",
-            // Constant-role tags that also sit in `SIMPLE_TAGS`; the table
-            // guard's `assert_eq!(role_for(tag), *role)` half pins these two
-            // spellings against each other in both directions.
-            "button", "summary", "textarea",
-            // Attribute names the attribute-dependent rules read.
-            "role", "href", "multiple", "size",
-        ]
-        .iter()
-        .map(|s| (*s).to_string())
-        .collect();
-        allowed.sort();
-
-        // Non-vacuity FIRST, so a slice that lost the function reports THAT
-        // rather than a diff against an empty set (判据 §2). The NAME anchor
-        // leads, for the reason the ARIA half below spells out: a count can be
-        // satisfied by the wrong function, and this half gets the same
-        // instrument as its twin (判据 §16).
-        assert!(
-            tag_body.contains("input_role("),
-            "the scan, not the tree: the slice does not contain the delegation \
-             `role_for` owns, so it is reading some other function"
-        );
-        assert!(
-            tag_literals.len() > 8 && tag_literals.contains(&"select".to_string()),
-            "the scan, not the tree: the slice yielded {} literals \
-             ({tag_literals:?}), so it is reading something other than \
-             `role_for`'s body",
-            tag_literals.len()
-        );
-        assert_eq!(
-            tag_literals, allowed,
-            "the literals `role_for` routes by hand are no longer the ones \
-             written down here. If a tag was ADDED to the match: its role is a \
-             constant, so it belongs in SIMPLE_TAGS where the completeness \
-             guard can see it — a match arm is invisible there however much \
-             that guard's name promises. If one was REMOVED: re-rule this list \
-             on purpose."
-        );
-
-        // `role_from_aria` routes NOTHING by hand: every token is a table row,
-        // so its body has no string literals at all. The anchor is the table's
-        // NAME rather than a count, because "no literals" is exactly what a
-        // slice that found the wrong function also reports.
-        let (aria_body, aria_literals) = string_literals_in_fn(&code, "pub fn role_from_aria(");
-        assert!(
-            aria_body.contains("ARIA_ROLES"),
-            "the scan, not the tree: the slice does not contain the table \
-             `role_from_aria` reads, so it is reading some other function"
-        );
-        assert_eq!(
-            aria_literals,
-            Vec::<String>::new(),
-            "`role_from_aria` mentions a token literal. Every ARIA token is a \
-             row in ARIA_ROLES, where `the_aria_role_table_is_complete` can \
-             see it; a match arm beside the table is invisible to that guard \
-             — the third time this class has been found in this file."
-        );
+        crate::browser::source_guards::no_tag_or_aria_token_is_routed_by_hand_outside_the_tables();
     }
 
     /// Interactivity is a HINT built from six independent signals, not a

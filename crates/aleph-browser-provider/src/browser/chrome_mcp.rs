@@ -1051,6 +1051,37 @@ mod integration_tests {
     use crate::browser::chrome_mcp_backend::ChromeMcpBackend;
     use crate::browser::network_policy::BrowserSsrfGuard;
 
+    fn isolated_config(port: Option<&str>) -> Option<ChromeMcpConfig> {
+        let port = port?.parse::<std::num::NonZeroU16>().ok()?;
+        Some(ChromeMcpConfig {
+            args: vec![
+                "-y".into(),
+                "chrome-devtools-mcp@1.16.0".into(),
+                format!("--browserUrl=http://127.0.0.1:{port}"),
+                "--no-usage-statistics".into(),
+            ],
+            ..ChromeMcpConfig::default()
+        })
+    }
+
+    fn isolated_driver() -> Arc<ChromeMcpDriver> {
+        let port = std::env::var("ALEPH_TEST_CHROME_MCP_PORT").ok();
+        let config = isolated_config(port.as_deref())
+            .expect("set ALEPH_TEST_CHROME_MCP_PORT to the temporary Chrome debugging port");
+        Arc::new(ChromeMcpDriver::new(config, HashMap::new()))
+    }
+
+    #[test]
+    fn mcp_fixture_requires_an_explicit_loopback_port() {
+        for port in [None, Some("0"), Some("65536"), Some("example.org:9222")] {
+            assert!(isolated_config(port).is_none());
+        }
+        let args = isolated_config(Some("39417")).unwrap().args;
+        assert!(attach_only(&args));
+        assert!(args.contains(&"--browserUrl=http://127.0.0.1:39417".to_string()));
+        assert!(!args.iter().any(|arg| arg.starts_with("--autoConnect")));
+    }
+
     /// Needs its own `$ALEPH_HOME` (R72): `ensure_session` can fall through to
     /// `ensure_chrome_running` -> `chrome_launch_args` -> resolving
     /// `get_config_dir()`, whenever the ambient chrome-devtools-mcp connection
@@ -1063,8 +1094,7 @@ mod integration_tests {
     async fn test_chrome_mcp_list_tools() {
         let home = tempfile::tempdir().expect("tempdir");
         let _guard = crate::utils::paths::AlephHomeEnvGuard::acquire_and_set(home.path());
-        let config = ChromeMcpConfig::default();
-        let driver = Arc::new(ChromeMcpDriver::new(config, HashMap::new()));
+        let driver = isolated_driver();
         // Ensure session is created
         driver
             .ensure_session("user")
@@ -1087,29 +1117,30 @@ mod integration_tests {
     async fn test_chrome_mcp_list_tabs_raw() {
         let home = tempfile::tempdir().expect("tempdir");
         let _guard = crate::utils::paths::AlephHomeEnvGuard::acquire_and_set(home.path());
-        let config = ChromeMcpConfig::default();
-        let driver = Arc::new(ChromeMcpDriver::new(config, HashMap::new()));
+        let driver = isolated_driver();
         driver.ensure_session("user").await.expect("session");
         let sessions = driver.sessions.read().await;
         let session = sessions.get("user").expect("session");
 
-        // Call directly via client with full prefixed name
-        println!("=== Calling chrome-mcp-user:list_pages via client...");
-        let r1 = session
-            .client
-            .call_tool("chrome-mcp-user:list_pages", serde_json::json!({}))
-            .await;
-        println!("=== client result: {r1:?}");
-
-        // Also try raw without prefix via the connection directly
-        // Let's just see what tool names the server actually has
+        let name = "chrome-mcp-user:list_pages";
         let tools = session.client.list_tools().await;
-        let page_tools: Vec<_> = tools
-            .iter()
-            .filter(|t| t.name.contains("page"))
-            .map(|t| &t.name)
-            .collect();
-        println!("=== page-related tools: {page_tools:?}");
+        assert!(tools.iter().any(|tool| tool.name == name));
+        let result = session
+            .client
+            .call_tool(name, serde_json::json!({}))
+            .await
+            .expect("list_pages transport");
+        assert!(result.success, "list_pages failed");
+        assert!(
+            result.content["content"].as_array().is_some_and(|items| {
+                items.iter().any(|item| {
+                    item["text"]
+                        .as_str()
+                        .is_some_and(|text| text.contains("<button>Aleph fixture</button>"))
+                })
+            }),
+            "list_pages missed the isolated page"
+        );
     }
 
     /// Needs its own `$ALEPH_HOME` (R72) — see
@@ -1119,8 +1150,7 @@ mod integration_tests {
     async fn test_chrome_mcp_list_tabs() {
         let home = tempfile::tempdir().expect("tempdir");
         let _guard = crate::utils::paths::AlephHomeEnvGuard::acquire_and_set(home.path());
-        let config = ChromeMcpConfig::default();
-        let driver = Arc::new(ChromeMcpDriver::new(config, HashMap::new()));
+        let driver = isolated_driver();
         let backend = ChromeMcpBackend::new(
             driver,
             "user".to_string(),
@@ -1146,8 +1176,7 @@ mod integration_tests {
     async fn test_chrome_mcp_snapshot() {
         let home = tempfile::tempdir().expect("tempdir");
         let _guard = crate::utils::paths::AlephHomeEnvGuard::acquire_and_set(home.path());
-        let config = ChromeMcpConfig::default();
-        let driver = Arc::new(ChromeMcpDriver::new(config, HashMap::new()));
+        let driver = isolated_driver();
         let backend = ChromeMcpBackend::new(
             driver,
             "user".to_string(),

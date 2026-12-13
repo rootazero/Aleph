@@ -305,8 +305,20 @@ struct BindingKey {
     visibility: VisibilityScope,
 }
 
+#[derive(Debug, Clone, Default)]
+struct TreeIdentity(Arc<()>);
+
+impl PartialEq for TreeIdentity {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for TreeIdentity {}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RegistrationToken {
+    tree: TreeIdentity,
     capability: CapabilityId,
     visibility: VisibilityScope,
     owner: OwnerRef,
@@ -368,6 +380,7 @@ struct Binding {
 
 #[derive(Debug)]
 struct OwnershipInner {
+    identity: TreeIdentity,
     generation_nonce: u64,
     binding_nonce: u64,
     fencing_nonce: u64,
@@ -394,6 +407,7 @@ impl OwnershipTree {
         let (changes, _) = broadcast::channel(8);
         Self {
             inner: Mutex::new(OwnershipInner {
+                identity: TreeIdentity::default(),
                 generation_nonce: 0,
                 binding_nonce: 0,
                 fencing_nonce: 0,
@@ -588,6 +602,7 @@ impl OwnershipTree {
                 },
             );
             tokens.push(RegistrationToken {
+                tree: inner.identity.clone(),
                 capability,
                 visibility,
                 owner: OwnerRef::Runtime,
@@ -647,6 +662,7 @@ impl OwnershipTree {
                 },
             );
             tokens.push(RegistrationToken {
+                tree: inner.identity.clone(),
                 capability,
                 visibility,
                 owner,
@@ -736,7 +752,7 @@ impl OwnershipTree {
         let mut retiring = HashSet::with_capacity(previous.size_hint().0);
         for token in previous {
             let key = Self::key(&token.capability, &token.visibility);
-            if Self::matching_binding(&inner, &key, token.binding_nonce).is_some() {
+            if Self::matching_binding(&inner, &key, token).is_some() {
                 retiring.insert(key);
             } else if check_retiring && !inner.revoked.contains(&key.capability) {
                 // A permanent tombstone is already withdrawn and cannot be
@@ -777,6 +793,7 @@ impl OwnershipTree {
             let binding_nonce = inner.binding_nonce;
             inner.binding_nonce += 1;
             tokens.push(RegistrationToken {
+                tree: inner.identity.clone(),
                 capability: key.capability.clone(),
                 visibility: key.visibility.clone(),
                 owner: owner.clone(),
@@ -862,18 +879,21 @@ impl OwnershipTree {
         token: &RegistrationToken,
     ) -> Option<&'a Binding> {
         let key = Self::key(&token.capability, &token.visibility);
-        Self::matching_binding(inner, &key, token.binding_nonce)
+        Self::matching_binding(inner, &key, token)
     }
 
     fn matching_binding<'a>(
         inner: &'a OwnershipInner,
         key: &BindingKey,
-        nonce: u64,
+        token: &RegistrationToken,
     ) -> Option<&'a Binding> {
+        if inner.identity != token.tree {
+            return None;
+        }
         inner
             .bindings
             .get(key)
-            .filter(|binding| binding.binding_nonce == nonce)
+            .filter(|binding| binding.binding_nonce == token.binding_nonce)
     }
 
     /// Remove one binding only when the exact registration incarnation remains
@@ -881,11 +901,10 @@ impl OwnershipTree {
     pub(crate) fn rollback_if_matches(&self, token: &RegistrationToken) -> bool {
         let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         let key = Self::key(&token.capability, &token.visibility);
-        let matches = inner.bindings.get(&key).is_some_and(|binding| {
+        let matches = Self::matching_binding(&inner, &key, token).is_some_and(|binding| {
             binding.owner == token.owner
                 && binding.lifetime == token.lifetime
                 && binding.generation == token.generation
-                && binding.binding_nonce == token.binding_nonce
                 && binding.claims.is_empty()
         });
         if matches {
@@ -2213,6 +2232,18 @@ mod tests {
             Err(SourceBindingError::Conflict(_))
         ));
         assert_eq!(tree.registration_generation(&current[0]), Some(generation));
+        tree.inner.lock().unwrap().binding_nonce = u64::MAX;
+        let changes = tree.subscribe_changes();
+        assert!(tree
+            .replace_source_bindings_checked(
+                current.iter(),
+                SourcePrerequisites::Retained(&[], &[]),
+                batch(),
+                |_| {}
+            )
+            .is_err());
+        assert_eq!(tree.registration_generation(&current[0]), Some(generation));
+        assert!(changes.is_empty());
     }
 
     #[test]

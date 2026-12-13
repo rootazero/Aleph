@@ -1,0 +1,28 @@
+{
+  "before": {
+    "passed": 163,
+    "failed": 0,
+    "ignored": 0,
+    "filtered": 21661,
+    "seconds": 4.45,
+    "exit": 0
+  },
+  "after": {
+    "passed": 164,
+    "failed": 0,
+    "ignored": 0,
+    "filtered": 21661,
+    "seconds": 4.49,
+    "exit": 0
+  },
+  "retained": 163,
+  "added": [
+    "gateway::server::browser_provider_viewer::tests::only_newer_control_from_the_same_live_resource_reaches_a_sibling"
+  ],
+  "before_panics": {},
+  "after_panics": {},
+  "ignored": {},
+  "fixed": [],
+  "still_failed": [],
+  "new_failures": []
+}

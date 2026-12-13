@@ -903,8 +903,8 @@ mod tests {
     /// requires. It used to name only the `operation` tag, so `revoke_tool`
     /// and `hold` could not be expressed at all — the model had no way to
     /// say which tool to revoke or which plane to freeze.
-    #[test]
-    fn diagnostic_schema_names_the_operation_bodies() {
+    #[tokio::test]
+    async fn diagnostic_schema_names_the_operation_bodies() {
         let schema = DiagnosticTool::new(empty_control()).definition().parameters;
         let properties = &schema["properties"];
 

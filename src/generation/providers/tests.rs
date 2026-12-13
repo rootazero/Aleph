@@ -62,9 +62,9 @@ fn test_create_openai_tts_provider() {
         ..Default::default()
     };
 
-    let provider = create_provider("tts", &config, GenerationType::Speech).unwrap();
+    let provider = create_provider("studio-voice", &config, GenerationType::Speech).unwrap();
 
-    assert_eq!(provider.name(), "openai-tts");
+    assert_eq!(provider.name(), "studio-voice");
     assert!(provider.supports(GenerationType::Speech));
     assert_eq!(provider.default_model(), Some("tts-1-hd"));
 }
@@ -79,8 +79,17 @@ fn test_create_openai_tts_provider_with_tts_type() {
 
     let provider = create_provider("tts", &config, GenerationType::Speech).unwrap();
 
-    assert_eq!(provider.name(), "openai-tts");
+    assert_eq!(provider.name(), "tts");
     assert!(provider.supports(GenerationType::Speech));
+    assert_eq!(provider.default_model(), None);
+    assert!(provider
+        .list_voices()
+        .iter()
+        .any(|voice| voice.id == "alloy"));
+    assert!(matches!(
+        create_provider("tts", &config, GenerationType::Image),
+        Err(GenerationError::UnsupportedGenerationTypeError { .. })
+    ));
 }
 
 #[test]
@@ -387,8 +396,8 @@ fn test_create_elevenlabs_provider_default_model() {
 
     assert_eq!(provider.name(), "elevenlabs");
     assert!(provider.supports(GenerationType::Speech));
-    // Default model should be eleven_monolingual_v1
-    assert_eq!(provider.default_model(), Some("eleven_monolingual_v1"));
+    // The adapter forwards an unset model so the Voice backend can use its default.
+    assert_eq!(provider.default_model(), None);
 }
 
 #[test]
@@ -608,16 +617,18 @@ fn test_create_deepgram_tts_provider() {
 
 #[test]
 fn test_create_azure_speech_provider_with_region() {
-    let config = GenerationProviderConfig {
-        provider_type: "azure_speech".to_string(),
-        api_key: Some("azure-test".to_string()),
-        base_url: Some("eastus".to_string()),
-        models: vec!["en-US-JennyNeural".to_string()],
-        ..Default::default()
-    };
-    let provider = create_provider("azure-speech", &config, GenerationType::Speech).unwrap();
-    assert_eq!(provider.name(), "azure-speech");
-    assert!(provider.supports(GenerationType::Speech));
+    for base_url in ["eastus", "https://eastus.tts.speech.microsoft.com"] {
+        let config = GenerationProviderConfig {
+            provider_type: "azure_speech".to_string(),
+            api_key: Some("azure-test".to_string()),
+            base_url: Some(base_url.to_string()),
+            models: vec!["en-US-JennyNeural".to_string()],
+            ..Default::default()
+        };
+        let provider = create_provider("azure-speech", &config, GenerationType::Speech).unwrap();
+        assert_eq!(provider.name(), "azure-speech");
+        assert!(provider.supports(GenerationType::Speech));
+    }
 }
 
 #[test]
@@ -634,21 +645,19 @@ fn test_create_azure_speech_provider_alias_azure_tts() {
 
 #[test]
 fn test_create_azure_speech_rejects_missing_region() {
-    let config = GenerationProviderConfig {
-        provider_type: "azure_speech".to_string(),
-        api_key: Some("azure-test".to_string()),
-        base_url: None,
-        ..Default::default()
-    };
-    // `Arc<dyn GenerationProvider>` does not implement Debug, so `.unwrap_err()`
-    // does not compile here — assert via `is_err` + `.err().unwrap()`.
-    let result = create_provider("azure-speech", &config, GenerationType::Speech);
-    assert!(result.is_err());
-    let err = result.err().expect("error variant");
-    assert!(matches!(
-        err,
-        GenerationError::InvalidParametersError { .. }
-    ));
+    for base_url in [None, Some("  ")] {
+        let config = GenerationProviderConfig {
+            provider_type: "azure_speech".to_string(),
+            api_key: Some("azure-test".to_string()),
+            base_url: base_url.map(str::to_string),
+            ..Default::default()
+        };
+        assert!(matches!(
+            create_provider("azure-speech", &config, GenerationType::Speech),
+            Err(GenerationError::InvalidParametersError { parameter: Some(parameter), .. })
+                if parameter == "base_url"
+        ));
+    }
 }
 
 // === Round-3 Phase B2: direct generation providers ===

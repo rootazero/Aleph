@@ -934,54 +934,112 @@ mod tests {
         assert_eq!(server.received_requests().await.unwrap().len(), 0);
     }
 
+    use crate::search::{SearchProvider, SearchResult};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::sync::Notify;
+
+    #[derive(Default)]
+    struct WaitingProvider {
+        entered: AtomicUsize,
+        started: Notify,
+        finish: Notify,
+    }
+
+    #[async_trait::async_trait]
+    impl SearchProvider for WaitingProvider {
+        fn name(&self) -> &str {
+            "office"
+        }
+        fn is_available(&self) -> bool {
+            true
+        }
+        async fn search(&self, query: &str, _: &SearchOptions) -> AlephResult<Vec<SearchResult>> {
+            self.entered.fetch_add(1, Ordering::Relaxed);
+            if query == "in flight" {
+                self.started.notify_one();
+                self.finish.notified().await;
+            }
+            Ok(vec![SearchResult::new(
+                query,
+                "https://example.org",
+                "fixture",
+            )])
+        }
+    }
+
+    #[tokio::test]
+    async fn same_name_republication_routes_only_new_calls() {
+        use crate::capability::descriptor::CapabilityId;
+        use crate::capability::facade::Reference;
+        use crate::capability::ownership::OwnershipTree;
+
+        let registry = |provider: Arc<WaitingProvider>| {
+            let mut next = SearchRegistry::new("office");
+            next.add_provider("office".into(), provider);
+            next
+        };
+        let (_dir, vault) = vault_with_token();
+        let facade = ZahirFacade::new(Default::default(), Arc::new(OwnershipTree::new()));
+        let old = Arc::new(WaitingProvider::default());
+        let new = Arc::new(WaitingProvider::default());
+        let handle =
+            SearchHandle::new_projected(registry(old.clone()), vault, facade.clone()).unwrap();
+        let reference = Reference {
+            id: CapabilityId {
+                namespace: SEARCH_PROVIDER_NAMESPACE.into(),
+                name: "office".into(),
+            },
+            visibility: Default::default(),
+        };
+        let previous = handle.snapshot();
+        let stale = facade.resolve(reference.clone()).unwrap();
+        let options = SearchOptions::default();
+        handle
+            .search_provider(&stale, "before", &options)
+            .await
+            .unwrap();
+        {
+            let mut bindings = handle
+                .bindings
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            assert_eq!(bindings.tokens.len(), 1);
+            handle
+                .publish(registry(new.clone()), &mut bindings, false)
+                .unwrap();
+            assert_eq!(bindings.tokens.len(), 1);
+        }
+        assert!(previous.publication.as_ref().unwrap().admit().is_err());
+        assert!(handle
+            .search_provider(&stale, "stale", &options)
+            .await
+            .is_err());
+        let current = facade.resolve(reference).unwrap();
+        let retired = previous.get_provider("office").unwrap();
+        assert!(SEARCH_LEASE
+            .scope(current.clone(), retired.search("retired", &options))
+            .await
+            .is_err());
+        handle
+            .search_provider(&current, "after", &options)
+            .await
+            .unwrap();
+        assert_eq!(old.entered.load(Ordering::Relaxed), 1);
+        assert_eq!(new.entered.load(Ordering::Relaxed), 1);
+    }
+
     #[tokio::test]
     async fn projected_provider_retires_leases_while_admitted_search_finishes() {
         use crate::builtin_tools::SearchTool;
         use crate::capability::descriptor::CapabilityId;
         use crate::capability::facade::{Reference, Scope};
         use crate::capability::ownership::{LifetimeScope, OwnershipTree, VisibilityScope};
-        use crate::search::{SearchProvider, SearchResult};
         use crate::tools::adapters::McpRegistryTool;
         use crate::tools::descriptor::ToolCapabilityDescriptor;
         use crate::tools::handlers::builtin::BuiltinHandler;
         use crate::tools::runtime::LoopToolRegistry;
         use crate::tools::service::{ToolError, ToolOutput, ToolService};
         use crate::tools::ScopedToolService;
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        use tokio::sync::Notify;
-
-        #[derive(Default)]
-        struct WaitingProvider {
-            entered: AtomicUsize,
-            started: Notify,
-            finish: Notify,
-        }
-
-        #[async_trait::async_trait]
-        impl SearchProvider for WaitingProvider {
-            fn name(&self) -> &str {
-                "office"
-            }
-            fn is_available(&self) -> bool {
-                true
-            }
-            async fn search(
-                &self,
-                query: &str,
-                _: &SearchOptions,
-            ) -> AlephResult<Vec<SearchResult>> {
-                self.entered.fetch_add(1, Ordering::Relaxed);
-                if query == "in flight" {
-                    self.started.notify_one();
-                    self.finish.notified().await;
-                }
-                Ok(vec![SearchResult::new(
-                    query,
-                    "https://example.org",
-                    "fixture",
-                )])
-            }
-        }
 
         let scope = Scope {
             namespace: Some(SEARCH_PROVIDER_NAMESPACE.into()),

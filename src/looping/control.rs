@@ -21,6 +21,7 @@ use crate::capability::special::{
 };
 use crate::capability::special_dispatch::CapabilityInvocationOrigin;
 use crate::capability::zahir_facade::ZahirFacade;
+use crate::config::types::policies::SessionMode;
 use crate::gateway::caller_identity::{
     current_caller_conn_id, current_caller_role, current_session_control_user,
 };
@@ -29,7 +30,7 @@ use crate::gateway::session_manager::{SessionMetadata, SessionState};
 use crate::gateway::session_store::SessionStore;
 use crate::scope::authority::{FireAuthority, FireSubject};
 use crate::sync_primitives::Arc;
-use crate::tools::turn_context::{current_turn_context, role_is_operator};
+use crate::tools::turn_context::{current_session_mode, current_turn_context, role_is_operator};
 
 use super::{LoopRegistry, LoopState, LoopStatus, StoredLoop, TransitionOutcome};
 
@@ -39,6 +40,7 @@ const NO_SESSION: &str = "Session not found or unavailable for this operation";
 
 pub(crate) struct LoopBinding {
     pub(crate) principal: String,
+    pub(crate) inherited_mode: Option<SessionMode>,
     pub(crate) role: Option<String>,
     pub(crate) channel_tool_permissions: Option<String>,
     pub(crate) project_root: Option<std::path::PathBuf>,
@@ -353,11 +355,16 @@ impl WakeupControl {
     ) -> Result<LoopOperationResult, CapabilityDispatchError> {
         let principal = context.principal().ok_or_else(|| execution(NO_SESSION))?;
         let origin = context.session_key();
+        let in_session = origin == Some(target);
+        let inherited_mode = if in_session && operation.action == LoopAction::Start {
+            current_session_mode()
+        } else {
+            None
+        };
         let session = self
             .metadata(target)
             .await?
             .ok_or_else(|| execution(NO_SESSION))?;
-        let in_session = origin == Some(target);
         let operator = role_is_operator(role.as_deref());
         let previous = self.registry.read(target).map_err(execution)?;
         let owned = can_own(&session, principal, in_session);
@@ -527,6 +534,7 @@ impl WakeupControl {
         });
         let binding = LoopBinding {
             principal: principal.to_owned(),
+            inherited_mode,
             role,
             channel_tool_permissions: current_turn_context()
                 .and_then(|turn| turn.channel_tool_permissions),

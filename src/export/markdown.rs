@@ -516,15 +516,27 @@ mod tests {
     /// is unwrapped and only its alt text survives.
     #[test]
     fn an_image_inside_a_link_does_not_nest_a_link() {
-        let html = render_markdown(
+        let nested = render_markdown(
+            "[see ![a chart](https://example.com/c.png)](https://example.com/page)",
+        );
+        assert_eq!(nested.matches("<a ").count(), 1, "{nested}");
+        assert!(
+            nested.contains(r#"<a href="https://example.com/page">see a chart</a>"#),
+            "{nested}"
+        );
+        assert!(!nested.contains("https://example.com/c.png"), "{nested}");
+
+        let adjacent = render_markdown(
             "[see the chart](https://example.com/page) and ![a chart](https://example.com/c.png)",
         );
-        assert_eq!(
-            html.matches("<a ").count(),
-            1,
-            "the image opened a second link: {html}"
+        assert_eq!(adjacent.matches("<a ").count(), 2, "{adjacent}");
+        assert!(
+            adjacent.contains(concat!(
+                r#"<a href="https://example.com/page">see the chart</a> and "#,
+                r#"<a href="https://example.com/c.png">a chart</a>"#,
+            )),
+            "{adjacent}"
         );
-        assert!(html.contains(">a chart</a>"), "alt text lost: {html}");
     }
 
     /// The link an image turned into has to be closed by the image's end

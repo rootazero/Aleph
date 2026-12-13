@@ -44,6 +44,8 @@ pub(super) struct AgentOpts {
     /// dropped it would silently turn a deliberately fault-tolerant synthesis
     /// step back into one the first failure kills.
     pub(super) tolerate_failed_deps: bool,
+    /// Preserve the spelling until import can reject invalid declarations.
+    pub(super) execution_mode: Option<Result<String, &'static str>>,
     /// Per-step timeout — parsed from `timeoutSecs: <n>`.
     pub(super) timeout_secs: Option<u64>,
     /// Per-step retry ceiling — parsed from `maxRetries: <n>`.
@@ -171,6 +173,21 @@ pub(super) fn read_agent_opts(chars: &[char], start: usize, consts: &ConstTable)
             break;
         }
         i = first_non_ws(chars, i + 1);
+        if key == "executionMode" {
+            let literal = matches!(chars.get(i), Some('\'' | '"'))
+                .then(|| read_literal_at(chars, i))
+                .flatten()
+                .filter(|(_, next)| {
+                    matches!(chars.get(first_non_ws(chars, *next)), Some(',' | '}'))
+                });
+            let Some((value, next)) = literal else {
+                opts.execution_mode = Some(Err("executionMode requires a quoted literal"));
+                break;
+            };
+            opts.execution_mode = Some(Ok(value));
+            i = next;
+            continue;
+        }
         match chars.get(i) {
             Some('\'' | '"') => match read_literal_at(chars, i) {
                 Some((lit, next)) => {

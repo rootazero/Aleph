@@ -263,17 +263,48 @@ mod tests {
 
     #[test]
     fn table_size_matches_expected_count() {
-        // Locked at 25 entries (12 fast + 3 slow + 2 exec + ask_user +
-        // subagent + task_wait + browser_exec + browser_qa + the three
-        // cluster node tools;
-        // the 2026-07 phantom sweep removed the never-registered `list_tools` /
-        // `search_tools` rows and renamed stale `skill_reader` to `skill_read`).
-        // Bumping this requires updating the table AND adjusting this constant
-        // in the same commit — the assertion is a code-review signal, not a
-        // value check. It did its job here: `node_invoke` / `node_invoke_many`
-        // / `node_file` were added because they had silently been resolving to
-        // the 300s default while their own `timeout_ms` was unbounded.
-        assert_eq!(BUILTIN_TOOL_BUDGETS_MS.len(), 25);
+        let expected = [
+            "memory_search",
+            "memory_browse",
+            "memory_timeline",
+            "memory_explore",
+            "recall_context",
+            "session_search",
+            "user_profile",
+            "skill_status",
+            "skill_read",
+            "get_tool_schema",
+            "note_orient",
+            "note_schema",
+            "search",
+            "web_fetch",
+            "markdown_skill",
+            "bash",
+            "code_exec",
+            crate::capability::codemode::NAME,
+            "ask_user",
+            "subagent",
+            "task_wait",
+            "browser_exec",
+            "browser_qa",
+            "node_invoke",
+            "node_invoke_many",
+            "node_file",
+        ];
+        let actual: std::collections::BTreeSet<_> = BUILTIN_TOOL_BUDGETS_MS
+            .iter()
+            .map(|&(name, _)| name)
+            .collect();
+        assert_eq!(
+            actual.len(),
+            BUILTIN_TOOL_BUDGETS_MS.len(),
+            "duplicate budget"
+        );
+        assert_eq!(actual, expected.into_iter().collect());
+        assert_eq!(
+            builtin_tool_budget_ms(crate::capability::codemode::NAME),
+            Some(35_000)
+        );
     }
 
     #[test]

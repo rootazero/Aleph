@@ -2687,7 +2687,7 @@ async fn canonical_projection_selector_distinguishes_fail_closed_states() {
 
 #[test]
 fn agent_plugin_tool_projection_binds_selected_instance() {
-    use crate::config::types::policies::SessionMode;
+    use crate::config::types::policies::session_mode::ToolPresentation;
     use crate::extension::visibility::{
         PluginInstanceKey, PluginPackageVisibility, PluginToolIdentity, ScopeKey, VisibilityCtx,
     };
@@ -2742,7 +2742,7 @@ fn agent_plugin_tool_projection_binds_selected_instance() {
             &mut registry,
             &visibility,
             &visible_mcp_servers(visibility.clone(), None),
-            SessionMode::Work,
+            ToolPresentation::PreserveConfigured,
             |name| allowed.contains(&name),
         );
         registry

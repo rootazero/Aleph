@@ -1194,11 +1194,9 @@ pub async fn build_run_request(
     let attribution =
         resolve_attribution(sessions, session_key, params.project_id.as_deref()).await?;
     if params.mode.is_some() && crate::teams::run_mode::is_team_session(session_key) {
-        return Err(format!(
-            "Team sessions use {} mode",
-            crate::teams::run_mode::TEAM_RUN_MODE.id()
-        )
-        .into());
+        return Err(BuildRunError::Invalid(
+            "Team session mode is controlled by the run and cannot be changed here.".into(),
+        ));
     }
     let explicit_override = params
         .model_override
@@ -2523,6 +2521,31 @@ mod tests {
             assert_eq!(
                 request.metadata.get(MODE_SESSION_KEY).map(String::as_str),
                 mode
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn build_run_request_rejects_explicit_team_mode() {
+        use crate::teams::run_mode::{TEAM_CHAT_TASK_TYPE, TEAM_TASK_TASK_TYPE};
+
+        for kind in [TEAM_CHAT_TASK_TYPE, TEAM_TASK_TASK_TYPE] {
+            let key = SessionKey::task("main", kind, "member");
+            let err = build_run_request(
+                "run-team-mode".into(),
+                &key,
+                AgentRunParams {
+                    mode: Some("auto".into()),
+                    ..base_params()
+                },
+                None,
+                None,
+                &crate::gateway::agent_instance::AgentInstanceConfig::default(),
+            )
+            .await
+            .expect_err("team mode is controlled by the run");
+            assert!(
+                matches!(err, BuildRunError::Invalid(message) if message.contains("Team") && !message.contains("work"))
             );
         }
     }

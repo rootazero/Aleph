@@ -179,7 +179,7 @@ async fn plugin_request_projection_probe() {
                         &visibility,
                         None,
                         None,
-                        SessionMode::Work,
+                        crate::config::types::policies::session_mode::ToolPresentation::PreserveConfigured,
                         &mut Vec::new(),
                         true,
                     )

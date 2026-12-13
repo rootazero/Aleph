@@ -281,10 +281,7 @@ where
 ///
 /// Exposed to `config::tests::skill_doc_drift`, which derives "which top-level
 /// sections may the bundled `self` skill legitimately document" from this list
-/// unioned with `Config`'s schema. `Config` has no `gateway` field by design, so
-/// that guard cannot get the answer from serde alone — and a hand-copied list of
-/// foreign-owned sections over there would be a second spelling of this one,
-/// which is the failure mode the guard exists to catch.
+/// unioned with the application schema and the startup Gateway keys.
 #[cfg(test)]
 pub(super) fn tolerated_roots() -> Vec<(&'static str, bool)> {
     TOLERATED.iter().map(|t| (t.path, t.retired)).collect()

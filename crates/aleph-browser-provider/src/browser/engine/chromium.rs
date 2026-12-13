@@ -585,14 +585,29 @@ mod tests {
     /// launch depends on goes after them, where a duplicate cannot displace it.
     #[test]
     fn argv_puts_the_contract_switches_after_the_operator_args() {
+        let mut launch = spec();
+        launch.extra_args.extend([
+            "--user-data-dir=/tmp/operator".into(),
+            "--remote-debugging-port=58419".into(),
+            "--headless=old".into(),
+            "--proxy-server=direct://".into(),
+        ]);
         assert_eq!(
-            spec().argv(),
+            launch.argv(),
             vec![
                 "--disable-gpu",
+                "--user-data-dir=/tmp/operator",
+                "--remote-debugging-port=58419",
+                "--headless=old",
+                "--proxy-server=direct://",
                 "--no-first-run",
                 "--no-default-browser-check",
                 "--use-mock-keychain",
                 "--password-store=basic",
+                #[cfg(target_os = "macos")]
+                "--disable-breakpad",
+                #[cfg(target_os = "macos")]
+                "--disable-crash-reporter",
                 "--headless=new",
                 "--proxy-server=socks5://127.0.0.1:1080",
                 "--user-data-dir=/tmp/udd",

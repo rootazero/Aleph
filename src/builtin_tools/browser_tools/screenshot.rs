@@ -4,6 +4,7 @@ use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::browser::error::BrowserError;
 use crate::browser::remote_manager::ProfileManager;
 use crate::browser::types::ScreenshotOpts;
 use crate::builtin_tools::desktop::VisionBridge;
@@ -119,6 +120,30 @@ impl BrowserScreenshotTool {
         self.vision_bridge = Some(bridge);
         self
     }
+
+    fn capture_failure(&self, error: &BrowserError) -> Result<BrowserScreenshotOutput> {
+        let message = super::operation_error_text(&self.manager, Self::NAME, error)?;
+        Ok(BrowserScreenshotOutput::failed(format!(
+            "Screenshot failed: {message}"
+        )))
+    }
+}
+
+impl BrowserScreenshotOutput {
+    fn failed(message: String) -> Self {
+        Self {
+            success: false,
+            image_base64: None,
+            format: None,
+            message: Some(message),
+            ocr_text: None,
+            description: None,
+        }
+    }
+
+    fn limit_failure(error: super::ScreenshotLimitError) -> Self {
+        Self::failed(format!("Screenshot failed: {error}"))
+    }
 }
 
 #[async_trait]
@@ -148,14 +173,7 @@ impl AlephTool for BrowserScreenshotTool {
                         let png_bytes = match super::bound_screenshot_png(result.png_bytes) {
                             Ok(bytes) => bytes,
                             Err(reason) => {
-                                return Ok(BrowserScreenshotOutput {
-                                    success: false,
-                                    image_base64: None,
-                                    format: None,
-                                    message: Some(format!("Screenshot failed: {reason}")),
-                                    ocr_text: None,
-                                    description: None,
-                                })
+                                return Ok(BrowserScreenshotOutput::limit_failure(reason))
                             }
                         };
                         let image_base64 =
@@ -189,27 +207,12 @@ impl AlephTool for BrowserScreenshotTool {
                             description,
                         })
                     }
-                    Err(e) => Ok(BrowserScreenshotOutput {
-                        success: false,
-                        image_base64: None,
-                        format: None,
-                        message: Some(format!(
-                            "Screenshot failed: {}",
-                            super::operation_error_text(&self.manager, Self::NAME, &e)?
-                        )),
-                        ocr_text: None,
-                        description: None,
-                    }),
+                    Err(e) => self.capture_failure(&e),
                 }
             }
-            Err(e) => Ok(BrowserScreenshotOutput {
-                success: false,
-                image_base64: None,
-                format: None,
-                message: Some(super::operation_error_text(&self.manager, Self::NAME, &e)?),
-                ocr_text: None,
-                description: None,
-            }),
+            Err(e) => Ok(BrowserScreenshotOutput::failed(
+                super::operation_error_text(&self.manager, Self::NAME, &e)?,
+            )),
         }
     }
 }
@@ -260,6 +263,41 @@ mod tests {
         assert!(result.message.is_some());
         assert!(result.ocr_text.is_none());
         assert!(result.description.is_none());
+    }
+
+    #[test]
+    fn screenshot_capture_failure_redacts_and_bounds_provider_text() {
+        let manager = Arc::new(ProfileManager::new(BrowserSystemConfig::default()));
+        let tool = BrowserScreenshotTool::new(manager);
+        let error = BrowserError::ActionFailed(format!(
+            "token sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789\n{}\nengine's final diagnosis",
+            "stack frame noise\n".repeat(2_000),
+        ));
+        let output = tool
+            .capture_failure(&error)
+            .expect("backend failure output");
+        assert!(!output.success);
+        assert!(output.image_base64.is_none());
+        let message = output.message.expect("backend failure message");
+        assert!(message.starts_with("Screenshot failed: "));
+        assert!(!message.contains("sk-ant-api03"));
+        assert!(message.contains("[REDACTED:"));
+        assert!(message.contains("backend error truncated to"));
+        assert!(message.contains("engine's final diagnosis"));
+        assert!(message.chars().count() < super::super::MAX_BACKEND_ERROR_CHARS * 2);
+    }
+
+    #[test]
+    fn screenshot_limit_failure_reports_the_local_budget() {
+        let output = BrowserScreenshotOutput::limit_failure(
+            super::super::ScreenshotLimitError::Undecodable { bytes: 42 },
+        );
+        assert!(!output.success);
+        assert!(output.image_base64.is_none());
+        assert_eq!(
+            output.message.as_deref(),
+            Some("Screenshot failed: the capture is over the screenshot budget (42 bytes, edge cap 1568px) and could not be decoded to fit it"),
+        );
     }
 
     /// The perceive→act loop: without a `format` key

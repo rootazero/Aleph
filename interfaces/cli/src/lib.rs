@@ -32,7 +32,7 @@ use clap::Parser;
 use tracing::info;
 use tracing_subscriber::{fmt, fmt::writer::BoxMakeWriter, prelude::*, EnvFilter};
 
-use aleph_client::{CliConfig, CliResult};
+use aleph_client::{CliConfig, CliError, CliResult};
 
 use commands::cli_args::{
     CallsAction, ChannelAction, ChannelsAction, ChatControlAction, Commands, ConfigAction,
@@ -112,6 +112,22 @@ pub async fn main() -> ExitCode {
 }
 
 async fn run(cli: Cli) -> CliResult<ExitCode> {
+    if cli.server.is_some()
+        && matches!(
+            &cli.command,
+            Some(Commands::Memory {
+                action: MemoryAction::Delete {
+                    desktop_ipc: Some(_),
+                    ..
+                },
+            })
+        )
+    {
+        return Err(CliError::Other(
+            "--server conflicts with --desktop-ipc".into(),
+        ));
+    }
+
     let desktop_json = cli.json && matches!(&cli.command, Some(Commands::Desktop { .. }));
     let default_filter = if cli.verbose { "debug" } else { "info" };
     if let Err(e) = aleph_logging::init_component_logging("cli", 7, default_filter) {
@@ -744,7 +760,9 @@ async fn dispatch_memory(
         MemoryAction::Clear { facts_only } => memory_cmd::clear(facts_only),
         MemoryAction::Compress => memory_cmd::compress(server_url, config, json).await,
         MemoryAction::Dreaming => memory_cmd::dreaming(server_url, config, json).await,
-        MemoryAction::Delete { id } => memory_cmd::delete(server_url, config, &id, json).await,
+        MemoryAction::Delete { id, desktop_ipc } => {
+            memory_cmd::delete(server_url, config, &id, desktop_ipc.as_deref(), json).await
+        }
     }
 }
 

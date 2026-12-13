@@ -538,6 +538,7 @@ pub(super) fn next_rescue_depth(metadata: &HashMap<String, String>) -> Option<us
 pub(super) async fn build_steering_rescue_request(
     orchestrator: &OnceLock<Arc<Orchestrator>>,
     request: &RunRequest,
+    mode: &super::turn_mode::ResolvedMode,
 ) -> Option<RunRequest> {
     let Some(next_depth) = next_rescue_depth(&request.metadata) else {
         tracing::warn!(
@@ -556,6 +557,7 @@ pub(super) async fn build_steering_rescue_request(
 
     let mut metadata = request.metadata.clone();
     metadata.insert("resume".to_string(), "true".to_string());
+    mode.stamp(&mut metadata);
     metadata.insert(
         STEERING_RESCUE_DEPTH_KEY.to_string(),
         next_depth.to_string(),

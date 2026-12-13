@@ -714,17 +714,12 @@ mod tests {
     /// guarantee comes from `classify`/`classify_verified` matching the
     /// *specific* target, not from this function only ever applying one
     /// thing at a time — see `a_sibling_policies_subsection_does_not_earn_a_live_verdict`.
-    /// ⚠️ Serialised with every other test that WRITES `GLOBAL_POLICY`.
-    /// `apply_live_sections`'s spend arm calls `spend::update_policy`, which
-    /// overwrites a process-wide `ArcSwap` shared by the whole `--lib` test
-    /// binary — so two such tests running concurrently are two writers to one
-    /// cell, and the loser reads the winner's value. The precedent is
-    /// `the_execution_arm_installs_the_subagent_concurrency_cap` in this same
-    /// file, which takes the same annotation for the same shape.
+    /// The spend policy slot stays installed for the life of the process.
     #[tokio::test]
-    #[serial_test::serial(pty_global_manager)]
-    #[serial_test::serial(spend_global_policy)]
     async fn policies_spend_arm_fires_from_the_coarse_top_level_name() {
+        if !crate::utils::test_process::in_fresh_test_process().await {
+            return;
+        }
         crate::spend::install_policy(crate::config::types::policies::SpendPolicy::default());
         let cfg = Config::default();
         assert!(apply_live_sections(&cfg, &["policies"], None, None)
@@ -764,21 +759,12 @@ mod tests {
     /// `update_policy` call returns `false` — pinned in isolation,
     /// independent of process-global ordering, by
     /// `capability::tests::update_before_install_returns_false_and_changes_nothing`.
-    /// ⚠️ Serialised with every other test that WRITES `GLOBAL_POLICY`.
-    /// `apply_live_sections`'s spend arm calls `spend::update_policy`, which
-    /// overwrites a process-wide `ArcSwap` shared by the whole `--lib` test
-    /// binary — so two such tests running concurrently are two writers to one
-    /// cell, and the loser reads the winner's value. The precedent is
-    /// `the_execution_arm_installs_the_subagent_concurrency_cap` in this same
-    /// file, which takes the same annotation for the same shape.
+    /// The spend policy slot stays installed for the life of the process.
     #[tokio::test]
-    #[serial_test::serial(pty_global_manager)]
-    #[serial_test::serial(spend_global_policy)]
     async fn g14_spend_arm_applies_live_and_reaches_check_with_no_restart() {
-        // A handle merely needs to exist for `update_policy` (which the arm
-        // calls) to succeed — idempotent, so this is safe even if another
-        // test in this binary already installed one; `update_policy` always
-        // overwrites regardless of who installed it first.
+        if !crate::utils::test_process::in_fresh_test_process().await {
+            return;
+        }
         crate::spend::install_policy(crate::config::types::policies::SpendPolicy::default());
 
         let principal = crate::spend::Principal::User("u-g14-live-apply-spend-arm".to_string());

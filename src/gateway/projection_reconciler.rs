@@ -1487,9 +1487,12 @@ mod tests {
             "the run_id join is what the crash cost the row"
         );
         assert_eq!(
-            stamp.as_object().map(serde_json::Map::len),
-            Some(1),
-            "the run_id alone: the gauge is unknown and must not be written as zeros"
+            stamp,
+            serde_json::json!({
+                "run_id": "r1",
+                (crate::gateway::session_store::RUN_COST_PENDING): "true",
+            }),
+            "unknown gauges and cost must be absent, with pending cost recorded explicitly"
         );
         let again = reconciler(&event_store, &session_store)
             .reconcile_candidates()

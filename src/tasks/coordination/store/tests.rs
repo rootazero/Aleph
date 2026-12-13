@@ -12,6 +12,59 @@ async fn setup_store() -> SqliteCoordTaskStore {
 }
 
 #[tokio::test]
+async fn execution_mode_is_validated_before_writes_and_patched_atomically() {
+    let store = setup_store().await;
+    let input = NewCoordTask {
+        team_id: None,
+        subject: "Independent task".into(),
+        description: String::new(),
+        owner: None,
+        priority: Priority::Normal,
+        blocked_by: vec![],
+        metadata: json!({"execution_mode": "code", "note": 1}),
+    };
+    let task = store.create_task(input.clone()).await.unwrap();
+    let patch = |metadata| CoordTaskUpdate {
+        metadata: Some(TaskMetadataUpdate(metadata)),
+        ..Default::default()
+    };
+    for invalid in [json!("auto"), json!("unknown"), json!(false)] {
+        let metadata = json!({"execution_mode": invalid, "note": 2});
+        assert!(store
+            .create_task(NewCoordTask {
+                metadata: metadata.clone(),
+                ..input.clone()
+            })
+            .await
+            .is_err());
+        assert!(store.edit_task(&task.id, patch(metadata)).await.is_err());
+        assert_eq!(
+            store.get_task(&task.id).await.unwrap().unwrap().metadata,
+            task.metadata
+        );
+    }
+    store
+        .edit_task(&task.id, patch(json!({"note": 3})))
+        .await
+        .unwrap();
+    let saved = store.get_task(&task.id).await.unwrap().unwrap();
+    assert_eq!(saved.metadata["execution_mode"], "code");
+    store
+        .edit_task(&task.id, patch(json!({"execution_mode": "design"})))
+        .await
+        .unwrap();
+    let saved = store.get_task(&task.id).await.unwrap().unwrap();
+    assert_eq!(saved.metadata["execution_mode"], "design");
+    store
+        .edit_task(&task.id, patch(json!({"execution_mode": null})))
+        .await
+        .unwrap();
+    let saved = store.get_task(&task.id).await.unwrap().unwrap();
+    assert!(saved.metadata.get("execution_mode").is_none());
+    assert_eq!(saved.metadata["note"], 3);
+}
+
+#[tokio::test]
 async fn independent_metadata_edits_merge_and_pin_the_first_author() {
     use crate::gateway::{caller_identity::CALLER_USER, execution_engine::AUTHOR_USER_KEY};
     use crate::tasks::coordination::TaskMetadataUpdate;

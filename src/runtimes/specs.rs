@@ -670,17 +670,44 @@ mod tests {
     /// of `obscura_tag!()` turns this red at 2.
     #[test]
     fn the_obscura_tag_has_one_author() {
-        let src = include_str!("specs.rs");
-        let occurrences = src
-            .lines()
-            .filter(|l| !l.trim_start().starts_with("//"))
-            .filter(|l| l.contains(OBSCURA_TAG))
-            .count();
-        assert_eq!(
-            occurrences, 1,
-            "the pinned obscura tag must be spelled once (obscura_tag!); every \
-             other site refers to the macro or to OBSCURA_TAG"
+        let author = obscura_tag_spellings(
+            "src/runtimes/obscura_tag.rs",
+            include_str!("obscura_tag.rs"),
         );
+        assert_eq!(author, 1, "obscura_tag! must own the pinned tag");
+        for (path, source) in [
+            ("src/runtimes/specs.rs", include_str!("specs.rs")),
+            (
+                "crates/aleph-browser-provider/src/runtime.rs",
+                include_str!("../../crates/aleph-browser-provider/src/runtime.rs"),
+            ),
+        ] {
+            assert_eq!(
+                obscura_tag_spellings(path, source),
+                0,
+                "duplicate pinned tag in {path}"
+            );
+        }
+    }
+
+    fn obscura_tag_spellings(path: &str, source: &str) -> usize {
+        use crate::utils::source_scan::{code_keeping_literals, production_text};
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(path);
+        code_keeping_literals(&production_text(&path, source))
+            .matches(OBSCURA_TAG)
+            .count()
+    }
+
+    #[test]
+    fn the_obscura_tag_scan_counts_literals_even_inside_urls() {
+        let path = "src/runtimes/specs.rs";
+        let source = format!(
+            "const URL: &str = \"https://example.test/releases/tag/{OBSCURA_TAG}\"; // {OBSCURA_TAG}\n\
+             #[cfg(test)] const FIXTURE: &str = \"{OBSCURA_TAG}\";"
+        );
+        assert_eq!(obscura_tag_spellings(path, &source), 1);
+        let duplicate = format!("{source}\nconst PIN: &str = \"{OBSCURA_TAG}\";");
+        assert_eq!(obscura_tag_spellings(path, &duplicate), 2);
     }
 
     /// The ledger must not pull down `obscura-worker`: another ~86 MB, used
