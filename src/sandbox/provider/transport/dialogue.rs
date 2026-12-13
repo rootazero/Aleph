@@ -64,7 +64,7 @@ impl Connection {
         Ok(jobs)
     }
 
-    fn submit_packet(&self, wire: &mut Wire, bytes: &[u8]) -> Result<(), Denied> {
+    pub(super) fn submit_packet(&self, wire: &mut Wire, bytes: &[u8]) -> Result<(), Denied> {
         if self.closed.is_cancelled() {
             return Err(Denied::Stale);
         }
