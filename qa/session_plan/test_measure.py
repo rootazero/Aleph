@@ -79,6 +79,47 @@ class PairedMeasurements(unittest.TestCase):
         self.assertEqual(after['items'][2]['status'], 'in_progress')
         self.assertNotEqual(digest, screen_input(1000)[2])
 
+    def test_stage_overlap(self):
+        from stages import exclusive_ns
+        self.assertEqual(exclusive_ns((0, 100), [(10, 50), (40, 70)]), 40)
+        for children in [[(10, 101)], [(30, 20)], [(-1, 1)]]:
+            with self.assertRaises(ValueError):
+                exclusive_ns((0, 100), children)
+
+    def test_control_units(self):
+        from experiment import freeze, compare, require_control
+        good = {'write': dict(interval=[-.01, .02], relative=True, consistent=False)}
+        absolute = {'write': dict(good['write'], relative=False)}
+        with self.assertRaises(ValueError):
+            freeze([good, absolute])
+        with self.assertRaises(ValueError):
+            compare(freeze([absolute, absolute]), [good, good])
+        require_control({'base': 'B', 'candidate': 'B'}, {'base': 'abc', 'candidate': 'abc'})
+        with self.assertRaises(ValueError):
+            require_control({'base': 'B', 'candidate': 'B'}, {'base': 'abc', 'candidate': 'def'})
+
+    def test_failed_batch(self):
+        from experiment import attempt
+        import json, tempfile
+        from pathlib import Path
+        def fail(roots, out, manifest):
+            out.mkdir()
+            (out / 'observations.jsonl').write_text('{"error": "timeout"}\n')
+            raise TimeoutError('display')
+        with tempfile.TemporaryDirectory() as root:
+            out = Path(root) / '0'
+            self.assertIsNone(attempt({}, out, dict(trials=30, phases=['a', 'b']), fail))
+            failed = json.loads((out / 'failure.json').read_text())
+            self.assertEqual((failed['recorded'], failed['errors'], failed['expected']), (1, 1, 2400))
+
+    def test_no_gain_on_primary_regression(self):
+        from experiment import verdict
+        both = {k: dict(gain=True, regression=False) for k in ('write_receipt.p95', 'reconnect_history.p95')}
+        self.assertTrue(verdict(both, 'both'))
+        both['write_receipt.p95'] = dict(gain=False, regression=True)
+        self.assertFalse(verdict(both, 'both'))
+        self.assertFalse(verdict(both, 'reconnect_history'))
+
     def test_balanced_orders(self):
         from collections import Counter
         from paired import schedule_groups
