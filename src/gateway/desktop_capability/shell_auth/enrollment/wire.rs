@@ -62,7 +62,6 @@ fn run(
     let intent = channel
         .receive_intent(&is_retired)
         .map_err(transport_error)?;
-    let public_key = channel.receive_key(&is_retired).map_err(transport_error)?;
     let session = {
         let mut credential = Zeroizing::new([0; MAX_CREDENTIAL]);
         let credential = channel
@@ -70,6 +69,11 @@ fn run(
             .map_err(transport_error)?;
         admit_verified_enrollment(store, Arc::clone(channel.peer()), generation, credential)?
     };
+    if session.operator != intent.operator() {
+        return Err(BindingError::Unauthorized);
+    }
+    channel.admit_device(&is_retired).map_err(transport_error)?;
+    let public_key = channel.receive_key(&is_retired).map_err(transport_error)?;
     let enrollment = session.begin(public_key, intent, started)?;
     channel
         .send_challenge(enrollment.challenge(), &is_retired)

@@ -13,10 +13,13 @@ const IO_INTERVAL: Duration = Duration::from_millis(50);
 const MAX_JSON: usize = 8192;
 pub const MAX_CREDENTIAL: usize = 256;
 const COMMITTED: u8 = 1;
+const DEVICE_ADMITTED: u8 = 2;
+const WIRE_VERSION: u8 = 2;
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct EnrollmentOffer {
+    version: u8,
     connection: String,
     generation: NonZeroU64,
 }
@@ -24,13 +27,14 @@ pub struct EnrollmentOffer {
 impl EnrollmentOffer {
     pub fn new(peer: &VerifiedLocalPeer, generation: NonZeroU64) -> Self {
         Self {
+            version: WIRE_VERSION,
             connection: peer.connection().to_owned(),
             generation,
         }
     }
 
     fn generation(&self, peer: &VerifiedLocalPeer) -> Result<u64, IdentityError> {
-        if self.connection != peer.connection() {
+        if self.version != WIRE_VERSION || self.connection != peer.connection() {
             return Err(IdentityError::InvalidProof);
         }
         Ok(self.generation.get())
@@ -113,6 +117,11 @@ impl EnrollmentChannel {
         Ok(intent)
     }
 
+    pub fn admit_device(&self, retired: &impl Fn() -> bool) -> Result<(), IdentityError> {
+        self.peer.revalidate()?;
+        self.wire.send(&[DEVICE_ADMITTED], retired)
+    }
+
     pub fn receive_key(&mut self, retired: &impl Fn() -> bool) -> Result<[u8; 65], IdentityError> {
         let mut public = [0; 65];
         if self.wire.receive(&mut public, retired)? != public.len() || public[0] != 4 {
@@ -187,11 +196,13 @@ pub fn serve_local_enrollment(
     let current = || false;
     let offer: EnrollmentOffer = channel.wire.receive_json(&current)?;
     let generation = offer.generation(&channel.peer)?;
-    let key = channel.peer.installation_key()?;
     channel.wire.send_json(&intent, &current)?;
-    channel.wire.send(&key.public_key()?, &current)?;
     channel.peer.revalidate()?;
     channel.wire.send(credential.as_bytes(), &current)?;
+    let key = channel.wire.open_admitted_key(intent.operation, |create| {
+        channel.peer.installation_key(create)
+    })?;
+    channel.wire.send(&key.public_key()?, &current)?;
 
     let challenge: EnrollmentChallenge = channel.wire.receive_json(&current)?;
     channel.wire.check(&current)?;
@@ -211,6 +222,19 @@ struct Wire {
 }
 
 impl Wire {
+    fn open_admitted_key<T>(
+        &self,
+        action: super::BindingAction,
+        open: impl FnOnce(bool) -> Result<T, IdentityError>,
+    ) -> Result<T, IdentityError> {
+        let mut ack = [0];
+        self.receive(&mut ack, &|| false)?;
+        if ack != [DEVICE_ADMITTED] {
+            return Err(IdentityError::InvalidProof);
+        }
+        open(action == super::BindingAction::Enroll)
+    }
+
     // This is the database binding generation, distinct from the provider's offer.
     fn receipt(&self, operation: super::BindingAction) -> Result<NonZeroU64, IdentityError> {
         let mut frame = [0; 9];
@@ -352,6 +376,39 @@ mod tests {
             },
             other,
         )
+    }
+
+    #[test]
+    fn enrollment_wire_requires_device_admission_before_key_access() {
+        use super::super::BindingAction::*;
+        for action in [
+            Inspect,
+            Revoke {
+                binding_generation: NonZeroU64::MIN,
+            },
+            Enroll,
+        ] {
+            for response in [0, COMMITTED, DEVICE_ADMITTED] {
+                let (wire, mut peer) = pair(Instant::now() + Duration::from_secs(1));
+                peer.write_all(&[0, 1, response]).unwrap();
+                let mut requests = Vec::new();
+                let opened = wire.open_admitted_key(action, |create| {
+                    requests.push(create);
+                    Ok(())
+                });
+                if response == DEVICE_ADMITTED {
+                    assert!(opened.is_ok());
+                    assert_eq!(requests, [action == Enroll]);
+                } else {
+                    assert!(opened.is_err());
+                    assert!(requests.is_empty());
+                }
+            }
+        }
+        assert!(
+            serde_json::from_str::<EnrollmentOffer>(r#"{"connection":"old","generation":1}"#)
+                .is_err()
+        );
     }
 
     #[test]
