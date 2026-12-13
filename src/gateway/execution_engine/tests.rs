@@ -758,6 +758,17 @@ async fn a_run_waiting_for_a_concurrency_permit_can_still_be_cancelled() {
          waits for a permit — it has already left the busy queue's wait lane"
     );
 
+    use aleph_protocol::metrics::RunPhase;
+    let (_, registrations) = engine.session_run_registry.registration_snapshot();
+    assert_eq!(
+        registrations[&session_a.to_key_string()].phase,
+        RunPhase::Running
+    );
+    assert_eq!(
+        registrations[&session_b.to_key_string()].phase,
+        RunPhase::Queued
+    );
+
     // The consumer that matters: Stop must actually reach it.
     engine
         .cancel("run-b")
@@ -769,6 +780,11 @@ async fn a_run_waiting_for_a_concurrency_permit_can_still_be_cancelled() {
         .await
         .expect("the parked admission must finish once the permit is released")
         .expect("the parked admission task must not panic");
+    assert!(engine
+        .session_run_registry
+        .registration_snapshot()
+        .1
+        .is_empty());
     assert!(
         !admitted.unwrap_or(false),
         "the cancel must reach the run's own channel, so the loop sees it the \

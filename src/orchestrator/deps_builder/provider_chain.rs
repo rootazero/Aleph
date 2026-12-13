@@ -112,14 +112,16 @@ pub fn build_failover_chain(
     // chain and the per-hint override registry (no double construction).
     let mut built: HashMap<String, Arc<dyn AiProvider>> = HashMap::new();
     for (name, pc) in &config.providers {
-        if name.eq_ignore_ascii_case(primary_provider_key) {
+        if !pc.enabled || name.eq_ignore_ascii_case(primary_provider_key) {
             continue; // the primary is already built behind `default_provider`
         }
         // rust-doctor-disable-next-line excessive-clone
         match create_provider(name, pc.clone()) {
             Ok(provider) => {
                 // rust-doctor-disable-next-line excessive-clone
-                built.insert(name.clone(), provider);
+                if let Some(bound) = default_provider.bind_transport(name, provider) {
+                    built.insert(name.clone(), bound);
+                }
             }
             Err(e) => tracing::warn!(
                 provider = %name,

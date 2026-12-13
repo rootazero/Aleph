@@ -444,6 +444,7 @@ pub(crate) mod tests {
         ("session.export_html", Class::Open),
         ("session.truncate", Class::Open),
         ("session.usage", Class::Open),
+        ("sessions.acknowledge", Class::Open),
         ("sessions.compaction.branch", Class::Open),
         ("sessions.compaction.list", Class::Open),
         ("sessions.compaction.restore", Class::Open),

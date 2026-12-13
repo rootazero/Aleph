@@ -51,6 +51,12 @@ pub struct GroupChatExecutor {
 }
 
 impl GroupChatExecutor {
+    /// Resolve the coordinator, default personas and named overrides from the
+    /// same live registrations, including when the server booted from the environment.
+    pub fn from_registry(registry: Arc<crate::MultiProviderRegistry>) -> Self {
+        Self::new(registry.clone()).with_provider_registry(registry)
+    }
+
     /// Create a new executor with the given default-provider handle.
     pub fn new(default_provider: Arc<dyn DefaultProviderHandle>) -> Self {
         Self {
@@ -1067,6 +1073,46 @@ mod tests {
         assert_eq!(messages[1].content, "Architect says hi.");
         assert_eq!(messages[1].sequence, 1);
         assert!(messages[1].is_final);
+    }
+
+    #[tokio::test]
+    async fn group_chat_uses_live_bindings_for_coordinator_and_personas() {
+        let old = Arc::new(SequentialMockProvider::new(vec![]));
+        let registry = Arc::new(crate::MultiProviderRegistry::new(
+            "openai".into(),
+            old.clone(),
+        ));
+        let executor = GroupChatExecutor::from_registry(registry.clone());
+        let stale = executor.default_provider.current();
+        let plan = r#"{"respondents":[{"persona_id":"arch","order":0,"guidance":""},{"persona_id":"pm","order":1,"guidance":""}]}"#;
+        let replacement = Arc::new(SequentialMockProvider::new(vec![
+            plan.into(),
+            "default".into(),
+        ]));
+        registry.register("openai".into(), replacement.clone());
+        let named = Arc::new(SequentialMockProvider::new(vec!["override".into()]));
+        registry.register("other".into(), named.clone());
+        assert!(stale.process(RequestPayload::new(&[])).await.is_err());
+
+        let mut session = make_session();
+        session.participants[1].provider = Some("other".into());
+        let messages = executor
+            .execute_round(&mut session, "Review", &[])
+            .await
+            .unwrap();
+        assert_eq!(messages[0].content, "default");
+        assert_eq!(messages[1].content, "override");
+        assert_eq!(old.call_count.load(Ordering::SeqCst), 0);
+        assert_eq!(replacement.call_count.load(Ordering::SeqCst), 2);
+        assert_eq!(named.call_count.load(Ordering::SeqCst), 1);
+
+        registry.close();
+        assert!(matches!(
+            executor.execute_round(&mut session, "Again", &[]).await,
+            Err(GroupChatError::ProviderUnavailable(_))
+        ));
+        assert_eq!(replacement.call_count.load(Ordering::SeqCst), 2);
+        assert_eq!(named.call_count.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

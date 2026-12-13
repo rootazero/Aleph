@@ -476,6 +476,7 @@ fn enqueue_command_rpc<'a>(
 
 fn session_options_update_for_session(event: &StreamEvent, state: &mut AppState) -> bool {
     match event {
+        StreamEvent::SessionReceiptChanged { .. } => false,
         StreamEvent::SessionUpdated { session_key, .. } => session_key == &state.session_key,
         StreamEvent::RunComplete { run_id, .. } | StreamEvent::RunError { run_id, .. } => {
             state.finish_first_mode_run(run_id)

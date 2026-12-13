@@ -8,13 +8,15 @@ use crate::capability::descriptor::{
     CapabilityRevision, SchemaRef,
 };
 use crate::capability::facade::{ResolveError, Scope};
+use crate::capability::owned_resource::{OwnedDelta, ResourceBinding};
+pub(crate) use crate::capability::ownership::OwnedResourceExpiry;
 use crate::capability::ownership::{
-    LifetimeScope, OwnerRef, OwnershipTree, RegisterError, RegistrationToken, VisibilityScope,
+    LifetimeScope, OwnerRef, OwnershipTree, RegisterError, RegistrationToken, SourcePrerequisites,
+    VisibilityScope,
 };
 use crate::capability::provider::{ProviderCallError, ProviderHandle, ProviderId};
 use crate::sync_primitives::{Arc, PoisonError, RwLock};
-use std::collections::{hash_map::Entry, HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::{HashMap, HashSet};
 use tokio::sync::broadcast;
 
 pub(crate) const SKILL_NAMESPACE: &str = "skill";
@@ -50,28 +52,6 @@ fn is_skill_source_id(id: &CapabilityId) -> bool {
     };
     !root.is_empty() && !skill.is_empty() && *id == skill_source_id(root, skill)
 }
-
-/// A source-owned retirement marker for an owned Resource publication.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct OwnedResourceExpiry(Arc<AtomicBool>);
-
-impl OwnedResourceExpiry {
-    pub(crate) fn expire(&self) {
-        self.0.store(true, Ordering::Release);
-    }
-
-    fn is_expired(&self) -> bool {
-        self.0.load(Ordering::Acquire)
-    }
-}
-
-impl PartialEq for OwnedResourceExpiry {
-    fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
-    }
-}
-
-impl Eq for OwnedResourceExpiry {}
 
 #[derive(Clone)]
 pub struct ProviderRegistration {
@@ -144,7 +124,7 @@ pub(crate) struct ProviderEntry {
     pub(crate) visibility: VisibilityScope,
     pub(crate) provider_id: ProviderId,
     pub(crate) skill_binding: Option<SkillBinding>,
-    pub(crate) resource_binding: Option<crate::capability::owned_resource::ResourceBinding>,
+    pub(crate) resource_binding: Option<ResourceBinding>,
     owned_resource_expiry: Option<OwnedResourceExpiry>,
 }
 
@@ -266,107 +246,136 @@ impl ProviderRegistry {
     pub(crate) fn replace_owned_resources(
         &self,
         tree: &OwnershipTree,
-        previous: &[RegistrationToken],
-        registrations: Vec<crate::capability::owned_resource::OwnedResource>,
+        delta: OwnedDelta<'_>,
         publish: impl FnOnce(&[RegistrationToken]),
     ) -> Result<Vec<RegistrationToken>, String> {
-        let mut retiring = HashMap::with_capacity(previous.len());
-        let mut pending = HashMap::with_capacity(registrations.len());
-        let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
-        for token in previous {
-            if state
-                .entries
-                .get(&ProviderKey::global(token.capability()))
-                .and_then(|entry| entry.resource_binding.as_ref())
-                .map(|binding| &binding.token)
-                == Some(token)
-            {
-                retiring.insert(token.capability(), token);
+        let OwnedDelta {
+            retained,
+            retiring,
+            installing,
+        } = delta;
+        let mut expected = HashSet::with_capacity(retained.len() + retiring.len());
+        for token in retained.iter().chain(retiring) {
+            if !expected.insert(token.capability()) {
+                return Err("Duplicate expected Resource binding".into());
             }
         }
-        for resource in registrations {
+        let mut ids = HashSet::with_capacity(installing.len());
+        let mut pending = Vec::with_capacity(installing.len());
+        let mut registrations = Vec::with_capacity(installing.len());
+        for resource in installing {
             let descriptor = &resource.registration.descriptor;
+            registrations.push((
+                descriptor.id.clone(),
+                descriptor.owner.clone(),
+                descriptor.lifetime,
+                descriptor.visibility.clone(),
+            ));
+            let provider_id = resource.registration.provider.provider_id();
+            pending.push((
+                ProviderEntry::new(resource.registration, provider_id),
+                resource.contract,
+                resource.source,
+            ));
+        }
+
+        // Late cleanup is idempotent. A mixed publication must prove ownership
+        // of every input, including entries it intends to replace or remove.
+        let cleanup = retained.is_empty() && pending.is_empty();
+        let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
+        let current = |token: &RegistrationToken| {
+            state
+                .entries
+                .get(&ProviderKey::global(token.capability()))
+                .filter(|entry| {
+                    entry
+                        .resource_binding
+                        .as_ref()
+                        .is_some_and(|binding| binding.token == *token)
+                })
+        };
+        let mut expiries = Vec::new();
+        for token in retained {
+            let Some(entry) = current(token).filter(|entry| !entry.owned_resource_expired()) else {
+                return Err("Stale retained Resource binding".into());
+            };
+            expiries.extend(entry.owned_resource_expiry.iter().cloned());
+        }
+        let mut previous = HashMap::with_capacity(retiring.len());
+        for token in retiring {
+            if current(token).is_some() {
+                previous.insert(token.capability(), token);
+            } else if !cleanup {
+                return Err("Stale retiring Resource binding".into());
+            }
+        }
+        // Preserve input order when a duplicate precedes an invalid descriptor.
+        for (entry, _, _) in &pending {
+            let descriptor = &entry.descriptor;
             if descriptor.kind != CapabilityKind::Resource
                 || descriptor.id.namespace == SKILL_NAMESPACE
+                || descriptor.owner != entry.owner
+                || descriptor.visibility != entry.visibility
             {
                 return Err("Invalid owned Resource descriptor".into());
             }
-            if !retiring.contains_key(&descriptor.id)
-                && state
-                    .entries
-                    .contains_key(&ProviderKey::global(&descriptor.id))
+            if !ids.insert(descriptor.id.clone())
+                || (!previous.contains_key(&descriptor.id)
+                    && state
+                        .entries
+                        .contains_key(&ProviderKey::global(&descriptor.id)))
             {
                 return Err(ProviderRegistryError::Duplicate(descriptor.id.clone()).to_string());
             }
-            match pending.entry(descriptor.id.clone()) {
-                Entry::Vacant(slot) => {
-                    slot.insert(resource);
-                }
-                Entry::Occupied(slot) => {
-                    return Err(ProviderRegistryError::Duplicate(slot.key().clone()).to_string())
-                }
-            }
         }
-        let changed = !retiring.is_empty() || !pending.is_empty();
+        for (entry, _, _) in &pending {
+            if entry.owned_resource_expired() {
+                return Err("Expired Resource candidate".into());
+            }
+            expiries.extend(entry.owned_resource_expiry.iter().cloned());
+        }
+        let changed = !previous.is_empty() || !pending.is_empty();
         let next = state.revision.checked_add(1);
         if next.is_none() && !pending.is_empty() {
             return Err("Resource revision exhausted".into());
         }
         let (bindings, withdrew) = tree
             .replace_source_bindings_checked(
-                retiring.values().copied(),
-                None,
-                pending.values().map(|resource| {
-                    let descriptor = &resource.registration.descriptor;
-                    (
-                        descriptor.id.clone(),
-                        descriptor.owner.clone(),
-                        descriptor.lifetime,
-                        descriptor.visibility.clone(),
-                    )
-                }),
+                previous.values().copied(),
+                SourcePrerequisites::Retained(retained, &expiries),
+                registrations,
+                |bindings| {
+                    if changed {
+                        // At the revision ceiling only the authority withdrawal can commit.
+                        let Some(revision) = next else { return };
+                        state.revision = revision;
+                        for id in previous.keys() {
+                            if !ids.contains(*id) {
+                                state.entries.remove(&ProviderKey::global(id));
+                            }
+                        }
+                        for ((mut entry, contract, source), token) in
+                            pending.into_iter().zip(bindings)
+                        {
+                            entry.descriptor.revision = CapabilityRevision(revision);
+                            entry.resource_binding = Some(ResourceBinding {
+                                token: token.clone(),
+                                contract,
+                                source,
+                            });
+                            state
+                                .entries
+                                .insert(ProviderKey::global(token.capability()), entry);
+                        }
+                    } else if !retiring.is_empty() {
+                        return;
+                    }
+                    publish(bindings);
+                },
             )
             .map_err(|error| error.to_string())?;
-        let Some(revision) = next else {
-            drop(state);
-            if withdrew {
-                tree.notify_source_bindings_changed();
-            }
-            return Ok(bindings);
-        };
-        if changed {
-            state.revision = revision;
-        }
-        let revision = CapabilityRevision(state.revision);
-        for id in retiring.into_keys() {
-            if !pending.contains_key(id) {
-                state.entries.remove(&ProviderKey::global(id));
-            }
-        }
-        for binding in &bindings {
-            let (id, resource) = pending
-                .remove_entry(binding.capability())
-                .expect("registered Resource");
-            let mut registration = resource.registration;
-            registration.descriptor.revision = revision;
-            let provider_id = registration.provider.provider_id();
-            let mut entry = ProviderEntry::new(registration, provider_id);
-            entry.resource_binding = Some(crate::capability::owned_resource::ResourceBinding {
-                token: binding.clone(),
-                contract: resource.contract,
-                source: resource.source,
-            });
-            state.entries.insert(
-                ProviderKey {
-                    id,
-                    skill_scope: None,
-                },
-                entry,
-            );
-        }
-        publish(&bindings);
         drop(state);
-        if changed {
+        if changed && (next.is_some() || withdrew) {
             tree.notify_source_bindings_changed();
         }
         Ok(bindings)
@@ -689,8 +698,11 @@ mod tests {
         let old = registry
             .replace_owned_resources(
                 &tree,
-                &[],
-                vec![network::registration(), auth::registration()],
+                OwnedDelta {
+                    retained: &[],
+                    retiring: &[],
+                    installing: vec![network::registration(), auth::registration()],
+                },
                 |_| {},
             )
             .unwrap();
@@ -706,7 +718,15 @@ mod tests {
         let added_id = added.registration.descriptor.id.clone();
         let mut events = tree.subscribe_changes();
         let current = registry
-            .replace_owned_resources(&tree, &old, vec![moved, added], |_| {})
+            .replace_owned_resources(
+                &tree,
+                OwnedDelta {
+                    retained: &[],
+                    retiring: &old,
+                    installing: vec![moved, added],
+                },
+                |_| {},
+            )
             .unwrap();
         assert_eq!(
             registry
@@ -721,7 +741,15 @@ mod tests {
             .iter()
             .all(|token| tree.registration_generation(token).is_none()));
         registry
-            .replace_owned_resources(&tree, &old, vec![], |_| {})
+            .replace_owned_resources(
+                &tree,
+                OwnedDelta {
+                    retained: &[],
+                    retiring: &old,
+                    installing: vec![],
+                },
+                |_| {},
+            )
             .unwrap();
         assert!(current
             .iter()
@@ -732,6 +760,302 @@ mod tests {
     }
 
     #[test]
+    fn owned_batch_stale_retained_aborts() {
+        use crate::gateway::{network_access as network, security::authorization as auth};
+        for case in [
+            "stale",
+            "stale retiring",
+            "revoked",
+            "foreign",
+            "expired",
+            "expired candidate",
+            "duplicate",
+            "overlap",
+            "conflict",
+            "exhausted",
+        ] {
+            let registry = ProviderRegistry::new();
+            let tree = OwnershipTree::new();
+            let expiry = OwnedResourceExpiry::default();
+            let keep = registry
+                .replace_owned_resources(
+                    &tree,
+                    OwnedDelta {
+                        retained: &[],
+                        retiring: &[],
+                        installing: vec![network::registration().with_expiry(expiry.clone())],
+                    },
+                    |_| {},
+                )
+                .unwrap();
+            let old = registry
+                .replace_owned_resources(
+                    &tree,
+                    OwnedDelta {
+                        retained: &keep,
+                        retiring: &[],
+                        installing: vec![auth::registration()],
+                    },
+                    |_| {},
+                )
+                .unwrap();
+            let mut retained = keep.clone();
+            let mut installing = vec![auth::registration()];
+            match case {
+                "stale" => assert!(tree.rollback_if_matches(&keep[0])),
+                "stale retiring" => assert!(tree.rollback_if_matches(&old[0])),
+                "revoked" => assert!(tree.revoke(keep[0].capability())),
+                "foreign" => tree
+                    .register(
+                        network::capability_id(),
+                        OwnerRef::Run(crate::capability::ownership::RunId("other".into())),
+                        LifetimeScope::Runtime,
+                        Default::default(),
+                    )
+                    .unwrap(),
+                "expired" => expiry.expire(),
+                "expired candidate" => {
+                    let candidate = OwnedResourceExpiry::default();
+                    candidate.expire();
+                    installing = vec![auth::registration().with_expiry(candidate)];
+                }
+                "duplicate" => retained.push(keep[0].clone()),
+                "overlap" => retained.push(old[0].clone()),
+                "conflict" => installing.push(network::registration()),
+                "exhausted" => registry.exhaust_revision_for_test(),
+                _ => unreachable!(),
+            }
+            let revision_before = registry.revision();
+            let generation = tree.registration_generation(&old[0]);
+            let events = tree.subscribe_changes();
+            let mut publishes = 0;
+            let result = registry.replace_owned_resources(
+                &tree,
+                OwnedDelta {
+                    retained: &retained,
+                    retiring: &old,
+                    installing,
+                },
+                |_| publishes += 1,
+            );
+            assert!(result.is_err(), "{case}");
+            let revision_after = registry.revision();
+            assert_eq!(revision_after, revision_before);
+            assert_eq!(publishes, 0);
+            assert_eq!(tree.registration_generation(&old[0]), generation);
+            assert!(events.is_empty());
+        }
+    }
+
+    #[test]
+    fn owned_batch_expiry_while_waiting_for_tree_aborts() {
+        use crate::capability::ownership::BEFORE_SOURCE_LOCK;
+        use crate::gateway::{network_access as network, security::authorization as auth};
+        for expire_retained in [true, false] {
+            let registry = ProviderRegistry::new();
+            let tree = OwnershipTree::new();
+            let retained = OwnedResourceExpiry::default();
+            let candidate = OwnedResourceExpiry::default();
+            let old = registry
+                .replace_owned_resources(
+                    &tree,
+                    OwnedDelta {
+                        retained: &[],
+                        retiring: &[],
+                        installing: vec![
+                            network::registration().with_expiry(retained.clone()),
+                            auth::registration(),
+                        ],
+                    },
+                    |_| {},
+                )
+                .unwrap();
+            let revision = registry.revision();
+            let generation = tree.registration_generation(&old[1]).unwrap();
+            let events = tree.subscribe_changes();
+            let mut publishes = 0;
+            let (reached, waiting) = crate::sync_primitives::mpsc::channel();
+            let result = std::thread::scope(|scope| {
+                let update = tree
+                    .with_current_binding(
+                        old[1].capability(),
+                        &Default::default(),
+                        generation,
+                        &OwnerRef::Runtime,
+                        &LifetimeScope::Runtime,
+                        || {
+                            let update = scope.spawn(|| {
+                                BEFORE_SOURCE_LOCK
+                                    .set(Some(Box::new(move || reached.send(()).unwrap())));
+                                registry.replace_owned_resources(
+                                    &tree,
+                                    OwnedDelta {
+                                        retained: &old[..1],
+                                        retiring: &old[1..],
+                                        installing: vec![
+                                            auth::registration().with_expiry(candidate.clone())
+                                        ],
+                                    },
+                                    |_| publishes += 1,
+                                )
+                            });
+                            waiting
+                                .recv_timeout(std::time::Duration::from_secs(5))
+                                .unwrap();
+                            if expire_retained {
+                                retained.expire();
+                            } else {
+                                candidate.expire();
+                            }
+                            update
+                        },
+                    )
+                    .unwrap();
+                update.join().unwrap()
+            });
+            assert!(result.is_err(), "expire_retained={expire_retained}");
+            assert_eq!(registry.revision(), revision);
+            assert_eq!(publishes, 0);
+            assert_eq!(tree.registration_generation(&old[1]), Some(generation));
+            assert!(events.is_empty());
+        }
+    }
+
+    #[test]
+    fn owned_batch_tombstone_allows_unrelated_replacement() {
+        use crate::gateway::{network_access as network, security::authorization as auth};
+        let registry = ProviderRegistry::new();
+        let tree = OwnershipTree::new();
+        let old = registry
+            .replace_owned_resources(
+                &tree,
+                OwnedDelta {
+                    retained: &[],
+                    retiring: &[],
+                    installing: vec![network::registration(), auth::registration()],
+                },
+                |_| {},
+            )
+            .unwrap();
+        assert!(tree.revoke(&network::capability_id()));
+        let current = registry
+            .replace_owned_resources(
+                &tree,
+                OwnedDelta {
+                    retained: &[],
+                    retiring: &old,
+                    installing: vec![auth::registration()],
+                },
+                |_| {},
+            )
+            .unwrap();
+        assert!(tree.is_revoked(&network::capability_id()));
+        assert!(registry.entry(&network::capability_id()).is_none());
+        assert_eq!(current.len(), 1);
+        assert_eq!(current[0].capability(), &auth::capability_id());
+        assert!(tree.registration_generation(&current[0]).is_some());
+    }
+
+    #[test]
+    fn owned_batch_one_notification() {
+        use crate::gateway::{network_access as network, security::authorization as auth};
+        let registry = ProviderRegistry::new();
+        let tree = OwnershipTree::new();
+        let keep = registry
+            .replace_owned_resources(
+                &tree,
+                OwnedDelta {
+                    retained: &[],
+                    retiring: &[],
+                    installing: vec![network::registration()],
+                },
+                |_| {},
+            )
+            .unwrap();
+        let old = registry
+            .replace_owned_resources(
+                &tree,
+                OwnedDelta {
+                    retained: &keep,
+                    retiring: &[],
+                    installing: vec![auth::registration()],
+                },
+                |_| {},
+            )
+            .unwrap();
+        let before = registry.revision();
+        let mut changes = tree.subscribe_changes();
+        let mut publishes = 0;
+        let installing: Vec<_> = (0..16)
+            .map(|i| {
+                let mut resource = auth::registration();
+                if i != 0 {
+                    resource.registration.descriptor.id.name = format!("new-{i}");
+                }
+                resource
+            })
+            .collect();
+        let expected: Vec<_> = installing
+            .iter()
+            .map(|item| item.registration().descriptor.id.clone())
+            .collect();
+        let current = registry
+            .replace_owned_resources(
+                &tree,
+                OwnedDelta {
+                    retained: &keep,
+                    retiring: &old,
+                    installing,
+                },
+                |bindings| {
+                    assert!(changes.is_empty());
+                    assert!(bindings
+                        .iter()
+                        .map(RegistrationToken::capability)
+                        .eq(&expected));
+                    publishes += 1;
+                },
+            )
+            .unwrap();
+        assert!(current
+            .iter()
+            .map(RegistrationToken::capability)
+            .eq(&expected));
+        assert_eq!(publishes, 1);
+        let revision_delta = registry.revision() - before;
+        let events = changes.len();
+        assert_eq!((revision_delta, events), (1, 1));
+        changes.try_recv().unwrap();
+        assert!(tree.registration_generation(&old[0]).is_none());
+        assert!(tree.registration_generation(&keep[0]).is_some());
+        assert_eq!(
+            registry
+                .entry(keep[0].capability())
+                .unwrap()
+                .descriptor
+                .revision,
+            CapabilityRevision(1)
+        );
+        let before = registry.revision();
+        let routes = registry
+            .replace_owned_resources(
+                &tree,
+                OwnedDelta {
+                    retained: &keep,
+                    retiring: &[],
+                    installing: vec![],
+                },
+                |_| publishes += 1,
+            )
+            .unwrap();
+        assert!(routes.is_empty());
+        assert_eq!(publishes, 2);
+        let revision_delta = registry.revision() - before;
+        let events = changes.len();
+        assert_eq!((revision_delta, events), (0, 0));
+    }
+
+    #[test]
     fn owned_batch_error_priority_and_notifications() {
         use crate::gateway::network_access as network;
         let registry = ProviderRegistry::new();
@@ -739,24 +1063,46 @@ mod tests {
         let mut changes = tree.subscribe_changes();
         let mut callbacks = 0;
         registry
-            .replace_owned_resources(&tree, &[], vec![], |_| callbacks += 1)
+            .replace_owned_resources(
+                &tree,
+                OwnedDelta {
+                    retained: &[],
+                    retiring: &[],
+                    installing: vec![],
+                },
+                |_| callbacks += 1,
+            )
             .unwrap();
         assert_eq!(callbacks, 1);
         assert!(changes.is_empty());
         let tokens = registry
-            .replace_owned_resources(&tree, &[], vec![network::registration()], |_| {
-                assert!(changes.is_empty());
-                callbacks += 1;
-            })
+            .replace_owned_resources(
+                &tree,
+                OwnedDelta {
+                    retained: &[],
+                    retiring: &[],
+                    installing: vec![network::registration()],
+                },
+                |_| {
+                    assert!(changes.is_empty());
+                    callbacks += 1;
+                },
+            )
             .unwrap();
         changes.try_recv().unwrap();
         assert!(changes.is_empty());
         let mut invalid = network::registration();
         invalid.registration.descriptor.id.namespace = SKILL_NAMESPACE.into();
         let error = registry
-            .replace_owned_resources(&tree, &[], vec![network::registration(), invalid], |_| {
-                callbacks += 1
-            })
+            .replace_owned_resources(
+                &tree,
+                OwnedDelta {
+                    retained: &[],
+                    retiring: &[],
+                    installing: vec![network::registration(), invalid],
+                },
+                |_| callbacks += 1,
+            )
             .unwrap_err();
         assert_eq!(
             error,
@@ -782,7 +1128,15 @@ mod tests {
             let registry = ProviderRegistry::new();
             let tree = OwnershipTree::new();
             let old = registry
-                .replace_owned_resources(&tree, &[], vec![network::registration()], |_| {})
+                .replace_owned_resources(
+                    &tree,
+                    OwnedDelta {
+                        retained: &[],
+                        retiring: &[],
+                        installing: vec![network::registration()],
+                    },
+                    |_| {},
+                )
                 .unwrap();
             let mut batch = vec![network::registration(), auth::registration()];
             match case {
@@ -806,8 +1160,15 @@ mod tests {
             }
             let previous = tree.registration_generation(&old[0]);
             let mut events = tree.subscribe_changes();
-            let result = registry
-                .replace_owned_resources(&tree, &old, batch, |_| assert_eq!(case, "replace"));
+            let result = registry.replace_owned_resources(
+                &tree,
+                OwnedDelta {
+                    retained: &[],
+                    retiring: &old,
+                    installing: batch,
+                },
+                |_| assert_eq!(case, "replace"),
+            );
             if case != "replace" {
                 let message = result.unwrap_err();
                 if case == "conflict" {
@@ -820,7 +1181,15 @@ mod tests {
                 let current = result.unwrap();
                 events.try_recv().unwrap();
                 registry
-                    .replace_owned_resources(&tree, &old, vec![], |_| {})
+                    .replace_owned_resources(
+                        &tree,
+                        OwnedDelta {
+                            retained: &[],
+                            retiring: &old,
+                            installing: vec![],
+                        },
+                        |_| {},
+                    )
                     .unwrap();
                 assert_eq!(registry.revision(), 2);
                 assert_eq!(registry.entries().len(), 2);
@@ -850,8 +1219,11 @@ mod tests {
             let tokens = registry
                 .replace_owned_resources(
                     &tree,
-                    &[],
-                    vec![crate::gateway::network_access::registration()],
+                    OwnedDelta {
+                        retained: &[],
+                        retiring: &[],
+                        installing: vec![crate::gateway::network_access::registration()],
+                    },
                     |_| {},
                 )
                 .unwrap();
@@ -864,7 +1236,15 @@ mod tests {
         let lookup = tree.registration_generation(&foreign[0]);
         let admitted = tree.with_current_registration(&foreign[0], before, || ());
         registry
-            .replace_owned_resources(&tree, &foreign, vec![], |_| {})
+            .replace_owned_resources(
+                &tree,
+                OwnedDelta {
+                    retained: &[],
+                    retiring: &foreign,
+                    installing: vec![],
+                },
+                |_| {},
+            )
             .unwrap();
         let remaining = tree.registration_generation(&local[0]);
         drop(issuer);
@@ -878,7 +1258,15 @@ mod tests {
         );
         assert!(changes.is_empty());
         registry
-            .replace_owned_resources(&tree, &local, vec![], |_| {})
+            .replace_owned_resources(
+                &tree,
+                OwnedDelta {
+                    retained: &[],
+                    retiring: &local,
+                    installing: vec![],
+                },
+                |_| {},
+            )
             .unwrap();
         assert_eq!(tree.registration_generation(&local[0]), None);
         assert!(!changes.is_empty());
@@ -892,23 +1280,48 @@ mod tests {
         let tokens = other
             .replace_owned_resources(
                 &tree,
-                &[],
-                vec![crate::gateway::network_access::registration()],
+                OwnedDelta {
+                    retained: &[],
+                    retiring: &[],
+                    installing: vec![crate::gateway::network_access::registration()],
+                },
                 |_| {},
             )
             .unwrap();
         let before = tree.registration_generation(&tokens[0]).unwrap();
         let changes = tree.subscribe_changes();
+        assert!(registry
+            .replace_owned_resources(
+                &tree,
+                OwnedDelta {
+                    retained: &tokens,
+                    retiring: &[],
+                    installing: vec![],
+                },
+                |_| panic!("foreign routing")
+            )
+            .is_err());
         registry
-            .replace_owned_resources(&tree, &tokens, vec![], |_| {})
+            .replace_owned_resources(
+                &tree,
+                OwnedDelta {
+                    retained: &[],
+                    retiring: &tokens,
+                    installing: vec![],
+                },
+                |_| {},
+            )
             .unwrap();
         assert_eq!(tree.registration_generation(&tokens[0]), Some(before));
         assert!(changes.is_empty());
         assert!(registry
             .replace_owned_resources(
                 &tree,
-                &tokens,
-                vec![crate::gateway::network_access::registration()],
+                OwnedDelta {
+                    retained: &[],
+                    retiring: &tokens,
+                    installing: vec![crate::gateway::network_access::registration()]
+                },
                 |_| panic!("foreign replacement")
             )
             .is_err());
@@ -929,14 +1342,28 @@ mod tests {
             ]
         };
         let tokens = registry
-            .replace_owned_resources(&tree, &[], batch(), |_| {})
+            .replace_owned_resources(
+                &tree,
+                OwnedDelta {
+                    retained: &[],
+                    retiring: &[],
+                    installing: batch(),
+                },
+                |_| {},
+            )
             .unwrap();
         assert_eq!(registry.revision(), u64::MAX);
         let mut events = tree.subscribe_changes();
         assert!(registry
-            .replace_owned_resources(&tree, &tokens, batch(), |_| panic!(
-                "published exhausted revision"
-            ))
+            .replace_owned_resources(
+                &tree,
+                OwnedDelta {
+                    retained: &[],
+                    retiring: &tokens,
+                    installing: batch()
+                },
+                |_| panic!("published exhausted revision")
+            )
             .is_err());
         assert!(events.is_empty());
         assert!(tokens
@@ -944,9 +1371,15 @@ mod tests {
             .all(|token| tree.registration_generation(token).is_some()));
         for attempt in 0..2 {
             registry
-                .replace_owned_resources(&tree, &tokens, vec![], |_| {
-                    panic!("republished the final catalog")
-                })
+                .replace_owned_resources(
+                    &tree,
+                    OwnedDelta {
+                        retained: &[],
+                        retiring: &tokens,
+                        installing: vec![],
+                    },
+                    |_| panic!("republished the final catalog"),
+                )
                 .unwrap();
             assert_eq!(registry.entries().len(), tokens.len());
             for token in &tokens {

@@ -196,6 +196,24 @@ fn denied(name: &str) -> ToolError {
     }
 }
 
+fn ai_destination(
+    config: &Config,
+    providers: &MultiProviderRegistry,
+) -> Option<(String, String, Binding)> {
+    let model = config.thought_translation.ai_model.as_deref()?;
+    let (name, model_name) = model.split_once('/')?;
+    let provider = config.providers.get(name)?;
+    if !provider.enabled || !provider.models.iter().any(|m| m == model_name) {
+        return None;
+    }
+    let binding = providers.provider_binding(name)?;
+    Some((
+        clean_destination(model)?,
+        binding.revision.to_string(),
+        Binding::Ai(binding),
+    ))
+}
+
 impl TranslationService {
     async fn live(&self, connection: &str, identity: &Identity) -> bool {
         self.connections
@@ -231,17 +249,7 @@ impl TranslationService {
                     Binding::Machine(capture),
                 )
             }
-            TranslationEngine::Ai => {
-                let model = binding.ai_model.as_deref()?;
-                let (provider_name, model_name) = model.split_once('/')?;
-                let provider = config.providers.get(provider_name)?;
-                if !provider.enabled || !provider.models.iter().any(|m| m == model_name) {
-                    return None;
-                }
-                let binding = self.providers.provider_binding(provider_name)?;
-                let revision = binding.revision.to_string();
-                (clean_destination(model)?, revision, Binding::Ai(binding))
-            }
+            TranslationEngine::Ai => ai_destination(config, &self.providers)?,
         };
         Some((ThoughtTranslationDestination { label, revision }, binding))
     }

@@ -173,6 +173,9 @@ pub enum GatewayEventFrame {
         max_attempts: u32,
         reason: String,
     },
+    SessionReceiptChanged {
+        session_key: String,
+    },
     SessionUpdated {
         session_key: String,
         /// Channel that triggered the update (`metadata["channel_id"]` of the
@@ -247,7 +250,7 @@ pub enum GatewayEventFrame {
     /// — the sidebar red-dot reads this directly (server-authoritative, no
     /// client refcount). **As PUBLISHED that set spans every user; what a
     /// connection receives is narrowed to the sessions that connection may see**
-    /// (`event_visibility::EventVisibilityIndex::project_for` rewrites the array
+    /// (`event_visibility::EventVisibilityIndex::project_for` filters both fields
     /// per socket, and still sends the frame when the result is empty). So a
     /// client's `running` is already its own, and `seq` is unchanged by the
     /// rewrite. Payload is intentionally the registry's own data only
@@ -256,6 +259,8 @@ pub enum GatewayEventFrame {
     RunningSetChanged {
         seq: u64,
         running: Vec<String>,
+        #[serde(default)]
+        registrations: std::collections::HashMap<String, aleph_protocol::metrics::RunRegistration>,
     },
     ChannelMessage {
         channel_id: ChannelId,
@@ -820,6 +825,7 @@ impl GatewayEventFrame {
             Self::UncertaintySignal { .. } => "agent.uncertainty",
             Self::ModelResolved { .. } => "agent.model.resolved",
             Self::RunRetrying { .. } => "agent.run.retrying",
+            Self::SessionReceiptChanged { .. } => "session.receipt.changed",
             Self::SessionUpdated { .. } => "session.updated",
             Self::SessionUserMessage { .. } => "session.user.message",
             Self::RunningSetChanged { .. } => "running.set.changed",
@@ -887,6 +893,7 @@ impl GatewayEventFrame {
             Self::UncertaintySignal { .. } => Some("stream.uncertainty_signal"),
             Self::ModelResolved { .. } => Some("stream.model_resolved"),
             Self::RunRetrying { .. } => Some("stream.run_retrying"),
+            Self::SessionReceiptChanged { .. } => Some("stream.session_receipt_changed"),
             Self::SessionUpdated { .. } => Some("stream.session_updated"),
             Self::SessionUserMessage { .. } => Some("stream.session_user_message"),
             Self::RunningSetChanged { .. } => Some("stream.running_set_changed"),
@@ -991,6 +998,7 @@ mod tests {
         let f = GatewayEventFrame::RunningSetChanged {
             seq: 42,
             running: vec!["agent:main|conv-1".into(), "agent:main|conv-2".into()],
+            registrations: Default::default(),
         };
         // Streaming path so it rides the same stream.* delivery as session_updated.
         assert_eq!(f.stream_method(), Some("stream.running_set_changed"));
@@ -1000,6 +1008,10 @@ mod tests {
         assert_eq!(v["seq"], 42);
         assert_eq!(v["running"][0], "agent:main|conv-1");
         assert_eq!(v["running"][1], "agent:main|conv-2");
+        assert_eq!(v["registrations"], serde_json::json!({}));
+        let mut legacy = v;
+        legacy.as_object_mut().unwrap().remove("registrations");
+        assert!(serde_json::from_value::<GatewayEventFrame>(legacy).is_ok());
     }
 
     /// A new variant that nobody gives a `stream_method` arm falls into the

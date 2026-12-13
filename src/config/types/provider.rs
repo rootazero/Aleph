@@ -102,7 +102,7 @@ impl JsonSchema for ServerContextEditing {
 // =============================================================================
 
 /// Per-input-modality capability flags for a model.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct ModelInput {
     /// Accepts text messages.
@@ -112,7 +112,7 @@ pub struct ModelInput {
 }
 
 /// Tiered pricing: applies when input token count exceeds `input_tokens_above`.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct CostTier {
     /// Exclusive lower bound on total prompt tokens, including cached input.
     pub input_tokens_above: u64,
@@ -131,7 +131,7 @@ pub struct CostTier {
 }
 
 /// Cost information for a model, in USD per million tokens.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct ModelCost {
     /// Base input cost ($/M tokens).
@@ -151,7 +151,7 @@ pub struct ModelCost {
 
 /// Thinking-level → budget token mapping for extended-thinking models.
 /// Any level not listed falls back to the provider default.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct ThinkingLevelMap {
     pub off: Option<String>,
@@ -195,7 +195,7 @@ pub struct ThinkingLevelMap {
 /// the knob), but no production code path reads it. Touching either of these
 /// to do something real is a separate task; do NOT remove them just because
 /// they look dead — they are a contract surface with operator configs.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct ModelCompat {
     /// Use `max_completion_tokens` instead of `max_tokens` (o1/o3/o4/gpt-5).
@@ -250,7 +250,7 @@ pub struct ModelCompat {
 /// Per-model parameter overrides. Matched by `id` inside a provider's
 /// `model_defs` list. Wins over the built-in capability catalog and the
 /// provider-level defaults for every field it specifies.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ModelDef {
     /// Canonical model id — must match the string in `models`.
     pub id: String,
@@ -304,7 +304,7 @@ pub struct ModelDef {
 ///
 /// Capability-gated: silently dropped when endpoint doesn't support it
 /// (see `ProviderCapabilities::supports_response_format`).
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ResponseFormat {
     /// Free-form text (default; equivalent to no field).
@@ -324,7 +324,7 @@ pub enum ResponseFormat {
 // =============================================================================
 
 /// AI Provider configuration
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ProviderConfig {
     /// Protocol to use: "openai", "anthropic", "gemini", "ollama"
     /// If not specified, defaults to "openai"

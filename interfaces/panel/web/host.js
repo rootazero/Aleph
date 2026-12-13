@@ -15,6 +15,7 @@
 //   "aleph.connection" { state, endpoint, subject, pairing, voice_binding? }
 //   "aleph.route.changed" { section } | null — browser history changed
 //   "aleph.voice.visibility" { visible }
+//   "aleph.chat.foreground" boolean
 //   "aleph.event"      { topic, data } — a live frame the Gateway pushed after
 //                      `live_events` was negotiated: `stream.<type>` frames
 //                      carry the event as `data`, `event` frames their own
@@ -406,7 +407,15 @@ export async function createHost(player, env = globalThis) {
     }
   }
 
+  const publishForeground = () => {
+    if (typeof env.document?.hasFocus === "function") {
+      player.hostEvent("aleph.chat.foreground", isVisible() && env.document.hasFocus());
+    }
+  };
+  env.addEventListener?.("focus", publishForeground);
+  env.addEventListener?.("blur", publishForeground);
   const publishVisibility = (reason) => {
+    publishForeground();
     const visible = isVisible();
     if (!visible) {
       dropQueuedMedia();
@@ -813,6 +822,7 @@ export async function createHost(player, env = globalThis) {
           disconnect();
           return Promise.resolve(null);
         case "aleph.connection":
+          publishForeground();
           return Promise.resolve(state);
         case "aleph.initialRoute":
           return Promise.resolve(currentRoute());

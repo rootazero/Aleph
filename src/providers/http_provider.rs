@@ -183,6 +183,8 @@ pub struct HttpProvider {
     name: String,
     config: ProviderConfig,
     adapter: Arc<dyn ProtocolAdapter>,
+    pub(super) builtin: bool,
+    admission: std::sync::OnceLock<Arc<crate::thinker::ProviderAdmission>>,
 }
 
 impl std::fmt::Debug for HttpProvider {
@@ -335,6 +337,70 @@ fn apply_fault(
 }
 
 impl HttpProvider {
+    pub(crate) fn bind_admission(
+        &self,
+        admission: Arc<crate::thinker::ProviderAdmission>,
+    ) -> Result<()> {
+        self.admission
+            .set(admission)
+            .map_err(|_| crate::error::AlephError::provider("Transport already bound"))
+    }
+
+    fn admit(&self) -> Result<Option<crate::capability::policy_runtime::RunningCapabilityCall>> {
+        self.admission.get().map(|lease| lease.admit()).transpose()
+    }
+
+    pub(crate) fn same_effective_input(&self, other: &Self, purpose_model: bool) -> bool {
+        let same_factory =
+            (self.builtin && other.builtin) || Arc::ptr_eq(&self.adapter, &other.adapter);
+        same_factory
+            && self.name == other.name
+            && Self::same_config(&self.config, &other.config, purpose_model)
+    }
+
+    pub(crate) fn same_config(
+        left: &ProviderConfig,
+        right: &ProviderConfig,
+        purpose_model: bool,
+    ) -> bool {
+        use hmac::{digest::KeyInit, Hmac, Mac};
+        use sha2::Sha256;
+        static KEY: std::sync::LazyLock<uuid::Uuid> = std::sync::LazyLock::new(uuid::Uuid::new_v4);
+        let fingerprint = |key: &str| {
+            let mut mac = Hmac::<Sha256>::new_from_slice(KEY.as_bytes())
+                .expect("HMAC accepts any key length");
+            mac.update(key.as_bytes());
+            mac.finalize()
+        };
+        if left.api_key.as_deref().map(fingerprint) != right.api_key.as_deref().map(fingerprint) {
+            return false;
+        }
+        let effective = |config: &ProviderConfig| {
+            let mut input = config.clone();
+            input.api_key = None;
+            input.verified = false;
+            if purpose_model {
+                input.models.clear();
+            }
+            input
+        };
+        effective(left) == effective(right)
+    }
+
+    pub(crate) fn shares_admission(&self, other: &Self) -> bool {
+        self.admission
+            .get()
+            .zip(other.admission.get())
+            .is_some_and(|(lhs, rhs)| Arc::ptr_eq(lhs, rhs))
+    }
+
+    pub(crate) fn bind_model_variant(&self, candidate: &Self) -> Option<()> {
+        if !self.same_effective_input(candidate, true) {
+            return None;
+        }
+        candidate.bind_admission(self.admission.get()?.clone()).ok()
+    }
+
     pub(crate) fn same_configured_route(&self, other: &Self) -> bool {
         self.name == other.name
             && self.config.protocol() == other.config.protocol()
@@ -371,6 +437,8 @@ impl HttpProvider {
             name,
             config,
             adapter,
+            builtin: false,
+            admission: std::sync::OnceLock::new(),
         };
         if provider.server_context_editing_unhonoured() {
             tracing::warn!(
@@ -535,6 +603,7 @@ impl HttpProvider {
         payload: &RequestPayload<'_>,
         sink: Option<&dyn crate::providers::DeltaSink>,
     ) -> Result<ProviderResponse> {
+        let _admission = self.admit()?;
         delegate_attempt();
         let final_payload = RequestPayload {
             messages,
@@ -793,6 +862,7 @@ impl HttpProvider {
     ) -> anyhow::Result<
         futures::stream::BoxStream<'static, anyhow::Result<crate::providers::ProviderDelta>>,
     > {
+        let admission = self.admit()?;
         let platform = payload
             .metadata
             .as_ref()
@@ -874,6 +944,7 @@ impl HttpProvider {
         // accumulated token usage — when the stream completes naturally. An
         // aborted stream (client disconnect) skips the post hook.
         let wrapped = async_stream::stream! {
+            let _admission = admission;
             let mut inner = inner;
             // Presence-aware accumulator: each observation replaces the
             // fields it reports (an explicit zero included) and leaves the
