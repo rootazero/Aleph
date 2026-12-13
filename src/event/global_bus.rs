@@ -64,6 +64,29 @@ struct LiveDelivery {
     source: Option<Arc<dyn DeliveryGuard>>,
 }
 
+tokio::task_local! { static PARENT_DELIVERY: LiveDelivery; }
+
+pub(crate) fn with_delivery_guard<T>(commit: impl FnOnce() -> T) -> Option<T> {
+    match PARENT_DELIVERY.try_with(Clone::clone) {
+        Ok(delivery) => delivery.commit(commit),
+        Err(_) => Some(commit()),
+    }
+}
+
+pub(crate) fn delivery_requires_source() -> bool {
+    PARENT_DELIVERY.try_with(|_| ()).is_ok()
+}
+
+impl LiveDelivery {
+    fn commit<T>(&self, commit: impl FnOnce() -> T) -> Option<T> {
+        let mut result = None;
+        self.source
+            .as_ref()?
+            .submit(Box::new(|| result = Some(commit())));
+        result
+    }
+}
+
 impl std::fmt::Debug for LiveDelivery {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("LiveDelivery")
@@ -125,16 +148,18 @@ impl GlobalEvent {
         }
     }
 
+    pub(crate) async fn delivery_scope<F: std::future::Future>(&self, f: F) -> F::Output {
+        match &self.delivery {
+            Some(source) => PARENT_DELIVERY.scope(source.clone(), f).await,
+            None => f.await,
+        }
+    }
+
     pub(crate) fn can_deliver(&self) -> bool {
         let Some(delivery) = &self.delivery else {
             return true;
         };
-        let Some(source) = &delivery.source else {
-            return false;
-        };
-        let mut current = false;
-        source.submit(Box::new(|| current = true));
-        current
+        delivery.commit(|| ()).is_some()
     }
 }
 
@@ -517,7 +542,19 @@ mod tests {
         let replay: GlobalEvent =
             serde_json::from_slice(&serde_json::to_vec(&event).unwrap()).unwrap();
         assert!(!replay.can_deliver());
+        let active = tokio::sync::RwLock::new(Vec::new());
+        let held = active.write().await;
+        let admission = event.delivery_scope(async {
+            let mut runs = active.write().await;
+            with_delivery_guard(|| runs.push(1))
+        });
+        tokio::pin!(admission);
+        tokio::select! { biased; _ = &mut admission => panic!("must wait for admission"), _ = tokio::task::yield_now() => {} }
         source.0.store(0, Ordering::SeqCst);
+        drop(held);
+        assert_eq!(admission.await, None);
+        assert!(active.read().await.is_empty());
+        assert_eq!(with_delivery_guard(|| 1), Some(1));
         assert!(!event.can_deliver());
     }
 
