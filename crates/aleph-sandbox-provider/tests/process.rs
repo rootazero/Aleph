@@ -570,6 +570,12 @@ async fn git_object_type_rejects_the_generic_execution_envelope() {
         }
     };
     assert!(!completion.spawned && !completion.reaped);
+    #[cfg(windows)]
+    assert!(matches!(
+        completion.error,
+        Some(ExecutionFailure::UnsupportedPolicy { ref feature, .. }) if feature == "GitObjectType"
+    ));
+    #[cfg(not(windows))]
     assert!(matches!(
         completion.error,
         Some(ExecutionFailure::CapabilityDenied { .. })
