@@ -3,6 +3,26 @@
 use super::TargetLabel;
 use serde::{Deserialize, Serialize};
 
+#[cfg(target_os = "macos")]
+mod wire;
+#[cfg(target_os = "macos")]
+pub use wire::{serve_local_enrollment, EnrollmentChannel, EnrollmentOffer, MAX_CREDENTIAL};
+
+/// The private exchange is unavailable on platforms without an accepted transport adapter.
+#[cfg(not(target_os = "macos"))]
+pub fn serve_local_enrollment(
+    _endpoint: super::identity::LocalEndpoint<'_>,
+    _release: std::sync::Arc<super::identity::VerifiedRelease>,
+    _nonce: [u8; 32],
+    _retired: tokio_util::sync::CancellationToken,
+    _intent: NativeEnrollmentIntent,
+    _credential: &str,
+) -> Result<(), super::identity::IdentityError> {
+    Err(super::identity::IdentityError::PlatformUnavailable)
+}
+
+pub const ENROLLMENT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum EnrollmentPurpose {
@@ -59,30 +79,93 @@ impl EnrollmentChallenge {
             ]
             .into_iter()
             .all(valid)
+            || !self.purpose.is_valid()
         {
             return None;
-        }
-        match &self.purpose {
-            EnrollmentPurpose::Install => (),
-            EnrollmentPurpose::Unlock { purpose } if valid(purpose) => (),
-            EnrollmentPurpose::Login {
-                host,
-                account,
-                scopes,
-            } if host == "github.com"
-                && super::proof::github_login(account)
-                && !scopes.is_empty()
-                && scopes.len() <= 32
-                && scopes.iter().all(|scope| super::proof::github_scope(scope))
-                && scopes.windows(2).all(|pair| pair[0] < pair[1]) =>
-            {
-                ()
-            }
-            _ => return None,
         }
         let mut message = b"aleph.shell.enroll.v2\0".to_vec();
         serde_json::to_writer(&mut message, self).ok()?;
         Some(message)
+    }
+}
+
+impl EnrollmentPurpose {
+    fn is_valid(&self) -> bool {
+        match self {
+            Self::Install => true,
+            Self::Unlock { purpose } => TargetLabel::new(purpose).is_some(),
+            Self::Login {
+                host,
+                account,
+                scopes,
+            } => {
+                host == "github.com"
+                    && super::proof::github_login(account)
+                    && !scopes.is_empty()
+                    && scopes.len() <= 32
+                    && scopes.iter().all(|scope| super::proof::github_scope(scope))
+                    && scopes.windows(2).all(|pair| pair[0] < pair[1])
+            }
+        }
+    }
+}
+
+/// The signed native host captures these fields in its process before opening the connection.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NativeEnrollmentIntent {
+    operation: BindingAction,
+    operator: String,
+    requester: String,
+    purpose: EnrollmentPurpose,
+}
+
+impl NativeEnrollmentIntent {
+    pub fn new(
+        operation: BindingAction,
+        operator: String,
+        requester: String,
+        mut purpose: EnrollmentPurpose,
+    ) -> Option<Self> {
+        if let EnrollmentPurpose::Login {
+            account, scopes, ..
+        } = &mut purpose
+        {
+            account.make_ascii_lowercase();
+            scopes.sort_unstable();
+            scopes.dedup();
+        }
+        let intent = Self {
+            operation,
+            operator,
+            requester,
+            purpose,
+        };
+        intent.is_valid().then_some(intent)
+    }
+
+    fn is_valid(&self) -> bool {
+        TargetLabel::new(&self.operator).is_some()
+            && TargetLabel::new(&self.requester).is_some()
+            && self.purpose.is_valid()
+    }
+
+    pub fn operator(&self) -> &str {
+        &self.operator
+    }
+
+    pub fn into_scope(self) -> (BindingAction, String, EnrollmentPurpose) {
+        (self.operation, self.requester, self.purpose)
+    }
+
+    pub fn matches(&self, challenge: &EnrollmentChallenge, generation: u64) -> bool {
+        self.is_valid()
+            && generation != 0
+            && challenge.generation == generation
+            && self.operation == challenge.operation
+            && self.operator == challenge.operator
+            && self.requester == challenge.requester
+            && self.purpose == challenge.purpose
     }
 }
 
@@ -112,6 +195,63 @@ mod tests {
             purpose: EnrollmentPurpose::Unlock {
                 purpose: "demo".into(),
             },
+        }
+    }
+
+    #[test]
+    fn native_intent_binds_management_generation_and_every_scope_field() {
+        let mut challenge = fixture();
+        challenge.operation = BindingAction::Revoke {
+            binding_generation: 19.try_into().unwrap(),
+        };
+        challenge.purpose = EnrollmentPurpose::Login {
+            host: "github.com".into(),
+            account: "bob".into(),
+            scopes: vec!["read:user".into()],
+        };
+        let intent = NativeEnrollmentIntent::new(
+            challenge.operation,
+            challenge.operator.clone(),
+            challenge.requester.clone(),
+            EnrollmentPurpose::Login {
+                host: "github.com".into(),
+                account: "BOB".into(),
+                scopes: vec!["read:user".into(), "read:user".into()],
+            },
+        )
+        .unwrap();
+        assert!(intent.matches(&challenge, 3));
+        assert!(!intent.matches(&challenge, 4));
+        let changes: [fn(&mut EnrollmentChallenge); 8] = [
+            |c| c.operation = BindingAction::Enroll,
+            |c| c.operation = BindingAction::Inspect,
+            |c| {
+                c.operation = BindingAction::Revoke {
+                    binding_generation: 18.try_into().unwrap(),
+                }
+            },
+            |c| c.operator = "carol".into(),
+            |c| c.requester = "carol".into(),
+            |c| {
+                if let EnrollmentPurpose::Login { host, .. } = &mut c.purpose {
+                    *host = "elsewhere".into()
+                }
+            },
+            |c| {
+                if let EnrollmentPurpose::Login { account, .. } = &mut c.purpose {
+                    *account = "carol".into()
+                }
+            },
+            |c| {
+                if let EnrollmentPurpose::Login { scopes, .. } = &mut c.purpose {
+                    scopes.push("repo".into())
+                }
+            },
+        ];
+        for change in changes {
+            let mut changed = challenge.clone();
+            change(&mut changed);
+            assert!(!intent.matches(&changed, 3));
         }
     }
 

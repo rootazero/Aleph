@@ -10,18 +10,36 @@ use crate::gateway::security::{
     },
 };
 use aleph_desktop::shell_auth::enrollment::{
-    BindingAction, EnrollmentChallenge, EnrollmentPurpose, HostProof,
+    BindingAction, EnrollmentChallenge, EnrollmentPurpose, HostProof, NativeEnrollmentIntent,
+    ENROLLMENT_TIMEOUT,
 };
 use aleph_desktop::shell_auth::identity::VerifiedLocalPeer;
 use ring::digest;
 #[cfg(test)]
 use ring::signature;
+#[cfg(test)]
 use std::future::Future;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+#[cfg(test)]
+use std::time::Duration;
+use std::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-const ENROLLMENT_TIMEOUT: Duration = Duration::from_secs(60);
+#[cfg(target_os = "macos")]
+mod wire;
+#[cfg(target_os = "macos")]
+pub(crate) use wire::admit_local_enrollment;
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) async fn admit_local_enrollment(
+    _store: Arc<SecurityStore>,
+    _endpoint: aleph_desktop::shell_auth::identity::LocalEndpoint<'_>,
+    _release: Arc<aleph_desktop::shell_auth::identity::VerifiedRelease>,
+    _nonce: [u8; 32],
+    _retired: CancellationToken,
+) -> Result<Binding, BindingError> {
+    Err(BindingError::Unauthorized)
+}
 
 struct EnrollmentGeneration {
     call: ComputerUseCall,
@@ -76,6 +94,7 @@ impl EnrollmentLink {
                 .is_some_and(|generation| generation.retired.is_cancelled())
     }
 
+    #[cfg(test)]
     async fn cancelled(&self) {
         if let Some(generation) = self.generation() {
             tokio::select! {
@@ -137,16 +156,15 @@ impl VerifiedEnrollmentData {
 /// Admit the paired credential received on this exact private Core-to-host endpoint.
 /// The transport must hand Core its own verified peer and credential from that
 /// endpoint. A Gateway connection ID or a claimed account cannot enter this path.
-pub(crate) fn admit_local_enrollment(
+fn admit_verified_enrollment(
     store: Arc<SecurityStore>,
     host: Arc<VerifiedLocalPeer>,
+    generation: EnrollmentGeneration,
     credential: &str,
 ) -> Result<LocalEnrollmentSession, BindingError> {
     let retired = host
         .enrollment_lifetime()
         .map_err(|_| BindingError::Unauthorized)?;
-    let provider = crate::config::live_apply::computer_use_provider().ok_or(BindingError::Stale)?;
-    let generation = EnrollmentGeneration::acquire(&provider)?;
     let link = EnrollmentLink {
         source: PeerSource::Live { host, generation },
         retired,
@@ -165,7 +183,7 @@ pub(crate) fn admit_local_enrollment(
 
 /// Single-use, process-local admission. Only its authenticated peer can sign
 /// the ensuing challenge, which includes the operator and exact link identity.
-pub(crate) struct LocalEnrollmentSession {
+struct LocalEnrollmentSession {
     store: Arc<SecurityStore>,
     link: EnrollmentLink,
     device: EnrollmentDevice,
@@ -173,25 +191,42 @@ pub(crate) struct LocalEnrollmentSession {
 }
 
 impl LocalEnrollmentSession {
-    pub(crate) fn begin(
+    fn begin(
         self,
         public_key: [u8; 65],
-        requester: String,
-        purpose: Purpose,
-        operation: BindingAction,
+        intent: NativeEnrollmentIntent,
+        started: Instant,
     ) -> Result<LocalEnrollment, BindingError> {
+        if self.operator != intent.operator() {
+            return Err(BindingError::Unauthorized);
+        }
+        let (operation, requester, purpose) = intent.clone().into_scope();
+        let purpose = match purpose {
+            EnrollmentPurpose::Install => Purpose::Install,
+            EnrollmentPurpose::Unlock { purpose } => Purpose::Unlock(purpose),
+            EnrollmentPurpose::Login {
+                host,
+                account,
+                scopes,
+            } => Purpose::Login {
+                host,
+                account,
+                scopes,
+            },
+        };
         let (host, generation) = match &self.link.source {
             PeerSource::Live { host, generation } => (host, generation),
             #[cfg(test)]
             PeerSource::Fixture(_) => return Err(BindingError::Unauthorized),
         };
+        let exact_generation = generation.call.generation();
         let peer = VerifiedPeer {
             public_key,
             operator: self.operator,
             os_account: host.account().to_owned(),
             session: host.session().to_owned(),
             connection: host.connection().to_owned(),
-            generation: generation.call.generation(),
+            generation: exact_generation,
             device: self.device,
             link: self.link,
         };
@@ -200,8 +235,10 @@ impl LocalEnrollmentSession {
             requester,
             purpose,
         };
-        let pending =
-            PendingEnrollment::issue_action(&self.store, key, peer, operation, Instant::now())?;
+        let pending = PendingEnrollment::issue_action(&self.store, key, peer, operation, started)?;
+        if !intent.matches(pending.challenge(), exact_generation) {
+            return Err(BindingError::Unauthorized);
+        }
         Ok(LocalEnrollment {
             store: self.store,
             pending,
@@ -359,17 +396,18 @@ impl PendingEnrollment {
     }
 }
 
-pub(crate) struct LocalEnrollment {
+struct LocalEnrollment {
     store: Arc<SecurityStore>,
     pending: PendingEnrollment,
 }
 
 impl LocalEnrollment {
-    pub(crate) fn challenge(&self) -> &EnrollmentChallenge {
+    fn challenge(&self) -> &EnrollmentChallenge {
         self.pending.challenge()
     }
 
-    pub(crate) async fn finish(
+    #[cfg(test)]
+    async fn finish_waiting(
         self,
         reply: impl Future<Output = Result<HostProof, BindingError>>,
     ) -> Result<Binding, BindingError> {
@@ -380,15 +418,22 @@ impl LocalEnrollment {
             _ = tokio::time::sleep_until(deadline.into()) => return Err(BindingError::Stale),
             reply = reply => reply?,
         };
+        self.finish(|_| Ok(proof))
+    }
+
+    fn finish(
+        self,
+        receive: impl FnOnce(&EnrollmentLink) -> Result<HostProof, BindingError>,
+    ) -> Result<Binding, BindingError> {
+        let proof = receive(&self.pending.peer.link)?;
         let operation = self.pending.challenge.operation;
         let proof = self.pending.consume(proof, Instant::now())?;
-        let binding = match operation {
-            BindingAction::Enroll => self.store.enroll_operator(proof)?,
+        match operation {
+            BindingAction::Enroll => self.store.enroll_operator(proof),
             BindingAction::Inspect | BindingAction::Revoke { .. } => {
-                self.store.manage_operator(proof)?
+                self.store.manage_operator(proof)
             }
-        };
-        Ok(binding)
+        }
     }
 }
 
@@ -646,7 +691,7 @@ mod tests {
         };
         let (waiting, started) = tokio::sync::oneshot::channel();
         let (release, response) = tokio::sync::oneshot::channel();
-        let finish = tokio::spawn(enrollment.finish(async {
+        let finish = tokio::spawn(enrollment.finish_waiting(async {
             waiting.send(()).unwrap();
             response.await.map_err(|_| BindingError::Stale)
         }));
@@ -711,7 +756,7 @@ mod tests {
             pending,
         };
         let (waiting, started) = tokio::sync::oneshot::channel();
-        let finish = tokio::spawn(enrollment.finish(async {
+        let finish = tokio::spawn(enrollment.finish_waiting(async {
             waiting.send(()).unwrap();
             std::future::pending().await
         }));
