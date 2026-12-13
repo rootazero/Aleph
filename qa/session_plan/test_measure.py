@@ -41,7 +41,7 @@ class Measurements(unittest.TestCase):
             result = control(Path(os.environ['SESSION_PLAN_SERVER']).resolve(), Path(tmp))
             self.assertEqual(result['final_done'], 1)
             self.assertEqual(result['clear_injection'], 'failed')
-            self.assertIsInstance(result['retained_after_failed_clear'], bool)
+            self.assertIs(result['retained_after_failed_clear'], True)
             self.assertTrue((Path(tmp) / 'frames.jsonl').stat().st_size)
 
     @unittest.skipUnless(os.getenv('SESSION_PLAN_SERVER'), 'opt in to run the scripted Gateway')

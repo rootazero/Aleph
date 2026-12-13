@@ -13,7 +13,7 @@ from views import terminal, screen
 def verify(server, tui, out):
     out.mkdir(parents=True, exist_ok=True)
     checks = {}
-    with gateway(server, out, dual=True) as (url, root, script):
+    with gateway(server, out) as (url, root, script):
         endpoint = Path((root / 'endpoint').read_text())
         key, _ = turn(url, script, [dict(action='set_objective', value='OnlyObjective')], 'objective', None)
         params = {'session_key': key}
