@@ -8,6 +8,8 @@
 
 pub mod appearance;
 pub mod commands;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod tui_theme;
 
 use std::collections::BTreeMap;
 

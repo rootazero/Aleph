@@ -36,6 +36,7 @@ aleph-client = { path = "../../shared/client" }
 aleph-desktop-host = { path = "../host", features = ["gateway-admission"], optional = true }
 aleph-panel-ui = { path = "../../interfaces/panel", optional = true }
 aleph-protocol = { path = "../../shared/protocol" }
+shared-ui-logic = { path = "../../shared/ui_logic", default-features = false }
 base64 = { workspace = true, optional = true }
 tempfile = { version = "3.8", optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "net", "io-util"] }
