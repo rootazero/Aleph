@@ -1,5 +1,5 @@
 use super::*;
-use crate::shell_auth::{Artifact, HostBinding, InstallPrivileges, PackageTrust, TargetLabel};
+use crate::shell_auth::{Artifact, HostBinding, PackageTrust};
 use std::cell::{Cell, RefCell};
 use std::thread;
 use std::time::Duration;
@@ -29,6 +29,7 @@ struct Fixture {
     plan: InstallPlan,
     initial_plan: InstallPlan,
     final_plan: InstallPlan,
+    installed_plan: InstallPlan,
     operator: OperatorSession,
     cancelled: CancellationToken,
     generation: CancellationToken,
@@ -36,6 +37,8 @@ struct Fixture {
     lock: Cell<bool>,
     guard: Cell<bool>,
     inventory: Cell<State>,
+    drift_during_locked_inventory: bool,
+    plan_drifted: Cell<bool>,
     final_inventory: State,
     stop_peer_at: Option<Step>,
     reject_authority_after: Option<Step>,
@@ -80,6 +83,7 @@ impl Fixture {
         Self {
             initial_plan: plan.clone(),
             final_plan: plan.clone(),
+            installed_plan: plan.clone(),
             plan,
             operator,
             cancelled: CancellationToken::new(),
@@ -88,6 +92,8 @@ impl Fixture {
             lock: Cell::new(false),
             guard: Cell::new(false),
             inventory: Cell::new(State::Absent),
+            drift_during_locked_inventory: false,
+            plan_drifted: Cell::new(false),
             final_inventory: State::Installed,
             stop_peer_at: None,
             reject_authority_after: None,
@@ -159,9 +165,23 @@ impl InstallPlatform for Fixture {
         self.guard.set(false);
     }
 
-    fn inventory(&self, plan: &InstallPlan) -> Result<Option<InstalledInventory>, InstallFailure> {
+    fn inventory(
+        &self,
+        destination: &TargetLabel,
+        privileges: InstallPrivileges,
+        package: &TargetLabel,
+        dependencies: &[&TargetLabel],
+    ) -> Result<Option<InstalledInventory>, InstallFailure> {
         assert!(!self.guard.get());
+        let plan = &self.installed_plan;
+        assert_eq!(destination, &plan.destination);
+        assert_eq!(privileges, plan.privileges);
+        assert_eq!(package, &plan.package.name);
+        assert_eq!(dependencies, [&plan.dependencies[0].name]);
         self.step(Step::Probe);
+        if self.lock.get() && self.drift_during_locked_inventory {
+            self.plan_drifted.set(true);
+        }
         match self.inventory.get() {
             State::Absent => Ok(None),
             State::Unknown => Err(InstallFailure::Unknown),
@@ -230,7 +250,11 @@ impl LockedInstall for Lock<'_> {
     fn current_plan(&self) -> Result<InstallPlan, InstallFailure> {
         assert!(self.0.lock.get());
         self.0.step(Step::Resolve);
-        Ok(self.0.final_plan.clone())
+        let mut plan = self.0.final_plan.clone();
+        if self.0.plan_drifted.get() {
+            plan.package.digest = [42; 32];
+        }
+        Ok(plan)
     }
 
     fn start(&mut self) -> Result<(), InstallFailure> {
@@ -296,8 +320,8 @@ fn complete_install_observes_under_lock_and_does_not_repeat() {
             Step::Prompt,
             Step::Consent,
             Step::Lock,
-            Step::Resolve,
             Step::Probe,
+            Step::Resolve,
             Step::Start,
             Step::Settle,
             Step::Probe,
@@ -421,6 +445,27 @@ fn lost_peer_or_retired_generation_cannot_publish_installation() {
     assert_eq!(run(&fixture, || {}), NativeStatus::Unknown);
     assert_eq!(fixture.count(Step::Start), 1);
     assert_eq!(fixture.count(Step::Probe), 3);
+}
+
+#[test]
+fn install_inventory_cannot_certify_a_changed_approved_artifact() {
+    let mut fixture = Fixture::new();
+    fixture.inventory.set(State::Installed);
+    fixture.plan.package.digest = [42; 32];
+    assert_eq!(
+        run(&fixture, || panic!("conflicting receipt")),
+        NativeStatus::Unknown
+    );
+    assert_eq!(fixture.count(Step::Prompt), 0);
+    assert_eq!(fixture.count(Step::Start), 0);
+}
+
+#[test]
+fn install_rechecks_the_plan_after_the_locked_inventory_read() {
+    let mut fixture = Fixture::new();
+    fixture.drift_during_locked_inventory = true;
+    assert_eq!(run(&fixture, || {}), NativeStatus::Denied);
+    assert_eq!(fixture.count(Step::Start), 0);
 }
 
 #[test]

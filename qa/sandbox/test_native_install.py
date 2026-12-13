@@ -11,6 +11,7 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest import mock
+import xml.etree.ElementTree as ET
 
 import native_install
 
@@ -61,6 +62,44 @@ class NativeInstallTests(unittest.TestCase):
             with self.assertRaisesRegex(native_install.ProbeError, 'matches the original archive SHA-256'):
                 native_install.run_self_test()
 
+    def test_package_plan_rejects_distribution_target_and_dependency_script_drift(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            native_install.build_component(workspace, 'original', native_install.ORIGINAL_PAYLOAD)
+            native_install.command(
+                workspace, native_install.PKGBUILD, '--nopayload', '--identifier',
+                native_install.DEPENDENCY_ID, '--version', native_install.VERSION,
+                workspace / 'original' / native_install.DEPENDENCY,
+            )
+            package = native_install.build_product(workspace, 'product', {
+                native_install.COMPONENT_ID: native_install.COMPONENT,
+                native_install.DEPENDENCY_ID: native_install.DEPENDENCY,
+            })
+            native_install.command(workspace, native_install.PKGUTIL, '--expand', package, workspace / 'tree')
+            tree = workspace / 'tree'
+            cases = (
+                (tree / 'Distribution', './pkg-ref[@version]', 'version', '7.0', 'component references'),
+                (tree / native_install.COMPONENT / 'PackageInfo', '.', 'install-location', '/tmp', 'target'),
+                (tree / native_install.DEPENDENCY / 'PackageInfo', '.', None, None, 'dependency scripts'),
+            )
+            for number, (path, selector, attribute, value, expected) in enumerate(cases):
+                with self.subTest(expected=expected):
+                    original = path.read_bytes()
+                    document = ET.parse(path)
+                    node = document.find(selector)
+                    self.assertIsNotNone(node)
+                    if attribute is None:
+                        scripts = ET.SubElement(node, 'scripts')
+                        ET.SubElement(scripts, 'postinstall', file='./postinstall')
+                    else:
+                        node.set(attribute, value)
+                    document.write(path, encoding='utf-8', xml_declaration=True)
+                    modified = workspace / f'modified-{number}.pkg'
+                    native_install.command(workspace, native_install.PKGUTIL, '--flatten', tree, modified)
+                    path.write_bytes(original)
+                    with self.assertRaisesRegex(native_install.ProbeError, expected):
+                        native_install.inspect_product(workspace, modified)
+
 
 class NativeInstallReadbackTests(unittest.TestCase):
     def test_native_cli_observes_a_version_but_cannot_certify_an_install(self):
@@ -110,18 +149,24 @@ class NativeInstallReadbackTests(unittest.TestCase):
                 result = native_install.observe_version('darwin', 'org.example.fixture', '1.2')
                 self.assertEqual(result, expected)
                 self.assertEqual(run.call_args.args[0], (
-                    '/usr/sbin/pkgutil', '--pkg-info-plist', 'org.example.fixture',
+                    '/usr/sbin/pkgutil', '--volume', '/', '--pkg-info-plist', 'org.example.fixture',
                 ))
                 self.assertNotIn('SECRET_CANARY', result)
 
-    def test_macos_package_record_matches_identity_and_exact_version(self):
-        for package, version, expected in (
-            ('org.example.fixture', '1.2', 'version_matches'),
-            ('org.example.fixture', '1.3', 'version_mismatch'),
-            ('org.example.other', '1.2', 'package_mismatch'),
+    def test_macos_package_record_matches_system_volume_identity_and_exact_version(self):
+        for volume, package, version, expected in (
+            ('/', 'org.example.fixture', '1.2', 'version_matches'),
+            ('/', 'org.example.fixture', '1.3', 'version_mismatch'),
+            ('/', 'org.example.other', '1.2', 'package_mismatch'),
+            ('/Volumes/Other', 'org.example.fixture', '1.2', 'volume_mismatch'),
+            ('', 'org.example.fixture', '1.2', 'invalid_package_record'),
+            (None, 'org.example.fixture', '1.2', 'invalid_package_record'),
         ):
-            data = plistlib.dumps({'pkgid': package, 'pkg-version': version})
-            with self.subTest(package=package, version=version), mock.patch.object(
+            record = {'pkgid': package, 'pkg-version': version}
+            if volume is not None:
+                record['volume'] = volume
+            data = plistlib.dumps(record)
+            with self.subTest(volume=volume, package=package, version=version), mock.patch.object(
                 native_install, 'query_package', return_value=data,
             ):
                 self.assertEqual(native_install.observe_version('darwin', 'org.example.fixture', '1.2'), expected)

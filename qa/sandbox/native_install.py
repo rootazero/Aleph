@@ -100,19 +100,33 @@ def inspect_product(workspace, package):
     choice = document.find("choice[@id='fixture'][@selected='true']")
     if product is None or choice is None or document.find("choices-outline/line[@choice='fixture']") is None:
         raise ProbeError(f'{package.name} is missing fixture product metadata')
-    selected = {ref.attrib['id'] for ref in choice.findall('pkg-ref')}
+    selected = [ref.attrib['id'] for ref in choice.findall('pkg-ref')]
+    references = [
+        (ref.attrib['id'], ref.attrib.get('version'), ref.text.strip())
+        for ref in document.findall('pkg-ref') if ref.text and ref.text.strip()
+    ]
     components = {}
+    embedded = []
     for metadata in expanded.glob('*.pkg/PackageInfo'):
         component = ET.parse(metadata).getroot()
-        components[component.attrib['identifier']] = component.attrib['version']
-    if selected != components.keys():
-        raise ProbeError(f'{package.name} has different selected and embedded component IDs')
+        identifier, version = component.attrib['identifier'], component.attrib['version']
+        if identifier in components:
+            raise ProbeError(f'{package.name} has duplicate embedded component IDs')
+        components[identifier] = version
+        embedded.append((identifier, version, f'#{metadata.parent.name}'))
+        if metadata.parent.name == COMPONENT:
+            if (component.get('install-location'), component.get('auth')) != ('/', 'root'):
+                raise ProbeError(f'{package.name} changed the expected target or privileges')
+            scripts = [(script.tag, script.get('file')) for script in component.findall('scripts/*')]
+            if scripts != [('postinstall', './postinstall')]:
+                raise ProbeError(f'{package.name} is missing the expected postinstall disclosure')
+        elif component.find('scripts/*') is not None or (metadata.parent / 'Scripts').exists():
+            raise ProbeError(f'{package.name} contains dependency scripts')
+    if sorted(selected) != sorted(components) or len(references) != len(embedded) or (
+        set(references) != set(embedded)
+    ):
+        raise ProbeError(f'{package.name} has inconsistent component references')
     fixture = expanded / COMPONENT
-    scripts = ET.parse(fixture / 'PackageInfo').findall('scripts/*')
-    if [(script.tag, Path(script.attrib['file']).name) for script in scripts] != [
-        ('postinstall', 'postinstall')
-    ]:
-        raise ProbeError(f'{package.name} is missing the expected postinstall disclosure')
     return {
         'product_id': product.attrib['id'],
         'version': product.attrib['version'],
@@ -239,12 +253,17 @@ def observe_version(platform, package, version):
                 return 'ambiguous_package_record'
             actual = versions[0]
         elif platform == 'darwin':
-            data = query_package(PKGUTIL, '--pkg-info-plist', package)
+            data = query_package(PKGUTIL, '--volume', '/', '--pkg-info-plist', package)
             if len(data) > 16384:
                 return 'invalid_package_record'
             record = plistlib.loads(data)
             if not isinstance(record, dict) or not isinstance(record.get('pkgid'), str):
                 return 'invalid_package_record'
+            volume = record.get('volume')
+            if not isinstance(volume, str) or not volume:
+                return 'invalid_package_record'
+            if volume != '/':
+                return 'volume_mismatch'
             if record['pkgid'] != package:
                 return 'package_mismatch'
             actual = record.get('pkg-version')
