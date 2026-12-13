@@ -1,96 +1,119 @@
 --- a/src/capability/ownership.rs
 +++ b/src/capability/ownership.rs
-@@ -668,5 +668,9 @@
-         >,
+@@ -714,4 +714,6 @@
+         commit: impl FnOnce(&[RegistrationToken]),
      ) -> Result<(Vec<RegistrationToken>, bool), SourceBindingError> {
--        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
 +        use crate::trace::{phase, Guard};
++        let preparation = phase("tree_prepare");
+         let pending: Vec<_> = registrations
+             .into_iter()
+@@ -744,5 +746,9 @@
+             before_lock();
+         }
+-        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
++        drop(preparation);
 +        let wait = phase("tree_wait");
 +        let mut inner = Guard::new(self.inner.lock().unwrap_or_else(PoisonError::into_inner), None);
 +        drop(wait);
 +        let tree_pre = phase("tree_check");
-         if let Some(token) = required.filter(|token| Self::source_binding(&inner, token).is_none())
-         {
-@@ -713,4 +717,6 @@
-             inner.generation_nonce = generation;
+         for token in required {
+             if Self::source_binding(&inner, token).is_none() {
+@@ -774,4 +780,5 @@
+             return Err(SourceBindingError::Expired);
          }
-+        drop(tree_pre);
-+        let _tree_commit = phase("tree_commit");
++        let _tree_commit;
+         if !pending.is_empty() {
+             let generation = inner
+@@ -783,5 +790,10 @@
+                 .checked_add(pending.len() as u64)
+                 .ok_or(SourceBindingError::Exhausted)?;
++            drop(tree_pre);
++            _tree_commit = phase("tree_commit");
+             inner.generation_nonce = generation;
++        } else {
++            drop(tree_pre);
++            _tree_commit = phase("tree_commit");
+         }
          for key in retiring {
-             inner.bindings.remove(&key);
+@@ -813,4 +825,5 @@
+             );
+         }
++        drop(_tree_commit);
+         commit(&tokens);
+         Ok((tokens, withdrew))
 --- a/src/capability/provider_registry.rs
 +++ b/src/capability/provider_registry.rs
-@@ -271,7 +271,16 @@
+@@ -250,4 +250,6 @@
          publish: impl FnOnce(&[RegistrationToken]),
      ) -> Result<Vec<RegistrationToken>, String> {
 +        use crate::trace::{phase, Guard};
 +        let prep = phase("prepare");
-         let mut retiring = HashMap::with_capacity(previous.len());
-         let mut pending = HashMap::with_capacity(registrations.len());
+         let OwnedDelta {
+             retained,
+@@ -283,5 +285,12 @@
+         // of every input, including entries it intends to replace or remove.
+         let cleanup = retained.is_empty() && pending.is_empty();
 -        let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
 +        drop(prep);
 +        let mut event = crate::contention::begin("write", || {
 +            matches!(self.state.try_write(), Err(std::sync::TryLockError::WouldBlock))
 +        });
 +        let state = self.state.write().unwrap_or_else(PoisonError::into_inner);
-+        event.acquired(state.revision, previous.len() + registrations.len());
++        event.acquired(state.revision, retained.len() + retiring.len() + pending.len());
 +        let mut state = Guard::new(state, Some(event));
 +        let matching = phase("matching");
-         for token in previous {
-             if state
-@@ -285,4 +294,6 @@
+         let current = |token: &RegistrationToken| {
+             state
+@@ -310,4 +319,6 @@
              }
          }
 +        drop(matching);
 +        let check = phase("descriptors");
-         for resource in registrations {
-             let descriptor = &resource.registration.descriptor;
-@@ -308,4 +319,6 @@
-             }
+         // Preserve input order when a duplicate precedes an invalid descriptor.
+         for (entry, _, _) in &pending {
+@@ -335,4 +346,6 @@
+             expiries.extend(entry.owned_resource_expiry.iter().cloned());
          }
 +        drop(check);
 +        let revision_check = phase("revision");
-         let changed = !retiring.is_empty() || !pending.is_empty();
+         let changed = !previous.is_empty() || !pending.is_empty();
          let next = state.revision.checked_add(1);
-@@ -313,4 +326,5 @@
+@@ -340,4 +353,5 @@
              return Err("Resource revision exhausted".into());
          }
 +        drop(revision_check);
          let (bindings, withdrew) = tree
              .replace_source_bindings_checked(
-@@ -331,4 +345,5 @@
-             drop(state);
-             if withdrew {
-+                let _notify = phase("notify");
-                 tree.notify_source_bindings_changed();
-             }
-@@ -339,4 +354,5 @@
-         }
-         let revision = CapabilityRevision(state.revision);
-+        let remove = phase("remove");
-         for id in retiring.into_keys() {
-             if !pending.contains_key(id) {
-@@ -344,4 +360,6 @@
-             }
-         }
-+        drop(remove);
-+        let overwrite = phase("overwrite");
-         for binding in &bindings {
-             let (id, resource) = pending
-@@ -365,7 +383,12 @@
-             );
-         }
-+        drop(overwrite);
-+        let callback = phase("publish");
-         publish(&bindings);
-+        drop(callback);
-+        state.writer.as_mut().unwrap().commit(revision.0);
+@@ -350,4 +364,5 @@
+                         let Some(revision) = next else { return };
+                         state.revision = revision;
++                        let remove = phase("remove");
+                         for id in previous.keys() {
+                             if !ids.contains(*id) {
+@@ -355,4 +370,6 @@
+                             }
+                         }
++                        drop(remove);
++                        let _overwrite = phase("overwrite");
+                         for ((mut entry, contract, source), token) in
+                             pending.into_iter().zip(bindings)
+@@ -371,5 +388,9 @@
+                         return;
+                     }
++                    let callback = phase("publish");
+                     publish(bindings);
++                    drop(callback);
++                    let revision = state.revision;
++                    state.writer.as_mut().unwrap().commit(revision);
+                 },
+             )
+@@ -377,4 +398,5 @@
          drop(state);
-         if changed {
+         if changed && (next.is_some() || withdrew) {
 +            let _notify = phase("notify");
              tree.notify_source_bindings_changed();
          }
-@@ -382,6 +405,18 @@
+@@ -391,6 +413,18 @@
          read: impl FnOnce(Option<&ProviderEntry>) -> T,
      ) -> T {
 +        let site = match (id.namespace.as_str(), id.name.as_str()) {
@@ -110,7 +133,7 @@
 +        result
      }
 
-@@ -412,12 +447,17 @@
+@@ -421,12 +455,17 @@
      /// Observe one provider catalogue cut while checking its owned bindings.
      pub(crate) fn map_entries<T>(&self, map: impl FnMut(&ProviderEntry) -> Option<T>) -> Vec<T> {
 -        self.state
@@ -134,7 +157,7 @@
 
 --- a/src/gateway/handlers/capabilities/resource_probe/discovery.rs
 +++ b/src/gateway/handlers/capabilities/resource_probe/discovery.rs
-@@ -137,11 +137,21 @@
+@@ -167,11 +167,21 @@
      };
      let start = Instant::now();
 +    crate::contention::start(None);
@@ -156,7 +179,7 @@
 +    }
      let result = response.result.unwrap();
      let data = result["capabilities"].as_array().unwrap();
-@@ -203,5 +213,8 @@
+@@ -240,5 +250,8 @@
      for replace in [false, true] {
          for sample in 0..WARMUP + SAMPLES {
 +            crate::trace::reset();
@@ -165,7 +188,7 @@
 +            drop(build);
              let barrier = std::sync::Barrier::new(2);
              let runtime = tokio::runtime::Handle::current();
-@@ -217,16 +230,20 @@
+@@ -254,7 +267,9 @@
                      ))
                  });
 -                let (next, first, last) = if let Some(batch) = batch {
@@ -175,7 +198,9 @@
 +                    crate::contention::start(None);
 +                    let call = crate::trace::phase("call");
                      let next = facade
-                         .replace_owned_resources(&tokens, batch, |_, _| {})
+                         .replace_owned_resources(
+@@ -267,10 +282,12 @@
+                         )
                          .unwrap();
 +                    drop(call);
                      let end = Instant::now();
@@ -188,7 +213,7 @@
 +                    (next, Some(tokens), start, end)
                  } else {
                      let other = threads
-@@ -244,11 +261,18 @@
+@@ -288,11 +305,18 @@
                          .unwrap();
                      assert_eq!(other.0, Some(revision));
 -                    (tokens, other.1, other.2)
@@ -208,7 +233,7 @@
 +            }
              let previous = revision;
              if replace {
-@@ -291,2 +315,197 @@
+@@ -342,2 +366,250 @@
      host.close_and_await().await;
  }
 +
@@ -217,7 +242,7 @@
 +fn tagged(revision: u64) -> Vec<OwnedResource> {
 +    let mut batch = catalog();
 +    for resource in &mut batch {
-+        resource.source = ResourceSource::Search(Arc::new(json!({"batch": revision})));
++        resource.source = ResourceSource::Status(Arc::new(json!({"batch": revision})));
 +    }
 +    batch
 +}
@@ -261,46 +286,78 @@
 +    let tree = OwnershipTree::new();
 +    let pre = "prepare matching descriptors";
 +    let revision = format!("{pre} revision");
-+    let tree_pre = format!("{revision} tree_wait tree_check");
++    let tree_pre = format!("{revision} tree_prepare tree_wait tree_check");
 +    let commit = format!("{tree_pre} tree_commit tree_release");
 +    check_exit("duplicate", pre, || {
 +        assert!(registry
 +            .replace_owned_resources(
 +                &tree,
-+                &[],
-+                vec![registration(), registration()],
++                OwnedDelta {
++                    retained: &[],
++                    retiring: &[],
++                    installing: vec![registration(), registration()]
++                },
 +                |_| panic!()
 +            )
 +            .is_err());
 +    });
 +    check_exit(
 +        "empty",
-+        &format!("{commit} remove overwrite publish"),
++        &format!("{tree_pre} tree_commit publish tree_release"),
 +        || {
 +            registry
-+                .replace_owned_resources(&tree, &[], vec![], |_| {})
++                .replace_owned_resources(
++                    &tree,
++                    OwnedDelta {
++                        retained: &[],
++                        retiring: &[],
++                        installing: vec![],
++                    },
++                    |_| {},
++                )
 +                .unwrap();
 +        },
 +    );
 +    let installed = registry
-+        .replace_owned_resources(&tree, &[], vec![registration()], |_| {})
++        .replace_owned_resources(
++            &tree,
++            OwnedDelta {
++                retained: &[],
++                retiring: &[],
++                installing: vec![registration()],
++            },
++            |_| {},
++        )
 +        .unwrap();
++    let replacement = || OwnedDelta {
++        retained: &[],
++        retiring: &installed,
++        installing: vec![registration()],
++    };
 +    tree.exhaust_generation_for_test();
 +    check_exit("tree_error", &format!("{tree_pre} tree_release"), || {
 +        assert!(registry
-+            .replace_owned_resources(&tree, &installed, vec![registration()], |_| panic!())
++            .replace_owned_resources(&tree, replacement(), |_| panic!())
 +            .is_err());
 +    });
 +    registry.exhaust_revision_for_test();
 +    check_exit("exhausted", &revision, || {
 +        assert!(registry
-+            .replace_owned_resources(&tree, &installed, vec![registration()], |_| panic!())
++            .replace_owned_resources(&tree, replacement(), |_| panic!())
 +            .is_err());
 +    });
 +    for (case, suffix) in [("withdraw", " notify"), ("repeat", "")] {
 +        check_exit(case, &format!("{commit}{suffix}"), || {
 +            registry
-+                .replace_owned_resources(&tree, &installed, vec![], |_| panic!())
++                .replace_owned_resources(
++                    &tree,
++                    OwnedDelta {
++                        retained: &[],
++                        retiring: &installed,
++                        installing: vec![],
++                    },
++                    |_| panic!(),
++                )
 +                .unwrap();
 +        });
 +    }
@@ -317,7 +374,14 @@
 +        let cursor = facade.describe_special(&Scope::default()).0 .0;
 +        let mut old = facade.provider_revision_for_test() + 1;
 +        let mut tokens = facade
-+            .replace_owned_resources(&[], tagged(old), |_, _| {})
++            .replace_owned_resources(
++                OwnedDelta {
++                    retained: &[],
++                    retiring: &[],
++                    installing: tagged(old),
++                },
++                |_, _| {},
++            )
 +            .unwrap();
 +        for order in [Order::WriterFirst, Order::ReaderFirst, Order::Between] {
 +            let gate = Gate::new(order);
@@ -336,7 +400,14 @@
 +                let _cancel = contention::CancelOnPanic(gate.clone());
 +                contention::start(Some(gate.clone()));
 +                let next = facade
-+                    .replace_owned_resources(&tokens, batch, |_, _| {})
++                    .replace_owned_resources(
++                        OwnedDelta {
++                            retained: &[],
++                            retiring: &tokens,
++                            installing: batch,
++                        },
++                        |_, _| {},
++                    )
 +                    .unwrap();
 +                let writes = contention::finish("forced_write", old as usize);
 +                let (result, reads) = peer.join().unwrap();
@@ -369,7 +440,14 @@
 +            tokens = next;
 +        }
 +        facade
-+            .replace_owned_resources(&tokens, Vec::new(), |_, _| {})
++            .replace_owned_resources(
++                OwnedDelta {
++                    retained: &[],
++                    retiring: &tokens,
++                    installing: Vec::new(),
++                },
++                |_, _| {},
++            )
 +            .unwrap();
 +        if let Some((_, voice, memory, _root)) = mounted {
 +            use crate::gateway::caller_identity::CALLER_ROLE;
@@ -406,6 +484,17 @@
 +        host.close_and_await().await;
 +    }
 +}
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -279,2 +279,8 @@
+ // Event handler types (for backward compatibility)
+ pub use crate::event_handler::{ErrorType, McpServerError, McpStartupReport, ProcessingState};
++
++#[cfg(test)]
++mod trace;
++#[cfg(test)]
++#[path = "../scripts/resource_discovery_contention.rs"]
++mod contention;
 --- /dev/null
 +++ b/src/trace.rs
 @@ -0,0 +1,179 @@
@@ -588,14 +677,3 @@
 +        }
 +    });
 +}
---- a/src/lib.rs
-+++ b/src/lib.rs
-@@ -279,2 +279,8 @@
- // Event handler types (for backward compatibility)
- pub use crate::event_handler::{ErrorType, McpServerError, McpStartupReport, ProcessingState};
-+
-+#[cfg(test)]
-+mod trace;
-+#[cfg(test)]
-+#[path = "../scripts/resource_discovery_contention.rs"]
-+mod contention;
