@@ -459,41 +459,76 @@ async fn public_read_preserves_a_filled_template_starting_with_its_server_id() {
         tools::AlephToolDyn,
     };
     use aleph_mcp_provider_ipc::{Request, Response};
-    let manager = ManagerFixture::new([server_config("srv")]);
-    let mut fixture = manager.connect("srv", Duration::from_secs(2));
-    let mut snapshot = fixture.empty_snapshot(1);
-    snapshot.resource_templates.push(McpResourceTemplate {
-        uri_template: "srv:docs:///{path}".into(),
-        name: "docs".into(),
-        description: None,
-        mime_type: None,
-    });
-    fixture.commit(snapshot);
-    let tool = McpReadResourceTool::new(VisibleServers::new(
-        manager.handle.clone(),
-        std::sync::Arc::new(|_| true),
-    ));
-    let mut read = tool.call(serde_json::json!({"uri":"srv:srv:docs:///other"}));
-    let frame = tokio::select! {
-        result = &mut read => panic!("read returned before dispatch: {result:?}"),
-        frame = fixture.outgoing.recv() => frame.unwrap(),
-    };
-    let CoreFrame::Request {
-        id,
-        request: Request::ReadResource { uri, .. },
-    } = frame
-    else {
-        panic!("expected a read")
-    };
-    let received = uri.strip_prefix("srv:").unwrap();
-    assert_eq!(received, "srv:docs:///other");
-    fixture.session().reply_for_test(
-        id,
-        Ok(Response::ReadResource {
-            content: ResourceContent::Text(received.into()),
-        }),
-    );
-    assert_eq!(read.await.unwrap()["content"], received);
+    for (template, expected, mismatch) in [
+        (
+            "srv:docs:///{path}",
+            "srv:docs:///other",
+            "srv:docs:///one/two",
+        ),
+        (
+            "docs://host{/x}{?x*}",
+            "docs://host/a?x=a",
+            "docs://host/a?x=b",
+        ),
+        (
+            "docs://host{/x*}{?x*}",
+            "docs://host/a/b?x=a&x=b",
+            "docs://host/a/b?x=b&x=a",
+        ),
+    ] {
+        let manager = ManagerFixture::new([server_config("srv")]);
+        let mut fixture = manager.connect("srv", Duration::from_secs(2));
+        let mut snapshot = fixture.empty_snapshot(1);
+        snapshot.resource_templates.push(McpResourceTemplate {
+            uri_template: template.into(),
+            name: "docs".into(),
+            description: None,
+            mime_type: None,
+        });
+        fixture.commit(snapshot);
+        let tool = McpReadResourceTool::new(VisibleServers::new(
+            manager.handle.clone(),
+            std::sync::Arc::new(|_| true),
+        ));
+        let mut read = tool.call(serde_json::json!({"uri":format!("srv:{expected}")}));
+        let frame = tokio::select! {
+            result = &mut read => panic!("read returned before dispatch: {result:?}"),
+            frame = fixture.outgoing.recv() => frame.unwrap(),
+        };
+        let CoreFrame::Request {
+            id,
+            request: Request::ReadResource { uri, .. },
+        } = frame
+        else {
+            panic!("expected a read")
+        };
+        // Mirror the provider's optional routing prefix removal.
+        let received = uri.strip_prefix("srv:").unwrap_or(&uri);
+        assert_eq!(received, expected);
+        fixture.session().reply_for_test(
+            id,
+            Ok(Response::ReadResource {
+                content: ResourceContent::Text(received.into()),
+            }),
+        );
+        assert_eq!(read.await.unwrap()["content"], received);
+        assert!(tool
+            .call(serde_json::json!({"uri": format!("srv:{mismatch}")}))
+            .await
+            .is_err());
+        assert!(manager
+            .ownership
+            .revoke(&crate::mcp::manager::provider_resources::item_id(
+                "srv",
+                "mcp.resource-template",
+                template,
+            )));
+        assert!(tool
+            .call(serde_json::json!({"uri":format!("srv:{expected}")}))
+            .await
+            .is_err());
+        assert!(fixture.outgoing.try_recv().is_err());
+    }
 }
 
 #[tokio::test]

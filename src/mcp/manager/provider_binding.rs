@@ -327,7 +327,7 @@ fn matches_template_literals(mut template: &str, uri: &str) -> bool {
                 return false;
             }
             let named = matches!(operator, Some('?' | '&' | ';'));
-            let value = if scalars.contains(name) {
+            let value = if explode || scalars.contains(name) {
                 format!("{unit}*")
             } else {
                 format!("{unit}*(?:,{unit}*)*")
@@ -367,7 +367,7 @@ fn matches_template_literals(mut template: &str, uri: &str) -> bool {
                 separator,
                 name,
                 limit,
-                named: named && !explode,
+                named,
                 operator,
                 explode,
                 pattern,
@@ -413,7 +413,79 @@ fn matches_template_literals(mut template: &str, uri: &str) -> bool {
         emitted: false,
         max_len: Some(uri.len()),
     })];
-    let mut bindings: Vec<Option<(&str, std::borrow::Cow<'_, str>)>> = Vec::new();
+    // Exploded named fields can encode a list (x=a&x=b) or a map
+    // (key=a). Keep both interpretations until another occurrence resolves
+    // them. Split before decoding so %2C never becomes a list boundary.
+    use std::borrow::Cow;
+    fn flattened<'a>(field: &Field<'_>, raw: &'a str, map: bool) -> Option<Cow<'a, str>> {
+        if !field.explode {
+            return Some(Cow::Borrowed(if field.named {
+                raw.split_once('=').map_or("", |(_, value)| value)
+            } else {
+                raw
+            }));
+        }
+        // A dot may be literal data or a label separator. Resolve that
+        // ambiguity by rendering the other occurrence as a label.
+        if !map && field.operator == Some('.') {
+            return (!raw.contains('=')).then_some(Cow::Borrowed(raw));
+        }
+        let mut flat = String::with_capacity(raw.len());
+        for (i, part) in raw.split(field.separator).enumerate() {
+            if i != 0 {
+                flat.push(',');
+            }
+            if map || field.named {
+                let (key, value) = match part.split_once('=') {
+                    Some(pair) => pair,
+                    None if field.operator == Some(';') => (part, ""),
+                    None => return None,
+                };
+                if map {
+                    flat.push_str(key);
+                    flat.push(',');
+                } else if key != field.name {
+                    return None;
+                }
+                flat.push_str(value);
+            } else {
+                if part.contains('=') && !matches!(field.operator, Some('+' | '#')) {
+                    return None;
+                }
+                flat.push_str(part);
+            }
+        }
+        Some(Cow::Owned(flat))
+    }
+    // A raw separator in the non-reserved expansion requires a raw
+    // separator in the reserved one. An escaped comma can only be data.
+    fn reserved_matches(mut reserved: &str, plain: &str, label: bool) -> bool {
+        for (i, part) in plain.split(if label { '.' } else { ',' }).enumerate() {
+            if i != 0 {
+                let Some(rest) = reserved.strip_prefix(|c| c == ',' || (label && c == '.')) else {
+                    return false;
+                };
+                reserved = rest;
+            }
+            for byte in percent_encoding::percent_decode_str(part) {
+                // The field regex permits only ASCII and complete percent triplets.
+                let n = if reserved.starts_with('%') { 3 } else { 1 };
+                let Some(token) = reserved.get(..n) else {
+                    return false;
+                };
+                if percent_encoding::percent_decode_str(token).next() != Some(byte) {
+                    return false;
+                }
+                reserved = &reserved[n..];
+            }
+        }
+        reserved.is_empty()
+    }
+    struct Binding<'a> {
+        raw: &'a str,
+        forms: [Option<Cow<'a, str>>; 2],
+    }
+    let mut bindings: Vec<Option<Binding<'_>>> = Vec::new();
     // Bound work on ambiguous untrusted templates without recursive calls.
     let mut budget = 1usize << 22;
     'search: while let Some(state) = stack.pop() {
@@ -476,7 +548,7 @@ fn matches_template_literals(mut template: &str, uri: &str) -> bool {
                     raw.len().checked_sub(1)
                 };
                 retry = Some(frame);
-                let piece = if field.named {
+                let piece = if field.named && !field.explode {
                     raw.split_once('=').map_or("", |(_, v)| v)
                 } else {
                     raw
@@ -489,7 +561,12 @@ fn matches_template_literals(mut template: &str, uri: &str) -> bool {
                     stack.push(retry);
                     continue;
                 }
-                binding = Some((piece, decoded));
+                let forms = [false, true].map(|map| flattened(field, raw, map));
+                if forms.iter().all(Option::is_none) {
+                    stack.push(retry);
+                    continue;
+                }
+                binding = Some(Binding { raw, forms });
                 rest = &input[raw.len()..];
                 emitted = true;
             }
@@ -499,26 +576,61 @@ fn matches_template_literals(mut template: &str, uri: &str) -> bool {
             if other.name != field.name {
                 continue;
             }
-            match (&binding, prior) {
+            match (&mut binding, prior) {
                 (None, None) => (),
-                (Some((raw, value)), Some((old_raw, old))) => {
-                    // Non-reserved, non-exploded values use the same encoding
-                    // across operators. A list separator is not a scalar %2C.
-                    let reserved = |op| matches!(op, Some('+' | '#'));
-                    let same_encoding = !field.explode
-                        && !other.explode
-                        && reserved(field.operator) == reserved(other.operator);
-                    if (same_encoding
-                        || (field.operator, field.explode) == (other.operator, other.explode))
-                        && field.limit == other.limit
-                        && raw != old_raw
+                (Some(current), Some(previous)) => {
+                    if (field.operator, field.explode, field.limit)
+                        == (other.operator, other.explode, other.limit)
+                        && current.raw != previous.raw
                     {
                         continue 'search;
                     }
-                    let longest = if value.len() >= old.len() { value } else { old };
-                    if prefix(longest, field.limit) != value.as_ref()
-                        || prefix(longest, other.limit) != old.as_ref()
+                    let reserved = |op| matches!(op, Some('+' | '#'));
+                    let consistent = |value: &str, old: &str, map: bool| {
+                        let label = |f: &Field<'_>| !map && f.explode && f.operator == Some('.');
+                        if field.limit == other.limit
+                            && reserved(field.operator) != reserved(other.operator)
+                        {
+                            return if reserved(field.operator) {
+                                reserved_matches(value, old, label(other))
+                            } else {
+                                reserved_matches(old, value, label(field))
+                            };
+                        }
+                        if label(field) {
+                            return value == old.replace(',', ".");
+                        }
+                        if label(other) {
+                            return old == value.replace(',', ".");
+                        }
+                        if field.limit == other.limit {
+                            return value == old;
+                        }
+                        let (Ok(value), Ok(old)) = (
+                            percent_encoding::percent_decode_str(value).decode_utf8(),
+                            percent_encoding::percent_decode_str(old).decode_utf8(),
+                        ) else {
+                            return false;
+                        };
+                        let longest = if value.len() >= old.len() {
+                            &value
+                        } else {
+                            &old
+                        };
+                        prefix(longest, field.limit) == value && prefix(longest, other.limit) == old
+                    };
+                    for (index, (form, old)) in
+                        current.forms.iter_mut().zip(&previous.forms).enumerate()
                     {
+                        if !form
+                            .as_ref()
+                            .zip(old.as_ref())
+                            .is_some_and(|(a, b)| consistent(a, b, index == 1))
+                        {
+                            *form = None;
+                        }
+                    }
+                    if current.forms.iter().all(Option::is_none) {
                         continue 'search;
                     }
                 }
@@ -571,7 +683,30 @@ fn template_operators_cannot_claim_other_paths() {
         ("{?q%20x}", "?q%20x=test", true),
         ("{;x,y}", ";x=1;y", true),
         ("{?x*}", "?x=1&x=2", true),
+        ("{/x}{?x*}", "/a?x=a", true),
+        ("{/x}{?x*}", "/a?x=b", false),
+        ("{/x*}{?x*}", "/a/b?x=a&x=b", true),
+        ("{/x*}{?x*}", "/a/b?x=b&x=a", false),
+        ("{/x*}{?x*}", "/a/b?other=a&x=b", false),
+        ("{/x*}{?x*}", "/a%2Cb?x=a&x=b", false),
+        ("{/x}{?x*}", "/a,b?x=a&x=b", true),
+        ("{/x*}{?x*}", "/a%2Fb/c?x=a%2Fb&x=c", true),
+        ("{/x*}{?x*}", "/x=a?x=a", true),
+        ("{/x*}{?x*}", "/key=a?key=a", true),
+        ("{/x*}{?x*}", "/key=a?other=a", false),
+        ("{/x*}{?x*}", "/a?x=a,b", false),
+        ("{/x*}{;x*}", "/a/?ignore", false),
+        ("{/x*}{;x*}", "/a/;x=a;x", true),
+        ("{/x*}{?x*}{&x*}", "/a?x=a&x=b", false),
         ("{.ext}", ".txt", true),
+        ("{.x*}{?x*}", ".a.b?x=a.b", true),
+        ("{.x*}{?x*}", ".a.b?x=a&x=b", true),
+        ("{.x*}{?x*}", ".a.b?x=a%2Cb", false),
+        ("{+x}{?x*}", "a%2Cb?x=a&x=b", false),
+        ("{+x}{?x*}", "a,b?x=a&x=b", true),
+        ("{+x}/tag{.x*}", "a/b/tag.a%2Fb", true),
+        ("{+x}/tag{.x*}", "a%2Cb/tag.a.b", false),
+        ("{+x}/tag{.x*}", "a,b/tag.a.b", true),
         ("{path:2}", "toolong", false),
         ("{path:2}", "ab", true),
         ("a{b}c{d}", "abcde", true),
