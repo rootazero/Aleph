@@ -1,5 +1,7 @@
 # Shell 本机操作员绑定 / Local Shell Operator Implementation Plan
 
+2026-12-14 · [续办记录 / Follow-up](../runs/2026-12-14-shell-authority-live.md) · 已接入账户修订、一次性签名操作、双向对端核验接口、专用连接和原生菜单。默认启动器没有签发入口。三平台官方签署正向与生产执行器仍未验收。 / Account revisions, one-use signed actions, bilateral verification APIs, private links and native menus are implemented. The default launcher supplies no issuer. Signed positive runs and production executors remain open on all platforms.
+
 2026-12-13 · [验收记录 / Verification](../runs/2026-12-13-shell-local-operator.md) · 存储、挑战与授权复核已用测试宿主验证。登记与撤销入口、官方签署安装对端、操作系统认证和执行器尚未接通。 / Tests cover the store, challenges and consent checks. Native enrollment, release peer authentication, OS reauthentication and executors remain unavailable.
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
