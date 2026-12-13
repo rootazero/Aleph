@@ -39,7 +39,7 @@ aleph-protocol = { path = "../../shared/protocol" }
 shared-ui-logic = { path = "../../shared/ui_logic", default-features = false }
 base64 = { workspace = true, optional = true }
 tempfile = { version = "3.8", optional = true }
-tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "net", "io-util"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "net", "io-util", "fs"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["std"] }
 uuid = { workspace = true }
