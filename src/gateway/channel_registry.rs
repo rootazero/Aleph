@@ -2391,12 +2391,26 @@ impl ChannelRegistry {
 
     /// Legacy execution adapters must never receive a Bound raw handle.
     async fn legacy_channel(&self, id: &ChannelId) -> ChannelResult<ChannelHandle> {
+        Ok(self.legacy_entry(id).await?.channel.clone())
+    }
+
+    // Validate the same registration after the last adapter wait. Re-entering
+    // the map here would invert the lock order used by lifecycle operations.
+    fn admit_legacy(entry: &ChannelRegistrationEntry) -> ChannelResult<()> {
+        let (runtime, poisoned) = lock_runtime(entry);
+        if poisoned || runtime.retiring || entry.instance_runtime.is_expired() {
+            return Err(Self::stale_capture());
+        }
+        Ok(())
+    }
+
+    async fn legacy_entry(&self, id: &ChannelId) -> ChannelResult<Arc<ChannelRegistrationEntry>> {
         let channels = self.channels.read().await;
         let entry = channels
             .get(id)
             .ok_or_else(|| ChannelError::NotConnected(format!("Channel not found: {id}")))?;
         match entry.registration {
-            ChannelRegistration::Legacy { .. } => Ok(entry.channel.clone()),
+            ChannelRegistration::Legacy { .. } => Ok(entry.clone()),
             ChannelRegistration::Bound(_) => Err(ChannelError::UnsupportedFeature(
                 "bound channel runtime is not implemented".into(),
             )),
@@ -2875,9 +2889,10 @@ impl ChannelRegistry {
         channel_id: &ChannelId,
         message: OutboundMessage,
     ) -> ChannelResult<SendResult> {
-        let channel_arc = self.legacy_channel(channel_id).await?;
+        let entry = self.legacy_entry(channel_id).await?;
         let operation = {
-            let channel = channel_arc.read().await;
+            let channel = entry.channel.read().await;
+            Self::admit_legacy(&entry)?;
             channel.send(message)
         };
         operation.await
@@ -2899,15 +2914,15 @@ impl ChannelRegistry {
         if cancel.is_cancelled() {
             return Ok(None);
         }
-        let channel_arc = tokio::select! {
+        let entry = tokio::select! {
             biased;
             _ = cancel.cancelled() => return Ok(None),
-            channel = self.legacy_channel(channel_id) => channel?,
+            channel = self.legacy_entry(channel_id) => channel?,
         };
         let channel = tokio::select! {
             biased;
             _ = cancel.cancelled() => return Ok(None),
-            channel = channel_arc.read() => channel,
+            channel = entry.channel.read() => channel,
         };
         if cancel.is_cancelled() {
             return Ok(None);
@@ -2915,6 +2930,7 @@ impl ChannelRegistry {
         // No await or cancellation select between this fence and the first
         // poll of send. Once committed, only the caller's delivery timeout can
         // abandon an ACK (with an unknown external outcome, never retracted).
+        Self::admit_legacy(&entry)?;
         let operation = channel.send(message);
         drop(channel);
         operation.await.map(Some)
@@ -2948,17 +2964,17 @@ impl ChannelRegistry {
         if !lease.is_active() {
             return Ok(ApprovedTelecomSend::Invalid);
         }
-        let channel_arc = tokio::select! {
+        let entry = tokio::select! {
             biased;
             _ = cancel.cancelled() => return Ok(ApprovedTelecomSend::Cancelled),
             _ = lease.revoked() => return Ok(ApprovedTelecomSend::Invalid),
-            channel = self.legacy_channel(channel_id) => channel?,
+            channel = self.legacy_entry(channel_id) => channel?,
         };
         let channel = tokio::select! {
             biased;
             _ = cancel.cancelled() => return Ok(ApprovedTelecomSend::Cancelled),
             _ = lease.revoked() => return Ok(ApprovedTelecomSend::Invalid),
-            channel = channel_arc.read() => channel,
+            channel = entry.channel.read() => channel,
         };
         if cancel.is_cancelled() {
             return Ok(ApprovedTelecomSend::Cancelled);
@@ -2972,6 +2988,7 @@ impl ChannelRegistry {
         if !lease.is_active() {
             return Ok(ApprovedTelecomSend::Invalid);
         }
+        Self::admit_legacy(&entry)?;
         // No ordinary-send fallback, observers, persistence, queue or retry.
         // The pinned transport checks again under its own last async lock.
         channel
@@ -3600,11 +3617,7 @@ impl ChannelRegistry {
             let entry = self.channels.read().await.get(channel_id).cloned();
             let channel = channel_arc.read().await;
             let current = entry.is_some_and(|entry| {
-                let (runtime, poisoned) = lock_runtime(&entry);
-                !poisoned
-                    && !runtime.retiring
-                    && !entry.instance_runtime.is_expired()
-                    && Arc::ptr_eq(&entry.channel, channel_arc)
+                Arc::ptr_eq(&entry.channel, channel_arc) && Self::admit_legacy(&entry).is_ok()
             });
             if !current {
                 return Attempt {
