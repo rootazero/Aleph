@@ -1344,6 +1344,44 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn delete_reports_failed_unbind_and_keeps_the_session_for_retry() {
+        use crate::builtin_tools::scratchpad_registry as registry;
+        if !crate::utils::test_process::in_fresh_test_process().await {
+            return;
+        }
+        let _events = crate::session::store::install_test_event_store();
+        let temp = tempdir().unwrap();
+        let manager = SessionManager::new(SessionManagerConfig {
+            db_path: temp.path().join("delete_retry.db"),
+            ..Default::default()
+        })
+        .unwrap();
+        let key = SessionKey::from_key_string("agent:delretry:main").unwrap();
+        manager.get_or_create(&key).await.unwrap();
+        let store: Arc<dyn SessionStore> = Arc::new(manager);
+        let session = key.to_key_string();
+        registry::set_active(&session, "project");
+        registry::init_persistence(temp.path().to_owned());
+        let request = || JsonRpcRequest {
+            jsonrpc: "2.0".into(),
+            method: "sessions.delete".into(),
+            params: Some(json!({ "session_key": session })),
+            id: Some(json!(1)),
+        };
+
+        let response = handle_delete_db(request(), store.clone()).await;
+        assert_eq!(response.error.unwrap().code, INTERNAL_ERROR);
+        assert!(store.get_metadata(&key).await.unwrap().is_some());
+        assert_eq!(registry::active(&session), None);
+
+        registry::init_persistence(temp.path().join("bindings.json"));
+        let response = handle_delete_db(request(), store.clone()).await;
+        assert_eq!(response.result.unwrap()["deleted"], true);
+        store.get_or_create(&key).await.unwrap();
+        assert_eq!(registry::active(&session), None);
+    }
+
     /// Deleting a conversation must delete the summary OF that conversation.
     /// `resume.json` is an LLM-authored recap that the assembler injects into
     /// the next session's prompt as "previous session" context — a user who
