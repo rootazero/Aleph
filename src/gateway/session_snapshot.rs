@@ -199,11 +199,10 @@ pub(crate) fn apply_run_modes(
         };
         if snapshot.fixed_mode.is_some() {
             snapshot.fixed_mode = Some(mode.id().to_owned());
-        } else if let Some(reason) = envelope
-            .mode_route_reason
-            .as_ref()
-            .filter(|reason| !super::execution_engine::TaskMode::is_task_reason(reason))
-        {
+        } else if let Some(reason) = envelope.mode_route_reason.as_ref().filter(|reason| {
+            reason.as_str() != "legacy"
+                && !super::execution_engine::TaskMode::is_task_reason(reason)
+        }) {
             snapshot.mode_route = Some(aleph_protocol::ModeRouteSnapshot {
                 run_id: run_id.to_owned(),
                 mode: mode.id().to_owned(),
@@ -462,6 +461,34 @@ mod last_run_tests {
         assert_eq!(snapshot.mode.as_deref(), Some("work"));
         assert_eq!(snapshot.fixed_mode, None);
         assert_eq!(snapshot.mode_route, None);
+    }
+
+    #[test]
+    fn legacy_resume_clears_prior_route_without_reporting_a_fallback() {
+        let meta = super::tests::meta_with(serde_json::json!({ "session_mode": "auto" }));
+        let events = [
+            rec(1, started_in("first", "code", Some("model"))),
+            rec(2, started_in("resumed", "chat", Some("legacy"))),
+        ];
+        for active in [Some("resumed"), None] {
+            let snapshot = history_snapshot(&meta, &events, active);
+            assert_eq!(snapshot.mode_route, None);
+        }
+    }
+
+    #[test]
+    fn route_errors_survive_live_and_reloaded_snapshots() {
+        let meta = super::tests::meta_with(serde_json::json!({ "session_mode": "auto" }));
+        for reason in ["timeout", "invalid", "no_text"] {
+            let mut events = vec![rec(1, started_in("r", "chat", Some(reason)))];
+            for active in [Some("r"), None] {
+                let route = history_snapshot(&meta, &events, active).mode_route.unwrap();
+                assert_eq!(route.reason, reason);
+                if active.is_some() {
+                    events.push(rec(2, finished("r")));
+                }
+            }
+        }
     }
 
     #[test]
