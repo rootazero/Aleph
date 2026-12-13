@@ -4,7 +4,7 @@ use std::os::windows::{
     ffi::OsStringExt,
     io::{AsRawHandle, IntoRawHandle, OwnedHandle},
 };
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use windows::{
     Win32::{
