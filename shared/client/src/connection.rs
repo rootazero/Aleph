@@ -980,10 +980,13 @@ impl AlephClient {
             }
             Inbound::Topic(event) => {
                 delivery.with_current(socket, |continuity| {
-                    let is_running_set = event.topic == RUNNING_SET_TOPIC;
+                    let needs_recovery = matches!(
+                        event.topic.as_str(),
+                        RUNNING_SET_TOPIC | aleph_protocol::plan::PLAN_CHANGED_TOPIC
+                    );
                     if let Err(mpsc::error::TrySendError::Full(_)) = delivery.topic.try_send(event)
                     {
-                        continuity.dropped_events += u64::from(is_running_set);
+                        continuity.dropped_events += u64::from(needs_recovery);
                     }
                 });
             }
@@ -1629,6 +1632,12 @@ mod tests {
                     .await
                     .unwrap();
             }
+            let plan = serde_json::json!({"method": "event", "params": {
+                "topic": aleph_protocol::plan::PLAN_CHANGED_TOPIC, "data": {}
+            }});
+            ws.send(Message::Text(plan.to_string().into()))
+                .await
+                .unwrap();
             let snapshot = serde_json::json!({
                 "method": RUNNING_SET_TOPIC,
                 "params": { "type": "running_set_changed", "seq": 2, "running": [] }
@@ -1665,7 +1674,7 @@ mod tests {
         assert_eq!(response["alive"], true);
         let after = client.stream_continuity();
         assert_eq!(after.generation, before.generation);
-        assert_eq!(after.dropped_events, before.dropped_events + 2);
+        assert_eq!(after.dropped_events, before.dropped_events + 3);
         assert_eq!(
             client.take_topic_events().unwrap().len(),
             TOPIC_EVENT_BUFFER
