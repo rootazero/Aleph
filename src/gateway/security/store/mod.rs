@@ -45,7 +45,7 @@ pub use types::*;
 pub use users::{UserRecord, UserRole, UserStatus, OWNER_USER_ID};
 
 /// Schema version for migrations
-const SCHEMA_VERSION: i32 = 20;
+const SCHEMA_VERSION: i32 = 21;
 
 /// Unified security storage backed by `SQLite`
 pub struct SecurityStore {
@@ -423,6 +423,14 @@ impl SecurityStore {
             let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             tx.execute_batch(shell_operators::SCHEMA)?;
             tx.pragma_update(None, "user_version", 20)?;
+            tx.commit()?;
+        }
+
+        if version < 21 {
+            let mut conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            tx.execute_batch(shell_operators::USER_RETIREMENT)?;
+            tx.pragma_update(None, "user_version", 21)?;
             tx.commit()?;
         }
 

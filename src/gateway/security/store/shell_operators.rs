@@ -50,6 +50,18 @@ BEGIN
 END;
 "#;
 
+// A recycled Core user ID must never inherit either side of an old binding.
+pub(super) const USER_RETIREMENT: &str = r#"
+CREATE TRIGGER IF NOT EXISTS shell_operator_on_user_delete
+AFTER DELETE ON users
+BEGIN
+    UPDATE shell_enrollment_epoch SET nonce = randomblob(32);
+    UPDATE shell_operator_bindings
+    SET revoked_at_ms = CAST(unixepoch('subsec') * 1000 AS INTEGER)
+    WHERE revoked_at_ms IS NULL AND (requester_id = OLD.user_id OR operator_id = OLD.user_id);
+END;
+"#;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BindingKey {
     pub installation: [u8; 32],
