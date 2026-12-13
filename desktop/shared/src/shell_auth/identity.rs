@@ -1,0 +1,287 @@
+//! Local OS evidence for the private Shell authorization transport.
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
+mod release;
+#[cfg(unix)]
+mod unix;
+#[cfg(target_os = "windows")]
+mod windows;
+
+#[cfg(target_os = "linux")]
+use linux as platform;
+#[cfg(target_os = "macos")]
+use macos as platform;
+#[cfg(target_os = "windows")]
+use windows as platform;
+
+pub use release::VerifiedRelease;
+
+use super::enrollment::{EnrollmentChallenge, HostProof};
+use std::path::PathBuf;
+use std::sync::Arc;
+use tokio_util::sync::CancellationToken;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IdentityError {
+    PlatformUnavailable,
+    ReleaseUnverified,
+    EndpointUnverified,
+    ImageUnverified,
+    InstallUntrusted,
+    DesktopUnavailable,
+    AccountUnverified,
+    KeyUnavailable,
+    InvalidProof,
+    Retired,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PeerRole {
+    Core,
+    Host,
+    Provider,
+    Helper,
+}
+
+#[derive(PartialEq, Eq)]
+struct Observation {
+    local_process: [u8; 32],
+    peer_process: [u8; 32],
+    install_root: PathBuf,
+    account: [u8; 32],
+    session: [u8; 32],
+}
+
+#[cfg(unix)]
+pub type LocalEndpoint<'a> = &'a std::os::unix::net::UnixStream;
+#[cfg(windows)]
+#[derive(Clone, Copy)]
+pub enum LocalEndpoint<'a> {
+    /// The private listener holds the process object from launch before accepting the pipe.
+    Server {
+        pipe: std::os::windows::io::BorrowedHandle<'a>,
+        expected_peer: std::os::windows::io::BorrowedHandle<'a>,
+    },
+    /// The private client inherits its expected server process object from the trusted launcher.
+    Client {
+        pipe: std::os::windows::io::BorrowedHandle<'a>,
+        expected_peer: std::os::windows::io::BorrowedHandle<'a>,
+    },
+}
+
+/// Evidence bound to the private transport's endpoint and cancellation lifetime.
+/// Construct independently at both ends, using reversed roles and the same fresh Core nonce.
+/// Keep I/O on that exact endpoint for the lifetime of this observation.
+pub struct VerifiedLocalPeer {
+    endpoint: platform::Endpoint,
+    release: Arc<VerifiedRelease>,
+    local: PeerRole,
+    remote: PeerRole,
+    observation: Observation,
+    connection: String,
+    account: String,
+    session: String,
+    retired: CancellationToken,
+}
+
+impl VerifiedLocalPeer {
+    pub fn verify(
+        endpoint: LocalEndpoint<'_>,
+        release: Arc<VerifiedRelease>,
+        local: PeerRole,
+        remote: PeerRole,
+        connection_nonce: [u8; 32],
+        retired: CancellationToken,
+    ) -> Result<Self, IdentityError> {
+        if retired.is_cancelled() {
+            return Err(IdentityError::Retired);
+        }
+        if connection_nonce == [0; 32] || !allowed_edge(local, remote) {
+            return Err(IdentityError::EndpointUnverified);
+        }
+        let endpoint = platform::Endpoint::new(endpoint)?;
+        let observation = endpoint.observe(&release, local, remote)?;
+        let processes = if local < remote {
+            [observation.local_process, observation.peer_process]
+        } else {
+            [observation.peer_process, observation.local_process]
+        };
+        let connection = label(
+            "link",
+            &[
+                &connection_nonce,
+                &processes[0],
+                &processes[1],
+                &observation.session,
+                &release.archive_fingerprint(),
+            ],
+        );
+        let account = format_label("account", observation.account);
+        let session = format_label("session", observation.session);
+        if retired.is_cancelled() {
+            return Err(IdentityError::Retired);
+        }
+        Ok(Self {
+            endpoint,
+            release,
+            local,
+            remote,
+            observation,
+            connection,
+            account,
+            session,
+            retired,
+        })
+    }
+
+    pub fn connection(&self) -> &str {
+        &self.connection
+    }
+    pub fn account(&self) -> &str {
+        &self.account
+    }
+    pub fn session(&self) -> &str {
+        &self.session
+    }
+
+    /// Reread process, installation and desktop evidence after each wait and before a privileged step.
+    pub fn revalidate(&self) -> Result<(), IdentityError> {
+        if self.retired.is_cancelled() {
+            return Err(IdentityError::Retired);
+        }
+        let current = self
+            .endpoint
+            .observe(&self.release, self.local, self.remote)?;
+        if current != self.observation {
+            return Err(IdentityError::EndpointUnverified);
+        }
+        if self.retired.is_cancelled() {
+            return Err(IdentityError::Retired);
+        }
+        Ok(())
+    }
+
+    /// Validate first enrollment possession on the authenticated Core-to-host transport.
+    /// Core owns nonce freshness, operator policy, replay protection, binding, and revocation.
+    pub fn verify_host_proof(
+        &self,
+        challenge: &EnrollmentChallenge,
+        public_key: [u8; 65],
+        proof: &HostProof,
+    ) -> Result<(), IdentityError> {
+        if (self.local, self.remote) != (PeerRole::Core, PeerRole::Host) {
+            return Err(IdentityError::EndpointUnverified);
+        }
+        let message = self.enrollment_message(challenge, &public_key)?;
+        self.revalidate()?;
+        ring::signature::UnparsedPublicKey::new(
+            &ring::signature::ECDSA_P256_SHA256_ASN1,
+            public_key,
+        )
+        .verify(&message, &proof.signature)
+        .map_err(|_| IdentityError::InvalidProof)?;
+        self.revalidate()
+    }
+
+    /// Open or create the host's platform-protected enrollment key on demand.
+    pub fn installation_key(&self) -> Result<InstallationKey<'_>, IdentityError> {
+        if (self.local, self.remote) != (PeerRole::Host, PeerRole::Core) {
+            return Err(IdentityError::EndpointUnverified);
+        }
+        self.revalidate()?;
+        let key = platform::Key::load_or_create(self.observation.account)?;
+        self.revalidate()?;
+        Ok(InstallationKey { peer: self, key })
+    }
+
+    fn enrollment_message(
+        &self,
+        challenge: &EnrollmentChallenge,
+        public_key: &[u8; 65],
+    ) -> Result<Vec<u8>, IdentityError> {
+        if challenge.os_account != self.account
+            || challenge.session != self.session
+            || challenge.connection != self.connection
+            || challenge.installation != release::sha256(public_key)
+        {
+            return Err(IdentityError::InvalidProof);
+        }
+        challenge.signing_bytes().ok_or(IdentityError::InvalidProof)
+    }
+}
+
+/// The platform handle never exports private material. The key is scoped to an OS account incarnation.
+pub struct InstallationKey<'a> {
+    peer: &'a VerifiedLocalPeer,
+    key: platform::Key,
+}
+
+impl InstallationKey<'_> {
+    pub fn public_key(&self) -> Result<[u8; 65], IdentityError> {
+        self.peer.revalidate()?;
+        self.key.public_key()
+    }
+
+    /// Sign typed enrollment data through platform consent. The private caller keeps capture isolated.
+    pub fn sign_enrollment(
+        &self,
+        challenge: &EnrollmentChallenge,
+    ) -> Result<HostProof, IdentityError> {
+        self.peer.revalidate()?;
+        let message = self
+            .peer
+            .enrollment_message(challenge, &self.key.public_key()?)?;
+        let signature = self.key.sign(&message)?;
+        self.peer.revalidate()?;
+        Ok(HostProof { signature })
+    }
+
+    /// Retire the persistent key before opening a replacement. Core separately revokes its bindings.
+    pub fn invalidate(self) -> Result<(), IdentityError> {
+        self.peer.revalidate()?;
+        self.key.invalidate()
+    }
+}
+
+fn allowed_edge(local: PeerRole, remote: PeerRole) -> bool {
+    use PeerRole::*;
+    matches!(
+        (local, remote),
+        (Core, Host)
+            | (Host, Core)
+            | (Core, Provider)
+            | (Provider, Core)
+            | (Host, Provider)
+            | (Provider, Host)
+            | (Provider, Helper)
+            | (Helper, Provider)
+    )
+}
+
+fn fingerprint(domain: &str, components: &[&[u8]]) -> [u8; 32] {
+    let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
+    hash.update(b"aleph.shell.platform.v1\0");
+    hash.update(domain.as_bytes());
+    hash.update(b"\0");
+    for component in components {
+        hash.update(&(component.len() as u64).to_be_bytes());
+        hash.update(component);
+    }
+    hash.finish().as_ref().try_into().expect("SHA-256 length")
+}
+
+fn label(domain: &str, components: &[&[u8]]) -> String {
+    format_label(domain, fingerprint(domain, components))
+}
+
+fn format_label(domain: &str, hash: [u8; 32]) -> String {
+    use std::fmt::Write as _;
+    let mut value = format!("{domain}-");
+    for byte in hash {
+        write!(value, "{byte:02x}").expect("writing to a string");
+    }
+    value
+}
