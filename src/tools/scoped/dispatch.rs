@@ -2694,7 +2694,15 @@ impl ScopedToolService {
         // carries the outcome plus the human's optional free-text deny reason.
         // The park write and the approval wait both yield to authority changes.
         let response = if self.check_shell_ingress(name).is_ok() {
-            let response = requester.request_approval(action).await;
+            let request = requester.request_approval(action);
+            let response = match self.shell_ingress.as_ref().filter(|_| name == "bash") {
+                Some(ingress) => {
+                    crate::sandbox::context::SHELL_SUBMISSION
+                        .scope(Some(ingress.clone()), request)
+                        .await
+                }
+                None => request.await,
+            };
             if self.check_shell_ingress(name).is_ok() {
                 response
             } else {

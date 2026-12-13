@@ -67,6 +67,16 @@ impl crate::sandbox::context::ShellSubmission for ShellIngress {
     fn submit(&self, send: Box<dyn FnOnce() + '_>) {
         let _ = self.admit(send);
     }
+
+    fn matches_channel_destination(&self, channel: &str, conversation: &str) -> bool {
+        let crate::gateway::inbound_router::BoundRoute::Authorized(context) =
+            self.receipt.route.as_ref()
+        else {
+            return false;
+        };
+        context.reply_route.channel_id.as_str() == channel
+            && context.reply_route.conversation_id.as_str() == conversation
+    }
 }
 
 impl ShellIngress {
@@ -102,6 +112,12 @@ impl ShellIngress {
             receipt,
             session: session.clone(),
         }))
+    }
+
+    pub(crate) fn receipt(
+        &self,
+    ) -> &crate::gateway::channel_registry::binding::ingress::IngressReceipt {
+        &self.receipt
     }
 
     pub(crate) fn admit<T>(&self, apply: impl FnOnce() -> T) -> Option<T> {
