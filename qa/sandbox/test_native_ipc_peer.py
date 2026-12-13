@@ -1,5 +1,6 @@
 """Check the native IPC measurement against actual children, including refusals."""
 
+import ctypes
 from pathlib import Path
 import socket
 import subprocess
@@ -8,7 +9,56 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from nsh_desktop_ipc_smoke import check_child, sha256
+from nsh_desktop_ipc_smoke import check_child, check_pipe_child, sha256
+
+
+class PipeObservationTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == 'win32', 'requires native Windows named pipes')
+    def test_real_status_pipe_measures_only_its_client(self):
+        from nsh_desktop_ipc_windows import observe_status_child
+        command = [sys.executable, '-I', '-c',
+                   "import sys; f=open(sys.argv[1], 'r+b', buffering=0); f.write(b'x'); "
+                   "f.read(1); sys.exit(1)"]
+        digest = sha256(Path(sys.executable))
+        with tempfile.TemporaryDirectory() as root:
+            observe_status_child(command, root, None, digest)
+            with self.assertRaisesRegex(RuntimeError, 'digest'):
+                observe_status_child(command, root, None, '0' * 64)
+
+    def test_pipe_direction_process_and_image(self):
+        from unittest.mock import Mock
+        image = Path(sys.executable)
+        digest = sha256(image)
+        child = Mock(pid=42, _handle=123)
+        child.poll.return_value = None
+        kernel = Mock()
+
+        def identify(handle, pid):
+            self.assertEqual(handle, 11)
+            ctypes.cast(pid, ctypes.POINTER(ctypes.c_ulong))[0] = 42
+            return True
+
+        def locate(process, flags, path, size):
+            self.assertEqual((process, flags), (123, 0))
+            path.value = str(image)
+            return True
+
+        kernel.GetNamedPipeServerProcessId.side_effect = identify
+        kernel.GetNamedPipeClientProcessId.side_effect = identify
+        kernel.QueryFullProcessImageNameW.side_effect = locate
+        for server in (True, False):
+            check_pipe_child(kernel, 11, child, digest, server=server)
+        kernel.GetNamedPipeServerProcessId.assert_called_once()
+        kernel.GetNamedPipeClientProcessId.assert_called_once()
+        with self.assertRaisesRegex(RuntimeError, 'digest'):
+            check_pipe_child(kernel, 11, child, '0' * 64, server=True)
+        child.pid = 99
+        with self.assertRaisesRegex(RuntimeError, 'unexpected peer'):
+            check_pipe_child(kernel, 11, child, digest, server=False)
+        child.pid = 42
+        child.poll.side_effect = [None, 0]
+        with self.assertRaisesRegex(RuntimeError, 'exited'):
+            check_pipe_child(kernel, 11, child, digest, server=True)
 
 
 @unittest.skipUnless(sys.platform in ('darwin', 'linux'), 'requires native Unix socket credentials')
