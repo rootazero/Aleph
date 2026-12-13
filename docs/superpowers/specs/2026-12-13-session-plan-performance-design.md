@@ -1,6 +1,6 @@
 # 会话清单写入与重连性能设计 / Session checklist write and reconnect performance
 
-2026-12-13 · 方案 A 已选，设计待批准 / Approach A selected, design pending approval
+2026-12-13 · 方案 A 设计已批准 / Approach A design approved
 
 [交接 / Handoff](../prompts/2026-12-13-session-plan-performance.md) · [前轮验收 / Previous run](../runs/2026-12-13-session-task-capability.md) · [协议 / Contract](../../reference/GATEWAY.md#session-checklist)
 
