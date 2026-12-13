@@ -484,6 +484,7 @@ mod tests {
             let store = CronStore::load(path).unwrap();
             assert_eq!(store.job_count(), 1);
             assert_eq!(store.jobs()[0].name, "Daily Report");
+            assert_eq!(store.jobs()[0].execution_mode, None);
         }
     }
 

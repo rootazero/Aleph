@@ -6,9 +6,9 @@
 
 ## 1. 是什么 (What)
 
-`ModeChoice` 区分 Auto 和固定选择。未配置时默认 Auto，已保存的 Work 保持不变。Auto 每轮选出一个 `SessionMode`。Chat 是基础对话模式。选择影响工具呈现和提示语，执行权限由 `ExecTier`、`tool_permissions` 和沙箱裁决。
+`ModeChoice` 区分 Auto 和固定选择。未配置时默认 Auto，已保存的 Work 保持不变。Auto 在符合条件的新用户轮次选出一个 `SessionMode`。Chat 是基础对话模式。选择影响工具呈现和提示语，执行权限由 `ExecTier`、`tool_permissions` 和沙箱裁决。
 
-`ModeChoice` defaults to Auto when unset and preserves a saved Work selection. Auto selects one executable `SessionMode` per turn. Chat handles general conversation. Mode shapes tool presentation and the prompt. `ExecTier`, `tool_permissions`, and the sandbox govern execution authority.
+`ModeChoice` defaults to Auto when unset and preserves a saved Work selection. Auto selects one executable `SessionMode` per eligible new human turn. Chat handles general conversation. Mode shapes tool presentation and the prompt. `ExecTier`, `tool_permissions`, and the sandbox govern execution authority.
 
 | | chat 聊天 | work 办公 | code 编码 | design 设计 |
 |---|---|---|---|---|
@@ -49,24 +49,24 @@ The server mounts profiles and the router on the existing Zahir host. Trusted in
 
 **双通道 / Both transports**
 
-本机桌面经 Desktop IPC 启动并连接 Core。Web 与远程连接使用独立的 `aleph/gateway/network` 能力。两端共用 Core 的方法表与路由决策，关闭网络后桌面仍可使用模式功能。[并行回归](../../qa/auto_mode_dual.py) 在同一个 Core 上切换网络能力，重叠发送两端的请求。
+[支持本地 IPC 的平台](../../shared/client/src/local_ipc.rs)通过 Desktop IPC 连接 Core。Web 与远程连接使用独立的 `aleph/gateway/network` 能力。两端共用 Core 的方法表与路由决策，关闭网络后桌面仍可使用模式功能。[并行回归](../../qa/auto_mode_dual.py) 在同一个 Core 上切换网络能力，重叠发送两端的请求。
 
-The desktop starts and connects to Core over Desktop IPC. Web and remote clients use the independent network capability. Both transports share Core methods and routing. The parallel test toggles network access and overlaps requests on one Core. Desktop mode selection remains available with networking off.
+On supported platforms the desktop connects to Core over Desktop IPC. Web and remote clients use the independent network capability. Both transports share Core methods and routing. The parallel test toggles network access and overlaps requests on one Core. Desktop mode selection remains available with networking off.
+
+Windows 当前未启用本地 IPC。在该平台上，回放脚本的 `--web` 选项使用配对的 Web v1 客户端。双客户端回放验证并发隔离，不覆盖本地 IPC 或网络开关。 / Local IPC is currently unavailable on Windows. Use `--web` for paired Web v1 replay. The dual Web test covers concurrent sessions and excludes local IPC and network toggling.
 
 **每轮决策 / Per-turn decision**
 
-- [Core](../../src/gateway/execution_engine/turn_mode.rs) 在工具分区前为符合条件的新用户输入最多请求一次路由。上下文限当轮文本、附件类别和允许注入的近期对话及上次模式。固定模式、团队、恢复、工具回合和独立后台任务跳过推理。独立后台任务的 Auto 沿用 Work。 / Core requests routing at most once before building tools for a new human turn. The model receives bounded text, attachment categories and permitted recent context. Fixed choices, teams, resumes, tool iterations and background tasks bypass inference. Independent background Auto uses Work.
+- [Core](../../src/gateway/execution_engine/turn_mode.rs) 在工具分区前为符合条件的新用户输入最多请求一次路由。上下文限当轮文本、附件类别和允许注入的近期对话及上次模式。固定模式、团队、恢复、工具回合和独立后台任务跳过推理。独立后台任务无声明时使用 Chat。 / Core requests routing at most once before building tools for a new human turn. The model receives bounded text, attachment categories and permitted recent context. Fixed choices, teams, resumes, tool iterations and background tasks bypass inference. Independent background tasks default to Chat.
 - 记忆关闭或历史不可见时，路由请求省略上一轮问答和模式。允许注入历史时，Core 读取同一会话最近 12 条未撤回的用户消息、助手消息或运行开始事件。只选能与 `RunEnvelopeSnapshot.human_turn_id` 对应的最近一组人工问答，排除自动续跑、来源未知的旧记录、合成提示、工具记录和思考内容。 / With memory off or history unavailable the router receives no prior exchange or mode. When history is allowed, Core reads up to 12 live user, assistant or run-start events in the session. It uses only the latest exchange tied to `RunEnvelopeSnapshot.human_turn_id`, excluding machine continuations, legacy records without provenance, synthetic prompts, tool records and reasoning.
 - [模型绑定 / Model binding](../../src/orchestrator/harness_bridge/llm.rs) 优先选择同一提供商实例当前可选的辅助模型，否则沿用执行模型。绑定时校验提供商实例和目录，首次执行沿用已验证的实例，保留原有的执行故障转移。路由最多等待五秒，受本轮剩余时间限制。超时、无效输出或路由失败在剩余预算内回退到 Chat，取消则停止。 / Prefer a selectable auxiliary model on the same provider instance, otherwise use the execution model. Validate provider and catalog identity at binding, then keep that primary instance for the first execution attempt. Execution retains its existing failover policy. Routing has a five-second ceiling within the turn deadline. Timeout, invalid output or failure selects Chat if time remains. Cancellation stops execution.
 - `metadata.session_mode` 保存选择，`RunEnvelopeSnapshot.session_mode` 保存实际执行模式。`SessionSnapshot.default_mode` 表示全局选择，`SessionSnapshot.mode_route` 携带运行 ID、模式和来源或回退原因。 / `metadata.session_mode` stores the preference. `RunEnvelopeSnapshot.session_mode` records the execution mode. `SessionSnapshot.default_mode` identifies the global choice and `SessionSnapshot.mode_route` reports the run ID, result and source or fallback reason.
 
-**模式类型 / Mode types** · `src/config/types/policies/session_mode.rs` · `ModeChoice` + `SessionMode` + `MODE_SESSION_KEY`
-(`"session_mode"`) + `from_id/id` + `builtin_modes()`（只发 id，copy 归 Panel，R4/R6）+
-`prompt_line()` + `subagent_prompt_line()`（子代理短版，无 session_set_mode 契约句；copy 与分区表
-同文件，R9）+ 分区表（`CHAT_CORE_SUBTRACT`/`CODE_CORE_ADD`/`*_DEFER_FAMILIES`/`*_DEFER_EXACT`/
-`NEVER_DEFER` + `matches_family` 词边界匹配 + `__` MCP 豁免）。`effective_core_tools` 的 Chat 减法
-带**空核守卫**：configured 非空/非通配时减空回退 configured 原样——空集是下游"披露关闭"哨兵，
-减空会让 chat 反而比 work 更肥（escape hatch 必须 operator 显式）。
+**模式声明 / Profiles**
+
+[`SessionMode::profile`](../../src/config/types/policies/session_mode.rs) 集中定义 ID、路由用途、主轮与子代理提示、常驻和延迟工具。`ModeChoice` 表示偏好。`ToolPresentation` 为用户轮次应用分区，为任务保留配置。空列表和 `*` 沿用原配置，减法清空列表时也保留原配置，避免意外关闭渐进披露。
+
+Each built-in profile declares its ID, routing purpose, main and child prompts, and tool groups. The choice stores a preference. Presentation applies the selected groups to human turns and keeps configured tools for tasks. An empty list, a wildcard or a subtraction that would empty the list preserves the operator’s configuration.
 
 **会话设置 / Session controls**
 
@@ -85,14 +85,22 @@ The Panel sends draft choices with the first message, patches settings for exist
    （`src/gateway/handlers/session/db_handlers/modify.rs`，null=清除跟随全局）+ 列表投影 `aleph_protocol::SessionListRow.mode`（2026-09-02 起；alephcore 自己的 `SessionInfo` 已删）
    （`db_handlers/{query,types}.rs`）。
 
-**分区落点**（`src/gateway/execution_engine/run_loop/inner.rs`）：`mode_core_tools = session_mode.effective_core_tools(...)`
-喂进两处 `build_request_tool_service` 与 SchemaLookupTool 注册门；mode 延迟名并入
-`DeferredTools` 构造集（与 `defer_mcp_tools` 同一 Arc，`ToolSearchTool` 晋升路径不变）；
-ToolSearchTool 注册处把 `tool_search` 推进 `mode_core_tools`（披露启用时——快照豁免类第三成员）。
-**子代理继承**：子代理经 `parent_view_for_children` 继承父 turn 的分区面，非 Work 模式时
-`SubagentTool::with_session_mode` 沿 strategy 同缝把 `subagent_prompt_line()` 焊进子 prompt
-（`SpawnRequest.session_mode` → `PromptBuilder::with_session_mode` 后置焊接；Work=恒等分区跳过，
-子 prompt 字节等价）。
+**任务与恢复 / Tasks and recovery**
+
+[执行引擎](../../src/gateway/execution_engine/turn_mode.rs) 为每个新任务依次检查具体声明、显式委派的父轮模式、Chat。任务不读个人偏好，也不调用路由模型。声明只允许已安装的 `chat`、`work`、`code`、`design`。所需模式不可用时运行报错。新派发读取最新声明，已开始的运行及其恢复沿用原模式 ID。没有模式的旧快照按 Chat 处理。
+
+For new tasks Core uses a concrete declaration, then an explicitly delegated parent mode, then Chat. Tasks skip personal preferences and inference. Declarations require an installed concrete ID. An unavailable required profile fails visibly. New dispatch reads edits. A resumed run keeps its recorded ID, defaulting to Chat for a legacy snapshot with no mode.
+
+| 入口 / Entry | 使用方式 / Behavior |
+| --- | --- |
+| [Cron](../../src/gateway/handlers/cron/real.rs) | 设置 `execution_mode`。更新时省略表示保留，`null` 表示清除。每次触发读取任务。 / Set the job field. Omit to preserve, send null to clear. Each fire reads the job. |
+| [团队任务 / Team tasks](../../src/tasks/coordination/store/crud.rs) | 设置 `metadata.execution_mode`。队列不继承创建者模式。[直接委派](../../src/builtin_tools/team/delegate.rs) 可继承父轮。ACP 成员拒绝显式模式。 / Queued work ignores the creator’s mode. Direct delegation can inherit. ACP rejects explicit modes before sending. |
+| [工作流 / Workflow](../../src/workflow/compile.rs) | Agent 步骤的 `execution_mode` 写入团队任务。Clarify 和 Collect 步骤拒绝声明。 / Agent steps compile to task metadata. Clarify and Collect reject declarations. |
+| [循环 / Loop](../../src/looping/runtime.rs) | 显式交接时持久化父轮模式，普通续跑和批次重启后可回读。 / Explicit handoffs persist the parent mode for regular and batch continuations across restart. |
+
+[工具投影](../../src/gateway/execution_engine/run_loop/inner.rs) 保留成员的授权范围、浏览器公共延迟规则与 MCP 设置。子代理继承受限的父轮工具视图及对应模式提示。只有交互式 Code 轮次能建立 `codemode` 和 `code_worker_*` 的调用上下文。任务声明和子代理继承不开放这些专用工具。 / Tool projection preserves member grants, shared browser deferral and MCP settings. Children inherit the restricted parent view and matching guidance. Only an interactive Code turn binds `codemode` and `code_worker_*`. Task declarations and child inheritance cannot activate these tools.
+
+[收尾时的补充输入](../../src/gateway/execution_engine/steering.rs)沿用已解析模式和来源。直接工具完成后也会保留已选模式。 / Late steering uses the resolved mode and source. A completed direct tool also retains its concrete mode.
 
 **动态提示 / Dynamic prompt**
 
@@ -113,7 +121,7 @@ whenToUse 目录（auto=按轮选择 / chat=快问答 / work=办公 / code=开�
 
 - NSH Panel 提供模式选择器。Panel 和 TUI 从 Core 的 `commands.list` 发现 `/auto`、`/chat`、`/work`、`/code` 和 `/design`，并提供 `/mode` 查询、`/mode <id>` 切换和 `/mode default` 清除覆盖。`/mode` 的模式 ID 按 Core 目录精确匹配，带多余参数的直接别名显示用法。 / The NSH Panel composer offers a mode picker. Panel and TUI discover the available direct aliases through Core’s `commands.list`. Both provide mode help, selection, and reset through `/mode`. Mode IDs supplied to `/mode` match the Core catalog exactly. Direct aliases with extra arguments show usage. [Panel](../../interfaces/panel/modules/Chat.tsx) · [TUI](../../interfaces/tui/src/tui/commands.rs)
 - 草稿在首个请求中携带显式模式。已持久化会话经 `sessions.patch` 写入 `metadata.session_mode` 并确认读回，活跃轮次返回 `SESSION_BUSY`。`stream.session_updated` 提示客户端刷新。首轮结束后若存储值不同，客户端显示 Core 读回值并提示重新选择。模型可通过 `session_set_mode` 为下一轮写入覆盖。 / A draft supplies its explicit mode on its first request. Saved sessions patch and confirm the override, with `SESSION_BUSY` during an active turn. The update event prompts clients to refresh. A first-turn mismatch shows the Core value and prompts the user to select again. The model tool can set an override for the next turn.
-- 团队运行固定使用 `teams::run_mode::TEAM_RUN_MODE`（Work）。Core 在会话 patch、入口请求和模型工具中拒绝覆盖，团队成员的工具清单由成员声明提供。/ Team runs use Work. Core rejects mode overrides at the patch, turn ingress, and model-tool boundaries. Member tool declarations define each member’s tool set.
+- [团队会话](../../src/teams/run_mode.rs) 禁止通过会话更新、用户请求或模型工具覆盖模式。[会话快照](../../src/gateway/session_snapshot.rs) 的 `fixed_mode` 显示匹配运行的实际模式，无匹配记录时显示 Chat。任务来源不进入 Auto 路由提示。 / Team sessions reject mode overrides through patches, user requests and model tools. The locked value follows the matching run or shows Chat without a match. Task sources stay out of Auto route feedback.
 
 **项目与交付物 / Projects and deliverables**
 
@@ -130,28 +138,16 @@ QuickJS 每次使用独立 VM。脚本、单个宿主回复和总输出各限 64
 
 源码 / Source anchors. `src/capability/codemode/{dispatch,runtime}.rs`、`src/capability/code_workers/{batch,candidate,apply,operations,receipts}.rs`。实测和验证范围见 [Code Mode 验证记录 / Code Mode verification](../research/2026-12-05-code-mode-verification.md)。
 
-相关实测 / Verification results · [Work Mode verification](../superpowers/runs/2026-12-05-work-mode-verification.md)
+相关实测 / Verification results · [执行模式与任务回放 / Mode and task replay](../superpowers/runs/2026-12-12-mode-profiles.md) · [Work Mode verification](../superpowers/runs/2026-12-05-work-mode-verification.md)
 
 ## 4. 模式职责 / Mode boundaries
 
 模型选择、执行审批、推理深度和会话压缩使用各自的配置。工具呈现按请求重建，项目目录和交付物继续使用 Project 与 Artifact 的授权流程。 / Model selection, approvals, reasoning depth, and compaction use their own settings. Tool presentation is rebuilt per request. Project directories and deliverables use Project and Artifact authorization.
 
-**v2 调研沉淀的 backlog（未做，机制已验证过 Aleph 约束）**：一次性 per-message mode
-（request 载运不 stamp 的变体，Aider one-shot 形状——现协议 request 恒 stamp）；per-workspace
-sticky mode（Claude Code per-folder 记忆形状）；work/code 会话一键旁支 chat 会话（Codex Quick
-chat / /side）；transcript 密度档（Normal/Verbose/Summary 纯客户端渲染档，mode 给默认值）；
-work 模式右栏 artifacts 台账（files-touched ledger，从工具事件推导、内容盲）；自定义模式
-（config 声明的分区表行 {slug,resident±,defer_families,prompt_line}——三内建仍是唯一现实消费者）。
+当前内置四种可执行模式。受信任宿主可替换已有 ID 的实现。 / Four concrete IDs are built in. A trusted host can replace an implementation for an existing ID.
 
-## 5. 排查话术 (Troubleshooting)
+## 5. 排查 / Troubleshooting
 
-- 「为什么这个工具不在列表里」→ 先看会话模式：chat/code 的整族延迟是**软分区**，
-  模型 `tool_search` 一次即晋升；exec tier 的 Deny 才是硬隐藏。
-- 「模式切了没生效」→ 分区在**下一轮**重建（工具面 per-request 构建）；查
-  `resolve_turn_mode` 的三级来源与 `identity_meta.custom["session_mode"]` 实值。
-- 「模型切了模式又跳回去」→ v2 已修的 P1 类：Panel 只在首条消息载运 mode；若复发，
-  查是否有新 send 路径重新携带了 pill 缓存值（request 优先级会覆盖并重 stamp store）。
-- 「MCP 工具被模式收起了」→ 不应发生：`defers_tool` 对含 `__` 的限定名整体豁免；
-  真要收 MCP 走 `[tools] defer_mcp_tools`。
-- 新增工具族时：想让 chat/code 模式收起它，改 `session_mode.rs` 的族表/精确表**一处**即可
-  （族=词边界匹配，想留族内个别成员就学 media：族改精确名枚举）；绝不在别处再建第二张表。
+- 工具缺失时，先检查权限，再查呈现策略。交互式模式可通过 `tool_search` 发现延迟工具。任务使用调用方配置。MCP 限定名含 `__` 时跳过模式分区，另查 `[tools] defer_mcp_tools`。 / Check permissions, then presentation. Interactive turns can discover deferred tools with `tool_search`. Tasks preserve caller configuration. Qualified MCP names bypass profile partitioning and follow `[tools] defer_mcp_tools`.
+- 选择在下一轮生效。个人新轮次依次检查请求、会话和全局配置。如果模式意外切回，检查 Panel 是否在首条消息后重复发送旧选择。 / Changes take effect on the next turn. Check request, session and global preferences in order. If a choice reverts, check whether the Panel resent a stale draft selection after the first message.
+- 团队回读异常时，核对当前运行 ID、任务声明和运行快照。同一运行恢复沿用快照。新运行才读取更新后的任务。 / For team readback, compare the current run ID, task declaration and run snapshot. Recovery retains the snapshot. A new run reads the edited declaration.

@@ -9,7 +9,7 @@ use tracing::info;
 
 use crate::sync_primitives::Arc;
 
-use super::{ExecutionError, RunRequest};
+use super::{turn_mode::ResolvedMode, ExecutionError, RunRequest};
 use crate::gateway::agent_instance::AgentInstance;
 use crate::gateway::event_emitter::{EventEmitter, StreamEvent};
 use crate::gateway::execution_adapter::ChatRunCancellation;
@@ -219,7 +219,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         agent: Arc<AgentInstance>,
         emitter: Arc<E>,
         chat_cancellation: Option<&ChatRunCancellation>,
-    ) -> Result<String, ExecutionError> {
+    ) -> Result<(String, ResolvedMode), ExecutionError> {
         // Deliberately NO per-run write to the shared `ToolContextHandle`: the
         // per-run `FsScope` published around the tool call below (the
         // `with_fs_scope` wrapper) carries this run's workspace artifact dir and
@@ -378,16 +378,13 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                     })
                     .map(|(name, _)| name.as_str())
                     .collect();
-                if names.is_empty() {
-                    return Ok(format!(
-                        "MCP server {server} has no tools available in this session."
-                    ));
-                }
-                names.sort_unstable();
-                Ok(format!(
-                    "Tools available from {server}\n{}",
-                    names.join("\n")
-                ))
+                let response = if names.is_empty() {
+                    format!("MCP server {server} has no tools available in this session.")
+                } else {
+                    names.sort_unstable();
+                    format!("Tools available from {server}\n{}", names.join("\n"))
+                };
+                Ok((response, ResolvedMode::default()))
             }
 
             "mcp" => {
@@ -458,7 +455,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         emitter: Arc<E>,
         session: Option<Arc<dyn crate::session::service::SessionService>>,
         chat_cancellation: Option<&ChatRunCancellation>,
-    ) -> Result<String, ExecutionError> {
+    ) -> Result<(String, ResolvedMode), ExecutionError> {
         let tool_id = mode["tool_id"]
             .as_str()
             .ok_or_else(|| ExecutionError::Failed("Missing tool_id".to_string()))?;
@@ -479,11 +476,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             Ok(envelope) => envelope,
             Err(reason) => return Err(ExecutionError::Fallthrough { reason }),
         };
-        let choice = self.resolve_turn_mode(request).await;
-        let mode = super::turn_mode::direct_mode(
-            choice,
-            crate::config::types::policies::SessionMode::Chat,
-        )?;
+        let mode = self.resolve_turn_mode(request).await?.direct()?;
         envelope.session_mode = Some(mode.id().into());
 
         let svc = session.ok_or_else(|| {
@@ -553,27 +546,29 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                     })
                     .await
             });
+            let owner = crate::tools::turn_context::TURN_SESSION_MODE.scope(mode, owner);
             let task = if let Some(request) = scoped_request {
                 // These controls read the caller scope and delivery route on the owner task.
-                tokio::spawn(crate::memory::runtime::carry(async move {
+                tokio::spawn(crate::memory::runtime::carry(Box::pin(async move {
                     let root = request.workspace_path().map(std::path::Path::to_path_buf);
                     let workspace = request.workspace_override.clone();
                     super::run_loop::with_request_scope(
                         &request,
-                        crate::tools::turn_context::TURN_CONTEXT.scope(
+                        Box::pin(crate::tools::turn_context::TURN_CONTEXT.scope(
                             turn,
                             crate::projects::with_project_root(
                                 root,
                                 crate::sandbox::context::with_exec_workspace_binding(
-                                    workspace, owner,
+                                    workspace,
+                                    Box::pin(owner),
                                 ),
                             ),
-                        ),
+                        )),
                     )
                     .await
-                }))
+                })))
             } else {
-                tokio::spawn(crate::memory::runtime::carry(owner))
+                tokio::spawn(crate::memory::runtime::carry(Box::pin(owner)))
             };
             task.await.map_err(|_| {
                 ExecutionError::Failed(
@@ -715,7 +710,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                     })
                     .await;
 
-                Ok(response)
+                Ok((response, ResolvedMode { mode, reason: None }))
             }
             Err(e) => {
                 let msg = match e {
@@ -1490,21 +1485,9 @@ mod arg_mapping_tests {
     fn every_run_start_handler_stamps_the_slash_mode_before_the_busy_lane() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("src/bin/aleph-server/server_init.rs");
-        let text = production_prefix(&std::fs::read_to_string(&path).expect("server_init.rs"));
-
-        let mut checked = 0usize;
-        let mut offenders: Vec<String> = Vec::new();
-        for chunk in text.split("pub async fn handle_").skip(1) {
-            let Some(spawn) = chunk.find("spawn_queued_run(") else {
-                continue;
-            };
-            checked += 1;
-            let name = chunk.lines().next().unwrap_or("?").trim().to_string();
-            match chunk.find("stamp_slash_mode_in_workspace(") {
-                Some(stamp) if stamp < spawn => {}
-                _ => offenders.push(name),
-            }
-        }
+        let raw = std::fs::read_to_string(&path).expect("server_init.rs");
+        let text = crate::utils::source_scan::production_text(&path, &raw);
+        let (checked, offenders) = unstamped_run_start_handlers(&text);
 
         assert!(
             checked >= 2,
@@ -1516,6 +1499,129 @@ mod arg_mapping_tests {
             "these start a run without resolving slash input first, so any \
              slash command they carry is folded into a running sibling as \
              plain text and never executes: {offenders:?}"
+        );
+    }
+
+    fn unstamped_run_start_handlers(source: &str) -> (usize, Vec<String>) {
+        use syn::visit::{self, Visit};
+        use syn::{Expr, Item, Stmt};
+
+        fn request_binding(expr: &Expr) -> Option<&syn::Ident> {
+            let Expr::Path(path) = expr else { return None };
+            path.path.get_ident()
+        }
+
+        fn stamped_request(stmt: &Stmt) -> Option<&syn::Ident> {
+            let Stmt::Expr(Expr::Await(awaited), _) = stmt else {
+                return None;
+            };
+            let Expr::MethodCall(method) = &*awaited.base else {
+                return None;
+            };
+            if method.method != "stamp_slash_mode_in_workspace" {
+                return None;
+            }
+            let Expr::Reference(target) = method.args.iter().nth(1)? else {
+                return None;
+            };
+            let Expr::Field(field) = &*target.expr else {
+                return None;
+            };
+            match &field.member {
+                syn::Member::Named(name) if name == "metadata" && target.mutability.is_some() => {
+                    request_binding(&field.base)
+                }
+                _ => None,
+            }
+        }
+
+        #[derive(Default)]
+        struct QueueStarts<'ast> {
+            stamped: Vec<&'ast syn::Ident>,
+            count: usize,
+            unstamped: bool,
+        }
+
+        impl<'ast> Visit<'ast> for QueueStarts<'ast> {
+            fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+                const ENTRY_POINTS: [&str; 4] = [
+                    "spawn_queued_run",
+                    "spawn_panel_draft",
+                    "spawn_queued_chat_run",
+                    "spawn_panel_queued_run",
+                ];
+                if let Expr::Path(path) = &*call.func {
+                    if path.path.segments.last().is_some_and(|segment| {
+                        ENTRY_POINTS.contains(&segment.ident.to_string().as_str())
+                    }) {
+                        self.count += 1;
+                        self.unstamped |= !call
+                            .args
+                            .iter()
+                            .nth(1)
+                            .and_then(request_binding)
+                            .is_some_and(|request| self.stamped.contains(&request));
+                    }
+                }
+                visit::visit_expr_call(self, call);
+            }
+        }
+
+        let file = syn::parse_file(source).expect("run-start source parses");
+        let mut checked = 0;
+        let mut offenders = Vec::new();
+        for item in file.items {
+            let Item::Fn(function) = item else { continue };
+            let mut queued = QueueStarts::default();
+            for stmt in &function.block.stmts {
+                queued.visit_stmt(stmt);
+                queued.stamped.extend(stamped_request(stmt));
+            }
+            checked += usize::from(queued.count > 0);
+            if queued.unstamped {
+                offenders.push(function.sig.ident.to_string());
+            }
+        }
+        (checked, offenders)
+    }
+
+    #[test]
+    fn slash_stamp_guard_requires_the_queued_requests_own_metadata_first() {
+        let source = r#"
+            async fn start() {
+                engine.stamp_slash_mode_in_workspace(
+                    &input, &mut request.metadata, workspace, agent,
+                ).await;
+                if draft { queue::spawn_panel_draft(engine, request).await; }
+                else { queue::spawn_panel_queued_run(engine, request); }
+            }
+        "#;
+        assert_eq!(unstamped_run_start_handlers(source), (1, vec![]));
+        for metadata in ["request.metadata.clone()", "other_request.metadata"] {
+            let detached = source.replace("request.metadata", metadata);
+            assert_eq!(
+                unstamped_run_start_handlers(&detached),
+                (1, vec!["start".to_owned()]),
+                "accepted stamping {metadata}"
+            );
+        }
+        let early = source.replace(
+            "engine.stamp_slash_mode_in_workspace(",
+            "spawn_queued_run(engine, request); engine.stamp_slash_mode_in_workspace(",
+        );
+        assert_eq!(
+            unstamped_run_start_handlers(&early),
+            (1, vec!["start".to_owned()])
+        );
+        let conditional = source
+            .replace(
+                "engine.stamp_slash_mode_in_workspace(",
+                "if draft { engine.stamp_slash_mode_in_workspace(",
+            )
+            .replacen(").await;", ").await; }", 1);
+        assert_eq!(
+            unstamped_run_start_handlers(&conditional),
+            (1, vec!["start".to_owned()])
         );
     }
 

@@ -9,31 +9,6 @@ pub(crate) use aleph_skills_parser::frontmatter::{
 mod tests {
     use aleph_skills_parser::frontmatter::ALLOWED_TOOLS_KEY;
 
-    /// Production code only: everything from the first `#[cfg(test)]` onward
-    /// is dropped (a test may name the key freely in a fixture or a
-    /// test-function name), and so are comment lines (a doc comment that
-    /// *names* the key — this module's prose does, repeatedly — is
-    /// documentation, not a spelling).
-    ///
-    /// Both cuts are delegated, not re-written. The first version hand-rolled
-    /// `take_while(|l| l.trim() != "#[cfg(test)]")`, which
-    /// `utils::source_scan::tests::no_module_hand_rolls_the_cfg_test_prefix_cut`
-    /// refuses by name and which is wrong twice over: it under-scans a file
-    /// that gates an item mid-file, and it reads a whole-file test module
-    /// (`agents/tests.rs` and 100-odd others, whose `#[cfg(test)]` lives on
-    /// the PARENT's `mod` line) as 100% production.
-    /// [`crate::utils::source_scan::production_text`] answers both, because it
-    /// is handed the path as well as the text.
-    ///
-    /// The positive control in the caller — the enumerated files must still be
-    /// *found* — is what keeps a narrowing here from silently turning the
-    /// census green.
-    fn code_lines(path: &std::path::Path, src: &str) -> String {
-        crate::utils::source_scan::strip_comment_lines(&crate::utils::source_scan::production_text(
-            path, src,
-        ))
-    }
-
     fn walk_rs(root: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
         let Ok(entries) = std::fs::read_dir(root) else {
             return;
@@ -173,26 +148,10 @@ mod tests {
         let repo = src.parent().unwrap();
         let parser = repo.join("crates/aleph-skills-parser/src");
         walk_rs(&parser, &mut files);
-        let this_file = parser.join("frontmatter.rs");
         let mut found: Vec<String> = Vec::new();
         for path in files {
-            if path == this_file {
-                continue;
-            }
-            let Ok(content) = std::fs::read_to_string(&path) else {
-                continue;
-            };
-            let code = code_lines(&path, &content);
-            // Every way into the YAML parser — including this module's own
-            // frontmatter entry point, which is how the two SKILL.md readers
-            // reach it; a census blind to it would miss the next reader too.
-            if !(code.contains("crate::yaml::from_str")
-                || code.contains("crate::yaml::from_value")
-                || code.contains("parse_frontmatter_yaml"))
-            {
-                continue;
-            }
-            if !code.contains("allowed_tools") {
+            let content = std::fs::read_to_string(&path).expect("frontmatter census source");
+            if !reads_allowed_tools_from_yaml(&path, &content) {
                 continue;
             }
             found.push(
@@ -227,5 +186,61 @@ mod tests {
              a reason — and answer first whether that path reaches an enforcement point at \
              all, because a parsed-but-unenforced declaration is a no-op that reports success."
         );
+    }
+
+    fn reads_allowed_tools_from_yaml(path: &std::path::Path, source: &str) -> bool {
+        use crate::utils::source_scan::{
+            production_code_text, production_text, strip_comment_lines,
+        };
+        use syn::visit::{self, Visit};
+
+        let code = production_code_text(path, source);
+        if !(code.contains("parse_frontmatter_yaml")
+            || code.contains("from_str")
+            || code.contains("from_value"))
+            || !code
+                .split(|c: char| !c.is_alphanumeric() && c != '_')
+                .any(|word| word == "allowed_tools")
+        {
+            return false;
+        }
+
+        #[derive(Default)]
+        struct YamlCall(bool);
+
+        impl<'ast> Visit<'ast> for YamlCall {
+            fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+                if let syn::Expr::Path(path) = &*call.func {
+                    let mut segments = path.path.segments.iter().rev();
+                    if let Some(function) = segments.next() {
+                        self.0 |= function.ident == "parse_frontmatter_yaml"
+                            || ((function.ident == "from_str" || function.ident == "from_value")
+                                && segments.next().is_some_and(|module| module.ident == "yaml"));
+                    }
+                }
+                visit::visit_expr_call(self, call);
+            }
+        }
+
+        let file = syn::parse_file(&strip_comment_lines(&production_text(path, source)))
+            .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        let mut found = YamlCall::default();
+        found.visit_file(&file);
+        found.0
+    }
+
+    #[test]
+    fn frontmatter_reader_scan_distinguishes_calls_from_reexports() {
+        let path = std::path::Path::new("src/skill/frontmatter.rs");
+        let source = r#"
+            pub use parser::parse_frontmatter_yaml;
+            struct Frontmatter { allowed_tools: Option<Vec<String>> }
+            // parse_frontmatter_yaml(input);
+            #[cfg(test)] fn fixture() { parse_frontmatter_yaml(input); }
+        "#;
+        assert!(!reads_allowed_tools_from_yaml(path, source));
+        let with_reader =
+            format!("{source} fn parse() {{ parser :: parse_frontmatter_yaml (input); }}");
+        assert!(reads_allowed_tools_from_yaml(path, &with_reader));
     }
 }

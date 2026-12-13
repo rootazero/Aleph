@@ -5683,97 +5683,7 @@ mod tests {
     /// `testkit.rs` and friends as if they shipped.
     #[test]
     fn only_the_two_page_state_fetchers_touch_a_sessions_dom_agent() {
-        fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
-            let Ok(entries) = std::fs::read_dir(dir) else {
-                return;
-            };
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    walk(&path, out);
-                } else if path.extension().is_some_and(|e| e == "rs") {
-                    out.push(path);
-                }
-            }
-        }
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut files = Vec::new();
-        walk(&root, &mut files);
-        // The walk finding nothing must read as the walk being broken, not as
-        // the tree being clean — the same floor `fetch_obscura`'s stamp census
-        // puts under its own walk.
-        assert!(
-            files.len() >= 60,
-            "the walk found {} sources under src/, which is the walk failing, \
-             not the tree being small",
-            files.len()
-        );
-
-        let mut enablers: Vec<String> = Vec::new();
-        let mut disablers: Vec<String> = Vec::new();
-        for file in files {
-            let Ok(text) = std::fs::read_to_string(&file) else {
-                continue;
-            };
-            let production = crate::utils::source_scan::production_text(&file, &text);
-            // Comment lines are stripped first: this file's own doc names every
-            // needle repeatedly, and a census that counted prose would be
-            // measuring how much it explains itself (my own note from the round
-            // before: 剥注释行 before grepping).
-            let code = crate::utils::source_scan::strip_comment_lines(&production);
-            let rel = || {
-                file.strip_prefix(env!("CARGO_MANIFEST_DIR"))
-                    .unwrap_or(&file)
-                    .to_string_lossy()
-                    .replace('\\', "/")
-            };
-            // Four spellings of "turn the agent on". The two raw strings are
-            // here because the wrappers are not the only way to send a frame —
-            // `conn.call` is public, and a probe spelled that way was measured
-            // slipping through when only `"DOM.enable"` was listed.
-            if code.contains("dom::get_document(")
-                || code.contains("dom::enable(")
-                || code.contains("\"DOM.enable\"")
-                || code.contains("\"DOM.getDocument\"")
-            {
-                enablers.push(rel());
-            }
-            // And one of "turn it off", which only Chromium's fetcher may say.
-            if code.contains("dom::disable(") || code.contains("\"DOM.disable\"") {
-                disablers.push(rel());
-            }
-        }
-        enablers.sort();
-        disablers.sort();
-        assert_eq!(
-            enablers,
-            vec![
-                "src/browser/page_state/fetch_chromium.rs".to_string(),
-                "src/browser/page_state/fetch_obscura.rs".to_string(),
-            ],
-            "exactly two production files may enable a session's DOM agent, and \
-             this is the list. `fetch_chromium::top_layer_backend_ids` now sends \
-             `DOM.disable` when it is done, and that is SESSION-WIDE: a new \
-             caller here is a caller whose events and nodeIds a concurrent \
-             snapshot can switch off with no error on either side. If you are \
-             adding one, decide which of you owns the agent's lifetime and say \
-             so at both sites — then widen this list deliberately. (The two \
-             here do not collide: they are different engines on different \
-             connections, and only the Chromium one disables.) Found: \
-             {enablers:?}"
-        );
-        assert_eq!(
-            disablers,
-            vec!["src/browser/page_state/fetch_chromium.rs".to_string()],
-            "`DOM.disable` belongs to the Chromium fetcher and nowhere else, and \
-             the reason is the ENGINE rather than tidiness: obscura emits no \
-             `DOM.*` events to stop (v0.2.2 and v0.2.7), and on v0.2.2 \
-             `DOM.disable` answers `-32601 Unknown DOM method: disable` — so an \
-             engine-blind \"always disable after the tree read\" buys nothing \
-             on the DEFAULT engine and fails EVERY snapshot on an \
-             operator-pinned older build. If a unified CDP layer needs this verb, gate it on \
-             the engine and re-measure the one you are adding it for. Found: \
-             {disablers:?}"
+        crate::browser::source_guards::only_the_two_page_state_fetchers_touch_a_sessions_dom_agent(
         );
     }
 
@@ -6043,30 +5953,7 @@ mod tests {
             }
         }
 
-        let src = include_str!("fetch_chromium.rs");
-        let code =
-            crate::utils::source_scan::code_text(&crate::utils::source_scan::production_text(
-                std::path::Path::new("src/browser/page_state/fetch_chromium.rs"),
-                src,
-            ));
-        assert!(
-            code.contains("live_properties_observed"),
-            "the census can no longer see the field it is about — the \
-             instrument is what is broken, not the tree"
-        );
-        for read in [
-            "doc.nodes.input_checked",
-            "doc.nodes.option_selected",
-            "doc.nodes.input_value",
-            "doc.nodes.text_value",
-        ] {
-            assert!(
-                code.contains(read),
-                "the frame declares that this capture read the live properties, \
-                 but production code no longer contains `{read}` — the \
-                 declaration has become a claim about work nobody does"
-            );
-        }
+        crate::browser::source_guards::chromium_capture_reads_the_live_properties();
     }
 
     /// A main frame with no known loader id is an ERROR.
@@ -7266,29 +7153,6 @@ mod tests {
     /// cannot pass as a clean tree.
     #[test]
     fn only_the_page_state_fetchers_construct_a_raw_dom() {
-        use crate::utils::source_scan::{code_text, production_text, rust_sources_under};
-
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let sources = rust_sources_under(&root);
-        assert!(sources.len() >= 60, "the source walk scanned nothing");
-
-        let mut builders: Vec<String> = Vec::new();
-        for (rel, text) in sources {
-            let code = code_text(&production_text(std::path::Path::new(&rel), &text));
-            if code.contains("RawDom {") {
-                builders.push(rel);
-            }
-        }
-        assert!(
-            !builders.is_empty(),
-            "no file constructs a RawDom — the pattern, not the tree, is broken"
-        );
-        for file in &builders {
-            assert!(
-                file.starts_with("src/browser/page_state/"),
-                "{file} builds a RawDom outside page_state/. A third producer \
-                 is a third set of rules for what a capture means."
-            );
-        }
+        crate::browser::source_guards::only_the_page_state_fetchers_construct_a_raw_dom();
     }
 }

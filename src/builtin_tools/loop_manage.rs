@@ -270,7 +270,7 @@ impl LoopTool {
         if crate::capability::projection_host::projection_host().is_some() {
             let objective =
                 (args.action == LoopAction::Start).then(|| args.prompt.clone().unwrap_or_default());
-            let result = crate::looping::control::invoke_tool(args).await?;
+            let result = Box::pin(crate::looping::control::invoke_tool(args)).await?;
             let (success, message) = result.outcome();
             if success {
                 if let Some(objective) = objective {
@@ -282,7 +282,7 @@ impl LoopTool {
         #[cfg(not(test))]
         return Err("Session wakeup capability is unavailable".into());
         #[cfg(test)]
-        self.run_without_host(&session, args).await
+        Box::pin(self.run_without_host(&session, args)).await
     }
 
     #[cfg(test)]
@@ -415,6 +415,7 @@ impl LoopTool {
             state.owner_user_id = binding.owner;
             state.scope_id = binding.scope;
             state.creator_principal = Some(binding.principal);
+            state.inherited_mode = binding.inherited_mode;
             state.creator_role = binding.role;
             state.channel_tool_permissions = binding.channel_tool_permissions;
             state.project_root = binding.project_root;

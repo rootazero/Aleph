@@ -472,7 +472,7 @@ string in that tree is printed through one helper, `render::quote`, so a page ca
 | `browser_session` | `action:"capabilities"` | the per-engine support table, as a tool result: rendered text plus a JSON form, each row stamped with the engine version it was measured on. |
 | `browser_session` | `action:"switch_engine", engine, migrate?` | move a live profile to the other engine, carrying cookies, tab URLs + scroll, and per-origin localStorage. Returns the new page tree; every earlier `ref` is dead. |
 
-Engine capabilities are a constant table (`src/browser/engine/capability.rs`, walked through
+Engine capabilities are a constant table (`crates/aleph-browser-provider/src/browser/engine/capability.rs`, walked through
 `CAP_FIELDS`) of ten rows — `js_dialogs` (`browser_dialog`), `drag` (`browser_drag`), `file_upload`
 (`browser_upload`), `pdf` (`browser_pdf`), `insert_text` (`browser_type`),
 `effect_probe` (the effect-arrival check behind `browser_click` / `browser_type` /

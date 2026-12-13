@@ -2165,10 +2165,12 @@ deny_read_globs = ["**/.env", "**/*.pem"]
     /// made, whichever kind it is: the OS sandbox expands neither, so a
     /// pattern is dead on both faces and a template binds the file tools
     /// alone.
-    #[test]
-    fn an_unexpandable_operator_entry_warns_once() {
-        // The template cases expand `~` when they compile.
-        let _env = crate::runtimes::post_install::HomeEnvGuards::acquire();
+    #[tokio::test]
+    async fn an_unexpandable_operator_entry_warns_once() {
+        // Keep tracing callsite interest and template expansion local to this probe.
+        if !crate::utils::test_process::in_fresh_test_process().await {
+            return;
+        }
         #[derive(Clone, Default)]
         struct Sink(crate::sync_primitives::Arc<std::sync::Mutex<Vec<u8>>>);
         impl std::io::Write for Sink {

@@ -84,6 +84,13 @@ pub struct WorkflowPhase {
 pub struct WorkflowManifestStep {
     pub id: String,
     pub agent: String,
+    /// Concrete Aleph mode retained across storage and export.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "execution_mode"
+    )]
+    pub execution_mode: Option<crate::config::types::policies::SessionMode>,
     pub prompt: String,
     // `alias = "depends_on"` lets a legacy `WorkflowDef.json` (snake_case, written
     // before the store persisted the manifest superset) deserialise as a manifest
@@ -260,6 +267,7 @@ impl WorkflowManifest {
                     require_grounding: s.require_grounding,
                     tolerate_failed_deps: s.tolerate_failed_deps,
                     timeout_secs: s.timeout_seconds,
+                    execution_mode: s.execution_mode,
                     max_retries: s.max_retries,
                     parallel_group: s.parallel_group.clone(),
                     collect_from: s.collect_from.clone(),
@@ -459,6 +467,7 @@ impl WorkflowManifest {
                     require_grounding: s.require_grounding,
                     tolerate_failed_deps: s.tolerate_failed_deps,
                     timeout_seconds: s.timeout_secs,
+                    execution_mode: s.execution_mode,
                     max_retries: s.max_retries,
                     parallel_group: s.parallel_group.clone(),
                     collect_from: s.collect_from.clone(),
@@ -489,6 +498,7 @@ mod tests {
                     require_grounding: false,
                     tolerate_failed_deps: false,
                     timeout_seconds: None,
+                    execution_mode: None,
                     max_retries: None,
                     parallel_group: None,
                     collect_from: Vec::new(),
@@ -505,6 +515,7 @@ mod tests {
                     require_grounding: false,
                     tolerate_failed_deps: false,
                     timeout_seconds: None,
+                    execution_mode: None,
                     max_retries: None,
                     parallel_group: None,
                     collect_from: Vec::new(),
@@ -516,9 +527,15 @@ mod tests {
 
     #[test]
     fn from_def_then_to_def_preserves_core() {
-        let def = core_def();
+        let mut def = core_def();
+        def.steps[0].execution_mode = Some(crate::config::types::policies::SessionMode::Design);
         let manifest = WorkflowManifest::from_def(&def);
-        assert_eq!(manifest.to_def(), def);
+        let saved = serde_json::to_string(&manifest).unwrap();
+        let loaded: WorkflowManifest = serde_json::from_str(&saved).unwrap();
+        assert_eq!(loaded.to_def(), def);
+        let legacy: WorkflowManifest =
+            serde_json::from_value(serde_json::to_value(&def).unwrap()).unwrap();
+        assert_eq!(legacy.to_def(), def);
     }
 
     /// `save` re-authors the executable core but must not DELETE what the core
@@ -622,6 +639,7 @@ mod tests {
                 require_grounding: false,
                 tolerate_failed_deps: false,
                 timeout_secs: None,
+                execution_mode: None,
                 max_retries: None,
                 parallel_group: None,
                 collect_from: Vec::new(),
@@ -661,6 +679,7 @@ mod tests {
                 require_grounding: false,
                 tolerate_failed_deps: false,
                 timeout_secs: None,
+                execution_mode: None,
                 max_retries: None,
                 parallel_group: None,
                 collect_from: Vec::new(),
@@ -785,6 +804,7 @@ mod tests {
                 require_grounding: false,
                 tolerate_failed_deps: false,
                 timeout_seconds: None,
+                execution_mode: None,
                 max_retries: None,
                 parallel_group: None,
                 collect_from: Vec::new(),

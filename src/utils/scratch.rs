@@ -233,7 +233,8 @@ mod tests {
     /// guard did its job" look identical.
     #[test]
     fn no_helper_drops_the_scratch_guard_before_returning() {
-        let offenders = scan_for_helpers_that_swallow_the_guard();
+        let (callers, offenders) = scan_for_helpers_that_swallow_the_guard();
+        assert!(callers > 0, "scratch census found no calls");
         assert!(
             offenders.is_empty(),
             "these fns call scratch_root() but neither are tests nor return the \
@@ -244,44 +245,25 @@ mod tests {
 
     /// Walks `src/` looking for `fn` items whose body mentions `scratch_root()`
     /// and hands each file to [`offenders_in`]. One report per file, as before.
-    fn scan_for_helpers_that_swallow_the_guard() -> Vec<String> {
-        fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
-            let Ok(entries) = std::fs::read_dir(dir) else {
-                return;
-            };
-            for e in entries.flatten() {
-                let p = e.path();
-                if p.is_dir() {
-                    walk(&p, out);
-                } else if p.extension().is_some_and(|x| x == "rs") {
-                    out.push(p);
-                }
-            }
-        }
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut files = Vec::new();
-        walk(&root, &mut files);
-        files.sort();
+    fn scan_for_helpers_that_swallow_the_guard() -> (usize, Vec<String>) {
+        use crate::utils::source_scan::{code_text, rust_sources_under_root};
+        use std::path::Path;
 
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut callers = 0;
         let mut offenders = Vec::new();
-        for file in files {
-            let Ok(raw) = std::fs::read_to_string(&file) else {
-                continue;
-            };
-            // One report per file: the first offender names the problem, and a
-            // file with two of them is one edit anyway.
-            if let Some((line_no, sig)) = offenders_in(&raw).into_iter().next() {
-                offenders.push(format!(
-                    "{}:{} — {}",
-                    file.strip_prefix(env!("CARGO_MANIFEST_DIR"))
-                        .unwrap_or(&file)
-                        .display(),
-                    line_no,
-                    sig
-                ));
+        for (file, raw) in rust_sources_under_root(root, Path::new("src")).unwrap() {
+            // Test helpers have the same ownership requirement as shipped code.
+            let code = code_text(&raw);
+            callers += code
+                .lines()
+                .filter(|line| line.contains("scratch_root()") && !line.contains("fn scratch_root"))
+                .count();
+            if let Some((line_no, sig)) = offenders_in(&code).into_iter().next() {
+                offenders.push(format!("{file}:{line_no} — {sig}"));
             }
         }
-        offenders
+        (callers, offenders)
     }
 
     /// Every `fn` in `source` that calls `scratch_root()` and disposes of the
@@ -306,20 +288,7 @@ mod tests {
     /// answered by a person, a false green is not — and no caller in the tree
     /// does it.
     fn offenders_in(source: &str) -> Vec<(usize, String)> {
-        // `\r` first: this repo is checked out CRLF on Windows, and a
-        // scanner anchored to bare `\n` matches nothing there.
-        let text = source.replace('\r', "");
-        let lines: Vec<&str> = text.lines().collect();
-        let code: Vec<&str> = lines
-            .iter()
-            .map(|l| {
-                if l.trim_start().starts_with("//") {
-                    ""
-                } else {
-                    *l
-                }
-            })
-            .collect();
+        let code: Vec<&str> = source.lines().collect();
 
         let mut found = Vec::new();
         for (i, line) in code.iter().enumerate() {
@@ -340,11 +309,12 @@ mod tests {
                     break;
                 }
             }
-            let is_test = (1..=6).any(|back| {
-                start
-                    .checked_sub(back)
-                    .is_some_and(|k| lines[k].contains("#[test]") || lines[k].contains("::test]"))
-            });
+            let is_test = code[..start]
+                .iter()
+                .rev()
+                .map(|line| line.trim())
+                .take_while(|line| line.is_empty() || line.starts_with("#["))
+                .any(|line| line == "#[test]" || line.ends_with("::test]"));
             // Third disposition: the guard THIS line bound is handed to
             // `keep_until_exit` somewhere later in the same `fn`.
             let kept = guard_binding(line).is_some_and(|guard| {
@@ -493,10 +463,21 @@ mod tests {
                 true,
                 "fn helper() -> PathBuf {\n    let (scratch, base) = scratch_root();\n    base\n}\n\nfn other(scratch: TempDir) {\n    let _ = keep_until_exit(scratch);\n}\n",
             ),
+            (
+                "a helper following a test still needs to hand off its guard",
+                true,
+                "mod tests {\n#[test] fn test() {}\nfn helper() -> PathBuf {\n    let (_guard, path) = scratch_root();\n    path\n}\n}",
+            ),
+            (
+                "a string and a block comment naming a scratch call",
+                false,
+                "fn helper() {\n    let _ = \"scratch_root()\";\n    /* scratch_root() */\n}\n",
+            ),
         ];
 
         for (name, should_flag, src) in cases {
-            let flagged = !offenders_in(src).is_empty();
+            let code = crate::utils::source_scan::code_text(src);
+            let flagged = !offenders_in(&code).is_empty();
             assert_eq!(
                 flagged, *should_flag,
                 "case {name:?}: expected flagged={should_flag}, got {flagged}\n{src}"

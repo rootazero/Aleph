@@ -109,7 +109,9 @@ impl ManagerFixture {
     }
 
     pub(crate) fn capable(ids: &[&str]) -> Self {
-        let manager = Self::new(ids.iter().map(|id| server_config(id)));
+        let manager = Self::new(ids.iter().map(|&id| {
+            McpManagerConfig::http(id, id, "https://fixture.invalid/mcp").with_auto_start(false)
+        }));
         for id in ids {
             let fixture = manager.connect(id, Duration::from_secs(30));
             let mut snapshot = fixture.empty_snapshot(1);

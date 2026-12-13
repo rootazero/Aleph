@@ -18,6 +18,8 @@ pub mod scratch;
 pub mod shell;
 pub mod source_scan;
 pub mod sqlite_open;
+#[cfg(test)]
+pub(crate) mod test_process;
 pub mod text_format;
 pub mod vault_io;
 

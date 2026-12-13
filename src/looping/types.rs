@@ -6,6 +6,8 @@
 use aleph_protocol::loop_wakeups::{LoopEventSource, LoopTrigger};
 use serde::{Deserialize, Serialize};
 
+use crate::config::types::policies::SessionMode;
+
 /// Identity used while constructing a state, before durable admission assigns one.
 static NEXT_INSTANCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
@@ -220,6 +222,9 @@ pub struct LoopState {
     /// Verified person who requested activation, independent of the room owner.
     #[serde(default)]
     pub creator_principal: Option<String>,
+    /// Resolved parent mode bound at start, absent for legacy and standalone loops.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inherited_mode: Option<SessionMode>,
     /// The role ceiling carried by the trusted ingress that created the loop.
     #[serde(default)]
     pub creator_role: Option<String>,
@@ -317,6 +322,7 @@ impl LoopState {
             owner_user_id: None,
             scope_id: None,
             creator_principal: None,
+            inherited_mode: None,
             creator_role: None,
             channel_tool_permissions: None,
             project_root: None,

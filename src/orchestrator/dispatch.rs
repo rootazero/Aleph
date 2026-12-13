@@ -1676,66 +1676,112 @@ mod outcome_tests {
             &std::fs::read_to_string(root.join(run_loop_path)).unwrap(),
         );
 
-        let dispatch_at = dispatch
-            .find("pub async fn dispatch(")
-            .expect("the harness dispatch is where it was");
-        let spawn_at = dispatch_at
-            + dispatch[dispatch_at..]
-                .find("tokio::spawn(async move {")
-                .expect("dispatch spawns the harness");
-        let pre_spawn = &dispatch[dispatch_at..spawn_at];
-        let spawned = &dispatch[spawn_at..];
-        let harness_at = spawned
-            .find("harness.run(")
-            .expect("the spawned task runs the harness");
-        let harness_scope = &spawned[..harness_at];
-        let contains = |haystack: &str, needle: &str| {
-            haystack
-                .split_whitespace()
-                .collect::<String>()
-                .contains(&needle.split_whitespace().collect::<String>())
-        };
+        assert!(harness_spawn_preserves_run_context(&dispatch, &run_loop));
+    }
 
-        assert!(contains(&run_loop, "crate::skill::provider::with_turn("));
-        assert!(contains(
-            pre_spawn,
-            "let skill_turn = crate::skill::provider::current_turn();"
-        ));
-        assert!(contains(
-            spawned,
-            "crate::skill::provider::with_prepared_turn(skill_turn, harness_run)"
-        ));
+    fn harness_spawn_preserves_run_context(dispatch: &str, run_loop: &str) -> bool {
+        let dispatch: String = dispatch.split_whitespace().collect();
+        let run_loop: String = run_loop.split_whitespace().collect();
+        let Some((_, dispatch)) = dispatch.split_once("pubasyncfndispatch(") else {
+            return false;
+        };
+        let Some((pre_spawn, spawned)) = dispatch.split_once("tokio::spawn(asyncmove{") else {
+            return false;
+        };
+        let mut braces = 1;
+        let Some(end) = spawned.char_indices().find_map(|(index, c)| {
+            match c {
+                '{' => braces += 1,
+                '}' => braces -= 1,
+                _ => {}
+            }
+            (braces == 0).then_some(index)
+        }) else {
+            return false;
+        };
+        let spawned = &spawned[..end];
+        let Some((_, harness_future)) = spawned.split_once("letharness_run=") else {
+            return false;
+        };
+        let Some((harness_future, await_outcome)) = harness_future.split_once(';') else {
+            return false;
+        };
+        let Some(harness_at) = harness_future.find("harness.run(") else {
+            return false;
+        };
+        let skill_wrap = "crate::skill::provider::with_prepared_turn(skill_turn,harness_run";
+        if !run_loop.contains("crate::skill::provider::with_turn(")
+            || !pre_spawn.contains("letskill_turn=crate::skill::provider::current_turn();")
+            || !(await_outcome.contains(&format!("{skill_wrap})"))
+                || await_outcome.contains(&format!("{skill_wrap},)")))
+        {
+            return false;
+        }
 
         for (publisher, capture, wrapper) in [
             (
                 "with_exec_workspace_binding(",
-                "let exec_workspace = crate::sandbox::context::current_exec_workspace_binding();",
+                "letexec_workspace=crate::sandbox::context::current_exec_workspace_binding();",
                 "with_exec_workspace_binding(exec_workspace,",
             ),
             (
                 "with_fs_scope(",
-                "let fs_scope = crate::tools::fs_scope::current();",
+                "letfs_scope=crate::tools::fs_scope::current();",
                 "with_fs_scope(fs_scope,",
             ),
             (
                 "with_pending_media(",
-                "let pending_media = crate::gateway::media::current_pending_media();",
+                "letpending_media=crate::gateway::media::current_pending_media();",
                 "with_pending_media(pending_media,",
             ),
         ] {
-            assert!(
-                contains(&run_loop, publisher),
-                "run_agent_loop no longer publishes `{publisher}`"
-            );
-            assert!(
-                contains(pre_spawn, capture),
-                "dispatch must capture `{capture}` before tokio::spawn"
-            );
-            assert!(
-                contains(harness_scope, wrapper),
-                "the harness spawn must re-scope the captured value via `{wrapper}`"
-            );
+            let Some(open) = harness_future[..harness_at].find(wrapper) else {
+                return false;
+            };
+            // A wrapper whose argument list closed before the harness call
+            // does not scope it, even if it used the right captured value.
+            let mut parens = 1;
+            let encloses_call = harness_future[open + wrapper.len()..harness_at]
+                .chars()
+                .all(|c| {
+                    match c {
+                        '(' => parens += 1,
+                        ')' => parens -= 1,
+                        _ => {}
+                    }
+                    parens > 0
+                });
+            if !run_loop.contains(publisher) || !pre_spawn.contains(capture) || !encloses_call {
+                return false;
+            }
         }
+        true
+    }
+
+    #[test]
+    fn the_context_guard_detects_lost_or_replaced_values() {
+        use crate::utils::source_scan::production_code_text;
+        use std::path::Path;
+
+        let dispatch = production_code_text(
+            Path::new("src/orchestrator/dispatch.rs"),
+            include_str!("dispatch.rs"),
+        );
+        let run_loop = production_code_text(
+            Path::new("src/gateway/execution_engine/run_loop/mod.rs"),
+            include_str!("../gateway/execution_engine/run_loop/mod.rs"),
+        );
+        for (from, to) in [
+            ("with_prepared_turn(", "without_prepared_turn("),
+            ("with_fs_scope(", "elsewhere_with_scope("),
+            ("current_pending_media()", "other_pending_media()"),
+        ] {
+            let changed = dispatch.replacen(from, to, 1);
+            assert_ne!(changed, dispatch);
+            assert!(!harness_spawn_preserves_run_context(&changed, &run_loop));
+        }
+        let formatted = dispatch.replace("with_prepared_turn(", "with_prepared_turn \n (");
+        assert!(harness_spawn_preserves_run_context(&formatted, &run_loop));
     }
 
     /// Every terminate token this enum can produce has words on the terminal

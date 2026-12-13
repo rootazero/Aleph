@@ -15,6 +15,7 @@
 | `src/builtin_tools/file_search/` | FL §3.4 | E.0 E.3 | `qa/file_search/run.sh {floor,page,reach,steer}` · `cargo bench --bench file_search_scan` |
 | `src/gateway/` | [GATEWAY.md](GATEWAY.md) · [`src/gateway/CLAUDE.md`](../../src/gateway/CLAUDE.md) · FL §4.8 §5.6 [§5.14](FEATURE_LOCATOR.md#telegram-channel) §5.18 §5.26 §6.9 | E.4 | `qa/channels/run.sh {reach,errors,approval}` · `qa/resume_boundary/run.sh {claims,denied,rewind,knobs,holes,parked,unanswered,ratchet,parallel,undecodable,attribute,tombstone}` |
 | `src/gateway/btw/` | FL §4.14 的机制图 · [SECURITY.md](SECURITY.md) 只读地板 | E.4 | `qa/btw_tui/run.sh {frames,promote}` |
+| `src/capability/mode.rs` · `src/gateway/execution_engine/turn_mode.rs` · `src/teams/run_mode.rs` | [会话模式 / Session modes](MODE_SYSTEM.md) · FL §5.16 | E.0 | `cargo test --locked -p alephcore --lib turn_mode` · [回放与任务验证 / Replay and task checks](../superpowers/runs/2026-12-12-mode-profiles.md) |
 | `src/gateway/session_store/` `session_manager/` | FL §6.9 | E.0 | `qa/session_order/run.sh` |
 | `src/gateway/pty/` `crates/aleph-terminal-provider/` `interfaces/panel/modules/Terminal.tsx` | FL §6.11 · 判据清单 §0（分派表的静默 no-op · 有损可观测量） | E.0 | [终端验证 / Terminal verification](TERMINAL_RUNTIME.md#终端验证--terminal-verification)：验证 Core 接线、真实 Gateway 与 companion 进程回收 |
 | `src/gateway/mcp_face/` | [GATEWAY.md](GATEWAY.md) MCP 面 · FL §5.27 | E.4 E.9 | `qa/mcp_face/run.sh {handshake,tools,auth,list_changed,deny,cold_wasm}` · [回环夹具 / Loopback fixtures](../../qa/mcp_face/README.md) |
