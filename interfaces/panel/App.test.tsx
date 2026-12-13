@@ -13354,6 +13354,8 @@ test("Chat keeps legacy tool and terminal plans in the activity workspace and co
   await app.press("Activity");
   await app.waitFor("label:Pending #1 Check the diff");
   await app.press("label:Close workspace");
+  await app.waitFor("0/1");
+  await app.press("label:Show 1 more task");
   await app.waitFor("label:Pending #1 Check the diff");
   await app.type("label:Message", "Verify the release");
   await app.press("Send");
