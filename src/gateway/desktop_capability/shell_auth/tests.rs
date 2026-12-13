@@ -8,6 +8,7 @@ use std::{
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
     time::Duration,
 };
+use tokio::sync::oneshot;
 
 struct Driver;
 
@@ -48,6 +49,12 @@ impl ComputerUseRuntime for Driver {
 struct Host {
     sessions: Mutex<Vec<OperatorSession>>,
     cancel_at_commit: Mutex<Option<CancellationToken>>,
+    cancel_in_response: Mutex<Option<CancellationToken>>,
+    response_gate: Mutex<Option<oneshot::Receiver<()>>>,
+    response_started: Arc<AtomicBool>,
+    observation_gate: Mutex<Option<oneshot::Receiver<()>>>,
+    observation_started: AtomicBool,
+    wrong_proof: AtomicBool,
     prompt_cancel: Mutex<Option<CancellationToken>>,
     requested: AtomicUsize,
     delivered: Arc<AtomicUsize>,
@@ -62,12 +69,22 @@ impl ShellAuthCapability for Host {
     ) -> aleph_desktop::shell_auth::Observation {
         use aleph_desktop::shell_auth::{NativeProof, Observation};
         if self.requested.load(Ordering::SeqCst) > 0 {
+            let gate = self.observation_gate.lock().unwrap().take();
+            self.observation_started.store(true, Ordering::SeqCst);
+            if let Some(gate) = gate {
+                gate.await.unwrap();
+            }
             wait_for(|| self.settled.load(Ordering::SeqCst)).await;
         }
         if self.delivered.load(Ordering::SeqCst) > 0 {
+            let purpose = if self.wrong_proof.load(Ordering::SeqCst) {
+                "private-mismatched-purpose"
+            } else {
+                "fixture"
+            };
             Observation::Present(NativeProof::Unlocked {
                 binding: target.binding.clone(),
-                purpose: TargetLabel::new("fixture").unwrap(),
+                purpose: TargetLabel::new(purpose).unwrap(),
             })
         } else {
             Observation::Absent
@@ -100,9 +117,19 @@ impl ShellAuthCapability for Host {
             drop(isolation);
             settled.store(true, Ordering::SeqCst);
         });
+        let response_gate = self.response_gate.lock().unwrap().take();
+        let response_started = Arc::clone(&self.response_started);
+        let cancel_in_response = self.cancel_in_response.lock().unwrap().take();
         Box::pin(async move {
+            response_started.store(true, Ordering::SeqCst);
+            if let Some(gate) = response_gate {
+                gate.await.map_err(|_| NativeStatus::Unavailable)?;
+            }
             while !release.is_waiting() {
                 tokio::task::yield_now().await;
+            }
+            if let Some(cancel) = cancel_in_response {
+                cancel.cancel();
             }
             Ok(release)
         })
@@ -286,6 +313,7 @@ async fn native_handoff_routes_recovery_to_requester_and_consent_to_os_operator(
     let proof = ready.observe().await.unwrap();
     assert_eq!(provider.native.cards("u-requester")[0].status, "verifying");
     assert_eq!(proof.publish(), NativeStatus::Verified);
+    assert_eq!(proof.publish(), NativeStatus::Unknown);
     wait_for(|| host.settled.load(Ordering::SeqCst)).await;
     assert_eq!(host.requested.load(Ordering::SeqCst), 1);
     assert_eq!(host.delivered.load(Ordering::SeqCst), 1);
@@ -307,9 +335,9 @@ async fn native_handoff_never_confirms_a_previous_operator_session() {
     .await
     .unwrap();
     assert!(ready.try_release());
+    let proof = ready.observe().await.unwrap();
     *host.sessions.lock().unwrap() =
         vec![OperatorSession::new(request().binding, "second").unwrap()];
-    let proof = ready.observe().await.unwrap();
     assert_eq!(proof.publish(), NativeStatus::Unknown);
     drop(proof);
     assert_eq!(
@@ -410,5 +438,224 @@ async fn native_handoff_rejects_cancel_user_switch_and_provider_withdrawal() {
         if let Some(shutdown) = shutdown {
             shutdown.await.unwrap().unwrap();
         }
+    }
+}
+
+#[tokio::test]
+async fn native_handoff_discards_response_from_switched_operator() {
+    let host = Arc::new(Host::default());
+    let binding = request().binding;
+    *host.sessions.lock().unwrap() = vec![OperatorSession::new(binding.clone(), "first").unwrap()];
+    let provider = provider(Arc::clone(&host));
+    let (respond, gate) = oneshot::channel();
+    *host.response_gate.lock().unwrap() = Some(gate);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let pending = super::prepare_for(&provider, request(), deadline, CancellationToken::new())
+        .await
+        .unwrap();
+    let waiting = tokio::spawn(pending.begin().unwrap().wait());
+    wait_for(|| host.response_started.load(Ordering::SeqCst)).await;
+    let id = provider.native.cards("u-requester")[0].id;
+    assert!(!provider
+        .native
+        .control("u-requester", id, NativeControl::Retry));
+    assert!(matches!(
+        super::prepare_for(&provider, request(), deadline, CancellationToken::new()).await,
+        Err(NativeStatus::Unavailable)
+    ));
+    *host.sessions.lock().unwrap() = vec![OperatorSession::new(binding, "second").unwrap()];
+    respond.send(()).unwrap();
+    assert!(matches!(
+        waiting.await.unwrap(),
+        Err(NativeStatus::Unavailable)
+    ));
+    assert_eq!(
+        provider.native.cards("u-requester")[0].status,
+        "unavailable"
+    );
+    assert!(host
+        .prompt_cancel
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .is_cancelled());
+    wait_for(|| host.settled.load(Ordering::SeqCst)).await;
+    assert_eq!(host.delivered.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn native_handoff_discards_response_that_cancels_requester_in_same_poll() {
+    let host = Arc::new(Host::default());
+    *host.sessions.lock().unwrap() =
+        vec![OperatorSession::new(request().binding, "first").unwrap()];
+    let provider = provider(Arc::clone(&host));
+    let cancel = CancellationToken::new();
+    *host.cancel_in_response.lock().unwrap() = Some(cancel.clone());
+    let result = prepare_for(
+        &provider,
+        request(),
+        Instant::now() + Duration::from_secs(5),
+        cancel,
+    )
+    .await;
+    assert!(matches!(result, Err(NativeStatus::Denied)));
+    assert_eq!(provider.native.cards("u-requester")[0].status, "denied");
+    wait_for(|| host.settled.load(Ordering::SeqCst)).await;
+    assert_eq!(host.delivered.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn native_handoff_stops_private_observation_on_requester_or_generation_loss() {
+    for retire in [false, true] {
+        let host = Arc::new(Host::default());
+        *host.sessions.lock().unwrap() =
+            vec![OperatorSession::new(request().binding, "first").unwrap()];
+        let provider = provider(Arc::clone(&host));
+        let cancel = CancellationToken::new();
+        let mut ready = prepare_for(
+            &provider,
+            request(),
+            Instant::now() + Duration::from_secs(5),
+            cancel.clone(),
+        )
+        .await
+        .unwrap();
+        assert!(ready.try_release());
+        let (respond, gate) = oneshot::channel();
+        *host.observation_gate.lock().unwrap() = Some(gate);
+        let observation = tokio::spawn(ready.observe());
+        wait_for(|| host.observation_started.load(Ordering::SeqCst)).await;
+        let shutdown = if retire {
+            let provider = Arc::clone(&provider);
+            Some(tokio::spawn(async move { provider.shutdown().await }))
+        } else {
+            cancel.cancel();
+            None
+        };
+        assert!(tokio::time::timeout(Duration::from_secs(1), observation)
+            .await
+            .expect("invalidation must end the pending private observation")
+            .unwrap()
+            .is_none());
+        assert!(respond.send(()).is_err());
+        assert_eq!(provider.native.cards("u-requester")[0].status, "unknown");
+        wait_for(|| host.settled.load(Ordering::SeqCst)).await;
+        assert_eq!(host.delivered.load(Ordering::SeqCst), 1);
+        if let Some(shutdown) = shutdown {
+            shutdown.await.unwrap().unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn native_handoff_skips_private_observation_after_operator_changes() {
+    let host = Arc::new(Host::default());
+    let binding = request().binding;
+    *host.sessions.lock().unwrap() = vec![OperatorSession::new(binding.clone(), "first").unwrap()];
+    let provider = provider(Arc::clone(&host));
+    let mut ready = prepare_for(
+        &provider,
+        request(),
+        Instant::now() + Duration::from_secs(5),
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    assert!(ready.try_release());
+    *host.sessions.lock().unwrap() = vec![OperatorSession::new(binding, "second").unwrap()];
+    assert!(ready.observe().await.is_none());
+    assert!(!host.observation_started.load(Ordering::SeqCst));
+    assert_eq!(provider.native.cards("u-requester")[0].status, "unknown");
+}
+
+#[tokio::test]
+async fn native_handoff_keeps_unverified_private_results_out_of_recovery() {
+    let host = Arc::new(Host::default());
+    *host.sessions.lock().unwrap() =
+        vec![OperatorSession::new(request().binding, "first").unwrap()];
+    host.wrong_proof.store(true, Ordering::SeqCst);
+    let provider = provider(Arc::clone(&host));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut ready = prepare_for(&provider, request(), deadline, CancellationToken::new())
+        .await
+        .unwrap();
+    assert!(ready.try_release());
+    assert!(ready.observe().await.is_none());
+    let cards = provider.native.cards("u-requester");
+    assert_eq!(cards[0].status, "unknown");
+    assert!(!serde_json::to_string(&cards[0])
+        .unwrap()
+        .contains("private-mismatched-purpose"));
+    assert!(provider.native.cards("os-operator").is_empty());
+    assert!(!provider
+        .native
+        .control("u-requester", cards[0].id, NativeControl::Retry));
+    assert!(matches!(
+        super::prepare_for(&provider, request(), deadline, CancellationToken::new()).await,
+        Err(NativeStatus::Unavailable)
+    ));
+    assert_eq!(host.requested.load(Ordering::SeqCst), 1);
+    assert_eq!(host.delivered.load(Ordering::SeqCst), 1);
+    assert!(host
+        .prompt_cancel
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .is_cancelled());
+}
+
+#[tokio::test]
+async fn native_handoff_discards_disconnected_or_timed_out_response() {
+    for disconnect in [true, false] {
+        let host = Arc::new(Host::default());
+        *host.sessions.lock().unwrap() =
+            vec![OperatorSession::new(request().binding, "first").unwrap()];
+        let provider = provider(Arc::clone(&host));
+        let (respond, gate) = oneshot::channel();
+        *host.response_gate.lock().unwrap() = Some(gate);
+        let budget = if disconnect {
+            Duration::from_secs(5)
+        } else {
+            Duration::from_millis(250)
+        };
+        let waiting = super::prepare_for(
+            &provider,
+            request(),
+            Instant::now() + budget,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap()
+        .begin()
+        .unwrap();
+        let waiting = tokio::spawn(waiting.wait());
+        wait_for(|| host.response_started.load(Ordering::SeqCst)).await;
+        if disconnect {
+            drop(respond);
+            assert!(matches!(
+                waiting.await.unwrap(),
+                Err(NativeStatus::Unavailable)
+            ));
+            assert_eq!(
+                provider.native.cards("u-requester")[0].status,
+                "unavailable"
+            );
+        } else {
+            assert!(matches!(waiting.await.unwrap(), Err(NativeStatus::Denied)));
+            assert!(respond.send(()).is_err());
+            assert!(provider.native.cards("u-requester").is_empty());
+        }
+        assert!(host
+            .prompt_cancel
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .is_cancelled());
+        wait_for(|| host.settled.load(Ordering::SeqCst)).await;
+        assert_eq!(host.requested.load(Ordering::SeqCst), 1);
+        assert_eq!(host.delivered.load(Ordering::SeqCst), 0);
     }
 }
