@@ -1,14 +1,16 @@
-use std::fs;
+use std::fs::{self, File};
 use std::os::fd::AsFd;
 use std::os::unix::{
     fs::{FileTypeExt, MetadataExt},
     net::UnixStream,
 };
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde::Serialize;
 use zbus::blocking::{Connection, Proxy};
+use zbus::fdo::ConnectionCredentials;
 use zbus::names::OwnedUniqueName;
 use zbus::proxy::CacheProperties;
 use zbus::zvariant::{Fd, OwnedObjectPath, Type};
@@ -16,8 +18,11 @@ use zbus::zvariant::{Fd, OwnedObjectPath, Type};
 use super::{system_bus_with_timeout, verify_verity};
 use crate::shell_auth::enrollment::EnrollmentChallenge;
 use crate::shell_auth::identity::{
-    IdentityError, Observation, PeerRole, VerifiedRelease, fingerprint, unix,
+    fingerprint, unix, IdentityError, Observation, PeerRole, VerifiedRelease,
 };
+
+mod process;
+use process::Process;
 
 const SERVICE: &str = "ai.aleph.ShellIdentity1";
 const OBJECT: &str = "/ai/aleph/ShellIdentity1";
@@ -29,15 +34,37 @@ const VERSION: u16 = 1;
 const MISSING: IdentityError = IdentityError::PlatformUnavailable;
 const INVALID_KEY: IdentityError = IdentityError::KeyUnavailable;
 
-#[derive(PartialEq, Eq)]
 struct BrokerIdentity {
     owner: OwnedUniqueName,
     invocation: [u8; 16],
+    process: Process,
+    installed: Arc<File>,
+    image: (u64, u64),
 }
+
+impl BrokerIdentity {
+    fn check_current(&self, current: &Self) -> Result<(), IdentityError> {
+        if self != current || self.process.check_live().is_err() {
+            return Err(IdentityError::Retired);
+        }
+        Ok(())
+    }
+}
+
+impl PartialEq for BrokerIdentity {
+    fn eq(&self, other: &Self) -> bool {
+        self.owner == other.owner
+            && self.invocation == other.invocation
+            && self.process.pid() == other.process.pid()
+            && self.image == other.image
+    }
+}
+
+impl Eq for BrokerIdentity {}
 
 #[derive(PartialEq, Eq)]
 pub(in crate::shell_auth::identity) struct Scope {
-    broker: BrokerIdentity,
+    broker: Arc<BrokerIdentity>,
     login: OwnedObjectPath,
     local: PeerRole,
     remote: PeerRole,
@@ -55,22 +82,22 @@ struct Context<'a> {
 
 struct Broker {
     bus: Connection,
-    identity: BrokerIdentity,
+    identity: Arc<BrokerIdentity>,
 }
 
 impl Broker {
     fn open(release: &VerifiedRelease, timeout: Duration) -> Result<Self, IdentityError> {
         let file = unix::protected_image(Path::new(EXECUTABLE)).map_err(|_| MISSING)?;
+        verify_verity(&file).map_err(|_| MISSING)?;
         let root = release
             .check_member(PeerRole::Helper, Path::new(EXECUTABLE), &file)
             .map_err(|_| MISSING)?;
         if root != Path::new("/opt") || !has_tpm_resource_manager() {
             return Err(MISSING);
         }
-        verify_verity(&file).map_err(|_| MISSING)?;
         unix::protected_image(Path::new(FRAGMENT)).map_err(|_| MISSING)?;
         let bus = system_bus_with_timeout(timeout)?;
-        let identity = broker_identity(&bus)?;
+        let identity = Arc::new(broker_identity(&bus, Arc::new(file))?);
         Ok(Self { bus, identity })
     }
 
@@ -79,10 +106,9 @@ impl Broker {
     }
 
     fn revalidate(&self) -> Result<(), IdentityError> {
-        if broker_identity(&self.bus)? != self.identity {
-            return Err(MISSING);
-        }
-        Ok(())
+        let current = broker_identity(&self.bus, self.identity.installed.clone())
+            .map_err(|_| IdentityError::Retired)?;
+        self.identity.check_current(&current)
     }
 }
 
@@ -99,21 +125,27 @@ fn has_tpm_resource_manager() -> bool {
             .is_ok_and(|version| version.trim() == "2")
 }
 
-/// Require a real root-owned name on the fixed kernel-authenticated system bus.
-pub(super) fn root_bus_owner(
-    bus: &Connection,
-    service: &str,
-) -> Result<(OwnedUniqueName, u32), IdentityError> {
-    let dbus = Proxy::new(
+fn bus_daemon(bus: &Connection) -> Result<Proxy<'_>, IdentityError> {
+    Proxy::new(
         bus,
         "org.freedesktop.DBus",
         "/org/freedesktop/DBus",
         "org.freedesktop.DBus",
     )
-    .map_err(|_| MISSING)?;
-    let name: OwnedUniqueName = dbus
-        .call("GetNameOwner", &(service,))
-        .map_err(|_| MISSING)?;
+    .map_err(|_| MISSING)
+}
+
+fn name_owner(dbus: &Proxy<'_>, service: &str) -> Result<OwnedUniqueName, IdentityError> {
+    dbus.call("GetNameOwner", &(service,)).map_err(|_| MISSING)
+}
+
+/// Require a real root-owned name on the fixed kernel-authenticated system bus.
+pub(super) fn root_bus_owner(
+    bus: &Connection,
+    service: &str,
+) -> Result<(OwnedUniqueName, u32), IdentityError> {
+    let dbus = bus_daemon(bus)?;
+    let name = name_owner(&dbus, service)?;
     let uid: u32 = dbus
         .call("GetConnectionUnixUser", &(name.as_str(),))
         .map_err(|_| MISSING)?;
@@ -126,8 +158,16 @@ pub(super) fn root_bus_owner(
     Ok((name, pid))
 }
 
-fn broker_identity(bus: &Connection) -> Result<BrokerIdentity, IdentityError> {
-    let (owner, pid) = root_bus_owner(bus, SERVICE)?;
+fn broker_identity(
+    bus: &Connection,
+    installed: Arc<File>,
+) -> Result<BrokerIdentity, IdentityError> {
+    let dbus = bus_daemon(bus)?;
+    let owner = name_owner(&dbus, SERVICE)?;
+    let credentials: ConnectionCredentials = dbus
+        .call("GetConnectionCredentials", &(owner.as_str(),))
+        .map_err(|_| MISSING)?;
+    let process = Process::from_credentials(&credentials)?;
     let (systemd, systemd_pid) = root_bus_owner(bus, "org.freedesktop.systemd1")?;
     if systemd_pid != 1 {
         return Err(MISSING);
@@ -162,12 +202,31 @@ fn broker_identity(bus: &Connection) -> Result<BrokerIdentity, IdentityError> {
     let commands: Vec<Exec> = service.get_property("ExecStart").map_err(dead)?;
     let invocation: Vec<u8> = unit.get_property("InvocationID").map_err(dead)?;
     let invocation = nonzero_array(invocation).ok_or(MISSING)?;
-    if any_untrusted_unit_field(&active, &fragment, &dropins, main_pid, pid, &commands)
-        || root_bus_owner(bus, SERVICE)? != (owner.clone(), pid)
+    if any_untrusted_unit_field(
+        &active,
+        &fragment,
+        &dropins,
+        main_pid,
+        process.pid(),
+        &commands,
+    ) || name_owner(&dbus, SERVICE)? != owner
     {
         return Err(MISSING);
     }
-    Ok(BrokerIdentity { owner, invocation })
+    let path = Path::new(EXECUTABLE);
+    let image = unix::image_id(&installed).map_err(|_| MISSING)?;
+    let current = unix::protected_image(path).map_err(|_| MISSING)?;
+    if unix::image_id(&current).map_err(|_| MISSING)? != image {
+        return Err(MISSING);
+    }
+    process.check_image(path, &installed)?;
+    Ok(BrokerIdentity {
+        owner,
+        invocation,
+        process,
+        installed,
+        image,
+    })
 }
 
 type Exec = (String, Vec<String>, bool, u64, u64, u64, u64, u32, i32, i32);
@@ -219,10 +278,8 @@ impl Scope {
         release: &VerifiedRelease,
         timeout: Duration,
     ) -> Result<Broker, IdentityError> {
-        let broker = Broker::open(release, timeout)?;
-        if broker.identity != self.broker {
-            return Err(IdentityError::Retired);
-        }
+        let broker = Broker::open(release, timeout).map_err(|_| IdentityError::Retired)?;
+        self.broker.check_current(&broker.identity)?;
         Ok(broker)
     }
 }
@@ -236,10 +293,7 @@ pub(super) fn observe_desktop(
 ) -> Result<(Scope, [u8; 32], [u8; 32]), IdentityError> {
     let broker = Broker::open(release, Duration::from_secs(2))?;
     let scope = Scope {
-        broker: BrokerIdentity {
-            owner: broker.identity.owner.clone(),
-            invocation: broker.identity.invocation,
-        },
+        broker: broker.identity.clone(),
         login,
         local,
         remote,
@@ -357,7 +411,11 @@ impl Key {
             )
             .map_err(|_| INVALID_KEY)?;
         broker.revalidate()?;
-        if deleted { Ok(()) } else { Err(INVALID_KEY) }
+        if deleted {
+            Ok(())
+        } else {
+            Err(INVALID_KEY)
+        }
     }
 }
 
