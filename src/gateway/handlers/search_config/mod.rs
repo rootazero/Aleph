@@ -176,6 +176,143 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn late_probe_cannot_verify_recreated_backend() {
+        use serde_json::json;
+
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Arc::new(SharedTokenManager::new(
+            Arc::new(SecurityStore::in_memory().unwrap()),
+            dir.path().join("search.vault"),
+        ));
+        vault.generate_token().unwrap();
+        let config = Arc::new(RwLock::new(Config::default()));
+        let events = Arc::new(GatewayEventBus::new());
+        let save = async || {
+            let patch = json!({"patch": {"backends": [
+                {"name": "office", "provider_type": "duckduckgo"}
+            ]}});
+            let response = handle_update(
+                JsonRpcRequest::with_id("search_config.update", Some(patch), json!(1)),
+                config.clone(),
+                events.clone(),
+                vault.clone(),
+            )
+            .await;
+            assert!(response.is_success(), "{response:?}");
+        };
+        save().await;
+        let response = test::test_connection(
+            JsonRpcRequest::with_id(
+                "search_config.test",
+                Some(json!({"name": "office", "mode": "saved"})),
+                json!(2),
+            ),
+            config.clone(),
+            vault.clone(),
+            async |_, _, _| {
+                // Complete both writes before the original probe returns.
+                let deleted = handle_delete_backend(
+                    JsonRpcRequest::with_id(
+                        "search_config.deleteBackend",
+                        Some(json!({"name": "office"})),
+                        json!(3),
+                    ),
+                    config.clone(),
+                    events.clone(),
+                    vault.clone(),
+                )
+                .await;
+                assert!(deleted.is_success(), "{deleted:?}");
+                {
+                    let cfg = config.read().await;
+                    assert!(!cfg.search.as_ref().unwrap().backends.contains_key("office"));
+                }
+                save().await;
+                SearchTestResult {
+                    success: true,
+                    message: String::new(),
+                    verified: false,
+                }
+            },
+        )
+        .await
+        .result
+        .expect("saved probe result");
+        assert_eq!(response["success"], true);
+        let cfg = config.read().await;
+        let recreated = &cfg.search.as_ref().unwrap().backends["office"];
+        assert!(!recreated.verified);
+        assert_eq!(response["verified"], false);
+    }
+
+    #[tokio::test]
+    async fn saved_probe_survives_replay_but_not_a_reverted_connection_change() {
+        use serde_json::json;
+
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Arc::new(SharedTokenManager::new(
+            Arc::new(SecurityStore::in_memory().unwrap()),
+            dir.path().join("search.vault"),
+        ));
+        vault.generate_token().unwrap();
+        let config = Arc::new(RwLock::new(Config::default()));
+        let events = Arc::new(GatewayEventBus::new());
+        let save = async |private: bool| {
+            let patch = json!({"patch": {"backends": [{
+                "name": "office", "provider_type": "duckduckgo", "allow_private_upstream": private
+            }]}});
+            let response = handle_update(
+                JsonRpcRequest::with_id("search_config.update", Some(patch), json!(1)),
+                config.clone(),
+                events.clone(),
+                vault.clone(),
+            )
+            .await;
+            assert!(response.is_success(), "{response:?}");
+        };
+        save(false).await;
+        let key = vault_key("office");
+        vault.store_secret(&key, "original").unwrap();
+        for (changed, rotate) in [(true, false), (true, true), (false, false)] {
+            let response = test::test_connection(
+                JsonRpcRequest::with_id(
+                    "search_config.test",
+                    Some(json!({"name": "office", "mode": "saved"})),
+                    json!(2),
+                ),
+                config.clone(),
+                vault.clone(),
+                async |_, _, _| {
+                    if rotate {
+                        vault.store_secret(&key, "temporary").unwrap();
+                        vault.store_secret(&key, "original").unwrap();
+                    } else if changed {
+                        save(true).await;
+                    }
+                    save(false).await;
+                    SearchTestResult {
+                        success: true,
+                        message: String::new(),
+                        verified: false,
+                    }
+                },
+            )
+            .await
+            .result
+            .expect("saved probe result");
+            assert_eq!(response["success"], true);
+            assert_eq!(response["verified"], !changed);
+            let cfg = config.read().await;
+            assert_eq!(
+                cfg.search.as_ref().unwrap().backends["office"].verified,
+                !changed
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn search_delta_rejects_invalid_companion_before_rotating_credentials() {
         let _home = crate::utils::paths::IsolatedAlephHome::new();
         let dir = tempfile::tempdir().unwrap();

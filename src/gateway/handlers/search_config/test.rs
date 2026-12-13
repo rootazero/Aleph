@@ -112,16 +112,25 @@ pub(super) async fn test_connection(
         Ok(p) => p,
         Err(e) => return e,
     };
-    let (saved, timeout_seconds, allow_private_network) = {
-        let cfg = config.read().await;
+    let (saved, timeout_seconds, allow_private_network, witness, credential) = {
+        let mut cfg = config.write().await;
+        let (saved, credential) = saved_backend(&cfg, &params.name, &vault).unzip();
+        let witness = (saved.is_some() && params.mode != ConnectionTestMode::Draft).then(|| {
+            cfg.search_probe_witnesses
+                .entry(params.name.clone())
+                .or_default()
+                .clone()
+        });
         let timeout = cfg
             .search
             .as_ref()
             .map_or(10, |search| search.timeout_seconds);
         (
-            saved_backend(&cfg, &params.name, &vault),
+            saved,
             timeout,
             cfg.ssrf.allow_private_network,
+            witness,
+            credential,
         )
     };
     if params.mode == ConnectionTestMode::Saved
@@ -181,13 +190,18 @@ pub(super) async fn test_connection(
             .is_some_and(|row| same_connection(row, &backend))
     {
         let mut cfg = config.write().await;
-        let still_current = cfg.ssrf.allow_private_network == allow_private_network
+        let still_current = witness
+            .as_ref()
+            .zip(cfg.search_probe_witnesses.get(&params.name))
+            .is_some_and(|(before, current)| Arc::ptr_eq(before, current))
+            && cfg.ssrf.allow_private_network == allow_private_network
             && cfg
                 .search
                 .as_ref()
                 .is_some_and(|search| search.timeout_seconds == timeout_seconds)
-            && saved_backend(&cfg, &params.name, &vault)
-                .is_some_and(|row| same_connection(&row, &backend));
+            && saved_backend(&cfg, &params.name, &vault).is_some_and(|(row, current)| {
+                Some(current) == credential && same_connection(&row, &backend)
+            });
         if still_current {
             let row = cfg
                 .search
@@ -221,10 +235,19 @@ fn saved_backend(
     cfg: &Config,
     name: &str,
     vault: &SharedTokenManager,
-) -> Option<SearchBackendConfig> {
+) -> Option<(
+    SearchBackendConfig,
+    Option<crate::gateway::security::shared_token::SecretVersion>,
+)> {
     let mut row = cfg.search.as_ref()?.backends.get(name)?.clone();
-    row.api_key = resolve_api_key(name, vault).or(row.api_key);
-    Some(row)
+    let credential = vault
+        .secret_snapshot(&super::dto::vault_key(name))
+        .ok()?
+        .map(|(value, version)| {
+            row.api_key = Some(value.expose().to_string());
+            version
+        });
+    Some((row, credential))
 }
 
 /// Build the backend through the factory and ask it one real question.

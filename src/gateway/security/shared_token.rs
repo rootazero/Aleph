@@ -73,6 +73,10 @@ pub struct SharedTokenManager {
         std::sync::OnceLock<std::sync::Weak<crate::memory::embedding_manager::EmbeddingManager>>,
 }
 
+/// Opaque identity of one committed entry, independent of its plaintext.
+#[derive(PartialEq, Eq)]
+pub(crate) struct SecretVersion([u8; 12], [u8; 32]);
+
 pub(crate) struct SecretBatchReceipt(Vec<SecretBatchChange>);
 
 struct SecretBatchChange {
@@ -500,18 +504,39 @@ impl SharedTokenManager {
         read(&|name| self.decrypt_secret(&vault, name))
     }
 
+    pub(crate) fn secret_snapshot(
+        &self,
+        name: &str,
+    ) -> Result<Option<(DecryptedSecret, SecretVersion)>, SharedTokenError> {
+        let vault = self.vault.read().unwrap_or_else(|e| e.into_inner());
+        self.decrypt_versioned(&vault, name)
+    }
+
     fn decrypt_secret(
         &self,
         vault: &SecretVault,
         name: &str,
     ) -> Result<Option<DecryptedSecret>, SharedTokenError> {
+        Ok(self
+            .decrypt_versioned(vault, name)?
+            .map(|(secret, _)| secret))
+    }
+
+    fn decrypt_versioned(
+        &self,
+        vault: &SecretVault,
+        name: &str,
+    ) -> Result<Option<(DecryptedSecret, SecretVersion)>, SharedTokenError> {
         let crypto = self.crypto()?;
         match vault.get(name) {
             Ok(entry) => {
                 let decrypted = crypto
                     .decrypt(&entry.ciphertext, &entry.nonce, &entry.salt)
                     .map_err(|e| SharedTokenError::Storage(format!("Decryption failed: {e}")))?;
-                Ok(Some(DecryptedSecret::new(decrypted)))
+                Ok(Some((
+                    DecryptedSecret::new(decrypted),
+                    SecretVersion(entry.nonce, entry.salt),
+                )))
             }
             Err(SecretError::NotFound(_)) => Ok(None),
             Err(e) => Err(SharedTokenError::Storage(e.to_string())),
