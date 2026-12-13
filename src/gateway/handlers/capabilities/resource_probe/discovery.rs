@@ -493,3 +493,44 @@ async fn discovery_matrix() {
         .unwrap();
     host.close_and_await().await;
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn first_channel_read_cannot_ack_incomplete_batch() {
+    use crate::gateway::channel_registry::capability::CHANNEL_INSTANCE_NAMESPACE;
+    let host = ProjectionHost::mount(Default::default(), Arc::new(OwnershipTree::new()));
+    let channels = Arc::new(ChannelRegistry::new());
+    host.mount_channels(channels.clone()).await.unwrap();
+    let mut config = crate::Config::default();
+    config.channels.clear();
+    config.channels.insert(
+        "telegram.probe".into(),
+        json!({"type":"telegram", "enabled":false}),
+    );
+    channels.record_channel_instance_declarations(&config);
+    let scope = Scope {
+        namespace: Some(CHANNEL_INSTANCE_NAMESPACE.into()),
+        ..Default::default()
+    };
+    let mut read = std::pin::pin!(describe_mounted(Some(json!(13)), scope, &host));
+    if let std::task::Poll::Ready(early) = futures::poll!(&mut read) {
+        panic!(
+            "synchronous read before worker returned {:?} rows",
+            early
+                .result
+                .as_ref()
+                .and_then(|result| result["capabilities"].as_array())
+                .map(Vec::len)
+        );
+    }
+    let response = tokio::time::timeout(std::time::Duration::from_secs(2), read)
+        .await
+        .unwrap();
+    let value = response.result.unwrap();
+    let rows = value["capabilities"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0]["descriptor"]["provider_status"]["channel_id"],
+        "telegram.probe"
+    );
+    host.clone().close_and_await().await;
+}

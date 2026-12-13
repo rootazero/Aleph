@@ -207,15 +207,25 @@
 
 --- a/src/capability/projection_host.rs
 +++ b/src/capability/projection_host.rs
-@@ -1090,6 +1090,7 @@
+@@ -1180,6 +1180,7 @@
+         if self.inner.closed.load(Ordering::SeqCst) {
              return Vec::new();
          }
++        let snapshot_time = crate::trace::start();
+         let snapshots = if Self::includes_instances(scope, audience) {
+             let registry = self
+                 .inner
+@@ -1196,7 +1197,9 @@
+             Vec::new()
+         };
+         // Authorize after the last await. Revocation need not change the source revision.
++        snapshot_time.stop(7);
          let mut rows = self.inner.facade.describe_owned_resources(scope, audience);
 +        let channel = crate::trace::start();
-         if rows
-             .iter()
-             .any(|row| matches!(row.source, ResourceSource::Channel(_)))
-@@ -1122,6 +1123,7 @@
+         if Self::includes_instances(scope, audience) {
+             let mut live: HashMap<_, _> = snapshots
+                 .into_iter()
+@@ -1215,6 +1218,7 @@
                  rows.clear();
              }
          }
@@ -247,30 +257,29 @@
          if let Some((descriptor, status)) = facade.describe_sandbox(&scope) {
              let mut descriptor = wire_descriptor(descriptor);
              descriptor["provider_status"] = json!(status);
-@@ -92,6 +95,7 @@
-             .await
-             .into_iter()
-             .map(|row| {
-+                let wire = crate::trace::start();
-                 let mut descriptor = wire_descriptor(row.descriptor);
-                 if let crate::capability::owned_resource::ResourceSource::Status(status) =
-                     row.source
-@@ -104,13 +108,19 @@
-                         "state": instance.state.as_str(),
-                     });
-                 }
--                CapabilityDescription {
-+                wire.stop(8);
-+                let schema = crate::trace::start();
-+                let description = CapabilityDescription {
-                     descriptor,
-                     schema: (*row.contract.schema).clone(),
--                }
-+                };
-+                schema.stop(9);
-+                description
-             }),
-     );
+@@ -98,6 +101,7 @@
+         return JsonRpcResponse::error(id, SERVICE_UNAVAILABLE, "Channel publication unavailable");
+     };
+     descriptions.extend(resources.into_iter().map(|row| {
++        let wire = crate::trace::start();
+         let mut descriptor = wire_descriptor(row.descriptor);
+         if let crate::capability::owned_resource::ResourceSource::Status(status) = row.source {
+             descriptor["provider_status"] = (*status).clone();
+@@ -108,12 +112,18 @@
+                 "state": instance.state.as_str(),
+             });
+         }
+-        CapabilityDescription {
++        wire.stop(8);
++        let schema = crate::trace::start();
++        let description = CapabilityDescription {
+             descriptor,
+             schema: (*row.contract.schema).clone(),
+-        }
++        };
++        schema.stop(9);
++        description
+     }));
 +    let json_span = crate::trace::start();
      let mut response = encode_descriptions(id, cursor, descriptions);
 +    json_span.stop(10);

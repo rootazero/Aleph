@@ -2229,3 +2229,141 @@ async fn failed_stop_preserves_real_residual_until_owner_drop() {
         "no request was ever closed"
     );
 }
+
+#[cfg(test)]
+mod consistent_reads {
+    use super::*;
+    use crate::capability::facade::Scope;
+    use crate::capability::owned_resource::ResourceAudience::{Member, Operator};
+    use crate::capability::projection_host::ProjectionHost;
+    use crate::gateway::channel_registry::{publication_deadline, ChannelPublishError};
+
+    fn declaration(name: &str) -> crate::Config {
+        let mut config = crate::Config::default();
+        config.channels.clear();
+        config.channels.insert(
+            name.into(),
+            serde_json::json!({"type":"telegram", "enabled":false}),
+        );
+        config
+    }
+
+    #[tokio::test]
+    async fn revoke_during_join_filters_instance() {
+        let registry = Arc::new(ChannelRegistry::new());
+        registry.record_channel_instance_declarations(&declaration("telegram.first"));
+        let tree = Arc::new(OwnershipTree::new());
+        let host = ProjectionHost::mount(Default::default(), tree.clone());
+        host.mount_channels(registry.clone()).await.unwrap();
+        let scope = Scope {
+            namespace: Some(super::super::capability::CHANNEL_INSTANCE_NAMESPACE.into()),
+            ..Default::default()
+        };
+        let rows = host
+            .describe_owned_consistent(&scope, Operator, publication_deadline())
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        let held = registry.channels.write().await;
+        let mut read = std::pin::pin!(host.describe_owned_consistent(
+            &scope,
+            Operator,
+            publication_deadline()
+        ));
+        assert!(futures::poll!(&mut read).is_pending());
+        assert!(tree.revoke(&rows[0].descriptor.id));
+        drop(held);
+        assert!(read.await.unwrap().is_empty());
+        host.clone().close_and_await().await;
+    }
+
+    #[tokio::test]
+    async fn second_write_during_join_restarts_read() {
+        let registry = Arc::new(ChannelRegistry::new());
+        registry.record_channel_instance_declarations(&declaration("telegram.first"));
+        let host = ProjectionHost::mount(Default::default(), Arc::new(OwnershipTree::new()));
+        host.mount_channels(registry.clone()).await.unwrap();
+        let scope = Scope {
+            namespace: Some(super::super::capability::CHANNEL_INSTANCE_NAMESPACE.into()),
+            ..Default::default()
+        };
+        // The old revision is already applied. Block the live join on the map,
+        // then replace the declaration without yielding to the worker.
+        let held = registry.channels.write().await;
+        let mut read = std::pin::pin!(host.describe_owned_consistent(
+            &scope,
+            Operator,
+            publication_deadline()
+        ));
+        assert!(futures::poll!(&mut read).is_pending());
+        registry.record_channel_instance_declarations(&declaration("telegram.second"));
+        drop(held);
+        assert!(futures::poll!(&mut read).is_pending());
+        let rows = read.await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0].status.as_ref().unwrap().id.as_str(),
+            "telegram.second"
+        );
+        let mut empty = crate::Config::default();
+        empty.channels.clear();
+        registry.record_channel_instance_declarations(&empty);
+        let mut deleting = std::pin::pin!(host.describe_owned_consistent(
+            &scope,
+            Operator,
+            publication_deadline()
+        ));
+        assert!(futures::poll!(&mut deleting).is_pending());
+        assert!(deleting.await.unwrap().is_empty());
+        host.clone().close_and_await().await;
+    }
+
+    #[tokio::test]
+    async fn restricted_queries_skip_channel_wait() {
+        let registry = Arc::new(ChannelRegistry::new());
+        let host = ProjectionHost::mount(Default::default(), Arc::new(OwnershipTree::new()));
+        host.mount_channels(registry.clone()).await.unwrap();
+        registry.record_channel_instance_declarations(&declaration("telegram.pending"));
+        let expired = tokio::time::Instant::now();
+        assert!(host
+            .describe_owned_consistent(&Scope::default(), Member, expired)
+            .await
+            .unwrap()
+            .is_empty());
+        let unrelated = Scope {
+            namespace: Some("aleph/gateway/channel-types".into()),
+            ..Default::default()
+        };
+        let rows = host
+            .describe_owned_consistent(&unrelated, Operator, expired)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 19);
+        assert!(matches!(
+            host.describe_owned_consistent(&Scope::default(), Operator, expired)
+                .await,
+            Err(ChannelPublishError::Timeout)
+        ));
+        host.close_and_await().await;
+    }
+
+    #[tokio::test]
+    async fn churn_cannot_extend_read_deadline() {
+        let registry = Arc::new(ChannelRegistry::new());
+        let host = ProjectionHost::mount(Default::default(), Arc::new(OwnershipTree::new()));
+        host.mount_channels(registry.clone()).await.unwrap();
+        let held = registry.channels.write().await;
+        registry.record_channel_instance_declarations(&declaration("telegram.one"));
+        let scope = Scope::default();
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(100);
+        let mut read = std::pin::pin!(host.describe_owned_consistent(&scope, Operator, deadline));
+        assert!(futures::poll!(&mut read).is_pending());
+        registry.record_channel_instance_declarations(&declaration("telegram.two"));
+        let result = tokio::time::timeout(Duration::from_secs(2), read)
+            .await
+            .unwrap();
+        assert!(matches!(result, Err(ChannelPublishError::Timeout)));
+        drop(held);
+        host.clone().close_and_await().await;
+    }
+}
