@@ -313,9 +313,11 @@ pub(in crate::commands::start) async fn initialize_orchestrator(
             alephcore::orchestrator::build_failover_chain(
                 &transport_config,
                 primary_provider_key,
-                default_provider,
+                default_provider.clone(),
             ),
-            build_cheap_summary_provider(&transport_config, primary_provider_key),
+            build_cheap_summary_provider(&transport_config, primary_provider_key).and_then(
+                |provider| default_provider.bind_transport(primary_provider_key, provider),
+            ),
         )
     };
     let default_provider = provider_chain.default.clone();

@@ -25,26 +25,28 @@ use std::time::Duration;
 use tokio::sync::RwLock;
 use tracing::{debug, info, warn};
 
-/// Process-wide handle so the dispatch retry path (which lives in the generic
-/// `ExecutionEngine`, built before `oauth_state` exists at boot) can reach the
-/// refresher without threading it through every constructor. Mirrors the
-/// existing global-registry pattern (`shared_skill_system`, scratchpad/process
-/// registries). `None` in tests and when OAuth is not configured.
-///
-/// `FailsClosed`: `run_loop/inner.rs` skips the refresh-and-swap block, and the
-/// retry it was about to guard happens anyway — against the same stale token,
-/// until the run hard-fails. That is the exact failure the module doc above
-/// says this service exists to remove, restored in silence. Safe (no credential
-/// is used that should not be) and mute (the run's error blames the provider).
-static GLOBAL: CapabilitySlot<Arc<CodexTokenRefresher>> = CapabilitySlot::new(
+/// Status polling can discover the live host without extending its lifetime.
+/// The slot records the boot decision and the worker owns the strong handle.
+type RefresherHandle = std::sync::RwLock<std::sync::Weak<CodexTokenRefresher>>;
+static GLOBAL: CapabilitySlot<RefresherHandle> = CapabilitySlot::new(
     "gateway/codex-token-refresher",
     MissingSemantics::FailsClosed,
 );
 
-/// Install the process-wide refresher. First writer wins; later calls are
-/// ignored (boot installs exactly once).
+/// A subsequent host may replace a stopped host in the same process.
 pub fn set_global(refresher: Arc<CodexTokenRefresher>) {
-    let _ = GLOBAL.install(refresher);
+    let weak = Arc::downgrade(&refresher);
+    let installed = GLOBAL.install(RefresherHandle::new(weak.clone()));
+    if !installed {
+        let handle = GLOBAL.get().expect("already installed");
+        let mut current = handle.write().unwrap_or_else(|e| e.into_inner());
+        if current
+            .upgrade()
+            .is_none_or(|live| live.registry.is_closed())
+        {
+            *current = weak;
+        }
+    }
 }
 
 /// Record that boot reached this slot and had nothing to install.
@@ -64,7 +66,12 @@ pub(crate) const fn global_slot() -> &'static dyn SlotStatus {
 
 /// The process-wide refresher, if one was installed at boot.
 pub fn global() -> Option<Arc<CodexTokenRefresher>> {
-    GLOBAL.get().cloned()
+    GLOBAL
+        .get()?
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .upgrade()
+        .filter(|live| !live.registry.is_closed())
 }
 
 /// Canonical provider name for the Codex/ChatGPT OAuth backend.
@@ -117,13 +124,16 @@ impl CodexRefreshRoute {
 }
 
 impl CodexTokenRefresher {
-    pub const fn new(
+    pub fn new(
         oauth_state: SharedOAuthState,
         config: Arc<RwLock<Config>>,
         vault: Arc<SharedTokenManager>,
         registry: Arc<MultiProviderRegistry>,
         named_route: Option<CodexRefreshRoute>,
     ) -> Self {
+        if let Some(mount) = named_route.as_ref().and_then(|route| route.mount.as_ref()) {
+            registry.attach_credential_mount(PROVIDER_NAME, mount);
+        }
         Self {
             oauth_state,
             config,
@@ -153,7 +163,11 @@ impl CodexTokenRefresher {
     }
 
     pub(crate) async fn refresh_if_due(&self, seconds: u64) -> bool {
-        self.refresh(Some(seconds)).await
+        tokio::select! {
+            biased;
+            () = self.registry.closed() => false,
+            refreshed = self.refresh(Some(seconds)) => refreshed,
+        }
     }
 
     async fn refresh(&self, due_within: Option<u64>) -> bool {
@@ -179,7 +193,8 @@ impl CodexTokenRefresher {
         &self,
         mut config: crate::config::ProviderConfig,
         access_token: &str,
-    ) -> Option<Arc<dyn crate::providers::AiProvider>> {
+    ) -> Option<(uuid::Uuid, Arc<dyn crate::providers::AiProvider>)> {
+        let binding = self.registry.provider_binding(PROVIDER_NAME)?;
         let mounted = self
             .named_route
             .as_ref()?
@@ -188,58 +203,75 @@ impl CodexTokenRefresher {
             .exact_transport(PROVIDER_NAME)?;
         config.api_key = Some(access_token.to_owned());
         let candidate = crate::providers::create_provider(PROVIDER_NAME, config).ok()?;
-        mounted
-            .as_http_provider()?
-            .same_configured_route(candidate.as_http_provider()?)
-            .then_some(candidate)
+        let http = mounted.as_http_provider()?;
+        (http.shares_admission(binding.provider.as_http_provider()?)
+            && http.same_configured_route(candidate.as_http_provider()?))
+        .then_some((binding.revision, candidate))
     }
 
     /// Return true only if the run builder's actual named chain now resolves
     /// to the new handle, not a boot-pinned transport of the same provider name.
     pub(crate) fn install_refreshed_transport(
         &self,
-        transport: Arc<dyn crate::providers::AiProvider>,
+        (revision, transport): (uuid::Uuid, Arc<dyn crate::providers::AiProvider>),
     ) -> bool {
-        self.registry
-            .register(PROVIDER_NAME.to_owned(), Arc::clone(&transport));
         let Some(named_route) = &self.named_route else {
             return false;
         };
-        if let Some(mount) = &named_route.mount {
-            mount.replace(Arc::clone(&transport));
-        }
+        let Ok(installed) =
+            self.registry
+                .install(PROVIDER_NAME.into(), transport, false, Some(revision))
+        else {
+            // The vault committed. Never leave the superseded bearer usable.
+            self.registry.revoke(PROVIDER_NAME, revision);
+            return false;
+        };
         named_route
             .route
             .as_failover_provider()
             .and_then(|chain| chain.exact_transport(PROVIDER_NAME))
-            .is_some_and(|mounted| Arc::ptr_eq(&mounted, &transport))
+            .is_some_and(|mounted| {
+                Arc::ptr_eq(&mounted, &installed)
+                    || mounted
+                        .as_http_provider()
+                        .zip(installed.as_http_provider())
+                        .is_some_and(|(a, b)| a.shares_admission(b))
+            })
     }
 
     /// Spawn the proactive background refresh loop. Ticks every minute and
     /// refreshes once the token is within `REFRESH_MARGIN_SECS` of expiry.
-    pub fn spawn_background(self: Arc<Self>) {
+    pub fn spawn_background(self: Arc<Self>) -> tokio::task::JoinHandle<()> {
         tokio::spawn(async move {
-            loop {
-                tokio::time::sleep(BACKGROUND_TICK).await;
+            tokio::select! {
+                biased;
+                () = self.registry.closed() => {},
+                () = self.run_background() => {},
+            }
+        })
+    }
 
-                let due = match self.seconds_until_expiry().await {
-                    // No token configured — nothing to refresh.
-                    None => continue,
-                    Some(secs) => secs <= REFRESH_MARGIN_SECS,
-                };
+    async fn run_background(&self) {
+        loop {
+            tokio::time::sleep(BACKGROUND_TICK).await;
 
-                if due {
-                    debug!("codex refresh: token near expiry, refreshing proactively");
-                    if self.refresh_if_due(REFRESH_MARGIN_SECS).await {
-                        info!("codex refresh: proactive token refresh succeeded");
-                    } else {
-                        // Refresh failed (e.g. refresh token revoked). Back off
-                        // a tick; oauthStatus will surface a re-login prompt.
-                        warn!("codex refresh: proactive refresh failed; will retry next tick");
-                    }
+            let due = match self.seconds_until_expiry().await {
+                // No token configured — nothing to refresh.
+                None => continue,
+                Some(secs) => secs <= REFRESH_MARGIN_SECS,
+            };
+
+            if due {
+                debug!("codex refresh: token near expiry, refreshing proactively");
+                if self.refresh(Some(REFRESH_MARGIN_SECS)).await {
+                    info!("codex refresh: proactive token refresh succeeded");
+                } else {
+                    // Refresh failed (e.g. refresh token revoked). Back off
+                    // a tick; oauthStatus will surface a re-login prompt.
+                    warn!("codex refresh: proactive refresh failed; will retry next tick");
                 }
             }
-        });
+        }
     }
 }
 
@@ -254,6 +286,56 @@ mod tests {
         let slot = global_slot();
         assert_eq!(slot.id(), "gateway/codex-token-refresher");
         assert!(matches!(slot.missing(), MissingSemantics::FailsClosed));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn closing_registry_stops_refresh_even_while_a_tick_is_blocked() {
+        use crate::gateway::handlers::oauth::OAuthTokenCache;
+        use crate::gateway::security::SecurityStore;
+        let tmp = tempfile::tempdir().unwrap();
+        let vault = Arc::new(SharedTokenManager::new(
+            Arc::new(SecurityStore::in_memory().unwrap()),
+            tmp.path().join("fixture.vault"),
+        ));
+        let state = Arc::new(RwLock::new(Some(OAuthTokenCache {
+            access_token: "expired".into(),
+            refresh_token: Some("fixture".into()),
+            expires_at_unix: 0,
+            session_id: "fixture".into(),
+        })));
+        let registry = Arc::new(MultiProviderRegistry::new(
+            PROVIDER_NAME.into(),
+            crate::providers::create_mock_provider(),
+        ));
+        let live = Arc::new(CodexTokenRefresher::new(
+            state.clone(),
+            Arc::new(RwLock::new(Config::default())),
+            vault,
+            registry.clone(),
+            None,
+        ));
+        let weak = Arc::downgrade(&live);
+        let blocked = state.write().await;
+        let worker = live.clone().spawn_background();
+        tokio::task::yield_now().await;
+        tokio::time::advance(BACKGROUND_TICK).await;
+        tokio::task::yield_now().await;
+        assert!(!worker.is_finished());
+        registry.close();
+        tokio::time::timeout(Duration::from_secs(1), worker)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            !tokio::time::timeout(Duration::from_secs(1), live.refresh_if_due(0))
+                .await
+                .unwrap()
+        );
+        drop(blocked);
+        drop(live);
+        tokio::time::advance(BACKGROUND_TICK).await;
+        assert!(weak.upgrade().is_none());
+        assert!(registry.list_providers().is_empty());
     }
 
     #[test]

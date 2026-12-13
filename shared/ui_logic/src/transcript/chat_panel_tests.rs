@@ -31,6 +31,53 @@ fn scratchpad(run: &str, seq: u64, completion: u64, title: &str, success: bool) 
 }
 
 #[test]
+fn plan_binding_hydrates_buffered_changes_and_rejects_stale_callbacks() {
+    let mut model = ChatState::default();
+    model.reset("s-1".into());
+    let binding = json!({"kind":"bind", "session_key":"s-1", "live":true});
+    let read = model.accept_plan_event(3, binding.clone());
+    assert_eq!(read["planRequest"], 1);
+    let change = json!({"kind":"change", "data": {"session_key":"s-1",
+    "plan_stamp":{"instance_id":"core","revision":"9007199254740993"},
+    "plan":{"items":[
+        {"number":8,"status":"completed","text":"Done"},
+        {"number":2,"status":"pending","text":"Next"},
+        {"number":9,"status":"in_progress","text":"Now"},
+        {"number":3,"status":"pending","text":"After"},
+        {"number":7,"status":"pending","text":"Last"}
+    ]}}});
+    assert!(model.accept_plan_event(3, change.clone()).is_null());
+    let baseline = json!({"kind":"history", "request":1,"data":{"session_key":"s-1",
+        "plan_stamp":{"instance_id":"core","revision":"9007199254740992"},"plan":null}});
+    let patch = model.accept_plan_event(3, baseline.clone());
+    assert_eq!(patch["planIndices"], json!([1, 3, 4, 0, 2]));
+    assert_eq!(patch["planActive"], 2);
+    assert_eq!(patch["planTotal"], 5);
+    assert_eq!(patch["planCompleted"], 1);
+    assert_eq!(patch["plan"]["items"][2]["number"], 9);
+    assert_eq!(patch["planRetry"], false);
+    assert!(model.accept_plan_event(3, change.clone()).is_null());
+    model.begin_send("request".into(), 1);
+    model.resolve_send("s-1".into(), Some("own".into()), 2);
+    assert!(model
+        .accept(scratchpad("own", 1, 1, "legacy", true))
+        .get("plan")
+        .is_none());
+    let mut terminal = end("own", 2);
+    terminal["data"]["summary"]["plan"] = json!({"objective":"stale"});
+    assert_eq!(model.accept(terminal)["planRequest"], 2);
+    assert!(model.accept_plan_event(3, json!({"kind":"lost"})).is_null());
+    let retry = model.accept_plan_event(3, json!({"kind":"failed","request":2}));
+    assert_eq!(retry["planRetry"], true);
+    assert_eq!(retry["planTotal"], 5);
+    model.reset("s-2".into());
+    model.reset("s-1".into());
+    model.accept_plan_event(5, binding);
+    assert!(model.accept_plan_event(3, change).is_null());
+    assert!(model.accept_plan_event(3, baseline).is_null());
+}
+
+#[test]
 fn scratchpad_plan_follows_admitted_run_and_completion_order() {
     let mut model = ChatState::default();
     model.reset("s-1".into());
@@ -56,31 +103,64 @@ fn scratchpad_plan_follows_admitted_run_and_completion_order() {
 }
 
 #[test]
+fn full_history_supersedes_a_plan_read_without_losing_the_terminal_revision() {
+    let mut model = ChatState::default();
+    model.reset("s-1".into());
+    let first = model.accept_plan_event(1, json!({"kind":"bind","session_key":"s-1","live":true}));
+    let snapshot = |request: &Value, revision: &str| {
+        json!({"kind":"history", "request":request, "data":{
+            "session_key":"s-1", "plan_stamp":{"instance_id":"core","revision":revision},
+            "plan":{"objective":revision}
+        }})
+    };
+    model.accept_plan_event(1, snapshot(&first["planRequest"], "1"));
+    model.replace_history(history(Some("own"), json!([])), Value::Null);
+    let old = model.accept_plan_event(1, json!({"kind":"lost"}));
+    let mut terminal = end("own", 1);
+    terminal["data"]["plan_stamp"] = json!({"instance_id":"core","revision":"3"});
+    assert_eq!(model.accept(terminal)["reconcile"], true);
+    let full = model.accept_plan_event(1, json!({"kind":"read"}));
+    assert!(model
+        .accept_plan_event(1, snapshot(&old["planRequest"], "4"))
+        .is_null());
+    let retry = model.accept_plan_event(1, snapshot(&full["planRequest"], "2"));
+    assert!(retry["planRequest"].is_u64());
+    let settled = model.accept_plan_event(1, snapshot(&retry["planRequest"], "3"));
+    assert_eq!(settled["plan"]["objective"], "3");
+    assert_eq!(settled["planRetry"], false);
+}
+
+#[test]
 fn late_history_cannot_replace_a_live_plan() {
     let mut model = ChatState::default();
     model.reset("s-1".into());
+    model.accept_plan_event(1, json!({"kind":"bind","session_key":"s-1","live":true}));
     let mut tail = history(Some("own"), json!([]));
     tail["plan"] = json!({"objective":"history"});
-    assert_eq!(
-        model.replace_history(tail.clone(), Value::Null)["plan"]["objective"],
-        "history"
-    );
+    model.replace_history(tail.clone(), Value::Null);
+    let initial = model.accept_plan_event(1, json!({"kind":"history","request":1,"data":tail}));
+    assert_eq!(initial["plan"]["objective"], "history");
+    let pending = model.accept_plan_event(1, json!({"kind":"lost"}));
+    assert_eq!(pending["planRequest"], 2);
     assert_eq!(
         model.accept(scratchpad("own", 1, 1, "live", true))["plan"]["objective"],
         "live"
     );
-    tail["plan_status_stale"] = json!(true);
-    assert_eq!(
-        model.replace_history(tail.clone(), Value::Null)["plan"]["objective"],
-        "live"
-    );
+    assert!(model
+        .accept_plan_event(1, json!({"kind":"history","request":2,"data":tail}))
+        .is_null());
     tail["plan"] = Value::Null;
+    assert!(model
+        .accept_plan_event(1, json!({"kind":"history","request":2,"data":tail}))
+        .is_null());
     assert_eq!(
         model.replace_history(tail.clone(), Value::Null)["plan"]["objective"],
         "live"
     );
-    tail["plan_status_stale"] = json!(false);
-    assert!(model.replace_history(tail, Value::Null)["plan"].is_null());
+    model.accept_plan_event(1, json!({"kind":"lost"}));
+    let cleared = model.accept_plan_event(1, json!({"kind":"history","request":3,"data":tail}));
+    assert_eq!(cleared["plan"], Value::Null);
+    assert_eq!(cleared["planTotal"], 0);
     model.accept(scratchpad("own", 2, 2, "new", true));
     model.reset("s-2".into());
     let mut other = history(None, json!([]));

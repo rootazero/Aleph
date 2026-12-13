@@ -163,6 +163,42 @@ fn make_registry(names: &[&'static str]) -> Arc<LoopToolRegistry> {
 // Test 1: list filters by allowed set
 // -------------------------------------------------------------------------
 #[tokio::test]
+async fn task_mode_preserves_member_grants_without_expanding_them() {
+    use crate::config::types::policies::SessionMode;
+    for mode in [
+        SessionMode::Chat,
+        SessionMode::Work,
+        SessionMode::Code,
+        SessionMode::Design,
+    ] {
+        let registry = make_registry(&[
+            "task_create",
+            "write_file",
+            "codemode",
+            "code_worker_status",
+        ]);
+        let allowed = ["task_create", "codemode", "code_worker_status"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let scoped = ScopedToolService::new(registry, allowed).with_session_mode(mode);
+        let defs = scoped.list().await;
+        assert_eq!(defs.len(), 1);
+        assert_eq!(defs[0].name, "task_create");
+        assert_eq!(scoped.dispatchable_list().await.len(), 1);
+        for name in ["codemode", "code_worker_status"] {
+            assert!(scoped.describe(name).await.is_none());
+            assert!(scoped.execute(name, json!({})).await.is_err());
+        }
+        assert!(scoped.describe("write_file").await.is_none());
+        assert!(matches!(
+            scoped.execute("write_file", json!({})).await,
+            Err(ToolError::NotFound { .. } | ToolError::PermissionDenied { .. })
+        ));
+    }
+}
+
+#[tokio::test]
 async fn list_filters_by_allowed_set() {
     let registry = make_registry(&["read_file", "write_file"]);
     let allowed = ["read_file".to_string()].into_iter().collect();

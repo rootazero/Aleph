@@ -152,6 +152,7 @@ pub(super) const V1_METHODS: &[&str] = &[
     "pty.resize",
     "pty.close",
     "sessions.list",
+    "sessions.acknowledge",
     "sessions.set_topic",
     "sessions.delete",
     "agents.list",
@@ -784,11 +785,14 @@ pub(super) const V1_FEATURES: &[aleph_protocol::system_hello::Feature] = &[
 /// Only [`event_admission::V1EventFeed`] can produce the tool presentation
 /// topic after negotiation. Its raw source topics remain excluded.
 pub(super) const V1_EVENT_TOPICS: &[&str] = &[
+    aleph_protocol::plan::PLAN_CHANGED_TOPIC,
     aleph_protocol::thought::THOUGHT_TRANSLATION_TOPIC,
     "stream.run_accepted",
     "stream.response_chunk",
     "stream.context_gauge",
     "stream.session_updated",
+    "stream.running_set_changed",
+    "stream.session_receipt_changed",
     "stream.run_complete",
     "stream.run_error",
     // The only frame a send's id ever gets when the message was folded into

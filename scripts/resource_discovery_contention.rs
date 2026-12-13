@@ -43,9 +43,14 @@ impl Gate {
         self.changed.notify_all();
     }
     fn wait(&self, phase: Phase) -> Result<(), &'static str> {
+        self.wait_started(phase, || {})
+    }
+    fn wait_started(&self, phase: Phase, started: impl FnOnce()) -> Result<(), &'static str> {
+        let guard = self.state.lock().unwrap();
+        started();
         let (state, _) = self
             .changed
-            .wait_timeout_while(self.state.lock().unwrap(), Duration::from_secs(5), |s| {
+            .wait_timeout_while(guard, Duration::from_secs(5), |s| {
                 s.is_some_and(|current| current < phase)
             })
             .unwrap();
@@ -74,12 +79,12 @@ pub struct Lock {
 #[derive(Default)]
 struct Run {
     gate: Option<Arc<Gate>>,
-    start: u64,
+    start: Option<u64>,
     locks: Vec<Lock>,
 }
 thread_local! { static RUN: RefCell<Run> = RefCell::new(Run::default()); }
 
-fn now() -> u64 {
+pub(crate) fn now() -> u64 {
     static START: OnceLock<Instant> = OnceLock::new();
     START.get_or_init(Instant::now).elapsed().as_nanos() as u64
 }
@@ -89,7 +94,7 @@ pub fn start(gate: Option<Arc<Gate>>) {
         r.locks.clear();
         r.locks.reserve(5);
         r.gate = gate;
-        r.start = now();
+        r.start = Some(now());
     });
 }
 
@@ -169,7 +174,7 @@ impl Lock {
         drop(guard);
         self.after = now();
         RUN.with_borrow_mut(|r| {
-            if r.start != 0 {
+            if r.start.is_some() {
                 r.locks.push(self);
             }
         });
@@ -179,12 +184,12 @@ impl Lock {
 pub fn finish(case: &str, sample: usize) -> Vec<Lock> {
     RUN.with_borrow_mut(|r| {
         let end = now();
-        let id = std::thread::current().id();
+        let id = format!("{}:{:?}", std::process::id(), std::thread::current().id());
         for (index, l) in r.locks.iter().enumerate() {
             println!(
-                "LOCK,{case},{sample},{id:?},{index},{},{},{},{},{},{},{},{},{},{},{},{}",
+                "LOCK,{case},{sample},{id},{index},{},{},{},{},{},{},{},{},{},{},{},{}",
                 l.site,
-                r.start,
+                r.start.expect("recording started"),
                 l.request,
                 l.acquired,
                 l.before,
@@ -197,7 +202,7 @@ pub fn finish(case: &str, sample: usize) -> Vec<Lock> {
                 end
             );
         }
-        r.start = 0;
+        r.start = None;
         r.gate = None;
         std::mem::take(&mut r.locks)
     })
@@ -241,6 +246,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn blocked_peer_wakes_on_panic() {
+        let gate = Gate::new(Order::WriterFirst);
+        let (ready, waiting) = std::sync::mpsc::channel();
+        let (done, outcome) = std::sync::mpsc::channel();
+        std::thread::scope(|s| {
+            let waiter = s.spawn(|| {
+                let result = gate.wait_started(Phase::Blocked, || ready.send(()).unwrap());
+                done.send(result).unwrap();
+            });
+            let held = gate.clone();
+            let peer = s.spawn(move || {
+                let gate = held;
+                let _cancel = CancelOnPanic(gate.clone());
+                waiting.recv_timeout(Duration::from_secs(2)).unwrap();
+                // Reacquisition proves the waiter has released the mutex to wait.
+                drop(gate.state.lock().unwrap());
+                panic!("intentional peer failure");
+            });
+            assert!(peer.join().is_err());
+            assert_eq!(
+                outcome.recv_timeout(Duration::from_secs(2)),
+                Ok(Err("peer failed"))
+            );
+            waiter.join().unwrap();
+        });
+    }
+
+    #[test]
     fn peer_failure_cancels_wait() {
         let gate = Gate::new(Order::WriterFirst);
         std::thread::scope(|s| {
@@ -248,6 +281,16 @@ mod tests {
             gate.cancel();
             assert_eq!(waiter.join().unwrap(), Err("peer failed"));
         });
+    }
+
+    #[test]
+    fn first_clock_tick_is_a_valid_start() {
+        start(None);
+        RUN.with_borrow_mut(|r| r.start = Some(0));
+        let mut event = begin("write", || false);
+        event.acquired(0, 0);
+        event.release(());
+        assert_eq!(finish("origin", 0).len(), 1);
     }
 
     #[test]

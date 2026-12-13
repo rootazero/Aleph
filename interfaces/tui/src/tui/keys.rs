@@ -77,6 +77,22 @@ const WHEEL_LINES: usize = 3;
 /// is not what the user is aiming at, so clicks are ignored rather than
 /// reaching rows the overlay is covering.
 fn handle_mouse_event(state: &mut AppState, m: MouseEvent) -> Action {
+    let point = ratatui::layout::Position::new(m.column, m.row);
+    if state.mouse
+        && state.tasks_panel_visible
+        && matches!(state.focus, Focus::Input | Focus::Chat)
+        && state.tasks_panel.area.contains(point)
+    {
+        let page = state.tasks_panel.area.height.saturating_sub(1);
+        let step = (WHEEL_LINES as isize).min(page as isize);
+        match m.kind {
+            MouseEventKind::ScrollUp => state.tasks_panel.scroll(-step),
+            MouseEventKind::ScrollDown => state.tasks_panel.scroll(step),
+            MouseEventKind::Down(MouseButton::Left) => state.tasks_panel.click(point),
+            _ => {}
+        }
+        return Action::None;
+    }
     match m.kind {
         MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
             let up = matches!(m.kind, MouseEventKind::ScrollUp);

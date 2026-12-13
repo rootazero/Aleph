@@ -1009,7 +1009,7 @@ where
             .await;
 
             match fast_result {
-                Ok(response) => {
+                Ok((response, mode)) => {
                     self.finalize_fast_path_success(
                         &run_id,
                         &request,
@@ -1022,7 +1022,7 @@ where
                     // Same post-run steering rescue as the normal completion
                     // path: a side question steered into this command was
                     // acknowledged into the log but never answered.
-                    self.post_run_steering_rescue(&request, &agent, &emitter)
+                    self.post_run_steering_rescue(&request, &agent, &emitter, &mode)
                         .await;
                     return Ok(());
                 }
@@ -1339,8 +1339,10 @@ where
                     // reads them back out of N's metadata.
                     let mut policy_meta = carry_policy_metadata(&request.metadata);
                     if let Some(mode) = output.mode.get() {
-                        policy_meta
-                            .insert(super::turn_mode::INHERITED_MODE.into(), mode.id().into());
+                        policy_meta.insert(
+                            super::turn_mode::INHERITED_MODE.into(),
+                            mode.mode.id().into(),
+                        );
                     }
                     // …and this turn's project root. It is NOT recoverable from
                     // the ambient context at hook time:
@@ -1456,7 +1458,8 @@ where
         // user asked the agent to stop, so pending messages wait for the next
         // interaction instead of restarting the loop they just killed.
         if matches!(final_state, RunState::Completed) {
-            self.post_run_steering_rescue(&request, &agent, &emitter)
+            let mode = output.mode.get().cloned().unwrap_or_default();
+            self.post_run_steering_rescue(&request, &agent, &emitter, &mode)
                 .await;
         }
 
@@ -1487,10 +1490,14 @@ where
         request: &RunRequest,
         agent: &Arc<AgentInstance>,
         emitter: &Arc<E>,
+        mode: &super::turn_mode::ResolvedMode,
     ) {
-        let Some(rescue) =
-            super::steering::build_steering_rescue_request(self.orchestrator.as_ref(), request)
-                .await
+        let Some(rescue) = super::steering::build_steering_rescue_request(
+            self.orchestrator.as_ref(),
+            request,
+            mode,
+        )
+        .await
         else {
             return;
         };

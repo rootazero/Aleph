@@ -32,7 +32,7 @@ class Refused(Exception):
 
 
 @contextmanager
-def paired_web_rpc(server, root, env, aleph, port, user):
+def paired_web_rpc(server, root, env, aleph, port, user, *, observe_event=None):
     origin = f'https://127.0.0.1:{port}'
     certificate = aleph / 'data' / 'tls' / 'cert.pem'
     tls = ssl.create_default_context(cafile=str(certificate))
@@ -49,6 +49,14 @@ def paired_web_rpc(server, root, env, aleph, port, user):
                  proxy=None, open_timeout=10) as connection:
         next_id = 0
 
+        def read_frame(method, timeout=15):
+            received = connection.recv(timeout=timeout)
+            assert isinstance(received, bytes) and int.from_bytes(received[:4], 'big') == len(received) - 4
+            frame = json.loads(received[4:])
+            if 'method' in frame and observe_event is not None:
+                observe_event(frame)
+            return frame
+
         def call(method, params):
             nonlocal next_id
             next_id += 1
@@ -56,9 +64,7 @@ def paired_web_rpc(server, root, env, aleph, port, user):
             connection.send(len(payload).to_bytes(4, 'big') + payload)
             deadline = time.monotonic() + 10
             while time.monotonic() < deadline:
-                received = connection.recv(timeout=deadline - time.monotonic())
-                assert isinstance(received, bytes) and int.from_bytes(received[:4], 'big') == len(received) - 4
-                frame = json.loads(received[4:])
+                frame = read_frame(method, deadline - time.monotonic())
                 if frame.get('id') != next_id:
                     continue
                 if 'error' in frame:
@@ -70,6 +76,7 @@ def paired_web_rpc(server, root, env, aleph, port, user):
                                     'client': {'name': 'Model usage QA', 'version': '1', 'platform': 'web', 'ui_runtime': 'test'}})
         assert 'live_events' in hello['features'], hello
         assert len(hello['subject']) == 32, hello
+        call.read_frame = read_frame
         yield call
 
 

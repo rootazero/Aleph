@@ -251,11 +251,26 @@ model. State the fact; let it judge.
 
 | Method | Description | Parameters |
 |--------|-------------|------------|
-| `session.get` | Get session info | `session_key` |
-| `session.list` | List all sessions | `filter?` |
-| `session.history` | Get message history | `session_key`, `limit?` |
+| `sessions.list` | List visible sessions with optional viewer activity / 可见会话及个人任务状态 | `agent_id?`, `owned_only?` |
+| `sessions.history` | Get message history / 查看消息 | `session_key`, `limit?` |
+| `chat.history` | Rejoin a conversation and read its current outcome / 恢复会话并读取本轮结果 | `session_key` |
+| `sessions.acknowledge` | Confirm a result visible to the verified viewer / 确认当前账号已看到结果 | `session_key`, `result` |
 | `session.compact` | Summarize older turns and drop them from the live context (`context::compact::manual`; soft-retires the event log, deletes nothing) | `session_key`, `instructions?` |
-| `session.delete` | Delete session | `session_key` |
+| `sessions.delete` | Delete session / 删除会话 | `session_key` |
+
+#### Chat activity and read receipts / 对话状态与已读
+
+[Core](../../src/gateway/handlers/session/db_handlers/activity.rs) 在列表行的 `activity.kind` 中返回 `waiting`、`running`、`queued`、`failed` 或 `completed`。可处理的提问或审批优先。后两种附带 `result`，字段 `generation`、`run_id` 和 `seq` 均为字符串。取消、已读或无法判断时省略标记。旧客户端仍可使用 `gateway.metrics.run_concurrency` 的 `running_sessions`。该快照与 `stream.running_set_changed` 的 `registrations` 按可见会话键提供运行 ID 和阶段。
+
+Core selects one optional activity per row. Actionable questions and approvals take precedence over running and queued work. Only unread failures and completions carry an exact result reference. Its generation, run ID and sequence are strings. Cancellation, read results and unknown states have no badge. Metrics retain the legacy running keys. Metrics and stream snapshots include registrations keyed by visible session with run ID and phase.
+
+当前会话隐藏图标。前台显示历史尾页中 `outcome` 对应的正文或失败提示后，Panel 原样回传 `result`。Core 从 Desktop IPC 或已配对连接确定账号，在[同一事务](../../src/session/store/activity.rs)中核对最新有效结果。重复或已过期返回 `{"changed":false}`。成功变更才向同账号仍有权访问的连接发送 `stream.session_receipt_changed`，客户端据会话键重读。升级前已完成的轮次默认静默。
+
+Selecting a conversation hides its badge. Panel sends the exact reference only after the matching reply or failure from the latest history page appears in the foreground. Core derives the account from Desktop IPC or a paired connection and checks the live result in the receipt transaction. Stale or duplicate requests return `{"changed":false}`. A change tells authorized connections for that account to reload by session key. Migration silences already finished turns.
+
+只有 Core 从事件日志核实本轮完成或失败且没有正文（含恢复器单独记录的放弃），历史才带有 `outcome_without_reply: true`。此时 Panel 显示并测量结果提示。存在回复但尚未同步到历史页时，Panel 保留未读。普通回复与[直接命令](../../src/gateway/execution_engine/fast_path.rs)都用历史中的运行 ID 匹配，屏幕外或其他轮次的文字不能确认当前结果。
+
+Core sets `outcome_without_reply: true` only when the log confirms completion or failure without text, including standalone abandonment. Panel then measures the outcome notice. A response pending projection stays unread. Ordinary replies and direct command responses match by the run ID stored in history. Offscreen text and text from other turns cannot confirm a result.
 
 ### Config Methods
 
@@ -430,9 +445,15 @@ same manual step as the registration.
 
 Desktop IPC 和 Gateway `/ws` 都可用 `capabilities.describe` 读取分组目录。Desktop IPC 还接通了 `channels.status` 和 `channel.send`，这两项沿用管理员授权。三项方法均未加入 Web v1 共用方法表。 / Desktop IPC and Gateway `/ws` both support grouped discovery via `capabilities.describe`. Desktop IPC also mounts the existing admin operations `channels.status` and `channel.send`. All three stay outside the shared Web v1 method list.
 
+Operators can filter `capabilities.describe` by namespace. In `aleph/gateway` the `channels` service advertises operations, settings and pairing (contract version 1). `aleph/gateway/channel-types` lists configurable platforms, including platforms with dedicated startup paths. Both remain discoverable without instances. A type does not indicate a running transport.
+
+操作员可按命名空间过滤 `capabilities.describe`。`aleph/gateway` 下的 `channels` 服务列出操作、设置和配对方法（契约版本 1）。`aleph/gateway/channel-types` 列出可配置平台，包含有专用启动路径的平台。零实例时两者均可发现。平台可配置不代表已启动。
+
 Operator `capabilities.describe` matches an exact namespace. Every result includes `descriptor.namespace`, including the aggregate Channel service. Query `aleph/gateway` for the Channel service, which is present even with zero instances. Query `aleph/gateway/channels` for independently registered `ChannelInstance` Resources. Each instance reports `provider_status.channel_id`, `platform` and current `state`. The Capability ID uses a stable digest of the channel key; use the reported `channel_id` with `channels.status`, `channel.start`, `channel.stop` and `channel.send`. Core checks access at each operation. `channels.list` also reports the instance inventory. Agents use `channel_directory` for supported directory reads and `channel_message` for writes.
 
 操作员用 `capabilities.describe` 按命名空间精确查询。所有结果都返回 `descriptor.namespace`，包括聚合频道服务。`aleph/gateway` 下的频道服务挂载后始终可发现。`aleph/gateway/channels` 下每个频道独立注册为 `ChannelInstance` Resource，并返回 `provider_status.channel_id`、`platform` 和当前 `state`。Capability ID 取自频道键的稳定摘要。调用 `channels.status`、`channel.start`、`channel.stop` 和 `channel.send` 时使用返回的 `channel_id`，Core 在各入口校验权限。`channels.list` 也提供实例目录。Agent 通过 `channel_directory` 查询支持的目录，通过 `channel_message` 执行写入。 [Core declaration](../../src/gateway/channel_registry/capability.rs) · [Architecture and ownership](ARCHITECTURE.md#channel-resource-and-ownership--channel-resource-与所有权)
+
+[Channel 往返夹具](../../qa/channels/measure_channel_discovery.py)覆盖 0、1、16、128 个实例。[第四轮报告](../superpowers/runs/2026-12-13-zahir-replacement-write-lock.md)将真实服务器的授权、签名回调和往返延迟与进程内千行替换分开记录。 / The Channel round-trip fixture covers 0, 1, 16 and 128 instances. The fourth report separates live authorization, signed callbacks and client latency from the in-process thousand-row replacement workload.
 
 ### Cold declarations / 冷声明
 
@@ -1274,6 +1295,8 @@ Core 就绪与桌面 IPC 一起建立。每代网络监听单独控制新请求�
 
 Core readiness follows Desktop IPC. Each network generation owns its admission, draining and withdrawal. Disabling ingress stops new connections, gives accepted HTTP requests up to three seconds to drain, and closes that generation's WebSockets with code 1001. A remote caller receives the disable RPC response before its connection closes. `GatewayStart`, `GatewayStop`, Cron and heartbeat follow the Core process lifecycle across network transitions.
 
+网络监听器发送的 `gateway.network.changed` 是全局刷新通知，载荷为 `null`。Panel 收到后按当前身份重新读取设置，读取仍需操作员权限。 / The listener broadcasts `gateway.network.changed` with a `null` payload. Panel refreshes settings under the current identity. Reading those settings still requires operator access.
+
 [Core lifecycle](../../src/gateway/server/mod.rs) · [Network listener](../../src/gateway/server/network_listener.rs) · [Live process replay](../../qa/gateway_network_live.py)
 
 ### Panel recovery / Panel 恢复
@@ -1593,6 +1616,37 @@ Gateway 的步骤批准和拒绝继续使用原来的请求字段及团队可达
 `group_chat.start` 使用 preset 或 inline Persona 创建独立会话。`group_chat.continue`、`mention`、`end` 和 `history` 按圆桌会话 ID 寻址，`list` 按调用者可见性过滤。服务构建环境默认 Provider 后才挂载真实执行器和渠道 `/groupchat`。若执行器不可用，RPC 返回服务不可用。执行器有 StateDatabase 时写入会话和轮次记录。`history` 只读活动会话。`end` 或重启后，数据库仍可保留记录，RPC 返回会话不存在。团队聊天使用 `teams.chat.*` 和 Team ID。 / `group_chat.start` creates a separate session from a preset or inline Persona. `group_chat.continue`, `mention`, `end`, and `history` address the roundtable session ID. `list` filters by caller visibility. Boot mounts the real executor and the channel `/groupchat` path after creating the default provider from the environment. RPC reports unavailable when the executor is absent. A configured StateDatabase records session and turn rows. `history` reads active sessions. After `end` or a restart, the database may still hold the records, and the RPC returns session not found. Team Chat uses `teams.chat.*` and a Team ID. [Roundtable handlers](../../src/gateway/handlers/group_chat.rs) · [Channel path](../../src/gateway/inbound_router/group_chat_handler.rs) · [Owner checks](../../src/gateway/method_visibility.rs)
 
 RPC 启动时默认使用 `rpc:direct`。渠道 `/groupchat` 使用其渠道和会话地址查找活动圆桌。 / By default RPC starts sessions at `rpc:direct`. The channel `/groupchat` path looks up its active roundtable by channel and conversation. [Gateway handlers](../../src/gateway/handlers/group_chat.rs) · [Channel QA](../../qa/team_coordination/persona_webhook.py)
+
+<a id="session-checklist"></a>
+### 会话任务清单 / Session checklist
+
+成员和操作员可用 `capabilities.describe` 查询命名空间 `aleph/chat` 中的 `aleph/chat/plan`。发现资源不授予会话访问权。只有绑定会话的授权运行能调用 `scratchpad` 写入。桌面 Panel 使用 Desktop IPC。Web 与远程客户端通过独立启用的 Gateway 连接到同一个 Core。两条通道都按会话权限交付。
+
+Members and operators can discover `aleph/chat/plan` with `capabilities.describe` in namespace `aleph/chat`. Discovery grants no session access. Only an authorized run bound to the session can write via `scratchpad`. The local Panel uses Desktop IPC. Web and remote clients use the independently enabled Gateway. Both paths serve the same Core and enforce session access.
+
+先订阅 `chat.plan.changed`，再用 `chat.history` 读取 `plan` 和 `plan_stamp`。经典连接通过 `events.subscribe` 订阅。下面是一次提交后的事件正文示例，省略传输封装。
+
+Subscribe to `chat.plan.changed` before reading `plan` and `plan_stamp` from `chat.history`. Classic connections subscribe via `events.subscribe`. A committed event payload without transport framing looks like this.
+
+```json
+{
+  "session_key": "agent:demo:main:s1",
+  "plan_stamp": {"instance_id": "core-a", "revision": "7"},
+  "plan": {
+    "items": [
+      {"number": 1, "text": "Read inputs", "status": "completed"},
+      {"number": 2, "text": "Verify results", "status": "in_progress"}
+    ],
+    "complete": false
+  }
+}
+```
+
+同会话、同 Core 实例内按十进制无符号整数比较 `revision`。拒绝旧快照。清空时事件和历史明确发送 `plan: null`，终态为兼容旧客户端保留空清单。重连、丢帧或实例变化时重新读取历史。旧服务没有版本时沿用工具回执和终态。显示编号从 1 开始。工具 `item_index` 仍按存储顺序从 0 开始，不能用显示编号减一替代。
+
+Compare the decimal string `revision` numerically only within one session and Core instance. Ignore stale snapshots. On clear, events and history carry `plan: null` and the terminal summary retains an empty list for legacy clients. Refresh history after reconnect, frame loss or an instance change. Legacy servers fall back to tool receipts and terminal summaries. Display numbers start at one. Tool `item_index` uses zero-based storage order, which can differ from display order.
+
+[协议 / Protocol](../../shared/protocol/src/plan.rs) · [双通道验证 / Dual transport QA](../../qa/session_plan/live.py)
 
 ### Chat queued drafts / Chat 排队草稿
 

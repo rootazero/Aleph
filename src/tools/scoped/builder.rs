@@ -75,6 +75,7 @@ impl ScopedToolService {
             pregranted: BTreeSet::new(),
             skill_pregrant: None,
             exec_tier: None,
+            session_mode: None,
             unattended: false,
         }
     }
@@ -175,6 +176,14 @@ impl ScopedToolService {
             Some(policy) if !self.pregrant_is_current(name) => Some(&policy.baseline),
             _ => self.tool_permissions.as_ref(),
         }
+    }
+
+    pub(crate) fn with_session_mode(
+        mut self,
+        mode: crate::config::types::policies::SessionMode,
+    ) -> Self {
+        self.session_mode = Some(mode);
+        self
     }
 
     /// Attach the effective execution tier for this turn. The tier decides
@@ -594,6 +603,12 @@ impl ScopedToolService {
     }
 
     pub(super) fn is_allowed(&self, name: &str) -> bool {
+        // A child can share the registry, but never the parent's Code invocation.
+        if self.code_mode_service.strong_count() == 0
+            && crate::capability::codemode::is_code_only_tool(name)
+        {
+            return false;
+        }
         // Attached SubagentTool always passes the allow filter. It is appended
         // to listings independently of `allowed` (which is derived from the
         // builtin tool registry — subagent isn't registered there), so without

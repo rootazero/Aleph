@@ -35,14 +35,80 @@ use crate::sync_primitives::Mutex;
 
 type Bindings = HashMap<String, String>;
 
-static ACTIVE: Lazy<Mutex<Bindings>> = Lazy::new(|| Mutex::new(HashMap::new()));
+static ACTIVE: Lazy<Mutex<Bindings>> = Lazy::new(Default::default);
 
-/// PR-8 / BT-D-R4-13: project ids whose on-disk file is being deleted
-/// right now. `set_active` consults this set and refuses to bind a
-/// session to a project that is mid-purge — the in-flight file delete
-/// would otherwise win the race and erase the new owner's plan.
-static IN_PROGRESS_PURGES: Lazy<Mutex<std::collections::HashSet<String>>> =
-    Lazy::new(|| Mutex::new(std::collections::HashSet::new()));
+static LOCKS: Lazy<crate::sync_primitives::KeyedAsyncLocks> = Lazy::new(Default::default);
+
+fn path_key(project: &str) -> String {
+    let dir = crate::memory::scratchpad::ScratchpadManager::plan_dir_for(project);
+    let resolved = dir.canonicalize().unwrap_or_else(|_| {
+        dir.parent()
+            .and_then(|p| p.canonicalize().ok())
+            .and_then(|p| dir.file_name().map(|name| p.join(name)))
+            .unwrap_or(dir)
+    });
+    let key = resolved.to_string_lossy().into_owned();
+    if cfg!(any(target_os = "macos", windows)) {
+        key.to_lowercase()
+    } else {
+        key
+    }
+}
+
+/// A reader or writer takes one session first, then every affected path in lexical order.
+pub(crate) async fn lock(
+    session: &str,
+    target: Option<&str>,
+) -> Vec<tokio::sync::OwnedMutexGuard<()>> {
+    let mut guards = vec![LOCKS.slot(&format!("session:{session}")).lock_owned().await];
+    loop {
+        let old = active_lock().get(session).cloned();
+        let mut paths: Vec<_> = old
+            .as_deref()
+            .into_iter()
+            .chain(target)
+            .map(path_key)
+            .collect();
+        paths.sort_unstable();
+        paths.dedup();
+        for path in paths {
+            guards.push(LOCKS.slot(&path).lock_owned().await);
+        }
+        if active_lock().get(session) == old.as_ref() {
+            return guards;
+        }
+        guards.truncate(1);
+    }
+}
+
+pub(crate) fn sharing(project: &str) -> Vec<String> {
+    let map = active_lock().clone();
+    owners(project, map)
+}
+
+fn owners(project: &str, map: Bindings) -> Vec<String> {
+    use crate::memory::scratchpad::ScratchpadManager;
+    // Follow aliases afresh for each publication. Never match two failed lookups.
+    #[cfg(unix)]
+    fn identity(path: PathBuf) -> Option<(u64, u64)> {
+        use std::os::unix::fs::MetadataExt;
+        path.metadata().ok().map(|m| (m.dev(), m.ino()))
+    }
+    #[cfg(not(unix))]
+    fn identity(path: PathBuf) -> Option<same_file::Handle> {
+        same_file::Handle::from_path(path).ok()
+    }
+    let target = identity(ScratchpadManager::plan_dir_for(project));
+    map.into_iter()
+        .filter_map(|(session, bound)| {
+            (bound == project
+                || target.as_ref().is_some_and(|id| {
+                    identity(ScratchpadManager::plan_dir_for(&bound)).as_ref() == Some(id)
+                }))
+            .then_some(session)
+        })
+        .collect()
+}
 
 /// Disk mirror target. `None` keeps the registry in-memory-only (the
 /// pre-persistence behavior); `init_persistence` sets it at boot.
@@ -65,8 +131,7 @@ fn read_store(path: &Path) -> Bindings {
     }
 }
 
-/// Atomically write the binding table. Best-effort: callers log on error
-/// rather than failing the originating tool action.
+/// Persist before publishing the new binding to readers.
 fn write_store(path: &Path, map: &Bindings) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -75,28 +140,39 @@ fn write_store(path: &Path, map: &Bindings) -> std::io::Result<()> {
     crate::utils::atomic_io::write_atomic(path, &json)
 }
 
-/// PR-5 / BT-D-R4-13: persist while holding the in-memory lock so the
-/// disk mirror and the live map are updated as one linearizable step.
-/// The previous shape released the lock before `persist`, so two
-/// concurrent writers could both snapshot the live map before either
-/// wrote to disk, and the second write would silently overwrite the
-/// first — memory and disk were free to disagree for an arbitrary
-/// interval. The acquire-then-persist-here path takes the lock once,
-/// mutates, mirrors, and drops — no other caller can interleave
-/// between the memory and disk sides.
-fn persist_locked(map: &Bindings) {
-    if let Some(path) = store_path() {
-        if let Err(e) = write_store(&path, map) {
-            tracing::warn!(error = %e, "scratchpad_registry: failed to persist bindings");
+fn commit_binding(
+    map: &mut Bindings,
+    path: Option<&Path>,
+    session: &str,
+    project: Option<&str>,
+) -> std::io::Result<()> {
+    if session.is_empty() || project == Some("") || map.get(session).map(String::as_str) == project
+    {
+        return Ok(());
+    }
+    let mut candidate = map.clone();
+    match project {
+        Some(id) => {
+            candidate.insert(session.into(), id.into());
+        }
+        None => {
+            candidate.remove(session);
         }
     }
+    if let Some(path) = path {
+        write_store(path, &candidate)?;
+    }
+    *map = candidate;
+    Ok(())
 }
 
-/// Legacy alias for callers that already hold the lock and just want
-/// the disk-side write to run.
-#[allow(dead_code)]
-fn persist(map: &Bindings) {
-    persist_locked(map);
+pub(crate) fn try_bind(session: &str, project: Option<&str>) -> std::io::Result<()> {
+    commit_binding(
+        &mut active_lock(),
+        store_path().as_deref(),
+        session,
+        project,
+    )
 }
 
 /// Enable persistence and reload any bindings written by a prior process.
@@ -116,37 +192,9 @@ pub fn init_persistence(path: PathBuf) {
     }
 }
 
-/// Record `project_id` as the active execution list for `session_key`.
-///
-/// No-op when either key is empty (an unbound session must not shadow a
-/// real one under the empty-string key).
-pub fn set_active(session_key: &str, project_id: &str) {
-    if session_key.is_empty() || project_id.is_empty() {
-        return;
-    }
-    // PR-8 / BT-D-R4-13: refuse to bind a session to a project whose
-    // on-disk file is being deleted right now. The in-progress purge
-    // would otherwise race the new binding and delete the freshly-bound
-    // plan. Returning false lets the caller (the scratchpad tool)
-    // surface a clear 'purge in progress' message and let the model
-    // retry; set_active is already infallible at the call site so we
-    // choose fail-closed over panicking.
-    {
-        let purges = IN_PROGRESS_PURGES.lock().unwrap_or_else(|e| e.into_inner());
-        if purges.contains(project_id) {
-            tracing::warn!(
-                session_key,
-                project_id,
-                "set_active refused: project is being purged"
-            );
-            return;
-        }
-    }
-    // PR-5 / BT-D-R4-13: hold the lock across the persist so the
-    // memory map and the disk mirror are a single linearizable step.
-    let mut map = active_lock();
-    map.insert(session_key.to_string(), project_id.to_string());
-    persist_locked(&map);
+#[cfg(test)]
+pub fn set_active(session: &str, project: &str) {
+    try_bind(session, Some(project)).unwrap();
 }
 
 /// The active execution-list `project_id` for `session_key`, if any.
@@ -158,95 +206,78 @@ pub fn active(session_key: &str) -> Option<String> {
     active_lock().get(session_key).cloned()
 }
 
-/// Drop the pointer for `session_key` (e.g. the scratchpad was cleared).
-pub fn clear(session_key: &str) {
-    // PR-5 / BT-D-R4-13: hold the lock across the persist so the
-    // memory map and the disk mirror are a single linearizable step.
-    let mut map = active_lock();
-    map.remove(session_key);
-    persist_locked(&map);
+#[cfg(test)]
+pub fn clear(session: &str) {
+    try_bind(session, None).unwrap();
 }
 
-/// Delete the plan file a deleted session owned, and drop its binding.
-///
-/// The sibling of `purge_session_snapshot` on the session-delete path: the
-/// resume snapshot is a summary OF the conversation, and the scratchpad is its
-/// working memory. Both are keyed by the *stable* session key, so leaving the
-/// plan behind means a session re-created under the same key silently inherits
-/// the deleted conversation's execution list — and the goal-loop keeps vetoing
-/// stop until the new session finishes someone else's plan.
-///
-/// A `project_id` can be named explicitly by the model and shared across
-/// conversations, so the file is only removed once no other live binding points
-/// at it. Best-effort: a failed unlink is logged, never propagated — session
-/// deletion must not fail because a markdown file could not be removed.
-///
-/// `ScratchpadManager` owns the `project_id → directory` mapping; this call
-/// site must not re-derive the path.
-pub async fn purge_session_scratchpad(session_key: &str) {
-    if session_key.is_empty() {
-        return;
+/// Keep the returned session guard until the backend has removed the session.
+/// The backend owns this reservation until its DELETE or rename commits.
+/// Cancellation and backend errors restore the binding before unlocking the path.
+#[must_use]
+pub(crate) struct PendingDeletion {
+    session: String,
+    project: Option<String>,
+    _guards: Vec<tokio::sync::OwnedMutexGuard<()>>,
+}
+
+impl Drop for PendingDeletion {
+    fn drop(&mut self) {
+        if let Some(project) = self.project.take() {
+            if let Err(error) = try_bind(&self.session, Some(&project)) {
+                tracing::error!(%error, session = %self.session, "failed to restore scratchpad binding after delete abort");
+            }
+        }
     }
-    // PR-8 / BT-D-R4-13: claim the in-progress slot for project_id while
-    // we still hold the active_lock, so set_active can reject any
-    // concurrent re-bind. The slot is cleared in the finally block
-    // (success or fail) so a future set_active is free to re-bind the
-    // project after the delete completes. Without this marker, a
-    // concurrent set_active between the lock release and the file
-    // delete would have its freshly-bound plan erased by the
-    // in-flight purge.
-    let project_id = {
-        let mut map = active_lock();
-        let Some(project_id) = map.remove(session_key) else {
+}
+
+impl PendingDeletion {
+    pub(crate) fn commit_blocking(&mut self) {
+        super::scratchpad::version::forget(&self.session);
+        let Some(project) = self.project.take() else {
             return;
         };
-        if map.values().any(|p| *p == project_id) {
-            // Still owned by another session; persist the now-shorter
-            // map and leave the file alone.
-            persist_locked(&map);
-            return;
+        let bindings = active_lock().clone();
+        if owners(&project, bindings).is_empty() {
+            let manager =
+                crate::memory::scratchpad::ScratchpadManager::new(&project, &self.session);
+            if let Err(error) = crate::memory::scratchpad::ScratchpadManager::purge_blocking(
+                manager.scratchpad_path(),
+            ) {
+                tracing::warn!(%error, "failed to purge session scratchpad");
+            }
         }
-        persist_locked(&map);
-        let mut purges = IN_PROGRESS_PURGES.lock().unwrap_or_else(|e| e.into_inner());
-        purges.insert(project_id.clone());
-        project_id
-    };
-    let purge_result = crate::memory::scratchpad::ScratchpadManager::new(&project_id, session_key)
-        .purge()
-        .await;
-    // Always release the in-progress slot, even on failure. A failed
-    // delete still erased nothing on disk, so future set_active calls
-    // must be free to retry; a stuck slot would block the project
-    // forever.
-    {
-        let mut purges = IN_PROGRESS_PURGES.lock().unwrap_or_else(|e| e.into_inner());
-        purges.remove(&project_id);
-    }
-    if let Err(e) = purge_result {
-        tracing::warn!(error = %e, session_key, project_id, "failed to purge session scratchpad");
     }
 }
 
-/// Drop bindings belonging to superseded epochs of `base_key`.
-///
-/// Session keys carry an epoch suffix (`…:s2`); once a newer epoch exists the
-/// older key can never be addressed again, so its binding is dead weight that
-/// is nonetheless rewritten to disk on every single scratchpad tool call. The
-/// table is process-global and mirrored write-through, so without a pruning
-/// point it only ever grows — one entry per conversation the user ever started.
-pub fn clear_superseded_epochs(base_key: &str, current_epoch: u32) {
+pub(crate) async fn prepare_session_deletion(session: &str) -> std::io::Result<PendingDeletion> {
+    let guards = lock(session, None).await;
+    let project = active(session);
+    try_bind(session, None)?;
+    Ok(PendingDeletion {
+        session: session.to_owned(),
+        project,
+        _guards: guards,
+    })
+}
+
+pub async fn clear_superseded_epochs(base_key: &str, current_epoch: u32) {
     if base_key.is_empty() || current_epoch == 0 {
         return;
     }
-    // PR-5 / BT-D-R4-13: hold the lock across retain + persist so the
-    // memory map and the disk mirror are a single linearizable step.
-    let mut map = active_lock();
-    let before = map.len();
-    map.retain(|key, _| !is_superseded_epoch(key, base_key, current_epoch));
-    if map.len() == before {
-        return;
+    let stale: Vec<_> = active_lock()
+        .keys()
+        .filter(|key| is_superseded_epoch(key, base_key, current_epoch))
+        .cloned()
+        .collect();
+    for session in stale {
+        let _guards = lock(&session, None).await;
+        if let Err(error) = try_bind(&session, None) {
+            tracing::warn!(%error, session, "failed to remove superseded scratchpad binding");
+        } else {
+            super::scratchpad::version::forget(&session);
+        }
     }
-    persist_locked(&map);
 }
 
 /// Does `key` name an epoch of `base_key` older than `current_epoch`?
@@ -297,7 +328,20 @@ mod tests {
     }
 
     #[test]
-    fn superseded_epochs_are_pruned_but_the_current_one_survives() {
+    fn failed_registry_replace_preserves_the_durable_pair() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("bindings");
+        let mut map = Bindings::new();
+        commit_binding(&mut map, Some(&path), "s", Some("p")).unwrap();
+        assert_eq!(read_store(&path), map);
+        for project in [None, Some("new")] {
+            assert!(commit_binding(&mut map, Some(root.path()), "s", project).is_err());
+            assert_eq!(read_store(&path), map);
+        }
+    }
+
+    #[tokio::test]
+    async fn superseded_epochs_are_pruned_but_the_current_one_survives() {
         let base = "agent:prune:main";
         set_active(base, "proj-e0");
         set_active("agent:prune:main:s1", "proj-e1");
@@ -306,7 +350,7 @@ mod tests {
         // swept up by the prefix match.
         set_active("agent:prune:main-notes", "proj-other");
 
-        clear_superseded_epochs(base, 2);
+        clear_superseded_epochs(base, 2).await;
 
         assert_eq!(active(base), None, "epoch 0 is dead once epoch 2 closed");
         assert_eq!(active("agent:prune:main:s1"), None);
@@ -324,6 +368,86 @@ mod tests {
         clear("agent:prune:main-notes");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn sharing_follows_directory_identity_and_case_rules() {
+        use crate::memory::scratchpad::ScratchpadManager;
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
+        let upper = ScratchpadManager::plan_dir_for("QA-Dir");
+        let lower = ScratchpadManager::plan_dir_for("qa-dir");
+        std::fs::create_dir_all(&upper).unwrap();
+        std::fs::create_dir_all(&lower).unwrap();
+        std::os::unix::fs::symlink(&upper, ScratchpadManager::plan_dir_for("qa-link")).unwrap();
+        set_active("alias-owner", "QA-Dir");
+        let owns = |name| sharing(name).iter().any(|s| s == "alias-owner");
+        assert!(owns("qa-link"));
+        assert_eq!(
+            owns("qa-dir"),
+            same_file::is_same_file(upper, lower).unwrap()
+        );
+        std::fs::remove_file(ScratchpadManager::plan_dir_for("qa-link")).unwrap();
+        assert!(!owns("qa-link"));
+        clear("alias-owner");
+        let map = Bindings::from([("other".into(), "missing-b".into())]);
+        assert!(owners("missing-a", map).is_empty());
+    }
+
+    #[tokio::test]
+    async fn failed_unbind_keeps_both_owners_until_retry() {
+        if !crate::utils::test_process::in_fresh_test_process().await {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("bindings.json");
+        init_persistence(path.clone());
+        set_active("deleted", "shared");
+        set_active("survivor", "shared");
+        let saved = root.path().join("saved.json");
+        std::fs::rename(&path, &saved).unwrap();
+        std::fs::create_dir(&path).unwrap();
+
+        assert!(prepare_session_deletion("deleted").await.is_err());
+        assert_eq!(active("deleted").as_deref(), Some("shared"));
+        assert_eq!(active("survivor").as_deref(), Some("shared"));
+        let mut owners = sharing("shared");
+        owners.sort();
+        assert_eq!(owners, ["deleted", "survivor"]);
+        try_bind("deleted", Some("shared")).unwrap();
+
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::rename(saved, &path).unwrap();
+        prepare_session_deletion("deleted")
+            .await
+            .unwrap()
+            .commit_blocking();
+        assert_eq!(
+            read_store(&path),
+            Bindings::from([("survivor".into(), "shared".into())])
+        );
+    }
+
+    #[tokio::test]
+    async fn scratchpad_cancelled_deletion_restores_binding_file_on_abort() {
+        if !crate::utils::test_process::in_fresh_test_process().await {
+            return;
+        }
+        let home = tempfile::tempdir().unwrap();
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
+        let path = home.path().join("bindings.json");
+        init_persistence(path.clone());
+        let session = "sess-cancelled-delete";
+        let project = "project-cancelled-delete";
+        let manager = crate::memory::scratchpad::ScratchpadManager::new(project, session);
+        manager.initialize(Some("Keep this")).await.unwrap();
+        set_active(session, project);
+        let pending = prepare_session_deletion(session).await.unwrap();
+        assert_eq!(active(session), None);
+        drop(pending);
+        assert_eq!(active(session).as_deref(), Some(project));
+        assert_eq!(read_store(&path)[session], project);
+        assert!(manager.exists());
+    }
+
     #[tokio::test]
     async fn purge_drops_the_binding_and_the_plan_file() {
         let _home = crate::utils::paths::IsolatedAlephHome::new();
@@ -333,7 +457,10 @@ mod tests {
         assert!(manager.exists());
         set_active("sess-purge-owner", "proj-purge");
 
-        purge_session_scratchpad("sess-purge-owner").await;
+        prepare_session_deletion("sess-purge-owner")
+            .await
+            .unwrap()
+            .commit_blocking();
 
         assert_eq!(active("sess-purge-owner"), None);
         assert!(
@@ -351,7 +478,10 @@ mod tests {
         set_active("sess-shared-a", "proj-shared");
         set_active("sess-shared-b", "proj-shared");
 
-        purge_session_scratchpad("sess-shared-a").await;
+        prepare_session_deletion("sess-shared-a")
+            .await
+            .unwrap()
+            .commit_blocking();
 
         assert_eq!(active("sess-shared-a"), None);
         assert_eq!(active("sess-shared-b"), Some("proj-shared".to_string()));

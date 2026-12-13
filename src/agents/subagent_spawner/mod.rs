@@ -188,11 +188,7 @@ pub struct SpawnRequest<'a> {
     /// Injected into the inline `PromptBuilder` so the spawned agent shares
     /// the run-global strategy. `None` keeps the child prompt byte-identical.
     pub strategy: Option<&'a str>,
-    /// Parent run's usage mode (chat / work / code). The child inherits the
-    /// parent's mode-partitioned tool surface, so its prompt names the
-    /// partition (`SessionMode::subagent_prompt_line`). `None` — and Work,
-    /// which callers skip as the identity partition — keeps the child prompt
-    /// byte-identical.
+    /// Parent workflow for the child prompt. The parent service supplies the tool view.
     pub session_mode: Option<crate::config::types::policies::SessionMode>,
     /// The caller's stable handle for this child, when it has one. Becomes the
     /// child's ephemeral session id (see `ephemeral_for`), which is what makes

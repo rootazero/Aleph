@@ -140,6 +140,15 @@ tokio::task_local! {
     pub static TURN_EXEC_TIER: crate::config::types::policies::ExecTier;
 }
 
+tokio::task_local! {
+    pub(crate) static TURN_SESSION_MODE: crate::config::types::policies::SessionMode;
+}
+
+/// Only explicit delegation may copy this decision into another run.
+pub(crate) fn current_session_mode() -> Option<crate::config::types::policies::SessionMode> {
+    TURN_SESSION_MODE.try_with(|mode| *mode).ok()
+}
+
 /// The exec tier of the turn currently executing a tool, when the dispatch
 /// chokepoint published one. See [`TURN_EXEC_TIER`].
 #[must_use]

@@ -9,6 +9,7 @@ import { WorkbenchIcon } from "../shell/WorkbenchIcon";
 import { WorkspacePane, WorkspaceToggle } from "../shell/WorkspacePane";
 import { HOST_UNAVAILABLE, RESOURCE_NOT_FOUND, SESSION_BUSY, type ChatWorkingDirectory, type PanelEvent, type PanelSdk, RpcError } from "../shell/sdk";
 import type { ComposerVoiceScope } from "./voiceTurn";
+import { readOutcome, type OutcomeRef, type SessionOutcome } from "./chat/SessionActivity";
 import { TranscriptList } from "./chat/TranscriptList";
 import { ChatAgentPicker } from "./chat/ChatAgentPicker";
 import { ChatCommands, loadChatCommands, type CommandGroup } from "./chat/ChatCommands";
@@ -64,7 +65,11 @@ function isRecoverableDraft(value: Partial<RecoverableDraft> | null): value is R
 }
 
 type History = {
+  outcome?: SessionOutcome | null;
+  outcome_without_reply?: boolean;
   session_key: string;
+  plan?: unknown;
+  plan_stamp?: unknown;
   messages: { role: string; run_id?: string; content?: string; context_tokens?: number; context_window?: number; total_tokens?: number }[];
   active_run?: string | null;
   pending?: QueuedFollowUp[];
@@ -98,7 +103,8 @@ export type ToolRow = {
 export type ChatRow = TextRow | ToolRow;
 type RunState = { activeRun: string | null; missingPrefix: boolean; unconfirmed: boolean; droppedUnconfirmed: boolean; canResume: boolean };
 type VisibleSplice = { remove: string[]; insert: string[]; before?: string };
-type Patch = RunState & {
+type PlanPatch = Partial<Plan> & { planRequest?: number };
+type Patch = RunState & PlanPatch & {
   visibleSplices: VisibleSplice[];
   groupUpsert: Record<string, string[]>;
   groupRemove: string[];
@@ -109,7 +115,6 @@ type Patch = RunState & {
   insertBefore?: string;
   reconcile: boolean;
   terminalRun?: string;
-  plan?: Plan;
   error: string | null;
 };
 export type Scrollback = {
@@ -129,7 +134,6 @@ type Snapshot = RunState & Scrollback & {
   groups: Record<string, string[]>;
   limited: boolean;
   unconfirmedRuns: string[];
-  plan: Plan | null;
 };
 type ChildActivity = { nodes: ChildActivityNode[]; refresh: boolean };
 
@@ -336,6 +340,27 @@ export function Chat(props: {
   const rows = new Map<string, Signal<ChatRow>>();
   const loading = signal(sessionKey() !== null);
   const historyReady = signal(sessionKey() === null);
+  const outcome = signal<SessionOutcome & { row: string | null } | null>(null);
+  const acknowledged = new Map<string, string>();
+  const acknowledging = new Set<string>();
+  const canViewOutcome = () => sdk.chatForeground() && historyReady() && !historyFailed() && !loading() &&
+    !recovering() && !waitingForAdmission() && !fullscreen() && !thoughtTarget() && !showContext() &&
+    !team() && !voiceOpen() && !conversationActionsOpen() && !confirmingClear() && !tierPickerOpen() &&
+    !visibleWorkspace() && !scrolling().needsLatest;
+  const onOutcomeVisible = async (key: string, result: OutcomeRef) => {
+    if (key !== sessionKey() || result !== outcome()?.result || !canViewOutcome()) return;
+    const id = JSON.stringify([key, result.generation, result.run_id, result.seq]);
+    if (acknowledging.has(id) || acknowledged.get(key) === id) return;
+    acknowledging.add(id);
+    try {
+      const receipt = await sdk.invoke("sessions.acknowledge", { session_key: key, result }) as { changed?: unknown } | null;
+      if (typeof receipt?.changed === "boolean" && sdk.active()) acknowledged.set(key, id);
+    } catch {
+      // Leave the outcome unread. Recovery reloads history and measures it again.
+    } finally {
+      acknowledging.delete(id);
+    }
+  };
   const waitingForAdmission = signal(sessionKey() !== null);
   const approvals = createExecutionApprovals(sdk, () => historyReady() && !waitingForAdmission() ? sessionKey() : null);
   const companionComplete = signal(false);
@@ -343,6 +368,7 @@ export function Chat(props: {
   const recovering = signal(false);
   const activeRun = signal<string | null>(null);
   const plan = signal<Plan | null>(null);
+  const planExpanded = signal(false);
   const children = signal<ChildActivityNode[]>([]);
   const settling = signal<{ key: string; run: string } | null>(null);
   const pendingReveals = new Set<string>();
@@ -377,12 +403,20 @@ export function Chat(props: {
   const draft = props.projectRoom?.draft ?? signal("");
   const dismissedCommandDraft = signal<string | null>(null);
   const attachments = createDraftAttachments(sdk.active, undefined, () => sdk.chatAttachmentReservations?.(sessionKey()) ?? []);
+  const draftSelection = signal(0);
   let observedSession = sessionKey();
   let observedComposer = sdk.chatComposer(observedSession);
   const workingDirectory = signal<ChatWorkingDirectory | null>(observedComposer?.workingDirectory ?? null);
+  const firstTurn = observedSession === null ? observedComposer?.firstTurn : undefined;
+  const newChatAgent = signal<string | null>(firstTurn?.agent ?? null);
+  const sessionMode = signal<string | null>(firstTurn?.mode ?? null);
+  const draftTier = signal<{ value: string; submitted: boolean } | null>(firstTurn?.tier ? { value: firstTurn.tier, submitted: false } : null);
   const rememberComposer = (key: string | null) => {
     const directory = workingDirectory();
-    sdk.rememberChatComposer(key, { text: draft(), files: attachments.files(), ...(directory ? { workingDirectory: directory } : {}) });
+    sdk.rememberChatComposer(key, {
+      text: draft(), files: attachments.files(), ...(directory ? { workingDirectory: directory } : {}),
+      ...(key === null ? { firstTurn: { agent: newChatAgent(), mode: sessionMode(), tier: draftTier()?.value ?? null } } : {}),
+    });
   };
   if (observedComposer) {
     draft.set(observedComposer.text);
@@ -390,6 +424,8 @@ export function Chat(props: {
   }
   effect(() => {
     const key = sessionKey();
+    // Two first-send drafts both have a null session key. Follow the selected lease.
+    if (key === null) draftSelection();
     const retained = sdk.chatComposer(key);
     // Session changes restore explicitly; lease settlements update the live composer.
     if (key === observedSession && retained && retained !== observedComposer) {
@@ -404,11 +440,10 @@ export function Chat(props: {
     observedComposer = retained;
   });
   effect(() => rememberComposer(sessionKey()));
-  const desktopDrafts = new Map<string | null, {
+  const desktopDrafts = new Map<string, {
     mode: string | null; tier: string | null;
   }>();
   const focusSessions = signal<{ search: boolean } | null>(null);
-  const newChatAgent = signal<string | null>(null);
   const defaultChatAgent = signal<string | null>(null);
   const sessionAgent = signal<string | null>(null);
   const teamLeader = () => sessionKey() && sessionAgent() ? sessionAgent() : newChatAgent() ?? defaultChatAgent();
@@ -429,7 +464,6 @@ export function Chat(props: {
   };
   const selectedModel = signal<ChatModelChoice | null>(null);
   const reasoning = signal<string | null>(null);
-  const sessionMode = signal<string | null>(null);
   const inheritedMode = signal<string | null>(null);
   let defaultModeRevision = 0;
   const fixedMode = signal<string | null>(null);
@@ -463,7 +497,6 @@ export function Chat(props: {
     modeRoute.set(session.mode_route ?? null);
   };
   const sessionTier = signal<string | null>(null);
-  const draftTier = signal<{ value: string; submitted: boolean } | null>(null);
   const tierPickerOpen = signal(false);
   const applyModeAndTier = (key: string, session: NonNullable<History["session"]>) => {
     batch(() => {
@@ -476,7 +509,7 @@ export function Chat(props: {
   const modeHelp = signal<string | null>(null);
   const savingSessionOption = signal(false);
   let hasSessionRecord = false;
-  const sending = signal(false);
+  const sending = () => sdk.chatSendPending(sessionKey());
   let composing = false;
   const scrolling = signal(NO_SCROLLBACK);
   const loadingOlder = signal(false);
@@ -487,7 +520,8 @@ export function Chat(props: {
   let olderRequest = 0;
   let detailRequest = 0;
   let liveRevision = 0;
-  let planRevision = 0;
+  let planGeneration = 0;
+  let stopPlan: (() => void) | undefined;
   let childRequest: { refresh: boolean } | null = null;
   let childNavigation = 0;
   const detailOwners = new Map<string, number>();
@@ -513,7 +547,7 @@ export function Chat(props: {
     canResume.set(state.canResume);
   };
   const replace = (snapshot: Snapshot) => {
-    const { rows: committed, visibleOrder, groups: snapshotGroups, limited: detailLimited, unconfirmedRuns: _, plan: snapshotPlan, ...state } = snapshot;
+    const { rows: committed, visibleOrder, groups: snapshotGroups, limited: detailLimited, unconfirmedRuns: _, ...state } = snapshot;
     const next = committed.map((row) => {
       upsert(row);
       return row.key;
@@ -526,7 +560,6 @@ export function Chat(props: {
       updateGroups([...groups.keys()], snapshotGroups);
       visibleKeys.set(visibleOrder);
       runState(state);
-      plan.set(snapshotPlan ?? null);
       limited.set(detailLimited);
     });
   };
@@ -534,8 +567,60 @@ export function Chat(props: {
     const error = failure as Error;
     if (error.message !== "disposed") notice.set(error.message);
   };
+  const planEvent = (generation: number, event: object) =>
+    model.acceptPlanEvent(generation, event) as PlanPatch | null;
+  const releasePlan = (kind: "deleted" | "disconnected") => {
+    stopPlan?.();
+    stopPlan = undefined;
+    planEvent(planGeneration, { kind });
+    ++planGeneration;
+  };
+  cleanup(() => releasePlan("disconnected"));
+  const renderPlan = (patch: PlanPatch | null) => {
+    if (!patch || patch.plan === undefined) return;
+    const next = patch as Plan;
+    if (!next.plan && !next.planRetry) planExpanded.set(false);
+    plan.set(next.plan || next.planRetry ? next : null);
+  };
+  const acceptPlan = (generation: number, event: object) => {
+    if (!sdk.active() || generation !== planGeneration) return;
+    const patch = planEvent(generation, event);
+    renderPlan(patch);
+    if (patch?.planRequest) void correctPlan(generation, patch.planRequest);
+  };
+  const finishPlanRead = (generation: number, request: number, history: History) => {
+    const { session_key, plan_stamp, plan } = history;
+    const data = { session_key, plan_stamp, ...(plan === undefined ? {} : { plan }) };
+    acceptPlan(generation, { kind: "history", request, data });
+  };
+  async function correctPlan(generation: number, request: number) {
+    const key = sessionKey();
+    const room = roomProjectId();
+    try {
+      const history = await sdk.invoke("chat.history", {
+        session_key: key, limit: 1, ...(room ? { room_project_id: room } : {}),
+      }) as History;
+      finishPlanRead(generation, request, history);
+    } catch (failure) {
+      if (!sdk.active() || generation !== planGeneration || !key) return;
+      const patch = planEvent(generation, { kind: "failed", request });
+      if (!patch) return;
+      if (failure instanceof RpcError && failure.code === RESOURCE_NOT_FOUND) denyHistory(key);
+      else renderPlan(patch);
+    }
+  }
+  const retryPlan = () => acceptPlan(planGeneration, { kind: "lost" });
+  const startPlanRead = (key: string) => {
+    if (stopPlan) return planEvent(planGeneration, { kind: "read" })?.planRequest;
+    const generation = ++planGeneration;
+    stopPlan = sdk.on("chat.plan.changed", ({ topic, data }) => {
+      if (topic === "chat.plan.changed" && sessionKey() === key) acceptPlan(generation, { kind: "change", data });
+    });
+    return planEvent(generation, { kind: "bind", session_key: key, live: sdk.connection().live_events === true })?.planRequest;
+  };
   const clearActivity = () => {
     childRequest = null;
+    planExpanded.set(false);
     plan.set(null);
     children.set([]);
   };
@@ -568,6 +653,7 @@ export function Chat(props: {
   const denyHistory = (key: string) => {
     ++childNavigation;
     sdk.rememberObservation(null);
+    releasePlan("deleted");
     model.reset(key);
     projectScope.set(null);
     hasSessionRecord = false;
@@ -636,16 +722,22 @@ export function Chat(props: {
     return history;
   };
 
-  const load = async (terminalRun?: string, preparedHistory?: History) => {
+  const load = async (terminalRun?: string, preparedHistory?: History, correction?: number) => {
     const key = sessionKey();
-    if (!key || settling()) return;
+    if (!key) return;
+    if (settling()) {
+      if (correction) void correctPlan(planGeneration, correction);
+      return;
+    }
     const request = ++historyRequest;
+    outcome.set(null);
     if (firstMode && firstMode.key === key && firstMode.run === terminalRun) firstMode.finished = true;
     const optionRequest = ++sessionOptionRead;
     const revision = liveRevision;
     const currentQueueRevision = queueRevision;
     const currentRecoveryRevision = recoveryRevision;
-    const currentPlanRevision = planRevision;
+    const planRequest = correction ?? startPlanRead(key);
+    const generation = planGeneration;
     const current = () => sdk.active() && request === historyRequest && key === sessionKey();
     if (recovering() && historyFailed()) {
       notice.set(null);
@@ -656,12 +748,12 @@ export function Chat(props: {
       const position = sdk.observationPosition();
       const cursor = !preparedHistory && position?.target === key ? position.cursor : null;
       let history = preparedHistory ?? await readLatestHistory(key, room, cursor);
-      if (!current()) return;
-      if (cursor && history.run_observation?.status === "resync_required") {
+      if (cursor && current() && history.run_observation?.status === "resync_required") {
         sdk.rememberObservation(null);
         history = await readLatestHistory(key, room, null);
-        if (!current()) return;
       }
+      if (planRequest) finishPlanRead(generation, planRequest, history);
+      if (!current()) return;
       // A committed row has a different key and would discard the live reveal.
       if (settling()) return;
       const messages = history.messages;
@@ -674,7 +766,6 @@ export function Chat(props: {
       const snapshot = model.replaceHistory({
         ...history,
         live_status_stale: liveRevision !== revision,
-        plan_status_stale: planRevision !== currentPlanRevision,
       }, null) as Snapshot | null;
       if (!snapshot) throw new Error("Unable to read conversation history.");
       sdk.rememberObservation(typeof observed?.cursor === "string" ? { target: key, cursor: observed.cursor } : null);
@@ -710,6 +801,13 @@ export function Chat(props: {
         historyFailed.set(false);
         recovering.set(false);
         replace(snapshot);
+        const terminal = liveRevision === revision ? readOutcome(history.outcome) : null;
+        if (terminal) {
+          const row = snapshot.rows.find((row) => row.kind === "text" && row.settled_run_id === terminal.result.run_id && row.text.trim());
+          if (row || history.outcome_without_reply === true) {
+            outcome.set({ ...terminal, row: row?.key ?? null });
+          }
+        }
         if (recovered) {
           flushReveal();
           void loadChildren(key);
@@ -724,6 +822,7 @@ export function Chat(props: {
         setTimeout(() => { if (current()) void load(); }, COMMIT_REREAD_MS);
       }
     } catch (failure) {
+      if (planRequest) acceptPlan(generation, { kind: "failed", request: planRequest });
       if (current()) {
         if (failure instanceof RpcError && failure.code === RESOURCE_NOT_FOUND) denyHistory(key);
         historyFailed.set(true);
@@ -803,12 +902,9 @@ export function Chat(props: {
       });
     }
     runState(patch);
-    if (patch.plan !== undefined) {
-      ++planRevision;
-      plan.set(patch.plan);
-    }
+    renderPlan(patch);
     if (patch.error) notice.set(`The reply failed: ${patch.error}`);
-    if (patch.reconcile) void load(patch.terminalRun);
+    if (patch.reconcile) void load(patch.terminalRun, undefined, patch.planRequest);
   };
 
   function revealCanvas(event: CanvasReveal) {
@@ -826,6 +922,10 @@ export function Chat(props: {
       kind?: string; call?: { tool_name?: string }; result?: { Success?: { output?: unknown } };
     } } | undefined;
     const run = activeRun();
+    if (event.topic === "stream.session_receipt_changed" && data?.session_key === sessionKey()) {
+      if (outcome() && !activeRun()) void load();
+      return;
+    }
     const terminal = event.topic === "stream.run_complete";
     const failed = event.topic === "stream.run_error";
     const queued = queuedFollowUps().find((entry) => entry.run_id === data?.run_id);
@@ -920,17 +1020,19 @@ export function Chat(props: {
       void refreshTitle();
       flushReveal();
       apply(model.interrupt() as Patch);
-      void load();
+      const correction = planEvent(planGeneration, { kind: "lost" });
+      void load(undefined, undefined, correction?.planRequest);
     }
   });
   void load();
 
-  const canChangeConversation = () => !composing && !sending() && !savingSessionOption() && !attachments.picking();
+  const canChangeConversation = () => !composing && !savingSessionOption() && !attachments.picking();
   const switchConversation = (key: string | null, force = false,
-    { name = null, preparedHistory }: { name?: string | null; preparedHistory?: History } = {},
+    { name = null, preparedHistory, restoreDraft }: { name?: string | null; preparedHistory?: History; restoreDraft?: string } = {},
   ) => {
     if ((!force && !canChangeConversation()) || (key !== null && key === sessionKey()) || !sdk.rememberChat(key)) return false;
     ++conversationEpoch;
+    submittingFollowUp = false;
     ++childNavigation;
     closeVoice();
     conversationActionsOpen.set(false);
@@ -940,9 +1042,9 @@ export function Chat(props: {
     tierPickerOpen.set(false);
     const previous = sessionKey();
     if (previous !== key) rememberComposer(previous);
-    if (props.desktop && previous !== key) {
+    if (props.desktop && previous !== null && previous !== key) {
       const tier = draftTier();
-      if (!force && (draft() || attachments.files().length || (!previous && (sessionMode() || tier)))) {
+      if (!force && (draft() || attachments.files().length)) {
         desktopDrafts.set(previous, {
           mode: sessionMode(), tier: tier && !tier.submitted ? tier.value : null,
         });
@@ -950,21 +1052,24 @@ export function Chat(props: {
         desktopDrafts.delete(previous);
       }
     }
-    const restored = desktopDrafts.get(key);
+    const changedDraft = key === null && sdk.newChatDraft(restoreDraft);
     const retained = sdk.chatComposer(key);
-    desktopDrafts.delete(key);
+    const restored = key === null ? retained?.firstTurn : desktopDrafts.get(key);
+    if (key !== null) desktopDrafts.delete(key);
     companionComplete.set(false);
     composing = false;
     resetWorkspace();
     ++historyRequest;
     ++titleRequest;
     hasSessionRecord = false;
+    releasePlan("deleted");
     model.reset(key ?? "");
     batch(() => {
       clearActivity();
       resetWindowRequests();
       scrolling.set(NO_SCROLLBACK);
       sessionKey.set(key);
+      if (changedDraft) draftSelection.update(value => value + 1);
       sessionAgent.set(null);
       workingDirectory.set(retained?.workingDirectory ?? null);
       attachments.replace((retained?.files as DraftFile[] | undefined) ?? []);
@@ -983,6 +1088,7 @@ export function Chat(props: {
       keys.set([]);
       resetGroups();
       loading.set(key !== null);
+      outcome.set(null);
       historyReady.set(key === null);
       waitingForAdmission.set(key !== null);
       historyFailed.set(false);
@@ -997,6 +1103,7 @@ export function Chat(props: {
       draft.set(retained?.text ?? "");
       selectedModel.set(null);
       reasoning.set(null);
+      if (key === null && retained?.firstTurn) newChatAgent.set(retained.firstTurn.agent);
       sessionMode.set(restored?.mode ?? null);
       fixedMode.set(null);
       modeRoute.set(null);
@@ -1041,11 +1148,17 @@ export function Chat(props: {
     const parentFiles = attachments.files();
     const current = () => sdk.active() && request === childNavigation && root === sessionKey() &&
       parentDraft === draft() && parentFiles === attachments.files();
+    let changed = false;
+    const stop = sdk.on("chat.plan.changed", ({ data }) => {
+      if ((data as { session_key?: string } | null)?.session_key === key) changed = true;
+    });
     try {
       const history = await readLatestHistory(key, null, null);
-      if (current()) switchConversation(key, false, { preparedHistory: history });
+      if (current() && switchConversation(key, false, { preparedHistory: history }) && changed) retryPlan();
     } catch {
       if (current()) notice.set("Subagent history is unavailable.");
+    } finally {
+      stop();
     }
   };
 
@@ -1057,7 +1170,16 @@ export function Chat(props: {
     void sdk.invoke("chat.history", { session_key: key, limit: 1, ...(room ? { room_project_id: room } : {}) }).then((raw) => {
       const history = raw as History;
       if (!sdk.active() || request !== sessionOptionRead || epoch !== conversationEpoch || historyFailed() ||
-        history?.session_key !== key || !history.session) return;
+        history?.session_key !== key) return;
+      const terminal = readOutcome(history.outcome);
+      if (terminal && !activeRun() && !settling() && !sending()) {
+        const shown = outcome()?.result;
+        if (!shown || shown.generation !== terminal.result.generation || shown.run_id !== terminal.result.run_id || shown.seq !== terminal.result.seq) {
+          void load();
+          return;
+        }
+      }
+      if (!history.session) return;
       hasSessionRecord = true;
       applyModeAndTier(key, history.session);
     }).catch(() => { /* Attach or the next update retries the read. */ });
@@ -1132,8 +1254,8 @@ export function Chat(props: {
   // The catalogue is cached for the completion list, but every command re-reads
   // it so a mode Core adds later is offered and accepted.
   const loadModeCatalog = async (refresh = false): Promise<ModeCatalog | null> => {
-    const cached = modeCatalog();
-    if (cached && !refresh) return cached;
+    // The open-menu effect writes this signal. A refresh must not subscribe to its own result.
+    if (!refresh && modeCatalog()) return modeCatalog();
     const request = ++modeCatalogRequest;
     const revision = defaultModeRevision;
     const response = await readModeCatalog(sdk).catch(() => null);
@@ -1204,7 +1326,7 @@ export function Chat(props: {
   };
 
   const canSubmit = () => sdk.active() && !composing && !sending() && !savingSessionOption() && !attachments.picking() &&
-    !waitingForAdmission() && !recovering() && !clarification.pending() && !sdk.chatSendUnknown() &&
+    !waitingForAdmission() && !recovering() && !clarification.pending() && !sdk.chatSendUnknown(sessionKey()) &&
     (clearing() === null || clearing() !== sessionKey());
   const hasQueuedWork = () => !!activeRun() || (queueControls() && queuedFollowUps().length > 0);
   const canQueue = () => queueControls() && canSubmit() && hasQueuedWork();
@@ -1364,9 +1486,7 @@ export function Chat(props: {
     const lease = sdk.acquireChatSend(key, { text: canvasAttachments ? "" : preserveDraft ? text : submittedText, files: canvasAttachments ? [] : submittedFiles });
     if (!lease) return "refused";
     closeVoice();
-    // Normally the composer prevents switching during a send. An external
-    // delete is the exception, so its late result must not reopen the old key.
-    const sendIsStale = () => key !== null && key !== sessionKey();
+    const sendIsStale = () => !sdk.active() || submittedEpoch !== conversationEpoch || key !== sessionKey();
     const params: Record<string, unknown> = {
       ...conversationTurnOptions(), message, channel: "gui:chat", stream: true, idempotency_key: newIdempotencyKey(),
     };
@@ -1377,7 +1497,6 @@ export function Chat(props: {
     const room = roomProjectId();
     if (room) params.project_id = room;
     ++childNavigation;
-    sending.set(true);
     haltLabel.set(null);
     notice.set(null);
     if (canvasAttachments) {
@@ -1385,23 +1504,18 @@ export function Chat(props: {
     } else if (submittedFiles.length) {
       try {
         const payload = await attachments.payload(submittedFiles);
+        if (!attachments.active() || sendIsStale() || submittedRevision !== draftRevision) {
+          lease.finish("refused");
+          return "refused";
+        }
         if (!encodedAttachmentsWithinLimit(payload)) {
           notice.set(ATTACHMENT_LIMIT_ERROR);
-          sending.set(false);
           lease.finish("refused");
           return "refused";
         }
         params.attachments = payload;
-        if (!attachments.active() || submittedEpoch !== conversationEpoch || submittedRevision !== draftRevision) {
-          lease.finish("refused");
-          if (sdk.active()) sending.set(false);
-          return "refused";
-        }
       } catch {
-        if (attachments.active()) {
-          notice.set("Could not read the selected attachments.");
-          sending.set(false);
-        }
+        if (attachments.active() && !sendIsStale()) notice.set("Could not read the selected attachments.");
         lease.finish("refused");
         return "refused";
       }
@@ -1412,13 +1526,19 @@ export function Chat(props: {
       attachments.replace(attachments.files().filter((file) => !submittedFiles.some((submitted) => submitted.id === file.id)));
     }
     lease.clearSubmittedText();
-    if (!queueMode) apply(model.beginSend(message, Date.now()) as Patch);
+    if (!queueMode) {
+      outcome.set(null);
+      apply(model.beginSend(message, Date.now()) as Patch);
+    }
     if (!canvasAttachments && !preserveDraft) draft.set("");
     pendingCanvasEvents = new Map();
     try {
       submittingFollowUp = queueMode !== undefined;
       const result = await sdk.sendChat(params, lease);
-      if (sendIsStale()) return "refused";
+      if (sendIsStale()) {
+        if (sdk.active() && sessionKey() === result.session_key) void load();
+        return "sent";
+      }
       if (!queueMode) retryProvenance.set({ session: result.session_key, run: result.run_id, text: message,
         attachments: submittedFiles.length > 0 || (canvasAttachments?.length ?? 0) > 0 });
       if (!sdk.rememberChat(result.session_key)) return "unknown";
@@ -1445,9 +1565,21 @@ export function Chat(props: {
       if (key !== result.session_key) {
         sessionTitle.set(null);
         void refreshTitle();
+        releasePlan("deleted");
+        plan.set(null);
+        planExpanded.set(false);
       }
-      apply(model.resolveSend(result.session_key, result.run_id, Date.now()) as Patch);
+      const patch = model.resolveSend(result.session_key, result.run_id, Date.now()) as Patch;
+      if (key !== result.session_key && sdk.connection().live_events) {
+        const request = startPlanRead(result.session_key);
+        if (request) {
+          if (patch.reconcile) patch.planRequest = request;
+          else void correctPlan(planGeneration, request);
+        }
+      }
+      apply(patch);
       const canvas = pendingCanvasEvents?.get(result.run_id);
+      pendingCanvasEvents = null;
       if (canvas) revealCanvas(canvas);
       followRequest.update((revision) => revision + 1);
       if (key === null) void loadChildren(result.session_key);
@@ -1467,16 +1599,17 @@ export function Chat(props: {
         if (queueMode) void load();
         return "refused";
       }
-      if (sdk.chatSendUnknown()) {
+      if (sdk.chatSendUnknown(sessionKey())) {
         void load();
       } else {
         report(failure);
       }
       return "unknown";
     } finally {
-      submittingFollowUp = false;
-      pendingCanvasEvents = null;
-      if (sdk.active()) sending.set(false);
+      if (!sendIsStale()) {
+        submittingFollowUp = false;
+        pendingCanvasEvents = null;
+      }
     }
   };
 
@@ -1586,12 +1719,14 @@ export function Chat(props: {
   const stop = async () => {
     const runId = activeRun();
     if (!runId) return;
+    const epoch = conversationEpoch;
+    const current = () => sdk.active() && epoch === conversationEpoch && activeRun() === runId;
     flushReveal();
     try {
       const receipt = await sdk.invoke("chat.abort", { run_id: runId, session_key: sessionKey() }) as { dropped?: number } | null;
-      if (receipt?.dropped) void load();
+      if (receipt?.dropped && current()) void load();
     } catch (failure) {
-      report(failure);
+      if (current()) report(failure);
     }
   };
   sdk.commands.register({ id: "stop", label: "Stop reply", run: () => void stop() });
@@ -1639,9 +1774,10 @@ export function Chat(props: {
     },
     openTeam,
   }} />;
+  const needsNewDraft = () => !!sessionKey() || sending() || sdk.chatSendUnknown(null);
   const startConversation = () => {
     if (!canChangeConversation()) return;
-    if (sessionKey() ? switchConversation(null) : true) {
+    if (!needsNewDraft() || switchConversation(null)) {
       team.set(null);
       resetWorkspace();
       focusComposer();
@@ -1848,7 +1984,7 @@ export function Chat(props: {
   const pickTier = () => <ChatSessionOptions sdk={sdk} kind="exec_tier" value={draftTier()?.value ?? sessionTier()}
     open={tierPickerOpen} chinese={chinese()} select={(value) => selectSessionOption("exec_tier", value)} disabled={!canSend()} />;
   const attach = () => <PanelAction tone="quiet" icon class={composerToolbarIconClass()}
-    disabled={sending() || savingSessionOption() || waitingForAdmission() || attachments.picking() || !attachments.available()}
+    disabled={savingSessionOption() || waitingForAdmission() || attachments.picking() || !attachments.available()}
     accessibilityLabel={chinese() ? "添加附件" : "Attach files"} onPress={() => void attachments.choose()}>
     <WorkbenchIcon name="attach" color="muted-foreground" />
   </PanelAction>;
@@ -1908,7 +2044,7 @@ export function Chat(props: {
       agent: () => <ChatAgentPicker sdk={sdk} chinese={chinese} selected={newChatAgent}
         onDefault={(id) => defaultChatAgent.set(id)}
         disabled={() => !canChangeConversation()} select={(id) => {
-          if (!canChangeConversation() || (sessionKey() && !switchConversation(null))) return;
+          if (!canChangeConversation() || (needsNewDraft() && !switchConversation(null))) return;
           newChatAgent.set(id);
           team.set(null);
           resetWorkspace();
@@ -2153,6 +2289,7 @@ export function Chat(props: {
             else={<TranscriptList keys={visibleKeys} callKeys={keys} group={group} groupAnchor={groupAnchor} row={(key) => rows.get(key)} sdk={sdk} session={sessionKey} revealPhase={revealPhase} typingSpeed={props.typingSpeed}
             onRevealPending={onRevealPending} fullscreen={fullscreen} inspectRequest={inspectTool} dismissInspectRequest={() => inspectTool.set(null)} setFullscreen={setFullscreen}
             liveArrivals={liveArrivals} followRequest={followRequest}
+            outcome={outcome} canViewOutcome={canViewOutcome} onOutcomeVisible={onOutcomeVisible} chinese={chinese}
             canJump={() => !fullscreen() && !thoughtTarget() && !showContext()}
             onThoughts={(run) => {
               const session = sessionKey();
@@ -2198,18 +2335,29 @@ export function Chat(props: {
         <If when={!fullscreen() && historyFailed()}>
           <PanelAction tone="quiet" class="self-start" onPress={() => { notice.set(null); void load(); }} label="Retry history" />
         </If>
-        <If when={!fullscreen() && sdk.chatSendUnknown()}>
+        <Each of={fullscreen() ? [] : sdk.chatDrafts()} key={item => item.draft}>{item => {
+          const label = () => item().status === "unknown" ? (chinese() ? "恢复发送结果未知的草稿" : "Restore unconfirmed draft")
+            : item().status === "failed" ? (chinese() ? "恢复发送失败的草稿" : "Restore failed draft")
+            : (chinese() ? "返回已保留的草稿" : "Return to saved draft");
+          return <PanelAction tone="quiet" class="self-start" label={label()} disabled={!canChangeConversation()}
+            onPress={() => switchConversation(null, false, { restoreDraft: item().draft })} />;
+        }}</Each>
+        <If when={!fullscreen() && sdk.chatSendUnknown(sessionKey())}>
           <View class="flex-row items-center gap-2">
             <PanelStatus message="A send may have reached Aleph. Check Sessions before sending again." />
-            <PanelAction tone="quiet" accessibilityLabel="Dismiss send notice" onPress={sdk.dismissChatSendUnknown} label="Dismiss" />
+            <PanelAction tone="quiet" accessibilityLabel="Dismiss send notice" onPress={() => sdk.dismissChatSendUnknown(sessionKey())} label="Dismiss" />
           </View>
         </If>
         <If when={!fullscreen()}>
-          <Questionnaire state={clarification} fontFactor={props.fontFactor} />
-          <If when={visibleWorkspace() !== "approvals" && historyReady() && !waitingForAdmission() && sessionKey()}>
-            <ExecutionApprovalList state={approvals} />
-          </If>
-          <If when={!wideComposer()}>{pickModel}{pickMode}{pickTier}{pickReasoning}{pickWorkingDirectory}</If>
+          <Scroll class={!wideComposer() && plan() ? "max-h-16 shrink-0" : "shrink-0"} scrollbar>
+            <View class="gap-2">
+              <Questionnaire state={clarification} fontFactor={props.fontFactor} />
+              <If when={visibleWorkspace() !== "approvals" && historyReady() && !waitingForAdmission() && sessionKey()}>
+                <ExecutionApprovalList state={approvals} />
+              </If>
+              <If when={!wideComposer()}>{pickModel}{pickMode}{pickTier}{pickReasoning}{pickWorkingDirectory}</If>
+            </View>
+          </Scroll>
           <View class="gap-1">
             <If when={attachments.files().length > 0}>
               <Text class="text-xs text-muted-foreground">512 KiB per message</Text>
@@ -2223,11 +2371,11 @@ export function Chat(props: {
                   )}</If>
                   <Text class="flex-1 text-sm text-foreground">{draftAttachmentName(entry())}</Text>
                   <If when={trayAvailable() && (!("capture" in entry()) || !!draftAttachmentImage(entry()))}>
-                    <PanelAction disabled={sending() || pinningDraft()}
+                    <PanelAction disabled={pinningDraft()}
                       accessibilityLabel={`${chinese() ? "固定" : "Pin"} ${draftAttachmentName(entry())}`} onPress={() => void pinDraft(entry())}
                       label={chinese() ? "固定" : "Pin"} />
                   </If>
-                  <PanelAction tone="quiet" disabled={sending() || attachments.picking()} accessibilityLabel={`Remove ${draftAttachmentName(entry())}`}
+                  <PanelAction tone="quiet" disabled={attachments.picking()} accessibilityLabel={`Remove ${draftAttachmentName(entry())}`}
                     onPress={() => attachments.remove(entry().id)} label="Remove" />
                 </View>
               )}
@@ -2236,7 +2384,8 @@ export function Chat(props: {
           </View>
         </If>
         <If when={!fullscreen() && visibleWorkspace() !== "activity" && historyReady() && !waitingForAdmission() ? sessionKey() : null}>
-          <Activity plan={plan} nodes={children} canOpen={canChangeConversation} fontFactor={props.fontFactor} openChild={openChild} />
+          <Activity plan={plan} nodes={children} canOpen={canChangeConversation} fontFactor={props.fontFactor} openChild={openChild}
+            chinese={chinese} planExpanded={planExpanded} togglePlan={() => planExpanded.update((open) => !open)} retryPlan={retryPlan} />
         </If>
         <If when={!fullscreen() && (queuedFollowUps().length > 0 || recoverableDrafts().length > 0)}>
           <PanelFloat inset class="px-3 py-1.5"><Scroll class="max-h-36">
@@ -2346,7 +2495,7 @@ export function Chat(props: {
         </Each>
         <If when={visibleWorkspace() === "tray"}>
           <WorkspaceTray sdk={sdk} chinese={chinese()} capacity={attachments.capacity}
-            attachmentTarget={() => sending() || attachments.picking() ? null : String(conversationEpoch)}
+            attachmentTarget={() => attachments.picking() ? null : String(conversationEpoch)}
             attach={attachments.addEncoded} attached={closeWorkspace} />
         </If>
         <If when={canvasMounted()}>
@@ -2363,7 +2512,7 @@ export function Chat(props: {
           <Scroll class="flex-1 min-h-0" scrollbar>
             <View class="gap-2 p-3">
               <Activity plan={plan} nodes={children} canOpen={canChangeConversation}
-                fontFactor={props.fontFactor} expanded openChild={openChild} />
+                fontFactor={props.fontFactor} expanded openChild={openChild} chinese={chinese} retryPlan={retryPlan} />
               <If when={recentTools().length > 0} else={
                 <PanelEmpty text={chinese() ? "暂无近期工具调用" : "No recent tool calls"} />
               }>

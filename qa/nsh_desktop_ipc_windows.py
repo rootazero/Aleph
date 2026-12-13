@@ -241,32 +241,63 @@ def observe_status_child(argv, root, env, expected):
 
 
 @contextmanager
-def established_peer(pipe, child, expected):
+def pipe_connection(pipe, timeout=5, *, child=None, expected=None):
+    if expected is not None and child is None:
+        raise ValueError('expected a pipe server process for identity checks')
+    if not pipe.startswith('\\\\.\\pipe\\'):
+        raise ValueError('expected a local Desktop IPC pipe')
     kernel = ctypes.WinDLL('kernel32', use_last_error=True)
     peek = kernel.PeekNamedPipe
     peek.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p,
                      ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p]
     peek.restype = wintypes.BOOL
-    handle = pipe_opener(kernel)(pipe)
+    open_pipe = pipe_opener(kernel)
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            handle = open_pipe(pipe)
+            break
+        except OSError as error:
+            if error.winerror not in (FILE_NOT_FOUND, PIPE_BUSY) or time.monotonic() >= deadline:
+                raise
+            time.sleep(.01)
     with os.fdopen(msvcrt.open_osfhandle(handle, os.O_BINARY), 'r+b', buffering=0) as stream:
         if expected is not None:
             check_pipe_child(kernel, handle, child, expected, server=True)
 
         def read_exact(size):
-            deadline = time.monotonic() + 5
+            deadline = time.monotonic() + timeout
+            data = bytearray()
             available = wintypes.DWORD(0)
             while time.monotonic() < deadline:
                 if not peek(handle, None, 0, None, ctypes.byref(available), None):
                     raise ctypes.WinError(ctypes.get_last_error())
-                if available.value >= size:
-                    data = stream.read(size)
-                    require(len(data) == size, 'short pipe read')
-                    return data
-                time.sleep(0.01)
+                if not available.value:
+                    time.sleep(.001)
+                    continue
+                # Drain partial frames so a writer can progress past the pipe buffer.
+                chunk = stream.read(min(size - len(data), available.value))
+                require(chunk, 'short pipe read')
+                data.extend(chunk)
+                if len(data) == size:
+                    return bytes(data)
             raise TimeoutError('pipe peer response did not arrive')
+
+        def require_eof():
+            # The CRT can map PIPE_NOT_CONNECTED to EINVAL.
+            available = wintypes.DWORD(0)
+            connected = peek(handle, None, 0, None, ctypes.byref(available), None)
+            require(not connected and ctypes.get_last_error() in (109, 233),
+                    'established peer did not observe a broken or disconnected pipe')
 
         stream.write(b'\0')
         require(read_exact(1) == b'\0', 'same-account pipe prelude failed')
+        yield stream, read_exact, require_eof
+
+
+@contextmanager
+def established_peer(pipe, child, expected):
+    with pipe_connection(pipe, child=child, expected=expected) as (stream, read_exact, require_eof):
         hello = json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': 'system.hello', 'params': {
             'protocol': {'major': 1, 'minor': 0},
             'client': {'name': 'windows-fixture', 'version': '1', 'platform': 'windows',
@@ -279,13 +310,6 @@ def established_peer(pipe, child, expected):
         response = json.loads(read_exact(size))
         require(response.get('id') == 1 and isinstance(response.get('result'), dict),
                 'established peer did not complete hello')
-        def require_eof():
-            # Use the native result: the CRT can map PIPE_NOT_CONNECTED to EINVAL.
-            available = wintypes.DWORD(0)
-            open_pipe = peek(handle, None, 0, None, ctypes.byref(available), None)
-            require(not open_pipe and ctypes.get_last_error() in (109, 233),
-                    'established peer did not observe a broken or disconnected pipe')
-
         yield require_eof
 
 

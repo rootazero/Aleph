@@ -5,6 +5,8 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::config::types::policies::SessionMode;
+
 // ── CronConfig ──────────────────────────────────────────────────────────
 
 /// Cron service configuration
@@ -423,6 +425,10 @@ pub struct CronJob {
     /// Message to send to the agent
     pub prompt: String,
 
+    /// Concrete mode declared for new runs of this job.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_mode: Option<SessionMode>,
+
     /// Whether the job is enabled
     #[serde(default = "default_true")]
     pub enabled: bool,
@@ -531,6 +537,7 @@ impl CronJob {
             source_channel_id: None,
             source_conversation_id: None,
             prompt: prompt.into(),
+            execution_mode: None,
             enabled: true,
             tags: Vec::new(),
             created_at: now,
@@ -654,6 +661,7 @@ pub struct JobSnapshot {
     pub source_conversation_id: Option<String>,
     /// Template-rendered prompt
     pub prompt: String,
+    pub execution_mode: Option<SessionMode>,
     // `model` and `delivery` lived here until 2026-08-08. Every construction
     // site wrote `model: None` (there was no `CronJob` field it could come
     // from) while the executor hard-wired `model_override: None`, and
@@ -721,6 +729,7 @@ pub struct CronJobView {
     pub agent_id: String,
     pub source_channel_id: Option<String>,
     pub prompt: String,
+    pub execution_mode: Option<SessionMode>,
     /// Derived, read-only: the timezone the schedule is evaluated in.
     ///
     /// Not persisted — projected from `ScheduleKind::Cron { tz }` (the single
@@ -754,6 +763,7 @@ impl From<&CronJob> for CronJobView {
             agent_id: job.agent_id.clone(),
             source_channel_id: job.source_channel_id.clone(),
             prompt: job.prompt.clone(),
+            execution_mode: job.execution_mode,
             timezone: job.schedule_timezone().map(str::to_string),
             tags: job.tags.clone(),
             session_target: job.session_target.clone(),

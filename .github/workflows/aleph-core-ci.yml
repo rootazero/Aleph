@@ -7,6 +7,8 @@ on:
       - 'skills'
       - 'plugins'
       - 'interfaces/cli/**'
+      - 'interfaces/tui/**'
+      - 'qa/session_plan/**'
       - 'qa/standalone_memory_delete_ipc.py'
       - 'qa/standalone_generation_probe.py'
       - 'scripts/*check_core_regressions.py'
@@ -42,6 +44,7 @@ on:
       - 'qa/channels/webhook_provider_lifecycle.py'
       - 'qa/nsh_s2_shell/desktop_ipc.py'
       - 'qa/nsh_s2_shell/run.py'
+      - 'qa/chat_session_*.py'
       - 'qa/nsh_s3_chat/fixture_provider.py'
       - '.github/workflows/aleph-core-ci.yml'
   pull_request:
@@ -49,6 +52,8 @@ on:
       - 'skills'
       - 'plugins'
       - 'interfaces/cli/**'
+      - 'interfaces/tui/**'
+      - 'qa/session_plan/**'
       - 'qa/standalone_generation_probe.py'
       - 'qa/standalone_memory_delete_ipc.py'
       - 'scripts/*check_core_regressions.py'
@@ -84,6 +89,7 @@ on:
       - 'qa/channels/webhook_provider_lifecycle.py'
       - 'qa/nsh_s2_shell/desktop_ipc.py'
       - 'qa/nsh_s2_shell/run.py'
+      - 'qa/chat_session_*.py'
       - 'qa/nsh_s3_chat/fixture_provider.py'
       - '.github/workflows/aleph-core-ci.yml'
 
@@ -273,6 +279,10 @@ jobs:
         shell: bash
         run: bash scripts/ci_run_with_resource_log.sh bash scripts/test-shared.sh
 
+      - name: Verify the session checklist across Core, protocol and clients
+        shell: bash
+        run: bash qa/session_plan/check.sh "$RUNNER_TEMP/core.log"
+
       - name: Run voice provider tests
         shell: bash
         run: cargo test --locked -p aleph-generation-api -p aleph-voice-provider-ipc -p aleph-voice-provider
@@ -422,6 +432,7 @@ jobs:
           python qa/standalone_memory_delete_ipc.py --server target/debug/aleph-server --cli target/debug/aleph
           python -m unittest discover -s qa/sandbox -p 'test_*.py'
           python qa/auto_mode_dual.py target/debug/aleph-server "$RUNNER_TEMP/mode-dual"
+          python qa/chat_session_activity.py target/debug/aleph-server "$RUNNER_TEMP/chat-activity"
           python qa/auto_mode_gateway.py target/debug/aleph-server "$RUNNER_TEMP/mode-ipc" --interrupts
 
       # `always()`, or the reading dies with the failure it exists to explain.

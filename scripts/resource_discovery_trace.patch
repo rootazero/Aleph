@@ -1,91 +1,96 @@
 --- a/src/capability/ownership.rs
 +++ b/src/capability/ownership.rs
-@@ -641,4 +641,5 @@
+@@ -668,5 +668,9 @@
+         >,
      ) -> Result<(Vec<RegistrationToken>, bool), SourceBindingError> {
-         let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-+        let tree_pre = crate::trace::start();
+-        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
++        use crate::trace::{phase, Guard};
++        let wait = phase("tree_wait");
++        let mut inner = Guard::new(self.inner.lock().unwrap_or_else(PoisonError::into_inner), None);
++        drop(wait);
++        let tree_pre = phase("tree_check");
          if let Some(token) = required.filter(|token| Self::source_binding(&inner, token).is_none())
          {
-@@ -685,4 +686,6 @@
+@@ -713,4 +717,6 @@
              inner.generation_nonce = generation;
          }
-+        tree_pre.stop(19);
-+        let tree_commit = crate::trace::start();
++        drop(tree_pre);
++        let _tree_commit = phase("tree_commit");
          for key in retiring {
              inner.bindings.remove(&key);
-@@ -712,4 +715,5 @@
-             );
-         }
-+        tree_commit.stop(20);
-         Ok((tokens, withdrew))
-     }
-@@ -738,5 +742,7 @@
-         token: &RegistrationToken,
-     ) -> Option<OwnerGeneration> {
-+        let lock = crate::trace::start();
-         let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-+        lock.stop(5);
-         Self::source_binding(&inner, token).map(|binding| binding.generation)
-     }
---- a/src/capability/projection_host.rs
-+++ b/src/capability/projection_host.rs
-@@ -1055,4 +1055,5 @@
-         }
-         let mut rows = self.inner.facade.describe_owned_resources(scope, audience);
-+        let channel = crate::trace::start();
-         if rows
-             .iter()
-@@ -1087,4 +1088,5 @@
-             }
-         }
-+        channel.stop(7);
-         rows
-     }
 --- a/src/capability/provider_registry.rs
 +++ b/src/capability/provider_registry.rs
-@@ -271,7 +271,17 @@
+@@ -271,7 +271,16 @@
          publish: impl FnOnce(&[RegistrationToken]),
      ) -> Result<Vec<RegistrationToken>, String> {
-+        let prep = crate::trace::start();
++        use crate::trace::{phase, Guard};
++        let prep = phase("prepare");
          let mut retiring = HashMap::with_capacity(previous.len());
          let mut pending = HashMap::with_capacity(registrations.len());
-+        prep.stop(13);
+-        let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
++        drop(prep);
 +        let mut event = crate::contention::begin("write", || {
 +            matches!(self.state.try_write(), Err(std::sync::TryLockError::WouldBlock))
 +        });
-+        let lock = crate::trace::start();
-         let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
++        let state = self.state.write().unwrap_or_else(PoisonError::into_inner);
 +        event.acquired(state.revision, previous.len() + registrations.len());
-+        lock.stop(14);
-+        let held = crate::trace::start();
-+        let pre = crate::trace::start();
++        let mut state = Guard::new(state, Some(event));
++        let matching = phase("matching");
          for token in previous {
              if state
-@@ -313,4 +323,6 @@
+@@ -285,4 +294,6 @@
+             }
+         }
++        drop(matching);
++        let check = phase("descriptors");
+         for resource in registrations {
+             let descriptor = &resource.registration.descriptor;
+@@ -308,4 +319,6 @@
+             }
+         }
++        drop(check);
++        let revision_check = phase("revision");
+         let changed = !retiring.is_empty() || !pending.is_empty();
+         let next = state.revision.checked_add(1);
+@@ -313,4 +326,5 @@
              return Err("Resource revision exhausted".into());
          }
-+        pre.stop(15);
-+        let own = crate::trace::start();
++        drop(revision_check);
          let (bindings, withdrew) = tree
              .replace_source_bindings_checked(
-@@ -328,4 +340,6 @@
-             )
-             .map_err(|error| error.to_string())?;
-+        own.stop(16);
-+        let publish_timer = crate::trace::start();
-         let Some(revision) = next else {
+@@ -331,4 +345,5 @@
              drop(state);
-@@ -366,5 +380,8 @@
+             if withdrew {
++                let _notify = phase("notify");
+                 tree.notify_source_bindings_changed();
+             }
+@@ -339,4 +354,5 @@
          }
+         let revision = CapabilityRevision(state.revision);
++        let remove = phase("remove");
+         for id in retiring.into_keys() {
+             if !pending.contains_key(id) {
+@@ -344,4 +360,6 @@
+             }
+         }
++        drop(remove);
++        let overwrite = phase("overwrite");
+         for binding in &bindings {
+             let (id, resource) = pending
+@@ -365,7 +383,12 @@
+             );
+         }
++        drop(overwrite);
++        let callback = phase("publish");
          publish(&bindings);
--        drop(state);
-+        event.commit(state.revision);
-+        publish_timer.stop(17);
-+        held.stop(18);
-+        event.release(state);
++        drop(callback);
++        state.writer.as_mut().unwrap().commit(revision.0);
+         drop(state);
          if changed {
++            let _notify = phase("notify");
              tree.notify_source_bindings_changed();
-@@ -382,5 +399,19 @@
+         }
+@@ -382,6 +405,18 @@
          read: impl FnOnce(Option<&ProviderEntry>) -> T,
      ) -> T {
 +        let site = match (id.namespace.as_str(), id.name.as_str()) {
@@ -97,16 +102,15 @@
 +        let mut event = crate::contention::begin(site, || {
 +            matches!(self.state.try_read(), Err(std::sync::TryLockError::WouldBlock))
 +        });
-+        let lock = crate::trace::start();
          let state = self.state.read().unwrap_or_else(PoisonError::into_inner);
 -        read(state.entries.get(&ProviderKey::global(id)))
 +        event.acquired(state.revision, 1);
-+        lock.stop(12);
 +        let result = read(state.entries.get(&ProviderKey::global(id)));
 +        event.release(state);
 +        result
      }
-@@ -412,11 +443,18 @@
+
+@@ -412,12 +447,17 @@
      /// Observe one provider catalogue cut while checking its owned bindings.
      pub(crate) fn map_entries<T>(&self, map: impl FnMut(&ProviderEntry) -> Option<T>) -> Vec<T> {
 -        self.state
@@ -115,10 +119,8 @@
 +        let mut event = crate::contention::begin("scan", || {
 +            matches!(self.state.try_read(), Err(std::sync::TryLockError::WouldBlock))
 +        });
-+        let lock = crate::trace::start();
 +        let state = self.state.read().unwrap_or_else(PoisonError::into_inner);
 +        event.acquired(state.revision, state.entries.len());
-+        lock.stop(1);
 +        let result = state
              .entries
              .values()
@@ -129,116 +131,84 @@
 +        event.release(state);
 +        result
      }
---- a/src/capability/zahir_facade.rs
-+++ b/src/capability/zahir_facade.rs
-@@ -2009,16 +2009,32 @@
-             return Vec::new();
-         }
-+        let scan = crate::trace::start();
-         let mut rows = self.provider_adapter.registry.map_entries(|entry| {
--            let binding = entry.resource_binding.as_ref()?;
--            if binding.contract.audience != audience || !self.owned_resource_visible(entry, scope) {
-+            let filter = crate::trace::start();
-+            let allowed = entry.resource_binding.as_ref().filter(|b| {
-+                b.contract.audience == audience
-+                    && entry.visibility == scope.visibility
-+                    && ToolBackendAdapter::descriptor_in_scope(&entry.descriptor, scope)
-+            });
-+            filter.stop(4);
-+            let binding = allowed?;
-+            let owner = crate::trace::start();
-+            let current = self.tree.registration_generation(&binding.token).is_some();
-+            owner.stop(2);
-+            if !current || entry.owned_resource_expired() {
-                 return None;
-             }
--            Some(ResourceDescription {
-+            let copy = crate::trace::start();
-+            let row = Some(ResourceDescription {
-                 descriptor: entry.descriptor.clone(),
-                 contract: binding.contract,
-                 source: binding.source.clone(),
-                 status: None,
--            })
-+            });
-+            copy.stop(3);
-+            row
-         });
-+        scan.stop(0);
-+        let sort = crate::trace::start();
-         rows.sort_unstable_by(|a, b| {
-             a.contract
-@@ -2028,4 +2044,5 @@
-                 .then_with(|| a.descriptor.id.namespace.cmp(&b.descriptor.id.namespace))
-         });
-+        sort.stop(6);
-         rows
-     }
---- a/src/gateway/handlers/capabilities.rs
-+++ b/src/gateway/handlers/capabilities.rs
-@@ -94,4 +94,5 @@
-             .into_iter()
-             .map(|row| {
-+                let wire = crate::trace::start();
-                 let mut descriptor = wire_descriptor(row.descriptor);
-                 if let crate::capability::owned_resource::ResourceSource::Search(status) =
-@@ -102,11 +103,17 @@
-                     });
-                 }
--                CapabilityDescription {
-+                wire.stop(8);
-+                let schema = crate::trace::start();
-+                let row = CapabilityDescription {
-                     descriptor,
-                     schema: row.contract.schema.clone(),
--                }
-+                };
-+                schema.stop(9);
-+                row
-             }),
-     );
-+    let json_span = crate::trace::start();
-     let mut response = encode_descriptions(id, cursor, descriptions);
-+    json_span.stop(10);
-     if !member
-         && scope
+
 --- a/src/gateway/handlers/capabilities/resource_probe/discovery.rs
 +++ b/src/gateway/handlers/capabilities/resource_probe/discovery.rs
-@@ -137,9 +137,19 @@
+@@ -137,11 +137,21 @@
      };
      let start = Instant::now();
 +    crate::contention::start(None);
 +    crate::trace::reset();
-+    let total = crate::trace::start();
++    let total = crate::trace::phase("describe");
      let response = describe_mounted(None, scope, host).await;
-+    total.stop(11);
-     let describe = start.elapsed().as_nanos();
++    drop(total);
+     let finished = Instant::now();
+     let window = (start, finished);
+     let describe = (finished - start).as_nanos();
      let start = Instant::now();
-+    let encoding = crate::trace::start();
++    let encoding = crate::trace::phase("encode");
      let bytes = serde_json::to_vec(&response).unwrap();
-+    encoding.stop(21);
++    drop(encoding);
      let encode = start.elapsed().as_nanos();
 +    if sample >= WARMUP {
 +        crate::contention::finish(case, sample);
-+        crate::trace::report(case, sample);
++        crate::trace::finish(case, sample);
 +    }
      let result = response.result.unwrap();
      let data = result["capabilities"].as_array().unwrap();
-@@ -213,4 +223,6 @@
+@@ -203,5 +213,8 @@
+     for replace in [false, true] {
+         for sample in 0..WARMUP + SAMPLES {
++            crate::trace::reset();
++            let build = crate::trace::phase("build");
+             let batch = replace.then(catalog);
++            drop(build);
+             let barrier = std::sync::Barrier::new(2);
+             let runtime = tokio::runtime::Handle::current();
+@@ -217,16 +230,20 @@
+                     ))
+                 });
+-                let (next, first, last) = if let Some(batch) = batch {
++                let (next, old, first, last) = if let Some(batch) = batch {
                      barrier.wait();
                      let start = Instant::now();
 +                    crate::contention::start(None);
-+                    crate::trace::reset();
++                    let call = crate::trace::phase("call");
                      let next = facade
                          .replace_owned_resources(&tokens, batch, |_, _| {})
-@@ -218,4 +230,6 @@
-                     let elapsed = start.elapsed().as_nanos();
+                         .unwrap();
++                    drop(call);
+                     let end = Instant::now();
+                     let elapsed = (end - start).as_nanos();
                      if sample >= WARMUP {
 +                        crate::contention::finish("writer", sample);
-+                        crate::trace::writer(sample);
                          println!("WRITE,{sample},{elapsed}");
                      }
-@@ -277,2 +291,147 @@
+-                    (next, start, end)
++                    (next, Some(tokens), start, end)
+                 } else {
+                     let other = threads
+@@ -244,11 +261,18 @@
+                         .unwrap();
+                     assert_eq!(other.0, Some(revision));
+-                    (tokens, other.1, other.2)
++                    (tokens, None, other.1, other.2)
+                 };
+                 let (read, start, end) = peer.join().unwrap();
+                 let window = (end.max(last) - start.min(first)).as_nanos();
++                if let Some(old) = old {
++                    let _cleanup = crate::trace::phase("tokens");
++                    drop(old);
++                }
+                 (next, read.unwrap(), window)
+             });
+             tokens = next;
++            if replace && sample >= WARMUP {
++                crate::trace::finish("writer", sample);
++            }
+             let previous = revision;
+             if replace {
+@@ -291,2 +315,197 @@
      host.close_and_await().await;
  }
 +
@@ -283,7 +253,57 @@
 +}
 +
 +#[tokio::test]
++#[ignore = "explicit contention controls"]
 +async fn controlled_discovery() {
++    use crate::gateway::network_access::registration;
++    use crate::trace::check_exit;
++    let registry = crate::capability::provider_registry::ProviderRegistry::new();
++    let tree = OwnershipTree::new();
++    let pre = "prepare matching descriptors";
++    let revision = format!("{pre} revision");
++    let tree_pre = format!("{revision} tree_wait tree_check");
++    let commit = format!("{tree_pre} tree_commit tree_release");
++    check_exit("duplicate", pre, || {
++        assert!(registry
++            .replace_owned_resources(
++                &tree,
++                &[],
++                vec![registration(), registration()],
++                |_| panic!()
++            )
++            .is_err());
++    });
++    check_exit(
++        "empty",
++        &format!("{commit} remove overwrite publish"),
++        || {
++            registry
++                .replace_owned_resources(&tree, &[], vec![], |_| {})
++                .unwrap();
++        },
++    );
++    let installed = registry
++        .replace_owned_resources(&tree, &[], vec![registration()], |_| {})
++        .unwrap();
++    tree.exhaust_generation_for_test();
++    check_exit("tree_error", &format!("{tree_pre} tree_release"), || {
++        assert!(registry
++            .replace_owned_resources(&tree, &installed, vec![registration()], |_| panic!())
++            .is_err());
++    });
++    registry.exhaust_revision_for_test();
++    check_exit("exhausted", &revision, || {
++        assert!(registry
++            .replace_owned_resources(&tree, &installed, vec![registration()], |_| panic!())
++            .is_err());
++    });
++    for (case, suffix) in [("withdraw", " notify"), ("repeat", "")] {
++        check_exit(case, &format!("{commit}{suffix}"), || {
++            registry
++                .replace_owned_resources(&tree, &installed, vec![], |_| panic!())
++                .unwrap();
++        });
++    }
 +    for sources in [false, true] {
 +        let mounted = if sources {
 +            Some(mounted::fixture().await)
@@ -388,131 +408,185 @@
 +}
 --- /dev/null
 +++ b/src/trace.rs
-@@ -0,0 +1,125 @@
-+//! Temporary instrumentation for a separate diagnostic build.
+@@ -0,0 +1,179 @@
++//! Diagnostic build only. Keep nested spans and release boundaries on one clock.
++use crate::contention::{now, Lock};
 +use std::alloc::{GlobalAlloc, Layout, System};
-+use std::cell::Cell;
-+use std::time::Instant;
++use std::cell::{Cell, RefCell};
++use std::ops::{Deref, DerefMut};
 +
 +#[derive(Clone, Copy, Default)]
-+struct Stats {
++struct Counts {
 +    calls: u64,
 +    bytes: u64,
-+    ns: u64,
-+    hits: u64,
++    frees: u64,
++    released: u64,
 +}
-+
 +thread_local! {
-+    static TOTAL: Cell<Stats> = const { Cell::new(Stats { calls: 0, bytes: 0, ns: 0, hits: 0 }) };
-+    static STAGES: Cell<[Stats; 22]> = Cell::new([Stats::default(); 22]);
++    static COUNTS: Cell<Counts> = const { Cell::new(Counts { calls:0, bytes:0, frees:0, released:0 }) };
++    static SPANS: RefCell<Vec<Span>> = const { RefCell::new(Vec::new()) };
++    static ACTIVE: Cell<bool> = const { Cell::new(false) };
 +}
-+
 +#[global_allocator]
 +static ALLOCATOR: Counter = Counter;
 +struct Counter;
-+
-+fn count(size: usize) {
-+    let _ = TOTAL.try_with(|total| {
-+        let mut stats = total.get();
-+        stats.calls += 1;
-+        stats.bytes += size as u64;
-+        total.set(stats);
++fn count(alloc: Option<usize>, free: Option<usize>) {
++    let _ = COUNTS.try_with(|c| {
++        let mut v = c.get();
++        if let Some(bytes) = alloc {
++            v.calls += 1;
++            v.bytes += bytes as u64;
++        }
++        if let Some(bytes) = free {
++            v.frees += 1;
++            v.released += bytes as u64;
++        }
++        c.set(v);
 +    });
 +}
-+
-+// SAFETY: System receives each original pointer, layout and size unchanged.
++// SAFETY: Forward layouts and pointers unchanged, counting successful operations only.
 +unsafe impl GlobalAlloc for Counter {
 +    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-+        count(layout.size());
-+        unsafe { System.alloc(layout) }
++        let p = unsafe { System.alloc(layout) };
++        if !p.is_null() {
++            count(Some(layout.size()), None);
++        }
++        p
 +    }
 +    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-+        count(layout.size());
-+        unsafe { System.alloc_zeroed(layout) }
++        let p = unsafe { System.alloc_zeroed(layout) };
++        if !p.is_null() {
++            count(Some(layout.size()), None);
++        }
++        p
 +    }
 +    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-+        count(size);
-+        unsafe { System.realloc(ptr, layout, size) }
++        let p = unsafe { System.realloc(ptr, layout, size) };
++        if !p.is_null() {
++            count(Some(size), Some(layout.size()));
++        }
++        p
 +    }
 +    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
++        count(None, Some(layout.size()));
 +        unsafe { System.dealloc(ptr, layout) }
 +    }
 +}
-+
-+pub struct Mark(Instant, Stats);
-+pub fn start() -> Mark {
-+    Mark(Instant::now(), TOTAL.get())
-+}
-+impl Mark {
-+    pub fn stop(self, index: usize) {
-+        let elapsed = self.0.elapsed().as_nanos() as u64;
-+        let cur = TOTAL.get();
-+        let mut stages = STAGES.get();
-+        let stat = &mut stages[index];
-+        stat.hits += 1;
-+        stat.ns += elapsed;
-+        stat.calls += cur.calls - self.1.calls;
-+        stat.bytes += cur.bytes - self.1.bytes;
-+        STAGES.set(stages);
-+    }
++struct Span {
++    name: &'static str,
++    start: u64,
++    end: u64,
++    counts: Counts,
 +}
 +pub fn reset() {
-+    STAGES.set([Stats::default(); 22]);
++    SPANS.with_borrow_mut(|v| {
++        v.clear();
++        v.reserve(32);
++    });
++    ACTIVE.set(true);
 +}
-+pub fn report(case: &str, sample: usize) {
-+    let mut s = STAGES.get();
-+    let encoding = s[21];
-+    println!("STAGE,{case},{sample},encode,{},{},{},{}", encoding.hits, encoding.ns, encoding.calls, encoding.bytes);
-+    // Remove nested spans before printing the exclusive stage costs.
-+    for (parent, child) in [(0, 1), (0, 2), (0, 3), (0, 4), (2, 5)] {
-+        s[parent].ns = s[parent].ns.checked_sub(s[child].ns).unwrap();
-+        s[parent].calls -= s[child].calls;
-+        s[parent].bytes -= s[child].bytes;
-+    }
-+    for (name, stat) in [
-+        "scan",
-+        "read_lock",
-+        "ownership",
-+        "copy",
-+        "filter",
-+        "tree_lock",
-+        "sort",
-+        "channel",
-+        "wire",
-+        "schema",
-+        "json",
-+        "total",
-+        "entry_lock",
-+    ]
-+    .iter()
-+    .zip(s)
-+    {
-+        println!(
-+            "STAGE,{case},{sample},{name},{},{},{},{}",
-+            stat.hits, stat.ns, stat.calls, stat.bytes
-+        );
++pub struct Mark(&'static str, u64, Counts);
++pub fn phase(name: &'static str) -> Mark {
++    Mark(name, now(), COUNTS.get())
++}
++impl Drop for Mark {
++    fn drop(&mut self) {
++        let end = now();
++        if !ACTIVE.get() {
++            return;
++        }
++        let v = COUNTS.get();
++        let counts = Counts {
++            calls: v.calls - self.2.calls,
++            bytes: v.bytes - self.2.bytes,
++            frees: v.frees - self.2.frees,
++            released: v.released - self.2.released,
++        };
++        SPANS.with_borrow_mut(|s| {
++            s.push(Span {
++                name: self.0,
++                start: self.1,
++                end,
++                counts,
++            })
++        });
 +    }
 +}
-+
-+pub fn writer(sample: usize) {
-+    for (name, stat) in [
-+        "prepare",
-+        "write_lock",
-+        "preflight",
-+        "ownership_commit",
-+        "publish",
-+        "held",
-+        "tree_preflight",
-+        "tree_commit",
-+    ]
-+    .iter()
-+    .zip(&STAGES.get()[13..])
-+    {
-+        println!(
-+            "WRITER,{sample},{name},{},{},{}",
-+            stat.ns, stat.calls, stat.bytes
-+        );
++// The wrapper occupies the original guard's drop slot, including on early exits.
++pub struct Guard<T> {
++    inner: Option<T>,
++    pub writer: Option<Lock>,
++}
++impl<T> Guard<T> {
++    pub fn new(inner: T, writer: Option<Lock>) -> Self {
++        Self {
++            inner: Some(inner),
++            writer,
++        }
 +    }
++}
++impl<T> Deref for Guard<T> {
++    type Target = T;
++    fn deref(&self) -> &T {
++        self.inner.as_ref().unwrap()
++    }
++}
++impl<T> DerefMut for Guard<T> {
++    fn deref_mut(&mut self) -> &mut T {
++        self.inner.as_mut().unwrap()
++    }
++}
++impl<T> Drop for Guard<T> {
++    fn drop(&mut self) {
++        if let Some(event) = self.writer.take() {
++            event.release(self.inner.take());
++        } else {
++            let _release = phase("tree_release");
++            drop(self.inner.take());
++        }
++    }
++}
++pub fn check_exit(case: &str, expected: &str, call: impl FnOnce()) {
++    reset();
++    crate::contention::start(None);
++    let timer = phase("call");
++    call();
++    drop(timer);
++    let events = crate::contention::finish(case, 0);
++    assert_eq!(events.len(), 1);
++    let w = events[0];
++    assert_eq!(w.site, "write");
++    assert!(w.request <= w.acquired && w.acquired <= w.before && w.before <= w.after);
++    SPANS.with_borrow(|v| {
++        let (call, steps) = v.split_last().unwrap();
++        assert_eq!(call.name, "call");
++        assert!(call.start <= w.request && w.after <= call.end);
++        assert!(
++            steps.iter().map(|s| s.name).eq(expected.split_whitespace()),
++            "{case}"
++        );
++        assert!(steps.windows(2).all(|p| p[0].end <= p[1].start));
++        for s in steps {
++            assert!(match s.name {
++                "prepare" => call.start <= s.start && s.end <= w.request,
++                "notify" => w.after <= s.start && s.end <= call.end,
++                _ => w.acquired <= s.start && s.end <= w.before,
++            });
++        }
++    });
++    finish(case, 0);
++}
++pub fn finish(case: &str, sample: usize) {
++    ACTIVE.set(false);
++    SPANS.with_borrow(|spans| {
++        for (i, s) in spans.iter().enumerate() {
++            let v = s.counts;
++            println!(
++                "SPAN,{case},{sample},{i},{},{},{},{},{},{},{}",
++                s.name, s.start, s.end, v.calls, v.bytes, v.frees, v.released
++            );
++        }
++    });
 +}
 --- a/src/lib.rs
 +++ b/src/lib.rs

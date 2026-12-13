@@ -9,15 +9,81 @@ use crate::sync_primitives::Arc;
 use std::time::Instant;
 
 use crate::capability::owned_resource::{
-    OwnedResource, ResourceContract, ResourceOrder, ResourceSource,
+    OwnedDelta, OwnedResource, ResourceContract, ResourceOrder, ResourceSource,
 };
 mod discovery;
+mod provider_delta;
 
 fn static_resource(id: CapabilityId) -> OwnedResource {
     static CONTRACT: std::sync::LazyLock<ResourceContract> = std::sync::LazyLock::new(|| {
         ResourceContract::operator(network_access::schema(), ResourceOrder::Network)
     });
     OwnedResource::new(id, &CONTRACT, ResourceSource::Static)
+}
+
+#[tokio::test]
+async fn owned_batch_identity() {
+    use crate::gateway::caller_identity::CALLER_ROLE;
+    let host = ProjectionHost::mount(Default::default(), Arc::new(OwnershipTree::new()));
+    let facade = host.facade();
+    let resource = |namespace: &str| {
+        static_resource(CapabilityId {
+            namespace: namespace.into(),
+            name: "shared".into(),
+        })
+    };
+    let tokens = facade
+        .replace_owned_resources(
+            OwnedDelta {
+                retained: &[],
+                retiring: &[],
+                installing: vec![resource("test/a"), resource("test/b")],
+            },
+            |_, _| {},
+        )
+        .unwrap();
+    assert!(facade
+        .replace_owned_resources(
+            OwnedDelta {
+                retained: &[],
+                retiring: &tokens,
+                installing: vec![resource("test/a"), resource("test/a")]
+            },
+            |_, _| panic!("duplicate publication")
+        )
+        .is_err());
+    let mut ids = std::collections::HashSet::new();
+    for namespace in ["test/a", "test/b"] {
+        let scope = Scope {
+            namespace: Some(namespace.into()),
+            ..Default::default()
+        };
+        let result = describe_mounted(None, scope.clone(), &host)
+            .await
+            .result
+            .unwrap();
+        let rows = result["capabilities"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["schema"], *network_access::schema());
+        ids.insert(rows[0]["descriptor"]["id"].as_str().unwrap().to_owned());
+        let member = CALLER_ROLE
+            .scope(Some("member".into()), describe_mounted(None, scope, &host))
+            .await;
+        assert_eq!(member.result.unwrap()["capabilities"], json!([]));
+    }
+    let distinct_ids = ids.len();
+    assert_eq!(distinct_ids, 2);
+    facade
+        .replace_owned_resources(
+            OwnedDelta {
+                retained: &[],
+                retiring: &tokens,
+                installing: vec![],
+            },
+            |_, _| {},
+        )
+        .unwrap();
+    host.close_and_await().await;
 }
 
 #[test]
@@ -102,7 +168,14 @@ async fn declared_resource_round_trip() {
     };
     let declare = || static_resource(id.clone());
     let tokens = facade
-        .replace_owned_resources(&[], vec![declare()], |_, _| {})
+        .replace_owned_resources(
+            OwnedDelta {
+                retained: &[],
+                retiring: &[],
+                installing: vec![declare()],
+            },
+            |_, _| {},
+        )
         .unwrap();
     let scope = Scope {
         namespace: Some(id.namespace.clone()),
@@ -156,12 +229,26 @@ async fn declared_resource_round_trip() {
     }
     assert_eq!(read(scope.clone()).await.result.unwrap(), data);
     let replacement = facade
-        .replace_owned_resources(&tokens, vec![declare()], |_, _| {})
+        .replace_owned_resources(
+            OwnedDelta {
+                retained: &[],
+                retiring: &tokens,
+                installing: vec![declare()],
+            },
+            |_, _| {},
+        )
         .unwrap();
     let current = facade.resolve(reference.clone()).unwrap();
     assert!(facade.validate_lease(&lease).is_err());
     facade
-        .replace_owned_resources(&tokens, vec![], |_, _| {})
+        .replace_owned_resources(
+            OwnedDelta {
+                retained: &[],
+                retiring: &tokens,
+                installing: vec![],
+            },
+            |_, _| {},
+        )
         .unwrap();
     facade.validate_lease(&current).unwrap();
     let replaced = read(scope.clone()).await.result.unwrap();
@@ -172,7 +259,14 @@ async fn declared_resource_round_trip() {
     );
     assert_ne!(replaced["capabilities"], data["capabilities"]);
     facade
-        .replace_owned_resources(&replacement, vec![], |_, _| {})
+        .replace_owned_resources(
+            OwnedDelta {
+                retained: &[],
+                retiring: &replacement,
+                installing: vec![],
+            },
+            |_, _| {},
+        )
         .unwrap();
     assert_eq!(
         read(scope.clone()).await.result.unwrap()["capabilities"],
@@ -180,17 +274,38 @@ async fn declared_resource_round_trip() {
     );
     assert!(facade.resolve(reference.clone()).is_err());
     let fresh = facade
-        .replace_owned_resources(&[], vec![declare()], |_, _| {})
+        .replace_owned_resources(
+            OwnedDelta {
+                retained: &[],
+                retiring: &[],
+                installing: vec![declare()],
+            },
+            |_, _| {},
+        )
         .unwrap();
     facade
-        .replace_owned_resources(&tokens, vec![], |_, _| {})
+        .replace_owned_resources(
+            OwnedDelta {
+                retained: &[],
+                retiring: &tokens,
+                installing: vec![],
+            },
+            |_, _| {},
+        )
         .unwrap();
     assert!(facade.validate_lease(&lease).is_err());
     facade
         .validate_lease(&facade.resolve(reference).unwrap())
         .unwrap();
     facade
-        .replace_owned_resources(&fresh, vec![], |_, _| {})
+        .replace_owned_resources(
+            OwnedDelta {
+                retained: &[],
+                retiring: &fresh,
+                installing: vec![],
+            },
+            |_, _| {},
+        )
         .unwrap();
     let closed_scope = scope.clone();
     facade
@@ -202,15 +317,25 @@ async fn declared_resource_round_trip() {
         name: "still-bound".into(),
     });
     let tokens = facade
-        .replace_owned_resources(&[], vec![extra], |_, _| {})
+        .replace_owned_resources(
+            OwnedDelta {
+                retained: &[],
+                retiring: &[],
+                installing: vec![extra],
+            },
+            |_, _| {},
+        )
         .unwrap();
     let revoked = facade
         .replace_owned_resources(
-            &[],
-            vec![static_resource(CapabilityId {
-                namespace: "test/resources".into(),
-                name: "revoked".into(),
-            })],
+            OwnedDelta {
+                retained: &tokens,
+                retiring: &[],
+                installing: vec![static_resource(CapabilityId {
+                    namespace: "test/resources".into(),
+                    name: "revoked".into(),
+                })],
+            },
             |_, _| {},
         )
         .unwrap();
@@ -236,7 +361,14 @@ async fn declared_resource_round_trip() {
         "test/resources/still-bound"
     );
     facade
-        .replace_owned_resources(&revoked, vec![], |_, _| {})
+        .replace_owned_resources(
+            OwnedDelta {
+                retained: &[],
+                retiring: &revoked,
+                installing: vec![],
+            },
+            |_, _| {},
+        )
         .unwrap();
     host.clone().close_and_await().await;
     assert_eq!(
@@ -244,7 +376,14 @@ async fn declared_resource_round_trip() {
         json!([])
     );
     facade
-        .replace_owned_resources(&tokens, vec![], |_, _| {})
+        .replace_owned_resources(
+            OwnedDelta {
+                retained: &[],
+                retiring: &tokens,
+                installing: vec![],
+            },
+            |_, _| {},
+        )
         .unwrap();
 }
 
@@ -259,7 +398,14 @@ async fn owned_discovery_never_mixes_gateway_batches() {
         ]
     };
     let mut tokens = facade
-        .replace_owned_resources(&[], batch(), |_, _| {})
+        .replace_owned_resources(
+            OwnedDelta {
+                retained: &[],
+                retiring: &[],
+                installing: batch(),
+            },
+            |_, _| {},
+        )
         .unwrap();
     let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
     let writer = barrier.clone();
@@ -267,7 +413,14 @@ async fn owned_discovery_never_mixes_gateway_batches() {
         for _ in 0..64 {
             writer.wait();
             tokens = facade
-                .replace_owned_resources(&tokens, batch(), |_, _| {})
+                .replace_owned_resources(
+                    OwnedDelta {
+                        retained: &[],
+                        retiring: &tokens,
+                        installing: batch(),
+                    },
+                    |_, _| {},
+                )
                 .unwrap();
         }
         tokens
@@ -283,7 +436,14 @@ async fn owned_discovery_never_mixes_gateway_batches() {
     }
     let tokens = task.join().unwrap();
     host.facade()
-        .replace_owned_resources(&tokens, vec![], |_, _| {})
+        .replace_owned_resources(
+            OwnedDelta {
+                retained: &[],
+                retiring: &tokens,
+                installing: vec![],
+            },
+            |_, _| {},
+        )
         .unwrap();
     for response in observations {
         let data = response.result.unwrap();
@@ -322,7 +482,14 @@ async fn mount_conflicts_do_not_publish() {
         };
         let facade = host.facade();
         let tokens = facade
-            .replace_owned_resources(&[], vec![conflict], |_, _| {})
+            .replace_owned_resources(
+                OwnedDelta {
+                    retained: &[],
+                    retiring: &[],
+                    installing: vec![conflict],
+                },
+                |_, _| {},
+            )
             .unwrap();
         use crate::capability::facade::{Reference, Zahir};
         let reference = |id| Reference {
@@ -359,7 +526,14 @@ async fn mount_conflicts_do_not_publish() {
             "partial publication: channel={channel}"
         );
         facade
-            .replace_owned_resources(&tokens, vec![], |_, _| {})
+            .replace_owned_resources(
+                OwnedDelta {
+                    retained: &[],
+                    retiring: &tokens,
+                    installing: vec![],
+                },
+                |_, _| {},
+            )
             .unwrap();
         host.close_and_await().await;
     }
@@ -486,7 +660,14 @@ async fn resource_timings() {
             let entries = batch();
             let start = Instant::now();
             let tokens = facade
-                .replace_owned_resources(&[], entries, |_, _| {})
+                .replace_owned_resources(
+                    OwnedDelta {
+                        retained: &[],
+                        retiring: &[],
+                        installing: entries,
+                    },
+                    |_, _| {},
+                )
                 .unwrap();
             let install = start.elapsed().as_nanos();
             check_event();
@@ -494,7 +675,14 @@ async fn resource_timings() {
             let entries = batch();
             let start = Instant::now();
             let next = facade
-                .replace_owned_resources(&tokens, entries, |_, _| {})
+                .replace_owned_resources(
+                    OwnedDelta {
+                        retained: &[],
+                        retiring: &tokens,
+                        installing: entries,
+                    },
+                    |_, _| {},
+                )
                 .unwrap();
             let replace = start.elapsed().as_nanos();
             check_event();
@@ -541,7 +729,14 @@ async fn resource_timings() {
             }
             let start = Instant::now();
             facade
-                .replace_owned_resources(&next, vec![], |_, _| {})
+                .replace_owned_resources(
+                    OwnedDelta {
+                        retained: &[],
+                        retiring: &next,
+                        installing: vec![],
+                    },
+                    |_, _| {},
+                )
                 .unwrap();
             let withdraw = start.elapsed().as_nanos();
             check_event();

@@ -273,10 +273,15 @@ test("first_frame_is_hello", async () => {
   assert.deepEqual(events.at(-1), {
     name: "aleph.connection",
     data: { state: "connected", endpoint: "https://aleph.test:18790", subject: "0123abcd", pairing: false,
-      voice_binding: "web-v1-x", workspace_tray: true, can_disconnect: true },
+      voice_binding: "web-v1-x", live_events: true, workspace_tray: true, can_disconnect: true },
   });
   socket().close();
   assert.equal((await host.call("aleph.connection")).workspace_tray, undefined);
+  assert.equal((await host.call("aleph.connection")).live_events, undefined);
+  await host.call("aleph.connect", null);
+  socket().open();
+  socket().reply(hello(1, []));
+  assert.equal((await host.call("aleph.connection")).live_events, false);
 });
 
 test("conversation download saves the returned file only on the current connection", async () => {
@@ -1619,4 +1624,31 @@ test("rpc_forwards_structured_error_data_and_preserves_generic_errors", async ()
     socket().reply({ jsonrpc: "2.0", id, error });
     assert.deepEqual(await call, { error });
   }
+});
+test("Chat activity reports browser focus and visibility independently of voice", async () => {
+  const { player, env, events } = harness();
+  const page = new EventTarget();
+  let focused = false;
+  env.addEventListener = page.addEventListener.bind(page);
+  env.document = Object.assign(new EventTarget(), { visibilityState: "visible", hasFocus: () => focused });
+  const host = await createHost(player, env);
+  await host.call("aleph.connection", null);
+  const active = () => events.filter(({ name }) => name === "aleph.chat.foreground").at(-1)?.data;
+  assert.equal(active(), false);
+  focused = true;
+  page.dispatchEvent(new Event("focus"));
+  assert.equal(active(), true);
+  focused = false;
+  page.dispatchEvent(new Event("blur"));
+  assert.equal(active(), false);
+  assert.equal(events.some(({ name }) => name === "aleph.voice.visibility"), false);
+  env.document.visibilityState = "hidden";
+  focused = true;
+  page.dispatchEvent(new Event("focus"));
+  assert.equal(active(), false);
+  env.document.visibilityState = "visible";
+  env.document.dispatchEvent(new Event("visibilitychange"));
+  assert.equal(active(), true);
+  page.dispatchEvent(new Event("pagehide"));
+  assert.equal(active(), false);
 });

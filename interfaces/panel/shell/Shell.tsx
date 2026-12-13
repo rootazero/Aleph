@@ -2,7 +2,7 @@
 // module or Settings on the right), connection, the capability snapshot, the
 // user's layout and personal preferences. Layout, projection and preference
 // rules live in the Rust `aleph/panel` module.
-import { batch, cleanup, colorScheme, computed, effect, horizontalSizeClass, host, locale, platform, signal, Storage, Text, View, type JSX, type Signal, type ViewRef } from "nsh";
+import { batch, cleanup, colorScheme, computed, effect, horizontalSizeClass, host, lifecycle, locale, platform, signal, Storage, Text, View, type JSX, type Signal, type ViewRef } from "nsh";
 import { Button } from "nsh/base";
 import { AlertModel, PanelModel } from "aleph/panel";
 import { Agents } from "../modules/Agents";
@@ -24,7 +24,7 @@ import { PairingForm } from "./PairingForm";
 import { applyPrefs, type Binding, loadStored, persistPrefs, type Prefs, readPrefs } from "./prefs";
 import { connectionChanged, createPanelRpc, readConnection } from "./panelRpc";
 import { createReembedJob } from "./reembedJob";
-import { AGENT_TABS, type AgentRoute, type AgentTab, type ChatComposerState, type CommandSpec, type ConnectionState, createSdk, type Intent, type ObservationPosition, type PanelEvent, type PanelRoute, type PanelSdk, type ProjectRoom, readDashboardSection, type ShellAccess } from "./sdk";
+import { AGENT_TABS, type AgentRoute, type AgentTab, type ChatComposerState, type ChatSendLease, type CommandSpec, type ConnectionState, composerKey, createChatSends, createSdk, type Intent, type ObservationPosition, type PanelEvent, type PanelRoute, type PanelSdk, type ProjectRoom, readDashboardSection, type ShellAccess } from "./sdk";
 import { createWorkspaceEditor } from "./GatewayWorkspaces";
 import type { GenerationDraftRecovery } from "./GatewayGeneration";
 import { Settings, type SettingsNavigationGuard } from "./Settings";
@@ -106,26 +106,35 @@ export function Shell() {
   const connection = signal<ConnectionState>(INITIAL);
   const localRestart = createLocalRestart();
   const generation = signal(0);
-  const runningSessions = signal<number | null>(null);
+  const webForeground = signal(true);
+  type Registration = { run_id: string; phase: "running" | "queued" };
+  const runningSessions = signal<Map<string, Registration | null> | null>(null);
   const runningNeedsRead = signal(true);
   let runningSequence: number | null = null;
   let runningRequest = 0;
 
-  function applyRunningSessions(keys: unknown, sequence: unknown) {
+  function applyRunningSessions(keys: unknown, sequence: unknown, registrations: unknown) {
     if (!Array.isArray(keys) || keys.some((key) => typeof key !== "string" || !key)) return;
     if (typeof sequence === "number" && Number.isSafeInteger(sequence) && sequence >= 0) {
       if (runningSequence !== null && sequence <= runningSequence) return;
       runningSequence = sequence;
     } else if (sequence !== undefined || runningSequence !== null) return;
-    runningSessions.set(new Set(keys).size);
+    const index = new Map<string, Registration | null>();
+    for (const key of keys) {
+      const entry = (registrations as Record<string, Partial<Registration>> | undefined)?.[key];
+      index.set(key, entry && typeof entry.run_id === "string" && entry.run_id && (entry.phase === "running" || entry.phase === "queued")
+        ? { run_id: entry.run_id, phase: entry.phase } : null);
+    }
+    runningSessions.set(index);
+    return true;
   }
 
   async function readRunningSessions() {
     const request = ++runningRequest;
     const owner = generation();
     try {
-      const result = await rpc("gateway.metrics.run_concurrency", {}) as { running_sessions?: unknown; running_seq?: unknown };
-      if (owner === generation() && request === runningRequest) applyRunningSessions(result?.running_sessions, result?.running_seq);
+      const result = await rpc("gateway.metrics.run_concurrency", {}) as { running_sessions?: unknown; running_seq?: unknown; registrations?: unknown };
+      if (owner === generation() && request === runningRequest) applyRunningSessions(result?.running_sessions, result?.running_seq, result?.registrations);
     } catch {
       // A live versioned snapshot can still populate the count.
     }
@@ -168,14 +177,14 @@ export function Shell() {
   let generationRecovery: GenerationDraftRecovery = { current: null };
   let memoryBatchScopes = createMemoryBatchScopes();
   const observationPositions = new Map<string, ObservationPosition>();
-  // The composer of a Chat mount that went away, kept for the next mount of the
-  // same live connection (generation) and session only.
+  // Session composers are generation-bound. Unbound drafts can follow the same identity across reconnects.
   const chatComposers = new Map<string, ChatComposerState>();
   const composerSettlements = new Map<string, Signal<number>>();
   const chatSendFiles = new Map<string, DraftFile[]>();
-  const sendUnknown = signal(false);
+  const pendingDrafts = new Set<ChatSendLease>();
+  const sendsRevision = signal(0);
+  const sends = createChatSends(generation, () => connection().state === "connected", () => sendsRevision.update((n) => n + 1));
   const reembed = createReembedJob();
-  let pendingSend: ((unknown: boolean) => void) | null = null;
   const clearContinuity = () => {
     reembed.clear();
     intents.clear();
@@ -183,7 +192,7 @@ export function Shell() {
     chatComposers.clear();
     composerSettlements.clear();
     chatSendFiles.clear();
-    sendUnknown.set(false);
+    pendingDrafts.clear();
     workspaceEditor = createWorkspaceEditor();
     generationRecovery = { current: null };
     memoryBatchScopes = createMemoryBatchScopes();
@@ -334,18 +343,34 @@ export function Shell() {
     const changed = connectionChanged(connection(), next);
     batch(() => {
       if (changed) {
-        pendingSend?.(true);
         if (identity) reembed.interrupt();
         const sameTarget = identity !== null
           && (!next.endpoint || next.endpoint === identity.endpoint)
           && (next.state === "connected" ? next.subject === identity.subject && next.endpoint === identity.endpoint : !next.subject || next.subject === identity.subject);
-        if (sameTarget) { chatComposers.clear(); composerSettlements.clear(); chatSendFiles.clear(); }
+        if (sameTarget) {
+          // Settle interrupted first sends before changing the generation. Only
+          // unbound drafts can lack a session row from which to recover them.
+          if (sends.chatSendPending(sends.composerId(null))) sends.newChatDraft();
+          for (const lease of pendingDrafts) lease.finish("unknown");
+          const current = sends.composerId(null);
+          const drafts = sends.chatDrafts().map(({ draft }) => ({ generation: current.generation, target: { draft } }));
+          const retained = new Map<string, ChatComposerState>();
+          for (const id of [...drafts, current]) {
+            const state = chatComposers.get(composerKey(id));
+            if (state && !state.transferred) retained.set(composerKey({ ...id, generation: current.generation + 1 }), state);
+          }
+          chatComposers.clear();
+          for (const [key, state] of retained) chatComposers.set(key, state);
+          composerSettlements.clear();
+          chatSendFiles.clear();
+        }
         if (!sameTarget) clearContinuity();
         if (next.state === "connected") {
           identity = next.subject && next.endpoint ? { endpoint: next.endpoint, subject: next.subject } : null;
           if (sameTarget) initialRoute ??= readInitialWebRoute();
         }
         generation.update((value) => value + 1);
+        sends.reconnect(sameTarget);
         runningSequence = null;
         runningSessions.set(null);
         runningNeedsRead.set(true);
@@ -404,6 +429,7 @@ export function Shell() {
   const access: ShellAccess = {
     rpc,
     generation: () => generation(),
+    chatForeground: () => lifecycle() === "active" && webForeground() && !settingsOpen() && !phoneOverlay(),
     connection: () => connection(),
     navigate(key, intent, fromWebRoute) {
       const current = view();
@@ -478,7 +504,7 @@ export function Shell() {
     },
     chatComposer(sessionKey) {
       if (connection().state !== "connected") return null;
-      const key = `${generation()}#${sessionKey ?? ""}`;
+      const key = composerKey(sends.composerId(sessionKey));
       let settlement = composerSettlements.get(key);
       if (!settlement) { settlement = signal(0); composerSettlements.set(key, settlement); }
       settlement();
@@ -486,7 +512,7 @@ export function Shell() {
     },
     rememberChatComposer(sessionKey, state) {
       if (connection().state !== "connected") return;
-      const key = `${generation()}#${sessionKey ?? ""}`;
+      const key = composerKey(sends.composerId(sessionKey));
       if (state) {
         const previous = chatComposers.get(key);
         const submitting = chatSendFiles.get(key);
@@ -504,15 +530,16 @@ export function Shell() {
       else observationPositions.delete(module);
     },
     chatAttachmentReservations(sessionKey) {
-      const key = `${generation()}#${sessionKey ?? ""}`;
+      const key = composerKey(sends.composerId(sessionKey));
       composerSettlements.get(key)?.();
       return chatSendFiles.get(key) ?? [];
     },
     acquireChatSend(sessionKey, submitted) {
-      const finishSend = this.beginChatSend();
+      const id = sends.composerId(sessionKey);
+      const finishSend = this.beginChatSend(id);
       if (!finishSend) return null;
-      const sendGeneration = generation();
-      const key = `${sendGeneration}#${sessionKey ?? ""}`;
+      const sendGeneration = id.generation;
+      const key = composerKey(id);
       const isLive = () => generation() === sendGeneration && connection().state === "connected";
       const composer = chatComposers.get(key) ?? { text: submitted.text, files: [...submitted.files], revision: 0 };
       const ids = new Set(submitted.files.map((file) => file.id));
@@ -521,7 +548,7 @@ export function Shell() {
       chatComposers.set(key, { ...composer, files: composer.files.filter((file) => !ids.has((file as { id: number }).id)) });
       let clearRevision: number | null = null;
       let done = false;
-      return {
+      const lease: ChatSendLease = {
         clearSubmittedText() {
           if (done || !isLive()) return;
           const current = chatComposers.get(key);
@@ -533,11 +560,12 @@ export function Shell() {
         finish(outcome, acknowledgedKey) {
           if (done) return;
           done = true;
+          pendingDrafts.delete(lease);
           if (!isLive()) return;
           chatSendFiles.delete(key);
           const current = chatComposers.get(key);
           if (current && outcome === "accepted" && sessionKey === null && acknowledgedKey) {
-            const target = `${sendGeneration}#${acknowledgedKey}`;
+            const target = composerKey(sends.composerId(acknowledgedKey));
             const previous = chatComposers.get(target);
             const sourceText = current.text;
             const targetText = previous?.text ?? "";
@@ -565,28 +593,28 @@ export function Shell() {
               composerSettlements.get(target)?.update((value) => value + 1);
             });
           }
-          if (current && outcome === "refused") {
+          if (current && (outcome === "refused" || (sessionKey === null && outcome === "unknown"))) {
             const files = [...current.files, ...submitted.files.filter((file) => !current.files.some((item) => (item as { id: number }).id === file.id))];
             const restoreText = clearRevision !== null && current.revision === clearRevision;
             chatComposers.set(key, { ...current, files, ...(restoreText ? { text: submitted.text, revision: (clearRevision ?? 0) + 1 } : {}) });
           }
           composerSettlements.get(key)?.update((value) => value + 1);
-          finishSend(outcome === "unknown");
+          finishSend(outcome === "unknown", outcome === "refused");
         },
       };
+      if (sessionKey === null) pendingDrafts.add(lease);
+      return lease;
     },
-    beginChatSend() {
-      if (connection().state !== "connected" || pendingSend) return null;
-      const finish = (unknown: boolean) => {
-        if (pendingSend !== finish) return;
-        pendingSend = null;
-        if (unknown) sendUnknown.set(true);
-      };
-      pendingSend = finish;
-      return finish;
+    composerId: sends.composerId,
+    chatDrafts() { sendsRevision(); return sends.chatDrafts(); },
+    newChatDraft(restore) {
+      const current = chatComposers.get(composerKey(sends.composerId(null)));
+      return sends.newChatDraft(restore, !!(current?.text || current?.files.length || current?.workingDirectory));
     },
-    chatSendUnknown: () => sendUnknown(),
-    dismissChatSendUnknown: () => sendUnknown.set(false),
+    beginChatSend: sends.beginChatSend,
+    chatSendPending(id) { sendsRevision(); return sends.chatSendPending(id); },
+    chatSendUnknown(id) { sendsRevision(); return sends.chatSendUnknown(id); },
+    dismissChatSendUnknown: sends.dismissChatSendUnknown,
     onConnection(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -610,8 +638,8 @@ export function Shell() {
         reembed.interrupt();
         runningNeedsRead.set(true);
       } else if (event?.topic === "stream.running_set_changed") {
-        const snapshot = event.data as { running?: unknown; seq?: unknown } | null;
-        if (typeof snapshot?.seq === "number") applyRunningSessions(snapshot.running, snapshot.seq);
+        const snapshot = event.data as { running?: unknown; seq?: unknown; registrations?: unknown } | null;
+        if (typeof snapshot?.seq !== "number" || !applyRunningSessions(snapshot.running, snapshot.seq, snapshot.registrations)) return;
       } else if (event?.topic?.startsWith("memory.reembed.")) reembed.receive(event);
       else if (event?.topic === "stream.agent_trace") {
         const trace = event.data as { run_id?: unknown; event?: { kind?: unknown; outcome?: unknown } } | null;
@@ -909,7 +937,8 @@ export function Shell() {
   };
   if (host.available()) {
     cleanup(host.on<unknown>("aleph.route.changed", receiveWebRoute));
-  cleanup(host.on<unknown>("aleph.connection", applyConnection));
+    cleanup(host.on<unknown>("aleph.connection", applyConnection));
+    cleanup(host.on<boolean>("aleph.chat.foreground", (active) => webForeground.set(active === true)));
     cleanup(host.on<PanelEvent>("aleph.event", applyEvent));
     void host.call("aleph.connection", null).then(
       applyInitialConnection,
@@ -1088,7 +1117,7 @@ export function Shell() {
               openHub={() => access.navigateSection("extensions")} openSettings={() => setSettingsOpen(true)}
               toggleSettings={toggleSettings} settingsOpen={settingsOpen} theme={themePicker}
               openAlerts={() => showPhoneOverlay("alerts")} pendingApprovals={phoneApprovalCount} alertCount={alertCount}
-              runningSessions={runningSessions()} connected={connection().state === "connected"}>
+              runningSessions={runningSessions()?.size ?? null} connected={connection().state === "connected"}>
               <If when={settingsOpen()} else={
                 <If when={terminalSelected() ? null : activeModuleSidebar()} else={
                   <If when={!dashboardSelected()}>

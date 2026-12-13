@@ -238,7 +238,23 @@ pub(crate) async fn reload_with_sources(
                 if let Some(channels) = &channels {
                     channels.record_channel_instance_declarations(&config_guard);
                 }
+                if let Some(patcher) = &patcher {
+                    if let Err(error) = patcher.withdraw_llm(&config_guard, &new_app_config) {
+                        failed.push(("providers".into(), error.to_string()));
+                    }
+                }
                 discovery_authority::replace_config(&mut config_guard, new_app_config);
+                // All sources must see committed revocations before readers or
+                // the RPC response can observe this configuration. Try every
+                // source even if another replacement cannot be published.
+                if let Some(patcher) = &patcher {
+                    if let Err(error) = patcher.publish_generation(&config_guard) {
+                        failed.push(("generation".into(), error.to_string()));
+                    }
+                    if let Err(error) = patcher.publish_embedding(&config_guard) {
+                        failed.push(("memory.embedding".into(), error.to_string()));
+                    }
+                }
                 if let Some(channels) = &channels {
                     channels.record_channel_instance_declarations(&config_guard);
                 }
@@ -1552,6 +1568,7 @@ model = "claude-opus-4-5"
 
     #[tokio::test]
     async fn test_handle_validate() {
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
         let (watcher, _temp_file) = create_test_watcher().await;
 
         let request = JsonRpcRequest {
@@ -1570,6 +1587,7 @@ model = "claude-opus-4-5"
 
     #[tokio::test]
     async fn test_handle_reload() {
+        let _home = crate::utils::paths::IsolatedAlephHome::new();
         let (watcher, _temp_file) = create_test_watcher().await;
 
         let request = JsonRpcRequest {

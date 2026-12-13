@@ -4,7 +4,7 @@
 // then delegates rendering to each widget. Overlays (command palette, dialog)
 // are rendered last so they appear on top.
 
-use ratatui::layout::{Constraint, Layout};
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::Frame;
 use tui_textarea::TextArea;
 
@@ -42,8 +42,10 @@ fn vertical_budget(height: u16, input_h: u16, tasks_h: u16, agents_h: u16) -> (u
     let mut agents = u16::from(agents_h > 0).min(dock_budget.saturating_sub(tasks));
     let mut budget = avail - tasks - agents;
 
-    // The transcript keeps its comfortable size before the docks spend theirs
-    // on detail rows.
+    if tasks_h > 1 && budget > 1 {
+        tasks += 1;
+        budget -= 1;
+    }
     let mut chat = budget.min(CHAT_MIN_ROWS);
     budget -= chat;
 
@@ -67,27 +69,18 @@ fn vertical_budget(height: u16, input_h: u16, tasks_h: u16, agents_h: u16) -> (u
     (chat, tasks, agents)
 }
 
-/// Render the full TUI layout: chat area, docked tasks/agents panels, input
-/// area, status bar, and overlays.
-pub fn render(frame: &mut Frame, state: &mut AppState, textarea: &TextArea) {
-    let full_area = frame.area();
-    // Reserve one transcript row alongside the hint and status rows.
-    let input_h = input_height(textarea, 3, 8).min(full_area.height.saturating_sub(3).max(2));
-    let colors = crate::tui::theme::theme();
-    frame.buffer_mut().set_style(
-        full_area,
-        ratatui::style::Style::default()
-            .fg(colors.primary)
-            .bg(colors.background),
+fn layout(main_area: Rect, state: &AppState, textarea: &TextArea) -> [Rect; 6] {
+    let input_h = input_height(textarea, 3, 8).min(main_area.height.saturating_sub(3).max(2));
+    let tasks_h = tasks_panel_height(
+        state.plan.snapshot(),
+        state.tasks_panel_visible,
+        state.tasks_panel.expanded,
+        main_area.height.saturating_sub(input_h + 3),
     );
-
-    let main_area = full_area;
-
-    let tasks_h = tasks_panel_height(state.plan.as_ref(), state.tasks_panel_visible);
     let agents_h = agents_panel_height(state.agents.nodes());
     let (chat_h, tasks_h, agents_h) = vertical_budget(main_area.height, input_h, tasks_h, agents_h);
 
-    let chunks = Layout::vertical([
+    Layout::vertical([
         Constraint::Length(chat_h),   // Chat area
         Constraint::Length(tasks_h),  // Tasks panel (0 = hidden)
         Constraint::Length(agents_h), // Agents panel (0 = hidden)
@@ -95,24 +88,28 @@ pub fn render(frame: &mut Frame, state: &mut AppState, textarea: &TextArea) {
         Constraint::Length(1),        // Hint line (keys)
         Constraint::Length(1),        // Status bar (state)
     ])
-    .split(main_area);
+    .areas(main_area)
+}
 
-    let chat_area = chunks.first().copied().unwrap_or_default();
-    // The renderer is the single geometry source for the live transcript.
-    let tasks_area = chunks.get(1).copied().unwrap_or_default();
-    let agents_area = chunks.get(2).copied().unwrap_or_default();
-    let input_area = chunks.get(3).copied().unwrap_or_default();
-    let hint_area = chunks.get(4).copied().unwrap_or_default();
-    let status_area = chunks.get(5).copied().unwrap_or_default();
+/// Render the full TUI layout and overlays.
+pub fn render(frame: &mut Frame, state: &mut AppState, textarea: &TextArea) {
+    let full_area = frame.area();
+    let colors = crate::tui::theme::theme();
+    frame.buffer_mut().set_style(
+        full_area,
+        ratatui::style::Style::default()
+            .fg(colors.primary)
+            .bg(colors.background),
+    );
+    let [chat_area, tasks_area, agents_area, input_area, hint_area, status_area] =
+        layout(full_area, state, textarea);
 
     // Chat area
     render_chat_area(frame, state, chat_area);
 
     // Docked tasks + agents panels (each collapses to zero rows when empty).
-    if let Some(plan) = state.plan.as_ref().filter(|_| tasks_h > 0) {
-        render_tasks_panel(frame, plan, tasks_area);
-    }
-    if agents_h > 0 {
+    render_tasks_panel(frame, &state.plan, &mut state.tasks_panel, tasks_area);
+    if agents_area.height > 0 {
         let now_ms = u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap_or(0);
         render_agents_panel(
             frame,
@@ -235,15 +232,318 @@ mod tests {
             items: vec![
                 PlanItem {
                     text: "step one".into(),
+                    number: None,
                     status: PlanItemStatus::Completed,
                 },
                 PlanItem {
                     text: "step two".into(),
+                    number: None,
                     status: PlanItemStatus::InProgress,
                 },
             ],
             complete: false,
         }
+    }
+
+    fn set_plan(state: &mut AppState, plan: PlanSnapshot) {
+        if state.plan_subscription.is_none() {
+            state.plan_subscribed(true);
+        } else {
+            state.plan_lost();
+        }
+        state.finish_plan_request(
+            state.plan_request().unwrap(),
+            Some(&serde_json::json!({"plan":plan})),
+        );
+    }
+
+    fn long_plan() -> PlanSnapshot {
+        let mut p = plan();
+        let mut active = p.items.pop().unwrap();
+        active.text = "任务e\u{301}测试".into();
+        active.number = std::num::NonZeroU32::new(30);
+        p.items.extend((2..=20).map(|n| PlanItem {
+            text: format!("pending {n}"),
+            number: None,
+            status: PlanItemStatus::Pending,
+        }));
+        p.items.push(active);
+        p
+    }
+
+    fn task_mouse(
+        state: &mut AppState,
+        kind: crossterm::event::MouseEventKind,
+        column: u16,
+        row: u16,
+    ) -> crate::tui::app::Action {
+        use crate::tui::{event::TermEvent, keys};
+        keys::handle_terminal_event(
+            state,
+            &mut TextArea::default(),
+            &TermEvent::Mouse(crossterm::event::MouseEvent {
+                kind,
+                column,
+                row,
+                modifiers: crossterm::event::KeyModifiers::NONE,
+            }),
+        )
+    }
+
+    fn checks() -> PlanSnapshot {
+        PlanSnapshot {
+            items: [4, 2, 3, 7, 1, 6, 5]
+                .into_iter()
+                .map(|n| PlanItem {
+                    text: format!("Check {n}"),
+                    number: std::num::NonZeroU32::new(n),
+                    status: match n {
+                        4 => PlanItemStatus::Completed,
+                        2 => PlanItemStatus::InProgress,
+                        _ => PlanItemStatus::Pending,
+                    },
+                })
+                .collect(),
+            ..plan()
+        }
+    }
+
+    fn exact_row(screen: &str, text: &str) -> u16 {
+        screen
+            .lines()
+            .position(|line| line.trim_end() == text)
+            .unwrap_or_else(|| panic!("missing row {text:?}\n{screen}")) as u16
+    }
+
+    #[test]
+    fn tasks_panel_click() {
+        use crossterm::event::{MouseButton, MouseEventKind::*};
+        let mut term = Terminal::new(TestBackend::new(120, 36)).unwrap();
+        let mut state = new_state();
+        set_plan(&mut state, checks());
+        let input = TextArea::default();
+        term.draw(|f| render(f, &mut state, &input)).unwrap();
+        let screen = buffer_text(&term);
+        let summary = "1/7  ◐ #2 Check 2  6 more";
+        let y = exact_row(&screen, summary);
+        assert_eq!(state.tasks_panel.area.height, 1);
+        assert!(!screen.contains("Check 1"));
+        let click = Down(MouseButton::Left);
+        state.mouse = false;
+        task_mouse(&mut state, click, 19, y);
+        state.mouse = true;
+        task_mouse(&mut state, click, 19, y + 1);
+        task_mouse(&mut state, click, 25, y);
+        assert!(!state.tasks_panel.expanded);
+        task_mouse(&mut state, click, 19, y);
+        term.draw(|f| render(f, &mut state, &input)).unwrap();
+        let header = match state.locale() {
+            // TestBackend pads the second cell of each wide character.
+            shared_ui_logic::transcript::Locale::Zh => "1/7  收 起",
+            shared_ui_logic::transcript::Locale::En => "1/7  Collapse",
+        };
+        let screen = buffer_text(&term);
+        let top = exact_row(&screen, header);
+        assert_eq!(screen.matches("Check 2").count(), 1);
+        let items: Vec<_> = screen
+            .lines()
+            .skip(usize::from(top) + 1)
+            .take(7)
+            .map(str::trim_end)
+            .collect();
+        assert_eq!(
+            items,
+            [
+                "○ #1 Check 1",
+                "◐ #2 Check 2",
+                "○ #3 Check 3",
+                "✓ #4 Check 4",
+                "○ #5 Check 5",
+                "○ #6 Check 6",
+                "○ #7 Check 7"
+            ]
+        );
+        assert!(matches!(
+            task_mouse(&mut state, ScrollDown, 3, y + 1),
+            crate::tui::app::Action::ScrollDown(_)
+        ));
+        task_mouse(&mut state, click, 5, top);
+        term.draw(|f| render(f, &mut state, &input)).unwrap();
+        assert!(buffer_text(&term).contains(summary));
+    }
+
+    #[test]
+    fn tasks_panel_scrolls_every_item_on_a_short_terminal() {
+        use crossterm::event::MouseEventKind::{ScrollDown, ScrollUp};
+        let mut term = Terminal::new(TestBackend::new(40, 12)).unwrap();
+        let mut state = new_state();
+        set_plan(&mut state, checks());
+        let request = state.agents.begin_snapshot();
+        state
+            .agents
+            .merge_snapshot("agent:s", request, vec![node("n1")]);
+        state.tasks_panel.expand(true);
+        state.mouse = true;
+        let input = TextArea::default();
+        for n in 1..=7 {
+            term.draw(|f| render(f, &mut state, &input)).unwrap();
+            let screen = buffer_text(&term);
+            assert!(screen.contains(&format!("#{n} Check {n}")), "{screen}");
+            assert!(screen.contains("Agents"));
+            if n > 2 {
+                assert!(!screen.contains("Check 2"));
+            }
+            let y = state.tasks_panel.area.y;
+            task_mouse(&mut state, if n == 7 { ScrollUp } else { ScrollDown }, 3, y);
+        }
+        term.draw(|f| render(f, &mut state, &input)).unwrap();
+        exact_row(&buffer_text(&term), "○ #6 Check 6");
+    }
+
+    #[test]
+    fn tasks_panel_without_active_counts_all_items_and_append_keeps_expansion() {
+        use crossterm::event::{MouseButton, MouseEventKind::Down};
+        let mut term = Terminal::new(TestBackend::new(40, 12)).unwrap();
+        let mut state = new_state();
+        state.mouse = true;
+        let mut p = plan();
+        p.items.pop();
+        set_plan(&mut state, p);
+        let input = TextArea::default();
+        term.draw(|f| render(f, &mut state, &input)).unwrap();
+        let screen = buffer_text(&term);
+        let y = exact_row(&screen, "1/1  1 more");
+        assert!(!screen.contains("step one"));
+        task_mouse(&mut state, Down(MouseButton::Left), 5, y);
+        term.draw(|f| render(f, &mut state, &input)).unwrap();
+        assert!(buffer_text(&term).contains("✓ #1 step one"));
+        set_plan(&mut state, plan());
+        term.draw(|f| render(f, &mut state, &input)).unwrap();
+        assert!(buffer_text(&term).contains("✓ #1 step one"));
+        state.tasks_panel.scroll(1);
+        term.draw(|f| render(f, &mut state, &input)).unwrap();
+        assert!(buffer_text(&term).contains("◐ #2 step two"));
+    }
+
+    #[test]
+    fn tasks_panel_renders_only_the_objective_without_a_toggle() {
+        use crossterm::event::{MouseButton, MouseEventKind::Down};
+        let mut term = Terminal::new(TestBackend::new(40, 12)).unwrap();
+        let mut state = new_state();
+        state.mouse = true;
+        let mut p = plan();
+        p.items.clear();
+        set_plan(&mut state, p);
+        for expanded in [false, true] {
+            state.tasks_panel.expand(expanded);
+            term.draw(|f| render(f, &mut state, &TextArea::default()))
+                .unwrap();
+            let screen = buffer_text(&term);
+            let y = exact_row(&screen, "ship it");
+            assert!(!screen.contains("0/0"));
+            assert_eq!(state.tasks_panel.area.height, 1);
+            task_mouse(&mut state, Down(MouseButton::Left), 3, y);
+            assert_eq!(state.tasks_panel.expanded, expanded);
+        }
+    }
+
+    #[test]
+    fn tasks_panel_single_active_summary_is_clickable() {
+        use crossterm::event::{MouseButton, MouseEventKind::Down};
+        let mut term = Terminal::new(TestBackend::new(40, 12)).unwrap();
+        let mut state = new_state();
+        state.mouse = true;
+        let mut p = plan();
+        p.items.remove(0);
+        set_plan(&mut state, p);
+        let input = TextArea::default();
+        term.draw(|f| render(f, &mut state, &input)).unwrap();
+        let screen = buffer_text(&term);
+        let y = exact_row(&screen, "0/1  ◐ #1 step two");
+        task_mouse(&mut state, Down(MouseButton::Left), 10, y);
+        term.draw(|f| render(f, &mut state, &input)).unwrap();
+        assert_eq!(state.tasks_panel.area.height, 2);
+        exact_row(&buffer_text(&term), "◐ #1 step two");
+    }
+
+    #[test]
+    fn tasks_panel_retry_survives_transcript_replacement() {
+        for subscribed in [true, false] {
+            let mut state = new_state();
+            state.plan_subscribed(subscribed);
+            let history =
+                serde_json::json!({"plan":null,"plan_stamp":{"instance_id":"s","revision":9}});
+            state.finish_plan_request(state.plan_request().unwrap(), Some(&history));
+            assert!(state.plan.needs_retry());
+            assert!(
+                state.apply_completed_hydration(crate::tui::app::build_completed_history(
+                    state.session_key.clone(),
+                    state.transcript_generation,
+                    &[],
+                    None,
+                    None,
+                ))
+            );
+            let mut term = Terminal::new(TestBackend::new(80, 16)).unwrap();
+            term.draw(|f| render(f, &mut state, &TextArea::default()))
+                .unwrap();
+            assert!(buffer_text(&term).contains("/todo retry"));
+        }
+    }
+
+    #[test]
+    fn tasks_panel_shrink() {
+        let mut state = new_state();
+        let mut p = long_plan();
+        p.items.last_mut().unwrap().text.push_str(&"长".repeat(30));
+        set_plan(&mut state, p);
+        let mut input = TextArea::default();
+        input.insert_str("draft");
+        let mut term = Terminal::new(TestBackend::new(40, 12)).unwrap();
+        term.draw(|f| render(f, &mut state, &input)).unwrap();
+        let screen = buffer_text(&term);
+        assert!(screen.replace(' ', "").contains("任务e\u{301}"), "{screen}");
+        assert!(screen.contains("…  20 more"));
+        state.mouse = true;
+        let y = state.tasks_panel.area.y;
+        task_mouse(
+            &mut state,
+            crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+            38,
+            y,
+        );
+        let mut term = Terminal::new(TestBackend::new(17, 18)).unwrap();
+        term.draw(|f| render(f, &mut state, &input)).unwrap();
+        state.tasks_panel.scroll(30);
+        term.draw(|f| render(f, &mut state, &input)).unwrap();
+        let screen = buffer_text(&term);
+        assert!(screen.contains("◐ #30"));
+        assert!(!screen.contains("✓ #1 step one"));
+        let mut term = Terminal::new(TestBackend::new(17, 10)).unwrap();
+        term.draw(|f| render(f, &mut state, &input)).unwrap();
+        let composer = layout(term.backend().buffer().area, &state, &input)[3];
+        assert!(composer.height > 0);
+        assert!(buffer_text(&term).contains("draft"));
+        set_plan(&mut state, plan());
+        term.draw(|f| render(f, &mut state, &input)).unwrap();
+        exact_row(&buffer_text(&term), "◐ #2 step two");
+        state.tasks_panel.scroll(-1);
+        term.draw(|f| render(f, &mut state, &input)).unwrap();
+        exact_row(&buffer_text(&term), "✓ #1 step one");
+        let last = state.tasks_panel.area.bottom() - 1;
+        task_mouse(
+            &mut state,
+            crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+            3,
+            last,
+        );
+        assert!(state.tasks_panel.expanded);
+        state.tasks_panel_visible = false;
+        term.draw(|f| render(f, &mut state, &input)).unwrap();
+        assert!(state.tasks_panel.area.is_empty());
+        assert!(!buffer_text(&term).contains("1/2"));
+        state.switch_session("other");
+        assert!(!state.tasks_panel.expanded);
     }
 
     fn node(id: &str) -> SubagentNode {
@@ -316,7 +616,7 @@ mod tests {
         let backend = TestBackend::new(80, 8);
         let mut term = Terminal::new(backend).unwrap();
         let mut state = new_state();
-        state.plan = Some(plan());
+        set_plan(&mut state, plan());
         let request = state.agents.begin_snapshot();
         state
             .agents
@@ -326,7 +626,7 @@ mod tests {
         term.draw(|f| render(f, &mut state, &textarea)).unwrap();
         let screen = buffer_text(&term);
         assert!(
-            screen.contains("tasks"),
+            screen.contains("1/2  ◐ #2 step two  1 more"),
             "the plan status row is gone:\n{screen}"
         );
         assert!(
