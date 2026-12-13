@@ -1,23 +1,23 @@
-use std::ffi::{CStr, OsStr, c_int, c_void};
+use std::ffi::{c_int, c_void, CStr, OsStr};
 use std::fs::File;
-use std::mem::{MaybeUninit, size_of};
+use std::mem::{size_of, MaybeUninit};
 use std::os::fd::AsRawFd;
 use std::os::unix::{ffi::OsStrExt, net::UnixStream};
 use std::path::{Path, PathBuf};
 
 use core_foundation::base::{CFRelease, CFTypeRef, TCFType};
-use core_foundation::boolean::{CFBoolean, kCFBooleanTrue};
+use core_foundation::boolean::{kCFBooleanTrue, CFBoolean};
 use core_foundation::data::CFData;
 use core_foundation::dictionary::{
-    CFDictionaryCreate, CFDictionaryGetValue, kCFTypeDictionaryKeyCallBacks,
-    kCFTypeDictionaryValueCallBacks,
+    kCFTypeDictionaryKeyCallBacks, kCFTypeDictionaryValueCallBacks, CFDictionaryCreate,
+    CFDictionaryGetValue,
 };
 use core_foundation::number::CFNumber;
 use core_foundation::string::CFString;
 use core_foundation::url::CFURL;
 
 use super::unix;
-use super::{IdentityError, Observation, PeerRole, VerifiedRelease, fingerprint};
+use super::{fingerprint, IdentityError, Observation, PeerRole, VerifiedRelease};
 
 mod keys;
 pub(super) use keys::Key;

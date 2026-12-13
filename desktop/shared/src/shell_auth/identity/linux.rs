@@ -4,10 +4,10 @@ use std::os::unix::{fs::MetadataExt, net::UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use zbus::blocking::{Connection, Proxy, connection::Builder};
+use zbus::blocking::{connection::Builder, Connection, Proxy};
 use zbus::zvariant::OwnedObjectPath;
 
-use super::{IdentityError, Observation, PeerRole, VerifiedRelease, fingerprint, unix};
+use super::{fingerprint, unix, IdentityError, Observation, PeerRole, VerifiedRelease};
 
 mod broker;
 pub(super) use broker::{Key, Scope};

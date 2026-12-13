@@ -1,4 +1,4 @@
-use std::ffi::{OsString, c_void};
+use std::ffi::{c_void, OsString};
 use std::mem::size_of;
 use std::os::windows::{
     ffi::OsStringExt,
@@ -7,22 +7,22 @@ use std::os::windows::{
 use std::path::PathBuf;
 
 use windows::{
+    core::{PCWSTR, PWSTR},
     Win32::{
         Foundation::{FILETIME, HANDLE, WAIT_TIMEOUT},
         Security::{
-            GetLengthSid, GetTokenInformation, IsValidSid, LookupAccountNameW, PSID, SID_NAME_USE,
-            SidTypeUser, TOKEN_INFORMATION_CLASS, TOKEN_QUERY, TOKEN_STATISTICS, TOKEN_USER,
-            TokenSessionId, TokenStatistics, TokenUser,
+            GetLengthSid, GetTokenInformation, IsValidSid, LookupAccountNameW, SidTypeUser,
+            TokenSessionId, TokenStatistics, TokenUser, PSID, SID_NAME_USE,
+            TOKEN_INFORMATION_CLASS, TOKEN_QUERY, TOKEN_STATISTICS, TOKEN_USER,
         },
         System::{
             Pipes::*, RemoteDesktop::*, StationsAndDesktops::*, Threading::*,
             WindowsProgramming::GetComputerNameW,
         },
     },
-    core::{PCWSTR, PWSTR},
 };
 
-use super::{IdentityError, LocalEndpoint, Observation, PeerRole, VerifiedRelease, fingerprint};
+use super::{fingerprint, IdentityError, LocalEndpoint, Observation, PeerRole, VerifiedRelease};
 
 mod keys;
 mod trust;
