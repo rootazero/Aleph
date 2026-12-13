@@ -15,7 +15,7 @@
 - 基线 `f43154b5c93a1e53175a041e216a4f9f40abd7a1`，仅在 `.worktrees/` 下的隔离分支工作。 / Keep all work on isolated branches under `.worktrees/`. Integrate into `codex/task-capability-chat` only.
 - 保留 `scratchpad` 工具及参数、Markdown 与备份、既有审批、提醒、压缩、停机验证、频道进度和旧协议。 / Retain existing tool, storage, approval, prompt, compaction, stop check, channel and legacy behavior. Leave team tasks, scheduling and child activity alone.
 - 仅已授权并绑定会话的运行可写。`chat.history` 与 `chat.plan.changed` 共用权限边界。 / Only an admitted, session-bound run may write. No client edits, project-based grants, per-row registrations or checklist data in `capability.event`.
-- 从 `#1` 开始，执行中新增项接续历史最大号。`◐` 置顶、`○` 居中、`✓` 沉底，组内编号升序。 / Number from one, append above the previous maximum and sort by status then number. Pin the active row even while scrolling. Never substitute a display number for the tool's zero-based source index.
+- 从 `#1` 开始，新增项接续历史最大号。展开时按编号升序排列，折叠时只显示编号最小的进行中任务。工具仍使用从零开始的存储下标。 / Start at `#1` and assign new items numbers above the previous maximum. Expand in ascending number order. When collapsed, show only the lowest-numbered active item. The tool still uses zero-based source indices.
 - 每步先记录失败，再做最小修复和回归。证据存入 `target/investigation/session-plan/`，日志仅用合成数据。 / Capture failures before fixes. Use synthetic data. Reject zero-test passes. Keep raw evidence outside Git.
 - 主代理负责基线、Core 和集成。任务 4 与 5 在任务 3 后可并行，任务 6 与 7 在两者通过后分工作树并行。 / Lead owns baseline, Core and integration. Isolate independent delivery and review. Check each diff and rerun gates after merging. Record review findings as regression tests.
 
