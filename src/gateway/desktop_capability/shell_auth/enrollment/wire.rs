@@ -80,7 +80,9 @@ fn run(
             .map_err(transport_error)
     })?;
     // The store owns the committed result even if the host loses its receipt.
-    let _ = channel.acknowledge_commit();
+    if let Some(generation) = std::num::NonZeroU64::new(binding.generation) {
+        let _ = channel.acknowledge_commit(generation);
+    }
     Ok(binding)
 }
 
