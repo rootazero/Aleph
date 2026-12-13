@@ -7,13 +7,12 @@ use std::sync::{Arc, Mutex};
 
 use nsh_engine::{HostCall, HostChannel};
 use nsh_platform_linux::gtk4::{self as gtk, glib, prelude::*};
-use nsh_platform_linux::{
-    AppOptions, AppView, Bundle, ComponentContext, Components, NativeComponent,
-};
+pub(super) use nsh_platform_linux::AppView;
+use nsh_platform_linux::{AppOptions, Bundle, ComponentContext, Components, NativeComponent};
 use serde_json::{json, Value};
 
 use super::{
-    parse_font_scale, target, Claim, BUNDLE, CAPABILITIES, FONT_SCALE, PANEL_APP_ID, SURFACE,
+    finish_font_call, target, Claim, BUNDLE, CAPABILITIES, FONT_SCALE, PANEL_APP_ID, SURFACE,
     SURFACE_HOST, SURFACE_NUMBER, SURFACE_VISIBLE,
 };
 use crate::panel_host;
@@ -121,20 +120,25 @@ impl PanelSurface {
     }
 }
 
+pub(super) fn family_available(view: &AppView, family: &str) -> Option<bool> {
+    // FontMap::family is case-sensitive. Resolve the same family through Pango
+    // as NSH's text renderer does, including fontconfig fallback.
+    let context = view.widget().pango_context();
+    let mut description = gtk::pango::FontDescription::new();
+    description.set_family(family);
+    description
+        .set_absolute_size(f64::from(super::CHAT_BODY_POINTS) * f64::from(gtk::pango::SCALE));
+    let resolved = context.load_font(&description)?.describe().family()?;
+    Some(resolved.to_lowercase() == family.to_lowercase())
+}
+
 fn handle_font_scale(surface_number: u64, call: HostCall) {
-    let scale = match parse_font_scale(call.data()) {
-        Ok(scale) => scale,
-        Err(message) => return call.reject(message),
-    };
     glib::idle_add_once(move || {
         let view = SURFACE_VIEW.with_borrow(|(live, view)| {
             (*live == surface_number).then(|| view.upgrade()).flatten()
         });
-        if let Some(view) = view {
-            view.set_font_scale(scale);
-        }
+        finish_font_call(view.as_deref(), call);
     });
-    call.resolve(Value::Null);
 }
 
 struct PanelSurface {

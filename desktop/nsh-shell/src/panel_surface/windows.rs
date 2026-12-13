@@ -8,13 +8,12 @@ use std::sync::{Arc, Mutex};
 use nsh_engine::{HostCall, HostChannel};
 use nsh_platform_windows::windows::Win32::Foundation::HWND;
 use nsh_platform_windows::windows::Win32::UI::WindowsAndMessaging::DestroyWindow;
-use nsh_platform_windows::{
-    AppOptions, AppView, Bundle, ComponentContext, Components, NativeComponent,
-};
+pub(super) use nsh_platform_windows::AppView;
+use nsh_platform_windows::{AppOptions, Bundle, ComponentContext, Components, NativeComponent};
 use serde_json::{json, Value};
 
 use super::{
-    parse_font_scale, target, Claim, BUNDLE, CAPABILITIES, FONT_SCALE, PANEL_APP_ID, SURFACE,
+    finish_font_call, target, Claim, BUNDLE, CAPABILITIES, FONT_SCALE, PANEL_APP_ID, SURFACE,
     SURFACE_HOST, SURFACE_NUMBER, SURFACE_VISIBLE,
 };
 use crate::panel_host;
@@ -171,20 +170,18 @@ impl Drop for PanelSurface {
     }
 }
 
+pub(super) fn family_available(_view: &AppView, _family: &str) -> Option<bool> {
+    // AppView accepts a theme but does not report the face DirectWrite resolved.
+    None
+}
+
 fn handle_font_scale(context: &ComponentContext, surface_number: u64, call: HostCall) {
-    let scale = match parse_font_scale(call.data()) {
-        Ok(scale) => scale,
-        Err(message) => return call.reject(message),
-    };
     context.dispatch_to_ui(move || {
         let view = SURFACE_VIEW.with_borrow(|(live, view)| {
             (*live == surface_number).then(|| view.upgrade()).flatten()
         });
-        if let Some(view) = view {
-            view.set_font_scale(scale);
-        }
+        finish_font_call(view.as_deref(), call);
     });
-    call.resolve(Value::Null);
 }
 
 struct RefusedSurface;
