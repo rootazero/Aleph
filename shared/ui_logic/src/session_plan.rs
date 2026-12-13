@@ -107,10 +107,12 @@ enum Subscription {
     Versioned(PlanStamp),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 struct HistoryRequest {
     id: u64,
     legacy_changed: bool,
+    reread: bool,
+    buffered_during_read: bool,
     terminal: Option<PlanStamp>,
 }
 
@@ -200,7 +202,12 @@ impl PlanView {
                 self.buffered = None;
                 self.resync()
             }
-            Lost => self.resync(),
+            Lost => {
+                if let Some(pending) = &mut self.pending {
+                    pending.reread = true;
+                }
+                self.resync()
+            }
             Failed { request } if self.pending_request() == Some(request) => {
                 self.pending = None;
                 self.fail()
@@ -258,9 +265,13 @@ impl PlanView {
         if stamp.as_ref().is_some_and(|s| self.seen(s)) {
             return PlanEffect::Ignore;
         }
-        if let (Some(pending), Some(stamp)) = (&mut self.pending, stamp) {
-            if !pending.terminal.as_ref().is_some_and(|t| covers(t, &stamp)) {
-                pending.terminal = Some(stamp);
+        if let Some(pending) = &mut self.pending {
+            match stamp {
+                None => pending.reread = true,
+                Some(stamp) if !pending.terminal.as_ref().is_some_and(|t| covers(t, &stamp)) => {
+                    pending.terminal = Some(stamp);
+                }
+                _ => {}
             }
         }
         if versioned {
@@ -277,8 +288,7 @@ impl PlanView {
         self.request_id += 1;
         self.pending = Some(HistoryRequest {
             id: self.request_id,
-            legacy_changed: false,
-            terminal: None,
+            ..HistoryRequest::default()
         });
         PlanEffect::Resync
     }
@@ -319,6 +329,9 @@ impl PlanView {
             .is_some_and(|old| covers(&old.plan_stamp, &event.plan_stamp))
         {
             self.buffered = Some(event);
+            if let Some(pending) = &mut self.pending {
+                pending.buffered_during_read = true;
+            }
         }
         self.resync()
     }
@@ -329,6 +342,12 @@ impl PlanView {
         plan: Option<Option<PlanSnapshot>>,
         pending: HistoryRequest,
     ) -> PlanEffect {
+        if stamp.is_some() && !plan.as_ref().is_some_and(|p| valid_numbers(p.as_ref())) {
+            return self.fail();
+        }
+        if pending.reread {
+            return self.resync();
+        }
         if matches!(self.subscription, Subscription::Legacy) || stamp.is_none() {
             if matches!(self.subscription, Subscription::Versioned(_)) {
                 return self.fail();
@@ -341,9 +360,18 @@ impl PlanView {
         let (Some(mut stamp), Some(mut plan)) = (stamp, plan) else {
             return self.fail();
         };
+        if self
+            .buffered
+            .as_ref()
+            .is_some_and(|event| event.plan_stamp.instance_id != stamp.instance_id)
+        {
+            if pending.buffered_during_read {
+                return self.resync();
+            }
+            self.buffered = None;
+        }
         if pending.terminal.as_ref().is_some_and(|t| {
-            t.instance_id == stamp.instance_id
-                && t.revision > stamp.revision
+            !covers(&stamp, t)
                 && !self.seen(t)
                 && !self
                     .buffered
@@ -361,13 +389,11 @@ impl PlanView {
             }
             return PlanEffect::Ignore;
         }
-        if !valid_numbers(plan.as_ref()) {
-            return self.fail();
-        }
-        if let Some(event) = self.buffered.take().filter(|event| {
-            event.plan_stamp.instance_id == stamp.instance_id
-                && event.plan_stamp.revision > stamp.revision
-        }) {
+        if let Some(event) = self
+            .buffered
+            .take()
+            .filter(|event| event.plan_stamp.revision > stamp.revision)
+        {
             stamp = event.plan_stamp;
             plan = event.plan;
         }
@@ -529,7 +555,10 @@ mod tests {
         );
         let correction = view.pending_request().unwrap();
         assert_eq!(
-            view.apply(1, history(correction, Some(stamp("core", 22)), None)),
+            view.apply(
+                1,
+                history(correction, Some(stamp("core", 22)), Some(plan(&[9])))
+            ),
             Ignore
         );
         assert_eq!(view.pending_request(), None);
