@@ -1,0 +1,410 @@
+use super::{EnrollmentChallenge, HostProof, NativeEnrollmentIntent, ENROLLMENT_TIMEOUT};
+use crate::shell_auth::identity::{IdentityError, PeerRole, VerifiedLocalPeer, VerifiedRelease};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use std::io::{self, Read, Write};
+use std::net::Shutdown;
+use std::num::NonZeroU64;
+use std::os::unix::net::UnixStream;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio_util::sync::CancellationToken;
+
+const IO_INTERVAL: Duration = Duration::from_millis(50);
+const MAX_JSON: usize = 8192;
+pub const MAX_CREDENTIAL: usize = 256;
+const COMMITTED: [u8; 1] = [1];
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct EnrollmentOffer {
+    connection: String,
+    generation: NonZeroU64,
+}
+
+impl EnrollmentOffer {
+    pub fn new(peer: &VerifiedLocalPeer, generation: NonZeroU64) -> Self {
+        Self {
+            connection: peer.connection().to_owned(),
+            generation,
+        }
+    }
+
+    fn generation(&self, peer: &VerifiedLocalPeer) -> Result<u64, IdentityError> {
+        if self.connection != peer.connection() {
+            return Err(IdentityError::InvalidProof);
+        }
+        Ok(self.generation.get())
+    }
+}
+
+/// Owns the dedicated stream and its matching kernel peer evidence for one exchange.
+/// The trusted launcher must supply the same fresh Core nonce to both processes.
+pub struct EnrollmentChannel {
+    peer: Arc<VerifiedLocalPeer>,
+    wire: Wire,
+}
+
+impl EnrollmentChannel {
+    pub fn open_core(
+        stream: UnixStream,
+        release: Arc<VerifiedRelease>,
+        nonce: [u8; 32],
+        retired: CancellationToken,
+        deadline: Instant,
+    ) -> Result<Self, IdentityError> {
+        Self::open(
+            stream,
+            release,
+            nonce,
+            retired,
+            deadline,
+            PeerRole::Core,
+            PeerRole::Host,
+        )
+    }
+
+    fn open(
+        stream: UnixStream,
+        release: Arc<VerifiedRelease>,
+        nonce: [u8; 32],
+        retired: CancellationToken,
+        deadline: Instant,
+        local: PeerRole,
+        remote: PeerRole,
+    ) -> Result<Self, IdentityError> {
+        let wire = Wire {
+            stream,
+            retired,
+            deadline,
+        };
+        wire.check(&|| false)?;
+        wire.stream.set_nonblocking(false).map_err(endpoint)?;
+        let peer = Arc::new(VerifiedLocalPeer::verify(
+            &wire.stream,
+            release,
+            local,
+            remote,
+            nonce,
+            wire.retired.clone(),
+        )?);
+        Ok(Self { peer, wire })
+    }
+
+    pub fn peer(&self) -> &Arc<VerifiedLocalPeer> {
+        &self.peer
+    }
+
+    pub fn send_offer(
+        &mut self,
+        offer: &EnrollmentOffer,
+        retired: &impl Fn() -> bool,
+    ) -> Result<(), IdentityError> {
+        self.wire.send_json(offer, retired)
+    }
+
+    pub fn receive_intent(
+        &mut self,
+        retired: &impl Fn() -> bool,
+    ) -> Result<NativeEnrollmentIntent, IdentityError> {
+        let intent: NativeEnrollmentIntent = self.wire.receive_json(retired)?;
+        if !intent.is_valid() {
+            return Err(IdentityError::InvalidProof);
+        }
+        Ok(intent)
+    }
+
+    pub fn receive_key(&mut self, retired: &impl Fn() -> bool) -> Result<[u8; 65], IdentityError> {
+        let mut public = [0; 65];
+        if self.wire.receive(&mut public, retired)? != public.len() || public[0] != 4 {
+            return Err(IdentityError::InvalidProof);
+        }
+        Ok(public)
+    }
+
+    /// Reads directly into the caller's zeroizing buffer, including on partial read failure.
+    pub fn receive_credential<'a>(
+        &mut self,
+        buffer: &'a mut [u8; MAX_CREDENTIAL],
+        retired: &impl Fn() -> bool,
+    ) -> Result<&'a str, IdentityError> {
+        self.peer.revalidate()?;
+        let count = self.wire.receive(buffer, retired)?;
+        std::str::from_utf8(&buffer[..count]).map_err(|_| IdentityError::InvalidProof)
+    }
+
+    pub fn send_challenge(
+        &mut self,
+        challenge: &EnrollmentChallenge,
+        retired: &impl Fn() -> bool,
+    ) -> Result<(), IdentityError> {
+        self.wire.send_json(challenge, retired)
+    }
+
+    pub fn receive_proof(
+        &mut self,
+        retired: &impl Fn() -> bool,
+    ) -> Result<HostProof, IdentityError> {
+        let mut signature = [0; 72];
+        let len = self.wire.receive(&mut signature, retired)?;
+        if len < 8 {
+            return Err(IdentityError::InvalidProof);
+        }
+        Ok(HostProof {
+            signature: signature[..len].to_vec(),
+        })
+    }
+
+    pub fn acknowledge_commit(&mut self) -> Result<(), IdentityError> {
+        self.wire.send(&COMMITTED, &|| false)
+    }
+}
+
+/// Run on the signed host's native worker with intent captured locally and the existing
+/// paired device credential borrowed from native storage. This takes the dedicated stream.
+/// An error after sending proof leaves the outcome unknown if the commit receipt was lost.
+pub fn serve_local_enrollment(
+    stream: UnixStream,
+    release: Arc<VerifiedRelease>,
+    nonce: [u8; 32],
+    retired: CancellationToken,
+    intent: NativeEnrollmentIntent,
+    credential: &str,
+) -> Result<(), IdentityError> {
+    let channel = EnrollmentChannel::open(
+        stream,
+        release,
+        nonce,
+        retired.child_token(),
+        Instant::now() + ENROLLMENT_TIMEOUT,
+        PeerRole::Host,
+        PeerRole::Core,
+    )?;
+    if !intent.is_valid() || !(1..=MAX_CREDENTIAL).contains(&credential.len()) {
+        return Err(IdentityError::InvalidProof);
+    }
+    let current = || false;
+    let offer: EnrollmentOffer = channel.wire.receive_json(&current)?;
+    let generation = offer.generation(&channel.peer)?;
+    let key = channel.peer.installation_key()?;
+    channel.wire.send_json(&intent, &current)?;
+    channel.wire.send(&key.public_key()?, &current)?;
+    channel.peer.revalidate()?;
+    channel.wire.send(credential.as_bytes(), &current)?;
+
+    let challenge: EnrollmentChallenge = channel.wire.receive_json(&current)?;
+    channel.wire.check(&current)?;
+    if !intent.matches(&challenge, generation) {
+        return Err(IdentityError::InvalidProof);
+    }
+    let proof = key.sign_enrollment(&challenge)?;
+    channel.wire.send(&proof.signature, &current)?;
+
+    let mut receipt = [0; 1];
+    if channel.wire.receive(&mut receipt, &current)? != 1 || receipt != COMMITTED {
+        return Err(IdentityError::InvalidProof);
+    }
+    Ok(())
+}
+
+struct Wire {
+    stream: UnixStream,
+    retired: CancellationToken,
+    deadline: Instant,
+}
+
+impl Wire {
+    fn check(&self, retired: &impl Fn() -> bool) -> Result<Duration, IdentityError> {
+        if self.retired.is_cancelled() || retired() {
+            return Err(IdentityError::Retired);
+        }
+        let remaining = self.deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(IdentityError::Retired);
+        }
+        Ok(remaining.min(IO_INTERVAL))
+    }
+
+    fn transfer(
+        &self,
+        mut len: usize,
+        retired: &impl Fn() -> bool,
+        mut io: impl FnMut(&UnixStream, Duration) -> io::Result<usize>,
+    ) -> Result<(), IdentityError> {
+        while len != 0 {
+            let timeout = self.check(retired)?;
+            match io(&self.stream, timeout) {
+                Ok(0) => return Err(IdentityError::EndpointUnverified),
+                Ok(count) => len -= count,
+                Err(err)
+                    if matches!(
+                        err.kind(),
+                        io::ErrorKind::Interrupted
+                            | io::ErrorKind::WouldBlock
+                            | io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    ()
+                }
+                Err(err) => return Err(endpoint(err)),
+            }
+        }
+        self.check(retired)?;
+        Ok(())
+    }
+
+    fn receive(
+        &self,
+        bytes: &mut [u8],
+        retired: &impl Fn() -> bool,
+    ) -> Result<usize, IdentityError> {
+        let read = |mut output: &mut [u8]| {
+            self.transfer(output.len(), retired, |mut stream, timeout| {
+                stream.set_read_timeout(Some(timeout))?;
+                let count = stream.read(output)?;
+                output = std::mem::take(&mut output).split_at_mut(count).1;
+                Ok(count)
+            })
+        };
+        let mut header = [0; 2];
+        read(&mut header)?;
+        let len = usize::from(u16::from_be_bytes(header));
+        if len == 0 || len > bytes.len() {
+            return Err(IdentityError::InvalidProof);
+        }
+        read(&mut bytes[..len])?;
+        Ok(len)
+    }
+
+    fn send(&self, bytes: &[u8], retired: &impl Fn() -> bool) -> Result<(), IdentityError> {
+        let write = |mut input: &[u8]| {
+            self.transfer(input.len(), retired, |mut stream, timeout| {
+                stream.set_write_timeout(Some(timeout))?;
+                let count = stream.write(input)?;
+                input = &input[count..];
+                Ok(count)
+            })
+        };
+        let len = u16::try_from(bytes.len()).map_err(|_| IdentityError::InvalidProof)?;
+        if len == 0 {
+            return Err(IdentityError::InvalidProof);
+        }
+        write(&len.to_be_bytes())?;
+        write(bytes)
+    }
+
+    fn send_json(
+        &self,
+        value: &impl Serialize,
+        retired: &impl Fn() -> bool,
+    ) -> Result<(), IdentityError> {
+        let bytes = serde_json::to_vec(value).map_err(|_| IdentityError::InvalidProof)?;
+        if bytes.len() > MAX_JSON {
+            return Err(IdentityError::InvalidProof);
+        }
+        self.send(&bytes, retired)
+    }
+
+    fn receive_json<T: DeserializeOwned>(
+        &self,
+        retired: &impl Fn() -> bool,
+    ) -> Result<T, IdentityError> {
+        let mut bytes = [0; MAX_JSON];
+        let len = self.receive(&mut bytes, retired)?;
+        serde_json::from_slice(&bytes[..len]).map_err(|_| IdentityError::InvalidProof)
+    }
+}
+
+impl Drop for Wire {
+    fn drop(&mut self) {
+        self.retired.cancel();
+        let _ = self.stream.shutdown(Shutdown::Both);
+    }
+}
+
+fn endpoint(_: io::Error) -> IdentityError {
+    IdentityError::EndpointUnverified
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pair(deadline: Instant) -> (Wire, UnixStream) {
+        let (stream, other) = UnixStream::pair().unwrap();
+        (
+            Wire {
+                stream,
+                retired: CancellationToken::new(),
+                deadline,
+            },
+            other,
+        )
+    }
+
+    #[test]
+    fn enrollment_wire_rejects_oversized_frame_without_waiting_for_body() {
+        let (wire, mut other) = pair(Instant::now() + Duration::from_secs(2));
+        other
+            .write_all(&((MAX_CREDENTIAL + 1) as u16).to_be_bytes())
+            .unwrap();
+        let mut buffer = [0; MAX_CREDENTIAL];
+        assert_eq!(
+            wire.receive(&mut buffer, &|| false),
+            Err(IdentityError::InvalidProof)
+        );
+        assert_eq!(buffer, [0; MAX_CREDENTIAL]);
+    }
+
+    #[test]
+    fn enrollment_wire_rejects_truncated_frame_and_retires_endpoint() {
+        let (wire, mut other) = pair(Instant::now() + Duration::from_secs(2));
+        let retired = wire.retired.clone();
+        other.write_all(&[0, 4, 1, 2]).unwrap();
+        other.shutdown(Shutdown::Write).unwrap();
+        assert_eq!(
+            wire.receive(&mut [0; 4], &|| false),
+            Err(IdentityError::EndpointUnverified)
+        );
+        drop(wire);
+        assert!(retired.is_cancelled());
+    }
+
+    #[test]
+    fn enrollment_wire_bounds_a_partial_frame_by_the_absolute_deadline() {
+        let (wire, mut other) = pair(Instant::now() + Duration::from_millis(100));
+        other.write_all(&[0, 4, 1, 2]).unwrap();
+        assert_eq!(
+            wire.receive(&mut [0; 4], &|| false),
+            Err(IdentityError::Retired)
+        );
+    }
+
+    #[test]
+    fn enrollment_wire_rechecks_retirement_during_a_partial_frame() {
+        let (wire, mut other) = pair(Instant::now() + Duration::from_secs(2));
+        let retired = CancellationToken::new();
+        other.write_all(&[0, 4, 1, 2]).unwrap();
+        std::thread::scope(|scope| {
+            let received = scope.spawn(|| wire.receive(&mut [0; 4], &|| retired.is_cancelled()));
+            std::thread::sleep(Duration::from_millis(20));
+            retired.cancel();
+            assert_eq!(received.join().unwrap(), Err(IdentityError::Retired));
+        });
+        assert!(Instant::now() < wire.deadline);
+    }
+
+    #[test]
+    fn enrollment_wire_round_trips_a_bounded_frame() {
+        let (wire, mut other) = pair(Instant::now() + Duration::from_secs(2));
+        let message = b"typed-frame-data";
+        wire.send(message, &|| false).unwrap();
+        let mut received = [0; 2 + 16];
+        other.read_exact(&mut received).unwrap();
+        assert_eq!(&received[..2], &16u16.to_be_bytes());
+        assert_eq!(&received[2..], message);
+        other.write_all(&received).unwrap();
+        let mut payload = [0; 16];
+        assert_eq!(wire.receive(&mut payload, &|| false), Ok(message.len()));
+        assert_eq!(&payload, message);
+    }
+}
