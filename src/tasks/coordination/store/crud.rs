@@ -13,10 +13,11 @@ use super::SqliteCoordTaskStore;
 use crate::error::{AlephError, Result};
 use crate::tasks::coordination::{
     managed_by_dispatcher, merge_boundary_metadata_patch, merge_metadata_patch, paused_from,
-    ClaimId, ClaimedTask, CoordTask, CoordTaskFilter, CoordTaskStatus, CoordTaskUpdate,
-    NewCoordTask, ReviewDisposition, ReviewTarget, ReviewVerdict, ScheduledClaim,
-    ScheduledRunOutcome, SettlementDisposition, TaskControl, TaskReviewDecision, TaskReviewVerdict,
-    PAUSED_FROM_KEY, PAUSED_FROM_WAITING_REVIEW,
+    task_execution_mode, ClaimId, ClaimedTask, CoordTask, CoordTaskFilter, CoordTaskStatus,
+    CoordTaskUpdate, NewCoordTask, ReviewDisposition, ReviewTarget, ReviewVerdict, ScheduledClaim,
+    ScheduledRunOutcome, SettlementDisposition, TaskControl, TaskMetadataUpdate,
+    TaskReviewDecision, TaskReviewVerdict, EXECUTION_MODE_KEY, PAUSED_FROM_KEY,
+    PAUSED_FROM_WAITING_REVIEW,
 };
 use crate::workflow::clarify::{
     CLARIFY_DELIVERED_AT_KEY, CLARIFY_DELIVERY_PENDING_KEY, CLARIFY_META_KEY, CLARIFY_OWNER,
@@ -59,6 +60,7 @@ pub(super) async fn create_task(
     store: &SqliteCoordTaskStore,
     mut input: NewCoordTask,
 ) -> crate::error::Result<CoordTask> {
+    task_execution_mode(&input.metadata)?;
     // Round 11 (N1): the author the dispatcher later resolves fire-time
     // authority for. Stamped before the lock — it reads task-locals only.
     crate::tasks::coordination::stamp_task_author(&mut input.metadata);
@@ -121,6 +123,7 @@ pub(super) async fn create_workflow_tasks(
     let ids = workflow_task_ids(run_id, &inputs)?;
     let digest = workflow_request_digest(&inputs);
     for input in &mut inputs {
+        task_execution_mode(&input.metadata)?;
         crate::tasks::coordination::stamp_task_author(&mut input.metadata);
     }
 
@@ -512,6 +515,12 @@ pub(super) async fn update_task(
             return Err(AlephError::invalid_input(
                 "Cannot retry an in-progress task",
             ));
+        }
+        if let Some(TaskMetadataUpdate(patch)) = &update.metadata {
+            // A null value deletes the declaration under merge-patch semantics.
+            if !patch[EXECUTION_MODE_KEY].is_null() {
+                task_execution_mode(patch)?;
+            }
         }
         let now = now_epoch();
         let metadata = if retry {

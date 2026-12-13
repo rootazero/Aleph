@@ -705,84 +705,26 @@ impl ZahirFacade {
         cancel: CancellationToken,
         captured: Option<crate::gateway::handlers::pty::OwnedPtySession>,
     ) -> Result<Value, CapabilityInvocationError> {
-        match params {
-            aleph_protocol::capability::PtyToolParams::Input {
+        use aleph_protocol::capability::{PtyInvokeParams, PtyOperation, PtyToolParams};
+        let (session_id, operation) = match params {
+            PtyToolParams::Input {
                 session_id,
                 data,
                 base64,
-            } => {
-                self.invoke_terminal_gateway(
-                    aleph_protocol::capability::PtyInvokeParams {
-                        session_id,
-                        operation: aleph_protocol::capability::PtyOperation::Input { data, base64 },
-                    },
-                    call_id,
-                    cancel,
-                    captured.clone(),
-                )
-                .await
-            }
-            aleph_protocol::capability::PtyToolParams::History {
+            } => (session_id, PtyOperation::Input { data, base64 }),
+            PtyToolParams::History {
                 session_id,
                 before,
                 limit,
-            } => {
-                self.invoke_terminal_gateway(
-                    aleph_protocol::capability::PtyInvokeParams {
-                        session_id,
-                        operation: aleph_protocol::capability::PtyOperation::History {
-                            before,
-                            limit,
-                        },
-                    },
-                    call_id,
-                    cancel,
-                    captured.clone(),
-                )
-                .await
-            }
-            aleph_protocol::capability::PtyToolParams::Attach { session_id } => {
-                self.invoke_terminal_gateway(
-                    aleph_protocol::capability::PtyInvokeParams {
-                        session_id,
-                        operation: aleph_protocol::capability::PtyOperation::Attach,
-                    },
-                    call_id,
-                    cancel,
-                    captured.clone(),
-                )
-                .await
-            }
-            aleph_protocol::capability::PtyToolParams::Resize {
+            } => (session_id, PtyOperation::History { before, limit }),
+            PtyToolParams::Attach { session_id } => (session_id, PtyOperation::Attach),
+            PtyToolParams::Resize {
                 session_id,
                 rows,
                 cols,
-            } => {
-                self.invoke_terminal_gateway(
-                    aleph_protocol::capability::PtyInvokeParams {
-                        session_id,
-                        operation: aleph_protocol::capability::PtyOperation::Resize { rows, cols },
-                    },
-                    call_id,
-                    cancel,
-                    captured.clone(),
-                )
-                .await
-            }
-            aleph_protocol::capability::PtyToolParams::Close { session_id } => {
-                self.invoke_terminal_gateway(
-                    aleph_protocol::capability::PtyInvokeParams {
-                        session_id,
-                        operation: aleph_protocol::capability::PtyOperation::Close,
-                    },
-                    call_id,
-                    cancel,
-                    captured,
-                )
-                .await
-            }
-            params @ (aleph_protocol::capability::PtyToolParams::Spawn { .. }
-            | aleph_protocol::capability::PtyToolParams::List {}) => {
+            } => (session_id, PtyOperation::Resize { rows, cols }),
+            PtyToolParams::Close { session_id } => (session_id, PtyOperation::Close),
+            params @ (PtyToolParams::Spawn { .. } | PtyToolParams::List {}) => {
                 let context = Self::terminal_call_context(call_id);
                 let reference = Reference {
                     id: CapabilityId {
@@ -795,12 +737,10 @@ impl ZahirFacade {
                     .resolve_special_for_call(&reference, &context)
                     .map_err(CapabilityInvocationError::Resolve)?;
                 let call = CapabilityHandlerCall::new(context, Vec::new());
-                let resource_use = match &params {
-                    aleph_protocol::capability::PtyToolParams::Spawn { .. } => {
-                        ResourceUse::Allocate
-                    }
-                    aleph_protocol::capability::PtyToolParams::List {} => ResourceUse::Existing,
-                    _ => ResourceUse::Existing,
+                let resource_use = if matches!(params, PtyToolParams::Spawn { .. }) {
+                    ResourceUse::Allocate
+                } else {
+                    ResourceUse::Existing
                 };
                 let input = serde_json::to_value(params).map_err(|error| {
                     CapabilityInvocationError::Handler(
@@ -809,17 +749,27 @@ impl ZahirFacade {
                         ),
                     )
                 })?;
-                self.invoke_special(
+                return Box::pin(self.invoke_special(
                     &lease,
                     input,
                     call,
                     CapabilityInvocationOrigin::GatewayDomain,
                     resource_use,
                     cancel,
-                )
-                .await
+                ))
+                .await;
             }
-        }
+        };
+        Box::pin(self.invoke_terminal_gateway(
+            PtyInvokeParams {
+                session_id,
+                operation,
+            },
+            call_id,
+            cancel,
+            captured,
+        ))
+        .await
     }
 
     /// Resolve the real attached surface for both authenticated RPC and canonical Tool.
@@ -1146,7 +1096,7 @@ impl ZahirFacade {
                 crate::capability::special::CapabilityDispatchError::Execution(error.to_string()),
             )
         };
-        let invoke = async {
+        let invoke = Box::pin(async {
             ExecutionJournal::invoke_typed(
                 ExecutionJournal::current(),
                 lease.descriptor.id.clone(),
@@ -1170,7 +1120,7 @@ impl ZahirFacade {
                 },
             )
             .await
-        };
+        });
         if let Some(parent) = ExecutionJournal::in_handler() {
             return parent
                 .dispatch_child_typed("terminal_capability", invoke, storage_failure)
@@ -3827,6 +3777,47 @@ mod tests {
             Some(&OwnerGeneration(1))
         );
         assert_eq!(after.entries.len(), 2);
+    }
+
+    #[test]
+    fn closed_registry_allows_only_owned_withdrawal() {
+        use crate::gateway::network_access::registration;
+        let (host, registry, tree) = host_parts(&[]);
+        let old = host
+            .replace_owned_resources(
+                OwnedDelta {
+                    retained: &[],
+                    retiring: &[],
+                    installing: vec![registration()],
+                },
+                |_, _| {},
+            )
+            .unwrap();
+        registry.close();
+        let mut callbacks = 0;
+        let error = host
+            .replace_owned_resources(
+                OwnedDelta {
+                    retained: &[],
+                    retiring: &old,
+                    installing: vec![registration(), registration()],
+                },
+                |_, _| callbacks += 1,
+            )
+            .unwrap_err();
+        assert_eq!(error, "Capability registry is closed");
+        assert!(tree.registration_generation(&old[0]).is_some());
+        host.replace_owned_resources(
+            OwnedDelta {
+                retained: &[],
+                retiring: &old,
+                installing: vec![],
+            },
+            |_, _| callbacks += 1,
+        )
+        .unwrap();
+        assert_eq!(callbacks, 1);
+        assert_eq!(tree.registration_generation(&old[0]), None);
     }
 
     #[test]

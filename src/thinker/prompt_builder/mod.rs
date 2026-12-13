@@ -145,8 +145,7 @@ pub struct PromptBuilder {
     /// `strategy` above: the Basic path threads no `ResolvedContext`, so
     /// `SecurityLayer` (which renders the mode line on the gateway path)
     /// never fires here. When set, `build_system_prompt` appends
-    /// `SessionMode::subagent_prompt_line` post-pipeline. `None` (and the
-    /// caller-side Work skip) leaves the prompt byte-identical.
+    /// `SessionMode::subagent_prompt_line` post-pipeline for every inherited mode.
     session_mode: Option<crate::config::types::policies::SessionMode>,
     /// True when this run's history carries `<session_context>` compaction
     /// summaries. Threaded into every `LayerInput` so `SessionContextGuideLayer`
@@ -304,8 +303,7 @@ impl PromptBuilder {
         self
     }
 
-    /// Attach the parent run's usage mode (chat / work / code) so the child
-    /// prompt names the partition its inherited tool surface was built with.
+    /// Attach the delegated purpose independently of the child's tool policy.
     /// Threaded in by `subagent_spawner::spawn` from `SpawnRequest.session_mode`.
     #[must_use]
     pub const fn with_session_mode(

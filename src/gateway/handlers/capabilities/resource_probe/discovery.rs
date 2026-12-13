@@ -1,5 +1,7 @@
 use super::*;
 
+mod mounted;
+
 const SIZE: usize = 1000;
 const SPARSE: &str = "probe/sparse";
 const WARMUP: usize = 5;
@@ -158,20 +160,27 @@ async fn measure(
     namespace: Option<&str>,
     rows: usize,
     sample: usize,
-) -> Option<u64> {
+) -> (Option<u64>, Instant, Instant) {
     let scope = Scope {
         namespace: namespace.map(str::to_owned),
         ..Default::default()
     };
     let start = Instant::now();
     let response = describe_mounted(None, scope, host).await;
-    let describe = start.elapsed().as_nanos();
+    let finished = Instant::now();
+    let window = (start, finished);
+    let describe = (finished - start).as_nanos();
     let start = Instant::now();
     let bytes = serde_json::to_vec(&response).unwrap();
     let encode = start.elapsed().as_nanos();
     let result = response.result.unwrap();
     let data = result["capabilities"].as_array().unwrap();
     assert_eq!(data.len(), rows, "{case}");
+    let data = if rows > SIZE {
+        mounted::owned_rows(data)
+    } else {
+        data
+    };
     for pair in data.windows(2) {
         let a = &pair[0]["descriptor"];
         let b = &pair[1]["descriptor"];
@@ -187,8 +196,10 @@ async fn measure(
             bytes.len()
         );
     }
-    data.first()
-        .map(|row| row["descriptor"]["revision"].as_u64().unwrap())
+    let revision = data
+        .first()
+        .map(|row| row["descriptor"]["revision"].as_u64().unwrap());
+    (revision, window.0, window.1)
 }
 
 #[tokio::test]
@@ -196,6 +207,12 @@ async fn measure(
 async fn discovery_matrix() {
     let tree = Arc::new(OwnershipTree::new());
     let host = ProjectionHost::mount(Default::default(), tree.clone());
+    run_catalog(&host, 0).await;
+    host.close_and_await().await;
+    measure_channels(tree).await;
+}
+
+async fn run_catalog(host: &ProjectionHost, providers: usize) {
     let facade = host.facade();
     let mut tokens = facade
         .replace_owned_resources(
@@ -208,34 +225,35 @@ async fn discovery_matrix() {
         )
         .unwrap();
     for (case, namespace, rows) in [
-        ("dense", None, SIZE),
+        ("dense", None, SIZE + providers),
         ("sparse", Some(SPARSE), 10),
         ("empty", Some("probe/absent"), 0),
     ] {
         for sample in 0..WARMUP + SAMPLES {
-            measure(&host, case, namespace, rows, sample).await;
+            measure(host, case, namespace, rows, sample).await;
         }
     }
-    let mut revision = measure(&host, "initial", Some(SPARSE), 10, 0)
+    let mut revision = measure(host, "initial", Some(SPARSE), 10, 0)
         .await
+        .0
         .unwrap();
     for replace in [false, true] {
         for sample in 0..WARMUP + SAMPLES {
             let batch = replace.then(catalog);
             let barrier = std::sync::Barrier::new(2);
             let runtime = tokio::runtime::Handle::current();
-            let (next, observed) = std::thread::scope(|threads| {
+            let (next, observed, window) = std::thread::scope(|threads| {
                 let peer = threads.spawn(|| {
                     barrier.wait();
                     runtime.block_on(measure(
-                        &host,
+                        host,
                         if replace { "during_write" } else { "reader" },
                         None,
-                        SIZE,
+                        SIZE + providers,
                         sample,
                     ))
                 });
-                let next = if let Some(batch) = batch {
+                let (next, first, last) = if let Some(batch) = batch {
                     barrier.wait();
                     let start = Instant::now();
                     let next = facade
@@ -248,32 +266,45 @@ async fn discovery_matrix() {
                             |_, _| {},
                         )
                         .unwrap();
-                    let elapsed = start.elapsed().as_nanos();
+                    let end = Instant::now();
+                    let elapsed = (end - start).as_nanos();
                     if sample >= WARMUP {
                         println!("WRITE,{sample},{elapsed}");
                     }
-                    next
+                    (next, start, end)
                 } else {
                     let other = threads
                         .spawn(|| {
                             barrier.wait();
-                            runtime.block_on(measure(&host, "reader2", None, SIZE, sample))
+                            runtime.block_on(measure(
+                                host,
+                                "reader2",
+                                None,
+                                SIZE + providers,
+                                sample,
+                            ))
                         })
                         .join()
                         .unwrap();
-                    assert_eq!(other, Some(revision));
-                    tokens
+                    assert_eq!(other.0, Some(revision));
+                    (tokens, other.1, other.2)
                 };
-                (next, peer.join().unwrap().unwrap())
+                let (read, start, end) = peer.join().unwrap();
+                let window = (end.max(last) - start.min(first)).as_nanos();
+                (next, read.unwrap(), window)
             });
             tokens = next;
             let previous = revision;
             if replace {
                 revision += 1;
-                let latest = measure(&host, "latest", Some(SPARSE), 10, 0).await;
-                assert_eq!(latest, Some(revision));
+                let latest = measure(host, "latest", Some(SPARSE), 10, 0).await;
+                assert_eq!(latest.0, Some(revision));
             }
             assert!(observed == previous || observed == revision);
+            if sample >= WARMUP {
+                let case = if replace { "during_write" } else { "reader" };
+                println!("RACE,{case},{sample},{observed},{revision},{window}");
+            }
         }
     }
     facade
@@ -286,7 +317,9 @@ async fn discovery_matrix() {
             |_, _| {},
         )
         .unwrap();
-    host.close_and_await().await;
+}
+
+async fn measure_channels(tree: Arc<OwnershipTree>) {
     let host = ProjectionHost::mount(Default::default(), tree.clone());
     let channels = Arc::new(ChannelRegistry::new().with_webhook_ownership(tree));
     for i in 0..128 {

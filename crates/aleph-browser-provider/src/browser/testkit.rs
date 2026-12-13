@@ -551,6 +551,14 @@ impl BrowserBackend for FakeBackend {
         Ok(String::new())
     }
 
+    async fn preflight_fill_form(
+        &self,
+        _tab_id: &str,
+        fields: &[(ActionTarget, String)],
+    ) -> Result<(), BrowserError> {
+        self.record(format!("preflight_fill_form:{}", fields.len()))
+    }
+
     /// Recorded as one call (like the MCP backend's native `fill_form`) rather
     /// than delegating to the trait's per-field loop, so a test can tell the
     /// batch verb apart from N individual fills.

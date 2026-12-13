@@ -1964,7 +1964,7 @@ impl ScopedToolService {
                                 None => invocation.await,
                             }
                         };
-                        let invocation = crate::capability::codemode::with_invocation(mode, invocation);
+                        let invocation = Box::pin(crate::capability::codemode::with_invocation(mode, invocation));
                         let invocation = async move {
                             match acp_worker {
                                 Some(cancel) => super::PINNED_ACP_WORKER_CANCEL.scope(cancel, invocation).await,
@@ -2001,7 +2001,7 @@ impl ScopedToolService {
                             evidence,
                             Some(generation),
                             || Self::validate_entry_after_journal(registry.as_deref(), &lease, &facade, &backend_lease, &entry_cancel),
-                            invocation,
+                            Box::pin(invocation),
                         ).await?;
                         let release = Self::validate_output_authority(
                             registry.as_deref(), &lease, &facade, &backend_lease, false,

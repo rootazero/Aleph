@@ -86,13 +86,22 @@ async fn graph_provider_failed_preflight_preserves_incumbent() {
 async fn graph_provider_rejects_invalid_response_and_recovers() {
     let (root, server) = fixture();
     let healthy = start(root.path(), &server).await;
-    for (revision, script) in [
+    for (revision, script, deadline) in [
         (
             "invalid",
             "/bin/cat >/dev/null\nprintf '\\377\\377\\377\\377'".to_owned(),
+            CONTROL_TIMEOUT,
         ),
-        ("nonzero", format!("{}\nexit 23", handshake())),
-        ("stalled", "exec /bin/sleep 60".into()),
+        (
+            "nonzero",
+            format!("{}\nexit 23", handshake()),
+            CONTROL_TIMEOUT,
+        ),
+        (
+            "stalled",
+            "exec /bin/sleep 60".into(),
+            Duration::from_millis(100),
+        ),
     ] {
         install_fixture(root.path(), revision, &script);
         let artifact = install::resolve(revision.into(), Some(server.clone()))
@@ -102,7 +111,7 @@ async fn graph_provider_rejects_invalid_response_and_recovers() {
             &artifact,
             &Request::Handshake,
             &CancellationToken::new(),
-            Duration::from_millis(100),
+            deadline,
         )
         .await;
         match revision {

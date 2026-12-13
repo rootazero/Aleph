@@ -69,6 +69,8 @@ pub struct CronJobRow {
     pub agent_id: String,
     pub source_channel_id: Option<String>,
     pub prompt: String,
+    /// A concrete mode id, or null when the job has no declaration.
+    pub execution_mode: Option<String>,
     /// Projected from `ScheduleKind::Cron { tz }`; `None` for interval and
     /// one-shot schedules, which are absolute.
     pub timezone: Option<String>,
@@ -170,6 +172,7 @@ mod tests {
             agent_id: "main".to_string(),
             source_channel_id: None,
             prompt: "summarise".to_string(),
+            execution_mode: Some("work".to_string()),
             timezone: Some("UTC".to_string()),
             tags: vec!["brief".to_string()],
             session_target: "isolated".to_string(),
@@ -195,6 +198,7 @@ mod tests {
     fn all_optionals_none() -> CronJobRow {
         CronJobRow {
             source_channel_id: None,
+            execution_mode: None,
             timezone: None,
             next_run_at: None,
             running_at_ms: None,
@@ -209,6 +213,20 @@ mod tests {
             timeout_ms: None,
             ..sample()
         }
+    }
+
+    #[test]
+    fn cron_execution_mode_is_optional_on_older_servers() {
+        let mut wire = serde_json::to_value(sample()).unwrap();
+        wire["execution_mode"] = Value::from("work");
+        let row: CronJobRow = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(row).unwrap()["execution_mode"], "work");
+        wire.as_object_mut().unwrap().remove("execution_mode");
+        let legacy: CronJobRow = serde_json::from_value(wire).unwrap();
+        assert_eq!(
+            serde_json::to_value(legacy).unwrap().get("execution_mode"),
+            Some(&Value::Null)
+        );
     }
 
     /// Every key must survive a round trip, and no NON-NULLABLE key may
@@ -229,7 +247,7 @@ mod tests {
         let object = value.as_object().expect("row is an object").clone();
         assert_eq!(
             object.len(),
-            25,
+            26,
             "CronJobRow shape changed — update this guard and the CLI renderer"
         );
 

@@ -1258,10 +1258,6 @@ mod tests {
             "who-owns: stamps a new team's owner_user_id",
         ),
         (
-            "src/gateway/voice/streaming/relay.rs",
-            "who-owns: mints and matches a voice stream's owner; runs in gateway dispatch where CALLER_USER is live",
-        ),
-        (
             "src/gateway/execution_engine/run_loop/inner.rs",
             "who-owns: directory-catalogue registration for this run's owner (room turns short-circuit above it)",
         ),

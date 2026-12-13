@@ -293,11 +293,15 @@ All three answer with `aleph_protocol::SubscriptionList`: `subscribed` (one patt
 
 ### Memory Methods
 
+`aleph memory delete <id> --desktop-ipc <endpoint>` 通过指定的桌面 IPC 建立绑定身份。不能同时指定 `--server`。仅提供 WebSocket 地址不会自动改连本机。Core 拒绝未绑定请求，对不可见和不存在的记录返回相同结果。发送后若未收到确认，请先在同一实例核对记录，CLI 不自动重试。
+
+The explicit Desktop IPC endpoint binds the caller. It conflicts with `--server`. A WebSocket target never redirects to the local instance. Core rejects unbound requests and treats invisible and missing records alike. If the reply is lost after sending, the CLI reports an unknown outcome without retrying. Check the same instance before acting again.
+
 | Method | Description | Parameters |
 |--------|-------------|------------|
 | `memory.store` | Store fact | `content`, `metadata?` |
 | `memory.search` | Search facts | `query`, `limit?` |
-| `memory.delete` | Delete fact | `fact_id` |
+| `memory.delete` | 删除当前主体可见的原始会话记录 / Delete a visible raw conversation record | `id`, `idempotency_key` (client) |
 | `memory.stats` | Get statistics | - |
 | `memory.reembed` | 校验运行中的服务商并启动重嵌入，返回任务 ID / Validate the live provider and start re-embedding, returning a task ID | `target_dim?`, `expected_provider_id?` |
 | `memory.reembed.status` | 查询运行中或最新结束的任务 / Read the active or latest finished migration | `task_id?` |
@@ -439,13 +443,17 @@ same manual step as the registration.
 
 ### Channel Capability / 频道 Capability
 
+Desktop IPC 和 Gateway `/ws` 都可用 `capabilities.describe` 读取分组目录。Desktop IPC 还接通了 `channels.status` 和 `channel.send`，这两项沿用管理员授权。三项方法均未加入 Web v1 共用方法表。 / Desktop IPC and Gateway `/ws` both support grouped discovery via `capabilities.describe`. Desktop IPC also mounts the existing admin operations `channels.status` and `channel.send`. All three stay outside the shared Web v1 method list.
+
 Operators can filter `capabilities.describe` by namespace. In `aleph/gateway` the `channels` service advertises operations, settings and pairing (contract version 1). `aleph/gateway/channel-types` lists configurable platforms, including platforms with dedicated startup paths. Both remain discoverable without instances. A type does not indicate a running transport.
 
 操作员可按命名空间过滤 `capabilities.describe`。`aleph/gateway` 下的 `channels` 服务列出操作、设置和配对方法（契约版本 1）。`aleph/gateway/channel-types` 列出可配置平台，包含有专用启动路径的平台。零实例时两者均可发现。平台可配置不代表已启动。
 
-In the `aleph/gateway/channels` namespace, each instance has a hashed resource name. Read `provider_status.channel_id`, `platform` and `state`. Pass the original ID to `channels.status` and channel operations. Use `channels.list` for inventory. Discovery omits credentials and configuration. Core checks each operation. Agents still use `channel_directory` and `channel_message`.
+Operator `capabilities.describe` matches an exact namespace. Every result includes `descriptor.namespace`, including the aggregate Channel service. Query `aleph/gateway` for the Channel service, which is present even with zero instances. Query `aleph/gateway/channels` for independently registered `ChannelInstance` Resources. Each instance reports `provider_status.channel_id`, `platform` and current `state`. The Capability ID uses a stable digest of the channel key; use the reported `channel_id` with `channels.status`, `channel.start`, `channel.stop` and `channel.send`. Core checks access at each operation. `channels.list` also reports the instance inventory. Agents use `channel_directory` for supported directory reads and `channel_message` for writes.
 
-`aleph/gateway/channels` 命名空间内每个实例的资源名取摘要。操作员可从 `provider_status` 读取原始 `channel_id`、`platform` 和 `state`。调用 `channels.status` 和通道操作时传原始 ID。实例清单用 `channels.list` 查询。发现结果不含凭据和配置，Core 在各操作入口校验权限。Agent 继续使用 `channel_directory` 和 `channel_message`。 [Core declaration](../../src/gateway/channel_registry/capability.rs) · [Architecture and ownership](ARCHITECTURE.md#channel-resource-and-ownership--channel-resource-与所有权)
+操作员用 `capabilities.describe` 按命名空间精确查询。所有结果都返回 `descriptor.namespace`，包括聚合频道服务。`aleph/gateway` 下的频道服务挂载后始终可发现。`aleph/gateway/channels` 下每个频道独立注册为 `ChannelInstance` Resource，并返回 `provider_status.channel_id`、`platform` 和当前 `state`。Capability ID 取自频道键的稳定摘要。调用 `channels.status`、`channel.start`、`channel.stop` 和 `channel.send` 时使用返回的 `channel_id`，Core 在各入口校验权限。`channels.list` 也提供实例目录。Agent 通过 `channel_directory` 查询支持的目录，通过 `channel_message` 执行写入。 [Core declaration](../../src/gateway/channel_registry/capability.rs) · [Architecture and ownership](ARCHITECTURE.md#channel-resource-and-ownership--channel-resource-与所有权)
+
+[Channel 往返夹具](../../qa/channels/measure_channel_discovery.py)覆盖 0、1、16、128 个实例。[第四轮报告](../superpowers/runs/2026-12-13-zahir-replacement-write-lock.md)将真实服务器的授权、签名回调和往返延迟与进程内千行替换分开记录。 / The Channel round-trip fixture covers 0, 1, 16 and 128 instances. The fourth report separates live authorization, signed callbacks and client latency from the in-process thousand-row replacement workload.
 
 ### Cold declarations / 冷声明
 

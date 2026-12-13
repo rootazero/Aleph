@@ -5,8 +5,10 @@ pub use alephcore::sync_primitives;
 pub(crate) mod lane;
 #[path = "../src/gateway/method_admin.rs"]
 mod method_admin;
+#[path = "../src/gateway/source_census.rs"]
+pub(crate) mod source_census;
 mod gateway {
-    pub(crate) use crate::lane;
+    pub(crate) use crate::{lane, source_census};
 }
 #[path = "../src/utils/source_scan.rs"]
 pub(crate) mod source_scan;

@@ -265,16 +265,6 @@ impl ProviderRegistry {
         let mut registrations = Vec::with_capacity(installing.len());
         for resource in installing {
             let descriptor = &resource.registration.descriptor;
-            if descriptor.kind != CapabilityKind::Resource
-                || descriptor.id.namespace == SKILL_NAMESPACE
-                || descriptor.owner != resource.registration.owner
-                || descriptor.visibility != resource.registration.visibility
-            {
-                return Err("Invalid owned Resource descriptor".into());
-            }
-            if !ids.insert(descriptor.id.clone()) {
-                return Err(ProviderRegistryError::Duplicate(descriptor.id.clone()).to_string());
-            }
             registrations.push((
                 descriptor.id.clone(),
                 descriptor.owner.clone(),
@@ -319,9 +309,23 @@ impl ProviderRegistry {
                 return Err("Stale retiring Resource binding".into());
             }
         }
-        for id in &ids {
-            if !previous.contains_key(id) && state.entries.contains_key(&ProviderKey::global(id)) {
-                return Err(ProviderRegistryError::Duplicate(id.clone()).to_string());
+        // Preserve input order when a duplicate precedes an invalid descriptor.
+        for (entry, _, _) in &pending {
+            let descriptor = &entry.descriptor;
+            if descriptor.kind != CapabilityKind::Resource
+                || descriptor.id.namespace == SKILL_NAMESPACE
+                || descriptor.owner != entry.owner
+                || descriptor.visibility != entry.visibility
+            {
+                return Err("Invalid owned Resource descriptor".into());
+            }
+            if !ids.insert(descriptor.id.clone())
+                || (!previous.contains_key(&descriptor.id)
+                    && state
+                        .entries
+                        .contains_key(&ProviderKey::global(&descriptor.id)))
+            {
+                return Err(ProviderRegistryError::Duplicate(descriptor.id.clone()).to_string());
             }
         }
         for (entry, _, _) in &pending {
@@ -1052,6 +1056,65 @@ mod tests {
     }
 
     #[test]
+    fn owned_batch_error_priority_and_notifications() {
+        use crate::gateway::network_access as network;
+        let registry = ProviderRegistry::new();
+        let tree = OwnershipTree::new();
+        let mut changes = tree.subscribe_changes();
+        let mut callbacks = 0;
+        registry
+            .replace_owned_resources(
+                &tree,
+                OwnedDelta {
+                    retained: &[],
+                    retiring: &[],
+                    installing: vec![],
+                },
+                |_| callbacks += 1,
+            )
+            .unwrap();
+        assert_eq!(callbacks, 1);
+        assert!(changes.is_empty());
+        let tokens = registry
+            .replace_owned_resources(
+                &tree,
+                OwnedDelta {
+                    retained: &[],
+                    retiring: &[],
+                    installing: vec![network::registration()],
+                },
+                |_| {
+                    assert!(changes.is_empty());
+                    callbacks += 1;
+                },
+            )
+            .unwrap();
+        changes.try_recv().unwrap();
+        assert!(changes.is_empty());
+        let mut invalid = network::registration();
+        invalid.registration.descriptor.id.namespace = SKILL_NAMESPACE.into();
+        let error = registry
+            .replace_owned_resources(
+                &tree,
+                OwnedDelta {
+                    retained: &[],
+                    retiring: &[],
+                    installing: vec![network::registration(), invalid],
+                },
+                |_| callbacks += 1,
+            )
+            .unwrap_err();
+        assert_eq!(
+            error,
+            ProviderRegistryError::Duplicate(tokens[0].capability().clone()).to_string()
+        );
+        assert_eq!(callbacks, 2);
+        assert_eq!(registry.revision(), 1);
+        assert!(changes.is_empty());
+        assert!(tree.registration_generation(&tokens[0]).is_some());
+    }
+
+    #[test]
     fn owned_batch_preflight_and_late_retirement() {
         use crate::gateway::{network_access as network, security::authorization as auth};
         for case in [
@@ -1144,6 +1207,69 @@ mod tests {
             }
             assert!(events.is_empty());
         }
+    }
+
+    #[test]
+    fn foreign_tree_token_cannot_retire_local_binding() {
+        use crate::capability::ownership::BoundRevoke;
+
+        let fresh = || {
+            let tree = OwnershipTree::new();
+            let registry = ProviderRegistry::new();
+            let tokens = registry
+                .replace_owned_resources(
+                    &tree,
+                    OwnedDelta {
+                        retained: &[],
+                        retiring: &[],
+                        installing: vec![crate::gateway::network_access::registration()],
+                    },
+                    |_| {},
+                )
+                .unwrap();
+            (tree, registry, tokens)
+        };
+        let (issuer, _, foreign) = fresh();
+        let (tree, registry, local) = fresh();
+        let before = tree.registration_generation(&local[0]).unwrap();
+        let changes = tree.subscribe_changes();
+        let lookup = tree.registration_generation(&foreign[0]);
+        let admitted = tree.with_current_registration(&foreign[0], before, || ());
+        registry
+            .replace_owned_resources(
+                &tree,
+                OwnedDelta {
+                    retained: &[],
+                    retiring: &foreign,
+                    installing: vec![],
+                },
+                |_| {},
+            )
+            .unwrap();
+        let remaining = tree.registration_generation(&local[0]);
+        drop(issuer);
+        let (another, _, _) = fresh();
+        let revoked = another.revoke_registration(&foreign[0]);
+        let (last, _, _) = fresh();
+        let rolled_back = last.rollback_if_matches(&foreign[0]);
+        assert_eq!(
+            (lookup, admitted, remaining, revoked, rolled_back),
+            (None, None, Some(before), BoundRevoke::NotBound, false)
+        );
+        assert!(changes.is_empty());
+        registry
+            .replace_owned_resources(
+                &tree,
+                OwnedDelta {
+                    retained: &[],
+                    retiring: &local,
+                    installing: vec![],
+                },
+                |_| {},
+            )
+            .unwrap();
+        assert_eq!(tree.registration_generation(&local[0]), None);
+        assert!(!changes.is_empty());
     }
 
     #[test]

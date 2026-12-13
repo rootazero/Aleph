@@ -4,6 +4,8 @@
 //! logging and dispatch. Every subcommand enum lives here; `main.rs` only
 //! wires them to handler functions.
 
+use std::path::PathBuf;
+
 use clap::{Subcommand, ValueEnum};
 
 /// Top-level subcommands for the `aleph` client CLI.
@@ -830,6 +832,9 @@ pub enum MemoryAction {
     Delete {
         /// Memory entry ID
         id: String,
+        /// Desktop IPC endpoint for bound local deletion
+        #[arg(long, value_name = "ENDPOINT")]
+        desktop_ipc: Option<PathBuf>,
     },
 }
 

@@ -349,6 +349,15 @@ pub trait BrowserBackend: Send + Sync {
         Err(unsupported_by_driver("cookies", BrowserDriver::Managed))
     }
 
+    /// Validate backend-specific batch constraints before the shared fill loop.
+    async fn preflight_fill_form(
+        &self,
+        _tab_id: &str,
+        _fields: &[(ActionTarget, String)],
+    ) -> Result<(), BrowserError> {
+        Ok(())
+    }
+
     /// Fill several fields in one call.
     ///
     /// A real shared default, not a capability stub: the managed Playwright
@@ -359,6 +368,7 @@ pub trait BrowserBackend: Send + Sync {
         tab_id: &str,
         fields: &[(ActionTarget, String)],
     ) -> Result<usize, BrowserError> {
+        self.preflight_fill_form(tab_id, fields).await?;
         let mut filled = 0;
         for (target, value) in fields {
             self.fill(tab_id, target.clone(), value).await?;

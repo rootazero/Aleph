@@ -423,7 +423,8 @@ impl GenerationProviderRegistry {
     ) -> Option<ResourceLease> {
         let entry = self.providers.get(name)?;
         let input = entry.input.as_ref()?;
-        if input.config.provider_type != provider_type
+        if super::providers::canonical_provider_type(&input.config.provider_type)
+            != super::providers::canonical_provider_type(provider_type)
             || input.config.base_url.as_deref() != base_url
             || input.credential != key.map(EffectiveInput::digest)
         {

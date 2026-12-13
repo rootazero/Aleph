@@ -497,8 +497,7 @@ impl SubagentTool {
         self
     }
 
-    /// Wire the parent run's usage mode so every spawned child's prompt
-    /// names the partition its inherited tool surface was built with.
+    /// Pass the parent run's concrete purpose to explicitly delegated children.
     #[must_use]
     pub const fn with_session_mode(
         mut self,

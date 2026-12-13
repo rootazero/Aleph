@@ -656,6 +656,13 @@ impl BrowserBackend for CdpBackend {
         )
         .await
     }
+    async fn preflight_fill_form(
+        &self,
+        tab_id: &str,
+        fields: &[(ActionTarget, String)],
+    ) -> Result<(), BrowserError> {
+        actions::preflight_fill_refs(self, tab_id, fields).await
+    }
     async fn select(
         &self,
         tab_id: &str,

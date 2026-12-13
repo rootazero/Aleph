@@ -1295,11 +1295,31 @@ mod tests {
         assert_eq!(listed["summary"]["total"], 1);
 
         let policy = Arc::new(ChannelPolicyProjection::default());
+        let disabled = handle_start(
+            channel_request("channel.start"),
+            registry.clone(),
+            config.clone(),
+            vault.clone(),
+            policy.clone(),
+        )
+        .await
+        .error
+        .unwrap();
+        assert_eq!(disabled.code, INVALID_PARAMS);
+        assert_eq!(disabled.message, "Channel is disabled in configuration");
+        assert!(registry.list().await.is_empty());
+        assert!(policy.get("cold-signal").is_none());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), listener.accept())
+                .await
+                .is_err()
+        );
+
         {
-            let mut cfg = config.write().await;
-            let signal = cfg.channels.get_mut("cold-signal").unwrap();
-            signal["enabled"] = json!(true);
-            signal["allow_admin_from"] = json!("invalid");
+            let mut settings = config.write().await;
+            let instance = settings.channels.get_mut("cold-signal").unwrap();
+            instance["enabled"] = json!(true);
+            instance["allow_admin_from"] = json!("invalid");
         }
         let rejected = handle_start(
             channel_request("channel.start"),
@@ -1310,6 +1330,11 @@ mod tests {
         )
         .await;
         assert!(rejected.error.is_some());
+        let error = rejected.error.unwrap();
+        assert_eq!(error.code, INVALID_PARAMS);
+        assert!(error
+            .message
+            .contains("Invalid channel slash access policy"));
         assert!(registry.list().await.is_empty());
         assert!(policy.get("cold-signal").is_none());
         assert!(

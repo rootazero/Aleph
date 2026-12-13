@@ -81,7 +81,7 @@ pub struct RunContextOccupancy {
 #[derive(Default)]
 pub(crate) struct RunOutput {
     pub occupancy: std::sync::Mutex<Option<RunContextOccupancy>>,
-    pub mode: std::sync::OnceLock<crate::config::types::policies::SessionMode>,
+    pub(super) mode: std::sync::OnceLock<super::turn_mode::ResolvedMode>,
 }
 
 pub(super) fn run_meta_event(

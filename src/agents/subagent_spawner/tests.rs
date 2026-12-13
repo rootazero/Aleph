@@ -2022,39 +2022,33 @@ mod tests {
         assert!(captured.contains("weld it."));
     }
 
-    /// The parent's usage mode is welded into the child prompt through the
-    /// same post-pipeline seam as the strategy, so a chat/code-mode child
-    /// knows why families are missing from its inherited surface — and that
-    /// `tool_search` promotes them. `None` (and Work, which the wiring site
-    /// skips) keeps the prompt byte-identical.
     #[tokio::test]
     async fn spawn_request_mode_reaches_inline_system_prompt() {
-        let provider = Arc::new(SystemPromptCapture(Mutex::new(None)));
-        let base = make_base(provider.clone());
-        let agent = agent_with_allowed("explore", vec![]);
+        for mode in crate::config::types::policies::SessionMode::ALL {
+            let provider = Arc::new(SystemPromptCapture(Mutex::new(None)));
+            let base = make_base(provider.clone());
+            let agent = agent_with_allowed("explore", vec![]);
 
-        let req = SpawnRequest {
-            agent_def: &agent,
-            task: "do the thing",
-            context_summary: None,
-            model: None,
-            timeout_secs: 30,
-            cancel: CancellationToken::new(),
-            spawn_context: None,
-            fork_source: None,
-            isolation: None,
-            strategy: None,
-            session_mode: Some(crate::config::types::policies::SessionMode::Chat),
-            request_id: None,
-        };
-        let _ = spawn(&base, req).await.expect("spawn ok");
+            let req = SpawnRequest {
+                agent_def: &agent,
+                task: "do the thing",
+                context_summary: None,
+                model: None,
+                timeout_secs: 30,
+                cancel: CancellationToken::new(),
+                spawn_context: None,
+                fork_source: None,
+                isolation: None,
+                strategy: None,
+                session_mode: Some(mode),
+                request_id: None,
+            };
+            let _ = spawn(&base, req).await.expect("spawn ok");
 
-        let captured = provider.0.lock().unwrap().clone().expect("captured prompt");
-        assert!(captured.contains("Usage mode: chat"));
-        assert!(captured.contains("tool_search"));
-        // The child line must NOT carry the user-switching contract — that
-        // belongs to the parent conversation, not an ephemeral child session.
-        assert!(!captured.contains("session_set_mode"));
+            let captured = provider.0.lock().unwrap().clone().expect("captured prompt");
+            assert!(captured.contains(mode.subagent_prompt_line()));
+            assert!(!captured.contains("session_set_mode"));
+        }
     }
 
     #[tokio::test]

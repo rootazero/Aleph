@@ -443,9 +443,7 @@ pub enum GatewayEventFrame {
     /// to refresh.
     ///
     /// Classified `ByProjectScope` in `event_visibility::session_identity_of`,
-    /// NOT `Global`: unlike `team.changed` (whose payload is inert — a team
-    /// id nobody outside its roster can act on), this frame's own existence
-    /// says "a room named `project_id` exists", and P2's whole predicate is
+    /// This frame's existence reveals a room named `project_id`. The predicate is
     /// that membership decides visibility (`SECURITY.md`'s project-rooms
     /// section: "Visibility is the roster, full stop"). A member-add or
     /// member-remove frame doubles as roster content, so a stranger

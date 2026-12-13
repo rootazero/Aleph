@@ -2118,56 +2118,117 @@ mod tests {
         assert_eq!(manager.reap_idle().await, 0);
     }
 
-    /// The sweep's `list_tabs` is the OLD drivers' identity discovery point:
-    /// a `Managed` profile's backend holds no registry handle, so the sweep
-    /// loop is the sole writer of what those tabs were last seen at. This is
-    /// the test that reddens when the loop is dropped (判据 §6: count the
-    /// writers — for the old drivers there is exactly one, here).
-    ///
-    /// The CLI is a script that answers `tab-list` with a real
-    /// playwright-format listing and exits 0 for everything else; no browser
-    /// exists, which is fine — the fake's exit-0 is what `LaunchPolicy::Refuse`
-    /// needs, and the listing is the subject, not the browser.
+    #[cfg(unix)]
+    const MANAGED_TAB_LIST: &str = "### Result\n- 0: (current) [Example Domain](https://example.com/)\n- 1: [Other](https://other.example/)\n";
+
+    #[cfg(unix)]
+    fn tab_list_cli(dir: &std::path::Path) -> std::path::PathBuf {
+        use crate::browser::playwright_cli::write_test_cli;
+
+        write_test_cli(
+            dir,
+            &format!(
+                "#!/bin/sh\nset -e\nprintf '%s\\n' \"$@\" >> \"${{0%/*}}/cli-calls\"\n\
+                 if [ \"$2\" = tab-list ]; then\n\
+                 printf '%s' '{MANAGED_TAB_LIST}'\n\
+                 fi\n",
+            ),
+        )
+    }
+
+    /// The sweep's `list_tabs` is the managed driver's identity discovery point.
     #[cfg(unix)]
     #[tokio::test]
     async fn the_sweep_records_a_managed_profiles_tab_identities() {
-        use std::os::unix::fs::PermissionsExt;
         let home = tempfile::tempdir().expect("tempdir");
         let _home_guard = AlephHomeEnvGuard::acquire_and_set(home.path());
         let tmp = tempfile::tempdir().expect("tempdir");
-        let cli = tmp.path().join("fake-playwright-cli");
-        std::fs::write(
-            &cli,
-            "#!/bin/sh\n\
-             case \" $* \" in\n\
-             *\" tab-list \"*) printf '%s\\n' '### Result' '- 0: (current) [Example Domain](https://example.com/)' '- 1: [Other](https://other.example/)' ;;\n\
-             esac\n\
-             exit 0\n",
-        )
-        .expect("write the fake playwright-cli");
-        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))
-            .expect("chmod the fake playwright-cli");
-
+        let calls = tmp.path().join("cli-calls");
+        let cli = tab_list_cli(tmp.path());
         let manager = ProfileManager::new(managed_config(Some(&cli)));
-        // A tracked tab makes the profile a sweep candidate; both listed tabs
-        // are fresh and under the cap, so nothing is closed.
+        #[cfg(target_os = "macos")]
+        let manager = {
+            let mut manager = manager;
+            use crate::browser::playwright_cli::test_cli_output;
+            let calls = calls.clone();
+            manager.playwright_cli_driver = Arc::new(PlaywrightCliDriver::with_output_fixture(
+                move |session, args, _| {
+                    use std::io::Write;
+                    let mut log = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(&calls)
+                        .expect("open CLI call log");
+                    writeln!(log, "-s={session}\n{}", args.join("\n")).expect("record CLI call");
+                    test_cli_output(0, MANAGED_TAB_LIST, "", 0)
+                },
+            ));
+            manager
+        };
+
+        // A tracked tab makes the profile eligible. Both listed tabs are fresh
+        // and under the cap, so nothing is closed.
         manager.touch_tab("default", "0");
         assert_eq!(manager.reap_idle_tabs(|_, _| false).await, 0, "no victims");
+        assert_eq!(
+            std::fs::read_to_string(calls).expect("read CLI call log"),
+            "-s=default\ntab-list\n"
+        );
+        assert!(manager.has_tracked_tabs("default"));
 
         let registry = manager.tab_registry();
         assert_eq!(
             registry.last_url("default", "0").as_deref(),
-            Some("https://example.com/"),
-            "the listing's URL observation reached the registry"
+            Some("https://example.com/")
         );
-        // The old-driver shape: a listing row knows no targetId, so the
-        // registry holds the URL — and nothing else. The liveness question is
-        // answered at the engine layer now, not here (判据 §8 — 'I cannot
-        // tell' is not a verdict).
         assert_eq!(
             registry.last_url("default", "1").as_deref(),
-            Some("https://other.example/"),
-            "the listing's URL observation reached the registry"
+            Some("https://other.example/")
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn the_sweep_drops_tracking_when_managed_tab_listing_is_refused() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let _home_guard = AlephHomeEnvGuard::acquire_and_set(home.path());
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let calls = tmp.path().join("cli-calls");
+        let cli = tab_list_cli(tmp.path());
+        let manager = ProfileManager::new(managed_config(Some(&cli)));
+        assert_managed_cli_containment_refusal(&manager, "tab-list").await;
+
+        manager.touch_tab("default", "0");
+        assert!(manager.has_tracked_tabs("default"));
+        assert_eq!(manager.reap_idle_tabs(|_, _| false).await, 0);
+        assert!(!manager.has_tracked_tabs("default"));
+        assert!(!calls.exists());
+
+        let registry = manager.tab_registry();
+        assert_eq!(registry.last_url("default", "0"), None);
+        assert_eq!(registry.last_url("default", "1"), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    async fn assert_managed_cli_containment_refusal(manager: &ProfileManager, verb: &str) {
+        let result = manager
+            .playwright_cli_driver
+            .run(
+                "default",
+                LaunchPolicy::Refuse,
+                &[verb],
+                Duration::from_secs(10),
+            )
+            .await;
+        assert!(
+            matches!(
+                result,
+                Err(BrowserError::LaunchFailed {
+                    stage: "provider-containment",
+                    ..
+                })
+            ),
+            "{result:?}"
         );
     }
 
@@ -2212,23 +2273,17 @@ mod tests {
         dir: &std::path::Path,
         pid: u32,
     ) -> (std::path::PathBuf, std::path::PathBuf) {
-        use std::os::unix::fs::PermissionsExt;
+        use crate::browser::playwright_cli::write_test_cli;
         let marker = dir.join("close-saw-a-live-browser");
-        let cli = dir.join("fake-playwright-cli");
-        std::fs::write(
-            &cli,
-            format!(
+        let cli = write_test_cli(
+            dir,
+            &format!(
                 "#!/bin/sh\n\
-                 case \" $* \" in\n\
-                 *\" close \"*) kill -0 {pid} 2>/dev/null && : > {marker:?} ;;\n\
-                 esac\n\
-                 exit 0\n",
-                marker = marker.to_string_lossy(),
+                 case \"$2\" in\n\
+                 close) kill -0 {pid} 2>/dev/null && printf '%s' {pid} > \"${{0%/*}}/close-saw-a-live-browser\" ;;\n\
+                 esac\n",
             ),
-        )
-        .expect("write the fake playwright-cli");
-        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))
-            .expect("chmod the fake playwright-cli");
+        );
         (cli, marker)
     }
 
@@ -2363,61 +2418,104 @@ mod tests {
         );
     }
 
-    /// The central behavioural claim of the launch-chain flip, asserted in the
-    /// only direction a unit test can speak to it: **Aleph's own reclamation
-    /// does not come from `close`.**
-    ///
-    /// The CLI here is a script that succeeds at everything, so the reaper's
-    /// first half runs to completion — and it records whether the browser was
-    /// still alive when it ran. Both facts together are the order: `close`
-    /// happened over a live browser (so the reaper did not kill first, which
-    /// would drop the CLI session's own teardown), and the browser is gone
-    /// afterwards (so something other than `close` reclaimed it).
-    ///
-    /// That the *external* `playwright-cli close` leaves the browser running
-    /// was measured in the spike (nine Chrome processes before and after) and
-    /// is not a property a unit test can hold; what it can hold is that Aleph
-    /// no longer depends on it doing anything.
     #[cfg(unix)]
-    #[tokio::test]
-    async fn reap_idle_closes_the_cli_session_then_kills_the_browser_close_left_running() {
+    async fn assert_idle_managed_close_then_reap(expect_close: bool) {
+        use crate::browser::playwright_cli::TestChromiumCleanup;
+        use crate::utils::process_alive::is_process_alive;
+
         let home = tempfile::tempdir().expect("tempdir");
         let _home_guard = AlephHomeEnvGuard::acquire_and_set(home.path());
         let tmp = tempfile::tempdir().expect("tempdir");
-
         let child = std::process::Command::new("sleep")
             .arg("120")
             .spawn()
             .expect("spawn the stand-in browser");
         let pid = child.id();
+        // Until the manager owns the child, keep it reaped if fixture setup panics.
+        let mut child = PendingTestChild(Some(child));
         let (cli, close_saw_live_browser) = fake_cli_recording_close(tmp.path(), pid);
 
         let manager = ProfileManager::new(managed_config(Some(&cli)));
-        manager.insert_test_child("default", child);
+        #[cfg(target_os = "macos")]
+        let manager = if expect_close {
+            let mut manager = manager;
+            use crate::browser::playwright_cli::test_cli_output;
+            let marker = close_saw_live_browser.clone();
+            manager.playwright_cli_driver = Arc::new(PlaywrightCliDriver::with_output_fixture(
+                move |session, args, _| {
+                    assert_eq!(session, "default");
+                    assert_eq!(args, ["close"]);
+                    if is_process_alive(pid as i32) {
+                        std::fs::write(&marker, pid.to_string())
+                            .expect("record the live PID at close");
+                    }
+                    test_cli_output(0, "", "", 0)
+                },
+            ));
+            manager
+        } else {
+            manager
+        };
+        let _cleanup = TestChromiumCleanup::new(&manager.playwright_cli_driver, "default");
+        manager.insert_test_child("default", child.0.take().expect("unregistered stand-in"));
         backdate(&manager, "default", Duration::from_secs(2));
-        assert_eq!(
-            manager.idle_managed_profiles(),
-            vec!["default".to_string()],
-            "precondition: an idle profile WITH a browser is a reap candidate"
-        );
+        assert_eq!(manager.idle_managed_profiles(), ["default"]);
+        assert!(manager.session_active("default"));
+        #[cfg(target_os = "macos")]
+        if !expect_close {
+            assert_managed_cli_containment_refusal(&manager, "close").await;
+        }
 
         assert_eq!(
             manager.reap_idle().await,
             1,
-            "the sweep reclaimed a browser and must say so"
+            "the sweep reclaimed a browser"
         );
+        if expect_close {
+            assert_eq!(
+                std::fs::read_to_string(close_saw_live_browser)
+                    .expect("close ran over a live browser"),
+                pid.to_string()
+            );
+        } else {
+            assert!(
+                !close_saw_live_browser.exists(),
+                "the refused CLI must not run"
+            );
+        }
         assert!(
-            close_saw_live_browser.exists(),
-            "the cli `close` either did not run or ran after the kill"
-        );
-        assert!(
-            !crate::utils::process_alive::is_process_alive(pid as i32),
-            "`close` disconnects; only the kill reclaims — the browser is still running"
+            !is_process_alive(pid as i32),
+            "only shutdown reclaims the browser"
         );
         assert!(
             !manager.session_active("default"),
-            "the reaped profile must not still advertise a live browser"
+            "the reaped profile must be inactive"
         );
+    }
+
+    #[cfg(unix)]
+    struct PendingTestChild(Option<std::process::Child>);
+
+    #[cfg(unix)]
+    impl Drop for PendingTestChild {
+        fn drop(&mut self) {
+            if let Some(child) = &mut self.0 {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn reap_idle_closes_the_cli_session_then_kills_the_browser_close_left_running() {
+        assert_idle_managed_close_then_reap(true).await;
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn reap_idle_still_reclaims_the_browser_when_managed_cli_close_is_refused() {
+        assert_idle_managed_close_then_reap(false).await;
     }
 
     /// A Managed browser that exited on its own is still the reaper's to clean

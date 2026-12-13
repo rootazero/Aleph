@@ -11,7 +11,7 @@ from threading import Barrier
 
 import websockets
 
-from auto_mode_gateway import desktop_core
+from auto_mode_gateway import desktop_core, fixture_env
 from gateway_network_access import SET, Rpc, assert_state, edit, status
 from gateway_network_live import wait_state
 
@@ -51,7 +51,22 @@ ROUTES = {'Before networking': 'chat', 'Implement a parser': 'code', 'Design a c
           'Explain concurrency': 'chat', 'Draft a slide': 'work'}
 
 
-async def exercise(binary, home, process, rpc, port, baseline):
+async def concurrent_turns(send, local, web, desktop):
+    _, remote = await asyncio.gather(send(local, 'Implement a parser', desktop),
+                                     send(web, 'Design a card'))
+    assert desktop != remote
+    await asyncio.gather(send(local, 'Add tests', desktop), send(web, 'Write a report', remote))
+    await asyncio.gather(send(local, 'Explain concurrency', desktop, memory='off'),
+                         send(web, 'Draft a slide', remote, memory='off'))
+    await asyncio.gather(send(local, 'Manual desktop', desktop, 'work'),
+                         send(web, 'Manual web', remote, 'chat'))
+    for call, key, mode, excluded in [(web, desktop, 'work', 'Manual web'),
+                                      (local, remote, 'chat', 'Manual desktop')]:
+        history = await call('chat.history', {'session_key': key})
+        assert history['session']['mode'] == mode and excluded not in str(history['messages'])
+
+
+async def exercise(binary, home, process, rpc, port, baseline, second=None):
     send = partial(send_turn, baseline=baseline)
 
     async def local(method, params):
@@ -72,6 +87,16 @@ async def exercise(binary, home, process, rpc, port, baseline):
         assert receipt['outcome'] == 'applied', receipt
         return check_network(enabled)
 
+    if second is not None:
+        async def paired(method, params):
+            return await asyncio.to_thread(second, method, params)
+
+        desktop = await send(local, 'Before networking')
+        await concurrent_turns(send, local, paired, desktop)
+        await send(local, 'Explain a parser')
+        assert rpc('chat.history', {'session_key': desktop})['session']['mode'] == 'work'
+        return
+
     disabled = check_network(False)
     desktop = await send(local, 'Before networking')
     ready = toggle(disabled, True)
@@ -80,18 +105,7 @@ async def exercise(binary, home, process, rpc, port, baseline):
         web = Rpc(ws).result
         await web('connect', {'client_type': 'panel', 'bootstrap_ticket': ticket,
                               'device_id': 'auto-mode-qa', 'device_name': 'Auto mode QA'})
-        _, remote = await asyncio.gather(send(local, 'Implement a parser', desktop),
-                                         send(web, 'Design a card'))
-        assert desktop != remote
-        await asyncio.gather(send(local, 'Add tests', desktop), send(web, 'Write a report', remote))
-        await asyncio.gather(send(local, 'Explain concurrency', desktop, memory='off'),
-                             send(web, 'Draft a slide', remote, memory='off'))
-        await asyncio.gather(send(local, 'Manual desktop', desktop, 'work'),
-                             send(web, 'Manual web', remote, 'chat'))
-        for call, key, mode, excluded in [(web, desktop, 'work', 'Manual web'),
-                                          (local, remote, 'chat', 'Manual desktop')]:
-            history = await call('chat.history', {'session_key': key})
-            assert history['session']['mode'] == mode and excluded not in str(history['messages'])
+        await concurrent_turns(send, local, web, desktop)
         assert ws.close_code is None
         toggle(ready, False)
         await asyncio.wait_for(ws.wait_closed(), timeout=5)
@@ -101,7 +115,7 @@ async def exercise(binary, home, process, rpc, port, baseline):
     assert rpc('chat.history', {'session_key': desktop})['session']['mode'] == 'work'
 
 
-def run(binary, evidence, baseline):
+def run(binary, evidence, baseline, *, web=False):
     overlaps = Counter()
     routing = Barrier(2, timeout=4, action=lambda: overlaps.update(['routing']))
     execution = Barrier(2, timeout=4, action=lambda: overlaps.update(['execution']))
@@ -130,8 +144,13 @@ def run(binary, evidence, baseline):
                 execution.wait()
         return 'fixture answer'
 
-    with desktop_core(binary, evidence, reply) as (rpc, home, process, port):
-        asyncio.run(exercise(binary, home, process, rpc, port, baseline))
+    with desktop_core(binary, evidence, reply, web=web) as (rpc, home, process, port):
+        if web:
+            from model_usage_gateway import paired_web_rpc
+            with paired_web_rpc(binary, home.parent, fixture_env(home), home, port, 'u-owner') as second:
+                asyncio.run(exercise(binary, home, process, rpc, port, baseline, second))
+        else:
+            asyncio.run(exercise(binary, home, process, rpc, port, baseline))
     assert not routing.broken and not execution.broken
     assert overlaps['routing'] == (0 if baseline else 3) and overlaps['execution'] == 4
     previous = {'Before networking': None, 'Implement a parser': 'Before networking',
@@ -140,7 +159,7 @@ def run(binary, evidence, baseline):
                 'Explain concurrency': None, 'Draft a slide': None}
     assert contexts == ({} if baseline else previous), contexts
     assert executions == expected, executions
-    receipt = {'previous_user': contexts, 'executions': executions,
+    receipt = {'transport': 'web-v1-pair' if web else 'desktop-and-web', 'previous_user': contexts, 'executions': executions,
                'overlapping_auto_pairs': overlaps['routing'], 'overlapping_execution_pairs': overlaps['execution']}
     (evidence / 'dual.json').write_text(json.dumps(receipt, indent=2))
     print(receipt)
@@ -151,5 +170,6 @@ if __name__ == '__main__':
     parser.add_argument('server', type=Path)
     parser.add_argument('output', type=Path)
     parser.add_argument('--baseline', action='store_true', help='Expect Work for unpinned turns')
+    parser.add_argument('--web', action='store_true', help='Pair two Web v1 clients and skip network toggle checks')
     args = parser.parse_args()
-    run(args.server.resolve(), args.output.resolve(), args.baseline)
+    run(args.server.resolve(), args.output.resolve(), args.baseline, web=args.web)

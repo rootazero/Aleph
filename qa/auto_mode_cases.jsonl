@@ -22,3 +22,11 @@
 {"expected":"code","current":"Implement that change in our repository.","previous_mode":"design","previous_user":"Show me a redesigned profile page.","previous_answer":"The mockup is ready."}
 {"expected":"chat","current":"What is a compiler?","previous_mode":"work","previous_user":"Prepare a team update.","previous_answer":"The draft is ready."}
 {"expected":"design","current":"Sketch a new dashboard layout using those metrics.","previous_mode":"code","previous_user":"Add server metrics.","previous_answer":"The endpoint is ready."}
+{"expected":"chat","current":"季度报告中的同比增长率是什么意思？","previous_mode":null,"previous_user":null,"previous_answer":null}
+{"expected":"work","current":"请用这些数据起草季度报告，附同比增长率表。","previous_mode":null,"previous_user":null,"previous_answer":null}
+{"expected":"code","current":"用 Rust 实现季度报告生成器，给同比增长率补单元测试。","previous_mode":null,"previous_user":null,"previous_answer":null}
+{"expected":"design","current":"做一版季度报告页面的交互原型，突出同比增长率。","previous_mode":null,"previous_user":null,"previous_answer":null}
+{"expected":"chat","current":"帮我处理一下那个东西。","previous_mode":null,"previous_user":null,"previous_answer":null}
+{"expected":"chat","current":"Why do leaves change color in autumn?","previous_mode":null,"previous_user":null,"previous_answer":null}
+{"expected":"work","current":"Add a column for travel expenses.","previous_mode":"work","previous_user":"Put the project budget into a spreadsheet.","previous_answer":"Here is the budget sheet."}
+{"expected":"code","current":"先放下周报，修一下导出模块的空指针错误。","previous_mode":"work","previous_user":"起草一份项目周报。","previous_answer":"这是周报草稿。"}

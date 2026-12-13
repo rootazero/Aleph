@@ -1183,11 +1183,12 @@ pub async fn handle_history(
                         let last = crate::gateway::session_snapshot::last_run_from_recovery_events(
                             &snapshot,
                         );
-                        session_snapshot.mode_route =
-                            crate::gateway::session_snapshot::mode_route_for_run(
-                                &snapshot.events,
-                                last.run_id.as_deref(),
-                            );
+                        crate::gateway::session_snapshot::apply_run_modes(
+                            &mut session_snapshot,
+                            &snapshot.events,
+                            active_run.as_deref(),
+                            &last,
+                        );
                         Some(last)
                     }
                     Err(crate::session::service::SessionError::UndecodableRecord(u)) => {

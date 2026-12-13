@@ -208,6 +208,7 @@ pub struct ScopedToolService {
     /// metadata, not its name. `None` = no tier wired (unit tests, pre-boot);
     /// the production path always wires one via `build_request_tool_service`.
     pub(super) exec_tier: Option<crate::config::types::policies::ExecTier>,
+    pub(super) session_mode: Option<crate::config::types::policies::SessionMode>,
     /// True when this service serves an UNATTENDED run (an autonomous goal
     /// continuation — no human on the channel). Confirm-gated tools fail closed
     /// (auto-denied) instead of awaiting an approval that can never arrive.
@@ -362,9 +363,7 @@ impl ScopedToolService {
         // Apply allowed-set filter. `is_allowed` exempts the attached
         // subagent so it survives the retain even when `allowed` is non-empty
         // and doesn't list "subagent" (which it never does — see is_allowed).
-        if !self.allowed.is_empty() {
-            defs.retain(|d| self.is_allowed(&d.name));
-        }
+        defs.retain(|d| self.is_allowed(&d.name));
 
         // Permission-policy gate: a `Deny` tool is invisible to the LLM —
         // listing it would only invite calls that `execute()` rejects. The one
@@ -608,18 +607,29 @@ impl ToolService for ScopedToolService {
         let turn_for_scope = self.turn_context.clone();
         let turn_for_tier = self.turn_context.clone();
         let fut = async move {
+            let execution = Box::pin(self.execute_inner(name, input, cancel));
             match turn_for_scope {
                 Some(turn) => {
                     let session = turn.session_key.clone();
                     crate::sandbox::context::SESSION_ID
                         .scope(
                             session,
-                            crate::tools::turn_context::TURN_CONTEXT
-                                .scope(turn, self.execute_inner(name, input, cancel)),
+                            crate::tools::turn_context::TURN_CONTEXT.scope(turn, execution),
                         )
                         .await
                 }
-                None => self.execute_inner(name, input, cancel).await,
+                None => execution.await,
+            }
+        };
+
+        let fut = async move {
+            match self.session_mode {
+                Some(mode) => {
+                    crate::tools::turn_context::TURN_SESSION_MODE
+                        .scope(mode, fut)
+                        .await
+                }
+                None => fut.await,
             }
         };
 
