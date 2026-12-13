@@ -6,6 +6,7 @@ pub struct PlanRows {
     indices: Vec<usize>,
     numbers: Vec<usize>,
     done: usize,
+    active: Option<usize>,
 }
 
 impl PlanRows {
@@ -17,29 +18,26 @@ impl PlanRows {
             .map(|(i, item)| item.number.map_or(i + 1, |n| n.get() as usize))
             .collect();
         let mut indices: Vec<_> = (0..plan.total()).collect();
-        indices.sort_unstable_by_key(|&i| {
-            let group = match plan.items[i].status {
-                PlanItemStatus::InProgress => 0,
-                PlanItemStatus::Pending => 1,
-                PlanItemStatus::Completed => 2,
-            };
-            (group, numbers[i])
-        });
+        indices.sort_unstable_by_key(|&i| numbers[i]);
+        let active = indices
+            .iter()
+            .copied()
+            .find(|&i| plan.items[i].status == PlanItemStatus::InProgress);
         Self {
             indices,
             numbers,
+            active,
             done: plan.done_count(),
         }
     }
 
     /// Source indices, with the active item first in both modes.
     pub fn visible(&self, expanded: bool) -> &[usize] {
-        let n = if expanded {
-            self.total()
+        if expanded {
+            &self.indices
         } else {
-            self.total().min(4)
-        };
-        &self.indices[..n]
+            self.active.as_slice()
+        }
     }
 
     pub fn number(&self, source_index: usize) -> usize {
@@ -816,7 +814,7 @@ mod tests {
         let mut view = PlanView::default();
         let request = start(&mut view, 1);
         view.apply(1, history(request, None, Some(plan(&[0, 0]))));
-        assert_eq!(view.rows().visible(false), &[0, 1]);
+        assert!(view.rows().visible(false).is_empty());
         for versioned in [false, true] {
             view.apply(1, PlanInput::Lost);
             let request = view.pending_request().unwrap();
@@ -1016,8 +1014,13 @@ mod tests {
         let mut p = plan(&[1, 2, 3, 4, 5, 6]);
         p.items[5].status = InProgress;
         let rows = PlanRows::new(&p);
-        assert_eq!(rows.visible(false), &[5, 0, 1, 2]);
-        assert_eq!(rows.visible(true), &[5, 0, 1, 2, 3, 4]);
+        assert_eq!(rows.visible(false), &[5]);
+        assert_eq!(rows.visible(true), &[0, 1, 2, 3, 4, 5]);
+        p.items[0].status = InProgress;
+        p.items.reverse();
+        let rows = PlanRows::new(&p);
+        assert_eq!(rows.visible(false), &[5]);
+        assert_eq!(rows.visible(true), &[5, 4, 3, 2, 1, 0]);
     }
 
     #[test]
@@ -1029,33 +1032,28 @@ mod tests {
         p.items.extend(plan(&[7]).items);
         let rows = PlanRows::new(&p);
         let display_numbers: Vec<_> = rows.visible(true).iter().map(|&i| rows.number(i)).collect();
-        assert_eq!(display_numbers, [2, 3, 4, 5, 6, 7, 1]);
+        assert_eq!(display_numbers, [1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(rows.visible(false), &[1]);
         assert_eq!(rows.done_count(), 1);
         assert_eq!(rows.total(), 7);
         for item in &mut p.items {
             item.status = Completed;
         }
-        assert_eq!(PlanRows::new(&p).visible(false), &[0, 1, 2, 3]);
+        assert!(PlanRows::new(&p).visible(false).is_empty());
     }
 
     #[test]
     fn source_positions_are_the_fallback_for_legacy_items() {
-        for (n, expected) in [
-            (0, &[][..]),
-            (1, &[0]),
-            (2, &[0, 1]),
-            (3, &[0, 1, 2]),
-            (4, &[0, 1, 2, 3]),
-            (5, &[0, 1, 2, 3]),
-        ] {
+        for n in 0..=5 {
             let rows = PlanRows::new(&plan(&vec![0; n]));
-            assert_eq!(rows.visible(false), expected);
+            assert!(rows.visible(false).is_empty());
+            assert_eq!(rows.visible(true), (0..n).collect::<Vec<_>>());
             assert_eq!(rows.total(), n);
         }
         let mut p = plan(&[0, 0, 0]);
         p.items[0].status = Completed;
         let rows = PlanRows::new(&p);
-        assert_eq!(rows.visible(true), &[1, 2, 0]);
+        assert_eq!(rows.visible(true), &[0, 1, 2]);
         assert_eq!(rows.number(0), 1);
         assert_eq!(rows.number(2), 3);
     }
