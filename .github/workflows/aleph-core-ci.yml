@@ -7,6 +7,8 @@ on:
       - 'skills'
       - 'plugins'
       - 'interfaces/cli/**'
+      - 'interfaces/tui/**'
+      - 'qa/session_plan/**'
       - 'qa/standalone_memory_delete_ipc.py'
       - 'qa/standalone_generation_probe.py'
       - 'scripts/*check_core_regressions.py'
@@ -47,6 +49,8 @@ on:
       - 'skills'
       - 'plugins'
       - 'interfaces/cli/**'
+      - 'interfaces/tui/**'
+      - 'qa/session_plan/**'
       - 'qa/standalone_generation_probe.py'
       - 'qa/standalone_memory_delete_ipc.py'
       - 'scripts/*check_core_regressions.py'
@@ -268,6 +272,10 @@ jobs:
       - name: Run shared crate tests
         shell: bash
         run: bash scripts/ci_run_with_resource_log.sh bash scripts/test-shared.sh
+
+      - name: Verify the session checklist across Core, protocol and clients
+        shell: bash
+        run: bash qa/session_plan/check.sh "$RUNNER_TEMP/core.log"
 
       - name: Run voice provider tests
         shell: bash
