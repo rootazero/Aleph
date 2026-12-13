@@ -1646,6 +1646,10 @@ Subscribe to `chat.plan.changed` before reading `plan` and `plan_stamp` from `ch
 
 Compare the decimal string `revision` numerically only within one session and Core instance. Ignore stale snapshots. On clear, events and history carry `plan: null` and the terminal summary retains an empty list for legacy clients. Refresh history after reconnect, frame loss or an instance change. Legacy servers fall back to tool receipts and terminal summaries. Display numbers start at one. Tool `item_index` uses zero-based storage order, which can differ from display order.
 
+大回执转存后，工具结束帧可能只有转存提示，终态也可能没有清单字段。缺失字段不能当作清空。用 [载荷检查 / Payload check](../../qa/session_plan/payload.py) 分开核对结束帧、转存文件、订阅事件和历史响应的字节数。
+
+When a large tool receipt is offloaded, the end frame may carry only a reference and the terminal summary may omit the checklist. Missing fields do not signal a clear. The payload check measures the end frame, offloaded file, subscribed event and history response separately.
+
 [协议 / Protocol](../../shared/protocol/src/plan.rs) · [双通道验证 / Dual transport QA](../../qa/session_plan/live.py)
 
 ### Chat queued drafts / Chat 排队草稿
