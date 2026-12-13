@@ -51,6 +51,25 @@ const DEFAULT_BUFFER_SIZE: usize = 1024;
 // GlobalEvent
 // =============================================================================
 
+/// A synchronous restriction. Implementations must not retain the closure.
+pub(crate) trait DeliveryGuard: Send + Sync {
+    fn submit(&self, send: Box<dyn FnOnce() + '_>);
+}
+
+// A serialized restriction survives as an empty object. Only the original
+// in-memory event has a live source, so a replay cannot acquire authority.
+#[derive(Clone, Serialize, Deserialize)]
+struct LiveDelivery {
+    #[serde(skip)]
+    source: Option<Arc<dyn DeliveryGuard>>,
+}
+
+impl std::fmt::Debug for LiveDelivery {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("LiveDelivery")
+    }
+}
+
 /// Global event wrapper for cross-agent event routing.
 ///
 /// Wraps an `AlephEvent` with source tracking metadata to enable
@@ -67,6 +86,8 @@ pub struct GlobalEvent {
     pub timestamp: i64,
     /// Monotonic sequence number for ordering
     pub sequence: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    delivery: Option<LiveDelivery>,
 }
 
 impl GlobalEvent {
@@ -83,6 +104,7 @@ impl GlobalEvent {
             event,
             timestamp: chrono::Utc::now().timestamp_millis(),
             sequence,
+            delivery: None,
         }
     }
 
@@ -99,7 +121,20 @@ impl GlobalEvent {
             event,
             timestamp: chrono::Utc::now().timestamp_millis(),
             sequence: 0,
+            delivery: None,
         }
+    }
+
+    pub(crate) fn can_deliver(&self) -> bool {
+        let Some(delivery) = &self.delivery else {
+            return true;
+        };
+        let Some(source) = &delivery.source else {
+            return false;
+        };
+        let mut current = false;
+        source.submit(Box::new(|| current = true));
+        current
     }
 }
 
@@ -244,8 +279,22 @@ impl GlobalBus {
     /// * `session_id` - The source session ID
     /// * `event` - The event to broadcast
     pub async fn broadcast(&self, agent_id: &str, session_id: &str, event: AlephEvent) {
+        self.broadcast_guarded(agent_id, session_id, event, None)
+            .await;
+    }
+
+    pub(crate) async fn broadcast_guarded(
+        &self,
+        agent_id: &str,
+        session_id: &str,
+        event: AlephEvent,
+        source: Option<Arc<dyn DeliveryGuard>>,
+    ) {
         let sequence = self.sequence.fetch_add(1, Ordering::SeqCst);
-        let global_event = GlobalEvent::new(agent_id, session_id, event, sequence);
+        let mut global_event = GlobalEvent::new(agent_id, session_id, event, sequence);
+        global_event.delivery = source.clone().map(|source| LiveDelivery {
+            source: Some(source),
+        });
 
         trace!(
             agent_id,
@@ -255,13 +304,18 @@ impl GlobalBus {
             "Broadcasting global event"
         );
 
-        // Send via broadcast channel for async subscribers if there are active receivers.
-        // A subscriber who ALSO wired `subscribe_async` for the same event will see it
-        // twice — see the "Single-delivery contract" doc above.
-        if self.sender.receiver_count() > 0 {
-            if let Err(e) = self.sender.send(global_event.clone()) {
-                trace!("No broadcast receivers: {}", e);
+        let send = || {
+            // Send via broadcast channel for async subscribers if there are active receivers.
+            // A subscriber who ALSO wired `subscribe_async` for the same event will see it
+            // twice — see the "Single-delivery contract" doc above.
+            if self.sender.receiver_count() > 0 {
+                if let Err(e) = self.sender.send(global_event.clone()) {
+                    trace!("No broadcast receivers: {}", e);
+                }
             }
+        };
+        if source.is_none() {
+            send();
         }
 
         // Collect matching callbacks and dispatch each in its own task.
@@ -284,9 +338,24 @@ impl GlobalBus {
                 .collect::<Vec<_>>()
         };
 
+        // Release the source before spawning callbacks. Each callback acquires
+        // its own guard and must not contend with this same publication.
+        if let Some(source) = source {
+            let mut admitted = false;
+            source.submit(Box::new(|| {
+                send();
+                admitted = true;
+            }));
+            if !admitted {
+                return;
+            }
+        }
         for (id, callback) in callbacks {
             let event = global_event.clone();
             tokio::spawn(async move {
+                if !event.can_deliver() {
+                    return;
+                }
                 let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     callback(event);
                 }));
@@ -405,6 +474,51 @@ mod tests {
         assert_eq!(event.source_session_id, "session-1");
         assert_eq!(event.sequence, 42);
         assert!(event.timestamp > 0);
+    }
+
+    #[tokio::test]
+    async fn guarded_completion_rechecks_after_wait_and_never_restores_a_grant() {
+        struct Source(AtomicUsize);
+        impl DeliveryGuard for Source {
+            fn submit(&self, send: Box<dyn FnOnce() + '_>) {
+                if self.0.load(Ordering::SeqCst) == 1 {
+                    send();
+                }
+            }
+        }
+        let source = Arc::new(Source(AtomicUsize::new(1)));
+        let bus = GlobalBus::new();
+        let mut rx = bus.subscribe_broadcast();
+        let callbacks = Arc::new(AtomicUsize::new(0));
+        let count = callbacks.clone();
+        let _sub = bus
+            .subscribe_async(
+                EventFilter::new(vec![EventType::ProcessCompleted]),
+                move |_| {
+                    count.fetch_add(1, Ordering::SeqCst);
+                },
+            )
+            .await;
+        let writers = bus.subscriptions.write().await;
+        let blocked = bus.broadcast_guarded("a", "s", make_process_event(), Some(source.clone()));
+        tokio::pin!(blocked);
+        tokio::select! { biased; _ = &mut blocked => panic!("must wait for subscriptions"), _ = tokio::task::yield_now() => {} }
+        source.0.store(0, Ordering::SeqCst);
+        drop(writers);
+        blocked.await;
+        tokio::task::yield_now().await;
+        assert!(rx.try_recv().is_err());
+        assert_eq!(callbacks.load(Ordering::SeqCst), 0);
+        source.0.store(1, Ordering::SeqCst);
+        bus.broadcast_guarded("a", "s", make_process_event(), Some(source.clone()))
+            .await;
+        let event = rx.try_recv().unwrap();
+        assert!(event.can_deliver());
+        let replay: GlobalEvent =
+            serde_json::from_slice(&serde_json::to_vec(&event).unwrap()).unwrap();
+        assert!(!replay.can_deliver());
+        source.0.store(0, Ordering::SeqCst);
+        assert!(!event.can_deliver());
     }
 
     #[tokio::test]
