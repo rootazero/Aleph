@@ -3,7 +3,7 @@
 use super::proof::distinct_scopes;
 use super::protected_use::Protection;
 use super::{
-    verify_account, NativeProof, NativeRequest, NativeStatus, NativeTarget, OperatorSession,
+    NativeProof, NativeRequest, NativeStatus, NativeTarget, OperatorSession,
     ReleasedProtectedOperation, TargetLabel,
 };
 use chrono::{DateTime, Utc};
@@ -176,24 +176,20 @@ impl NativeTarget {
             return None;
         }
         let required: Vec<_> = scopes.iter().map(TargetLabel::as_str).collect();
-        if !verify_account(private_status, host.as_str(), account.as_str(), &required) {
-            return None;
-        }
-        // A scope present in just one observation cannot identify the same grant.
-        let status: serde_json::Value = serde_json::from_slice(private_status).ok()?;
-        let reported = status["hosts"]["github.com"][0]["scopes"]
-            .as_str()?
-            .split(',')
-            .map(|scope| scope.trim_matches(' '));
-        if distinct_scopes(reported, 64)?
-            != distinct_scopes(readback.service.scopes.iter().copied(), 64)?
-        {
-            return None;
-        }
+        let cli_expiry = super::proof::verified_account_expiry(
+            private_status,
+            host.as_str(),
+            account.as_str(),
+            &required,
+            Some(readback.service.scopes),
+        )?;
         Some(VerifiedAccount {
             target: self.clone(),
             observed_at: readback.store_observed_at,
-            expires_at: readback.service.expires_at,
+            expires_at: cli_expiry
+                .into_iter()
+                .chain(readback.service.expires_at)
+                .min(),
             protection: None,
         })
     }
@@ -263,10 +259,12 @@ mod tests {
                 profile_digest: [3; 32],
             },
         };
+        let expires = Utc::now() + chrono::Duration::seconds(30);
         let accepts = |status_scopes, service_scopes| {
             let status = json!({"hosts": {"github.com": [{
                 "state": "success", "active": true, "host": "github.com", "login": "alice",
-                "tokenSource": "keyring", "scopes": status_scopes, "gitProtocol": "https"
+                "tokenSource": "keyring", "scopes": status_scopes, "gitProtocol": "https",
+                "tokenExpiresAt": expires
             }]}});
             let store_observed_at = Instant::now();
             let readback = GitHubReadback {
@@ -283,9 +281,13 @@ mod tests {
                 store_observed_at,
                 plaintext_fallback: false,
             };
-            target
-                .account_proof(&serde_json::to_vec(&status).unwrap(), &readback)
-                .is_some()
+            let Some(NativeProof::Account(account)) =
+                target.account_proof(&serde_json::to_vec(&status).unwrap(), &readback)
+            else {
+                return false;
+            };
+            assert_eq!(account.expires_at, Some(expires));
+            true
         };
 
         assert!(accepts("read:org", &["read:org"]));
