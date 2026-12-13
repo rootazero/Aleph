@@ -1,6 +1,6 @@
 # Desktop 与 TUI 的独立外观设置 / Independent Desktop and TUI appearance
 
-2026-12-14 · Aleph `73d303f437` · 待批准 / Proposed
+2026-12-14 · Aleph `73d303f437` · 已批准 / Approved
 
 ## 目标与边界 / Intent and scope
 
