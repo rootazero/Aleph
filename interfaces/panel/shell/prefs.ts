@@ -74,6 +74,9 @@ export type Appearance = {
   dark: DarkAltitude;
   translucency: Translucency;
   fontScale: FontScale;
+  fontScaleExplicit?: boolean;
+  fontFamily?: string | null;
+  fontSize?: number | null;
   roundness: Roundness;
   density: Density;
   pixelCompanion: "on" | "off";
@@ -149,19 +152,36 @@ export function persistPrefs(stored: string): Promise<boolean> {
   return write;
 }
 
-/**
- * Apply colours, corners and light/dark to this app, and hand the text size
- * to the host. The answer says whether the host could apply the text size.
- */
-export async function applyPrefs(prefs: Prefs): Promise<{ fontScale: "applied" | "unsupported" }> {
-  setTheme(prefs.theme);
+export type FontResult = {
+  factor: number | null;
+  size: "applied" | "inherited" | "unsupported";
+  family: "applied" | "missing" | "inherited" | "unverified" | "unsupported";
+};
+
+/** A host reply describes rendering, independently of whether the edit was saved. */
+export async function applyPrefs(prefs: Prefs): Promise<FontResult> {
+  const { fontFamily: family, fontSize: points } = prefs.appearance;
+  // Native hosts check the face before applying a token override. On the web
+  // the theme itself supplies the face to NSH's text measurement engine.
+  if (family && platform.os !== "web") {
+    const theme = JSON.parse(JSON.stringify(prefs.theme));
+    delete theme.cssVars.theme["font-sans"];
+    setTheme(theme);
+  } else setTheme(prefs.theme);
   setColorScheme(prefs.appearance.scheme);
   backdrop.set(prefs.appearance.translucency !== "solid" && backdropBlurred() ? PANE_BLUR : null);
-  if (!host.available()) return { fontScale: "unsupported" };
+  const unsupported: FontResult = { factor: null, size: "unsupported", family: "unsupported" };
+  if (!host.available()) return unsupported;
   try {
-    await host.call("aleph.fontScale", prefs.fontFactor);
-    return { fontScale: "applied" };
+    const factor = prefs.fontFactor;
+    const request = { factor, family: family ?? null, points: points ?? null };
+    const result = await host.call("aleph.fontScale", request) as FontResult | null;
+    if (result && typeof result.size === "string") return result;
+    if (family || points) return unsupported;
+    // Hosts supporting only the original numeric scale protocol.
+    await host.call("aleph.fontScale", factor);
+    return { factor, family: "inherited", size: factor == null ? "inherited" : "applied" };
   } catch {
-    return { fontScale: "unsupported" };
+    return unsupported;
   }
 }

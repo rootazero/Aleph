@@ -21,7 +21,8 @@ import { VOICE_CAPTURE_HOST_TIMEOUT_MS } from "../modules/voiceHostAudio";
 import { bindCommands, type BindingProblem, type KeyedCommand, menuCommands, resolveKeys, shellCommands, validateBinding } from "./commands";
 import { connectRemote } from "./auth";
 import { PairingForm } from "./PairingForm";
-import { applyPrefs, type Binding, loadStored, persistPrefs, type Prefs, readPrefs } from "./prefs";
+import { type Binding, type Prefs, readPrefs } from "./prefs";
+import { appearanceController } from "./appearance";
 import { connectionChanged, createPanelRpc, readConnection } from "./panelRpc";
 import { createReembedJob } from "./reembedJob";
 import { AGENT_TABS, type AgentRoute, type AgentTab, type ChatComposerState, type ChatSendLease, type CommandSpec, type ConnectionState, composerKey, createChatSends, createSdk, type Intent, type ObservationPosition, type PanelEvent, type PanelRoute, type PanelSdk, type ProjectRoom, readDashboardSection, type ShellAccess } from "./sdk";
@@ -156,7 +157,6 @@ export function Shell() {
   const prefs = signal<Prefs | null>(null);
   const typingSpeedDraft = signal<number | null>(null);
   const typingSpeed = computed(() => typingSpeedDraft() ?? (prefs() ?? readPrefs(null)).typingSpeed);
-  const fontScaleSupported = signal(true);
   const prefsSaveFailed = signal(false);
   const readerMode = signal(false);
   const sidebarOpen = signal(true);
@@ -427,6 +427,7 @@ export function Shell() {
   }
 
   const access: ShellAccess = {
+    runAppearanceCommand: (input) => appearance.run(input),
     rpc,
     generation: () => generation(),
     chatForeground: () => lifecycle() === "active" && webForeground() && !settingsOpen() && !phoneOverlay(),
@@ -658,30 +659,11 @@ export function Shell() {
     for (const listener of [...eventListeners]) listener(event);
   };
 
-  const showPrefs = async (next: Prefs) => {
-    prefs.set(next);
-    const applied = await applyPrefs(next);
-    fontScaleSupported.set(applied.fontScale === "applied");
-  };
-
-  // An edit shows at once and is then stored; the next edit starts from it,
-  // not from what storage holds yet.
-  const keepPrefs = (stored: string) => {
-    void showPrefs(readPrefs(stored));
-    void persistPrefs(stored).then((saved) => prefsSaveFailed.set(!saved));
-  };
-
-  const changeAppearance = (axis: string, value: string) => {
-    const current = prefs();
-    if (!current) return;
-    const stored = PanelModel.setAppearance(current.stored, axis, value);
-    if (stored) keepPrefs(stored);
-  };
-
-  const resetAppearance = () => {
-    const current = prefs();
-    if (current) keepPrefs(PanelModel.resetAppearance(current.stored));
-  };
+  const appearance = appearanceController(NATIVE_DESKTOP, prefs, (next) => prefs.set(next),
+    (value) => prefsSaveFailed.set(value), (message) => notice.set(message), generation, chinese);
+  const keepPrefs = appearance.keep;
+  const changeAppearance = appearance.change;
+  const resetAppearance = () => changeAppearance();
 
   const themePicker = {
     scheme: () => prefs()?.appearance.scheme ?? "system" as const,
@@ -709,14 +691,6 @@ export function Shell() {
     }
     typingSpeedDraft.set(null);
   };
-
-  // A stored form that needed repair is written back, but the Panel shows
-  // either way: storage that refuses the write must not leave it blank.
-  void loadStored().then((stored) => {
-    const loaded = readPrefs(stored);
-    void showPrefs(loaded);
-    if (stored !== null && loaded.stored !== stored) keepPrefs(loaded.stored);
-  });
 
   let settingsGuard: SettingsNavigationGuard | undefined;
   const guardSettingsNavigation = (guard: SettingsNavigationGuard) => {
@@ -1218,7 +1192,12 @@ export function Shell() {
                 openSection={selectSettingsSection}
                 guardNavigation={guardSettingsNavigation}
                 prefs={current}
-                fontScaleSupported={fontScaleSupported}
+                fontScaleSupported={() => appearance.fonts().size !== "unsupported"}
+                fontFamilyStatus={() => {
+                  const value = appearance.fonts().family;
+                  return value === "inherited" ? "applied" : value;
+                }}
+                fontSizeStatus={() => appearance.fonts().size === "unsupported" ? "unsupported" : "applied"}
                 saveFailed={prefsSaveFailed}
                 onAppearance={changeAppearance}
                 resetAppearance={resetAppearance}
