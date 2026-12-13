@@ -430,6 +430,8 @@ Operator `capabilities.describe` matches an exact namespace. Every result includ
 
 操作员用 `capabilities.describe` 按命名空间精确查询。所有结果都返回 `descriptor.namespace`，包括聚合频道服务。`aleph/gateway` 下的频道服务挂载后始终可发现。`aleph/gateway/channels` 下每个频道独立注册为 `ChannelInstance` Resource，并返回 `provider_status.channel_id`、`platform` 和当前 `state`。Capability ID 取自频道键的稳定摘要。调用 `channels.status`、`channel.start`、`channel.stop` 和 `channel.send` 时使用返回的 `channel_id`，Core 在各入口校验权限。`channels.list` 也提供实例目录。Agent 通过 `channel_directory` 查询支持的目录，通过 `channel_message` 执行写入。 [Core declaration](../../src/gateway/channel_registry/capability.rs) · [Architecture and ownership](ARCHITECTURE.md#channel-resource-and-ownership--channel-resource-与所有权)
 
+[Channel 往返夹具](../../qa/channels/measure_channel_discovery.py)覆盖 0、1、16、128 个实例。[第四轮报告](../superpowers/runs/2026-12-13-zahir-replacement-write-lock.md)将真实服务器的授权、签名回调和往返延迟与进程内千行替换分开记录。 / The Channel round-trip fixture covers 0, 1, 16 and 128 instances. The fourth report separates live authorization, signed callbacks and client latency from the in-process thousand-row replacement workload.
+
 ### Cold declarations / 冷声明
 
 A JSON boolean `enabled: false` (TOML `enabled = false`) leaves the declaration in
