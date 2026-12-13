@@ -18,13 +18,14 @@ struct TestTransport {
     state: ChannelState,
     exit: watch::Receiver<bool>,
     sends: mpsc::UnboundedSender<OutboundMessage>,
-    outcome: OutboxTestOutcome,
+    outcome: Arc<std::sync::Mutex<OutboxTestOutcome>>,
 }
 
 struct TestPeer {
     push: InboundMessageSender,
     exit: watch::Sender<bool>,
     sends: mpsc::UnboundedReceiver<OutboundMessage>,
+    outcome: Arc<std::sync::Mutex<OutboxTestOutcome>>,
 }
 
 impl TestTransport {
@@ -33,6 +34,7 @@ impl TestTransport {
         let push = state.sender();
         let (exit, exit_rx) = watch::channel(false);
         let (sends, send_rx) = mpsc::unbounded_channel();
+        let outcome = Arc::new(std::sync::Mutex::new(OutboxTestOutcome::Success));
         let channel = Box::new(Self {
             info: ChannelInfo {
                 id: ChannelId::new(id),
@@ -44,7 +46,7 @@ impl TestTransport {
             state,
             exit: exit_rx,
             sends,
-            outcome: OutboxTestOutcome::Success,
+            outcome: outcome.clone(),
         });
         (
             channel,
@@ -52,6 +54,7 @@ impl TestTransport {
                 push,
                 exit,
                 sends: send_rx,
+                outcome,
             },
         )
     }
@@ -78,7 +81,7 @@ impl Channel for TestTransport {
     }
     fn send(&self, message: OutboundMessage) -> SendOperation {
         let sends = self.sends.clone();
-        let outcome = self.outcome;
+        let outcome = *self.outcome.lock().unwrap();
         Box::pin(async move {
             sends.send(message).unwrap();
             match outcome {
@@ -192,9 +195,11 @@ fn router(
 async fn shell_channel_rechecks_source_while_ordinary_replies_keep_lineage() {
     use crate::gateway::channel_policy::ChannelPolicyProjection;
     use crate::gateway::pairing_store::PairingStore;
-    let registry = Arc::new(ChannelRegistry::new());
+    let store_queue = Arc::new(DeliveryStore::open_in_memory(outbox_config()).unwrap());
+    let registry = Arc::new(ChannelRegistry::new().with_delivery_store(store_queue.clone()));
     let tree = Arc::new(OwnershipTree::new());
-    let (id, _peer) = register(&registry, &tree, "shell-source").await;
+    let (id, peer) = register(&registry, &tree, "shell-source").await;
+    let mut peers = vec![peer];
     let pairing = Arc::new(SqlitePairingStore::in_memory().unwrap());
     let users = Arc::new(crate::gateway::security::store::SecurityStore::in_memory().unwrap());
     users.ensure_bootstrap_owner().unwrap();
@@ -247,7 +252,6 @@ async fn shell_channel_rechecks_source_while_ordinary_replies_keep_lineage() {
         .await
         .unwrap();
     pairing.approve(id.as_str(), &code, None).await.unwrap();
-    let mut successor = None;
     let mut published = 0;
     for (n, mutation) in ["policy", "replace", "revoke", "stop"]
         .into_iter()
@@ -285,6 +289,95 @@ async fn shell_channel_rechecks_source_while_ordinary_replies_keep_lineage() {
             })
         };
         assert_eq!(publish(), Some(()));
+        use crate::gateway::event_emitter::{
+            origin_fanout::OriginFanoutEmitter, CollectingEventEmitter, EventEmitter, RunSummary,
+            StreamEvent,
+        };
+        let delivery = crate::event::global_bus::LiveDelivery::new(source.clone());
+        let emitter = if mutation == "replace" {
+            use crate::event::{AlephEvent, GlobalBus, ProcessCompletionEvent};
+            let bus = GlobalBus::new();
+            let mut events = bus.subscribe_broadcast();
+            bus.broadcast_guarded(
+                agent.id(),
+                &session.to_key_string(),
+                AlephEvent::ProcessCompleted(ProcessCompletionEvent {
+                    process_id: 1,
+                    command: "true".into(),
+                    exit_code: 0,
+                    success: true,
+                    output_tail: String::new(),
+                    output_truncated: false,
+                }),
+                Some(source.clone()),
+            )
+            .await;
+            let done = events.try_recv().unwrap();
+            let emitter = done
+                .delivery_scope(async {
+                    OriginFanoutEmitter::new(
+                        Arc::new(CollectingEventEmitter::new()),
+                        registry.clone(),
+                        id.as_str(),
+                        "chat",
+                    )
+                })
+                .await;
+            Some(emitter)
+        } else {
+            None
+        };
+        let finish = |text: &str| StreamEvent::RunComplete {
+            run_id: "r1".into(),
+            seq: 0,
+            summary: RunSummary {
+                final_response: Some(text.into()),
+                ..Default::default()
+            },
+            total_duration_ms: 0,
+        };
+        if let Some(emitter) = &emitter {
+            emitter.emit(finish("current")).await.unwrap();
+        } else {
+            let report = registry
+                .send_guarded_reported(&id, OutboundMessage::text("chat", "current"), &delivery)
+                .await;
+            assert!(report.result.is_ok(), "{mutation}: {:?}", report.result);
+        }
+        let peer = peers.last_mut().unwrap();
+        assert_eq!(peer.sends.try_recv().unwrap().text, "current");
+        if mutation == "policy" {
+            *peer.outcome.lock().unwrap() = OutboxTestOutcome::RateLimited;
+        }
+        let captured = Arc::new(tokio::sync::Notify::new());
+        let resume = Arc::new(tokio::sync::Notify::new());
+        let send_registry = registry.clone();
+        let send_channel = id.clone();
+        let send = tokio::spawn(super::super::BOUND_ROUTE_ADMISSION_BARRIER.scope(
+            (captured.clone(), resume.clone()),
+            async move {
+                send_registry
+                    .send_guarded_reported(
+                        &send_channel,
+                        OutboundMessage::text("chat", "stale"),
+                        &delivery,
+                    )
+                    .await
+            },
+        ));
+        tokio::time::timeout(Duration::from_secs(2), captured.notified())
+            .await
+            .unwrap();
+        if mutation == "policy" {
+            // Let a definitely rejected first attempt reach the adapter. Revoke
+            // after the retry has been scheduled but before its transport call.
+            resume.notify_one();
+            tokio::time::timeout(Duration::from_secs(2), captured.notified())
+                .await
+                .unwrap();
+            assert_eq!(peer.sends.try_recv().unwrap().text, "stale");
+            *peer.outcome.lock().unwrap() = OutboxTestOutcome::Success;
+        }
         let mut wrong = context.session_key.clone();
         match &mut wrong {
             crate::gateway::router::SessionKey::Main { epoch, .. }
@@ -321,7 +414,7 @@ async fn shell_channel_rechecks_source_while_ordinary_replies_keep_lineage() {
                 let next = start(&registry, &id).await;
                 assert!(!next.same_registration(&old));
                 assert!(receipt.is_live());
-                successor = Some(peer);
+                peers.push(peer);
             }
             "revoke" => {
                 pairing.revoke(id.as_str(), "user").await.unwrap();
@@ -334,9 +427,20 @@ async fn shell_channel_rechecks_source_while_ordinary_replies_keep_lineage() {
             _ => registry.close_channel_admission().await,
         }
         assert_eq!(publish(), None, "{mutation}");
+        resume.notify_one();
+        let rejected = send.await.unwrap();
+        assert!(rejected.result.is_err(), "{mutation}");
+        assert_eq!(rejected.queue, QueueDisposition::NotQueueable, "{mutation}");
+        if let Some(emitter) = emitter {
+            emitter.emit(finish("retired completion")).await.unwrap();
+        }
+        assert!(
+            peers.iter_mut().all(|peer| peer.sends.try_recv().is_err()),
+            "{mutation}"
+        );
+        assert!(store_queue.is_empty(), "{mutation}");
     }
     assert_eq!(published, 4);
-    drop(successor);
 }
 
 #[tokio::test]
@@ -889,8 +993,8 @@ async fn outbox_publish(
     outcome: OutboxTestOutcome,
 ) -> (ChannelId, Arc<OwnershipTree>, TestPeer, BoundObservation) {
     let tree = Arc::new(OwnershipTree::new());
-    let (mut transport, peer) = TestTransport::pair("feishu");
-    transport.outcome = outcome;
+    let (transport, peer) = TestTransport::pair("feishu");
+    *transport.outcome.lock().unwrap() = outcome;
     let id = registry
         .register_bound_channel(
             transport,
@@ -978,7 +1082,8 @@ async fn feishu_outbox_revalidates_identity_at_transport() {
             rec.message.clone(),
             None,
             rec.identity.as_ref(),
-            Some((&store, rec.id))
+            Some((&store, rec.id)),
+            None,
         )
         .await
         .is_err());
@@ -1029,8 +1134,8 @@ async fn feishu_outbox_unknown_never_retries() {
         QueueDisposition::Queued
     );
     assert_eq!(old.sends.try_recv().unwrap().text, "queued write");
-    let (mut replacement, mut peer) = TestTransport::pair(id.as_str());
-    replacement.outcome = OutboxTestOutcome::Eof;
+    let (replacement, mut peer) = TestTransport::pair(id.as_str());
+    *replacement.outcome.lock().unwrap() = OutboxTestOutcome::Eof;
     registry
         .replace_bound_channel(
             &id,
@@ -1328,8 +1433,8 @@ async fn feishu_independent_reproof_and_revocation_at_send_entry() {
     let store = Arc::new(DeliveryStore::open_in_memory(outbox_config()).unwrap());
     let registry = outbox_registry(&store);
     let tree = Arc::new(OwnershipTree::new());
-    let (mut transport, mut first) = TestTransport::pair("feishu");
-    transport.outcome = OutboxTestOutcome::RateLimited;
+    let (transport, mut first) = TestTransport::pair("feishu");
+    *transport.outcome.lock().unwrap() = OutboxTestOutcome::RateLimited;
     let id = registry
         .register_bound_channel(
             transport,

@@ -2,7 +2,7 @@
 pub mod config;
 mod duplex;
 
-pub use duplex::{CallError, Duplex, Incoming, Responder, Role, APPLICATION_SLOTS};
+pub use duplex::{CallError, Duplex, Incoming, Responder, Role, WriteAdmission, APPLICATION_SLOTS};
 
 use aleph_slot_api::channel::{InboundMessage, OutboundMessage};
 use config::{FeishuActivation, FeishuConfigShape};

@@ -52,14 +52,18 @@ const DEFAULT_BUFFER_SIZE: usize = 1024;
 // =============================================================================
 
 /// A synchronous restriction. Implementations must not retain the closure.
-pub(crate) trait DeliveryGuard: Send + Sync {
+pub(crate) trait DeliveryGuard: std::any::Any + Send + Sync {
     fn submit(&self, send: Box<dyn FnOnce() + '_>);
+
+    fn matches_channel_destination(&self, _channel: &str, _conversation: &str) -> bool {
+        false
+    }
 }
 
 // A serialized restriction survives as an empty object. Only the original
 // in-memory event has a live source, so a replay cannot acquire authority.
 #[derive(Clone, Serialize, Deserialize)]
-struct LiveDelivery {
+pub(crate) struct LiveDelivery {
     #[serde(skip)]
     source: Option<Arc<dyn DeliveryGuard>>,
 }
@@ -77,8 +81,44 @@ pub(crate) fn delivery_requires_source() -> bool {
     PARENT_DELIVERY.try_with(|_| ()).is_ok()
 }
 
+pub(crate) fn current_delivery() -> Option<LiveDelivery> {
+    PARENT_DELIVERY.try_with(Clone::clone).ok()
+}
+
 impl LiveDelivery {
-    fn commit<T>(&self, commit: impl FnOnce() -> T) -> Option<T> {
+    pub(crate) fn new(source: Arc<dyn DeliveryGuard>) -> Self {
+        Self {
+            source: Some(source),
+        }
+    }
+
+    pub(crate) fn matches_channel_destination(&self, channel: &str, conversation: &str) -> bool {
+        self.source
+            .as_ref()
+            .is_some_and(|source| source.matches_channel_destination(channel, conversation))
+    }
+
+    pub(crate) fn source<S: DeliveryGuard>(&self) -> Option<&S> {
+        let source: &dyn std::any::Any = self.source.as_deref()?;
+        source.downcast_ref()
+    }
+
+    // Release the source guard as soon as an adapter parks. Every subsequent
+    // poll, including the first poll after a retry, needs fresh authority.
+    pub(crate) async fn run<F: std::future::Future>(&self, future: F) -> Option<F::Output> {
+        let mut future = std::pin::pin!(future);
+        PARENT_DELIVERY
+            .scope(
+                self.clone(),
+                std::future::poll_fn(|cx| match self.commit(|| future.as_mut().poll(cx)) {
+                    Some(poll) => poll.map(Some),
+                    None => std::task::Poll::Ready(None),
+                }),
+            )
+            .await
+    }
+
+    pub(crate) fn commit<T>(&self, commit: impl FnOnce() -> T) -> Option<T> {
         let mut result = None;
         self.source
             .as_ref()?
@@ -317,9 +357,7 @@ impl GlobalBus {
     ) {
         let sequence = self.sequence.fetch_add(1, Ordering::SeqCst);
         let mut global_event = GlobalEvent::new(agent_id, session_id, event, sequence);
-        global_event.delivery = source.clone().map(|source| LiveDelivery {
-            source: Some(source),
-        });
+        global_event.delivery = source.clone().map(LiveDelivery::new);
 
         trace!(
             agent_id,
