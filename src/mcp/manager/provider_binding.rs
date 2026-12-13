@@ -8,7 +8,7 @@ use aleph_mcp_provider_ipc::{
 use serde_json::Value;
 use tokio::time::Instant;
 
-use super::provider_catalog::BindingCatalog;
+use super::{provider_catalog::BindingCatalog, provider_resources::item_id};
 use crate::{
     extension::{plugin_target::PluginAccess, visibility::ScopeKey},
     gateway::mcp_provider::ProviderSession,
@@ -118,13 +118,22 @@ impl McpBinding {
             .ready()
             .filter(|_| self.allows(access))
             .ok_or(unavailable())?;
-        if snapshot.resource_templates.is_empty()
-            && !snapshot.resources.iter().any(|resource| {
-                resource.uri == uri || self.without_server_prefix(&resource.uri) == uri
-            })
-        {
-            return Err(unavailable());
+        let item = |namespace: &str, name: &str| {
+            self.catalog
+                .resource(&item_id(&self.key().server_id, namespace, name))
+        };
+        let _admission = if let Some(resource) = snapshot.resources.iter().find(|resource| {
+            resource.uri == uri || self.without_server_prefix(&resource.uri) == uri
+        }) {
+            item("mcp.resource", &resource.uri)
+        } else {
+            snapshot
+                .resource_templates
+                .iter()
+                .filter(|template| matches_template_literals(&template.uri_template, uri))
+                .find_map(|template| item("mcp.resource-template", &template.uri_template))
         }
+        .ok_or(unavailable())?;
         match self
             .request(
                 &snapshot,
@@ -155,6 +164,10 @@ impl McpBinding {
             .prompts
             .iter()
             .find(|prompt| prompt.name == name || self.without_server_prefix(&prompt.name) == name)
+            .ok_or(unavailable())?;
+        let _admission = self
+            .catalog
+            .resource(&item_id(&self.key().server_id, "mcp.prompt", &prompt.name))
             .ok_or(unavailable())?;
         match self
             .request(
@@ -200,6 +213,153 @@ impl McpBinding {
             }),
             reply = self.session.request(request, Instant::now() + self.timeout) => reply,
         }
+    }
+}
+
+// Check URI syntax before choosing the live template registration. The provider
+// still owns variable values. An expansion cannot cross an operator's delimiters.
+fn matches_template_literals(mut template: &str, uri: &str) -> bool {
+    const UNIT: &str = r"(?:[A-Za-z0-9._~-]|%[0-9A-Fa-f]{2})";
+    const RESERVED: &str = r"(?:[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=-]|%[0-9A-Fa-f]{2})";
+    let mut pattern = String::from(r"\A");
+    static NAME: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"\A(?:[A-Za-z0-9_]|%[0-9a-fA-F]{2})+(?:\.(?:[A-Za-z0-9_]|%[0-9a-fA-F]{2})+)*\z",
+        )
+        .unwrap()
+    });
+    while let Some((literal, tail)) = template.split_once('{') {
+        let Some((mut expression, rest)) = tail.split_once('}') else {
+            return false;
+        };
+        if literal.contains('}') {
+            return false;
+        }
+        template = rest;
+        pattern.push_str(&regex::escape(literal));
+        let operator = expression.chars().next().filter(|c| "+#./;?&".contains(*c));
+        if operator.is_some() {
+            expression = &expression[1..];
+        }
+        let (prefix, separator) = match operator {
+            Some('?') => (r"\?", "&"),
+            Some('&') => ("&", "&"),
+            Some(';') => (";", ";"),
+            Some('/') => ("/", "/"),
+            Some('.') => (r"\.", r"\."),
+            Some('#') => ("#", ","),
+            _ => ("", ","),
+        };
+        let mut choices = Vec::new();
+        let unit = if matches!(operator, Some('+' | '#')) {
+            RESERVED
+        } else {
+            UNIT
+        };
+        for spec in expression.split(',') {
+            let explode = spec.ends_with('*');
+            let (name, value) = if let Some((name, length)) = spec.split_once(':') {
+                let Ok(n @ 1..=9999) = length.parse::<usize>() else {
+                    return false;
+                };
+                if length.starts_with('0') || length.len() > 4 {
+                    return false;
+                }
+                (name, format!("{unit}{{0,{n}}}"))
+            } else {
+                (
+                    spec.strip_suffix('*').unwrap_or(spec),
+                    format!("{unit}*(?:,{unit}*)*"),
+                )
+            };
+            if !NAME.is_match(name) {
+                return false;
+            }
+            let part = if matches!(operator, Some('?' | '&' | ';')) {
+                let key = if explode {
+                    format!("{UNIT}+")
+                } else {
+                    regex::escape(name)
+                };
+                if operator == Some(';') {
+                    format!("{key}(?:={value})?")
+                } else {
+                    format!("{key}={value}")
+                }
+            } else if explode {
+                format!("{unit}*(?:={unit}*)?")
+            } else {
+                value
+            };
+            choices.push(if explode {
+                format!("{part}(?:{separator}{part})*")
+            } else {
+                part
+            });
+        }
+        // Variables may be omitted, but the remaining ones retain declaration order.
+        pattern.push_str(&format!("(?:{prefix}(?:"));
+        for (i, first) in choices.iter().enumerate() {
+            if i > 0 {
+                pattern.push('|');
+            }
+            pattern.push_str(first);
+            for other in &choices[i + 1..] {
+                pattern.push_str(&format!("(?:{separator}{other})?"));
+                if pattern.len() > 1 << 20 {
+                    return false;
+                }
+            }
+        }
+        pattern.push_str("))?");
+    }
+    if template.contains('}') {
+        return false;
+    }
+    pattern.push_str(&regex::escape(template));
+    pattern.push_str(r"\z");
+    regex::Regex::new(&pattern).is_ok_and(|matcher| matcher.is_match(uri))
+}
+
+#[test]
+fn template_operators_cannot_claim_other_paths() {
+    for (expr, path, allowed) in [
+        ("{?q}", "private/item", false),
+        ("{?q}", "?q=a%20b", true),
+        ("{?q}", "?other=1", false),
+        ("{?q}", "?q=x/secret", false),
+        ("{+path}", "private/item", true),
+        ("{path}", "private/item", false),
+        ("{path}", "private%2Fitem", true),
+        ("{/path}", "/one", true),
+        ("{/path*}", "/one/two", true),
+        ("{/path}", "/one/two", false),
+        ("{#frag}", "#intro", true),
+        ("{#frag}", "intro", false),
+        ("{?q,page}", "?page=42", true),
+        ("{?q,page}", "?q=test&page=42", true),
+        ("{?q,page}", "?q=1&q=2", false),
+        ("{?q,page}", "?page=42&q=test", false),
+        ("{?q**}", "?q=test", false),
+        ("{?q..x}", "?q..x=test", false),
+        ("{?q%xx}", "?q%xx=test", false),
+        ("{?q%20x}", "?q%20x=test", true),
+        ("{;x,y}", ";x=1;y", true),
+        ("{?x*}", "?x=1&x=2", true),
+        ("{.ext}", ".txt", true),
+        ("{path:2}", "toolong", false),
+        ("{path:2}", "ab", true),
+        ("a{b}c{d}", "abcde", true),
+        ("{x}", "%XX", false),
+        ("{x", "", false),
+        ("{q:0}", "", false),
+        ("{!q}", "", false),
+    ] {
+        assert_eq!(
+            matches_template_literals(&format!("docs:///{expr}"), &format!("docs:///{path}")),
+            allowed,
+            "{expr} {path}"
+        );
     }
 }
 

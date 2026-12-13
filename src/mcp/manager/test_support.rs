@@ -365,6 +365,194 @@ async fn aggregate_instructions_orders_ready_bindings_and_ignores_stopped_server
 }
 
 #[tokio::test]
+async fn ready_connection_denies_retired_item() {
+    use crate::capability::descriptor::CapabilityId;
+    use crate::mcp::{
+        prompts::{McpPrompt, PromptResult},
+        resources::ResourceContent,
+        types::{McpResource, McpResourceTemplate},
+    };
+    use aleph_mcp_provider_ipc::{Request, Response, WireFailure};
+
+    let manager = ManagerFixture::new([server_config("srv")]);
+    let mut fixture = manager.connect("srv", Duration::from_secs(2));
+    let mut snapshot = fixture.empty_snapshot(1);
+    snapshot.resources.push(McpResource {
+        uri: "file:///item".into(),
+        name: "item".into(),
+        description: None,
+        mime_type: None,
+    });
+    snapshot.prompts.push(McpPrompt {
+        name: "summary".into(),
+        description: None,
+        arguments: vec![],
+    });
+    snapshot.resource_templates.push(McpResourceTemplate {
+        uri_template: "docs:///{path}".into(),
+        name: "docs".into(),
+        description: None,
+        mime_type: None,
+    });
+    fixture.commit(snapshot);
+    let connection = fixture.binding.clone();
+    let access = PluginAccess::global();
+    for retired in [false, true] {
+        if retired {
+            for (namespace, name) in [
+                ("mcp.resource", "srv:file:///item"),
+                ("mcp.prompt", "srv:summary"),
+            ] {
+                assert!(manager.ownership.revoke(&CapabilityId {
+                    namespace: namespace.into(),
+                    name: name.into(),
+                }));
+            }
+        }
+        assert!(connection.is_ready());
+        let calls = async {
+            tokio::join!(
+                connection.read_resource(&access, "file:///item"),
+                connection.get_prompt(&access, "summary", None),
+                connection.read_resource(&access, "docs:///live"),
+            )
+        };
+        tokio::pin!(calls);
+        let mut item_requests = 0;
+        let (resource, prompt, template) = loop {
+            tokio::select! {
+                result = &mut calls => break result,
+                Some(CoreFrame::Request { id, request }) = fixture.outgoing.recv() => {
+                    let response = match request {
+                        Request::ReadResource { uri, .. } => {
+                            if uri != "docs:///live" { item_requests += 1; }
+                            Response::ReadResource { content: ResourceContent::Text(uri) }
+                        }
+                        Request::GetPrompt { .. } => {
+                            item_requests += 1;
+                            Response::GetPrompt { result: PromptResult { description: None, messages: vec![] } }
+                        }
+                        _ => panic!("unexpected MCP request"),
+                    };
+                    fixture.session().reply_for_test(id, Ok(response));
+                }
+            }
+        };
+        assert!(matches!(template, Ok(ResourceContent::Text(uri)) if uri == "docs:///live"));
+        if retired {
+            assert_eq!(item_requests, 0);
+            assert!(matches!(resource, Err(WireFailure::NotDispatched { .. })));
+            assert!(matches!(prompt, Err(WireFailure::NotDispatched { .. })));
+        } else {
+            assert_eq!(item_requests, 2);
+            resource.unwrap();
+            prompt.unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn ready_connection_fences_removed_and_recreated_items_but_finishes_admitted_reads() {
+    use crate::capability::{
+        descriptor::CapabilityId,
+        facade::{Reference, ResolveError, Zahir},
+        zahir_facade::ZahirFacade,
+    };
+    use crate::mcp::{
+        resources::ResourceContent,
+        types::{McpResource, McpResourceTemplate},
+    };
+    use crate::tools::registry::ToolHandlerRegistry;
+    use aleph_mcp_provider_ipc::{Request, Response, WireFailure};
+
+    let manager = ManagerFixture::new([server_config("srv")]);
+    let facade = ZahirFacade::new(ToolHandlerRegistry::new(), manager.ownership.clone());
+    facade.register_mcp_source(manager.handle.clone()).unwrap();
+    let mut fixture = manager.connect("srv", Duration::from_secs(2));
+    let mut snapshot = fixture.empty_snapshot(1);
+    snapshot.resources.push(McpResource {
+        uri: "srv:file:///item".into(),
+        name: "item".into(),
+        description: None,
+        mime_type: None,
+    });
+    for pattern in ["docs:///{path}", "other:///{path}", "docs:///{?q}"] {
+        snapshot.resource_templates.push(McpResourceTemplate {
+            uri_template: pattern.into(),
+            name: pattern.into(),
+            description: None,
+            mime_type: None,
+        });
+    }
+    fixture.commit(snapshot.clone());
+    let reference = Reference {
+        id: CapabilityId {
+            namespace: "mcp.resource".into(),
+            name: "srv:srv:file:///item".into(),
+        },
+        visibility: Default::default(),
+    };
+    let old = facade.resolve(reference.clone()).unwrap();
+    let access = PluginAccess::global();
+    let connection = fixture.binding.clone();
+    let read = connection.read_resource(&access, "file:///item");
+    tokio::pin!(read);
+    let id = tokio::select! {
+        result = &mut read => panic!("expected an admitted read, got {result:?}"),
+        frame = fixture.outgoing.recv() => match frame.unwrap() {
+            CoreFrame::Request { id, request: Request::ReadResource { .. } } => id,
+            _ => panic!("expected a read request"),
+        },
+    };
+    let mut removed = snapshot.clone();
+    removed.revision = 2;
+    removed.resources.clear();
+    fixture.commit(removed);
+    assert!(connection.is_ready());
+    for uri in ["srv:file:///item", "file:///item"] {
+        assert!(matches!(
+            connection.read_resource(&access, uri).await,
+            Err(WireFailure::NotDispatched { .. })
+        ));
+    }
+    snapshot.revision = 3;
+    snapshot.resource_templates.push(McpResourceTemplate {
+        uri_template: "file:///{path}".into(),
+        name: "files".into(),
+        description: None,
+        mime_type: None,
+    });
+    fixture.commit(snapshot);
+    assert!(matches!(
+        facade.validate_lease(&old),
+        Err(ResolveError::StaleOwner)
+    ));
+    let current = facade.resolve(reference).unwrap();
+    facade.validate_lease(&current).unwrap();
+    assert!(manager.ownership.revoke(&current.descriptor.id));
+    assert!(matches!(
+        connection.read_resource(&access, "file:///item").await,
+        Err(WireFailure::NotDispatched { .. })
+    ));
+    assert!(manager.ownership.revoke(&CapabilityId {
+        namespace: "mcp.resource-template".into(),
+        name: "srv:docs:///{path}".into(),
+    }));
+    assert!(matches!(
+        connection.read_resource(&access, "docs:///missing").await,
+        Err(WireFailure::NotDispatched { .. })
+    ));
+    assert!(fixture.outgoing.is_empty());
+    fixture.session().reply_for_test(
+        id,
+        Ok(Response::ReadResource {
+            content: ResourceContent::Text("original".into()),
+        }),
+    );
+    assert!(matches!(read.await, Ok(ResourceContent::Text(text)) if text == "original"));
+}
+
+#[tokio::test]
 async fn mounted_resource_leases_follow_scope_and_the_issuing_connection() {
     use super::DefinitionOwner;
     use crate::capability::{
