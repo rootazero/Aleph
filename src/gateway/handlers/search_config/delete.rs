@@ -30,7 +30,7 @@ pub async fn handle_delete_backend(
         Err(e) => return e,
     };
 
-    {
+    let impact = {
         let mut cfg = config.write().await;
         let mut next = cfg.clone();
 
@@ -94,17 +94,7 @@ pub async fn handle_delete_backend(
         if params.name == "firecrawl" {
             fetch_refresh = context.refresh(&mut cfg);
         }
-    }
-
-    // `[search]` is a declared-live section: deleting a backend must reach
-    // the running registry too, or the deleted backend keeps answering (and
-    // billing) until restart. Absent handle → the verdict downgrades to
-    // `restart`, reported to the caller rather than claimed live.
-    let impact = {
-        let cfg = config.read().await;
-        let landed =
-            crate::config::live_apply::apply_live_sections(&cfg, &["search"], None, None).await;
-        crate::config::classify_verified("search", &landed)
+        super::publish_search(&cfg)
     };
 
     if let Err(message) = fetch_refresh {

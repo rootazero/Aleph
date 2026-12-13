@@ -13,7 +13,7 @@ use crate::providers::model_catalog::discovery_authority;
 use crate::secrets::crypto::SecretsCrypto;
 use crate::secrets::types::{DecryptedSecret, EncryptedEntry, EntryMetadata, SecretError};
 use crate::secrets::vault::SecretVault;
-use crate::sync_primitives::{Arc, Mutex, RwLock};
+use crate::sync_primitives::{Arc, Mutex, RwLock, Weak};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -66,6 +66,8 @@ pub struct SharedTokenManager {
     secret: [u8; 32],
     current_token: Mutex<Option<String>>,
     vault: RwLock<SecretVault>,
+    // Only in-flight readers can keep an absence witness alive.
+    absent_secrets: Mutex<Vec<Weak<str>>>,
     pub(crate) generation: std::sync::OnceLock<crate::generation::registry::GenerationBinding>,
     pub(crate) connections:
         std::sync::OnceLock<crate::gateway::handlers::fetch_config::SavedConnections>,
@@ -73,9 +75,11 @@ pub struct SharedTokenManager {
         std::sync::OnceLock<std::sync::Weak<crate::memory::embedding_manager::EmbeddingManager>>,
 }
 
-/// Opaque identity of one committed entry, independent of its plaintext.
-#[derive(PartialEq, Eq)]
-pub(crate) struct SecretVersion([u8; 12], [u8; 32]);
+/// A missing entry has no nonce. Its witness expires on a successful deletion.
+pub(crate) enum SecretVersion {
+    Present([u8; 12], [u8; 32]),
+    Absent(Arc<str>),
+}
 
 pub(crate) struct SecretBatchReceipt(Vec<SecretBatchChange>);
 
@@ -124,6 +128,7 @@ impl SharedTokenManager {
             secret,
             current_token: Mutex::new(None),
             vault: RwLock::new(vault),
+            absent_secrets: Mutex::default(),
             generation: Default::default(),
             connections: Default::default(),
             embedding: Default::default(),
@@ -146,6 +151,7 @@ impl SharedTokenManager {
             secret,
             current_token: Mutex::new(None),
             vault: RwLock::new(vault),
+            absent_secrets: Mutex::default(),
             generation: Default::default(),
             connections: Default::default(),
             embedding: Default::default(),
@@ -507,9 +513,45 @@ impl SharedTokenManager {
     pub(crate) fn secret_snapshot(
         &self,
         name: &str,
-    ) -> Result<Option<(DecryptedSecret, SecretVersion)>, SharedTokenError> {
+    ) -> Result<(Option<DecryptedSecret>, SecretVersion), SharedTokenError> {
         let vault = self.vault.read().unwrap_or_else(|e| e.into_inner());
-        self.decrypt_versioned(&vault, name)
+        if let Some((value, version)) = self.decrypt_versioned(&vault, name)? {
+            return Ok((Some(value), version));
+        }
+        let witness = Arc::<str>::from(name);
+        let mut absent = self
+            .absent_secrets
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        absent.retain(|entry| entry.strong_count() != 0);
+        absent.push(Arc::downgrade(&witness));
+        Ok((None, SecretVersion::Absent(witness)))
+    }
+
+    /// Keep vault writes out through the synchronous receipt. Do not reenter the vault.
+    pub(crate) fn with_current_secret<T>(
+        &self,
+        name: &str,
+        expected: &SecretVersion,
+        commit: impl FnOnce(Option<DecryptedSecret>) -> T,
+    ) -> Result<Option<T>, SharedTokenError> {
+        let vault = self.vault.read().unwrap_or_else(|e| e.into_inner());
+        let (value, current) = self.decrypt_versioned(&vault, name)?.unzip();
+        let matches = match (expected, current) {
+            (SecretVersion::Present(nonce, salt), Some(SecretVersion::Present(n, s))) => {
+                *nonce == n && *salt == s
+            }
+            (SecretVersion::Absent(witness), None) if witness.as_ref() == name => {
+                let expected = Arc::downgrade(witness);
+                self.absent_secrets
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .iter()
+                    .any(|entry| entry.ptr_eq(&expected))
+            }
+            _ => false,
+        };
+        Ok(matches.then(|| commit(value)))
     }
 
     fn decrypt_secret(
@@ -535,7 +577,7 @@ impl SharedTokenManager {
                     .map_err(|e| SharedTokenError::Storage(format!("Decryption failed: {e}")))?;
                 Ok(Some((
                     DecryptedSecret::new(decrypted),
-                    SecretVersion(entry.nonce, entry.salt),
+                    SecretVersion::Present(entry.nonce, entry.salt),
                 )))
             }
             Err(SecretError::NotFound(_)) => Ok(None),
@@ -549,6 +591,12 @@ impl SharedTokenManager {
         let deleted = vault
             .delete(name)
             .map_err(|e| SharedTokenError::Storage(e.to_string()))?;
+        if deleted {
+            self.absent_secrets
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .retain(|entry| entry.upgrade().is_some_and(|key| key.as_ref() != name));
+        }
         drop(vault);
         if deleted {
             self.embedding_secret_changed(name, true)?;
