@@ -40,7 +40,12 @@ web-sys = { version = "0.3", optional = true, features = [
     "BinaryType"
 ] }
 
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+notify = { version = "8.2", default-features = false, features = ["macos_fsevent"], optional = true }
+tempfile = { version = "3.8", optional = true }
+
 [features]
+native-prefs = ["dep:notify", "dep:tempfile"]
 default = ["wasm"]
 # Runtime-neutral Panel model (registry, projection, discovery, sources).
 panel = []

@@ -10,6 +10,8 @@ pub mod appearance;
 pub mod command;
 pub mod commands;
 pub mod tui_theme;
+#[cfg(all(feature = "native-prefs", not(target_arch = "wasm32")))]
+pub mod native;
 
 pub use appearance::{DarkAltitude, FontFamily, FontScale, FontSize, LightAltitude, Scheme};
 pub use command::{
