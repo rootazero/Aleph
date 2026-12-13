@@ -3,6 +3,7 @@
 // already connected.
 import { expect, open, type OpenOptions, test } from "nsh/test";
 import { createAgentSettingsState } from "./modules/AgentSettings";
+import { dispatchAppearanceCommand } from "./modules/chat/appearanceCommand";
 import { DEVICE_TOKEN_KEY, GATEWAY_TOKEN_KEY } from "./shell/auth";
 import { formatMemoryValue, matchesMemoryValues, memoryPatch, memorySections, readMemoryValues } from "./shell/memorySettings";
 import { bandLayout } from "./ui";
@@ -14372,6 +14373,88 @@ test("execution tier selector and command read back session updates and reconnec
   expect(rpcCalls(app, "sessions.patch")).toBe(0);
   expect(rpcCalls(app, "chat.send")).toBe(0);
 });
+
+test("appearance_config forwards raw queries and local errors only for complete single-line commands", async () => {
+  const calls: string[] = [];
+  const sdk = { runAppearanceCommand: async (input: string) => {
+    calls.push(input);
+    return input.includes("73") ? "Invalid size" : "Desktop font";
+  } };
+  for (const ordinary of ["/configuration", "/config/theme", "explain /config", "`/config`", "\r/config", "/config\n",
+    "/config\u0085font", "/config\u2028font", "/config\u2029font"]) {
+    expect(dispatchAppearanceCommand(sdk, ordinary, false)).toBe(null);
+  }
+  const query = "  /config font desktop  ";
+  const invalid = "/config font desktop size 73";
+  expect(await dispatchAppearanceCommand(sdk, query, false)).toBe("Desktop font");
+  expect(await dispatchAppearanceCommand(sdk, invalid, false)).toBe("Invalid size");
+  expect(calls).toEqual([query, invalid]);
+  expect(await dispatchAppearanceCommand({}, "/config", false)).toBe("Appearance commands are unavailable.");
+});
+
+test("appearance_config queries stay out of team messages", async () => {
+  const { handlers } = chatGateway({
+    "teams.list": () => ({ teams: [{ id: "team-1", name: "Release team" }] }),
+    "teams.chat.history": () => ({ items: [] }),
+  });
+  const app = await openPanel({ storage: {}, host: { handlers } });
+  await app.waitFor("label:Release team");
+  await app.press("label:Release team");
+  await app.type("label:Message team", " /config font desktop  ");
+  await app.submit("label:Message team");
+  await app.waitUntil(() => app.value("label:Message team") === "");
+  expect(rpcCalls(app, "teams.chat.send")).toBe(0);
+});
+
+test("appearance_config query keeps the pending questionnaire open and its answer intact", async () => {
+  const { handlers } = chatGateway({
+    "clarification.pending": () => ({ pending: [pendingQuestionnaire()] }),
+  });
+  const app = await openChat(handlers);
+  await app.waitFor("Select deployment?");
+  await app.press("label:Beta");
+  await app.type("label:Message", "/config");
+  const before = new Set(app.texts());
+  await app.press("label:Send");
+  await app.waitUntil(() => app.value("label:Message") === "");
+  expect(app.texts().some(text => text.trim() && !before.has(text))).toBe(true);
+  expect(app.shows("Select deployment?")).toBe(true);
+  await app.press("Continue");
+  await app.waitFor("Type the reply");
+  expect(questionnaireWrites(app)).toEqual([]);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+});
+
+for (const action of ["Queue follow-up", "Force insert"]) test(`appearance_config rejects an invalid size before ${action} and retains the file`, async () => {
+  const { handlers } = chatGateway({
+    "chat.history": () => ({ session_key: "s-1", queue_controls: true, active_run: "observed",
+      pending: [{ run_id: "waiting", ahead: 0, owned: true, message: "Existing follow-up" }],
+      messages: [{ role: "assistant", content: "Earlier answer" }] }),
+  });
+  const app = await openChat(handlers);
+  app.onPick(() => [{ name: "keep.txt", type: "text/plain", data: new Uint8Array([65]) }]);
+  await app.press("label:Attach files");
+  await app.waitFor("keep.txt");
+  await app.type("label:Message", "/config font desktop size 73");
+  const before = new Set(app.texts());
+  await app.press(`label:${action}`);
+  await app.waitUntil(() => app.value("label:Message") === "");
+  expect(app.texts().some(text => text.trim() && !before.has(text))).toBe(true);
+  expect(rpcCalls(app, "chat.send")).toBe(0);
+  expect(rpcCalls(app, "chat.abort")).toBe(0);
+  expect(app.shows("Existing follow-up")).toBe(true);
+  expect(app.shows("keep.txt")).toBe(true);
+});
+
+for (const input of ["/configuration", "/config/theme", "/config\n", "\n/config theme desktop dark", "/config\nfont desktop", "```\n/config\n```"])
+  test(`appearance_config leaves ${JSON.stringify(input)} in ordinary chat`, async () => {
+    const { handlers } = chatGateway({ "commands.list": () => ({ commands: [] }) });
+    const app = await openChat(handlers);
+    await app.type("label:Message", input);
+    await app.submit("label:Message");
+    await app.waitUntil(() => rpcCalls(app, "chat.send") === 1);
+    expect(rpcParams(app, "chat.send")[0].message).toBe(input.trim());
+  });
 
 test("execution tier commands stay local while a turn and its follow-up are queued", async () => {
   const { handlers } = chatGateway({
