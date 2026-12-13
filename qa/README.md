@@ -101,6 +101,10 @@ systemd-run --user --wait --pipe --collect -p Delegate=yes -p DelegateSubgroup=s
   -p RuntimeMaxSec=35s --working-directory="$root" /usr/bin/python3 -B "$probe" "$root" "$root/result" delegated
 ```
 
+验证配对审批至 jq 的完整调用时，使用同一版本的服务端、已安装的沙箱 Provider 和 Core 测试二进制。运行 `bash qa/sandbox/paired_jsonl_linux.sh STAGED_SERVER CORE_TEST_BINARY`。脚本将测试程序临时复制到服务端旁边，以便按当前可执行文件目录发现 Provider。测试结束后自动清理，未运行指定用例也会失败。
+
+For the paired approval path through jq, use the same revision of the server, installed sandbox provider and Core test binary. Run the command above in a private staging directory with systemd user delegation. The runner places a temporary test executable beside the server for provider discovery, removes it on exit and requires one named pass.
+
 逐平台结果见验收记录。 / The validation record lists results by platform.
 [验收记录 / Validation record](../docs/superpowers/runs/2026-12-02-sandbox-provider-validation.md)
 
