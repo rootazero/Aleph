@@ -525,12 +525,149 @@ mod tests {
         assert_eq!(view.apply(1, change(22, Some(plan(&[9])))), Render);
         assert_eq!(
             view.apply(1, history(refresh, Some(stamp("core", 21)), None)),
+            Resync
+        );
+        let correction = view.pending_request().unwrap();
+        assert_eq!(
+            view.apply(1, history(correction, Some(stamp("core", 22)), None)),
             Ignore
         );
+        assert_eq!(view.pending_request(), None);
         assert_eq!(view.snapshot(), Some(&plan(&[9])));
         assert_eq!(view.apply(1, change(23, None)), Render);
         assert_eq!(view.snapshot(), None);
         assert_eq!(view.rows().total(), 0);
+    }
+
+    #[test]
+    fn loss_during_history_coalesces_into_one_follow_up() {
+        use PlanEffect::*;
+        let mut view = PlanView::default();
+        let request = start(&mut view, 1);
+        for _ in 0..3 {
+            assert_eq!(view.apply(1, PlanInput::Lost), Ignore);
+            assert_eq!(view.pending_request(), Some(request));
+        }
+        let stale = || history(request, Some(stamp("core", 5)), Some(plan(&[5])));
+        assert_eq!(view.apply(1, stale()), Resync);
+        let next = view.pending_request().unwrap();
+        assert_ne!(request, next);
+        assert_eq!(view.apply(1, stale()), Ignore);
+        assert_eq!(
+            view.apply(1, history(next, Some(stamp("core", 6)), Some(plan(&[6])))),
+            Render
+        );
+        assert_eq!(view.snapshot(), Some(&plan(&[6])));
+        assert_eq!(view.pending_request(), None);
+    }
+
+    #[test]
+    fn uncertain_terminal_during_history_requires_a_later_read() {
+        use PlanEffect::*;
+        for final_stamp in [None, Some(stamp("new", 1))] {
+            let mut view = PlanView::default();
+            let first = start(&mut view, 1);
+            view.apply(1, history(first, Some(stamp("core", 5)), Some(plan(&[5]))));
+            assert_eq!(view.apply(1, PlanInput::Lost), Resync);
+            let request = view.pending_request().unwrap();
+            assert_eq!(view.apply(1, terminal(final_stamp)), Ignore);
+            assert_eq!(
+                view.apply(1, history(request, Some(stamp("core", 5)), None)),
+                Resync
+            );
+            assert_eq!(view.snapshot(), Some(&plan(&[5])));
+            let next = view.pending_request().unwrap();
+            assert_eq!(
+                view.apply(1, history(next, Some(stamp("new", 1)), None)),
+                Render
+            );
+            assert_eq!(view.snapshot(), None);
+            assert_eq!(view.pending_request(), None);
+        }
+    }
+
+    #[test]
+    fn restart_during_history_preserves_the_event_until_a_new_baseline() {
+        use PlanEffect::*;
+        for known in [false, true] {
+            let mut view = PlanView::default();
+            let first = start(&mut view, 1);
+            if known {
+                view.apply(1, history(first, Some(stamp("old", 5)), Some(plan(&[5]))));
+                assert_eq!(view.apply(1, PlanInput::Lost), Resync);
+            }
+            let request = view.pending_request().unwrap();
+            assert_eq!(view.apply(1, change(2, Some(plan(&[2])))), Ignore);
+            assert_eq!(
+                view.apply(1, history(request, Some(stamp("old", 5)), Some(plan(&[5])))),
+                Resync
+            );
+            assert_eq!(view.snapshot(), known.then(|| plan(&[5])).as_ref());
+            let next = view.pending_request().unwrap();
+            assert_eq!(
+                view.apply(1, history(next, Some(stamp("core", 1)), None)),
+                Render
+            );
+            assert_eq!(view.snapshot(), Some(&plan(&[2])));
+            assert_eq!(view.pending_request(), None);
+        }
+    }
+
+    #[test]
+    fn fresh_history_can_supersede_a_buffer_from_another_instance() {
+        use PlanEffect::*;
+        let mut view = PlanView::default();
+        let first = start(&mut view, 1);
+        assert_eq!(view.apply(1, change(7, Some(plan(&[7])))), Ignore);
+        assert_eq!(
+            view.apply(1, history(first, Some(stamp("old", 1)), None)),
+            Resync
+        );
+        let next = view.pending_request().unwrap();
+        assert_eq!(
+            view.apply(1, history(next, Some(stamp("latest", 1)), Some(plan(&[1])))),
+            Render
+        );
+        assert_eq!(view.pending_request(), None);
+        assert_eq!(view.snapshot(), Some(&plan(&[1])));
+    }
+
+    #[test]
+    fn missing_terminal_stamp_during_initial_history_requires_correction() {
+        let mut view = PlanView::default();
+        let first = start(&mut view, 1);
+        view.apply(1, PlanInput::RunStarted("run".into()));
+        view.apply(1, terminal(None));
+        assert_eq!(
+            view.apply(1, history(first, Some(stamp("core", 5)), None)),
+            PlanEffect::Resync
+        );
+        assert_eq!(view.snapshot(), Some(&plan(&[99])));
+    }
+
+    #[test]
+    fn subscription_failure_still_rejects_malformed_stamped_history() {
+        use PlanEffect::*;
+        let mut view = PlanView::default();
+        view.reset("a".into(), 1);
+        assert_eq!(view.apply(1, PlanInput::SubscriptionFailed), Resync);
+        let first = view.pending_request().unwrap();
+        assert_eq!(
+            view.apply(1, history(first, None, Some(plan(&[0])))),
+            Render
+        );
+        for numbers in [[2, 2], [1, 0]] {
+            assert_eq!(view.apply(1, PlanInput::Lost), Resync);
+            let request = view.pending_request().unwrap();
+            assert_eq!(
+                view.apply(
+                    1,
+                    history(request, Some(stamp("core", 6)), Some(plan(&numbers)))
+                ),
+                Retry
+            );
+            assert_eq!(view.snapshot(), Some(&plan(&[0])));
+        }
     }
 
     #[test]
