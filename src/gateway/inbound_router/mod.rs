@@ -42,7 +42,10 @@ pub(crate) enum BoundRoute {
 #[derive(Clone)]
 pub(crate) struct BoundRouteAuthority {
     pairing: PairingAuthority,
-    linked_user: Option<(Arc<crate::gateway::security::store::SecurityStore>, String)>,
+    linked_user: Option<(
+        Arc<crate::gateway::security::store::SecurityStore>,
+        crate::gateway::security::store::ActiveUser,
+    )>,
 }
 
 pub(crate) struct BoundRoutePermit<'a> {
@@ -60,7 +63,7 @@ impl BoundRouteAuthority {
     pub(crate) fn permit(&self) -> Option<BoundRoutePermit<'_>> {
         let pairing = self.pairing.permit()?;
         let linked_user = match &self.linked_user {
-            Some((store, id)) => Some(store.active_user_permit(id)?),
+            Some((store, user)) => Some(store.active_user_permit(user)?),
             None => None,
         };
         Some(BoundRoutePermit {
@@ -494,22 +497,21 @@ impl InboundMessageRouter {
         let authority = self
             .pairing_store
             .capture_authority(message.channel_id.as_str(), &context.sender_normalized);
-        let route = match self
+        let (route, linked_user) = match self
             .evaluate_permission(context, policy.clone())
             .await
             .ok()?
         {
-            permission::PermissionDecision::Authorized(context) => BoundRoute::Authorized(context),
-            permission::PermissionDecision::PairingRequired(context) => {
-                BoundRoute::Pairing(context)
+            permission::PermissionDecision::Authorized(context, user) => {
+                let linked = match user {
+                    Some(user) => Some((self.security_store.as_ref()?.clone(), user)),
+                    None => None,
+                };
+                (BoundRoute::Authorized(context), linked)
             }
-        };
-        let linked_user = match &route {
-            BoundRoute::Authorized(context) => match &context.sender_user_id {
-                Some(id) => Some((self.security_store.as_ref()?.clone(), id.clone())),
-                None => None,
-            },
-            BoundRoute::Pairing(_) => None,
+            permission::PermissionDecision::PairingRequired(context) => {
+                (BoundRoute::Pairing(context), None)
+            }
         };
         Some((
             route,
