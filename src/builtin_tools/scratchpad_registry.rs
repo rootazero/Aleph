@@ -350,6 +350,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn failed_purge_hides_the_binding_until_retry_and_spares_shared_plans() {
+        if !crate::utils::test_process::in_fresh_test_process().await {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("bindings.json");
+        init_persistence(path.clone());
+        set_active("deleted", "shared");
+        set_active("survivor", "shared");
+        let saved = root.path().join("saved.json");
+        std::fs::rename(&path, &saved).unwrap();
+        std::fs::create_dir(&path).unwrap();
+
+        purge_session_scratchpad("deleted").await;
+        assert_eq!(active("deleted"), None);
+        assert_eq!(active("survivor").as_deref(), Some("shared"));
+        assert_eq!(sharing("shared"), ["survivor"]);
+
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::rename(saved, &path).unwrap();
+        purge_session_scratchpad("deleted").await;
+        assert_eq!(
+            read_store(&path),
+            Bindings::from([("survivor".into(), "shared".into())])
+        );
+    }
+
+    #[tokio::test]
     async fn purge_drops_the_binding_and_the_plan_file() {
         let _home = crate::utils::paths::IsolatedAlephHome::new();
         let manager =
