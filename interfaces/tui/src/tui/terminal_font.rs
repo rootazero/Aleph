@@ -13,6 +13,17 @@ pub enum FontStatus {
     Unsupported,
 }
 
+tokio::task_local! {
+    /// Only the standalone CLI knows how to reproduce its connection and pairing mode.
+    pub static LAUNCH: (String, Option<String>, bool);
+}
+
+pub(super) fn for_session(key: &str) -> Host {
+    LAUNCH
+        .try_with(|(server, path, paired)| Host::detect(server, key, path.as_deref(), *paired))
+        .unwrap_or_else(|_| Host::detect("", key, None, false))
+}
+
 /// Snapshot the active connection and session at command time, including after a switch.
 pub struct Host {
     local_foot: bool,

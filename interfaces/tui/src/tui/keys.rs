@@ -30,7 +30,7 @@ pub(super) fn handle_terminal_event(
             }
             handle_key_event(state, textarea, key)
         }
-        event::TermEvent::Resize => {
+        event::TermEvent::Resize | event::TermEvent::FocusGained => {
             // Terminal resize is handled automatically by ratatui
             Action::None
         }

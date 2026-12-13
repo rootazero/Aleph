@@ -15,6 +15,7 @@ pub enum TermEvent {
     Key(KeyEvent),
     /// Terminal was resized
     Resize,
+    FocusGained,
     /// A bracketed paste. Multi-line safe (inserted verbatim, never routed
     /// through the Enter/send path). Unix/macOS only — crossterm's Windows
     /// console source does not synthesize `Event::Paste`.
@@ -116,6 +117,7 @@ fn map_event(ev: Event) -> Option<TermEvent> {
     match ev {
         Event::Key(key) if key.kind == KeyEventKind::Press => Some(TermEvent::Key(key)),
         Event::Resize(_, _) => Some(TermEvent::Resize),
+        Event::FocusGained => Some(TermEvent::FocusGained),
         Event::Paste(text) => Some(TermEvent::Paste(sanitize_pasted_text(&text))),
         Event::Mouse(m)
             if matches!(

@@ -4,6 +4,10 @@
 //! files may extend one built-in theme and override semantic roles and chrome;
 //! they contain no executable code and are bounded to 128 KiB.
 
+use shared_ui_logic::prefs::{
+    config::{Edit, Surface},
+    store::{AppearanceStore, Change, Snapshot},
+};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -17,8 +21,7 @@ pub use shared_ui_logic::transcript::SPINNER_FRAMES;
 
 pub use shared_ui_logic::prefs::tui_theme::Preset;
 use shared_ui_logic::prefs::tui_theme::{
-    builtin_data, load_data, ChromeData, ColorSpec, PaletteData, BUILTIN_NAMES,
-    LEGACY_NAMES,
+    builtin_data, load_data, ChromeData, ColorSpec, PaletteData, BUILTIN_NAMES, LEGACY_NAMES,
 };
 
 #[must_use]
@@ -322,7 +325,7 @@ pub fn theme_file() -> Option<PathBuf> {
     }
     #[cfg(not(test))]
     {
-        aleph_home().map(|home| home.join("tui-theme"))
+        aleph_home().map(|home| home.join("appearance/tui.json"))
     }
 }
 
@@ -361,6 +364,7 @@ fn boot_at(root: &Path, env: Option<&str>, stored: Option<&str>, truecolor: bool
 
 #[derive(Debug)]
 struct SessionTheme {
+    boot_revision: u64,
     palette: Palette,
     warnings: Vec<String>,
 }
@@ -369,6 +373,7 @@ impl SessionTheme {
     fn new(palette: Palette) -> Self {
         Self {
             palette,
+            boot_revision: 0,
             warnings: Vec::new(),
         }
     }
@@ -390,21 +395,18 @@ fn current() -> &'static Mutex<SessionTheme> {
         let state = {
             let root = theme_root().unwrap_or_default();
             let mut read_warnings = Vec::new();
-            let stored = theme_file().and_then(|path| match shared_ui_logic::prefs::tui_theme::read_bounded(&path) {
-                Ok(text) => Some(text),
-                Err(_) if !path.exists() => None,
-                Err(error) => {
-                    read_warnings.push(format!("stored preference ignored: {error}"));
-                    None
-                }
-            });
+            let saved = stored_theme(&root)
+                .map_err(|error| read_warnings.push(format!("stored preference ignored: {error}")))
+                .ok();
+            let stored = saved.as_ref().and_then(|s| s.theme.as_deref());
             let boot = boot_at(
                 &root,
                 env_value("ALEPH_TUI_THEME").as_deref(),
-                stored.as_deref(),
+                stored,
                 supports_truecolor(),
             );
             let mut state = SessionTheme::new(boot.palette);
+            state.boot_revision = saved.map_or(0, |s| s.theme_revision);
             state.warnings = read_warnings;
             state.warnings.extend(boot.warnings);
             state
@@ -475,13 +477,32 @@ pub fn select_theme(name: &str) -> Result<(), String> {
         .select(&root, name, supports_truecolor())
 }
 
-fn remember_theme_at(root: &Path, name: &str, truecolor: bool) -> io::Result<PathBuf> {
-    load_named(root, name, truecolor)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+pub(super) fn boot_revision() -> u64 {
+    current()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .boot_revision
+}
+
+#[cfg_attr(test, allow(dead_code))]
+fn stored_theme(root: &Path) -> io::Result<Snapshot> {
+    let store = AppearanceStore::new(root.to_owned());
+    let saved = store.read(Surface::Tui)?;
     let path = root.join("tui-theme");
-    fs::create_dir_all(root)
-        .and_then(|_| fs::write(&path, name))
-        .map(|_| path)
+    if saved.theme.is_some() || !path.try_exists()? {
+        return Ok(saved);
+    }
+    let name = shared_ui_logic::prefs::tui_theme::read_bounded(&path).map_err(io::Error::other)?;
+    store.update(Surface::Tui, Change::ImportTui(name.trim().into()), || true)
+}
+
+fn remember_theme_at(root: &Path, name: &str, _truecolor: bool) -> io::Result<PathBuf> {
+    AppearanceStore::new(root.to_owned()).update(
+        Surface::Tui,
+        Change::Edit(Edit::TuiTheme(name.to_owned())),
+        || true,
+    )?;
+    Ok(root.join("appearance/tui.json"))
 }
 
 pub fn remember_theme(name: &str) -> io::Result<PathBuf> {
