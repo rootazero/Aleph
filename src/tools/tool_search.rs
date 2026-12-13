@@ -16,6 +16,7 @@
 //! execute-time rejection rather than being silently absent from search.
 
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
 use async_trait::async_trait;
 use serde_json::{json, Value};
@@ -106,22 +107,20 @@ struct DocIndex {
 
 /// In-memory BM25 index over the tool corpus.
 struct Bm25 {
-    docs: Vec<ToolDoc>,
     /// Per-document index, computed once at build time. Scoring a document is
     /// a lookup in this map instead of a fresh scan of its tokens.
     doc_index: Vec<DocIndex>,
     df: HashMap<String, usize>,
     avgdl: f64,
-    n: usize,
 }
 
 impl Bm25 {
-    fn build(docs: Vec<ToolDoc>) -> Self {
+    fn build(docs: &[ToolDoc]) -> Self {
         let n = docs.len();
         let mut df: HashMap<String, usize> = HashMap::new();
         let mut doc_index: Vec<DocIndex> = Vec::with_capacity(n);
         let mut total = 0usize;
-        for d in &docs {
+        for d in docs {
             let mut toks = tokenize(&d.name);
             toks.extend(tokenize(&d.description));
             let len = toks.len();
@@ -140,11 +139,9 @@ impl Bm25 {
         }
         let avgdl = if n == 0 { 0.0 } else { total as f64 / n as f64 };
         Self {
-            docs,
             doc_index,
             df,
             avgdl,
-            n,
         }
     }
 
@@ -162,40 +159,18 @@ impl Bm25 {
                 continue;
             }
             let nq = *self.df.get(q).unwrap_or(&0) as f64;
-            let idf = (1.0 + (self.n as f64 - nq + 0.5) / (nq + 0.5)).ln();
+            let idf = (1.0 + (self.doc_index.len() as f64 - nq + 0.5) / (nq + 0.5)).ln();
             let denom = f + K1 * (1.0 - B + B * dl / self.avgdl.max(1.0));
             score += idf * (f * (K1 + 1.0)) / denom;
         }
         score
     }
-
-    fn top_k(&self, query: &str, k: usize) -> Vec<(usize, f64)> {
-        let q = tokenize(query);
-        if q.is_empty() {
-            return Vec::new();
-        }
-        let mut scored: Vec<(usize, f64)> = (0..self.n)
-            .map(|i| (i, self.score(&q, i)))
-            .filter(|(_, s)| *s > 0.0)
-            .collect();
-        // Highest score first; deterministic name tiebreak.
-        scored.sort_by(|a, b| {
-            b.1.partial_cmp(&a.1)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| {
-                    let name_a = self.docs.get(a.0).map(|d| d.name.as_str()).unwrap_or("");
-                    let name_b = self.docs.get(b.0).map(|d| d.name.as_str()).unwrap_or("");
-                    name_a.cmp(name_b)
-                })
-        });
-        scored.truncate(k);
-        scored
-    }
 }
 
 /// Ranked discovery tool over a per-request corpus snapshot.
 pub struct ToolSearchTool {
-    index: Arc<Bm25>,
+    docs: Vec<ToolDoc>,
+    index: OnceLock<Bm25>,
     /// The deferred tier, SHARED with the `ScopedToolService` that filters on
     /// it. Every hit this tool returns is promoted out of it, so the tool the
     /// model just read a schema for is actually in the native tool array on the
@@ -210,9 +185,30 @@ impl ToolSearchTool {
     #[must_use]
     pub fn new(docs: Vec<ToolDoc>, deferred: Arc<crate::tools::scoped::DeferredTools>) -> Self {
         Self {
-            index: Arc::new(Bm25::build(docs)),
+            docs,
+            index: OnceLock::new(),
             deferred,
         }
+    }
+
+    fn top_k(&self, query: &str, k: usize) -> Vec<(usize, f64)> {
+        let q = tokenize(query);
+        if q.is_empty() {
+            return Vec::new();
+        }
+        let index = self.index.get_or_init(|| Bm25::build(&self.docs));
+        let mut scored: Vec<(usize, f64)> = (0..self.docs.len())
+            .map(|i| (i, index.score(&q, i)))
+            .filter(|(_, s)| *s > 0.0)
+            .collect();
+        // Highest score first; deterministic name tiebreak.
+        scored.sort_by(|a, b| {
+            b.1.partial_cmp(&a.1)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| self.docs[a.0].name.cmp(&self.docs[b.0].name))
+        });
+        scored.truncate(k);
+        scored
     }
 }
 
@@ -257,7 +253,7 @@ impl LoopTool for ToolSearchTool {
         })
     }
 
-    async fn execute(&self, input: Value, _cancel: CancellationToken) -> ToolResult {
+    async fn execute(&self, input: Value, cancel: CancellationToken) -> ToolResult {
         let query = input
             .get("query")
             .and_then(Value::as_str)
@@ -273,11 +269,18 @@ impl LoopTool for ToolSearchTool {
             .and_then(Value::as_u64)
             .unwrap_or(5)
             .clamp(1, 20) as usize;
-        let hits = self.index.top_k(query, limit);
+        let cancelled = || ToolResult::Error {
+            error: "Tool search cancelled".into(),
+            retryable: false,
+        };
+        if cancel.is_cancelled() {
+            return cancelled();
+        }
+        let hits = self.top_k(query, limit);
         let results: Vec<Value> = hits
             .iter()
             .map(|(i, score)| {
-                let d = &self.index.docs[*i];
+                let d = &self.docs[*i];
                 json!({
                     "name": d.name,
                     "description": d.description,
@@ -287,22 +290,17 @@ impl LoopTool for ToolSearchTool {
             })
             .collect();
 
-        // Promote every hit out of the deferred tier. This is the step that
-        // makes the whole mechanism real: the tools array handed to the provider
-        // is rebuilt from `metadata_schema()`, which filters on this exact set,
-        // so until a name leaves it the model has no `tool_use` channel to call
-        // the tool through — and this tool's own description promised it was
-        // "ready to call". Model-initiated (the model chose to search), so R10's
-        // progressive-disclosure exception holds.
-        let found: Vec<String> = hits
+        let output = json!({ "query": query, "count": results.len(), "results": results });
+        let found: Vec<_> = hits
             .iter()
-            .map(|(i, _)| self.index.docs[*i].name.clone())
+            .map(|(i, _)| self.docs[*i].name.clone())
             .collect();
-        self.deferred.undefer(&found);
-
-        ToolResult::Success {
-            output: json!({ "query": query, "count": results.len(), "results": results }),
+        // Commit this search's hits before dispatch applies any output hooks.
+        if cancel.is_cancelled() {
+            return cancelled();
         }
+        self.deferred.undefer(&found);
+        ToolResult::Success { output }
     }
 }
 
@@ -391,6 +389,33 @@ mod tests {
     /// tool array. Without this the tool's own "ready to call" description was a
     /// lie — the model had no `tool_use` channel to reach it through.
     #[tokio::test]
+    async fn cancelled_search_does_not_disclose_or_undo_hits() {
+        let name = "slack_post_message";
+        let deferred = crate::tools::scoped::DeferredTools::new([name.to_owned()].into());
+        let tool = ToolSearchTool::new(corpus(), deferred.clone());
+        let cancelled = CancellationToken::new();
+        cancelled.cancel();
+        let query = json!({"query":"slack"});
+        let result = tool.execute(query.clone(), cancelled.clone()).await;
+        assert!(deferred.is_deferred(name));
+        assert!(tool.index.get().is_none());
+        assert!(matches!(
+            result,
+            ToolResult::Error {
+                retryable: false,
+                ..
+            }
+        ));
+        let (ok, stopped) = tokio::join!(
+            tool.execute(query.clone(), CancellationToken::new()),
+            tool.execute(query, cancelled),
+        );
+        assert!(matches!(ok, ToolResult::Success { .. }));
+        assert!(matches!(stopped, ToolResult::Error { .. }));
+        assert!(!deferred.is_deferred(name));
+    }
+
+    #[tokio::test]
     async fn search_promotes_its_hits_out_of_the_deferred_tier() {
         let deferred = crate::tools::scoped::DeferredTools::new(
             ["slack_post_message".to_string(), "file_read".to_string()].into(),
@@ -436,6 +461,44 @@ mod tests {
         }
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn concurrent_searches_rank_ties_by_name_and_promote_only_returned_hits() {
+        let docs = ["beta", "alpha"].map(|name| ToolDoc {
+            name: name.into(),
+            description: "same".into(),
+            schema: json!({"title":name}),
+        });
+        let deferred =
+            crate::tools::scoped::DeferredTools::new(docs.iter().map(|d| d.name.clone()).collect());
+        let tool = Arc::new(ToolSearchTool::new(docs.into(), deferred.clone()));
+        let start = Arc::new(tokio::sync::Barrier::new(2));
+        assert!(tool.index.get().is_none());
+        let jobs = [1, 0].map(|limit| {
+            let tool = tool.clone();
+            let start = start.clone();
+            tokio::spawn(async move {
+                start.wait().await;
+                tool.execute(
+                    json!({"query":"same same", "limit":limit}),
+                    CancellationToken::new(),
+                )
+                .await
+            })
+        });
+        for job in jobs {
+            let ToolResult::Success { output } = job.await.unwrap() else {
+                panic!("expected a hit")
+            };
+            assert_eq!(output["count"], 1);
+            assert_eq!(output["results"][0]["name"], "alpha");
+            assert_eq!(output["results"][0]["parameters"], json!({"title":"alpha"}));
+            assert_eq!(output["results"][0]["score"], json!(0.365));
+        }
+        assert!(tool.index.get().is_some());
+        assert_eq!(deferred.generation(), 1);
+        assert!(deferred.is_deferred("beta"));
+    }
+
     #[tokio::test]
     async fn limit_is_respected() {
         let t = ToolSearchTool::new(corpus(), crate::tools::scoped::DeferredTools::empty());
@@ -459,6 +522,7 @@ mod tests {
             .execute(json!({"query":"   "}), CancellationToken::new())
             .await;
         assert!(matches!(out, ToolResult::Error { .. }));
+        assert!(t.index.get().is_none());
     }
 
     #[tokio::test]

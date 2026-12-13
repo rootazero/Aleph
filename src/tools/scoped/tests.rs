@@ -6,15 +6,11 @@ mod memory_runtime;
 #[path = "memory_runtime_boundary_tests.rs"]
 mod memory_runtime_boundary;
 
-// HookExecutor + make_command_hook are only exercised by the cfg(unix) hook tests below.
-#[cfg(unix)]
 use crate::extension::hooks::HookExecutor;
-#[cfg(unix)]
 use crate::extension::{HookAction, HookConfig, HookEvent, HookKind, HookPriority};
 use crate::sync_primitives::Arc as StdArc;
 use crate::tools::runtime::{LoopTool, LoopToolRegistry, ToolResult as LoopToolResult};
 use serde_json::{json, Value};
-#[cfg(unix)]
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex as StdMutex;
@@ -491,7 +487,6 @@ fn echo_registry() -> Arc<LoopToolRegistry> {
     Arc::new(r)
 }
 
-#[cfg(unix)]
 fn make_command_hook(event: HookEvent, kind: HookKind, command: &str) -> HookConfig {
     HookConfig {
         event,
@@ -995,6 +990,45 @@ async fn before_tool_hook_context_wraps_tool_output_for_llm() {
         "missing context line: {s}"
     );
     assert!(s.contains("lint passed"), "missing context line: {s}");
+}
+
+#[tokio::test]
+async fn tool_search_promotes_before_output_rewrite_without_granting_access() {
+    use crate::tools::tool_search::{ToolDoc, ToolSearchTool};
+
+    let deferred = DeferredTools::new(["echo".to_owned()].into());
+    let mut registry = LoopToolRegistry::new();
+    registry.register(Box::new(EchoTool));
+    registry.register(Box::new(ToolSearchTool::new(
+        vec![ToolDoc {
+            name: "echo".into(),
+            description: "repeat".into(),
+            schema: EchoTool.schema(),
+        }],
+        deferred.clone(),
+    )));
+    let registry = Arc::new(registry);
+    let dir = tempfile::tempdir().unwrap();
+    let mut hook = make_command_hook(
+        HookEvent::AfterToolCall,
+        HookKind::Interceptor,
+        "echo update_output: redacted",
+    );
+    hook.plugin_root = dir.path().to_owned();
+    let service = ScopedToolService::new(registry.clone(), BTreeSet::new())
+        .with_deferred(deferred.clone())
+        .with_hook_executor(Arc::new(HookExecutor::new(vec![hook])), "search");
+    assert!(!service.list().await.iter().any(|t| t.name == "echo"));
+    let result = service
+        .execute("tool_search", json!({"query":"echo"}))
+        .await
+        .unwrap();
+    assert_eq!(result.value, "redacted");
+    assert!(service.list().await.iter().any(|t| t.name == "echo"));
+    let restricted =
+        ScopedToolService::new(registry, ["tool_search".to_owned()].into()).with_deferred(deferred);
+    assert!(restricted.execute("echo", json!({})).await.is_err());
+    assert!(service.execute("echo", json!({})).await.is_ok());
 }
 
 #[tokio::test]
