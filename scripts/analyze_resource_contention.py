@@ -80,9 +80,9 @@ def add_intervals(metrics, spans, writer, reads, elapsed):
         spans[k][1] - spans[k][0] for k in ('prepare', 'notify')))
 
 
-def diagnostics(path, mounted):
+def diagnostics(path, mounted, *, legacy=False):
     text = path.read_text()
-    matrix = parse_matrix(path, text, mounted, diagnostic=True)
+    matrix = parse_matrix(path, text, mounted, diagnostic=True, legacy=legacy)
     cases = set(CASES) - ({'channels'} if mounted else set())
     keys = {(c, i) for c in cases | {'writer'} for i in SAMPLES}
     locks, stages = defaultdict(dict), defaultdict(dict)
@@ -161,6 +161,9 @@ def diagnostics(path, mounted):
         if modern and case != 'writer':
             validate_spans(spans[case, i], start, end, ['describe', 'encode'])
             a, b, _ = spans[case, i]['describe']
+            if (b - a > matrix[f'{case}/describe'][index_in_case]
+                    or stages[case, i]['encode'][0] > matrix[f'{case}/serialize'][index_in_case]):
+                raise ValueError(f'{path}: span exceeds measurement {case} {i}')
             if not a <= intervals[0][0] <= after <= b:
                 raise ValueError('registry access outside describe')
         if not modern and case == 'writer':
@@ -209,6 +212,13 @@ def diagnostics(path, mounted):
                 if not modern and case == 'writer' and suffix == '_hits':
                     continue
                 metrics[f'{case}/stage_{stage}{suffix}'].append(value)
+    if modern and 'reader/window' in matrix:
+        for case, peer, phase in [('reader', 'reader2', 'describe'), ('during_write', 'writer', 'call')]:
+            for index, i in enumerate(SAMPLES):
+                a, b, _ = spans[case, i]['describe']
+                c, d, _ = spans[peer, i][phase]
+                if max(b, d) - min(a, c) > matrix[f'{case}/window'][index]:
+                    raise ValueError(f'{path}: spans exceed race window {case} {i}')
     if any(len(group) != len(SAMPLES) for group in metrics.values()):
         raise ValueError(f'{path}: missing stage')
     metrics['legacy_missing_spans_count'] = [int(not modern)]
