@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Panel Chat 与 TUI 在输入区上方跟踪同一份已提交清单，默认最多四项，保留当前项。 / Show the same committed checklist above both composers, keeping the active row among up to four collapsed items.
+**Goal:** 同一份已提交清单，默认一行显示完成数、活动项编号和标题及 N more。 / Both composers show one collapsed summary with progress, active number and title, and N more.
 
 **Architecture:** Rust Core 按项目串行提交 Markdown 和绑定，按会话发布完整快照。Gateway 负责访问检查，共享 Rust 模型处理恢复和选行，两端只适配渲染与输入。 / Core serializes project changes and publishes full session snapshots. Gateway checks visibility. One Rust model reconciles versions and selects rows for both views.
 
@@ -90,12 +90,12 @@
 
 **Interfaces:** `PlanView::reset(&mut self, session: String, generation: u64)`, `PlanView::apply(&mut self, generation: u64, input: PlanInput) -> PlanEffect`, `PlanRows::new(plan: &PlanSnapshot) -> PlanRows`, `PlanRows::visible(&self, expanded: bool) -> &[usize]` returning source indices. `PlanView::rows(&self) -> &PlanRows`. Inputs cover subscription acknowledgement, history, change, legacy receipt, terminal, loss and failure. Effects `Ignore`, `Render`, `Resync`, `Retry`. `PlanView::snapshot(&self) -> Option<&PlanSnapshot>`.
 
-- [ ] **1.** `late_history_after_aba` 验证 `assert_eq!(view.apply(old, reply), PlanEffect::Ignore)`，`last_active` 验证 `assert_eq!(rows.visible(false), &[5,0,1,2])`，其中第六项进行中，其余等待。 / `append_while_running` starts at `[1,2,3,4,5,6]` in display numbers. Complete `#1`, start `#2`, append `#7` and assert `assert_eq!(display_numbers, [2,3,4,5,6,7,1])`. With all done show `#1` through `#4`. Test no rows, 1–5 rows, legacy unnumbered rows and replacement in a different source order.
+- [ ] **1.** 覆盖历史乱序、追加与编号 / Reject late history after switching away and back. With the sixth item active assert `rows.visible(false) == &[5]`. Complete #1 and start #2. Append #7 and require expanded numbers `[1,2,3,4,5,6,7]`. No active item means an empty collapsed selection.
 - [ ] **2.** `cargo test --locked -p shared-ui-logic --lib session_plan` 确认失败。 / Require a failing test with the module declared.
 - [ ] **3.** 合并订阅和历史 / Keep the latest pre-history full update for the active session and connection. Switch only after acknowledgement plus stamped history. Compare numeric revisions only within one instance. Rebaseline on restart. 删除会话时使旧请求失效，传输失败时保留原清单并给出可重试提示。 / Coalesce resync requests, ignore stale reply generations and clear caches on deletion. Keep prior content and expose retry on transport errors. Legacy receipts use per-run completion order until versioned mode takes over.
-- [ ] **4.** 按状态与编号选行 / Validate all numbers as unique and positive when present in a stamped change. Reject partial numbering in that format. Recompute source indices only when a snapshot changes. Order by `(in_progress = 0, pending = 1, completed = 2)` then ascending task number. For unnumbered legacy snapshots use one-based source order. Keep all indices for expansion, return the first `min(4, len)` when collapsed. Count across all rows. Reuse `PlanSnapshot` helpers. Keep expansion local.
+- [ ] **4.** 按编号选行 / Validate unique positive numbers, reject partial numbering in stamped updates and cache numeric order, counts and the first active index per snapshot. Keep source order for legacy unnumbered plans.
 - [ ] **5.** `reconcile` 断言 `assert_eq!(resync_requests, 1)`，覆盖跳号、重复、迟到历史、旧终态、缺失版本、不同实例、失败重试及旧客户端。 / Include subscription failure and explicit clear. Rerun step 2 with and without `--features panel`. Require nonzero passing counts.
-- [ ] **6.** `git add shared/ui_logic && git commit -m 'feat(ui): share session plan reconciliation and four-row selection'`
+- [ ] **6.** `git add shared/ui_logic && git commit -m 'feat(ui): share session plan reconciliation and numbered summary'`
 
 ### Task 6: Panel Chat 接线 / Panel Chat integration
 
@@ -103,10 +103,10 @@
 
 **Interfaces:** `ChatState::accept_plan_event(&mut self, generation: u64, event: Value) -> Value` feeds T5. Expose `acceptPlanEvent` via the existing Panel bridge. Patch contains plan, ordered source indices, visible count, total, completed count and sync status.
 
-- [ ] **1.** 扩展 `Chat renders the restored, live and settled session plan` / With six named items and the last active, check `await app.waitFor("more 2")` using the localized English fixture, `await app.press("label:Show 2 more tasks")`, `await app.waitFor("Task 1")`, then shrink to one and send a message. Assert the first two rows are absent before expansion and all six are reachable after it. Test narrow layout, keyboard activation, retry and child activity independently.
+- [ ] **1.** 扩展 `Chat renders the restored, live and settled session plan` / Require `2/6`, `◐ #6 Task 6` and `5 more`. Expand, check every row in number order, apply a live update and a terminal correction. Test keyboard controls and localized accessibility labels.
 - [ ] **2.** `nsh test interfaces/panel/App.test.tsx --filter 'Chat renders the restored' -j 1` 确认旧标题视图失败。 / Confirm old behavior.
 - [ ] **3.** 先挂监听后读历史 / Normalize negotiated Web and native subscription readiness. Bind handlers to session and generation. Feed loss, reconnect, terminal and legacy paths into T5. Coalesce history correction without replacing transcript or draft. Dispose handlers on switch and remove duplicate sequence logic in `ChatState`.
-- [ ] **4.** 替换 `Activity.tsx` 旧计数折叠逻辑 / Render above composer with `├`/`└`, `✓` muted, `◐` highlighted, `○` pending, full counts and accessible status labels. Show `#N` beside each glyph. Pin the active row outside the scroll container and avoid duplicating it in the list. Show objective-only plans. Use the English control text `more 2` for two hidden items and Chinese `more 2 条`. Localize collapse as well. Bound scroll height. Preserve expansion on updates, reset on switch and release area on clear.
+- [ ] **4.** 更新 Activity.tsx / Show one line with counts, active number and title, and `N more`. Clicking the title or count expands a scrollable list with ✓, ◐ and ○. Retain standalone objectives, accessible labels, and the composer.
 - [ ] **5.** 重跑步骤 2，加跑 `cargo test --locked -p shared-ui-logic --features panel --lib transcript::chat_panel::`, `cargo test --locked -p aleph-panel-ui --lib`, `cargo test --locked -p aleph-nsh-shell --lib panel_host` 和 `just panel-tsx-test`。 / Require passing new cases and compare any existing failures against control.
 - [ ] **6.** `git add shared/ui_logic/src/transcript interfaces/panel desktop/nsh-shell/src/panel_host.rs && git commit -m 'feat(panel): show live session tasks above chat input'`
 
@@ -119,7 +119,7 @@
 - [ ] **1.** `tasks_panel_shrink` 验证 `assert!(composer.height > 0); assert_eq!(offset, 0)`，`tasks_panel_click` 验证 `assert!(expanded)`。 / 验证窄屏中文、组合字符、清单状态与显隐。 / Check hit boundaries, hidden panel, narrow CJK and combining characters, all statuses and counts with Ratatui TestBackend.
 - [ ] **2.** `cargo test --locked -p aleph-tui --lib tasks_panel` 记录原八条上限和缺少交互。 / Confirm failures.
 - [ ] **3.** 扩展 `tui_event_subscribe_params` / Route startup, reconnect, topic queue, history and loss to T5. Replace direct assignments from trace, normal receipt and terminal. Preserve legacy input order and `/todo` visibility. Reset view state on session change.
-- [ ] **4.** 复用任务区渲染 / Replace `MAX_TASK_ROWS` and local slicing with T5 indices, task numbers and T6 glyphs. Reserve composer first. Render the active row separately above the scrolling remainder. Clamp scroll on resize and shrink. Route click and wheel only within the panel when mouse capture is on. Support keyboard scrolling via `/todo next` and `/todo prev`. Preserve normal transcript selection.
+- [ ] **4.** 复用任务区渲染 / Replace MAX_TASK_ROWS with T5 indices and T6 glyphs. Reserve composer space, render one collapsed line and scroll expanded tasks in numeric order. Clamp on resize and shrink. Hit-test clicks and wheels. Keep /todo, /todo expand, collapse, next, prev and retry.
 - [ ] **5.** 重跑步骤 2 与 `cargo test --locked -p aleph-tui --lib`，验证事件订阅、输入、布局和旧回显。 / Require passing new cases and compare unrelated failures against baseline.
 - [ ] **6.** `git add interfaces/tui && git commit -m 'feat(tui): expand and scroll live tasks above the composer'`
 
@@ -129,7 +129,7 @@
 
 **Interfaces:** Consume T1 CLI, T4 fixture and both real clients. Report per-revision raw evidence paths, build flags, environment, error denominators and measured deltas.
 
-- [ ] **1.** 实现 `views` / Script real Chromium at 390 and 1280 px, native Panel and TUI PTY at 40×12 and 120×36. Assert `visible == min(n,4)` where space allows, `hidden == n-visible`, all expanded rows reachable, click/keyboard, readable glyphs, retry, switch, clear and retained draft. Record frames. While `#2` is active and `#1` complete, add `#7` from the next user requirement. Verify both clients show `more 3 条` in Chinese, pin `#2` while scrolling, end with `#7, #1`, then preserve numbering and ordering across reconnect. Run against control to prove assertions catch old behavior.
+- [ ] **1.** 同时验证双通道 / Start native Local with Desktop IPC plus the independent Gateway network capability. Exercise native Panel, Web at 390 and 1280 px, and TUI PTY at 40×12 and 120×36. Check `1/6 ◐ #2 Check 2 5 more`, expand with pointer and keyboard, append #7 while #2 runs and verify stable numbers and `6 more` after collapse. Test retry, switch, clear and drafts.
 - [ ] **2.** 在合并后的候选版本重建并执行 T1、T4、`python3 qa/session_plan/run.py --case views --root . --out target/investigation/session-plan/views`。 / Rebuild and rerun control, live and views. Exercise `bash qa/plan_handoff/run.sh` separately with `handoff`, `deny`, `floor`. Verify approval, prompt, compaction, stop check and channel progress fixtures still pass.
 - [ ] **3.** `python3 qa/session_plan/measure.py --base ../task-plan-control --candidate . --out target/investigation/session-plan/paired`。 / Same release flags, warm up each side, alternate AB/BA for ten pairs, 30 observations per supported case per side per pair. Report p50/p95, bytes, errors and paired wins. Separate new behaviors and non-equivalent work. Investigate regressions, rerun after fixes. Report actual ratios against 100× and 50% goals.
 - [ ] **4.** 清理并设置门禁 / Check `git diff --numstat f43154b5c9` by responsibility, separating production, inline tests, fixtures and docs. Remove superseded readers and branches. Extend CI paths and jobs for T2, T3, T4 and T5 Cargo checks, `cargo test --locked -p shared-ui-logic --features panel --lib transcript::chat_panel::` and `cargo test --locked -p aleph-tui --lib tasks_panel`. Fail on a zero matched test count as well as nonzero exit. Run changed checks locally and `git diff --check f43154b5c9`.

@@ -5,7 +5,7 @@ type PlanItem = { number?: number; text: string; status: "pending" | "in_progres
 export type Plan = {
   plan: { objective?: string; items: PlanItem[] } | null;
   planIndices: number[];
-  planVisible: number;
+  planActive: number | null;
   planCompleted: number;
   planTotal: number;
   planRetry: boolean;
@@ -54,40 +54,49 @@ function Checklist(props: {
   };
   const total = () => props.value.planTotal;
   const counts = () => `${props.value.planCompleted}/${total()}`;
-  const hidden = () => total() - props.value.planVisible;
-  const more = () => props.chinese ? `more ${hidden()} 条` : `more ${hidden()}`;
+  const active = () => props.value.planActive;
+  const hidden = () => total() - (active() == null ? 0 : 1);
   const expandLabel = () => props.chinese ? `再显示 ${hidden()} 条任务` : `Show ${hidden()} more ${hidden() === 1 ? "task" : "tasks"}`;
   const indices = () => props.value.planIndices;
   const item = (source: number) => props.value.plan!.items[source];
-  const pinned = () => total() > 0 && item(indices()[0]).status === "in_progress";
-  const rest = () => indices().slice(pinned() ? 1 : 0, props.expanded ? total() : props.value.planVisible);
-  const row = (source: () => number) => <TaskRow item={item(source())} number={item(source()).number ?? source() + 1}
-    last={source() === indices()[(props.expanded ? total() : props.value.planVisible) - 1]} chinese={props.chinese} />;
+  const number = (source: number) => item(source).number ?? source + 1;
+  const current = () => {
+    const source = active();
+    return source == null || props.expanded ? null : `#${number(source)} ${item(source).text}`;
+  };
   return <View class="min-w-0 gap-1 px-2 pb-1">
     <View class="flex-row items-center gap-1">
       <If when={total() > 0}>
-        <Text class="text-sm font-semibold text-foreground flex-1" style={{ numberOfLines: 1 }}>
-          {props.chinese ? `计划 · 已完成 ${counts()}` : `Plan · ${counts()} completed`}
-        </Text>
+        <Text class="text-sm font-semibold text-foreground">{counts()}</Text>
+        <View class="flex-1 min-w-0">
+          <If when={current()}>{(title) =>
+            <View role="button" focusable onPress={toggle} accessible
+              accessibilityLabel={`${props.chinese ? "进行中" : "In progress"} ${title()}`}>
+              <Text class="text-sm font-semibold text-primary" style={{ numberOfLines: 1 }}>{`◐ ${title()}`}</Text>
+            </View>}
+          </If>
+        </View>
       </If>
       <If when={props.value.planRetry}>
         <PanelAction tone="quiet" label={props.chinese ? "重试" : "Retry"} onPress={props.retry}
           accessibilityLabel={props.chinese ? "重试同步计划" : "Retry plan sync"} />
       </If>
-      <If when={hidden() > 0 && !!props.toggle}>
+      <If when={(hidden() > 0 || props.expanded && total() > 0) && !!props.toggle}>
         <PanelAction ref={(node) => { disclosure = node; }} tone="quiet" expanded={props.expanded} onPress={toggle}
-          label={props.expanded ? (props.chinese ? "收起" : "Collapse") : more()}
+          label={props.expanded ? (props.chinese ? "收起" : "Collapse") : `${hidden()} more`}
           accessibilityLabel={props.expanded ? (props.chinese ? "收起任务" : "Collapse tasks") : expandLabel()} />
       </If>
     </View>
-    <If when={props.value.plan?.objective}>{(objective) =>
+    <If when={(props.expanded || !total()) && props.value.plan?.objective}>{(objective) =>
       <Text class="text-sm text-foreground" style={{ numberOfLines: 2 }}>{objective()}</Text>}
     </If>
-    <If when={pinned()}>{() => row(() => indices()[0])}</If>
-    <If when={rest().length > 0}>
+    <If when={props.expanded && total() > 0}>
       <Scroll class="max-h-28 min-w-0" scrollbar testID="plan-rows">
         <View class="gap-1">
-          <Each of={rest()} key={(source) => source}>{(source) => row(source)}</Each>
+          <Each of={indices()} key={(source) => source}>{(source) =>
+            <TaskRow item={item(source())} number={number(source())}
+              last={source() === indices()[total() - 1]} chinese={props.chinese} />}
+          </Each>
         </View>
       </Scroll>
     </If>

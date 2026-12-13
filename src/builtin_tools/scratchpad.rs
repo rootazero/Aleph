@@ -1411,7 +1411,11 @@ mod tests {
         assert!(version::stamp(session).revision > restored.revision);
         version::record(None, session, None).unwrap();
         let old = version::stamp(session);
-        scratchpad_registry::purge_session_scratchpad(session).await;
+        drop(
+            scratchpad_registry::purge_session_scratchpad(session)
+                .await
+                .unwrap(),
+        );
         let fresh = version::stamp(session);
         assert!(fresh.revision > old.revision);
         version::record(None, session, None).unwrap();
