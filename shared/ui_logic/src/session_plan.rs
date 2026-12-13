@@ -31,7 +31,7 @@ impl PlanRows {
         }
     }
 
-    /// Source indices, with the active item first in both modes.
+    /// Source indices in number order when expanded, or just the lowest-numbered active item.
     pub fn visible(&self, expanded: bool) -> &[usize] {
         if expanded {
             &self.indices
