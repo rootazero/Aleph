@@ -1320,7 +1320,6 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             let tool_service = tool_service.with_shell_ingress(
                 super::super::shell_authority::ShellIngress::capture(
                     turn_permissions.shell_policy.clone(),
-                    &self.registry,
                     &agent,
                     &request.session_key,
                     self.channel_registry.get(),
