@@ -1011,6 +1011,21 @@ impl PanelModel {
         }
     }
 
+    /// Apply a validated browser-local change to the current preferences.
+    pub fn edit_config(stored: String, input: String) -> Option<String> {
+        use prefs::config::{apply_desktop, parse_config, ConfigCommand, Surface};
+        let ConfigCommand::Edit {
+            target: Surface::Desktop,
+            edit,
+        } = parse_config(&input)?.ok()?
+        else {
+            return None;
+        };
+        let mut current = prefs::restore(Some(&stored)).prefs;
+        apply_desktop(&mut current, &edit).ok()?;
+        Some(current.to_json())
+    }
+
     /// Personal preferences read from storage:
     /// `{ appearance, keybindings, diffViewMode, workspaceWidth, rightWorkspaceSlot, typingSpeed, stored, repair, theme, fontFactor, density }`.
     /// `stored` is what the shell writes back; `theme` is the `setTheme`
@@ -1672,6 +1687,21 @@ mod tests {
 
     fn default_stored() -> String {
         PanelPrefs::default().to_json()
+    }
+
+    #[test]
+    fn prefs_config_desktop_edits_do_not_touch_other_preferences() {
+        let initial = PanelPrefs::default().to_json();
+        let edited =
+            PanelModel::edit_config(initial.clone(), "/config font desktop size 17".into())
+                .unwrap();
+        let edited =
+            PanelModel::edit_config(edited, "/config theme panel dark andromeda".into()).unwrap();
+        let restored = prefs::restore(Some(&edited)).prefs;
+        assert_eq!(restored.appearance.font_size, Some(17));
+        assert_eq!(restored.appearance.scheme, prefs::appearance::Scheme::Dark);
+        assert_eq!(restored.keybindings, PanelPrefs::default().keybindings);
+        assert!(PanelModel::edit_config(initial, "/config theme tui jade".into()).is_none());
     }
 
     #[test]
