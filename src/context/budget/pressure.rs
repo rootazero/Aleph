@@ -253,6 +253,19 @@ pub fn estimate_tokens_aware(content: &str, prose_ratio: f64) -> usize {
     ((chars as f64) / ratio).ceil() as usize
 }
 
+/// Charge each exposed field separately, including JSON escaping and per-field rounding.
+#[must_use]
+pub fn tool_schema_tokens(tools: &[crate::tool_metadata::ToolDefinition], ratio: f64) -> usize {
+    tools
+        .iter()
+        .map(|t| {
+            estimate_tokens_aware(&t.name, ratio)
+                + estimate_tokens_aware(&t.description, ratio)
+                + estimate_tokens_aware(&t.parameters.to_string(), ratio)
+        })
+        .sum()
+}
+
 /// Estimated provider-side token cost of a single inline image block.
 ///
 /// Matches Anthropic's tile-based image pricing and the Hermes constant. This

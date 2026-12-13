@@ -119,9 +119,7 @@ pub const fn builtin_memory_modes() -> &'static [crate::config::types::policies:
 /// Resolve the mode for one turn: requested > stored > global.
 ///
 /// `global` is `[memory] enabled`, read live so a config change reaches the
-/// next turn. Split out as a pure function — mirroring
-/// `turn_mode::resolve_session_mode` — so the precedence is pinned by tests
-/// that need no engine.
+/// next turn. Precedence is tested independently of the engine.
 #[must_use]
 pub fn resolve_memory_mode(
     global_enabled: bool,

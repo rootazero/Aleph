@@ -689,7 +689,7 @@ fn fold_is_admissible(enabled: bool, request: &RunRequest, sibling: &BusySibling
     // preference: a user who flips the composer's tier pill from `auto` to
     // `plan` and sends while a run is in flight had their text executed at
     // `auto` — mutating tools running that `plan` refuses, with no approval card
-    // anywhere and `persist_session_exec_tier` never reached.
+    // anywhere and the new tier never persisted.
     //
     // Compared, not presence-checked: `session_dials_for_send` puts `exec_tier`
     // on EVERY Panel send (`composer_dials.rs`), so listing the key in
