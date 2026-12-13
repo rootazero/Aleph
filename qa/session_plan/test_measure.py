@@ -81,9 +81,13 @@ class Measurements(unittest.TestCase):
                 for i, ns in enumerate([5, 6, 2, 3])]
         result = compare({'base': rows, 'candidate': [dict(r, elapsed_ns=4) for r in rows]}, 2)
         self.assertEqual(result['1']['write_receipt']['candidate_p95_wins'], 1)
+        self.assertEqual(result['1']['write_receipt']['candidate_p95_by_order'], {
+            'base_first': {'wins': 1, 'valid_pairs': 1},
+            'candidate_first': {'wins': 0, 'valid_pairs': 1}})
         failed = [dict(r, error='failed') if r['trial'] == 2 else r for r in rows]
         summary = compare({'base': rows, 'candidate': failed[::-1]}, 2)['1']['write_receipt']
         self.assertEqual(summary['valid_pairs'], 1)
+        self.assertEqual(summary['candidate_p95_by_order']['candidate_first']['valid_pairs'], 0)
         self.assertEqual(summary['candidate_p95_wins'], 0)
         self.assertEqual(summary['candidate']['errors'], 1)
         self.assertEqual(compare({'base': rows, 'candidate': rows[::-1]}, 2)['1']['write_receipt']

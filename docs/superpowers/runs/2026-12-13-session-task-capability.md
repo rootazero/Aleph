@@ -87,6 +87,10 @@ Selection batches 4,096 operations and rebuilds batch 64, rounded up to nanoseco
 
 There were 19,200 observations and zero errors across three baseline and five candidate phases. Four-item write p95 fell 8.2% with six paired wins. The 1,000-item p95 rose 16.5% with four wins. On 1,000 completed items, a cached selection took 1 ns at p95 versus 328 ns for the old window. Rebuilding and selecting took 1,989 ns. This does not demonstrate a 100× overall speedup.
 
+写入 p95 随执行顺序明显变化。候选版先跑时，四项清单胜出 5/5，千项胜出 3/5。基线先跑时两者均只胜出 1/5。八种规模合计，候选先跑胜出 36/40，基线先跑胜出 4/40。同一轮的八个输入共享主机，不能当作八次独立实验。四项数据不足以证明稳定提速。
+
+Write p95 varied with test order. When the candidate ran first it won 5/5 four-item and 3/5 thousand-item comparisons. When the baseline ran first the candidate won 1/5 of each. Summed across workloads, the respective counts were 36/40 and 4/40. Cases within a round shared the host. The four-item improvement is inconclusive. Reanalysis in `measure-five/order.json` preserves every original statistic.
+
 独立千项复测采用六对，每侧每对十次，写入与重连合计 240 个观测，错误 0。与并发测量有重叠的一轮写入 p95 为 710.326 → 685.134 ms，2/6 胜。并发结束后另起服务复测，写入 p50 为 44.259 → 48.157 ms，p95 为 53.783 → 62.130 ms，1/6 胜。重连 p50 为 2.949 → 3.330 ms，p95 为 5.629 → 4.155 ms，2/6 胜。写入退化值得跟进。日志无法分离编号、序列化、持久化与事件分发各自的影响。
 
 The separate 1,000-item run used six pairs of ten per side, 240 write and restore observations and zero errors. During overlapping workloads write p95 was 710.326 → 685.134 ms with two wins. Fresh servers after the concurrent run yielded 44.259 → 48.157 ms median, 53.783 → 62.130 ms p95 and one win. Restore median was 2.949 → 3.330 ms, p95 5.629 → 4.155 ms with two wins. The write regression remains. These measurements cannot attribute it to individual stages.

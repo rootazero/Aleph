@@ -35,9 +35,13 @@ def summarize(rows):
                 min_ns=min(ns, default=None), max_ns=max(ns, default=None))
 
 
+def order(pair):
+    return SIDES if pair % 2 == 0 else SIDES[::-1]
+
+
 def schedule(pairs):
     for pair in range(pairs):
-        for side in SIDES if pair % 2 == 0 else reversed(SIDES):
+        for side in order(pair):
             yield pair, side
 
 
@@ -60,10 +64,15 @@ def compare(samples, trials):
         summary = {side: summarize(rows) for side, rows in sides.items()}
         if len(sides) == 2:
             pairs = []
-            for start in range(0, count, trials):
+            by_order = {side + '_first': dict(wins=0, valid_pairs=0) for side in SIDES}
+            for index, start in enumerate(range(0, count, trials)):
                 pair = {side: summarize(rows[start:start + trials]) for side, rows in sides.items()}
                 if all(stats['errors'] == 0 for stats in pair.values()):
                     pairs.append(pair)
+                    group = by_order[order(index)[0] + '_first']
+                    group['valid_pairs'] += 1
+                    group['wins'] += int(pair['candidate']['p95_ns'] < pair['base']['p95_ns'])
+            summary['candidate_p95_by_order'] = by_order
             summary['valid_pairs'] = len(pairs)
             for metric in ('p50', 'p95'):
                 key = metric + '_ns'
