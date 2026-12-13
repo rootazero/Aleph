@@ -33,6 +33,53 @@ const settingsPage = (page, label) => page.getByLabel(`Settings page: ${label}`,
 const settingsFilter = (page) => page.getByPlaceholder('Search settings', { exact: true });
 const settingsOverview = (page) => page.getByRole('button', { name: 'Back to Settings', exact: true }).click();
 
+const choice = (page, id) => page.getByTestId(id);
+const selected = (page, scheme) => page.getByText(scheme === 'light' ? 'Light ✓' : 'Dark ✓', { exact: true }).first();
+
+async function waitSaved(page, scheme) {
+  await page.waitForFunction(([key, target]) => {
+    const name = Object.keys(localStorage).find(candidate => candidate.endsWith(key));
+    return name && JSON.parse(localStorage[name]).appearance.scheme === target;
+  }, [PREFS_KEY, scheme], { timeout: 5000 });
+}
+
+async function benchmark(page, fixture, report) {
+  report.records = [];
+  await page.evaluate(() => { location.hash = '#/settings/appearance'; });
+  await choice(page, 'Translucency solid').click();
+  await choice(page, 'Scheme dark').click();
+  await waitSaved(page, 'dark');
+  for (let i = 0; i < fixture.warmups + fixture.samples; i++) {
+    for (const operation of ['preference_read', 'theme_switch', 'paint', 'durable_save']) {
+      const row = { sample: i, warmup: i < fixture.warmups, operation };
+      let started = performance.now();
+      try {
+        if (operation === 'preference_read') {
+          row.scheme = (await storedPrefs(page)).appearance.scheme;
+        } else {
+          row.scheme = (await storedPrefs(page)).appearance.scheme === 'light' ? 'dark' : 'light';
+          const button = choice(page, `Scheme ${row.scheme}`);
+          started = performance.now();
+          await button.click({ timeout: 5000 });
+          if (operation === 'durable_save') {
+            await waitSaved(page, row.scheme);
+          } else {
+            await selected(page, row.scheme).waitFor({ timeout: 5000 });
+            if (operation === 'paint') {
+              await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+            }
+          }
+        }
+      } catch (error) {
+        row.error = error.message;
+      }
+      row.milliseconds = performance.now() - started;
+      report.records.push(row);
+      if (!row.error && operation !== 'preference_read') await waitSaved(page, row.scheme);
+    }
+  }
+}
+
 async function run(fixturePath) {
   const fixture = JSON.parse(await fs.readFile(fixturePath, 'utf8'));
   assert.equal(new URL(fixture.origin).hostname, '127.0.0.1');
@@ -43,7 +90,7 @@ async function run(fixturePath) {
     executablePath: process.env.ALEPH_BROWSER_LIVE_CHROME_PATH || undefined,
     args: [`--ignore-certificate-errors-spki-list=${spki}`],
   });
-  const report = { console: [], steps: [] };
+  const report = { console: [], steps: [], chromium: browser.version() };
   const shot = (name) => path.join(fixture.out, `web-${name}.png`);
   const step = (name, detail = {}) => {
     report.steps.push({ name, ...detail });
@@ -64,6 +111,7 @@ async function run(fixturePath) {
     await page.getByPlaceholder('Pairing ticket or device token').fill(fixture.ticket);
     await page.getByText('Pair with ticket').click();
     await page.getByText('Gateway: healthy').waitFor({ timeout: 30000 });
+    if (fixture.mode === 'baseline' || fixture.mode === 'bench') return await benchmark(page, fixture, report);
     assert.equal(await storedPrefs(page), null, 'a fresh browser has no stored preferences');
     assert.equal(await rootFontSize(page), '', 'default text size leaves the root font size alone');
     await page.screenshot({ path: shot('paired') });
@@ -74,15 +122,15 @@ async function run(fixturePath) {
     await page.getByLabel('Settings overview', { exact: true }).waitFor({ timeout: 15000 });
     await page.screenshot({ path: shot('settings-overview') });
     await settingsPage(page, 'Appearance').click();
-    for (const label of ['Mode dark', 'Material luxe', 'Accent ocean', 'Corners round', 'Text size large', 'Density cozy']) {
-      await page.getByLabel(label, { exact: true }).click();
+    for (const label of ['Scheme dark', 'Light theme sunrise', 'Dark theme orionNebula', 'Translucency solid', 'Corners round', 'Text size large', 'Density cozy']) {
+      await choice(page, label).click();
     }
     await page.getByText('Large ✓').waitFor({ timeout: 5000 });
     const edited = await storedPrefs(page);
-    const { mode, material, accent, roundness, fontScale, density } = edited.appearance;
+    const { scheme: activeScheme, light, dark, translucency, roundness, fontScale, density } = edited.appearance;
     assert.deepEqual(
-      { mode, material, accent, roundness, fontScale, density },
-      { mode: 'dark', material: 'luxe', accent: 'ocean', roundness: 'round', fontScale: 'large', density: 'cozy' },
+      { scheme: activeScheme, light, dark, translucency, roundness, fontScale, density },
+      { scheme: 'dark', light: 'sunrise', dark: 'orionNebula', translucency: 'solid', roundness: 'round', fontScale: 'large', density: 'cozy' },
     );
     // FontScale::Large is 1.25 × the 16px root.
     assert.equal(await rootFontSize(page), '20px');
@@ -170,9 +218,9 @@ async function run(fixturePath) {
     assert.equal(answer.value, 'stopped');
     await page.getByText('Gateway disconnected', { exact: true }).first().waitFor({ timeout: 60000 });
     await settingsPage(page, 'Appearance').click();
-    await page.getByLabel('Mode light', { exact: true }).click();
-    await page.waitForTimeout(300);
-    assert.equal((await storedPrefs(page)).appearance.mode, 'light');
+    await choice(page, 'Scheme light').click();
+    await waitSaved(page, 'light');
+    assert.equal((await storedPrefs(page)).appearance.scheme, 'light');
     await page.screenshot({ path: shot('offline-settings') });
     step('settings_work_offline');
   } finally {

@@ -32,7 +32,7 @@ fixture_provider = load_fixture('fixture_provider', HERE.parent / 'nsh_s3_chat' 
 
 ROUTES = {
     'General': ('English', '常规', '英语'),
-    'Appearance': ('Mode dark', '外观', '模式 dark'),
+    'Appearance': ('Scheme dark', '外观', 'Scheme dark'),
     'Behavior': ('Configure reply delivery', '行为', '设置回复方式'),
     'Shortcuts': ('Shortcut for Focus filter', '快捷键', '聚焦过滤框 的快捷键'),
 }
@@ -106,7 +106,7 @@ def desktop_replay(child, out, baseline, ticket, restart, mcp_settings=False, po
 
     def find(name, actionable=False, enabled=False, control_type=None):
         for node in uia_descendants(window, control_type):
-            if node.element_info.name != name:
+            if node.element_info.name != name and node.element_info.automation_id != name:
                 continue
             if actionable and node.element_info.control_type not in {'Button', 'ListItem', 'TabItem', 'RadioButton'}:
                 continue
@@ -410,16 +410,16 @@ def desktop_replay(child, out, baseline, ticket, restart, mcp_settings=False, po
         click('Reset shortcut for Focus filter')
         receipts.append('record, invoke and reset the native Panel command')
         click('Settings page: Appearance')
-        click('Mode dark')
-        click('Accent ocean')
+        click('Scheme dark')
+        click('Dark theme orionNebula')
         wait('Reset appearance')
         window.capture_as_image().save(out / 'desktop-en-dark-appearance.png')
-        click('Mode glass')
-        window.capture_as_image().save(out / 'desktop-en-glass-appearance.png')
-        click('Mode light')
+        click('Translucency clear')
+        window.capture_as_image().save(out / 'desktop-en-clear-appearance.png')
+        click('Scheme light')
         window.capture_as_image().save(out / 'desktop-en-light-appearance.png')
         click('Reset appearance')
-        receipts.append('apply native theme and accent and reset the six axes')
+        receipts.append('apply native themes and translucency and reset appearance')
         click('Settings page: Behavior')
         click('Configure reply delivery')
         click('Complete reply')
@@ -464,6 +464,119 @@ def desktop_replay(child, out, baseline, ticket, restart, mcp_settings=False, po
         check_filter_shortcut()
         receipts.append('restore the paired connection and dispatch the saved shortcut after a native restart')
     return {'window_px': [wide.width(), wide.height()], 'timings_ms': timings, 'effects': receipts}
+
+
+def appearance_replay(args, out, env, benchmark):
+    """Drive a local IPC window and measure independent end-to-end UI observations."""
+    from PIL import ImageStat
+    from pywinauto.uia_defines import NoPatternInterfaceError
+    from pywinauto import Desktop, timings
+    from pywinauto.controls.hwndwrapper import HwndWrapper
+
+    timings.Timings.fast()
+    desktop = Desktop(backend='uia')
+    wait = benchmark.wait
+    legacy = Path(env['APPDATA']) / 'com.aleph.panel/storage.json'
+    native = Path(env['ALEPH_HOME']) / 'appearance-v1.json'
+    records = []
+    report = dict(transport='Desktop IPC', records=records)
+    child = None
+
+    def read():
+        if native.is_file():
+            return json.loads(native.read_text(encoding='utf-8'))['desktop']
+        store = json.loads(legacy.read_text(encoding='utf-8'))
+        return json.loads(store['aleph.panel.prefs.v1'])['appearance']
+
+    def saved(scheme):
+        try:
+            prefs = read()
+            return prefs if prefs.get('scheme') == scheme else None
+        except (OSError, ValueError, KeyError):
+            return None
+
+    def find(name, action=False):
+        return next((item for item in uia_descendants(window) if name in (item.element_info.name, item.element_info.automation_id) and
+                     (not action or item.element_info.control_type in benchmark.ACTIONS and item.is_enabled())), None)
+
+    def activate(item):
+        if item.element_info.control_type == 'RadioButton':
+            item.iface_selection_item.Select()
+        else:
+            item.iface_invoke.Invoke()
+
+    def selected(item):
+        try:
+            return item.iface_toggle.CurrentToggleState == 1
+        except NoPatternInterfaceError:
+            return item.iface_selection_item.CurrentIsSelected
+
+    def press(name):
+        activate(wait(lambda: find(name, True), name))
+
+    def launch():
+        nonlocal child, window
+        if child is not None:
+            stop(child)
+        child = subprocess.Popen([args.shell], env=env, cwd=out / 'profile', stdout=log, stderr=subprocess.STDOUT)
+        window = wait(lambda: next((w for w in desktop.windows(process=child.pid) if w.window_text() == 'Aleph'), None),
+                      'Aleph IPC window', timeout=60)
+        window.set_focus()
+        HwndWrapper(window.handle).move_window(x=10, y=10, width=1180, height=800, repaint=True)
+        wait(lambda: find('Connected') or find('正常'), 'Desktop IPC connected', timeout=60)
+        if not find('Settings page: Appearance', True):
+            wait(lambda: find('Settings', True) or find('外观与设置', True), 'Settings').iface_invoke.Invoke()
+        press('Settings page: Appearance')
+        wait(lambda: find('Scheme dark'), 'Appearance controls')
+
+    def luminance():
+        return ImageStat.Stat(window.capture_as_image().convert('L')).mean[0]
+
+    def run_bench():
+        press('Translucency solid')
+        press('Scheme light')
+        wait(lambda: saved('light'), 'initial preference')
+        light = wait(lambda: (value := luminance()) > 128 and value, 'light frame')
+        press('Scheme dark')
+        wait(lambda: saved('dark'), 'dark preference')
+        dark = wait(lambda: (value := luminance()) < 128 and value, 'dark frame')
+        report['luminance'] = dict(light=light, dark=dark)
+        for i in range(5 + args.samples):
+            for op in ('preference_read', 'theme_switch', 'paint', 'durable_save'):
+                row = dict(sample=i, warmup=i < 5, operation=op)
+                start = time.perf_counter_ns()
+                try:
+                    if op == 'preference_read':
+                        row['scheme'] = read()['scheme']
+                    else:
+                        scheme = 'dark' if read()['scheme'] == 'light' else 'light'
+                        row['scheme'] = scheme
+                        button = wait(lambda: find('Scheme ' + scheme, True), scheme)
+                        start = time.perf_counter_ns()
+                        activate(button)
+                        if op == 'theme_switch':
+                            wait(lambda: selected(button), 'selected ' + scheme)
+                        elif op == 'paint':
+                            wait(lambda: (luminance() > (light + dark) / 2) == (scheme == 'light'), 'paint ' + scheme)
+                        else:
+                            wait(lambda: saved(scheme), 'persist ' + scheme)
+                except Exception as error:
+                    row['error'] = str(error)
+                row['milliseconds'] = (time.perf_counter_ns() - start) / 1e6
+                records.append(row)
+                if op != 'preference_read' and 'error' not in row:
+                    wait(lambda: saved(scheme), 'settle ' + scheme)
+        return report
+
+    window = None
+    with (out / 'desktop.log').open('w', encoding='utf-8') as log:
+        try:
+            launch()
+            return run_bench()
+        finally:
+            if child is not None:
+                stop(child)
+            (out / 'desktop-report.json').write_text(json.dumps(report, indent=2), encoding='utf-8')
 
 
 def main():
