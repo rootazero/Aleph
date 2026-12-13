@@ -8,7 +8,6 @@ from pathlib import Path
 
 from run import gateway, session, rpc, turn
 from nsh_s2_shell.desktop_ipc import desktop_rpc, desktop_stream, read_packet
-from websockets.sync.client import connect
 
 TOPIC = 'chat.plan.changed'
 PROJECT = 'qa-shared'
@@ -16,6 +15,7 @@ PROJECT = 'qa-shared'
 
 @contextmanager
 def member(url, owner, user, device):
+    from websockets.sync.client import connect
     ticket = rpc(owner, 'gateway.ticket.create', {'user_id': user}, 11)
     with connect(url, proxy=None) as ws:
         rpc(ws, 'connect', {'client_type': 'panel', 'bootstrap_ticket': ticket['ticket'],

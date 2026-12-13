@@ -9,8 +9,8 @@ check_suite() {
     grep -Eq '^test result: ok. [1-9][0-9]* passed' "$log"
 }
 
-SESSION_PLAN_SERVER= SESSION_PLAN_RELEASE_TEST= python3 -S -B -m unittest discover -s qa/session_plan -p 'test_measure.py' -v 2>&1 | tee "$log"
-for name in test_balanced_orders test_grid_rejects_symmetric_loss test_constant_difference test_group_reversal \
+SESSION_PLAN_SERVER= SESSION_PLAN_RELEASE_TEST= python3 -S -B -m unittest discover -s qa/session_plan -p 'test_*.py' -v 2>&1 | tee "$log"
+for name in test_partial_frame_fails test_silent_subscription_cannot_pass test_balanced_orders test_grid_rejects_symmetric_loss test_constant_difference test_group_reversal \
     test_spill_rejects_same_wrong_history test_profile_isolation test_provenance test_candidate_identity \
     test_stale_row_is_not_visible test_frozen_margin test_zero_baseline_uses_absolute_delta \
     test_reject_duplicate_sessions test_control_tamper test_peak_per_child \
@@ -23,6 +23,7 @@ done
 core_tests=(
     failed_clear_preserves_session_binding unbound_write_denied_even_with_shared_handle
     numbers_survive_append_and_restart invalid_number_metadata_never_rewrites_the_file
+    plan_metadata_can_follow_items_but_must_be_unique_within_plan
     failed_registry_replace_preserves_the_durable_pair same_file_concurrent_edits
     failed_unbind_keeps_both_owners_until_retry delete_reports_failed_unbind_and_keeps_the_session_for_retry
     legacy_numbers_persist_on_the_first_real_edit_only legacy_checked_ellipsis_keeps_its_number_when_adding_a_note
