@@ -157,7 +157,8 @@ fn plan(mode: ExecutionMode, root: &Path) -> ExecutionPlan {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg_attr(target_os = "linux", ignore = "requires native bubblewrap")]
 #[tokio::test]
 async fn shell_channel_requires_live_core_at_process_creation() {
     let root = tempfile::tempdir().unwrap();
