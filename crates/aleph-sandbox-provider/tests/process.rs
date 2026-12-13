@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::process::Stdio;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[cfg(windows)]
 use aleph_sandbox_provider_ipc::capabilities::NetworkPolicy;
@@ -16,7 +16,50 @@ use tokio::time::timeout;
 const GENERATION: u64 = 7;
 const LIMIT: Duration = Duration::from_secs(10);
 
+async fn read_provider_event(
+    output: &mut (impl tokio::io::AsyncRead + Unpin),
+    phase: &str,
+    limit: Duration,
+    started: Instant,
+) -> SandboxEvent {
+    let waiting = Instant::now();
+    eprintln!(
+        "provider IPC waiting for {phase}: elapsed={:?}",
+        started.elapsed()
+    );
+    let event = timeout(limit, read_frame(output)).await;
+    let timing = || {
+        format!(
+            "elapsed={:?} wait={:?}",
+            started.elapsed(),
+            waiting.elapsed()
+        )
+    };
+    let event = match event {
+        Err(_) => panic!("provider IPC timed out waiting for {phase}: {}", timing()),
+        Ok(Err(_)) => panic!("provider IPC read failed waiting for {phase}: {}", timing()),
+        Ok(Ok(None)) => panic!("provider IPC closed waiting for {phase}: {}", timing()),
+        Ok(Ok(Some(event))) => event,
+    };
+    eprintln!("provider IPC frame while waiting for {phase}: {}", timing());
+    event
+}
+
+#[tokio::test]
+#[should_panic(expected = "provider IPC timed out waiting for Hello: elapsed=")]
+async fn provider_ipc_timeout_reports_the_wait_phase() {
+    let (mut reader, _writer) = tokio::io::duplex(64);
+    read_provider_event(
+        &mut reader,
+        "Hello",
+        Duration::from_millis(1),
+        Instant::now(),
+    )
+    .await;
+}
+
 struct Provider {
+    started: Instant,
     child: Child,
     input: ChildStdin,
     output: ChildStdout,
@@ -55,12 +98,14 @@ impl Provider {
             }
             (parent, inherited)
         };
+        let started = Instant::now();
         let mut child = command.spawn().unwrap();
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         drop(inherited);
         let output = child.stdout.take().unwrap();
         let input = child.stdin.take().unwrap();
         Self {
+            started,
             child,
             input,
             output,
@@ -71,7 +116,7 @@ impl Provider {
 
     async fn start_with_stderr(stderr: Stdio) -> Self {
         let mut provider = Self::spawn(stderr, None);
-        assert!(matches!(provider.event().await,
+        assert!(matches!(provider.event_at("Hello").await,
             SandboxEvent::Hello { provider, protocol, generation: GENERATION, modes, observations: None }
             if provider == aleph_sandbox_provider_ipc::PROVIDER_ID
                 && protocol == aleph_sandbox_provider_ipc::PROTOCOL_VERSION
@@ -83,7 +128,7 @@ impl Provider {
             })
             .await;
         assert!(matches!(
-            provider.event().await,
+            provider.event_at("Configured").await,
             SandboxEvent::Configured {
                 generation: GENERATION,
                 native: None,
@@ -107,6 +152,10 @@ impl Provider {
             .unwrap()
     }
 
+    async fn event_at(&mut self, phase: &str) -> SandboxEvent {
+        read_provider_event(&mut self.output, phase, LIMIT, self.started).await
+    }
+
     async fn event_json(&mut self) -> serde_json::Value {
         timeout(LIMIT, read_frame(&mut self.output))
             .await
@@ -121,7 +170,7 @@ impl Provider {
         })
         .await;
         assert!(matches!(
-            self.event().await,
+            self.event_at("Stop (Stopped)").await,
             SandboxEvent::Stopped {
                 generation: GENERATION
             }
@@ -1082,9 +1131,9 @@ async fn windows_live_child_with_output_credit_withheld(
         })
         .await;
     assert!(
-        matches!(provider.event().await, SandboxEvent::Ready { id: received, .. } if received == id)
+        matches!(provider.event_at("Ready").await, SandboxEvent::Ready { id: received, .. } if received == id)
     );
-    let SandboxEvent::LivePid { id: received, pid } = provider.event().await else {
+    let SandboxEvent::LivePid { id: received, pid } = provider.event_at("LivePid").await else {
         panic!("live PID missing")
     };
     assert_eq!(received, id);
@@ -1094,7 +1143,7 @@ async fn windows_live_child_with_output_credit_withheld(
     // SAFETY: OpenProcess returned a new handle, now owned by this guard.
     let process = unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(process) };
     loop {
-        match provider.event().await {
+        match provider.event_at("output (before Cancel)").await {
             SandboxEvent::LiveOutput {
                 id: received,
                 stream: OutputStream::Stdout,
@@ -1109,9 +1158,7 @@ async fn windows_live_child_with_output_credit_withheld(
                     .send(SandboxRequest::OutputCredit { id, stream })
                     .await;
             }
-            event => {
-                panic!("native child did not stay live long enough to test cancellation: {event:?}")
-            }
+            _ => panic!("native child did not stay live long enough to test cancellation"),
         }
     }
     let target = windows_child_in_wrapper(pid);
@@ -1187,7 +1234,7 @@ async fn windows_native_cancel_reaps_a_live_child_with_output_credit_withheld() 
             .await;
     }
     loop {
-        match provider.event().await {
+        match provider.event_at("terminal (after Cancel)").await {
             SandboxEvent::LiveOutput { stream, .. } => {
                 provider
                     .send(SandboxRequest::OutputCredit { id, stream })
@@ -1198,7 +1245,7 @@ async fn windows_native_cancel_reaps_a_live_child_with_output_credit_withheld() 
                 completion,
             } => {
                 assert_eq!(received, id);
-                assert!(completion.stopped && completion.reaped, "{completion:?}");
+                assert!(completion.stopped && completion.reaped);
                 break;
             }
             _ => {}
