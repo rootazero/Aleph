@@ -1230,6 +1230,9 @@ async fn handle_delete_inner(
                 );
             }
             registry.record_channel_instance_declarations(&app_cfg);
+        } else {
+            // A concurrent delete may have committed after our existence check.
+            registry.capture_publication();
         }
     }
 

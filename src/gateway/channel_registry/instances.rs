@@ -114,35 +114,44 @@ pub(super) struct ChannelInstanceDeclarations {
 
 impl ChannelInstanceDeclarations {
     fn update(&mut self, config: &Config) -> bool {
-        let unchanged = self.rows.len() == config.channels.len()
-            && config.channels.iter().all(|(id, config)| {
-                self.rows.get(&ChannelId::new(id)).is_some_and(|row| {
-                    row.platform
-                        == ChannelInstancePlatform::from_type(ChannelInstanceConfig::declared_type(
-                            id, config,
-                        ))
-                        && row.disabled == ChannelInstanceConfig::is_explicitly_disabled(config)
-                })
-            });
-        if unchanged {
+        let retained = |id: &ChannelId, row: &ChannelDeclaration| {
+            let id = id.as_str();
+            config.channels.get(id).is_some_and(|config| {
+                row.platform
+                    == ChannelInstancePlatform::from_type(ChannelInstanceConfig::declared_type(
+                        id, config,
+                    ))
+                    && row.disabled == ChannelInstanceConfig::is_explicitly_disabled(config)
+            })
+        };
+        let retains_all = self.rows.iter().all(|(id, row)| retained(id, row));
+        if retains_all && self.rows.len() == config.channels.len() {
             self.publication.capture_write();
             return false;
         }
-        // A persisted withdrawal cannot be rolled back, even on exhaustion.
-        let Some(generation) = self.publication.withdraw() else {
-            for row in self.rows.values() {
-                row.expiry.expire();
-            }
-            self.rows.clear();
+        let generation = if retains_all {
+            self.publication.advance_unreserved()
+        } else {
+            self.publication.withdraw()
+        };
+        if !retains_all {
+            self.rows.retain(|id, row| {
+                // On exhaustion only revoke persisted removals or changes. Otherwise
+                // the installation loop below handles any changed declarations.
+                let keep = if generation.is_none() {
+                    retained(id, row)
+                } else {
+                    config.channels.contains_key(id.as_str())
+                };
+                if !keep {
+                    row.expiry.expire();
+                }
+                keep
+            });
+        }
+        let Some(generation) = generation else {
             return false;
         };
-        self.rows.retain(|id, declaration| {
-            let retained = config.channels.contains_key(id.as_str());
-            if !retained {
-                declaration.expiry.expire();
-            }
-            retained
-        });
         for (id, config) in &config.channels {
             let id = ChannelId::new(id);
             let platform = ChannelInstancePlatform::from_type(
