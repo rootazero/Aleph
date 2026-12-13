@@ -17,6 +17,7 @@ pub enum RecordKind {
     Workspace = 1,
     FixedStdin = 2,
     GitReader = 3,
+    Spawn = 4,
 }
 
 /// Core only transfers the reader. An inherited writer could delay EOF after approval.
@@ -65,6 +66,24 @@ pub fn git_pipe() -> io::Result<(File, File)> {
         return Err(io::Error::last_os_error());
     }
     Ok((reader, writer))
+}
+
+/// Called exactly once, inside the provider's cancellation fence. A delayed
+/// packet cannot authorize a later attempt, even after a scheduler suspension.
+pub fn request_spawn(
+    endpoint: &mut std::os::unix::net::UnixStream,
+    limit: std::time::Duration,
+) -> bool {
+    use std::io::{Read, Write};
+    let start = std::time::Instant::now();
+    let mut response = [0];
+    !limit.is_zero()
+        && endpoint.set_read_timeout(Some(limit)).is_ok()
+        && endpoint.set_write_timeout(Some(limit)).is_ok()
+        && endpoint.write_all(b"R").is_ok()
+        && endpoint.read_exact(&mut response).is_ok()
+        && response == *b"G"
+        && start.elapsed() < limit
 }
 
 pub struct DescriptorSocket(OwnedFd);

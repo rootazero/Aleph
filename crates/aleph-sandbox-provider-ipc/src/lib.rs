@@ -169,6 +169,12 @@ pub enum SandboxRequest {
         id: ExecutionId,
         plan: Box<ExecutionPlan>,
     },
+    /// The provider must receive a per-job spawn endpoint before executing this plan.
+    /// A provider without this extension rejects the request instead of launching it.
+    ExecuteOnReady {
+        id: ExecutionId,
+        plan: Box<ExecutionPlan>,
+    },
     /// Fixed Git invocation. Linux supplies `RecordKind::Workspace` before this frame.
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     ExecuteGitObjectType {
