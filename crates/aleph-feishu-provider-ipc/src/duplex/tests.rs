@@ -253,23 +253,12 @@ async fn shell_send_rechecks_between_partial_writes_and_closes_on_revocation() {
     let guarded = core.call_guarded_send(send_request("partial"), deadline(), admission.clone());
     let mut guarded = std::pin::pin!(guarded);
     assert!(std::future::poll_fn(|cx| Poll::Ready(guarded.as_mut().poll(cx).is_pending())).await);
-    loop {
-        if core
-            .0
-            .state
-            .lock()
-            .unwrap()
-            .pending
-            .values()
-            .any(|pending| pending.status.load(Ordering::Acquire) == WRITING)
-        {
-            break;
-        }
-        tokio::task::yield_now().await;
-    }
-    *admission.0.try_lock().unwrap() = false;
     use tokio::io::AsyncReadExt;
-    assert!(writer_peer.read_u8().await.is_ok());
+    timeout_at(deadline(), writer_peer.read_u8())
+        .await
+        .unwrap()
+        .unwrap();
+    *admission.0.try_lock().unwrap() = false;
     assert!(matches!(guarded.await, Err(CallError::PossiblyWritten)));
     assert!(writer_peer.read_u8().await.is_err());
 }
