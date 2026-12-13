@@ -961,11 +961,17 @@ impl ConfigPatcher {
         // Mirrors openclaw's `respondConfigPatchNoop`, which skips the file
         // write + restart when the merged config diffs to nothing.
         if diff.is_empty() && secrets.is_none() {
-            if precondition.is_some() {
+            if precondition.is_some() || top_section == "channels" {
                 let config = self.config.read().await;
-                self.check_conflict().await?;
-                check_precondition(&config, precondition)?;
-                self.submit_gateway_network(&request, &config);
+                if precondition.is_some() {
+                    self.check_conflict().await?;
+                    check_precondition(&config, precondition)?;
+                    self.submit_gateway_network(&request, &config);
+                }
+                // Persistence can succeed even when publication runs out of revisions.
+                if top_section == "channels" {
+                    self.record_channel_declarations(&config);
+                }
             }
             let health_check = if request.health_check {
                 Some(self.run_provider_health_check(&request.path).await)

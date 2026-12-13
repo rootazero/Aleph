@@ -455,6 +455,14 @@ mod write_tests {
         drop(lifecycle);
         let target = registry.publication_target().unwrap().unwrap();
         assert_ne!(target, initial);
+        let mut changes = registry.subscribe_channel_instances();
+        assert!(futures::poll!(&mut stop).is_pending());
+        // The adapter runs on its own task. Wait for reservation release before
+        // checking that the RPC still needs the publication acknowledgement.
+        tokio::time::timeout(std::time::Duration::from_secs(2), changes.changed())
+            .await
+            .unwrap()
+            .unwrap();
         assert!(futures::poll!(&mut stop).is_pending());
         assert_eq!(
             registry.desired_state.try_read().unwrap().get(&id),
@@ -702,6 +710,47 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[tokio::test]
+    async fn exhausted_declaration_cannot_be_acknowledged_by_noop_patch() {
+        use crate::config::{
+            backup::ConfigBackup,
+            patcher::{ConfigPatcher, PatchRequest},
+        };
+        let registry = Arc::new(ChannelRegistry::new());
+        registry
+            .channel_instance_declarations
+            .lock()
+            .unwrap()
+            .publication
+            .sequence = u64::MAX;
+        let publisher = registry.mount_instances().unwrap();
+        let initial = registry.publication_target().unwrap().unwrap();
+        assert!(publisher.commit(initial, || Ok(())).unwrap());
+        let mut config = crate::Config::default();
+        let declaration =
+            serde_json::json!({"type":"discord", "enabled":false, "allowed_channels":[42]});
+        config.channels.insert("extra".into(), declaration.clone());
+        registry.record_channel_instance_declarations(&config);
+        assert!(registry.channel_instance_snapshot().await.is_empty());
+        let dir = tempfile::tempdir().unwrap();
+        let patcher = ConfigPatcher::new(
+            Arc::new(tokio::sync::RwLock::new(config)),
+            dir.path().join("config.toml"),
+            ConfigBackup::new(dir.path().join("backups"), 3),
+        );
+        patcher.bind_capability_settings_channels(&registry);
+        let result = patcher
+            .apply(PatchRequest {
+                path: "channels.extra".into(),
+                patch: declaration,
+                dry_run: false,
+                health_check: false,
+            })
+            .await;
+        assert!(result.is_err_and(|error| error.to_string().contains("Channel publication failed")));
+        assert_eq!(registry.publication_target(), Ok(Some(initial)));
     }
 
     #[tokio::test]
