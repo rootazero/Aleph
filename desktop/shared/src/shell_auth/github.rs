@@ -176,13 +176,25 @@ impl NativeTarget {
             return None;
         }
         let required: Vec<_> = scopes.iter().map(TargetLabel::as_str).collect();
-        verify_account(private_status, host.as_str(), account.as_str(), &required).then(|| {
-            VerifiedAccount {
-                target: self.clone(),
-                observed_at: readback.store_observed_at,
-                expires_at: readback.service.expires_at,
-                protection: None,
-            }
+        if !verify_account(private_status, host.as_str(), account.as_str(), &required) {
+            return None;
+        }
+        // A scope present in just one observation cannot identify the same grant.
+        let status: serde_json::Value = serde_json::from_slice(private_status).ok()?;
+        let reported = status["hosts"]["github.com"][0]["scopes"]
+            .as_str()?
+            .split(',')
+            .map(|scope| scope.trim_matches(' '));
+        if distinct_scopes(reported, 64)?
+            != distinct_scopes(readback.service.scopes.iter().copied(), 64)?
+        {
+            return None;
+        }
+        Some(VerifiedAccount {
+            target: self.clone(),
+            observed_at: readback.store_observed_at,
+            expires_at: readback.service.expires_at,
+            protection: None,
         })
     }
 }
@@ -225,4 +237,60 @@ fn recent(observed_at: Instant) -> bool {
     Instant::now()
         .checked_duration_since(observed_at)
         .is_some_and(|age| age < OBSERVATION_MAX_AGE)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shell_auth::HostBinding;
+    use serde_json::json;
+
+    #[test]
+    fn github_recovery_requires_consistent_status_and_service_scopes() {
+        let label = |value| TargetLabel::new(value).unwrap();
+        let binding = HostBinding::new("host", "operator")
+            .unwrap()
+            .with_identity([1; 32], "account-incarnation")
+            .unwrap();
+        let operator = OperatorSession::new(binding.clone(), "session").unwrap();
+        let target = NativeTarget {
+            binding,
+            operation: NativeRequest::GitHubLogin {
+                host: label("github.com"),
+                account: label("alice"),
+                scopes: vec![label("read:org")],
+                executable_digest: [2; 32],
+                profile_digest: [3; 32],
+            },
+        };
+        let accepts = |status_scopes, service_scopes| {
+            let status = json!({"hosts": {"github.com": [{
+                "state": "success", "active": true, "host": "github.com", "login": "alice",
+                "tokenSource": "keyring", "scopes": status_scopes, "gitProtocol": "https"
+            }]}});
+            let store_observed_at = Instant::now();
+            let readback = GitHubReadback {
+                operator: &operator,
+                service: GitHubGrantReadback {
+                    host: "github.com",
+                    login: "alice",
+                    scopes: service_scopes,
+                    expires_at: None,
+                    observed_at: Instant::now(),
+                },
+                executable_digest: [2; 32],
+                protected_profile: Some([3; 32]),
+                store_observed_at,
+                plaintext_fallback: false,
+            };
+            target
+                .account_proof(&serde_json::to_vec(&status).unwrap(), &readback)
+                .is_some()
+        };
+
+        assert!(accepts("read:org", &["read:org"]));
+        assert!(accepts("repo, read:org", &["read:org", "repo"]));
+        assert!(!accepts("repo, read:org", &["read:org"]));
+        assert!(!accepts("read:org", &["read:org", "repo"]));
+    }
 }
