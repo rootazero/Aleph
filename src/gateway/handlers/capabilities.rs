@@ -87,29 +87,32 @@ async fn describe_mounted(
             });
         }
     }
-    descriptions.extend(
-        host.describe_owned_resources(&scope, audience)
-            .await
-            .into_iter()
-            .map(|row| {
-                let mut descriptor = wire_descriptor(row.descriptor);
-                if let crate::capability::owned_resource::ResourceSource::Status(status) =
-                    row.source
-                {
-                    descriptor["provider_status"] = (*status).clone();
-                } else if let Some(instance) = row.status {
-                    descriptor["provider_status"] = json!({
-                        "channel_id": instance.id.0,
-                        "platform": instance.platform.as_str(),
-                        "state": instance.state.as_str(),
-                    });
-                }
-                CapabilityDescription {
-                    descriptor,
-                    schema: (*row.contract.schema).clone(),
-                }
-            }),
-    );
+    let Ok(resources) = host
+        .describe_owned_consistent(
+            &scope,
+            audience,
+            crate::gateway::channel_registry::publication_deadline(),
+        )
+        .await
+    else {
+        return JsonRpcResponse::error(id, SERVICE_UNAVAILABLE, "Channel publication unavailable");
+    };
+    descriptions.extend(resources.into_iter().map(|row| {
+        let mut descriptor = wire_descriptor(row.descriptor);
+        if let crate::capability::owned_resource::ResourceSource::Status(status) = row.source {
+            descriptor["provider_status"] = (*status).clone();
+        } else if let Some(instance) = row.status {
+            descriptor["provider_status"] = json!({
+                "channel_id": instance.id.0,
+                "platform": instance.platform.as_str(),
+                "state": instance.state.as_str(),
+            });
+        }
+        CapabilityDescription {
+            descriptor,
+            schema: (*row.contract.schema).clone(),
+        }
+    }));
     let mut response = encode_descriptions(id, cursor, descriptions);
     if audience == ResourceAudience::Operator
         && scope

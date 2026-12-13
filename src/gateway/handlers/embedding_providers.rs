@@ -974,6 +974,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn restart_rejects_old_runtime() {
+        let (_scratch, vault) = test_vault();
+        vault.generate_token().unwrap();
+        let (endpoint, settings, manager) = lifetime_fixture(&vault).await;
+        let saved = manager.saved_lease(&settings.active_provider_id).unwrap();
+        let old_runtime = manager.require_active_provider().await.unwrap();
+        manager.stop();
+        assert!(manager.require_active_provider().await.is_err());
+        assert!(saved.begin().is_ok());
+        assert!(old_runtime.embed("stopped").await.is_err());
+        manager.init().await.unwrap();
+        assert!(saved.begin().is_ok());
+        assert!(old_runtime.embed("stale").await.is_err());
+        let current = manager.require_active_provider().await.unwrap();
+        current.embed("restarted").await.unwrap();
+        assert_eq!(endpoint.received_requests().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
     async fn embedding_revoked_while_pending() {
         for delete in [false, true] {
             let (_scratch, vault) = test_vault();
@@ -989,6 +1008,7 @@ mod tests {
                 settings.providers[0].enabled = false;
             }
             manager.update_settings(settings.clone()).await;
+            assert!(manager.saved_lease(cached.provider_id()).is_err());
             let _ = cached.embed_batch(&["blocked"]).await;
             let new_calls = endpoint.received_requests().await.unwrap().len() - 1;
             assert_eq!(new_calls, 0);

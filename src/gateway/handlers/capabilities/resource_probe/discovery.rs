@@ -1,6 +1,7 @@
 use super::*;
 
 mod mounted;
+mod pass3;
 
 const SIZE: usize = 1000;
 const SPARSE: &str = "probe/sparse";

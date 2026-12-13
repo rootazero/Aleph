@@ -1,0 +1,1015 @@
+--- a/src/capability/provider_registry.rs
++++ b/src/capability/provider_registry.rs
+@@ -249,6 +249,7 @@
+         delta: OwnedDelta<'_>,
+         publish: impl FnOnce(&[RegistrationToken]),
+     ) -> Result<Vec<RegistrationToken>, String> {
++        let prepare = crate::trace::start();
+         let OwnedDelta {
+             retained,
+             retiring,
+@@ -292,7 +293,16 @@
+         // Late cleanup is idempotent. A mixed publication must prove ownership
+         // of every input, including entries it intends to replace or remove.
+         let cleanup = retained.is_empty() && pending.is_empty();
++        prepare.stop(13);
++        if crate::trace::watching("write_blocked") && self.state.try_write().is_err() {
++            crate::trace::point("write_blocked");
++        }
++        let wait = crate::trace::start();
+         let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
++        wait.stop(14);
++        let held = crate::trace::start();
++        crate::trace::point("write_held");
++        let pre = crate::trace::start();
+         let current = |token: &RegistrationToken| {
+             state
+                 .entries
+@@ -335,12 +345,15 @@
+         if next.is_none() && !pending.is_empty() {
+             return Err("Resource revision exhausted".into());
+         }
++        pre.stop(15);
++        let own = crate::trace::start();
+         let (bindings, withdrew) = tree
+             .replace_source_bindings_checked(
+                 previous.values().copied(),
+                 SourcePrerequisites::Retained(retained, &expiries),
+                 registrations,
+                 |bindings| {
++                    let publish_timer = crate::trace::start();
+                     if changed {
+                         // At the revision ceiling only the authority withdrawal can commit.
+                         let Some(revision) = next else { return };
+@@ -367,12 +380,17 @@
+                         return;
+                     }
+                     publish(bindings);
++                    publish_timer.stop(17);
+                 },
+             )
+             .map_err(|error| error.to_string())?;
++        own.stop(16);
+         drop(state);
++        held.stop(18);
+         if changed && (next.is_some() || withdrew) {
++            let notification = crate::trace::start();
+             tree.notify_source_bindings_changed();
++            notification.stop(39);
+         }
+         Ok(bindings)
+     }
+@@ -386,8 +404,17 @@
+         id: &CapabilityId,
+         read: impl FnOnce(Option<&ProviderEntry>) -> T,
+     ) -> T {
++        if crate::trace::watching("read_blocked") && self.state.try_read().is_err() {
++            crate::trace::point("read_blocked");
++        }
++        let lock = crate::trace::start();
+         let state = self.state.read().unwrap_or_else(PoisonError::into_inner);
+-        read(state.entries.get(&ProviderKey::global(id)))
++        lock.stop(12);
++        let held = crate::trace::start();
++        let result = read(state.entries.get(&ProviderKey::global(id)));
++        drop(state);
++        held.stop(21);
++        result
+     }
+
+     pub(crate) fn skill_entry(
+@@ -416,14 +443,23 @@
+
+     /// Observe one provider catalogue cut while checking its owned bindings.
+     pub(crate) fn map_entries<T>(&self, map: impl FnMut(&ProviderEntry) -> Option<T>) -> Vec<T> {
+-        self.state
+-            .read()
+-            .unwrap_or_else(PoisonError::into_inner)
++        if crate::trace::watching("read_blocked") && self.state.try_read().is_err() {
++            crate::trace::point("read_blocked");
++        }
++        let lock = crate::trace::start();
++        let state = self.state.read().unwrap_or_else(PoisonError::into_inner);
++        lock.stop(1);
++        let held = crate::trace::start();
++        crate::trace::point("scan_held");
++        let result = state
+             .entries
+             .values()
+             .filter(|entry| entry.skill_binding.is_none())
+             .filter_map(map)
+-            .collect()
++            .collect();
++        drop(state);
++        held.stop(22);
++        result
+     }
+
+     pub(crate) fn map_skill_entries<T>(
+--- a/src/capability/ownership.rs
++++ b/src/capability/ownership.rs
+@@ -727,7 +727,11 @@
+         if let Some(before_lock) = BEFORE_SOURCE_LOCK.take() {
+             before_lock();
+         }
++        let lock = crate::trace::start();
+         let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
++        lock.stop(25);
++        let held = crate::trace::start();
++        let pre = crate::trace::start();
+         for token in required {
+             if Self::source_binding(&inner, token).is_none() {
+                 return Err(SourceBindingError::Conflict(token.capability.clone()));
+@@ -768,6 +772,8 @@
+                 .ok_or(SourceBindingError::Exhausted)?;
+             inner.generation_nonce = generation;
+         }
++        pre.stop(19);
++        let timer = crate::trace::start();
+         for key in retiring {
+             inner.bindings.remove(&key);
+         }
+@@ -795,7 +801,10 @@
+                 },
+             );
+         }
++        timer.stop(20);
+         commit(&tokens);
++        drop(inner);
++        held.stop(28);
+         Ok((tokens, withdrew))
+     }
+
+@@ -827,8 +836,14 @@
+         &self,
+         token: &RegistrationToken,
+     ) -> Option<OwnerGeneration> {
++        let lock = crate::trace::start();
+         let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+-        Self::source_binding(&inner, token).map(|binding| binding.generation)
++        lock.stop(5);
++        let held = crate::trace::start();
++        let current = Self::source_binding(&inner, token).map(|binding| binding.generation);
++        drop(inner);
++        held.stop(27);
++        current
+     }
+
+     /// Commit admission against the exact registration under the tree lock.
+--- a/src/capability/zahir_facade.rs
++++ b/src/capability/zahir_facade.rs
+@@ -2078,18 +2078,34 @@
+         if self.adapter.registry.is_closed() {
+             return Vec::new();
+         }
++        let scan = crate::trace::start();
+         let mut rows = self.provider_adapter.registry.map_entries(|entry| {
+-            let binding = entry.resource_binding.as_ref()?;
+-            if binding.contract.audience != audience || !self.owned_resource_visible(entry, scope) {
++            let filter = crate::trace::start();
++            let binding = entry.resource_binding.as_ref().filter(|b| {
++                b.contract.audience == audience
++                    && entry.visibility == scope.visibility
++                    && ToolBackendAdapter::descriptor_in_scope(&entry.descriptor, scope)
++            });
++            filter.stop(4);
++            let binding = binding?;
++            let own = crate::trace::start();
++            let current = self.tree.registration_generation(&binding.token).is_some();
++            own.stop(2);
++            if !current || entry.owned_resource_expired() {
+                 return None;
+             }
+-            Some(ResourceDescription {
++            let copy = crate::trace::start();
++            let row = Some(ResourceDescription {
+                 descriptor: entry.descriptor.clone(),
+                 contract: binding.contract.clone(),
+                 source: binding.source.clone(),
+                 status: None,
+-            })
++            });
++            copy.stop(3);
++            row
+         });
++        scan.stop(0);
++        let sort = crate::trace::start();
+         rows.sort_unstable_by(|a, b| {
+             a.contract
+                 .order
+@@ -2097,6 +2113,7 @@
+                 .then_with(|| a.descriptor.id.name.cmp(&b.descriptor.id.name))
+                 .then_with(|| a.descriptor.id.namespace.cmp(&b.descriptor.id.namespace))
+         });
++        sort.stop(6);
+         rows
+     }
+
+--- a/src/capability/projection_host.rs
++++ b/src/capability/projection_host.rs
+@@ -1180,6 +1180,7 @@
+         if self.inner.closed.load(Ordering::SeqCst) {
+             return Vec::new();
+         }
++        let snapshot_time = crate::trace::start();
+         let snapshots = if Self::includes_instances(scope, audience) {
+             let registry = self
+                 .inner
+@@ -1196,7 +1197,9 @@
+             Vec::new()
+         };
+         // Authorize after the last await. Revocation need not change the source revision.
++        snapshot_time.stop(7);
+         let mut rows = self.inner.facade.describe_owned_resources(scope, audience);
++        let channel = crate::trace::start();
+         if Self::includes_instances(scope, audience) {
+             let mut live: HashMap<_, _> = snapshots
+                 .into_iter()
+@@ -1215,6 +1218,7 @@
+                 rows.clear();
+             }
+         }
++        channel.stop(7);
+         rows
+     }
+
+--- a/src/gateway/handlers/capabilities.rs
++++ b/src/gateway/handlers/capabilities.rs
+@@ -54,11 +54,13 @@
+         });
+     }
+     use crate::capability::owned_resource::ResourceAudience;
++    let role = crate::trace::start();
+     let audience = if crate::gateway::caller_identity::caller_is_member() {
+         ResourceAudience::Member
+     } else {
+         ResourceAudience::Operator
+     };
++    role.stop(26);
+     if audience == ResourceAudience::Operator {
+         if let Some((descriptor, status)) = facade.describe_graph_recompute(&scope) {
+             let mut descriptor = wire_descriptor(descriptor);
+@@ -78,6 +80,7 @@
+                 )),
+             });
+         }
++        crate::trace::point("browser_done");
+         if let Some((descriptor, status)) = facade.describe_sandbox(&scope) {
+             let mut descriptor = wire_descriptor(descriptor);
+             descriptor["provider_status"] = json!(status);
+@@ -98,6 +101,7 @@
+         return JsonRpcResponse::error(id, SERVICE_UNAVAILABLE, "Channel publication unavailable");
+     };
+     descriptions.extend(resources.into_iter().map(|row| {
++        let wire = crate::trace::start();
+         let mut descriptor = wire_descriptor(row.descriptor);
+         if let crate::capability::owned_resource::ResourceSource::Status(status) = row.source {
+             descriptor["provider_status"] = (*status).clone();
+@@ -108,12 +112,18 @@
+                 "state": instance.state.as_str(),
+             });
+         }
+-        CapabilityDescription {
++        wire.stop(8);
++        let schema = crate::trace::start();
++        let description = CapabilityDescription {
+             descriptor,
+             schema: (*row.contract.schema).clone(),
+-        }
++        };
++        schema.stop(9);
++        description
+     }));
++    let json_span = crate::trace::start();
+     let mut response = encode_descriptions(id, cursor, descriptions);
++    json_span.stop(10);
+     if audience == ResourceAudience::Operator
+         && scope
+             .namespace
+--- a/src/gateway/handlers/capabilities/resource_probe/discovery/pass3.rs
++++ b/src/gateway/handlers/capabilities/resource_probe/discovery/pass3.rs
+@@ -149,6 +149,107 @@
+     }
+ }
+
++#[tokio::test]
++#[ignore = "explicit lock schedules"]
++async fn controlled_pass3_discovery() {
++    use crate::trace::{expect, schedule};
++    let host = ProjectionHost::mount(Default::default(), Arc::new(OwnershipTree::new()));
++    let facade = host.facade();
++    let mut tokens = facade
++        .replace_owned_resources(
++            OwnedDelta {
++                retained: &[],
++                retiring: &[],
++                installing: catalog(),
++            },
++            |_, _| {},
++        )
++        .unwrap();
++    for case in ["writer_first", "reader_first", "between"] {
++        for sample in 0..WARMUP + SAMPLES {
++            let runtime = tokio::runtime::Handle::current();
++            let (tx, rx) = std::sync::mpsc::channel();
++            let batch = catalog();
++            let read_first = case == "reader_first";
++            let before = measure(&host, "before", Some(SPARSE), 10, 0).await.unwrap();
++            let (next, observed) = std::thread::scope(|threads| {
++                let reader = || {
++                    schedule(
++                        tx.clone(),
++                        match case {
++                            "writer_first" => vec!["read_blocked"],
++                            "reader_first" => vec!["scan_held"],
++                            _ => vec!["browser_done", "read_blocked"],
++                        },
++                    );
++                    runtime
++                        .block_on(measure(&host, case, Some(SPARSE), 10, sample))
++                        .unwrap()
++                };
++                let writer = || {
++                    schedule(
++                        tx.clone(),
++                        vec![if read_first {
++                            "write_blocked"
++                        } else {
++                            "write_held"
++                        }],
++                    );
++                    crate::trace::reset();
++                    let next = facade
++                        .replace_owned_resources(
++                            OwnedDelta {
++                                retained: &[],
++                                retiring: &tokens,
++                                installing: batch,
++                            },
++                            |_, _| {},
++                        )
++                        .unwrap();
++                    if sample >= WARMUP {
++                        crate::trace::writer(case, sample);
++                    }
++                    next
++                };
++                let (w, r) = match case {
++                    "writer_first" => {
++                        let w = threads.spawn(writer);
++                        let held = expect(&rx, "write_held");
++                        let r = threads.spawn(reader);
++                        expect(&rx, "read_blocked").send(()).unwrap();
++                        held.send(()).unwrap();
++                        (w, r)
++                    }
++                    "reader_first" => {
++                        let r = threads.spawn(reader);
++                        let held = expect(&rx, "scan_held");
++                        let w = threads.spawn(writer);
++                        expect(&rx, "write_blocked").send(()).unwrap();
++                        held.send(()).unwrap();
++                        (w, r)
++                    }
++                    _ => {
++                        let r = threads.spawn(reader);
++                        let first = expect(&rx, "browser_done");
++                        let w = threads.spawn(writer);
++                        let held = expect(&rx, "write_held");
++                        first.send(()).unwrap();
++                        expect(&rx, "read_blocked").send(()).unwrap();
++                        held.send(()).unwrap();
++                        (w, r)
++                    }
++                };
++                (w.join().unwrap(), r.join().unwrap())
++            });
++            tokens = next;
++            let after = measure(&host, "after", Some(SPARSE), 10, 0).await.unwrap();
++            assert_eq!(after, before + 1);
++            assert_eq!(observed, if read_first { before } else { after });
++        }
++    }
++    host.close_and_await().await;
++}
++
+ async fn measure(
+     host: &ProjectionHost,
+     case: &str,
+@@ -161,13 +262,29 @@
+         ..Default::default()
+     };
+     let start = Instant::now();
++    crate::trace::reset();
++    let total = crate::trace::start();
+     let response = describe_mounted(None, scope, host).await;
++    total.stop(11);
+     let describe = start.elapsed().as_nanos();
+     let start = Instant::now();
++    let serialize = crate::trace::start();
+     let bytes = serde_json::to_vec(&response).unwrap();
++    serialize.stop(24);
+     let encode = start.elapsed().as_nanos();
++    if sample >= WARMUP {
++        crate::trace::report(case, sample);
++    }
+     let result = response.result.unwrap();
+     let data = result["capabilities"].as_array().unwrap();
++    if sample >= WARMUP {
++        println!(
++            "REVISION,{case},{sample},{}",
++            data.first()
++                .and_then(|row| row["descriptor"]["revision"].as_u64())
++                .unwrap_or(0)
++        );
++    }
+     assert_eq!(data.len(), rows, "{case}");
+     for pair in data.windows(2) {
+         let a = &pair[0]["descriptor"];
+@@ -246,6 +363,7 @@
+                 runtime.block_on(measure(host, &label, namespace, rows, sample))
+             });
+             gate.wait();
++            crate::trace::reset();
+             let started = Instant::now();
+             let next = facade
+                 .replace_owned_resources(
+@@ -259,6 +377,7 @@
+                 .unwrap();
+             let ns = started.elapsed().as_nanos();
+             if sample >= WARMUP {
++                crate::trace::writer(case, sample);
+                 if case == "dense" {
+                     println!("WRITE,{sample},{ns}");
+                 } else {
+--- a/src/search/handle.rs
++++ b/src/search/handle.rs
+@@ -199,10 +199,13 @@
+             .iter()
+             .map(|item| item.registration().provider.clone())
+             .collect();
++        let gate = crate::trace::start();
+         let _commit = self
+             .publication_gate
+             .lock()
+             .unwrap_or_else(PoisonError::into_inner);
++        gate.stop(32);
++        let critical = crate::trace::start();
+         registry.publication = Some(SearchPublication::new(self.publication_gate.clone()));
+         let mut pending = Some(registry);
+         let swap = |routes| {
+@@ -255,6 +258,8 @@
+         }
+         retained.extend(added);
+         state.tokens = retained;
++        drop(_commit);
++        critical.stop(33);
+         Ok(())
+     }
+
+@@ -302,14 +307,23 @@
+     }
+
+     fn reload(&self, cfg: &Config, startup: bool) -> Result<(), SearchApplyError> {
++        let lock = crate::trace::start();
+         let mut state = self.bindings.lock().unwrap_or_else(PoisonError::into_inner);
++        lock.stop(29);
++        let held = crate::trace::start();
++        let clone = crate::trace::start();
+         let mut search = cfg.search.clone().filter(|s| s.enabled).unwrap_or_default();
+-        self.rebuild(
++        clone.stop(30);
++        let result = self.rebuild(
+             &mut state,
+             &mut search,
+             cfg.ssrf.allow_private_network,
+             startup,
+-        )
++        );
++        drop(search);
++        drop(state);
++        held.stop(31);
++        result
+     }
+
+     pub(crate) fn apply_persisted(&self, cfg: &Config) -> bool {
+@@ -398,7 +412,9 @@
+             Some(&self.vault),
+             Some((state, &old)),
+         )? {
++            let pubtimer = crate::trace::start();
+             self.publish(registry, state, startup)?;
++            pubtimer.stop(38);
+             state.inputs = Some(inputs);
+             state.needs_republish = false;
+         } else if let Some(facade) = &self.facade {
+@@ -425,6 +441,7 @@
+     ) -> Result<Option<(SearchRegistry, Inputs)>, SearchApplyError> {
+         // Finish hydration for every name so failure handling can compare
+         // credentials independently of hash map iteration order.
++        let hydrate = crate::trace::start();
+         let mut failure = None;
+         for (name, backend) in &mut search.backends {
+             if name.trim().is_empty() {
+@@ -436,7 +453,10 @@
+             if backend.api_key.is_none() {
+                 let Some(vault) = vault else { continue };
+                 let key = crate::gateway::handlers::search_config::dto::vault_key(name);
+-                match vault.get_secret(&key) {
++                let read = crate::trace::start();
++                let secret = vault.get_secret(&key);
++                read.stop(34);
++                match secret {
+                     Ok(Some(secret)) => backend.api_key = Some(secret.expose().to_owned()),
+                     Ok(None) => {}
+                     Err(_) if startup => {
+@@ -451,10 +471,13 @@
+                 }
+             }
+         }
++        hydrate.stop(35);
+         if let Some(error) = failure {
+             return Err(error);
+         }
++        let capture = crate::trace::start();
+         let inputs = Inputs::capture(search, private);
++        capture.stop(36);
+         if previous.is_some_and(|(state, _)| {
+             !state.needs_republish && state.inputs.as_ref() == Some(&inputs)
+         }) {
+@@ -475,7 +498,10 @@
+                     }
+                 }
+             }
+-            match factories.build_for_reload(name, b, private) {
++            let build = crate::trace::start();
++            let result = factories.build_for_reload(name, b, private);
++            build.stop(37);
++            match result {
+                 Ok(provider) => provider,
+                 Err(_) => {
+                     failed = true;
+--- a/src/gateway/handlers/capabilities/resource_probe/provider_delta.rs
++++ b/src/gateway/handlers/capabilities/resource_probe/provider_delta.rs
+@@ -32,6 +32,7 @@
+     Arc<ZahirFacade>,
+     Config,
+     SearchHandle,
++    Arc<SharedTokenManager>,
+ ) {
+     let dir = tempfile::tempdir().unwrap();
+     let vault = Arc::new(SharedTokenManager::new(
+@@ -61,13 +62,13 @@
+             .unwrap(),
+         );
+     }
+-    let handle = SearchHandle::from_config(&cfg, vault, facade.clone()).unwrap();
+-    (tree, dir, facade, cfg, handle)
++    let handle = SearchHandle::from_config(&cfg, vault.clone(), facade.clone()).unwrap();
++    (tree, dir, facade, cfg, handle, vault)
+ }
+
+ #[test]
+ fn search_delta_preserves_alpha() {
+-    let (_tree, _dir, facade, mut cfg, handle) = fixture(8);
++    let (_tree, _dir, facade, mut cfg, handle, _) = fixture(8);
+     let original = handle.snapshot();
+     let old_alpha = original.get_provider("alpha").unwrap().clone();
+     let alpha_before = facade.resolve(reference("alpha")).unwrap();
+@@ -121,7 +122,7 @@
+ #[test]
+ fn route_only_preserves_backends() {
+     for size in [1, 2] {
+-        let (tree, _dir, facade, mut cfg, handle) = fixture(size);
++        let (tree, _dir, facade, mut cfg, handle, _) = fixture(size);
+         let mut events = tree.subscribe_changes();
+         let old = handle.snapshot();
+         let before = view(&facade);
+@@ -154,12 +155,20 @@
+ #[test]
+ #[ignore = "paired local benchmark"]
+ fn pass3_provider_delta() {
++    let from_vault = std::env::var_os("PROBE_VAULT").is_some();
++    let overlap = std::env::var_os("PROBE_FULL_100").is_some();
+     for size in [1, 2, 100, 1000] {
+-        let (tree, _dir, facade, mut cfg, handle) = fixture(size);
++        if (from_vault || overlap) && size != 100 {
++            continue;
++        }
++        let (tree, _dir, facade, mut cfg, handle, vault) = fixture(size);
+         let mut events = tree.subscribe_changes();
+         for mode in ["noop", "route", "single", "all", "concurrent"] {
+             // An absent default is promoted to the only available backend.
+-            if (size == 1 && mode == "route") || (size == 2 && mode != "route") {
++            if ((from_vault || overlap) && mode != "all")
++                || (size == 1 && mode == "route")
++                || (size == 2 && mode != "route")
++            {
+                 continue;
+             }
+             for round in 0..35 {
+@@ -175,6 +184,21 @@
+                     {
+                         b.api_key = Some(format!("fixture-{mode}-{round}-{name}"));
+                     }
++                }
++                if from_vault {
++                    let keys: Vec<_> = search
++                        .backends
++                        .iter_mut()
++                        .map(|(name, b)| {
++                            (
++                                crate::gateway::handlers::search_config::dto::vault_key(name),
++                                b.api_key.take().unwrap(),
++                            )
++                        })
++                        .collect();
++                    vault
++                        .store_secret_batch(keys.iter().map(|(k, v)| (k.as_str(), v.as_str())))
++                        .unwrap();
+                 }
+                 let barrier = Barrier::new(2);
+                 let mut views = Vec::new();
+@@ -190,9 +214,26 @@
+                         });
+                         barrier.wait();
+                     }
++                    #[cfg(target_os = "linux")]
++                    let synced = crate::trace::begin_window(round);
++                    crate::trace::reset();
++                    let reload = crate::trace::start();
+                     let start = Instant::now();
++                    #[cfg(target_os = "linux")]
++                    let window = synced.then(crate::trace::monotonic_ns);
+                     let ok = handle.apply_config(&cfg);
+-                    (start.elapsed().as_nanos(), ok)
++                    #[cfg(target_os = "linux")]
++                    let end = crate::trace::monotonic_ns();
++                    let ns = start.elapsed().as_nanos();
++                    reload.stop(40);
++                    if round >= 5 {
++                        crate::trace::search(size, mode, round);
++                    }
++                    #[cfg(target_os = "linux")]
++                    if let Some(begin) = window {
++                        println!("WINDOW,{round},{begin},{end}");
++                    }
++                    (ns, ok)
+                 });
+                 let after = view(&facade);
+                 assert_eq!(after.len(), size);
+--- /dev/null
++++ b/src/trace.rs
+@@ -0,0 +1,343 @@
++//! Temporary instrumentation for a separate diagnostic build.
++use std::alloc::{GlobalAlloc, Layout, System};
++use std::cell::Cell;
++use std::time::Instant;
++
++#[derive(Clone, Copy, Default)]
++struct Stats {
++    calls: u64,
++    bytes: u64,
++    ns: u64,
++    hits: u64,
++}
++
++thread_local! {
++    static TOTAL: Cell<Stats> = const { Cell::new(Stats { calls: 0, bytes: 0, ns: 0, hits: 0 }) };
++    static STAGES: Cell<[Stats; 41]> = Cell::new([Stats::default(); 41]);
++}
++
++#[global_allocator]
++static ALLOCATOR: Counter = Counter;
++struct Counter;
++
++fn count(size: usize) {
++    let _ = TOTAL.try_with(|total| {
++        let mut stats = total.get();
++        stats.calls += 1;
++        stats.bytes += size as u64;
++        total.set(stats);
++    });
++}
++
++// SAFETY: System receives each original pointer, layout and size unchanged.
++unsafe impl GlobalAlloc for Counter {
++    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
++        count(layout.size());
++        unsafe { System.alloc(layout) }
++    }
++    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
++        count(layout.size());
++        unsafe { System.alloc_zeroed(layout) }
++    }
++    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
++        count(size);
++        unsafe { System.realloc(ptr, layout, size) }
++    }
++    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
++        unsafe { System.dealloc(ptr, layout) }
++    }
++}
++
++pub struct Mark(Instant, Stats);
++pub fn start() -> Mark {
++    Mark(Instant::now(), TOTAL.get())
++}
++impl Mark {
++    pub fn stop(self, index: usize) {
++        let end = Instant::now();
++        let elapsed = end.duration_since(self.0).as_nanos() as u64;
++        record(index, self.0, end);
++        let cur = TOTAL.get();
++        let mut stages = STAGES.get();
++        let stat = &mut stages[index];
++        stat.hits += 1;
++        stat.ns += elapsed;
++        stat.calls += cur.calls - self.1.calls;
++        stat.bytes += cur.bytes - self.1.bytes;
++        STAGES.set(stages);
++    }
++}
++pub fn reset() {
++    let _ = *EPOCH;
++    SPANS.with(|s| s.borrow_mut().clear());
++    #[cfg(target_os = "linux")]
++    USAGE.set(usage());
++    STAGES.set([Stats::default(); 41]);
++}
++pub fn report(case: &str, sample: usize) {
++    extra(case, sample, "read");
++    let mut s = STAGES.get();
++    // Remove nested spans before printing the exclusive stage costs.
++    for (parent, child) in [(0, 1), (0, 2), (0, 3), (0, 4), (2, 5)] {
++        s[parent].ns = s[parent].ns.checked_sub(s[child].ns).unwrap();
++        s[parent].calls -= s[child].calls;
++        s[parent].bytes -= s[child].bytes;
++    }
++    for (name, stat) in [
++        "scan",
++        "read_lock",
++        "ownership",
++        "copy",
++        "filter",
++        "tree_lock",
++        "sort",
++        "channel",
++        "wire",
++        "schema",
++        "json",
++        "total",
++        "entry_lock",
++    ]
++    .iter()
++    .zip(s)
++    {
++        println!(
++            "STAGE,{},{:?},{case},{sample},{name},{},{},{},{}",
++            std::process::id(),
++            std::thread::current().id(),
++            stat.hits,
++            stat.ns,
++            stat.calls,
++            stat.bytes
++        );
++    }
++}
++
++pub fn writer(case: &str, sample: usize) {
++    extra(case, sample, "write");
++    for (name, stat) in [
++        "prepare",
++        "write_lock",
++        "preflight",
++        "ownership_commit",
++        "publish",
++        "held",
++        "tree_preflight",
++        "tree_commit",
++    ]
++    .iter()
++    .zip(&STAGES.get()[13..])
++    {
++        println!(
++            "WRITER,{},{:?},{case},{sample},{name},{},{},{}",
++            std::process::id(),
++            std::thread::current().id(),
++            stat.ns,
++            stat.calls,
++            stat.bytes
++        );
++    }
++}
++
++fn extra(case: &str, sample: usize, op: &str) {
++    let thread = std::thread::current().id();
++    let pid = std::process::id();
++    #[cfg(target_os = "linux")]
++    {
++        let (cpu, delay, rss) = usage();
++        let (old_cpu, old_delay, _) = USAGE.get();
++        println!(
++            "USAGE,{pid},{thread:?},{case},{sample},{op},{},{},{rss}",
++            cpu - old_cpu,
++            delay - old_delay
++        );
++    }
++    emit(case, sample, op);
++    for (name, stat) in [
++        "entry_held",
++        "scan_held",
++        "pause",
++        "serialize",
++        "tree_write_lock",
++        "caller",
++        "tree_read_held",
++        "tree_write_held",
++    ]
++    .iter()
++    .zip(&STAGES.get()[21..])
++    {
++        println!(
++            "DETAIL,{pid},{thread:?},{case},{sample},{op},{name},{},{},{},{}",
++            stat.hits, stat.ns, stat.calls, stat.bytes
++        );
++    }
++}
++use std::sync::mpsc::{self, Receiver, Sender};
++use std::time::Duration;
++
++pub type Event = (&'static str, Sender<()>);
++thread_local! {
++    static STEP: std::cell::RefCell<Option<(Sender<Event>, Vec<&'static str>)>> = const { std::cell::RefCell::new(None) };
++}
++
++pub fn schedule(tx: Sender<Event>, events: Vec<&'static str>) {
++    STEP.with(|s| *s.borrow_mut() = Some((tx, events)));
++}
++
++pub fn point(name: &'static str) {
++    STEP.with(|s| {
++        let mut hook = s.borrow_mut();
++        let Some((tx, pending)) = hook.as_mut() else {
++            return;
++        };
++        if pending.first() != Some(&name) {
++            return;
++        }
++        pending.remove(0);
++        let (ack, rx) = mpsc::channel();
++        let pause = start();
++        tx.send((name, ack)).unwrap();
++        rx.recv_timeout(Duration::from_secs(10)).unwrap();
++        pause.stop(23);
++    });
++}
++
++pub fn expect(rx: &Receiver<Event>, expected: &'static str) -> Sender<()> {
++    let (observed, ack) = rx.recv_timeout(Duration::from_secs(10)).unwrap();
++    assert_eq!(observed, expected);
++    ack
++}
++
++pub fn watching(name: &'static str) -> bool {
++    STEP.with(|s| {
++        s.borrow()
++            .as_ref()
++            .is_some_and(|(_, events)| events.first() == Some(&name))
++    })
++}
++
++#[cfg(target_os = "linux")]
++fn usage() -> (u64, u64, u64) {
++    let mut ru = std::mem::MaybeUninit::<libc::rusage>::uninit();
++    // SAFETY: the kernel writes a full rusage on success, checked before reading it.
++    let usage = unsafe {
++        assert_eq!(libc::getrusage(libc::RUSAGE_THREAD, ru.as_mut_ptr()), 0);
++        ru.assume_init()
++    };
++    let micros = |tv: libc::timeval| (tv.tv_sec as u64 * 1_000_000) + tv.tv_usec as u64;
++    let stat = std::fs::read_to_string("/proc/thread-self/schedstat").unwrap();
++    let delay: u64 = stat.split_whitespace().nth(1).unwrap().parse().unwrap();
++    (
++        micros(usage.ru_utime) + micros(usage.ru_stime),
++        delay,
++        usage.ru_maxrss as u64,
++    )
++}
++
++#[cfg(target_os = "linux")]
++thread_local! {
++    static USAGE: Cell<(u64,u64,u64)> = const { Cell::new((0,0,0)) };
++}
++
++thread_local! {
++    static SPANS: std::cell::RefCell<Vec<(usize, u64, u64)>> = std::cell::RefCell::new(Vec::with_capacity(2050));
++}
++static EPOCH: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
++
++fn record(index: usize, begin: Instant, end: Instant) {
++    if matches!(index, 1 | 5 | 12 | 14 | 18 | 21..=23 | 25 | 27 | 28 | 29 | 31..=33) {
++        SPANS.with(|spans| {
++            let mut spans = spans.borrow_mut();
++            if spans.len() < spans.capacity() {
++                spans.push((
++                    index,
++                    begin.duration_since(*EPOCH).as_nanos() as u64,
++                    end.duration_since(*EPOCH).as_nanos() as u64,
++                ));
++            }
++        });
++    }
++}
++fn emit(case: &str, sample: usize, op: &str) {
++    SPANS.with(|spans| {
++        let data = spans.borrow();
++        assert!(
++            data.len() < data.capacity(),
++            "diagnostic interval buffer full"
++        );
++        for (seq, (index, begin, end)) in data.iter().enumerate() {
++            println!(
++                "SPAN,{},{:?},{case},{sample},{op},{seq},{index},{begin},{end}",
++                std::process::id(),
++                std::thread::current().id()
++            );
++        }
++    });
++}
++
++#[cfg(target_os = "linux")]
++pub fn monotonic_ns() -> u64 {
++    let mut time = std::mem::MaybeUninit::<libc::timespec>::uninit();
++    // SAFETY: clock_gettime initializes timespec on success.
++    let time = unsafe {
++        assert_eq!(
++            libc::clock_gettime(libc::CLOCK_MONOTONIC, time.as_mut_ptr()),
++            0
++        );
++        time.assume_init()
++    };
++    time.tv_sec as u64 * 1_000_000_000 + time.tv_nsec as u64
++}
++#[cfg(target_os = "linux")]
++pub fn begin_window(round: usize) -> bool {
++    use std::io::{Read, Write};
++    let Some(socket) = std::env::var_os("PROBE_SYNC") else {
++        return false;
++    };
++    let mut stream = std::os::unix::net::UnixStream::connect(socket).unwrap();
++    stream
++        .set_read_timeout(Some(std::time::Duration::from_secs(30)))
++        .unwrap();
++    stream.write_all(&[round as u8]).unwrap();
++    let mut ack = [0];
++    stream.read_exact(&mut ack).unwrap();
++    assert_eq!(ack[0], round as u8);
++    true
++}
++pub fn search(size: usize, mode: &str, round: usize) {
++    let case = format!("delta_{size}_{mode}");
++    writer(&case, round);
++    for (name, stat) in [
++        "reload_wait",
++        "clone",
++        "reload_held",
++        "publish_wait",
++        "publish_held",
++        "vault",
++        "hydrate",
++        "inputs",
++        "factory",
++        "publication",
++        "notify",
++        "apply",
++    ]
++    .iter()
++    .zip(STAGES.get().into_iter().skip(29))
++    {
++        println!(
++            "DETAIL,{},{:?},{case},{round},write,{name},{},{},{},{}",
++            std::process::id(),
++            std::thread::current().id(),
++            stat.hits,
++            stat.ns,
++            stat.calls,
++            stat.bytes
++        );
++    }
++    let count = match mode {
++        "noop" | "route" => 0,
++        "all" => size,
++        _ => 1,
++    };
++    assert_eq!(STAGES.get()[37].hits as usize, count);
++}
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -278,3 +278,6 @@
+
+ // Event handler types (for backward compatibility)
+ pub use crate::event_handler::{ErrorType, McpServerError, McpStartupReport, ProcessingState};
++
++#[cfg(test)]
++mod trace;

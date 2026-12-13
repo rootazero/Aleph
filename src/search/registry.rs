@@ -105,6 +105,11 @@ pub struct SearchRegistry {
 }
 
 impl SearchRegistry {
+    #[cfg(test)]
+    pub(crate) fn default_for_test(&self) -> &str {
+        &self.default_provider
+    }
+
     /// Create an empty registry
     pub fn new(default_provider: impl Into<String>) -> Self {
         Self {
