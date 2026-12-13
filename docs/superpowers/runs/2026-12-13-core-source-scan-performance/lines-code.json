@@ -1,0 +1,99 @@
+{
+  "base": "bf02e5536814030992c75c97425e55f51b6050cc",
+  "candidate": "44b4c1d88b958b7bc9f24d83c7b5a355f51470e6",
+  "added": {
+    "test_rs": 311,
+    "docs": 552,
+    "other_rs": 100
+  },
+  "removed": {
+    "test_rs": 102,
+    "other_rs": 61
+  },
+  "files": {
+    "crates/aleph-browser-provider/src/browser/source_guards.rs": {
+      "removed": {
+        "test_rs": 23
+      },
+      "added": {
+        "test_rs": 25
+      }
+    },
+    "docs/superpowers/plans/2026-12-13-core-source-scan-performance.md": {
+      "removed": {},
+      "added": {
+        "docs": 90
+      }
+    },
+    "docs/superpowers/runs/2026-12-13-core-source-scan-performance/controls.py": {
+      "removed": {},
+      "added": {
+        "docs": 76
+      }
+    },
+    "docs/superpowers/runs/2026-12-13-core-source-scan-performance/diff.py": {
+      "removed": {},
+      "added": {
+        "docs": 100
+      }
+    },
+    "docs/superpowers/runs/2026-12-13-core-source-scan-performance/probe.rs": {
+      "removed": {},
+      "added": {
+        "docs": 83
+      }
+    },
+    "docs/superpowers/runs/2026-12-13-core-source-scan-performance/profile.py": {
+      "removed": {},
+      "added": {
+        "docs": 52
+      }
+    },
+    "docs/superpowers/runs/2026-12-13-core-source-scan-performance/profile.rs": {
+      "removed": {},
+      "added": {
+        "docs": 75
+      }
+    },
+    "docs/superpowers/specs/2026-12-13-core-source-scan-performance-design.md": {
+      "removed": {},
+      "added": {
+        "docs": 76
+      }
+    },
+    "src/gateway/method_census.rs": {
+      "removed": {
+        "test_rs": 18
+      },
+      "added": {
+        "test_rs": 16
+      }
+    },
+    "src/gateway/source_census.rs": {
+      "removed": {
+        "test_rs": 24
+      },
+      "added": {
+        "test_rs": 118
+      }
+    },
+    "src/utils/source_scan.rs": {
+      "removed": {
+        "test_rs": 36,
+        "other_rs": 61
+      },
+      "added": {
+        "test_rs": 131,
+        "other_rs": 100
+      }
+    },
+    "tests/gateway_method_census.rs": {
+      "removed": {
+        "test_rs": 1
+      },
+      "added": {
+        "test_rs": 21
+      }
+    }
+  }
+}

@@ -1,0 +1,474 @@
+{
+  "core-source-scan-base": {
+    "code": "bf02e5536814030992c75c97425e55f51b6050cc",
+    "sizes": {
+      "src": [
+        2930,
+        59233370
+      ],
+      "shared/protocol/src": [
+        92,
+        1132401
+      ],
+      "crates/aleph-browser-provider/src": [
+        75,
+        3036090
+      ]
+    },
+    "alephcore": {
+      "binary": "alephcore-d6cafb61fda01f27",
+      "tests": 21867,
+      "sorted_names_sha256": "5a3f5b0f3f70ffb7c92093ea127e1f7b24d1eefdcbd5d066cc08c37544b4bdc8"
+    },
+    "aleph-browser-provider": {
+      "binary": "aleph_browser_provider-c007d0aee7743ee0",
+      "tests": 978,
+      "sorted_names_sha256": "cdb9272e5325edf68eca291f7cba417edbe3a840e69aefdbd0e34c42cd03c426"
+    },
+    "core-ignored": {
+      "sandbox::provider::tests::sandbox_owner_keeps_launch_after_first_waiter_is_cancelled": "ignored, requires the locally built provider via ALEPH_TEST_SANDBOX_PROVIDER",
+      "memory::ripple::tests::test_ripple_single_hop": "ignored, requires NoteIndexer + upsert_embedding pipeline; use integration tests",
+      "builtin_tools::pdf_generate::tests::test_browser_engine_markdown_pdf": "ignored, requires a staged Browser Provider beside ALEPH_TEST_SERVER",
+      "gateway::channel_registry::tests::feishu_activated_child_cannot_publish_after_disable_enable_aba": "ignored, requires ALEPH_FEISHU_7A_SERVER pointing to a trusted installed v4 companion",
+      "gateway::capability_terminal_tests::capability_group::capability_group_reaps_the_terminal_generation_after_stop": "ignored, set ALEPH_TASK4A_COMPANION to a built companion",
+      "extension::hooks::dispatch_bench::benchmark_hook_dispatch": "ignored, run with scripts/bench-hook-runtime.py",
+      "builtin_tools::code_exec::seatbelt_live_tests::python_runs_when_path_puts_an_unrunnable_python3_first": "ignored, macOS only; requires Xcode installed AND a seatbelt profile that grants writes to /var/folders/*/T/xcrun_db-* (cache for xcrun stub). Both gates are CI-host-dependent; run manually on a fully-configured Mac.",
+      "gateway::interfaces::imessage::sender::tests::test_is_available": "ignored",
+      "skill::usage::tests::concurrent_bumps_do_not_lose_counts": "ignored, loses an increment when a thread waits past the 5 s lock deadline on a loaded host (measured; by design for a best-effort counter)",
+      "memory::ripple::tests::test_ripple_multi_hop": "ignored, requires NoteIndexer + upsert_embedding pipeline; use integration tests",
+      "search::providers::firecrawl::tests::firecrawl_search_real_api": "ignored, requires FIRECRAWL_API_KEY; live API integration test",
+      "extension::manifest::bench::measure_ingestion": "ignored, measurement; run via qa/plugins/bench_ingestion.py",
+      "gateway::handlers::capabilities::resource_probe::discovery::mounted::mounted_contention": "ignored, explicit discovery measurement with runtime sources",
+      "gateway::pty::provider::tests::terminal_provider_runs_from_a_verified_native_install": "ignored, set ALEPH_TASK4A_COMPANION to a compiled native companion with its default build revision",
+      "sandbox::workspace::tests::owned_worktree_seatbelt_native_write_boundary": "ignored, requires a host that permits native Seatbelt and a checkout outside system scratch",
+      "gateway::channel_registry::binding::tests::feishu_cold_prepared_child_reaps_and_abandoned_retirement_recovers": "ignored, requires ALEPH_FEISHU_7A_SERVER pointing to a trusted installed companion",
+      "gateway::capability_terminal_tests::terminal_revocation_invalidates_only_the_owner_and_rejects_old_generation": "ignored, set ALEPH_TASK4A_COMPANION to a built companion",
+      "gateway::execution_engine::run_loop::inner::plugin_projection_probe::plugin_request_projection_probe": "ignored, isolated timing probe with process-wide Gateway slots",
+      "gateway::handlers::capabilities::resource_probe::resource_timings": "ignored, explicit resource measurement",
+      "builtin_tools::web_fetch::tests::test_web_fetch_call": "ignored",
+      "memory::ripple::tests::test_ripple_similarity_threshold": "ignored, requires NoteIndexer + upsert_embedding pipeline; use integration tests",
+      "sandbox::provider::tests::sandbox_compatible_replacement_retires_the_serving_generation": "ignored, requires the locally built provider via ALEPH_TEST_SANDBOX_PROVIDER",
+      "sandbox::provider::tests::confirmed_startup_failure_retries_but_serving_disconnect_seals_admission": "ignored, requires the locally built provider via ALEPH_TEST_SANDBOX_PROVIDER",
+      "search::providers::tavily::tests::test_tavily_search_real_api": "ignored, requires TAVILY_API_KEY; live API integration test",
+      "gateway::capability_terminal_tests::terminal_mixed_first_spawns_share_one_provider": "ignored, set ALEPH_TASK4A_COMPANION to a built companion",
+      "memory::ripple::tests::test_ripple_no_duplicates": "ignored, requires NoteIndexer + upsert_embedding pipeline; use integration tests",
+      "gateway::pty::provider::tests::terminal_provider_cold_reload_joins_startup_during_resolution": "ignored, set ALEPH_TASK4A_COMPANION to a compiled native companion with its default build revision",
+      "memory::ripple::tests::test_ripple_max_facts_per_hop": "ignored, requires NoteIndexer + upsert_embedding pipeline; use integration tests",
+      "gateway::channel_registry::tests::feishu_activated_child_cannot_publish_superseded_ready": "ignored, requires ALEPH_FEISHU_7A_SERVER pointing to a trusted installed v4 companion",
+      "a2a::provider::tests::real_provider_cold_start_cancel_stop_and_restart": "ignored, requires the separately built, real aleph-a2a-provider executable",
+      "tools::usage::store::tests::concurrent_records_do_not_lose_counts": "ignored, flaky under heavy parallel runs; passes in isolation or with --test-threads=1",
+      "gateway::interfaces::feishu::bound::tests::feishu_adapter_launches_verified_child_and_cleans_up": "ignored, requires ALEPH_FEISHU_7A_SERVER pointing to an installed v4 companion layout",
+      "capability::zahir_facade::memory_tests::resource_resolve_does_not_mint_custom_scope_or_accept_another_tree": "ignored, Memory descriptor dynamically binds to any tree; fixing requires MemoryRuntime design change (deferred)",
+      "mcp::manager::handle::test_support::zahir_catalog_probe::zahir_mcp_catalog_paired_probe": "ignored, paired wall-clock benchmark",
+      "gateway::handlers::capabilities::resource_probe::discovery::discovery_matrix": "ignored, explicit discovery measurement",
+      "gateway::handlers::config::terminal_tests::terminal_provider_registered_revision_patch_and_rollback_replace_the_active_generation": "ignored, set ALEPH_TASK4A_COMPANION and ALEPH_TASK5A_REPLACEMENT to built companions",
+      "gateway::pty::provider::tests::terminal_idle_reaps_ready_generation_after_startup_caller_cancels": "ignored, requires ALEPH_TASK4A_COMPANION pointing to the native companion",
+      "gateway::server::connection::web_v1::tests::web_socket_requires_hello_and_keeps_member_scope": "ignored, requires local Chrome and the workspace Playwright package",
+      "gateway::channel_registry::tests::feishu_failed_candidate_reports_verified_fallback": "ignored, requires a disposable trusted installed v4 companion bundle",
+      "harness::tests::prompt::perf_dispatch_overhead_documented": "ignored, non-asserting perf baseline; run with --ignored --nocapture",
+      "gateway::channel_registry::tests::feishu_preflight_failure_retires_incumbent_after_policy_downgrade": "ignored, requires ALEPH_FEISHU_7A_SERVER pointing to a trusted installed v4 companion",
+      "builtin_tools::decompress::tests::measure_fold_recovery_with_unrelated_tail": "ignored, manual SQLite recovery measurement; no wall-clock threshold"
+    },
+    "core-default": "test result: ok. 21825 passed; 0 failed; 42 ignored; 0 measured; 0 filtered out; finished in 223.84s",
+    "core-serial": "test result: ok. 21825 passed; 0 failed; 42 ignored; 0 measured; 0 filtered out; finished in 1202.06s",
+    "provider-ignored": {
+      "browser::chrome_mcp::integration_tests::test_chrome_mcp_list_tools": "ignored, requires Chrome + npx chrome-devtools-mcp installed",
+      "browser::chrome_mcp::integration_tests::test_chrome_mcp_list_tabs": "ignored, requires Chrome + npx chrome-devtools-mcp installed",
+      "browser::chrome_mcp::integration_tests::test_chrome_mcp_list_tabs_raw": "ignored, requires Chrome + npx chrome-devtools-mcp installed",
+      "browser::live::selection::tests::chromium_selection_crops_the_painted_element_and_refuses_a_changed_page": "ignored, requires an isolated Chromium and the local Design selection fixture",
+      "browser::chrome_mcp::integration_tests::test_chrome_mcp_snapshot": "ignored, requires Chrome + npx chrome-devtools-mcp installed"
+    },
+    "provider-provider": "test result: ok. 973 passed; 0 failed; 5 ignored; 0 measured; 0 filtered out; finished in 60.15s",
+    "exact": [
+      "core test result: ok. 70 passed; 0 failed; 0 ignored; 0 measured; 21797 filtered out; finished in 106.05s",
+      "provider test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 968 filtered out; finished in 0.62s"
+    ],
+    "integration": [
+      "error[E0433]: cannot find `source_census` in `gateway`"
+    ]
+  },
+  "core-source-scan": {
+    "code": "12e268879564f86b8c18aa540c4ed693e88e2313",
+    "sizes": {
+      "src": [
+        2930,
+        59238328
+      ],
+      "shared/protocol/src": [
+        92,
+        1132401
+      ],
+      "crates/aleph-browser-provider/src": [
+        75,
+        3036265
+      ]
+    },
+    "alephcore": {
+      "binary": "alephcore-d6cafb61fda01f27",
+      "tests": 21870,
+      "sorted_names_sha256": "3498324dd8d786b4227390fc69f4f675f137a30c70917acfd1b59b4abb5e28cc"
+    },
+    "aleph-browser-provider": {
+      "binary": "aleph_browser_provider-c007d0aee7743ee0",
+      "tests": 981,
+      "sorted_names_sha256": "b978ac574a0f1e403b6b1c94464d138ddfd522b5e113365c1fe537d5965e2e1b"
+    },
+    "focused": [
+      "test result: ok. 58 passed; 0 failed; 0 ignored; 0 measured; 923 filtered out; finished in 19.72s",
+      "test result: ok. 58 passed; 0 failed; 0 ignored; 0 measured; 21812 filtered out; finished in 20.32s"
+    ],
+    "integration": [
+      "test result: ok. 102 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 23.35s"
+    ]
+  },
+  "core-source-scan-final": {
+    "code": "44b4c1d88b958b7bc9f24d83c7b5a355f51470e6",
+    "sizes": {
+      "src": [
+        2930,
+        59242524
+      ],
+      "shared/protocol/src": [
+        92,
+        1132401
+      ],
+      "crates/aleph-browser-provider/src": [
+        75,
+        3036265
+      ]
+    },
+    "alephcore": {
+      "binary": "alephcore-d6cafb61fda01f27",
+      "tests": 21871,
+      "sorted_names_sha256": "ded747af07bf23ea920b8ce2aec3e66f641ff42d0d31f2dae457eefe8b15dbd2"
+    },
+    "aleph-browser-provider": {
+      "binary": "aleph_browser_provider-c007d0aee7743ee0",
+      "tests": 981,
+      "sorted_names_sha256": "b978ac574a0f1e403b6b1c94464d138ddfd522b5e113365c1fe537d5965e2e1b"
+    },
+    "core-ignored": {
+      "sandbox::provider::tests::sandbox_owner_keeps_launch_after_first_waiter_is_cancelled": "ignored, requires the locally built provider via ALEPH_TEST_SANDBOX_PROVIDER",
+      "memory::ripple::tests::test_ripple_single_hop": "ignored, requires NoteIndexer + upsert_embedding pipeline; use integration tests",
+      "builtin_tools::pdf_generate::tests::test_browser_engine_markdown_pdf": "ignored, requires a staged Browser Provider beside ALEPH_TEST_SERVER",
+      "gateway::channel_registry::tests::feishu_activated_child_cannot_publish_after_disable_enable_aba": "ignored, requires ALEPH_FEISHU_7A_SERVER pointing to a trusted installed v4 companion",
+      "gateway::capability_terminal_tests::capability_group::capability_group_reaps_the_terminal_generation_after_stop": "ignored, set ALEPH_TASK4A_COMPANION to a built companion",
+      "extension::hooks::dispatch_bench::benchmark_hook_dispatch": "ignored, run with scripts/bench-hook-runtime.py",
+      "builtin_tools::code_exec::seatbelt_live_tests::python_runs_when_path_puts_an_unrunnable_python3_first": "ignored, macOS only; requires Xcode installed AND a seatbelt profile that grants writes to /var/folders/*/T/xcrun_db-* (cache for xcrun stub). Both gates are CI-host-dependent; run manually on a fully-configured Mac.",
+      "gateway::interfaces::imessage::sender::tests::test_is_available": "ignored",
+      "skill::usage::tests::concurrent_bumps_do_not_lose_counts": "ignored, loses an increment when a thread waits past the 5 s lock deadline on a loaded host (measured; by design for a best-effort counter)",
+      "memory::ripple::tests::test_ripple_multi_hop": "ignored, requires NoteIndexer + upsert_embedding pipeline; use integration tests",
+      "search::providers::firecrawl::tests::firecrawl_search_real_api": "ignored, requires FIRECRAWL_API_KEY; live API integration test",
+      "extension::manifest::bench::measure_ingestion": "ignored, measurement; run via qa/plugins/bench_ingestion.py",
+      "gateway::handlers::capabilities::resource_probe::discovery::mounted::mounted_contention": "ignored, explicit discovery measurement with runtime sources",
+      "gateway::pty::provider::tests::terminal_provider_runs_from_a_verified_native_install": "ignored, set ALEPH_TASK4A_COMPANION to a compiled native companion with its default build revision",
+      "sandbox::workspace::tests::owned_worktree_seatbelt_native_write_boundary": "ignored, requires a host that permits native Seatbelt and a checkout outside system scratch",
+      "gateway::channel_registry::binding::tests::feishu_cold_prepared_child_reaps_and_abandoned_retirement_recovers": "ignored, requires ALEPH_FEISHU_7A_SERVER pointing to a trusted installed companion",
+      "gateway::capability_terminal_tests::terminal_revocation_invalidates_only_the_owner_and_rejects_old_generation": "ignored, set ALEPH_TASK4A_COMPANION to a built companion",
+      "gateway::execution_engine::run_loop::inner::plugin_projection_probe::plugin_request_projection_probe": "ignored, isolated timing probe with process-wide Gateway slots",
+      "gateway::handlers::capabilities::resource_probe::resource_timings": "ignored, explicit resource measurement",
+      "builtin_tools::web_fetch::tests::test_web_fetch_call": "ignored",
+      "memory::ripple::tests::test_ripple_similarity_threshold": "ignored, requires NoteIndexer + upsert_embedding pipeline; use integration tests",
+      "sandbox::provider::tests::sandbox_compatible_replacement_retires_the_serving_generation": "ignored, requires the locally built provider via ALEPH_TEST_SANDBOX_PROVIDER",
+      "sandbox::provider::tests::confirmed_startup_failure_retries_but_serving_disconnect_seals_admission": "ignored, requires the locally built provider via ALEPH_TEST_SANDBOX_PROVIDER",
+      "search::providers::tavily::tests::test_tavily_search_real_api": "ignored, requires TAVILY_API_KEY; live API integration test",
+      "gateway::capability_terminal_tests::terminal_mixed_first_spawns_share_one_provider": "ignored, set ALEPH_TASK4A_COMPANION to a built companion",
+      "memory::ripple::tests::test_ripple_no_duplicates": "ignored, requires NoteIndexer + upsert_embedding pipeline; use integration tests",
+      "gateway::pty::provider::tests::terminal_provider_cold_reload_joins_startup_during_resolution": "ignored, set ALEPH_TASK4A_COMPANION to a compiled native companion with its default build revision",
+      "memory::ripple::tests::test_ripple_max_facts_per_hop": "ignored, requires NoteIndexer + upsert_embedding pipeline; use integration tests",
+      "gateway::channel_registry::tests::feishu_activated_child_cannot_publish_superseded_ready": "ignored, requires ALEPH_FEISHU_7A_SERVER pointing to a trusted installed v4 companion",
+      "a2a::provider::tests::real_provider_cold_start_cancel_stop_and_restart": "ignored, requires the separately built, real aleph-a2a-provider executable",
+      "tools::usage::store::tests::concurrent_records_do_not_lose_counts": "ignored, flaky under heavy parallel runs; passes in isolation or with --test-threads=1",
+      "gateway::interfaces::feishu::bound::tests::feishu_adapter_launches_verified_child_and_cleans_up": "ignored, requires ALEPH_FEISHU_7A_SERVER pointing to an installed v4 companion layout",
+      "capability::zahir_facade::memory_tests::resource_resolve_does_not_mint_custom_scope_or_accept_another_tree": "ignored, Memory descriptor dynamically binds to any tree; fixing requires MemoryRuntime design change (deferred)",
+      "mcp::manager::handle::test_support::zahir_catalog_probe::zahir_mcp_catalog_paired_probe": "ignored, paired wall-clock benchmark",
+      "gateway::handlers::capabilities::resource_probe::discovery::discovery_matrix": "ignored, explicit discovery measurement",
+      "gateway::handlers::config::terminal_tests::terminal_provider_registered_revision_patch_and_rollback_replace_the_active_generation": "ignored, set ALEPH_TASK4A_COMPANION and ALEPH_TASK5A_REPLACEMENT to built companions",
+      "gateway::pty::provider::tests::terminal_idle_reaps_ready_generation_after_startup_caller_cancels": "ignored, requires ALEPH_TASK4A_COMPANION pointing to the native companion",
+      "gateway::server::connection::web_v1::tests::web_socket_requires_hello_and_keeps_member_scope": "ignored, requires local Chrome and the workspace Playwright package",
+      "gateway::channel_registry::tests::feishu_failed_candidate_reports_verified_fallback": "ignored, requires a disposable trusted installed v4 companion bundle",
+      "harness::tests::prompt::perf_dispatch_overhead_documented": "ignored, non-asserting perf baseline; run with --ignored --nocapture",
+      "gateway::channel_registry::tests::feishu_preflight_failure_retires_incumbent_after_policy_downgrade": "ignored, requires ALEPH_FEISHU_7A_SERVER pointing to a trusted installed v4 companion",
+      "builtin_tools::decompress::tests::measure_fold_recovery_with_unrelated_tail": "ignored, manual SQLite recovery measurement; no wall-clock threshold"
+    },
+    "core-default": "test result: ok. 21829 passed; 0 failed; 42 ignored; 0 measured; 0 filtered out; finished in 210.01s",
+    "core-serial": "test result: ok. 21829 passed; 0 failed; 42 ignored; 0 measured; 0 filtered out; finished in 848.16s",
+    "provider-ignored": {
+      "browser::chrome_mcp::integration_tests::test_chrome_mcp_list_tools": "ignored, requires Chrome + npx chrome-devtools-mcp installed",
+      "browser::chrome_mcp::integration_tests::test_chrome_mcp_list_tabs": "ignored, requires Chrome + npx chrome-devtools-mcp installed",
+      "browser::chrome_mcp::integration_tests::test_chrome_mcp_list_tabs_raw": "ignored, requires Chrome + npx chrome-devtools-mcp installed",
+      "browser::live::selection::tests::chromium_selection_crops_the_painted_element_and_refuses_a_changed_page": "ignored, requires an isolated Chromium and the local Design selection fixture",
+      "browser::chrome_mcp::integration_tests::test_chrome_mcp_snapshot": "ignored, requires Chrome + npx chrome-devtools-mcp installed"
+    },
+    "provider-provider": "test result: ok. 976 passed; 0 failed; 5 ignored; 0 measured; 0 filtered out; finished in 51.52s",
+    "exact": [
+      "core test result: ok. 70 passed; 0 failed; 0 ignored; 0 measured; 21801 filtered out; finished in 50.03s",
+      "provider test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 971 filtered out; finished in 0.45s"
+    ],
+    "focused": [
+      "test result: ok. 58 passed; 0 failed; 0 ignored; 0 measured; 923 filtered out; finished in 19.31s",
+      "test result: ok. 58 passed; 0 failed; 0 ignored; 0 measured; 21813 filtered out; finished in 19.40s"
+    ],
+    "integration": [
+      "test result: ok. 106 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.62s"
+    ]
+  },
+  "groups": {
+    "provider": [
+      "browser::cdp_backend::actions::tests::fill_forms_exemption_holds_because_this_backend_does_not_override_it",
+      "browser::cdp_backend::snapshot::engine_arm_census::every_engine_arm_in_the_read_path_reaches_a_fetcher",
+      "browser::engine::registry::tests::engine_handle_is_built_in_exactly_one_production_place",
+      "browser::page_state::build::tests::states_of_reads_no_attribute_outside_this_list",
+      "browser::page_state::census::page_state_has_at_most_one_builder_call_site_outside_the_module",
+      "browser::page_state::fetch_chromium::tests::every_frame_declares_that_this_capture_read_the_live_properties",
+      "browser::page_state::fetch_chromium::tests::only_the_page_state_fetchers_construct_a_raw_dom",
+      "browser::page_state::fetch_chromium::tests::only_the_two_page_state_fetchers_touch_a_sessions_dom_agent",
+      "browser::page_state::roles::tests::no_tag_or_aria_token_is_routed_by_hand_outside_the_tables",
+      "browser::page_state::wire_face::no_wire_field_skips_itself_when_its_value_is_uninteresting"
+    ],
+    "startup": [
+      "utils::source_scan::tests::a_file_with_no_cfg_test_attribute_has_an_empty_test_portion"
+    ],
+    "rpc": [
+      "gateway::handlers::capabilities::discovery_tests::mounted_channel_discovery_only_advertises_registered_rpc_methods",
+      "gateway::method_authz::tests::every_tool_face_of_an_admin_rpc_family_is_operator_gated",
+      "gateway::method_census::tests::capability_and_handshake_methods_remain_in_the_actual_rpc_sweep",
+      "gateway::method_census::tests::credential_registration_sweeps_all_operator_methods",
+      "gateway::method_census::tests::every_dotless_registered_method_is_explicitly_lane_classified",
+      "gateway::method_census::tests::every_registered_rpc_method_has_a_recorded_ruling",
+      "gateway::method_census::tests::the_role_tables_have_no_ghost_entries",
+      "gateway::method_census::tests::the_scanner_checks_handler_registry_parameters_by_type",
+      "gateway::method_census::tests::the_scanner_classifies_every_receiver_it_meets",
+      "gateway::method_census::tests::the_scanner_rejects_shadowed_registration_loop_bindings",
+      "gateway::method_census::tests::the_scanner_rejects_unknown_registrations_even_next_to_verified_ones"
+    ],
+    "events": [
+      "gateway::event_scope::tests::every_node_topic_the_center_publishes_is_refused_to_a_member",
+      "gateway::event_visibility::tests::every_raw_topic_producer_has_an_explicit_arm",
+      "gateway::source_census::tests::a_constant_resolves_through_its_qualifier_and_through_an_alias",
+      "gateway::source_census::tests::every_composed_topic_row_still_describes_a_producer",
+      "gateway::source_census::tests::grouped_imports_resolve_names_and_module_aliases",
+      "gateway::source_census::tests::the_census_walks_the_whole_tree",
+      "gateway::source_census::tests::the_first_argument_scanner_keeps_composed_arguments_whole",
+      "gateway::source_census::tests::the_production_prefix_drops_test_code_and_comments"
+    ],
+    "scanner": [
+      "utils::source_scan::tests::a_block_comment_opener_inside_a_raw_payload_does_not_latch",
+      "utils::source_scan::tests::a_file_with_no_cfg_test_attribute_has_an_empty_test_portion",
+      "utils::source_scan::tests::a_nested_declaration_inside_an_inline_test_block_names_no_sibling",
+      "utils::source_scan::tests::a_quoted_needle_does_not_match_a_literal_that_merely_mentions_it",
+      "utils::source_scan::tests::a_raw_string_closes_only_on_its_own_hash_count",
+      "utils::source_scan::tests::a_raw_string_ending_in_a_backslash_does_not_desync",
+      "utils::source_scan::tests::a_raw_string_payload_with_unbalanced_quotes_does_not_desync",
+      "utils::source_scan::tests::ancestor_declared_test_modules_are_recognised",
+      "utils::source_scan::tests::braces_inside_string_literals_do_not_confuse_the_skip",
+      "utils::source_scan::tests::cfg_test_item_containing_a_block_comment_brace_does_not_eat_following_code",
+      "utils::source_scan::tests::cfg_test_item_containing_a_lifetime_does_not_eat_following_code",
+      "utils::source_scan::tests::cfg_test_item_containing_a_multiline_string_brace_does_not_eat_following_code",
+      "utils::source_scan::tests::cfg_test_item_containing_a_unicode_escape_char_literal_does_not_eat_following_code",
+      "utils::source_scan::tests::cfg_test_item_containing_an_escaped_quote_char_literal_does_not_eat_following_code",
+      "utils::source_scan::tests::cfg_test_item_containing_brace_char_literals_does_not_eat_following_code",
+      "utils::source_scan::tests::char_literal_len_recognises_the_escaped_quote_special_case",
+      "utils::source_scan::tests::code_keeping_literals_keeps_payloads_and_still_drops_every_comment",
+      "utils::source_scan::tests::code_text_removes_literal_payloads_but_keeps_the_code_around_them",
+      "utils::source_scan::tests::code_text_survives_a_raw_string_with_an_embedded_quote",
+      "utils::source_scan::tests::crlf_input_is_handled",
+      "utils::source_scan::tests::files_whose_production_code_reads_counts_every_spelling_of_a_read",
+      "utils::source_scan::tests::line_with_both_a_lifetime_and_a_char_literal_counts_braces_correctly",
+      "utils::source_scan::tests::nested_block_comments_are_fully_dropped",
+      "utils::source_scan::tests::no_module_hand_rolls_the_cfg_test_prefix_cut",
+      "utils::source_scan::tests::production_after_a_mid_file_test_item_survives",
+      "utils::source_scan::tests::production_code_lines_numbers_like_the_file_and_the_deleting_pair_does_not",
+      "utils::source_scan::tests::production_code_text_lexes_block_comments_in_one_pass",
+      "utils::source_scan::tests::production_prefix_agrees_with_the_old_cut_where_the_old_cut_was_right",
+      "utils::source_scan::tests::production_prefix_recovers_code_the_old_cut_discarded",
+      "utils::source_scan::tests::production_text_empties_whole_file_test_modules_and_only_those",
+      "utils::source_scan::tests::raw_string_hashes_rejects_a_quote_preceded_by_an_identifier_tail",
+      "utils::source_scan::tests::rust_sources_under_finds_the_crate_source_tree",
+      "utils::source_scan::tests::scan_test_bodies_attributes_hits_from_both_attribute_sides_and_reports_orphans",
+      "utils::source_scan::tests::strip_comment_lines_drops_a_genuine_multi_line_block_comment",
+      "utils::source_scan::tests::strip_comment_lines_drops_line_and_block_comment_lines",
+      "utils::source_scan::tests::strip_comment_lines_keeps_a_css_line_inside_a_raw_string",
+      "utils::source_scan::tests::strip_comment_lines_keeps_a_leading_multiplication_continuation",
+      "utils::source_scan::tests::strip_comment_lines_keeps_a_lone_char_literal_line",
+      "utils::source_scan::tests::strip_comment_lines_keeps_a_lone_string_literal_line",
+      "utils::source_scan::tests::strip_comment_lines_keeps_dereferences_and_globs",
+      "utils::source_scan::tests::strip_comment_lines_returns_original_line_text_not_lexer_output",
+      "utils::source_scan::tests::test_cfg_items_keep_adjacent_production_code",
+      "utils::source_scan::tests::test_text_sees_a_whole_file_test_module_that_cfg_test_portion_cannot",
+      "utils::source_scan::tests::the_cfg_test_literal_detector_reads_the_offset_not_the_method",
+      "utils::source_scan::tests::the_two_halves_partition_the_file",
+      "utils::source_scan::tests::top_of_file_test_module_declaration_does_not_eat_the_file",
+      "utils::source_scan::tests::trailing_test_module_is_removed"
+    ],
+    "retirement": [
+      "gateway::continuation_lifecycle::tests::an_epoch_bump_retires_the_old_side_session",
+      "gateway::continuation_lifecycle::tests::every_epoch_bump_or_content_wipe_reaches_a_side_session_retirement",
+      "gateway::continuation_lifecycle::tests::every_face_that_rolls_and_retires_asks_whether_the_key_can_roll",
+      "gateway::continuation_lifecycle::tests::reset_requires_its_own_retirement_even_when_delete_retires",
+      "gateway::continuation_lifecycle::tests::retirement_deletes_the_derived_key_and_no_other_ephemeral",
+      "gateway::continuation_lifecycle::tests::retirement_empties_the_side_transcript_and_its_search_mirror",
+      "gateway::continuation_lifecycle::tests::retiring_a_side_key_derives_nothing_and_deletes_nothing",
+      "gateway::continuation_lifecycle::tests::the_retirement_census_distinguishes_conversation_close_and_browser_close"
+    ]
+  },
+  "linux": "test result: ok. 973 passed; 0 failed; 5 ignored; 0 measured; 0 filtered out; finished in 74.32s",
+  "standalone": "test result: ok. 50 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.75s",
+  "harness-checker": [
+    ".....",
+    "----------------------------------------------------------------------",
+    "Ran 5 tests in 0.003s",
+    "",
+    "OK",
+    "",
+    "running 3 tests",
+    "test the_harness_inventory_matches_the_budget ... ok",
+    "test the_harness_line_budget_does_not_grow ... ok",
+    "test the_harness_names_no_concrete_backend ... ok",
+    "",
+    "test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s"
+  ],
+  "controls": [
+    "method_census::tests::every_registered_rpc_method_has_a_recorded_ruling mutated 101 ['newly registered RPC methods', 'fixture.new']",
+    "method_census::tests::every_registered_rpc_method_has_a_recorded_ruling restored 0 ['newly registered RPC methods', 'fixture.new']",
+    "method_census::tests::the_scanner_classifies_every_receiver_it_meets mutated 101 ['src/mutant.rs:', '.register(\"fixture.shadow\") with an unrecognised receiver']",
+    "method_census::tests::the_scanner_classifies_every_receiver_it_meets restored 0 ['src/mutant.rs:', '.register(\"fixture.shadow\") with an unrecognised receiver']",
+    "retirement::every_epoch_bump_or_content_wipe_reaches_a_side_session_retirement mutated 101 ['without reaching a side-session retirement', 'src/mutant.rs::wipe (1 site(s))']",
+    "retirement::every_epoch_bump_or_content_wipe_reaches_a_side_session_retirement restored 0 ['without reaching a side-session retirement', 'src/mutant.rs::wipe (1 site(s))']",
+    "source_scan::tests::no_module_hand_rolls_the_cfg_test_prefix_cut mutated 101 ['hand-roll the production-prefix cut', 'src/mutant.rs:2']",
+    "source_scan::tests::no_module_hand_rolls_the_cfg_test_prefix_cut restored 0 ['hand-roll the production-prefix cut', 'src/mutant.rs:2']"
+  ],
+  "common": [
+    "src files=2930 bytes=59233370",
+    "shared/protocol/src files=92 bytes=1132401",
+    "crates/aleph-browser-provider/src files=75 bytes=3036090",
+    "good files=3 bytes=258",
+    "methods=460 events=36 unknown=0",
+    "BOM test-only origin: Some(\"src/z.rs\")",
+    "base 210824343 b78deb3789a8f5905e7fc07ef1fec7eff070f859a69b934c90e39168373b8bf5",
+    "src files=2930 bytes=59233370",
+    "shared/protocol/src files=92 bytes=1132401",
+    "crates/aleph-browser-provider/src files=75 bytes=3036090",
+    "good files=3 bytes=258",
+    "methods=460 events=36 unknown=0",
+    "BOM test-only origin: None",
+    "candidate 210824343 b78deb3789a8f5905e7fc07ef1fec7eff070f859a69b934c90e39168373b8bf5"
+  ],
+  "live-fill": [
+    "Detached second input: ['initial', []] Fill form failed: ref e2 is stale — that element is no longer in the page. Re-run browser_snapshot and use a ref from the new listing; refs are not stable across a navigation.",
+    "",
+    "recovery: {\"category\":\"stale_ref\",\"next_actions\":[{\"tool\":\"browser_snapshot\",\"reason\":\"the ref's generation ended — re-snapshot and act on a ref from the new listing\",\"params_hint\":{},\"safety\":\"safe_to_retry\"}]}",
+    "Live inputs: ['ALPHA', 'BETA'] 2"
+  ],
+  "live-authorization": [
+    {
+      "check": "fixture_ready",
+      "paired_owner": true,
+      "sibling_open": true
+    },
+    {
+      "check": "publication",
+      "provider_generation": 1,
+      "redaction": "safe",
+      "revision": 2
+    },
+    {
+      "check": "overlap",
+      "connection_epoch": 1,
+      "control_binary": 0,
+      "control_ws_generation": 1,
+      "permissions": [
+        "human_input"
+      ],
+      "sequence": [
+        2,
+        3,
+        4
+      ],
+      "source_ws_generation": 1,
+      "stream_epoch": 0
+    },
+    {
+      "check": "overlap",
+      "connection_epoch": 1,
+      "control_binary": 0,
+      "control_ws_generation": 1,
+      "permissions": [
+        "navigate"
+      ],
+      "sequence": [
+        5,
+        6,
+        7
+      ],
+      "source_ws_generation": 1,
+      "stream_epoch": 0
+    },
+    {
+      "check": "overlap",
+      "connection_epoch": 1,
+      "control_binary": 0,
+      "control_ws_generation": 1,
+      "permissions": [
+        "human_input",
+        "navigate"
+      ],
+      "sequence": [
+        8,
+        9,
+        10
+      ],
+      "source_ws_generation": 1,
+      "stream_epoch": 0
+    },
+    {
+      "acknowledged": true,
+      "check": "revoke",
+      "credentials_denied": true,
+      "stream_ended": true
+    },
+    {
+      "agent_error": "HumanHasControl",
+      "attach_epoch": 3,
+      "check": "take",
+      "control_epoch": 4,
+      "page_unchanged": true
+    },
+    {
+      "agent_retry": true,
+      "check": "disconnect_handback",
+      "mutation": 1
+    },
+    {
+      "check": "navigation",
+      "demoted_revision": 3,
+      "new_connection_epoch": 1,
+      "new_first_sequence": 1,
+      "new_last_sequence": 3,
+      "new_stream_epoch": 2,
+      "new_ws_generation": 1,
+      "old_connection_epoch": 1,
+      "old_credentials_denied": true,
+      "old_first_sequence": 1,
+      "old_last_sequence": 3,
+      "old_stream_ended": true,
+      "old_stream_epoch": 1,
+      "old_ws_generation": 1,
+      "tool_to_close_ms": 6.12
+    },
+    {
+      "check": "target_destroyed",
+      "ipc_evaluate_error": null,
+      "lifecycle": "target_closed",
+      "sibling_mutation": 1,
+      "switch_error": "TabNotFound"
+    },
+    {
+      "check": "internal_epochs",
+      "verified": false
+    },
+    {
+      "check": "authorization_passed"
+    }
+  ]
+}

@@ -23,6 +23,8 @@
 
 ### Core 回归检查 / Core regression checks
 
+- [源码扫描](../../src/utils/source_scan.rs)按扫描轮次复用父模块声明。排查漏报时对照[调用点和文本视图](../superpowers/runs/2026-12-13-core-source-scan-performance/callers.tsv)及[差分与反例](../superpowers/runs/2026-12-13-core-source-scan-performance.md)。 / Parent declarations are reused within a batch. For missed findings, check the caller’s text view and replay the differential and mutation tests.
+
 - [原 70 项和 Provider 对应项](../../scripts/check_core_regressions.py)核对各平台的实际执行结果。CI 从检出的 `skills` 和 `plugins` 子模块构建。浏览器检查由 [Provider 源码守卫](../../crates/aleph-browser-provider/src/browser/source_guards.rs)共享，批量填写在首个字段前检查全部快照引用。 / The platform checks verify actual test outcomes. Build with the pinned submodules. Core and Provider share the source guards. Batch filling checks snapshot references before the first write.
 - [原始记录删除](GATEWAY.md#memory-methods)使用显式桌面 IPC。[独立进程验证](../../qa/standalone_memory_delete_ipc.py)覆盖目标冲突、未绑定、端点不存在、成功与回执丢失。 / Raw record deletion supports explicit Desktop IPC. The live probe covers conflicting targets, unbound requests, missing endpoints, success and lost replies.
 - [团队事件准入](../../src/gateway/server/connection/event_admission.rs)按团队归属过滤目录变更。删除事件保留删除前的归属用于投递。 / Directory notifications use team visibility. Deletion captures ownership before removal.

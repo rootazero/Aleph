@@ -1,0 +1,42 @@
+core-source-scan-base provider 0
+provider total_ns=219624625 copy_ns=20992 calls=602 reads=210 bytes=5212617 unique=75 {"cfg_test_item_heads": (135, 65181381), "code_text": (75, 28372709), "input": (75, 15107497), "parent": (527, 5258546), "partition_on_cfg_test": (71, 100909124), "production_prefix": (71, 100957626), "rust_sources_under_root": (1, 17567000)}
+core-source-scan-base provider 1
+provider total_ns=248086959 copy_ns=21835 calls=602 reads=210 bytes=5212617 unique=75 {"cfg_test_item_heads": (135, 75378705), "code_text": (75, 29828998), "input": (75, 1902375), "parent": (527, 6083741), "partition_on_cfg_test": (71, 131623498), "production_prefix": (71, 131678795), "rust_sources_under_root": (1, 2500125)}
+core-source-scan-base core 0
+rpc total_ns=12634776708 copy_ns=60190 calls=34477 reads=11134 bytes=243577751 unique=3022 {"absorb": (3022, 511041008), "cfg_test_item_heads": (8112, 5540042125), "code_keeping_literals": (3022, 795793805), "code_text": (257, 166067833), "input": (3022, 452550594), "parent": (31455, 298267524), "partition_on_cfg_test": (2975, 2409947536), "production_prefix": (2718, 2010196443), "rust_sources_under": (2, 632857500), "syn": (219, 1871909167), "visit_expr_method_call": (32986, 21111721)}
+rpc second_ns=11691751541
+events total_ns=8304758792 copy_ns=3881 calls=31939 reads=10465 bytes=220326913 unique=3022 {"absorb": (3022, 466456375), "cfg_test_item_heads": (7443, 4534418077), "code_keeping_literals": (3022, 728767967), "input": (3022, 215072232), "parent": (28917, 274837768), "partition_on_cfg_test": (2718, 1920725589), "production_prefix": (2718, 1922047115), "rust_sources_under": (2, 237691833), "topic_event_first_args": (2930, 16758088)}
+events second_ns=7970660042
+core-source-scan-base core 1
+rpc total_ns=10337500500 copy_ns=47426 calls=34477 reads=11134 bytes=243577751 unique=3022 {"absorb": (3022, 382124210), "cfg_test_item_heads": (8112, 4884347057), "code_keeping_literals": (3022, 634410145), "code_text": (257, 139550713), "input": (3022, 64209903), "parent": (31455, 225997337), "partition_on_cfg_test": (2975, 2084466061), "production_prefix": (2718, 1732939231), "rust_sources_under": (2, 85146875), "syn": (219, 1589398627), "visit_expr_method_call": (32986, 17749209)}
+rpc second_ns=10786173875
+events total_ns=7712719666 copy_ns=2621 calls=31939 reads=10465 bytes=220326913 unique=3022 {"absorb": (3022, 402663960), "cfg_test_item_heads": (7443, 4224538014), "code_keeping_literals": (3022, 642793778), "input": (3022, 400196093), "parent": (28917, 201694118), "partition_on_cfg_test": (2718, 1703434470), "production_prefix": (2718, 1704370602), "rust_sources_under": (2, 422149083), "topic_event_first_args": (2930, 15197386)}
+events second_ns=7432631459
+core-source-scan provider 0
+provider total_ns=177406958 copy_ns=19240 calls=475 reads=83 bytes=3281021 unique=75 {"cfg_test_item_heads": (8, 8646833), "code_text": (75, 33711124), "input": (75, 15740462), "parent": (400, 1277034), "partition_on_cfg_test": (71, 113819082), "production_prefix": (71, 113875376), "rust_sources_under_root": (1, 17680625)}
+core-source-scan provider 1
+provider total_ns=142497917 copy_ns=19636 calls=475 reads=83 bytes=3281021 unique=75 {"cfg_test_item_heads": (8, 5448290), "code_text": (75, 26117163), "input": (75, 1633874), "parent": (400, 1356384), "partition_on_cfg_test": (71, 105396751), "production_prefix": (71, 105450046), "rust_sources_under_root": (1, 2174750)}
+core-source-scan core 0
+rpc total_ns=5661911667 copy_ns=47200 calls=26783 reads=3440 bytes=69546984 unique=3022 {"absorb": (3022, 383054301), "cfg_test_item_heads": (418, 254680242), "code_keeping_literals": (3022, 608457696), "code_text": (257, 132204844), "input": (3022, 433936341), "parent": (23761, 43151028), "partition_on_cfg_test": (2975, 1997372315), "production_prefix": (2718, 1668574411), "rust_sources_under": (2, 457931792), "syn": (219, 1509622670), "visit_expr_method_call": (32986, 15109811)}
+rpc second_ns=5260995791
+events total_ns=3128690541 copy_ns=2581 calls=24914 reads=3440 bytes=69546984 unique=3022 {"absorb": (3022, 397287556), "cfg_test_item_heads": (418, 250222503), "code_keeping_literals": (3022, 602316000), "input": (3022, 65738504), "parent": (21892, 35754469), "partition_on_cfg_test": (2718, 1644137920), "production_prefix": (2718, 1644843610), "rust_sources_under": (2, 89260042), "topic_event_first_args": (2930, 17193904)}
+events second_ns=3151648500
+core-source-scan core 1
+rpc total_ns=5491967834 copy_ns=47785 calls=26783 reads=3440 bytes=69546984 unique=3022 {"absorb": (3022, 452167192), "cfg_test_item_heads": (418, 255186744), "code_keeping_literals": (3022, 634779875), "code_text": (257, 134524133), "input": (3022, 82203568), "parent": (23761, 37168631), "partition_on_cfg_test": (2975, 2034536527), "production_prefix": (2718, 1704169801), "rust_sources_under": (2, 106346334), "syn": (219, 1540938424), "visit_expr_method_call": (32986, 16268787)}
+rpc second_ns=5663725750
+events total_ns=3250813750 copy_ns=2640 calls=24914 reads=3440 bytes=69546984 unique=3022 {"absorb": (3022, 383733587), "cfg_test_item_heads": (418, 268163372), "code_keeping_literals": (3022, 635765349), "input": (3022, 76484342), "parent": (21892, 44776946), "partition_on_cfg_test": (2718, 1700357540), "production_prefix": (2718, 1701326538), "rust_sources_under": (2, 99718207), "topic_event_first_args": (2930, 15224619)}
+events second_ns=3133342792
+core-source-scan-final provider 0
+provider total_ns=151254541 copy_ns=56148 calls=475 reads=83 bytes=3281021 unique=75 {"cfg_test_item_heads": (8, 5372333), "code_text": (75, 26922501), "input": (75, 13904457), "parent": (400, 1259418), "partition_on_cfg_test": (71, 99544048), "production_prefix": (71, 99596374), "rust_sources_under_root": (1, 16168125)}
+core-source-scan-final provider 1
+provider total_ns=193454750 copy_ns=33572 calls=475 reads=83 bytes=3281021 unique=75 {"cfg_test_item_heads": (8, 6344168), "code_text": (75, 35500084), "input": (75, 2817794), "parent": (400, 1613125), "partition_on_cfg_test": (71, 143497494), "production_prefix": (71, 143583827), "rust_sources_under_root": (1, 3930708)}
+core-source-scan-final core 0
+rpc total_ns=5554605833 copy_ns=46559 calls=26601 reads=3440 bytes=69546984 unique=3022 {"absorb": (3022, 421506979), "cfg_test_item_heads": (418, 257120278), "code_keeping_literals": (3022, 627994569), "code_text": (257, 150053748), "input": (3022, 65014375), "parent": (23579, 43237066), "partition_on_cfg_test": (2975, 2010698596), "production_prefix": (2718, 1662227504), "sources": (2, 87124125), "syn": (219, 1641153463), "visit_expr_method_call": (32986, 17477862)}
+rpc second_ns=39500
+events total_ns=3168668250 copy_ns=2483 calls=24732 reads=3440 bytes=69546984 unique=3022 {"absorb": (3022, 469348400), "cfg_test_item_heads": (418, 248477418), "code_keeping_literals": (3022, 613449956), "input": (3022, 51630808), "parent": (21710, 31055722), "partition_on_cfg_test": (2718, 1630587052), "production_prefix": (2718, 1631232817), "sources": (2, 72451791), "topic_event_first_args": (2930, 14816399)}
+events second_ns=2250
+core-source-scan-final core 1
+rpc total_ns=5387943583 copy_ns=59576 calls=26601 reads=3440 bytes=69546984 unique=3022 {"absorb": (3022, 383377394), "cfg_test_item_heads": (418, 249733582), "code_keeping_literals": (3022, 608206908), "code_text": (257, 143410042), "input": (3022, 46051008), "parent": (23579, 31356218), "partition_on_cfg_test": (2975, 1977623188), "production_prefix": (2718, 1629786830), "sources": (2, 64751209), "syn": (219, 1640379745), "visit_expr_method_call": (32986, 17732320)}
+rpc second_ns=63541
+events total_ns=3148050125 copy_ns=2399 calls=24732 reads=3440 bytes=69546984 unique=3022 {"absorb": (3022, 382365087), "cfg_test_item_heads": (418, 257712750), "code_keeping_literals": (3022, 625569906), "input": (3022, 47641331), "parent": (21710, 42312175), "partition_on_cfg_test": (2718, 1663178048), "production_prefix": (2718, 1663945930), "sources": (2, 69004626), "topic_event_first_args": (2930, 15264359)}
+events second_ns=2500
