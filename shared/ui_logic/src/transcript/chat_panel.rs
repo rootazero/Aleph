@@ -275,7 +275,7 @@ impl ChatState {
                 serde_json::from_value(data.clone()).map_or(PlanInput::Lost, PlanInput::Change)
             }
             Some("lost") => PlanInput::Lost,
-            Some("read") if self.plan.pending_request().is_none() => PlanInput::Lost,
+            Some("read") => PlanInput::Read,
             Some("failed") => PlanInput::Failed { request },
             Some("disconnected") => PlanInput::Disconnected,
             Some("deleted") => PlanInput::Deleted,

@@ -87,6 +87,8 @@ pub enum PlanInput {
         plan_stamp: Option<PlanStamp>,
         plan: Option<PlanSnapshot>,
     },
+    /// A full history read is starting and can also serve any pending correction.
+    Read,
     Lost,
     Failed {
         request: u64,
@@ -200,6 +202,7 @@ impl PlanView {
                 self.buffered = None;
                 self.resync()
             }
+            Read => self.start_read(),
             Lost => {
                 if let Some(pending) = &mut self.pending {
                     pending.reread = true;
@@ -280,12 +283,22 @@ impl PlanView {
     }
 
     fn resync(&mut self) -> PlanEffect {
-        if self.pending.is_some() || matches!(self.subscription, Subscription::Waiting) {
+        if self.pending.is_some() {
             return PlanEffect::Ignore;
         }
+        self.start_read()
+    }
+
+    fn start_read(&mut self) -> PlanEffect {
+        if matches!(self.subscription, Subscription::Waiting) {
+            return PlanEffect::Ignore;
+        }
+        // Events before this read no longer race it, but its result must cover the terminal.
+        let terminal = self.pending.take().and_then(|request| request.terminal);
         self.request_id += 1;
         self.pending = Some(HistoryRequest {
             id: self.request_id,
+            terminal,
             ..HistoryRequest::default()
         });
         PlanEffect::Resync

@@ -13226,6 +13226,23 @@ test("Chat plan buffers a newer update before history and shares a single termin
   expect(reads).toBe(2);
 });
 
+test("Chat plan clears the conversation when the current correction loses access", async () => {
+  const { handlers } = chatGateway({
+    "chat.history": (params) => (params as { limit: number }).limit === 1
+      ? new FixtureRefusal("Session unavailable", -32009)
+      : { session_key: "s-1", plan_stamp: planStamp("1"), plan: numberedPlan(1),
+        messages: [{ role: "assistant", content: "Earlier answer" }] },
+  });
+  handlers["aleph.connection"] = () => ({ ...CONNECTED, live_events: true });
+  const app = await openChat(handlers);
+  await app.waitFor("Task 1");
+  await app.host.send("aleph.event", planChange("2", { items: [{ text: "Partial", status: "pending" }] }));
+  await app.press("label:Retry plan sync");
+  await app.waitUntil(() => !app.shows("Earlier answer"));
+  expect(app.shows("Task 1")).toBe(false);
+  expect(app.shows("label:Retry plan sync")).toBe(false);
+});
+
 for (const code of [-32000, -32009]) test(`Chat plan uses terminal history when an older correction fails later (${code})`, async () => {
   let fail!: (error: FixtureRefusal) => void;
   const held = new Promise<FixtureRefusal>((resolve) => { fail = resolve; });
@@ -13252,6 +13269,7 @@ for (const code of [-32000, -32009]) test(`Chat plan uses terminal history when 
     fail(new FixtureRefusal("Unavailable", code));
     await retry;
   }
+  await app.type("label:Message", "Follow up");
   expect(app.shows("Settled")).toBe(true);
   expect(app.shows("Task 4")).toBe(true);
   expect(app.shows("label:Retry plan sync")).toBe(false);

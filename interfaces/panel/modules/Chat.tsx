@@ -571,8 +571,10 @@ export function Chat(props: {
       finishPlanRead(generation, request, history);
     } catch (failure) {
       if (!sdk.active() || generation !== planGeneration || !key) return;
+      const patch = planEvent(generation, { kind: "failed", request });
+      if (!patch) return;
       if (failure instanceof RpcError && failure.code === RESOURCE_NOT_FOUND) denyHistory(key);
-      else acceptPlan(generation, { kind: "failed", request });
+      else renderPlan(patch);
     }
   }
   const retryPlan = () => acceptPlan(planGeneration, { kind: "lost" });
